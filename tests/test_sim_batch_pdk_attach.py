@@ -298,19 +298,14 @@ def test_an_edited_requirement_in_the_map_does_not_buy_tolerance(tmp_path, monke
 
 def test_a_pinned_request_does_not_key_in_the_host_stamp(tmp_path, monkeypatch):
     """With ``models.pdk_expect`` the requirement is the pin's, so the map
-    records that and a changed host stamp neither refuses the attach nor is
-    named by a refusal."""
+    records none (issue #10900: it would read like a host stamp) and a changed
+    host stamp neither refuses the attach nor is named by a refusal."""
     _host(monkeypatch, tmp_path, _OTHER_TREE)
     runner = _fake_fleet(monkeypatch, tmp_path, worker_stamp=_WORKER_SHA)
     path = _request(tmp_path, pin=_WORKER_SHA)
     submitted = _submit(tmp_path, path)
     manifest = submitted["manifest_path"]
-    assert _map(manifest)["pdk_requirement"] == {
-        "variant": "sky130A",
-        "scheme": "sources-sha256",
-        "stamp_sha256": _WORKER_SHA,
-        "staged": False,
-    }
+    assert "pdk_requirement" not in _map(manifest)
     _rewrite_sources(tmp_path, _MATCHING_TREE)
     launches = _launches(runner)
 

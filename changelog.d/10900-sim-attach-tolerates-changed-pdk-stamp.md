@@ -9,14 +9,16 @@
   fingerprint and the repeated `--attach <shard map>` was refused with
   `resume_fingerprint_mismatch` before anything was collected -- worded
   "`--resume`: ... delete it or drop `--resume`", which would have discarded
-  the route to the shard jobs already paid for. A gated run's shard map now
-  records the PDK requirement it was keyed with (`pdk_requirement`), and
-  `--attach` tolerates exactly that having changed: every shard is collected
+  the route to the shard jobs already paid for. A gated, unpinned run's shard
+  map now records the PDK requirement it was keyed with (`pdk_requirement`),
+  and `--attach` of a gated, unpinned request tolerates exactly the host's
+  stamp having changed: every shard is collected
   and graded against the attaching host's current stamp, nothing is launched,
   a line on stderr says what happened, and the map keeps the fingerprint and
   the requirement it was written with. Maps written before the change cannot
   be told apart from a map of another request and are still refused, as is
-  any other change (an edited netlist, another Monte Carlo seed). Every
+  any other change (an edited netlist, another Monte Carlo seed, a changed or
+  dropped pin, a dropped gate). Every
   `--attach` refusal now keeps the map, lists each shard's job id for a
   per-shard `--attach <job id>`, and names the PDK requirement as the cause
   when the request shows it changed (as a possible cause when the map does

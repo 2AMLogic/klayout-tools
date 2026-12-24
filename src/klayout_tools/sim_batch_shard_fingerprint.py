@@ -6,10 +6,12 @@ is written with that fingerprint. Nothing is reused from the map on an
 attach: every shard's worker evidence is collected and graded again, against
 the attaching host's current stamp. So a stamp corrected on the host is
 tolerated when it is all that changed -- a submit records the requirement
-its map was keyed with, and the fingerprint is recomputed under it. Anything
-else is refused in words for ``--attach``: the map is the record of paid-for
-shard jobs, so it is kept and never to be deleted. Split out of
-:mod:`sim_batch_shards` to keep both under the per-file size ratchet."""
+its map was keyed with when that is the host's stamp, an attach never
+rewrites it, and the fingerprint is recomputed under it. Anything else, a
+changed pin or gate included, is refused in words for ``--attach``: the map
+is the record of paid-for shard jobs, so it is kept and never to be deleted.
+Split out of :mod:`sim_batch_shards` to keep both under the per-file size
+ratchet."""
 
 from __future__ import annotations
 
@@ -176,11 +178,11 @@ def attach_fingerprint(
     """The fingerprint ``--attach <shard map>`` opens the map's manifest with
     (issue #10900). ``None`` when the caller has none to compare: the map's
     own is used, as before. Otherwise the map's own when it is the current
-    one -- and also when the PDK requirement is all that differs from the
-    request's, which is said on stderr: the run then collects and grades
-    against the attaching host's current stamp, under the fingerprint the
-    map was written with. Anything else is refused before a shard is read,
-    the map left as it is."""
+    one -- and also when the host's own PDK stamp is all that differs (the
+    run was submitted, and is attached, gated and without a pin), which is
+    said on stderr: the run then collects and grades against the attaching
+    host's current stamp, under the fingerprint the map was written with.
+    Anything else is refused before a shard is read, the map left as it is."""
     stored = str(document["fingerprint"])
     if current is None:
         return None
@@ -191,6 +193,7 @@ def attach_fingerprint(
     if (
         isinstance(current, RunFingerprint)
         and recorded is not None
+        and sim_batch_pdk.requirement_read_from_host(request)
         and current.rekeyed(recorded) == stored
     ):
         _tolerance_notice(path, request, recorded)

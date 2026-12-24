@@ -3493,7 +3493,7 @@ def _run_batch_fleet(
         hosts,
         resume=resume,
         config=config,
-        request=request,
+        request=None if attach_only else request,
         attach=attach_only,
     )
     shards = sim_batch_shard_map.fleet_shards(

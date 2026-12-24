@@ -3832,7 +3832,8 @@ the map has no `request_sha256` (a blocking run's map). The same refusal covers
 the `--resume` harvest and `--attach <batch-shards.json>`, before any collect.
 On `--attach` the refusal is worded for it: the map is kept, never to be
 deleted, and each shard's job id is named for a per-shard `--attach <job id>`;
-a PDK requirement that changed on the host alone is not refused at all
+a host PDK stamp that alone changed under an unpinned gate is not refused at
+all
 ([#10900](https://github.com/2AMLogic/klayout-tools/issues/10900), see
 "Requiring a PDK revision match").
 A shard map or checkpoint written for a Monte Carlo request before #8390 no
@@ -11811,17 +11812,20 @@ host's stamp is not the workers', and correcting the host's PDK used to
 change the fingerprint the map was written with, so the repeated attach was
 refused ([#10900](https://github.com/2AMLogic/klayout-tools/issues/10900)).
 It is now tolerated. Nothing is reused from the map on an attach -- each
-shard's worker evidence is collected and graded again -- so when the PDK
-requirement is the only thing that differs from the request's, the attach
-collects every shard and grades against the attaching host's current stamp,
-and says so on stderr (`klt sim: notice: --attach: shard map ... was
+shard's worker evidence is collected and graded again -- so when the host's
+stamp is the only thing that differs from what the map was written with, the
+attach collects every shard and grades against the attaching host's current
+stamp, and says so on stderr (`klt sim: notice: --attach: shard map ... was
 submitted under another PDK requirement (...); this host's is now ..., and
 the collected results are graded against it`). The map keeps the fingerprint
-and the requirement it was written with (its top-level `pdk_requirement`).
+and the requirement it was written with (its top-level `pdk_requirement`), so
+the attach can be repeated, also after a `--collect-partial`.
 This needs the requirement the map recorded at submit, which every shard map
-of a gated run carries since #10900. A map written before it cannot be told
-apart from a map of another request, as cannot one whose netlist or seeds
-changed: `--attach` refuses it with `resume_fingerprint_mismatch`, names the
+of a gated, unpinned run carries since #10900, and an attaching request that
+is gated and unpinned too: a changed or dropped `models.pdk_expect` pin, or a
+dropped gate, is an edited request and is refused. A map written before #10900
+cannot be told apart from a map of another request, as cannot one whose
+netlist or seeds changed: `--attach` refuses it with `resume_fingerprint_mismatch`, names the
 PDK requirement as the cause when the request shows it changed (or as a
 possible cause when the map does not record it) and lists each shard's job
 id -- collect each shard with the same request, the same `-o` directory and

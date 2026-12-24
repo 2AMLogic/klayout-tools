@@ -36,21 +36,22 @@ def active_entries(document: dict[str, Any], hosts: int) -> list[dict[str, Any]]
 
 #: What a shard map records of the run beside its shards, each kept verbatim
 #: by every rewrite: the request its shards were submitted from (issue #4878)
-#: and -- a gated run only -- the PDK requirement its fingerprint was keyed
-#: with (issue #10900).
+#: and -- a gated run without a pin only -- the PDK requirement its fingerprint
+#: was keyed with (issue #10900).
 IDENTITY_FIELDS = ("request_sha256", "request_sections", "pdk_requirement")
 
 
 def pdk_requirement_field(request: dict[str, Any] | None) -> dict[str, Any]:
-    """The map field recording the PDK requirement keyed into a gated run's
-    fingerprint (issue #10900): it lets a later ``--attach`` tell a host
-    stamp that changed in between from a changed request. Empty for an
-    ungated run, or with no request at hand (a resume or an attach, which
-    keep what the map recorded)."""
-    if request is None:
+    """The map field recording the host's own PDK stamp as keyed into a run's
+    fingerprint (issue #10900): it lets a later ``--attach`` tell a stamp that
+    changed on the host from a changed request. Empty unless the requirement
+    is read from the host (a gated run without a ``models.pdk_expect`` pin): a
+    recorded pin reads just like a host stamp, so an attach could not tell
+    that the pin was dropped. Empty too with no request at hand (an attach,
+    which keeps what the map recorded)."""
+    if request is None or not sim_batch_pdk.requirement_read_from_host(request):
         return {}
-    requirement = sim_batch_pdk.checkpoint_requirement(request)
-    return {} if requirement is None else {"pdk_requirement": requirement}
+    return {"pdk_requirement": sim_batch_pdk.checkpoint_requirement(request)}
 
 
 def open_manifest(
@@ -66,11 +67,11 @@ def open_manifest(
     attach: bool = False,
 ) -> sim_batch._ShardManifest | None:
     """Open the run's shard map, recording where the jobs live (issue #3896)
-    and -- given the ``request`` of a gated run -- the PDK requirement its
-    fingerprint was keyed with (issue #10900); ``None`` when the run has no
-    fingerprint to key it by. ``request_identity`` is recorded by a sharded
-    ``--submit-only`` only (issue #4620). ``attach`` words a refusal for
-    ``--attach <shard map>``."""
+    and -- given the ``request`` of a gated, unpinned run -- the PDK
+    requirement its fingerprint was keyed with (issue #10900); ``None`` when
+    the run has no fingerprint to key it by. ``request_identity`` is recorded
+    by a sharded ``--submit-only`` only (issue #4620). ``attach`` words a
+    refusal for ``--attach <shard map>``."""
     if shard_fingerprint is None:
         return None
     return sim_batch._ShardManifest.open(
