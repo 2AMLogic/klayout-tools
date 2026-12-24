@@ -177,3 +177,24 @@ def install_fake_batch(monkeypatch, fleet):
     monkeypatch.setattr(sb, "poll_status", fleet.poll)
     monkeypatch.setattr(sb, "collect_outputs", fleet.collect)
     return fleet
+
+
+CLIENT_TIMESTAMP_FIELDS = (
+    "client_submitted_at",
+    "client_launched_at",
+    "client_status_terminal_at",
+    "client_collected_at",
+)
+
+
+def assert_reattached_shards(original, attached):
+    """The same shard facts, with fresh observations from the attaching client."""
+    for before, after in zip(original, attached, strict=True):
+        expected = before["remote"].copy()
+        if "client_submitted_at" in expected:
+            expected.update(client_submitted_at=None, client_launched_at=None)
+            for key in ("client_status_terminal_at", "client_collected_at"):
+                if expected[key] is not None:
+                    assert isinstance(after["remote"][key], str)
+                    expected[key] = after["remote"][key]
+        assert after == {**before, "remote": expected}

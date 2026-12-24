@@ -14,6 +14,7 @@ import pytest
 
 from klayout_tools import cli, sim, sim_batch_async, sim_set
 from klayout_tools import sim_batch as sb
+from klayout_tools.sim_batch_contract import BATCH_JOB_CANCELLED_CODE
 from test_sim_decks import batch_deck_request, install_fake_batch, write_request
 from test_sim_decks_batch_split import _MultiFleet, _staged_ids
 
@@ -439,3 +440,30 @@ def test_the_cli_output_directory_is_enough_to_resume_from(tmp_path, fleet, caps
     fleet.decks = {}
     assert cli.main([*argv, "--resume"]) == 0
     assert fleet.new_jobs() == []
+
+
+@pytest.mark.parametrize(
+    "batch", [{}, {"max_units_per_job": 2}], ids=["one-job", "two-jobs"]
+)
+def test_a_job_cancelled_while_followed_keeps_its_client_timestamps(
+    tmp_path, fleet, monkeypatch, batch
+):
+    """A resume submits and launches nothing for a recorded job, and its report
+    still carries the client's timestamp fields (issue #10521)."""
+    path = _request(tmp_path, **batch)
+    fleet.decks = dict.fromkeys(("d0", "d3"), "running")
+    _run(path, resume=False)
+    fleet.new_jobs()
+
+    def cancelled(*args, **kwargs):
+        raise sb.BatchError("cancelled", code=BATCH_JOB_CANCELLED_CODE)
+
+    monkeypatch.setattr(sb, "poll_status", cancelled)
+    remote = _run(path)["environment"]["remote"]
+    assert fleet.new_jobs() == []
+    jobs = [shard["remote"] for shard in remote["shards"]] if batch else [remote]
+    assert len(jobs) == (2 if batch else 1)
+    for job in jobs:
+        assert job["state"] == "cancelled"
+        assert job["client_submitted_at"] is None
+        assert job["client_launched_at"] is None

@@ -28,7 +28,6 @@ same map, launched without the wait, for a fresh client's ``--attach``.
 from __future__ import annotations
 
 import os
-import sys
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
@@ -52,6 +51,7 @@ from . import (
     sim_decks_reattach,
     sim_decks_resume,
 )
+from ._broken_pipe import print_diagnostic
 from .output_lock import hold_output_dir
 from .sim_decks_shard_map import (
     SLICES_KEY,
@@ -272,11 +272,10 @@ def run_split(
         ]
     _record_slices(manifest, prepared[len(follow) :], slices, request_dir)
     if len(slices) > 1 or not follow:
-        print(
+        print_diagnostic(
             f"klt sim: notice: splitting {sum(map(len, slices))} decks into "
             f"{len(slices)} batch jobs of at most {max(map(len, slices))} decks each "
             f"(shard map: {manifest.path})",
-            file=sys.stderr,
         )
 
     refusal = RunnerVersionRefusal()
@@ -303,6 +302,7 @@ def run_split(
             return held_back_report(worker, message, outdir), _shard_summary(
                 index, ids, job_id, "failed"
             )
+        timestamps = sim_decks_batch.ClientTimestamps()
         try:
             if recorded is not None:
                 report, state = sim_decks_reattach.follow_job(
@@ -312,11 +312,13 @@ def run_split(
                     manifest.mark(index, "collected")
                 return report, _shard_summary(index, ids, job_id, state)
             with sim_batch_transport.scope_sharded_metadata_env():
+                timestamps.client_submitted_at = sim_batch._utc_now()
                 sim_batch.submit_job(config, job_id, spec)
                 manifest.mark(index, "submitted")
                 observed = watch.launch(
                     config, job_id, index, on_phase=partial(manifest.mark, index)
                 )
+                timestamps.client_launched_at = sim_batch._utc_now()
             manifest.mark(index, "launched")
             report = sim_decks_collect.collect(
                 config,
@@ -327,6 +329,7 @@ def run_split(
                 policy=request,
                 capacity_wait=observed,
                 shard_map=manifest.path,
+                timestamps=timestamps,
             )
             report["environment"]["remote"]["job_ceiling"] = ceiling
             annotate(manifest, index, **sim_batch.capacity_wait_field(config, observed))
@@ -341,6 +344,8 @@ def run_split(
                 message=str(exc),
                 outdir=outdir,
             )
+            if timestamps.client_launched_at is not None:
+                timestamps.add_to(report)
             report["environment"]["remote"]["job_ceiling"] = ceiling
             state = "failed"
         finally:

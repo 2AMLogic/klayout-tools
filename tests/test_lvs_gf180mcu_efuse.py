@@ -244,7 +244,9 @@ def test_schematic_instantiating_the_pdk_fuse_matches(
 ) -> None:
     """`.subckt efuse in out pblow=0` (sm141064.spice) is the PDK's fuse; a
     schematic calling it must resolve through `reference.deck` to the `efuse`
-    class, not stop at `reference.unresolved_subckt_call`."""
+    class, not stop at `reference.unresolved_subckt_call`. The conversion
+    carries no `pblow`, so the card that states it is disclosed (issue
+    #10538) -- a warning, and the only reference-side entry."""
     gds = _write(tmp_path, "sch", [{"x": 0.0, "names": ("in", "out")}])
     report = _lvs(
         tmp_path,
@@ -255,9 +257,15 @@ def test_schematic_instantiating_the_pdk_fuse_matches(
         reference_fields=_SUBCKT_CALL,
     )
     assert report["status"] == "match"
-    assert not [
-        m for m in report["mismatches"] if m["category"].startswith("reference.")
+    reference_side = [
+        (m["category"], m["severity"])
+        for m in report["mismatches"]
+        if m["category"].startswith("reference.")
     ]
+    disclosed = [("reference.parameter_dropped", "warning")] if params else []
+    assert reference_side == disclosed
+    (coverage,) = report["reference_parameter_coverage"]
+    assert coverage["dropped"] == (["pblow"] if params else [])
 
 
 def test_compare_parameters_naming_the_class_compares_r(tmp_path: Path) -> None:

@@ -100,6 +100,11 @@ from . import (
 )
 from ._jsonnum import is_int, is_number
 from .remote_launcher import RemoteLauncher
+from .sim_decks_closure import (
+    _classify_include_target,
+    _library_destinations,
+    _read_closure_file,
+)
 from .sim_decks_engine import spawn_engine_process
 from .sim_decks_record import (
     DECK_STDERR_FILENAME,
@@ -556,24 +561,24 @@ def _scan_deck_closure(
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Resolve local references relative to their parent and leave host paths
     in ``host_resolved``. Stage and count each source/destination pair once.
-    A file reached through both ``.include`` and ``.lib`` must parse both ways.
-    Both modes yield the same outgoing references for a valid file, so only
-    its first visit needs to follow those references.
+
+    A file that any ``.lib <file> <section>`` reference reaches is read as
+    a library, however the deck reached it (#10528): ngspice reads a
+    commented section header in it either way, and a bare ``.include`` of
+    a library fails in ngspice with or without one, so there is no stricter
+    reading a second visit of the same file could check.
     """
     includes: list[dict[str, Any]] = []
     host_resolved: list[str] = []
     staged_files: set[tuple[str, str]] = set()
-    scheduled = {(deck_name, False)}
-    queue = [(deck_path, deck_name, False)]
-    scanned_files: set[str] = set()
+    libraries = _library_destinations(deck_path, deck_name, roots=roots, where=where)
+    scheduled = {deck_name}
+    queue = [(deck_path, deck_name)]
     total_bytes = 0
     while queue:
-        path, dest, library = queue.pop(0)
+        path, dest = queue.pop(0)
         raw = _read_closure_file(path, where=where)
-        validate_only = dest in scanned_files
-        if not validate_only:
-            total_bytes += len(raw)
-            scanned_files.add(dest)
+        total_bytes += len(raw)
         if total_bytes > sim_staging.MAX_STAGED_BYTES:
             raise SimError(
                 f"{where}: include closure exceeds "
@@ -582,12 +587,17 @@ def _scan_deck_closure(
                 "environment variable (e.g. `$PDK_ROOT/...`) so it is not "
                 "staged per unit"
             )
-        text = raw.decode("utf-8", errors="replace")
-        for index, line in enumerate(text.splitlines(), start=1):
+        lines = raw.decode("utf-8", errors="replace").splitlines()
+        library = dest in libraries
+        for index, line in enumerate(lines, start=1):
             directive_target = sim_deck_expand.closure_directive_target(
-                line, where=f"{where} line {index}", library=library
+                line,
+                where=f"{where} line {index}",
+                library=library,
+                lines=lines,
+                index=index,
             )
-            if directive_target is None or validate_only:
+            if directive_target is None:
                 continue
             directive, target = directive_target
             staged, host_target = _classify_include_target(
@@ -617,75 +627,12 @@ def _scan_deck_closure(
                         "as the byte cap: keep host-resident libraries under the "
                         "PDK root or behind an environment variable"
                     )
-            as_library = directive == "`.lib`"
-            if directive != "`pre_osdi`" and (rel_dest, as_library) not in scheduled:
-                scheduled.add((rel_dest, as_library))
-                queue.append((resolved, rel_dest, as_library))
+            if directive == "`.lib`":
+                libraries.add(rel_dest)
+            if directive != "`pre_osdi`" and rel_dest not in scheduled:
+                scheduled.add(rel_dest)
+                queue.append((resolved, rel_dest))
     return includes, host_resolved
-
-
-def _read_closure_file(path: str, *, where: str) -> bytes:
-    try:
-        with open(path, "rb") as handle:
-            return handle.read()
-    except OSError as exc:
-        raise SimError(f"{where}: cannot read include target: {exc}") from exc
-
-
-def _classify_include_target(
-    target: str,
-    *,
-    origin_path: str,
-    origin_dest: str,
-    roots: tuple[str, ...],
-    where: str,
-    directive: str = "`.include`",
-) -> tuple[tuple[str, str] | None, str | None]:
-    """Decide what one ``.include`` target means for the preservation
-    contract: ``("staged", (resolved_path, unit_relative_destination)),
-    None`` for a target this host stages at its declared relative path, or
-    ``(None, target)`` for one the *executing host* resolves (``$VAR`` or
-    PDK-rooted). Anything that would need the deck rewritten -- an absolute
-    local path, a ``..``-climbing relative, a file that resolves nowhere --
-    raises ``SimError`` naming the directive site."""
-    if not target or "$" in target:
-        return None, target
-    expanded = os.path.expanduser(target)
-    if os.path.isabs(expanded):
-        resolved = os.path.abspath(expanded)
-        if any(sim_staging._is_under(resolved, root) for root in roots):
-            return None, target
-        raise SimError(
-            f"{where}: absolute {directive} target {target!r} cannot be "
-            "staged without modifying the deck -- reference the file by a "
-            "path relative to the deck, or, for a file in the runner's PDK, "
-            "write it as `$PDK_ROOT/<relative path>` (the executing host "
-            "expands it; the deck bytes are shipped unchanged)"
-        )
-    resolved = os.path.normpath(
-        os.path.join(os.path.dirname(os.path.abspath(origin_path)), expanded)
-    )
-    if any(sim_staging._is_under(resolved, root) for root in roots):
-        return None, target
-    rel_dest = os.path.normpath(os.path.join(os.path.dirname(origin_dest), target))
-    if rel_dest.startswith(".."):
-        raise SimError(
-            f"{where}: {directive} target {target!r} climbs above the deck's "
-            "directory and cannot be staged without modifying the deck -- "
-            "reference the file by a path relative to the deck's own "
-            "directory"
-        )
-    if not os.path.isfile(resolved):
-        raise SimError(
-            f"{where}: {directive} target {target!r} does not resolve to a "
-            f"readable file on this host (looked for '{resolved}'). A "
-            "deck-list request ships the deck byte-for-byte, so every "
-            "stageable include must exist here -- fix the path, inline the "
-            "file, or, if the target is meant to be resolved by the "
-            "executing host, name it under the PDK root or through an "
-            "environment variable (e.g. `$PDK_ROOT/...`)"
-        )
-    return (resolved, rel_dest), None
 
 
 # --------------------------------------------------------------------------- #
@@ -1580,22 +1527,22 @@ def _deck_dry_run_report(
     backend: str,
 ) -> dict[str, Any]:
     """Report planned deck units after the off-host staging and batch preflight,
-    and the pre-launch ``warn`` feature diagnostic, when there is one (#9040)."""
+    its ceiling assessment (#10488) and its ``warn`` diagnostic, if any (#9040)."""
     from . import sim_decks_batch
     from .sim import SCHEMA_VERSION
 
     staged: list[sim_staging.StagedFile] = []
-    prelaunch_fields: dict[str, Any] = {}
+    batch_fields: dict[str, Any] = {}
     if backend in ("remote", "batch"):
         staged, _worker_request = stage_deck_job(request, request_dir=request_dir)
         if backend == "batch":
             try:
-                config, _ceiling = sim_decks_batch.assess_deck_list(
+                config, job_ceiling = sim_decks_batch.assess_deck_list(
                     request, units, check_runner=True, for_launch=False
                 )
-                prelaunch_fields = sim_decks_batch.dry_run_fields(request, config)
             except sim_batch.BatchError as exc:
                 raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
+            batch_fields = sim_decks_batch.dry_run_fields(request, config, job_ceiling)
     report: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "mode": DECK_MODE,
@@ -1617,7 +1564,7 @@ def _deck_dry_run_report(
         ],
         "warnings": [],
     }
-    return report | prelaunch_fields
+    return report | batch_fields
 
 
 def _run_decks_batch_pending(

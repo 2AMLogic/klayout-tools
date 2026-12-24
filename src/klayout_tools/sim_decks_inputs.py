@@ -12,11 +12,11 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 import tempfile
 from typing import Any
 
 from . import remote_transport, sim_batch, sim_batch_shards, sim_decks
+from ._broken_pipe import print_diagnostic
 from .sim_errors import SimError
 
 
@@ -78,7 +78,6 @@ def submitted_digests(
 
 
 def _notice(reason: str) -> None:
-    print(
+    print_diagnostic(
         f"klt sim: notice: {reason}; --resume does not take those results from it",
-        file=sys.stderr,
     )
