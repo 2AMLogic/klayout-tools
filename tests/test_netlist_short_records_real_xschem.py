@@ -51,6 +51,11 @@ _OTHER_GATES = {
         "check_no_empty_symbol_reference",
         EMPTY_SYMBOL_REFERENCE_CODE,
     ),
+    "short-instance": ("check_no_dropped_instance", "incomplete_instance_record"),
+    "complete-without-braces": (
+        "check_no_record_without_braces",
+        "record_without_braces",
+    ),
 }
 #: ``CASES`` rows that rest on glibc's ``fscanf`` keeping the start of ``inf``
 #: or ``nan``. macOS's C library does not, so xschem keeps the next line there.
