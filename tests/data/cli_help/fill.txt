@@ -1,7 +1,8 @@
 Add fill squares on the PDK fill layer that maps to each named drawing layer,
 inside a prBoundary or --extent, keeping --spacing from drawn shapes and out
-of --exclude boxes. Writes a new layout (-o); the input is never modified. NOT
-a sign-off density check: sign-off is the PDK's own density deck. See
+of --exclude boxes; or, with --rules, add fill rectangles on the layers a
+rules file maps. Writes a new layout (-o); the input is never modified. NOT a
+sign-off density check: sign-off is the PDK's own density deck. See
 docs/cli/fill.md.
 
 positional arguments:
@@ -9,8 +10,9 @@ positional arguments:
 
 options:
   -h, --help show this help message and exit
-  --pdk {sky130,gf180mcu}
-  --layers LAYERS drawing layers to fill: JSON file or inline [[layer, datatype], ...]
+  --pdk {sky130,gf180mcu} PDK whose fill layer table to use (required unless --rules is given)
+  --layers LAYERS drawing layers to fill: JSON file or inline [[layer, datatype], ...] (required with --pdk; with --rules, a subset of its layers)
+  --rules RULES fill rules JSON file for any process, in place of --pdk: per drawing layer its fill layer, spacing, fill size and gap, alignment grid, keep-out layers and density limits (docs/cli/fill.md)
   --boundary {prBoundary} fill inside the drawn prBoundary (235/4) of the top cell
   --extent EXTENT explicit fill extent 'x0,y0,x1,y1' (or JSON array) in micrometres
   --exclude EXCLUDE exclusion boxes: JSON file or inline [[x0,y0,x1,y1], ...] (um)

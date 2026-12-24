@@ -532,10 +532,12 @@
     },
     "fill": {
       "kind": "verb",
-      "description": "`klt fill` implementation: core module plus CLI adapter.",
+      "description": "`klt fill` implementation: core module, the user-supplied rules modules plus CLI adapter.",
       "modules": [
         "klayout_tools.cli.fill_cmd",
-        "klayout_tools.fill"
+        "klayout_tools.fill",
+        "klayout_tools.fill_rules",
+        "klayout_tools.fill_rules_file"
       ]
     },
     "gen": {
