@@ -16,11 +16,13 @@ answers the four questions the issue asks, with measurements.
 
 1. All 30 orderings of the two source sets were run (§3). A canonical order
    is one of them, so it gives the same netlist as one of today's request
-   orders, and which one depends on the sort key (§4). Path-sorted, which for
-   this design is also the SHA-256 digest order, gives row 2 of the issue's
-   table without `unused.v` and, with it, 697 instances in 36535.968 um2 --
-   row 4's figures in a different netlist. The SHA-1 digest order gives row 1
-   without `unused.v` and row 4 with it.
+   orders, and which one depends on the sort key, including the collation of a
+   path key (§4). Path-sorted in byte order gives the netlist of row 2 of the
+   issue's table without `unused.v` and, with it, 692 instances in 36524.6784
+   um2, none of the issue's netlists. SHA-256 digest order also gives row 2
+   without `unused.v` and, with it, 697 instances in 36535.968 um2 -- row 4's
+   figures in a different netlist. The SHA-1 digest order gives row 1 without
+   `unused.v` and row 4 with it.
 2. `hierarchy` and every `synth` pass before its `abc` produce the **same
    structure** for all 30 requests, where "same structure" is an exact
    canonical form, not a fingerprint. The structure first differs at the
@@ -36,13 +38,13 @@ answers the four questions the issue asks, with measurements.
    result depends on the names and on state that `dump` does not show; the
    carrier inside Yosys's `abc` pass was not isolated (§5.5).
 3. A canonical read order removes the dependence on source **order** and does
-   **not** remove the dependence on **unused** sources: path-sorted gives 695
-   instances without `unused.v` and 697 with it (§6). Reading a file consumes
-   serials of Yosys's global name counter whether or not its modules survive
-   `hierarchy`, and every auto-generated name made afterwards carries the
-   shift. A canonical order can also change elaboration, because a `` `define ``
-   in one file is visible to every file read after it in the same Yosys
-   process (§6.2). Recommendation: §8.
+   **not** remove the dependence on **unused** sources: path-sorted (byte
+   order) gives 695 instances without `unused.v` and 692 with it (§6). Reading
+   a file consumes serials of Yosys's global name counter whether or not its
+   modules survive `hierarchy`, and every auto-generated name made afterwards
+   carries the shift. A canonical order can also change elaboration, because a
+   `` `define `` in one file is visible to every file read after it in the same
+   Yosys process (§6.2). Recommendation: §8.
 4. `klt equiv` (`yosys-sequential`) proves three variant pairs equivalent,
    224 register pairs each (§7.1); RTL versus gate is inconclusive on this
    design and is recorded as such. `--order-sensitivity` should be extended to
@@ -233,17 +235,21 @@ What the 30 requests show:
 ## 4. Question 1, part two: canonical read orders
 
 A canonical order is one of the 30 above, so the question is which netlist
-each key selects. Sorting by path and by SHA-256 content digest give the same
-order for this design (the file names and their digests happen to sort
-alike); SHA-1 is shown as a second digest key to make the point that the
-choice of key decides the netlist.
+each key selects. A path key is only defined once its comparison is. "Byte
+order" below compares the path strings byte by byte (Python's `sorted()`,
+`LC_ALL=C sort`), which puts `leaf.v` before `leaf_b.v`; glibc's `en_US.UTF-8`
+collation (`LC_ALL=en_US.UTF-8 sort`) puts `leaf_b.v` first, so it is listed
+as a separate key. SHA-256 and SHA-1 content digests are two more. "Same
+netlist as" names the row of the issue's table (§2) with the same netlist hash.
 
-| Sort key | Order without `unused.v` | Same as | Instances / area / hash | Order with `unused.v` | Same as | Instances / area / hash |
+| Sort key | Order without `unused.v` | Same netlist as | Instances / area / hash | Order with `unused.v` | Same netlist as | Instances / area / hash |
 | --- | --- | --- | --- | --- | --- | --- |
-| path, ascending | `leaf_b.v, leaf.v, top2.v` | issue row 2 | 695 / 36756.1152 / `f57492b1fd7c` | `leaf_b.v, leaf.v, top2.v, unused.v` | none | 697 / 36535.968 / `fc69b4c6e2dc` |
-| path, descending | `top2.v, leaf.v, leaf_b.v` | issue row 1 | 696 / 36900.0576 / `31a2af36313e` | `unused.v, top2.v, leaf.v, leaf_b.v` | issue row 4 | 697 / 36535.968 / `2533ad1e8bae` |
+| path (byte order), ascending | `leaf.v, leaf_b.v, top2.v` | issue row 2 | 695 / 36756.1152 / `f57492b1fd7c` | `leaf.v, leaf_b.v, top2.v, unused.v` | none | 692 / 36524.6784 / `6545d0ef37f1` |
+| path (byte order), descending | `top2.v, leaf_b.v, leaf.v` | issue row 2 | 695 / 36756.1152 / `f57492b1fd7c` | `unused.v, top2.v, leaf_b.v, leaf.v` | none | 692 / 36708.1344 / `7514feb9ca15` |
+| path (`en_US.UTF-8`), ascending | `leaf_b.v, leaf.v, top2.v` | issue row 2 | 695 / 36756.1152 / `f57492b1fd7c` | `leaf_b.v, leaf.v, top2.v, unused.v` | none | 697 / 36535.968 / `fc69b4c6e2dc` |
+| path (`en_US.UTF-8`), descending | `top2.v, leaf.v, leaf_b.v` | issue row 1 | 696 / 36900.0576 / `31a2af36313e` | `unused.v, top2.v, leaf.v, leaf_b.v` | issue row 4 | 697 / 36535.968 / `2533ad1e8bae` |
 | SHA-256 digest, ascending | `leaf_b.v, leaf.v, top2.v` | issue row 2 | 695 / 36756.1152 / `f57492b1fd7c` | `leaf_b.v, leaf.v, top2.v, unused.v` | none | 697 / 36535.968 / `fc69b4c6e2dc` |
-| SHA-1 digest, ascending | `top2.v, leaf.v, leaf_b.v` | issue row 1 | 696 / 36900.0576 / `31a2af36313e` | `top2.v, unused.v, leaf.v, leaf_b.v` | none | 697 / 36535.968 / `2533ad1e8bae` |
+| SHA-1 digest, ascending | `top2.v, leaf.v, leaf_b.v` | issue row 1 | 696 / 36900.0576 / `31a2af36313e` | `top2.v, unused.v, leaf.v, leaf_b.v` | issue row 4 | 697 / 36535.968 / `2533ad1e8bae` |
 
 Digests of the four files: SHA-256 `leaf_b.v` `0b788067...` < `leaf.v`
 `536ef337...` < `top2.v` `b66d857c...` < `unused.v` `e73a2788...`; SHA-1
@@ -251,11 +257,14 @@ Digests of the four files: SHA-256 `leaf_b.v` `0b788067...` < `leaf.v`
 `leaf_b.v` `ce87546f...`.
 
 So, for this design and this toolchain: a canonical read order gives the same
-netlist as one of today's request orders, namely row 2 (path or SHA-256,
-ascending) or row 1 (SHA-1, ascending), and with `unused.v` named it gives a
-netlist that is not any of the three-source netlists. Whether a key's order
-coincides with a request order a project happens to use today is accidental;
-what matters for §8 is that the key fixes one netlist per set of sources.
+netlist as one of today's request orders. Without `unused.v` the ascending keys
+give row 2's netlist (path under either collation, or SHA-256) or row 1's
+(SHA-1). With `unused.v` named, every key gives a netlist that is not any of
+the three-source netlists, and the ascending keys disagree: byte-order path,
+`en_US.UTF-8` path with SHA-256, and SHA-1 select three different netlists.
+Whether a key's order coincides with a request order a project happens to use
+today is accidental; what matters for §8 is that the key, collation included,
+fixes one netlist per set of sources.
 
 ## 5. Question 2: where the variation is introduced
 
@@ -453,8 +462,9 @@ not show, and that state was not isolated.
 one order, so the request-order dependence of §3 disappears: each row of §4
 is one netlist for a set, where §3 has 2 or 6.
 
-**Unused sources: no.** Path-sorted gives 695 instances / 36756.1152 um2
-without `unused.v` and 697 / 36535.968 with it (§4, first row). The reason is
+**Unused sources: no.** Path-sorted (byte order) gives 695 instances /
+36756.1152 um2 without `unused.v` and 692 / 36524.6784 with it; SHA-256-sorted
+goes from 695 to 697 instances (§4). The reason is
 §5.3 item 2: a file that is read consumes serials whether or not its modules
 survive `hierarchy`, the serials are part of the names ABC is given, and
 those names move ABC (§5.4). Removing this dependence needs either dropping
@@ -467,6 +477,10 @@ ABC's input independent of the request (§9).
   file changes the order and the netlist. A content-digest key keys it to
   content only; two files with identical content (as `leaf.v` and a copy)
   need a tie-break, and a path is the natural one.
+- **A path comparison is part of the key.** Byte order and `en_US.UTF-8`
+  select different netlists with `unused.v` named (§4). An implementation must
+  fix the comparison (byte order), for a path key or a path tie-break, and not
+  take it from the host's locale.
 - **Neither key leaves older reports valid.** A committed report records the
   netlist its own, non-canonical order produced; after a change of default
   the same request maps to a different netlist than its report says, which is
@@ -563,12 +577,14 @@ request-order dependence completely (§4, §6), does not touch the unused-
 source dependence (§6), and can change elaboration for requests that rely on
 file order for macros (§6.2). It moves the netlist of the requests whose
 current netlist is not the canonical one: with the key recommended below
-(path or SHA-256 digest, ascending) that is, in §3, 2 of the 6 three-source
+(SHA-256 content digest, ascending) that is, in §3, 2 of the 6 three-source
 orders (the two that give `31a2af36313e`; the other 4 already give the
 canonical `f57492b1fd7c`) and 20 of the 24 four-source orders (the 4 that
 give `fc69b4c6e2dc` already do). The other 6 orders differ from the
 canonical order yet already map to its netlist, so "order differs" is not
-the same count as "netlist moves".
+the same count as "netlist moves". A byte-order path key is not
+interchangeable with the digest key: its canonical four-source netlist is
+`6545d0ef37f1`, which only 3 of the 24 orders give, so 21 would move.
 
 **Recommendation: opt-in first.** A request-level field that asks for the
 canonical order, off by default, so that no existing request or committed
@@ -577,7 +593,8 @@ report changes and `--check` needs no tolerance:
 1. **Now (separate issue, behaviour change):** an opt-in request field --
    name to be chosen in that issue; something like `"source_order":
    "canonical"` beside `sources` -- that sorts the `sources` for the
-   `read_verilog` lines by content digest, path as the tie-break (§6.1).
+   `read_verilog` lines by SHA-256 content digest, path in byte order as the
+   tie-break (§6.1).
    Refuse the combination when a source defines a macro another source uses
    (§6.2), with the same exit-1 shape as other request errors. Record the
    canonical order in the report so `--check` compares it. The field is
