@@ -424,10 +424,21 @@ def run_extract_klayout_runset(
 
 
 def _layout_identity(path: str, top: str | None) -> tuple[str, float, NumberedLabels]:
-    """Resolve the top, units and labels which can resemble serialized net numbers."""
+    """Resolve the top, units and labels which can resemble serialized net numbers.
+
+    A layout ``load_layout`` cannot read raises the same ``ExtractError``,
+    with ``carried`` naming ``path`` and KLayout's own message, which repeats
+    it (issue #10778): ``load_layout`` raises whatever class each verb passes,
+    so it cannot hand those strings to a class that may not read them.
+    """
     from ._layout import load_layout
     from .extract_preflight import resolve_extract_top
 
-    layout = load_layout(path, ExtractError)
+    try:
+        layout = load_layout(path, ExtractError)
+    except ExtractError as exc:
+        read_error = exc.__cause__
+        exc.carried = (path, str(read_error)) if read_error is not None else (path,)
+        raise
     cell = resolve_extract_top(layout, top, path)
     return cell.name, layout.dbu, numbered_labels(layout, cell)
