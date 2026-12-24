@@ -629,7 +629,7 @@ def _scan_deck_closure(
                     )
             if directive == "`.lib`":
                 libraries.add(rel_dest)
-            if rel_dest not in scheduled:
+            if directive != "`pre_osdi`" and rel_dest not in scheduled:
                 scheduled.add(rel_dest)
                 queue.append((resolved, rel_dest))
     return includes, host_resolved

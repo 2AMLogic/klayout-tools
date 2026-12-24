@@ -280,6 +280,21 @@ def test_binary_reference_does_not_suppress_a_later_text_scan(tmp_path):
         sd.plan_deck_units(request, request_dir=str(tmp_path))
 
 
+@pytest.mark.parametrize(
+    "content",
+    [b"\x7fELF" + b"\0" * 4096, b'\x7fELF\n.include "gone.inc"\n'],
+    ids=["over-byte-cap", "include-like-line"],
+)
+def test_osdi_file_is_staged_but_not_read_as_spice(tmp_path, monkeypatch, content):
+    deck = "* deck\n.control\npre_osdi m.osdi\n.endc\n"
+    (tmp_path / "m.osdi").write_bytes(content)
+    request = _deck(tmp_path, deck)
+    monkeypatch.setattr(sd.sim_staging, "MAX_STAGED_BYTES", len(deck) + 1024)
+    unit = sd.plan_deck_units(request, request_dir=str(tmp_path))[0]
+    assert unit["includes"] == [{"staged": str(tmp_path / "m.osdi"), "name": "m.osdi"}]
+    assert unit["host_resolved"] == []
+
+
 def test_references_inside_a_library_with_a_commented_header_are_followed(
     tmp_path, monkeypatch
 ):
