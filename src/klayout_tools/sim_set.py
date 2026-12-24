@@ -201,6 +201,7 @@ def _run_one(
             observer,
             retry_inputs=retry_inputs,
             retry_report=previous_report if retry_inputs else None,
+            same_run_retry=resuming,
         )
         resume = resuming or observer.retry_report is not None
         with observe_batch_jobs(observer):

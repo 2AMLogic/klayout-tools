@@ -1646,7 +1646,9 @@ attempt), and the refusal then fails the request with
 `error.code: "batch_no_capacity"` — match on that code, not on the message
 text. With `capacity_wait_s > 0` the client re-launches the same job id with
 backoff until that budget is spent (see "Capacity refusal and
-`batch_no_capacity`" below). A Spot **interruption** is never retried by the
+`batch_no_capacity`" below). The same budget covers a launch the fleet refused
+because it could not confirm its own reservation record
+(`batch_reservation_unconfirmed`), up to 3 re-launches. A Spot **interruption** is never retried by the
 client — 2am's `reconcile` re-launches — but the wait is bounded by
 `batch.interrupted_grace_s` ([#2992](https://github.com/2AMLogic/klayout-tools/issues/2992)).
 On a sharded run a refused shard is a `lost_shard`, not a request-level
@@ -1766,7 +1768,7 @@ fails before the simulator writes a report, inspect the per-corner
 | `batch.poll_timeout_s` | number ≥ 0 | Wall-clock budget waiting for a terminal `status.json`. Defaults to the fully-serial worst case (`options.timeout_s × corner count + 120`) plus 1800s of Spot-acquisition/boot slack -- or, when `batch.job_timeout_s` states the whole-job wall bound ([#5544](https://github.com/2AMLogic/klayout-tools/issues/5544)), to that stated bound plus the same 1800s; `0` is accepted (give up on the first poll). On overrun every unit is reported with a `batch_poll_timeout` diagnostic (the job may still be running on the fleet — see "Failure classification" below). A negative, non-finite, non-numeric or `bool` value is rejected before any S3 write with `error.code: "batch_poll_knob_invalid"` ([#7543](https://github.com/2AMLogic/klayout-tools/issues/7543)). |
 | `batch.interrupted_grace_s` | number ≥ 0 | How long a job may stay **continuously** `interrupted` (Spot-reclaimed, waiting for 2am's scheduled `reconcile` to re-launch it) before polling stops early ([#2992](https://github.com/2AMLogic/klayout-tools/issues/2992)). Defaults to `1800`; `0` disables the fail-fast, so an interrupted job is waited on until `poll_timeout_s`. Seeing `running` again resets the clock; an unreadable `status.json` neither starts nor resets it. On expiry every unit is reported with a `batch_job_interrupted` diagnostic (not `batch_poll_timeout`), and `environment.remote` carries `job_id`, `state: "interrupted"` and `interrupted_s`. The job may still be recoverable on the fleet — the client does not re-launch it (that would double-spend the shared fleet budget). The diagnostic `message` names the recovery command (re-run with the same `-o` and `--resume`, which also harvests the retained shard map; for the non-blocking form, `--attach <batch-shards.json> --collect-partial`, then `--resume`); the run exits 4 when every unit ended this way. A grace longer than `poll_timeout_s` never fires. A negative, non-finite, or non-numeric value is rejected before any S3 write. **Under `max_concurrent_jobs` the default is `300`** ([#8518](https://github.com/2AMLogic/klayout-tools/issues/8518)): a capped run's interrupted shard holds its member's only dispatch slot for the whole grace while its unlaunched shards wait, so a fresh dispatch waits 300 s and then gives the slot to the next shard. The trade-off is that a relaunch the fleet completes between 300 s and 1800 s is no longer collected in that session -- it is harvested by a later `--resume` (the shard map keeps the job id and stamps `interrupted_at`), and the shard's units read `batch_job_interrupted` meanwhile. The 300 s is a starting point, not a measured `reconcile` latency: set the key explicitly to tune it. An explicit value (including `0`) is kept as written; an uncapped run, a single-job run, `--attach <batch-shards.json>` and the `--resume` re-attach are unchanged. |
 | `batch.runner_version_check` | `"enforce"` \| `"warn"` | Runner/client `klt` version-skew policy (default `"enforce"`), applied both to the pre-launch check against the batch image pointer's published runner version and to the runner-side preflight; see "Runner/client `klt` version skew" below. Any other value is rejected before any S3 write. |
-| `batch.capacity_wait_s` | number ≥ 0 | Wall-clock budget, per `launch` call, for waiting out a Spot capacity, vCPU budget, or fleet concurrency-cap refusal ([#2721](https://github.com/2AMLogic/klayout-tools/issues/2721)). Per `launch` call for a single job. For a sharded run: under a `batch.max_concurrent_jobs` cap below the shard count the budget applies to **each shard's launch from when that shard starts launching** ([#8558](https://github.com/2AMLogic/klayout-tools/issues/8558)); with every shard in flight at once (no cap, or a cap ≥ the shard count) it is one run-wide deadline instead ([#4018](https://github.com/2AMLogic/klayout-tools/issues/4018)). Defaults to `0`: one launch attempt, exactly as before. Resolution order: `--wait-for-capacity` (which wins, even at `0`; a command-list request refuses the flag, so this field decides there), this field, then `$KLT_BATCH_CAPACITY_WAIT_S` (an environment-wide default for `klt sim` launches, [#9930](https://github.com/2AMLogic/klayout-tools/issues/9930)), else `0`. See "Capacity refusal and `batch_no_capacity`" below. A negative, non-finite, or non-numeric value from any of the three is rejected before any S3 write. |
+| `batch.capacity_wait_s` | number ≥ 0 | Wall-clock budget, per `launch` call, for waiting out a Spot capacity, vCPU budget, or fleet concurrency-cap refusal ([#2721](https://github.com/2AMLogic/klayout-tools/issues/2721)), or a launch refused for an unconfirmed reservation (at most 3 re-launches, [#10485](https://github.com/2AMLogic/klayout-tools/issues/10485)). Per `launch` call for a single job. For a sharded run: under a `batch.max_concurrent_jobs` cap below the shard count the budget applies to **each shard's launch from when that shard starts launching** ([#8558](https://github.com/2AMLogic/klayout-tools/issues/8558)); with every shard in flight at once (no cap, or a cap ≥ the shard count) it is one run-wide deadline instead ([#4018](https://github.com/2AMLogic/klayout-tools/issues/4018)). Defaults to `0`: one launch attempt, exactly as before. Resolution order: `--wait-for-capacity` (which wins, even at `0`; a command-list request refuses the flag, so this field decides there), this field, then `$KLT_BATCH_CAPACITY_WAIT_S` (an environment-wide default for `klt sim` launches, [#9930](https://github.com/2AMLogic/klayout-tools/issues/9930)), else `0`. See "Capacity refusal and `batch_no_capacity`" below. A negative, non-finite, or non-numeric value from any of the three is rejected before any S3 write. |
 | `batch.image_profile` | `"sim"` or `"simlong"` | Selects the fleet profile for this simulation. Omitting it or selecting `"sim"` preserves default job selection. With `"simlong"`, the fleet runs the sim image with its longer whole-job ceiling. The client requires `BATCH_SIMLONG_MAX_JOB_SECONDS` in the provision script’s adjacent `batch-fleet.env` and sends `image_profile` in every job. |
 | `batch.max_job_seconds` | number > 0 | The **whole-job ceiling** the pre-submit check compares the job's bound against ([#2833](https://github.com/2AMLogic/klayout-tools/issues/2833)). Resolution order: this field, then `$KLT_BATCH_MAX_JOB_SECONDS`, then the selected profile’s fleet setting (`BATCH_SIMLONG_MAX_JOB_SECONDS` for `simlong`, otherwise `BATCH_MAX_JOB_SECONDS`) in the `batch-fleet.env` beside the provision script, else `3600` (the harness's own fallback when its `MaxJobSeconds` tag is absent). The value used and its source are reported; see "Three budgets, and the fleet's whole-job ceiling" below. **This field is the client's pre-submit budget, not the fleet's kill** ([#10328](https://github.com/2AMLogic/klayout-tools/issues/10328)): the harness kills the job at the selected `image_profile`'s `MaxJobSeconds`, which the fleet sets from that profile's `batch-fleet.env` key, so a value above it never raises the ceiling. A request value above the selected profile's configured limit is therefore refused before any S3 write or launch, under every `job_ceiling_check`, with `error.code: "batch_image_profile_invalid"` and a message naming the request value, the profile and its limit; a `--dry-run` on a host with the fleet config refuses the same way. An equal or lower value is accepted and is the budget the bound is compared with. Only the request field is held to the profile's limit: `$KLT_BATCH_MAX_JOB_SECONDS`, the other batch verbs and a host without the fleet config (which assumes no limit) are unchanged. The budget from the selected source must be a positive, finite number. When the request supplies the budget, the client compares it with the profile’s fleet setting only if that setting gives a positive, finite number. The `simlong` profile still requires its fleet key to be present and nonblank. |
 | `batch.job_ceiling_check` | `"warn"` \| `"enforce"` \| `"split"` | What the pre-submit check does when the job's conservative bound exceeds `max_job_seconds`: `"warn"` (default) submits and warns, `"enforce"` refuses before any S3 write with `error.code: "batch_job_ceiling_exceeded"`, `"split"` ([#3446](https://github.com/2AMLogic/klayout-tools/issues/3446)) submits the request as the fewest balanced jobs that each fit (each holds at most `max_units_per_job = floor((max_job_seconds - 120) / options.timeout_s)` units). A split reports `environment.remote` as a `fleet[]` array (one block per job, even with `remote.hosts: 1`) plus the top-level `job_ids` / `runner_compatibility` roll-ups, so per-job fields must be read from `fleet[]` -- see "Fleet sharding" below. Any other value is rejected before any S3 write. |
@@ -2185,7 +2187,11 @@ flag-only policy; see "Requiring a PDK revision match", issue
 
 `--job-status JOB_ID` makes one `status.json` read and exits `0` whatever
 the *job's* state — the exit code describes the read, `state` describes the
-job. An old `running` / `executing` record adds one bounded, best-effort read
+job. A read that fails on a transient credential lookup is repeated up to
+twice, 1 and then 2 seconds apart, with no flag needed; if it still fails the
+command exits `1` with `error.code: "batch_launch_credentials"` rather than
+reporting the job as `pending` or missing
+([#10485](https://github.com/2AMLogic/klayout-tools/issues/10485)). An old `running` / `executing` record adds one bounded, best-effort read
 of the job's `job.json` to bound its `stale` verdict (see `stale` below,
 [#9712](https://github.com/2AMLogic/klayout-tools/issues/9712)). The
 positional request is optional
@@ -2422,10 +2428,21 @@ batch client retries the same input upload, `job.json` upload, or output
 download up to twice. It waits 1 second before the second attempt and 2 seconds
 before the third. This applies to single jobs and deck lists even when
 `--wait-for-capacity` is unset. Launch requires both uploads to succeed.
-If a status read fails because of credentials, polling checks again at the next
-interval. The poll timeout and interrupted-job grace period continue to run.
-A credential failure from the provisioner itself stops the launch attempt
-because the fleet may have accepted it.
+The same bound covers two steps that only read
+([#10485](https://github.com/2AMLogic/klayout-tools/issues/10485)): the
+launch report that precedes a launch when `batch.max_launch_attempts` is set,
+and the `status.json` read of `--job-status`.
+If a status read fails because of credentials while a job is being polled,
+polling checks again at the next interval instead. The poll timeout and
+interrupted-job grace period continue to run.
+A credential failure from the provisioner's paid launch stops the launch
+attempt, because the fleet may have accepted it; so does a permanent error such
+as a missing profile or a denied role, at any step. The exception is a launch
+the fleet refused for an unconfirmed reservation, which is retried as described
+under "Capacity refusal and `batch_no_capacity`". To make the failure rarer in
+the first place, every provisioner launch, sharded or not, runs with
+`AWS_METADATA_SERVICE_TIMEOUT=10` and `AWS_METADATA_SERVICE_NUM_ATTEMPTS=10`
+in its own environment unless the caller set them (see "Fleet sharding").
 
 If the fleet reports `done` and the download still fails, the error names the
 completed job. A credential failure at this stage has code
@@ -2528,6 +2545,39 @@ unchanged. [Provisioner source](https://github.com/2AMLogic/2am/blob/b9cab8d26/i
 Both capacity error codes support the same retry options. The client also
 recognizes the older exit-`1` Spot, shared vCPU budget and instance cap
 messages. Unrecognized exit-`1` failures stop immediately.
+
+**An unconfirmed launch reservation** has its own code,
+`batch_reservation_unconfirmed`
+([#10485](https://github.com/2AMLogic/klayout-tools/issues/10485)). Before it
+asks for an instance, the fleet's launcher writes a reservation record so that
+concurrent launches count each other against `BATCH_MAX_VCPU`, and it refuses
+with `cannot confirm this launch's vCPU reservation ...` when that one write
+fails. The refusal happens before any instance request, so the submitted job
+is intact and merely unlaunched. The client reads a failed launch as this
+refusal only when the launcher exits with the refusal's own status `1` and a
+line of its stderr starts with `error: cannot confirm this launch's` and says
+`refusing to launch`. The same words printed as a warning, quoted inside a
+later error, or followed by any other exit status or a signal do not show
+that nothing was requested. Such a launch is **not** repeated: it gets the
+classification it would have had without those words
+(`batch_launch_credentials` beside a failed credential lookup, otherwise no
+code), and its message keeps the recognized reservation text, says the launch
+may have requested an instance, and omits the other launcher output. With a
+positive `batch.capacity_wait_s` the
+client launches the **same job id** again with the backoff described below,
+at most **3** more times per `launch` call and never past the remaining
+budget; with no budget it is one attempt, as for a capacity refusal. Nothing
+is uploaded again. The launcher discards the failed write's own error, so the
+message cannot say whether a credential lookup timed out, S3 throttled the
+write, or the write was denied. The error that ends the launch keeps the
+recognized reservation diagnostic and omits surrounding provider output.
+It names the bound that was spent and adds that a timed-out EC2 instance
+metadata (IMDS) lookup on the submitting host is a possible
+cause, with the two settings to check (`AWS_METADATA_SERVICE_TIMEOUT`,
+`AWS_METADATA_SERVICE_NUM_ATTEMPTS`). It is **not** a capacity refusal: a
+sharded run reports the shard as `lost_shard` without a `--capacity-retries`
+pass and never submits a replacement job for it, and `--resume` launches the
+job the shard map already records.
 
 `batch.capacity_wait_s` opts into waiting instead of failing. With a positive
 budget, a `batch_no_capacity` or `batch_concurrency_cap` refusal re-invokes `launch` for the **same
@@ -2721,6 +2771,31 @@ past the (full) grace, the run ends with `batch_job_interrupted` naming the
 twice should the fleet's `reconcile` later re-launch the old one; the exposure
 is bounded by the grace the first run already waited. A `batch_poll_timeout`
 job is never resubmitted -- it may still be running on the fleet.
+
+<a id="resume-worker-read-include"></a>
+**`--resume` never starts a second job beside a deck with a worker-read
+`.include`** ([#10652](https://github.com/2AMLogic/klayout-tools/issues/10652)).
+When the worker reads an include from its own PDK (a path under
+`models.pdk_root`, or a `$PDK_ROOT/...` target), this host cannot verify the
+file, so the receipt's `netlist_closure` matches no later run and `--resume`
+cannot re-attach. If everything else in the receipt matches, `--resume` reads
+the recorded job's `status.json` once:
+
+- **Finished** (`done`, `failed`, `timeout` or `cancelled`): a new job is
+  submitted, as for any other mismatch.
+- **Anything else**, such as `running`, `interrupted` or a status that cannot
+  be read: nothing is submitted. The command ends with `error.code:
+  "resume_fingerprint_mismatch"` (exit `1`), or with that error in the member's
+  entry under `--batch-set`. The receipt is kept, so repeating the command
+  gives the same answer while the job is unfinished.
+
+The message names the job. `klt sim <request> --job-status <job_id> --format
+json` shows when it finishes and gives its `job_uri`; then `aws s3 cp --recursive
+<job_uri>/outputs/ <dir>` copies its report and logs. `--attach` with the same
+`-o` is refused for such a deck
+([why](#environmentnetlist_closure_scope-issue-8400)). To submit a new job
+without waiting, drop `--resume`. The passes of `--retry-interrupted` continue
+the job their own command submitted, so they still collect or replace it.
 
 **Terminating the client does not cancel the job.** The fleet has no cancel
 primitive, so a SIGINT/SIGTERM during the wait prints one stderr line naming
@@ -3902,7 +3977,7 @@ the field.
 |---|---|
 | `requested_s` | the capacity-wait budget in seconds as configured: `--wait-for-capacity`, else `batch.capacity_wait_s`, else `$KLT_BATCH_CAPACITY_WAIT_S`, else `0` (under sharding, the run's budget, never a shard's reduced share of it) |
 | `source` | `flag` (`--wait-for-capacity`), `request` (`batch.capacity_wait_s`), `env` (`$KLT_BATCH_CAPACITY_WAIT_S`, [#9930](https://github.com/2AMLogic/klayout-tools/issues/9930)) or `default` (none given) -- an explicit `0` is `flag`, `request` or `env`; only `default` means "not asked" |
-| `waited_s` | the client's backoff sleep after retryable capacity refusals (`batch_no_capacity` / `batch_concurrency_cap`), to a millisecond; upload, the provisioner's own run and polling never count |
+| `waited_s` | the client's backoff sleep after retryable capacity refusals (`batch_no_capacity` / `batch_concurrency_cap`) and after unconfirmed reservations (`batch_reservation_unconfirmed`, which draw on the same budget, [#10485](https://github.com/2AMLogic/klayout-tools/issues/10485)), to a millisecond; upload, the provisioner's own run and polling never count |
 | `attempts` | the re-launches that followed those sleeps |
 
 `waited_s` and `attempts` are `0` when the first launch succeeded, and under
@@ -6437,6 +6512,12 @@ not just equivalent.
   subprocesses whenever those variables are unset or blank. Explicit caller
   values for either variable take precedence. Both commands pass an explicit
   `--profile` selected by the [`batch.profile` precedence rules](#batch-configuration-fields).
+  The provisioner launch, and the launch report before it, get the same two
+  defaults for an unsharded job too
+  ([#10485](https://github.com/2AMLogic/klayout-tools/issues/10485)): the
+  launcher resolves credentials once per AWS call, so one lookup that times out
+  on a busy submitting host fails the whole step. An unsharded job's uploads
+  keep the caller's environment and rely on their retries.
   An AWS credential failure that persists through the upload retries, or
   occurs during provisioner launch, ends that shard's dispatch.
   Each affected unit receives a
@@ -15827,7 +15908,9 @@ pin the closure:
   `host_resolved` / `unresolved` entry, since those are keyed to never match
   a later run -- restoring files cannot change that. `--resume` applies the
   same rule to implicit reuse: a changed closure submits afresh and grades the
-  edited deck instead of re-attaching. Attach captures the source and staged
+  edited deck instead of re-attaching. A closure that differs only in its
+  unverifiable entries is [refused while the recorded job is
+  unfinished](#resume-worker-read-include). Attach captures the source and staged
   inputs before polling. Resume takes receipt evidence from the receipt that
   selected the job.
 - **The runner's report decides when the receipt cannot.** No receipt (an

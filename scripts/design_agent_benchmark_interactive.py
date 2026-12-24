@@ -49,7 +49,6 @@ from __future__ import annotations
 
 import copy
 import json
-import os
 import shlex
 import shutil
 import subprocess
@@ -61,6 +60,23 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+
+from design_agent_benchmark_agent_cli import (
+    INTERACTIVE_PERMISSION_MODE as INTERACTIVE_PERMISSION_MODE,
+)
+from design_agent_benchmark_agent_cli import (
+    _iter_stream_events,
+    _start_interactive_agent,
+)
+from design_agent_benchmark_agent_cli import (
+    _program_of as _program_of,
+)
+from design_agent_benchmark_agent_cli import (
+    transcript_model as transcript_model,
+)
+from design_agent_benchmark_agent_cli import (
+    transcript_tool_uses as transcript_tool_uses,
+)
 
 if TYPE_CHECKING:
     from design_agent_benchmark import CandidateProvider
@@ -104,12 +120,6 @@ INTERACTIVE_ALLOWED_TOOLS: tuple[str, ...] = (
     "Bash(ls:*)",
 )
 
-#: Permission mode for the headless session: edits inside its own sandbox
-#: are auto-accepted, every other tool request falls back to the allow-list
-#: above. Never ``bypassPermissions`` -- the allow-list *is* the sandbox's
-#: second wall, after the per-attempt directory itself.
-INTERACTIVE_PERMISSION_MODE = "acceptEdits"
-
 #: Files the session driver writes into each attempt's sandbox: the raw
 #: stream-json event log (one JSON object per line), the CLI's stderr, a
 #: small end-of-session summary, and the human-readable task brief.
@@ -131,6 +141,21 @@ class AgentSessionRequest:
     timeout_s: float = DEFAULT_INTERACTIVE_TIMEOUT_S
     tool_call_budget: int = DEFAULT_TOOL_CALL_BUDGET
     allowed_tools: tuple[str, ...] = INTERACTIVE_ALLOWED_TOOLS
+    #: The model the session is asked to use (``--model``); ``None`` lets the
+    #: CLI pick its default. Protocol 2.0.0 always passes one (issue #10783).
+    model: str | None = None
+    #: The agent CLI to run, as an absolute path. ``None`` means whatever
+    #: ``AGENT_CLI_ENV`` names on ``PATH``, as before.
+    cli: str | None = None
+    #: The session's whole environment. ``None`` inherits the harness's, as
+    #: before; an isolated session gets an allow-listed one instead.
+    env: dict[str, str] | None = None
+    #: Extra CLI flags after the harness's own (``--strict-mcp-config``...).
+    cli_args: tuple[str, ...] = ()
+    #: ``(path, "ro"|"rw"|"ls")`` Landlock roots. Empty leaves the session
+    #: unrestricted; otherwise everything outside the roots is unreachable.
+    restrict: tuple[tuple[str, str], ...] = ()
+    transcript_path: Path | None = None  # default: in ``workdir``
 
 
 @dataclass
@@ -153,6 +178,9 @@ class AgentSessionResult:
     transcript_path: Path | None = None
     wall_clock_s: float = 0.0
     usage: dict[str, int] | None = None
+    #: The model the CLI's ``init`` event reported for the session, or
+    #: ``None`` when it reported none (an older CLI, a stub).
+    model: str | None = None
 
 
 #: An interactive-session invoker. The swappable extension point tests stub
@@ -162,7 +190,11 @@ InteractiveAgentInvoker = Callable[[AgentSessionRequest], AgentSessionResult]
 
 
 def _write_sandbox_klt_shim(
-    workdir: Path, repo_root: Path, *, policy_path: Path | None = None
+    workdir: Path,
+    repo_root: Path,
+    *,
+    policy_path: Path | None = None,
+    module_dir: Path | None = None,
 ) -> Path:
     """Put a ``klt`` on the session's ``PATH`` that is guaranteed to be *this
     checkout's*.
@@ -177,7 +209,7 @@ def _write_sandbox_klt_shim(
 
     With ``policy_path`` (layout-flow benchmark, issue #3026) the shim is the
     arm's tool-surface wall instead: every call goes through
-    ``design_agent_benchmark_layout_exec.shim_main``, which reads the policy
+    ``design_agent_benchmark_layout_shim.shim_main``, which reads the policy
     from that path (kept *outside* the sandbox), refuses verbs the arm may not
     use with exit 126, and records each call to the run's tool log.
     """
@@ -187,9 +219,10 @@ def _write_sandbox_klt_shim(
     if policy_path is None:
         body = "from klayout_tools.cli import main\nraise SystemExit(main())\n"
     else:
+        modules = module_dir or Path(__file__).resolve().parent
         body = (
-            f"sys.path.insert(0, {str(Path(__file__).resolve().parent)!r})\n"
-            "from design_agent_benchmark_layout_exec import shim_main\n"
+            f"sys.path.insert(0, {str(modules)!r})\n"
+            "from design_agent_benchmark_layout_shim import shim_main\n"
             "raise SystemExit(shim_main(sys.argv[1:], "
             f"{str(policy_path.resolve())!r}))\n"
         )
@@ -417,59 +450,20 @@ Block spec (S3 output, your S4 input):
 """
 
 
-def _iter_stream_events(line: str) -> dict[str, Any] | None:
-    try:
-        event = json.loads(line)
-    except json.JSONDecodeError:
-        return None
-    return event if isinstance(event, dict) else None
-
-
 def _default_invoke_interactive_agent(
     request: AgentSessionRequest,
 ) -> AgentSessionResult:
     """Drive one bounded, multi-turn, tool-using headless session.
 
-    Shells out to the `claude` CLI in streaming print mode (``-p ...
-    --output-format stream-json --verbose``) with the session's cwd set to
-    the attempt's sandbox and that sandbox's ``bin/`` first on ``PATH``, so
-    `klt kb`/`klt sim` resolve to this checkout. Same headless-invocation
-    convention (and the same :data:`AGENT_CLI_ENV` override) the single-turn
-    :func:`_default_invoke_agent` uses -- tests point it at a stub emitting
-    the same stream-json event shape.
-
-    Streaming (rather than `--output-format json`) is what makes the session
-    *bounded*: every event is appended to ``agent-transcript.jsonl`` as it
-    arrives, tool calls are counted as they happen, and the child is killed
-    the moment either the tool-call budget or the wall-clock deadline is
-    hit. Both cases raise :class:`AgentInvocationError`, which
-    :func:`run_attempt` records as a failed attempt rather than letting it
-    abort the sweep.
+    Every CLI event is appended to ``agent-transcript.jsonl`` as it arrives,
+    and tool calls are counted as they happen. If the session exceeds the
+    tool-call budget or reaches its wall-clock deadline, kill the child and
+    raise :class:`AgentInvocationError` so :func:`run_attempt` can record
+    the failed attempt and continue the sweep.
     """
-    from design_agent_benchmark import (
-        AGENT_CLI_ENV,
-        AgentInvocationError,
-        _normalize_token_usage,
-    )
+    from design_agent_benchmark import AgentInvocationError, _normalize_token_usage
 
-    cli = os.environ.get(AGENT_CLI_ENV, "claude")
-    cmd = [
-        cli,
-        "-p",
-        request.prompt,
-        "--output-format",
-        "stream-json",
-        "--verbose",
-        "--permission-mode",
-        INTERACTIVE_PERMISSION_MODE,
-        "--allowedTools",
-        *request.allowed_tools,
-    ]
-    env = dict(os.environ)
-    env["PATH"] = os.pathsep.join(
-        [str((request.workdir / "bin").resolve()), env.get("PATH", "")]
-    )
-    transcript_path = request.workdir / TRANSCRIPT_FILENAME
+    transcript_path = request.transcript_path or request.workdir / TRANSCRIPT_FILENAME
     stderr_path = request.workdir / SESSION_STDERR_FILENAME
 
     start = time.monotonic()
@@ -478,6 +472,7 @@ def _default_invoke_interactive_agent(
     turns = 0
     result_text: str | None = None
     token_usage: dict[str, int] | None = None
+    observed_model: str | None = None
     assistant_text: list[str] = []
     budget_exceeded = False
     session_error: str | None = None
@@ -488,22 +483,7 @@ def _default_invoke_interactive_agent(
         raise AgentInvocationError(f"cannot write session log: {exc}") from exc
 
     try:
-        try:
-            proc = subprocess.Popen(  # -- caller-controlled agent CLI
-                cmd,
-                cwd=str(request.workdir),
-                env=env,
-                stdout=subprocess.PIPE,
-                stderr=stderr_file,
-                text=True,
-                bufsize=1,
-            )
-        except FileNotFoundError as exc:
-            raise AgentInvocationError(
-                f"agent CLI {cli!r} not found on PATH -- install it, or point "
-                f"{AGENT_CLI_ENV} at a stub for testing"
-            ) from exc
-
+        proc = _start_interactive_agent(request, stderr_file)
         watchdog = threading.Timer(request.timeout_s, lambda: _kill(proc, timed_out))
         watchdog.start()
         try:
@@ -515,6 +495,12 @@ def _default_invoke_interactive_agent(
                     event = _iter_stream_events(line)
                     if event is None:
                         continue
+                    if event.get("type") == "system" and isinstance(
+                        event.get("model"), str
+                    ):
+                        # The CLI's own account of the model this session runs
+                        # on: recorded beside the requested one (#10783).
+                        observed_model = event["model"]
                     if event.get("type") == "assistant":
                         turns += 1
                         content = (event.get("message") or {}).get("content") or []
@@ -594,6 +580,7 @@ def _default_invoke_interactive_agent(
         transcript_path=transcript_path,
         wall_clock_s=wall_clock_s,
         usage=token_usage,
+        model=observed_model,
     )
 
 
