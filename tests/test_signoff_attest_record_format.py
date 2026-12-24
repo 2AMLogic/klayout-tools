@@ -331,7 +331,36 @@ def test_missing_extra_or_noncanonical_lines_fail_check(item1, capsys, damage):
 
     assert code == 3
     assert result["status"] == "drifted"
-    assert result["drift"][0]["field"].startswith("records.")
+    (entry,) = result["drift"]
+    if damage == "missing":
+        assert entry["field"] == "records.netlist/ota.spice"
+        assert entry["committed"] is None
+        assert entry["check"] == {
+            "role": "derived",
+            "check": "present",
+            "path": "netlist/ota.spice",
+        }
+    elif damage == "extra":
+        assert entry == {
+            "field": "records.zz/extra.txt",
+            "committed": {"path": "zz/extra.txt", "role": "source", "sha256": "0" * 64},
+            "fresh": None,
+        }
+    else:
+        assert entry["field"] == f"records.{RECORDS.format(item=1)}"
+        assert entry["committed"] == "non-canonical bytes"
+
+
+def test_line_endings_alone_are_not_drift(item1, capsys):
+    """The records are parsed, never byte-compared across line endings: a CRLF
+    checkout of the same file is the same evidence."""
+    repo, inventory, envelope = item1
+    records = _records_path(repo, 1)
+    records.write_bytes(records.read_bytes().replace(b"\n", b"\r\n"))
+
+    code, result = _check(1, inventory, envelope, capsys)
+
+    assert (code, result["status"]) == (0, "match")
 
 
 @pytest.mark.parametrize("text", [None, "", "not json\n", '{"path": "x"}\n'])
@@ -381,38 +410,6 @@ def test_a_renamed_covered_file_fails_until_the_inventory_follows(item1, capsys)
         inventory
     )
     assert _check(1, inventory, envelope, capsys)[:1] == (0,)
-
-
-@pytest.mark.parametrize(
-    "damage", ["unknown-format", "no-records-file"], ids=["unknown-format", "unbound"]
-)
-def test_a_record_format_envelope_this_build_cannot_read_is_refused(
-    item1, capsys, damage
-):
-    repo, inventory, envelope = item1
-    doc = _committed(envelope)
-    if damage == "unknown-format":
-        doc["attestation"]["record_format"] = 99
-    else:
-        del doc["provenance"]["input"]["records"]
-    envelope.write_text(json.dumps(doc))
-
-    code = main(
-        [
-            "signoff",
-            "--format",
-            "json",
-            "--attest",
-            "1",
-            "--inventory",
-            inventory,
-            "--check",
-            str(envelope),
-        ]
-    )
-
-    assert code == 1
-    assert "record" in json.loads(capsys.readouterr().err)["error"]["message"]
 
 
 # --- no pin is dropped or weakened ------------------------------------------ #

@@ -59,8 +59,7 @@ _LINE_FIELDS = ("sha256", "role", "attest", "select")
 _ATTEST_MODES = ("presence", "yaml")
 _HEX = re.compile(r"[0-9a-f]{64}")
 _COUNTS = re.compile(r": \d+/\d+ attestation checks")
-#: The identity keys a judgment check is keyed by, in the order a ``drift[]``
-#: entry's ``check`` object names them.
+#: The identity keys a judgment check is keyed by, after its kind and role.
 _ID_KEYS = (
     "path",
     "target",
@@ -99,8 +98,8 @@ def requested_path(
     records: str | None, root: str, inventory_path: str, inventory_rel: str
 ) -> str | None:
     """The repository-relative path of a requested ``--records`` file
-    (``None`` without the flag); :class:`AttestationError` for one outside
-    the repository, a symlink, or the inventory itself."""
+    (``None`` without the flag); :class:`AttestationError` for a symlink, a
+    path outside the repository, or the inventory itself."""
     if records is None:
         return None
     try:
@@ -424,6 +423,25 @@ def _line_drift(field: str, before: Any, after: Any, identity: Any) -> dict[str,
     return entry
 
 
+def _line_diffs(
+    label: str,
+    before: Mapping[str, Any] | None,
+    after: Mapping[str, Any] | None,
+    identity: Any,
+) -> list[dict[str, Any]]:
+    """Drift entries for one member: a line only one side has is one entry
+    naming the member; a line both have is one entry per field that differs."""
+    if before is None or after is None:
+        return [_line_drift(f"records.{label}", before, after, identity)]
+    return [
+        _line_drift(
+            f"records.{label}.{field}", before.get(field), after.get(field), identity
+        )
+        for field in _LINE_FIELDS
+        if before.get(field) != after.get(field)
+    ]
+
+
 def diff_records(
     committed_text: str | None, fresh: Mapping[str, Any], records_rel: str
 ) -> list[dict[str, Any]]:
@@ -452,17 +470,12 @@ def diff_records(
         source = after if after is not None else before
         if source is None:  # pragma: no cover - every compared member is on a side
             continue
-        label = member_label(source["path"])
-        for field in _LINE_FIELDS:
-            was = before.get(field) if before else None
-            now = after.get(field) if after else None
-            if was != now:
-                drift.append(
-                    _line_drift(
-                        f"records.{label}.{field}", was, now, identities.get(key)
-                    )
-                )
-    if not drift and committed_text != render_records(committed):
+        drift.extend(
+            _line_diffs(
+                member_label(source["path"]), before, after, identities.get(key)
+            )
+        )
+    if not drift and committed_text.replace("\r\n", "\n") != render_records(committed):
         drift.append(_file_drift(records_rel, "non-canonical bytes"))
     return drift
 

@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from klayout_tools.cli import main
 from signoff_attest_candidate_helpers import (
     _check,
@@ -21,6 +23,7 @@ from test_signoff_attest_record_format import (
     RECORDS,
     _attest,
     _committed,
+    _item1_inventory,
     _records_path,
 )
 
@@ -209,4 +212,77 @@ def test_text_output_names_the_records_file(tmp_path, capsys):
     assert (
         f"manifest entry: {{file: {output}, content_hash: {_hash_of(inventory)}}}"
         in out
+    )
+
+
+def test_a_records_file_that_cannot_be_written_is_named_in_the_error(tmp_path, capsys):
+    repo = _attest_repo(tmp_path)
+    inventory = _write_inventory(repo, 10)
+    output = repo / "evidence" / "item10.json"
+
+    code = main(
+        [
+            "signoff",
+            "--format",
+            "json",
+            "--attest",
+            "10",
+            "--inventory",
+            inventory,
+            "--records",
+            str(repo / "attest"),
+            "-o",
+            str(output),
+        ]
+    )
+
+    assert code == 1
+    assert _message(capsys).startswith(f"could not write '{repo / 'attest'}'")
+    assert not output.exists()
+
+
+@pytest.mark.parametrize(
+    "damage", ["unknown-format", "no-records-file"], ids=["unknown-format", "unbound"]
+)
+def test_a_record_format_envelope_this_build_cannot_read_is_refused(
+    tmp_path, capsys, damage
+):
+    repo = _attest_repo(tmp_path)
+    inventory = _write_inventory(repo, 1, _item1_inventory())
+    code, envelope = _attest(repo, 1, inventory, capsys)
+    assert code == 0
+    doc = _committed(envelope)
+    if damage == "unknown-format":
+        doc["attestation"]["record_format"] = 99
+    else:
+        del doc["provenance"]["input"]["records"]
+    envelope.write_text(json.dumps(doc))
+
+    code = main(
+        [
+            "signoff",
+            "--format",
+            "json",
+            "--attest",
+            "1",
+            "--inventory",
+            inventory,
+            "--check",
+            str(envelope),
+        ]
+    )
+
+    assert code == 1
+    assert (
+        _message(capsys)
+        == {
+            "unknown-format": (
+                f"committed envelope '{envelope}' declares record_format 99; this "
+                "build reads 2 -- upgrade klt or check the path"
+            ),
+            "no-records-file": (
+                f"committed envelope '{envelope}' names no records file "
+                "(provenance.input.records) -- check the path"
+            ),
+        }[damage]
     )
