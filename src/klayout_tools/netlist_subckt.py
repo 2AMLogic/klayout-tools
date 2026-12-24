@@ -8,20 +8,28 @@ the file holds the other cells too. ``--subckt NAME`` narrows the check to
 the one definition the regenerated schematic stands for, and this module is
 the part that finds it, on both sides, by the same rules.
 
-The scan is lexical, not a SPICE parser, and the three rules it does keep are
-each load-bearing for the verdict:
+The scan is lexical, not a SPICE parser. Which lines and tokens it reads
+follows what ngspice does with them, because a definition ngspice reads and
+the scan misses can turn into a ``match`` for a cell the simulator does not
+use. Each rule is load-bearing for the verdict:
 
 * **whole tokens, case-insensitively.** ``.SUBCKT CELL`` is what
   ``--subckt cell`` selects; ``.subckt cellx`` is not, and neither is the
   ``**.subckt`` comment xschem writes above the card.
-* ``+`` **continuation lines belong to the card they continue**, under the
-  same rule the ``--check`` comparison folds them by
-  (:func:`klayout_tools.netlist_paths.fold_continuations`), so a ``+ .ends``
-  continuation closes nothing and the two steps never disagree about where a
-  card starts.
+* **comments are dropped first.** A whole line opening with ``*``, ``;``,
+  ``$``, ``#`` or ``//``; inline, everything from ``;``, ``//`` or a ``$``
+  that begins a token. A ``$`` *inside* a token is part of the name
+  (``cell$1``).
+* ``+`` **continuation lines belong to the card above them**, across comment
+  and blank lines, and a token glued to the ``+`` is read. A ``+ .ends``
+  continuation closes nothing.
+* ``.macro`` ... ``.eom`` **defines a subcircuit too**, so it is a definition
+  of its name like ``.subckt`` ... ``.ends``.
 * **nesting is followed.** A definition nested inside another is scoped to
   its parent, so it is part of the parent's body: never what a deck-level
   name selects, and never a second definition that makes a name ambiguous.
+
+``.include`` and ``.lib`` files are not followed.
 
 Whatever leaves no single closed definition to compare -- absent, duplicate,
 unterminated, or hiding behind an unclosed ``.control`` block -- is reported
@@ -31,9 +39,21 @@ that cannot be located on both sides cannot be shown to match.
 
 from __future__ import annotations
 
+import codecs
+import re
 from typing import Any, NamedTuple
 
 from .netlist_inputs import split_inputs_record
+
+#: How a whole-line comment starts, after indentation.
+_COMMENT_LINE_STARTS = (b"*", b";", b"$", b"#", b"//")
+
+#: Where an inline comment starts: ``;`` or ``//`` anywhere, or a ``$`` that
+#: begins a token. The package's shared rule
+#: (:func:`klayout_tools._spice_text.strip_spice_inline_comment`) keeps a
+#: ``$VAR`` path for ``.include``; this scan reads only directives and names,
+#: so ngspice's own default reading applies.
+_INLINE_COMMENT = re.compile(rb";|//|(?<![^\s,])\$")
 
 #: ``drift.selection.scope``: a ``--subckt`` check compares only the named
 #: ``.subckt`` definition, never the whole deck.
@@ -57,28 +77,42 @@ Selected = tuple[int, int] | str
 
 
 class _Definition(NamedTuple):
-    """A top-level ``.subckt`` definition as :func:`_top_level_subckts` reads
-    it: ``(name, first line index, last line index or None when never closed,
-    whether an unclosed ``.control`` block is why)``."""
+    """A top-level definition as :func:`_top_level_subckts` reads it:
+    ``(name, first line index, last line index or None when never closed,
+    whether an unclosed ``.control`` block is why, the directive that closes
+    it)``."""
 
     name: bytes | None
     start: int
     end: int | None
     control_open: bool
+    closer: bytes
 
 
-def _logical_cards(lines: list[bytes]) -> list[tuple[int, int, list[bytes] | None]]:
+def _card_tokens(raw: bytes) -> list[bytes]:
+    """The tokens SPICE reads on one physical line, inline comment dropped;
+    ``[]`` for a blank line or a whole-line comment."""
+    line = raw.removeprefix(codecs.BOM_UTF8).lstrip()
+    if line.startswith(_COMMENT_LINE_STARTS):
+        return []
+    return _INLINE_COMMENT.split(line, maxsplit=1)[0].split()
+
+
+def _logical_cards(lines: list[bytes]) -> list[tuple[int, int, list[bytes]]]:
     """``(first line, last line, tokens)`` of each card of ``lines``.
 
-    Comment and blank lines are kept with ``tokens`` of ``None`` and ``[]``
-    respectively, which no directive matches.
+    Blank and comment lines are no card and end none: a ``+`` line below them
+    still continues the card above.
     """
-    cards: list[tuple[int, int, list[bytes] | None]] = []
+    cards: list[tuple[int, int, list[bytes]]] = []
     for index, raw in enumerate(lines):
-        tokens = None if raw.lstrip().startswith(b"*") else raw.split()
-        previous = cards[-1][2] if cards else None
-        if tokens and tokens[0].startswith(b"+") and previous:
-            cards[-1] = (cards[-1][0], index, previous + tokens[1:])
+        tokens = _card_tokens(raw)
+        if not tokens:
+            continue
+        if cards and tokens[0].startswith(b"+"):
+            first, _, head = cards[-1]
+            glued = [tokens[0][1:]] if len(tokens[0]) > 1 else []
+            cards[-1] = (first, index, head + glued + tokens[1:])
         else:
             cards.append((index, index, tokens))
     return cards
@@ -98,8 +132,6 @@ def _outside_control_blocks(
     kept: list[tuple[int, int, list[bytes]]] = []
     in_control = False
     for first, last, tokens in _logical_cards(lines):
-        if not tokens:
-            continue
         keyword = tokens[0].lower()
         if in_control:
             in_control = keyword != b".endc"
@@ -109,22 +141,33 @@ def _outside_control_blocks(
     return kept, in_control
 
 
-def _top_level_subckts(lines: list[bytes]) -> list[_Definition]:
-    """The top-level ``.subckt`` definitions of ``lines``, in file order.
+def _closer_of(keyword: bytes) -> bytes | None:
+    """The directive that ends the definition ``keyword`` opens, or ``None``
+    when it opens none. ngspice reads ``.macro`` by prefix."""
+    if keyword == b".subckt":
+        return b".ends"
+    return b".eom" if keyword.startswith(b".macro") else None
 
-    A definition no ``.ends`` closed before the end of the text is reported
-    with ``end=None``. A stray ``.ends`` outside every definition is ignored
-    rather than counted against a later one.
+
+def _top_level_subckts(lines: list[bytes]) -> list[_Definition]:
+    """The top-level ``.subckt`` and ``.macro`` definitions of ``lines``, in
+    file order.
+
+    A definition nothing closed before the end of the text is reported with
+    ``end=None``. Only its own kind of directive closes it, matched by prefix
+    as ngspice does (``.endsx`` closes a ``.subckt``). A stray closer outside
+    every definition is ignored rather than counted against a later one.
     """
     cards, control_open = _outside_control_blocks(lines)
     found: list[_Definition] = []
     stack: list[_Definition] = []
     for first, last, tokens in cards:
         keyword = tokens[0].lower()
-        if keyword == b".subckt":
+        closer = _closer_of(keyword)
+        if closer is not None:
             name = tokens[1].lower() if len(tokens) > 1 else None
-            stack.append(_Definition(name, first, None, False))
-        elif keyword == b".ends" and stack:
+            stack.append(_Definition(name, first, None, False, closer))
+        elif stack and keyword.startswith(stack[-1].closer):
             definition = stack.pop()
             if not stack:
                 found.append(definition._replace(end=last))
@@ -134,7 +177,8 @@ def _top_level_subckts(lines: list[bytes]) -> list[_Definition]:
 
 
 def _named_definitions(data: bytes, name: str) -> list[_Definition]:
-    """The top-level ``.subckt name`` definitions of ``data``.
+    """The top-level ``.subckt name`` / ``.macro name`` definitions of
+    ``data``.
 
     The name is matched as a whole token, case-insensitively, the way SPICE
     reads both the directive and the name.
@@ -199,8 +243,7 @@ def _preceding_record(
     lines = data.split(b"\n")
     prelude: list[bytes] = []
     for line in reversed(lines[: definitions[0].start]):
-        stripped = line.strip()
-        if stripped and not stripped.startswith(b"*"):
+        if _card_tokens(line):
             break
         prelude.append(line)
     return split_inputs_record(b"\n".join(prelude) + b"\n")[1]
@@ -223,9 +266,10 @@ def _selection_reason(
             f"{where} defines {quoted} more than once at the top level "
             f"(lines {starts}), so there is no single definition to compare"
         )
+    closer = definitions[0].closer.decode() if definitions else ".ends"
     if problem == "malformed":
         return (
             f"a '.control' block inside {where}'s {quoted} definition is "
-            "never closed, so its .ends cannot be found"
+            f"never closed, so its {closer} cannot be found"
         )
-    return f"{where}'s {quoted} definition has no matching .ends"
+    return f"{where}'s {quoted} definition has no matching {closer}"

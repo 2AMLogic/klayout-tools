@@ -537,10 +537,22 @@ normalization above (checkout paths, `+` layout, `--ignore-comments`, the
 
 **What is selected.** The name is matched as whole SPICE tokens,
 case-insensitively (`.SUBCKT CELL` is `--subckt cell`; `.subckt cellx` is
-not), `+` continuation lines belong to the card they continue, and nesting is
-followed: a definition nested inside another belongs to its parent's body and
-is never selected on its own. `drift.selection` in JSON, and the text
-`selection:` line, say exactly what was compared:
+not). Cards are read as ngspice reads them, so a second definition it would
+use is counted:
+
+- comments are dropped first: a line opening with `*`, `;`, `$`, `#` or `//`,
+  and the rest of a card from `;`, `//` or a `$` that begins a token. A `$`
+  inside a token is part of the name (`cell$1`);
+- `+` continuation lines belong to the card above them, across comment and
+  blank lines;
+- `.macro` … `.eom` is a definition of its name, like `.subckt` … `.ends`;
+- nesting is followed: a definition nested inside another belongs to its
+  parent's body and is never selected on its own.
+
+`.include` and `.lib` files are not followed, so a definition of the same name
+in one of them is not seen. A name that is not valid UTF-8 is refused (exit
+`1`) before xschem runs. `drift.selection` in JSON, and the text `selection:`
+line, say exactly what was compared:
 
 | Field | Type | Description |
 | --- | --- | --- |
@@ -548,7 +560,7 @@ is never selected on its own. `drift.selection` in JSON, and the text
 | `scope` | `"subckt"` | Constant: one definition was compared, never the file. |
 | `committed` | object | `{"lines": [first, last], "problem": null}` — the definition's 1-based inclusive line span in the committed `-o` file; `lines` is `null` when `problem` is set. |
 | `regenerated` | object | The same for the regenerated block export, which is not retained. |
-| `…​.problem` | string \| null | `null`, or why that side yielded no single closed definition: `missing_file`, `not_found`, `duplicate`, `unterminated` (no `.ends` closes it), `malformed` (an unclosed `.control` block inside it hides its `.ends`). |
+| `…​.problem` | string \| null | `null`, or why that side yielded no single closed definition: `missing_file`, `not_found`, `duplicate`, `unterminated` (no `.ends` closes it; `.eom` for a `.macro`), `malformed` (an unclosed `.control` block inside it hides its closing card). |
 
 **Nothing else in the deck is compared.** Other blocks, deck-level cards
 (`.include`, `.param`, `.global`, a device outside every block) and every

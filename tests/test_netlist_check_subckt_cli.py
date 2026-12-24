@@ -123,3 +123,41 @@ def test_subckt_is_rejected_on_the_batch_backend(
     assert code == 1
     assert "--subckt" in capsys.readouterr().err
     assert not argv_log.exists()
+
+
+def test_text_output_escapes_the_name(tmp_path, argv_log, monkeypatch, capsys):
+    """A name with a newline and an ANSI sequence stays on the lines that
+    quote it; JSON keeps it as given."""
+    name = "x\nstatus: match\x1b[31m"
+    flags = ("--block", "--check", "--subckt", name)
+    code, _ = _cli(tmp_path, monkeypatch, committed=_deck(), flags=flags)
+    out = capsys.readouterr().out
+
+    assert code == 3
+    assert "\x1b" not in out
+    assert "status: match\x1b[31m" not in out.splitlines()
+    assert [line for line in out.splitlines() if line.startswith("status:")] == [
+        "status: drifted"
+    ]
+    shown = "x\\nstatus: match\\x1b[31m"
+    for prefix in ("compared: ", "selection: ", "drift: "):
+        (line,) = [ln for ln in out.splitlines() if ln.startswith(prefix)]
+        assert shown in line
+
+    code, _ = _cli(
+        tmp_path, monkeypatch, committed=_deck(), flags=(*flags, "--format", "json")
+    )
+    assert code == 3
+    assert json.loads(capsys.readouterr().out)["drift"]["selection"]["subckt"] == name
+
+
+def test_a_name_that_is_not_utf8_is_an_error_envelope(
+    tmp_path, argv_log, monkeypatch, capsys
+):
+    flags = ("--block", "--check", "--subckt", "c\udcff", "--format", "json")
+    code, _ = _cli(tmp_path, monkeypatch, committed=_deck(), flags=flags)
+
+    assert code == 1
+    envelope = json.loads(capsys.readouterr().err)
+    assert envelope["error"]["message"] == "--subckt name is not valid UTF-8"
+    assert not argv_log.exists()

@@ -4,8 +4,9 @@
   reported `drifted` against any one of its schematics, and a project had to
   write its own splitter. With `--block --check`, `--subckt NAME` now compares
   only the top-level `.subckt NAME` definition of the `--output` deck against
-  the regenerated block (whole tokens, case-insensitive, continuation lines and
-  nesting followed), through the same path, layout, comment and port-order
+  the regenerated block (whole tokens, case-insensitive; comments, continuation
+  lines, `.macro` … `.eom` and nesting read as ngspice reads them, so a second
+  definition is counted), through the same path, layout, comment and port-order
   normalization as the whole-file check. The verdict keeps `match` (exit `0`) /
   `drifted` (exit `3`); a missing, duplicate, unterminated or `.control`-hidden
   definition on either side cannot match and is reported as `drifted` naming the

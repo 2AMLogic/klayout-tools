@@ -33,6 +33,7 @@ from .. import _warn as _warn_deferral
 from ..netlist import NetlistError, run_netlist
 from ..netlist_batch import resolve_backend, run_netlist_batch
 from ..netlist_pdk import PDK_VARIANT_UNESTABLISHED_CODE
+from ._stdout_encoding import escaped, escaped_within
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success
 
 EXIT_OK = 0
@@ -218,7 +219,7 @@ def _print_check_hashes(report: dict) -> None:
         print(f"committed: {drift['committed_content_hash'] or '-'} (the -o file)")
         selection = drift.get("selection")
         scope = (
-            f" .subckt {selection['subckt']} definition"
+            f" .subckt {escaped(selection['subckt'])} definition"
             if selection is not None
             else ""
         )
@@ -232,7 +233,7 @@ def _print_selection(report: dict) -> None:
     if selection is None:
         return
     print(
-        f"selection: .subckt {selection['subckt']} only -- committed "
+        f"selection: .subckt {escaped(selection['subckt'])} only -- committed "
         f"{_selected_lines(selection['committed'], 'the -o file')}, regenerated "
         f"{_selected_lines(selection['regenerated'], 'the regenerated export')}; "
         "other blocks, deck-level cards and comments are not compared"
@@ -294,7 +295,9 @@ def _print_text(report: dict) -> None:
         return
 
     if drift["reason"] is not None:
-        print(f"drift: {drift['reason']}")
+        # Under --subckt the reason quotes the caller's name.
+        name = drift.get("selection", {}).get("subckt", "")
+        print(f"drift: {escaped_within(drift['reason'], (name,))}")
     _print_port_order_drift(drift)
     for line in drift["diff"]:
         print(f"  {line}")

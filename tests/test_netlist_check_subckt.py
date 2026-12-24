@@ -415,3 +415,31 @@ def test_real_xschem_exports_concatenated_into_a_deck(tmp_path):
         "changed": [],
     }
     assert deck.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        ".subckt cell; old\n+ vdda vssa\nR1 vdda vssa 9k\n.ends\n",
+        ".macro cell vdda vssa\nR1 vdda vssa 9k\n.eom\n",
+    ],
+    ids=["commented-name", "macro"],
+)
+@pytest.mark.parametrize("order", ["other-first", "other-last"])
+def test_a_hidden_second_definition_cannot_match(
+    tmp_path, argv_log, monkeypatch, other, order
+):
+    """The simulator may use the other one, so agreeing with the plain
+    ``.subckt`` says nothing."""
+    cell = other + _CELL if order == "other-first" else _CELL + other
+    report, _ = _check(tmp_path, monkeypatch, committed=_deck(cell=cell))
+
+    assert report["status"] == "drifted"
+    assert _side(report, "committed")["problem"] == "duplicate"
+
+
+def test_library_refuses_a_name_that_is_not_utf8(tmp_path, argv_log, monkeypatch):
+    """The shape ``argv`` gives a raw ``0xff`` byte; refused before xschem."""
+    with pytest.raises(NetlistError, match="--subckt name is not valid UTF-8"):
+        _check(tmp_path, monkeypatch, committed=_deck(), subckt="c\udcff")
+    assert not argv_log.exists()
