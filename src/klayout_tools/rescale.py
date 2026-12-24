@@ -31,6 +31,11 @@ flattening, no renaming, every cell of the stream including those under a
 second top cell. What the copy can carry is what KLayout's reader held, as
 for every ``klt``-written stream.
 
+The copy is one GDSII or OASIS file. An output name that selects KLayout's
+Magic writer is refused (issue #10742): a Magic layout is one file per cell
+and stores no database unit, so it cannot be staged as one file or carry the
+target.
+
 Headless invariant: uses only the pip ``klayout`` package's batch database
 API (``klayout.db``) -- no GUI, no Qt, and no dependency on the standalone
 ``klayout`` application binary.
@@ -42,7 +47,7 @@ import os
 from tempfile import TemporaryDirectory
 from typing import Any
 
-from ._c_stdout import output_dbu_problem
+from ._c_stdout import output_dbu_problem, stream_format
 from ._jsonnum import is_finite_number
 from ._layout import load_layout, write_layout
 from .gen_compose_dbu import DbuReconcileError, rescale_stream
@@ -51,11 +56,19 @@ from .gen_compose_dbu import DbuReconcileError, rescale_stream
 class RescaleError(Exception):
     """Raised when no rescaled stream can be written: an unreadable input, a
     ``target_dbu`` that is not a positive finite number or that the output's
-    stream format cannot carry, an output path that
-    is the input, a target unit the stream's own does not divide a whole
-    number of times (a finer one included), a stored value the factor does
-    not divide, or a write failure. The CLI turns this into a clean stderr
-    message + exit code 1, never a traceback."""
+    stream format cannot carry, an output name that selects Magic output, an
+    output path that is the input, a target unit the stream's own does not
+    divide a whole number of times (a finer one included), a stored value the
+    factor does not divide, or a write failure. The CLI turns this into a
+    clean stderr message + exit code 1, never a traceback."""
+
+
+def _selects_magic_writer(output_name: str) -> bool:
+    """Whether KLayout writes ``output_name`` with its Magic writer, by the
+    same name-to-format selection the shared writer applies."""
+    import klayout.db as kdb  # lazy, as in _layout.load_layout()
+
+    return stream_format(output_name, kdb.SaveLayoutOptions()) == "MAG"
 
 
 def run_rescale(
@@ -79,7 +92,10 @@ def run_rescale(
     KLayout writes an OASIS unit above one metre as a stream it cannot read
     back, and a GDS2 unit below the ``UNITS`` record's range as zero, so one
     the format cannot carry is refused before the input is read (issue
-    #10381).
+    #10381). An ``output_path`` whose name selects KLayout's Magic writer is
+    refused at the same point (issue #10742): the write is staged as the one
+    file that name gives, a Magic layout is one file per cell, and none of
+    them stores the database unit.
 
     Returns a dict matching the schema ``docs/cli/rescale.md`` documents::
 
@@ -97,9 +113,9 @@ def run_rescale(
     preserves and rescales.
 
     Raises :class:`RescaleError` for a missing/unreadable input layout, a bad
-    ``target_dbu``, an ``output_path`` that is ``layout_path``, a lossy
-    request, or a write failure. The output path is updated atomically after
-    a successful write.
+    ``target_dbu``, an ``output_path`` that selects Magic output or that is
+    ``layout_path``, a lossy request, or a write failure. The output path is
+    updated atomically after a successful write.
     """
     if not is_finite_number(target_dbu) or target_dbu <= 0:
         raise RescaleError(
@@ -108,6 +124,13 @@ def run_rescale(
         )
     # The requested name selects both the stream format and compression.
     output_name = os.path.basename(output_path)
+    if _selects_magic_writer(output_name):
+        raise RescaleError(
+            f"Magic output is not supported: '{output_path}' selects KLayout's "
+            "Magic writer, and a Magic file does not store the database unit, "
+            "so the request is refused and no output is written -- name a "
+            "GDSII (.gds) or OASIS (.oas) output instead"
+        )
     problem = output_dbu_problem(output_name, target_dbu)
     if problem:
         raise RescaleError(

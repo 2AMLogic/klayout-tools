@@ -1,0 +1,1 @@
+- `klt sim` dry runs and batch-set preflight check the same deck slices as submission. Setting `batch.job_ceiling_check` to `"split"` automatically divides an over-ceiling deck list into balanced jobs (#10375).

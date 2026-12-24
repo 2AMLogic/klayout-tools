@@ -18,7 +18,8 @@ from .pex_errors import PexError
 
 # Only keys `klt sim` actually emits in its `environment` (see sim.py's
 # `run_sim`): which engine/build ran, and -- for an off-host backend that
-# fills it -- the `remote` block carrying the job identity.
+# fills it -- the `remote` block carrying the job identity, plus the model
+# files the client staged for that job (issue #10713).
 SIDE_ENVIRONMENT_KEYS = (
     "engine",
     "engine_version",
@@ -26,6 +27,7 @@ SIDE_ENVIRONMENT_KEYS = (
     "engine_host",
     "client_ngspice_binary",
     "remote",
+    "staged_model_inputs",
 )
 
 
