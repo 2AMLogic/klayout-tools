@@ -23,6 +23,7 @@ import math
 from typing import Any
 
 from ._sta_request_diag import extract_block as _extract_block
+from .post_route_sta_register_nets import REGISTER_NET_FIELDS
 
 #: Issue #2740: brackets the per-path-group worst setup/hold path records
 #: (:func:`_worst_path_lines`), one
@@ -91,6 +92,7 @@ def _empty_path_record(status: str, reason: str | None) -> dict[str, Any]:
         "engine_check_role": None,
         "startpoint": None,
         "endpoint": None,
+        **REGISTER_NET_FIELDS,
         "slack_ns": None,
         "consistent_with_aggregate": None,
         "reason": reason,
@@ -232,6 +234,7 @@ def _worst_path_record(
         "engine_check_role": role,
         "startpoint": worst["startpoint"],
         "endpoint": worst["endpoint"],
+        **REGISTER_NET_FIELDS,
         "slack_ns": round(worst["slack_ns"], 5),
         "consistent_with_aggregate": None,
         "reason": None,
@@ -278,6 +281,7 @@ def _path_group_entry(row: dict[str, Any]) -> dict[str, Any]:
         "engine_check_role": role,
         "startpoint": row["startpoint"],
         "endpoint": row["endpoint"],
+        **REGISTER_NET_FIELDS,
         "slack_ns": round(row["slack_ns"], 5),
     }
 

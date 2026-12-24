@@ -52,6 +52,7 @@ __all__ = [
     "find_checkout_root",
     "find_repo_root",
     "checkout_roots",
+    "excluded_relative_path",
     "input_envelope",
     "output_root",
     "plain_root",
@@ -365,6 +366,28 @@ def prime_exclusions(
     :func:`repo_relative_path` over an include closure."""
     if isinstance(repo_root, CheckoutRoot):
         repo_root.prime(paths)
+
+
+def excluded_relative_path(
+    path: str | os.PathLike[str] | None, repo_root: Any
+) -> str | None:
+    """The POSIX path of ``path`` below ``repo_root`` when that is a
+    :class:`CheckoutRoot` whose repository excludes it -- exactly the case
+    :func:`repo_relative_path` reports ``external`` for *because* git ignores
+    the path -- else ``None`` (issue #10246).
+
+    :func:`repo_relative_path` never emits this path: the shared ``{path,
+    scope}`` contract keeps an excluded path out of committed evidence
+    (issues #9454, #9460). It exists for the one field a caller may ask to
+    name such a file in, ``klt sim``'s ``environment.netlist_closure[]``
+    (:mod:`klayout_tools.sim_closure_paths`), which records it under its own
+    scope, never ``"repo"``. A path outside the root, the root itself, a
+    tracked or merely un-ignored path and anything git cannot answer for are
+    all ``None``.
+    """
+    if path is None or not isinstance(repo_root, CheckoutRoot):
+        return None
+    return repo_root._relative(path) if repo_root.excludes(path) else None
 
 
 def output_root(repo_root: Any) -> Any:

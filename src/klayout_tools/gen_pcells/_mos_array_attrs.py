@@ -35,6 +35,7 @@ if TYPE_CHECKING:
         fingers: int
         flavor: str
         gate_contact: bool
+        gate_contacts: str
         gate_pad_clearance_um: float
         interior_channel_um: float
         l_um: float

@@ -420,8 +420,8 @@ fn a_bar_shaped_bbox_does_not_hide_a_jog() {
     let length = 60.0 + 6.0 * 2.0f64.sqrt() + 8.0;
     assert!((r[0] - length * 1e-6 / (5.8e7 * 4e-12)).abs() < 1e-9 * r[0]);
     let fw = classify_full_wave_bars(std::slice::from_ref(&c)).unwrap();
-    assert!(fw.windings[0]
-        .as_ref()
+    assert!(fw.conductors[0]
+        .winding()
         .unwrap()
         .segments
         .iter()
