@@ -11,6 +11,7 @@ from . import klayout_app
 from ._paths import resolve_tool_binary
 from ._provenance import build_provenance, sha256_file
 from .klayout_app import KLAYOUT_BINARY_ENV_VAR as KLAYOUT_BINARY_ENV_VAR
+from .netlist_normalize_scan import check_spice_reader_parameters
 
 _ERROR_LINE_RE = re.compile(r"^\s*ERROR\b", re.IGNORECASE)
 
@@ -71,6 +72,13 @@ def run_runset(
     deck_file, layout, reference = (
         os.path.abspath(p) for p in (deck_file, layout, reference)
     )
+    # The standalone runset reads its schematic without going through read_netlist.
+    try:
+        check_spice_reader_parameters(reference)
+    except (OSError, ValueError) as exc:
+        raise error_cls(
+            f"could not parse reference netlist '{reference}': {exc}"
+        ) from exc
     report_path = os.path.join(work_dir, "report.lvsdb")
     cmd = [
         binary,

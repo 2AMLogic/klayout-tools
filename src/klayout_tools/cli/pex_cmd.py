@@ -458,7 +458,7 @@ def _emit_report(args: argparse.Namespace, report: dict) -> int:
     in the requested format, and grade it into this command's exit code."""
     write_error = _write_envelope(args.envelope_out, report)
     if write_error is not None:
-        return _fail(args, write_error)
+        return _fail(args, write_error, carried=(args.envelope_out,))
 
     if report["status"] == "submitted":
         # Issue #4619: submitted, not run -- there is no verdict to grade.
