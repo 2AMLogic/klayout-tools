@@ -48,6 +48,16 @@ _GENERATED_CLOCK_CHECK_END = "===KLT_PNR_GENERATED_CLOCK_CHECK_END==="
 #: names the request entry instead of the generic engine failure.
 _GENERATED_CLOCK_CHECK_EXIT_CODE = 3
 
+#: Issue #10681: the ``cts`` stage's own measurement of whether its clocks
+#: ended up propagated. ``clock_tree_synthesis`` marks every clock propagated
+#: once it builds a tree and leaves them ideal when it skips every net, so the
+#: mode is read off the session, never inferred from the stage or the sinks.
+_PROPAGATED_METRIC = "clock__propagated"
+CLOCK_MODE_LINE = (
+    f"utl::metric_integer {_PROPAGATED_METRIC} "
+    "[get_property [lindex [all_clocks] 0] is_propagated]"
+)
+
 
 def _pattern(port: str) -> str:
     # OpenSTA consumes a Tcl list of patterns even for a single port.
@@ -72,6 +82,37 @@ class ClockConstraints:
     #: #10678) in ``klt sta``'s shape, ``None`` when omitted or empty.
     input_delays: IoDelayMap | None = None
     output_delays: IoDelayMap | None = None
+    #: Issue #10681: whether :meth:`declaration_lines` also marks the clocks
+    #: propagated, set by :meth:`timed_after` once ``cts`` built a tree.
+    propagated: bool = False
+
+    @property
+    def clock_mode(self) -> str:
+        """The mode a session declaring these clocks times them in, in ``klt
+        sta``'s own ``clock_mode`` values."""
+        return "propagated" if self.propagated else "ideal"
+
+    def timed_after(self, stages: list[dict[str, Any]]) -> ClockConstraints:
+        """These clocks in the mode the last completed stage left them in, for
+        the next session to declare (issue #10681). ``read_db`` restores no
+        SDC, so ``cts``'s switch to propagated clocks is lost unless every
+        later session states it again. Reads the stage *entry*, so a
+        ``--resume``d ``cts`` carries its mode like one that just ran."""
+        propagated = bool(stages) and stages[-1]["clock_mode"] == "propagated"
+        return replace(self, propagated=propagated)
+
+    def stage_clock_mode(self, stage: str, metrics: dict[str, Any]) -> str:
+        """``stages[].clock_mode``: what ``cts`` measured, and the declared
+        mode at every other stage. A constrained ``cts`` without the metric is
+        an error, since a guess would silently mistime every later session."""
+        if stage != "cts" or self.period_ns is None:
+            return self.clock_mode
+        if (measured := metrics.get(_PROPAGATED_METRIC)) is None:
+            raise PlaceAndRouteError(
+                "OpenROAD did not report whether the 'cts' stage's clocks are "
+                f"propagated (metric {_PROPAGATED_METRIC!r})"
+            )
+        return replace(self, propagated=bool(measured)).clock_mode
 
     @property
     def ports(self) -> tuple[str, ...]:
@@ -106,6 +147,8 @@ class ClockConstraints:
             groups.append(f"-group [get_clocks [list {names}]]")
         if groups:
             lines.append("set_clock_groups -asynchronous " + " ".join(groups))
+        if self.propagated:
+            lines.append("set_propagated_clock [all_clocks]")
         return lines
 
     def delay_lines(
@@ -234,11 +277,13 @@ class ClockConstraints:
 
     def response_inventory(self, stage: dict[str, Any]) -> dict[str, Any]:
         """The top-level clock fields, read off the last completed stage's own
-        entry: ``clock_roots``, ``generated_clocks`` and ``timing_coverage``.
+        entry: ``clock_mode``, ``clock_roots``, ``generated_clocks`` and
+        ``timing_coverage``.
         The boolean states that the post-route sweep excludes the unclocked
         registers whenever there are any (issue #10034)."""
         unclocked = stage.get("unclocked_registers")
         return {
+            "clock_mode": stage["clock_mode"],
             "clock_roots": stage["clock_roots"],
             "generated_clocks": stage.get("generated_clocks", []),
             "timing_coverage": {
