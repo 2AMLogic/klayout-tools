@@ -1738,10 +1738,10 @@ def _reconstruct_runset_request(
     reference: str | None = None,
 ) -> dict[str, Any]:
     """Issue #2849: replay a ``klayout-runset`` report from its own echo
-    (``layout``/``reference``/``top``/``deck_file``/``deck_vars``/``options``/``hints``
-    (#9731); a ``$PDK_ROOT/`` ``deck_file`` token is placed here, #8493), on the
-    same standalone ``klayout``. Both supplied paths override their echoed values."""
+    (a ``$PDK_ROOT/`` ``deck_file`` token is placed here, #8493), on the same
+    standalone ``klayout``. Both supplied paths override their echoed values."""
     layout_spec = _layout_abstraction_replay(committed)
+    layout_spec.update(_layout_pin_options_replay(committed))  # issue #10608
     layout_spec["file"] = layout or committed.get("layout")
     if committed.get("top"):
         layout_spec["top"] = committed["top"]
