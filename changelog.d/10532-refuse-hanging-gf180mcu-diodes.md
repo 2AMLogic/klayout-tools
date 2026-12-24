@@ -10,6 +10,6 @@
   unset or `3.3V`, and `l` > 0.74 and `w` > 1.68 with `5/6V`; `diode_pw2dw`
   needs `w` > 0.60 and `w` > 0.68 at those two voltages and has no limit on
   `l`. They were measured on open_pdks `f6eeac7`. A size above the limits is
-  drawn, but is not necessarily a usable or DRC-clean diode. The library's
-  other 29 cells are not size-checked. See `docs/cli/gen.md`, "PDK-shipped
-  PCells".
+  drawn, but is not necessarily a usable or DRC-clean diode. Of the library's
+  other 29 cells, only `nfet` and `pfet` have a length check. See
+  `docs/cli/gen.md`, "PDK-shipped PCells".
