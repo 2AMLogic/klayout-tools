@@ -388,12 +388,20 @@ def add_extract_args_part3(extract_parser: argparse.ArgumentParser) -> None:
             "positional 'file' is also given, which then overrides REPORT's "
             "recorded input unconditionally (issue #2699: needed when "
             "REPORT's input is outside any repository). "
-            "Cheap mode (default): re-hash the input layout and deck named "
-            "in REPORT's provenance block and compare against the "
-            "recorded content_hash values, no extraction engine re-run. "
+            "Cheap mode (default): re-hash the input layout, deck and "
+            "written netlist against their recorded digests. "
             "Combine with --rerun for full mode (re-run the extraction and "
             "diff verdict-bearing fields). Exits 0 if still consistent, 3 "
-            "if drifted, or 4 if a recorded input is unavailable in cheap mode"
+            "if drifted, or 4 if a recorded input or netlist is unavailable "
+            "in cheap mode"
+        ),
+    )
+    extract_parser.add_argument(
+        "--netlist",
+        metavar="FILE",
+        help=(
+            "in cheap --check mode, verify FILE against netlist_sha256 "
+            "in place of the recorded netlist path"
         ),
     )
     extract_parser.add_argument(
