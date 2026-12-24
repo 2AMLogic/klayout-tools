@@ -120,7 +120,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -381,8 +381,7 @@ from .lvs_stack_normalise import stack_disclosures, stack_replay_options
 from .lvs_timeout import (
     COMPARE_TIMEOUT_CODE,
     CompareTimeout,
-    heartbeat,
-    run_with_deadline,
+    _compare_netlists,
 )
 from .netlist_capacitor_recovery import (
     custom_device_classes_for_deck,
@@ -523,44 +522,6 @@ def _timeout_mismatches(
     if timeout is None:
         return mismatches
     return [_compare_timeout_mismatch(timeout, context)]
-
-
-def _compare_netlists(
-    comparer: Any,
-    layout_netlist: Any,
-    reference_netlist: Any,
-    *,
-    timeout_s: float | None = None,
-    context: Mapping[str, Any] | None = None,
-) -> bool:
-    """Run ``NetlistComparer.compare`` and turn an engine-internal failure
-    into :class:`LvsError` (issue #4134).
-
-    KLayout's comparer can trip an internal assertion (e.g. ``bt_count !=
-    failed_match``) that surfaces as ``RuntimeError``. That is a tool failure,
-    not a verdict, so it must not be reported as ``status: "mismatch"``; the
-    CLI maps ``LvsError`` to the standard error envelope and exit code 1.
-
-    Issue #4165: ``timeout_s`` (``options.compare_timeout_s``) first proves
-    the compare terminates inside the budget in a killable child, raising
-    :class:`~klayout_tools.lvs_timeout.CompareTimeout` otherwise; either way
-    a stderr heartbeat reports progress (see ``lvs_timeout``).
-    """
-    try:
-        if timeout_s is not None:
-            run_with_deadline(
-                lambda: comparer.compare(layout_netlist, reference_netlist),
-                timeout_s,
-                context or {},
-            )
-        with heartbeat(context or {}):
-            return comparer.compare(layout_netlist, reference_netlist)
-    except RuntimeError as exc:
-        raise LvsError(
-            "KLayout's netlist comparer failed internally and could not "
-            f"reconcile the layout and reference netlists ({exc}); no LVS "
-            "verdict was reached"
-        ) from exc
 
 
 _REQUIRED_REQUEST_FIELDS = ("layout", "reference")
@@ -999,7 +960,6 @@ def _aggregate_lvs_findings(
     return status, mismatches, strict_pin_findings, device_classes, body_verification
 
 
-@narrated
 def run_lvs(
     request: str,
     *,
@@ -1008,8 +968,12 @@ def run_lvs(
     deck_vars: dict[str, str] | None = None,
     progress: bool | str = False,
     omit_mismatches: bool = False,
+    supervise: bool = False,
 ) -> dict[str, Any]:
     """Run the netlist compare declared by ``request``.
+
+    The CLI sets ``supervise=True`` to receive the KLayout report from a
+    worker process, including when a committed comparison is rerun.
 
     ``progress`` (issues #4347, #10074) narrates the run's stages on stderr
     (:mod:`klayout_tools.lvs_progress`): ``True`` writes stage starts/finishes
@@ -1311,13 +1275,12 @@ def run_lvs(
     :func:`_parse_anchor_top_level_pins`, :func:`_anchor_top_level_pins_enabled`
     and :func:`_apply_top_level_pin_anchors`.
     """
-    from .lvs_run_options import _validate_portable_paths, _validate_request_fields
+    from .lvs_run_options import _validate_request_fields
 
     loaded, request_dir = load_request_arg(request)
     _validate_request_fields(loaded)
-    request = loaded
 
-    engine = request.get("engine", "klayout")
+    engine = loaded.get("engine", "klayout")
     if engine not in SUPPORTED_ENGINES:
         raise LvsError(
             f"unsupported engine '{engine}' (supported: {', '.join(SUPPORTED_ENGINES)})"
@@ -1325,9 +1288,31 @@ def run_lvs(
     _merge_deck_flags(loaded, engine, deck_file, deck_vars)
     _merge_layout_deck(loaded, deck)
 
-    portable_paths = _validate_portable_paths(loaded.get("portable_paths"))
+    if supervise and engine == "klayout":
+        from .lvs_supervisor import supervised_report
+
+        return supervised_report(loaded, request_dir, progress, omit_mismatches)
+    return _run_loaded_lvs(
+        loaded, request_dir, progress=progress, omit_mismatches=omit_mismatches
+    )
+
+
+@narrated
+def _run_loaded_lvs(
+    request: dict[str, Any],
+    request_dir: str,
+    *,
+    progress: bool | str,
+    omit_mismatches: bool,
+    on_stage: Callable[[str], None] | None = None,
+) -> dict[str, Any]:
+    """Run a loaded request, keeping all native state with its report builder."""
+    from .lvs_run_options import _validate_portable_paths
+
+    engine = request.get("engine", "klayout")
+    portable_paths = _validate_portable_paths(request.get("portable_paths"))
     # Issue #5610: validate the request value even when the CLI flag wins.
-    request_omit_mismatches = _validate_omit_mismatches(loaded.get("omit_mismatches"))
+    request_omit_mismatches = _validate_omit_mismatches(request.get("omit_mismatches"))
     omit_mismatches = bool(omit_mismatches) or request_omit_mismatches
 
     layout_spec = request["layout"]
@@ -1444,6 +1429,9 @@ def run_lvs(
         )
 
     if engine == "klayout":
+        if on_stage is not None:
+            setting = "enabled" if anchor_top_level_pins else "disabled"
+            on_stage(f"netlist compare (top-level pin anchoring {setting})")
         comparison = _run_klayout_compare(
             request=request,
             opts=opts,
@@ -1493,6 +1481,8 @@ def run_lvs(
             placeholder_warnings=placeholder_warnings,
         )
 
+    if on_stage is not None:
+        on_stage("LVS report assembly")
     abstract_cell_pin_findings = _abstract_cell_pin_findings(
         layout_netlist,
         reference_netlist,
@@ -2051,7 +2041,7 @@ def _run_reconstructed_lvs(request: dict[str, Any]) -> dict[str, Any]:
     engine, or any other reference error) propagates unchanged.
     """
     try:
-        return run_lvs(json.dumps(request))
+        return run_lvs(json.dumps(request), supervise=True)
     except _ReferenceNetlistParseError as exc:
         raise LvsError(
             f"{exc}. Note: --rerun reconstructs the request from the committed "

@@ -21,12 +21,10 @@ The budget is one per compare pass and covers the pass's
 the guarded compare, so it observes the same deadline between its phases
 (:class:`CompareBudget`) and the compare gets what is left.
 
-The child only produces the boolean verdict: the compare logger holds native
-KLayout objects that cannot cross a process boundary, so when the child
-finishes inside the budget the parent repeats the (now known to terminate)
-compare in-process to populate the logger. A timed-out run therefore costs at
-most ``compare_timeout_s``; a run that finishes costs up to twice its compare
-time, which is why the option is opt-in.
+The deadline preflight returns only a boolean. Because the logger retains
+native KLayout objects, a successful preflight is followed by a second
+compare to populate the logger in the process building the report. For a
+CLI request that process is the supervised worker.
 """
 
 from __future__ import annotations
@@ -53,6 +51,10 @@ _HEARTBEAT_JOIN_TIMEOUT_S = 0.25
 _TERMINATE_GRACE_S = 5.0
 
 COMPARE_TIMEOUT_CODE = "compare_timeout"
+
+
+class CompareProcessExited(LvsError):
+    """The native compare process exited without sending a result."""
 
 
 class CompareTimeout(Exception):
@@ -247,7 +249,7 @@ def _wait_for_child(
                 try:
                     kind, payload = parent_conn.recv()
                 except EOFError:
-                    raise LvsError(
+                    raise CompareProcessExited(
                         "the netlist compare process exited without a result; "
                         "no LVS verdict was reached"
                     ) from None
@@ -268,3 +270,41 @@ def _wait_for_child(
             if proc.is_alive():
                 proc.kill()
         proc.join()
+
+
+def _compare_netlists(
+    comparer: Any,
+    layout_netlist: Any,
+    reference_netlist: Any,
+    *,
+    timeout_s: float | None = None,
+    context: Mapping[str, Any] | None = None,
+) -> bool:
+    """Run ``NetlistComparer.compare`` and turn an engine-internal failure
+    into :class:`LvsError` (issue #4134).
+
+    KLayout's comparer can trip an internal assertion (e.g. ``bt_count !=
+    failed_match``) that surfaces as ``RuntimeError``. That is a tool failure,
+    not a verdict, so it must not be reported as ``status: "mismatch"``; the
+    CLI maps ``LvsError`` to the standard error envelope and exit code 1.
+
+    Issue #4165: ``timeout_s`` (``options.compare_timeout_s``) first proves
+    the compare terminates inside the budget in a killable child, raising
+    :class:`~klayout_tools.lvs_timeout.CompareTimeout` otherwise; either way
+    a stderr heartbeat reports progress (see ``lvs_timeout``).
+    """
+    try:
+        if timeout_s is not None:
+            run_with_deadline(
+                lambda: comparer.compare(layout_netlist, reference_netlist),
+                timeout_s,
+                context or {},
+            )
+        with heartbeat(context or {}):
+            return comparer.compare(layout_netlist, reference_netlist)
+    except RuntimeError as exc:
+        raise LvsError(
+            "KLayout's netlist comparer failed internally and could not "
+            f"reconcile the layout and reference netlists ({exc}); no LVS "
+            "verdict was reached"
+        ) from exc

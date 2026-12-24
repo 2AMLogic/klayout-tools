@@ -343,11 +343,11 @@ def test_extract_cli_abstract_cells_is_silent_with_progress_disabled(tmp_path, c
     assert "abstract_cell_wiring" in json.loads(captured.out)["timing"]["stages"]
 
 
-def test_lvs_cli_inline_abstract_cells_narrates_wiring_on_stderr_only(tmp_path, capsys):
+def test_lvs_cli_inline_abstract_cells_narrates_wiring_on_stderr_only(tmp_path, capfd):
     path = _write_abstract_fixture(tmp_path)
     request_path = _lvs_request(tmp_path, path)
     code = main(["lvs", request_path, "--progress", "--format", "json"])
-    captured = capsys.readouterr()
+    captured = capfd.readouterr()
     assert code == 0
     report = json.loads(captured.out)
     assert report["status"] == "match", report["mismatches"]
@@ -367,12 +367,12 @@ def test_lvs_cli_inline_abstract_cells_narrates_wiring_on_stderr_only(tmp_path, 
 
 
 def test_lvs_cli_inline_abstract_cells_is_silent_with_progress_disabled(
-    tmp_path, capsys
+    tmp_path, capfd
 ):
     path = _write_abstract_fixture(tmp_path)
     request_path = _lvs_request(tmp_path, path)
     code = main(["lvs", request_path, "--no-progress", "--format", "json"])
-    captured = capsys.readouterr()
+    captured = capfd.readouterr()
     assert code == 0
     assert captured.err == ""
     assert json.loads(captured.out)["status"] == "match"
