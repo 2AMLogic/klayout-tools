@@ -140,12 +140,14 @@ def _retry_with_neutral_family_names(
     compare_timeout_s: float | None,
     compare_context: Mapping[str, Any],
     device_class_pairs: Sequence[tuple[Any, Any]] = (),
+    label_positions: Mapping[int, list[dict[str, Any]]] | None = None,
 ) -> tuple[Any, ...]:
     """Issue #4798: retry a mismatched compare ONCE with repeated-label pin
     nets renamed to unrelated unique names (topology decides).
 
     ``device_class_pairs`` (issue #9361) is forwarded to the retry's own
-    comparer setup, like the hints and anchors: it is comparer state.
+    comparer setup, like the hints and anchors: it is comparer state, and
+    ``label_positions`` (issue #11197) is what resolves the hints there.
 
     ``PAD``/``PAD$1``/... share one label, so which ``$k`` sits on which unit
     is extractor order, not design intent. On a symmetric design
@@ -190,6 +192,7 @@ def _retry_with_neutral_family_names(
         derive_net_anchors=derive_net_anchors,
         compare_timeout_s=compare_timeout_s,
         device_class_pairs=device_class_pairs,
+        label_positions=label_positions,
     )
     if retry_budget.spent is not None:
         # Issue #9163: the retry's derivation outlived its budget. The retry
