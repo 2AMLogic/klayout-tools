@@ -41,6 +41,7 @@ from .sim_expr_log import discard_stale_expr_prints
 from .sim_measurement_grading import (
     _INCONCLUSIVE_STATUS,
     _grade_measurement_value,
+    _tian_measurement_result,
     _transition_measurement_result,
     _vector_measurement_result,
 )
@@ -58,8 +59,8 @@ from .sim_measurement_template import expand_request as expand_request
 NOT_REACHED_DIAGNOSTIC_CODE = "measurement_not_reached"
 
 #: The marker diagnostic :func:`_margin_measurement_result` attaches to a
-#: ``transfer`` margin measurement (issue #3088) whose limit was met but whose
-#: AC band cannot support a pass -- so the corner grades
+#: ``transfer`` or ``tian`` margin measurement (issue #3088) whose limit was
+#: met but whose AC band cannot support a pass -- so the corner grades
 #: ``sim._INCONCLUSIVE_STATUS`` and the message lists the
 #: ``MarginReport.ambiguity`` reasons.
 MARGIN_AMBIGUOUS_DIAGNOSTIC_CODE = "margin_ambiguous"
@@ -159,7 +160,7 @@ def _corner_measurement_results(
             cycle_means,
         ),
         (sim_transfer_meas.is_transfer, _transfer_measurement_result, transfers),
-        (sim_tian.is_tian, _sim._tian_measurement_result, tians),
+        (sim_tian.is_tian, _tian_entry_result, tians),
         (sim_snm_meas.is_snm, sim_snm_meas.snm_measurement_result, snms),
         (
             sim_slope_band_meas.is_slope_band,
@@ -325,6 +326,20 @@ def _transfer_measurement_result(
     )
 
 
+def _tian_entry_result(
+    spec: dict[str, Any],
+    outcome: sim_tian.TianOutcome | None,
+    *,
+    save_mode: str,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """One ``tian`` measurement's response entry: the all-crossing margin tokens
+    are graded as ``transfer``'s are (issue #11163), every other token by
+    :func:`_tian_measurement_result`."""
+    if outcome is not None and outcome.margins is not None:
+        return _margin_measurement_result(spec, outcome, form="tian")
+    return _tian_measurement_result(spec, outcome, save_mode=save_mode)
+
+
 def _search_measurement_result(
     spec: dict[str, Any],
     outcome: sim_search.SearchOutcome | None,
@@ -361,9 +376,12 @@ def _search_measurement_result(
 
 
 def _margin_measurement_result(
-    spec: dict[str, Any], outcome: sim_transfer_meas.TransferOutcome
+    spec: dict[str, Any],
+    outcome: sim_transfer_meas.MarginOutcome,
+    *,
+    form: str = "transfer",
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """A ``transfer`` margin-metric entry (issue #3088).
+    """A ``transfer`` (issue #3088) or ``tian`` (``form``) margin-metric entry.
 
     ``value`` is graded through :func:`_grade_measurement_value` like any
     scalar, then the AC band's verdict is applied: a limit that is *met* on a
@@ -377,7 +395,7 @@ def _margin_measurement_result(
     error."""
     assert outcome.margins is not None
     name = spec["name"]
-    metric = spec["transfer"]["metric"]
+    metric = spec[form]["metric"]
     limits = spec.get("limits") or {}
     has_limits = limits.get("min") is not None or limits.get("max") is not None
     ambiguity = outcome.margins.ambiguity
@@ -386,7 +404,7 @@ def _margin_measurement_result(
     margin: float | None = None
     downgrade = False
     if outcome.value is None:
-        if has_limits and sim_transfer_meas.is_vacuous(outcome, spec):
+        if has_limits and sim_transfer_meas.is_vacuous(outcome, spec, form=form):
             status = "pass"
         elif has_limits and ambiguity:
             status, downgrade = _INCONCLUSIVE_STATUS, True
@@ -399,14 +417,14 @@ def _margin_measurement_result(
                     "unit": spec.get("unit"),
                     "status": "error",
                     "margin": None,
-                    "transfer": outcome.report(spec),
+                    form: outcome.report(spec),
                 },
                 [
                     {
                         "severity": "error",
                         "code": "measurement",
                         "message": (
-                            f"[transfer_metric_unavailable] measurement "
+                            f"[{form}_metric_unavailable] measurement "
                             f"'{name}': {metric} is unavailable ({reason})"
                         ),
                     }
@@ -439,7 +457,7 @@ def _margin_measurement_result(
             "unit": spec.get("unit"),
             "status": status,
             "margin": margin,
-            "transfer": outcome.report(spec),
+            form: outcome.report(spec),
         },
         diagnostics,
     )
