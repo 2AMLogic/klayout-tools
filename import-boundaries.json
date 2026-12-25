@@ -1187,6 +1187,7 @@
         "klayout_tools._power_network",
         "klayout_tools._power_spec",
         "klayout_tools.cli.power_cmd",
+        "klayout_tools.ir_factor",
         "klayout_tools.ir_solver",
         "klayout_tools.power"
       ]
@@ -2184,7 +2185,7 @@
     {
       "consumer": "extract",
       "exporter": "power",
-      "reason": "Issue #2981: the terminal-pair effective-resistance adapter in extract_resistance_graph is deliberately built on the public ir_solver.solve_ir_drop, so extraction and klt power share one resistor-network solver."
+      "reason": "Issue #2981: the terminal-pair effective-resistance adapter in extract_resistance_graph is deliberately built on the public ir_solver.solve_ir_drop, so extraction and klt power share one resistor-network solver. Issue #11174 adds ir_factor.FactoredNetwork beside it, in the same group, for the many injections of one terminal matrix."
     },
     {
       "consumer": "functional_verification",

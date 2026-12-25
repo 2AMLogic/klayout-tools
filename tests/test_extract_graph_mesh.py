@@ -12,7 +12,7 @@ import json
 import klayout.db as kdb
 import pytest
 
-from klayout_tools import extract_graph_mesh, extract_resistance_graph
+from klayout_tools import extract_graph_mesh
 from klayout_tools.cli import main
 from klayout_tools.extract_graph_mesh import (
     MAX_SPREAD_CELLS,
@@ -32,6 +32,7 @@ from klayout_tools.extract_resistance_graph import (
     terminal_resistance_matrix,
 )
 from klayout_tools.extract_resistance_graph_caps import RESISTANCE_GRAPH_CAP_DEFAULTS
+from klayout_tools.ir_factor import FactoredNetwork
 from klayout_tools.pex_resistance_graph import _resistance_graph_fallback_reason
 from test_extract_resistance_graph_caps import (
     LI1,
@@ -344,7 +345,7 @@ def test_reduced_mesh_is_not_the_reason_a_failed_solve_falls_back(
 ):
     """PEX takes the first code of an unsupported net as its reason."""
     monkeypatch.setattr(extract_graph_mesh, "SPREAD_CELLS", 0)
-    monkeypatch.setattr(extract_resistance_graph, "_unconverged", lambda _result: True)
+    monkeypatch.setattr(FactoredNetwork, "transfer", lambda *_args: None)
     graph = _cli_plate_graph(tmp_path, capsys)
     codes = [d["code"] for d in graph["diagnostics"]]
     assert codes == ["singular_system", "spreading_mesh_reduced"]
