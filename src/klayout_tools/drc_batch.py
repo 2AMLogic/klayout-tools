@@ -24,10 +24,9 @@ runner-version preflight and the fleet-config / job-ceiling resolution are all
    the repo-relative forms a local run does.
 2. **What runs.** ``klt drc request.json`` on the runner under ``timeout``
    (``--batch-timeout-s``), with ``KLT_DRC_BACKEND=local`` so it cannot
-   recurse. The deck pin (``expect_deck_hash``) travels in the request, so a
-   runner whose deck hashes differently fails with the deck-pin error itself.
-   A verdict exit (3 violations, 4 no verdict) is a finished job: the verdict
-   is in the report, and the exit code is recomputed from it here.
+   recurse. A deck pin (``expect_deck_hash``) is checked before it starts
+   (:mod:`._drc_batch_deck_pin`) and again on its report. Verdict exits (3
+   violations, 4 no verdict) finish the job; the report carries them.
 3. **What comes back.** The runner's report becomes this run's report, with
    runner scratch paths rewritten to the caller's root and
    ``environment.remote`` added; a ``portable_paths`` request is then applied
@@ -60,6 +59,7 @@ from . import (
     _batch_collect,
     _batch_common,
     _batch_tree,
+    _drc_batch_deck_pin,
     drc_checkpoint,
     remote_transport,
     sim_batch,
@@ -228,12 +228,13 @@ def build_job_spec(
     timeout_s: float,
     client_version: str | None = None,
     version_check: str = "enforce",
+    request: dict[str, Any] | None = None,
 ) -> sim_batch.BatchJobSpec:
-    """The DRC job: runner-version preflight, extract the tree, run ``klt drc
-    request.json`` there under ``timeout`` (report to ``report.json``, stderr
-    teed to ``stderr.log``, per-rule checkpoint to ``drc-checkpoint.ndjson``).
-    Exit 3/4 are verdicts carried by the report, so they finish the job
-    ``done``; any other non-zero exit fails it."""
+    """The DRC job: runner-version preflight, ``request``'s deck-pin check,
+    extract the tree, run ``klt drc request.json`` there under ``timeout``
+    (report to ``report.json``, stderr teed to ``stderr.log``, per-rule
+    checkpoint to ``drc-checkpoint.ndjson``). Exit 3/4 are verdicts carried by
+    the report and finish the job ``done``; other non-zero exits fail it."""
     command = _batch_common.build_job_command(
         tree_member=BATCH_TREE_FILENAME,
         run=(
@@ -249,6 +250,7 @@ def build_job_spec(
         version_check=version_check,
         tree_root_subdir="",
         extra_tail="case $rc in 3|4) rc=0;; esac",
+        preflight_extra=_drc_batch_deck_pin.preflight_script(request or {}),
     )
     return _batch_common.build_job_spec(
         cmd=command,
@@ -439,6 +441,7 @@ def run_drc_batch(
             pdk=pdk,
             timeout_s=timeout_s,
             version_check=config.runner_version_check,
+            request=runner_request,
         )
         try:
             sim_batch.submit_job(config, job_id, spec, runner=runner, progress=False)
