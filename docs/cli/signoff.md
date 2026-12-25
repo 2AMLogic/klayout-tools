@@ -3014,10 +3014,12 @@ never `null` -- `null` marks a missing file), so editing the file leaves
 `--attest --check` at `match` and its `--manifest` row `met` rather than
 `stale_evidence`. The check still fails if the file is missing. Flipping an
 existing entry between `content` and `presence` changes the envelope, so it is
-drift until re-attested once. The option is accepted only on item 10
-`hygiene`: item 1 `sources` are re-hashed into the input binding regardless,
-and an item 9 bench *is* the attested file, so `attest` there is refused
-(exit `1`), as is an unknown key, an unknown value, or an entry without `path`.
+drift until re-attested once. The option is accepted on item 10 `hygiene`
+and on item 9 `documentation` (issue #11189; see "The cold-start document"
+below). It is refused (exit `1`) on item 1 `sources`, which are re-hashed into
+the input binding regardless, and on an item 9 `testbenches` entry, since a
+bench *is* the attested file. An unknown key, an unknown value, or an entry
+without `path` is refused too.
 
 **Canonical-YAML entries (issue #5862).** A `hygiene` entry may declare
 `{"path": "<repo-relative>", "attest": "yaml", "select"?: "<dotted path>"}`.
@@ -3049,7 +3051,7 @@ row stays `met` for a comment edit and `stale_evidence` for a semantic one.
 An unparseable or multi-document file is an attest-time error (exit `1`)
 naming the path — never a fallback to byte-hashing — and a build that does
 not read `attest: "yaml"` refuses it explicitly (exit `1`, naming the
-accepted values) rather than byte-hashing it. As with `presence`, the option
+accepted values) rather than byte-hashing it. Unlike `presence`, the option
 is accepted only on item 10 `hygiene` (items 1/9 refuse it, exit `1`),
 `select` is accepted only with `attest: "yaml"`, and flipping an entry's
 mode or `select` is drift until re-attested once. A dotted `select` cannot
@@ -3156,8 +3158,9 @@ git diff --cached --name-only --no-renames --line-prefix=./ -z | xargs -0 -r klt
 - **What binds.** Every inventory field whose named file attestation hashes
   or records, and nothing else: item 1 `sources` and `derived[].path`; item
   2 `inputs`; item 8 `report`, `citations` and `external_records`; item 9
-  `testbenches`, `testbenches[].sources` and `testbenches[].depends_on`;
-  item 10 `hygiene`. The inventory file **binds itself** too (`lists` value
+  `testbenches`, `testbenches[].sources`, `testbenches[].depends_on` and
+  `documentation`; item 10 `hygiene`. The inventory file **binds itself** too
+  (`lists` value
   `inventory`, mode `content`), because attestation hashes its bytes: editing
   it drifts its envelope. A file named by several lists of one inventory (an
   `external_records` path is always a citation too; an item-9 member may be
@@ -3175,7 +3178,8 @@ git diff --cached --name-only --no-renames --line-prefix=./ -z | xargs -0 -r klt
   report it.
 - **Mode.** `content` (the file's bytes), `presence` or `yaml` — plus
   `select` for a `yaml` entry that has one — exactly as the entry declares
-  it on item 10 `hygiene`; every other binding is `content`. A `presence`
+  it on item 10 `hygiene`, or for `presence` on item 9 `documentation`;
+  every other binding is `content`. A `presence`
   entry goes stale only when the file disappears, and a `yaml` one only when
   the canonical form of the selected content changes.
 - **Globs.** A `{"glob": ...}` entry matches the queried path with the rule
@@ -3774,6 +3778,7 @@ an inventory the author did not write.
 | | `sources` (on a `{"path", ...}` entry): non-empty list of paths | no | each file exists (`present`, role `source`, plus `testbenches: [<bench path>, ...]` — the sorted benches that declared it). The same source named by several benches is hashed once and lists all of them; a path declared both as a bench and as a source is refused (exit `1` — its bytes are already pinned as the bench). *First ships in 0.9.3.* |
 | | `cold_start`: command, or a non-empty list of `{name, ...}` commands (each `name` a non-empty string, unique within its entry; the list form is refused otherwise, exit `1`) | yes, unless **every** testbench entry carries its own `cold_start` | exits `0` (`command`, role `cold_start`). A per-bench `cold_start` is a command too and yields a `command` check with `testbench: "<path>"`, so a failure names its bench. The list form declares several cold starts over the same file: each member yields its own `command` check carrying `testbench` **and** `name`, graded independently, while the file is still inventoried (and hashed) exactly once — the honest way to attest N benches that share one implementation module, where minting one wrapper file per bench would hash hollow files and leave the real module attested by nothing. Members are emitted in `name` order after benches sorted by path. When both forms are present, the top-level command runs as well. A cold start (either form) may add `documented_argv` — the full reproducing invocation, recorded and never run; see "A cold start that only validates its bench" below. *Per-bench `cold_start` first ships in `klt 0.10.0`; the list form adds no envelope field for today's single-command inventories (no `schema_version` bump).* |
 | | `depends_on`: list of paths, on an object-form `testbenches` entry (issue #5850) | no | each declared dependency exists and is hashed (`present`, role `testbench_dependency`, carrying its `testbench`), so editing a helper a shipped bench depends on is caught by `--check` instead of passing green. Binding is **shallow**: a member's own dependencies are not resolved and not checked unless `depends_on` declares them — the always-passing `dependency_binding` row makes that visible instead of inferred from a green check. A path repeated across entries is fine (a shared helper is the normal case) and may also be an inventoried member; a repeat *within* one entry, or a non-list value, is refused (exit `1`), as is any path under the ordinary path rules (absolute, `..`, symlink). *First ships in `klt 0.10.0`.* |
+| | `documentation`: list of paths — each a literal path, a `{"glob": "<pattern>"}` object (schema 2), or a `{"path", "attest": "presence"\|"content"}` object (issue #11189) | no (non-empty when present) | each file exists (`present`, role `documentation`); a bare string or `"content"` hashes it, and a `"presence"` entry omits `content_hash`, so content edits are not drift. See "The cold-start document" below. *First ships in the next release after `v0.10.11`.* |
 | | `unbenched_rows`: list of `{"row": "<id>", "issue": <positive int>}` | no | one `unbenched_row` check per entry (role `row`), **passing**: the gap and its owner issue are visible to the grader, not refused. Empty/duplicate `row` or a non-positive `issue` is refused (exit `1`). Whether bench-less rows should fail T1 item 9 is a grading-policy decision this producer does not make. *First ships in 0.9.0; 0.8.0 refuses `unbenched_rows` as an unknown field.* |
 | | `pins`: `{"pdk": {"name", "revision"} \| {"none": true, "reason"}, "tools": {<tool>: <version \| {"from", "key"}>} }` | checked, not structurally required | `pdk.name` and `pdk.revision` non-empty, or, for a partition whose cold start consumes no PDK, the explicit no-PDK form `{"none": true, "reason": "<non-empty>"}` (`pin`, role `pdk`; `none` mixed with `name`/`revision`, or with an empty `reason`, fails; an absent `pdk` still fails -- silence never means "no PDK"; a `pdk` of the wrong type, e.g. a string, fails with an additive `reason` naming the type error rather than reading as missing); `tools` a non-empty map of non-empty versions (`pin`, role `tools`). A missing pin is a **failed check**, not a malformed inventory. Each of `pdk.name`, `pdk.revision` and every `tools.<tool>` value may be a **literal** (checked for shape only -- klt never compares a literal with the thing it names) or a `{"from", "key"}` **reference** resolved from a repo JSON file at attest and `--check` time (issue #5563). Starting in `klt 0.10.0`, a declared `tools.klt` is the one exception to shape-only: it also gets a `pin` check with role `tool_version` against the running build. See the item-9 example below. |
 | **10** Repo hygiene | `hygiene`: list of paths — each entry a literal path, a `{"glob": "<pattern>"}` object (schema 2), or a `{"path", "attest": "presence"\|"content"\|"yaml", "select"?}` object (mixing is fine) | yes, non-empty | each file exists (`present`, role `hygiene`); a `"presence"` entry omits `content_hash`, so content edits are not drift; a `"yaml"` entry (optional `select`, item 10 only) binds the canonical parse (`sha256-canonical-yaml-v1`), so comments and reformatting are not drift while a change to the canonical representation of the selected content is |
@@ -4440,6 +4445,38 @@ satisfies the requirement on its own, and an empty list is refused, exit `1`
 `testbenches` object entries is still refused, and the refusal now points at
 this list form as the alternative. Text output labels a listed cold start by
 its `name` (`[PASS] cold_start ac: make ac (exit 0)`).
+
+**The cold-start document: `documentation` (issue #11189).** The document
+that carries a bench's cold-start invocation is usually prose, and it changes
+independently of the bench. List it in the optional top-level `documentation`
+field, so the item-9 envelope itself records that it shipped:
+
+```json
+{
+  "testbenches": [
+    {"path": "tb/ota_ac.spice", "cold_start": {"argv": ["make", "ac"]}}
+  ],
+  "documentation": [{"path": "tb/README.md", "attest": "presence"}]
+}
+```
+
+The entries take the forms every other path list takes. A bare string hashes
+the file, so each edit needs a re-attest. `"attest": "presence"` binds
+existence only: editing the document leaves `--attest --check` at `match` and
+the `--manifest` row `met`, while deleting it fails the check. Each entry
+yields one `present` check with `role: "documentation"`.
+
+- klt checks that the file exists. It does not read it, so it does not verify
+  that the document contains the cold-start invocation.
+- The field is optional, and an inventory without it produces the same
+  envelope as before. When present it must be a non-empty list.
+- It is a list for the whole inventory; there is no per-bench form.
+- A file already listed in `testbenches` cannot be listed here as well
+  (exit `1`): its bytes are already pinned as the bench.
+- `testbenches` entries, their `sources` and their `depends_on` stay
+  content-hashed (issue #5615), and `attest: "yaml"` is refused here.
+- A build without the field refuses the inventory (exit `1`, unknown field).
+  *First ships in the next release after `v0.10.11`.*
 
 **A bench's implementation modules: `sources` (first ships in 0.9.3).** A
 bench whose behaviour lives across an entry point plus the modules it imports
