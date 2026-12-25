@@ -33,7 +33,7 @@ from . import place_and_route_clock as _clock
 from . import place_and_route_groups as groups_spec
 from ._dont_use import validate_patterns
 from ._jsonnum import is_finite_number, is_int, is_number
-from .lef_header import read_lef_header, read_lef_macro_pin_ports
+from .lef_header import read_lef_header
 from .macro_lef_binding import check_instance_bindings
 from .netlist_construct_scan import (
     _NETLIST_BEHAVIOURAL_RE,
@@ -61,6 +61,7 @@ from .place_and_route_layers import (
     _signal_routing_layers as _signal_routing_layers,
 )
 from .place_and_route_macro_halo import validate_macro_margin
+from .place_and_route_macro_pg_pins import macro_pg_record
 from .place_and_route_pdn_presets import (
     _PDN_PRESETS as _PDN_PRESETS,
 )
@@ -546,49 +547,15 @@ def _validate_macro_entry(
         ),
         "width_um": macro_record.get("width_um"),
         "height_um": macro_record.get("height_um"),
-        "power_ground_layers": _macro_power_ground_layers(
-            lef_path, macro_record["name"], macro_record["pins"]
+        # Issues #2635, #11122: supply pins, their layers, `pg_pin_stubs`.
+        **macro_pg_record(
+            lef_path,
+            macro_record["name"],
+            macro_record["pins"],
+            macro.get("pg_pin_stubs"),
+            label,
         ),
     }
-
-
-def _macro_power_ground_layers(
-    lef_path: str, macro_cell_name: str, pins: list[dict[str, Any]]
-) -> list[str]:
-    """Every routing layer the macro's ``USE POWER``/``USE GROUND`` pins
-    actually have ``PORT`` geometry on, in LEF declaration order (issue
-    #2635).
-
-    This is what :func:`_macro_pdn_grid_lines` needs to emit an
-    ``add_pdn_connect`` for a macro PDN grid: pdngen rejects a macro grid
-    that produces no shapes or vias at all (live-verified against OpenROAD
-    26Q3: ``[WARNING PDN-0232] The grid "..." does not contain any shapes or
-    vias`` followed by ``[ERROR PDN-0233] Failed to generate full power
-    grid``), and the connection's lower layer is by definition the layer the
-    macro exposes its own P/G pins on. Derived from the LEF rather than
-    asked for in the request because the LEF is the authority on it and a
-    caller restating it is a chance to restate it wrong.
-
-    ``[]`` when the macro declares no P/G pin with a ``PORT`` at all -- a
-    legitimate state (an analog block whose supplies are routed as ordinary
-    signals), handled by the caller rather than treated as an error here.
-    """
-    pg_pin_names = {
-        pin["name"]
-        for pin in pins
-        if (pin.get("use") or "").upper() in ("POWER", "GROUND")
-    }
-    if not pg_pin_names:
-        return []
-    ports = read_lef_macro_pin_ports(lef_path).get(macro_cell_name, {})
-    layers: list[str] = []
-    for pin_name, port_list in ports.items():
-        if pin_name not in pg_pin_names:
-            continue
-        for port in port_list:
-            if port["layer"] not in layers:
-                layers.append(port["layer"])
-    return layers
 
 
 #: A structural-Verilog module instantiation with **named** port

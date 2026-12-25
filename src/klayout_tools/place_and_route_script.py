@@ -53,6 +53,7 @@ from .place_and_route_hints import make_tracks_lines as _make_tracks_lines
 from .place_and_route_layers import _ROUTING_LAYER_RANGE, RouteLayerSettings
 from .place_and_route_macro_gaps import gap_probe_lines, pin_net_dump_lines
 from .place_and_route_macro_halo import _macro_footprint, merge_macro_margins
+from .place_and_route_macro_pg_pins import stub_lines
 from .place_and_route_pdn_script import _pdn_connects_applied as _pdn_connects_applied
 from .place_and_route_pdn_script import _standard_cell_pdn_lines
 from .place_and_route_pin_access import PinAccessSettings
@@ -434,13 +435,11 @@ def _power_delivery_lines(
 
     lines += _standard_cell_pdn_lines(power)
     # Issue #2635: one macro PDN grid per halo'd macro, after the flat
-    # standard-cell grid is fully declared and before `pdngen` runs -- the
-    # same ordering every real ORFS `pdn.tcl` uses for its own "macro grids"
-    # section. Closes the "macro-specific PDN grids (`define_pdn_grid
-    # -macro`, with their own halo/orientation config)" exclusion this
-    # module's docstring has carried since issue #1091.
+    # standard-cell grid is fully declared and before `pdngen` runs, the
+    # ordering every real ORFS `pdn.tcl` uses for its "macro grids" section.
+    # Issue #11122's stubs start at the grid, so they follow `pdngen`.
     lines += _macro_pdn_grid_lines(macros or [], power)
-    lines.append("pdngen")
+    lines += ["pdngen", *stub_lines(macros or [])]
     return lines
 
 
@@ -515,7 +514,7 @@ def _macro_pdn_grid_lines(
 ) -> list[str]:
     """``define_pdn_grid -macro``/``add_pdn_connect`` Tcl for every macro
     that declared a ``halo`` (issue #2635) -- the *power-delivery* half of a
-    macro halo.
+    macro halo. A ``pg_pin_stubs`` macro gets none (issue #11122).
 
     What the halo does here is tell ``pdngen`` to keep the flat
     standard-cell grid off the macro and its margin, and to connect the
@@ -530,8 +529,8 @@ def _macro_pdn_grid_lines(
 
     The connection's **lower** layer is the macro's own P/G ``PORT`` layer
     (one connection per distinct layer when supplies sit on several), read
-    from its LEF (:func:`_macro_power_ground_layers`) rather than asked
-    for in the request -- the LEF is the authority on it. The **upper**
+    from its LEF (``macro_pg_record``) rather than asked for in the
+    request -- the LEF is the authority on it. The **upper**
     layer is the next strap layer above it in ``power.straps`` (which every
     real platform config lists bottom-to-top, the same assumption the core
     grid's own consecutive-pair ``add_pdn_connect`` loop above already
@@ -551,7 +550,7 @@ def _macro_pdn_grid_lines(
     lines: list[str] = []
     for macro in macros:
         halo = macro["halo"]
-        if halo is None:
+        if halo is None or macro.get("pg_pin_stubs"):
             continue
         pg_layers = macro["power_ground_layers"]
         if not pg_layers:

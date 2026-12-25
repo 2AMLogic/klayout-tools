@@ -182,11 +182,8 @@ def _non_layer_map_warnings(report: dict) -> list[str]:
 
 def _power_without_placed(report: dict) -> dict:
     """The response's `power` block minus issue #2086's additive `placed`
-    audit, so an exact-dict assertion can still pin every other member.
-
-    `power.placed` carries a `tmp_path`-derived `def_path`, which cannot be
-    spelled in a literal -- every caller asserts on it separately.
-    """
+    audit (its `tmp_path`-derived `def_path` cannot be spelled in a literal),
+    so an exact-dict assertion can still pin every other member."""
     return {key: value for key, value in report["power"].items() if key != "placed"}
 
 
@@ -2942,7 +2939,7 @@ def test_stubbed_full_route_success(tmp_path, monkeypatch):
     # Issue #2086's own additive `power.placed` block is compared separately
     # below (it carries a tmp-path `def_path`) -- this assertion still pins
     # every *other* `power` member exactly, so a field addition has to be
-    # deliberate (issue #9239's `split_cuts_drc` is additive and `null` here).
+    # deliberate (`split_cuts_drc` #9239 and `macro_pg_pins` #11122 are `null` here).
     assert _power_without_placed(report) == {
         "preset": None,
         "connects_overridden": False,
@@ -2959,6 +2956,7 @@ def test_stubbed_full_route_success(tmp_path, monkeypatch):
         "straps": [],
         "connects": [],
         "split_cuts_drc": None,
+        "macro_pg_pins": None,
         "row_rail": {
             "emitted": True,
             "layer": "met1",
@@ -3210,6 +3208,7 @@ def test_stubbed_full_route_with_power_emits_pdn_tapcell_and_filler_tcl(
             },
         ],
         "split_cuts_drc": None,
+        "macro_pg_pins": None,
         # Issue #1442: a `request.power`-bearing run's own `straps[]`
         # already carries a `met1` `-followpins` entry (`_BASE_STRAPS`
         # below) -- the row-rail fallback below is `request.power`'s own

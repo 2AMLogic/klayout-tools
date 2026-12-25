@@ -40,6 +40,7 @@ from typing import Any
 
 from . import env_provenance_repo, output_lock
 from . import place_and_route_library_limits as _library_limits
+from . import place_and_route_macro_pg_pins as _pg_pins
 from . import place_and_route_multicycle as _multicycle
 from . import place_and_route_rerun as _place_and_route_rerun
 from . import place_and_route_resume as _resume
@@ -1383,13 +1384,9 @@ def _run_single_corner(
 
     # Additive field (issue #2086): what this run's own DEF says was
     # *actually placed*, as opposed to the fields above, which report what
-    # the run was *configured* with. A `request.power`-less run completes,
-    # exits 0 and writes a plausible-looking layout with zero tapcells,
-    # zero PDN and zero fillers -- and, before this block existed, said so
-    # nowhere. `power.placed` measures those counts from the DEF, and
-    # `warnings` below turns an absent/partial power delivery into a loud,
-    # machine-readable statement in the artifact itself rather than leaving
-    # it visible only in the absence of a complaint. See
+    # the run was *configured* with. A `request.power`-less run completes
+    # with zero tapcells, PDN and fillers; `power.placed` measures those
+    # counts and `warnings` below says so in the artifact itself. See
     # :mod:`klayout_tools.place_and_route_power_audit`.
     #
     # The masters handed to the audit are the *library's* (not
@@ -1430,6 +1427,7 @@ def _run_single_corner(
         expect_fillers=target_stage == "route",
     )
     _split_cuts.attach(power_info, cell_library, power, gds_path, hdl_toplevel)
+    _pg_pins.attach(power_info, power, macros, stages, audited_def_path, tech_lef)
     last_stage = stages[-1]
     warnings = _response_warnings(
         power_info["placed"],
@@ -1442,6 +1440,7 @@ def _run_single_corner(
     warnings.extend(_layer_map_warnings(layer_map_info))
     warnings.extend(split_cuts_warnings)
     warnings.extend(deck_warnings(cell_library, power, power_info))
+    warnings.extend(_pg_pins.response_warnings(power_info))  # issue #11122
     warnings.extend(well_overlap_warnings(well_overlap_info))  # issue #10203
     warnings.extend([*pin_access, *tap_gap, *_route_overflow.gap_warnings(stages)])
     # Additive producer (issue #7411): one entry when any stage's Liberty read

@@ -17,10 +17,10 @@ import os
 from typing import Any
 
 from .place_and_route_base import PlaceAndRouteError
-from .place_and_route_macro_gaps import macro_gap_fields as gap_fields  # noqa: F401
+from .place_and_route_macro_gaps import macro_gap_fields, net_macro_pins, pin_net_path
 from .place_and_route_macro_gaps import macro_gap_warnings as gap_warnings  # noqa: F401
-from .place_and_route_macro_gaps import net_macro_pins, pin_net_path
 from .place_and_route_macro_halo import _macro_footprint, merge_macro_margins
+from .place_and_route_macro_pg_pins import stub_fields
 from .place_and_route_reports import (
     build_congestion,
     parse_congestion_report_records,
@@ -48,6 +48,12 @@ BLOCKED_GCELL_CODE = "route_blocked_gcell_overflow"
 BLOCKED_GCELL_NETS_TOP_N = 20
 #: Nets the message names before pointing at the block for the rest.
 _BLOCKED_GCELL_NAMED = 5
+
+
+def gap_fields(stage: str, completed: Any) -> dict[str, Any]:
+    """The stage entry's hard-macro fields, read from that stage's stdout:
+    ``macro_pin_gaps`` (issue #10486) and ``macro_pg_stubs`` (issue #11122)."""
+    return {**macro_gap_fields(stage, completed), **stub_fields(stage, completed)}
 
 
 def congestion_report_path(output_dir: str, hdl_toplevel: str) -> str:
