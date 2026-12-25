@@ -465,7 +465,8 @@ def test_variant_cell_marker_covers_only_determined_placements(
 @_SKIP_NO_KLAYOUT_BINARY
 def test_real_deep_mode_variant_names_are_located(tmp_path):
     """Pins KLayout's own variant naming: an edge-angle filter splits CHILD by
-    orientation, and each split must land on that orientation's placements."""
+    orientation, and each split must land on that orientation's placements.
+    The width check before it is renamed ``CHILD:1`` and covers all of them."""
     orientations = [kdb.Trans(r % 4, r >= 4, r * 10000, 0) for r in range(8)]
     # R0 twice, so one variant has two placements.
     gds = _write_placed_gds(
@@ -474,6 +475,7 @@ def test_real_deep_mode_variant_names_are_located(tmp_path):
     deck_file = _write_deck_file(
         tmp_path / "deck.drc",
         'source($input)\nreport("t", $report)\ndeep\n'
+        'input(1, 0).width(0.15.um).output("W.1", "w")\n'
         'input(1, 0).edges.with_angle(0).output("E.1", "e")\n',
     )
 
@@ -481,7 +483,8 @@ def test_real_deep_mode_variant_names_are_located(tmp_path):
 
     by_cell = {v["cell"]: v for v in violations}
     keys = [str(t).split()[0] for t in orientations]
-    assert set(by_cell) == {f"CHILD:{key}" for key in keys}
+    assert set(by_cell) == {f"CHILD:{key}" for key in ["1", *keys]}
+    assert by_cell.pop("CHILD:1")["placement_count"] == 9
     assert sum(v["placement_count"] for v in by_cell.values()) == 9
     for violation in by_cell.values():
         box = violation["bbox"]
