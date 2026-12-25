@@ -19,8 +19,23 @@ import contextlib
 import os
 import shutil
 from collections.abc import Iterator
+from typing import Any
 
 from .place_and_route_base import PlaceAndRouteError
+
+
+def _stage_root(request_dir: str, request: dict[str, Any]) -> str:
+    """The directory every artifact of this request is written under: the
+    request's ``outputs.dir`` (relative to the request file's directory
+    unless absolute) or, by default, ``.klt/place-and-route/`` (#4231).
+
+    Moved here from ``place_and_route.py`` (issue #10883, that file's size
+    ceiling) and still importable from ``klayout_tools.place_and_route``.
+    """
+    out_dir = request.get("outputs", {}).get("dir")
+    if out_dir is None:
+        return os.path.join(request_dir, ".klt", "place-and-route")
+    return os.path.normpath(os.path.join(request_dir, out_dir))
 
 
 @contextlib.contextmanager

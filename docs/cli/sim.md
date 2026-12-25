@@ -2094,7 +2094,10 @@ give it a distinct `-o`, or finish or attach the first request first.
 
 *Attaching one shard.* `--attach <shard job_id>` with the same request and
 `-o` dir collects only that shard (found via the `batch-shards.json` there)
-and reports just its corners; use the shard-map attach for the merged report.
+and reports just its corners. It leaves that map in place and writes no
+completion record, so the other shards stay collectible
+([#10913](https://github.com/2AMLogic/klayout-tools/issues/10913)); use the
+shard-map attach for the merged report.
 
 A **deck-list request** (`decks`, [#3958](https://github.com/2AMLogic/klayout-tools/issues/3958))
 is one job with one job id, so it supports the same flow: `--submit-only`
@@ -3886,7 +3889,9 @@ A shard map or checkpoint written for a Monte Carlo request before #8390 no
 longer matches, so it cannot be resumed once: re-run without `--resume`.
 Non-Monte Carlo fingerprints did not change. Without `--resume` an existing map is ignored and
 overwritten. When the sweep finishes with no unrun corner, the map is replaced
-by a completion record (below); a sharded `--attach` keeps its map (a multi-leg caller such as `klt pex --attach`
+by a completion record (below); a sharded `--attach` keeps its map (by its
+path or by one shard's job id, [#10913](https://github.com/2AMLogic/klayout-tools/issues/10913);
+a multi-leg caller such as `klt pex --attach`
 removes it once every leg has collected, so an interrupted attach can be re-run).
 A refusal names the fingerprint (shown as hash prefixes; it is one hash of
 units, seed, netlist and settings, so which of those changed is not
@@ -7251,17 +7256,37 @@ its place, and re-points the `.include` chain down to it at the copies. The
 caller's files are never edited, and a copied file's own relative `.include`
 targets are made absolute. Matching is lexical (`.subckt`/`.ends` with
 nesting depth), and `.include`s under `$VAR` or the PDK root are left to the
-executing host and are not searched.
+executing host and are not searched. Neither are the netlist's `.lib` sections:
+a definition that exists only in a library cannot be replaced.
 
 The request is refused with a `SimError` (nonzero exit, nothing run) when the
 name is defined nowhere in the closure, is defined more than once, the
 replacement file is missing or does not define the name, or the field is
 malformed. Without the field, requests and reports are unchanged.
 
+It is also refused when ngspice would use another definition than the
+replacement ([#10626](https://github.com/2AMLogic/klayout-tools/issues/10626)).
+A `.lib <file> <section>` line in the netlist stands for that section's text, so
+if the section defines `<name>` and the line comes before the definition being
+replaced, the library's copy is the first and wins. An `.include` under the PDK
+root can do the same. The message names the file, line and section. Move the
+`.lib` line below the netlist's own definition, or remove one of the two. A
+`.lib` line after the definition, a section the netlist does not select, and a
+`.subckt` local to another one do not defeat the replacement and are accepted.
+This covers what the netlist itself names, not the libraries selected through
+`models.lib` or `corners.process[].sections[]`.
+
 `environment.netlist_overrides.subckt[]` records, per override: `name`,
 `source` and `replacement` (`{path, scope}`), `original_sha256` and
 `stripped_sha256` of the file that held the definition, and
-`replacement_sha256`.
+`replacement_sha256`. `not_scanned` is present only when the netlist names a
+file ahead of the replacement that `klt` could not read, as `{target, reason}`
+entries (`reason` is `unresolved`, `unreadable` or `env_var`). The override is
+then **unverified**: ngspice may find the file where `klt` does not look (a
+`sourcepath` in `.spiceinit`, or `$NGSPICE_INPUT_DIR`), and a definition in it
+would win. A line that ngspice loads but `klt` does not resolve is listed the
+same way: a `.lib` with further words after the section, or a longer directive
+word such as `.library` or `.incl`.
 
 **Backends.** Local only (`local`, `local-parallel`): the rewritten closure
 is not forwarded to `remote`/`batch` workers, so an explicit off-host
