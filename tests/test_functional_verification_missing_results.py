@@ -1,0 +1,222 @@
+"""The leads ``klt functional-verification`` quotes when a run leaves no
+``results.xml`` (issue #11266).
+
+cocotb's GPI logs an error when the dynamic loader refuses a library inside
+the simulator -- a system ``libpython`` that an OSS CAD Suite ``vvp`` wrapper
+points at an older ``libexpat``, for one. Embedded Python never starts, so no
+test runs and no results file is written. The error for the missing file
+keeps its own text and quotes those lines as the lead, ahead of the benign
+``Unexpected sys.executable`` banner the same wrapper prints. These tests
+drive the real ``run_functional_verification`` entry point with cocotb's
+runner faked and the Python runtime probe inconclusive, as on such a host.
+No OSS CAD Suite is needed.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from klayout_tools import functional_verification_python_runtime as rt
+from klayout_tools.functional_verification import (
+    FunctionalVerificationError,
+    run_functional_verification,
+)
+from klayout_tools.functional_verification_missing_results import (
+    LIBRARY_LOAD_FAILURE_QUOTE_LIMIT,
+    _library_load_failure_hint,
+    _scan_library_load_failures,
+)
+from test_functional_verification_python_runtime import (
+    BANNER,
+    ProbingRunner,
+    _stage,
+    _stub_runner,
+)
+
+#: cocotb's GPI giving up on a system libpython: the ``utils_dyn_open`` line
+#: names the library *and* the unresolved symbol, the ``gpi_load_users`` line
+#: the library alone.
+LIBPYTHON = "/usr/lib/x86_64-linux-gnu/libpython3.12.so.1.0"
+LOADER_LINES = (
+    "ERROR gpi  dynload.cpp:42  in utils_dyn_open   Unable to open lib "
+    f"'{LIBPYTHON}': {LIBPYTHON}: undefined symbol: XML_SetHashSalt16Bytes\n",
+    "ERROR gpi  GpiCommon.cpp:218 in gpi_load_users  Error loading library "
+    f"'{LIBPYTHON}'\n",
+)
+#: What OSS CAD Suite's ``vvp`` prints first on a run that then fails to load.
+BENIGN_BANNER = (
+    "ERROR gpi ... Unexpected sys.executable value (expected "
+    "'<venv>/bin/python', got '.../vvp')\n"
+)
+LOADER_TRANSCRIPT = BANNER + BENIGN_BANNER + "".join(LOADER_LINES)
+
+
+def _quoted(*lines: str) -> list[str]:
+    return [line.strip() for line in lines]
+
+
+def _log(tmp_path, name: str, text: str) -> str:
+    path = tmp_path / name
+    path.write_text(text, encoding="utf-8")
+    return str(path)
+
+
+def _stage_over_transcript(tmp_path, monkeypatch, runner, **overrides) -> str:
+    """A request over ``runner`` with the probe inconclusive, so the ordinary
+    run's own post-run diagnostics are what is under test."""
+    request = _stage(tmp_path, **overrides)
+    _stub_runner(monkeypatch, runner)
+    monkeypatch.setattr(
+        rt, "_measure_vvp_python", lambda **kwargs: rt._inconclusive("x")
+    )
+    return request
+
+
+# -- the scan -----------------------------------------------------------------
+
+
+def test_scan_quotes_each_loader_line_whole(tmp_path):
+    """Both of the issue's lines come back, in order and whole: the library
+    path from each, the unresolved symbol from the one that carries it."""
+    log = _log(tmp_path, "test.log", "fake test log\n" + "".join(LOADER_LINES))
+
+    assert _scan_library_load_failures(log) == _quoted(*LOADER_LINES)
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "Failed to open using dlopen: /opt/oss-cad-suite/lib/libvvp.so",
+        "ERROR: unable to open lib 'libcocotb.so'",
+        "error loading library 'x'",
+    ],
+)
+def test_scan_matches_every_marker_ignoring_case(tmp_path, line):
+    """The issue's third spelling was never checked against a transcript, so
+    no marker relies on case."""
+    log = _log(tmp_path, "test.log", f"noise\n{line}\n")
+
+    assert _scan_library_load_failures(log) == [line]
+
+
+def test_scan_reads_every_log_and_quotes_a_line_once(tmp_path):
+    build_log = _log(tmp_path, "build.log", LOADER_LINES[1])
+    test_log = _log(tmp_path, "test.log", LOADER_LINES[1] + LOADER_LINES[0])
+
+    assert _scan_library_load_failures(build_log, test_log) == _quoted(
+        LOADER_LINES[1], LOADER_LINES[0]
+    )
+
+
+def test_scan_bounds_the_quote(tmp_path):
+    """A transcript that repeats the complaint is a lead of a few lines, not
+    the transcript."""
+    log = _log(
+        tmp_path,
+        "test.log",
+        "".join(f"Error loading library 'lib{i}.so'\n" for i in range(10)),
+    )
+    assert _scan_library_load_failures(log) == [
+        f"Error loading library 'lib{i}.so'"
+        for i in range(LIBRARY_LOAD_FAILURE_QUOTE_LIMIT)
+    ]
+
+
+def test_scan_is_empty_without_a_marker(tmp_path):
+    """The benign banner is not a loader error, and a log klt cannot read
+    contributes nothing."""
+    log = _log(tmp_path, "test.log", BANNER + BENIGN_BANNER + "TESTS=0\n")
+
+    assert _scan_library_load_failures(log, str(tmp_path / "nope.log")) == []
+
+
+# -- the wording --------------------------------------------------------------
+
+
+@pytest.mark.parametrize("engine", ["icarus", "verilator"])
+def test_loader_error_hint_is_worded_for_a_load_failure(engine):
+    """Its own wording: the quoted lines between the engine's name and what
+    they mean, and the wrapper-launcher cause an ``undefined symbol`` points
+    at -- never the interpreter-mismatch hint's."""
+    hint = _library_load_failure_hint(engine, _quoted(*LOADER_LINES))
+
+    assert hint.startswith(
+        f"probable cause: the {engine} transcript reports a library the "
+        "simulator process could not load: "
+    )
+    assert "; ".join(repr(line) for line in _quoted(*LOADER_LINES)) in hint
+    assert "embedded Python never started and no test ran" in hint
+    assert "OSS CAD Suite" in hint
+    assert "embed layer" not in hint
+
+
+# -- the entry point ----------------------------------------------------------
+
+
+@pytest.mark.parametrize("engine", ["icarus", "verilator"])
+def test_missing_results_xml_quotes_the_loader_error(tmp_path, monkeypatch, engine):
+    """Loader lines alone: the error keeps its "produced no results file"
+    text and quotes each line -- the library path, and the symbol from the
+    line that has one -- as the lead."""
+    runner = ProbingRunner(None, results_xml_text=None)
+    runner.extra_test_log = "".join(LOADER_LINES)
+    request = _stage_over_transcript(tmp_path, monkeypatch, runner, engine=engine)
+
+    with pytest.raises(FunctionalVerificationError) as excinfo:
+        run_functional_verification(request)
+
+    message = str(excinfo.value)
+    assert "produced no results file" in message
+    assert f"probable cause: the {engine} transcript reports a library" in message
+    for quoted in _quoted(*LOADER_LINES):
+        assert repr(quoted) in message
+    assert LIBPYTHON in message
+    assert "XML_SetHashSalt16Bytes" in message
+
+
+def test_the_benign_banner_is_not_the_lead_over_a_loader_error(tmp_path, monkeypatch):
+    """OSS CAD Suite's ``vvp`` prints its benign ``Unexpected sys.executable``
+    banner before the loader errors. The loader lines are still the lead;
+    the banner, earlier in the transcript, is not what gets quoted."""
+    runner = ProbingRunner(None, results_xml_text=None)
+    runner.extra_test_log = LOADER_TRANSCRIPT
+    request = _stage_over_transcript(tmp_path, monkeypatch, runner)
+
+    with pytest.raises(FunctionalVerificationError) as excinfo:
+        run_functional_verification(request)
+
+    message = str(excinfo.value)
+    assert "Unable to open lib" in message
+    assert "Error loading library" in message
+    assert "XML_SetHashSalt16Bytes" in message
+    assert "Unexpected sys.executable" not in message
+
+
+def test_a_banner_alone_keeps_the_interpreter_mismatch_hint(tmp_path, monkeypatch):
+    """No loader line: the interpreter-mismatch lead (issue #1103) is
+    unchanged, in its own wording, and says nothing about a library."""
+    runner = ProbingRunner(None, results_xml_text=None)
+    runner.extra_test_log = BANNER + BENIGN_BANNER
+    request = _stage_over_transcript(tmp_path, monkeypatch, runner)
+
+    with pytest.raises(FunctionalVerificationError) as excinfo:
+        run_functional_verification(request)
+
+    message = str(excinfo.value)
+    assert "produced no results file" in message
+    assert "Unexpected sys.executable value" in message
+    assert "embed layer" in message
+    assert "transcript reports a library" not in message
+
+
+def test_a_valid_results_xml_ignores_a_loader_line(tmp_path, monkeypatch):
+    """The scan runs only once ``results.xml`` is confirmed missing: a run
+    that wrote one is reported on its own evidence, whatever its transcript
+    says about libraries."""
+    runner = ProbingRunner(None)
+    runner.extra_test_log = LOADER_TRANSCRIPT
+    request = _stage_over_transcript(tmp_path, monkeypatch, runner)
+
+    report = run_functional_verification(request)
+
+    assert report["status"] == "pass"

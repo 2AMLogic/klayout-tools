@@ -40,7 +40,10 @@ Icarus 13.0):
    create -- is *inconclusive*: the ordinary run proceeds and keeps its own
    failure diagnostics. A pre-flight that cannot measure must never fail a
    run the simulator might still serve, which is the discipline the
-   wheel-tag check already follows.
+   wheel-tag check already follows. The probe's own transcript dies with
+   its scratch directory, so the diagnostics that name such a failure are
+   the ordinary run's: ``functional_verification_missing_results`` quotes
+   the loader error the design's run leaves (issue #11266).
 5. **The probe measures only as far as Python gets.** Its test runs once
    cocotb's regression does. A *cross-minor* libpython usually breaks the
    embedded interpreter before that -- reproduced live by pointing
