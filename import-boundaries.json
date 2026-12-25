@@ -418,6 +418,7 @@
         "klayout_tools.extract_parasitics_emit",
         "klayout_tools.extract_parasitics_slim",
         "klayout_tools.extract_parasitics_unmodelled_overlap",
+        "klayout_tools.extract_substrate_nets",
         "klayout_tools.extract_star_leg_spread",
         "klayout_tools.extract_star_gate_poly",
         "klayout_tools.extract_poly_dead_end",

@@ -12991,10 +12991,10 @@ def test_parasitics_summary_block_shape(tmp_path):
             "integrity",  # issue #2764
             "cut_landings",  # issue #10571; see tests/test_extract_cut_landings.py
             "unlisted_cut_count",
+            "substrate_globals",  # issue #11145
         }
-        # `resistance_ohm_top_cell`/`capacitance_ff_top_cell` (issue #1704):
-        # `None` unless `--parasitics-top-cell-only` was given -- additive,
-        # unset here.
+        # `resistance_ohm_top_cell`/`capacitance_ff_top_cell` (issue #1704) are
+        # additive: `None` here, without `--parasitics-top-cell-only`.
         assert entry["resistance_ohm_top_cell"] is None
         assert entry["capacitance_ff_top_cell"] is None
         # `rc_model`/`segments` (issue #977): `"lumped"`/`[]` unless

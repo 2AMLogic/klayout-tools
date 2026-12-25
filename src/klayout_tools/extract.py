@@ -432,6 +432,11 @@ from .extract_spef_block import (
     _spef_missing_conn_warnings as _spef_missing_conn_warnings,
 )
 from .extract_spef_block import write_spef_block
+from .extract_substrate_nets import (
+    _read_substrate_taps,
+    annotate_substrate_globals,
+    attach_substrate_globals,
+)
 
 # Top-level pin promotion reconciliation (`--top-cell-pins`, issues #291 and
 # #8236) lives in its own module, like the other splits of this one. The
@@ -460,13 +465,10 @@ from .pdk_models import (
 
 # Two-terminal closed-form substrate spreading resistance (issue #2561,
 # Phase 2 of issue #2515). Kept in its own module because the closed form
-# itself is pure geometry + resistivity with no layout dependency at all --
-# only `tap_contacts_from_region` touches KLayout, and only to reduce this
-# module's already-computed `tap_substrate` geometry to plain dicts.
+# itself is pure geometry + resistivity with no layout dependency at all.
 from .substrate_resistance import (
     SubstrateSpreadingError,
     substrate_spreading_report,
-    tap_contacts_from_region,
 )
 
 if TYPE_CHECKING:
@@ -540,54 +542,6 @@ def load_request_arg(value: str) -> tuple[dict[str, Any], str]:
         required_fields=_REQUIRED_REQUEST_FIELDS,
         load_request_fn=load_request,
     )
-
-
-def _read_substrate_taps(
-    l2n: kdb.LayoutToNetlist,
-    circuit: kdb.Circuit | None,
-    layer_index: dict[str, int],
-    dbu: float,
-    substrate_spreading_net: str | None,
-) -> dict[str, Any] | None:
-    """One net's substrate-tie contacts, for ``--substrate-spreading``
-    (issue #2561) -- ``None`` when the flag was not given or its name
-    matches no net.
-
-    Read off the ``tap_substrate`` layer: the exact region issue #490's
-    ``tap - nwell_body_cover`` split already built for the NMOS body
-    terminal, reused rather than re-derived, reduced to the plain position/
-    area/effective-radius dicts
-    :func:`~klayout_tools.substrate_resistance.tap_contacts_from_region`
-    produces. Must run while ``l2n`` is still alive (``polygons_of_net`` is
-    a live ``LayoutToNetlist`` API); the closed-form estimate built on top
-    of it is assembled later, in :func:`extract_netlist_from_layout`, which
-    has the deck *name* needed to resolve the curated substrate resistivity.
-
-    A ``--substrate-spreading`` *name* can match several genuinely distinct,
-    electrically unconnected net objects sharing one layout label. Same
-    lowest-``cluster_id`` tie-break ``--mom-net`` documents (issue #811),
-    for the same reason; the match count rides along so the caller can
-    report the ambiguity.
-    """
-    if substrate_spreading_net is None or circuit is None:
-        return None
-    matched = [
-        candidate
-        for candidate in circuit.each_net()
-        if candidate.cluster_id != 0
-        and spice_safe_net_name(candidate.expanded_name()) == substrate_spreading_net
-    ]
-    if not matched:
-        return None
-    tap_net = min(matched, key=lambda net: net.cluster_id)
-    return {
-        "net": substrate_spreading_net,
-        "net_id": tap_net.cluster_id,
-        "matched_net_count": len(matched),
-        "taps": tap_contacts_from_region(
-            l2n.polygons_of_net(tap_net, layer_index["tap_substrate"]), dbu
-        ),
-    }
 
 
 def _substrate_spreading_block(
@@ -2464,6 +2418,9 @@ def run_extract(
     # coupling element covers, attached after the block the same way
     # `attach_delays` does.
     attach_unmodelled_overlaps(parasitics_report, parasitic_nets, warnings)
+    attach_substrate_globals(
+        parasitics_report, parasitic_nets, warnings, deck.substrate_net
+    )
     attach_delays(parasitics_report, delay_drivers, variants, net_selectors, warnings)
 
     spef_path = write_spef_block(
@@ -7220,6 +7177,9 @@ def _extract_netlist(
                 capacitor_top_regions=_recognised_capacitor_top_regions(
                     layout, top_cell, deck
                 ),
+            )
+            annotate_substrate_globals(  # issue #11145
+                l2n, circuit, substrate_tap_layers, parasitic_nets[0]
             )
         # `klt extract --mom-net <net>` (issue #798): computed here, not in
         # `run_extract`, for the same "`l2n` must still be alive" reason as
