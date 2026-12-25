@@ -163,6 +163,26 @@ def _text(
     )
 
 
+def _draw_recognition(pcell: Any, shapes: dict[str, Any]) -> None:
+    """Draw the recognition marker, pins, labels and device text, plus the
+    MINUS landing pad and vias where ``shapes`` carries them."""
+    cell, klayout = pcell.cell, pcell.layout
+    if "minus_pad" in shapes:
+        _boxes(cell, klayout, pcell.winding_layer, [shapes["minus_pad"]])
+        _boxes(cell, klayout, pcell.via_layer, shapes["minus_vias"])
+    _boxes(cell, klayout, pcell.marker_layer, [shapes["marker"]])
+    for pin in shapes["pins"]:
+        _boxes(cell, klayout, pcell.pin_layer, [pin["box"]])
+        _text(cell, klayout, pcell.pin_label_layer, pin["label"], pin["label_point"])
+    _text(
+        cell,
+        klayout,
+        pcell.device_text_layer,
+        pcell.device_text,
+        shapes["device_text_point"],
+    )
+
+
 def _build_spiral_inductor_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
     """Build the ``spiral_inductor`` PCell -- a planar spiral, single-ended
     or symmetric centre-tapped.
@@ -279,25 +299,6 @@ def _build_spiral_inductor_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]
                     rules,
                     (self.port_a_label, self.port_b_label, self.port_ct_label),
                 )
-                if "minus_pad" in shapes:
-                    _boxes(cell, klayout, self.winding_layer, [shapes["minus_pad"]])
-                    _boxes(cell, klayout, self.via_layer, shapes["minus_vias"])
-                _boxes(cell, klayout, self.marker_layer, [shapes["marker"]])
-                for pin in shapes["pins"]:
-                    _boxes(cell, klayout, self.pin_layer, [pin["box"]])
-                    _text(
-                        cell,
-                        klayout,
-                        self.pin_label_layer,
-                        pin["label"],
-                        pin["label_point"],
-                    )
-                _text(
-                    cell,
-                    klayout,
-                    self.device_text_layer,
-                    self.device_text,
-                    shapes["device_text_point"],
-                )
+                _draw_recognition(self, shapes)
 
     return {"spiral_inductor": _SpiralInductorPCell}
