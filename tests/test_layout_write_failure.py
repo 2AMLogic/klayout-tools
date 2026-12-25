@@ -359,15 +359,18 @@ def test_cli_failure_is_one_error_and_changes_nothing(
 
 
 @pytest.mark.parametrize(("name", "words"), FAILURES)
-@pytest.mark.parametrize("command", [_draw, _clip])
-def test_cli_in_place_failure_keeps_the_input(tmp_path, capfd, command, name, words):
+def test_cli_in_place_failure_keeps_the_input(tmp_path, capfd, name, words):
     """The stream is recognised by content on input and by name on output, so
-    a misnamed file is an input its own name cannot be written back to."""
+    a misnamed file is an input its own name cannot be written back to.
+
+    Only ``klt draw`` gets that far: ``klt clip``, ``klt cut`` and ``klt
+    fill`` refuse an output that is the input before they read it (#10882).
+    """
     source = tmp_path / name
     _source(tmp_path, name).rename(source)
     before = _tree(tmp_path)
 
-    _assert_one_error(command(source, source), source, words, capfd)
+    _assert_one_error(_draw(source, source), source, words, capfd)
 
     assert _tree(tmp_path) == before
 
