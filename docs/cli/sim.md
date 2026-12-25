@@ -12168,6 +12168,10 @@ x86-64 (elsewhere set `OPENVAF_R_BIN`). The `.osdi` lands in the ignored
   authorship claim. The adapted copy is a private work-dir artefact derived
   from the request's `netlist` (`netlist_sha256_in`); `environment.adapt`'s
   `netlist_sha256_out` pins the adapted bytes, inherited header included.
+- An `M` card wrapped onto `+` lines is read as one card, as KLayout's writer
+  wraps a long one (issue #11203). The refusals above cover the continuation
+  lines, and the card is written back as one `N` line. Comment and blank lines
+  do not end the card; those inside it follow the `N` line.
 - The extracted cell's separate `VDD`/`VDD$1` (tap vs. source) and
   `vsubs`/`VSS` pins are distinct nets; the testbench ties them.
 
