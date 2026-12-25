@@ -12,6 +12,9 @@
   `ok` otherwise, and a `warnings` entry names the rules. The new
   `request.fail_on_skipped_lef_rule` (default `false`) makes a skipped rule an
   error instead: exit `1`, `error.code: "lef_rule_skipped"`, naming each rule.
+  `klt eval`'s default `place-and-route` gate, which the digital fleet now
+  uses in place of its `status == "ok"` threshold, passes `ok_partial` and
+  lists the rules in the new `gates[].skipped_rules`.
   The metal-density `coverage` declaration is unchanged. Measured on the real
   installs (OpenROAD `26Q3-1510`): sky130 and sg13g2 disclose nothing and stay
   `ok`; gf180mcu's tech LEF states `LEF58_EOLENCLOSURE` on `Via1`–`Via4` that

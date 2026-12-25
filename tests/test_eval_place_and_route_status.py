@@ -18,10 +18,29 @@ import pytest
 
 import klayout_tools.eval as eval_module
 from klayout_tools import digital_fleet as df
+from klayout_tools.cli import main
 from klayout_tools.eval import run_eval
 from klayout_tools.eval_status import derive_status
+from klayout_tools.place_and_route_lef_warnings import (
+    lef_rule_coverage,
+    lef_rule_skip_records,
+)
 
 _OK = {"status": "ok", "stage_reached": "route", "worst_slack_ns": 0.4}
+# A routed result OpenROAD completed without one technology-LEF rule (#10982),
+# carrying the block the verb itself builds for it.
+_PARTIAL = dict(
+    _OK,
+    status="ok_partial",
+    lef_rule_coverage=lef_rule_coverage(
+        [{"name": "floorplan"}],
+        lef_rule_skip_records(
+            "[INFO ODB-0388] unsupported LEF58_EOLENCLOSURE property "
+            'for layer Via1 :"..."'
+        ),
+    ),
+)
+_SKIPPED = _PARTIAL["lef_rule_coverage"]["skipped_rules"]
 # The shape `klt place-and-route` emits for a confirmed routed open: a
 # complete route-stage report whose verdict is `failed`.
 _OPEN = {
@@ -52,12 +71,13 @@ def _gate(**extra):
     ("report", "expected"),
     [
         (_OK, ("pass", 0, None)),
+        (_PARTIAL, ("pass", 0, None)),
         (_OPEN, ("fail", 1, None)),
         (_UNROUTED, ("fail", 1, None)),
     ],
 )
 def test_default_derivation_mirrors_the_verbs_own_exit(report, expected):
-    # No threshold: pass iff `status == "ok"`, citing the exit `klt
+    # No threshold: pass iff `status` is `ok`/`ok_partial`, citing the exit `klt
     # place-and-route` itself returns (0 / 1) -- as `status_drc`/`status_lvs`.
     assert derive_status("place-and-route", report, _gate()) == expected
 
@@ -106,6 +126,41 @@ def test_gate_without_threshold_no_longer_raises_and_grades_status(
     assert (gate["status"], gate["exit_code"]) == ("fail", 1)
 
 
+def test_ok_partial_passes_and_the_gate_lists_the_skipped_rules(
+    tmp_path, monkeypatch, capsys
+):
+    assert [rule["layer"] for rule in _SKIPPED] == ["Via1"]
+    report, _ = _run(tmp_path, monkeypatch, _PARTIAL, [_gate()])
+    assert report["valid"] is True
+    (gate,) = report["gates"]
+    assert (gate["status"], gate["exit_code"]) == ("pass", 0)
+    assert gate["skipped_rules"] == _SKIPPED
+    assert main(["eval", str(tmp_path / "descriptor.json")]) == 0
+    assert "skipped LEF rule: LEF58_EOLENCLOSURE on Via1" in capsys.readouterr().out
+
+
+def test_strict_status_threshold_fails_ok_partial_and_still_lists_the_rules(
+    tmp_path, monkeypatch
+):
+    strict = _gate(threshold={"metric": "status", "equals": "ok"})
+    report, _ = _run(tmp_path, monkeypatch, _PARTIAL, [strict])
+    assert report["valid"] is False
+    assert report["gates"][0]["skipped_rules"] == _SKIPPED
+
+
+def test_clean_run_gate_has_no_skipped_rules_field(tmp_path, monkeypatch):
+    report, _ = _run(tmp_path, monkeypatch, _OK, [_gate()])
+    assert "skipped_rules" not in report["gates"][0]
+
+
+def test_rebuild_corners_gate_collects_each_skipped_rule_once(tmp_path, monkeypatch):
+    corners = {"status": "ok_partial", "worst_slack_ns": 0.4}
+    corners["corner_runs"] = [dict(_PARTIAL, corner="tt"), dict(_PARTIAL, corner="ss")]
+    report, _ = _run(tmp_path, monkeypatch, corners, [_gate()])
+    assert report["valid"] is True
+    assert report["gates"][0]["skipped_rules"] == _SKIPPED
+
+
 def test_status_gate_plus_timing_gate_runs_the_flow_once(tmp_path, monkeypatch):
     # The documented recipe for keeping the verdict *and* a timing ceiling:
     # two gates over identical `args` share one cached invocation.
@@ -136,7 +191,9 @@ def _fleet_descriptor(tmp_path):
     return str(tmp_path / "eval_descriptor.json")
 
 
-@pytest.mark.parametrize(("report", "valid"), [(_OK, True), (_OPEN, False)])
+@pytest.mark.parametrize(
+    ("report", "valid"), [(_OK, True), (_PARTIAL, True), (_OPEN, False)]
+)
 def test_digital_fleet_candidate_gate_rejects_a_routed_open(
     tmp_path, monkeypatch, report, valid
 ):
@@ -152,6 +209,6 @@ def test_digital_fleet_candidate_gate_rejects_a_routed_open(
     )
     result = run_eval(_fleet_descriptor(tmp_path))
     assert result["valid"] is valid
-    assert {g["name"]: g["status"] for g in result["gates"]}["place-and-route"] == (
-        "pass" if valid else "fail"
-    )
+    gate = {g["name"]: g for g in result["gates"]}["place-and-route"]
+    assert gate["status"] == ("pass" if valid else "fail")
+    assert gate.get("skipped_rules") == (_SKIPPED if report is _PARTIAL else None)

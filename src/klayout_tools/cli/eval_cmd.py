@@ -82,6 +82,11 @@ def _print_text(report: dict, args: argparse.Namespace, logged: bool) -> None:
             f"  {gate['name']} [{gate['check']}]  status={gate['status']}  "
             f"exit_code={gate['exit_code']}{count}"
         )
+        for rule in gate.get("skipped_rules", ()):
+            print(
+                f"    skipped LEF rule: {rule['property']} on {rule['layer']} "
+                f"({rule['code']})"
+            )
 
     objective = report["objective"]
     print()

@@ -180,8 +180,27 @@ def status_functional_verification(report: dict[str, Any]) -> tuple[str, int, An
 
 
 def status_place_and_route(report: dict[str, Any]) -> tuple[str, int, Any]:
-    """`klt place-and-route`'s exit split (issue #6905): `ok` -> pass/0, else fail/1."""
-    return ("pass", 0, None) if report["status"] == "ok" else ("fail", 1, None)
+    """`klt place-and-route`'s exit split (issue #6905): `ok` and `ok_partial`
+    -> pass/0, else fail/1.
+
+    `ok_partial` (issue #10982: OpenROAD skipped a technology-LEF rule) passes,
+    unlike `klt drc`'s `clean_partial`: every gf180mcu run reports it. The gate
+    entry still lists the rules (:func:`skipped_lef_rules`).
+    """
+    passed = report["status"] in ("ok", "ok_partial")
+    return ("pass", 0, None) if passed else ("fail", 1, None)
+
+
+def skipped_lef_rules(report: dict[str, Any]) -> list[dict[str, Any]]:
+    """The technology-LEF rules a `klt place-and-route` report discloses as
+    skipped, each listed once; a `pdk.rebuild_corners` report's are collected
+    from its `corner_runs[]`."""
+    rules: list[dict[str, Any]] = []
+    for run in (report, *report.get("corner_runs", ())):
+        for rule in run.get("lef_rule_coverage", {}).get("skipped_rules", ()):
+            if rule not in rules:
+                rules.append(rule)
+    return rules
 
 
 # Excludes "layout-metrics"/"synthesize": no "ran but found a problem" outcome
@@ -345,6 +364,8 @@ def evaluate_gates(
         }
         if count is not None:
             entry["count"] = count
+        if check == "place-and-route" and (skipped := skipped_lef_rules(report)):
+            entry["skipped_rules"] = skipped
         gates.append(entry)
         if status != "pass":
             all_pass = False

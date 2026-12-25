@@ -3369,8 +3369,10 @@ above, unchanged:
   vocabulary): `ok_partial` when `skipped` is non-empty, `ok` otherwise,
   and `failed` still wins. Both exit `0`, but only `ok` is the unconditional
   success word: `klt signoff` does not count an `ok_partial` envelope as a
-  passing check and names `partial_coverage`. A run with no skipped rule
-  keeps `ok`, its exit code and an empty `warnings`.
+  passing check and names `partial_coverage`. The default `place-and-route`
+  gate of [`klt eval`](eval.md), which the digital fleet uses too, does pass
+  `ok_partial` and lists the rules in `gates[].skipped_rules`. A run with no
+  skipped rule keeps `ok`, its exit code and an empty `warnings`.
 - **`warnings`** carries one entry naming the rules (the first five; the
   block lists them all), written to stderr in both formats like every other
   entry.
