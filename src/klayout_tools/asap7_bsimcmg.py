@@ -132,10 +132,13 @@ def adapt_extracted_netlist(spice_text: str) -> str:
     OSDI device, ``W`` is dropped (BSIM-CMG has no ``W``) and ``NFIN`` is
     passed through unchanged as the total fin count. A card without ``NFIN``
     is refused -- it is not a FinFET card and defaulting to one fin would
-    silently simulate the wrong device. A ``PARAMS:`` separator before the
-    assignments (any case, issue #8284) is accepted and dropped: input
-    compatibility this adapter provides, since ngspice itself rejects the
-    marker on a native ``M`` instance.
+    silently simulate the wrong device. Every other assignment (``m=``, the
+    instance multiplier, among them) is kept as written and in order (issue
+    #11182): ngspice stops on an ``N``-card parameter the module does not
+    have, so keeping one cannot be silently wrong, while dropping one can. A
+    ``PARAMS:`` separator before the assignments (any case, issue #8284) is
+    accepted and dropped: input compatibility this adapter provides, since
+    ngspice itself rejects the marker on a native ``M`` instance.
 
     ``*`` comment lines are copied through verbatim: only ``M`` cards are
     rewritten, and names are sanitized on non-comment lines alone. A
@@ -167,8 +170,6 @@ def adapt_extracted_netlist(spice_text: str) -> str:
                     f"FinFET card carries {forbidden}= which would be "
                     f"mis-scaled by BSIM-CMG: {raw.strip()!r}"
                 )
-        geometry = f"L={params['L']} " if "L" in params else ""
-        out.append(
-            f"N{match['name']} {' '.join(nodes)} {geometry}NFIN={params['NFIN']}"
-        )
+        kept = [t for t in tokens if "=" in t and not t.upper().startswith("W=")]
+        out.append(" ".join([f"N{match['name']}", *nodes, *kept]))
     return "\n".join(out) + ("\n" if spice_text.endswith("\n") else "")
