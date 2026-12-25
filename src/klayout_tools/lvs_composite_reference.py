@@ -135,7 +135,8 @@ def _read_verilog_files(files: list[str]) -> tuple[list[str], list[dict[str, Any
         _decode_reference_text,
         _read_reference_bytes,
     )
-    from .verilog_netlist import VerilogNetlistError, _parse_with_names
+    from .verilog_module_names import reference_module_names_from_text
+    from .verilog_netlist import VerilogNetlistError, parse_gate_level_verilog
 
     texts: list[str] = []
     sources: list[dict[str, Any]] = []
@@ -144,12 +145,14 @@ def _read_verilog_files(files: list[str]) -> tuple[list[str], list[dict[str, Any
         data = _read_reference_bytes(path)
         text = _decode_reference_text(data)
         try:
-            modules, mapping = _parse_with_names(text)
+            modules = parse_gate_level_verilog(text)
+            mapped = reference_module_names_from_text(text)
         except VerilogNetlistError as exc:
             raise LvsError(
                 f"could not convert gate-level Verilog '{path}': {exc}"
             ) from exc
-        originals = {mapped: original for original, mapped in mapping.items()}
+        mapping = mapped.get("reference_module_names", {})
+        originals = {new: old for old, new in mapping.items()}
         names = [originals.get(m["name"], m["name"]) for m in modules]
         for name in names:
             # SPICE, which the modules are bound through, ignores case.

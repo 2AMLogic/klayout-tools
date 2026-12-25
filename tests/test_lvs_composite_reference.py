@@ -15,6 +15,7 @@ import pytest
 from klayout_tools import lvs_batch as lb
 from klayout_tools.cli import main
 from klayout_tools.lvs import LvsError, check_lvs_report, rerun_lvs_report, run_lvs
+from klayout_tools.lvs_composite_reference import _read_verilog_files
 from lvs_batch_support import git
 from lvs_composite_support import (
     LIBRARY,
@@ -443,3 +444,12 @@ def test_batch_refuses_a_spice_top_with_includes(
     assert rc == 1
     assert "self-contained composite" in error["error"]["message"]
     assert fake.calls == []
+
+
+def test_escaped_module_names_are_reported_as_declared(tmp_path):
+    path = tmp_path / "escaped.v"
+    path.write_text("module \\$paramod\\buf2 (a);\n  input a;\nendmodule\n")
+
+    _, sources = _read_verilog_files([str(path)])
+
+    assert sources[0]["names"] == ["$paramod\\buf2"]
