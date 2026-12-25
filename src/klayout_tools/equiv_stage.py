@@ -128,8 +128,7 @@ def stage_fingerprint(
         "sim_backend": sim_backend,
     }
     # `defines` (#10879) change what `read_verilog` elaborates just as
-    # `parameters` (#3466) do. Only fingerprinted when set, so existing
-    # records stay valid.
+    # `parameters` (#3466) do. Only fingerprinted when set.
     for label, side in (("gold", gold), ("gate", gate)):
         for field in ("parameters", "defines"):
             if side.get(field):

@@ -55,10 +55,11 @@ endmodule
 
 _INV = {"INV": None}
 
-#: What ``stage_fingerprint`` returned for this exact request on ``main``
-#: before #10879, i.e. without any ``defines`` in the payload.
+#: ``stage_fingerprint`` of this exact request with no ``defines`` in the
+#: payload, under Yosys ``engine_version`` "0.67" (re-pinned for #10903,
+#: which changed the payload's shape).
 _FINGERPRINT_WITHOUT_DEFINES = (
-    "c036cdc7601181090e7bfff653b8b1d0ce7e7fd8bb01c0179633fc9642df6d56"
+    "c2b8917425938556acff27c8ddb0db17a77ab81c46f3bf3149ec0ca3eb9a0c7e"
 )
 
 
@@ -84,6 +85,7 @@ def _fingerprint(tmp_path: Path, *, gold_defines=None, gate_defines=None) -> str
         port_map=None,
         effective_timeout_s=60,
         engine="yosys-sequential",
+        engine_version="0.67",
         induction_depth=4,
         sim_backend="iverilog",
         **sides,
@@ -91,8 +93,7 @@ def _fingerprint(tmp_path: Path, *, gold_defines=None, gate_defines=None) -> str
 
 
 def test_fingerprint_without_defines_is_unchanged(tmp_path):
-    """A request without defines keeps the fingerprint it had before
-    #10879, so a record already committed without them still resumes; an
+    """A request without defines adds nothing to the payload for them: an
     explicit ``defines: {}`` is the same request as an omitted one."""
     assert _fingerprint(tmp_path) == _FINGERPRINT_WITHOUT_DEFINES
     assert (
