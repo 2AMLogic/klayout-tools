@@ -8,6 +8,7 @@ import pytest
 
 from helpers.sim_include_search_fixtures import _siblings, _stage, _tree, _write
 from klayout_tools import sim_staging as st
+from klayout_tools.sim import SimError
 
 
 def _chain(tmp_path):
@@ -83,6 +84,137 @@ def test_stager_ignores_a_directory_a_later_sibling_include_brings(tmp_path):
 
     with pytest.raises(st.IncludeStagingError, match="a/b.cir"):
         _stage(netlist)
+
+
+@pytest.mark.parametrize("backend", ["batch", "remote"])
+@pytest.mark.parametrize("later_copy", [False, True])
+def test_stager_searches_the_directory_of_a_repeated_include(
+    tmp_path, backend, later_copy
+):
+    body = _write(
+        tmp_path,
+        "body.cir",
+        ".include a/common.cir\n.include b/common.cir\n.include c/bias.cir\n"
+        ".include params.cir\n"
+        "V1 d 0 1\nXR d 0 dut\n.subckt dut a b\nR1 a b {RVAL}\n.ends\n",
+    )
+    common = _write(tmp_path, "a/common.cir", "* common\n")
+    params = _write(tmp_path, "b/params.cir", ".param RVAL=1k\n")
+    (params.parent / "common.cir").symlink_to(common)
+    bias = _write(tmp_path, "c/bias.cir", "* bias\n")
+    if later_copy:
+        _write(tmp_path, "c/params.cir", ".param RVAL=2k\n")
+
+    job = st.stage_sim_job(
+        {},
+        str(body),
+        request_dir=str(tmp_path),
+        netlist_staged_name="netlist.cir",
+        backend=backend,
+    )
+
+    assert [item.source_path for item in job.netlist.includes] == [
+        str(common),
+        str(bias),
+        str(params),
+    ]
+    assert job.netlist.netlist.content.count('.include "common.cir"') == 2
+
+
+@pytest.mark.parametrize("backend", ["batch", "remote"])
+@pytest.mark.parametrize("params_dir", ["c", "shared", "shared/sub"])
+def test_repeated_include_in_symlinked_library(tmp_path, backend, params_dir):
+    body = _write(
+        tmp_path, "body.cir", ".include a/common.cir\n.lib lib/alias.lib tt\n"
+    )
+    common = _write(tmp_path, "a/common.cir", "* common\n")
+    bias = ".include c/bias.cir\n" if params_dir == "c" else ""
+    library = _write(
+        tmp_path,
+        "shared/models.lib",
+        f".lib tt\n.include sub/common.cir\n{bias}.include params.cir\n.endl tt\n",
+    )
+    _write(tmp_path, "c/bias.cir", "* bias\n")
+    _write(tmp_path, "lib/sub/params.cir", ".param RVAL=2k\n")
+    params = _write(tmp_path, f"{params_dir}/params.cir", ".param RVAL=1k\n")
+    for sub in ("lib/sub", "shared/sub"):
+        directory = tmp_path / sub
+        directory.mkdir(exist_ok=True)
+        (directory / "common.cir").symlink_to(common)
+    alias = tmp_path / "lib/alias.lib"
+    alias.symlink_to(library)
+
+    job = st.stage_sim_job(
+        {},
+        str(body),
+        request_dir=str(tmp_path),
+        netlist_staged_name="netlist.cir",
+        backend=backend,
+    )
+
+    files = _by_name(job)
+    assert files["params.cir"].source_path == str(params)
+    assert files["alias.lib"].source_path == str(alias)
+    assert '.include "common.cir"' in files["alias.lib"].content
+
+
+def test_link_directory_is_not_a_fallback_for_a_library_include(tmp_path):
+    body = _write(tmp_path, "body.cir", ".lib lib/alias.lib tt\n")
+    library = _write(
+        tmp_path, "shared/models.lib", ".lib tt\n.include only.inc\n.endl tt\n"
+    )
+    _write(tmp_path, "lib/only.inc", "* beside the symlink only\n")
+    (tmp_path / "lib/alias.lib").symlink_to(library)
+
+    with pytest.raises(st.IncludeStagingError, match=r"lib/alias\.lib' line 2"):
+        _stage(body)
+
+
+@pytest.mark.parametrize("backend", ["batch", "remote"])
+@pytest.mark.parametrize(
+    ("root", "target"),
+    [
+        *((".", f"b{char}b") for char in "\t\x16\x1b &',;<>\\{"),
+        ("p,q", "bb"),  # an ancestor of the netlist
+        (".", "sub"),  # found through "b b/", which first.cir brought
+        (".", "b b/../bb"),
+    ],
+)
+def test_stager_skips_a_repeated_include_directory_ngspice_drops(
+    tmp_path, backend, root, target
+):
+    """Local ngspice 47 loads ``c/params.cir`` for each of these decks, or finds
+    no ``params.cir`` once that copy is gone."""
+    top = tmp_path / root
+    first = '.include "b b/first.cir"\n' if target == "sub" else ""
+    body = _write(
+        top,
+        "body.cir",
+        f'.include a/common.cir\n{first}.include "{target}/common.cir"\n'
+        ".include c/bias.cir\n.include params.cir\n",
+    )
+    common = _write(top, "a/common.cir", "* common\n")
+    _write(top, "b b/first.cir", "* first\n")
+    _write(top, "c/bias.cir", "* bias\n")
+    later = _write(top, "c/params.cir", ".param RVAL=2k\n")
+    directory = "b b/sub" if target == "sub" else target
+    params = _write(top, f"{directory}/params.cir", ".param RVAL=1k\n")
+    (params.parent / "common.cir").symlink_to(common)
+
+    def staged_params():
+        job = st.stage_sim_job(
+            {},
+            str(body),
+            request_dir=str(top),
+            netlist_staged_name="netlist.cir",
+            backend=backend,
+        )
+        return _by_name(job)["params.cir"].source_path
+
+    assert staged_params() == str(later)
+    os.remove(later)
+    with pytest.raises(SimError, match="'params.cir' does not resolve"):
+        staged_params()
 
 
 def test_staged_closure_is_reported_breadth_first(tmp_path):
