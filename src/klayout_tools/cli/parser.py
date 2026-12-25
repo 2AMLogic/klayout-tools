@@ -81,7 +81,7 @@ from .parsers.physical_checks import (
 from .parsers.rescale import add_rescale_parser
 from .parsers.signoff import add_signoff_parser
 from .parsers.sim import add_sim_parser
-from .parsers.sim_shards import add_sim_merge_parser, add_sim_plan_parser
+from .parsers.sim_shards import add_sim_report_parsers
 from .parsers.sizing_opt import (
     add_design_centering_parser,
     add_report_parser,
@@ -302,8 +302,7 @@ def create_parser() -> argparse.ArgumentParser:
 
     add_sim_parser(subparsers, _add_pdk_args, _add_format_arg)
 
-    add_sim_merge_parser(subparsers, _add_format_arg)
-    add_sim_plan_parser(subparsers, _add_format_arg)
+    add_sim_report_parsers(subparsers, _add_format_arg)
 
     add_pex_parser(
         subparsers,
