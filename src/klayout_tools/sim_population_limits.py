@@ -33,6 +33,41 @@ def _validate_non_negative_finite(value: Any, field: str) -> float:
     return float(value)
 
 
+def _validate_bounds(value: dict[str, Any], field: str) -> dict[str, float]:
+    """The declared ``min_k_sigma``/``max_k_sigma`` bounds as floats, at
+    least one of them and a floor below the ceiling. An explicit ``null``
+    reads as undeclared and gets no key."""
+    bounds = {
+        key: _validate_non_negative_finite(value[key], f"{field}.{key}")
+        for key in ("max_k_sigma", "min_k_sigma")
+        if value.get(key) is not None
+    }
+    if not bounds:
+        raise SimError(f"{field} requires 'max_k_sigma' and/or 'min_k_sigma'")
+    if len(bounds) == 2 and bounds["min_k_sigma"] >= bounds["max_k_sigma"]:
+        raise SimError(
+            f"{field}.min_k_sigma ({bounds['min_k_sigma']!r}) must be below "
+            f"max_k_sigma ({bounds['max_k_sigma']!r})"
+        )
+    return bounds
+
+
+def _require_positive_k_sigma(
+    field: str, mc_spec: dict[str, Any], measurement_k_sigma: Any
+) -> None:
+    """Refuse a floor whose resolved ``k`` is 0 (issue #11153): no sample set
+    could pass it. The run-wide ``k_sigma`` is validated first, since this
+    runs before the ``monte_carlo`` block's own validation."""
+    k_sigma = measurement_k_sigma
+    if k_sigma is None:
+        k_sigma = validate_k_sigma(mc_spec["k_sigma"], "request.monte_carlo.k_sigma")
+    if k_sigma == 0:
+        raise SimError(
+            f"{field}.min_k_sigma needs a k_sigma above 0: with k_sigma 0, "
+            "k * sigma is 0 for every sample set, so none could pass"
+        )
+
+
 def _validate_population_limits(
     value: Any,
     field: str,
@@ -41,30 +76,32 @@ def _validate_population_limits(
 ) -> dict[str, Any]:
     """Validate ``request.measurements[].population_limits`` (issue #6967)
     and return it normalised as ``{"max_k_sigma": float,
-    "quantization_variance": float | None}``.
+    "quantization_variance": float | None, "min_k_sigma": float}``, where an
+    undeclared bound has no key: the normalised form is what a remote worker
+    validates again, and a ceiling-only one must keep its earlier shape.
 
-    One statistic, upper bound only: each ``by_corner[]`` population's
-    ``k * sigma`` dispersion (optionally net of the declared quantization
-    variance) must stay at or under ``max_k_sigma`` -- see
-    :func:`_evaluate_population_limits`. Declaring the bound requires
+    One statistic, two optional bounds (at least one): each ``by_corner[]``
+    population's ``k * sigma`` dispersion (optionally net of the declared
+    quantization variance) must stay at or under ``max_k_sigma`` and strictly
+    above ``min_k_sigma`` (issue #11153) -- see
+    :func:`_evaluate_population_limits`. Declaring a bound requires
     ``request.monte_carlo`` (there is no sampled population to bound
     without sampling) and a sigma multiple the row can resolve: the
     measurement's own ``k_sigma`` override, else the run-wide
-    ``monte_carlo.k_sigma``.
+    ``monte_carlo.k_sigma``. A floor also needs that multiple to be above 0.
     """
     if not isinstance(value, dict):
         raise SimError(f"{field} must be an object (got {value!r})")
-    unknown = sorted(set(value) - {"max_k_sigma", "quantization_variance"})
+    unknown = sorted(
+        set(value) - {"min_k_sigma", "max_k_sigma", "quantization_variance"}
+    )
     if unknown:
         raise SimError(
             f"{field} has unknown key(s) {', '.join(repr(k) for k in unknown)}; "
-            "expected 'max_k_sigma' and optionally 'quantization_variance'"
+            "expected 'max_k_sigma' and/or 'min_k_sigma', and optionally "
+            "'quantization_variance'"
         )
-    if "max_k_sigma" not in value:
-        raise SimError(f"{field} requires 'max_k_sigma'")
-    max_k_sigma = _validate_non_negative_finite(
-        value["max_k_sigma"], f"{field}.max_k_sigma"
-    )
+    bounds = _validate_bounds(value, field)
     quantization_variance = value.get("quantization_variance")
     if quantization_variance is not None:
         quantization_variance = _validate_non_negative_finite(
@@ -82,10 +119,9 @@ def _validate_population_limits(
             f"{field} requires a sigma multiple to resolve: declare "
             "measurements[].k_sigma or request.monte_carlo.k_sigma"
         )
-    return {
-        "max_k_sigma": max_k_sigma,
-        "quantization_variance": quantization_variance,
-    }
+    if "min_k_sigma" in bounds:
+        _require_positive_k_sigma(field, mc_spec, measurement_k_sigma)
+    return {**bounds, "quantization_variance": quantization_variance}
 
 
 def validate_spec(spec: dict[str, Any], mc_spec: Any) -> None:
@@ -105,30 +141,50 @@ def validate_spec(spec: dict[str, Any], mc_spec: Any) -> None:
 def _population_corner_score(
     corner: dict[str, Any],
     k_sigma: float | None,
-    max_k_sigma: float,
+    floor: float | None,
+    ceiling: float | None,
     variance: float,
 ) -> dict[str, Any]:
-    """One corner's ``k * sigma_net`` score against ``max_k_sigma`` (issue
-    #6967), or an all-``null`` row when the corner has no sigma to grade
-    (``stddev is None``, i.e. ``n < 2`` trusted samples) or no ``k`` was
+    """One corner's ``k * sigma_net`` score against the declared bound(s)
+    (issue #6967), or an all-``null`` row when the corner has no sigma to
+    grade (``stddev is None``, i.e. ``n < 2`` trusted samples) or no ``k`` was
     resolvable -- the same "never grade what was never computed" stance as
-    a ``sigma_window: null`` corner."""
+    a ``sigma_window: null`` corner.
+
+    ``margin`` is the distance to the nearest declared bound, negative past
+    it. A floor is strict, so a ``margin`` of 0 against it is a ``fail``. Only
+    a row graded against a floor (issue #11153) carries ``failed_bound``
+    (``"min"``, ``"max"`` or ``null``); ``min < max``, so at most one fails.
+    """
     stddev = corner["stddev"]
-    if k_sigma is None or stddev is None:
-        return {
-            "corner_id": corner["corner_id"],
-            "value": None,
-            "margin": None,
-            "status": None,
-        }
-    sigma_net = math.sqrt(max(stddev * stddev - variance, 0.0))
-    value = k_sigma * sigma_net
-    return {
+    value = margin = status = failed_bound = None
+    if k_sigma is not None and stddev is not None:
+        net_variance = max(stddev * stddev - variance, 0.0)
+        # `stddev` is a rounded square root, so its square can land a few ULP
+        # above an equal `variance`; a floor must not read that as spread.
+        if floor is not None and math.isclose(stddev * stddev, variance, rel_tol=1e-12):
+            net_variance = 0.0
+        value = k_sigma * math.sqrt(net_variance)
+        margins = []
+        status = "pass"
+        if floor is not None:
+            margins.append(value - floor)
+            if not value > floor:
+                status, failed_bound = "fail", "min"
+        if ceiling is not None:
+            margins.append(ceiling - value)
+            if not value <= ceiling:
+                status, failed_bound = "fail", "max"
+        margin = min(margins)
+    row = {
         "corner_id": corner["corner_id"],
         "value": value,
-        "margin": max_k_sigma - value,
-        "status": "pass" if value <= max_k_sigma else "fail",
+        "margin": margin,
+        "status": status,
     }
+    if floor is not None:
+        row["failed_bound"] = failed_bound
+    return row
 
 
 def _evaluate_population_limits(
@@ -136,9 +192,10 @@ def _evaluate_population_limits(
     k_sigma: float | None,
     population_limits: dict[str, Any],
 ) -> dict[str, Any]:
-    """Evaluate the per-measurement dispersion bound (issue #6967): whether
+    """Evaluate the per-measurement dispersion bound(s) (issue #6967): whether
     every ``by_corner[]`` population's ``k * sigma`` stays at or under
-    ``population_limits.max_k_sigma``, worst corner first.
+    ``population_limits.max_k_sigma`` and strictly above ``min_k_sigma``,
+    worst corner first.
 
     ``sigma`` is each corner's own Bessel-corrected sample stddev (computed
     over *trusted* samples only -- see :func:`_monte_carlo_rollup`),
@@ -148,18 +205,23 @@ def _evaluate_population_limits(
     no part, and the pooled population is never graded: it is a union
     across populations, not a distribution anyone sampled (see
     docs/cli/sim.md "Pooled vs. per corner"). The worst corner is the
-    graded corner with the smallest margin, first in corner order on ties;
-    ``status``/``margin``/``worst_corner`` are ``null`` when no corner
-    could be graded.
+    graded corner with the smallest margin, a failing one ahead of a passing
+    one, first in corner order on ties; ``status``/``margin``/``worst_corner``
+    are ``null`` when no corner could be graded. With a floor, ``status`` is
+    also ``null`` when nothing failed but some corner could not be graded:
+    "every population varied" was not established.
     """
-    max_k_sigma = population_limits["max_k_sigma"]
+    floor = population_limits.get("min_k_sigma")
+    ceiling = population_limits.get("max_k_sigma")
     variance = population_limits.get("quantization_variance")
+    floor_field = {} if floor is None else {"min": floor}
     variance_field = {} if variance is None else {"quantization_variance": variance}
     scored = [
         _population_corner_score(
             corner,
             k_sigma,
-            max_k_sigma,
+            floor,
+            ceiling,
             variance if variance is not None else 0.0,
         )
         for corner in by_corner
@@ -168,7 +230,8 @@ def _evaluate_population_limits(
     block: dict[str, Any] = {
         "statistic": "k_sigma",
         "k": k_sigma,
-        "max": max_k_sigma,
+        **floor_field,
+        "max": ceiling,
         **variance_field,
         "status": None,
         "margin": None,
@@ -177,8 +240,11 @@ def _evaluate_population_limits(
     }
     if not gradable:
         return block
-    worst = min(gradable, key=lambda c: c["margin"])
-    block["status"] = "fail" if any(c["status"] == "fail" for c in gradable) else "pass"
+    worst = min(gradable, key=lambda c: (c["status"] != "fail", c["margin"]))
+    if worst["status"] == "fail":
+        block["status"] = "fail"
+    elif floor is None or len(gradable) == len(scored):
+        block["status"] = "pass"
     block["margin"] = worst["margin"]
     block["worst_corner"] = worst["corner_id"]
     return block
@@ -216,3 +282,20 @@ def grade(
         "inconclusive",
     ):
         entry["status"] = "fail"
+
+
+def withhold_ungraded_floor_pass(
+    entry: dict[str, Any], mc_stats: dict[str, Any]
+) -> None:
+    """Turn a ``pass`` into ``inconclusive`` when a declared ``min_k_sigma``
+    could not be graded in some corner (issue #11153).
+
+    Apply it after every other grading of ``entry``, so that a failure that
+    *was* graded (this floor in another corner, a sigma window) stays
+    ``fail``. A ceiling-only bound is left alone.
+    """
+    block = mc_stats.get("population_limits")
+    if block is None or "min" not in block or entry["status"] != "pass":
+        return
+    if any(c["status"] is None for c in block["by_corner"]):
+        entry["status"] = "inconclusive"

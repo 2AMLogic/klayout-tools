@@ -489,6 +489,8 @@ def rollup_measurements(
                     # not overwrite that stronger claim.
                     if entry["status"] not in ("error", _INCONCLUSIVE_STATUS):
                         entry["status"] = "fail"
+                # Issue #11153: last, so a graded window failure stays `fail`.
+                sim_population_limits.withhold_ungraded_floor_pass(entry, mc_stats)
 
         rollup.append(entry)
     return rollup
