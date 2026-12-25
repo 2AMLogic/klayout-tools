@@ -5454,6 +5454,56 @@ klt signoff --manifest manifest.json --check reports/block.signoff.json \
   fault there is the path, so it is refused rather than diffed into a
   "drifted" verdict listing every field of both shapes.
 
+#### Which file made an item drift: `drift_files[]` (issue #11186)
+
+A `drift[]` entry names a report field, not a file. When a bound file is
+behind a drifted item, `--manifest --check` also lists it in a top-level
+`drift_files[]`:
+
+```json
+"drift_files": [
+  { "field": "items.8", "item": 9, "partition": null,
+    "path": "design-sources.txt", "status": "stale" }
+]
+```
+
+| Key | Meaning |
+| --- | --- |
+| `field` | The item's `drift[]` pointer prefix. `items.N` is a list position, not the item id (`items.8` above is item 9). |
+| `item`, `partition` | The row's `id` and `partition`. |
+| `path` | The file as the evidence, the report or the manifest names it. A git-scoped member reads `repo@commit:path`. |
+| `status` | `"stale"` (read, and differs) or `"unverifiable"` (could not be read or placed). |
+| `role` | Present for some files: `reference` (`lvs`), `include` (`sim` closure), a `pex` or `functional-verification` input's own role, `samples` (`yield`), `evidence` (a report pinned by its own bytes), `spec`/`statement` (item 6 `not_applicable`), `rationale`/`artifact` (spec rows). |
+| `block` | Present for a file cited by a `composed_of` sub-block. |
+
+The key is absent when no file is behind a drifted item. A file is listed for
+a drifted item when:
+
+- grading refused the item over it — a `stale` file, or an `unverifiable`
+  one when the refusal is `unverifiable_provenance` or the file is a member of
+  an input set or attestation (`verified` members are never listed);
+- a field saying how it verified drifted (`input_verified`, `pex_inputs`,
+  `fv_inputs`, `sim_closure`), including on an item that stays `met`; or
+- a manifest pin taken over the file's own bytes (the `yield` samples
+  document, a self-pinned report) no longer matches.
+
+Drift that no file caused names no file: a manifest pin that does not match
+the hash its envelope records, for example. A `drift[]` entry on the whole
+`items` list (the two sides have different lengths) names no single item, so
+no file is listed for it. `--format text` prints one `drift file: <field>
+<status> <path>` line per entry.
+
+Nothing is added to the report itself, so a report committed before this
+field existed verifies as it did. `status`, the exit code and `drift[]` are
+unaffected.
+
+Not covered: item 11's `klt erc` supply-spec document
+(`provenance.spec.content_hash`); `foundry_cell_exceptions` files (the lapse
+tokens are in `detail`); a pinned runset's deck file; an executed generator's
+`stale_artifact`; `layout_stream_mismatch`, a disagreement between reports
+rather than a changed file; `yield` samples pinned through an
+`artifact_manifest`; and `--fleet --check`.
+
 #### A reworded checklist is not evidence drift (issue #2526)
 
 A consumer that commits a tier report as its **verdict of record** and

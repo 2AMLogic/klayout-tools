@@ -1404,6 +1404,7 @@
         "klayout_tools.signoff_bound_by_tree",
         "klayout_tools.signoff_candidate",
         "klayout_tools.signoff_characterization",
+        "klayout_tools.signoff_check_members",
         "klayout_tools.signoff_classify",
         "klayout_tools.signoff_composition",
         "klayout_tools.signoff_coverage_disclosure",

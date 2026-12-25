@@ -41,6 +41,7 @@ from typing import Any, cast
 
 from . import _json_pointer
 from . import _report_verify_hints as hints
+from . import signoff_check_members as check_members
 from . import signoff_foundry_cell as foundry_cell
 from . import signoff_layout_stream as layout_stream
 from . import signoff_malformed_coverage as disclosure
@@ -1167,6 +1168,7 @@ _T1_SATISFIED_STATUSES = frozenset({"met", STATUS_NOT_APPLICABLE})
 _REASON_NOT_APPLICABLE_WRONG_PARTITION = "not_applicable_wrong_partition"
 
 
+@check_members.observes_document
 def _na_load(
     ref: dict[str, Any], label: str, repo_root: str | Path | None
 ) -> tuple[dict[str, Any] | None, str | None, dict[str, Any]]:
@@ -4190,7 +4192,7 @@ def _grade_evidence(
             "unmet",
             anchored_refusal,
             None,
-            {**_input_members_detail(resolution), **execution_detail},
+            {**check_members.input_members_detail(resolution), **execution_detail},
         )
     _attach_characterization_attestation(check_kind, item_id, envelope, citation)
     _record_envelope(envelope_sink, envelope)
@@ -4317,6 +4319,7 @@ def _kind_gated_failure_detail(
     return {"yield_campaign": campaign, **pin_disclosure(spec, resolution)}
 
 
+@check_members.observes_binding
 def _bind_anchored_citation(
     check_kind: str,
     item_id: int | None,
@@ -4712,14 +4715,6 @@ def _fold_generic_input_set(
     if "stale" in statuses or recorded_hash != combined:
         return members, False
     return members, True if statuses == {"verified"} else None
-
-
-def _input_members_detail(resolution: Mapping[str, Any]) -> dict[str, Any]:
-    """The ``detail`` an unmet anchored set citation carries (issue #3044):
-    every member with its ``status``, so the drifted one is named. ``{}``
-    for a single-path or non-generic citation."""
-    members = resolution.get("input_members")
-    return {"artifact_binding": {"members": members}} if members else {}
 
 
 def _generic_item_binding_refusal(

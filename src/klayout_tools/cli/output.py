@@ -329,6 +329,8 @@ def render_rerun_drift(result: dict) -> None:
             print(f"  {escaped(entry['field'])}{label}:")
             print(f"      committed: {encodable_on_stdout(repr(entry['committed']))}")
             print(f"      fresh:     {encodable_on_stdout(repr(entry['fresh']))}")
+    for file in result.get("drift_files") or []:  # issue #11186
+        print(f"drift file: {file['field']} {file['status']} {escaped(file['path'])}")
     not_compared = result.get("not_compared") or []
     if not_compared:
         print()

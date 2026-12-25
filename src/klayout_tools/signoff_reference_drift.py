@@ -55,6 +55,7 @@ from typing import Any
 from ._digest import sha256_file
 from ._report_verify import LIST_ITEM
 from .signoff_artifact import ArtifactUnavailable, resolve_input_artifact_value
+from .signoff_check_members import observes_parts
 from .signoff_evidence_pin import layout_stream_refusal
 from .signoff_malformed_coverage import (
     power_delivery_part_refusal as malformed_coverage_part_refusal,
@@ -255,6 +256,7 @@ def refusal(resolution: Mapping[str, Any], detail: dict[str, Any] | None) -> str
     return drifted[0]
 
 
+@observes_parts
 def power_delivery_part_refusal(
     by_kind: Mapping[str, dict[str, Any]],
     citation_of: Callable[[dict[str, Any]], dict[str, Any]],
