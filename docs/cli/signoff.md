@@ -1919,7 +1919,9 @@ See "Citing an envelope nested inside a composite report (`pointer`)" below.
     status and stdout — never a pre-existing file's say-so. `content_hash`
     pins the same staleness gate as the file-backed form, and `pointer`
     descends *that run's* stdout the same way — a command can emit a
-    composite document too.
+    composite document too. The run is limited to 1800 s; a timeout or an
+    interrupt stops the command's whole process group (see "What a timeout
+    stops" under `timeout_s` below).
 
   Keys are `"<item id>"` for a kind-independent item (3, 4, 6, 8, 9, 10), or
   `"<item id>.<analog|digital>"` for a per-kind item (1, 2, 5, 7, 11) — a
@@ -3797,6 +3799,29 @@ item-1 `derived[].check`, an item-8 `envelope_checks` entry or an item-2/10
 a string, boolean, non-positive, non-finite or larger value is refused, exit
 `1`). It raises or lowers that one command's time limit; omitted, the command
 gets the default `1800` s, the same as command-backed manifest evidence.
+
+**What a timeout stops (issue #11165).** A declared command runs in a new
+session, so in a process group of its own. At its time limit the whole group
+gets SIGTERM, and whatever is left 5 seconds later gets SIGKILL: the command
+and every process it started that stayed in that group (background jobs,
+nested scripts, a `klt sim` client they run). SIGINT (Ctrl-C), SIGTERM and
+SIGHUP sent to `klt` while the command runs stop the group the same way, and
+`klt` still ends as interrupted; on SIGINT the group gets SIGINT first, and
+SIGTERM 5 seconds later if anything is left. This holds for `--attest`,
+`--attest --check`, `--record-run` and command-backed `--manifest` evidence. A
+timed-out command's `duration_s` includes the time the stop took. Because it
+has no controlling terminal, a command that prompts on `/dev/tty` fails
+instead of waiting. **Not** stopped:
+
+- a process that moved to a session or process group of its own (`setsid`,
+  shell job control, a tool that isolates its engine), unless its parent stops
+  it on that SIGTERM;
+- batch jobs already submitted: stopping their client does not cancel them;
+- anything, if `klt` is killed by SIGKILL or a signal other than those three,
+  which it cannot forward;
+- a background process left by a command that **finished** within its limit;
+- on a platform without process groups, anything but the direct child.
+
 Within one attestation build, consecutive executed commands with identical
 `argv`, `cwd` and effective `timeout_s` share one launch. Each declaration
 keeps its own named check and receives the same exit status or error. An
