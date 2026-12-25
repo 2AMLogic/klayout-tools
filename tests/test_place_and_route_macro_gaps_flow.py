@@ -35,7 +35,6 @@ from test_place_and_route_macro_gaps import (
     _FIXTURE,
     _lef,
     _macro,
-    _printed,
     _stack,
 )
 from test_place_and_route_resume import _record_stage_runs
@@ -60,13 +59,13 @@ def _stack_request(tmp_path, monkeypatch, **overrides):
     )
 
 
-def _answer_probe(monkeypatch, engine_lines="", pin_nets=None):
+def _answer_probe(monkeypatch, engine_lines="", pin_nets=None, returncode=0):
     """Wrap the installed engine stub the way the real engine behaves.
 
-    The floorplan stage prints the gap records its own script carries, then
-    ``engine_lines``. The route stage first writes ``pin_nets`` where its
-    script opens the pin net record. Returns the script lines of each stage
-    that ran.
+    The pin gap probe's own run prints ``engine_lines`` and exits
+    ``returncode``. The route stage first writes ``pin_nets`` where its
+    script opens the pin net record. Returns the script lines of each run,
+    keyed by stage, ``"gaps"`` for the probe.
     """
     inner = place_and_route.subprocess.run
     scripts: dict[str, list[str]] = {}
@@ -77,22 +76,25 @@ def _answer_probe(monkeypatch, engine_lines="", pin_nets=None):
         lines = Path(cmd[-1]).read_text(encoding="utf-8").splitlines()
         stage = Path(cmd[-1]).stem.rsplit("_", 1)[-1]
         scripts[stage] = lines
+        if stage == "gaps":
+            return fake_completed(stdout=engine_lines, returncode=returncode)
         if stage == "route" and pin_nets is not None:
             opened = next(line for line in lines if line.startswith("set klt_pin_nets"))
             path = re.sub(r"\\(.)", r"\1", opened.split()[3])
             Path(path).write_text(pin_nets, encoding="utf-8")
-        completed = inner(cmd, **kwargs)
-        if stage != "floorplan":
-            return completed
-        printed = [
-            _printed(line) for line in lines if line.startswith("puts KLT_MACRO_")
-        ]
-        return fake_completed(
-            stdout="\n".join([*printed, engine_lines, completed.stdout])
-        )
+        return inner(cmd, **kwargs)
 
     patch_openroad_run(monkeypatch, run)
     return scripts
+
+
+def _ran(report):
+    """The script of every engine run the response retains, in order."""
+    return [log["script_name"] for log in report["engine_logs"]]
+
+
+_PROBE_SCRIPT = "pnr_gcd_floorplan_macro_gaps.tcl"
+_ORD_2008 = "[CRITICAL ORD-2008] unknown master term type"
 
 
 # -- before routing: the floorplan stage ------------------------------------ #
@@ -119,11 +121,15 @@ def test_floorplan_only_run_reports_the_undersized_channel(
     assert (channel["tracks"], channel["pins_exceed_tracks"]) == (62, True)
     assert _CHANNEL_WARNING in report["warnings"]
     assert f"warning: {_CHANNEL_WARNING}\n" in capsys.readouterr().err
-    # The probe empties the design: it may only follow the checkpoint.
+    # The probe empties the design, in its own run over the checkpoint the
+    # floorplan stage wrote (issue #11124).
+    assert _ran(report) == ["pnr_gcd_floorplan.tcl", _PROBE_SCRIPT]
     floorplan = scripts["floorplan"]
-    checkpoint = next(i for i, line in enumerate(floorplan) if "write_db " in line)
-    assert floorplan.index("klt_macro_gap_grid") > checkpoint
-    assert not any("klt_macro_gap" in line for line in floorplan[:checkpoint])
+    assert floorplan[-1].startswith("write_db ")
+    assert not any("klt_macro_gap" in line for line in floorplan)
+    checkpoint = floorplan[-1].removeprefix("write_db ")
+    assert scripts["gaps"][0] == f"read_db {checkpoint}"
+    assert "klt_macro_gap_grid" in scripts["gaps"]
 
 
 def test_resume_replays_the_gap_report_without_rerunning_floorplan(
@@ -164,6 +170,66 @@ def test_a_probe_the_engine_rejects_costs_the_measurement_not_the_stage(
     )
 
 
+def test_a_probe_that_ends_the_engine_leaves_the_flow_running(tmp_path, monkeypatch):
+    """Issue #11124: a CRITICAL exits OpenROAD past the script's `catch`."""
+    request_path = _stack_request(
+        tmp_path, monkeypatch, target_stage="place", outputs={"dir": "artifacts"}
+    )
+    _stub_openroad_success(monkeypatch)
+    scripts = _answer_probe(
+        monkeypatch,
+        f"KLT_MACRO_GAP_WIRED 0 0 32\nKLT_MACRO_GAP_WIRED 0 1 32\n{_ORD_2008}\n",
+        returncode=1,
+    )
+
+    report = run_place_and_route(request_path)
+
+    assert (report["status"], report["stage_reached"]) == ("ok", "place")
+    assert _ran(report) == [
+        "pnr_gcd_floorplan.tcl",
+        _PROBE_SCRIPT,
+        "pnr_gcd_place.tcl",
+    ]
+    assert [log["returncode"] for log in report["engine_logs"]] == [0, 1, 0]
+    # The later stage reads the checkpoint as the floorplan stage left it.
+    checkpoint = tmp_path / "artifacts" / "gcd_floorplan.odb"
+    assert checkpoint.read_text() == "fake odb checkpoint\n"
+    assert scripts["place"][0] == f"read_db {checkpoint}"
+    block = report["stages"][0]["macro_pin_gaps"]
+    assert block["status"] == "unmeasured"
+    assert block["reason"] == (
+        f"the probe's OpenROAD run exited with code 1: {_ORD_2008}"
+    )
+    assert block["undersized_count"] == 0
+    assert [gap["pin_count"] for gap in block["gaps"]] == [64, 32, 32]
+    assert [
+        (edge["instance"], edge["side"], edge["pin_count"])
+        for edge in block["gaps"][0]["edges"]
+    ] == [("u0", "north", 32), ("u1", "south", 32)]
+    (warning,) = [w for w in report["warnings"] if w.startswith("macro pin gap")]
+    assert f"were not measured: {block['reason']}." in warning
+
+    ran = _record_stage_runs(monkeypatch)
+    resumed = run_place_and_route(request_path, resume=True)
+
+    assert ran == []
+    assert resumed["stages"][0]["macro_pin_gaps"] == block
+    assert warning in resumed["warnings"]
+
+
+def test_a_macro_with_no_pin_on_an_edge_launches_no_probe(tmp_path, monkeypatch):
+    request_path = _stack_request(tmp_path, monkeypatch, target_stage="floorplan")
+    _lef(tmp_path / "blk.lef", {"inner": ("SIGNAL", [(5, 4, 6, 5)])})
+    _stub_openroad_success(monkeypatch)
+    scripts = _answer_probe(monkeypatch)
+
+    report = run_place_and_route(request_path)
+
+    assert report["stages"][0]["macro_pin_gaps"] is None
+    assert _ran(report) == ["pnr_gcd_floorplan.tcl"]
+    assert "gaps" not in scripts
+
+
 def test_a_run_without_macros_carries_no_probe(tmp_path, monkeypatch):
     request_path = _setup_success_env(tmp_path, monkeypatch, target_stage="floorplan")
     _stub_openroad_success(monkeypatch)
@@ -173,8 +239,8 @@ def test_a_run_without_macros_carries_no_probe(tmp_path, monkeypatch):
 
     assert report["stages"][0]["macro_pin_gaps"] is None
     assert not any("macro pin gap" in warning for warning in report["warnings"])
-    assert scripts["floorplan"][-1].startswith("write_db ")
-    assert not any("klt_macro_gap" in line for line in scripts["floorplan"])
+    assert _ran(report) == ["pnr_gcd_floorplan.tcl"]
+    assert "gaps" not in scripts
 
 
 # -- which net each macro pin is on (route stage) --------------------------- #

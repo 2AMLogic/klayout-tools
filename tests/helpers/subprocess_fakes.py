@@ -145,8 +145,26 @@ def _git_passes_through(monkeypatch, fake_run: Callable, module) -> Callable:
     return run
 
 
-def patch_openroad_run(monkeypatch, fake_run: Callable) -> None:
-    """Share one stub between blocking probes and the isolated OpenROAD launch."""
+def _answering_gap_probe(fake_run: Callable) -> Callable:
+    def run(cmd, *args, **kwargs):
+        if str(cmd[-1]).endswith("_macro_gaps.tcl"):
+            return fake_completed()
+        return fake_run(cmd, *args, **kwargs)
+
+    return run
+
+
+def patch_openroad_run(
+    monkeypatch, fake_run: Callable, *, answer_gap_probe: bool = False
+) -> None:
+    """Share one stub between blocking probes and the isolated OpenROAD launch.
+
+    ``answer_gap_probe`` is for a ``fake_run`` that only knows the stage
+    scripts: the macro pin gap probe's own run (issue #11124) then succeeds
+    with no output and never reaches it.
+    """
+    if answer_gap_probe:
+        fake_run = _answering_gap_probe(fake_run)
 
     def popen(argv, **kwargs):
         return FakePopen(subprocess.run(argv, **kwargs))

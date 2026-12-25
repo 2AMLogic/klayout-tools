@@ -17,7 +17,7 @@ import os
 from typing import Any
 
 from .place_and_route_base import PlaceAndRouteError
-from .place_and_route_macro_gaps import macro_gap_fields as gap_fields  # noqa: F401
+from .place_and_route_macro_gap_probe import macro_gap_fields as gap_fields  # noqa: F401
 from .place_and_route_macro_gaps import macro_gap_warnings as gap_warnings  # noqa: F401
 from .place_and_route_macro_gaps import net_macro_pins, pin_net_path
 from .place_and_route_macro_halo import _macro_footprint, merge_macro_margins

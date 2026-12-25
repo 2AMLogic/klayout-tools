@@ -1,0 +1,127 @@
+"""The macro pin gap probe's own OpenROAD process (issue #11124).
+
+The probe of issue #10486 empties the design to build FastRoute's capacity
+grid, and some designs end the engine there: a ``CRITICAL`` diagnostic exits
+OpenROAD past any Tcl ``catch``. So the floorplan stage ends at its
+checkpoint, and a second invocation reloads that checkpoint for the probe.
+However that process ends, the stage stands and only the measured fields are
+lost.
+
+The geometry, the probe script and the report are in
+``place_and_route_macro_gaps``.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from . import _warn
+from ._artifact_envelope import RepoRoot
+from ._openroad_engine import OpenRoadResult, run_openroad
+from ._openroad_io import write_script
+from .place_and_route_base import PlaceAndRouteError, format_warning_line
+from .place_and_route_layers import RouteLayerSettings, _signal_layer_range
+from .place_and_route_macro_gaps import (
+    _block_warnings,
+    gap_probe_lines,
+    gap_report,
+    macro_pin_gaps,
+)
+
+
+def _exit_reason(completed: OpenRoadResult) -> str:
+    """The exit code, with the engine's first ``CRITICAL``/``ERROR`` line."""
+    reason = f"the probe's OpenROAD run exited with code {completed.returncode}"
+    for line in f"{completed.stdout}\n{completed.stderr}".splitlines():
+        if "[CRITICAL" in line or "[ERROR" in line:
+            return f"{reason}: {line.strip()}"
+    return reason
+
+
+def _run_probe(
+    script: Path,
+    lines: list[str],
+    *,
+    threads: int,
+    timeout_s: float | None,
+    engine_logs: list[dict[str, Any]],
+    repo_root: RepoRoot,
+) -> tuple[str, str | None]:
+    """The probe's stdout, and why its run did not finish (``None`` when it
+    exited ``0``). Nothing that ends the run is raised to the caller."""
+    try:
+        write_script(
+            str(script),
+            lines,
+            label="macro pin gap probe",
+            error_cls=PlaceAndRouteError,
+        )
+        completed = run_openroad(
+            str(script),
+            str(script.with_suffix(".metrics.json")),
+            error_cls=PlaceAndRouteError,
+            threads=threads,
+            timeout_s=timeout_s,
+            engine_logs=engine_logs,
+            repo_root=repo_root,
+        )
+    except (PlaceAndRouteError, OSError) as exc:
+        # A launch failure or `stage_timeout_s`; `engine_logs` keeps the record.
+        cause = str(exc).partition(" -- openroad invocation: ")[0]
+        return "", f"the probe's OpenROAD run failed: {cause}"
+    failure = None if completed.returncode == 0 else _exit_reason(completed)
+    return completed.stdout, failure
+
+
+def macro_gap_fields(
+    stage: str,
+    *,
+    script_path: str,
+    checkpoint: str,
+    liberty_paths: list[str],
+    macros: list[dict[str, Any]],
+    route_layers: RouteLayerSettings | None,
+    cell_library: str,
+    library: dict[str, Any] | None,
+    threads: int,
+    timeout_s: float | None,
+    engine_logs: list[dict[str, Any]],
+    repo_root: RepoRoot,
+) -> dict[str, Any]:
+    """The floorplan stage entry's ``macro_pin_gaps`` field; ``{}`` for every
+    other stage. ``null``, with no OpenROAD run, when no macro signal pin sits
+    on a footprint edge.
+
+    ``script_path`` is the finished floorplan stage's script, which the
+    probe's own is written beside, and ``checkpoint`` the database it wrote.
+    Each warning is written to stderr here, before placement starts: a route
+    that fails never assembles a response to carry it.
+    """
+    if stage != "floorplan":
+        return {}
+    gaps = macro_pin_gaps(macros)
+    if not gaps:
+        return {"macro_pin_gaps": None}
+    signal_range = _signal_layer_range(cell_library, library)
+    if signal_range is None:
+        stdout = ""
+        failure: str | None = (
+            f"no verified signal routing range for cell_library '{cell_library}'"
+        )
+    else:
+        stage_script = Path(script_path)
+        stdout, failure = _run_probe(
+            stage_script.with_name(f"{stage_script.stem}_macro_gaps.tcl"),
+            gap_probe_lines(
+                gaps, checkpoint, liberty_paths, route_layers, signal_range
+            ),
+            threads=threads,
+            timeout_s=timeout_s,
+            engine_logs=engine_logs,
+            repo_root=repo_root,
+        )
+    block = gap_report(gaps, stdout, failure)
+    for warning in _block_warnings(block):
+        _warn.warn(format_warning_line(warning))
+    return {"macro_pin_gaps": block}

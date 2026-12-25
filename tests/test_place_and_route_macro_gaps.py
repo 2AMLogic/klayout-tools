@@ -6,24 +6,24 @@ Geometry and parsing only: no engine runs here. The engine lines in
 against OpenDB's placed pin boxes on the same build. The stubbed flow is in
 ``test_place_and_route_macro_gaps_flow.py`` and the live runs in
 ``test_place_and_route_macro_gaps_live.py``.
+
+The probe's own OpenROAD run (issue #11124) is in
+``test_place_and_route_macro_gap_probe.py``.
 """
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
 from klayout_tools.place_and_route_layers import RouteLayerSettings
 from klayout_tools.place_and_route_macro_gaps import (
     gap_probe_lines,
-    macro_gap_fields,
+    gap_report,
     macro_gap_warnings,
     macro_pin_gaps,
     macro_pin_sides,
-    parse_gap_report,
 )
 
 _FIXTURE = (
@@ -120,17 +120,20 @@ _CHANNEL_WARNING = (
 )
 
 
-def _printed(line):
-    """What Tcl prints for one of the probe's ``puts <literal>`` lines."""
-    assert line.startswith("puts ")
-    return re.sub(r"\\(.)", r"\1", line[len("puts ") :])
+def _report(macros, engine_lines, failure=None):
+    """The block for a probe that printed ``engine_lines``."""
+    return gap_report(macro_pin_gaps(macros), engine_lines, failure)
 
 
-def _stdout(macros, engine_lines):
-    """A floorplan stage's stdout: the probe's own gap records, then
-    ``engine_lines``."""
-    first = gap_probe_lines(macros, None, _LIBRARY, None)[0]
-    return _printed(first) + "\n" + engine_lines
+def _script(route_layers=None, signal_range="met1-met5"):
+    """The probe script for the stacked fixture."""
+    return gap_probe_lines(
+        macro_pin_gaps(_stack()),
+        "top_floorplan.odb",
+        ["std.lib", "blk.lib"],
+        route_layers,
+        signal_range,
+    )
 
 
 # -- which footprint edge a pin sits on ------------------------------------- #
@@ -272,21 +275,20 @@ def test_side_by_side_macros_face_across_a_vertical_gap(tmp_path):
     assert macro_pin_gaps([left, abutting])[0].record["gap_um"] == 0.0
 
 
-# -- the probe appended to the floorplan script ----------------------------- #
-
-
-def test_no_probe_without_a_pin_on_an_edge(tmp_path):
-    lef = _lef(tmp_path / "blk.lef", {"inner": ("SIGNAL", [(5, 4, 6, 5)])})
-    interior_only = [_macro("a", 0, 0, lef=lef, size=(20.0, 10.0))]
-
-    assert gap_probe_lines([], None, _LIBRARY, None) == []
-    assert gap_probe_lines(interior_only, None, _LIBRARY, None) == []
+# -- the probe's own script ------------------------------------------------- #
 
 
 def test_probe_counts_wired_pins_before_it_empties_the_design():
-    lines = gap_probe_lines(_stack(), None, _LIBRARY, None)
+    lines = _script()
 
-    assert lines[0].startswith("puts KLT_MACRO_PIN_GAPS\\ ")
+    # It reloads the floorplan checkpoint and writes no database: the probe
+    # empties the design.
+    assert lines[:3] == [
+        "read_db top_floorplan.odb",
+        "read_liberty std.lib",
+        "read_liberty blk.lib",
+    ]
+    assert not any(line.startswith(("write_db", "write_def")) for line in lines)
     assert (
         "proc klt_macro_gap_tracks {index horizontal low high span_low span_high} {"
         in lines
@@ -317,7 +319,7 @@ def test_probe_measures_under_the_route_stage_layer_controls():
     request's own signal range and capacity adjustments apply to the probe."""
     settings = RouteLayerSettings(clock="met3-met5", adjustments=(("met1", 0.5),))
 
-    lines = gap_probe_lines(_stack(), settings, _LIBRARY, {"route_layers": "met1-met4"})
+    lines = _script(settings, "met1-met4")
 
     start = lines.index("if {[catch {")
     assert lines[start + 1 : start + 3] == [
@@ -326,23 +328,11 @@ def test_probe_measures_under_the_route_stage_layer_controls():
     ]
 
 
-def test_unverified_library_reports_the_edges_without_measuring():
-    lines = gap_probe_lines(_stack(), None, "some_other_lib", None)
-
-    assert len(lines) == 2
-    block = parse_gap_report("\n".join(_printed(line) for line in lines))
-    assert block["status"] == "unmeasured"
-    assert block["reason"] == (
-        "no verified signal routing range for cell_library 'some_other_lib'"
-    )
-    assert [gap["pin_count"] for gap in block["gaps"]] == [64, 32, 32]
-
-
 # -- reading the probe back ------------------------------------------------- #
 
 
 def test_measured_report_flags_the_gap_with_more_wired_pins_than_tracks():
-    block = parse_gap_report(_stdout(_stack(), _ENGINE_LINES))
+    block = _report(_stack(), _ENGINE_LINES)
 
     assert block["status"] == "measured"
     assert block["reason"] is None
@@ -373,7 +363,7 @@ def test_unwired_pins_do_not_count_against_the_tracks():
     pins outnumber the 62 tracks, the 48 wired ones do not."""
     wired = _ENGINE_LINES.replace("0 32\n", "0 24\n").replace("1 32\n", "1 24\n")
 
-    block = parse_gap_report(_stdout(_stack(), wired))
+    block = _report(_stack(), wired)
 
     channel = block["gaps"][0]
     assert (channel["pin_count"], channel["connected_pin_count"]) == (64, 48)
@@ -385,12 +375,13 @@ def test_unwired_pins_do_not_count_against_the_tracks():
 
 def test_abutting_edges_never_warn():
     """Issue #10154: abutted pins connect without a wire between them."""
-    stdout = _stdout(_stack(), _ENGINE_LINES).replace('"gap_um":15.435', '"gap_um":0.0')
-    stdout = stdout.replace(
+    gaps = macro_pin_gaps(_stack())
+    gaps[0].record["gap_um"] = 0.0
+    lines = _ENGINE_LINES.replace(
         "KLT_MACRO_GAP 0 689.565 705.0 2 62", "KLT_MACRO_GAP 0 0 0 0 0"
     )
 
-    channel = parse_gap_report(stdout)["gaps"][0]
+    channel = gap_report(gaps, lines)["gaps"][0]
 
     assert (channel["connected_pin_count"], channel["tracks"]) == (64, 0)
     assert channel["pins_exceed_tracks"] is False
@@ -410,7 +401,7 @@ def test_abutting_edges_never_warn():
     ],
 )
 def test_a_probe_that_did_not_finish_leaves_the_edges_unmeasured(engine_lines, reason):
-    block = parse_gap_report(_stdout(_stack(), engine_lines))
+    block = _report(_stack(), engine_lines)
 
     assert block["status"] == "unmeasured"
     assert block["reason"] == reason
@@ -431,7 +422,7 @@ def test_a_partly_measured_report_keeps_what_the_engine_did_print():
         if not line.startswith("KLT_MACRO_GAP 2 ")
     )
 
-    block = parse_gap_report(_stdout(_stack(), lines))
+    block = _report(_stack(), lines)
 
     assert block["status"] == "unmeasured"
     assert [gap["tracks"] for gap in block["gaps"]] == [62, 32, None]
@@ -439,37 +430,16 @@ def test_a_partly_measured_report_keeps_what_the_engine_did_print():
     assert len(macro_gap_warnings([{"macro_pin_gaps": block}])) == 2
 
 
-@pytest.mark.parametrize("stdout", ["", "[INFO] no probe\n", "KLT_MACRO_PIN_GAPS {\n"])
-def test_stdout_without_a_probe_has_no_report(stdout):
-    assert parse_gap_report(stdout) is None
+def test_reading_the_report_leaves_the_gap_records_unmeasured():
+    gaps = macro_pin_gaps(_stack())
+
+    gap_report(gaps, _ENGINE_LINES)
+
+    assert gaps[0].record["tracks"] is None
+    assert gaps[0].record["edges"][0]["connected_pin_count"] is None
 
 
-# -- warnings and the stage field ------------------------------------------- #
-
-
-def test_floorplan_stage_carries_the_report_and_announces_the_warning(capsys):
-    completed = SimpleNamespace(stdout=_stdout(_stack(), _ENGINE_LINES))
-
-    fields = macro_gap_fields("floorplan", completed)
-
-    assert fields["macro_pin_gaps"]["undersized_count"] == 1
-    assert capsys.readouterr().err == (
-        f"klt place-and-route: warning: {_CHANNEL_WARNING}\n"
-    )
-    assert macro_gap_warnings([fields, {"name": "place"}]) == [_CHANNEL_WARNING]
-
-
-def test_only_the_floorplan_stage_carries_the_field(capsys):
-    completed = SimpleNamespace(stdout=_stdout(_stack(), _ENGINE_LINES))
-
-    assert macro_gap_fields("place", completed) == {}
-    assert macro_gap_fields("floorplan", SimpleNamespace(stdout=None)) == {
-        "macro_pin_gaps": None
-    }
-    assert capsys.readouterr().err == ""
-    assert macro_gap_warnings([]) == []
-    assert macro_gap_warnings([{"name": "floorplan"}]) == []
-    assert macro_gap_warnings([{"macro_pin_gaps": None}]) == []
+# -- warnings ---------------------------------------------------------------- #
 
 
 def test_die_boundary_warning_names_the_edge_and_its_columns():

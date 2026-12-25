@@ -688,7 +688,9 @@ script re-issues `read_liberty`/`create_clock` (OpenSTA's linked-library/SDC
 state is not carried across a process boundary by `write_db`/`read_db`).
 This is what makes `target_stage` a simple "how many processes to run"
 decision, and what gives each `stages[]` entry its own clean
-`-metrics <file>.json` snapshot.
+`-metrics <file>.json` snapshot. A request whose macro signal pins sit on a
+footprint edge runs one more process after `floorplan`, for
+`macro_pin_gaps`.
 
 `-metrics <file>.json` is the primary structured-output channel — confirmed
 working end-to-end for issue #425's own worked example (a real
@@ -2753,7 +2755,8 @@ The whole block is `null` when no macro signal pin sits on a footprint edge,
 which includes every macro-free request.
 
 The track count is FastRoute's own, not a pitch estimate. After the
-floorplan checkpoint is written, klt builds the router's capacity grid on the
+floorplan stage succeeds, klt reloads its checkpoint in a second OpenROAD
+process (below) and builds the router's capacity grid on the
 fixed geometry alone (macros, power grid, tap cells) under the request's own
 `library.route_layers`, `route_clock_layers` and `route_layer_adjustments`,
 and reads capacity minus blocked usage per GCell. That is what removes the
@@ -2810,9 +2813,33 @@ Limits:
   (`ORIGIN 0 0`).
 - A run without `request.power` draws its `met1` row rails at the route
   stage, after this measurement, so their tracks are not subtracted.
-- The measurement runs inside a Tcl `catch`. If the engine rejects it, or
-  the cell library has no verified signal routing range, the stage still
-  succeeds, `status` is `"unmeasured"` and one `warnings` entry says so.
+- The measurement can fail. The stage still succeeds, `status` is
+  `"unmeasured"`, `reason` says why and one `warnings` entry says so. See
+  "The measurement runs in its own process" below.
+
+##### The measurement runs in its own process (issue #11124)
+
+The measurement empties the design it works on, and some designs end
+OpenROAD while it runs (`[CRITICAL ORD-2008] unknown master term type`). A
+`CRITICAL` exits the process, which a Tcl `catch` cannot intercept. So the
+floorplan stage's script ends at its checkpoint, and the measurement is a
+separate invocation, `pnr_<top>_floorplan_macro_gaps.tcl`, which `read_db`s
+that checkpoint and writes no database. Later stages read the same, unchanged
+checkpoint.
+
+| What happens to the measurement | `reason` |
+|---|---|
+| The process exits nonzero, including a `CRITICAL` or a crash part-way | `the probe's OpenROAD run exited with code <N>`, followed by the engine's first `CRITICAL`/`ERROR` line if it printed one |
+| It cannot launch, or runs past `stage_timeout_s` (which bounds it separately from the stage) | `the probe's OpenROAD run failed: <cause>` |
+| A command raises an ordinary Tcl error | The Tcl error message; the script catches it and exits 0 |
+| The cell library has no verified signal routing range | `no verified signal routing range for cell_library '<name>'`; no process is launched |
+
+The gap records come from the LEF and the placement, not from that process,
+so every gap keeps its edges and `pin_count` however it ends. Its output is
+retained with the other invocations (see "Retained OpenROAD logs") and listed
+in `engine_logs`, where its `returncode` can be nonzero while `status` is
+`"ok"`. A request with no macro signal pin on a footprint edge launches no
+extra process.
 
 When the route does fail with `route_blocked_gcell_overflow`, the envelope
 names the pin edges behind the nets. Just before `global_route` the route
@@ -6572,8 +6599,9 @@ successful response always equals or exceeds the request's own
 Every script invocation retains separate `stdout.log`, `stderr.log`, and
 `invocation.json` files under
 `.klt/place-and-route/openroad-logs/<invocation_id>/`, beside the generated
-scripts. This includes main stages, the combined and individual corner
-sweeps, and the optional SPEF timing session. Retries allocate new IDs and
+scripts. This includes main stages, the macro pin gap probe (see "Macro pin
+gaps"), the combined and individual corner sweeps, and the optional SPEF
+timing session. Retries allocate new IDs and
 never overwrite earlier transcripts. Other P&R artifacts keep their existing
 names; log retention does not isolate all outputs between retries.
 
