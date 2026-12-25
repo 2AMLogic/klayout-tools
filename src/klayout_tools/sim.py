@@ -76,7 +76,6 @@ from __future__ import annotations
 
 import contextlib
 import json
-import math
 import os
 import re
 import signal
@@ -130,6 +129,7 @@ from . import (
     sim_noise_spectrum,
     sim_op_args,
     sim_passes,
+    sim_pdk_option_check,
     sim_plot,
     sim_portable,
     sim_probit_sigma,
@@ -510,6 +510,15 @@ from .sim_supply_targets import (
     SUPPLY_V_NEAR_MISS_CODE,
     _validate_supply_override_targets,
 )
+
+# Issue #10314: the report-level timeout hints moved to their own module
+# (sim.py's size-ratchet pay-down); re-exported so `sim.<name>` keeps working.
+from .sim_timeout_report import (
+    ALL_UNITS_AT_TIMEOUT_CODE as ALL_UNITS_AT_TIMEOUT_CODE,
+)
+from .sim_timeout_report import _attach_timeout_budget_hint
+from .sim_timeout_report import _job_timeout_diagnostic as _job_timeout_diagnostic
+from .sim_timeout_report import _timeout_budget_hint as _timeout_budget_hint
 from .sim_validate import ON_UNREACHED_VALUES as ON_UNREACHED_VALUES
 from .sim_validate import _expr_measurements as _expr_measurements
 from .sim_validate import _validate_fail_on_diagnostic as _validate_fail_on_diagnostic
@@ -639,6 +648,8 @@ DIAGNOSTIC_CODES: frozenset[str] = frozenset(
         # Report-level (`diagnostics[]`, #9463): near-miss supply_v key over
         # unresolved include closure; a warning, emitted in `--dry-run` too.
         SUPPLY_V_NEAR_MISS_CODE,
+        # Pre-flight (issue #10314): selecting it fails the request outright.
+        sim_pdk_option_check.MODEL_OPTION_EXCLUDED_CODE,
     }
 )
 
@@ -1936,7 +1947,7 @@ class _ResolvedSimRequest:
     stimulus_signals: Any
     stimulus_by_corner: Any
     sweep_started: Any
-    supply_warnings: Any
+    report_warnings: Any
     threads_per_worker: Any
     timeout_s: Any
     want_waveforms: Any
@@ -2472,10 +2483,15 @@ def _prepare_sim_request(
     # supply override targets a source with an explicit transient waveform.
     # Issue #9463: a near-miss key over an unresolved include closure is
     # accepted and reported at the report level instead.
-    supply_warnings = _validate_supply_override_targets(netlist_path, corner_points)
+    report_warnings = _validate_supply_override_targets(netlist_path, corner_points)
     # Issue #9655: the static `gauss`/`agauss` check rides the same report-level list.
-    supply_warnings += sim_mc_frozen_stat.warnings_for(
+    report_warnings += sim_mc_frozen_stat.warnings_for(
         request, request_dir, corner_points, provenance_pdk, repo_root
+    )
+    # Issue #10314: a model the resolved variant's LVS options exclude rides it
+    # too -- unless the request selected that code, which fails right here.
+    report_warnings += sim_pdk_option_check.preflight(
+        netlist_path, provenance_pdk, fail_on_diagnostic_codes
     )
     # Issue #3035: the same for a `corners.params` name no `.param` declares.
     _validate_param_targets(netlist_path, corner_points)
@@ -2662,7 +2678,7 @@ def _prepare_sim_request(
         stimulus_signals=stimulus_signals,
         stimulus_by_corner=stimulus_by_corner,
         sweep_started=sweep_started,
-        supply_warnings=supply_warnings,
+        report_warnings=report_warnings,
         threads_per_worker=threads_per_worker,
         timeout_s=timeout_s,
         want_waveforms=want_waveforms,
@@ -2786,7 +2802,7 @@ def _run_sim_corners(
     stimulus_signals = resolved.stimulus_signals
     stimulus_by_corner = resolved.stimulus_by_corner
     sweep_started = resolved.sweep_started
-    supply_warnings = resolved.supply_warnings
+    report_warnings = resolved.report_warnings
     threads_per_worker = resolved.threads_per_worker
     timeout_s = resolved.timeout_s
     want_waveforms = resolved.want_waveforms
@@ -3093,7 +3109,7 @@ def _run_sim_corners(
             bin_range_diagnostic=bin_diagnostic,
             save_diagnostic=save_diagnostic,
             published_runner=published_runner or None,
-            supply_warnings=supply_warnings,
+            report_warnings=report_warnings,
             engine=engine,
             backend=backend,
             hosts=hosts,
@@ -3580,7 +3596,7 @@ def _run_sim_corners(
         bin_diagnostic,
         save_diagnostic,
         gate_level_caveat(request, netlist_path, engine, repo_root),
-        *supply_warnings,
+        *report_warnings,
         sim_batch_reuse.diagnostic(reuse),
     )
     if top_diags := [d for d in diag_candidates if d]:
@@ -3618,112 +3634,6 @@ def _run_sim_corners(
 # --------------------------------------------------------------------------- #
 
 
-#: Fraction of ``options.timeout_s`` at which a unit's runtime is reported as
-#: a near-miss budget (issue #2894).
-_TIMEOUT_HINT_FRACTION = 0.8
-
-
-def _timeout_budget_hint(
-    corners: list[dict[str, Any]], timeout_s: float
-) -> dict[str, Any] | None:
-    """Report-level hint that a failure is a per-unit time budget, not a
-    netlist problem (issue #2894): present when any unit carries a
-    ``timeout`` diagnostic or ran for >= 80% of ``options.timeout_s``."""
-    runtimes = [
-        float(c["runtime_s"])
-        for c in corners
-        if isinstance(c.get("runtime_s"), (int, float))
-    ]
-    timed_out = [
-        c.get("corner_id")
-        for c in corners
-        if any(d.get("code") == "timeout" for d in c.get("diagnostics") or [])
-    ]
-    max_runtime = max(runtimes, default=0.0)
-    if not timed_out and not (
-        timeout_s > 0 and max_runtime >= _TIMEOUT_HINT_FRACTION * timeout_s
-    ):
-        return None
-    suggested = math.ceil(max(max_runtime, timeout_s) * 2 / 60) * 60
-    return {
-        "max_unit_runtime_s": round(max_runtime, 3),
-        "timeout_s": timeout_s,
-        "suggested_timeout_s": suggested,
-        "units_timed_out": len(timed_out),
-        "message": (
-            f"The longest unit ran {max_runtime:g}s against "
-            f"options.timeout_s={timeout_s:g}s"
-            + (f"; {len(timed_out)} unit(s) timed out" if timed_out else "")
-            + ". This is a per-unit time budget, not a netlist problem: "
-            f"raise options.timeout_s (for example to {suggested}s) and re-run."
-        ),
-    }
-
-
-#: Code of the report-level diagnostic :func:`_job_timeout_diagnostic` emits
-#: (issue #2970); listed in the vocabulary above, but it never appears on a
-#: corner, so selecting it in ``options.fail_on_diagnostic`` has no effect.
-ALL_UNITS_AT_TIMEOUT_CODE = "all_units_at_timeout"
-
-#: Relative tolerance for "this unit's ``runtime_s`` equals the timeout".
-_AT_TIMEOUT_TOLERANCE = 0.02
-
-
-def _job_timeout_diagnostic(
-    corners: list[dict[str, Any]], timeout_s: float
-) -> dict[str, Any] | None:
-    """One job-level diagnostic when *every* unit hit the time budget
-    (issue #2970): each unit carries a ``timeout``/``batch_job_timeout``
-    diagnostic, or ran for exactly ``options.timeout_s``. N identical
-    per-unit timeouts plus M "produced no value" measurement errors read
-    like N independent failures; this says they are one cause. Needs >= 2
-    units (a lone timeout is already unambiguous)."""
-
-    def _at_timeout(corner: dict[str, Any]) -> bool:
-        codes = {d.get("code") for d in corner.get("diagnostics") or []}
-        if codes & {"timeout", "batch_job_timeout"}:
-            return True
-        runtime = corner.get("runtime_s")
-        return (
-            isinstance(runtime, (int, float))
-            and timeout_s > 0
-            and abs(runtime - timeout_s) <= _AT_TIMEOUT_TOLERANCE * timeout_s
-        )
-
-    if len(corners) < 2 or not all(_at_timeout(c) for c in corners):
-        return None
-    return {
-        "code": ALL_UNITS_AT_TIMEOUT_CODE,
-        "severity": "error",
-        "units": len(corners),
-        "timeout_s": timeout_s,
-        "message": (
-            f"All {len(corners)} units hit the time budget "
-            f"(options.timeout_s={timeout_s:g}s). The per-unit runtime_s is "
-            "the timeout, not a measured cost, and the job's elapsed time is "
-            "far below units x timeout. Concurrent workers oversubscribing "
-            "the host's cores is a common cause: check "
-            "environment.threads_per_worker, or set "
-            "options.threads_per_worker=1 and split the request."
-        ),
-    }
-
-
-def _attach_timeout_budget_hint(
-    environment: dict[str, Any], corners: list[dict[str, Any]], timeout_s: float
-) -> None:
-    """Add ``environment["timeout_budget_hint"]`` when
-    :func:`_timeout_budget_hint` reports one (issue #2894). Additive/optional:
-    absent unless a unit timed out or came within 80% of ``options.timeout_s``.
-    Kept out of ``_run_sim_corners`` to hold its C901 complexity ratchet."""
-    hint = _timeout_budget_hint(corners, timeout_s)
-    if hint is not None:
-        environment["timeout_budget_hint"] = hint
-    job_diagnostic = _job_timeout_diagnostic(corners, timeout_s)
-    if job_diagnostic is not None:
-        environment["job_diagnostic"] = job_diagnostic
-
-
 #: Top-level request keys ``klt sim`` reads (or documents). A dry run
 #: reports anything else as a warning (issue #3064) -- never an error, so no
 #: existing request starts failing.
@@ -3756,7 +3666,7 @@ def _build_dry_run_report(
     bin_range_diagnostic: dict[str, Any] | None = None,
     save_diagnostic: dict[str, Any] | None = None,
     published_runner: dict[str, Any] | None = None,
-    supply_warnings: Sequence[dict[str, Any]] = (),
+    report_warnings: Sequence[dict[str, Any]] = (),
 ) -> dict[str, Any]:
     """The ``klt sim --dry-run`` response (issue #3064): the request as
     :func:`_run_sim_corners` expanded it, with nothing simulated or submitted.
@@ -3765,9 +3675,9 @@ def _build_dry_run_report(
     dispatches, so the per-sample seeds are exactly the ones a real run uses.
     ``job_ceiling`` (issue #5674) is the submit path's own whole-job-ceiling
     assessment, emitted additively under the ``environment.remote.job_ceiling``
-    name and shape; ``None`` leaves the field out. ``supply_warnings`` are the
-    report-level ``supply_v_near_miss`` advisories (issue #9463), emitted
-    here exactly as the real run emits them.
+    name and shape; ``None`` leaves the field out. ``report_warnings`` are the
+    report-level advisories the real report also carries (the #9463
+    ``supply_v_near_miss`` and #10314 ``model_option_excluded`` records).
     """
     batch_fields: dict[str, Any] = {}
     if backend == "batch":
@@ -3815,7 +3725,7 @@ def _build_dry_run_report(
         bin_range_diagnostic,
         save_diagnostic,
         gate_diag,
-        *supply_warnings,
+        *report_warnings,
     )
     if dry_diags := [d for d in diags if d]:
         report["diagnostics"] = dry_diags

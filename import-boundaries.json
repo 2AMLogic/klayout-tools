@@ -1026,6 +1026,7 @@
         "klayout_tools.pdk_model_aliases",
         "klayout_tools.pdk_models",
         "klayout_tools.pdk_native_drc",
+        "klayout_tools.pdk_option_devices",
         "klayout_tools.pdk_output_dbu",
         "klayout_tools.pdk_pcell",
         "klayout_tools._pdk_pcell_registration",
@@ -1474,7 +1475,9 @@
         "klayout_tools.cli.parsers.sim_check",
         "klayout_tools.cli.parsers.sim_shards",
         "klayout_tools.cli.sim_check_cmd",
+        "klayout_tools.cli.sim_check_models_cmd",
         "klayout_tools.cli.sim_cmd",
+        "klayout_tools.cli.sim_dry_run_text",
         "klayout_tools.cli.sim_error",
         "klayout_tools.cli.sim_job_cancel",
         "klayout_tools.cli.sim_job_list",
@@ -1650,6 +1653,7 @@
         "klayout_tools.sim_osdi_pin",
         "klayout_tools.sim_osdi_settle",
         "klayout_tools.sim_pdk_ambiguity",
+        "klayout_tools.sim_pdk_option_check",
         "klayout_tools.sim_pin_settle",
         "klayout_tools.sim_memory_cap",
         "klayout_tools.sim_memory_kill",
@@ -1700,6 +1704,7 @@
         "klayout_tools.sim_stepping_narration",
         "klayout_tools.sim_steps",
         "klayout_tools.sim_stimulus",
+        "klayout_tools.sim_timeout_report",
         "klayout_tools.sim_stress",
         "klayout_tools.sim_subckt_override",
         "klayout_tools.sim_subckt_precedence",
@@ -2804,6 +2809,12 @@
       "exporter": "klayout_tools.drc_deck_includes",
       "symbol": "_deck_script_files",
       "reason": "Issue #9438: the runset engine's text-layer disclosure must follow the same deck include closure (Ruby require/load and KLayout `# %include`, breadth-first, bounded) the DRC engine and its preflight already resolve; a second walker would drift from it. Retire this entry if the walker is promoted to a public or shared name."
+    },
+    {
+      "consumer": "klayout_tools.pdk_option_devices",
+      "exporter": "klayout_tools.drc_deck_includes",
+      "symbol": "_deck_script_files",
+      "reason": "Issue #10314: the variant's option-controlled device declarations sit in the LVS runset's `%include`d rule decks, so the read must follow the same deck include closure (Ruby require/load and KLayout `# %include`, breadth-first, bounded) the DRC engine and its preflight already resolve; a second walker would drift from it. Retire this entry if the walker is promoted to a public or shared name."
     }
   ]
 }

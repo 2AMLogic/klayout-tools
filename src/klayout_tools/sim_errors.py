@@ -8,7 +8,7 @@ import os
 import shutil
 import tempfile
 from collections.abc import Sequence
-from typing import NoReturn
+from typing import Any, NoReturn
 
 from ._broken_pipe import print_best_effort
 
@@ -28,6 +28,11 @@ class SimError(Exception):
     ``"batch_no_capacity"`` for a retryable batch-fleet capacity refusal.
     ``None`` (every other error today) emits no ``code`` field at all.
 
+    ``details`` (issue #10314) is an optional mapping of extra structured
+    evidence the CLI merges into the envelope's ``error`` object beside
+    ``code`` -- e.g. the ``diagnostics`` a selected pre-flight code emitted.
+    ``None`` adds nothing, so every other error envelope is unchanged.
+
     ``carried`` (issue #10741) names the caller's strings the message
     interpolates verbatim -- a request file's name, its ``engine`` -- for the
     CLI's ``--format text`` error line to show each of their control
@@ -37,11 +42,16 @@ class SimError(Exception):
     """
 
     def __init__(
-        self, *args: object, code: str | None = None, carried: Sequence[str] = ()
+        self,
+        *args: object,
+        code: str | None = None,
+        carried: Sequence[str] = (),
+        details: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(*args)
         self.code = code
         self.carried = tuple(carried)
+        self.details = details
 
 
 class ShardDispatchClosed(SimError):
