@@ -2537,8 +2537,13 @@ jobs:
     # against a scratch store holding only this job's two libraries. A node
     # id rather than the whole file: the module's other tests need no PDK
     # and run in the `test` matrix. The 2 tests took 15-18 s of pytest on a
-    # shared dispatch worker under load (KLayout 0.30.12, 2026-12-25): far
-    # inside the 900 s row, which is left alone.
+    # shared dispatch worker under load (KLayout 0.30.12, 2026-12-25). On
+    # the node's first CI run (PR #11276, run 51855302205, GitHub-hosted
+    # ubuntu-24.04, warm .deb/PDK/uv caches) the job took 504 s and its
+    # pytest step 458 s: 343 passed, 0 skipped, in 457 s of pytest, where
+    # main's six previous merge-group runs passed 341 in 495-661 s -- the
+    # pair sits inside the runner-to-runner spread, and far inside the 900 s
+    # row, which is left alone.
     #
     # Issue #9466: why this job's KLayout is 0.30.12 and not the apt 0.28.16.
     # The unsalicided-resistor module's `W`-net assertion is version-dependent
