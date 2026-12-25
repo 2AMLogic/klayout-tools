@@ -293,6 +293,11 @@ def _side_prep_lines(
         # assertion -- a vacuous "equivalent" that also hides every `$dff`
         # from the sequential-scope guard in `_write_script`.
         lines += [hierarchy, "proc", "opt_clean"]
+    # Issue #10919: `flatten` keeps a `(* keep_hierarchy *)` module or
+    # instance intact, and `equiv_make` then pairs it as a shared free
+    # source whose inputs and body are never compared. Clear the attribute
+    # on modules and on cells so `flatten` inlines it on both sides.
+    lines += ["setattr -mod -unset keep_hierarchy", "setattr -unset keep_hierarchy */*"]
     lines += ["flatten", "opt_clean"]
     if extra_opt:
         lines.append("opt -noff")
