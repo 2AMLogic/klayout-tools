@@ -805,7 +805,9 @@ def run_sta(
         if constraints.boundary and "clock_driving_cell" in constraints.boundary:
             response["clock_driving_cell"] = constraints.boundary["clock_driving_cell"]
         # Issue #11143: on every report, so `--check` sees any request edit.
-        response["provenance"]["request_sha256"] = canonical_json_sha256(request)
+        response.setdefault("provenance", {})["request_sha256"] = canonical_json_sha256(
+            request
+        )
         attach_sdc_drift(  # issue #5236: opt-in, informational only
             response,
             sdc_path,
