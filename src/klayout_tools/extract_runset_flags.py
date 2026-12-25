@@ -19,7 +19,7 @@ from typing import Any
 
 from ._digest import content_hash
 from ._report_verify import get_path, hash_check, resolve_committed_path
-from .extract_resistance_graph_caps import RESISTANCE_GRAPH_CAP_FLAGS
+from .extract_resistance_graph_caps import RESISTANCE_GRAPH_LIMIT_FLAGS
 from .extract_spef import ExtractError
 from .runset_deck_vars import (
     RESERVED_RUNSET_VARS as RESERVED_RUNSET_VARS,
@@ -156,7 +156,7 @@ REFUSED_FLAG_BY_PARAM: dict[str, str | dict[str, str]] = {
     "parasitics_delay": "--parasitics-delay",
     "resistance_graph": "--resistance-graph",
     "resistance_graph_r_cut_ohm": "--resistance-graph-r-cut",
-    "resistance_graph_caps": RESISTANCE_GRAPH_CAP_FLAGS,
+    "resistance_graph_caps": RESISTANCE_GRAPH_LIMIT_FLAGS,
     "emit_selected_resistance": "--emit-selected-resistance",
     "emit_resistance_network": "--resistance-network",
     "distributed_rc": "--distributed-rc",

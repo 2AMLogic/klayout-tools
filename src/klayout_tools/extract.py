@@ -1279,11 +1279,11 @@ def run_extract(
     The default uses the deck's cut or poly-contact tables (#6917) and keeps
     unsupported landings on the legacy scalar.
 
-    ``resistance_graph_caps`` (#6964) accepts positive per-net limits keyed by
-    builder argument. The ``--resistance-graph-max-*`` options override the
-    defaults of 64 terminals, 4096 mesh cells, 5000 nodes and 20000 edges.
-    An exceeded cap reports ``graph_too_large`` and its value, retaining the
-    legacy scalar. Omitted caps use the builder defaults. Requires a graph.
+    ``resistance_graph_caps`` (#6964) holds positive per-net limits: size caps
+    keyed by builder argument (defaults: 64 terminals, 4096 mesh cells, 5000
+    nodes, 20000 edges; an excess is ``graph_too_large``) and
+    ``max_net_seconds`` (#11175, no default; ``graph_time_budget_exceeded``).
+    Either keeps the legacy scalar. Requires a graph.
 
     ``distributed_rc`` (``klt extract --distributed-rc``, issue #977, Epic
     #709 Phase 2b) replaces the single-lumped-element star/Gamma-shunt R/C

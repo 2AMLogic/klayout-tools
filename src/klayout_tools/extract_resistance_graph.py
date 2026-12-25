@@ -55,6 +55,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from ._time_budget import checked
 from .extract_graph_mesh import (
     MeshLines,
     PolygonMeshes,
@@ -83,9 +84,8 @@ DEFAULT_MAX_DECOMPOSITION_CELLS = 4096
 #: Edges below this resistance are emitted as exactly ``0.0`` (3.D2 step 7).
 ZERO_RESISTANCE_OHM = 1e-9
 
-#: Substring of the cell-cap reason `decomposition_grid` returns; it is how
-#: a cap hit (``graph_too_large``) is told from a non-Manhattan or degenerate
-#: polygon (``unsupported_geometry``).
+#: Substring of `decomposition_grid`'s cell-cap reason: it tells a cap hit
+#: (``graph_too_large``) from a bad polygon (``unsupported_geometry``).
 _CELL_CAP_MARKER = "(MAX_DECOMPOSITION_CELLS)"
 
 #: ``in_plane < via`` for the edge ordering.
@@ -354,7 +354,7 @@ class _GraphBuilder:
         for role in self.roles:
             patches = self._patches(role.name)
             cuts = (role.extra_cut_x, role.extra_cut_y)
-            for polygon in self.polygons[role.name]:
+            for polygon in checked(self.polygons[role.name]):
                 out.append(port_mesh_lines(polygon, patches, cuts, self.max_cells))
         return out
 
@@ -385,7 +385,7 @@ class _GraphBuilder:
         noted = len(self.diagnostics)
         for role in self.roles:
             raw: list[_Piece] = []
-            for poly_index, polygon in enumerate(self.polygons[role.name]):
+            for poly_index, polygon in enumerate(checked(self.polygons[role.name])):
                 raw.extend(self._decompose(role, poly_index, polygon, next(mesh)))
             raw.sort(
                 key=lambda p: (
@@ -409,7 +409,7 @@ class _GraphBuilder:
     def add_in_plane_edges(self) -> None:
         for (role_name, _), grid in self.grids.items():
             rs = self.sheet[role_name]
-            for (column, row), piece in grid.items():
+            for (column, row), piece in checked(grid.items()):
                 right = grid.get((column + 1, row))
                 if right is not None:
                     w = 2.0 * piece.box.height()
@@ -450,7 +450,7 @@ class _GraphBuilder:
         return out
 
     def add_ports(self) -> None:
-        for port in sorted(self.ports, key=lambda p: p.name):
+        for port in checked(sorted(self.ports, key=lambda p: p.name)):
             if not port.patches:
                 continue
             attached: _Attachment = []
@@ -481,7 +481,7 @@ class _GraphBuilder:
 
     def add_landings(self) -> None:
         declared_ports = len(self.descriptors)
-        for landing_index, landing in enumerate(self.landings):
+        for landing_index, landing in enumerate(checked(self.landings)):
             lower = self.attach(landing.lower_role, landing.box)
             upper = self.attach(landing.upper_role, landing.box)
             if not lower or not upper:
@@ -849,7 +849,7 @@ def _component_transfer(
     node_ids, edges, node = network
     transfer: dict[str, dict[str, float]] = {}
     solves = 0
-    for source in group[1:]:
+    for source in checked(group[1:]):
         result = solve_ir_drop(
             node_ids,
             edges,

@@ -311,6 +311,18 @@ def add_pex_extraction_args(
     )
     add_shared_arg(
         pex_parser,
+        "--resistance-graph-max-net-seconds",
+        help=(
+            "wall-time budget per net for --resistance-graph, in seconds "
+            "(positive number, no default: unbounded), passed through to "
+            "`klt extract --resistance-graph-max-net-seconds` (issue #11175); "
+            "a net that runs out keeps the legacy R with `fallback_reason` "
+            "`graph_time_budget_exceeded`. Which nets run out depends on the "
+            "host's speed. Requires --resistance-graph."
+        ),
+    )
+    add_shared_arg(
+        pex_parser,
         "--parasitic-variant",
         help=(
             "drop parasitic elements at injection time (issue #3056); "

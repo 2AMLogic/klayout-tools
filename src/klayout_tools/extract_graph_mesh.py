@@ -25,6 +25,7 @@ from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from ._time_budget import checked
 from .resistor_mesh import decomposition_grid
 
 if TYPE_CHECKING:
@@ -229,7 +230,7 @@ def port_mesh_lines(
         return same
     x, y = _Axis(xs), _Axis(ys)
     metal = kdb.Region(polygon)
-    for box in near:
+    for box in checked(near):
         _add_port(x, y, box, metal)
     if not x.sizes:
         return same
@@ -311,3 +312,29 @@ def net_meshes(polygons: Sequence[PolygonMeshes], terminals: int) -> Iterator[Ne
         less = [m for m, p in zip(lines, polygons, strict=True) if m != p.wanted]
         ungraded = sum(mesh.scale is None for mesh in less)
         yield NetMesh(lines, len(less) - ungraded, ungraded, limits, budget)
+
+
+def boundary_sides(box: kdb.Box, region: kdb.Region) -> list[kdb.Box]:
+    """The sides of ``box`` (as zero-width boxes, longest first, ties
+    left/right/bottom/top) that lie entirely on ``region``'s outline.
+
+    A contact/via with such a side shared by all its roles attaches along it
+    (Stage 3.D4's end-edge ports, issue #2982); one with none is attached by
+    its full bounding box instead (issue #4061)."""
+    import klayout.db as kdb
+
+    outline = region.merged().edges()
+    sides = [
+        kdb.Box(box.left, box.bottom, box.left, box.top),
+        kdb.Box(box.right, box.bottom, box.right, box.top),
+        kdb.Box(box.left, box.bottom, box.right, box.bottom),
+        kdb.Box(box.left, box.top, box.right, box.top),
+    ]
+    on_outline = [
+        side
+        for side in sides
+        if (side.width() or side.height())
+        and (kdb.Edges(kdb.Edge(side.p1, side.p2)) & outline).length()
+        == max(side.width(), side.height())
+    ]
+    return sorted(on_outline, key=lambda side: -max(side.width(), side.height()))

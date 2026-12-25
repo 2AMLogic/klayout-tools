@@ -82,6 +82,19 @@ def add_extract_args_part2(
     )
     add_shared_arg(
         extract_parser,
+        "--resistance-graph-max-net-seconds",
+        help=(
+            "--resistance-graph wall-time budget per net, in seconds (positive "
+            "number, no default: unbounded) (issue #11175): a net whose graph "
+            "build and solve run longer is `graph_time_budget_exceeded` and "
+            "keeps the legacy R, and the other nets are still solved. Which "
+            "nets run out depends on the host's speed. Requires "
+            "--resistance-graph. See docs/cli/extract.md's "
+            "'--resistance-graph-max-net-seconds' section."
+        ),
+    )
+    add_shared_arg(
+        extract_parser,
         "--distributed-rc",
         help=(
             "model every --critical-net-named net's parasitic R/C as a "

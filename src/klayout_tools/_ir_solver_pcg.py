@@ -7,13 +7,16 @@ including the exact floating-point evaluation order that ``solve_ir_drop``'s
 determinism rests on. The kernel's former nested ``matvec`` closure is the
 top-level :func:`_matvec` here.
 
-Stdlib ``math`` only -- no numpy/scipy, for the reason given in
-``ir_solver``'s module docstring.
+Stdlib only -- no numpy/scipy, for the reason given in ``ir_solver``'s module
+docstring. Each iteration checks the caller's time budget, if it set one
+(issue #11175).
 """
 
 from __future__ import annotations
 
 import math
+
+from ._time_budget import checked
 
 
 def _matvec(
@@ -61,7 +64,7 @@ def pcg(
     rz = sum(r[i] * z[i] for i in range(n))
     iterations = 0
 
-    for _ in range(max_iterations):
+    for _ in checked(range(max_iterations)):
         if math.sqrt(sum(v * v for v in r)) <= tolerance * b_norm:
             break
         ap = _matvec(diag, neighbours, p)
