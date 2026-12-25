@@ -2769,7 +2769,10 @@ with a golden violate/pass layout pair in `tests/test_erc.py`.
   `Net.expanded_name()` already joins every label attached to one shorted
   island into a single comma-separated name (e.g.
   `"SHORTED_VDD,VSS"`) — this check splits that string to recover which
-  declared names collided. **A drawn device body between the two names
+  declared names collided. A metal `erc.supply_short` also says **where**
+  it is: the merged island, each name's labels and a conductor path between
+  them (issue #10716; see "Locating a metal `erc.supply_short`" below).
+  **A drawn device body between the two names
   produces this finding too**, since the body is a conductor in this graph
   — declare it in `devices[]` (see "Device bodies are not wires" above), or
   read the finding as unreliable for that block.
@@ -3115,6 +3118,98 @@ for a declared 2 whose layout carries 3), and a declared 2 that later
 *merges* to 1 reports `"… resolves to 1 disconnected electrical island
 (expected exactly 2)"` with `islands[]` locating the survivor. A declared
 count that matches the actual islands produces no finding at all.
+
+### Locating a metal `erc.supply_short` (issue #10716)
+
+"Two supplies are shorted" is the alarm, not the answer. On a routed block
+the merged net spans the whole die, and the finding used to stop there:
+`layer`, `bbox` and `islands` were `null`, so finding the bridge meant
+bisecting the layout by hand. A metal short (`via: "metal"`) now carries a
+location:
+
+```json
+{
+  "rule": "erc.supply_short",
+  "description": "declared nets 'VDD' and 'VSS' are electrically the same net (shorted together)",
+  "net": "VDD",
+  "other_net": "VSS",
+  "gate_id": null,
+  "layer": "met1",
+  "bbox": {"left": 0, "bottom": 0, "right": 100000, "top": 2500},
+  "islands": null,
+  "via": "metal",
+  "labels": [
+    {"net": "VDD", "layer": "met1", "x": 1000, "y": 1000},
+    {"net": "VSS", "layer": "met1", "x": 99000, "y": 1000}
+  ],
+  "label_count": 2,
+  "path": [
+    {"layer": "met1", "bbox": {"left": 0, "bottom": 0, "right": 70000, "top": 2500}},
+    {"layer": "met1", "bbox": {"left": 70000, "bottom": 1000, "right": 70300, "top": 1500}},
+    {"layer": "met1", "bbox": {"left": 70300, "bottom": 0, "right": 100000, "top": 2500}}
+  ],
+  "path_shape_count": 3,
+  "path_bbox": {"left": 0, "bottom": 0, "right": 100000, "top": 2500}
+}
+```
+
+- `bbox` and `layer` follow the `erc.unconnected_net` island convention:
+  the whole merged island's extent, and the `stackup` role carrying most of
+  its area (ties broken by stackup order). `islands` stays `null` — the two
+  names share one island, so there is nothing to list.
+- `labels` gives the label positions of `net`, then of `other_net`, on that
+  island. Within a name, the label the path runs from (or to) comes first
+  and the rest follow by position. At most 16 labels per name are listed and
+  `label_count` gives the true total: a block that labels the rail in every
+  cell carries thousands.
+- `path` is *a* shortest conductor path between a label of `net` and a label
+  of `other_net`, taking the closest pair over all their labels, as the
+  shapes it crosses in order from `net`'s label to `other_net`'s. Each
+  entry's `layer` is the shape's role — a `stackup` name, or a `vias[]`
+  name for the via shape a path crossing layers includes — and `bbox` its
+  box. `path_shape_count` is the path's length and `path_bbox` the box
+  spanning it, the part of the island to open first. A path longer than 256
+  shapes keeps its first and its last 128.
+- "Shortest" counts shapes, not micrometres: a wide strap and a 0.3 µm
+  bridge each cost one, so the path is the one crossing the fewest drawn
+  shapes, and "closest pair" is the pair joined by the fewest. Shapes conduct
+  where they overlap or touch on one role, and where a `vias[]` shape
+  overlaps a role it sits between — the connectivity graph `klt erc` already
+  extracts, from which a `devices[]` body has been removed. No path
+  therefore crosses a removed body.
+
+The path narrows the search. It does not say which shape on it is the
+mistake, and a layout with several bridges still gets one path.
+
+Shapes are listed as the connectivity graph holds them, which is not always
+one entry per drawn shape. KLayout splits larger non-rectangular polygons, so
+an L-shaped wire can appear as two entries. A role carrying a `devices[]` cut
+is registered merged ("Device bodies are not wires" above), so on that role
+the path is made of merged polygons and is coarser than the drawn shapes. When
+no conductor path between the labels can be walked, `path`,
+`path_shape_count` and `path_bbox` are `null` and the island and the labels
+still locate the short. Two shapes meeting at a single point are one case:
+`klt erc` connects them, but the path search can miss the contact, mostly on a
+slanted edge, and then the path is `null` or longer than the shortest one.
+Two runs on the same input report the same location.
+`erc.multiply_driven_net` comes from the same check and is not located: its
+`layer` and `bbox` stay `null`.
+
+A report committed before this change reads `drifted` under `--check
+--rerun` once it carries a metal short: `erc_findings[<n>].bbox` goes from
+`null` to a box, and the finding gains the keys above.
+
+The text output prints the location too:
+
+```
+  [erc.supply_short] VDD: declared nets 'VDD' and 'VSS' are electrically the same net (shorted together)
+    shorted island: (0,0)-(100000,2500)  layer=met1
+    labels: VDD (1000,1000) on met1 -> VSS (99000,1000) on met1  (2 on the island)
+    path: 3 shapes over (0,0)-(100000,2500)
+      met1 (0,0)-(70000,2500)
+      met1 (70000,1000)-(70300,1500)
+      met1 (70300,0)-(100000,2500)
+```
 
 ### Declaring a deliberate tie (`nets[].same_net_as`, issue #2463)
 
@@ -4244,12 +4339,23 @@ forward regardless (a `diode_insertion` remedy):
 | `erc_findings[].net` | string \| null | The primary net name implicated (a `nets[].name`/`ties[].net` value, or a gate's own `gates[].net`); for `erc.supply_domain` (issue #8931) the net contacting the NCOMP, `null` in its two unknown states. |
 | `erc_findings[].other_net` | string \| null | The second net name implicated, for `erc.multiply_driven_net`/`erc.supply_short`/`erc.expected_short_missing` only; `null` otherwise. The pair is always sorted, so `net` < `other_net` for those rules. |
 | `erc_findings[].gate_id` | string \| null | The `gates[].gate_id` implicated, for `erc.floating_gate` only; `null` otherwise.           |
-| `erc_findings[].layer` | string \| null | The `stackup`/`ties[].name` role implicated (`erc.floating_gate`'s gate role, a tie's own `name`, or — for `erc.unlabelled_conductor`, issue #2524 — the owned role carrying the most surviving remainder area, ties broken by declared `roles` order, the same "one deterministic layer to open a viewer on" convention `islands[].layer` uses); for `erc.supply_domain` (issue #8931) the diffusion layer the NCOMP sits on, `22/0`; `null` for the two net-connectivity rules. |
-| `erc_findings[].bbox` | object \| null | Raw-database-unit `{"left", "bottom", "right", "top"}`, matching `klt drc`'s `violations[].bbox` convention; `null` when no single location applies (`erc.multiply_driven_net`/`erc.supply_short`/`erc.expected_short_missing`, and the *zero*-match `erc.unconnected_net`, which have no one place to point at). For a **multi-island** `erc.unconnected_net` (issue #2194) this is the box spanning every island — see `islands[]` below for the per-island boxes. For `erc.unlabelled_conductor` (issue #2524) it is the extent of the *surviving* remainder across every owned role, so it points at the orphan rather than at the excluded fill. For `erc.supply_domain` (issue #8931) it is the NCOMP instance's own extent. |
+| `erc_findings[].layer` | string \| null | The `stackup`/`ties[].name` role implicated (`erc.floating_gate`'s gate role, a tie's own `name`, or — for `erc.unlabelled_conductor`, issue #2524 — the owned role carrying the most surviving remainder area, ties broken by declared `roles` order, the same "one deterministic layer to open a viewer on" convention `islands[].layer` uses); for a metal `erc.supply_short` (issue #10716) the `stackup` role carrying the most of the merged island's area, by that same convention; for `erc.supply_domain` (issue #8931) the diffusion layer the NCOMP sits on, `22/0`; `null` for `erc.multiply_driven_net` and `erc.expected_short_missing`. |
+| `erc_findings[].bbox` | object \| null | Raw-database-unit `{"left", "bottom", "right", "top"}`, matching `klt drc`'s `violations[].bbox` convention; `null` when no single location applies (`erc.multiply_driven_net`/`erc.expected_short_missing`, and the *zero*-match `erc.unconnected_net`, which have no one place to point at). For a **multi-island** `erc.unconnected_net` (issue #2194) this is the box spanning every island — see `islands[]` below for the per-island boxes. For a metal `erc.supply_short` (issue #10716) it is the merged island's whole extent, the `islands[].bbox` convention. For `erc.unlabelled_conductor` (issue #2524) it is the extent of the *surviving* remainder across every owned role, so it points at the orphan rather than at the excluded fill. For `erc.supply_domain` (issue #8931) it is the NCOMP instance's own extent. |
 | `erc_findings[].islands` | array\<object\> \| null | (issue #2194) One entry per disconnected electrical island, populated **only** for a multi-island `erc.unconnected_net`; `null` for every other finding (including the zero-match one). Entries are in ascending KLayout cluster-id order — deterministic for a given layout+spec. See "Locating the islands of a multi-island `erc.unconnected_net`" above. |
 | `erc_findings[].islands[].bbox` | object \| null | That island's whole extent, unioned across every `stackup` role it has geometry on, in the same raw-database-unit convention as `erc_findings[].bbox`. Populated for every island of a net that resolved to geometry (a labelled net always has `stackup` geometry by construction). |
 | `erc_findings[].islands[].layer` | string \| null | The `stackup` role carrying the most of this island's area (ties broken by stackup order) — the most useful layer to open a viewer on, not an exhaustive list of the roles it touches. |
 | `erc_findings[].islands[].shape_count` | integer | Number of merged polygons this island has across the `stackup` roles — separates a one-shape orphan stub from a whole sub-block that failed to strap up. |
+| `erc_findings[].via` | string | `erc.supply_short` only: `"metal"` when the two names meet through conductor, `"substrate"` when the substrate pass found a shared well or substrate body joining them (its finding then also carries `body`). Absent on every other rule. |
+| `erc_findings[].labels` | array\<object\> | (issue #10716) A metal `erc.supply_short` (`via: "metal"`) only: the label positions of `net` on the merged island, then those of `other_net`. Within a name the label the path runs from (or to) comes first and the rest follow by position; at most 16 per name are listed, while `label_count` carries the true total. See "Locating a metal `erc.supply_short`" below. |
+| `erc_findings[].labels[].net` | string | Which of the two declared names the label spells: `net` or `other_net`. |
+| `erc_findings[].labels[].layer` | string | The `stackup` role whose `label_layer` carries the label. |
+| `erc_findings[].labels[].x`, `erc_findings[].labels[].y` | integer | The label's position, in raw database units. |
+| `erc_findings[].label_count` | integer | (issue #10716) How many labels of the two names the island carries in all — the length `labels` would have without its per-name cap. |
+| `erc_findings[].path` | array\<object\> \| null | (issue #10716) A metal `erc.supply_short` only: *a* shortest conductor path between a label of `net` and a label of `other_net`, closest pair over all their labels, as the shapes it crosses from `net`'s label to `other_net`'s. At most 256 shapes: a longer path keeps its first and its last 128. `null` when no path could be walked. See "Locating a metal `erc.supply_short`" below. |
+| `erc_findings[].path[].layer` | string | The shape's role: a `stackup` name, or a `vias[]` name for the via shape a path crossing layers includes. |
+| `erc_findings[].path[].bbox` | object | The shape's box, in the same raw-database-unit convention as `erc_findings[].bbox`. |
+| `erc_findings[].path_shape_count` | integer \| null | (issue #10716) The path's true length in shapes — the length `path` would have without its cap; `null` when `path` is. |
+| `erc_findings[].path_bbox` | object \| null | (issue #10716) The box spanning the whole path, the part of the island to open first; `null` when `path` is. |
 | `erc_findings[].foundry_rule` | string | (issue #8931) `erc.supply_domain` only: the gf180mcu row the instance falls under, `"DF.15a"` (inside Dualgate) or `"DF.15b"` (outside). |
 | `erc_findings[].instance` | string | (issue #8931) `erc.supply_domain` only: the NCOMP instance, `"ncomp@<left>,<bottom>,<right>,<top>"` in the same raw database units as `bbox`. |
 | `erc_findings[].bound_rail` | string | (issue #8931) `erc.supply_domain` only: the `rail_bindings` net the foundry row assigns to this instance. |

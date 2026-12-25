@@ -404,6 +404,9 @@ def test_erc_a_rail_bridge_is_a_supply_short(root, tmp_path, capsys):
     assert [(f["rule"], f["net"], f["other_net"]) for f in report["erc_findings"]] == [
         ("erc.supply_short", "VGND", "VPWR")
     ]
+    bridge = kdb.Box(*(int(v * 1000) for v in RAIL_BRIDGE_UM))  # 1 nm grid (#10716)
+    path = report["erc_findings"][0]["path"]  # bbox keys serialise in Box order
+    assert any(bridge.touches(kdb.Box(*s["bbox"].values())) for s in path)
 
 
 # --- klt lvs (spm, the only completed comparison) ---------------------------

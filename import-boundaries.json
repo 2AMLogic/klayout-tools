@@ -324,6 +324,7 @@
       "description": "`klt erc` implementation: core modules plus CLI adapter.",
       "modules": [
         "klayout_tools.cli.erc_cmd",
+        "klayout_tools.cli.erc_short_text",
         "klayout_tools.cli.parsers.erc",
         "klayout_tools.erc",
         "klayout_tools.erc_antenna",
@@ -341,6 +342,7 @@
         "klayout_tools.erc_progress",
         "klayout_tools.erc_provenance",
         "klayout_tools.erc_rerun",
+        "klayout_tools.erc_short_location",
         "klayout_tools.erc_spec",
         "klayout_tools.erc_spec_boxes",
         "klayout_tools.erc_substrate",

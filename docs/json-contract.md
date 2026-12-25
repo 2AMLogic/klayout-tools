@@ -1941,6 +1941,24 @@ gains `allow_device_connected` / `excluded_device_connected_islands` only when
 that key is declared. Nothing is renamed or removed and `schema_version` is
 unchanged.
 
+Issue #10716 is additive on the same surface, for one rule and one
+condition: a metal `erc.supply_short` (one whose finding carries
+`via: "metal"`). Its `bbox` and `layer` go from `null` to the merged
+island's extent and dominant `stackup` role -- the `erc.unconnected_net`
+island convention -- and it gains `labels` (per name, the label positions on
+the island), `label_count`, `path` (the role and box of each shape on *a*
+shortest conductor path between the closest pair of a `net` label and an
+`other_net` label), `path_shape_count` and `path_bbox`. The lists are
+capped -- 16 labels per name, 256 shapes keeping the path's first and last
+half -- and the count fields carry the true totals. No finding is added,
+removed or regraded, `islands` stays `null`, `erc.multiply_driven_net` from
+the same check keeps its `null` location, and a layout with no metal short
+produces a byte-identical report. The one visible change to an existing
+field is that `bbox`, so a report committed with a metal short before this
+change reads `drifted` under `klt erc --check --rerun`. `schema_version` is
+unchanged. See [`docs/cli/erc.md`](cli/erc.md)'s "Locating a metal
+`erc.supply_short`".
+
 Issue #8931 is additive on the same surface, and opt-in twice over: a spec
 must declare the new top-level key `rail_bindings` *and* the run must select
 `--deck gf180mcu` before any of it is reachable. A spec that does not
