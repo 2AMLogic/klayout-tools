@@ -82,6 +82,10 @@ class LayoutNetLocations:
         #: fragment it points at), and a miss costs a scan of the whole
         #: conductor stack, so each cluster is scanned at most once.
         self._memo: dict[int, dict[str, Any] | None] = {}
+        #: Issue #11197: the extraction's drawn labels per ``cluster_id``
+        #: (``nets[].label_positions_um``), set by ``klt lvs``'s layout stage
+        #: for ``hints.same_nets`` position selectors.
+        self.label_positions: dict[int, list[dict[str, Any]]] = {}
 
     def bind(self, l2n: kdb.LayoutToNetlist, deck: ExtractionDeck) -> None:
         """Take ownership of ``l2n``, the extractor a flat extraction of

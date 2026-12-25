@@ -372,7 +372,7 @@ from .lvs_resistor_offset import (
 from .lvs_runset import RUNSET_ENGINE, run_lvs_klayout_runset
 from .lvs_runset_name_binding import legacy_stock_mode_excludes
 from .lvs_runset_passthrough import passthrough_rerun_excludes
-from .lvs_same_nets import resolve_same_nets_hints
+from .lvs_same_nets import declare_same_nets_hints
 from .lvs_short_nets import _short_nets_disclosure as _short_nets_disclosure
 from .lvs_short_nets import _short_nets_drop_devices as _short_nets_drop_devices
 from .lvs_short_nets import _short_nets_merge_nets as _short_nets_merge_nets
@@ -1596,6 +1596,7 @@ def run_lvs(
         equivalent_pins_applied=comparison.equivalent_pins_applied,
         constant_bindings=comparison.constant_bindings,
         same_nets_hints=comparison.same_nets_hints,
+        same_nets_declared=(request.get("hints") or {}).get("same_nets"),
         power_connectivity=power_connectivity,
         body_verification=body_verification,
         anchor_top_level_pins=anchor_top_level_pins,
@@ -3612,6 +3613,7 @@ def _apply_hints(
     hints: dict[str, Any],
     layout_circuit: kdb.Circuit,
     reference_circuit: kdb.Circuit,
+    label_positions: Mapping[int, list[dict[str, Any]]] | None = None,
 ) -> tuple[list[tuple[str, str]], dict[str, list[list[str]]]]:
     """Wire ``request.hints`` into the comparer, per spike section 2b.
 
@@ -3619,11 +3621,12 @@ def _apply_hints(
     net in the layout's top circuit to a named net in the reference's top
     circuit (``NetlistComparer.same_nets(circuit_a, circuit_b, net_a, net_b,
     must_match=True)``). The nets each pair names are resolved by
-    :func:`klayout_tools.lvs_same_nets.resolve_same_nets_hints`, which binds
+    :func:`klayout_tools.lvs_same_nets.declare_same_nets_hints`, which binds
     an unnamed layout net addressed by its ``$<cluster id>`` expanded name
-    too (issue #5322). A hint naming a net that does not exist on the stated
-    side is a malformed request (:class:`LvsError`), not a silent no-op -- a
-    typo'd hint should be visible, not swallowed.
+    too (issue #5322), and a ``{"net", "at_um"}`` selector against the drawn
+    ``label_positions`` (issue #11197). A hint naming a net that does not
+    exist on the stated side is a malformed request (:class:`LvsError`), not a
+    silent no-op -- a typo'd hint should be visible, not swallowed.
 
     ``equivalent_pins``: ``{"<subcircuit name>": [[pin_a, pin_b], ...], ...}``
     -- declares a group of swappable pins on the *reference*-side circuit of
@@ -3653,12 +3656,9 @@ def _apply_hints(
       entry in the returned dict (the caller never sees it either, since
       :class:`LvsError` propagates out of this function first).
     """
-    same_nets_declared: list[tuple[str, str]] = []
-    for net_a, net_b in resolve_same_nets_hints(
-        hints.get("same_nets") or [], layout_circuit, reference_circuit
-    ):
-        comparer.same_nets(layout_circuit, reference_circuit, net_a, net_b, True)
-        same_nets_declared.append((net_a.expanded_name(), net_b.expanded_name()))
+    same_nets_declared = declare_same_nets_hints(
+        comparer, hints, layout_circuit, reference_circuit, label_positions
+    )
 
     equivalent_pins = hints.get("equivalent_pins") or {}
     equivalent_pins_applied: dict[str, list[list[str]]] = {}
