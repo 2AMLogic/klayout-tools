@@ -65,6 +65,9 @@ _BOUNDARY_CHECKS = _GRID_CHECKS | {"angle", "edge_orientation"}
 # distance primitive.
 _COMP_COVERAGE_CHECKS = {"comp_coverage"}
 _TAP_DISTANCE_CHECKS = {"tap_distance"}
+# Marker-selected poly-resistor statements (issue #11185): a region rule too,
+# evaluated by `drc_poly_res`; its `threshold_dbu` is a real distance.
+_POLY_RES_CHECKS = {"poly_res"}
 
 # Check kinds that do not read ``DrcRule.threshold_dbu`` as a distance:
 # ``--list-rules`` reports ``threshold_um: null`` for these rather than the

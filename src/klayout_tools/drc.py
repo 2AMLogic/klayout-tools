@@ -91,6 +91,7 @@ from .drc_check_kinds import (
     _DENSITY_CHECKS,
     _GRID_CHECKS,
     _MAX_BOUND_CHECKS,
+    _POLY_RES_CHECKS,
     _SINGLE_LAYER_CHECKS,
     _TAP_DISTANCE_CHECKS,
     _TWO_LAYER_CHECKS,
@@ -106,6 +107,7 @@ from .drc_layer_selection import (
     selection_empties_every_top_cell,
 )
 from .drc_plate_spacing import separate_peer_plates
+from .drc_poly_res import run_poly_res_check
 from .drc_report_check import report_checks, resolve_report_deck
 from .drc_rule_progress import run_rules as _run_rules
 from .drc_sg13g2_implant import implant_coverage
@@ -136,7 +138,7 @@ _TAP_DISTANCE_NOTE = (
     "standard cell carries no tap, so this may be expected there and is not "
     "necessarily a cell defect; evaluate it on the placed design"
 )
-_REGION_CHECKS = _COMP_COVERAGE_CHECKS | _TAP_DISTANCE_CHECKS
+_REGION_CHECKS = _COMP_COVERAGE_CHECKS | _TAP_DISTANCE_CHECKS | _POLY_RES_CHECKS
 # Net-aware spacing (issue #3572): `"space"` restricted to facing edges of
 # polygons on different nets, per `DrcRule.net_spec` -- `_run_net_space_check`.
 # Returns `EdgePairs`, so it reuses the ordinary edge-pair reporting path.
@@ -3300,11 +3302,8 @@ def _dispatch_region_rule(
     if layout.find_layer(*rule.layer) is None:
         rules_skipped.append(rule.id)  # absent checked layer
         return True
-    runner = (
-        _run_tap_distance_check
-        if rule.check in _TAP_DISTANCE_CHECKS
-        else _run_comp_coverage_check
-    )
+    runners = {"tap_distance": _run_tap_distance_check, "poly_res": run_poly_res_check}
+    runner = runners.get(rule.check, _run_comp_coverage_check)
     found = runner(rule, layout, top_cells, layer_names)
     if found is None:
         rules_skipped.append(rule.id)

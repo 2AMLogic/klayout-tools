@@ -70,7 +70,8 @@ def _sab_boxes_um(gds_path):
 @pytest.mark.parametrize("flavor", _FLAVORS)
 def test_res_array_sab_clears_sb13_minimum_area(tmp_path, gf180mcu_root, flavor, rows):
     """The default array, single-row and folded: no `sab.area.1` from the
-    curated deck and a plain `clean` status (no other SAB rule moved)."""
+    curated deck and no other finding (no other SAB rule moved), except that
+    the high-sheet 0.42um default width is below `HRES.2`'s 1um (#11185)."""
     output = _generate(
         tmp_path, gf180mcu_root, "default", {"flavor": flavor, "rows": rows}
     )
@@ -78,8 +79,8 @@ def test_res_array_sab_clears_sb13_minimum_area(tmp_path, gf180mcu_root, flavor,
     report = run_drc(str(output), "gf180mcu")
 
     assert "sab.area.1" in report["coverage"]["rules_checked"]
-    assert "sab.area.1" not in report["rule_counts"]
-    assert report["status"] == "clean", report["violations"]
+    narrow = {"hres.width.poly2.1"} if flavor in _HRES_FLAVORS else set()
+    assert set(report["rule_counts"]) == narrow, report["violations"]
 
 
 @pytest.mark.parametrize("flavor", _HRES_FLAVORS)

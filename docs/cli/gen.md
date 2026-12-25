@@ -1536,8 +1536,10 @@ folded rows, where rounding the two facing edges can turn a nominal `0.4` µm
 clearance into `0.399` µm. Bars that abut form a single polygon for this check.
 The 16-unit fold above has fourteen markers at `spacing_um: 0.395` and none
 at `0.4`. The warning leaves the drawn geometry unchanged.
-`HRES.12b`'s `20` µm spacing between
-`RES_MK` marks larger than 15000 µm² is not modelled.
+The curated deck checks the same `HRES.*` rules since issue #11185, so it
+reports `HRES.2` below `1` µm too (see [`klt drc`](drc.md)). The generator
+does not model `HRES.12b`'s `20` µm spacing between `RES_MK` marks larger than
+15000 µm².
 
 | `flavor` | sg13g2 device class | Sheet ρ | Masks drawn per unit |
 | -------- | ------------------- | ------- | -------------------- |
