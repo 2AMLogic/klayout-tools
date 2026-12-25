@@ -272,22 +272,22 @@ def _run_sequential(
         port_map=port_map,
         effective_timeout_s=effective_timeout_s,
         engine=engine,
+        engine_version=engine_version,
         induction_depth=induction_depth,
         sim_backend=sim_backend,
     )
 
-    # `resumed_stage` is upgraded to 1 inside
-    # `_resume_report_from_committed_stage1` iff a committed record was
-    # actually adopted; a discarded record keeps it at 0, with the
-    # `resume_stage_record_discarded` warning explaining why. The loader
-    # only runs when `resume_block` is not None, so a default run neither
-    # reads nor writes stage records.
+    # `resumed_stage` becomes 1 only when a committed record is adopted; a
+    # discarded one keeps it 0 with a `resume_stage_record_discarded` warning
+    # naming why. The loader only runs under `--resume`, and (#10903) never
+    # adopts a record for sources that read files the fingerprint cannot see.
     stage1_record, resume_diagnostics = load_stage1_for_resume(
         resume_block,
         record_path,
         fingerprint,
         log_path=log1_path,
         netlist_path=netlist_path,
+        sides={"gold": gold, "gate": gate},
     )
 
     # Stage 1, run as a bounded cut-point refinement loop: each pass drops
