@@ -346,7 +346,9 @@ def test_report_carries_the_map_and_the_base_case_only_for_a_mapped_run(tmp_path
     mapped = _context(tmp_path, fsm_encoding="/abs/map.enc")
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(
-            equiv_seq_stage1, "run_reset_check", lambda _ctx: _reset("proven", tmp_path)
+            equiv_seq_stage1,
+            "run_reset_check",
+            lambda _ctx, _blacklist: _reset("proven", tmp_path),
         )
         report = mapped.build(**run)
     assert report["status"] == "equivalent"
@@ -374,7 +376,9 @@ def test_a_base_case_that_does_not_hold_is_never_equivalent(tmp_path, status):
     mapped = _context(tmp_path, fsm_encoding="/abs/map.enc")
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(
-            equiv_seq_stage1, "run_reset_check", lambda _ctx: _reset(status, tmp_path)
+            equiv_seq_stage1,
+            "run_reset_check",
+            lambda _ctx, _blacklist: _reset(status, tmp_path),
         )
         report = mapped.build(**run)
     assert report["status"] == "inconclusive"
@@ -398,7 +402,9 @@ def test_an_unchecked_base_case_is_a_warning_beside_the_verdict(tmp_path):
     }
     mapped = _context(tmp_path, fsm_encoding="/abs/map.enc")
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(equiv_seq_stage1, "run_reset_check", lambda _ctx: outcome)
+        patch.setattr(
+            equiv_seq_stage1, "run_reset_check", lambda _ctx, _blacklist: outcome
+        )
         report = mapped.build(**run)
     assert report["status"] == "equivalent"
     assert [d["severity"] for d in report["diagnostics"]] == ["warning"]

@@ -6,8 +6,9 @@ it about a gate whose logic reads a *re-encoded* copy of its state register.
 Neither is enough on its own for ``"equivalent"``:
 
 1. **Analyze.** Stage 1's own preparation of both sides, then
-   ``equiv_make -make_assert -encfile`` into one module and a Yosys JSON
-   export, read by :mod:`klayout_tools.equiv_fsm_design`.
+   ``equiv_make -make_assert -encfile`` (with stage 1's ``-blacklist``, so
+   the same pairs are compared) into one module and a Yosys JSON export,
+   read by :mod:`klayout_tools.equiv_fsm_design`.
 2. **The substitution.** For every value of the gate register, each defined
    bit of the decoded and re-encoded value equals the register's own
    (``sat -prove-x``; a value the map does not list re-encodes to ``x``,
@@ -113,10 +114,18 @@ def _write_lines(path: str, lines: list[str]) -> None:
         handle.write("\n".join(lines) + "\n")
 
 
-def _analysis_lines(report_ctx: _SequentialReportContext, json_path: str) -> list[str]:
+def _analysis_lines(
+    report_ctx: _SequentialReportContext,
+    json_path: str,
+    blacklist_path: str | None = None,
+) -> list[str]:
     """Stage 1's own preparation of both sides, the pairing with the map's
     decoder, and the JSON export the reset nets are read from. Every path is
-    absolute, like stage 1's own scripts."""
+    absolute, like stage 1's own scripts.
+
+    ``blacklist_path`` is the ``-blacklist`` file of the stage-1 proof. The
+    start has to establish what that induction assumed, so it compares the
+    same pairs: a wire stage 1 stopped pairing is not compared here either."""
 
     lines: list[str] = []
     for label, side in (("gold", report_ctx.gold), ("gate", report_ctx.gate)):
@@ -126,7 +135,7 @@ def _analysis_lines(report_ctx: _SequentialReportContext, json_path: str) -> lis
     lines.append(f"design -copy-from gold_design -as gold {report_ctx.gold['top']}")
     lines.append(f"design -copy-from gate_design -as gate {report_ctx.gate['top']}")
     options = _equiv_make_options(
-        encfile=report_ctx.fsm_encoding, staging_dir=os.path.dirname(json_path)
+        blacklist_path, report_ctx.fsm_encoding, os.path.dirname(json_path)
     )
     lines.append(f"equiv_make -make_assert{options} gold gate {MODULE}")
     lines += [f"hierarchy -top {MODULE}", f"write_json {json_path}"]
@@ -247,6 +256,7 @@ def _analyze(
     encoding: str,
     output_dir: str,
     paths: dict[str, str | None],
+    blacklist_path: str | None,
 ) -> tuple[str, ProofPlan | None, str | None, float]:
     """``(status, plan, reason, elapsed)`` of the analysis: ``"ok"`` with the
     plan (and the export rewritten with what the plan refers to), else why
@@ -255,7 +265,7 @@ def _analyze(
     script = os.path.join(output_dir, ANALYSIS_SCRIPT)
     design = os.path.join(output_dir, ANALYSIS_JSON)
     try:
-        _write_lines(script, _analysis_lines(report_ctx, design))
+        _write_lines(script, _analysis_lines(report_ctx, design, blacklist_path))
     except (OSError, EquivError) as exc:
         return "inconclusive", None, f"could not write the analysis script ({exc})", 0.0
     analysis, failure = _run(
@@ -359,11 +369,14 @@ def _prove(
     return status, reason, elapsed
 
 
-def run_reset_check(report_ctx: _SequentialReportContext) -> ResetOutcome:
+def run_reset_check(
+    report_ctx: _SequentialReportContext, blacklist_path: str | None = None
+) -> ResetOutcome:
     """Run the check for one map-based pair; never raises, since every
     failure is an outcome the caller reports. ``timeout_s`` is the check's
     own budget, shared by its two Yosys runs the way the register-transition
-    check shares its own."""
+    check shares its own. ``blacklist_path`` is the one the proof being
+    anchored used, ``None`` when it paired every wire."""
 
     paths: dict[str, str | None] = {
         "reset_design_path": None,
@@ -373,7 +386,9 @@ def run_reset_check(report_ctx: _SequentialReportContext) -> ResetOutcome:
     output_dir = report_ctx.output_dir or "."
     encoding = report_ctx.fsm_encoding
     assert encoding is not None  # `build` runs the check for a map-based run only
-    status, plan, reason, elapsed = _analyze(report_ctx, encoding, output_dir, paths)
+    status, plan, reason, elapsed = _analyze(
+        report_ctx, encoding, output_dir, paths, blacklist_path
+    )
     signals, resets = None, None
     if plan is not None:
         signals, resets = plan.signals, plan.resets

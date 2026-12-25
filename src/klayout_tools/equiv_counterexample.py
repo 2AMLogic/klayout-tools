@@ -44,6 +44,19 @@ if TYPE_CHECKING:
     from .equiv_transition import TransitionOutcome
 
 
+#: Why a map-based run reports a stage-2 trace as ``"inconclusive"``.
+_UNANCHORED_TRACE = {
+    "severity": "warning",
+    "code": "fsm_counterexample_start_unverified",
+    "message": (
+        "the bounded search found a violating trace from an all-registers-zero "
+        "start, which is not a corresponding start for a pair with an FSM "
+        "encoding map, so it does not show that the two designs differ -- "
+        "treating as inconclusive rather than 'counterexample'"
+    ),
+}
+
+
 def _write_sequential_stage2_script(
     *,
     script_path: str,
@@ -72,8 +85,8 @@ def _write_sequential_stage2_script(
     encoding map stage 1 used, so the two stages speak of the same
     correspondence. The start stays the all-zero anchor: a re-encoded
     register that resets to another code simply does not correspond there,
-    and this stage can only ever *find* a divergence -- never declare one
-    absent -- so the weaker start costs evidence, not soundness.
+    so :func:`run_stage2` never reports a map-based pair's trace as
+    ``"counterexample"``.
     """
     lines: list[str] = []
     for label, side in (("gold", gold), ("gate", gate)):
@@ -254,6 +267,14 @@ def run_stage2(
         if replay_evidence_is_untrustworthy(counterexample)
         else "counterexample"
     )
+    # A map-based pair has no such verdict from here (issue #10176): the
+    # all-zero start is not one the re-encoded registers correspond on, and
+    # the assertion that failed may be an internal one. Neither the solver's
+    # trace nor a replay from unreset registers shows that the outputs differ
+    # from a corresponding start. The trace stays attached as evidence.
+    if fsm_encoding is not None and status3 == "counterexample":
+        status3 = "inconclusive"
+        diagnostics2.append(_UNANCHORED_TRACE)
 
     return report_ctx.build(
         status=status3,

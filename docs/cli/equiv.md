@@ -330,8 +330,13 @@ With a map, and only then, the engine changes in three ways:
 2. **Stage 2 rebuilds the pairing with the same map** (`equiv_make
    -make_assert -encfile`), so both stages speak of one correspondence.
    Its start stays the all-zero anchor, which a re-encoded register does
-   not correspond on; since this stage can only ever *find* a divergence
-   and never declare one absent, that costs evidence, not soundness.
+   not correspond on, so **a map-based run never reports
+   `"counterexample"`**: the failing assertion can be an internal one, and
+   neither the solver's trace nor a replay from unreset registers shows
+   that the outputs differ from a corresponding start. A found trace is
+   `"inconclusive"` with the `warning`
+   `fsm_counterexample_start_unverified`, the trace still attached as
+   `counterexample` — whether or not a replay simulator is installed.
 3. **The re-encoding and the start are proven** (below) before any
    map-based `"equivalent"` verdict is returned.
 
@@ -351,7 +356,10 @@ and encoded again* in place of the register itself. So every map-based
 `"equivalent"` verdict passes one more check, `reset_check` in the response:
 
 1. *Analyze.* Both sides are prepared as for stage 1, paired with
-   `equiv_make -make_assert -encfile`, and exported as Yosys JSON. From it
+   `equiv_make -make_assert -encfile` — and with the stage-1 proof's own
+   `-blacklist` when cut-point refinement wrote one, on a resumed run too,
+   so the start compares exactly the pairs the induction assumed — and
+   exported as Yosys JSON. From it
    the check reads the decoder and encoder, every flip-flop's
    **asynchronous** reset net with its active level, and whether any
    register declares an initial value.
@@ -771,6 +779,11 @@ proved; `warning` `fsm_reset_unchecked` when the map re-encoded nothing;
 `fsm_reset_inconclusive` when its outcome turned the run `"inconclusive"`.
 
 ### Sequential counterexample shape (`"yosys-sequential"` only)
+
+A map-based run (`request.fsm_encoding`) never has status
+`"counterexample"`: a trace it finds is attached to an `"inconclusive"`
+report, with `fsm_counterexample_start_unverified` (see "FSM encoding map"),
+whatever `confirmed_by_simulation` says.
 
 Present when `status == "counterexample"`, and also — exactly as the
 combinational shape above — when a stage-2 counterexample was downgraded to

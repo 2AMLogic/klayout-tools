@@ -260,7 +260,7 @@ class _SequentialReportContext:
     ) -> dict[str, Any]:
         reset = None
         if status == "equivalent" and self.fsm_encoding is not None:
-            reset = run_reset_check(self)
+            reset = run_reset_check(self, stage1_blacklist_path)
             elapsed_s = round(elapsed_s + reset.elapsed_s, 3)
             if reset.status in ("failed", "inconclusive"):
                 status = "inconclusive"
@@ -351,12 +351,14 @@ def _resume_report_from_committed_stage1(
     """
     blacklisted = set(stage1_record["blacklist"])
     refinements = stage1_record["refinements"]
-    if blacklisted and not os.path.isfile(blacklist_path):
+    if blacklisted:
         # Regenerate the blacklist artifact deterministically (the same
         # sorted names `_write_equiv_blacklist` always writes), so the
         # resumed envelope's `artifacts.stage1_blacklist_path` matches the
         # uninterrupted run's even when the resume happens on a host that
-        # received the record but not that one artifact file.
+        # received the record but not that one artifact file. Always
+        # rewritten: a map-based run's reset base case reads it (issue
+        # #10176), so it must hold exactly the record's names.
         _write_equiv_blacklist(blacklist_path, blacklisted)
     active_blacklist_path = blacklist_path if blacklisted else None
 

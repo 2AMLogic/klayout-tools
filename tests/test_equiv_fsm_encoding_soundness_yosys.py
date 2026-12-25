@@ -7,7 +7,10 @@ counter of ``tests/test_equiv_fsm_encoding.py``.
 - without a corresponding start (an asynchronous reset, or declared initial
   values that agree) the induction's step proves nothing about the designs;
 - a bus reset, a map path with a space and the names Yosys writes for
-  generate blocks and escaped identifiers must all still prove.
+  generate blocks and escaped identifiers must all still prove;
+- the start must compare the pairs the induction assumed and no others;
+- a stage-2 trace from the all-zero start never shows that a mapped pair
+  differs.
 """
 
 from __future__ import annotations
@@ -20,7 +23,13 @@ import pytest
 
 from klayout_tools.equiv import run_equiv
 from klayout_tools.equiv_verdict import require_equivalence
-from test_equiv_fsm_encoding import _COUNTER_MAP, _COUNTER_RTL, _RING_NEXT, _RING_RTL
+from test_equiv_fsm_encoding import (
+    _COUNTER_MAP,
+    _COUNTER_RTL,
+    _RING_NEXT,
+    _RING_RTL,
+    _SWAPPED_MAP,
+)
 
 pytestmark = pytest.mark.skipif(
     shutil.which("yosys") is None, reason="yosys is not installed on this machine"
@@ -42,6 +51,7 @@ def _report(
     gate: str,
     encoding: str = _COUNTER_MAP,
     map_name: str = "map.enc",
+    resume: bool = False,
 ) -> dict:
     for name, text in (("gold.v", gold), ("gate.v", gate), (map_name, encoding)):
         (tmp_path / name).write_text(text, encoding="utf-8")
@@ -57,7 +67,7 @@ def _report(
         ),
         encoding="utf-8",
     )
-    return run_equiv(str(request))
+    return run_equiv(str(request), resume=resume)
 
 
 def _codes(report: dict) -> list[str]:
@@ -260,3 +270,85 @@ def test_an_escaped_or_generated_register_name_proves(tmp_path, name):
 
     assert report["status"] == "equivalent", report["diagnostics"]
     assert report["reset_check"]["signals"] == [name[1:].strip()]
+
+
+# --------------------------------------------------------------------------- #
+# The pairing the start is established on
+# --------------------------------------------------------------------------- #
+
+
+def _flagged(rtl: str, flag: str, used: str) -> str:
+    """``rtl`` with a kept wire ``flag`` that ``done`` reads through ``used``."""
+
+    return rtl.replace("input rst,", "input rst, input en, input enable2,").replace(
+        "assign done = ",
+        f"(* keep *) wire flag = {flag};\n  assign done = ({used} & enable2) ^ ",
+    )
+
+
+@pytest.mark.parametrize("resume", [False, True])
+def test_a_wire_stage_one_stopped_pairing_is_not_compared_at_the_start(
+    tmp_path, resume
+):
+    """``flag`` has one name and two meanings; the outputs agree. Stage 1
+    blacklists it, so the reset base case must not compare it either."""
+
+    gold = _flagged(_COUNTER_RTL, "en", "flag")
+    gate = _flagged(_RING_RTL, "~en", "~flag")
+    report = _report(tmp_path, gold, gate, resume=resume)
+    if resume:
+        blacklist = Path(report["artifacts"]["stage1_blacklist_path"])
+        blacklist.write_text("flag\nstale\n", encoding="utf-8")
+        report = _report(tmp_path, gold, gate, resume=True)
+        assert report["resume"]["resumed_stage"] == 1
+
+    assert report["status"] == "equivalent", report["diagnostics"]
+    assert report["reset_check"]["status"] == "proven"
+    blacklist = Path(report["artifacts"]["stage1_blacklist_path"])
+    assert blacklist.read_text(encoding="utf-8") == "flag\n"
+
+
+# --------------------------------------------------------------------------- #
+# Stage 2's trace
+# --------------------------------------------------------------------------- #
+
+#: Correct after reset: ``aux`` holds 31 for ever. From the all-zero start it
+#: is 0, and ``done`` differs from the counter's.
+_AUX_RING_RTL = _RING_RTL.replace(
+    "  assign done = state[3];\n",
+    """  reg [4:0] aux;
+  always @(posedge clk or posedge rst) if (rst) aux <= 5'd31;
+    else aux <= aux == 5'd31 ? 5'd31 : aux == 5'd30 ? 5'd0 : aux + 1;
+  assign done = state[3] ^ (aux == 5'd0);
+""",
+)
+
+
+def _yosys_only(tmp_path: Path, monkeypatch) -> None:
+    """``PATH`` with Yosys and no replay simulator."""
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "yosys").symlink_to(shutil.which("yosys"))
+    monkeypatch.setenv("PATH", str(bin_dir))
+    for name in ("KLT_IVERILOG_BINARY", "KLT_VVP_BINARY", "KLT_YOSYS_BINARY"):
+        monkeypatch.delenv(name, raising=False)
+
+
+@pytest.mark.parametrize(
+    "gate, encoding",
+    [(_RING_RTL, _SWAPPED_MAP), (_AUX_RING_RTL, _COUNTER_MAP)],
+    ids=["wrong-map", "correct-map"],
+)
+@pytest.mark.parametrize("replay", ["yosys-only", "installed"])
+def test_a_trace_from_the_all_zero_start_is_never_a_counterexample(
+    tmp_path, monkeypatch, gate, encoding, replay
+):
+    if replay == "yosys-only":
+        _yosys_only(tmp_path, monkeypatch)
+    report = _report(tmp_path, _COUNTER_RTL, gate, encoding)
+
+    assert report["status"] == "inconclusive", report["diagnostics"]
+    if replay == "yosys-only":
+        assert report["counterexample"]["confirmed_by_simulation"] is None
+        assert "fsm_counterexample_start_unverified" in _codes(report)
