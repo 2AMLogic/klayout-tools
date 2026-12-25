@@ -434,6 +434,26 @@ def test_cli_text_output_shows_each_count_criterion(tmp_path, capsys):
 
 
 @requires_native
+@pytest.mark.parametrize("seed", [17486152220014074650, 18446744073709551615])
+def test_an_unsigned_64_bit_seed_is_graded_and_echoed_as_that_integer(
+    tmp_path, capsys, seed
+):
+    """Issue #11110: a hash-derived seed above the signed 64-bit range is
+    graded, and comes back as that same JSON integer -- not a string, not a
+    rounded float -- in the JSON payload and the text report alike."""
+    path = count_doc(tmp_path, [loss()], {"seed": seed})
+
+    assert main(["yield", path, "--format", "json"]) == 0
+    out = capsys.readouterr().out
+    assert f'"seed": {seed}' in out
+    (point,) = json.loads(out)["operating_points"]
+    assert type(point["seed"]) is int and point["seed"] == seed
+
+    assert main(["yield", path]) == 0
+    assert f"seed: {seed}" in capsys.readouterr().out
+
+
+@requires_native
 def test_count_example_matches_the_documented_numbers():
     """The exact figures docs/cli/yield.md's count example quotes."""
     report = run_yield(os.path.join(EXAMPLES, "count-criteria.json"))
