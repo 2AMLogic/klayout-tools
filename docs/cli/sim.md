@@ -10712,11 +10712,26 @@ request:
   only with `peak_above_crossover_db`; declaring both is a request error.
   `max_gain_above_crossover_db` and the five earlier metrics are unchanged.
 
-  All-crossing margins and Nyquist encirclement (#3088) are not offered for
-  `tian`.
+  The crossing count and the all-crossing tokens
+  ([#11163](https://github.com/2AMLogic/klayout-tools/issues/11163)), from the
+  same `T` vector:
+
+  | `metric` | Unit | Definition |
+  | -------- | ---- | ---------- |
+  | `unity_crossing_count` | count | Number of rising plus falling 0 dB crossings of `T`. A valid sweep with none is `value: 0`, graded against `limits`. A 0 dB plateau or an invalid sample (`T = 0`) makes the count unavailable: `tian_metric_unavailable`, `value: null`, never `0`. |
+  | `phase_margin_min_deg` | deg | Smallest phase margin over every 0 dB crossing. |
+  | `gain_margin_min_db` | dB | Smallest gain margin over every -180 deg (mod 360) crossing. |
+  | `encirclement_count` | count | Net clockwise Nyquist encirclements of -1; `null` when the band cannot decide it. |
+
+  The last three mean and grade exactly what they do for `transfer` (#3088; see
+  "AC return-ratio metrics"): a clean band with no such crossing is a vacuous
+  `pass` of a limit, an ambiguous band never passes (`status: "inconclusive"`,
+  diagnostic `margin_ambiguous`), and the entry's `tian` member also carries
+  `margins` and `verdict`.
 - **Errors never pass a limit.** Each is `status: "error"`, `value: null`, no
-  `tian` member, and a `code: "measurement"` diagnostic starting with a
-  `[<reason>]` token: `tian_pass_missing` (a named pass failed or is absent),
+  `tian` member (except an unavailable all-crossing token once `T` was formed,
+  which keeps `margins` / `verdict` there, as `transfer` does), and a
+  `code: "measurement"` diagnostic starting with a `[<reason>]` token: `tian_pass_missing` (a named pass failed or is absent),
   `tian_vector_missing` (selector not in that pass's saved vectors),
   `tian_grid_invalid` (frequencies not finite, positive and strictly
   increasing), `tian_grid_mismatch` (the two passes' grids differ in length or
@@ -10724,9 +10739,10 @@ request:
   `tian_invalid_samples` (a non-finite `Tv`/`Ti`/`T` sample),
   `tian_singular_denominator` (`|Tv + Ti + 2| <= 1e-9 * (|Tv| + |Ti| + 2)` at
   any sample; the first index is reported) and `tian_metric_unavailable` (no
-  falling crossing / no -180 deg crossing, or, for
-  `max_gain_above_crossover_db`, an invalid sample above the crossover; the
-  reason follows in parentheses).
+  falling crossing / no -180 deg crossing; for `max_gain_above_crossover_db`,
+  an invalid sample above the crossover; for `unity_crossing_count`, a 0 dB
+  plateau or an invalid sample; for an all-crossing token without `limits`, no
+  value; the reason follows in parentheses).
 - **Cache.** Within a corner, `T` is formed and reduced once per
   `(voltage_pass, current_pass, tv, ti)` tuple (selectors case-folded; a
   `series_injection` entry is a different tuple even when its names coincide)
@@ -10735,7 +10751,8 @@ request:
 The response entry is an ordinary `corners[].measurements[]` object plus an
 additive `tian` member echoing `{voltage_pass, current_pass, tv, ti, metric}`
 (`series_injection` in place of `tv`/`ti` for that form; plus `from_ratio` /
-`from_hz` when given; no `schema_version` bump -- new tokens and echo keys are
+`from_hz` when given, and `margins` / `verdict` for the all-crossing tokens;
+no `schema_version` bump -- new tokens and echo keys are
 additive per `docs/json-contract.md`). An off-host runner older than the
 release carrying the new tokens rejects them as an unknown `tian.metric`. Limits, `plausible_range`, rollups and Monte Carlo
 statistics apply to `value` as for any scalar.
@@ -14424,7 +14441,7 @@ counted in that block's `inconclusive` field.
 | Reason | Declared by | Diagnostic `code` | Graded onto |
 | --- | --- | --- | --- |
 | The solve narrated trouble the caller does not trust | `options.fail_on_diagnostic` (issue #2492) | `inconclusive` | the whole corner (each measurement keeps its own `pass`/`fail`) |
-| The measurement is inconclusive | A plausibility bound (`measurements[].plausible_range` / `options.node_voltage_bounds`, issue #2493), or ambiguous AC margin coverage (`measurements[].transfer`, issue #3088) | `implausible_solution` or `margin_ambiguous` | the measurement (and so, by precedence, its corner) |
+| The measurement is inconclusive | A plausibility bound (`measurements[].plausible_range` / `options.node_voltage_bounds`, issue #2493), or ambiguous AC margin coverage (`measurements[].transfer`, issue #3088; `measurements[].tian`, issue #11163) | `implausible_solution` or `margin_ambiguous` | the measurement (and so, by precedence, its corner) |
 
 Both say exactly the same thing about the report — *a number exists and must
 not be graded against `limits` as if it were a result* — so they share one
@@ -14564,7 +14581,7 @@ command — see the spike's "Failure signalling" survey row). Every corner's
 | `convergence_retry` | **Emitted, never selectable.** The record of an opt-in retry (`options.retry_on_convergence_error`, issue #2973): the unit's first attempt ended in a `nonconvergence` error, so it was re-run with tighter solver options. The message names the `.options` card used and whether the retry recovered. `severity: "warning"` for a retry; `severity: "info"` (`not retried: ...`) when the option was set but the unit's error class is not a nonconvergence failure. Informational, it never changes the unit's status: it is attached after the unit is graded, so naming it in `options.fail_on_diagnostic` is an application error (exit 1), not an accepted no-op (issue #8552). See "Retrying a non-converged unit" above. |
 | `inconclusive` | **Emitted, never selectable.** The marker this command attaches to a corner it graded `status: "inconclusive"` because `options.fail_on_diagnostic` named a code the corner emitted (issue #2492) — the message names those code(s), so the report says *why* a corner whose numbers look fine is not being reported as a pass. `severity: "warning"`. See "Grading a recovered diagnostic as inconclusive" below. |
 | `implausible_solution` | **Emitted, never selectable.** A measurement was graded `inconclusive` because its value fell outside its declared `options.node_voltage_bounds`/`measurements[].plausible_range` (issue #2493); see "Plausibility bounds" above. `severity: "warning"`, never `"error"`. |
-| `margin_ambiguous` | **Emitted, never selectable.** A third route to `status: "inconclusive"` (issue #3088): a `measurements[].transfer` margin metric met its limit but the AC band cannot support a pass (`ambiguity[]` in the entry's `transfer.margins`); see "Margins at every crossing". `severity: "warning"`, never `"error"`. |
+| `margin_ambiguous` | **Emitted, never selectable.** A third route to `status: "inconclusive"` (issue #3088): a `measurements[].transfer` or `measurements[].tian` margin metric met its limit but the AC band cannot support a pass (`ambiguity[]` in the entry's `transfer.margins` / `tian.margins`); see "Margins at every crossing". `severity: "warning"`, never `"error"`. |
 | `engine_log_not_retained` | **Emitted, never selectable.** With `--backend batch` and `options.keep_artifacts`, the corner reported no log or its reported log was absent from this job's collected files ([#7905](https://github.com/2AMLogic/klayout-tools/issues/7905)). Added by the client after collection, so it never reaches `options.fail_on_diagnostic` matching. `severity: "info"`, never regrades the corner; additive `job_id` names the job (one per shard) whose `outputs/` prefix to inspect. Not emitted for a unit that never started an engine. See "Getting the per-corner deck and ngspice log through klt". |
 
 **The `measurement` code's lookup is case-insensitive** (issue #2546): a

@@ -275,6 +275,16 @@ the same one-status-many-reasons shape as `implausible_solution`, so the
 `--batch-set` aggregate, which only references per-request reports by path) is
 unchanged. See [`docs/cli/sim.md`](cli/sim.md)'s "AC return-ratio metrics".
 
+`measurements[].tian` (issue #11163) gains four `metric` tokens:
+`unity_crossing_count` (an ordinary scalar; `0` when a valid sweep has no 0 dB
+crossing) and the same three all-crossing tokens as `transfer`,
+`phase_margin_min_deg`, `gain_margin_min_db` and `encirclement_count`. Additive
+only: the earlier tokens and their entries are unchanged. An all-crossing
+entry's `tian` member gains optional `margins` and `verdict` members, with the
+shapes, grading, `status: "inconclusive"` and `margin_ambiguous` diagnostic
+described for `transfer` above. No `schema_version` bump. See
+[`docs/cli/sim.md`](cli/sim.md)'s "Dual-injection stability metrics".
+
 `klt sim --check <report>` (issue #5821) is the reader half of the two netlist fields below: it emits the shared `--check` payload plus additive `diagnosis`/`note` members. Issue #9462 adds, additively, a `checks[]` row `status: "not_recorded"`, a `skipped[]` row `accepted_by`, and a top-level `pdk_stamp` (see "A PDK-root include is accepted on the report's PDK stamp" below).
 
 `klt sim` also gains an additive `environment.netlist_identity` (normalised,
