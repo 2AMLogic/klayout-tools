@@ -825,7 +825,15 @@ additive fields for a runset that does not flatten (issue #6559):
 `instantiated_device_counts` (`{class: count}` — the devices instantiated from
 the selected circuit through every circuit it calls, once per call; equal to
 `device_counts` for a flat runset) and `extra_circuits` (`[circuit, …]` — the
-circuits written besides the selected one, `[]` when flat). `device_count`,
+circuits written besides the selected one, `[]` when flat). It also always
+carries `device_class_kinds` (issue #11088: `{class: kind}`, sorted by class —
+the KLayout device-class *type* each extracted class derives from, since a
+runset's class names are the PDK's own: `mos4`, `mos3`, `bjt4`, `bjt3`,
+`resistor_with_bulk`, `resistor`, `capacitor_with_bulk`, `capacitor`,
+`diode`, `inductor`, or `other` for a plain `DeviceClass`; a well tap such as
+IHP's `ntap1` is `resistor`, a junction diode `diode`). `klt pex` reads it to
+tell a tap from a diode when it assesses device-body bias under this engine.
+`device_count`,
 `device_counts`, `devices[]`, `nets[]` describe the **selected circuit alone**
 — `{}`/`0`/empty for a top whose devices all sit in called cells, which the
 `warnings[]` entry for a multi-circuit netlist states — and the "recognised no
