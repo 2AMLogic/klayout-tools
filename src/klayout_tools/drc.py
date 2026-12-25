@@ -96,6 +96,7 @@ from .drc_check_kinds import (
     _TWO_LAYER_CHECKS,
     rule_threshold_fields,
 )
+from .drc_coverage_fields import approximated_rule_coverage, drm_rule_id_coverage
 from .drc_edge_band import edge_band_fields, run_edge_band_check, validate_edge_band
 from .drc_enclosing_reduction import two_layer_edge_pairs
 from .drc_implant_extension import run_implant_extension, validate_implant_extension
@@ -1945,7 +1946,7 @@ def _build_coverage(setup: _DrcSetup, state: _DrcState) -> dict[str, Any]:
             for layer in _voltage_warning_layers(rule)
         },
     )
-    coverage = {
+    return {
         "deck_layers": [_layer_str(t) for t in sorted(deck_layer_tuples)],
         "layers_checked": [_layer_str(t) for t in sorted(layers_checked)],
         "layers_in_stream_without_rules": [
@@ -1953,6 +1954,7 @@ def _build_coverage(setup: _DrcSetup, state: _DrcState) -> dict[str, Any]:
         ],
         "rules_checked": sorted(rules_checked),
         "rules_skipped": sorted(rules_skipped),
+        **drm_rule_id_coverage(deck, rules_checked, rules_skipped),
         "voltage_domain_warnings": voltage_domain_warnings,
         "unchecked_rules": unchecked_rules,
         **implant_coverage(setup),
@@ -1969,16 +1971,8 @@ def _build_coverage(setup: _DrcSetup, state: _DrcState) -> dict[str, Any]:
                 deck, rules_checked
             ),
         ),
+        **approximated_rule_coverage(deck, checked_ids),
     }
-    approximated_rules = [
-        {"rule": rule.id, **note}
-        for rule in sorted(deck, key=lambda rule: rule.id)
-        if rule.id in checked_ids
-        for note in (rule.approximations or ())
-    ]
-    if approximated_rules:
-        coverage["approximated_rules"] = approximated_rules
-    return coverage
 
 
 def _assemble_report(
@@ -2123,6 +2117,7 @@ def run_drc(
                 "layers_in_stream_without_rules": ["<layer>/<datatype>", ...],
                 "rules_checked": [<rule id>, ...],
                 "rules_skipped": [<rule id>, ...],
+                "drm_rule_ids": {<rule id>: <official rule id>, ...},
                 "voltage_domain_warnings": [
                     {"marker": "<layer>/<datatype>", "description": str}, ...
                 ],
