@@ -13,7 +13,7 @@ import shlex
 
 def print_job_status_text(status: dict) -> None:
     print(f"job: {status['job_id']}  state: {status['state']}")
-    for key in ("detail", "elapsed_seconds", "updated_at"):
+    for key in ("detail", "elapsed_seconds", "updated_at", "submit_token"):
         if key in status:
             print(f"{key}: {status[key]}")
     instance = status.get("instance") or {}

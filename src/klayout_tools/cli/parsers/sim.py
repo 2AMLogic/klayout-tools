@@ -8,6 +8,7 @@ from typing import Any
 
 from .. import sim_check_cmd
 from .._batch_parser_args import add_wait_for_capacity_arg
+from ..sim_submit_args import add_submit_only_args
 from .sim_check import add_sim_check_args
 
 
@@ -90,21 +91,7 @@ def add_sim_parser(
             "(issue #9310)"
         ),
     )
-    sim_parser.add_argument(
-        "--submit-only",
-        dest="submit_only",
-        action="store_true",
-        default=False,
-        help=(
-            "with --backend batch, upload and launch the job, print its "
-            "identity (job_id, bucket, region, launched_at, request_sha256) "
-            "and exit 0 immediately -- no polling, no collection (issue "
-            "#3073). Read the job later with --job-status. --hosts N submits "
-            "one job per shard (issue #5281). Refused with --batch-set, "
-            "--resume, --plot, or a non-batch backend. See docs/cli/sim.md "
-            "'Asynchronous submit'."
-        ),
-    )
+    add_submit_only_args(sim_parser)
     add_wait_for_capacity_arg(
         sim_parser,
         "Also applies with --submit-only (issue #3564). With --batch-set, "
