@@ -24,11 +24,10 @@ from ._openroad_io import write_script
 from ._sta_multicycle import (
     MCP_BEGIN,
     MCP_END,
-    MCPERR_BEGIN,
-    MCPERR_END,
-    selector_fields,
+    MULTICYCLE_FIELD,
     without_script_lines,
 )
+from ._sta_path_selectors import selection_request_error, selector_fields
 from ._sta_request_diag import extract_block as _extract_block
 from .post_route_sta_errors import PostRouteStaError
 
@@ -53,42 +52,10 @@ def _selector_text(entry: dict[str, Any]) -> str:
     return f"{selection} {_endpoint_text(entry, 'to')}"
 
 
-def _format_resolution_error(index: str, message: str) -> str:
-    field = f"constraints.multicycle_paths[{index}]"
-    parts = message.split(None, 2)
-    if parts[0] in ("from", "to", "through", "from_port", "to_port") and len(parts) > 1:
-        key, problem = parts[0], parts[1]
-        detail = parts[2] if len(parts) > 2 else ""
-        if problem == "matched_nothing":
-            noun = {"through": "pin", "from_port": "port", "to_port": "port"}.get(
-                key, "register or pin"
-            )
-            return f"{field}.{key} matches no {noun} in the linked design"
-        if problem == "unclocked_register":
-            return (
-                f"{field}.{key} selects unclocked register '{detail}' -- "
-                "a multicycle exception needs a clocked launch and capture"
-            )
-    return f"{field}: {message}"
-
-
 def multicycle_request_error(stdout: str) -> str | None:
     """The request-error message for a session whose selector resolution
-    rejected entries (``MCPERR`` rows between :data:`MCPERR_BEGIN` /
-    :data:`MCPERR_END`), or ``None``. Names the entry index, like
-    ``post_route_sta``'s own port-check messages do."""
-    block = _extract_block(stdout, MCPERR_BEGIN, MCPERR_END)
-    if block is None:
-        return None
-    details = []
-    for line in block.splitlines():
-        parts = line.split("\t")
-        if parts[0] != "MCPERR" or len(parts) < 3:
-            continue
-        details.append(_format_resolution_error(parts[1], parts[2].strip()))
-    if not details:
-        return None
-    return "constraints.multicycle_paths rejected: " + "; ".join(details)
+    rejected entries (``MCPERR`` rows), or ``None``."""
+    return selection_request_error(stdout, MULTICYCLE_FIELD)
 
 
 def no_timed_path_error(entry: dict[str, Any]) -> str:

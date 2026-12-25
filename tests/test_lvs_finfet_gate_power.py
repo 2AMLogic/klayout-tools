@@ -251,6 +251,7 @@ def test_assemble_lvs_report_wires_the_derivation():
             anchor_top_level_pins_echo=None,
             derive_net_anchors=False,
             strict_top_level_pin_count=False,
+            strict_reference_parameters=False,
             compare_mos_flavour=False,
             ignore_mos_bulk=False,
             supply_nets=["VPWR", "VGND"],

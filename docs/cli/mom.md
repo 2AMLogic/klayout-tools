@@ -568,12 +568,19 @@ re-run with a smaller value to confirm the answer has stopped moving.
 
 For a stack with a `ground_plane`, the solver also warns once per conductor
 if any panel's gap to the plane is smaller than its equivalent width
-(square root of panel area). Off-diagonal panel integrals can underestimate
-coupling to the plane in this regime. A strongly conducting dielectric can
-produce a similar image at its interface, even with no explicit ground
-plane. For such a layer, compare the mesh to the conductor–interface gap
-and refine until the shunt entries converge. The automatic ground-gap
-warning covers only an explicit plane.
+(square root of panel area). A constant-density panel this wide cannot
+follow the charge that piles up beside the plane, so the shunt entries run
+low: at 1 µm panels the 8 × 8 µm pad of #10662 reads 0.3–1.2% below its
+0.25 µm-panel result. The far larger error this regime used to show
+(0.645 fF against 1.079 fF for one 1 µm panel on a 0.05 µm layer) was the
+panel self term's, not the off-diagonal panel integrals': the plane's
+image reaches a panel through a layer only in the numerically integrated
+part of the layered kernel, which a fixed order-4 rule over a far wider
+panel stepped over. That integral is now subdivided until converged. A
+strongly conducting dielectric can produce a similar image at its
+interface, even with no explicit ground plane. For such a layer, compare
+the mesh to the conductor–interface gap and refine until the shunt entries
+converge. The automatic ground-gap warning covers only an explicit plane.
 
 Convergence-under-refinement is validated systematically in
 [`docs/design/mom-validation.md`](../design/mom-validation.md) (#719), which
@@ -1385,7 +1392,10 @@ oracles), for the exact geometry and measured accuracy.
   the target centroid, symmetrised across the pair) when the two panels'
   centroids are closer than a few panel widths; well-separated pairs keep
   the cheap point-charge kernel between centroids; the diagonal (self) term
-  uses the standard closed-form equivalent-square-panel approximation.
+  uses the standard closed-form equivalent-square-panel approximation (a
+  layered stack adds its image charges in closed form over that square and
+  integrates the kernel's remainder over it in polar coordinates,
+  subdividing until converged).
   Measured against FastCap on a common mesh (#2015), the capacitance matrix
   agrees to ≤0.5% on every fixture including closely spaced parallel plates
   — see [`docs/design/fastcap-oracle.md`](../design/fastcap-oracle.md) and
