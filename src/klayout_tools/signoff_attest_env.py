@@ -30,7 +30,12 @@ about to mint to a run-scoped scratch file outside the repository
 (:func:`stage_candidate`), and :func:`command_env` hands its absolute path to
 each flagged command as ``$KLT_ATTEST_CANDIDATE`` -- and to no other, which
 never even inherits it. The file is removed with the shim when the run ends,
-on success, failure and timeout alike; its path never enters the envelope."""
+on success, failure and timeout alike; its path never enters the envelope.
+
+A declared ``argv`` may also name a per-launch scratch directory with the
+literal token ``{klt_scratch}`` (issue #11139): :func:`scratch_argv` replaces
+it at launch only, so the envelope, the ledger key and the ``--check`` diff
+keep the token and the per-run path never enters them."""
 
 from __future__ import annotations
 
@@ -38,9 +43,11 @@ import os
 import shutil
 import sys
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
+from pathlib import Path
 
+from ._warn import warn
 from .signoff_base import AttestationError
 
 #: The one name the shim directory re-exposes from the stripped venv ``bin``.
@@ -49,6 +56,10 @@ _KLT = "klt"
 #: The environment variable a ``takes_candidate`` command reads: the absolute
 #: path of this run's staged candidate envelope.
 CANDIDATE_ENV = "KLT_ATTEST_CANDIDATE"
+
+#: The literal ``argv`` token, alone or inside a longer argument, that names a
+#: launch's scratch directory (issue #11139).
+SCRATCH_TOKEN = "{klt_scratch}"
 
 #: Memoised shim directory for the current attest run: ``None`` until (and
 #: unless) the first declared command needs it. Reset by
@@ -153,6 +164,32 @@ def klt_shim_scope() -> Iterator[None]:
     finally:
         discard_shim()
         discard_candidate()
+
+
+@contextmanager
+def scratch_argv(root: str, argv: Sequence[str]) -> Iterator[list[str]]:
+    """``argv`` as one launch runs it: every :data:`SCRATCH_TOKEN` replaced by
+    the absolute path of one new, empty directory outside the repository
+    ``root``, removed with its contents when the block ends, however it ends.
+    An ``argv`` without the token is yielded unchanged and creates nothing.
+
+    Raises :class:`OSError` -- the caller's launch failure -- when no such
+    directory can be made, including when the system temp directory
+    (``TMPDIR``) lies inside ``root``."""
+    if not any(SCRATCH_TOKEN in arg for arg in argv):
+        yield list(argv)
+        return
+    with tempfile.TemporaryDirectory(
+        prefix="klt-attest-scratch-", ignore_cleanup_errors=True
+    ) as scratch:
+        if Path(scratch).resolve().is_relative_to(Path(root).resolve()):
+            message = (
+                f"{SCRATCH_TOKEN} needs a temp directory outside the repository; "
+                "point TMPDIR elsewhere"
+            )
+            warn(f"klt: warning: {message}")
+            raise OSError(message)
+        yield [arg.replace(SCRATCH_TOKEN, scratch) for arg in argv]
 
 
 def command_env(takes_candidate: bool = False) -> dict[str, str]:

@@ -3804,6 +3804,30 @@ intervening command starts a new launch, including a generator that rewrites
 an input for the next measurement. A skipped or carried `local_only` check
 supplies no result. Each new mint or check starts with a fresh launch.
 
+**A new directory per launch: `{klt_scratch}` (issue #11139).** A program that
+requires its output directory not to exist cannot be given a fixed path: it
+succeeds at mint time and fails when `--check` reruns it. Write the literal
+token `{klt_scratch}` in an `argv`, alone or inside a longer argument:
+
+```json
+{"argv": ["mytool", "--out", "{klt_scratch}/out"]}
+```
+
+At launch every occurrence is replaced with the absolute path of one directory
+that is new and empty for that launch, so `{klt_scratch}/out` does not exist
+when the command starts. The directory is made under the system temp directory
+(`TMPDIR`) and removed with everything in it when the launch ends: success,
+non-zero exit, timeout or launch failure. klt keeps and collects nothing
+written there. Only the launch sees the path: `attestation.checks[].argv`, the
+reuse ledger, `--check` and the `--record-run` report keep the token, so the
+envelope and its content hash stay reproducible (the live-only `output_tail`
+holds whatever the command printed). If `TMPDIR` lies inside the repository,
+the command is not launched: its check fails with `error: "launch_failed"` and
+a warning on stderr says why. `klt signoff --record-run` substitutes the token
+the same way. It is the only substitution: there is still no shell and no
+environment-variable expansion, and `cwd` and `documented_argv` are taken
+literally.
+
 `argv` is run directly, never through a shell, with stdin closed. A failing
 command's merged stdout+stderr is kept as a bounded tail (last 20 lines, at most
 2048 bytes) and emitted as the failing check's additive `output_tail` string in
