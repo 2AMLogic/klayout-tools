@@ -244,6 +244,30 @@ def with_esd_clamps(
     return _EsdClamps
 
 
+def with_card_names(delegate: Any) -> Any:
+    """``delegate`` (a ``NetlistSpiceReaderDelegate`` class) extended to name
+    each device after its whole card, element letter included: KLayout drops
+    the letter, so ``M1`` and ``C1`` would both be ``1`` to the source census's
+    card lookup (issue #11168). Wrap it outermost, so it names every device
+    the wrapped delegates create."""
+
+    class _CardNames(delegate):
+        def element(
+            self,
+            circuit: Any,
+            element: str,
+            name: str,
+            model: str,
+            value: float,
+            nets: Sequence[Any],
+            params: dict[str, Any],
+        ) -> bool:
+            card = element + name
+            return super().element(circuit, element, card, model, value, nets, params)
+
+    return _CardNames
+
+
 def native_primitive_names() -> frozenset[str]:
     """Upper-cased callee names this module writes native cards for."""
     return frozenset(_BIPOLAR) | _PNP | _MOS | frozenset(_PASSIVES)

@@ -289,13 +289,13 @@ def is_sg13g2_runset(deck_file: str) -> bool:
     return os.path.basename(deck_file) in ("sg13g2.lvs", "sg13cmos5l.lvs")
 
 
-def reference_spice_reader(deck_file: str | None) -> Any:
+def reference_spice_reader(deck_file: str | None, card_names: bool = False) -> Any:
     """Use the SG13G2-family reader for its census and unresolved-call scan.
-    All other decks use the plain SPICE reader."""
+    All other decks use the plain SPICE reader, whatever ``card_names``."""
     import klayout.db as kdb
 
     if deck_file and is_sg13g2_runset(deck_file):
-        return tolerant_spice_reader()
+        return tolerant_spice_reader(card_names)
     return kdb.NetlistSpiceReader()
 
 
@@ -371,7 +371,7 @@ def _create_generic_device(
         device.connect_terminal(terminal.name, net)
 
 
-def tolerant_spice_reader() -> Any:
+def tolerant_spice_reader(card_names: bool = False) -> Any:
     """A ``NetlistSpiceReader`` that keeps the valueless ``R``/``C``/``L``
     cards ``sg13g2.lvs``'s own reader keeps (issue #7855).
 
@@ -379,10 +379,13 @@ def tolerant_spice_reader() -> Any:
     Valued poly resistors take their substrate from the CDL SUB parameter.
     Other valueless cards use the deck's stand-in value. RF inductor and
     varactor cards that KLayout still refuses use a generic device class, as
-    do the native three-terminal ESD clamp ``D`` cards (issue #9814)."""
+    do the native three-terminal ESD clamp ``D`` cards (issue #9814).
+
+    ``card_names`` names each device after its whole card (``M1``, not ``1``),
+    for the source census (issue #11168)."""
     import klayout.db as kdb
 
-    from .lvs_runset_sg13g2_cards import stand_in_card, with_esd_clamps
+    from .lvs_runset_sg13g2_cards import stand_in_card, with_card_names, with_esd_clamps
 
     registry: dict[str, kdb.DeviceClass] = {}
 
@@ -439,7 +442,8 @@ def tolerant_spice_reader() -> Any:
             return True
 
     clamps = with_esd_clamps(_Delegate, _create_generic_device, registry)
-    return kdb.NetlistSpiceReader(clamps())
+    delegate = with_card_names(clamps) if card_names else clamps
+    return kdb.NetlistSpiceReader(delegate())
 
 
 def _converted_call_names(declared: dict[str, Any], deck_file: str) -> set[str]:
