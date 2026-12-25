@@ -191,10 +191,10 @@ def _resolve_defines(defines: Any) -> dict[str, str | None]:
     """Validate the optional ``request.options.defines`` object and return it
     unchanged (or ``{}`` when omitted).
 
-    Forwarded to ``Runner.build(defines=...)`` -- cocotb's own ``Runner``
-    accepts string values; a ``None`` value defines the macro with no value
-    (e.g. ``` `define USE_POWER_PINS ```). cocotb 2.x cannot serialise
-    ``None`` itself, so ``_run_build`` emits those as ``-DNAME`` build args.
+    A string value is raw macro text (a string macro needs its own quotes); a
+    ``None`` value defines the macro with no value (e.g.
+    ``` `define USE_POWER_PINS ```). ``_run_build`` emits both as ``-D`` build
+    args rather than through cocotb's version-dependent ``defines`` handling.
     """
     if defines is None:
         return {}

@@ -1327,9 +1327,9 @@ def _run_build(
     here *and* in :func:`_run_test` -- see this module's docstring, gotcha 3.
     ``parameters``, when non-empty, overrides Verilog ``parameter``/VHDL
     ``generic`` values at elaboration time (see :func:`_resolve_parameters`).
-    ``defines`` and ``includes`` are forwarded verbatim to cocotb's own
-    ``Runner.build(defines=..., includes=...)`` (see :func:`_resolve_defines`/
-    :func:`_resolve_includes`). ``waves`` (``options.trace``, issue #1845)
+    ``defines`` values are raw macro text, passed as ``-D`` build args (see
+    :func:`_resolve_defines`); ``includes`` go to ``Runner.build(includes=...)``
+    (see :func:`_resolve_includes`). ``waves`` (``options.trace``, issue #1845)
     is forwarded to cocotb's own ``Runner.build(waves=...)`` -- cocotb's own
     contract requires ``waves=True`` at build time for ``test()``'s own
     ``waves=True`` to take effect (see :func:`_run_test`).
@@ -1344,18 +1344,18 @@ def _run_build(
             f"could not initialise the '{engine}' simulator: {exc}"
         ) from exc
 
-    # cocotb >= 2.0 serialises every ``defines`` value as an SV literal and
-    # raises TypeError for ``None`` (issue #2884), so valueless defines are
-    # passed as a plain ``-DNAME`` build arg (icarus and verilator both take it).
-    valued_defines = {k: v for k, v in defines.items() if v is not None}
+    # Not cocotb's ``defines``: 2.0.x quotes a str value as an SV literal (2.1.x
+    # does not, #11146). Valued flags precede ``build_args`` so a caller -D wins;
+    # valueless ones stay last (cocotb cannot serialise ``None``, #2884).
+    valued_args = [f"-D{k}={v}" for k, v in defines.items() if v is not None]
     valueless_args = [f"-D{k}" for k, v in defines.items() if v is None]
     try:
         engine_runner.build(
             sources=sources,
             hdl_toplevel=hdl_toplevel,
             build_dir=build_dir,
-            build_args=[*build_args, *valueless_args],
-            defines=valued_defines,
+            build_args=[*valued_args, *build_args, *valueless_args],
+            defines={},
             includes=includes,
             always=True,
             timescale=timescale,

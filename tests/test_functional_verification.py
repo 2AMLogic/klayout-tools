@@ -1562,9 +1562,9 @@ def test_stubbed_run_without_parameters_forwards_an_empty_mapping(
 
 
 def test_stubbed_run_forwards_defines_and_includes_to_build(tmp_path, monkeypatch):
-    """`options.defines`/`options.includes` reach `Runner.build()` verbatim --
-    the generic mechanism this issue adds in place of the "defines file
-    listed first in `sources`" preprocessing-order workaround."""
+    """`options.defines`/`options.includes` reach `Runner.build()` -- defines
+    as raw ``-D`` args (#11146) -- the generic mechanism in place of the
+    "defines file listed first in `sources`" preprocessing-order workaround."""
     _setup_inputs(tmp_path)
     include_dir = tmp_path / "cells"
     include_dir.mkdir()
@@ -1577,8 +1577,8 @@ def test_stubbed_run_forwards_defines_and_includes_to_build(tmp_path, monkeypatc
 
     run_functional_verification(request_path)
 
-    assert runner.build_kwargs["defines"] == {"FUNCTIONAL": "1"}
-    assert runner.build_kwargs["build_args"] == ["-DUSE_POWER_PINS"]
+    assert runner.build_kwargs["defines"] == {}
+    assert runner.build_kwargs["build_args"] == ["-DFUNCTIONAL=1", "-DUSE_POWER_PINS"]
     assert runner.build_kwargs["includes"] == [str(include_dir.resolve())]
 
 
@@ -6437,8 +6437,8 @@ def test_valueless_define_is_passed_as_build_arg_not_serialised(tmp_path):
         parameters={},
         log_path=str(tmp_path / "build.log"),
     )
-    assert captured["defines"] == {"MODE": "x"}
-    assert captured["build_args"] == ["-g2012", "-DFUNCTIONAL"]
+    assert captured["defines"] == {}
+    assert captured["build_args"] == ["-DMODE=x", "-g2012", "-DFUNCTIONAL"]
 
 
 def test_stubbed_run_paths_are_repo_relative_inside_the_repo(tmp_path, monkeypatch):
