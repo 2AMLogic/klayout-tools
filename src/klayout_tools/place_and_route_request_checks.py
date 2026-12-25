@@ -28,6 +28,7 @@ from ._power_activity import validate_power_activity
 from .pdk_root_token import lazy_pdk_root_for_cell_library
 from .place_and_route_clock import ClockConstraints
 from .place_and_route_layers import RouteLayerSettings
+from .place_and_route_lef_warnings import validate_fail_on_skipped_lef_rule
 from .place_and_route_multicycle import validated_entries as validate_multicycle_entries
 from .place_and_route_pin_access import PinAccessSettings
 from .place_and_route_pins import check_io_pin_constraints
@@ -86,6 +87,7 @@ _ALLOWED_REQUEST_KEYS = (
     "route_layer_adjustments",
     "route_pin_access",
     "max_antenna_repair_iterations",
+    "fail_on_skipped_lef_rule",
     "library",
     "post_route_spef",
     "post_route_sdf",
@@ -136,6 +138,7 @@ class _RequestLevelChecks(NamedTuple):
     route_allow_congestion: bool
     route_layers: RouteLayerSettings
     max_antenna_repair_iterations: int
+    fail_on_skipped_lef_rule: bool
     post_route_spef: bool
     portable_paths: bool
     output_dbu_um: float | None
@@ -305,6 +308,9 @@ def _validate_request_level(
     max_antenna_repair_iterations = _validate_max_antenna_repair_iterations(
         request.get("max_antenna_repair_iterations")
     )
+    fail_on_skipped_lef_rule = validate_fail_on_skipped_lef_rule(
+        request.get("fail_on_skipped_lef_rule")
+    )
     post_route_spef = _validate_post_route_spef(request.get("post_route_spef"))
     portable_paths = _validate_portable_paths(request.get("portable_paths"))
     output_dbu_um = _validate_output_dbu_um(request.get("output_dbu_um"))
@@ -351,6 +357,7 @@ def _validate_request_level(
         route_allow_congestion=route_allow_congestion,
         route_layers=route_layers,
         max_antenna_repair_iterations=max_antenna_repair_iterations,
+        fail_on_skipped_lef_rule=fail_on_skipped_lef_rule,
         post_route_spef=post_route_spef,
         portable_paths=portable_paths,
         output_dbu_um=output_dbu_um,

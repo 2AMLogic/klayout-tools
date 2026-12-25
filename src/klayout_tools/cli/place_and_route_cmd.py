@@ -6,7 +6,9 @@ every other ``klt`` subcommand -- see ``docs/json-contract.md``.
 
 Exit codes (see ``docs/cli/place-and-route.md`` for the full table):
     0 - place-and-route reached (at least) the requested target_stage
-        (for a `pdk.rebuild_corners` request: in every corner)
+        (for a `pdk.rebuild_corners` request: in every corner); `status` is
+        `"ok"`, or `"ok_partial"` when OpenROAD skipped a technology-LEF
+        rule (issue #10982)
     1 - confirmed open routing (emits full report), or failed to run
         (bad request, unresolvable netlist/PDK/LEF, a
         floorplan spec with more than one method set, or an OpenROAD engine
@@ -42,6 +44,7 @@ from ..place_and_route import (
     run_place_and_route,
 )
 from ..place_and_route_base import format_warning_line
+from ..place_and_route_lef_warnings import SUCCESS_STATUSES
 from ..place_and_route_merge_only import run_merge_from_def
 from ._batch_parser_args import add_wait_for_capacity_arg
 from .output import emit_error, emit_success, render_check_text, render_rerun_drift
@@ -220,7 +223,7 @@ def _emit_fresh_run_report(
             if line not in announced:
                 print_diagnostic(line)
 
-    return 0 if report["status"] == "ok" else 1
+    return 0 if report["status"] in SUCCESS_STATUSES else 1
 
 
 def _emit_flow_error(exc: PlaceAndRouteError, fmt: str) -> int:
@@ -318,7 +321,7 @@ def _print_corner_runs_text(report: dict) -> None:
     print("corner_runs:")
     for run in report["corner_runs"]:
         line = f"  {run['corner']}: {run['status']}"
-        if run["status"] == "ok":
+        if run["status"] in SUCCESS_STATUSES:
             line += f", worst_slack_ns={run['worst_slack_ns']}"
         else:
             line += f", error={run['error']}"

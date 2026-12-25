@@ -39,6 +39,7 @@ import subprocess  # noqa: F401 -- tests patch place_and_route.subprocess.run
 from typing import Any
 
 from . import env_provenance_repo, output_lock
+from . import place_and_route_lef_warnings as _lef_warnings  # issue #10982
 from . import place_and_route_library_limits as _library_limits
 from . import place_and_route_multicycle as _multicycle
 from . import place_and_route_rerun as _place_and_route_rerun
@@ -165,7 +166,7 @@ from .place_and_route_pins import (
     read_def_instance_groups,
     read_def_pins,
 )
-from .place_and_route_portable import portable_response
+from .place_and_route_portable import finish_response as _finish_response
 
 # The power-delivery audit (issue #2086): reads the DEF this run wrote and
 # reports what was actually *placed* (tapcells/endcaps/fillers, PDN
@@ -935,6 +936,7 @@ def _run_single_corner(
         route_allow_congestion,
         route_layers,
         max_antenna_repair_iterations,
+        strict_lef,
         post_route_spef,
         portable_paths,
         output_dbu_um,
@@ -1022,6 +1024,7 @@ def _run_single_corner(
     # Issue #7411: the deduplicated STA-1253/STA-1311 lines accumulated
     # across the stage loop below, for the response's `warnings` entry.
     liberty_warning_lines: list[str] = []
+    lef_rule_skips: list[_lef_warnings.LefRuleSkip] = []  # issue #10982
 
     for stage in stages_to_run:
         clocks = clocks.timed_after(stages)  # issue #10681
@@ -1100,6 +1103,9 @@ def _run_single_corner(
             liberty_warning_lines = _pnr_warnings.liberty_warning_lines_from_resumed(
                 liberty_warning_lines, record["engine_logs"], output_dir
             )
+            lef_rule_skips = _lef_warnings.resumed(
+                lef_rule_skips, stage, record["engine_logs"], output_dir, strict_lef
+            )
             placement_routability = record["placement_routability"]
             resumed_stages.append(stage)
             checkpoint_path = next_checkpoint
@@ -1154,6 +1160,9 @@ def _run_single_corner(
         # Deduplicate this stage's Liberty warnings across stages (#7411).
         liberty_warning_lines = _pnr_warnings.liberty_warning_lines_after_stage(
             liberty_warning_lines, completed.stdout or "", completed.stderr or ""
+        )
+        lef_rule_skips = _lef_warnings.after_stage(
+            lef_rule_skips, stage, completed, strict_lef
         )
         setup_count, hold_count = (None, None)
         if stage != "floorplan":
@@ -1449,6 +1458,8 @@ def _run_single_corner(
     warnings.extend(
         _pnr_warnings.liberty_model_response_warnings(liberty_warning_lines)
     )
+    warnings.extend(_lef_warnings.lef_rule_response_warnings(lef_rule_skips))
+    lef_rule_coverage = _lef_warnings.lef_rule_coverage(stages, lef_rule_skips)
 
     top_metrics = {key: last_stage.get(key) for key in _TOP_LEVEL_METRIC_KEYS}
 
@@ -1482,7 +1493,7 @@ def _run_single_corner(
         # Additive field (issue #3751): the netlist `provenance.input.content_hash`
         # pins, as a `{path, scope}` envelope (an out-of-repo netlist is `external`).
         "netlist": repo_relative_path(netlist_path, repo_root=repo_root),
-        "status": "failed" if route_open else "ok",
+        "status": _lef_warnings.lef_rule_status(lef_rule_coverage, failed=route_open),
         "stage_reached": target_stage,
         "environment": {"threads": last_stage["threads"]},
         "seed": seed,
@@ -1499,6 +1510,7 @@ def _run_single_corner(
         },
         # Additive field (issue #2781): see `_coverage_declaration`.
         "coverage": _coverage_declaration(),
+        "lef_rule_coverage": lef_rule_coverage,  # issue #10982
         # Additive field (issue #1100): the tech-LEF parasitic-extraction
         # corner actually resolved (`"min"`/`"nom"`/`"max"`, request
         # `pdk.interconnect_corner`, default `"nom"`) -- distinct from the
@@ -1627,22 +1639,6 @@ def _run_single_corner(
     )
 
 
-def _finish_response(
-    response: dict[str, Any],
-    *,
-    portable: bool,
-    request_dir: str,
-    pdk_root: str | None = None,
-    output_dir: str | None = None,
-) -> dict[str, Any]:
-    """Apply the opt-in `portable_paths` rewrite; no-op when not requested."""
-    if portable:
-        return portable_response(
-            response, request_dir=request_dir, pdk_root=pdk_root, output_dir=output_dir
-        )
-    return response
-
-
 # --------------------------------------------------------------------------- #
 # Physical rebuild per corner (issue #3507)
 # --------------------------------------------------------------------------- #
@@ -1746,13 +1742,13 @@ def _run_rebuild_corners(
             entry.update(report)
         corner_runs.append(entry)
 
-    failed = [run["corner"] for run in corner_runs if run["status"] != "ok"]
+    failed = _lef_warnings.failed_corners(corner_runs)
     response: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "engine": request.get("engine", "openroad"),
         **_pnr_warnings.aggregate_engine_version(corner_runs),
         "hdl_toplevel": request.get("hdl_toplevel"),
-        "status": "failed" if failed else "ok",
+        "status": _lef_warnings.aggregate_status(run["status"] for run in corner_runs),
         "target_stage": request.get("target_stage", "route"),
         "seed": request.get("seed"),
         "rebuild_corners": list(corners),

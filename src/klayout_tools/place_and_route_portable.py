@@ -109,3 +109,24 @@ def portable_response(
         return node
 
     return walk(response)
+
+
+def finish_response(
+    response: dict[str, Any],
+    *,
+    portable: bool,
+    request_dir: str,
+    pdk_root: str | None = None,
+    output_dir: str | None = None,
+) -> dict[str, Any]:
+    """Apply the opt-in `portable_paths` rewrite; no-op when not requested.
+
+    The tail of every ``klt place-and-route`` response (``_finish_response``
+    there, moved here by issue #10982 to keep that module's size ratchet
+    green).
+    """
+    if portable:
+        return portable_response(
+            response, request_dir=request_dir, pdk_root=pdk_root, output_dir=output_dir
+        )
+    return response
