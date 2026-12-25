@@ -134,14 +134,14 @@ def test_pre_map_stat_sits_between_latch_techmap_and_dfflibmap(tmp_path):
     pre_map = "tee -q -o /abs/pre_map.json stat -json -top top"
     dfflibmap = "dfflibmap -liberty /abs/lib.lib"
     lines = _script_lines(tmp_path, pre_map_stats_path="/abs/pre_map.json")
-    after_synth = lines.index("synth -top top") + 1
+    after_synth = lines.index("synth -top top -encfile /abs/top_fsm.enc") + 1
     assert lines[after_synth : after_synth + 2] == [pre_map, dfflibmap]
     lines = _script_lines(
         tmp_path,
         latch_techmap_path="/abs/latch_map.v",
         pre_map_stats_path="/abs/pre_map.json",
     )
-    after_synth = lines.index("synth -top top") + 1
+    after_synth = lines.index("synth -top top -encfile /abs/top_fsm.enc") + 1
     assert lines[after_synth : after_synth + 3] == [
         "techmap -map /abs/latch_map.v",
         pre_map,
