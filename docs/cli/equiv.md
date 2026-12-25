@@ -64,9 +64,13 @@ Two engines, both proving/refuting **functional** (Boolean) equivalence —
 timing is out of scope for both, see "Out of scope" below.
 
 - **`"yosys"`** (default, Phase 0/1): **combinational only**. A design
-  containing flip-flops, latches, or memories on either side is rejected
-  up front with a clear scope error (exit `1`) — not silently checked
-  per-cycle and reported with a misleadingly confident verdict.
+  containing flip-flops, latches, or writable memories on either side is
+  rejected up front with a clear scope error (exit `1`) — not silently
+  checked per-cycle and reported with a misleadingly confident verdict.
+  Read-only memories (no write port), such as a `case` table that Yosys
+  infers as a ROM or an array filled only by `initial`, are lowered to
+  logic and accepted (issue #11164). A word that is never initialised
+  reads as `x`, so two outputs that only ever read such words match.
 - **`"yosys-sequential"`** (Phase 2, #1313): **register-correspondence
   sequential equivalence** — `gold`/`gate` may contain flip-flops, as long
   as both sides share an identical, 1:1-by-name set of state elements
