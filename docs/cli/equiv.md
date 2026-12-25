@@ -300,7 +300,8 @@ model and `equiv_induct` proves the latch output, the gated clock and the
 register behind it equal in every step.
 
 **Recipe.** Synthesize with `latch_map`, pinning `run_id` so the netlist
-path is stable:
+path is stable (a `run_id` is single-use: to synthesize again, pick a new one
+and update the `gate` path below):
 
 ```json
 {
@@ -401,9 +402,11 @@ captures on the gated clock's edge. The `latch_map` entry must have the
 polarity the RTL inferred — `negative` for `if (!clk)`, here
 `sky130_fd_sc_hd__dlxtn_1` (liberty `enable : "!GATE_N"`) — and the proof
 checks that phase rather than the cell's name. The unmapped netlist (no
-`latch_map`, so the latch stays a behavioural `always` block, which the proof
-lowers to `$_DLATCH_N_`) and the same RTL mapped onto `dlxtp_1` with
-`invert_enable: true` (an inverter on the enable) both reach `equivalent`,
+`latch_map`: before Yosys 0.69 the latch stays a behavioural `always` block,
+which the proof lowers to `$_DLATCH_N_`, and from 0.69
+[`dfflibmap` maps it itself](synthesize.md#latch_map-map-inferred-latches-onto-a-library-cell))
+and the same RTL mapped onto `dlxtp_1` with `invert_enable: true` (an
+inverter on the enable) both reach `equivalent`,
 whereas `dlxtp_1` wired to `clk` directly is the `counterexample` above:
 transparent while `clk` is high, it passes the live enable to the AND during
 the high phase, and every rise of `en` in that phase becomes an extra edge
