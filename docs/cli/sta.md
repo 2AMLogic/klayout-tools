@@ -259,6 +259,16 @@ primary clock’s ideal slew during analysis.
   },
   "clock_skew_ns": 0.0421,
   "estimated_power_mw": 11.6,
+  "power_breakdown_mw": {
+    "internal": 7.12004, "switching": 4.47951, "leakage": 0.000450213, "total": 11.6,
+    "by_group": {
+      "sequential": { "internal": 3.61, "switching": 0.7, "leakage": 0.00012, "total": 4.31 },
+      "combinational": { "internal": 2.32, "switching": 2.47, "leakage": 0.000296, "total": 4.79 },
+      "clock": { "internal": 1.19, "switching": 1.31, "leakage": 0.0000342, "total": 2.5 },
+      "macro": { "internal": 0.0, "switching": 0.0, "leakage": 0.0, "total": 0.0 },
+      "pad": { "internal": 0.0, "switching": 0.0, "leakage": 0.0, "total": 0.0 }
+    }
+  },
   "spef_annotation": null,
   "provenance": {
     "klt_version": "0.2.0",
@@ -363,6 +373,7 @@ bump. Reports without the field still verify, and `--check` treats
 | `clock_skew_ns` | number \| null | Worst setup-side clock skew (`report_clock_skew_metric -setup`) across the clock tree the loaded DEF already contains. `null` if the DEF has no clock tree (`report_clock_skew_metric` reports nothing to measure). |
 | `estimated_power_mw` | number \| null | From `report_power_metric`, against whatever parasitics (SPEF-annotated or LEF-capacitance-only) this run used. |
 | `power_basis` | object | Additive field (issue #3744), present on the single-corner response and on every `corners[]` entry. What `estimated_power_mw` was computed under: `activity_source` (`"engine_default"` — no `constraints.power_activity`, OpenSTA's built-in default applied — `"global"`, or `"pins"` when `constraints.power_activity_pins` was given, issue #9590), `activity` / `duty` (the requested global numbers, `null` when not given — never a guessed engine default; always `null` under `"pins"`), and `parasitics` (`"spef_annotated"` when that session read a SPEF, else `"estimate_only"`). Under `"pins"` an additive `pin_overrides` object, `{"count": <number of pins>, "pins": [<requested pin names>, ...]}` in request order, lists the overrides; the key is absent when `constraints.power_activity_pins` was not given. |
+| `power_breakdown_mw` | object | Additive field (issue #11113), present on the single-corner response and on every `corners[]` entry. What that total consists of, in mW: `{internal, switching, leakage, total, by_group}`. See "Power breakdown" below. |
 | `clock_transition` | object | Reports `{"applied": true, "ns": 0.15}` when the primary clock has an explicit transition and `{"applied": false}` otherwise. Present once at the top level in both report shapes. |
 | `clock_uncertainty` | object | Additive field (issue #4240), always present at the top level for single- and multi-corner responses. The report gives `{"applied": false}` when `constraints.clock_uncertainty_ns` is omitted, is `null`, or contains only null sides. Any numeric value, including zero, gives `{"applied": true, "setup_ns": <number or null>, "hold_ns": <number or null>}`. An omitted or null side is unconstrained and appears as `null`. Check it before comparing slack against a spec that assumes clock uncertainty. |
 | `timing_derate` | object | Additive field (issue #7014), always present (hoisted to the top level on a `corners` response, never repeated per corner). `{"applied": false}` when `constraints.timing_derate` was omitted or `null`; otherwise `{"applied": true, "early": <number or null>, "late": <number or null>}` — a side the request did not give is `null` (not derated), never copied from the other. Check it before comparing slack against a flow whose SDC applies `set_timing_derate`. |
@@ -371,6 +382,45 @@ bump. Reports without the field still verify, and `--check` treats
 | `electrical_checks` | object | Additive field (issue #3005), in `def` and `verilog` mode (issue #9740; a `verilog` run answered `null` before it). Max-transition, max-capacitance, min-pulse-width and min-period checks from the same OpenSTA session as the timing numbers: against the extracted parasitics with a `spef`, a DEF's wire models otherwise, and a netlist session's wire-load estimate (see `wire_load`). Per `corners[]` entry on a multi-corner response. See "Electrical limit checks" below. |
 | `blackboxed_cells` | array | Additive field (issue #5707), always present (hoisted to the top level on a `corners` response). `[{"cell": "<name>"}]` for every `macros[]` entry declared as an untimed black box (`cell` with no `lef`/`lib`, `verilog` mode only); `[]` when none. Numbers in this response exclude those cells' delay and power, and timing paths that start or end at them are absent from the report entirely. See "Untimed black boxes" below. |
 | `provenance` | object | The shared envelope block (`docs/json-contract.md`). `deck` names the resolved liberty file (`<cell_library>__<corner>`); `pdk` is `find_pdk()`'s resolved triple; `input` is the content hash of `def` (`input.role: "layout"`) — or of `verilog` in netlist mode, where the role is `"netlist"` instead (issue #2027, so a consumer never compares a netlist digest against a layout one). On a `pdk.corners` (list) response this block carries `deck: null` at the top level — see "Multi-corner characterization" below for where the per-corner `deck` block actually lives. |
+
+### Power breakdown (`power_breakdown_mw`, issue #11113)
+
+```json
+"power_breakdown_mw": {
+  "internal": 0.00439441,
+  "switching": 0.0000742122,
+  "leakage": 0.0000000149463,
+  "total": 0.00446864,
+  "by_group": {
+    "sequential": { "internal": 0.00429, "switching": 0.0000387, "leakage": 0.00000000844, "total": 0.00433 },
+    "combinational": { "internal": 0.000106, "switching": 0.0000355, "leakage": 0.00000000651, "total": 0.000142 },
+    "clock": { "internal": 0.0, "switching": 0.0, "leakage": 0.0, "total": 0.0 },
+    "macro": { "internal": 0.0, "switching": 0.0, "leakage": 0.0, "total": 0.0 },
+    "pad": { "internal": 0.0, "switching": 0.0, "leakage": 0.0, "total": 0.0 }
+  }
+}
+```
+
+- **Unit:** every number is in **mW**, the unit of `estimated_power_mw`.
+  `power_basis` applies to all of them.
+- **`internal` / `switching` / `leakage` / `total`** are the session's own
+  `power__internal__total`, `power__switching__total`,
+  `power__leakage__total` and `power__total` metrics, so `total` is the number
+  `estimated_power_mw` is rounded from. They are **not** rounded to four
+  decimals: a leakage of the order of `1e-8` mW is reported as such, never as
+  `0.0`. A term the engine did not emit is `null`, never `0`.
+- **`by_group`** is the split `report_power` prints: `sequential`,
+  `combinational`, `clock`, `macro` and `pad`, each with the same four terms,
+  as OpenSTA classifies each instance. It tells a clock-tree-dominated total
+  from a datapath-dominated one. These values carry the three significant
+  digits `report_power` prints, so they add up to the terms above only to
+  that precision.
+- **`by_group` is `null`** when the engine's `report_power -format json`
+  output is absent or does not parse. That does not fail the run, and the four
+  metric terms are unaffected.
+- A report written before this field existed reads `drifted` under
+  [`--check --rerun`](#--check----rerun-issue-5841) on `power_breakdown_mw`
+  until it is regenerated. A plain `--check` is unaffected.
 
 ## Inputs from the artifact store (`artifact:` URIs, issue #10185)
 
@@ -1152,6 +1202,7 @@ closes that gap natively:
       "hold_violation_count": 0,
       "clock_skew_ns": 0.0512,
       "estimated_power_mw": 13.2,
+      "power_breakdown_mw": { "total": 13.2, "...": "..." },
       "spef_annotation": null,
       "deck": { "name": "sky130_fd_sc_hd__ss_100C_1v60", "content_hash": "sha256:<hex>", "released": true, "path": { "path": null, "scope": "external" } }
     },
@@ -1176,7 +1227,7 @@ alongside that corner's own
 `worst_slack_ns`/`total_negative_slack_ns`/`worst_hold_slack_ns`/
 `total_negative_hold_slack_ns`/`timing_status`/`fmax_mhz`/
 `setup_violation_count`/`hold_violation_count`/`clock_skew_ns`/
-`estimated_power_mw`/`spef_annotation`/`sdf` — the exact same per-corner fields
+`estimated_power_mw`/`power_breakdown_mw`/`spef_annotation`/`sdf` — the exact same per-corner fields
 the scalar `pdk.corner` response already reports, one entry per requested
 name, in request order.
 

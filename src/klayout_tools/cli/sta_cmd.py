@@ -240,6 +240,7 @@ def _print_slack_fields(fields: dict, *, indent: str) -> None:
     print(f"{indent}clock_skew_ns: {fields['clock_skew_ns']}")
     _print_clock_propagation(fields.get("clock_propagation"), indent=indent)
     print(f"{indent}estimated_power_mw: {fields['estimated_power_mw']}")
+    _print_power_breakdown(fields.get("power_breakdown_mw"), indent=indent)
     basis = fields.get("power_basis")
     if basis is not None:
         print(
@@ -252,6 +253,22 @@ def _print_slack_fields(fields: dict, *, indent: str) -> None:
     sdf = fields.get("sdf")
     if sdf is not None:
         print(f"{indent}sdf: {_render_input_path(sdf)} ({sdf['content_hash']})")
+
+
+def _print_power_breakdown(block: dict | None, *, indent: str) -> None:
+    """Issue #11113: the total's internal / switching / leakage terms (mW),
+    then one line per cell group when the by-group split is available."""
+    if block is None:
+        return
+    rows = [("power_breakdown_mw", block)] + [
+        (f"  {group}", terms) for group, terms in (block["by_group"] or {}).items()
+    ]
+    for label, terms in rows:
+        values = " ".join(
+            f"{key}={terms[key]}"
+            for key in ("internal", "switching", "leakage", "total")
+        )
+        print(f"{indent}{label}: {values}")
 
 
 def _print_clock_propagation(block: dict | None, *, indent: str) -> None:

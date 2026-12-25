@@ -270,6 +270,7 @@ from . import _macros_blackbox as macro_blackbox
 from . import _sta_clock_domains as _domains
 from . import _sta_clock_transition as _transition
 from . import _sta_generated_clocks as _generated
+from . import _sta_power_report as _power_report
 from . import _sta_timing_derate as _derate
 from . import macros as macro_spec
 from . import post_route_sta_clock_propagation as _propagation
@@ -297,7 +298,6 @@ from ._paths import (
     validate_request_shape,
 )
 from ._power_activity import power_activity_lines as _power_activity_lines
-from ._power_activity import power_basis_block as _power_basis_block
 from ._power_activity import validate_sta_power_activity
 from ._provenance import (
     INPUT_ROLE_LAYOUT,
@@ -1170,6 +1170,7 @@ def _dispatch_sta(
         "clock_skew_ns": corner_fields["clock_skew_ns"],
         "estimated_power_mw": corner_fields["estimated_power_mw"],
         "power_basis": corner_fields["power_basis"],
+        "power_breakdown_mw": corner_fields["power_breakdown_mw"],
         "provenance": provenance,
     }
 
@@ -1388,7 +1389,6 @@ def _run_corner_session(
     worst_hold_slack = metrics.get("timing__hold__ws")
     hold_tns = metrics.get("timing__hold__tns")
     fmax_hz = metrics.get("timing__fmax")
-    power_w = metrics.get("power__total")
     clock_skew = metrics.get("clock__skew__setup")
     worst_setup_path, worst_hold_path = _worst_paths(
         completed.stdout or "", worst_slack, worst_hold_slack
@@ -1431,12 +1431,12 @@ def _run_corner_session(
         # single records cannot carry. See `_worst_paths_by_group`.
         "worst_paths_by_group": _worst_paths_by_group(completed.stdout or ""),
         "clock_skew_ns": round(clock_skew, 5) if clock_skew is not None else None,
-        "estimated_power_mw": (
-            round(power_w * 1000, 4) if power_w is not None else None
-        ),
-        # Additive field (issue #3744): the assumptions behind that figure.
-        "power_basis": _power_basis_block(run.power_activity, spef_path is not None),
     }
+    corner_fields.update(  # issues #3744, #11113: total, its basis and breakdown
+        _power_report.response_fields(
+            metrics, stdout, run.power_activity, spef_path is not None
+        )
+    )
     corner_fields.update(
         _sta_wire_load.corner_fields(
             stdout, run.wire_load_model, run.wire_load_mode, has_def=has_def
@@ -2882,10 +2882,8 @@ def _build_sta_session_lines(
         "report_fmax_metric",
     ]
     lines += _power_activity_lines(power_activity)
-    lines += [
-        "report_power_metric",
-        "report_clock_skew_metric -setup",
-    ]
+    lines += _power_report.report_lines()
+    lines += ["report_clock_skew_metric -setup"]
     lines += _violation_count_lines()
     lines += _register_nets.path_pin_note_setup_lines()  # issue #10689
     lines += _worst_path_lines()
