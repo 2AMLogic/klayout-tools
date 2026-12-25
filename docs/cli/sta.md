@@ -370,7 +370,7 @@ bump. Reports without the field still verify, and `--check` treats
 | `sdf` | object \| null | Additive field (issue #2886). `null` unless `request.sdf: true`. Otherwise `{path, scope, content_hash}`: the `{path, scope}` identity of the SDF this corner's session wrote (the same envelope `spef_path` uses — never an absolute host path) plus the `sha256:`-prefixed digest of its bytes, so it can be cited as an input. With `request.sdf_time_unit` (issue #8332) it also carries `time_unit` (the delivered file's unit) and `converted_from` (the unit OpenSTA wrote), and `content_hash` is of the converted file; without it those two keys are absent. On a `corners` response the field is not hoisted — one per `corners[]` entry. See "Post-route SDF per corner" below. |
 | `electrical_checks` | object | Additive field (issue #3005), in `def` and `verilog` mode (issue #9740; a `verilog` run answered `null` before it). Max-transition, max-capacitance, min-pulse-width and min-period checks from the same OpenSTA session as the timing numbers: against the extracted parasitics with a `spef`, a DEF's wire models otherwise, and a netlist session's wire-load estimate (see `wire_load`). Per `corners[]` entry on a multi-corner response. See "Electrical limit checks" below. |
 | `blackboxed_cells` | array | Additive field (issue #5707), always present (hoisted to the top level on a `corners` response). `[{"cell": "<name>"}]` for every `macros[]` entry declared as an untimed black box (`cell` with no `lef`/`lib`, `verilog` mode only); `[]` when none. Numbers in this response exclude those cells' delay and power, and timing paths that start or end at them are absent from the report entirely. See "Untimed black boxes" below. |
-| `provenance` | object | The shared envelope block (`docs/json-contract.md`). `deck` names the resolved liberty file (`<cell_library>__<corner>`); `pdk` is `find_pdk()`'s resolved triple; `input` is the content hash of `def` (`input.role: "layout"`) — or of `verilog` in netlist mode, where the role is `"netlist"` instead (issue #2027, so a consumer never compares a netlist digest against a layout one). On a `pdk.corners` (list) response this block carries `deck: null` at the top level — see "Multi-corner characterization" below for where the per-corner `deck` block actually lives. |
+| `provenance` | object | The shared envelope block (`docs/json-contract.md`). `deck` names the resolved liberty file (`<cell_library>__<corner>`); `pdk` is `find_pdk()`'s resolved triple; `input` is the content hash of `def` (`input.role: "layout"`) — or of `verilog` in netlist mode, where the role is `"netlist"` instead (issue #2027, so a consumer never compares a netlist digest against a layout one). On a `pdk.corners` (list) response this block carries `deck: null` at the top level — see "Multi-corner characterization" below for where the per-corner `deck` block actually lives. Every report also carries `request_sha256`, the digest of the request document (issue #11143) — see [`--check` / `--rerun`](#--check----rerun-issue-5841). |
 
 ## Inputs from the artifact store (`artifact:` URIs, issue #10185)
 
@@ -2640,8 +2640,7 @@ the two `*_register_net` fields are also present in each record, omitted here):
 - **Read-only.** The query emits no timing exception and runs no extra engine
   session, and every other response field, `sdc_drift` included, is what the
   same request gives without it. The one exception is
-  `provenance.request_sha256`, which a request with `multicycle_paths` carries:
-  it is the digest of the request itself.
+  `provenance.request_sha256`, the digest of the request itself.
 - **Records.** The same shape `worst_*_path`/`port_paths` use. There is no
   per-selection aggregate to compare with, so `consistent_with_aggregate` is
   always `null` and `status` is never `"inconsistent"`. A side with no timed
@@ -2971,15 +2970,10 @@ whitespace or the end of the line. An attached option, a nested Tcl command
 such as `[get_ports [all_inputs]]`, a braced name, multiple names or an
 unbalanced bracket puts the line in `unchecked`.
 
-With nonempty `constraints.multicycle_paths`, flat and multi-corner reports
-also carry `provenance.request_sha256`. To reproduce it from the loaded JSON
-object, compute
-`hashlib.sha256(json.dumps(request, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")).hexdigest()`.
-The hash covers every request field, including relative DEF, Verilog, SPEF
-and SDC path strings as written. Whitespace and object key order in the file
-have no effect. The separate `provenance.input.content_hash` identifies the
-geometry input bytes. Omitted or empty multicycle paths leave the request
-digest absent.
+The report's `provenance.request_sha256` identifies the request these results
+were computed from (see [`--check` / `--rerun`](#--check----rerun-issue-5841)
+for its canonical form). The separate `provenance.input.content_hash`
+identifies the geometry input bytes.
 
 Comments, blank lines and `\` continuations are handled; anything else --
 other commands, or a checked command using an option/form the reader does not
@@ -3492,9 +3486,10 @@ klt sta flows/gcd/sta.json --check flows/gcd/sta.report.json --rerun   # full
 
 - **`--check REPORT` (cheap mode).** Re-resolves the request's geometry source
   (`def` or `verilog`), standard-cell liberty and caller-supplied `spef`, and
-  re-hashes them, comparing against the digests the report recorded:
-  `provenance.input.content_hash`, `provenance.deck.content_hash` and, for a
-  request with a `spef`, the SPEF digest(s) below. No OpenROAD run. A
+  re-hashes them and the request itself, comparing against the digests the
+  report recorded: `provenance.input.content_hash`,
+  `provenance.deck.content_hash`, for a request with a `spef` the SPEF
+  digest(s) below, and `provenance.request_sha256`. No OpenROAD run. A
   `pdk.corners` (or map-form `spef`) report hoists `provenance.input` and
   carries one `corners[].deck.content_hash` per corner, so each corner is
   checked on its own and the moved one is named, e.g.
@@ -3519,8 +3514,23 @@ klt sta flows/gcd/sta.json --check flows/gcd/sta.report.json --rerun   # full
     same "nothing recorded is not a pass" rule as every other digest. In
     particular a report written before the field existed now reads `drifted`
     until it is regenerated; this is deliberate. A request that *drops* its
-    `spef` adds no SPEF entry, so that change is not reported by `--check`
-    (`--rerun` still sees it in its diff).
+    `spef` adds no SPEF entry; the request digest below reports that change.
+  - **Request digest (issue #11143).** The file digests do not cover the
+    request's own fields, so every report, flat or multi-corner, records
+    `provenance.request_sha256` and `--check` compares it with the request it
+    is given. Its entry is the last one in `checks[]`, so earlier entries keep
+    their positions. An edited `input_delays`, `output_delays`,
+    `output_load_pf`, clock period or any other value reads `drifted` (exit 3).
+    To reproduce the digest from the loaded JSON object, compute
+    `hashlib.sha256(json.dumps(request, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("utf-8")).hexdigest()`.
+    Whitespace and object key order in the file have no effect. The hash covers
+    every request field as written, relative `def`, `verilog`, `spef` and SDC
+    path strings included, so an edit with no effect on timing (`sdc_check`, a
+    respelled path, `10` rewritten as `10.0`) is drift too.
+  - **A report with no recorded request digest never matches.** A `null` or
+    absent `provenance.request_sha256` is drift. A report written before every
+    run recorded it (any whose request has no `multicycle_paths`) therefore
+    reads `drifted` until it is regenerated; this is deliberate.
   - **Stored inputs (issue #10185).** A `def`, `verilog` or `spef` named by
     `artifact:` URI is fetched through the broker, verified and hashed like
     any other file, from a temporary directory that is removed afterwards.
@@ -3535,9 +3545,9 @@ klt sta flows/gcd/sta.json --check flows/gcd/sta.report.json --rerun   # full
   log paths named after it, at the top level and in every `corners[]` entry),
   and `sdf.content_hash` (OpenSTA stamps a `(DATE ...)` header, so the digest
   is not reproducible). Everything else, including every `{path, scope}`
-  envelope, is compared as-is: both sides are produced by the same code, so a
-  committed report needs no extra normalization. The fresh report is embedded
-  as `fresh`.
+  envelope and `provenance.request_sha256`, is compared as-is: both sides are
+  produced by the same code, so a committed report needs no extra
+  normalization. The fresh report is embedded as `fresh`.
 - `--rerun` without `--check` is an error (exit 1).
 - **`--rerun` rewrites `.klt/sta/`** next to the request, exactly as a normal
   `klt sta` run does, and owns that directory for the rerun the same way, so
