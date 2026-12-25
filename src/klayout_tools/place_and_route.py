@@ -147,13 +147,12 @@ from .place_and_route_layers import _ROUTING_LAYER_RANGE as _ROUTING_LAYER_RANGE
 from .place_and_route_layers import _ROUTING_LAYER_STACK as _ROUTING_LAYER_STACK
 from .place_and_route_layers import _signal_layer_range
 from .place_and_route_layers import _signal_routing_layers as _signal_routing_layers
+from .place_and_route_macro_lib import check_output_transition_tables
 
 # The joint preflight compares the PDN strap minimum with the requested core.
 from .place_and_route_pdn_fit import check_request as check_pdn_core_fit
 
-# Issue #10010: the standard-cell pin-access pre-flight (LEF evidence against
-# the signal range), announced before the first stage runs and echoed in
-# `warnings`, kept out of this file to hold its size ceiling.
+# Issue #10010: check standard-cell LEF pin access before the first stage.
 from .place_and_route_pin_access import preflight_pin_access
 from .place_and_route_pin_connectivity import (
     apply_pin_connectivity,
@@ -958,13 +957,14 @@ def _run_single_corner(
     exclusions = cell_exclusion_fields(
         cell_library, library, liberty_path, error_cls=PlaceAndRouteError
     )
-    # Select hard-macro Liberties for the resolved corner.
     macro_liberty_paths = _sweep_macro_libs(macros, corner)
     corners = list_sweep_corners(
         cell_library, pdk_info, PlaceAndRouteError, sweep_corners
     )
-    for swept in corners:
-        _sweep_macro_libs(macros, swept["name"])
+    swept_macro_libs = [
+        path for swept in corners for path in _sweep_macro_libs(macros, swept["name"])
+    ]
+    check_output_transition_tables(macro_liberty_paths + swept_macro_libs)
     validate_tech_lef_track_offsets(floorplan, tech_lef)
 
     output_dir = _stage_root(request_dir, request)
