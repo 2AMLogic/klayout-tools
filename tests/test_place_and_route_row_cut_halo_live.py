@@ -242,14 +242,26 @@ def _overlap_warnings(report: dict) -> list[str]:
     return [w for w in report["warnings"] if w.startswith(_WARNING)]
 
 
+def _route_on_gate_variant(work: Path, library: dict | None) -> dict:
+    """:func:`_route` on the 5LM variant the skip gate resolved. Without
+    this, default PDK resolution may load a 3-metal variant's tech LEF and
+    the preset's ``Metal5`` straps fail with PDN-1023 (issue #11134)."""
+    root, variant = _REAL_GF180MCU_PNR_VARIANT
+    # The fixtures are module-scoped, so not the function-scoped monkeypatch.
+    with pytest.MonkeyPatch.context() as env:
+        env.setenv("PDK_ROOT", root)
+        env.setenv("PDK", variant)
+        return _route(work, library)
+
+
 @pytest.fixture(scope="module")
 def old_clearance(tmp_path_factory) -> dict:
-    return _route(tmp_path_factory.mktemp("old"), _OLD_CLEARANCE)
+    return _route_on_gate_variant(tmp_path_factory.mktemp("old"), _OLD_CLEARANCE)
 
 
 @pytest.fixture(scope="module")
 def default_halo(tmp_path_factory) -> dict:
-    return _route(tmp_path_factory.mktemp("default"), None)
+    return _route_on_gate_variant(tmp_path_factory.mktemp("default"), None)
 
 
 # --------------------------------------------------------------------------- #

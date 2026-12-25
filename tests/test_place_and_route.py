@@ -10503,9 +10503,9 @@ def _run_preset_pdn_integration(
     This is the automated form of this issue's "a preset-driven run reaches
     `power.placed.status == "complete"` with no #2086/#2122 audit warning on
     a real toolchain run (not a stub), for each supported library"
-    acceptance criterion. Each caller below makes both assertions (a
-    gf180mcu caller expects `[]` too, since #9238 put the table pitch at
-    the deck's 15 um reach).
+    acceptance criterion. A gf180mcu caller expects exactly one warning, the
+    #10883 tap gap that the built-in 15 um `filltie` pitch raises; the other
+    libraries expect none.
     """
     root, variant = variant_gate
     monkeypatch.setenv("PDK_ROOT", root)
@@ -10616,7 +10616,7 @@ def test_integration_real_openroad_preset_pdn_gf180mcu_9t(tmp_path, monkeypatch)
     )
     assert report["power"]["placed"]["status"] == "complete"
     assert report["power"]["placed"]["missing"] == []
-    assert report["warnings"] == []
+    assert [w.split(" (")[0] for w in report["warnings"]] == ["tapcell gap warning"]
 
 
 @pytest.mark.skipif(
@@ -10658,7 +10658,7 @@ def test_integration_real_openroad_preset_pdn_gf180mcu_7t(tmp_path, monkeypatch)
     )
     assert report["power"]["placed"]["status"] == "complete"
     assert report["power"]["placed"]["missing"] == []
-    assert report["warnings"] == []
+    assert [w.split(" (")[0] for w in report["warnings"]] == ["tapcell gap warning"]
 
 
 @pytest.mark.skipif(
