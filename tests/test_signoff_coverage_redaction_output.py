@@ -53,6 +53,36 @@ pytestmark = pytest.mark.usefixtures("_no_salt_in_the_environment", "salt")
 # --------------------------------------------------------------------------- #
 
 
+@pytest.mark.parametrize("value", ["true", 1, 0, {}, []])
+def test_a_malformed_key_redacts_a_drc_report_cited_under_item_2(tmp_path, value):
+    """A mistyped key refuses item 3 alone, but a DRC report may be cited
+    under any item: item 2 still grades, and must not publish names."""
+    drc = _write(tmp_path, "drc.json", DRC_CLEAN_WITH_COVERAGE_GAPS_ENVELOPE)
+
+    report = build_tier_report(
+        _manifest(evidence={"2": drc}, redact_coverage_names=value)
+    )
+
+    item = next(i for i in report["items"] if i["id"] == 2)
+    assert item["status"] == "met"
+    assert item["citation"]["coverage"] == {"redacted": True, **_gaps(SALT)}
+    _assert_no_names(report)
+
+
+def test_the_salt_is_read_when_a_different_ratchet_key_is_malformed(tmp_path):
+    """A redacting report states digests, not ``null``, whichever key is
+    the mistyped one."""
+    drc = _write(tmp_path, "drc.json", DRC_CLEAN_WITH_COVERAGE_GAPS_ENVELOPE)
+
+    report = build_tier_report(
+        _manifest(evidence={"2": drc}, require_coverage_disclosure="true", **_REDACT)
+    )
+
+    item = next(i for i in report["items"] if i["id"] == 2)
+    assert item["citation"]["coverage"] == {"redacted": True, **_gaps(SALT)}
+    _assert_no_names(report)
+
+
 def test_check_failed_echo_is_redacted(tmp_path):
     """AC: ``check_failed``. A failing report's ``detail.cited_evidence``
     is the citation a met item would have carried -- redacted here too."""

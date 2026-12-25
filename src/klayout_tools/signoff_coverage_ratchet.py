@@ -218,25 +218,29 @@ def read_coverage_ratchet(manifest: dict[str, Any]) -> CoverageRatchet:
     raised, so one bad key cannot fail the whole report -- naming the first
     malformed key, and the ratchet then reads off: an opt-in requirement must
     never fail open, nor half-apply beside a key that could not be read.
-    Redaction is the one thing a malformed key does not turn off: a mistyped
-    ``redact_coverage_names`` must still keep names out of the report.
+    Redaction is the one thing a malformed key does not turn off: a
+    ``redact_coverage_names`` that is present but not a boolean reads as on,
+    salt included, so no item's citation publishes names.
     """
     read = {key: _read_bool_key(manifest, key) for key in _RATCHET_KEYS}
     malformed = next((key for key in _RATCHET_KEYS if read[key][1]), None)
+    require, full, redact = (read[key][0] for key in _RATCHET_KEYS)
+    redact = redact or read[REDACT_COVERAGE_NAMES_KEY][1]
+    salt = coverage_salt() if redact else None
     if malformed is not None:
         return CoverageRatchet(
             False,
             COVERAGE_FIELDS,
             f"'{malformed}' must be a boolean",
-            redact=read[REDACT_COVERAGE_NAMES_KEY][0],
+            redact=redact,
+            salt=salt,
         )
-    require, full, redact = (read[key][0] for key in _RATCHET_KEYS)
     return CoverageRatchet(
         require or full or redact,
         FULL_COVERAGE_FIELDS if full else COVERAGE_FIELDS,
         None,
         redact=redact,
-        salt=coverage_salt() if redact else None,
+        salt=salt,
     )
 
 
