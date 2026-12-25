@@ -8,3 +8,8 @@
   (source `env`), and a valid request value still takes precedence. Hosts
   that export the variable above the fleet's limit should lower or unset it
   (#10357).
+- Only a submission or a dry run is compared with that ceiling. `--attach`,
+  `--job-status`, `--cancel`, `--list-jobs` and collection of finished shards
+  work with a budget above it, whether it comes from the variable or the
+  request, so submitted jobs stay collectable. A `--resume` with units still
+  to dispatch is refused, even if their jobs are still running (#10357).

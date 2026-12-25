@@ -2,13 +2,31 @@
 
 import json
 from pathlib import Path
+from unittest.mock import Mock
 
 import jsonschema
 import pytest
 
-from klayout_tools import sim
+from helpers.subprocess_fakes import fake_completed
+from klayout_tools import sim, sim_batch_async, sim_batch_cancel, sim_set_member
 from klayout_tools import sim_batch as sb
-from klayout_tools.sim_batch_plan import plan_batch_job
+from klayout_tools.sim_batch_fleet_status import list_fleet_jobs
+from klayout_tools.sim_batch_plan import plan_batch_job, preflight_batch_request
+from test_sim_batch import (
+    FAKE_BUCKET,
+    _batch_request,
+    _FakeRunner,
+    _install_fake_batch_transport,
+    _launches,
+    _sim_report,
+    _status,
+    _write_body,
+    _write_request,
+)
+from test_sim_batch_resume_attach_map import UNITS, _fleet, _shard_units
+from test_sim_decks import TestBatchAsync, write_request
+from test_sim_decks_batch_split import _MultiFleet, _run
+from test_sim_decks_batch_split import _request as _deck_request
 
 
 @pytest.fixture
@@ -323,3 +341,134 @@ def test_other_batch_verbs_keep_their_fleet_ceiling(request_on_fleet, monkeypatc
     monkeypatch.setenv(sb.MAX_JOB_SECONDS_ENV, "7400")
     config = other_verb()
     assert (config.max_job_seconds, config.max_job_seconds_source) == (7400, "env")
+
+
+# --- A budget above the ceiling stops a submission, never a collection.
+
+
+def exceed_ceiling(monkeypatch):
+    monkeypatch.setenv(sb.MAX_JOB_SECONDS_ENV, "3601")
+
+
+def write_ceiling(tmp_path):
+    (tmp_path / "batch-fleet.env").write_text(
+        f"BATCH_JOB_BUCKET={FAKE_BUCKET}\nBATCH_JOBS_PREFIX=jobs\n"
+        "BATCH_MAX_JOB_SECONDS=3600\n"
+    )
+    return tmp_path
+
+
+def test_job_id_attach_and_read_only_verbs_ignore_the_ceiling(tmp_path, monkeypatch):
+    monkeypatch.delenv(sb.MAX_JOB_SECONDS_ENV, raising=False)
+    runner = _FakeRunner()
+    runner.default = fake_completed(_status("done"))
+    runner.outputs = {"report.json": _sim_report()}
+    _install_fake_batch_transport(monkeypatch, runner=runner)
+    _write_body(tmp_path)
+    request = _batch_request(tmp_path)
+    write_ceiling(tmp_path)
+    path, out = str(_write_request(tmp_path, request)), str(tmp_path / "out")
+    job_id = sim.run_sim(path, artifacts_dir=out, submit_only=True)["job_id"]
+    exceed_ceiling(monkeypatch)
+
+    report = sim.run_sim(path, artifacts_dir=out, attach_job_id=job_id)
+    assert [c["status"] for c in report["corners"]] == ["pass"]
+    assert len(_launches(runner)) == 1
+    assert sim_batch_async.read_job_status(request, job_id)["state"] == "done"
+    assert sim_batch_cancel.cancel_job(request, job_id)["state"] == "cancelled"
+    sim_batch_cancel.withdraw_queued_job(request, job_id)
+    inventory = {
+        "observed_at": "2026-09-18T00:00:00Z",
+        "instances": [],
+        "instance_count": 0,
+        "instance_cap": 8,
+        "vcpus_in_use": 0,
+        "vcpu_budget": None,
+    }
+    runner.queue("status --json", fake_completed(json.dumps(inventory)))
+    assert list_fleet_jobs(request)["jobs"] == []
+    tracker = Mock()
+    sim_set_member._withdrawal_probe(path, tracker)
+    tracker.on_inventory.assert_called_once()
+    # `--batch-set` preflights an attaching member as a collection only.
+    preflight_batch_request(path, attach_job_id=job_id)
+    for options in ({}, {"dry_run": True}, {"resume": True}):
+        with pytest.raises(sim.SimError, match="is above"):
+            preflight_batch_request(path, **options)
+
+
+@pytest.fixture
+def sharded_fleet(tmp_path, monkeypatch):
+    """12 units on 6 shards of the resume tests' fake fleet, under a ceiling."""
+    monkeypatch.delenv(sb.MAX_JOB_SECONDS_ENV, raising=False)
+    world = _fleet(tmp_path, monkeypatch)
+    write_ceiling(tmp_path)
+    return world
+
+
+@pytest.mark.parametrize("how", ["attach", "resume"])
+def test_finished_shards_are_collected_above_the_ceiling(
+    sharded_fleet, monkeypatch, how
+):
+    submitted = sharded_fleet.run(submit_only=True)
+    launches = len(_launches(sharded_fleet.runner))
+    exceed_ceiling(monkeypatch)
+    kwargs = (
+        {"attach_job_id": submitted["manifest_path"]}
+        if how == "attach"
+        else {"resume": True}
+    )
+    report = sharded_fleet.run(**kwargs)
+    assert [c["status"] for c in report["corners"]] == ["pass"] * UNITS
+    assert len(_launches(sharded_fleet.runner)) == launches
+
+
+@pytest.mark.parametrize("outstanding", ["failed", "running"])
+def test_resume_with_units_to_dispatch_is_refused_above_the_ceiling(
+    sharded_fleet, monkeypatch, outstanding
+):
+    if outstanding == "failed":  # would be launched again
+        sharded_fleet.failing = _shard_units(1)
+        sharded_fleet.run()
+    else:  # would only be re-attached, which is refused all the same
+        sharded_fleet.run(submit_only=True)
+        jobs = [entry["job_id"] for entry in sharded_fleet.read_map()["shards"]]
+        sharded_fleet.pinned = dict.fromkeys(jobs, "running")
+    submitted = len(sharded_fleet.submitted)
+    launches = len(_launches(sharded_fleet.runner))
+    exceed_ceiling(monkeypatch)
+    with pytest.raises(sim.SimError) as exc:
+        sharded_fleet.run(resume=True)
+    assert exc.value.code == "batch_image_profile_invalid"
+    assert len(sharded_fleet.submitted) == submitted
+    assert len(_launches(sharded_fleet.runner)) == launches
+
+
+@pytest.mark.parametrize("cap", [None, 2], ids=["job-id", "shard-map"])
+def test_deck_collection_ignores_the_ceiling_and_a_deck_launch_does_not(
+    tmp_path, monkeypatch, cap
+):
+    monkeypatch.delenv(sb.MAX_JOB_SECONDS_ENV, raising=False)
+    fleet = _MultiFleet()
+    TestBatchAsync.install(monkeypatch, fleet)
+    request = _deck_request(tmp_path, count=4)
+    write_ceiling(tmp_path)
+    split = {} if cap is None else {"max_units_per_job": cap}
+    submitted = _run(tmp_path, request, submit_only=True, **split)
+    jobs = len(fleet.specs)
+    exceed_ceiling(monkeypatch)
+    target = submitted["job_id" if cap is None else "manifest_path"]
+
+    assert _run(tmp_path, request, attach_job_id=target, **split)["status"] == "pass"
+    # Every unit is now on disk: a resume has nothing to launch.
+    assert _run(tmp_path, request, resume=True, **split)["status"] == "pass"
+    # Into an empty directory the same resume would launch every unit.
+    with pytest.raises(sim.SimError, match="is above"):
+        sim.run_sim(
+            str(write_request(tmp_path, request)),
+            backend="batch",
+            artifacts_dir=str(tmp_path / "fresh"),
+            resume=True,
+            **split,
+        )
+    assert len(fleet.specs) == jobs

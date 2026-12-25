@@ -111,7 +111,11 @@ def list_fleet_jobs(
     """Use the configured profile and region for a single read-only fleet command."""
     try:
         config = sim_batch.resolve_batch_config(
-            request, corner_count=0, timeout_s=0.0, check_runner=False
+            request,
+            corner_count=0,
+            timeout_s=0.0,
+            check_runner=False,
+            check_budget_ceiling=False,
         )
     except SimError as exc:
         raise SimError(str(exc), code=exc.code or _UNREADABLE) from exc

@@ -384,7 +384,12 @@ def preflight_batch_request(
         request = _with_capacity_wait_override(
             request, overrides.get("capacity_wait_s")
         )
-        return _preflight_decks_request(request, request_path, for_launch=for_launch)
+        return _preflight_decks_request(
+            request,
+            request_path,
+            for_launch=for_launch,
+            attaching=attach_job_id is not None,
+        )
     if sim_commands.COMMANDS_FIELD in request:
         # Command-list members (issue #5317) carry no corner grid: one command
         # list is one batch job, never sharded, so there is no ceiling to assess.
@@ -421,6 +426,7 @@ def preflight_batch_request(
         timeout_s=resolved.timeout_s,
         check_runner=False,
         for_launch=for_launch,
+        check_budget_ceiling=attach_job_id is None,
     )
     job_ceiling, _hosts = plan_batch_job(
         config,
@@ -448,7 +454,7 @@ def _resolve_commands_capacity_wait(request: dict[str, Any]) -> CapacityWait:
 
 
 def _preflight_decks_request(
-    request: dict[str, Any], request_path: str, *, for_launch: bool
+    request: dict[str, Any], request_path: str, *, for_launch: bool, attaching: bool
 ) -> dict[str, Any]:
     """Ceiling check for a ``decks[]`` member (issue #5337): a deck list is one
     batch job whose bound is the serial worst case of its units, sized exactly
@@ -471,6 +477,7 @@ def _preflight_decks_request(
         timeout_s=serial_worst_s,
         check_runner=False,
         for_launch=for_launch,
+        check_budget_ceiling=not attaching,
     )
     _assess_deck_support(request, config)
     return plan_deck_job(config, units, quiet=True, request=request)

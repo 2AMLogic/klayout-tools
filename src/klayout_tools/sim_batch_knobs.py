@@ -161,7 +161,11 @@ def _refuse_budget_above_profile_ceiling(
 
 
 def _resolve_max_job_seconds(
-    batch_spec: dict[str, Any], fleet: dict[str, str], image_profile: str | None = None
+    batch_spec: dict[str, Any],
+    fleet: dict[str, str],
+    image_profile: str | None = None,
+    *,
+    check_ceiling: bool = True,
 ) -> tuple[float, str]:
     """The fleet's whole-job ceiling and its provenance (issue #2833).
 
@@ -178,6 +182,8 @@ def _resolve_max_job_seconds(
     ceiling is refused by :func:`_refuse_budget_above_profile_ceiling`
     (issues #10328, #10357); an equal or lower one is the pre-submit budget
     as before, and a request value wins before the environment is read.
+    ``check_ceiling=False`` skips that one refusal, for a caller that only
+    reads or cancels jobs already submitted.
 
     Moved from :mod:`klayout_tools.sim_batch` (issue #6437) so its size
     ratchet stays green; re-imported there under the same name. Unchanged
@@ -220,7 +226,7 @@ def _resolve_max_job_seconds(
                 if source == "fleet_config" and image_profile == "simlong"
                 else None,
             )
-        if source != "fleet_config":
+        if check_ceiling and source != "fleet_config":
             _refuse_budget_above_profile_ceiling(
                 source, label, float(value), fleet, fleet_key, image_profile
             )

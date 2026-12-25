@@ -219,7 +219,11 @@ def _withdrawal_probe(path: str, tracker: _ShardTracker) -> Callable[[str], str 
 
     try:
         config = sim_batch.resolve_batch_config(
-            load_request(path), corner_count=0, timeout_s=0.0, check_runner=False
+            load_request(path),
+            corner_count=0,
+            timeout_s=0.0,
+            check_runner=False,
+            check_budget_ceiling=False,
         )
     except (OSError, ValueError, SimError, sim_batch.BatchError):
         return lambda _job_id: None
