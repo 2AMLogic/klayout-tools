@@ -2843,12 +2843,38 @@ json` shows when it finishes and gives its `job_uri`; then `aws s3 cp --recursiv
 without waiting, drop `--resume`. The passes of `--retry-interrupted` continue
 the job their own command submitted, so they still collect or replace it.
 
-**Terminating the client does not cancel the job.** The fleet has no cancel
-primitive, so a SIGINT/SIGTERM during the wait prints one stderr line naming
-the job id, bucket and region and stating that the job is left running, then
-exits nonzero with `error.code: "batch_client_interrupted"`. The receipt stays
-in place with `state: null`. Previous signal handlers are restored after the
-wait, and signals outside the wait behave as before.
+**Terminating the client does not cancel the job.** A SIGINT/SIGTERM during
+the wait prints one stderr line naming the job id and region and stating that
+the job is left running, then exits nonzero with `error.code:
+"batch_client_interrupted"`. The receipt stays in place with `state: null`. To
+withdraw the job, run
+[`klt sim --cancel <job-id>`](#asynchronous-submit-status-and-cancel---submit-only---job-status---cancel-3073-4351).
+
+<a id="client-interrupted-during-launch"></a>
+**Terminating the client does stop its launchers**
+([#11158](https://github.com/2AMLogic/klayout-tools/issues/11158), Linux and
+other POSIX hosts). A running `batch-fleet-provision.sh launch` and everything
+it started share a process group that lives no longer than the client:
+
+- **SIGINT or SIGTERM to the client** sends that group SIGTERM, gives its exit
+  handlers 20 seconds (the provisioner releases its capacity reservation in
+  one), then sends SIGKILL. The client waits for this, not for the 900-second
+  launch timeout, and no further launcher starts. It names the job ids on
+  stderr and exits nonzero: a single job (also `--submit-only` or a re-attach)
+  with `error.code: "batch_client_interrupted"`, a sharded run with its partial
+  report, `--batch-set` with its envelope of `set_interrupted` entries. The
+  same applies during the backoff of `--wait-for-capacity`.
+- **The client dying any other way**, `SIGKILL` of it or of its whole process
+  group included, ends the group the same way within 20 seconds, with nothing
+  printed. A small supervisor process in its own session does this. Killing
+  only that supervisor with `SIGKILL` leaves the launcher running.
+- **Other verbs** that launch a fleet job get the same cleanup of the
+  launcher; how they report an interrupt is unchanged.
+
+A job whose launcher was stopped part-way may or may not have launched: read
+`klt sim --job-status <job-id>`, and `--cancel` it if it is not wanted. In
+`batch-shards.json` such a shard stays `launching`; a shard whose launcher
+never started stays `submitted`, so `--resume` launches it.
 
 ### Submitting a set of requests (`--batch-set`, [#2869](https://github.com/2AMLogic/klayout-tools/issues/2869))
 

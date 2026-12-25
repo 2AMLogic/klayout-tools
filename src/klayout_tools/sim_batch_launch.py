@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 from . import remote_transport, sim_batch_transport
 from .sim_batch_contract import (
     _BATCH_LAUNCH_TIMEOUT_S,
+    BatchClientInterrupted,
     BatchError,
 )
 from .sim_batch_refusal import RETRYABLE_LAUNCH_CODES as _RETRYABLE_LAUNCH_CODES
@@ -120,6 +121,8 @@ def _verify_launch_limit(
                 redact=config.bucket,
             )
             break
+        except BatchClientInterrupted:
+            raise
         except (BatchError, UnicodeError) as exc:
             # The report launches nothing, so a lookup that timed out is replayed.
             transient = isinstance(exc, BatchCredentialError) and exc.transient

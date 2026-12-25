@@ -8,7 +8,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from helpers.subprocess_fakes import fake_completed
+from helpers.subprocess_fakes import fake_completed, stub_subprocess_run
 from klayout_tools import (
     sim,
     sim_batch_observer,
@@ -308,7 +308,7 @@ def test_split_decks_use_sharded_metadata_env(
             "environment": {"remote": {"provider": "aws-batch-fleet"}},
         }
 
-    monkeypatch.setattr(subprocess, "run", run)
+    stub_subprocess_run(monkeypatch, run)
     monkeypatch.setattr(sim_decks_split.sim_decks_collect, "collect", collect)
     report = _run_decks(tmp_path, request)
 

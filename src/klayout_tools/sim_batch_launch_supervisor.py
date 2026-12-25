@@ -1,0 +1,158 @@
+"""Run one fleet launcher so its whole process group ends with the client
+(issue #11158).
+
+``sim_batch_launch_process`` starts this file as a script, in a fresh
+interpreter and a **session of its own**::
+
+    python -I -S <this file> <lifeline-fd> <status-fd> <grace-s> <argv>...
+
+The launcher runs in a second process group, so the whole of it can be
+signalled from here without signalling this process. The client holds the only
+write end of the *lifeline* pipe. Its end-of-file -- the client closed it, or
+died in any way, SIGKILL of its whole process group included -- means stop:
+SIGTERM to the launcher's group, ``grace-s`` for its exit handlers (2am's
+provisioner releases its capacity reservation in one), then SIGKILL.
+SIGINT, SIGTERM and SIGHUP sent to this process mean the same.
+
+The launcher's output is relayed rather than inherited, so that a launcher
+whose client is gone does not die of SIGPIPE half-way through its cleanup.
+
+One line goes to the status pipe: ``done <returncode>``, ``stopped``,
+``not-started`` or ``error <errno>``. Standard library only: this file runs
+outside the package.
+"""
+
+from __future__ import annotations
+
+import os
+import selectors
+import signal
+import subprocess
+import sys
+import time
+
+_TICK_S = 0.05
+
+
+def _signal_group(pgid: int, signum: int) -> bool:
+    """Send ``signum`` to the group; ``False`` once it has no process left."""
+    try:
+        os.killpg(pgid, signum)
+    except ProcessLookupError:
+        return False
+    except PermissionError:  # something is there that we cannot signal
+        return True
+    return True
+
+
+def _forward(sink: int, data: bytes) -> bool:
+    """Write all of ``data``; ``False`` when the client can no longer read."""
+    try:
+        while data:
+            data = data[os.write(sink, data) :]
+    except OSError:
+        return False
+    return True
+
+
+def _relay(
+    selector: selectors.BaseSelector, sinks: dict[int, int | None], fd: int
+) -> None:
+    """Pass one chunk of the launcher's output on; forget a finished stream."""
+    data = os.read(fd, 65536)
+    sink = sinks[fd]
+    if not data:
+        selector.unregister(fd)
+        del sinks[fd]
+    elif sink is not None and not _forward(sink, data):
+        sinks[fd] = None
+
+
+def _turn(
+    selector: selectors.BaseSelector, sinks: dict[int, int | None], lifeline: int
+) -> bool:
+    """Handle what is readable now; whether the lifeline closed."""
+    closed = False
+    for key, _events in selector.select(_TICK_S):
+        if key.fd == lifeline:
+            closed = True
+        else:
+            _relay(selector, sinks, key.fd)
+    return closed
+
+
+def _ended(launcher: subprocess.Popen[bytes], kill_at: float) -> bool:
+    """Whether a stopped launcher's group is gone, killing it when due."""
+    code = launcher.poll()  # reaps the leader, so that the group can empty
+    if code is not None and not _signal_group(launcher.pid, 0):
+        return True
+    if time.monotonic() < kill_at:
+        return False
+    _signal_group(launcher.pid, signal.SIGKILL)
+    launcher.wait()
+    return True
+
+
+def _watch(
+    launcher: subprocess.Popen[bytes],
+    selector: selectors.BaseSelector,
+    lifeline: int,
+    signalled: list[int],
+    grace_s: float,
+) -> str:
+    sinks: dict[int, int | None] = {}
+    for stream, sink in ((launcher.stdout, 1), (launcher.stderr, 2)):
+        assert stream is not None
+        selector.register(stream.fileno(), selectors.EVENT_READ)
+        sinks[stream.fileno()] = sink
+
+    kill_at: float | None = None
+    while True:
+        closed = _turn(selector, sinks, lifeline)
+        if (closed or signalled) and kill_at is None:
+            selector.unregister(lifeline)
+            _signal_group(launcher.pid, signal.SIGTERM)
+            kill_at = time.monotonic() + grace_s
+        if kill_at is not None:
+            if _ended(launcher, kill_at):
+                return "stopped"
+        elif launcher.poll() is not None and not sinks:
+            return f"done {launcher.returncode}"
+
+
+def _catch_signals() -> list[int]:
+    """Record SIGINT, SIGTERM and SIGHUP sent to this process."""
+    signalled: list[int] = []
+    for signum in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        # Caught handlers reset on exec, so the launcher gets the defaults.
+        if signal.getsignal(signum) != signal.SIG_IGN:
+            signal.signal(signum, lambda num, _frame: signalled.append(num))
+    return signalled
+
+
+def supervise(lifeline: int, grace_s: float, argv: list[str]) -> str:
+    """Run ``argv`` until it ends or the lifeline closes; return the status."""
+    signalled = _catch_signals()
+    selector = selectors.DefaultSelector()
+    selector.register(lifeline, selectors.EVENT_READ)
+    if selector.select(0):  # the client gave up before anything started
+        return "not-started"
+    try:
+        launcher = subprocess.Popen(
+            argv,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            start_new_session=True,
+        )
+    except OSError as exc:
+        return f"error {exc.errno}"
+    return _watch(launcher, selector, lifeline, signalled, grace_s)
+
+
+if __name__ == "__main__":
+    lifeline_fd, status_fd = int(sys.argv[1]), int(sys.argv[2])
+    status = supervise(lifeline_fd, float(sys.argv[3]), sys.argv[4:])
+    try:
+        os.write(status_fd, status.encode("ascii"))
+    except BrokenPipeError:  # nobody is left to tell
+        pass

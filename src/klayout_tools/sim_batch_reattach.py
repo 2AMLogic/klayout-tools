@@ -8,6 +8,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any, TypeVar
 
+from . import sim_batch_launch_process as launch_process
 from . import sim_batch_observer, sim_batch_receipt
 from ._broken_pipe import print_diagnostic
 from .sim_batch_capacity import CapacityWaitObserved
@@ -199,7 +200,7 @@ def _launch_attached_if_unlaunched(
         admit_dispatch()
     try:
         with sim_batch_observer.guard_attached_launch(check_allocation):
-            observed = launch_job(
+            observed = launch_process.interruptible(launch_job)(
                 config, job_id, runner=runner, on_phase=gated, **(launch_kwargs or {})
             )
     except _AllocationIdentified:
