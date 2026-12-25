@@ -3045,6 +3045,7 @@ its handle in an ordinary checkout.
 | `synthesize` | `sensitivity.variants[].{source_path,script_path,netlist_path}` — present only under `--order-sensitivity`; `netlist_path` is bare `null` for a variant whose run failed. The whole block is dropped from `--check --rerun`'s comparison (it is not replayed). Additive `sensitivity.variants[].source_paths` (one `{path, scope}` per rewritten source, in `sources` order; `source_path` is its first entry) and `sensitivity.modules_not_permuted` (names of used modules left out of the measurement) since #10756 | 2 | #10226 (#10756) |
 | `pex` | `layout`, `netlist`, `reference_netlist`, `testbenches[].{request,netlist,schematic_netlist}` | 2 | #1261 (`testbenches[].netlist` additionally #2875); additive `measurement.mode: "extract-only"` (`--extract-only`, #3739) carries `reference_netlist: {path: null, scope: "absent"}` and empty `testbenches[]`/`delta[]` |
 | `sim` | `netlist`, `environment.models_lib`, `environment.resume.checkpoint_path`; `outdir` on the `mode: "decks"` / `mode: "commands"` reports only (the artifacts directory, anchored to the checkout containing the request file; `{"path": null, "scope": "external"}` outside it or with no checkout) | 4 | #1261 (`models_lib` additionally #1274); #9226 (`outdir`, an output path moved under the #9187 ruling — see the note above the table) |
+| `sim-replay` | `reports.a.path`, `reports.b.path` (the two hashed input reports, each beside its `content_hash`; both anchored on the checkout containing report A, so `{"path": null, "scope": "external"}` outside it) | 1 | #11154 |
 | `size` | `models_lib` | 2 | #1274 |
 | `em` | `artifacts.{mesh,spec,report,log}` (retained layout runs also `layout`, `mesh_report`, `mesh_log`), each with additive `sha256` — the hashed envelope #4931 defines. All of them use the repo containing the request file (#6764): same request, same report from any invoking directory; present paths outside that repo (or no repo at all) have scope `external` | 1 | #5616 |
 | `place-and-route`, `sta` | `provenance.derived_macro_lefs[]` for a bound vendor LEF. Each entry carries the request-repo-scoped path, its `content_hash`, and the run-directory `filename` for use even when the path is external. | 1 (P&R), 2 (STA) | #9326 |
@@ -4180,6 +4181,13 @@ refusal exit codes `5`-`10` (a set that is not exactly the planned one; stdout c
 `status: "refused"` payload whose `refusal.code` names the class) alongside `klt sim`'s
 `3`/`4` verdicts. See [`docs/cli/sim.md`](cli/sim.md) "Merging per-request
 reports" and `docs/schemas/sim-merge-report.schema.json`.
+
+`klt sim-replay` (issue #11154) reads two saved `klt sim` Monte Carlo
+reports and grades whether they agree sample by sample. It exits `0`
+(`status: "pass"`), `3` (`"fail"`: a difference above tolerance), `4`
+(`"inconclusive"`: not every selected value could be compared), `1` (could
+not compare, including a different or incomplete seed list; error envelope on
+stderr) or `2` (usage). See [`docs/cli/sim-replay.md`](cli/sim-replay.md).
 
 `klt sim-plan` (issue #3423) writes the shard requests and `sim-merge` manifest
 beside a request and prints `{schema_version, axis, manifest, shard_count,

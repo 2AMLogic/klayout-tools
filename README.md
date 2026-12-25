@@ -94,7 +94,7 @@ an agent needs instead:
 ## Status
 
 Early alpha — [released on PyPI](https://pypi.org/project/klayout-tools/)
-(the badge above always shows the current release); `main` has 74 verbs
+(the badge above always shows the current release); `main` has 75 verbs
 (see [`docs/cli/`](docs/cli/) for the set). The
 pattern is proven (see the kicad-tools [gallery](https://kicad-tools.org) of
 boards designed end-to-end by agents); this repo is where it meets silicon.
@@ -202,6 +202,7 @@ klt pdk find --pdk sky130A               # locate an installed PDK, JSON out
 klt render design.gds                    # per-layer PNGs, headless
 klt sim request.json                     # SPICE PVT corner sweep (ngspice), JSON out
 klt size request.json                    # gm/Id sizing (single device or coupled diff-pair+mirror+tail), ngspice-scored
+klt sim-replay a.json b.json --tolerance 0  # two MC sim reports -> do they replay sample by sample (same seeds, same values)
 klt yield mc.json --limits spec.json     # MC sample set + spec limits -> yield estimate with CIs, Cpk, sample-size verdict (Rust core)
 klt yield-samples mc.json --negative-control bad.json --format json  # two MC sim reports -> yield sample set carrying a negative control
 klt yield-csv trials.csv --group-by metric --value result --format json  # per-draw MC CSV -> yield sample set (hash-citable)
@@ -253,7 +254,7 @@ klt version --format json                # which build is this: version, commit,
 Every verb is documented in [`docs/cli/`](docs/cli/) (`klt yield-campaign`
 shares the `yield.md` / `yield-sensitivity.md` pages). The latest release is
 the one on [PyPI](https://pypi.org/project/klayout-tools/) (the badge above
-shows its version); `main` has 74 verbs, and the from-source install above
+shows its version); `main` has 75 verbs, and the from-source install above
 tracks `main`, so it may be ahead of the release.
 
 ## Development
