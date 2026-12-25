@@ -139,10 +139,9 @@ def test_list_generators_reports_the_request_params():
         "shield": "bool",
     }
     defaults = {p["name"]: p["default"] for p in generator["params"]}
-    assert defaults["topology"] == "single"
+    assert defaults["topology"] == "single" and defaults["shield"] is False
     assert defaults["shape"] == "square" and defaults["turns"] == 3.0
     assert defaults["winding_metal"] == 0 and defaults["recognition_marker"] is False
-    assert defaults["shield"] is False
     assert not {p["name"] for p in generator["params"]} & {
         "winding_layer",
         "via_layer",
