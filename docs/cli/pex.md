@@ -135,6 +135,20 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
   repeated `--attach` runs every leg again, and a leg whose map is gone cannot
   be collected. Re-run the same `--attach` to collect what has finished in the
   meantime; a shard whose job no longer exists or has failed stays that way.
+  Under `options.require_pdk_match`
+  ([`sim.md`](sim.md#requiring-a-pdk-revision-match)) the maps are kept the
+  same way when the check withholds a leg's collected results: every corner
+  is an `error` carrying `pdk_stamp_mismatch` or `pdk_stamp_not_comparable`,
+  though its shard jobs ran
+  ([#10812](https://github.com/2AMLogic/klayout-tools/issues/10812)). Such a
+  leg shows as `error` `delta[]` rows too and `unfinished[]` does not list it,
+  and a repeated `--attach` collects every leg once it reads a matching stamp.
+  A stamp corrected on the attaching host is not enough on its own: the shard
+  map's fingerprint includes the run's PDK requirement (the `models.pdk_expect`
+  pin, else the submitting host's own stamp), so the repeated `--attach` then
+  refuses the map (`resume_fingerprint_mismatch`) and each shard is collected
+  instead with `klt sim --attach <job id>` on the leg's request; the kept maps
+  are what record those job ids.
   For a run that must not block its
   caller use `--submit-only` / `--attach MANIFEST` below instead; a bare job id
   cannot address a pex run, which has at least two jobs per testbench. Shard-job re-attach is recorded only for sharded legs, so rely on it with
@@ -510,6 +524,18 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
   when the net has only two owned gate faces and no extra landing. The emitted
   resistors reproduce the effective resistances between the retained terminals
   with those ties applied.
+  Card terminals exactly 0 ohm apart in the solved graph, such as the drain
+  of one parallel MOS finger and the source of the next on a shared diffusion
+  stripe, are written on **one shared node** (issue #10576). So is a card
+  terminal 0 ohm from the pin, which then stays on the net itself. A net
+  that is a single node throughout has `network.resistor_count` `0`.
+  A `device@` face that is alone on its conductor is left out when its card
+  terminal has another face on the conductor holding all the other ports,
+  for example gate poly past the channel. The connected face then represents
+  the card terminal. `pair_resistance_ohm` keeps the `null` pairs and
+  `diagnostics` keeps `terminals_disconnected`. Any other disconnected
+  group, including a lone `via@` contact, keeps the legacy star with
+  `pair_resistance_unavailable`.
   Capacitance to ground splits equally among the emitted nodes.
   A MiM capacitor plate attaches where its own geometry meets a modelled
   conductor, as a `plate@x,y` terminal its card owns (issue #10577): over
@@ -1318,6 +1344,14 @@ Refused with exit `1` **before extraction**:
   hierarchy, every element of an array instance counted — or naming the top
   itself: the digital block has to be *placed in* the extracted layout, which
   is the first thing the claim asserts;
+- a testbench whose request states no readable transient stop time
+  ([#10445](https://github.com/2AMLogic/klayout-tools/issues/10445)): **every**
+  testbench of a declared run has to be a transient one — a scalar `tran`
+  analysis whose stop time is a plain, finite, positive number (see "The
+  transient stop time" below). An `ac`, `dc` or `op` request holds a `PULSE`
+  card at its initial value, and `analysis_steps`, `commands` and `decks`
+  requests state no single window to hold a first edge against, so the bench
+  cannot be shown to switch. The message names the request;
 - a named source missing from **any** testbench, or carried there without a
   `PULSE` or `PWL` function (`DC`, `AC`, `SIN`, a bare value, a `{...}`
   expression). The claim covers the whole analog suite, so one bench that
@@ -1341,8 +1375,13 @@ request's own window: a scalar `analysis` of kind `tran`, whose second
 `args` token is the stop time. When `analysis_overrides` give some corners
 another window, the **longest** declared window is the bound, so a refused
 card is static in every corner. A request with no single readable window —
-any other analysis kind, `analysis_steps`, a `commands` / `decks` request —
-states no stop time: its cards get the level checks only.
+any other analysis kind, `analysis_steps`, a `commands` / `decks` request, a
+stop time (base or overridden) that is not a plain, finite, positive number —
+states no stop time, and a declared run **refuses it**, naming the request
+([#10445](https://github.com/2AMLogic/klayout-tools/issues/10445)): its
+cards would get the level checks only, and a first edge past the end of the
+run would go unnoticed. Before #10445 such a bench was accepted, with
+`tran_stop_s: null` on its cards.
 
 **What is not evaluated.** Only a *provably* static card is refused. A level
 or a time that is not a plain SPICE number — `{vdd}`, `'2*t'`, a bare
@@ -1368,10 +1407,52 @@ value:
   it expects: `digital_in_place_cell` on the `klt signoff` entry (below).
 - **Expressions are not evaluated**, as above, and a card is not followed
   past its first edge: one edge inside the run is enough.
-- **An analysis that is not transient never switches a source.** In an
-  `ac`, `dc` or `op` request a `PULSE` card sits at its initial value. Such a
-  bench passes on the form and the levels of its cards; `tran_stop_s` is
-  `null` for it in the report, which is how a reader tells.
+
+**Every bench has to be transient.** An analysis that is not transient never
+switches a source: in an `ac`, `dc` or `op` request a `PULSE` card sits at
+its initial value for the whole run, so such a bench would leave the digital
+block quiescent while the report listed it under `stimulus.cards[]` like a
+switching one. Since [#10445](https://github.com/2AMLogic/klayout-tools/issues/10445)
+a declared run refuses it, in a run and in `--dry-run` alike, before
+anything extracts; the same refusal covers a request with no single readable
+window. A report saved before then may carry `tran_stop_s: null` on a
+card, which is how a reader tells.
+
+**Mixed suites: two runs.** An analog suite commonly carries benches that
+are not transient — an AC sweep, an operating point, a `dc` transfer curve —
+or a step sequence, and none of them can sit in a declared run. Split the
+suite, each half an ordinary `klt pex` invocation on the same layout and
+`--top`:
+
+1. **The declared run**, over the transient benches alone, each a scalar
+   `tran` request with a readable stop time:
+
+   ```bash
+   klt pex mixed.gds tran_bench.json ... --deck sky130 --top MIXED_TOP \
+       --digital-in-place INV --digital-switch-source Vclk
+   ```
+
+   This report makes the digital-in-place claim, and every card in it
+   carries a numeric `tran_stop_s`.
+2. **A second run without the declaration**, over the remaining analyses:
+
+   ```bash
+   klt pex mixed.gds ac_bench.json op_bench.json ... --deck sky130 \
+       --top MIXED_TOP
+   ```
+
+   It is an ordinary post-layout report: `digital_in_place` is `null` and no
+   card is held to a stop time. The declaration is checked per bench, so the
+   two cannot be combined into one declared run.
+
+Cite both reports for item 7 as a per-cell list, with `require_digital_in_place`
+(and `digital_in_place_cell`) on the declared report's member only: the
+opt-in is read per member, so the other member grades on its own verdict.
+A declared-gap row for item 7, if the manifest carried one, is retired once
+the declared run is cited: it would keep item 7 `unmet` / `partial_coverage`
+beside the coupled report.
+[`signoff.md`](signoff.md#item-7-a-coupled-run-grades-the-digital-in-place-claim-issue-10244)
+has the manifest shape and how the two members grade.
 
 **What the report says.** The additive `digital_in_place` block — `null`
 when nothing was declared, every other field then byte-identical to before
@@ -1408,7 +1489,7 @@ this option existed:
 | `instance_count` | integer | How many times that cell is placed under `top`, every element of an array instance counted. Never `0`: the run refused otherwise. |
 | `stimulus.sources` | array\<string\> | The declared source names, in declaration order, deduplicated. |
 | `stimulus.cards` | array\<object\> | One `{testbench, source, card, tran_stop_s}` per declared source per testbench, in `<testbench>` order then declaration order; `testbench` is the 0-based index into the report's `testbenches[]`, `card` the source's SPICE card verbatim (`+` continuations joined, comments removed). |
-| `stimulus.cards[].tran_stop_s` | number \| null | Issue #10301 (additive). The transient stop time, in seconds, the card's first edge was compared with: the longest window that testbench's request declares. `null` when the request states no single readable window (see "The transient stop time" above), in which case only the card's levels were checked. `klt signoff` re-applies the first-edge check with it. |
+| `stimulus.cards[].tran_stop_s` | number \| null | Issue #10301 (additive). The transient stop time, in seconds, the card's first edge was compared with: the longest window that testbench's request declares. A number on every card of a report written since #10445, which refuses a bench whose request states no readable window (see "The transient stop time" above). `null` only on a report saved before then for such a bench, whose card's levels alone were checked. `klt signoff` re-applies the first-edge check with it. |
 | `stimulus.legs` | array\<string\> | On a passing run, the legs that returned simulation reports for every testbench. Includes `schematic` and `extracted`, plus `device-only` when that optional leg also returned a report for each bench. |
 | `stimulus.planned_legs` | array\<string\> | On a failed or incomplete run, replaces `legs` and lists the requested legs. A preflight failure can skip the extracted simulation. |
 | `stimulus.verification` | string | Always `"source_cards_only"`: the cards were checked, the logic was not observed to toggle. |
@@ -1429,9 +1510,9 @@ coupled claim. The block is reported beside `status`, never folded into it: a
 run whose `delta[]` rows fail still reports `fail`.
 
 **`--dry-run`** makes the same declaration refusals, the placement check and
-the switching-card check — static cards included, against the same stop
-time — since all three are engine-free; its report gains no
-`digital_in_place` field.
+the switching-card check — the per-bench transient window included, and
+static cards against the same stop time — since all of them are engine-free;
+its report gains no `digital_in_place` field.
 
 **`klt signoff`** quotes the block verbatim on an item-7 `pex` citation and
 renders it as a `digital in place:` text line. An analog partition's item 7
@@ -2520,10 +2601,15 @@ klt pex 06-layout.gds --deck sky130 --outdir runs/threshold-grid \
   | Variable | Value |
   |---|---|
   | `KLT_PEX_SIDE` | `schematic` or `extracted`; `device-only` for the third run `--device-only-leg` adds (issue #4293) |
-  | `KLT_PEX_NETLIST` | the same path passed as the final argument |
-  | `KLT_PEX_ARTIFACTS_DIR` | a per-side directory under this run's `--outdir` (`<outdir>/measure/<side>/`), created before the command runs — for whatever decks/logs/raw files the harness wants to keep. `klt pex` keeps the command's own stderr there too, as `klt-measure-stderr.log`, a name klt reserves in this directory (issue #10124) |
+  | `KLT_PEX_NETLIST` | the same path passed as the final argument, absolute |
+  | `KLT_PEX_ARTIFACTS_DIR` | a per-side directory under this run's `--outdir` (`<outdir>/measure/<side>/`), absolute, created before the command runs — for whatever decks/logs/raw files the harness wants to keep. `klt pex` keeps the command's own stderr there too, as `klt-measure-stderr.log`, a name klt reserves in this directory (issue #10124) |
   | `KLT_PEX_BACKEND` | the `--backend` value (`local`/`batch`/…), set **only** when `klt pex` was given `--backend`; the same value is also exported as `KLT_SIM_BACKEND` so a child `klt sim` obeys it. Absent otherwise — the host's inherited `$KLT_SIM_BACKEND` default applies unchanged |
   | `KLT_OUTDIR_LOCK_INHERIT` | the canonical path of `$KLT_PEX_ARTIFACTS_DIR`; a nested `klt` (e.g. `klt sim` on a request under that directory, default `-o`) treats that directory and its descendants as already owned by this run instead of failing with `outdir_locked` (additive, #3291) |
+
+  Both path variables are absolute, no matter how `--outdir` and `-o` are
+  spelled. Before writing either into a deck you keep, see
+  [A kept deck names its DUT relative to the deck
+  itself](#a-kept-deck-names-its-dut-relative-to-the-deck-itself).
 
 - **The command's stderr is passed through and kept** (issue #10124):
   - *Forwarded live, best effort.* Progress appears on `klt pex`'s own stderr as
@@ -2746,6 +2832,167 @@ instead. (`examples/design-pipeline/12-pex-external.probe.py` inlines the
 netlist it is handed — that still works, and is still the simplest thing a
 harness can do.)
 
+### A kept deck names its DUT relative to the deck itself
+
+Both variables a harness uses to locate its inputs are absolute, no matter
+how the caller spelled `--outdir` and `-o`: `$KLT_PEX_ARTIFACTS_DIR` is
+`<outdir>/measure/<side>/` under the absolute `--outdir`, and
+`$KLT_PEX_NETLIST` — like the netlist passed as the final argument — is an
+absolute path
+([#10874](https://github.com/2AMLogic/klayout-tools/issues/10874)). A harness
+that writes either into the deck it keeps has put the submitting client's
+directory into a **hashed input**: on every backend the child `klt sim`
+report pins the deck by `environment.netlist_sha256` and
+`provenance.input.content_hash` (the same digest), and lists the deck and
+each included file in `environment.netlist_closure` with a digest of its
+bytes as written on disk. The path cannot be redacted afterwards without
+breaking those digests, so a committed deck of that shape either carries the
+client's absolute path or no longer verifies. (The report's own path fields
+are not the concern: `netlist` and every `environment.netlist_closure[].path`
+already render as `{path, scope}` — a repository-relative path inside the
+checkout, `path: null` otherwise; issues #9187 and #9226.)
+
+Use the two variables to *find* the files, then spell the include target
+relative to the **deck's own directory** — not the invoking working directory
+and not the per-corner directory the engine runs in ([`sim.md`](sim.md) →
+"Relative includes resolve beside the netlist"):
+
+| The DUT file | Where it goes | Target written in the deck |
+|---|---|---|
+| Self-contained: no `.include` of its own | Copied beside the deck | `.include "dut.spice"` |
+| Any DUT, one that `.include`s files of its own included; both inside the folder you keep (see below) | Left where it is | `os.path.relpath(os.path.realpath(netlist), start=os.path.realpath(deck.parent))` |
+
+A copy keeps the kept directory self-contained, but only the top file
+travels. A DUT with `.include`s of its own should stay where those relative
+targets resolve — name it by relative path instead (`netlist` is
+`$KLT_PEX_NETLIST`, `deck` the deck file): a lone copy leaves them nowhere,
+and an off-host submit is refused with a named error.
+
+```text
+<outdir>/measure/<side>/            $KLT_PEX_ARTIFACTS_DIR
+├── klt-measure-stderr.log          klt's own (a reserved name)
+└── op-point/                       a directory of the harness's own
+    ├── deck.spice                  .include "dut.spice"
+    ├── dut.spice                   $KLT_PEX_NETLIST, copied byte for byte
+    ├── request.json                "netlist": "deck.spice"
+    └── sim/report.json             the child klt sim report (-o run / "sim")
+```
+
+```python
+import json
+import os
+import shutil
+from pathlib import Path
+
+run = Path(os.path.realpath(os.environ["KLT_PEX_ARTIFACTS_DIR"])) / "op-point"
+run.mkdir(parents=True, exist_ok=True)
+
+shutil.copyfile(os.environ["KLT_PEX_NETLIST"], run / "dut.spice")
+
+deck = run / "deck.spice"
+deck.write_text(
+    '.include "dut.spice"\nVdd vdd 0 1.8\nXdut in out vdd 0 my_block\n.op\n'
+)
+
+request = run / "request.json"
+request.write_text(
+    json.dumps(
+        {
+            "netlist": "deck.spice",  # relative to this request file
+            "analysis": {"kind": "op"},
+            "measurements": [{"name": "vout", "expr": "v(out)", "unit": "V"}],
+        },
+        indent=2,
+    )
+)
+```
+
+To leave the netlist where it is, write a relative path instead:
+
+```python
+target = os.path.relpath(
+    os.path.realpath(os.environ["KLT_PEX_NETLIST"]), start=os.path.realpath(deck.parent)
+)
+```
+
+That is `../../../extracted.spice` for the deck above and a netlist at the
+`--outdir` root, and it resolves there because the path is relative to the
+deck's own directory. The request's `netlist` resolves the same way, against
+the request file's directory.
+
+Real paths matter on both ends, and are why `run` above is built from one.
+ngspice follows `..` through the real folders, while `klt sim`, collecting
+the include closure it hashes and stages, removes `..` from the spelled
+path. The two agree only when neither the deck's folder nor the target goes
+through a symlink, as a `--outdir` under a linked folder otherwise would.
+
+**Use the relative form only inside the folder you keep.** The target climbs
+until the deck's folder and the netlist meet, then names every folder down to
+the netlist. So it is free of the client's directory only when both lie, by
+their real paths, inside the one folder you share or commit. When they do not
+(an `--outdir` on a scratch disk, or one linked into another tree), the
+target climbs out and spells the rest of the client's path, as in
+`../../../../home/<name>/<project>/07-reference.spice`. Then copy the netlist
+beside the deck (the first form). For a netlist with `.include`s of its own,
+run `klt pex` again with `--outdir`, `-o` and `--reference-netlist` all inside
+that folder.
+
+Then run the request, building `-o` from `run`:
+
+```python
+import subprocess
+
+done = subprocess.run(
+    ["klt", "sim", str(request), "--format", "json", "-o", str(run / "sim")],
+    stdout=subprocess.PIPE,  # the command's own stdout is the measurement document
+    text=True,
+)
+report = json.loads(done.stdout)
+```
+
+`klt sim` takes a relative `-o` against its working directory, and the command
+runs in the caller's, not in `$KLT_PEX_ARTIFACTS_DIR`. A bare
+`-o op-point/sim` therefore writes under the caller's folder, where the
+extracted leg overwrites the schematic leg's report. For corner grids, see
+[Running a corner grid from the
+command](#running-a-corner-grid-from-the-command).
+
+**What the off-host backends do with it.** Nothing changes for the harness.
+On `batch` (and `remote`) the submitting host's `klt sim` resolves the
+relative target against the deck's directory exactly as a local run does,
+uploads the DUT into the job beside the deck's staged copy (`inputs/` on
+`batch`; a DUT's own includes travel too, each resolved against *its*
+directory), and rewrites the directive in **that copy** to the flat,
+job-relative name generated from the file's basename — `dut.spice` here. The
+runner opens the staged copy and reads the include by its staged name, so
+nothing that executes off-host depends on a path of the submitting host, and
+the deck on the submitting host is not modified. An include that resolves
+nowhere on the submitting host refuses the submit with a named error. The
+rules and limits:
+[`sim.md`](sim.md#off-host-backends-stage-the-netlists-include-closure).
+
+**What that buys the kept record.** The deck is hashed before any rewrite:
+`environment.netlist_sha256`, `provenance.input.content_hash` and
+`environment.netlist_closure[0].sha256` are digests of the deck as it lies on
+disk, and `[1].sha256` of the DUT — never of the rewritten copy the job ran. A
+deck with no client path in it (the copied form, or the relative form under
+the condition above) can be committed or shared byte for byte and still
+verify: `klt sim --check <outdir>/measure/<side>/op-point/sim/report.json`
+re-hashes the closure from the paths the report recorded when the directory
+sits in its checkout, or from files you name with
+`--netlist-at <index>=<path>` when it does not
+(`--netlist-at 0=.../deck.spice --netlist-at 1=.../dut.spice`); a plain
+`sha256sum deck.spice` against `environment.netlist_closure[0].sha256` does it
+too.
+
+A byte-for-byte copy carries the digest of the netlist that leg measured —
+the `klt pex` report's `extraction.netlist_sha256` for the extracted leg,
+and `reference_netlist_sha256` for the schematic leg unless
+`--flatten-schematic` handed the command the flattened copy — which ties the
+kept `dut.spice` to the leg. `measurement.command` in the `klt pex` report
+echoes the `--measure-command` argv verbatim, so spell that without a client
+path as well (`uv run python3 probe.py`, as above).
+
 ## Oscillators: a `crossings` measurement is delta'd on its `value`
 
 Issue [#6913](https://github.com/2AMLogic/klayout-tools/issues/6913). A
@@ -2865,9 +3112,10 @@ the same input, rather than a lookalike that can drift:
    extraction has already been paid for: the request loads, its body netlist
    exists, the body carries exactly one `.include`/`.inc`, that target
    plausibly declares a circuit, and every testbench agrees on one schematic
-   DUT — plus, under `--digital-in-place`, that every testbench drives every
+   DUT — plus, under `--digital-in-place`, that every testbench's request is
+   a scalar `tran` with a readable stop time (issue #10445) and drives every
    declared switching source with a `PULSE`/`PWL` card that changes value
-   before the request's transient stop time (issue #10301) — plus, when two or
+   before that stop time (issue #10301) — plus, when two or
    more `--top` values are given (issue #5511), that
    the schematic DUT declares a `.SUBCKT` for every `--top`. In
    `--measure-command` mode, and in `--extract-only` mode with an explicit
@@ -3390,6 +3638,9 @@ citation, and an analog partition's item-7 entry may set
 `require_digital_in_place` so that a passing `pex` report *without* the
 block, including an undeclared enclosing-top run, renders `unmet` /
 `digital_not_in_place` instead of `met`. Without the opt-in nothing changes.
+Every testbench of such a run is a transient one (issue #10445), so a mixed
+suite is a declared run over its transient benches beside an ordinary run
+for the rest, cited together with the opt-in on the declared report alone.
 See [`signoff.md`](signoff.md#item-7-a-coupled-run-grades-the-digital-in-place-claim-issue-10244).
 
 ## Relationship to Epic #709's later phases

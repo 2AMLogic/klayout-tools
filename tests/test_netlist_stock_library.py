@@ -36,6 +36,7 @@ import pytest
 
 from klayout_tools.netlist import NetlistError, run_netlist
 from klayout_tools.netlist_xschem import (
+    FORCED_XSCHEM_TCL,
     STOCK_LIBRARY_TCL,
     VERSION_PROBE_TIMEOUT_S,
     _launch_xschem,
@@ -105,7 +106,7 @@ def test_stock_library_tcl_is_passed_whatever_the_caller_asks_for(
 
     argv = _recorded_argv(argv_log)
     assert argv.count("--tcl") == 1
-    assert _tcl_of(argv) == STOCK_LIBRARY_TCL
+    assert _tcl_of(argv) == FORCED_XSCHEM_TCL
     assert report["xschem"]["argv"] == [report["xschem"]["binary"], *argv]
     # The schematic stays the last argument: the stub's own contract for
     # finding it, and xschem's for what to netlist.
@@ -148,7 +149,7 @@ def test_stock_library_tcl_leaves_the_pdk_and_symbol_path_env_as_built(
     }
     argv = _recorded_argv(argv_log)
     assert argv[argv.index("--rcfile") + 1] == str(rc)
-    assert _tcl_of(argv) == STOCK_LIBRARY_TCL
+    assert _tcl_of(argv) == FORCED_XSCHEM_TCL
 
 
 # --------------------------------------------------------------------------- #
