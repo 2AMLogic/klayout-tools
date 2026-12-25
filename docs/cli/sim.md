@@ -52,9 +52,9 @@ this document (and the code) win.
   block per job, even with `remote.hosts: 1` -- so every per-job field
   (`job_id`, `instance_type`, `state`, `runner_klt_version`, ...) must be read
   from `fleet[]`; only the `job_ids` and `runner_compatibility` roll-ups sit at
-  the top level (see "Fleet sharding" below). An explicit cap
-  is honored even when a shard's serial upper bound exceeds the ceiling (a
-  stderr warning says so). For a `decks` request the cap produces
+  the top level (see "Fleet sharding" below). For a corner request an
+  explicit cap is honored even when a shard's serial upper bound exceeds the
+  ceiling (a stderr warning says so). For a `decks` request the cap produces
   `ceil(len(decks)/N)` balanced contiguous slices, one batch job each, merged
   into one report in request order, with a shard map (`batch-shards.json`,
   plus `deck_slices[]`) written to the artifacts dir and
@@ -63,7 +63,16 @@ this document (and the code) win.
   otherwise, like every `shard_map` emission), each `shards[]` entry keeping
   its own worker facts under `remote`
   ([#10200](https://github.com/2AMLogic/klayout-tools/issues/10200)).
-  Every deck slice must fit the ceiling. Without an explicit cap,
+  Every deck slice must fit the ceiling, whatever `job_ceiling_check` says:
+  the cap slices by count and never sizes slices by time, so with a cap or
+  `batch.job_ceiling_check: "split"` in play any planned slice over the
+  ceiling is refused with `batch_job_ceiling_exceeded`, even under `"warn"`,
+  even when the cap is at least the deck count and leaves the list as the
+  single slice an uncapped run would only have warned about
+  ([#11105](https://github.com/2AMLogic/klayout-tools/issues/11105)). To
+  state the real whole-job bound of a deck list, set `batch.job_timeout_s`; a
+  stated bound over the ceiling is still refused when a cap or `"split"` is
+  in play. Without an explicit cap,
   `batch.job_ceiling_check: "split"` sizes the slices from their deck timeouts.
   A list that already fits submits one job and writes no shard map.
   `--submit-only` on a split deck list takes the
@@ -151,9 +160,11 @@ this document (and the code) win.
   `units[]` (`id`, `deck`, `outputs`), `staged_files[]` and `warnings[]` -- plus,
   on `batch`, `job_ceiling`: the whole-job-ceiling assessment of the planned
   slice with the greatest bound, in the shape a deck `--submit-only` payload
-  reports (`image_profile` names the selected profile, and under the default
-  `job_ceiling_check: "warn"` an over-ceiling list stays `valid` with the
-  stderr warning's text at `warning`;
+  reports (`image_profile` names the selected profile, and, with no cap or
+  `"split"` in play, under the default `job_ceiling_check: "warn"` an
+  over-ceiling list stays `valid` with the stderr warning's text at
+  `warning`; with a cap or `"split"` the dry run refuses what the submit
+  refuses (see "Deck-list jobs and the fleet's whole-job ceiling");
   [#10488](https://github.com/2AMLogic/klayout-tools/issues/10488)) -- plus
   a top-level `diagnostics[]` on `batch` when the pre-launch check under
   `batch.runner_version_check: "warn"` finds a feature the fleet runner
@@ -1797,7 +1808,7 @@ fails before the simulator writes a report, inspect the per-corner
 | `batch.image_profile` | `"sim"` or `"simlong"` | Selects the fleet profile for this simulation. Omitting it or selecting `"sim"` preserves default job selection. With `"simlong"`, the fleet runs the sim image with its longer whole-job ceiling. The client requires `BATCH_SIMLONG_MAX_JOB_SECONDS` in the provision script’s adjacent `batch-fleet.env` and sends `image_profile` in every job. |
 | `batch.max_job_seconds` | number > 0 | The **whole-job ceiling** the pre-submit check compares the job's bound against ([#2833](https://github.com/2AMLogic/klayout-tools/issues/2833)). Resolution order: this field, then `$KLT_BATCH_MAX_JOB_SECONDS`, then the selected profile’s fleet setting (`BATCH_SIMLONG_MAX_JOB_SECONDS` for `simlong`, otherwise `BATCH_MAX_JOB_SECONDS`) in the `batch-fleet.env` beside the provision script, else `3600` (the harness's own fallback when its `MaxJobSeconds` tag is absent). The value used and its source are reported; see "Three budgets, and the fleet's whole-job ceiling" below. **This field is the client's pre-submit budget, not the fleet's kill** ([#10328](https://github.com/2AMLogic/klayout-tools/issues/10328)): the harness kills the job at the selected `image_profile`'s `MaxJobSeconds`, which the fleet sets from that profile's `batch-fleet.env` key, so a value above it never raises the ceiling. A request value above the selected profile's configured limit is therefore refused before any S3 write or launch, under every `job_ceiling_check`, with `error.code: "batch_image_profile_invalid"` and a message naming the request value, the profile and its limit; a `--dry-run` on a host with the fleet config refuses the same way. An equal or lower value is accepted and is the budget the bound is compared with. Only the request field is held to the profile's limit: `$KLT_BATCH_MAX_JOB_SECONDS`, the other batch verbs and a host without the fleet config (which assumes no limit) are unchanged. The budget from the selected source must be a positive, finite number. When the request supplies the budget, the client compares it with the profile’s fleet setting only if that setting gives a positive, finite number. The `simlong` profile still requires its fleet key to be present and nonblank. |
 | `batch.job_ceiling_check` | `"warn"` \| `"enforce"` \| `"split"` | What the pre-submit check does when the job's conservative bound exceeds `max_job_seconds`: `"warn"` (default) submits and warns, `"enforce"` refuses before any S3 write with `error.code: "batch_job_ceiling_exceeded"`, `"split"` ([#3446](https://github.com/2AMLogic/klayout-tools/issues/3446)) submits the request as the fewest balanced jobs that each fit (each holds at most `max_units_per_job = floor((max_job_seconds - 120) / options.timeout_s)` units). A split reports `environment.remote` as a `fleet[]` array (one block per job, even with `remote.hosts: 1`) plus the top-level `job_ids` / `runner_compatibility` roll-ups, so per-job fields must be read from `fleet[]` -- see "Fleet sharding" below. Any other value is rejected before any S3 write. |
-| `batch.max_units_per_job` | integer ≥ 1 | Opt-in cap on the units of one job ([#3446](https://github.com/2AMLogic/klayout-tools/issues/3446)); `--max-units-per-job` overrides it. The request is split into balanced jobs of at most `N` units each, even when it would have fit one: `ceil(units / N)` jobs with `remote.hosts: 1`. The cap applies to an explicit `remote.hosts > 1` as well (`job_ceiling_check: "warn"` and `"split"` alike): the request then runs as `max(remote.hosts, ceil(units / N))` jobs, so the launched job count can exceed the requested hosts -- 45 units with `remote.hosts: 5` and `N: 5` run as nine 5-unit jobs. The launched count is reported as `environment.remote.job_ceiling.effective_hosts`, and the assessment's bound (`job_bound_s`, `job_unit_count`, `exceeds_ceiling`) is that of the largest shard of *that* count, never of the whole request as one job ([#9355](https://github.com/2AMLogic/klayout-tools/issues/9355)). That split reports `environment.remote.fleet[]` (one block per job) with only the `job_ids` / `runner_compatibility` roll-ups at the top level, so per-job fields must be read from `fleet[]` (see "Fleet sharding" below). The ceiling bound is a fully-serial upper bound, not a runtime estimate, so an explicit cap is honored even when `timeout_s x shard units + 120` exceeds `max_job_seconds` ([#4982](https://github.com/2AMLogic/klayout-tools/issues/4982)); a stderr warning states the bound is a serial upper bound, and the harness still kills a job that actually runs past the ceiling. A request that should be sized automatically should omit the cap and use `job_ceiling_check: "split"` (largest shard `floor((max_job_seconds - 120) / options.timeout_s)`). Rejected before any S3 write with `error.code: "batch_max_units_per_job_invalid"` when not a positive integer, or when combined with `job_ceiling_check: "enforce"`. |
+| `batch.max_units_per_job` | integer ≥ 1 | Opt-in cap on the units of one job ([#3446](https://github.com/2AMLogic/klayout-tools/issues/3446)); `--max-units-per-job` overrides it. The request is split into balanced jobs of at most `N` units each, even when it would have fit one: `ceil(units / N)` jobs with `remote.hosts: 1`. The cap applies to an explicit `remote.hosts > 1` as well (`job_ceiling_check: "warn"` and `"split"` alike): the request then runs as `max(remote.hosts, ceil(units / N))` jobs, so the launched job count can exceed the requested hosts -- 45 units with `remote.hosts: 5` and `N: 5` run as nine 5-unit jobs. The launched count is reported as `environment.remote.job_ceiling.effective_hosts`, and the assessment's bound (`job_bound_s`, `job_unit_count`, `exceeds_ceiling`) is that of the largest shard of *that* count, never of the whole request as one job ([#9355](https://github.com/2AMLogic/klayout-tools/issues/9355)). That split reports `environment.remote.fleet[]` (one block per job) with only the `job_ids` / `runner_compatibility` roll-ups at the top level, so per-job fields must be read from `fleet[]` (see "Fleet sharding" below). The ceiling bound is a fully-serial upper bound, not a runtime estimate, so for a corner request an explicit cap is honored even when `timeout_s x shard units + 120` exceeds `max_job_seconds` ([#4982](https://github.com/2AMLogic/klayout-tools/issues/4982)); a stderr warning states the bound is a serial upper bound, and the harness still kills a job that actually runs past the ceiling. A deck list is the exception ([#11105](https://github.com/2AMLogic/klayout-tools/issues/11105)): the cap slices it by count and never sizes slices by time, so every deck slice must fit the ceiling, and with a cap or `job_ceiling_check: "split"` in play a planned slice over the ceiling is refused with `batch_job_ceiling_exceeded`, even under `"warn"`, even when the cap is at least the deck count and leaves the list as one slice (the same list with no cap only warns). State a deck list's real whole-job bound with `batch.job_timeout_s`; a stated bound over the ceiling is still refused when a cap or `"split"` is in play (see "Deck-list jobs and the fleet's whole-job ceiling"). A request that should be sized automatically should omit the cap and use `job_ceiling_check: "split"` (largest shard `floor((max_job_seconds - 120) / options.timeout_s)`). Rejected before any S3 write with `error.code: "batch_max_units_per_job_invalid"` when not a positive integer, or when combined with `job_ceiling_check: "enforce"`. |
 | `batch.max_concurrent_jobs` | integer ≥ 1 | Opt-in bound on the shard jobs in flight at once for a sharded run (`remote.hosts > 1`, or a split) ([#3914](https://github.com/2AMLogic/klayout-tools/issues/3914)); `--max-concurrent-jobs` overrides it. Unset submits every shard at once, as before. With a cap of K, at most K jobs sit between submit and collected; the remaining shards start as earlier ones finish, and the merge order, `fleet[]`, `batch-shards.json` and `--resume` are unchanged. The effective value is echoed as `environment.remote.max_concurrent_jobs` only when set. Use it to stay under the fleet's instance cap (`BATCH_MAX_CONCURRENT_INSTANCES`) instead of letting refused shards come back as `lost_shard`; it composes with `capacity_wait_s` (a retry of a refused launch, each shard drawing on its own budget under a cap, [#8558](https://github.com/2AMLogic/klayout-tools/issues/8558)) and with `--resume`, which re-submits only the `lost_shard` / failed units. A cap also lowers the default `batch.interrupted_grace_s` for the run's shards to 300 s, so a Spot-interrupted shard does not hold the member's slot for the full window ([#8518](https://github.com/2AMLogic/klayout-tools/issues/8518)). Rejected before any S3 write with `error.code: "batch_max_concurrent_jobs_invalid"` when not a positive integer. A split deck-list `--submit-only` is likewise refused before any S3 write, with `error.code: "submit_only_concurrency_cap"`, when the effective cap is below the slice count ([#9978](https://github.com/2AMLogic/klayout-tools/issues/9978)): a submit-only client launches every job before it exits and collects nothing, so it could never start a queued slice. On retry the same minimum applies to the full recorded slice count. After this check the client launches all eligible slices subject to profile capacity. |
 | `batch.job_timeout_s` | number > 0 | The caller's stated **whole-job wall bound** for one batch job ([#5544](https://github.com/2AMLogic/klayout-tools/issues/5544)). A job's units run **concurrently** on the job instance, so covering per-unit contention means raising `options.timeout_s` -- and the serial bound formula (`options.timeout_s x units + 120`) then multiplies that inflated number by the unit count again. This key breaks that coupling: it replaces the serial bound everywhere it is used -- `job.json`'s `timeout_seconds` (the harness still clamps *down* to the fleet's ceiling, never up), the pre-submit ceiling assessment (`environment.remote.job_ceiling` then reports `basis: "caller_job_timeout"`; every field is defined by the stated bound -- see the field table in "Three budgets, and the fleet's whole-job ceiling"), and the default `batch.poll_timeout_s`. `options.timeout_s` keeps its single meaning, the per-unit engine timeout, and every shard of a split run carries the same stated bound. A stated bound that exceeds `max_job_seconds` behaves like any over-ceiling request (warn, or refuse under `"enforce"` / `"split"` -- splitting cannot help, because every shard would carry the same over-ceiling bound), and the warning names `batch.job_timeout_s` as the value to lower. Choose a bound that gives the whole job time to finish. At a ceiling kill, only units with verified completion records retain their results. Rejected before any S3 write when not a positive, finite number (a `bool` is refused). Unset, everything is sized from the serial bound exactly as before. For a deck-list request, a `decks[]` entry whose own `timeout_s` exceeds the stated bound is announced before any S3 write (`--dry-run` included) as an advisory `klt sim: warning:` naming the largest such unit and how many are over the bound, with the fix -- lower `decks[].timeout_s` to at most the bound, or raise `batch.job_timeout_s` -- under every `job_ceiling_check` mode: never a refusal, and no new `job_ceiling` field. `--batch-set` announces it at the member's submit, not in its silent preflight ([#8987](https://github.com/2AMLogic/klayout-tools/issues/8987)). |
 | `batch.max_launch_attempts` | integer from 1 through 999,999,999 | Maximum paid launches per fleet job ID. Omit for unlimited launches. A limit of two permits the initial launch and one replacement, including an unattended replacement after the submitter exits. A refusal that starts no instance consumes zero attempts. |
@@ -3595,11 +3606,12 @@ alike, and an explicit `batch.max_units_per_job` still balances it into
 `ceil(units / N)` shards -- each carrying the stated timeout, and no
 over-serial-bound warning (that warning's "lower `options.timeout_s`" advice
 is wrong once the caller stated a bound). When the stated bound exceeds the
-ceiling, `"warn"` submits with a warning, while `"enforce"` and `"split"`
-both refuse with `batch_job_ceiling_exceeded` before any S3 write:
-splitting cannot help, because every shard would carry the same
-over-ceiling bound. A cap combined with `"enforce"` is still rejected with
-`batch_max_units_per_job_invalid`, as always.
+ceiling, `"warn"` submits with a warning, while `"enforce"`, `"split"` and a
+cap (`batch.max_units_per_job` / `--max-units-per-job`) all refuse with
+`batch_job_ceiling_exceeded` before any S3 write: splitting cannot help,
+because every shard would carry the same over-ceiling bound. A cap combined
+with `"enforce"` is still rejected with `batch_max_units_per_job_invalid`,
+as always.
 
 Choose a stated bound that gives the whole job time to finish. A job killed
 at its stated bound has the same recovery rules as a fleet-ceiling kill.
@@ -3658,16 +3670,26 @@ below), so the jobs
 of one split are not always the same size. A request that already fits stays
 one job unless a smaller cap is given. Splitting is never silent: each extra job is one more launch
 against the fleet's shared concurrency cap, which is why it is opt-in and
-the default stays `"warn"`. An explicit cap is honored even when it leaves
-jobs over the serial bound, with the stderr warning above
-([#4982](https://github.com/2AMLogic/klayout-tools/issues/4982));
-`batch_max_units_per_job_invalid` is raised only by the cap validator
-itself -- when the cap is not a positive integer, or when it is combined
-with `job_ceiling_check: "enforce"`. When even one unit's serial bound
+the default stays `"warn"`. For a corner request an explicit cap is honored
+even when it leaves jobs over the serial bound, with the stderr warning
+above ([#4982](https://github.com/2AMLogic/klayout-tools/issues/4982)), and
+the refusal below applies only when a single unit's bound exceeds the
+ceiling; `batch_max_units_per_job_invalid` is raised only by the cap
+validator itself -- when the cap is not a positive integer, or when it is
+combined with `job_ceiling_check: "enforce"`. When even one unit's serial bound
 exceeds the ceiling -- or a stated `batch.job_timeout_s`
 ([#5544](https://github.com/2AMLogic/klayout-tools/issues/5544)) does -- the
 "lower it" refusal applies (`batch_job_ceiling_exceeded`), because splitting
-cannot help. When a split
+cannot help. A deck list is the exception
+([#11105](https://github.com/2AMLogic/klayout-tools/issues/11105)): a cap
+slices it by count and never sizes its slices by time, so with a cap or
+`"split"` in play any planned slice over the ceiling is refused that way,
+even under `"warn"`, even when the cap is at
+least the deck count and leaves the list as one slice (the same list with no
+cap only warns). State a deck list's real whole-job bound with
+`batch.job_timeout_s`; a stated bound over the ceiling is still refused when
+a cap or `"split"` is in play (see "Deck-list jobs and the fleet's
+whole-job ceiling"). When a split
 mode is active, `environment.remote.job_ceiling` gains `split` (boolean) and
 `effective_hosts`; the report otherwise carries the `fleet[]` array -- and
 the top-level `job_ids` / `runner_compatibility` roll-ups -- of a
@@ -5814,7 +5836,8 @@ serial upper bound, never a runtime estimate), or the stated
 `batch.job_timeout_s` when given. `batch.job_ceiling_check` means what it means
 for corners: `"enforce"` refuses an over-ceiling list before anything is
 uploaded with `error.code: "batch_job_ceiling_exceeded"`; the default `"warn"`
-prints the stderr warning and submits. The assessment rides the blocking
+prints the stderr warning and submits, as long as no cap or `"split"` is in
+play (below). The assessment rides the blocking
 report as `environment.remote.job_ceiling` — the synthesized
 `batch_job_failed` / `batch_job_timeout` / `batch_poll_timeout` reports
 included, where the caller most needs to see the bound — and the
@@ -5824,7 +5847,8 @@ assesses nothing, exactly as on the corner path.
 Both splitting modes keep the decks in request order.
 
 - `batch.max_units_per_job` or `--max-units-per-job N` sets a count cap.
-  The client divides the list into `ceil(len(decks) / N)` balanced jobs.
+  The client divides the list into `ceil(len(decks) / N)` balanced jobs by
+  count alone; the cap never sizes slices by time.
 - With `batch.job_ceiling_check: "split"` and no cap, the client uses the
   fewest balanced contiguous slices whose bounds all fit. A list that fits
   stays one job. For example, decks with timeouts of 400, 800, 1500, 1500,
@@ -5833,18 +5857,26 @@ Both splitting modes keep the decks in request order.
 
 `--dry-run`, the `--batch-set` preflight, blocking submission and
 `--submit-only` check each planned slice before the first upload.
-An over-ceiling slice refuses the split, including a single deck whose
-timeout plus startup overhead exceeds the ceiling. A stated
-`batch.job_timeout_s` applies to every slice. The dry-run report keeps its
-usual `status: "valid"` on success and carries a top-level `job_ceiling`:
+With a cap or `"split"` in play, an over-ceiling slice refuses the split
+with `error.code: "batch_job_ceiling_exceeded"`, even under `"warn"` -- even
+when the cap is at least the deck count and leaves the list as the single
+slice an uncapped run would only have warned about, because the cap slices
+by count and cannot size that slice by time. A single deck whose timeout
+plus startup overhead exceeds the ceiling refuses the same way. A stated
+`batch.job_timeout_s` applies to every slice and is the way to state the
+list's real whole-job bound in place of the serial sum; a stated bound over
+the ceiling is still refused when a cap or `"split"` is in play
+([#11105](https://github.com/2AMLogic/klayout-tools/issues/11105)). The
+dry-run report keeps its usual `status: "valid"` on success and carries a
+top-level `job_ceiling`:
 the assessment of the planned slice with the greatest bound, in the shape
 the `--submit-only` payload reports
 ([#10488](https://github.com/2AMLogic/klayout-tools/issues/10488)). Its
 `unit_count` is `1` whatever the deck count, the job being assessed as one
-unit, so a `--format text` deck dry run prints no `batch plan:` line. Under
-the default `"warn"` an over-ceiling list stays `valid`, with the stderr
-warning's text at `job_ceiling.warning`; the stderr line and `warnings[]`
-are unchanged.
+unit, so a `--format text` deck dry run prints no `batch plan:` line. With
+no cap or `"split"` in play, under the default `"warn"` an over-ceiling list
+stays `valid`, with the stderr warning's text at `job_ceiling.warning`; the
+stderr line and `warnings[]` are unchanged.
 
 When `batch.job_timeout_s` states the bound, a deck whose own `timeout_s` is
 above it cannot use its budget: a job still running at the bound is killed and
