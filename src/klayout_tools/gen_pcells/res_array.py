@@ -16,19 +16,12 @@ if TYPE_CHECKING:
     import klayout.db as kdb
 
 from ._common_params import declare_cut_and_metal_params, declare_dummy_marker_params
-from ._res_array_attrs import _ResArrayAttrs
+from ._res_array_attrs import _ResArrayAttrs, declare_res_flavor_params
 
 
 def _series_joint_boxes(info: dict, series: bool) -> list:
     """Absolute-um boxes of the ``series=true`` joint jumpers (none otherwise)."""
     return [j["box_um"] for j in info["jumpers"]] if series else []
-
-
-def _grow_boxes_across_axis(
-    boxes: list[tuple[float, float, float, float]], extension_um: float
-) -> list[tuple[float, float, float, float]]:
-    """Grow each box by ``extension_um`` on both y sides (0.0 = unchanged)."""
-    return [(x0, y0 - extension_um, x1, y1 + extension_um) for x0, y0, x1, y1 in boxes]
 
 
 def _layout_info(pcell: _ResArrayAttrs, dbu: float) -> dict[str, Any]:
@@ -87,7 +80,7 @@ def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
         _clamp_cut_boxes,
         _insert_boxes,
     )
-    from klayout_tools.gen_res_head import _res_flavor_mask_box_um
+    from klayout_tools.gen_res_head import _res_flavor_mask_boxes_um
 
     class _ResArrayPCell(_ResArrayAttrs, kdb.PCellDeclarationHelper):
         """Unit resistor/capacitor array (spike section 4's family 2): a row
@@ -143,11 +136,11 @@ def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
             self.param(
                 "runs",
                 self.TypeInt,
-                "Draw ONE serpentine poly body of this many parallel runs "
-                "(an even number >= 2) joined by poly bridges, both contacted "
-                "heads on the same side, instead of straight units; "
-                "length_um is then the total body length and the cell "
-                "extracts as one device. Default 1 draws straight units "
+                "The default of 1 draws straight units, including on gf180mcu. "
+                "On sky130 only, an even count of 2 or more draws one serpentine "
+                "poly body with that many parallel runs joined by poly bridges. "
+                "Both contacted heads are on the same side. length_um is then "
+                "the total body length and the cell extracts as one device "
                 "(issue #8605)",
                 default=1,
             )
@@ -223,54 +216,7 @@ def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 default=False,
                 hidden=True,
             )
-            # One static slot per mask the *widest* flavour in
-            # `_PDK_RES_FLAVOR_LAYERS` requires (issue #1451). A KLayout
-            # PCell's parameter list is fixed at declaration time, so the
-            # count comes from `_MAX_RES_FLAVOR_LAYERS` rather than the
-            # per-request flavour; a narrower flavour simply leaves its tail
-            # slots absent. Before #1451 these were two fixed
-            # `res_implant`/`res_block` slots, which could not express
-            # sg13g2's three-mask `rppd` / four-mask `rhigh` classes.
-            for i in range(_MAX_RES_FLAVOR_LAYERS):
-                self.param(
-                    f"res_flavor_{i}_layer",
-                    self.TypeLayer,
-                    f"Flavour requires-mask #{i} (implant / precision-resistor "
-                    "/ salicide-block layer, e.g. gf180mcu's Pplus or SAB) "
-                    "drawn over the body segment for device recognition "
-                    f"(only used when res_flavor_{i}_present)",
-                    default=kdb.LayerInfo(0, 0),
-                    hidden=True,
-                )
-                self.param(
-                    f"res_flavor_{i}_present",
-                    self.TypeBoolean,
-                    f"Whether res_flavor_{i}_layer is a real, DRC-checked "
-                    "layer the resolved PDK's requested flavour requires",
-                    default=False,
-                    hidden=True,
-                )
-                # Issue #2449: > 0.0 draws this mask over the whole unit
-                # (body + end heads) at this enclosure instead of the
-                # body-only marker box -- see gen_res_head._res_flavor_mask_box_um.
-                self.param(
-                    f"res_flavor_{i}_head_enclosure_um",
-                    self.TypeDouble,
-                    f"Enclosure (um) of the whole unit (end heads included) by "
-                    f"res_flavor_{i}_layer -- 0.0 covers the body segment only",
-                    default=0.0,
-                    hidden=True,
-                )
-                # Issue #3000: > 0.0 grows this mask across the body axis,
-                # beyond the poly body (gf180mcu SAB, SB.9/SB.10).
-                self.param(
-                    f"res_flavor_{i}_side_extension_um",
-                    self.TypeDouble,
-                    f"Extension (um) of res_flavor_{i}_layer past the body "
-                    "edges across the current-flow axis -- 0.0 matches the body",
-                    default=0.0,
-                    hidden=True,
-                )
+            declare_res_flavor_params(self, kdb, _MAX_RES_FLAVOR_LAYERS)
             self.param(
                 "dummy_layer",
                 self.TypeLayer,
@@ -395,6 +341,16 @@ def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 hidden=True,
             )
 
+            # Append the mask grids to preserve existing positional PCell parameters.
+            for i in range(_MAX_RES_FLAVOR_LAYERS):
+                self.param(
+                    f"res_flavor_{i}_grid_um",
+                    self.TypeDouble,
+                    "Manufacturing grid (um) for the outward mask enclosure",
+                    default=0.0,
+                    hidden=True,
+                )
+
         def display_text_impl(self) -> str:
             return (
                 f"res_array(l={self.length_um},w={self.width_um},"
@@ -435,41 +391,42 @@ def _build_res_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
             # Draw the PDK resistor-ID marker, plus every requires-mask the
             # requested flavour needs (none on sky130's `res_generic_po`, two
             # on gf180mcu's `ppolyf_u` and sg13g2's `rsil`, three on sg13g2's
-            # `rppd`, four on its `rhigh` -- issue #1451), over every unit's
-            # body segment -- dummies included, since they are structurally
+            # `rppd`, four on its `rhigh` -- issue #1451) and, on gf180mcu's
+            # high-sheet flavours, the contacted-head Pplus (issue #10214) --
+            # on every unit, dummies included, since they are structurally
             # real unit resistors too (mirrors `mos_array`'s dummy gates,
-            # which are drawn identically to real ones) -- see
-            # :func:`_res_unit_layout` for why the marker box excludes the
-            # contacted end pads.
+            # which are drawn identically to real ones). Where a mask sits --
+            # body segment, contacted heads or whole unit, and how far it runs
+            # past that box -- is `_res_flavor_mask_boxes_um`'s, from the
+            # slot's placement; see :func:`_res_unit_layout` for why the
+            # marker box excludes the contacted end pads.
             marker_boxes = unit_boxes["marker"]
-            for present, layer_param, head_enc, side_ext in [
-                (self.res_mark_present, self.res_mark_layer, 0.0, 0.0),
+            for present, layer_param, placement in [
+                (self.res_mark_present, self.res_mark_layer, (0.0, 0.0, 0.0, 0.0, 0.0)),
             ] + [
                 (
                     getattr(self, f"res_flavor_{i}_present"),
                     getattr(self, f"res_flavor_{i}_layer"),
-                    getattr(self, f"res_flavor_{i}_head_enclosure_um"),
-                    getattr(self, f"res_flavor_{i}_side_extension_um"),
+                    (
+                        getattr(self, f"res_flavor_{i}_head_implant_um"),
+                        getattr(self, f"res_flavor_{i}_head_enclosure_um"),
+                        getattr(self, f"res_flavor_{i}_side_extension_um"),
+                        getattr(self, f"res_flavor_{i}_end_extension_um"),
+                        getattr(self, f"res_flavor_{i}_grid_um"),
+                    ),
                 )
                 for i in range(_MAX_RES_FLAVOR_LAYERS)
             ]:
                 if not present:
                     continue
                 li_mark = self.layout.layer(layer_param)
-                # Issue #2449: sky130 precision masks (rpm/urpm, psdm) must
-                # enclose the end-pad licons; the resistor-ID marker never
-                # does (head_enc 0.0 -> body-only box).
-                boxes = (
-                    [_res_flavor_mask_box_um(info, head_enc)]
-                    if head_enc > 0.0
-                    else marker_boxes
-                )
-                # Issue #3000: gf180mcu's SAB runs past the body edges.
-                boxes = _grow_boxes_across_axis(boxes, side_ext)
                 for c in all_cells:
-                    _insert_boxes(
-                        self.cell, li_mark, dbu, boxes, c["x0_um"], c["y0_um"]
+                    # Per unit: a mask grid is met where the unit is placed.
+                    origin = (c["x0_um"], c["y0_um"])
+                    boxes = _res_flavor_mask_boxes_um(
+                        info, marker_boxes, origin, *placement
                     )
+                    _insert_boxes(self.cell, li_mark, dbu, boxes, *origin)
 
             # Dummy-device marker (issue #491): drawn only over
             # dummy_cells' recognised body footprint (the same marker_boxes

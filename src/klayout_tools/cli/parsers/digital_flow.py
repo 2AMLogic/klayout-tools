@@ -193,7 +193,12 @@ def add_synthesize_parser(
             "never a silent warning (#704 Phase 1). Set "
             '"preplacement_repair": {"enabled": true} in the request to '
             "repair Liberty max-capacitance and max-slew violations with "
-            "OpenROAD and reload the flat netlist for verification."
+            "OpenROAD and reload the flat netlist for verification. "
+            "`--order-sensitivity N` optionally re-measures "
+            "`instance_count`/`area_um2` over N seeded permutations of the "
+            "`reg` declaration order of every module the design uses, each "
+            "within its own module, and reports their band, since those "
+            "figures depend on that order by several percent."
         ),
     )
     synthesize_parser.add_argument(
@@ -267,6 +272,40 @@ def add_synthesize_parser(
             "makes (default: klayout_tools.restructure's own "
             "DEFAULT_MAX_ITERATIONS); has no effect unless "
             "`--restructure-timing` is given."
+        ),
+    )
+    synthesize_parser.add_argument(
+        "--order-sensitivity",
+        dest="order_sensitivity",
+        type=int,
+        default=None,
+        metavar="N",
+        help=(
+            "measure how far a semantically neutral edit moves "
+            "`instance_count`/`area_um2`: re-run this run's own mapping on "
+            "N seeded permutations of the single-line `reg` declarations (no "
+            "initializers, outside comments and conditionals; only those "
+            "lines move) of every module the design uses, each within its "
+            "own module (one `sources` do not declare literally and exactly "
+            "once is listed in `modules_not_permuted` instead), "
+            "and report min/median/max of both figures beside "
+            "the as-written run, the control, in an additive `sensitivity` "
+            "block. The top-level figures stay the as-written run. N >= 1; "
+            "each variant is one more full mapping run. Off by default, when "
+            "the response is unchanged. See docs/cli/synthesize.md, "
+            "'Declaration-order sensitivity'."
+        ),
+    )
+    synthesize_parser.add_argument(
+        "--seed",
+        dest="order_seed",
+        type=int,
+        default=None,
+        metavar="S",
+        help=(
+            "seed for the `--order-sensitivity` permutations (default: 0); "
+            "the same seed gives the same permutations. No effect unless "
+            "`--order-sensitivity` is given."
         ),
     )
     _add_flow_verify_args(

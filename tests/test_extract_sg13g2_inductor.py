@@ -375,14 +375,25 @@ def test_deck_port_metal_outside_the_metal_stack_is_rejected():
     top = layout.create_cell("top")
 
     with pytest.raises(ExtractError, match="not one of the deck's metals"):
-        cut_inductor_windings(layout, top, bad, [kdb.Region() for _ in deck.metals])
+        cut_inductor_windings(
+            layout,
+            top,
+            bad,
+            [kdb.Region() for _ in deck.metals],
+            [kdb.Region() for _ in deck.vias],
+        )
 
 
 def test_deck_without_inductors_is_untouched():
-    deck = get_extraction_deck("sky130")
+    deck = get_extraction_deck("asap7")
     metals = [kdb.Region() for _ in deck.metals]
+    vias = [kdb.Region() for _ in deck.vias]
 
-    assert cut_inductor_windings(kdb.Layout(), None, deck, metals) == (metals, ())
+    assert cut_inductor_windings(kdb.Layout(), None, deck, metals, vias) == (
+        metals,
+        vias,
+        (),
+    )
     assert inductor_classes_for_deck(deck) == {}
     assert inductor_classes_for_deck(None) == {}
 
@@ -462,3 +473,5 @@ def test_ihp_reference_layout_extracts_every_winding_and_the_labelled_pair(tmp_p
     assert {"a": "a", "b": "b"} in [
         {k: d["nets"][k] for k in ("a", "b")} for d in _inductors(report)
     ]
+    # Each winding's own TopVia2 array is not dead metal (issue #10235).
+    assert report["dead_metal"] == []

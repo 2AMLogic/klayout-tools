@@ -15,6 +15,11 @@ displacement at dbu 0.0005 lands at (3, 4) after a 0.5x transform).
 The refinement direction (coarser block onto a finer composed dbu) stays
 byte-for-byte what #1514 shipped: an exact integer magnification is always
 lossless, so no measurement is taken there.
+
+:func:`rescale_stream` is the whole-stream form, for a stream that already
+exists rather than a block being composed: ``klt rescale`` (issue #10340)
+runs the same stored-value and outline checks before coarsening every cell
+of the layout.
 """
 
 from __future__ import annotations
@@ -26,7 +31,9 @@ class DbuReconcileError(Exception):
     """A block's own dbu cannot be losslessly reconciled onto the composed
     cell's dbu. :mod:`klayout_tools.gen_compose` catches this and re-raises
     its own :class:`GenComposeError` prefixed with the block id and gds path
-    (this module does not import those names -- they live above it)."""
+    (this module does not import those names -- they live above it).
+    :func:`rescale_stream` raises it for a stream that cannot be rescaled
+    exactly, and its caller prefixes the stream's path the same way."""
 
 
 #: Relative tolerance for stream-dbu equality and exact integer-ratio checks.
@@ -38,6 +45,9 @@ class DbuReconcileError(Exception):
 #: rejecting near-integers such as ``0.0003333333`` vs ``0.001`` (``1e-7``)
 #: and near-equals such as ``0.0009999999998`` vs ``0.001`` (``2e-10``).
 _STREAM_DBU_REL_TOL = 1e-14
+
+# Region.grid_check takes signed 32-bit grid spacings in database units.
+_MAX_GRID_SPACING = 2**31 - 1
 
 
 def dbu_matches(a: float, b: float) -> bool:
@@ -111,6 +121,12 @@ def _shape_vertex_offender(
             region.merged_semantics = False
             if region.is_empty():
                 continue
+            if ratio > _MAX_GRID_SPACING:
+                raise DbuReconcileError(
+                    f"cannot check vertices on {layer_name} in cell '{cell.name}': "
+                    f"factor {ratio} exceeds the maximum grid spacing of "
+                    f"{_MAX_GRID_SPACING} dbu"
+                )
             offenders = region.grid_check(ratio, ratio)
             if not offenders.is_empty():
                 point = next(iter(offenders.each())).first.p1
@@ -288,3 +304,77 @@ def reconcile_block_dbu(src_layout: Any, top_cell: Any, target_dbu: float) -> in
         src_layout.transform(kdb.ICplxTrans(1.0 / float(ratio)))
     src_layout.dbu = target_dbu
     return ratio
+
+
+def rescale_stream(layout: Any, target_dbu: float) -> int:
+    """Rescale **every** cell of ``layout`` onto the coarser ``target_dbu``
+    exactly, in place, and return the integer ``factor`` the stored values
+    were divided by (issue #10340).
+
+    The whole-stream counterpart of :func:`reconcile_block_dbu`'s coarsening
+    branch, for a stream that already exists rather than a block being
+    composed. Three things differ, each the issue's own rule:
+
+    - the walk is the whole layout, every cell by index -- a cell under a
+      second top cell, or one no top cell calls at all, is checked and
+      rescaled like any other, where a composition carries one top cell's
+      tree;
+    - only the coarsening direction is taken. A target finer than the
+      layout's own dbu, or not an exact integer multiple of it, is refused
+      where :func:`reconcile_block_dbu` refines (always losslessly): here
+      nothing asks for a finer grid, so a finer target is a mistake to
+      report, not a request to honour;
+    - a target equal to the layout's own dbu (up to stream-encoding noise,
+      :func:`dbu_matches`) is ``factor`` ``1``: nothing to divide, and the dbu
+      is only written back as ``target_dbu`` exactly.
+
+    Every stored database value is then divided by ``factor`` through
+    ``kdb.Layout.transform`` -- coordinates, path widths and extensions,
+    text sizes, instance displacements and array vectors -- which rounds to
+    nearest. The checks measure stored path and text fields, instance
+    displacements and array vectors, and each cell's shape outlines. The
+    outline check catches edges that would round even when a path's stored
+    width divides evenly. The first off-grid value raises
+    :class:`DbuReconcileError` before the layout is modified.
+    """
+    source_dbu = layout.dbu
+    if dbu_matches(source_dbu, target_dbu):
+        layout.dbu = target_dbu
+        return 1
+    if target_dbu < source_dbu:
+        raise DbuReconcileError(
+            f"has dbu={source_dbu}, and the target dbu={target_dbu} is finer "
+            "still -- a stream is only rescaled onto a coarser unit, a whole "
+            "multiple of its own dbu, so the request is refused and no output "
+            "is written"
+        )
+    factor = _integer_ratio(target_dbu, source_dbu)
+    if factor is None:
+        raise DbuReconcileError(
+            f"has dbu={source_dbu}, which the target dbu={target_dbu} is not "
+            "an exact integer multiple of -- a stream can only be rescaled "
+            "onto a whole multiple of its own dbu, so the request is refused "
+            "and no output is written"
+        )
+    cells = [layout.cell(index) for index in range(layout.cells())]
+    for check in (
+        _stored_shape_offender,
+        _shape_vertex_offender,
+        _instance_vector_offender,
+    ):
+        offender = check(layout, cells, factor)
+        if offender is None:
+            continue
+        what, detail = offender
+        raise DbuReconcileError(
+            f"cannot be rescaled onto dbu={target_dbu}: {what} carries "
+            f"{detail} dbu, which is not a multiple of the factor {factor} "
+            f"-- rescaling would round it, so the request is refused and no "
+            "output is written"
+        )
+
+    import klayout.db as kdb
+
+    layout.transform(kdb.ICplxTrans(1.0 / float(factor)))
+    layout.dbu = target_dbu
+    return factor

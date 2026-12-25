@@ -6822,10 +6822,10 @@ def test_run_sim_budget_exceeded_skips_remaining_corners(
 
     report = sim.run_sim(str(request))
 
-    # The very first corner always gets a chance to run -- the deadline
-    # check happens before dispatch, not after the budget window opens, so
-    # a budget smaller than one corner's own runtime still attempts (and,
-    # here, completes) the first corner rather than reporting zero.
+    # The first corner always gets a chance to run: the schedulers exempt the
+    # first dispatch slot from the deadline (#10724), so a budget smaller
+    # than one corner's own runtime still attempts (and, here, completes) the
+    # first corner rather than reporting zero.
     assert run_calls == [10]
     statuses = [c["status"] for c in report["corners"]]
     assert statuses == ["pass", "error", "error"]
@@ -6955,6 +6955,7 @@ def test_run_sim_orphaned_parent_stops_dispatch(tmp_path, monkeypatch):
     assert report["environment"]["orphaned"] is True
 
 
+@pytest.mark.usefixtures("stub_sim_build")
 def test_run_sim_resume_persists_and_skips_completed_corners(tmp_path, monkeypatch):
     _write_body(tmp_path)
     request_path = _write_request(
@@ -6980,8 +6981,7 @@ def test_run_sim_resume_persists_and_skips_completed_corners(tmp_path, monkeypat
     checkpoint_path = os.path.join(tmp_path, ".klt", "sim", "checkpoint.json")
     assert os.path.isfile(checkpoint_path)
 
-    # A second invocation of the *same* request, budget lifted: only the
-    # corners the checkpoint doesn't already have get dispatched.
+    # Lifting the budget lets the same request finish its two outstanding corners.
     request_doc = json.loads(request_path.read_text())
     del request_doc["options"]["wall_clock_budget_s"]
     request_path.write_text(json.dumps(request_doc))
@@ -10734,7 +10734,9 @@ def test_examples_sim_remote_reference_reports_agree_across_backends():
 # --------------------------------------------------------------------------- #
 _DIAGNOSTIC_SOURCE_MODULES = (sim, sim_remote, sim_batch, sbh, expr_hint, sim_steps)
 _DIAGNOSTIC_SOURCE_MODULES += (smr, sim.sim_noise_mechanism, sim.sim_homotopy, smg)
+_DIAGNOSTIC_SOURCE_MODULES += (sim_batch.corner_recovery,)
 _DIAGNOSTIC_SOURCE_MODULES += (xyce_log, sim.sim_waveform_artifact, echo_checks, sbf)
+_DIAGNOSTIC_SOURCE_MODULES += (sim.sim_batch_launch_fields, sim.sim_batch_reuse)
 
 #: Emission sites whose code comes from the site's *caller* or a table it
 #: iterates, so no literal can be read off the site; each fan-in's vocabulary
@@ -10940,7 +10942,6 @@ def test_diagnostic_codes_is_a_superset_of_every_emittable_code():
     it exists to prevent.
     """
     emittable = _emittable_diagnostic_codes()
-
     # Sanity-check the derivation itself: the codes we know are synthesized
     # outside any pattern table must actually be found by it, or the scan has
     # silently stopped seeing anything and the assertion below is vacuous.
@@ -10948,7 +10949,6 @@ def test_diagnostic_codes_is_a_superset_of_every_emittable_code():
     assert {"batch_job_failed", "batch_job_timeout", "batch_poll_timeout"} <= emittable
 
     assert emittable - sim._GRADING_MARKER_CODES <= sim.DIAGNOSTIC_CODES
-    # Codes emitted during or after grading are outside the selectable vocabulary.
     assert sim._GRADING_MARKER_CODES <= emittable
     assert not (sim._GRADING_MARKER_CODES & sim.DIAGNOSTIC_CODES)
 
@@ -11460,7 +11460,7 @@ def test_run_corner_cwd_is_the_keep_artifacts_corner_dir(tmp_path, monkeypatch):
 def test_run_corner_cwd_is_a_scratch_dir_when_not_keeping_artifacts(
     tmp_path, monkeypatch
 ):
-    """`keep_artifacts=False` corners run from a `_tmp_work_dir()` scratch
+    """`keep_artifacts=False` corners run from a temporary scratch
     directory, not `artifacts_dir` -- the `cwd=` fix must anchor to *that*
     directory too, not just the `keep_artifacts=True` branch (see the
     issue's own implementation guidance)."""

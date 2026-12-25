@@ -26,7 +26,8 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from . import gf180mcu_ldmos
 from .pdk_output_dbu import resolve_output_dbu
-from .pdk_pcell_checks import check_pcell_variant
+from .pdk_pcell_checks import check_pcell_counts, check_pcell_length
+from .pdk_pcell_env import VariantEnv, add_variant, variant_env
 from .pdk_pcell_params import resolve_pcell_params
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -82,7 +83,9 @@ def apply_post_draw(
 
 
 def with_post_draw(
-    report: dict[str, Any], post_draw: PostDraw | None
+    report: dict[str, Any],
+    post_draw: PostDraw | None,
+    env: VariantEnv | None = None,
 ) -> dict[str, Any]:
     """Fold a post-draw outcome into a ``klt gen --pdk-pcell`` report.
 
@@ -90,7 +93,12 @@ def with_post_draw(
     ``details``), its ``summary`` is appended to ``drc_hints.notes``, and a
     ``warning`` to ``warnings`` -- all additive, and nothing at all when
     ``post_draw`` is ``None``. Returns the same dict.
+
+    ``env`` is the PDK-variant variable the draw saw (issue #10492): a
+    caller's value that disagrees with the resolved variant joins ``warnings``.
     """
+    if env is not None and env.warning:
+        report["warnings"].append(env.warning)
     if post_draw is None:
         return report
     report["pdk_pcell"].update(source=post_draw.source, substitute=post_draw.details)
@@ -106,9 +114,17 @@ def produce_pdk_pcell(
     cell_name: str,
     raw_params: dict[str, Any],
     pdk_info: dict[str, Any],
-) -> tuple[kdb.Layout, kdb.Cell, PostDraw | None]:
+) -> tuple[kdb.Layout, kdb.Cell, PostDraw | None, VariantEnv | None]:
     """Instantiate ``entry``'s ``pcell_name`` into a fresh layout, validate
     the variant, then run any registered post-draw correction on it.
+
+    A negative count the vendor's draw never returns for is refused before
+    the draw starts (issue #10730,
+    :func:`~klayout_tools.pdk_pcell_checks.check_pcell_counts`).
+
+    A gate length the vendor's guard-ring draw never returns for is refused
+    before the draw starts (issue #10768,
+    :func:`~klayout_tools.pdk_pcell_checks.check_pcell_length`).
 
     KLayout swallows a vendor ``produce`` failure and leaves an unnamed cell
     (issue #5936), so the variant is validated right after
@@ -117,11 +133,18 @@ def produce_pdk_pcell(
     a fresh top cell at the PDK's output stream dbu (#8845, a
     `klt gen-compose` precondition). See :mod:`klayout_tools.pdk_pcell_checks`.
 
-    Returns ``(layout, top, post_draw)``. The third is what
+    For a family with a PDK-variant variable, a live variant KLayout would
+    reuse must match a validated draw under the same value
+    (:func:`klayout_tools.pdk_pcell_env.add_variant`): the vendor code does
+    not run again for it, so it may be another option's geometry.
+
+    Returns ``(layout, top, post_draw, env)``. The third is what
     :func:`apply_post_draw` did to the variant for a cell registered in
     :data:`_POST_DRAWS`, else ``None``; the correction runs on the variant in
     its own coordinates before the top cell instances it, so the top's single
-    child is the corrected device.
+    child is the corrected device. The fourth is the PDK-variant environment
+    variable the vendor draw saw (:mod:`klayout_tools.pdk_pcell_env`, issue
+    #10492), ``None`` for a family whose PCells read none.
     """
     import klayout.db as kdb
 
@@ -148,20 +171,26 @@ def produce_pdk_pcell(
         )
 
     values = resolve_pcell_params(entry["library"], pcell_name, declaration, raw_params)
+    check_pcell_counts(entry["library"], pcell_name, values)
+    check_pcell_length(entry["library"], pcell_name, declaration, values)
 
     layout = kdb.Layout()
     layout.dbu = resolve_output_dbu(pdk_info) or _FALLBACK_DBU_UM
     _apply_tkinter_workaround(entry["package"])
     try:
-        variant = layout.add_pcell_variant(handle, declaration.id(), values)
-        check_pcell_variant(layout, variant, entry["library"], pcell_name)
+        with variant_env(pdk_info["variant"]) as env:
+            variant = add_variant(layout, handle, declaration, values, env)
         top = layout.create_cell(cell_name)
         top.insert(kdb.CellInstArray(variant, kdb.Trans()))
+        post_draw = apply_post_draw(layout, variant, entry["library"], pcell_name)
     except PdkPCellError:
+        # A caught exception can outlive this call and retain its frames.
+        layout._destroy()
         raise
     except Exception as exc:  # - vendor code, never a traceback
+        layout._destroy()
         raise PdkPCellError(
             f"PDK PCell '{entry['library']}/{pcell_name}' failed while "
             f"producing geometry: {type(exc).__name__}: {exc}"
         ) from exc
-    return layout, top, apply_post_draw(layout, variant, entry["library"], pcell_name)
+    return layout, top, post_draw, env

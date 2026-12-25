@@ -233,9 +233,11 @@ written to every block.
    `require_coverage_disclosure: true` and enumerates its gaps on item 3's
    evidence entry (`coverage_disclosed`) has the comparison graded — a
    declaration that is not set-equal to the reported coverage renders the
-   item `unmet` / `coverage_undisclosed`. The default remains
-   claimant-enforced; the tool-enforced form is something a project opts
-   into per manifest.
+   item `unmet` / `coverage_undisclosed`. `require_full_coverage_disclosure`
+   (#10182) widens that comparison to the deck's `unmodeled_rules` and
+   `approximated_rules` as well, which this item's text does not name. The
+   default remains claimant-enforced; the tool-enforced form is something a
+   project opts into per manifest.
    **Disclosed exception for unmodified foundry cells** (operator ruling
    2026-10-28): DRC violations inside an unmodified foundry-library cell
    (a stock I/O pad, a foundry SRAM macro) do not block `met`, provided all
@@ -510,7 +512,13 @@ written to every block.
      parasitics to the runset devices through the measured geometric net
      correspondence of
      `docs/design/runset-pex-net-correspondence.md`) is the runset-engine
-     shape that grades.
+     shape that grades. The report's two legs must also be the same devices:
+     `klt signoff` refuses a report that says `pass` beside a `model_set`
+     `model_mismatch` (#10462) with `model_set_mismatch`, because the
+     schematic and extracted netlists instantiated different device models
+     and every `delta[]` row compared two circuits, not a parasitic effect.
+     #9443 makes `klt pex` report such a run `not_checked` itself; the
+     remedy is to re-run it once both legs carry the same models.
    - *Digital* — the functional test suite re-run against the post-route
      gate-level netlist with back-annotated SDF timing, not only the
      pre-layout RTL/gate simulation. The machine-checkable evidence is a
@@ -548,14 +556,31 @@ written to every block.
       digital partition in place: the analog partition's spec suite re-run
       on parasitics extracted with the routed digital partition placed,
       while the digital logic switches. A `klt pex` of the analog cell alone
-      does not make that claim. Until a tool can, a block manifest records
-      the shortfall as a declared gap beside its `klt pex` citation (a
-      `spec_rows."7"` row in the gap forms item 5 uses), and `klt signoff`
-      keeps item 7 `unmet` / `partial_coverage`, naming both the cited
-      report and the gap. The declaration **records** the missing claim and
-      never satisfies it (#9559; see
-      [`docs/cli/signoff.md`](cli/signoff.md)'s "Item 7: a declared gap
-      records the claim it cannot make" section).
+      does not make that claim. `klt pex --digital-in-place` (#10244) does:
+      one enclosing top holding both blocks, a testbench that switches the
+      digital inputs, and a report whose `digital_in_place` block states the
+      placement, the stimulus and which boundary paths the model covered
+      (neither a shared supply or ground path between the blocks nor the
+      substrate is modelled) — a declaration with a static check on the
+      source cards, not a measurement that the logic toggled.
+      `klt signoff` quotes that block on an analog item-7 citation and,
+      under the entry's `require_digital_in_place`, grades the coupled
+      report `met` and an analog-only one `unmet` /
+      `digital_not_in_place`. The entry names the digital cell it expects
+      (`digital_in_place_cell`), since `klt pex` accepts any placed cell;
+      a report declaring another one, or quoting a source card that never
+      switches during the run, is `digital_not_in_place` too, and the
+      opt-in is read on a `mixed-signal` block only (#10301). The static
+      check does not read the nodes a source drives, so that a named source
+      reaches the digital cell remains the claimant's to show.
+      A block whose stream does not yet have the
+      digital neighbour placed records the shortfall as a declared gap
+      beside its `klt pex` citation (a `spec_rows."7"` row in the gap forms
+      item 5 uses), and `klt signoff` keeps item 7 `unmet` /
+      `partial_coverage`, naming both the cited report and the gap. The
+      declaration **records** the missing claim and never satisfies it
+      (#9559; see [`docs/cli/signoff.md`](cli/signoff.md)'s "Item 7: a
+      declared gap records the claim it cannot make" section).
 8. **Characterization report** — one aggregated, current artifact
    summarizing per-spec-row performance across conditions, with the
    evidence record each verdict rests on (#309 tracks the aggregation
@@ -1196,11 +1221,20 @@ than the disclosure. The rule binds the writer, from now on.
   `provenance.input.content_hash` (a mismatch renders the item `unmet`),
   and that self-report is then checked against the **artifact itself** by
   re-hashing the input the envelope names — reported per citation as
-  `input_verified: true | false | null` (issue #2196), never graded on. A
-  `null` there means the freshness claim was only ever compared to another
-  claim: two statements about a revision, neither of which is the revision.
-  Committing evidence beside the artifact it names (so the path resolves
-  from the repo) is what turns that `null` into a real check.
+  `input_verified: true | false | null` (issue #2196). For a report that
+  re-hashes the layout it ran on — a `klt drc`, `lvs`, `extract` or `erc`
+  report, on every item that accepts it (items 2, 3, 4 and 11) — that answer
+  is graded (issues #9705, #10181, #10212): a layout that no longer matches
+  (`false`) renders the item `unmet` with `stale_evidence`, the
+  stale-evidence case this rule names, while `true` and `null` keep the
+  grade. The digital-flow reports are graded the same way (issue #10460), on
+  items 5 and 7: a `klt sta` report whose DEF or netlist changed, and a `klt
+  functional-verification` report one of whose recorded sources changed. For
+  every other kind it is disclosure only. A `null` there means the
+  freshness claim was only ever compared to another claim: two statements
+  about a revision, neither of which is the revision. Committing evidence
+  beside the artifact it names (so the path resolves from the repo) is what
+  turns that `null` into a real check.
 - **Coverage honesty.** A verdict's blind spots (deck holes, warning-level
   mismatches, uncombined evidence legs) are part of the claim and travel
   with it.

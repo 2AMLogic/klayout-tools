@@ -60,6 +60,7 @@ class AbcTimeout(SynthesizeError):
         arithmetic: dict[str, Any] | None,
         verify_equivalence: bool,
         restructure_timing: bool,
+        order_sensitivity: bool = False,
     ) -> dict[str, Any]:
         from .synthesize import (
             SCHEMA_VERSION,
@@ -106,6 +107,10 @@ class AbcTimeout(SynthesizeError):
         }
         if "yosys_timeout_s" in provenance:
             response["yosys_timeout_s"] = provenance["yosys_timeout_s"]
+        # Issue #10226: the `sensitivity` key exists exactly when the run
+        # asked for it, so the inconclusive response says it was not run.
+        if order_sensitivity:
+            response["sensitivity"] = dict(skipped)
         record_mapping(mapping, response, provenance)
         return response
 
@@ -128,7 +133,7 @@ def write_mapping(
     absolute FSM encoding map path ``synth -encfile`` writes; it takes the
     same path form as every other embedded output path (repo-relative in the
     commit form, absolute in the runnable one)."""
-    from .synthesize import _publish_script, _script_path_text
+    from .synthesize_script import _publish_script, _script_path_text
 
     def encfile(repo: str | None) -> str | None:
         if encfile_path is None:

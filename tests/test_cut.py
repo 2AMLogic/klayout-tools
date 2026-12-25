@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from helpers.cut_fixture import (
@@ -22,6 +24,7 @@ from helpers.cut_fixture import (
     labels,
     read,
 )
+from helpers.output_alias import ALIAS_KINDS, aliased_output, spelled, tree
 from klayout_tools._provenance import cell_geometry_digest
 from klayout_tools.components import run_components_report
 from klayout_tools.cut import CutError, run_cut
@@ -286,15 +289,80 @@ def test_ambiguous_top_cell_without_top_or_cell_errors(tmp_path):
         run_cut(str(fixture), str(out_path), layers=[CUT])
 
 
-def test_writing_over_the_input_is_refused(tmp_path):
+# --- The input is never the output (issue #10764) ----------------------------
+
+
+@pytest.mark.parametrize("kind", ALIAS_KINDS)
+def test_an_output_naming_the_input_is_refused_before_writing(
+    tmp_path, monkeypatch, kind
+):
+    """Every spelling the shared writer follows to the input file."""
+    fixture = tmp_path / "fixture.gds"
+    build_fixture(fixture)
+    output = aliased_output(fixture, kind, monkeypatch)
+    before = tree(tmp_path)
+
+    with pytest.raises(CutError, match="must differ from the input"):
+        run_cut(str(fixture), output, layers=[CUT], cell="CHILD")
+
+    assert tree(tmp_path) == before
+
+
+@pytest.mark.parametrize("kind", ["home", "url", "url_absolute"])
+def test_a_separate_output_under_a_resolved_spelling_is_written(
+    tmp_path, monkeypatch, kind
+):
     fixture = tmp_path / "fixture.gds"
     build_fixture(fixture)
     before = fixture.read_bytes()
 
-    with pytest.raises(CutError, match="must differ from the input"):
-        run_cut(str(fixture), str(fixture), layers=[CUT], cell="CHILD")
+    report = run_cut(
+        str(fixture),
+        spelled(tmp_path, "cut.gds", kind, monkeypatch),
+        layers=[CUT],
+    )
 
+    assert report["removed_total"] == 3
     assert fixture.read_bytes() == before
+    assert sorted(os.listdir(tmp_path)) == ["cut.gds", "fixture.gds"]
+
+
+@pytest.mark.parametrize("part", ["name", "directory"])
+def test_an_output_in_other_letter_case_is_refused(case_insensitive_fs, part):
+    design = case_insensitive_fs / "Design"
+    design.mkdir()
+    fixture = design / "fixture.gds"
+    build_fixture(fixture)
+    if part == "name":
+        output = design / "FIXTURE.GDS"
+    else:
+        output = case_insensitive_fs / "DESIGN" / fixture.name
+    before = tree(case_insensitive_fs)
+
+    with pytest.raises(CutError, match="must differ from the input"):
+        run_cut(str(fixture), str(output), layers=[CUT], cell="CHILD")
+
+    assert tree(case_insensitive_fs) == before
+
+
+def test_a_new_output_under_a_directory_in_other_letter_case_is_written(
+    case_insensitive_fs,
+):
+    design = case_insensitive_fs / "Design"
+    design.mkdir()
+    fixture = design / "fixture.gds"
+    build_fixture(fixture)
+    before = fixture.read_bytes()
+
+    report = run_cut(
+        str(fixture),
+        str(case_insensitive_fs / "DESIGN" / "cut.gds"),
+        layers=[CUT],
+    )
+
+    assert report["removed_total"] == 3
+    assert fixture.read_bytes() == before
+    assert sorted(os.listdir(design)) == ["cut.gds", "fixture.gds"]
 
 
 # --- Stream fidelity --------------------------------------------------------

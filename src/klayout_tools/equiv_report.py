@@ -9,8 +9,8 @@ facade, which is what broke the ``equiv`` <-> ``equiv_sequential`` import
 cycle. Behaviour and JSON output are unchanged; ``equiv.py`` re-exports every
 name moved here.
 
-This module imports only ``equiv_errors`` and ``equiv_stage`` from the
-``equiv`` group; both are themselves leaves.
+This module imports only ``equiv_aux``, ``equiv_errors``, ``equiv_pdk``
+and ``equiv_stage`` from the ``equiv`` group; all are themselves leaves.
 The two verification entry points take the request loader / proof runner as
 arguments (:func:`check_equiv_report_with`, :func:`rerun_equiv_report_with`),
 so the public ``equiv.check_equiv_report`` / ``equiv.rerun_equiv_report``
@@ -43,6 +43,7 @@ from ._report_verify import (
 from ._verilog_params import validate_defines, validate_parameters
 from .equiv_aux import _equiv_aux_check, _equiv_aux_provenance, _equiv_request_aux
 from .equiv_errors import EquivError
+from .equiv_pdk import _pdk_provenance_kwargs, _PdkLiberty, _resolve_request_sides
 from .equiv_stage import stage_record_path
 from .evidence_canonicalize import rerun_result_for
 from .request_paths import RequestPaths, resolve_readable_files
@@ -217,8 +218,11 @@ def _build_report(
     induction_depth: int | None = None,
     extra_artifacts: dict[str, str | None] | None = None,
     fsm_encoding: str | None = None,
+    pdk_liberty: _PdkLiberty | None = None,
 ) -> dict[str, Any]:
-    provenance = build_provenance()
+    # A selector that supplied a side's liberty (issue #10194) makes that
+    # file the run's deck; without one `pdk`/`deck` stay null as before.
+    provenance = build_provenance(**_pdk_provenance_kwargs(pdk_liberty))
     # Issue #2027: `klt equiv`'s inputs are HDL sources (the golden and
     # gate-level designs), never a layout stream -- see
     # `docs/json-contract.md`'s `provenance.input.role`.
@@ -400,8 +404,10 @@ def check_equiv_report_with(
     report at ``report_path`` still reproduces from the request at
     ``request``, without invoking Yosys at all.
 
-    Re-resolves the gold and gate sources with :func:`_resolve_side` and
-    compares their current or legacy digest to the committed source pin.
+    Re-resolves the gold and gate sources with :func:`_resolve_side` (and a
+    top-level ``pdk`` selector the way the run did, issue #10194, so the
+    Liberty it selected is hashed like an explicit one) and compares their
+    current or legacy digest to the committed source pin.
     A missing digest fails the check. The result reports the current digest
     even when the recorded digest uses legacy path ordering.
 
@@ -435,8 +441,7 @@ def check_equiv_report_with(
     """
     committed = load_committed_report(report_path, EquivError)
     request_doc, request_dir = load_request_arg_fn(request)
-    gold = _resolve_side(request_doc.get("gold"), request_dir, "gold")
-    gate = _resolve_side(request_doc.get("gate"), request_dir, "gate")
+    gold, gate, _ = _resolve_request_sides(request_doc, request_dir, _resolve_side)
     recorded = get_path(committed, ("provenance", "input", "content_hash"))
     current = _equiv_input_hash(gold, gate)
     source_check = hash_check("provenance.input.content_hash", recorded, current)

@@ -319,6 +319,21 @@ def _instantiated_model_counts(netlist_text: str, top: str | None) -> _Counts:
     return hierarchy.collect(add)
 
 
+def _called_local_subckts(netlist_text: str) -> list[str]:
+    """The ``.subckt``\\ s ``netlist_text`` both defines and instantiates with
+    an ``X`` card, as their headers spell them, in definition order."""
+    local = _subckt_interfaces(netlist_text)
+    called: set[str] = set()
+    for line in _logical_lines(netlist_text) if local else ():
+        stripped = line.strip()
+        if not stripped or stripped[0].upper() != "X":
+            continue
+        model, _ = _model_and_assignments(split_spice_tokens(stripped))
+        if model is not None:
+            called.add(model.lower())
+    return [name for key, (name, _pins) in local.items() if key in called]
+
+
 def _reference_is_hierarchical(netlist_text: str) -> bool:
     """``True`` if ``netlist_text`` contains an `X` device-instance card
     whose target names a `.subckt` **defined elsewhere in the same file**
@@ -340,17 +355,7 @@ def _reference_is_hierarchical(netlist_text: str) -> bool:
     produce the same divergent multiset a genuine device-flavour swap
     would, without being one. See :func:`_model_mismatch`.
     """
-    local_subckts = set(_subckt_interfaces(netlist_text))
-    if not local_subckts:
-        return False
-    for line in _logical_lines(netlist_text):
-        stripped = line.strip()
-        if not stripped or stripped[0].upper() != "X":
-            continue
-        model, _ = _model_and_assignments(split_spice_tokens(stripped))
-        if model is not None and model.lower() in local_subckts:
-            return True
-    return False
+    return bool(_called_local_subckts(netlist_text))
 
 
 def _has_include_card(netlist_text: str) -> bool:
@@ -359,15 +364,20 @@ def _has_include_card(netlist_text: str) -> bool:
     )
 
 
-def _expand_reference_includes(netlist_text: str, netlist_path: str) -> str:
+def _expand_reference_includes(
+    netlist_text: str, netlist_path: str, included: dict[str, str] | None = None
+) -> str:
     """``netlist_text`` with each resolvable ``.include``/``.inc`` card
     replaced by the included file's lines (issue #4630), so a thin
     ``.subckt`` wrapper around an included device file is tallied by its
-    real devices. Unresolvable includes are dropped, never raised."""
+    real devices. Unresolvable includes are dropped, never raised.
+    ``included`` collects the files read, ``{real path: path as included}``."""
     base_dir = os.path.dirname(os.path.abspath(netlist_path))
-    return "\n".join(
-        expand_includes(_logical_lines(netlist_text), base_dir, IncludeState(base_dir))
-    )
+    state = IncludeState(base_dir)
+    lines = expand_includes(_logical_lines(netlist_text), base_dir, state)
+    if included is not None:
+        included.update(state.seen)
+    return "\n".join(lines)
 
 
 def _leaf_params_of(netlist_text: str, top: str | None) -> _ParamSets:

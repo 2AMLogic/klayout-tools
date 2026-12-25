@@ -1001,23 +1001,46 @@ proves, append the evidence links to this document, and leave `mcp`,
 `subagents`, and `skills` untouched. `subagents` stays `no` regardless — native
 Codex agents remain prohibited (gap 9).
 
-### 2am replay launch qualification
+### 2am replay launch qualification and admission
 
-The pinned 2am replay supervisor can request a **qualification-only** check
-for one Linux Builder or Judge process. It sets `LOOM_2AM_REPLAY=qualify-v1`
-and execs the packaged `spawn-worker.sh` in the disposable clone. The worker
-arguments are `-p PROMPT` (or `--prompt PROMPT`), optionally followed by the
-stage runner's `--dangerously-skip-permissions` flag. The qualification check
-exits 78 before starting an adapter. A matching record produces
-`replay qualification: launch record verified; replay admission is pending`.
-Refusals identify the failed check without echoing record contents. An unset
-mode selects the ordinary worker path. Any other supplied value exits 78.
+The pinned 2am replay supervisor can request either a **qualification-only**
+check (`LOOM_2AM_REPLAY=qualify-v1`) or an **admitted replay launch**
+(`LOOM_2AM_REPLAY=admit-v1`) for one Linux Builder or Judge process. It execs
+the packaged `spawn-worker.sh` in the disposable clone with `-p PROMPT` (or
+`--prompt PROMPT`), optionally followed by the stage runner's
+`--dangerously-skip-permissions` flag.
+
+- `LOOM_2AM_REPLAY=qualify-v1` always exits 78 before starting an adapter. A
+  matching record produces
+  `replay qualification: launch record verified; replay admission is pending`.
+- `LOOM_2AM_REPLAY=admit-v1` verifies the same signed record and returns a
+  bound `ReplayProof` that satisfies Builder's `worktreeIsolation` requirement
+  for the verified clone (without changing static `defaults/runtimes/codex.json`
+  `worktreeIsolation: "partial"`). It emits `# LOOM_RUNTIME_CONTAINMENT
+  mode=replay-boundary ...`, keeps the verified bindings intact through exec,
+  and re-verifies the process, workspace, forge, runtime files, adapter path,
+  and arguments immediately before `exec`. The selector preserves the
+  supervisor's executable search path and uses the reserved Codex profile
+  as its sole credential source, even if the checkout declares a pool.
+- For Builder and Judge, `spawn-codex.sh` requires a sealed replay verdict
+  from the packaged `loom-daemon codex-hooks verify --allow-sealed` before
+  invoking Codex. The verifier authenticates fd 3 and walks its process
+  ancestry only as far as the signed worker. Recorded hook trust cannot
+  substitute for the replay seal. The adapter keeps the supervisor's model
+  pin and skips login and model-catalog probes. It passes the stage prompt
+  literally, including role invocations and trailing newlines. The session invocation
+  passes `--dangerously-bypass-hook-trust -c features.plugins=false`.
+- Refusals identify the failed check without echoing record contents and exit
+  78 before Codex. An unset `LOOM_2AM_REPLAY` selects the ordinary worker path.
+  Any other supplied value exits 78.
 
 **Issuer responsibilities.** The host provisions a dedicated Ed25519 key for
 the pinned supervisor. Its private key stays outside the stage's readable
 paths and inherited descriptors. Loom reads the raw 32-byte public key from
 `/etc/loom/2am-replay/supervisor.pub`. The file and every ancestor must be
-root-owned, free of symlinks and free of group/other write permission.
+root-owned and free of symlinks. The file is non-writable by group or other.
+A writable ancestor must be sticky so the stage cannot replace a
+root-owned name within it.
 
 Before signing, the supervisor checks the planned runtime archive's SHA-256,
 the job's exclusive workspace and account reservation, the loaded confinement
@@ -1044,7 +1067,7 @@ are refused.
 | --- | --- |
 | `version`, `job`, `attempt`, `role` | Integer 1, supervisor job and attempt identifiers, and `builder` or `judge`. Match `LOOM_REPLAY_JOB`, `LOOM_REPLAY_ATTEMPT`, `LOOM_ROLE` and `LOOM_RUNTIME=codex`. Job and attempt use 1–128 ASCII letters, digits, periods, underscores or hyphens, excluding `.` and `..`. |
 | `issued_at`, `expires_at`, `reservation_expires_at` | Unix seconds. The launch interval includes issuance, excludes expiry, spans at most 120 seconds and ends within the seat reservation. |
-| `process`, `stage_uid` | Process object with `boot_id`, `pid`, `start_ticks` (field 22 of proc stat), and inode numbers `pid_namespace`, `mount_namespace`, `net_namespace`. All must match the verifier. Its kernel label must be `eda-replay-model-v1 (enforce)`, with all four UIDs equal to the nonzero stage UID, zero permitted, effective and ambient capabilities, and `NoNewPrivs` set. |
+| `process`, `stage_uid` | Process object with `boot_id`, `pid`, `start_ticks` (field 22 of proc stat), and inode numbers `pid_namespace`, `mount_namespace`, `net_namespace`. The selector must match the record exactly. The hook verifier matches the boot and namespaces and proves descent from the recorded PID and start ticks. Its kernel label must be `eda-replay-model-v1 (enforce)`, with all four UIDs equal to the nonzero stage UID, zero permitted, effective and ambient capabilities, and `NoNewPrivs` set. |
 | `workspace`, `git_dir`, `forge_port`, `repository`, `base` | Locations of the cwd and its own `.git` directory, a nonzero TCP port, `owner/name` and a lowercase 40-hex commit. Check the top level, common directory, HEAD and the sole effective fetch and push origin against `http://127.0.0.1:<port>/<owner>/<name>.git`. The clone must own its object store. V1 allows no object alternates or object directory overrides. The supervisor sets `LOOM_FORGE_TYPE=gitea` and `GITEA_URL=http://127.0.0.1:<port>` with an optional trailing slash. |
 | `account`, `codex_home`, `auth_file`, `auth_sha256` | Reserved account name, process-mode profile directory outside all checkouts, the location of its `auth.json`, and the SHA-256 of the exact credential bytes as 64 lowercase hex digits. Both paths require owner-only permissions. Match `LOOM_ACCOUNT_NAME`, the canonical `CODEX_HOME`, and the opened file's identity and digest. The verifier accepts a file from 1 byte to 1 MiB. Omit alternative profile selectors, private leases and `LOOM_SPAWN_NO_EXPORT`. |
 | `bundle_sha256`, `daemon`, `selector`, `adapter` | Supervisor-verified archive digest (64 lowercase hex digits) and locations of the running daemon, packaged `spawn-worker.sh` and `spawn-codex.sh`. These three files require the same protected ancestry as the public key. |
@@ -1057,8 +1080,71 @@ and the packaged daemon pinned. The scripts-directory argument lets Loom
 compare the selected files, while the supervisor controls what executed
 before Loom started. The downstream profile needs read access to the public
 key, sealed descriptor, its own kernel identity and protected bundle.
-Clone checks use system Git with global and system config disabled. A future
-admitted launch must retain the verified Git transport and account bindings.
+The verifier and the exec'd adapter use system Git with global and system
+config disabled and `safe.directory` scoped to the signed clone. The adapter
+receives these settings in place of inherited Git configuration overrides.
+It also receives `branch.autoSetupMerge=false` so Builder can create a fresh
+worktree from a remote-tracking ref without attempting to modify the protected
+local configuration. The selector pins `LOOM_REPO=owner/name` to the signed
+repository for the adapter's default forge API target. A conflicting
+repository override refuses admission.
+Each directory in the worker's `PATH` must be supervisor-protected.
+The protected bundle must contain an executable regular file at
+`<bundle>/bin/codex`, alongside the bundle's `scripts/` and `hooks/`
+directories. The supervisor verifies this file as part of the archive digest.
+Admission and hook verification require its protected ancestry, and the
+adapter invokes that absolute file regardless of any other Codex on `PATH`.
+
+**Session inputs for admission.** The supervisor prepares the following
+files and paths before releasing the worker:
+
+- Keep the location of the stage-owned, owner-only `CODEX_HOME` stable by
+  placing it directly under a protected root-owned directory. Give the
+  stage-owned `auth.json` owner-only permissions and set `FS_IMMUTABLE_FL`.
+  Provision a credential valid through the reserved session, since the
+  stage cannot replace it during a refresh. Set
+  `cli_auth_credentials_store = "file"` in the protected Codex config and
+  use the OpenAI provider. Only the session state in the profile needs to
+  remain writable.
+- Make `hooks.json`, `config.toml` and `loom-codex-hooks.json` root-owned
+  regular files, non-writable by group or other, with `FS_IMMUTABLE_FL`.
+  Register one `PreToolUse` handler using the protected runtime bundle.
+  With each path single-quoted and any internal quote shell-escaped, the
+  command is:
+
+  ```sh
+  exec /usr/bin/env -u BASH_ENV -u ENV -u CDPATH LOOM_DAEMON_SELF_BIN='<daemon>' LOOM_ROLE='<role>' /bin/bash '<bundle>/hooks/guard-codex-bridge.sh' --project-root '<clone>' --loom-hook-version 1 --replay-protected
+  ```
+
+  Substitute the signed role (`builder` or `judge`). Put the exact command's
+  SHA-256 in the Loom receipt. The bridge loads the packaged generic
+  destructive guard and its packaged dependencies. Both command and
+  file-write guards consult only the protected bundle's role JSON. A
+  workspace role declaration cannot replace the sealed policy.
+  Every required script and policy file in the bundle must be readable under
+  the unprivileged stage identity. Optional sourced helpers, including the
+  adapter's capture-path `scripts/lib/classify-error.sh`, must have the same
+  protection and readability when installed.
+- Keep `/etc` supervisor-protected and `/etc/codex` absent in the stage's
+  mount namespace. Replay refuses any existing or uninspectable system Codex
+  configuration layer before granting the sealed hook-trust waiver.
+- Keep the clone root, `.git` directory, `.git/HEAD` marker and `.git/config`
+  root-owned. A stage-writable directory in this chain must be sticky.
+  Keep `.git/HEAD` read-only to the stage so Codex always finds the same
+  project root. Finalize the local transport and credential-helper settings
+  in `.git/config` before issuance and keep the file read-only to the stage.
+  Declare `remote.origin.url` there so Git cannot fall back to legacy
+  remote files. It must be self-contained: `include`, `includeIf` and
+  `extensions.worktreeConfig` are refused, including inactive conditionals.
+  When `.git` itself is stage-writable, install a protected, root-owned
+  read-only `.git/commondir` file containing `.` to pin the common directory.
+  A non-writable `.git` may omit that marker.
+  This preserves the verified origin throughout handoff while permitting
+  ordinary ref and object updates. Grant the stage write access to the clone
+  and remaining Git metadata as needed. Supply an empty, root-owned
+  `.codex` directory with `FS_IMMUTABLE_FL` at the clone root so project hook
+  sources cannot appear after verification. The signed clone root is the
+  Codex launch directory.
 
 Process-mode admission still requires downstream packaged-stage evidence
 that the same invocation retains these bindings through exec, protects the
@@ -1163,16 +1249,31 @@ them as follows:
   supported. An operator extra mount can never squat the `/mirrors`
   namespace. A borrowed-from clone whose mirror bind cannot be restored
   refuses the recreation rather than dangling (`mirror::ensure_bound`).
-  Opting in is one-way per seat: with `accounts.session.objectMirrors`
-  back off, the seat's next recreation carries no binds and a clone that
-  already borrows is refused fail-closed at preparation
-  (`repository::verify_alternates`) — "workspace must own a real
-  clone and private Git objects; its object alternate is not authorized for
-  this session (a clone that already borrows needs its
+  A seat prepared without a bind can recover a clone that borrows its own
+  canonical mirror (#17459). Under the account lease, the worker stages
+  objects from all refs advertised through the verified origin route. The
+  worker checks local refs, every saved stash, and each worktree's HEAD, index,
+  and pending Git operation state, root-level refs (a standalone `ORIG_HEAD`
+  included) and reflog entries (#17513, the `protect-reflogs` ruling). It
+  refuses on a Git metadata entry it cannot read, and keeps borrowing if a
+  registered worktree is offline or its operation cannot be verified. For
+  each origin tracking ref the recovery transaction moves or prunes, the
+  proof uses the new tip if present and the transaction discards that ref's
+  obsolete reflog. Other reflogs, including logs for unchanged origin
+  tracking refs and other remotes, must remain readable. Recovery keeps the
+  alternate if a symbolic root ref points to a tracking ref the transaction
+  would move or prune. The worker stages tracking ref changes under
+  Git-compatible locks and installs the proven objects before
+  publishing the refs. It removes the alternate last. If a required object is
+  unavailable, the clone keeps borrowing and preparation refuses. Restore the bind if the
+  host mirror still has the missing objects, or inspect the local work before
+  removing references or replacing the clone. Any other alternate — another repository's
+  mirror, a second entry, an arbitrary path — is refused fail-closed at
+  preparation (`repository::verify_alternates`) — "workspace must own a
+  real clone and private Git objects; its object alternate is not
+  authorized for this session (a clone that already borrows needs its
   mirror bind back: restore the mirror, or re-enable
-  accounts.session.objectMirrors)" — and the supported remedies are
-  restoring the mirror / re-enabling the flag, or discarding that seat's
-  clone and re-cloning; no supported path un-borrows a live clone.
+  accounts.session.objectMirrors)".
 - **Migration, in place and retryable.** At preparation, a fresh clone
   borrows from creation and an existing clone migrates in place
   (`repository::borrow_published`): the alternate is verified and written,

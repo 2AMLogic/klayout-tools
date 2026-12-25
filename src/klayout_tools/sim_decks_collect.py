@@ -12,7 +12,11 @@ the worker's own report with ``environment.remote`` filled in, a recovered
 report when the job failed but left a usable one (:func:`recover_failed`),
 or a synthesized one naming the failure on every unit -- over which a job
 killed at its ceiling keeps the decks whose completion record verifies
-(:mod:`sim_decks_recovery`, issue #9412).
+(:mod:`sim_decks_recovery`, issue #9412), and which carries, flagged
+partial, whatever streams a unit still running had printed when the runner
+died (issue #10199). A job the client gave up on while ``interrupted`` gets
+the same partial streams from one best-effort download
+(:func:`unpolled_report`).
 :func:`read_deck_report` refuses a collected ``report.json`` that is not a
 deck-list report. Unit trees are installed through
 :func:`sim_decks._install_unit_trees`, and the pool and request-feature
@@ -34,7 +38,9 @@ collector re-attaches it (:func:`grading_request`) for the two reads that
 need it: ``_read_job_identity`` -- which marks the comparison ``required``
 and downgrades an image-only stamp (issue #7981) -- and :func:`grade`.
 :func:`attach_shard_stamps` keeps every slice's stamp on a split report,
-and the ``capacity_wait`` of each slice this client launched (issue #9944).
+under ``remote`` on each shard the slice's own ``environment.remote``
+block (issue #10200), and the ``capacity_wait`` of each slice whose launch
+is known to the reporting client or recorded in the map (issue #9944).
 
 **Launch configuration (issue #9908).** The worker's deck report records
 the thread pin and the init klt generated for it
@@ -65,6 +71,9 @@ from . import (
     sim_decks_resume,
 )
 from .sim_batch_capacity import CapacityWaitObserved
+from .sim_batch_contract import BATCH_JOB_CANCELLED_CODE
+from .sim_batch_launch_fields import annotate as _annotate_capacity
+from .sim_decks_batch import ClientTimestamps
 from .sim_errors import request_options
 
 #: What a report without a collected worker capture grades as: no observed
@@ -164,7 +173,16 @@ def attach_shard_stamps(
     worker's launch configuration, ``threads_per_worker`` and
     ``ngspice_init`` (issue #9908), is copied the same way and is ``None``
     without a collected report: one shard may pin where another did not, so
-    the merged report has no single value and keeps each shard's own."""
+    the merged report has no single value and keeps each shard's own. The
+    capacity each shard's job was selected for (issue #10198) -- the
+    persisted one under ``--attach`` -- is copied the same way, ``None``
+    for a shard whose job left no environment.
+    Under ``remote`` each shard keeps its whole ``environment.remote``
+    block, as the client that collected the job assembled it (issue #10200):
+    instance type, elapsed seconds, runner identity, ``worker_environment``
+    and the launch facts the map recorded -- each of the last two ``None``
+    when unknown or nothing was collected. The merge keeps one ``remote``
+    for the run and would otherwise drop every slice's own."""
     for shard, report in zip(shards, reports, strict=True):
         remote = (report.get("environment") or {}).get("remote") or {}
         worker = remote.get("worker_environment") or {}
@@ -172,11 +190,47 @@ def attach_shard_stamps(
         shard["pdk_stamp_comparison"] = worker.get("pdk_stamp_comparison")
         shard["threads_per_worker"] = worker.get("threads_per_worker")
         shard["ngspice_init"] = worker.get("ngspice_init")
+        shard["capacity"] = remote.get("capacity")
         if "capacity_wait" in remote:
             shard["capacity_wait"] = remote["capacity_wait"]
         recovery = remote.get(sim_decks_recovery.UNIT_RECOVERY_KEY)
         if recovery:
             shard[sim_decks_recovery.UNIT_RECOVERY_KEY] = recovery
+        # Always there, ``None`` when unknown: ``job_ceiling`` when the submit
+        # recorded no assessment for the shard, ``worker_environment`` when
+        # the job's outputs were not collected.
+        shard["remote"] = {
+            **remote,
+            "job_ceiling": remote.get("job_ceiling"),
+            "worker_environment": remote.get("worker_environment"),
+        }
+
+
+def _failure_message(
+    base_message: str,
+    runner_error: dict[str, Any] | None,
+    note: str | None,
+    not_installed: str | None,
+) -> str:
+    """The diagnostic of a failed job's unrun units: the job's failure, with
+    what its own ``klt`` reported -- else why its output could not be read
+    (``note``) -- and any stream recovery could not install
+    (``not_installed``)."""
+    message = base_message
+    if runner_error is not None:
+        message += f": the job's klt reported: {runner_error['message']}"
+        if "missing required field: netlist" in str(runner_error["message"]):
+            message += (
+                " -- a deck-list request read as a corner request: the fleet "
+                "runner's klt predates decks[] support (rebuild the runner image)"
+            )
+    elif note:
+        message += (
+            f" [output recovery: {note} -- see harness.log under the job's S3 prefix]"
+        )
+    if not_installed:
+        message += f" [output recovery: {not_installed}]"
+    return message
 
 
 def recover_failed(
@@ -195,10 +249,11 @@ def recover_failed(
     before installation. Without a usable report, clear stale unit trees and
     report the job failure with any recovered runner diagnostic -- a job
     killed at its ceiling keeps first the units whose completion record
-    verifies (issue #9412), graded the same way. ``capacity_wait`` is what
-    the submitting launch waited through; ``None`` omits the key. The
-    worker's launch configuration (issue #9908) is read from the deck
-    report it left, and stays unknown when there is none."""
+    verifies (issue #9412), graded the same way, and every other unit keeps
+    whatever streams the upload holds of it, flagged partial (issue #10199).
+    ``capacity_wait`` is what the submitting launch waited through; ``None``
+    omits the key. The worker's launch configuration (issue #9908) is read
+    from the deck report it left, and stays unknown when there is none."""
     units = worker_request[sim_decks.DECKS_FIELD]
     state = str(status.get("state") or "")
     code = "batch_job_timeout" if state == "timeout" else "batch_job_failed"
@@ -209,6 +264,8 @@ def recover_failed(
     runner_error: dict[str, Any] | None = None
     note: str | None = None
     recovered: dict[int, dict[str, Any]] = {}
+    partial: dict[int, list[str]] = {}
+    not_installed: str | None = None
     environment: dict[str, Any] = {
         **sim_batch.batch_environment(config, job_id, status),
         **sim_batch._read_job_identity(None),
@@ -249,25 +306,16 @@ def recover_failed(
                 return grade(report, worker_request)
             if runner_error is None:
                 runner_error, note = sim_batch.read_stderr_envelope(collected)
-            recovered = sim_decks_recovery.recover_failed_job_units(
-                units, state=state, collected=collected, outdir=outdir
+            recovered, partial, not_installed = (
+                sim_decks_recovery.recover_failed_job_units(
+                    units, state=state, collected=collected, outdir=outdir
+                )
             )
     except (sim_batch.BatchError, OSError) as exc:
         note = str(exc)
-        recovered = {}
+        recovered, partial = {}, {}
         sim_decks._install_unit_trees(units, outdir=outdir, source_root=None)
-    message = base_message
-    if runner_error is not None:
-        message += f": the job's klt reported: {runner_error['message']}"
-        if "missing required field: netlist" in str(runner_error["message"]):
-            message += (
-                " -- a deck-list request read as a corner request: the fleet "
-                "runner's klt predates decks[] support (rebuild the runner image)"
-            )
-    elif note:
-        message += (
-            f" [output recovery: {note} -- see harness.log under the job's S3 prefix]"
-        )
+    message = _failure_message(base_message, runner_error, note, not_installed)
     report = sim_decks_recovery.recovered_report(
         worker_request,
         recovered,
@@ -276,10 +324,77 @@ def recover_failed(
         message=message,
         environment=environment,
         runner_code=(runner_error or {}).get("code"),
+        partial=partial,
     )
     # A recovered report is a collected one, so the client's PDK policy grades
     # it like any other (issue #9399); the all-units fallback stays as it was.
     return grade(report, worker_request) if recovered else report
+
+
+def unpolled_report(
+    config: sim_batch.BatchConfig,
+    job_id: str,
+    exc: sim_batch.BatchPollTimeout,
+    worker_request: dict[str, Any],
+    *,
+    outdir: str,
+    capacity_wait: CapacityWaitObserved | None,
+    read_report: Callable[[str], dict[str, Any]] = read_deck_report,
+) -> dict[str, Any]:
+    """The report of a job the client stopped polling (``exc``). A plain
+    poll-budget overrun on a job that is still running collects nothing,
+    exactly as before. A job that stayed ``interrupted`` past its grace
+    (:class:`~klayout_tools.sim_batch.BatchJobInterrupted`, a Spot reclaim)
+    gets one best-effort download of whatever the harness uploaded: every
+    unit directory is cleared, the streams each declared unit left are
+    installed and flagged partial on that unit, with the job's failure --
+    which names the streams, and whatever could not be recovered -- still its
+    only verdict (issue #10199). A deck report in that download goes to
+    ``read_report`` first, so attach's ID check precedes any change to
+    ``outdir``. No completion record is consulted, so a unit that finished is
+    not reported as finished: the fleet may re-launch the job, and this is a
+    snapshot of evidence, not a result."""
+    units = worker_request[sim_decks.DECKS_FIELD]
+    reclaimed = exc if isinstance(exc, sim_batch.BatchJobInterrupted) else None
+    code = "batch_job_interrupted" if reclaimed else "batch_poll_timeout"
+    partial: dict[int, list[str]] = {}
+    note: str | None = None
+    if reclaimed:
+        partial, note = sim_decks_recovery.recover_interrupted_streams(
+            units,
+            config=config,
+            job_id=job_id,
+            outdir=outdir,
+            read_report=read_report,
+        )
+    else:
+        sim_decks._install_unit_trees(units, outdir=outdir, source_root=None)
+    report = sim_decks._synthesized_deck_report(
+        worker_request,
+        code=code,
+        message=str(exc) + (f" [output recovery: {note}]" if note else ""),
+        outdir=outdir,
+        environment={
+            **sim_batch._batch_job_environment(config, job_id),
+            "region": config.region,
+            "state": exc.last_state,
+            **(
+                {"interrupted_s": round(reclaimed.interrupted_s, 1)}
+                if reclaimed
+                else {}
+            ),
+            **sim_batch.capacity_wait_field(config, capacity_wait),
+        },
+    )
+    if partial:
+        sim_decks_recovery.note_recovery(
+            report,
+            {},
+            partial,
+            code=code,
+            base_message=f"batch job {job_id} stayed 'interrupted'",
+        )
+    return report
 
 
 def collect(
@@ -288,6 +403,7 @@ def collect(
     worker_request: dict[str, Any],
     *,
     outdir: str,
+    timestamps: ClientTimestamps | None = None,
     prelaunch: dict[str, Any] | None = None,
     read_report: Callable[[str], dict[str, Any]] = read_deck_report,
     policy: dict[str, Any] | None = None,
@@ -295,9 +411,12 @@ def collect(
     shard_map: str | None = None,
 ) -> dict[str, Any]:
     """Poll and collect a deck job. Transport errors raise ``BatchError``.
-    Failed or timed-out jobs return a recovered or synthesized report.
-    Submits pass a pre-launch feature diagnostic. Single-job attaches
-    supply a reader that checks deck IDs before installing artifacts.
+    Failed or timed-out jobs return a recovered or synthesized report; one
+    the client stopped polling returns the unrun report every unit of
+    the job's state -- with the partial streams of a Spot-reclaimed one
+    (:func:`unpolled_report`). Submits pass a pre-launch feature diagnostic.
+    Single-job attaches supply a reader that checks deck IDs before
+    installing artifacts.
 
     ``policy`` is the submitter's request: its ``options.require_pdk_match``
     (with ``models.pdk_expect``) grades every collected report (issue #9399)
@@ -309,37 +428,33 @@ def collect(
     the job ended; ``None`` (a job this client only collected) omits the
     key, as it does for a corner job. The worker's launch configuration
     (issue #9908) reaches ``environment.remote.worker_environment`` from the
-    collected report."""
+    collected report. A job selected for on-demand capacity that its status
+    observed on Spot is reported once collected (issue #10282). For a split
+    run, the merge compares the capacity of each slice."""
     units = worker_request[sim_decks.DECKS_FIELD]
+    timestamps = timestamps or ClientTimestamps()
     # The policy rides beside the staged layout, never inside the upload.
     grading = grading_request(worker_request, policy)
     try:
         status = sim_batch.poll_status(config, job_id)
     except sim_batch.BatchPollTimeout as exc:
-        sim_decks._install_unit_trees(units, outdir=outdir, source_root=None)
-        report = sim_decks._synthesized_deck_report(
+        report = unpolled_report(
+            config,
+            job_id,
+            exc,
             worker_request,
-            code=(
-                "batch_job_interrupted"
-                if isinstance(exc, sim_batch.BatchJobInterrupted)
-                else "batch_poll_timeout"
-            ),
-            message=str(exc),
             outdir=outdir,
-            environment={
-                **sim_batch._batch_job_environment(config, job_id),
-                "region": config.region,
-                "state": exc.last_state,
-                **(
-                    {"interrupted_s": round(exc.interrupted_s, 1)}
-                    if isinstance(exc, sim_batch.BatchJobInterrupted)
-                    else {}
-                ),
-                **sim_batch.capacity_wait_field(config, capacity_wait),
-            },
+            capacity_wait=capacity_wait,
+            read_report=read_report,
         )
+        timestamps.add_to(report)
         sim_decks_pool.hoist_batch_diagnostics(report, prelaunch)
         return report
+    except sim_batch.BatchError as exc:
+        if exc.code == BATCH_JOB_CANCELLED_CODE:
+            timestamps.observe_terminal()
+        raise
+    timestamps.observe_terminal()
     if status.get("state") != "done" and (
         sim_batch.status_exit_code(status)
         not in sim_batch._BATCH_SIM_SUCCESS_EXIT_CODES
@@ -359,6 +474,7 @@ def collect(
                 job_id, status.get("state"), shard_map or job_id
             ):
                 sim_batch.collect_outputs(config, job_id, collected)
+            timestamps.client_collected_at = sim_batch._utc_now()
             report = read_report(collected)
             environment = {
                 **sim_batch.batch_environment(config, job_id, status),
@@ -373,7 +489,10 @@ def collect(
         report["backend"] = "batch"
         report.setdefault("environment", {})["remote"] = environment
         grade(report, grading)
+    timestamps.add_to(report)
     report["outdir"] = os.path.abspath(outdir)
     sim_decks_pool.annotate_pool(report, worker_request)
     sim_decks_pool.hoist_batch_diagnostics(report, prelaunch)
+    if shard_map is None:
+        _annotate_capacity(report)
     return report

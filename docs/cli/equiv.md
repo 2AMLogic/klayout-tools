@@ -131,6 +131,37 @@ numeric cell-count or depth ceiling is claimed — the boundary is
 design-dependent, so pick a native build for large queries rather than
 reasoning from a threshold.
 
+**Sandboxed builds do not follow symbolic links (issue #10195).** A
+WASI-sandboxed `yosys` resolves paths inside its preopened directory tree
+and does not follow a symbolic link whose target is an absolute path, so an
+input reached through such a link fails as
+`ERROR: File '<path>' not found or is a directory` even though the file is
+readable on the host — request validation read it one step earlier — and
+the same request passes under a native build. `klt equiv` therefore hands
+the engine the **liberty** inputs (`liberty`, `liberty_fallback` and every
+`blackbox_liberty` entry) with every symbolic link resolved
+(`os.path.realpath`) where the target can be represented in a Yosys script.
+Resolved paths containing spaces are quoted for Yosys. If a link's resolved
+path contains a double quote, a line break, wildcard characters (`*`, `?`,
+`[`, `]`) or a backslash, `klt equiv` keeps the supplied link path. Yosys
+expands filename patterns and escapes even within quotes, which could select
+a different library. The script also uses the supplied link path when the
+resolved name cannot be encoded as UTF-8. Native Yosys can still follow the
+link. If a sandboxed build cannot read it, `klt equiv` appends the hint below.
+Yosys ignores liberty `include_file(...)`, so the link and its resolved path
+read the same file. The report's `gold` / `gate` path
+fields are unchanged and still echo the path as given. **Verilog** inputs
+(`sources`, `blackbox_verilog`) are *not* resolved: a source's
+`` `include `` lookup follows the file it is named by, so handing the
+engine a link's target would break an `` `include `` that sits beside the
+link. A linked Verilog input therefore still fails under a sandboxed build,
+and that error appends a hint naming the path. To make it work, replace the
+link with a copy of the file, or point `request.yosys_binary` /
+`$KLT_YOSYS_BINARY` at a native build. A link with a *relative* target is
+followed only while its target stays inside the same top-level directory.
+If the sandbox mounts its own private `/tmp` directory, place any copy
+outside `/tmp` so the engine can read it.
+
 ### `"yosys"` (default) — combinational
 
 Orchestrates Yosys's own built-in equivalence-checking primitives directly
@@ -451,13 +482,14 @@ Nothing is fabricated and nothing silently substitutes for it:
 | Field | Type | Description |
 | --- | --- | --- |
 | `gold` / `gate` | object | The two sides to compare. Required. |
-| `gold.sources` / `gate.sources` | array\<string\> | RTL/gate-level Verilog source file paths (`read_verilog` inputs), resolved relative to the request's own directory. `~` and `$VAR` are expanded. An unset `$VAR` is exit 1 naming the variable. Required, non-empty. `.sv`/`.svh` sources (case-insensitive) are read with `read_verilog -sv`; other extensions use plain `read_verilog`. SystemVerilog coverage is that of Yosys's `-sv` front end (issue #3797). |
+| `gold.sources` / `gate.sources` | array\<string\> | RTL/gate-level Verilog source file paths (`read_verilog` inputs), resolved relative to the request's own directory. `~` and `$VAR` are expanded. An unset `$VAR` is exit 1 naming the variable. Required, non-empty. `.sv`/`.svh` sources (case-insensitive) are read with `read_verilog -sv`; other extensions use plain `read_verilog`. SystemVerilog coverage is that of Yosys's `-sv` front end (issue #3797). Unlike the liberty fields, a symbolic link in a source path is **not** resolved: the engine is given the link as named, so an `` `include `` beside it is still found (issue #10195, see "Engine" above). |
 | `gold.top` / `gate.top` | string | That side's top module name. The two sides may legally use the *same* top module name (e.g. both `"top"`) — each is elaborated in its own namespace before comparison. Required. |
-| `gold.liberty` / `gate.liberty` | string \| omitted | A standard-cell liberty file, read via `read_liberty -ignore_miss_func` (no `-lib`, so each cell's liberty `function` string becomes real logic, not a blackbox) before that side's `sources`. **Required for a post-synthesis gate-level netlist** (e.g. `klt synthesize`'s own `netlist_path` output) — without it, the netlist's standard-cell instances have no logic definition and elaboration fails outright. Omit for self-contained RTL. Resolved like `sources` (relative to the request; `~` and `$VAR` are expanded). |
+| `gold.liberty` / `gate.liberty` | string \| omitted | A standard-cell liberty file, read via `read_liberty -ignore_miss_func` (no `-lib`, so each cell's liberty `function` string becomes real logic, not a blackbox) before that side's `sources`. **Required for a post-synthesis gate-level netlist** (e.g. `klt synthesize`'s own `netlist_path` output) — without it, the netlist's standard-cell instances have no logic definition and elaboration fails outright. Omit for self-contained RTL. Resolved like `sources` (relative to the request; `~` and `$VAR` are expanded), then symbolic links in the path are resolved where the target can be represented safely in a Yosys script — likewise `liberty_fallback` and `blackbox_liberty` (issue #10195, see "Engine" above). |
 | `gold.liberty_fallback` / `gate.liberty_fallback` | string \| omitted | Issue #9652. A standard-cell liberty read **after** that side's `sources` (and before `hierarchy`) as `read_liberty -ignore_miss_func -ignore_redef`: each cell's `function` becomes real logic exactly as for `liberty`, but only for a module the `sources` leave undefined — a cell the RTL defines itself (a legacy stub) keeps the RTL's definition. This is what lets RTL instantiate a library cell by name with no stub. A separate field from `liberty` because `liberty` is read *first*, where a stub for the same cell fails as `Re-definition of module`. `klt synthesize --verify-equivalence` sets it on the gold side only when the RTL names a cell of the request's `pdk.cell_library`. Resolved like `sources`. |
 | `gold.blackbox_verilog` / `gate.blackbox_verilog` | array\<string\> \| omitted | Issue #9652. Opaque module declarations — e.g. a hard macro's `(* blackbox *)` stub — each read after that side's `sources` as `read_verilog -lib`, so an instance of the module elaborates. Give the **same** declarations on both sides when both instantiate the module (the proof cannot reason through it: see "Opaque instances" below). Non-empty when given; resolved like `sources`. |
 | `gold.blackbox_liberty` / `gate.blackbox_liberty` | array\<string\> \| omitted | Issue #9652. Like `blackbox_verilog`, for a liberty file whose cells are opaque (a macro's own timing liberty), each read as `read_liberty -lib`. |
 | `gold.defines` / `gate.defines` | object \| omitted | Verilog preprocessor defines for that side, `name -> string \| null` (issue #4196): each is passed as `read_verilog -D NAME[=VALUE]` (`null` = bare `-D NAME`), in sorted-name order. Keys must be Verilog identifiers; values may use only letters, digits and `_ . , : / + - = @ %`. `klt synthesize --verify-equivalence` sets it on the gold side so the RTL is preprocessed as it was synthesised. |
+| `pdk` | object \| omitted \| `null` | Issue #10194. `{"cell_library": "<library>", "corner": "<corner>"}` — the Liberty of an installed PDK, resolved exactly as `klt synthesize` resolves its own `pdk` block, used as the `liberty` of **either side that omits its own**. No other key is accepted; `null` is the same as omitted. See "Resolving a side's liberty from the PDK" below. |
 | `port_map` | object\<string,string\> \| null | The **I/O mapping** between the two sides, `{"<gate_port_name>": "<gold_port_name>"}` — only needed when a port was renamed between the two representations (e.g. by a synthesis or netlist-rewriting step that does not preserve top-level port names). Ports not listed are assumed identically named on both sides. Omit (or `null`) when both sides already share the same port names — the common case. |
 | `engine` | string | `"yosys"` (default, combinational) or `"yosys-sequential"` (register-correspondence sequential, #1313). |
 | `sim_backend` | string | Which simulator replays a counterexample: `"iverilog"` (default, canonical), `"verilator"` (compiled fast path), or `"both"` (run both, require agreement). Overridden by `--sim-backend` when given. See "Replay backend" above. |
@@ -465,6 +497,57 @@ Nothing is fabricated and nothing silently substitutes for it:
 | `induction_depth` | integer | **`"yosys-sequential"` only.** `equiv_induct -seq`/stage-2 `sat -seq` depth (default `4`, matching `equiv_induct`'s own Yosys-internal default). Must be a positive integer. Ignored (no effect) for the `"yosys"` engine. |
 | `fsm_encoding` | string \| omitted | #10176. Path to an FSM **encoding map** — Yosys's `.fsm`/`.map` text that `synth -encfile` writes and `klt synthesize` reports as `fsm_encoding_path` — naming the recoding of every state machine synthesis detected. **`"yosys-sequential"` only:** `equiv_make` decodes the gate's re-encoded state registers back onto the gold's code through it (see "FSM encoding map" above); ignored (no effect) for the `"yosys"` engine. Resolved like `sources` (relative to the request; `~` and `$VAR` are expanded). Validated when read: a malformed line, a pattern of the wrong width or a file naming no state machine is exit `1` naming the line. Its contents are covered by `provenance.input.aux_content_hash`, the stage fingerprint and `--check`. |
 | `yosys_binary` / `iverilog_binary` / `vvp_binary` | string \| omitted | Issue #2423. Explicit binary name or path for the corresponding tool, overriding `$KLT_YOSYS_BINARY`/`$KLT_IVERILOG_BINARY`/`$KLT_VVP_BINARY` and the bare name on `$PATH`. A path containing a separator resolves relative to the request file's own directory. See "Engine" above. |
+
+### Resolving a side's liberty from the PDK
+
+A post-synthesis or post-place-and-route netlist instantiates standard
+cells, so both sides need the library's Liberty to elaborate at all. Naming
+it by path works (`gold.liberty`/`gate.liberty` above), but a request
+committed to a repository then carries one host's install layout. The
+top-level `pdk` selector names it the way `klt synthesize` and `klt sta`
+do, and the same request runs wherever that PDK is installed:
+
+```json
+{
+  "gold": { "sources": ["top.v"], "top": "top" },
+  "gate": { "sources": [".klt/synthesize/top-v1/top_synth.v"], "top": "top" },
+  "pdk": { "cell_library": "sky130_fd_sc_hd", "corner": "tt_025C_1v80" }
+}
+```
+
+- **Resolution** is the shared installed-PDK lookup
+  (`klt pdk cells`'s library list, the same one `klt synthesize` uses):
+  `<PDK_ROOT>/<variant>/libs.ref/<cell_library>/lib/<cell_library>__<corner>.lib`,
+  with the same install search order (`klt equiv` has no `--pdk-root`
+  flag; set `$PDK_ROOT`/`$PDK`), the single-underscore IHP fallback, and a
+  `klt-pdk.json` `liberty` mapping when the variant declares one.
+- **Default corner.** `corner` is optional: omitted, the library's nominal
+  corner is used — the typical/room-temperature view the PDK reports, the
+  same default `klt synthesize` takes when its own `pdk.corner` is absent.
+- **Which sides.** The selected file is the `liberty` of each side that
+  omits its own. A side's explicit `liberty` takes precedence and keeps its
+  existing semantics (absolute, or relative to the request), so one side
+  may name a file while the other takes the PDK's.
+- **Errors.** An unusable selector is a request error (exit `1`) raised
+  before Yosys is launched, naming the field or the selection that failed:
+  a `pdk` that is not an object, a missing `cell_library`, a non-string
+  `corner`, an unknown key, or a library/corner no installed PDK ships
+  (`request.pdk: liberty not found for deck: ...`, with the available
+  corners listed). It is validated even when both sides name their own
+  `liberty` and nothing takes the selection — never a silent no-op.
+- **Provenance.** When the selection supplies a side, the report's
+  `gold.liberty`/`gate.liberty` echo is the resolved absolute path, the
+  file is pinned in `provenance.input.aux_content_hash` like an explicit
+  one, and `provenance.pdk` is the resolved install while
+  `provenance.deck` names the selected view
+  (`"<cell_library>__<corner>"`, its content hash, `released: false` — a
+  vendor Liberty is not a deck `klt` ships). A request whose sides both
+  name an explicit `liberty` records neither, as a request with no
+  selector always has.
+- **`--check`, `--rerun` and `--resume`** resolve the selector the same
+  way, so a committed report drifts when the selected file's bytes change
+  (cheap mode, on `aux_content_hash`) and a sequential stage record is
+  discarded when they do.
 
 **State/register mapping.** The `"yosys"` engine's `port_map` only ever
 covers I/O renaming (state mapping is out of scope — either side containing
@@ -539,7 +622,7 @@ I/O renaming for this engine too, applied before `equiv_make` runs.
 | `yosys_binary` | string | Issue #2423. The absolute path of the `yosys` executable that produced this verdict, as resolved from `request.yosys_binary` / `$KLT_YOSYS_BINARY` / `yosys` on `$PATH` — see "Engine" above. Always present (both engines always invoke Yosys). A host-local path, so it is excluded from `klt equiv --check --rerun`'s drift diff — see "`--check` / `--rerun`" below. |
 | `sim_backend` | string | Echo of the effective counterexample-replay backend (`"iverilog"`, `"verilator"`, or `"both"`) — the request field, or `--sim-backend`, or the `"iverilog"` default. Always present; which backend actually produced a replay is never left implicit. See "Replay backend" above. |
 | `status` | string | `"equivalent"`, `"counterexample"` (proven non-equivalent **and** independently reproduced by simulation), or `"inconclusive"` (solver/process timeout, a solver-reported counterexample that simulation did *not* reproduce, or — under `sim_backend: "both"` — a disagreement between the two replay backends; **never** `"equivalent"`). See "Timeout and the inconclusive verdict" below, "Backend agreement policy" above, and "Counterexample shape" for the simulation-confirmation downgrade. |
-| `gold` / `gate` | object | Echo of the resolved request side: `{top, sources, liberty, parameters, defines}` (absolute paths; `liberty` is `null` when not given, `parameters` and `defines` are `{}` when not given), plus `liberty_fallback` / `blackbox_verilog` / `blackbox_liberty` (issue #9652) **only when the request gave them** — a request that does not use them echoes exactly as before. Cheap-mode `--check` compares the echoed `parameters`/`defines` against the request — see "`--check` / `--rerun`" below. |
+| `gold` / `gate` | object | Echo of the resolved request side: `{top, sources, liberty, parameters, defines}` (absolute paths; `liberty` is `null` when not given, `parameters` and `defines` are `{}` when not given), plus `liberty_fallback` / `blackbox_verilog` / `blackbox_liberty` (issue #9652) **only when the request gave them** — a request that does not use them echoes exactly as before. A side whose `liberty` came from the request's `pdk` selector (issue #10194) echoes that resolved absolute path, indistinguishable from an explicit one. Cheap-mode `--check` compares the echoed `parameters`/`defines` against the request — see "`--check` / `--rerun`" below. |
 | `port_map` | object \| null | Echo of the request field. |
 | `fsm_encoding` | string | **Present only when the request gave `fsm_encoding`** (#10176): the resolved absolute path of the FSM encoding map the proof decoded (see "FSM encoding map" above). A request without one echoes exactly as before. |
 | `timeout_s` | number | The effective timeout used (request field, or `--timeout-s`, or the `60` default). |
@@ -548,7 +631,7 @@ I/O renaming for this engine too, applied before `equiv_make` runs.
 | `counterexample` | object \| null | Present when `status == "counterexample"`, and also (issue #1349) when a solver-reported counterexample was downgraded to `status: "inconclusive"` because `counterexample.confirmed_by_simulation` came back `false` — the object itself is unchanged either way, it is only the top-level `status` that reflects whether the divergence was actually demonstrated. `null` for every other `"inconclusive"` cause (timeout, unproven-by-induction) and for `"equivalent"`. See "Counterexample shape" below. |
 | `diagnostics` | array\<object\> | `{severity, code, message}` entries — a timeout's own explanation, a degraded (but non-fatal) counterexample-confirmation outcome (e.g. `iverilog` unavailable), or a replay-backend cross-check outcome (`sim_backend_disagreement`, severity `error`; `sim_backend_cross_check_unavailable`, `warning`; `sim_backend_output_difference`, `info`). an opaque-instance stop (`opaque_cell_unprovable`, severity `error`, issue #9652 — see "Opaque instances" below). Empty on a clean `"equivalent"`/`"counterexample"` run. |
 | `artifacts` | object | `{script_path, netlist_path, log_path}` — the generated `.ys` script, the flattened combined `gold`/`gate` Verilog netlist, and the raw Yosys log, all absolute paths under `.klt/equiv/` next to the request file. `netlist_path`/`log_path` are `null` when the run timed out before they were written. Never deleted — kept as debuggable artifacts, the same convention `klt synthesize`'s `.klt/synthesize/` uses. |
-| `provenance` | object | The shared envelope block (`docs/json-contract.md`). `pdk`/`deck` are always `null` (no PDK/deck resolution — a liberty file, when given, is a plain input file, not a "deck"); `input` is the content hash of every `sources` file across both sides (a combined, order-independent hash when more than one file is given), with `input.role: "source"` (issue #2027 — these are HDL sources, not a layout stream or a netlist). **Present only when a side declares a `liberty`, `liberty_fallback`, `blackbox_verilog` or `blackbox_liberty`, or the request gives `fsm_encoding` (#10176):** `input.aux_content_hash` (issue #9665) pins those files the same way — one file is its own content hash, several (gold's and gate's, every `blackbox_*` entry, and the map) a combined, order-independent one — because `content_hash` does not see them, and a verdict depends on them as much as on the sources: a liberty's `function` strings become real logic, a blackbox file decides which modules are opaque, and the encoding map decides which gate state is which RTL state. `content_hash` itself is unchanged by any of them. Additive; no `schema_version` bump. |
+| `provenance` | object | The shared envelope block (`docs/json-contract.md`). `pdk`/`deck` are `null` for an explicit-only request — a liberty file named by path is a plain input file, not a "deck". **When the request's `pdk` selector supplies a side (issue #10194)** they are filled as `klt synthesize` fills them: `pdk` is the resolved install (`{name, source, version}` and whatever else `find_pdk` reports) and `deck` is the selected view — `name` `"<cell_library>__<corner>"` with the *resolved* corner, its `content_hash`, and `released: false` (a vendor Liberty is not a deck `klt` ships). A selector both sides override with their own `liberty` records neither. `input` is the content hash of every `sources` file across both sides (a combined, order-independent hash when more than one file is given), with `input.role: "source"` (issue #2027 — these are HDL sources, not a layout stream or a netlist). **Present only when a side declares a `liberty` (its own or the selector's), `liberty_fallback`, `blackbox_verilog` or `blackbox_liberty`, or the request gives `fsm_encoding` (#10176):** `input.aux_content_hash` (issue #9665) pins those files the same way — one file is its own content hash, several (gold's and gate's, every `blackbox_*` entry, and the map) a combined, order-independent one — because `content_hash` does not see them, and a verdict depends on them as much as on the sources: a liberty's `function` strings become real logic, a blackbox file decides which modules are opaque, and the encoding map decides which gate state is which RTL state. `content_hash` itself is unchanged by any of them. Additive; no `schema_version` bump. |
 
 ### Counterexample shape
 
@@ -753,12 +836,15 @@ host, retrieving the envelope, and the checkpoint-push convention — is in
   - `fingerprint` — SHA-256 over everything that determines what the
     stages compute: the gold/gate source **content hashes** (path-independent,
     so a moved checkout — or an artifact set pulled back from a remote
-    host — is still resumable), tops, liberty, `port_map`, `engine`,
-    `induction_depth`, `sim_backend`, `timeout_s`, and — when the request
-    gives one (issue #10176) — the **content hash of the `fsm_encoding`
-    map**: the map decides the correspondence, so a record committed
-    against another map (even the same bytes plus a comment) is discarded
-    and stage 1 re-runs.
+    host — is still resumable), tops, liberty (each side's effective file,
+    whichever way the request named it — issue #10194), each side's
+    `parameters` and `defines` when the request sets them (issues #3466
+    and #10879: they change what elaborates, as the sources do), `port_map`,
+    `engine`, `induction_depth`, `sim_backend`, `timeout_s`, and — when the
+    request gives one (issue #10176) — the **content hash of the
+    `fsm_encoding` map**: the map decides the correspondence, so a record
+    committed against another map (even the same bytes plus a comment) is
+    discarded and stage 1 re-runs.
   - `classification` — `"all_proven"` or `"unproven_cells"`.
   - `blacklist` / `refinements` — the cut-point refinement loop's exact
     outcome (issue #1353), so a resumed run reconstructs the
@@ -872,12 +958,15 @@ reproduce *from this request*".
   round-trip).
   - **A side's other input files are checked the same way** (issue
     #9665): its `liberty`, its `liberty_fallback` and its
-    `blackbox_verilog` / `blackbox_liberty` entries, and the request's
-    `fsm_encoding` map (#10176). A gate-level verdict is a function of a
-    liberty's `function` strings (a fallback is read as logic too), of
-    which modules a blackbox file makes opaque, and of which gate state an
-    encoding map calls which RTL state, and `content_hash` covers none of
-    them, so the report also records
+    `blackbox_verilog` / `blackbox_liberty` entries, the request's
+    `fsm_encoding` map (#10176) — and including the
+    `liberty` a top-level `pdk` selector resolved, which cheap mode
+    resolves by the same lookup the run used (issue #10194), so a
+    changed or replaced selected file drifts too. A gate-level verdict
+    is a function of a liberty's `function` strings (a fallback is read as
+    logic too), of which modules a blackbox file makes opaque, and of
+    which gate state an encoding map calls which RTL state, and
+    `content_hash` covers none of them, so the report also records
     `provenance.input.aux_content_hash` and `--check` compares it, as one
     more `checks[]` entry after those four: an edited file reports `status: "drifted"` naming that field in
     `checks[]`, while `content_hash` still matches. Before #9665 that
@@ -913,7 +1002,9 @@ reproduce *from this request*".
   `provenance.input.aux_content_hash`, so for a request that declares a
   liberty, fallback or blackbox file a full-mode re-run names that field
   in `drift[]` once — the fresh report grew it. Regenerate the report to
-  clear it.
+  clear it. Likewise (issue #10194) a report written before the `pdk`
+  selector existed, for a request that carries one, names
+  `provenance.pdk` and `provenance.deck` in `drift[]` once.
 - **Exit codes in verification mode** reuse the run mode's numeric
   vocabulary, the same deliberate reuse `klt drc --check` and
   `klt synthesize --check` make (issue #2224): `0` = `status: "match"`,
@@ -1000,7 +1091,7 @@ verdict stays `"inconclusive"`.
 | Code | Meaning |
 | ---- | ------- |
 | `0` | Proven equivalent (`status: "equivalent"`). |
-| `1` | Failed to run at all — bad request, unresolvable/unreadable RTL or liberty source, unsupported engine, a sequential design given to the `"yosys"` engine (out of its combinational-only scope), a Yosys elaboration/miter-construction error, or a missing `yosys` binary. |
+| `1` | Failed to run at all — bad request (including an unusable `pdk` selector, issue #10194), unresolvable/unreadable RTL or liberty source, unsupported engine, a sequential design given to the `"yosys"` engine (out of its combinational-only scope), a Yosys elaboration/miter-construction error, or a missing `yosys` binary. |
 | `2` | Usage error (missing argument, bad `--format`/`--timeout-s` value) — from argparse. |
 | `3` | Ran successfully, proven non-equivalent (`status: "counterexample"`). |
 | `4` | Ran, but the proof is inconclusive — solver/process timeout, an induction-bound proof with no confirming or refuting counterexample, a solver-reported counterexample that simulation did not reproduce (issue #1349), a `sim_backend: "both"` run whose two replay backends disagreed (issue #2223), or a proof that stopped at a declared opaque instance (issue #9652, "Opaque instances"). `status: "inconclusive"`. Never `0`. |

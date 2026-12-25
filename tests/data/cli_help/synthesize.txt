@@ -13,7 +13,11 @@ netlist through `klt equiv` against its own source RTL before returning -- a
 hard failure on a non-equivalent verdict, never a silent warning (#704 Phase
 1). Set "preplacement_repair": {"enabled": true} in the request to repair
 Liberty max-capacitance and max-slew violations with OpenROAD and reload the
-flat netlist for verification.
+flat netlist for verification. `--order-sensitivity N` optionally re-measures
+`instance_count`/`area_um2` over N seeded permutations of the `reg`
+declaration order of every module the design uses, each within its own module,
+and reports their band, since those figures depend on that order by several
+percent.
 
 positional arguments:
   request path to a klt synthesize request JSON file
@@ -27,6 +31,8 @@ options:
   --equiv-engine {yosys,yosys-sequential} `klt equiv` proof engine for the `--verify- equivalence` gate (default: klt equiv's own default, `yosys`, combinational only); pass `yosys-sequential` for designs with flip-flops. A state machine Yosys re- encoded is proved through the run's FSM encoding map (`fsm_encoding_path`). Has no effect unless `--verify- equivalence` is given. Must be re-passed with `--check --rerun`, like `--equiv-timeout-s`.
   --restructure-timing close (or reduce) a setup violation on the native `sta` critical path via a bounded cell-resizing loop, when it exceeds `constraints.clock_period_ns`. Requires `constraints.clock_period_ns` and a working `sta` stage (the optional `klt_statime_native` extension) -- either missing is a hard failure. Any applied resize is validated by `klt equiv` before returning (combinational designs only, same scope as `--verify-equivalence`); off by default (#926, Epic #704 Phase 3). See docs/cli/synthesize.md's 'Timing- driven restructuring' section.
   --restructure-max-iterations RESTRUCTURE_MAX_ITERATIONS cap on the number of resize attempts `--restructure- timing` makes (default: klayout_tools.restructure's own DEFAULT_MAX_ITERATIONS); has no effect unless `--restructure-timing` is given.
+  --order-sensitivity N measure how far a semantically neutral edit moves `instance_count`/`area_um2`: re-run this run's own mapping on N seeded permutations of the single-line `reg` declarations (no initializers, outside comments and conditionals; only those lines move) of every module the design uses, each within its own module (one `sources` do not declare literally and exactly once is listed in `modules_not_permuted` instead), and report min/median/max of both figures beside the as- written run, the control, in an additive `sensitivity` block. The top-level figures stay the as-written run. N >= 1; each variant is one more full mapping run. Off by default, when the response is unchanged. See docs/cli/synthesize.md, 'Declaration-order sensitivity'.
+  --seed S seed for the `--order-sensitivity` permutations (default: 0); the same seed gives the same permutations. No effect unless `--order-sensitivity` is given.
   --check REPORT verify a previously committed 'klt synthesize --format json' report (REPORT) instead of running a fresh flow, against the request given positionally (issue #2224). Cheap mode (default): re-resolve and re-hash the request's RTL sources and standard-cell liberty and compare against REPORT's recorded provenance.input.con tent_hash/provenance.deck.content_hash -- no Yosys run. Combine with --rerun for full mode. Exits 0 if still consistent, 3 if drifted -- see docs/cli/synthesize.md, '--check'
   --rerun full mode for --check (issue #2224): re-run the synthesize flow the positional request declares and diff verdict-bearing fields against the committed report, excluding provenance.klt_version/klayout_version/pdk.version, engine_version, and run-scoped bookkeeping (see docs/cli/synthesize.md). Requires --check; a clean error (exit 1) otherwise
   --netlist FILE with --check (cheap mode): the committed gate-level netlist to re-hash against the report's recorded `netlist_sha256`. Always wins over the report's own `netlist_path`; without it that path is used when it is repo-scoped. See docs/cli/synthesize.md.

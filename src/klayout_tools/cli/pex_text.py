@@ -11,6 +11,7 @@ from __future__ import annotations
 import shlex
 
 from ..env_provenance import render_path_field
+from ._stdout_encoding import escaped
 
 # Issue #2686: the same one-line `label_layers:` text rendering `klt extract`
 # prints for its own echo, reused rather than copied.
@@ -118,6 +119,38 @@ def _print_device_only_leg(report: dict) -> None:
         f"device_only_netlist: {render_path_field(report['device_only_netlist'])}  "
         f"device_cards={report['device_card_count']}  "
         f"match={report['device_cards_match']}"
+    )
+
+
+def _print_digital_in_place(block: dict | None) -> None:
+    """The ``digital_in_place:`` lines (issue #10244), or nothing when the
+    run declared no placed digital block.
+
+    The second line names each boundary path as modelled or not, with how far
+    the lateral and distributed-RC passes reached, so the courtesy output
+    cannot be read as the coupled claim while the shared-supply and substrate
+    paths -- never modelled by this extraction -- stay out of sight."""
+    if block is None:
+        return
+    stimulus = block["stimulus"]
+    leg_field = "planned_legs" if "planned_legs" in stimulus else "legs"
+    print(
+        f"digital_in_place: cell={block['cell']}  "
+        f"instances={block['instance_count']}  "
+        f"switched_by={','.join(stimulus['sources'])}  "
+        f"{leg_field}={','.join(stimulus[leg_field])}  ({stimulus['verification']})"
+    )
+    print(
+        "  boundary_paths: "
+        + "  ".join(
+            f"{name}={'modelled' if entry['modelled'] else 'not_modelled'}"
+            + "".join(
+                f"({key}={'critical_nets_only' if entry[key] else 'off'})"
+                for key in ("lateral", "distributed_rc")
+                if key in entry
+            )
+            for name, entry in block["boundary_paths"].items()
+        )
     )
 
 
@@ -239,7 +272,14 @@ def _print_text(report: dict) -> None:
     _print_schematic_flatten(report.get("schematic_flatten"))
     # Additive (issue #3298): only printed when --device-only-leg was given.
     _print_device_only_leg(report)
+    # Additive (issue #10244): only printed when --digital-in-place was given.
+    _print_digital_in_place(report.get("digital_in_place"))
     print(f"status: {report['status']}")
+    # Issue #9443: run-level `warnings[]` qualify the status line, so they
+    # print directly under it -- a `not_checked` over passing rows is
+    # otherwise unexplained in the courtesy output.
+    for warning in report.get("warnings") or ():
+        print(f"warning: {escaped(warning)}")
     print(
         f"corners: {report['corner_count']}  "
         f"rows: {len(report['delta'])}  "
@@ -264,7 +304,7 @@ def _print_text(report: dict) -> None:
     # Additive (issue #976): only printed when --critical-net was given.
     critical_nets = extraction.get("critical_nets")
     if critical_nets:
-        print(f"critical_nets: {', '.join(critical_nets)}")
+        print(f"critical_nets: {', '.join(map(escaped, critical_nets))}")
     # Additive (issue #977): only printed when --distributed-rc was given.
     if extraction.get("distributed_rc"):
         print("distributed_rc: on")

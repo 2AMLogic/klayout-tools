@@ -26,9 +26,11 @@ from . import (
     sim_stress,
     sim_supply_relative,
     sim_transfer_meas,
+    sim_transition,
     sim_twoport,
 )
 from .sim_batch_contract import REQUEST_FEATURE_MIN_RUNNER_VERSION
+from .sim_corner_axes import declares_params
 from .sim_crossings_reduce import pulse_width_measurements
 
 # job.json (2am's shell-command contract)
@@ -91,17 +93,15 @@ class BatchJobInput:
 class BatchJobSpec:
     """2am's ``job.json`` -- everything optional except ``cmd``.
 
-    Field-for-field the contract ``batch-fleet-harness.sh`` parses:
-    ``cmd`` runs under ``bash -c`` in the job directory; ``tool`` is echoed
-    into ``status.json``; ``pdk_variant``/``pdk_root`` are exported (the
-    latter is layer 1 of the image's own PDK resolution order -- 2am's FSx
-    hook); ``cores_per_job`` divides the instance's *physical* core count to
-    derive ``$EDA_JOB_CONCURRENCY``; ``timeout_seconds`` caps the job,
-    clamped down by the instance watchdog.
-
-    ``inputs`` is **not** part of that contract -- it is this module's own
-    upload list (what lands under ``inputs/``), excluded from
-    :meth:`to_job_json` for exactly that reason.
+    Field-for-field the contract ``batch-fleet-harness.sh`` parses: ``cmd`` runs under
+    ``bash -c`` in the job directory; ``tool`` is echoed into ``status.json``;
+    ``pdk_variant``/``pdk_root`` are exported (the latter is layer 1 of the image's own
+    PDK resolution order -- 2am's FSx hook); ``cores_per_job`` divides the instance's
+    *physical* core count to derive ``$EDA_JOB_CONCURRENCY``; ``timeout_seconds`` caps
+    the job, clamped down by the instance watchdog; ``capacity`` states the purchase
+    model the request named (absent: the fleet's Spot default, issue #10198).
+    ``inputs`` is **not** part of that contract -- it is this module's own upload list
+    (what lands under ``inputs/``), excluded from :meth:`to_job_json` for that reason.
     """
 
     cmd: str
@@ -113,6 +113,7 @@ class BatchJobSpec:
     inputs: tuple[BatchJobInput, ...] = ()
     image_profile: str | None = None
     max_launch_attempts: int | None = None
+    capacity: str | None = None
     # Client-side provenance for kept netlists. Never serialized into job.json.
     include_sources: dict[str, str] = field(
         default_factory=dict, compare=False, repr=False
@@ -133,6 +134,7 @@ class BatchJobSpec:
             "cores_per_job",
             "timeout_seconds",
             "max_launch_attempts",
+            "capacity",
         ):
             value = getattr(self, key)
             if value is not None:
@@ -245,6 +247,7 @@ _RUNNER_REQUEST_FEATURES: dict[str, tuple[tuple[int, int, int], Any]] = {
     "osdi_pdk_relative": ((0, 9, 3), _uses_pdk_relative_osdi),
     "exclusive_bounds": ((0, 9, 3), sim_supply_relative.request_uses_exclusive_bounds),
     "step_resolution": ((0, 8, 1), _step_res_declared),
+    "transition": ((0, 10, 11), _declared(sim_transition.transition_measurements)),
     "settled": ((0, 8, 1), _declared(sim_settled.settled_measurements)),
     "stress": ((0, 8, 1), _declared(sim_stress.stress_measurements)),
     "search": ((0, 7, 1), _declared(sim_search.search_measurements)),
@@ -303,12 +306,9 @@ _RUNNER_REQUEST_FEATURES: dict[str, tuple[tuple[int, int, int], Any]] = {
     # key itself is dropped). An older runner sees an ordinary request.
 }
 
-#: Registry features a runner must be *known* to support (issue #2924): a
-#: runner that predates one, or whose version cannot be read, is refused
-#: whatever ``runner_version_check`` says, because the alternative is a worker
-#: that accepts the request and omits the metric. Every other feature keeps the
-#: warn-and-run behaviour of #3249. ``stimulus`` is mandatory because an older
-#: runner would simulate with undriven control lines, exiting 0 (#2977).
+#: Registry features a runner must be *known* to support (issue #2924):
+#: refuse missing or unreadable versions even under ``warn``. Otherwise an old
+#: worker could omit a metric or simulate undriven stimulus lines (#2977).
 #: ``dual_injection`` is mandatory because an older runner would ignore
 #: ``analysis.passes`` and run a single AC pass or drop ``tian`` (#3161).
 #: ``complex_vectors`` is mandatory because an older runner would return no
@@ -349,6 +349,7 @@ _MANDATORY_RUNNER_FEATURES = frozenset(
         "eye",
         "eye_step_or_phase",
         "step_resolution",
+        "transition",
         "step_on_unreached",
         "settled",
         "stress",
@@ -408,9 +409,8 @@ def _uses_option(name: str) -> Any:
 _RELEASED_FEATURE_DETECTORS: dict[str, Any] = {
     "measurements[].expr": _uses_measurement_expr,
     "corners.process[].sections[]": _uses_process_section_objects,
-    "corners.params": lambda request: bool(
-        (request.get("corners") or {}).get("params")
-    ),
+    # Either form: the crossed axis or a `corners.units[].params` map (#10667).
+    "corners.params": lambda request: declares_params(request.get("corners") or {}),
     "corners.units": lambda request: "units" in (request.get("corners") or {}),
     "corners.temperature_param": lambda request: (
         "temperature_param" in (request.get("corners") or {})

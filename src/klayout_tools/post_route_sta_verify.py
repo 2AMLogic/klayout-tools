@@ -46,6 +46,7 @@ from ._report_verify import (
     strip_path_patterns,
 )
 from ._report_verify_exclude import LIST_ITEM
+from ._sta_artifact_inputs import StoredInputs
 from .post_route_sta import (
     PostRouteStaError,
     _resolve_def,
@@ -106,6 +107,7 @@ def _canonicalize_sta_report_for_rerun_diff(
 
 def _sta_provenance_hashes(
     request_path: str,
+    stored: StoredInputs,
     *,
     pdk_variant: str | None,
     pdk_root: str | None,
@@ -125,8 +127,9 @@ def _sta_provenance_hashes(
     one, empty for a request with no ``spef`` (and for ``verilog`` mode, where
     ``run_sta`` rejects a ``spef``). ``multi_corner`` is whether the report this
     request produces has the ``corners[]`` shape (``pdk.corners`` or a map-form
-    ``spef``). Raises :class:`PostRouteStaError` for a request that cannot be
-    read or resolved.
+    ``spef``). An ``artifact:`` input (issue #10185) is fetched and verified
+    through ``stored`` and hashed like any other file. Raises
+    :class:`PostRouteStaError` for a request that cannot be read or resolved.
     """
     request = load_request(request_path)
     request_dir = os.path.dirname(os.path.abspath(request_path))
@@ -137,14 +140,16 @@ def _sta_provenance_hashes(
             "request must include exactly one of 'def' or 'verilog'"
         )
     input_path = (
-        _resolve_def(request["def"], request_dir)
+        stored.fetch("def", _resolve_def(request["def"], request_dir))
         if has_def
-        else _resolve_verilog(request["verilog"], request_dir)
+        else stored.fetch("verilog", _resolve_verilog(request["verilog"], request_dir))
     )
 
     cell_library, requested_corner, requested_corners = _resolve_pdk_selection(request)
     spef = request.get("spef")
-    spef_hashes = _sta_spef_inputs.request_hashes(spef, request_dir) if has_def else {}
+    spef_hashes = (
+        _sta_spef_inputs.request_hashes(spef, request_dir, stored) if has_def else {}
+    )
     multi_corner = requested_corners is not None or isinstance(spef, dict)
     axes: list[str | None] = list(spef) if isinstance(spef, dict) and spef else [None]
     names = requested_corners if requested_corners is not None else [requested_corner]
@@ -218,9 +223,12 @@ def check_sta_report(
     unresolvable request -- never a traceback.
     """
     committed = load_committed_report(report_path, PostRouteStaError)
-    input_hash, deck_hashes, spef_hashes, multi_corner = _sta_provenance_hashes(
-        request_path, pdk_variant=pdk_variant, pdk_root=pdk_root
-    )
+    # Issue #10185: a stored input is fetched to a temporary directory that is
+    # gone again once it has been hashed -- `--check` alone keeps nothing.
+    with StoredInputs() as stored:
+        input_hash, deck_hashes, spef_hashes, multi_corner = _sta_provenance_hashes(
+            request_path, stored, pdk_variant=pdk_variant, pdk_root=pdk_root
+        )
     checks = [
         hash_check(
             "provenance.input.content_hash",
@@ -287,7 +295,9 @@ def rerun_sta_report(
     #10184) when given, leaving the request's directory untouched; the diff
     then also ignores :data:`RELOCATED_OUTPUT_PATHS`. Raises
     :class:`PostRouteStaError` for a missing/unparseable report or any error
-    the re-run raises.
+    the re-run raises -- and the re-run owns that directory while it runs, so
+    a run already writing there refuses it with
+    :class:`~klayout_tools.output_lock.OutputDirLockedError` (issue #10330).
     """
     committed = load_committed_report(report_path, PostRouteStaError)
     fresh = run_sta(

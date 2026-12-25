@@ -148,7 +148,7 @@ def load_committed_report(path: str, error_cls: type[Exception]) -> dict[str, An
             data = json.load(handle)
     except READ_ERRORS as exc:
         raise error_cls(f"could not read request '{path}': {exc}") from exc
-    except json.JSONDecodeError as exc:
+    except (ValueError, RecursionError) as exc:
         raise error_cls(f"request '{path}' is not valid JSON: {exc}") from exc
     if not isinstance(data, dict):
         raise error_cls(f"committed report must be a JSON object: {path}")
@@ -282,15 +282,19 @@ def build_check_result(
 def build_input_check_result(
     *, report_path: str, checks: list[dict[str, Any]]
 ) -> dict[str, Any]:
-    """Distinguish an unavailable input from a changed digest for LVS and extract."""
+    """A mismatch wins over an unavailable file. An optional check with no
+    baseline and an explicit ``not_checked`` status only discloses the gap.
+    """
     result = build_check_result(report_path=report_path, checks=checks)
+    unavailable = drifted = False
     for check in checks:
         if check["expected"] is not None and check["actual"] is None:
-            check["status"] = "unverifiable"
-    if result["status"] == "drifted" and all(
-        check["match"] or check.get("status") == "unverifiable" for check in checks
-    ):
-        result["status"] = "unverifiable"
+            check.setdefault("status", "unverifiable")
+            unavailable = True
+        elif not check["match"] and check.get("status") != "not_checked":
+            drifted = True
+    if not drifted:
+        result["status"] = "unverifiable" if unavailable else "match"
     return result
 
 

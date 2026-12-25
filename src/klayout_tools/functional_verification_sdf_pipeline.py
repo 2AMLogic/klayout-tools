@@ -79,13 +79,14 @@ from .functional_verification_sdf_steps import (
     _sdf_refusal_error,
     _write_sdf_drop_step,
 )
+from .functional_verification_sdf_timingcheck import _reconcile_sdf_dropped
 
 #: A human-readable reason per dropped class, surfaced in
 #: ``environment.sdf.dropped`` (issue #1102) so a caller can explain *why* a
 #: class was dropped without re-deriving it from this module's own comments.
-#: Keyed by every :data:`SDF_BENIGN_DIAGNOSTIC_CLASSES` value (counted from
-#: the transcript) and every ``SDF_*_DROPPED_CLASS`` constant (a class handled
-#: in the SDF text); docs/cli/functional-verification.md's class table lists them all.
+#: Keyed by every :data:`SDF_BENIGN_DIAGNOSTIC_CLASSES` value and every
+#: ``SDF_*_DROPPED_CLASS`` constant; docs/cli/functional-verification.md's class
+#: table lists them all and names each count's source.
 SDF_BENIGN_DIAGNOSTIC_REASONS: dict[str, str] = {
     "timingcheck": (
         "Icarus Verilog implements SDF delay annotation (IOPATH/INTERCONNECT) "
@@ -472,27 +473,26 @@ def verify_sdf_diagnostics(
     pre_dropped_counts: dict[str, int],
     pre_dropped_arcs: dict[str, list[dict[str, str]]],
 ) -> dict[str, int]:
-    """The post-run SDF gate both report builders run before accepting a
-    verdict: the per-class ``environment.sdf.dropped`` counts (``{}`` on a
-    run without ``options.sdf``), or the shared refusal on any actionable
-    diagnostic -- carrying that accounting as ``details`` (issue #5854) and
-    the #5769 attribution suffix read from the context stashed into ``sdf``.
+    """The post-run SDF gate both report builders run before accepting a verdict: the
+    per-class ``environment.sdf.dropped`` counts (``{}`` without ``options.sdf``), or
+    the shared refusal on any actionable diagnostic, with that accounting as ``details``
+    (issue #5854) and the #5769 attribution suffix from the context stashed in ``sdf``.
 
-    Icarus exits 0 even when annotation fails, so every transcript is
-    scanned: the build log and ``test_logs``, one per seed. Each seed
-    annotates the same build, so benign drops are counted from the first
-    test log only, actionable diagnostics from every one. The two dropped-class
-    sources are disjoint: the scan counts diagnostic *lines* Icarus emitted,
-    ``pre_dropped_counts`` the SDF *entries* removed before the run (issue
-    #2285), for which Icarus emits nothing -- save that the scan's count for
-    ``iopath_cond_unsupported`` *replaces* the recorded one (issue #9917).
+    Icarus exits 0 even when annotation fails, so every transcript is scanned: the build
+    log and ``test_logs``, one per seed; benign drops are counted from the first test
+    log only, actionable diagnostics from every one. The dropped-class sources are
+    disjoint: the scan counts diagnostic *lines* Icarus emitted, ``pre_dropped_counts``
+    the SDF *entries* removed before the run (issue #2285), for which Icarus emits
+    nothing. Two classes are not the scan's alone (:func:`_reconcile_sdf_dropped`): its
+    ``iopath_cond_unsupported`` count *replaces* the recorded one (issue #9917), and
+    ``timingcheck`` is the SDF's section count, never below the scan's (issue #10257).
     """
     if sdf is None:
         return {}
     diagnostics, scanned = _scan_sdf_diagnostics(build_log, *test_logs[:1])
     for test_log in test_logs[1:]:
         diagnostics.extend(_scan_sdf_diagnostics(test_log)[0])
-    merged = {**pre_dropped_counts, **scanned}
+    merged = _reconcile_sdf_dropped(sdf, pre_dropped_counts, scanned)
     if diagnostics:
         raise _sdf_refusal_error(
             sdf, engine, diagnostics, _sdf_dropped_report(merged, pre_dropped_arcs)

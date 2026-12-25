@@ -33,6 +33,14 @@ recognition over the flat standard cells and fillers costs about 20 s, and
 the pass's time is in the parasitics computation over the routing metal an
 abstracted cell keeps.
 
+None of this applies to a FinFET deck (``asap7``, issue #10309). ``klt
+extract`` refuses ``--abstract-cells``, ``--abstract-cell-lef`` and ``--pdk``
+on one outright -- its own recogniser has no cell-level black-box mode -- so
+:func:`abstract_cell_kwargs` builds nothing there and the pass extracts flat:
+every macro and standard cell is searched for devices, as they were before
+#9312 and #9324. On such a deck a hard macro is back to the flat search #9312
+exists to avoid.
+
 What the mode does to the layout is ``klt extract``'s own contract (see
 :func:`klayout_tools.extract.run_extract`'s ``abstract_cell_patterns``
 paragraph): a matched cell's device-recognition layers are erased and its
@@ -134,30 +142,43 @@ def abstract_cell_kwargs(
 ) -> dict[str, Any]:
     """Build the abstraction keyword arguments for ``run_extract``.
 
-    Start with the hard macros from :func:`abstract_cell_args` and append
-    every ``MACRO`` and the LEF path from the platform's ``cell_lef`` (#9324).
-    The extractor fails by name if it cannot resolve an instantiated standard
-    cell's pins. A library LEF with no ``MACRO`` adds neither patterns nor a path.
+    Two empty tuples for a FinFET deck (``asap7``, issue #10309): ``klt
+    extract`` refuses ``--abstract-cells``, ``--abstract-cell-lef`` and
+    ``--pdk`` on one before it looks at the layout, so there is nothing to
+    build and the pass extracts flat -- a macro's interior and the standard
+    cells' searched for devices, as before #9312 and #9324 -- instead of
+    failing on the refusal. Neither LEF is read on that path.
+
+    Otherwise start with the hard macros from :func:`abstract_cell_args` and
+    append every ``MACRO`` and the LEF path from the platform's ``cell_lef``
+    (#9324). The extractor fails by name if it cannot resolve an instantiated
+    standard cell's pins. A library LEF with no ``MACRO`` adds neither
+    patterns nor a path.
 
     ``pdk_info`` is the ``variant``/``root`` record ``_run_single_corner``
     resolved the liberty and the LEFs against -- never the raw ``--pdk``
     flags, whose ``None`` resolves nothing here and whose default search can
     land on another PDK family. It reaches ``run_extract`` as
-    ``pdk_variant``/``pdk_root`` only when a macro's LEF is a pin source
-    and only for a deck ``klt extract`` takes ``--pdk`` on. Given the PDK,
-    ``run_extract`` builds its LEF layer-role lookup and probes each ``PORT`` on
-    its own declared ``LAYER`` (``lef_layer_probe_roles``, issue #2658) rather
-    than bottom-up, which on a macro whose ports sit on an upper metal over
-    its own interior wiring bound signal pins to synthesized nets in the
-    by-product deck. Withheld otherwise, because a resolved PDK is more than
-    that lookup: it also binds the deck's device models to PDK subcircuits
-    (the ``M`` cards of the same by-product deck become ``X`` cards, as ``klt
-    extract --pdk`` writes them; the SPEF and every field the pass returns
-    are unchanged). A standard-cell LEF alone leaves device-model binding
-    at the extractor's default. A FinFET deck (asap7) is refused ``--pdk`` by
-    ``run_extract`` and never consults the lookup, so the PDK is withheld
-    there rather than failing the pass.
+    ``pdk_variant``/``pdk_root`` only when a macro's LEF is a pin source.
+    Given the PDK, ``run_extract`` builds its LEF layer-role lookup and
+    probes each ``PORT`` on its own declared ``LAYER``
+    (``lef_layer_probe_roles``, issue #2658) rather than bottom-up, which on
+    a macro whose ports sit on an upper metal over its own interior wiring
+    bound signal pins to synthesized nets in the by-product deck. Withheld
+    otherwise, because a resolved PDK is more than that lookup: it also binds
+    the deck's device models to PDK subcircuits (the ``M`` cards of the same
+    by-product deck become ``X`` cards, as ``klt extract --pdk`` writes them;
+    the SPEF and every field the pass returns are unchanged). A
+    standard-cell LEF alone leaves device-model binding at the extractor's
+    default.
     """
+    # Lazy, like `_masters_with_pin_labels`: this module is imported on
+    # every `klt place-and-route` run, the FinFET registry on very few.
+    from .extract_finfet import is_finfet_deck_name
+
+    if is_finfet_deck_name(deck_name):
+        return {"abstract_cell_patterns": (), "abstract_cell_lef_paths": ()}
+
     patterns, macro_lef_paths = abstract_cell_args(macros or (), gds_path, deck_name)
     lef_paths = macro_lef_paths
     if cell_lef is not None:
@@ -172,13 +193,8 @@ def abstract_cell_kwargs(
         "abstract_cell_lef_paths": lef_paths,
     }
     if macro_lef_paths and pdk_info is not None:
-        # Lazy, like `_masters_with_pin_labels`: this module is imported on
-        # every `klt place-and-route` run, the FinFET registry on very few.
-        from .extract_finfet import is_finfet_deck_name
-
-        if not is_finfet_deck_name(deck_name):
-            kwargs["pdk_variant"] = pdk_info["variant"]
-            kwargs["pdk_root"] = pdk_info["root"]
+        kwargs["pdk_variant"] = pdk_info["variant"]
+        kwargs["pdk_root"] = pdk_info["root"]
     return kwargs
 
 

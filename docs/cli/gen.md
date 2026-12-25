@@ -183,7 +183,10 @@ availability on your install and `--list-pdk-pcells` to list the cells.
   `gf180mcu_klayoutapi` (31 cells) and `gf180mcu_sealring` (1 cell) loaded and
   the vendor seal ring generated and read back. The volare `gf180mcuD` build
   ships no PCell directory at all (`--list-pdk-pcells` enumerates empty, exit
-  `0`).
+  `0`). `klayout_api_cells` reads the `USER` environment variable when it is
+  imported; a service or CI environment that sets none still loads it,
+  because klt supplies the account name for the load (issue #10500, see
+  [`unavailable[].reason`](#--list-pdk-pcells-json)).
 - **`sg13g2` (`ihp-sg13g2`): reachable on a fully provisioned install only.**
   The PDK's own `pycell4klayout-api` submodule must be populated; on a release
   tarball or an uninitialized submodule the packages that need that shim are
@@ -736,8 +739,9 @@ unroutable (no via in the metals stack lands on poly), so without it a gate
 still has to be contacted by hand. (With the strapped `finger_topology:
 "parallel"` shape below, the contact and pad land on the shared gate comb
 instead of on a per-finger landing pad, already a full `0.4` µm clear of the
-drain rail's metal.) Enabling it raises the landing pad's
-contact region `0.4` µm clear of the diffusion edge before drawing on it: a
+drain rail's metal; `gate_contacts`, described below, decides how many.)
+Enabling `gate_contact` raises the landing pad's contact region `0.4` µm
+clear of the diffusion edge before drawing on it: a
 contact-enclosure metal square centred on the bare `#461` pad would share an
 edge with the S/D local-metal pads either side and merge into one polygon,
 shorting the gate to source/drain. The unit device (and, for `diff_pair`, its
@@ -787,6 +791,25 @@ mode (matching what `klt extract` reports back), not `rows * cols` --
 the first finger either way, so `finger_topology` does not move a single edge
 or port there -- output stays the plain `U<i>_S`/`U<i>_D`/`U<i>_G` triple,
 byte-for-byte identical under both topologies.
+
+`gate_contacts` (issue #10573) decides how that `"parallel"` shape's gate
+comb is contacted once `gate_contact` is set. The default `"single"` is the
+original cell: one contact at the comb's centre, whatever the finger count,
+so the gate current of an outer finger runs the whole comb. `"per_finger"`
+puts one contact on the comb directly above every finger and stretches the
+local-metal pad into one continuous strap enclosing all of them; the comb
+grows under the strap's two ends so the outer contacts keep their poly
+enclosure. On the issue's unit (`gf180mcuD`, `w_um: 1.0`, `l_um: 0.28`,
+`fingers: 16`, one real device) `klt extract --deck gf180mcu --parasitics
+--resistance-graph` reports 295 Ω between the two outermost gate faces with
+`"single"` and 86 Ω with `"per_finger"`. The comb's centre, the unit's
+extent, every pitch and the reported `U<i>_G` are identical in both modes,
+the unit still extracts as one folded device, and the result is DRC-clean on
+the curated `sky130`, `gf180mcu` and `sg13g2` decks. `"per_finger"` needs
+`gate_contact: true`, `finger_topology: "parallel"` and `fingers` greater
+than 1: a request without them, or naming any other mode, is rejected with
+an error naming the accepted modes and the required settings. While it is in
+effect the report carries a `drc_hints.notes` entry saying so.
 
 Each unit device contributes three ports -- `U<i>_S`/`U<i>_D`
 (local-metal) and `U<i>_G` (poly, or local-metal with `gate_contact`) -- in
@@ -1007,6 +1030,71 @@ it is of the ring, and still reports `comp.tap_distance.*`. With
 `add_guard_ring: true` the ring is the tap and no pads are drawn. sky130 and
 the other families draw no pads and are byte-for-byte unchanged.
 
+**Migration: `TAP_PAD<k>` and custom routing clients (issue #10315).**
+klt `v0.8.0` was the first release to draw these body-tap pads and report
+them as `TAP_PAD<k>` ports. Only pre-release `main` builds between #3648
+(which added the pads) and #4143 (which reported them) drew pads without
+port entries. The reporting change itself left the geometry unchanged.
+
+Each entry marks a body-tap **obstacle**. On Metal1 (`34/0`), the pad is a
+square centred at `x_um`/`y_um` with side `width_um`. On output from those
+intermediate builds, clients could recover the pads by treating every
+Metal1 component containing no reported port as an obstacle. With the
+`TAP_PAD<k>` entries present, that rule drops every pad from the obstacle
+set. A route crossing a pad shorts its signal to the cell's own
+substrate/well tie, so `klt extract` joins that signal net onto the supply
+rail's net (`merged_net_labels[]` names the group, e.g.
+`GND_DRV|x2_n4|x3_lockout`, `pin_count` drops below the label count, and
+`klt lvs` splits `layout_only_pins`/`reference_only_pins` on the same
+names). Migrate in either of two ways.
+
+*Use the entries directly.* The `TAP_PAD<k>` ports are the obstacle set; no
+`klt components` pass is needed:
+
+```python
+def tap_pad_boxes(report):
+    """Cell-local (x0, y0, x1, y1) of every body-tap pad the cell draws."""
+    pads = []
+    for port in report.get("ports", []):
+        if not port["name"].startswith("TAP_PAD"):
+            continue
+        half = port["width_um"] / 2.0
+        pads.append(
+            (
+                port["x_um"] - half,
+                port["y_um"] - half,
+                port["x_um"] + half,
+                port["y_um"] + half,
+            )
+        )
+    return pads
+```
+
+*Keeping the inference: classify signal ports separately.* Exclude the
+`TAP_PAD` prefix from the port points that claim a component, so an explicit
+tap-pad entry no longer removes its own pad from the obstacle set. The
+same filter works with the intermediate builds' reports, which lack tap-pad
+entries. If the cell has dummies and `dummy_ports` is false, this rule
+also keeps their unported source/drain metal as obstacles.
+
+```python
+signal_ports = [
+    (p["x_um"], p["y_um"])
+    for p in report.get("ports", [])
+    if not p["name"].startswith("TAP_PAD")
+]
+```
+
+Run `klt extract` on the migrated client's output. Check that `pin_count`
+equals the expected number of distinct labelled nets and `merged_net_labels`
+is `[]`. In the extracted SPICE, each `* pin` comment should name a single
+label with no comma. A short between `SIG` and `VSS` appears as
+`* pin SIG,VSS` in the comments and as a `SIG|VSS` pin on the `.SUBCKT` line.
+`diff_pair` reports the same ports on `gf180mcu`, so both forms apply to it. (`klt
+layout-plan execute` needs none of this: it binds a group's bulk net to its
+own first `TAP_PAD<k>` pad itself -- see
+[`layout-plan-execute.md`](layout-plan-execute.md).)
+
 **Below `UNIT_MIN_W_UM`: `dogbone_terminals` (issue #4851).** Set
 `"dogbone_terminals": true` to let `w_um` drop below `0.42` µm down to the
 resolved PDK's own active min width (sg13g2 `activ.width.1`: 0.15 µm; smaller
@@ -1057,6 +1145,7 @@ with their `.drc.json` reports checked in alongside).
 | `flavor`       | string | `"nfet"`           | Device flavor: `"nfet"` (no well drawn) or `"pfet"` (unit devices enclosed in a well on PDK families that check one, plus a `WELL_TAP` well-tie tap-pad port on `sg13cmos5l` — see above). Must be `"nfet"` or `"pfet"`. |
 | `voltage_flavor` | string | `""`             | Optional medium-voltage/thick-oxide device-class marker: `""` (default, no marker drawn) or a name the resolved PDK family's voltage-flavour table recognises — `"medium_voltage"` on `gf180mcu` (its `Dualgate` layer), `"hv"` on `ihp-sg13g2`/`ihp-sg13cmos5l` (their shared `ThickGateOx` layer), or `"hvi"`/`"lvt"`/`"native"`/`"nvt"` on `sky130`. An unrecognised name on a family with a voltage-flavour table raises an error (exit 1) listing the accepted names; only a family with no table at all falls back to `drc_hints.notes`. |
 | `gate_contact` | bool   | `false`            | Draw a contact + local-metal pad on each gate landing pad and report `U<i>_G` on the `metal` role instead of `poly` — see above. Grows the unit device by `0.4` µm to keep the gate metal clear of the S/D pads. |
+| `gate_contacts` | string | `"single"`       | How a `finger_topology: "parallel"` unit's contacted gate comb is contacted (issue #10573): `"single"` (one contact at the comb's centre) or `"per_finger"` (one contact on the comb above each finger, all enclosed by one continuous local-metal strap; on the issue's 16-finger GF180 unit the extracted resistance between the outermost gate faces drops from 295 Ω to 86 Ω). Must be `"single"` or `"per_finger"`. `"per_finger"` requires `gate_contact: true`, `finger_topology: "parallel"` and `fingers` > 1; any other combination is rejected with an error naming the accepted modes and the required settings. Neither mode moves `U<i>_G` or the unit's extent. |
 | `add_guard_ring` | bool | `false`           | Enclose the array in an automatically-sized tap/guard ring (issue #1493) — see above. Unlike `diff_pair`'s own param of the same name, defaults to `false`. |
 | `ring_gap_side` | string | `""`              | Cut one routing opening through the guard ring on this side (`""`/`"N"`/`"S"`/`"E"`/`"W"`) — see `guard_ring`'s "Ring routing openings" above. |
 | `ring_gap_um`  | double | `0.0`              | Length of that opening along its side (µm). Required (`>= 0.4`) with `ring_gap_side`, `0` otherwise. On `ihp-sg13g2` (nfet) the *drawn* pSD opening — the requested gap snapped to the manufacturing grid on the PCell's own drawing grid, then inset by the tap-ring implant margin at each cut face — must additionally clear the deck's `psd.space.1` (0.31 µm). Near ~0.67 µm the outcome depends on where the cut faces snap (offset 0: `0.66` draws 0.300 µm and is rejected, `0.665` draws 0.310 µm and is accepted), so a request is rejected exactly when its drawn opening is below the rule, with the drawn opening and the rule named (issue #6790). On gf180mcu MOS arrays, the drawn guard-ring implant opening must clear 0.40 µm for both NFETs (`pplus.space.1`) and PFETs (`nplus.space.1`). Each side extends the implant 0.16 µm into the cut. With the default gf180mcuD geometry, a centered 0.715 µm west cut leaves 0.400 µm. A 0.0025 µm offset leaves 0.395 µm and fails the check (issue #6827). |
@@ -1265,6 +1354,14 @@ reporting it as a spurious unmatched device under `klt lvs`.
 `flavor` selects which recognised poly-resistor *device class* the array
 draws, by covering each body segment with the implant/precision-resistor
 masks that class is keyed off in the curated extraction deck (issue #463).
+In a straight array, masks that enclose the whole unit or its contacted heads
+extend at least halfway across the column gap. The generator rounds their
+outer edges outward to the mask layer's manufacturing grid. Where the curated
+deck declares no grid for the layer (sky130 `urpm`; `pSD`, `nSD` and `EXTBlock`
+on sg13g2 and sg13cmos5l), it uses the PDK's 0.005 µm grid. At a bar spacing of
+`0.445` µm, facing gf180mcu high-sheet head implants each extend `0.225` µm
+and overlap by `0.005` µm. The poly bars keep the requested spacing.
+
 `"generic"` (the default) is each family's base, lowest-sheet-rho flavour —
 sky130's `res_generic_po` (~48 Ω/□, marker only) and gf180mcu's `ppolyf_u`
 (marker + `Pplus` + `SAB`). On sky130, `"high"` (`res_high_po`, ~320 Ω/□)
@@ -1333,9 +1430,10 @@ re-measured: at the generator's own output placement, 9.76 and 9.765 µm
 bodies were both recognised and extracted with the right length; only the
 reporter's placement was seen to fail, so this note is as-reported.) On gf180mcu (issue #1550), `"1k"`/`"2k"`/`"3k"` each draw
 `SAB` `(49, 0)` plus the `Resistor` high-sheet-rho marker `(62, 0)` over the
-`RES_MK` body — no `Pplus`, since `ppolyf_u_1k`'s (and its `_2k`/`_3k`
-siblings') own `requires` set neither needs nor excludes it. All three names
-draw *identical* geometry, since `ppolyf_u_1k`/`_2k`/`_3k` are distinguished
+`RES_MK` body, and `Pplus` `(31, 0)` over the two contacted heads — never
+over the body, which `ppolyf_u_1k`'s (and its `_2k`/`_3k` siblings') own
+`requires` set neither needs nor excludes (issue #10214, below). All three
+names draw *identical* geometry, since `ppolyf_u_1k`/`_2k`/`_3k` are distinguished
 only by which `poly_res` value `klt extract --deck-option poly_res=<1k|2k|3k>`
 selects at extraction time (1000/2000/3000 Ω/□ respectively), not by any
 drawn layer — so a `res_array` built with `flavor="1k"` (or `"2k"`/`"3k"`)
@@ -1347,32 +1445,99 @@ recognised poly-resistor classes (issue #1451), each drawing that class's own
 On gf180mcu the `SAB` salicide block is not the body-only marker box (issue
 #3000). The PDK runset's `sab.drc` needs it `0.15` µm from every contact
 (`SB.4`) and running `0.22` µm past the poly body's long edges (`SB.9`/
-`SB.10`), so the end heads are lengthened to `0.52` µm (contact edge to body
-`0.15` µm) and the `SAB` is drawn at least `0.22` µm wider than the body on
-each side. At least, because `SB.13` also needs every `SAB` polygon to be
-`2` µm² or larger (issue #9085), and a unit's `SAB` is `length_um` by
+`SB.10`). Both the generic and high-sheet native resistor rules increase
+these clearances to `0.22` µm from the contact and `0.28` µm across the width
+(see below). `SB.13` also needs every `SAB` polygon to be `2` µm² or larger
+(issue #9085), and each unit meets that area on the body alone, `length_um` by
 `width_um + 2 ×` the side extension. The generator therefore widens the side
 extension, per request, to `(2 / length_um − width_um) / 2` µm plus one
 `0.005` µm manufacturing-grid step, rounded up to that grid, wherever that
-exceeds `0.22` µm; the minimum area itself is read from the deck's
+exceeds `0.28` µm; the minimum area itself is read from the deck's
 `sab.area.1` rule. At the defaults (`length_um=2.0`, `width_um=0.42`) the
-`SAB` is `2.0` µm by `1.01` µm (`2.02` µm²), `0.295` µm past the body on each
-side. A longer or wider body needs less, down to the plain `0.22` µm. The
-body, `Pplus` and `RES_MK` marker keep the requested `length_um`, so
-`klt extract` still reads the same `L`. Folded rows are `0.4` µm apart, so
-neighbouring rows' `SAB` overlap and merge. A gf180mcu `res_array` cell is
-therefore taller on each side by the side extension and `0.20` µm longer than
-before. Against the PDK's own deck (`klt drc --engine klayout --pdk
+`SAB` of `1k`/`2k`/`3k` is `2.2` µm by `1.01` µm (`2.02` µm²
+on the body), `0.295` µm past the body on each side. A longer or wider
+body needs less, down to `0.28` µm. The body and `RES_MK` marker keep the
+requested `length_um` along the current flow, so `klt extract` still reads
+the same `L`. The high-sheet SAB extends a further `0.1` µm into each head.
+Folded rows are `0.4` µm apart, so neighbouring rows' `SAB` overlap and merge. Against the PDK's own deck (`klt drc --engine klayout --pdk
 gf180mcuD`, open_pdks `f6eeac7d`, KLayout 0.30.12, run 2026-12-06) the default
 cell of every flavour (`generic`, `1k`, `2k`, `3k`) reports no `SB.*`
 violation at `rows` 1 or 3. That run covers `SB.1`–`SB.16`; the rules with a
 say on this cell are `SB.1`/`SB.2` (SAB width and space), `SB.4`,
 `SB.9`/`SB.10`, `SB.12` (SAB-to-poly overlap) and `SB.13`. `klt drc --deck
-gf180mcu` reports `clean` on the same cells. (`generic` still reports
-`PRES.1`/`PRES.5`/`PRES.6`/`PP.9`, which are not salicide-block rules, and
-every flavour the deck's die-level density rules, as any bare cell does.)
-sky130 output is unchanged; sg13g2's `SalBlock` follows rules of its own,
-described under the sg13g2 flavour table below.
+gf180mcu` reports `clean` on the same cells. (Every flavour still reports the
+deck's die-level density rules, as any bare cell does.) sky130 output is
+unchanged; sg13g2's `SalBlock` follows rules of its own, described under the
+sg13g2 flavour table below.
+
+`generic` (`ppolyf_u`) draws `Pplus` over the whole unit, and the runset's
+`PRES.*` rules measure the `Pplus`-covered poly (`pres.rb`: `Poly2 & Pplus` that interacts with `SAB` and `RES_MK`), so what `Pplus` covers decides
+them. Issue #10168: the default cell failed `PRES.1`, `PRES.5`, `PRES.6` and
+`PP.9`, and `PRES.7` was hidden because the heads carried no `Pplus`. It is now
+drawn with:
+
+| Rule | Needs | `generic` draws |
+| ---- | ----- | --------------- |
+| `PRES.1` | resistor poly at least `0.8` µm wide | `width_um` defaults to `0.8` (below) |
+| `PRES.5` | `Pplus` `0.3` µm past the resistor poly | `Pplus` `0.3` µm past the whole unit on every side, contacted heads included |
+| `PP.9` | `Pplus` `0.18` µm past unsalicided poly | met by the same `Pplus` |
+| `PRES.6` | `SAB` `0.28` µm past the poly across the width | `SAB` `0.28` µm past the long edges (more where `SB.13`'s area needs it); along the current flow it still ends where the marked body does, so the heads stay outside it |
+| `PRES.7` | contacts `0.22` µm from the `SAB` | heads `0.66` µm long (was `0.52`), contact edge to body `0.22` µm |
+
+`1k`/`2k`/`3k` use the high-sheet `HRES` geometry below and keep the
+`0.42` µm default width. Against the PDK's own deck (`klt drc --engine klayout --pdk gf180mcuD`, open_pdks
+`f6eeac7d`, KLayout 0.30.12, run 2026-12-21, `--deck-var threads=2`) the
+default `generic` cell (width omitted; six units; also at `rows` 3), the folded
+`length_um: 10`, `width_um: 0.8`, `num: 4`, `rows: 2`, `dummy: 0` cell report
+no `PRES.*`, `PP.9` or `SB.*` violation. A `width_um` below `0.8` on `generic` is **not** refused or widened: the unit is
+drawn as requested, `warnings[]` names `PRES.1`, and the deck reports `PRES.1`
+once per unit.
+
+**gf180mcu high-sheet flavours — the native `HRES` stack (issue #10214).**
+The `1k`/`2k`/`3k` body above used to carry no `Pplus` at all, and the PDK's
+own deck never saw it: `rule_decks/hres.rb` selects a high-sheet resistor
+with `poly2_drawn.interacting(pplus).interacting(sab).interacting(res_mk)`,
+then `.interacting(resistor)`, and the foundry's own
+`draw_ppolyf_u_high_Rs_res` puts Pplus over both contacted heads. With the
+selector empty, no `HRES.*` rule evaluated the block and `klt drc --engine
+klayout` called a resistor with five real `HRES` violations clean. A unit now
+draws the same four enclosures as that foundry cell, turned to this
+generator's end-contacted unit:
+
+| Layer | Drawn per unit | Rule |
+| ----- | -------------- | ---- |
+| `Pplus` `(31, 0)` | over each contacted head, at least `0.18` µm past its poly on the three outward sides and ending exactly at the `RES_MK` edge | `HRES.7`, `HRES.10`, `HRES.12a` |
+| `Resistor` `(62, 0)` | around the whole poly bar, heads included, at least `0.4` µm past it on every side | `HRES.4` |
+| `SAB` `(49, 0)` | the body, `0.28` µm past its long edges and `0.1` µm into each head | `HRES.9`, `HRES.10` |
+| `RES_MK` `(110, 5)` | the body alone: `poly AND NOT pplus AND sab` is exactly the `RES_MK` box | `HRES.12a` |
+
+`HRES.8` wants the SAB `0.22` µm from every contact, so the head is
+`0.86` µm long — `0.22 + 2 × 0.32`, the clearance plus the SAB's
+`0.1` µm into the head. The generic flavour's head is `0.66` µm. A high-sheet
+unit is therefore `0.68` µm longer than its former geometry. The body, `RES_MK` and so the extracted `L` and the `poly_res` class are
+unchanged. On each axis, the outward `Pplus` and `Resistor` enclosures use
+the larger of the table value and half the gap, including at the array
+boundary and on a single unit, with the outer edges rounded outward to the
+mask grid. This lets neighbouring masks merge and clears the `0.4` µm
+spacing rules for `Pplus` (`PP.2`) and `Resistor` (`HRES.1`).
+Against the PDK's own deck (`klt drc
+--engine klayout --pdk gf180mcuD`, open_pdks `f6eeac7d`, KLayout 0.30.12,
+run 2026-12-21) the 16-unit fold of the issue's reproduction (`width_um: 1`,
+`length_um: 80`, `rows: 2`) reports no `HRES.*` marker and nothing but the
+die-level density rules; all 16 bodies enter the selector (a copy with each
+`RES_MK` body grown `0.1` µm into a head reports `HRES.12a` sixteen times).
+`HRES.2` is a `1` µm minimum Poly2 resistor width: below it the native deck
+reports every unit, `width_um` is never widened, and the request carries a
+`warnings[]` entry saying so. `HRES.3` requires at least `0.4` µm of
+space between neighbouring high-sheet Poly2 bars, including dummies. If a
+drawn gap falls below the limit, `warnings[]` reports the smallest gap and
+the number of HRES.3 markers (issue #10273). The check also measures across
+folded rows, where rounding the two facing edges can turn a nominal `0.4` µm
+clearance into `0.399` µm. Bars that abut form a single polygon for this check.
+The 16-unit fold above has fourteen markers at `spacing_um: 0.395` and none
+at `0.4`. The warning leaves the drawn geometry unchanged.
+`HRES.12b`'s `20` µm spacing between
+`RES_MK` marks larger than 15000 µm² is not modelled.
 
 | `flavor` | sg13g2 device class | Sheet ρ | Masks drawn per unit |
 | -------- | ------------------- | ------- | -------------------- |
@@ -1587,7 +1752,7 @@ see the `met5` discussion above) rather than sourced from this flavour table.
 | `params` field | Type   | Default | Description |
 | -------------- | ------ | ------- | ----------- |
 | `length_um`    | double | `2.0`   | Unit resistor body length (µm). Must be `> 0`. |
-| `width_um`     | double | `0.42`  | Unit resistor width (µm). Must be `>= 0.42` (the smallest width that fits an end contact enclosed by the generic `ENCLOSURE_MARGIN_UM` -- a generator-side structural floor, not a target PDK's own poly-width minimum), **except** sky130's `flavor` `"high"`/`"xhigh"`, which accept `>= 0.35` to reach those classes' own narrowest PDK-native primitive (issue #2407) — see the per-flavour floor table above. Never auto-widened. |
+| `width_um`     | double | `0.42` (`0.8` on gf180mcu `flavor` `"generic"`) | Unit resistor width (µm). Left out, gf180mcu's `"generic"` draws `0.8`, the runset's `PRES.1` minimum (issue #10168); every other family and flavour draws `0.42`. An explicit value below `0.8` there is still drawn and `warnings[]` names `PRES.1`. Must be `>= 0.42` (the smallest width that fits an end contact enclosed by the generic `ENCLOSURE_MARGIN_UM` -- a generator-side structural floor, not a target PDK's own poly-width minimum), **except** sky130's `flavor` `"high"`/`"xhigh"`, which accept `>= 0.35` to reach those classes' own narrowest PDK-native primitive (issue #2407) — see the per-flavour floor table above. Never auto-widened. |
 | `spacing_um`   | double | `0.5`   | Spacing between unit resistors (µm). Must be `>= 0`; below `0.4`um risks violating a target PDK's minimum same-layer spacing rule (flagged via `drc_hints.notes`, not rejected) — floored under `metal_level`'s own minimum on sky130's `met5` (see above). This is an **intra-array pitch**, reported as `drc_hints.min_spacing_um`; the clearance the array needs from foreign geometry is `drc_hints.foreign_clearance_um` (#2638). A `spacing_um` that is not a whole multiple of the layout dbu is rounded **up** to it (issue #9076): the column pitch snaps up so every unit starts on the dbu grid — an on-dbu `length_um` then draws exactly on every unit — and the drawn gap is never narrower than requested; `drc_hints.min_spacing_um` reports the drawn value and `drc_hints.notes` names the widening. |
 | `num`          | int    | `4`     | Number of matched unit resistors. Must be `>= 1`. |
 | `dummy`        | int    | `1`     | Dummy unit resistors added at each end. Must be `>= 0`. |
@@ -2868,9 +3033,18 @@ leg before it must be at least `width_um + spacing_um` long), a reversed leg,
 or a final leg too short to enclose a multi-cut landing.
 
 **Winding, underpass and via.** `winding_metal`/`underpass_metal` are 1-based
-levels in the family's extraction-deck metal ladder (sky130 `li1` = 1 …
-`met5` = 6; sg13g2 `Metal1` = 1 … `TopMetal2` = 7); `0`, the default, is the
-top metal and the level directly below it. The two must be adjacent: one via
+levels in the resolved variant's own run of its family's extraction-deck
+metal ladder (sky130 `li1` = 1 … `met5` = 6; sg13g2 `Metal1` = 1 …
+`TopMetal2` = 7; gf180mcuD `Metal1` = 1 … `Metal5` = 5, while gf180mcuB stops
+at `Metal4` = 4 and gf180mcuA at `Metal3` = 3); `0`, the default, is the top
+metal of that stack and the level directly below it. A level the variant's
+stack does not have is rejected naming the variant and the stack, and
+gf180mcuA's Metal3 is refused outright: it is that variant's thick 30K
+MetalTop, whose native `MT30.*` rules (`MT30.1a` 1.8 µm width, `MT30.2`
+1.8 µm spacing, the `MT30.5`/`MT30.6` via enclosure and `MT30.8`'s 2 × 2 via
+array) the curated deck does not carry, so neither this check nor `klt drc`
+can hold a winding on it to them. On gf180mcuA name `winding_metal` 2 with
+`underpass_metal` 1. The two must be adjacent: one via
 layer joins them and no via stack is drawn. The landing is the largest
 `n × n` array of the deck's fixed-size cuts (its own `space` rule, enclosed
 by the largest `enclosing` or `enclosing_adjacent` rule either metal declares
@@ -2882,8 +3056,13 @@ before anything is written, naming the binding rule. The landing's four
 margins are equal, so a two-adjacent-edges rule binds like a plain one: on
 sky130 `met1`/`met2.enclosing_adjacent.via.1`, `met2.enclosing_adjacent.via2.1`
 and `met3.enclosing_adjacent.via3.1` (0.085–0.09 µm) set the minimum width
-at winding levels 3, 4 and 5 to 0.65, 0.78 and 0.79 µm. gf180mcu, sg13g2 and
-sg13cmos5l declare no such rule on these vias. The winding is
+at winding levels 3, 4 and 5 to 0.65, 0.78 and 0.79 µm; sg13g2 and sg13cmos5l
+declare no such rule on these vias. gf180mcu's curated deck declares none
+either, but the native runset's `Vn.3d`/`Vn.4c` demand 0.06 µm beside any cut
+side the metal overlaps by under 0.04 µm, so on gf180mcu every side of every
+landing -- the underpass's and the leads' far ends included -- gets at least
+0.04 µm: the minimum width is 0.86 µm and a 3 × 3 array starts at 1.38 µm
+(#10298). The winding is
 **one closed outline** with every vertex on the manufacturing grid and every
 edge on a multiple of 45°: a 45° leg's sides are lines `x ± y = c`, so its
 width differs from an axis leg's by at most one grid step. That is the
@@ -2892,24 +3071,63 @@ reads as drawn (see the worked example below). Off-grid dimensions are
 rejected rather than snapped, so `drc_hints.snapped_to_grid` is always
 `false`.
 
+**GF180MCU rules (both topologies).** Two native rules the curated `gf180mcu`
+deck only approximates apply to every winding, single-ended or symmetric. A
+via landing of 4 × 4 cuts or larger spaces its cuts 0.36 µm apart, the
+foundry's large-array rule `Vn.2b`; smaller landings keep the ordinary
+0.26 µm (`Vn.2a`). With the 0.04 µm side overlap, a 4 × 4 array starts at
+2.20 µm. `klt drc --deck gf180mcu` checks only the 0.26 µm pitch,
+so a clean run does not prove the wider one. The wider pitch holds fewer
+cuts in a narrow `width_um` -- at 1.9 µm the single-ended landing drops
+from 4 × 4 to 3 × 3 -- while the default 5 µm width still draws 8 × 8. On
+gf180mcuC and gf180mcuD the default winding sits on Metal5, the top metal,
+where the native `MT.2a` asks 0.46 µm between traces: a `spacing_um` below
+it is rejected naming `MT.2a`, because the winding's own turns are separate
+traces.
+
 **Ports** are `PLUS` (the winding's outer end, on the winding layer) and
 `MINUS` (the underpass exit, on the underpass layer), both on `y = 0`,
 `width_um` wide, facing `270°`. To connect one in a schematic-driven flow,
 label the terminal metal (`met5` for `PLUS`, `met4` for `MINUS` on sky130)
 and run `klt extract`.
 
-**Recognition (sg13g2 only).** `recognition_marker=true` draws sg13g2's own
-`inductor2` device shapes, every layer and label taken from the deck's
-`InductorDevice` entry (`ind_derivations.lvs`): an `IND` marker (27/0) over
-the winding, an `IND` pin (27/2) on each lead at the marker's bottom edge,
-the `LA`/`LB` pin labels (27/25) and the `inductor2` device text (63/0).
-Recognition requires a TopMetal2 winding and a TopMetal1 underpass. The
-marker starts one trace width above the cell's bottom edge. In that strip
-a second via array joins the TopMetal1 `MINUS` port to a TopMetal2 pad
-touching `LB`. The TopMetal2 `PLUS` lead touches `LA`. Routes on the two
-advertised port layers therefore reach terminals A and B after
-`klt extract --deck sg13g2` cuts the winding. The third device terminal is
-the substrate or well. Without the marker both leads form one metal net.
+**Recognition (sky130, gf180mcu, sg13g2, sg13cmos5l; issue #10072).**
+`recognition_marker=true` draws the `inductor2` device shapes of the
+family's deck, every layer and label taken from its `InductorDevice` entry:
+a marker over the winding, a pin on each lead at the marker's bottom edge,
+the `LA`/`LB` pin labels and the `inductor2` device text at the marker's
+centre. Recognition requires the top-metal pair the table below names and
+is refused otherwise, naming the pair. The marker starts one trace width
+above the cell's bottom edge. In that strip a second via array joins the
+underpass-metal `MINUS` port to a winding-metal pad touching `LB`; the
+winding-metal `PLUS` lead touches `LA`. Routes on the two advertised port
+layers therefore reach terminals `A` (= `PLUS`) and `B` (= `MINUS`) after
+`klt extract` cuts the winding. The third device terminal is the substrate
+or well. Without the marker both leads form one metal net.
+
+| Family | Winding / underpass | Marker | Pins | `LA`/`LB`/`LC` labels | Device text | Recognised by |
+| ----- | -------------------- | ------ | ---- | --------------------- | ----------- | ------------- |
+| sky130 | met5 72/20, met4 71/20 | `inductor.drawing` 82/24 | `inductor.term1` 82/26 | `inductor.label` 82/25 | `inductor.label` 82/25 | klt's convention on the PDK's `inductor.*` layers |
+| gf180mcu | Metal5 81/0, Metal4 46/0 | `IND_MK` 151/5 | 151/6 | 151/10 | 151/10 | klt's convention on the PDK's `IND_MK` marker |
+| sg13g2 | TopMetal2 134/0, TopMetal1 126/0 | `IND.drawing` 27/0 | `IND.pin` 27/2 | `IND.text` 27/25 | `TEXT.drawing` 63/0 | the PDK's own `ind_derivations.lvs` |
+| sg13cmos5l | TopMetal1 126/0, Metal4 50/0 | `IND.drawing` 27/0 | `IND.pin` 27/2 | `IND.text` 27/25 | `TEXT.drawing` 63/0 | the PDK's own `ind_derivations.lvs` |
+
+The recognition rule -- marker, edge pins, `LA`/`LB`/`LC` labels and the
+family text -- is IHP's (`ind_derivations.lvs`, issues #6726 and #10071),
+which sg13g2 and sg13cmos5l transcribe as they ship. sky130 and gf180mcu
+have no LVS rule that recognises a spiral: sky130's LVS deck names its three
+characterized `sky130_fd_pr__ind_*` coils by geometry with the extraction
+commented out, and gf180mcu's reads `IND_MK` and extracts nothing from it.
+On those two the rule is klt's own convention on the PDK's inductor layers,
+so a generated winding is **not** one of the PDK's characterized devices:
+sky130's three terminal layers `inductor.term1`/`term2`/`term3` are not
+one-per-terminal here (every pin is drawn on `term1`, and the label names
+the terminal), and gf180mcu's pin (151/6) and label (151/10) datatypes are
+reserved by klt on the `IND_MK` layer number, which the PDK layer map
+assigns only at datatype 5. `klt drc` checks no rule on any of these layers;
+the native gf180mcu deck checks only `IND_MK`'s grid and angles and keeps
+dummy fill 3 µm from it, which the axis-aligned marker passes. See
+`klt extract`'s "Spiral inductor devices" for the rule itself.
 
 **Estimates.** The response's additive `inductor` object reports the drawn
 geometry and two DC estimates, each carrying its assumptions inline:
@@ -2940,11 +3158,11 @@ geometry and two DC estimates, each carrying its assumptions inline:
 | `shape` | string | `"square"` | `"square"` or `"octagonal"`. |
 | `outer_diameter_um` | double | `100.0` | Outer diameter, outer edge to outer edge (µm): the bounding-box side. Must be `> 0` and a multiple of the manufacturing grid. |
 | `width_um` | double | `5.0` | Winding and underpass width (µm). Must be `>=` both metals' deck minimum width (sky130 `met5.width.1` 1.6 µm, sg13g2 `topmetal2.width.1` 2.0 µm) and an even multiple of the grid, so both winding edges land on grid. |
-| `spacing_um` | double | `5.0` | Edge-to-edge spacing between turns (µm). Must be `>=` the winding layer's deck minimum spacing (sky130 `met5.space.1` 1.6 µm, sg13g2 `topmetal2.space.1` 2.0 µm) and a multiple of the grid. |
+| `spacing_um` | double | `5.0` | Edge-to-edge spacing between turns (µm). Must be `>=` the winding layer's deck minimum spacing (sky130 `met5.space.1` 1.6 µm, sg13g2 `topmetal2.space.1` 2.0 µm; on gf180mcuC and gf180mcuD also the native Metal5 `MT.2a`, 0.46 µm) and a multiple of the grid. |
 | `turns` | double | `3.0` | Turns in quarter turns, `1.0` .. `16.0`: the whole single-ended winding, or one half-winding for `symmetric_ct`. Rejected when the innermost leg would be too short for the via landing or closer than `spacing_um` to the turn across the opening. |
-| `winding_metal` | int | `0` | Winding metal level, 1 = bottom metal; `0` = the family's top metal. |
+| `winding_metal` | int | `0` | Winding metal level, 1 = bottom metal; `0` = the top metal of the resolved variant's own stack (gf180mcuA 3 metals, gf180mcuB 4, gf180mcuC/D 5). A level the stack lacks is rejected naming the variant and stack, as is a winding on gf180mcuA's thick 30K Metal3. |
 | `underpass_metal` | int | `0` | Underpass level, which must be the winding level minus one; `0` = that level. |
-| `recognition_marker` | bool | `false` | Draw sg13g2's `inductor2` recognition shapes and `MINUS` landing. Requires the TopMetal2/TopMetal1 pair. |
+| `recognition_marker` | bool | `false` | Draw the family's `inductor2` recognition shapes and `MINUS` landing (sky130, gf180mcu, sg13g2, sg13cmos5l). Requires the top-metal pair of the recognition table above. |
 
 The `inductor` object (present only for this generator):
 
@@ -3059,10 +3277,11 @@ the only crossovers: on each metal the three shapes are separate polygons
 joined only through the five via landings, and the two terminal-to-tap paths
 are mirror images of the same length. Every landing is the same `n × n`
 array, `n` sized by the narrowest of them (`inductor.via_cuts_per_side`).
-On GF180MCU, arrays of 4 × 4 or larger use the foundry's 0.36 µm cut spacing
-(`Vn.2b`). Smaller arrays use the ordinary 0.26 µm cut spacing (`Vn.2a`).
-On gf180mcuC and gf180mcuD, a symmetric winding on Metal5 requires at
-least 0.46 µm between traces under the native top-metal rule `MT.2a`.
+The GF180MCU large-array cut spacing (`Vn.2b`) and the `MT.2a` top-metal
+spacing of the [single-ended section](#spiral_inductor-single-ended-planar-spiral-inductor-issue-10068)
+apply to the symmetric winding as they do to the single-ended one.
+Like the single-ended landing, all five give every cut side at least 0.04 µm
+under `Vn.3d`/`Vn.4c` (#10298), so a 4 × 4 array starts at 2.20 µm.
 
 - `turns` counts quarter turns of **one half-winding** (`1.0` .. `16.0`,
   multiples of `0.25`), so the series winding `PLUS`–`MINUS` has
@@ -3076,20 +3295,20 @@ least 0.46 µm between traces under the native top-metal rule `MT.2a`.
   winding layer: all `width_um` wide on `y = 0`, facing `270°`, at
   `x = width_um / 2`, `outer_diameter_um − width_um / 2` and
   `outer_diameter_um / 2`. The bounding box is `outer_diameter_um` square.
-- **Recognition (sg13g2 only).** `recognition_marker=true` draws sg13g2's
-  `inductor3` device shapes from the deck's `InductorDevice` entry
-  (`ind_derivations.lvs`, `ind_connections.lvs`): the `IND` marker (27/0) one
-  width above the bottom edge, three `IND` pins (27/2) on its bottom edge, the
-  `LA`/`LB`/`LC` pin labels (27/25) -- `PLUS`→`LA`, `MINUS`→`LB`, `CT`→`LC`
-  -- and the `inductor3` device text (63/0). The rule takes `LA`/`LB` from
-  TopMetal1 and `LC` from TopMetal2 (`ind_la_tm1`, `ind_lb_tm1`,
-  `ind_lc_tm2`), which is exactly where the three leads leave, so
-  recognition requires the TopMetal2 winding and TopMetal1 underpass and is
-  refused otherwise. `klt extract --deck sg13g2` cuts the winding out and
-  extracts one four-terminal `inductor3` (`A` = `PLUS`, `B` = `MINUS`,
-  `C` = `CT`, `SUB`); a route on TopMetal1 reaches `LA`/`LB` and a route on
-  either top metal reaches `LC`. The single-ended topology keeps drawing
-  `inductor2` as above.
+- **Recognition (sky130, gf180mcu, sg13g2, sg13cmos5l; issue #10072).**
+  `recognition_marker=true` draws the `inductor3` device shapes of the
+  family's deck from its `InductorDevice` entry, on the layers of the
+  recognition table above: the marker one width above the bottom edge, three
+  pins on its bottom edge, the `LA`/`LB`/`LC` pin labels -- `PLUS`→`LA`,
+  `MINUS`→`LB`, `CT`→`LC` -- and the `inductor3` device text. The rule takes
+  `LA`/`LB` from the underpass metal and `LC` from the winding metal
+  (sg13g2's `ind_la_tm1`, `ind_lb_tm1`, `ind_lc_tm2`; the same split on the
+  other three decks), which is exactly where the three leads leave, so
+  recognition requires the table's top-metal pair and is refused otherwise.
+  `klt extract` cuts the winding out and extracts one four-terminal
+  `inductor3` (`A` = `PLUS`, `B` = `MINUS`, `C` = `CT`, `SUB`); a route on
+  the underpass metal reaches `LA`/`LB` and a route on either metal reaches
+  `LC`. The single-ended topology keeps drawing `inductor2` as above.
 
 The `inductor` object keeps every single-ended field and reports the
 symmetric winding through them plus these keys:
@@ -3644,6 +3863,28 @@ another root, klt reports both paths. Start a fresh Python or KLayout process
 with the desired root to draw from that install. The returned cell is valid only
 while you hold a reference to `layout`.
 
+### gf180mcu `diode_dw2ps` and `diode_pw2dw`: set `l` and `w`
+
+`gf180mcu_klayoutapi/diode_dw2ps` and `gf180mcu_klayoutapi/diode_pw2dw` can
+hang when a request leaves `l` and `w` at the defaults `--list-pdk-pcells`
+lists for them (`l=0.36` µm, `w=0.22` µm). On open_pdks `gf180mcuD` revision
+`f6eeac7` the run stays inside the vendor's draw routine at full CPU, writes
+no file and prints nothing (issue #10532). klt sets no time limit on a vendor
+draw, so the call does not return. On that revision the library's other 29
+cells return a layout or an error with their defaults.
+
+Pass both dimensions. 5 µm × 5 µm is a tested example for each cell:
+
+```bash
+$ klt gen --pdk gf180mcuD --pdk-pcell gf180mcu_klayoutapi/diode_dw2ps \
+    --params '{"l":5,"w":5}' -o diode_dw2ps.gds --format json
+$ klt gen --pdk gf180mcuD --pdk-pcell gf180mcu_klayoutapi/diode_pw2dw \
+    --params '{"l":5,"w":5}' -o diode_pw2dw.gds --format json
+```
+
+Each exits `0` in about a second. The smallest `l` and `w` that work are not
+known for either cell, so run any smaller size under a time limit of your own.
+
 ### Phase 1 scope: packages that import with no extra compat layer
 
 A PDK's PyCell package routinely imports third-party modules klt has no
@@ -3748,7 +3989,7 @@ Python module 'gdsfactory', which is not importable in this environment" }`.
   the spelling `choices` lists it (`"volt": "6V"`), and accepts nothing else
   for it — see [Choice parameters](#choice-parameters). For every other type
   `choices` is reported for information only; the type check is unchanged.
-- `unavailable[].reason` — distinguishes three causes, never the same generic
+- `unavailable[].reason` — distinguishes four causes, never the same generic
   import-error text:
   - a genuinely **missing third-party PyPI dependency** (issue #1535,
     `missing_dependency` non-`null`): `"requires Python module '<name>', which
@@ -3771,6 +4012,19 @@ Python module 'gdsfactory', which is not importable in this environment" }`.
     third-party PyPI dependency klt would need to add."` — the fix here is
     the same re-fetch-with-submodules fix as the previous case, never a
     third-party `pip install`.
+  - a **package that reads `USER` when it is imported, with no `USER` set
+    and no account entry for the process's uid** (issue #10500 — open_pdks
+    gf180mcu's `klayout_api_cells`, whose eFuse module evaluates
+    `os.environ["USER"]` at module scope): `"KeyError: 'USER' -- the package
+    reads the USER environment variable when it is imported, USER is unset,
+    and no account name could be looked up for this process to supply one;
+    set USER to the local service account name and retry"`. This is the
+    fallback. When `USER` is unset, klt supplies the process's account name
+    (Python's `getpass.getuser()`) while each vendor package loads and
+    removes it again afterwards, so the library loads as it does in a login
+    shell; the reason appears only where that lookup fails, such as a
+    container running under a uid with no passwd entry. A `USER` the caller
+    sets is passed through unchanged.
 
   See
   [`klt pdk pcell-check`'s "The `reason` string" section](pdk.md#the-reason-string-missing-dependency-vs-empty-vendored-directory)
@@ -3815,7 +4069,88 @@ plus one additive `pdk_pcell` object:
 - `--params` names the *vendor's* parameters, type-checked against the
   vendor's own declaration. Every parameter the request does not name keeps
   the vendor's default, resolved by KLayout itself — klt never restates a
-  vendor default.
+  vendor default. The names are the vendor's as well, and one pair is easy to
+  misread: every gf180mcu resistor PCell (`ppolyf_u_high_Rs_resistor`,
+  `metal_resistor`, …) describes its `l` as "Width" and its `w` as "Length".
+  The descriptions are the ones to follow: `ppolyf_u_high_Rs_resistor` with
+  `{"l": 12, "w": 2}` extracts as a resistor 2 µm long and 12 µm wide, and
+  with `{"l": 2, "w": 12}` as one 12 µm long and 2 µm wide. Check
+  `--list-pdk-pcells`' `description` before sizing one.
+
+### PDK-variant environment variable
+
+A vendor PCell library is written to be loaded by the PDK's own KLayout
+autoload macro, and that macro can set process state the PCells then read.
+gf180mcu's `cap_mim` and `metal_resistor` read `GF_PDK_OPTION` — the
+variant's option letter — while drawing, to refuse a stack option the variant
+does not offer. The macro sets it; klt imports the packages without running
+the macro, so with the variable unset those two cells used to fail with
+`KeyError: 'GF_PDK_OPTION'`.
+
+`--pdk-pcell` supplies the variable from the variant `--pdk` resolved (issue
+#10492), so the caller exports nothing:
+
+| Family | Variable | Value |
+| --- | --- | --- |
+| `gf180mcu` | `GF_PDK_OPTION` | the letter that ends the variant name: `D` for `gf180mcuD`, `A` for `gf180mcuA` |
+
+- **Only when it is unset.** A value already in the environment is left alone
+  and reaches the PCell unchanged. If it differs from the resolved variant's
+  (`GF_PDK_OPTION=C` with `--pdk gf180mcuD`), the cell is still drawn for the
+  exported option, and `warnings` carries one entry naming both values.
+- **Only for the draw.** klt removes the value it supplied as soon as the
+  vendor has drawn, so nothing stays in the process environment and a later
+  draw for another variant gets that variant's own value.
+- **Nothing is guessed.** A variant name that is not the family name plus one
+  letter gets no value, and a PCell that reads the variable fails as before.
+- **A failed draw names it.** When a gf180mcu PCell fails while drawing, the
+  error message ends with the variable, the value the PCell saw and where
+  that came from: `klt set GF_PDK_OPTION=A for this draw, from PDK variant
+  'gf180mcuA'`, or the exported value next to the one the variant corresponds
+  to. The vendor's own reason is the `ERROR:` line on stderr (`Current stack
+  (A) doesn't allow this option`).
+- **The vendor draws for it, or nothing is written.** KLayout keeps a
+  library's PCell variant for as long as any layout in the process uses it,
+  keyed by the PCell and its parameters only, and answers a matching request
+  from that variant without running the vendor code again — so the variable
+  is not read, whatever it holds. This only arises in one process that keeps
+  a layout alive across requests (the Python API, an embedding application);
+  one `klt gen` run holds none. There, a request that would reuse a live
+  variant succeeds only if a live klt layout holds a validated draw for the
+  same option and the proposed geometry matches its static copy of the cell
+  hierarchy. Refreshing the vendor library can redraw the same cell under a
+  different option. If klt cannot verify the geometry, it exits `1` with
+  `… was not drawn …` before writing a file. Release the layout holding the
+  shared variant or run the request in a fresh process.
+
+The value is the resolved variant's, where the PDK's macro assumes `D`
+whichever variant it was loaded for. Under `--pdk gf180mcuA` a `MIM-A`
+`cap_mim` draws and a `MIM-B` one is refused; an assumed `D` would have done
+the opposite. `--list-pdk-pcells` does not mark which cells read the variable
+— klt does not inspect vendor code — and every gf180mcu draw gets it.
+
+### Negative counts on gf180mcu cells
+
+`klt gen --pdk-pcell` refuses a negative array or finger count on a
+`gf180mcu_klayoutapi` cell with an application error (exit `1`), before the
+vendor's draw starts and with no file written (issue #10730):
+
+| Parameter | Cells |
+| --- | --- |
+| `array_x`, `array_y` | the 12 resistors, `metal_resistor` included, and `efuse` |
+| `nf` | `nfet`, `pfet`, `nfet_06v0_nvt` |
+
+The vendor's code hands these counts to KLayout, which reads a negative one as
+a very large one: on the resistors and FETs the draw never returned and kept
+allocating memory. (`efuse` fails on open_pdks `f6eeac7` whatever its
+parameters.) The error names each negative parameter and its value:
+
+```json
+{ "schema_version": 1, "error": { "command": "gen", "message": "PDK PCell 'gf180mcu_klayoutapi/nplus_u_resistor': params.array_x=-1 must not be negative -- KLayout reads a negative count as a very large one, so the vendor's draw may never return (issue #10730)" } }
+```
+
+Counts of `0` and above are passed to the vendor unchanged. klt does not limit
+how large a count may be, and does not check counts in other PCell libraries.
 
 ### Choice parameters
 
@@ -3861,6 +4196,50 @@ $ klt gen --list-pdk-pcells --pdk ihp-sg13g2 --format json
 # Instantiate one of them.
 $ klt gen --pdk-pcell SG13_native_pcell_lib/Via --params '{"w": 1.5}' \
     --pdk ihp-sg13g2 -o output/via.gds --format json
+```
+
+### Non-positive gate length on gf180mcu `nfet` and `pfet` with a guard ring
+
+`klt gen --pdk-pcell` refuses `gf180mcu_klayoutapi/nfet` and
+`gf180mcu_klayoutapi/pfet` with an application error (exit `1`) when the
+request has `bulk` set to `"Guard Ring"`, no `volt`, and `l` ≤ 0 — before the
+vendor's draw starts and with no file written (issue #10768). The error names
+`l` and its value:
+
+```json
+{ "schema_version": 1, "error": { "command": "gen", "message": "PDK PCell 'gf180mcu_klayoutapi/nfet': params.l=-2 um must be positive with bulk 'Guard Ring' and volt unset -- the vendor raises l to its minimum only when volt is set, and without that a non-positive l can turn its guard-ring contact count negative, which KLayout reads as a very large one, so the draw never returns (issue #10768). Pass a positive l, or set volt" } }
+```
+
+The vendor cell raises `l` to the cell's minimum only when `volt` names one
+of its choices. With `volt` unset a non-positive `l` reaches the draw as
+given, and the guard ring's horizontal contact count is derived from `l`. On
+open_pdks `gf180mcuD` revision `f6eeac7`, a guard-ring `nfet` requested with
+`l` = -2 µm and no `volt` stayed inside the vendor's draw routine at full
+CPU, writing no file and printing nothing. Where that starts depends on the
+other parameters (`nf` = 1 from `l` = -1.8 µm down, `nf` = 5 already at
+`l` = -1 µm), so klt refuses every `l` ≤ 0 in this configuration; `l` = 0
+and `l` = -1 at the default `nf` used to draw a file, which is not a device
+either. klt sets no time limit on a vendor draw.
+
+This length check lets these requests through:
+
+| Request | Why |
+| --- | --- |
+| `l` > 0, or `l` omitted (the vendor's default is 0.28 µm) | a positive length |
+| any `l` with `volt` set (`"3.3V"`, `"5V"` or `"6V"`) | the vendor raises `l` to the cell's minimum before drawing |
+| any `l` with `bulk` `"Bulk Tie"` or `"None"`, or `bulk` omitted | the vendor draws no guard ring |
+
+klt does not check a length on any other gf180mcu cell or in any other PCell
+library, and does not check `w`.
+
+```bash
+# Refused: exit 1, no file.
+$ klt gen --pdk gf180mcuD --pdk-pcell gf180mcu_klayoutapi/nfet \
+    --params '{"bulk":"Guard Ring","l":-2}' -o n.gds --format json
+
+# Drawn: a positive length.
+$ klt gen --pdk gf180mcuD --pdk-pcell gf180mcu_klayoutapi/nfet \
+    --params '{"bulk":"Guard Ring","l":1}' -o n.gds --format json
 ```
 
 ## Text format

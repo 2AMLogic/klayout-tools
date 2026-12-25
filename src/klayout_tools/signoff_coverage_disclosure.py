@@ -1,51 +1,24 @@
-"""Where T1 item 3's DRC coverage disclosure lives, and the manifest option
-that turns it from reported into enforced.
+"""Where T1 item 3's DRC coverage disclosure lives: what a cited `klt drc`
+report states about its deck's coverage, how that is quoted onto a citation,
+and how an opted-in claim that disagrees with it is refused.
 
-Two halves of one issue live here, moved out of :mod:`.signoff` to keep
-that module under its size ratchet, beside the waiver disclosure that
-completes the picture (#9549):
+Moved out of :mod:`.signoff` to keep that module under its size ratchet,
+beside the waiver disclosure that completes the picture (#9549). The
+manifest keys that turn the disclosure into a requirement, and the fields
+each of them compares, are the leaf vocabulary of
+:mod:`.signoff_coverage_ratchet` (issues #5789 and #10182) -- its docstring
+has the keys, the declaration shape and the set-equality rule.
 
 ``drc_coverage_disclosure`` (issue #2002)
-    The three ``coverage`` fields ``docs/design-evidence-tiers.md`` item 3
+    The ``coverage`` fields ``docs/design-evidence-tiers.md`` item 3
     requires a DRC claim to disclose, quoted verbatim off the cited
     envelope. Reported on the citation, in ``checks[].detail`` and in the
-    fleet roll-up -- and, since issue #5789, also *graded* when the
-    manifest opts in.
+    fleet roll-up -- and, under a ratchet, also *graded*.
 
-``require_coverage_disclosure`` (issue #5789)
-    The disclosure above is claimant-enforced by default: a claim that
-    hides every disclosed gap grades ``met`` exactly like a fully-disclosing
-    one, because a manifest had no field to state its disclosure in -- the
-    gap #2002 left open. A manifest that wants the comparison sets the
-    top-level boolean ``"require_coverage_disclosure": true`` and enumerates
-    the gaps it claims on item 3's evidence entry, under
-    ``coverage_disclosed``:
-
-    .. code-block:: json
-
-        "3": {
-          "file": "drc.json",
-          "coverage_disclosed": {
-            "layers_in_stream_without_rules": ["70/20", "71/20"],
-            "rules_skipped": ["met5.4", "met5.5"],
-            "deck_scope": ["5.x", "6.x"]
-          }
-        }
-
-    Under the ratchet a would-be-``met`` item 3 citation whose declaration
-    is not **set-equal** (order-insensitive, per field) to the coverage its
-    envelope reports grades ``unmet`` / ``coverage_undisclosed``, with
-    ``detail.coverage_undisclosed`` naming the per-field ``missing`` entries
-    (reported by the envelope, absent from the claim) and ``extra`` entries
-    (claimed, no longer reported -- deck drift is a false claim too). Set
-    equality, not subset, for exactly that reason. The refused item also
-    carries ``detail.cited_evidence`` -- the citation verbatim, in the shape
-    a ``met`` item's would have had -- because ``citation`` itself is
-    documented as present only on a ``met`` item (the ``nothing_checked``
-    precedent, #5479); :func:`item3_coverage_verdict` is the one gate
-    :func:`.signoff._build_tier_item`'s per-citation path calls, and a
-    malformed key under the ratchet is ``invalid_evidence`` there instead.
-    Off by default, so existing manifests grade byte-identically.
+``item3_coverage_verdict`` (issue #5789)
+    The one gate :func:`.signoff._build_tier_item`'s per-citation path
+    calls: the ratchet's ``coverage_undisclosed`` or ``invalid_evidence``
+    refusal of a would-be-``met`` item 3.
 
 ``drc_waiver_disclosure`` (issue #9549)
     The sibling disclosure for the one evidence kind where ``"clean"`` has a
@@ -62,23 +35,15 @@ from collections.abc import Mapping
 from typing import Any
 
 from ._jsonnum import is_int
-
-#: The one T1 item whose DRC coverage ``require_coverage_disclosure``
-#: ratchets. The manifest key is top-level, but only item 3's doc text
-#: names these fields.
-COVERAGE_DISCLOSURE_ITEM_ID = 3
-
-#: The reason value an opted-in item 3 renders when the cited report's
-#: coverage and the manifest's declaration disagree.
-COVERAGE_UNDISCLOSED = "coverage_undisclosed"
-
-#: The three fields item 3's claim must disclose -- the keys a
-#: ``coverage_disclosed`` declaration accepts, and the fields the
-#: comparison grades.
-COVERAGE_FIELDS = (
-    "layers_in_stream_without_rules",
-    "rules_skipped",
-    "deck_scope",
+from .signoff_coverage_ratchet import (
+    APPROXIMATED_RULES,
+    COVERAGE_DISCLOSURE_ITEM_ID,
+    COVERAGE_FIELDS,
+    COVERAGE_UNDISCLOSED,
+    FULL_COVERAGE_FIELDS,
+    CoverageRatchet,
+    entry_key,
+    malformed_coverage_fields,
 )
 
 #: How many entries of each list the text rendering names before
@@ -88,38 +53,21 @@ COVERAGE_FIELDS = (
 COVERAGE_PREVIEW = 4
 
 
-def read_require_coverage_disclosure(manifest: dict[str, Any]) -> tuple[bool, bool]:
-    """``(require, invalid)`` for a block manifest's optional top-level
-    ``require_coverage_disclosure``.
-
-    Absent, ``null`` or ``false`` is ``(False, False)`` -- grading is
-    exactly what it was before the key existed, and no new report key is
-    emitted. A non-boolean value is ``(False, True)``, which degrades item
-    3 alone to ``invalid_evidence``; like a malformed ``coverage_disclosed``
-    it never raises, so one bad key cannot fail the whole report. Mirrors
-    :func:`.signoff_derived_rows.read_require_derived_rows`.
-    """
-    raw = manifest.get("require_coverage_disclosure")
-    if raw is None:
-        return False, False
-    if not isinstance(raw, bool):
-        return False, True
-    return raw, False
-
-
 def normalize_declared(
-    raw: Any,
+    raw: Any, fields: tuple[str, ...] = COVERAGE_FIELDS
 ) -> tuple[dict[str, list[str]], bool]:
     """``(declared, malformed)`` for an evidence entry's optional
-    ``coverage_disclosed`` declaration.
+    ``coverage_disclosed`` declaration, read against ``fields`` -- the keys
+    the ratchet's mode accepts.
 
     Absent or ``null`` is ``({}, False)`` -- nothing was declared, which
     under the ratchet is itself a gradeable omission (every reported entry
     is then ``missing``), never a malformed entry. A value that is not an
-    object, names a field other than :data:`COVERAGE_FIELDS`, or carries a
-    list holding a non-string is malformed: this is an opt-in disclosure
-    ratchet, so a key that cannot be read as written must fail closed
-    rather than silently read as "off".
+    object, names a field outside ``fields``, or carries a list holding a
+    non-string is malformed: this is an opt-in disclosure ratchet, so a key
+    that cannot be read as written must fail closed rather than silently
+    read as "off". Every field is a list of strings -- ``approximated_rules``
+    included, by rule id.
     """
     if raw is None:
         return {}, False
@@ -127,7 +75,7 @@ def normalize_declared(
         return {}, True
     declared: dict[str, list[str]] = {}
     for field, entries in raw.items():
-        if field not in COVERAGE_FIELDS:
+        if field not in fields:
             return {}, True
         if not isinstance(entries, list) or not all(
             isinstance(entry, str) for entry in entries
@@ -137,23 +85,33 @@ def normalize_declared(
     return declared, False
 
 
-def declared_problem(spec: dict[str, Any]) -> dict[str, Any] | None:
+def _key_list(fields: tuple[str, ...]) -> str:
+    """``a, b or c`` -- the prose list of the keys a mode accepts."""
+    return ", ".join(fields[:-1]) + " or " + fields[-1]
+
+
+def declared_problem(
+    spec: dict[str, Any], fields: tuple[str, ...] = COVERAGE_FIELDS
+) -> dict[str, Any] | None:
     """The ``detail`` for item 3's ``invalid_evidence`` when the entry's
-    ``coverage_disclosed`` declaration is malformed, or ``None`` when it
-    reads as written (including when it is absent)."""
-    if normalize_declared(spec.get("coverage_disclosed"))[1]:
+    ``coverage_disclosed`` declaration is malformed against ``fields``, or
+    ``None`` when it reads as written (including when it is absent). The
+    message names the keys that mode accepts."""
+    if normalize_declared(spec.get("coverage_disclosed"), fields)[1]:
         return {
             "problem": (
                 "'coverage_disclosed' must be an object whose keys are "
-                "layers_in_stream_without_rules, rules_skipped or deck_scope "
-                "and whose values are lists of strings"
+                f"{_key_list(fields)} and whose values are lists of strings"
             )
         }
     return None
 
 
 def coverage_refusal(
-    spec: dict[str, Any], citation: dict[str, Any]
+    spec: dict[str, Any],
+    citation: dict[str, Any],
+    ratchet: CoverageRatchet,
+    envelope: Mapping[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """The ``detail.coverage_undisclosed`` for a would-be-``met`` item 3
     citation under the ratchet, or ``None`` when the declaration is
@@ -168,18 +126,30 @@ def coverage_refusal(
     downgrading evidence. Comparison is verbatim string set-equality per
     field, order-insensitive, so a non-layer ``deck_scope`` token (the
     curated sg13g2 ``"x"``, #5723) compares exactly like a chapter name.
-    A malformed declaration is :data:`None` here -- ``declared_problem``
-    reports it as ``invalid_evidence`` instead.
+    Under the full ratchet ``approximated_rules`` compares by rule id
+    (:func:`~.signoff_coverage_ratchet.entry_key`): one rule that declares
+    two approximation classes is one entry to declare, and one to name as
+    ``missing``. A malformed declaration is :data:`None` here --
+    ``declared_problem`` reports it as ``invalid_evidence`` instead.
+
+    A compared field that is not a list in ``envelope``, the cited report, is
+    refused whatever the declaration says (issue #10243).
     """
-    declared, malformed = normalize_declared(spec.get("coverage_disclosed"))
+    declared, malformed = normalize_declared(
+        spec.get("coverage_disclosed"), ratchet.fields
+    )
     if malformed:
         return None
     reported = citation.get("coverage")
     if not isinstance(reported, dict):
         return {"coverage_undisclosed": {"reason": "no_coverage_block"}}
+    unreadable = malformed_coverage_fields(envelope, ratchet.fields)
+    if unreadable:
+        detail = {"reason": "malformed_coverage_field", "fields": unreadable}
+        return {"coverage_undisclosed": detail}
     fields: dict[str, Any] = {}
-    for field in COVERAGE_FIELDS:
-        actual = {str(entry) for entry in reported.get(field) or []}
+    for field in ratchet.fields:
+        actual = {entry_key(field, entry) for entry in reported.get(field) or []}
         claimed = set(declared.get(field) or [])
         if actual == claimed:
             continue
@@ -199,35 +169,61 @@ def coverage_refusal(
 _INVALID_EVIDENCE = "invalid_evidence"
 
 
-def item3_key_invalid(item_id: int, invalid: bool) -> bool:
-    """Whether a malformed ``require_coverage_disclosure`` is *this* item's
-    ``invalid_evidence``: the read is manifest-wide, the ratchet is item
-    3's, so every other item ignores the malformed key entirely."""
-    return invalid and item_id == COVERAGE_DISCLOSURE_ITEM_ID
+def _widened_citation(
+    citation: dict[str, Any],
+    envelope: Mapping[str, Any] | None,
+    ratchet: CoverageRatchet,
+) -> dict[str, Any]:
+    """The citation with its ``coverage`` re-quoted on the ratchet's fields
+    -- the citation itself under the three-field ratchet, which quoted all
+    it compares when it was built. The full ratchet's two extra fields reach
+    the comparison this way, and the citation beside the claim.
+
+    An envelope that cannot be read, or that states no ``coverage`` block,
+    yields a citation with no ``coverage`` at all, so :func:`coverage_refusal`
+    refuses it as ``no_coverage_block`` rather than reading the two fields
+    as empty and passing a claim that states nothing.
+    """
+    if ratchet.fields == COVERAGE_FIELDS:
+        return citation
+    coverage = (
+        None
+        if envelope is None
+        else drc_coverage_disclosure("drc", envelope, ratchet.fields)
+    )
+    if coverage is None:
+        return {key: value for key, value in citation.items() if key != "coverage"}
+    return {**citation, "coverage": coverage}
 
 
 def item3_coverage_verdict(
     item_id: int,
-    require_on: bool,
+    ratchet: CoverageRatchet,
     spec: dict[str, Any],
     graded: tuple[str, str | None, dict[str, Any] | None, dict[str, Any]],
+    envelope: Mapping[str, Any] | None,
 ) -> tuple[str, str | None, dict[str, Any] | None, dict[str, Any]]:
     """The ``(status, reason, citation, detail)`` a per-citation grading
     should return -- ``graded`` (the ordinary verdict) unchanged, or item
-    3's refusal under :data:`require_coverage_disclosure`. The whole gate
+    3's refusal under the ``coverage`` ratchet. The whole gate
     :mod:`.signoff`'s per-citation path needs, kept here so the wiring
     there is one call.
 
-    For any item other than :data:`COVERAGE_DISCLOSURE_ITEM_ID`, and with
-    the ratchet off, ``graded`` is returned untouched (default grading is
+    ``envelope`` is the one this citation was just graded off (the member
+    ``grade_spec`` collected in its ``envelope_sink``), or ``None`` when none
+    was; it is read for a non-list field, and to quote the full ratchet's two.
+
+    For any item other than :data:`COVERAGE_DISCLOSURE_ITEM_ID`, and with the
+    ratchet off, ``graded`` is returned untouched (default grading is
     unchanged, whatever the entry declares). With it on, in order:
 
     - a malformed ``coverage_disclosed`` is ``unmet`` / ``invalid_evidence``
-      with ``detail.problem`` naming the key, whatever the envelope said --
-      an opt-in requirement must never fail open, so the check runs before
-      the ``met`` gate, not only on a would-be pass;
-    - a ``met`` ``drc`` citation whose declaration disagrees with the
-      coverage it reports is ``unmet`` / :data:`COVERAGE_UNDISCLOSED` with
+      with ``detail.problem`` naming the keys ``ratchet.fields`` accepts,
+      whatever the envelope said -- an opt-in requirement must never fail
+      open, so the check runs before the ``met`` gate, not only on a
+      would-be pass;
+    - a ``met`` ``drc`` citation that :func:`coverage_refusal` refuses is
+      ``unmet`` / :data:`COVERAGE_UNDISCLOSED` with
       ``detail.coverage_undisclosed`` from :func:`coverage_refusal`, plus
       ``detail.cited_evidence`` -- the citation itself, verbatim, in the
       same shape a ``met`` item's would have carried (the
@@ -235,18 +231,23 @@ def item3_coverage_verdict(
       present only on a ``met`` item, so the unmet item names what was read
       additively instead. Every other verdict (a failing envelope, a
       ``wrong_kind``, no evidence at all) passes through unchanged.
+
+    A ``met`` citation is returned widened by :func:`_widened_citation`, so
+    the citation a full-ratchet manifest commits carries the two extra
+    fields whether the claim agreed or not.
     """
     status, reason, citation, detail = graded
-    if not require_on or item_id != COVERAGE_DISCLOSURE_ITEM_ID:
+    if not ratchet.on or item_id != COVERAGE_DISCLOSURE_ITEM_ID:
         return graded
-    problem = declared_problem(spec)
+    problem = declared_problem(spec, ratchet.fields)
     if problem is not None:
         return "unmet", _INVALID_EVIDENCE, None, problem
     if status != "met" or citation is None or citation.get("kind") != "drc":
         return graded
-    refusal = coverage_refusal(spec, citation)
+    citation = _widened_citation(citation, envelope, ratchet)
+    refusal = coverage_refusal(spec, citation, ratchet, envelope)
     if refusal is None:
-        return graded
+        return status, reason, citation, detail
     return "unmet", COVERAGE_UNDISCLOSED, None, {**refusal, "cited_evidence": citation}
 
 
@@ -259,6 +260,9 @@ def format_undisclosed(refusal: Mapping[str, Any]) -> str:
     refusal says that instead -- there are no entries to name."""
     if refusal.get("reason") == "no_coverage_block":
         return "cited evidence reports no coverage block"
+    if refusal.get("reason") == "malformed_coverage_field":
+        fields = ", ".join(refusal["fields"])
+        return "cited evidence reports coverage fields that are not lists: " + fields
 
     def shown(entries: list[Any]) -> str:
         names = [str(entry) for entry in entries[:COVERAGE_PREVIEW]]
@@ -278,11 +282,22 @@ def format_undisclosed(refusal: Mapping[str, Any]) -> str:
 
 
 def drc_coverage_disclosure(
-    kind: str, envelope: Mapping[str, Any]
+    kind: str,
+    envelope: Mapping[str, Any],
+    fields: tuple[str, ...] = COVERAGE_FIELDS,
 ) -> dict[str, Any] | None:
-    """The three ``coverage`` fields ``docs/design-evidence-tiers.md`` item 3
-    requires a DRC claim to disclose, quoted verbatim off the cited envelope
-    (issue #2002) -- or ``None`` when there is nothing to quote.
+    """The ``coverage`` fields a DRC claim must disclose, quoted verbatim
+    off the cited envelope (issue #2002) -- or ``None`` when there is
+    nothing to quote.
+
+    ``fields`` is :data:`~.signoff_coverage_ratchet.COVERAGE_FIELDS` by
+    default -- the three fields ``docs/design-evidence-tiers.md`` item 3
+    requires a DRC claim to disclose -- and
+    :data:`~.signoff_coverage_ratchet.FULL_COVERAGE_FIELDS` for the full
+    ratchet's citation (issue #10182), whose comparison reads the two extra
+    fields off it. Only there: every current `klt drc` report carries
+    ``unmodeled_rules``, so quoting them on every citation would make every
+    committed tier report read ``drifted`` on an upgrade alone.
 
     ``None`` in exactly two cases, and they mean the same thing to a reader
     ("this artifact makes no coverage statement"), never "the deck has no
@@ -301,7 +316,9 @@ def drc_coverage_disclosure(
     Individual fields are normalised to a list (``[]`` for a missing or
     non-list value) so a consumer never has to re-do that check; this is a
     *shape* normalisation of a present ``coverage`` block, not a fabricated
-    coverage claim for an absent one.
+    coverage claim for an absent one. ``approximated_rules`` -- which
+    `klt drc` omits when no checked rule declares an approximation --
+    thereby compares as the empty set, nothing to declare.
     """
     if kind != "drc":
         return None
@@ -313,17 +330,21 @@ def drc_coverage_disclosure(
         value = coverage.get(name)
         return list(value) if isinstance(value, list) else []
 
-    return {
-        "layers_in_stream_without_rules": _field("layers_in_stream_without_rules"),
-        "rules_skipped": _field("rules_skipped"),
-        "deck_scope": _field("deck_scope"),
-    }
+    return {field: _field(field) for field in fields}
+
+
+def _coverage_keys(field: str, entries: list[Any]) -> list[str]:
+    """The comparison keys of one reported field's entries, in order:
+    verbatim strings, or -- for ``approximated_rules``, which one rule may
+    enter under several classes -- each rule id once."""
+    keys = [entry_key(field, entry) for entry in entries]
+    return list(dict.fromkeys(keys)) if field == APPROXIMATED_RULES else keys
 
 
 def format_coverage(coverage: dict) -> str:
-    """One line summarising a `drc` citation's three disclosed `coverage`
-    fields (issue #2002): each field's entry count, plus the first few
-    entries by name.
+    """One line summarising a `drc` citation's disclosed `coverage` fields
+    (issue #2002): each field's entry count, plus the first few entries by
+    name.
 
     Counts first so a non-zero gap is visible without reading the names, and
     every field is always shown -- including a `0` -- because "this deck
@@ -331,15 +352,23 @@ def format_coverage(coverage: dict) -> str:
     and it must not be indistinguishable from a field that went unreported
     (an envelope with no `coverage` block at all prints no coverage line at
     all; see the call site).
+
+    The two fields only ``require_full_coverage_disclosure`` puts on a
+    citation (issue #10182) render when present and only then, so a
+    three-field citation's line is exactly what it always was;
+    ``approximated_rules`` counts distinct rule ids -- the entries a
+    declaration names -- not the report's per-class notes.
     """
     parts = []
-    for field in COVERAGE_FIELDS:
-        entries = coverage.get(field) or []
-        shown = ", ".join(str(entry) for entry in entries[:COVERAGE_PREVIEW])
-        if len(entries) > COVERAGE_PREVIEW:
-            shown += f", +{len(entries) - COVERAGE_PREVIEW} more"
-        suffix = f" ({shown})" if entries else ""
-        parts.append(f"{field}={len(entries)}{suffix}")
+    for field in FULL_COVERAGE_FIELDS:
+        if field not in coverage and field not in COVERAGE_FIELDS:
+            continue
+        keys = _coverage_keys(field, coverage.get(field) or [])
+        shown = ", ".join(keys[:COVERAGE_PREVIEW])
+        if len(keys) > COVERAGE_PREVIEW:
+            shown += f", +{len(keys) - COVERAGE_PREVIEW} more"
+        suffix = f" ({shown})" if keys else ""
+        parts.append(f"{field}={len(keys)}{suffix}")
     return ", ".join(parts)
 
 

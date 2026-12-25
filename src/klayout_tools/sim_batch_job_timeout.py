@@ -181,7 +181,7 @@ def assess_caller_job_timeout(
             f"batch.job_timeout_s {bound:g}s exceeds the fleet's whole-job "
             f"ceiling of {ceiling:g}s (max_job_seconds from "
             f"{config.max_job_seconds_source}); a job still running at the "
-            "ceiling is killed and every unit is reported "
+            "ceiling is killed and unverified units are reported "
             "batch_job_timeout -- lower request.batch.job_timeout_s to at "
             f"most {ceiling:g}s (splitting does not help: every shard "
             "would carry the same stated bound)"
