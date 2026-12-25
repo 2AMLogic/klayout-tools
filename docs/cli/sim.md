@@ -12159,7 +12159,11 @@ x86-64 (elsewhere set `OPENVAF_R_BIN`). The `.osdi` lands in the ignored
   no `W` (width is quantised by the fin count), so it is dropped; `NFIN` is
   the **total** fin count and is passed through unchanged (an `NF=`/`FINGERS=`/
   `AS`/`AD`/`PS`/`PD` on the card is refused, since BSIM-CMG's `NF` would
-  multiply `NFIN`). KLayout's `\$11` / `VDD$1` names become `11` / `VDD_1`.
+  multiply `NFIN`). Every other assignment on the card is kept as written,
+  including the `m=` multiplier of a hand-written card (issue #11182). A
+  parameter the module does not have is therefore no longer dropped: ngspice
+  stops on it (`unknown parameter (foo)`) and the corner is `status:
+  "error"`. KLayout's `\$11` / `VDD$1` names become `11` / `VDD_1`.
   The extractor's `M` card (`finfet_card`) is unchanged: it stays the
   CDL-shaped card LVS compares. Measured: `NFIN=6` draws exactly twice the
   drain current of `NFIN=3`. `*` comment lines pass through verbatim, so a
