@@ -157,16 +157,21 @@ def _names_a_build(version: str) -> bool:
 
 def _passed_over(root: str, spec: Mapping[str, Any]) -> dict[str, Any] | None:
     """The ``launched_again`` report for a command the ledger served nothing
-    for although an earlier run recorded it passing, else ``None``."""
-    passes = [e for e in ledger.passing_entries(root, spec) if e["id"] not in _written]
+    for although an earlier run recorded it passing, else ``None``. A failure
+    recorded under this very identity is not such a case: running that again
+    is the point of the flag."""
+    entries = [e for e in ledger.command_entries(root, spec) if e["id"] not in _written]
+    passes = [e for e in entries if e["passed"]]
     if not passes:
         return None
     try:
         identity = ledger.identify(root, spec)
     except ledger.LedgerUnavailable:
         return None
-    exact = [e for e in passes if e["id"] == identity.entry_id]
+    exact = [e for e in entries if e["id"] == identity.entry_id]
     if exact:
+        if not exact[0]["passed"]:
+            return None
         # Same identity, so only the tree check can have refused it.
         entry, reason = exact[0], TREE_CHANGED
     else:

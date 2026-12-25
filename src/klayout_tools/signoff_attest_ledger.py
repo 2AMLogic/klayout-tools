@@ -302,11 +302,11 @@ def _consult(root: str, spec: Mapping[str, Any]) -> Recorded | None:
     )
 
 
-def passing_entries(root: str, spec: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """The well-formed passing entries for this checkout, ``argv`` and
-    ``cwd``, whatever ``HEAD``, budget or tree they are bound to, each with
-    its ``id``. Only for saying why a resume launched a command again:
-    nothing here serves a result. Never raises."""
+def command_entries(root: str, spec: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The well-formed entries for this checkout, ``argv`` and ``cwd``,
+    whatever ``HEAD``, budget or tree they are bound to, each with its ``id``
+    and whether it ``passed``. Only for saying why a resume launched a command
+    again: nothing here serves a result. Never raises."""
     try:
         root = os.path.realpath(root)
         directory = _directory_for(root)
@@ -324,11 +324,12 @@ def passing_entries(root: str, spec: Mapping[str, Any]) -> list[dict[str, Any]]:
         if (entry.get("root"), entry.get("argv"), entry.get("cwd")) != wanted:
             continue
         try:
-            passed = _well_formed(entry) and _outcome(entry) == (0, None)
+            outcome = _outcome(entry) if _well_formed(entry) else None
         except KeyError:
             continue
-        if passed:
-            found.append({**entry, "id": name.removesuffix(".json")})
+        if outcome is not None:
+            passed = outcome == (0, None)
+            found.append({**entry, "id": name.removesuffix(".json"), "passed": passed})
     return found
 
 

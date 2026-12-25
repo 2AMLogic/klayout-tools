@@ -271,6 +271,27 @@ def test_a_changed_checkout_launches_and_says_why(
         assert "carried" not in check
 
 
+def test_a_newer_failure_is_not_reported_as_a_passed_over_pass(
+    tmp_path, capsys, monkeypatch
+):
+    repo = _repo(tmp_path)
+    inventory = _inv(repo, [{"name": "a", "argv": _cmd(tmp_path, "a")}])
+    _ledger(tmp_path, monkeypatch)
+    assert _attest(inventory) == 0  # passed at the first HEAD
+    _move_head(repo)
+    _fail(tmp_path, "a")
+    assert _attest(inventory) == 3  # failed at this one
+    _launches(tmp_path)
+    capsys.readouterr()
+    _rewrite_bound_file(repo)
+
+    code, result, err = _retry(inventory, capsys)
+
+    assert (code, _launches(tmp_path)) == (3, ["a"])
+    assert "launched_again" not in _by_name(result)["a"]
+    assert "launching again" not in err
+
+
 def _rewrite_unseen(inventory: str, old: str, new: str) -> None:
     """Edit the inventory keeping its size and mtime, so the tree fingerprint
     cannot be what refuses a record."""
