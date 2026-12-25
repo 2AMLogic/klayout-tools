@@ -284,6 +284,17 @@ def _print_memory_mapping(report: dict) -> None:
         print(f"blackbox_modules (area not included): {', '.join(blackboxes)}")
 
 
+def _print_elaborated_design(report: dict) -> None:
+    """Render the opt-in elaborated design (issue #11250): one line only
+    when the request asked for it, nothing for every other report."""
+    elaborated = report.get("elaborated_design_path")
+    if elaborated is not None:
+        print(
+            f"elaborated_design_path: {render_path_field(elaborated)} "
+            f"(sha256 {report['elaborated_design_sha256']})"
+        )
+
+
 def _print_partial(report: dict) -> None:
     partial = report["partial"]
     print(f"status: {report['status']} ({report['reason']})")
@@ -343,6 +354,7 @@ def _print_text(report: dict) -> None:
         print(f"  {category}: {warnings['by_category'][category]}")
 
     _print_memory_mapping(report)
+    _print_elaborated_design(report)
     _print_preplacement_repair(report.get("preplacement_repair"))
 
     print()
