@@ -1986,10 +1986,47 @@ real open_pdks install never pays for the extra probe.
   geometry, or a `bbox` straddling an instance boundary — stay `null`/`null`
   with the top `cell` as the only honest attribution, and so do markers the
   deck reported under an RDB `<cell>` other than the selected top cell
-  (their coordinates are in another frame than the walk's). An RDB item
-  carries no rule or layer identity, so the curated engine's ownership test
-  is not available here: a marker that merely lands inside an instance is
-  filed under it, even when that instance drew none of it.
+  (their coordinates are in another frame than the walk's). Those markers
+  get their chip location in the separate fields described in the next
+  bullet. An RDB item carries no rule or layer identity, so the curated
+  engine's ownership test is not available here: a marker that merely lands
+  inside an instance is filed under it, even when that instance drew none of
+  it.
+- **Child-cell markers: `placement_count` and `top_bbox`** (issue #11127).
+  In `run_mode=deep` a deck reports most markers under a child cell, with
+  `bbox`/`polygon` in that cell's frame, unlike the curated engine's top-cell
+  coordinates. Every violation whose `cell` is not the selected top cell also
+  carries:
+  - `placement_count` — how many times the marker is placed under the top
+    cell, counting each array member and each nesting path;
+  - `top_bbox` — the marker's `bbox` under one of those placements (rotation,
+    mirroring, magnification, nesting and arrays applied), in top-cell
+    database units: the placement giving the lowest
+    `(left, bottom, right, top)`, so it is the same on every run. At an angle
+    that is not a multiple of 90 degrees it is the box around the rotated
+    `bbox`.
+
+  Placements are read from the input layout, not from the RDB report, so a
+  deck that narrows its own source (`clip`, `touching`) does not narrow the
+  count. Both fields are absent on top-cell markers. Both are `null` when the
+  marker has no coordinates, when `cell` does not match exactly one layout
+  cell placed under the top cell, or when the placements of a **cell
+  variant** are not determined.
+
+  KLayout's deep mode splits a cell when an operation depends on how it is
+  placed, and reports `NAME:<variant>` (`inv:m0`, `inv:r90`, `inv:r0*2`,
+  `inv:r0;r90`). A variant covers only some placements, and the report does
+  not say which operation made the split. For example, `r0` means R0 alone
+  after an edge-angle filter, but also R180 and both mirrors after an
+  x/y-anisotropic sizing. A variant is located only when every split KLayout
+  could have made from the variant names in the report selects the same
+  placements. Mirrored or 180-degree siblings (`inv:m0`, `inv:r180`), as in
+  a standard-cell block, settle it. A lone `inv:r0` beside mirrored
+  placements stays `null`. Grid variants from deep-mode snapping
+  (`r0(-0.002,0)`) depend on a grid the report does not record: if the report
+  names any, no variant is located. One case cannot be detected: an off-grid
+  placement in a snapping deck whose own variant has no marker anywhere in
+  the report would still be counted.
 - **`bbox`/`polygon` fidelity depends on the RDB value kind.** Every
   coordinate pair embedded in an item's reported geometry contributes to
   `bbox` (converted from the RDB's micrometre user units back to the input
@@ -5741,6 +5778,8 @@ zero-violation case (where `drc__error__count` is `0`).
 | `source_cell` | string \| null       | Cell-definition name of the placed instance that *owns* this violation: the innermost one whose bounding box fully contains its `bbox` **and** that drew a shape the rule measures there, or the deeper instance under which all of its source shapes lie (curated engine, issue #9548) — the originating standard cell for a hierarchical, machine-generated layout. `null` when no placement is named: top-level geometry, or source shapes under more than one placement with no containing instance that drew any of them. For a native physical-layer `ongrid` marker the owner is the one placement whose own source edges supply the offending coordinate, else `null`. `--engine klayout`: the innermost containing instance, with no ownership test. See "Per-instance attribution" below. |
 | `source_path` | array\<string\> \| null | The instance chain from the top cell's direct child down to `source_cell` (inclusive), e.g. `["block_a", "sky130_fd_sc_hd__inv_2"]`; a single-element list for a directly-placed leaf. `null` exactly when `source_cell` is `null`. |
 | `bbox`        | object (dbu ints)    | `{"left", "bottom", "right", "top"}`, in database units.                     |
+| `placement_count` | integer \| null | `--engine klayout` only, and only on a violation whose `cell` is not the top cell: the number of placements of the marker under the top cell. `null` when not determined. See "Child-cell markers" under `--engine klayout`. |
+| `top_bbox`    | object (dbu ints) \| null | Same presence as `placement_count`: `bbox` in top-cell coordinates under the first placement. |
 | `polygon`     | array\<[x,y]\> \| null | Vertices in database units, or `null` if the check produced a degenerate edge pair that could not be converted to a polygon. A two-dimensional edge-pair marker lists its outline vertices in perimeter order. Connect the last vertex to the first to close the ring. Parallel edges form a quadrilateral. At a chamfer or where the measured edges double back, the outline can be a triangle with an intermediate collinear point omitted. The starting vertex and winding are unspecified. A marker whose hull is zero-area — every vertex collinear on the failing edge, which a total-deficit edge pair produces (e.g. an `enclosing` violation where the enclosed edge is exactly coincident with the enclosing edge, zero extension) — is reported as a 2-point segment `[min, max]` spanning the failing edge's full extent, not as the self-touching quad the hull literally is. |
 
 `violations` is sorted by

@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import Any
 
 from .drc import _attribute_to_instance
+from .drc_klayout_placements import _place_child_cell_violations
 
 
 def _attribute_violations_to_instances(
@@ -33,9 +34,13 @@ def _attribute_violations_to_instances(
     instance covers the layout origin. The parser stays pure (see its
     docstring); this is the only step that needs the layout, and it mutates
     ``violations`` in place so the caller can keep its existing parse ->
-    attribute -> sort flow."""
+    attribute -> sort flow.
+
+    Child-cell markers also get their location in top-cell coordinates
+    (issue #11127, :mod:`klayout_tools.drc_klayout_placements`)."""
     import klayout.db as kdb  # lazily, matching load_layout()'s own import
 
+    _place_child_cell_violations(violations, top_cell)
     for violation in violations:
         if violation["cell"] != top_cell.name:
             continue
