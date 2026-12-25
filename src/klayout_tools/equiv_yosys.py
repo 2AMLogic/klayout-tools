@@ -75,7 +75,7 @@ def _resolve_yosys_binary(request_doc: dict[str, Any], request_dir: str) -> str:
 
 #: RTLIL cell-type prefixes that mean "this module has state" -- flip-flops
 #: (``$dff``/``$adff``/``$sdff`` and their enable/async-reset/set-reset
-#: variants, all sharing these prefixes), latches, memories, and Yosys's
+#: variants, all sharing these prefixes), latches, writable memories, Yosys's
 #: internal set/reset cell. Detected *before* the SAT run via a
 #: ``select -assert-none`` guard (see :func:`_write_script`) -- this MVP is
 #: combinational-only (see module docstring).
@@ -292,7 +292,13 @@ def _side_prep_lines(
         # contains processes"), and `miter -equiv` emits a constant-`1`
         # assertion -- a vacuous "equivalent" that also hides every `$dff`
         # from the sequential-scope guard in `_write_script`.
-        lines += [hierarchy, "proc", "opt_clean"]
+        #
+        # Issue #11164: `proc` turns some `case` tables into a ROM
+        # (`proc_rom`), and an array filled only by `initial` is one too.
+        # Both are combinational, so lower them to logic before the guard
+        # reads its `$mem*` cells as state. `-rom-only` leaves any memory
+        # with a write port in place for the guard to reject.
+        lines += [hierarchy, "proc", "memory_map -rom-only", "opt_clean"]
     lines += ["flatten", "opt_clean"]
     if extra_opt:
         lines.append("opt -noff")
