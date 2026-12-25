@@ -34,11 +34,12 @@ A deck list's ``engine_version`` pin has its own settle,
 submit receipt carry no report to compare, so it defers those two to the
 collection and compares only a collected report (issue #9181).
 
-``sim`` keeps the backend vocabulary (``OFFHOST_BACKENDS``), the shared
-version comparison and the local engine probe, so those are reached through
-a deferred ``from . import sim`` -- ``sim`` imports this module at import
-time, and the attribute access also keeps ``sim._probe_engine_version``
-patchable, which is how it is tested.
+The pin's value forms (exact, or a ``>=`` minimum) and the one comparison
+every check here shares are :mod:`klayout_tools.sim_engine_version`'s.
+``sim`` keeps the backend vocabulary (``OFFHOST_BACKENDS``) and the local
+engine probe, so those are reached through a deferred ``from . import sim``
+-- ``sim`` imports this module at import time, and the attribute access also
+keeps ``sim._probe_engine_version`` patchable, which is how it is tested.
 """
 
 from __future__ import annotations
@@ -46,11 +47,19 @@ from __future__ import annotations
 from typing import Any
 
 from .pdk import PdkNotFoundError, find_pdk
+from .sim_engine_version import (
+    ENGINE_VERSION_UNMET_CODE,
+    EngineVersionPin,
+    check_engine_version_pin,
+    format_pin,
+    validate_engine_version_pin,
+    version_satisfies_pin,
+)
 from .sim_errors import SimError
 
 
 def check_local_engine_version_pin(
-    pin: tuple[int, ...] | None, backend: str, engine: str, binary: str
+    pin: EngineVersionPin | None, backend: str, engine: str, binary: str
 ) -> None:
     """Enforce the pin before any corner runs, where this process can see the
     engine (local backends); a no-op when unset or for off-host backends."""
@@ -58,7 +67,7 @@ def check_local_engine_version_pin(
 
     if pin is None or backend in sim.OFFHOST_BACKENDS:
         return
-    sim._check_engine_version_pin(
+    check_engine_version_pin(
         pin,
         sim._probe_engine_version(engine, binary),
         engine,
@@ -67,7 +76,7 @@ def check_local_engine_version_pin(
 
 
 def check_offhost_engine_version_pin(
-    pin: tuple[int, ...] | None,
+    pin: EngineVersionPin | None,
     backend: str,
     engine: str,
     engine_version: str | None,
@@ -91,13 +100,13 @@ def check_offhost_engine_version_pin(
 
     if pin is None or backend not in sim.OFFHOST_BACKENDS:
         return
-    sim._check_engine_version_pin(
+    check_engine_version_pin(
         pin, engine_version, engine, where=f"the {backend} runner's report"
     )
 
 
 def settle_deck_engine_version_pin(
-    pin: tuple[int, ...] | None,
+    pin: EngineVersionPin | None,
     backend: str,
     report: dict[str, Any],
     dry_run: bool,
@@ -130,17 +139,16 @@ def settle_deck_engine_version_pin(
         return
     if dry_run:
         if pin is not None and backend in sim.OFFHOST_BACKENDS:
-            required = ".".join(str(part) for part in pin)
             collector = (
                 "a blocking run or --attach"
                 if backend == "batch"
                 else "the blocking run"
             )
             report["warnings"].append(
-                f"engine_version pin {required} is checked when the job is "
+                f"engine_version pin {format_pin(pin)} is checked when the job is "
                 f"collected, not by this dry run: {collector} compares the "
                 f"{backend} runner's reported ngspice version with the pin "
-                f"and fails closed with {sim.ENGINE_VERSION_UNMET_CODE} on a "
+                f"and fails closed with {ENGINE_VERSION_UNMET_CODE} on a "
                 "mismatch or a missing version"
             )
         return
@@ -164,7 +172,8 @@ def _enforce_published_engine_version_pin(
     version (legacy entry, unparseable value), or any one image that
     satisfies the pin, defers to :func:`check_offhost_engine_version_pin`
     above -- a manifest records what was *published*, not what the launched
-    instance runs. Shares :func:`klayout_tools.sim._version_satisfies_pin` with
+    instance runs. Shares
+    :func:`klayout_tools.sim_engine_version.version_satisfies_pin` with
     that check so the two can never disagree about a match, and
     ``runner_version_check`` does not relax it: the pin is a request-level
     requirement, not version-skew policy. A non-``ngspice`` ``engine``
@@ -174,19 +183,16 @@ def _enforce_published_engine_version_pin(
     still rejects the field outright (worker-side comparison tracked in
     #3462).
     """
-    from . import sim
-
     images = assessment["images"]
-    pin = sim._validate_engine_version_pin(request) if images else None
+    pin = validate_engine_version_pin(request) if images else None
     if pin is None or str(request.get("engine") or "ngspice") != "ngspice":
         return
     unmet: list[dict[str, Any]] = []
     for image in images:
         found = image.get("ngspice_version")
-        if sim._version_satisfies_pin(pin, found) is not False:
+        if version_satisfies_pin(pin, found) is not False:
             return  # unknown version, or one image satisfies the pin
         unmet.append(image)
-    required = ".".join(str(part) for part in pin)
     published = "; ".join(
         f"pdk {image['pdk']}, region {image['region']} running "
         f"ngspice {image['ngspice_version']}"
@@ -194,13 +200,13 @@ def _enforce_published_engine_version_pin(
     )
     raise SimError(
         f"backend 'batch' refused before submission: pinned simulator "
-        f"unavailable: request requires ngspice {required}; the AMI "
+        f"unavailable: request requires ngspice {format_pin(pin)}; the AMI "
         f"manifest publishes runner images for {published} -- the request was "
         "not submitted and no instance was launched (rebuild the runner image "
         "with the pinned ngspice or drop the pin; the manifest is publication "
         "metadata, so the post-run report comparison stays as the backstop; "
         "see docs/cli/sim.md)",
-        code=sim.ENGINE_VERSION_UNMET_CODE,
+        code=ENGINE_VERSION_UNMET_CODE,
     )
 
 
@@ -300,7 +306,7 @@ def settle_version_pins(
     backend: str,
     engine: str,
     engine_binary: str,
-    engine_version_pin: tuple[int, ...] | None,
+    engine_version_pin: EngineVersionPin | None,
     *,
     settle: bool,
 ) -> None:
