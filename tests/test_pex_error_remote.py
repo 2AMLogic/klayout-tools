@@ -6,6 +6,8 @@ with every shard's ``worker_environment`` -- once per errored row. The row now
 carries a job reference; the full record stays once per leg at
 ``testbenches[].sides.<side>.environment.remote``.
 
+Also covers the leg's ``environment.staged_model_inputs`` (issue #10713).
+
 Split out of ``test_pex.py`` to keep that file under its size ceiling.
 """
 
@@ -17,7 +19,7 @@ import json
 
 import pytest
 
-from klayout_tools import env_provenance
+from klayout_tools import env_provenance, sim
 from klayout_tools.pex import _build_delta_rows
 from klayout_tools.pex_sim_evidence import (
     project_testbench_sides,
@@ -292,3 +294,69 @@ def test_report_row_is_compact_while_the_leg_keeps_the_whole_record(
     assert side["environment"]["remote"] == remote
     assert "worker_environment" not in json.dumps(report["delta"])
     assert env_provenance.find_absolute_path_fields(report["delta"]) == []
+
+
+def _staged_environment(root, *, enabled=True):
+    """What `klt sim` adds to a batch run's ``environment`` for a library that
+    includes a file from a subdirectory, so staging has to rewrite it."""
+    (root / "sub").mkdir(parents=True)
+    (root / "sub" / "dep.spice").write_text(f"* {root.name}\n.param vth=0.4\n")
+    (root / "models.lib").write_text(
+        f'* {root.name}\n.lib tt\n.include "sub/dep.spice"\n.endl tt\n'
+    )
+    netlist = root / "tb.spice"
+    netlist.write_text("R1 a 0 1k\n")
+    return sim._preflight_staged_model_inputs(
+        {
+            "models": {"lib": "models.lib"},
+            "corners": {"process": ["tt"]},
+            "options": {"stage_model_inputs": enabled},
+        },
+        str(netlist),
+        request_dir=str(root),
+        backend="batch",
+        enabled=enabled,
+    )
+
+
+def test_each_side_carries_its_own_staged_model_inputs(
+    tmp_path, resistor_layout, monkeypatch
+):
+    """Issue #10713: ``remote.runner_model_inputs`` has only the digest of the
+    rewritten library; ``source_sha256`` ties it back to the source file."""
+    staged = {
+        side: _staged_environment(tmp_path / side)["staged_model_inputs"]
+        for side in ("schematic", "extracted")
+    }
+    assert staged["schematic"] != staged["extracted"]
+    for entries in staged.values():
+        (library,) = [e for e in entries if e["kind"] == "library"]
+        assert library["rewritten"] is True
+        assert library["source_sha256"] != library["sha256"]
+
+    report = _run_pex_with_sim_reports(
+        tmp_path,
+        resistor_layout,
+        monkeypatch,
+        [
+            _side_report(
+                [(_CORNER, 1.0, [])],
+                remote=_shard(f"job-{side}"),
+                extra_env={"staged_model_inputs": staged[side]},
+            )
+            for side in ("schematic", "extracted")
+        ],
+    )
+
+    sides = report["testbenches"][0]["sides"]
+    for side, entries in staged.items():
+        assert sides[side]["environment"]["staged_model_inputs"] == entries
+    assert env_provenance.find_absolute_path_fields(sides) == []
+
+
+def test_a_side_without_staging_has_no_staged_model_inputs_key(tmp_path):
+    extra_env = _staged_environment(tmp_path / "off", enabled=False)
+    unstaged = _side_report([(_CORNER, 1.0, [])], extra_env=extra_env)
+    sides = project_testbench_sides(unstaged, unstaged)["sides"]
+    for side in ("schematic", "extracted"):
+        assert "staged_model_inputs" not in sides[side]["environment"]

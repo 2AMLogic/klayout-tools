@@ -242,6 +242,9 @@ from .place_and_route_request import (
     validate_tech_lef_track_offsets as validate_tech_lef_track_offsets,
 )
 from .place_and_route_request_checks import (
+    _ALLOWED_REQUEST_KEYS as _ALLOWED_REQUEST_KEYS,
+)
+from .place_and_route_request_checks import (
     _validate_request_level as _validate_request_level,
 )
 
@@ -315,7 +318,8 @@ from .place_and_route_stage_output import (
     _extract_stage_metrics,
     _placement_routability_after,
 )
-from .place_and_route_stage_root import preflight_output_dir
+from .place_and_route_stage_root import _stage_root, preflight_output_dir
+from .place_and_route_tap_gap import preflight_tap_gap
 from .place_and_route_threads import observed_threads, validate_threads
 from .place_and_route_verilog import audit_verilog_port_bindings
 from .place_and_route_warnings import (
@@ -449,42 +453,6 @@ _TOP_LEVEL_METRIC_KEYS = (
 )
 
 
-# All top-level keys accepted by the local and batch paths (#4230).
-_ALLOWED_REQUEST_KEYS = (
-    "schema",
-    "engine",
-    "netlist",
-    "hdl_toplevel",
-    "pdk",
-    "floorplan",
-    "io",
-    "macros",
-    "power",
-    "constraints",
-    "seed",
-    "threads",
-    "stage_timeout_s",
-    "target_stage",
-    "route_critical_nets_percentage",
-    "placement_density",
-    "route_congestion_iterations",
-    "route_allow_congestion",
-    "route_clock_layers",
-    "route_layer_adjustments",
-    "max_antenna_repair_iterations",
-    "library",
-    "post_route_spef",
-    "post_route_sdf",
-    "post_route_sdf_time_unit",
-    "portable_paths",
-    "output_dbu_um",
-    "backend",
-    "batch",
-    "outputs",
-    "instance_groups",
-)
-
-
 def load_request(
     request_path: str, *, threads: int | str | None = None
 ) -> dict[str, Any]:
@@ -527,16 +495,6 @@ def _validate_outputs(request: dict[str, Any], request_path: str) -> None:
         out_dir = outputs["dir"]
         if not isinstance(out_dir, str) or not out_dir.strip():
             raise PlaceAndRouteError("request.outputs.dir must be a non-empty string")
-
-
-def _stage_root(request_dir: str, request: dict[str, Any]) -> str:
-    """The directory every artifact of this request is written under: the
-    request's ``outputs.dir`` (relative to the request file's directory
-    unless absolute) or, by default, ``.klt/place-and-route/`` (#4231)."""
-    out_dir = request.get("outputs", {}).get("dir")
-    if out_dir is None:
-        return os.path.join(request_dir, ".klt", "place-and-route")
-    return os.path.normpath(os.path.join(request_dir, out_dir))
 
 
 def _validate_pdn_core_fit(
@@ -984,6 +942,7 @@ def _run_single_corner(
         multicycle,
         post_route_sdf_time_unit,
         timing_margins,
+        route_pin_access,
     ) = _validate_request_level(
         request,
         request_dir,
@@ -1049,6 +1008,9 @@ def _run_single_corner(
     pin_access = preflight_pin_access(
         cell_library, library, cell_lef, target_stage, corner_override
     )
+    tap_gap = preflight_tap_gap(
+        cell_library, library, power, cell_lef, tech_lef, corner_override
+    )
 
     placement_routability: dict[str, Any] = {}
     stages: list[dict[str, Any]] = []
@@ -1062,6 +1024,7 @@ def _run_single_corner(
     liberty_warning_lines: list[str] = []
 
     for stage in stages_to_run:
+        clocks = clocks.timed_after(stages)  # issue #10681
         script_path = os.path.join(output_dir, f"pnr_{hdl_toplevel}_{stage}.tcl")
         metrics_path = os.path.join(output_dir, f"{hdl_toplevel}_{stage}_metrics.json")
         next_checkpoint = os.path.join(output_dir, f"{hdl_toplevel}_{stage}.odb")
@@ -1098,6 +1061,7 @@ def _run_single_corner(
             route_allow_congestion=route_allow_congestion,
             route_layers=route_layers,
             max_antenna_repair_iterations=max_antenna_repair_iterations,
+            route_pin_access=route_pin_access,
             macro_liberty_paths=macro_liberty_paths,
             library=library,
         )
@@ -1131,8 +1095,6 @@ def _run_single_corner(
         can_resume = record is not None
         if record is not None:
             stages.append(record["stage_entry"])
-            stages[-1].setdefault("threads", 1)
-            stages[-1].setdefault("clock_roots", [])
             engine_logs.extend(record["engine_logs"])
             # Recover the resumed stage's Liberty warnings from its logs (#7411).
             liberty_warning_lines = _pnr_warnings.liberty_warning_lines_from_resumed(
@@ -1188,6 +1150,7 @@ def _run_single_corner(
                 object_pairs_hook=route_metrics_object if stage == "route" else dict,
             )
             inventory = clocks.stage_inventory(metrics, completed.stdout or "")
+            inventory["clock_mode"] = clocks.stage_clock_mode(stage, metrics)
         # Deduplicate this stage's Liberty warnings across stages (#7411).
         liberty_warning_lines = _pnr_warnings.liberty_warning_lines_after_stage(
             liberty_warning_lines, completed.stdout or "", completed.stderr or ""
@@ -1299,7 +1262,7 @@ def _run_single_corner(
             )
         )
         stages[-1]["threads"] = actual_threads
-        stages[-1].update(inventory)
+        stages[-1].update(inventory, **_route_overflow.gap_fields(stage, completed))
         checkpoint_path = next_checkpoint
         previous_hash = stage_hash
         _resume.write_commit(
@@ -1480,7 +1443,7 @@ def _run_single_corner(
     warnings.extend(split_cuts_warnings)
     warnings.extend(deck_warnings(cell_library, power, power_info))
     warnings.extend(well_overlap_warnings(well_overlap_info))  # issue #10203
-    warnings.extend(pin_access)
+    warnings.extend([*pin_access, *tap_gap, *_route_overflow.gap_warnings(stages)])
     # Additive producer (issue #7411): one entry when any stage's Liberty read
     # discarded a timing model (STA-1253/STA-1311); a clean deck adds nothing.
     warnings.extend(

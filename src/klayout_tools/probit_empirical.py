@@ -26,10 +26,15 @@ from typing import Any
 #: One stimulus level: ``(stimulus, n, high_count)``.
 Level = tuple[float, int, int]
 
-#: The reported crossings: ``(key, proportion deciding high)``. The 16 % and
-#: 84 % points are one sigma either side of the median for a normal threshold
-#: distribution, so ``p84 - p16`` is the distribution-free counterpart of
-#: ``2 * sigma``.
+#: The reported crossings: ``(key, proportion deciding high)``. For a normal
+#: threshold distribution the 16 % and 84 % points are approximately one sigma
+#: either side of the median, so on a grid fine relative to the transition
+#: ``p84 - p16`` approximates ``2 * sigma`` without assuming a link. A coarse
+#: grid can give a substantially different spread. Each crossing is taken on
+#: the piecewise-linear interpolation through the sampled levels, so it
+#: carries an interpolation error that depends on both the spacing of the
+#: levels and their placement relative to the target crossings; see
+#: :func:`empirical_crossings` for the estimand and its bounds.
 CROSSINGS = (("p16", 0.16), ("p50", 0.5), ("p84", 0.84))
 
 
@@ -143,16 +148,29 @@ def _crossing(stimuli: list[float], curve: list[float], p: float) -> float | Non
 
 
 def empirical_crossings(levels: list[dict[str, Any]]) -> dict[str, Any]:
-    """Where the proportion deciding high first reaches 16 %, 50 % and 84 %.
+    """Where the piecewise-linear interpolation of the proportion deciding
+    high first reaches 16 %, 50 % and 84 %.
+
+    Each crossing is taken on that interpolation, one point per level -- not
+    on the true response between two levels -- so it carries an interpolation
+    error that depends on both the spacing of the levels and their placement
+    relative to the target crossings, and that more trials at the same levels
+    do not remove.
 
     Returns ``{"p16": ..., "p50": ..., "p84": ...}`` (keys from
     :data:`CROSSINGS`); each value is ``{"stimulus": s, "ci": [lower,
     upper]}``, or ``None`` when the empirical curve never straddles that
-    proportion. ``lower`` and ``upper`` apply the same crossing rule to the
-    per-level Clopper-Pearson **upper** curve (it reaches ``p`` first, so it
-    bounds the stimulus from below) and **lower** curve (it reaches ``p``
-    last, so it bounds it from above) using the ``ci`` already computed in
-    each level; a bound is ``None`` when its curve does not straddle ``p``.
+    proportion. ``lower`` and ``upper`` bound that interpolated crossing:
+    they apply the same crossing rule to the per-level Clopper-Pearson
+    **upper** curve (it reaches ``p`` first, so it bounds the crossing from
+    below) and **lower** curve (it reaches ``p`` last, so it bounds it from
+    above) using the ``ci`` already computed in each level; a bound is
+    ``None`` when its curve does not straddle ``p``. The bounds reflect the
+    **sampling** uncertainty in the crossing only: they come from pointwise,
+    per-level intervals (not simultaneous ones) and omit the interpolation
+    error between levels. Do not read the ``confidence`` behind the level
+    ``ci`` entries as the coverage of either the interpolated crossing or
+    the true response quantile.
     A non-monotone response is resolved by the *first* crossing. No fit is
     involved, so every corner carries this block.
     """

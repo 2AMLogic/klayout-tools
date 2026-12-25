@@ -1,0 +1,1 @@
+- Commands that use the shared JSON request loader now report deeply nested files, stdin, and inline requests through their usual error envelope (#10451).

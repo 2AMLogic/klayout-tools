@@ -48,6 +48,12 @@
 
 set -euo pipefail
 
+# spawn-claude passes these only for a supported print-mode capture.
+_reply_id="${LOOM_CLAUDE_REPLY_ID:-}"
+_capture_bin="${LOOM_CLAUDE_CAPTURE_BIN:-}"
+unset LOOM_CLAUDE_REPLY_ID LOOM_CLAUDE_CAPTURE_BIN
+[[ -n "$_capture_bin" ]] || _reply_id=""
+
 # Self-reap the wrapper's own process GROUP at exit (Issue #6192): this is the
 # primary daemon-dispatch path (dispatch.rs appends `--use-wrapper` by
 # default), and unlike `spawn-claude.sh`'s plain `exec claude`, this script
@@ -1860,7 +1866,7 @@ reselect_account_no_mark() {
 
 # Run Loom token selection (which skips bad-marked accounts) and export the
 # pick into CLAUDE_CODE_OAUTH_TOKEN / LOOM_TOKEN_NAME / ACTIVE_TOKEN_NAME. The
-# shared tail of all three rotation helpers (one call site, so the #8146
+# shared tail of all three rotation helpers (one call site, so the
 # `env -u LOOM_ROLE` invariant has exactly one place to hold). Returns 1 when
 # selection yields nothing.
 #
@@ -1875,15 +1881,14 @@ reselect_account_no_mark() {
 # appends the flag), and on the rare path where they disagree a mismatch costs
 # at most one extra rotation -- never a wrong mark, since marking is gated
 # separately by `retry-classify model-class`.
-# #8146: `env -u LOOM_ROLE` is load-bearing here, not hygiene. `tokens select
-# --role` reads LOOM_ROLE straight from the environment (clap `env =`), and the
-# role runner exports it into every spawn, so leaving it set would hand this
-# call the prompt-cache affinity key -- which names the very account we are
-# rotating AWAY from. reselect_account_no_mark does not bad-mark, so that
-# account is still a candidate; affinity would re-pick it every time and burn
-# the retry budget on the same limit. The two bad-marking paths already exclude
-# the failed account, but unsetting keeps the invariant true end-to-end and
-# stops a rotation re-recording the affinity key.
+# `env -u LOOM_ROLE` is hygiene, kept for the day a role-scoped selection rule
+# returns: `tokens select --role` reads LOOM_ROLE straight from the environment
+# (clap `env =`), and the role runner exports it into every spawn, so a
+# rotation -- which moves AWAY from an account -- must never be steered by the
+# role it was running. The prompt-cache account affinity that once made this
+# load-bearing (#8146: it named the very account being rotated away from, and
+# reselect_account_no_mark does not bad-mark) was removed by #17518;
+# test-token-cache-affinity.sh still guards the unset.
 _select_rotation_account() {
     local ws="$1" daemon_bin="$2" sel_output _sel_rc
     set +e
@@ -2649,7 +2654,13 @@ run_with_retry() {
         # distinguish wrapper pre-flight output from actual Claude CLI output.
         # The "# " prefix means it is also filtered as a header line.
         echo "# CLAUDE_CLI_START" >&2
-        echo "# LOOM_CLI_START runtime=claude" >&2
+        if [[ -z "$_reply_id" ]]; then
+            case "${LOOM_CLAUDE_OUTPUT_FORMAT:-}" in
+                text|json|stream-json|unknown)
+                    echo "# LOOM_CLI_START runtime=claude output_format=$LOOM_CLAUDE_OUTPUT_FORMAT" >&2 ;;
+                *) echo "# LOOM_CLI_START runtime=claude" >&2 ;;
+            esac
+        fi
         set +e  # Temporarily disable errexit to capture exit code
         unset CLAUDECODE  # Prevent nested session guard from blocking subprocess
         # Export per-agent config dir if set (for session isolation)
@@ -2698,7 +2709,10 @@ run_with_retry() {
         _FLUSH_PRE_LOG_LINES="${_pre_log_lines}"
         trap _flush_output_on_signal SIGHUP SIGTERM
 
-        if [ -t 0 ]; then
+        if [[ -n "$_reply_id" ]]; then
+            "$_capture_bin" session-exec capture-claude --id "$_reply_id" --monitor "$temp_output" -- "$@"
+            exit_code=$?
+        elif [ -t 0 ]; then
             # No prompt, TTY available - use script to preserve interactive mode
             _run_via_script "${temp_output}" claude "$@"
             exit_code=$?

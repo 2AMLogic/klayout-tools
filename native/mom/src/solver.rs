@@ -71,6 +71,8 @@
 //! a fill-in-based preconditioner (e.g. incomplete Cholesky on this fully
 //! dense matrix) would add.
 
+pub(crate) mod shunt;
+
 use nalgebra::{DMatrix, DVector};
 
 use crate::geometry::Panel;
@@ -93,7 +95,7 @@ const ITERATIVE_REL_TOL: f64 = 1e-12;
 const ITERATIVE_MAX_ITER: usize = 8000;
 
 /// Vacuum permittivity, F/m (CODATA 2018 value).
-const EPS0_SI: f64 = 8.854_187_812_8e-12;
+pub(crate) const EPS0_SI: f64 = 8.854_187_812_8e-12;
 
 /// Self-potential-coefficient constant for a square panel of side `s`:
 /// the potential at the center of a uniformly charged square lamina of side
@@ -165,13 +167,7 @@ fn norm3(v: &[f64; 3]) -> f64 {
     (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
 }
 
-/// [`panels_are_near_field_within`] at the production threshold
-/// `NEAR_FIELD_CIRCUMRADII_MULTIPLE`: true when the pair's circumspheres
-/// come within it of each other, i.e. when the centroid separation is no
-/// longer large compared to the panel sizes. The fill itself calls the
-/// parameterised form with its own cutoff, so only the tests want the
-/// shorthand (#10148).
-#[cfg(test)]
+/// The production near-field threshold shared by the homogeneous and layered fills.
 fn panels_are_near_field(a: &Panel, b: &Panel) -> bool {
     panels_are_near_field_within(a, b, NEAR_FIELD_CIRCUMRADII_MULTIPLE)
 }
@@ -279,9 +275,17 @@ pub fn solve_capacitance_matrix_ff_with_stats(
 ) -> Result<(Vec<Vec<f64>>, IterativeSolveStats), String> {
     let eps = EPS0_SI * background_permittivity;
     let p = build_potential_matrix(panels, eps);
-    let rhs = build_rhs(panels, conductor_count);
+    solve_from_matrix(panels, conductor_count, &p)
+}
 
-    let (charge, stats) = pcg_solve(&p, &rhs, ITERATIVE_REL_TOL, ITERATIVE_MAX_ITER)?;
+/// The post-fill sequence behind the production solve and the fill-swapping tests.
+fn solve_from_matrix(
+    panels: &[Panel],
+    conductor_count: usize,
+    p: &DMatrix<f64>,
+) -> Result<(Vec<Vec<f64>>, IterativeSolveStats), String> {
+    let rhs = build_rhs(panels, conductor_count);
+    let (charge, stats) = pcg_solve(p, &rhs, ITERATIVE_REL_TOL, ITERATIVE_MAX_ITER)?;
     let c = assemble_capacitance_matrix_ff(panels, conductor_count, &charge)?;
     Ok((c, stats))
 }
@@ -661,10 +665,14 @@ pub fn discretisation_warnings(panels: &[Panel], names: &[String]) -> Vec<String
 #[cfg(test)]
 mod tests {
     mod cutoff;
+    mod layered_limit;
+    mod thin_layer;
 
+    use super::shunt::{GL8_NODES, GL8_WEIGHTS};
     use super::*;
     use crate::contract::{BoxRequest, ConductorRequest};
     use crate::geometry::discretize;
+    use crate::layered::Layer;
     use approx::assert_relative_eq;
 
     fn plate(name: &str, z: f64) -> ConductorRequest {
@@ -681,6 +689,19 @@ mod tests {
             None,
         )
     }
+
+    /// One lossless layer of a dielectric stack.
+    fn layer(z0_um: f64, z1_um: f64, permittivity: f64) -> Layer {
+        Layer {
+            z0_um,
+            z1_um,
+            permittivity,
+            conductivity_s_per_m: 0.0,
+        }
+    }
+
+    /// The frequency the layered fixtures are evaluated at.
+    const F_HZ: f64 = 1.0e9;
 
     #[test]
     fn two_plate_capacitance_is_positive_and_symmetric() {
@@ -1074,30 +1095,6 @@ mod tests {
         }
     }
 
-    /// Gauss-Legendre order 8 on [-1, 1]: the near-field reference rule the
-    /// production order-4 rule is checked against. 16 significant digits,
-    /// straight from Abramowitz & Stegun table 25.4.
-    const GL8_NODES: [f64; 8] = [
-        -0.960_289_856_497_536_3,
-        -0.796_666_477_413_626_7,
-        -0.525_463_096_128_398_2,
-        -0.183_434_642_495_649_8,
-        0.183_434_642_495_649_8,
-        0.525_463_096_128_398_2,
-        0.796_666_477_413_626_7,
-        0.960_289_856_497_536_3,
-    ];
-    const GL8_WEIGHTS: [f64; 8] = [
-        0.101_228_536_290_376_3,
-        0.222_381_034_453_374_5,
-        0.313_706_645_877_887_3,
-        0.362_683_783_378_362,
-        0.362_683_783_378_362,
-        0.313_706_645_877_887_3,
-        0.222_381_034_453_374_5,
-        0.101_228_536_290_376_3,
-    ];
-
     #[test]
     fn panel_pair_quadrature_matches_high_order_reference() {
         // The two near-field pair shapes the discretiser can emit: facing
@@ -1352,18 +1349,9 @@ mod tests {
         );
     }
 
-    /// Solves the capacitance matrix from a pre-built potential matrix --
-    /// the same pipeline [`solve_capacitance_matrix_ff_with_stats`] runs,
-    /// test-visible so the threshold-sensitivity test can swap the fill.
-    fn solve_from_matrix(
-        panels: &[Panel],
-        conductor_count: usize,
-        p: &DMatrix<f64>,
-    ) -> Vec<Vec<f64>> {
-        let rhs = build_rhs(panels, conductor_count);
-        let (charge, _stats) = pcg_solve(p, &rhs, ITERATIVE_REL_TOL, ITERATIVE_MAX_ITER)
-            .expect("threshold-sensitivity solve");
-        assemble_capacitance_matrix_ff(panels, conductor_count, &charge).unwrap()
+    /// The capacitance matrix from a pre-built potential matrix.
+    fn capacitance_from_matrix(panels: &[Panel], k: usize, p: &DMatrix<f64>) -> Vec<Vec<f64>> {
+        solve_from_matrix(panels, k, p).expect("test solve").0
     }
 
     #[test]
@@ -1426,7 +1414,7 @@ mod tests {
     ) -> f64 {
         let panels = discretize(conductors, panel_size_um).unwrap();
         let k = conductors.len();
-        let nominal = solve_from_matrix(&panels, k, &build_potential_matrix(&panels, eps));
+        let nominal = capacitance_from_matrix(&panels, k, &build_potential_matrix(&panels, eps));
         *switches = (0, 0);
         for i in 0..panels.len() {
             for j in (i + 1)..panels.len() {
@@ -1447,7 +1435,7 @@ mod tests {
         }
         let mut worst = 0.0_f64;
         for threshold in [2.4, 3.6] {
-            let shifted = solve_from_matrix(
+            let shifted = capacitance_from_matrix(
                 &panels,
                 k,
                 &build_potential_matrix_with_kernel(&panels, eps, Some(threshold)),

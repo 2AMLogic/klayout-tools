@@ -89,10 +89,11 @@ of clock sink pins the clock network reaches
 (``clock_propagation.clock_sinks``, from OpenSTA's own
 ``all_registers -clock_pins`` enumeration -- live-verified on the pinned
 build to follow the clock through the CTS buffers), and the worst network
-latency among the pins the latency report names. On a pinned-build session
-a routed tree moves a boundary hold check from met to violated exactly as
-the issue describes -- which is the point: ideal timing can call an input
-hold check MET that the propagated analysis calls VIOLATED.
+latency among the pins the latency report names, each also per port clock
+under ``clock_propagation.by_clock`` (issue #10480). On a pinned-build
+session a routed tree moves a boundary hold check from met to violated
+exactly as the issue describes -- which is the point: ideal timing can call
+an input hold check MET that the propagated analysis calls VIOLATED.
 
 The option is **opt-in, and ``"ideal"`` remains the default and the
 backward-compatible behavior byte-for-byte**, because a bare DEF carries no
@@ -266,10 +267,15 @@ from typing import Any
 
 from . import _liberty_warnings, _sta_spef_inputs, _sta_wire_load, env_provenance
 from . import _macros_blackbox as macro_blackbox
+from . import _sta_clock_domains as _domains
 from . import _sta_clock_transition as _transition
 from . import _sta_generated_clocks as _generated
 from . import _sta_timing_derate as _derate
 from . import macros as macro_spec
+from . import post_route_sta_clock_propagation as _propagation
+from . import post_route_sta_multicycle as _multicycle
+from . import post_route_sta_register_nets as _register_nets
+from . import post_route_sta_selected_paths as _selected
 from . import sdf_time_unit as _sdf_unit
 from ._jsonnum import is_finite_number
 from ._openroad_engine import (
@@ -402,12 +408,6 @@ from .post_route_sta_io_constraints import (  # noqa: F401 -- re-exported names
     _port_check_lines,
     _port_io_delay_lines,
     _request_io_delay_lines,
-)
-from .post_route_sta_multicycle import (
-    check_multicycle_errors as _check_multicycle_errors,
-)
-from .post_route_sta_multicycle import (
-    multicycle_session_fields as _multicycle_session_fields,
 )
 from .post_route_sta_path_groups import (  # noqa: F401 -- re-exported names
     _PORT_PATHS_BEGIN,
@@ -654,13 +654,7 @@ def run_sta(
     ) = _validate_constraints(request["constraints"])
     clock_extras = _validate_clock_extras(request["constraints"])
     check_period_maps(clock_period_ns, clock_extras, clock_port, requested_corners)
-    # Issue #7399: an entry-level `clock` may name any declared clock -- the
-    # primary, every secondary `constraints.clocks` port and (issue #10193)
-    # every generated clock.
-    extras = clock_extras or {}
-    declared_clocks = {clock_port}
-    declared_clocks.update(clock["port"] for clock in extras.get("clocks", []))
-    declared_clocks.update(row["name"] for row in extras.get("generated_clocks", []))
+    declared_clocks = _domains.declared_clock_names(clock_port, clock_extras)
     input_delays, output_delays = _validate_port_delay_maps(
         request["constraints"], clock_port, declared_clocks
     )
@@ -689,6 +683,7 @@ def run_sta(
         false_path_from=_validate_false_path_from(request["constraints"], clock_port),
         false_path_edges=_validate_false_path_edges(request["constraints"]),
         report_instances=_validate_report_instances(request["constraints"]),
+        selected_paths=_selected.validate_report_paths(request["constraints"]),
     )
     wire_load_model, wire_load_mode = _validate_wire_load_estimate(
         request["constraints"], has_verilog
@@ -960,19 +955,12 @@ class _ReportPaths:
 
 @dataclass(frozen=True)
 class _StaConstraints:
-    """Issue #7023: the twelve validated port/path constraint values that
-    travel together unchanged from :func:`run_sta` into every corner
-    session -- the scalar and per-port input/output delays, the scalar and
-    per-port input transitions, the boundary settings, the report ports,
-    the path-stage flag, the violating-endpoint cap, the false-path
-    sources, and the report instances.
+    """Issue #7023: the validated port/path constraint values carried
+    unchanged, inside :class:`_StaRunConfig`, from :func:`run_sta` into every
+    corner session, where the Tcl script and the response are assembled.
 
-    Built once after request validation and carried as one value inside
-    :class:`_StaRunConfig` through :func:`_dispatch_sta`,
-    :func:`_run_multi_corner`, and :func:`_run_corner_session`; the named
-    fields are read where the Tcl script and the response are assembled.
-    Deliberately excluded: the clock-period resolution and the SPEF choice,
-    both of which are resolved per corner and stay explicit arguments.
+    The clock-period resolution and the SPEF choice are resolved per corner,
+    so they stay explicit arguments.
     """
 
     input_delay_ns: float | None
@@ -988,6 +976,7 @@ class _StaConstraints:
     false_path_from: list[str] | None
     false_path_edges: list[dict[str, str]] | None
     report_instances: list[str] | None
+    selected_paths: list[dict[str, Any]] | None  # `constraints.report_paths`
 
 
 @dataclass(frozen=True)
@@ -1189,6 +1178,7 @@ def _dispatch_sta(
         "wire_load",
         "port_paths",
         "instance_paths",
+        "selected_paths",
         "generated_clocks",
         "violating_endpoints",
     ):
@@ -1349,6 +1339,7 @@ def _run_corner_session(
         max_violating_endpoints=constraints.max_violating_endpoints,
         false_path_from=constraints.false_path_from,
         report_instances=constraints.report_instances,
+        selected_paths=constraints.selected_paths,
         clock_extras=clock_extras,
         false_path_edges=constraints.false_path_edges,
         power_activity=run.power_activity,
@@ -1375,7 +1366,8 @@ def _run_corner_session(
                 _generated.link_error(port_errors)
                 or _port_check_error_message(port_errors)
             )
-        _check_multicycle_errors(completed.stdout or "", run.multicycle)
+        _selected.check_selected_path_errors(completed.stdout or "")
+        _multicycle.check_multicycle_errors(completed.stdout or "", run.multicycle)
         if completed.returncode != 0:
             raise PostRouteStaError(
                 _engine_error_message(
@@ -1425,9 +1417,7 @@ def _run_corner_session(
         # and every register is clocked in this session -- independent of
         # `timing_status`, which only says whether the slack numbers are
         # measurements. See `_parse_constraint_completeness`.
-        "constraint_completeness": _parse_constraint_completeness(
-            completed.stdout or ""
-        ),
+        "constraint_completeness": _parse_constraint_completeness(stdout),
         # Additive field (issue #7411): see `_liberty_warnings`.
         "liberty_warnings": _liberty_warnings.parse(completed, report_paths, decks),
         "setup_violation_count": setup_violation_count,
@@ -1459,6 +1449,9 @@ def _run_corner_session(
         _instance_paths_corner_field(stdout, constraints.report_instances)
     )
     corner_fields.update(
+        _selected.selected_paths_corner_field(stdout, constraints.selected_paths)
+    )
+    corner_fields.update(
         _violating_endpoints_corner_field(
             stdout,
             constraints.max_violating_endpoints,
@@ -1484,11 +1477,11 @@ def _run_corner_session(
         completed.stdout or "", spef_path is not None
     )
     # Issue #2739: the propagated-clock evidence block -- what propagation
-    # actually reached -- parsed from this session's `report_clock_latency`
-    # dump; `null` unless the request asked for propagated-clock timing.
+    # actually reached, per port clock (issue #10480) -- parsed from this
+    # session; `null` unless the request asked for propagated-clock timing.
     if run.propagated_clock and has_def:
-        corner_fields["clock_propagation"] = _parse_clock_latency(
-            completed.stdout or "", run.clock_port
+        corner_fields["clock_propagation"] = _propagation.response_block(
+            stdout, _propagation.port_clocks(run.clock_port, clock_extras)
         )
     else:
         corner_fields["clock_propagation"] = None
@@ -1500,18 +1493,14 @@ def _run_corner_session(
     # Issue #6921: per-entry with/without measurement (other entries
     # stay applied in each "without" baseline).
     corner_fields.update(
-        _multicycle_session_fields(
-            completed.stdout or "",
-            run.multicycle,
-            lines,
-            output_dir,
-            script_tag,
-            has_def,
+        _multicycle.multicycle_session_fields(
+            stdout, run.multicycle, lines, output_dir, script_tag, has_def
         )
     )
 
     resolution = {"corner": corner, "liberty_path": liberty_path, "pdk_info": pdk_info}
     corner_fields.update(_generated.response(clock_extras, stdout, stderr))
+    _register_nets.fill_register_nets(corner_fields, stdout)
     return corner_fields, resolution
 
 
@@ -1940,48 +1929,22 @@ def _validate_clock_extras(constraints: dict[str, Any]) -> dict[str, Any] | None
         {c["port"] for c in clocks} if clocks else {constraints.get("clock_port")}
     )
     generated = _generated.validate(constraints, declared)
+    virtual = _domains.validate_virtual_clocks(constraints, declared, generated)
+    declared |= {c["name"] for c in virtual}
     groups_raw = constraints.get("clock_groups")
     groups = (
-        _validate_clock_groups(groups_raw, declared) if groups_raw is not None else []
+        _domains.validate_clock_groups(groups_raw, declared)
+        if groups_raw is not None
+        else []
     )
-    if len(clocks) <= 1 and not groups and not generated:
+    if len(clocks) <= 1 and not groups and not generated and not virtual:
         return None
     extras = {"clocks": clocks[1:], "groups": groups}
     if generated:
         extras["generated_clocks"] = generated
+    if virtual:
+        extras["virtual_clocks"] = virtual
     return extras
-
-
-def _validate_clock_groups(groups_raw: Any, declared: set[Any]) -> list[list[str]]:
-    """``constraints.clock_groups`` (issue #4241) as de-duplicated port lists,
-    each naming only ``declared`` clocks; at least two groups are required."""
-    if not isinstance(groups_raw, list) or not groups_raw:
-        raise PostRouteStaError(
-            "request.constraints.clock_groups must be a non-empty array "
-            "of non-empty port-name arrays"
-        )
-    groups: list[list[str]] = []
-    for index, group in enumerate(groups_raw):
-        where = f"request.constraints.clock_groups[{index}]"
-        if not isinstance(group, list) or not group:
-            raise PostRouteStaError(f"{where} must be a non-empty array")
-        ports: list[str] = []
-        for port in group:
-            if not isinstance(port, str) or not port:
-                raise PostRouteStaError(f"{where} entries must be port names")
-            if port not in declared:
-                raise PostRouteStaError(
-                    f"{where} names '{port}', which is not a declared clock"
-                )
-            if port not in ports:
-                ports.append(port)
-        groups.append(ports)
-    if len(groups) < 2:
-        raise PostRouteStaError(
-            "request.constraints.clock_groups needs at least two groups "
-            "for an asynchronous relationship"
-        )
-    return groups
 
 
 def _validate_io_delay(value: Any, which: str) -> float | None:
@@ -2511,6 +2474,7 @@ def _extra_clock_lines(clock_extras: dict[str, Any] | None) -> list[str]:
         f"[get_ports {_tcl_literal(c['port'])}]"
         for c in clock_extras["clocks"]
     ]
+    lines += _domains.virtual_clock_lines(clock_extras.get("virtual_clocks", []))
     groups = clock_extras["groups"]
     if groups:
         lines.append(
@@ -2563,6 +2527,7 @@ def _port_path_lines(report_ports: list[str] | None) -> list[str]:
             f'            if {{$klt_rp_dir ne "{excluded}"}} {{',
             f"                foreach klt_pe [{query.format(flag=flag)}] {{",
             f"                    {row}",
+            f"                    {_register_nets.note_path_pins('klt_pe')}",
             "                }",
             "            }",
         ]
@@ -2745,7 +2710,7 @@ class _DefStaInput:
         # DEF component masters must already exist, including all macro LEFs.
         return [*lefs, f"read_def {_tcl_literal(self.def_path)}", *liberties]
 
-    def parasitic_lines(self, clock_port: str) -> list[str]:
+    def parasitic_lines(self, clock_ports: list[str]) -> list[str]:
         """Bracket SPEF reader warnings separately from SDF writer diagnostics.
 
         Clock latency and sink counts are queried after annotation so that the
@@ -2763,8 +2728,7 @@ class _DefStaInput:
             lines += _delay_fingerprint_lines(_DELAY_POST_BEGIN, _DELAY_POST_END)
             lines += _parasitic_annotation_lines()
         if self.propagated_clock:
-            lines += _clock_latency_lines()
-            lines += _clock_sink_count_lines(clock_port)
+            lines += _propagation.evidence_lines(clock_ports)
         return lines
 
 
@@ -2785,7 +2749,7 @@ class _NetlistStaInput:
             f"link_design {_tcl_literal(self.hdl_toplevel)}",
         ]
 
-    def parasitic_lines(self, _clock_port: str) -> list[str]:
+    def parasitic_lines(self, _clock_ports: list[str]) -> list[str]:
         """Apply the wire-load estimate and record the engine build."""
         lines: list[str] = []
         if self.wire_load_mode is not None:
@@ -2861,6 +2825,7 @@ def _build_sta_session_lines(
     max_violating_endpoints: int | None = None,
     false_path_from: list[str] | None = None,
     report_instances: list[str] | None = None,
+    selected_paths: list[dict[str, Any]] | None = None,
     clock_extras: dict[str, Any] | None = None,
     power_activity: dict[str, Any] | None = None,
     clock_uncertainty: dict[str, float | None] | None = None,
@@ -2883,13 +2848,12 @@ def _build_sta_session_lines(
     lines += _transition.transition_lines(clock_port, clock_transition)
     lines += _extra_clock_lines(clock_extras)
     # Propagate each clock before applying the I/O delays or reading SPEF.
+    ports = _propagation.port_clocks(clock_port, clock_extras)
     if isinstance(design, _DefStaInput) and design.propagated_clock:
-        lines += _propagated_clock_lines(clock_port)
-        if clock_extras:
-            for name in [e["port"] for e in clock_extras["clocks"]] + [
-                g["name"] for g in clock_extras.get("generated_clocks", [])
-            ]:
-                lines += _propagated_clock_lines(name)
+        for name in ports + [
+            g["name"] for g in (clock_extras or {}).get("generated_clocks", [])
+        ]:
+            lines += _propagated_clock_lines(name)
     lines += _clock_uncertainty_lines(clock_port, clock_uncertainty)
     lines += _derate.timing_derate_lines(timing_derate)
     lines += _request_io_delay_lines(
@@ -2905,10 +2869,11 @@ def _build_sta_session_lines(
         report_instances,
         boundary,
         false_path_edges,
+        ports[1:],
     )
-    # Issue #6921: after the I/O delays/false paths, before every report
-    # (the port check keeps its stop-the-session precedence).
-    lines += _mcp_session_lines(multicycle_lines, design.parasitic_lines(clock_port))
+    lines += _selected.selected_path_resolution_lines(selected_paths)
+    # Issue #6921: after the port check and I/O exceptions, before every report.
+    lines += _mcp_session_lines(multicycle_lines, design.parasitic_lines(ports))
     lines += [
         "report_worst_slack_metric -setup",
         "report_worst_slack_metric -hold",
@@ -2922,11 +2887,14 @@ def _build_sta_session_lines(
         "report_clock_skew_metric -setup",
     ]
     lines += _violation_count_lines()
+    lines += _register_nets.path_pin_note_setup_lines()  # issue #10689
     lines += _worst_path_lines()
     lines += _worst_path_stage_lines(report_path_stages)  # issue #5783
     lines += _violating_endpoint_lines(max_violating_endpoints)  # issue #7418
     lines += _port_path_lines(report_ports)
     lines += _instance_path_lines(report_instances)
+    lines += _selected.selected_path_lines(selected_paths)
+    lines += _register_nets.register_net_lines()
     # Before the completeness query, which must stay the script's last
     # statements (issue #2780): it can take the session down.
     lines += _electrical_check_lines()

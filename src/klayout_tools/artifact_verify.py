@@ -83,8 +83,7 @@ class ArtifactError(Exception):
     """A failure with a machine-readable ``code`` and optional ``details``.
 
     Messages never contain a presigned URL: every place that builds one
-    describes the failure (status, error code), not the request.
-    """
+    describes the failure (status, error code), not the request."""
 
     def __init__(
         self, message: str, code: str, details: dict[str, Any] | None = None
@@ -364,6 +363,7 @@ def _transfer(
     if body is not None and not any(k.lower() == "content-length" for k in headers):
         headers["Content-Length"] = str(size)
     schedule = (*TRANSFER_BACKOFF_S, None) if method == "PUT" else (None,)
+    consume = sink if sink is not None else (lambda chunk: None)  # an upload has none
     for attempt, cap in enumerate(schedule, start=1):
         conn = _connection(parts, TRANSFER_TIMEOUT_S)
         try:
@@ -374,19 +374,19 @@ def _transfer(
                 with contextlib.suppress(OSError, http.client.HTTPException):
                     raw = response.read(_MAX_ERROR_BODY)
                 raise _TransferRejected(method, response.status, raw, attempt)
+            total = response.length  # counted down per read; a short body is no error
             while chunk := response.read(_CHUNK):
-                if sink is not None:
-                    sink(chunk)
-            return
+                consume(chunk)
+            if method == "PUT" or not total or not response.length:
+                return  # complete; an upload's answer is not checked, nothing reads it
+            why = f"short read, got {total - response.length} of {total} bytes"
         except (OSError, http.client.HTTPException) as exc:
-            if cap is None:  # the last attempt's failure is the error
-                raise ArtifactError(
-                    f"presigned {method} transfer failed: {type(exc).__name__}",
-                    "transfer_failed",
-                    {"attempts": attempt},
-                ) from None
+            why = type(exc).__name__
         finally:
             conn.close()
+        if cap is None:  # the last attempt's failure is the error
+            message = f"presigned {method} transfer failed: {why}"
+            raise ArtifactError(message, "transfer_failed", {"attempts": attempt})
         assert body is not None  # only a PUT is retried, and it carries the file
         body.seek(0)  # the next attempt sends it whole again
         _sleep(_jitter(cap))
@@ -671,10 +671,20 @@ def verify_manifest(
     }
 
 
+def _stderr_line(line: str) -> None:
+    """``line`` on stderr, flushed; silenced once its reader has gone (#10414)."""
+    try:
+        print(line, file=sys.stderr, flush=True)
+    except BrokenPipeError:  # left buffered, the line fails the exit flush too
+        with contextlib.suppress(AttributeError, OSError, ValueError):
+            with open(os.devnull, "wb") as devnull:
+                os.dup2(devnull.fileno(), sys.stderr.fileno())
+
+
 def progress_to_stderr(line: str) -> None:
     """One progress line on stderr, flushed; a broken stderr is dropped (#8985)."""
     with contextlib.suppress(OSError, ValueError):
-        print(line, file=sys.stderr, flush=True)
+        _stderr_line(line)
 
 
 # --- Standalone entry point (same report and exit codes as `klt artifact verify`) ---
@@ -691,24 +701,16 @@ def _print_verify_text(payload: dict[str, Any]) -> None:
     )
 
 
-def _emit_error(
-    message: str,
-    fmt: str,
-    code: str | None = None,
-    details: dict[str, Any] | None = None,
-) -> int:
+def _emit_error(exc: ArtifactError, fmt: str) -> int:
     """The ``docs/json-contract.md`` error envelope, inlined stdlib-only so
     this file runs alone; the same-report test pins it to the CLI's."""
+    text = f"artifact verify: {exc}"
     if fmt == "json":
-        error: dict[str, Any] = {"command": "artifact verify", "message": message}
-        if code is not None:
-            error["code"] = code
-        for key, value in (details or {}).items():
+        error = {"command": "artifact verify", "message": str(exc), "code": exc.code}
+        for key, value in exc.details.items():
             error.setdefault(key, value)
-        json.dump({"schema_version": 1, "error": error}, sys.stderr, indent=2)
-        print(file=sys.stderr)
-    else:
-        print(f"artifact verify: {message}", file=sys.stderr)
+        text = json.dumps({"schema_version": 1, "error": error}, indent=2)
+    _stderr_line(text)
     return 1
 
 
@@ -729,9 +731,7 @@ def main(argv: list[str] | None = None) -> int:
         client = resolve_broker(args.broker)
         report = verify_manifest(client, args.manifest, progress=progress_to_stderr)
     except ArtifactError as exc:
-        return _emit_error(
-            str(exc), args.format, code=exc.code, details=exc.details or None
-        )
+        return _emit_error(exc, args.format)
     payload = {"schema_version": 1, "manifest": args.manifest, **report}
     if args.format == "json":
         print(json.dumps(payload, indent=2))

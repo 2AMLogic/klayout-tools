@@ -4,8 +4,8 @@ function prints the ``--format text`` rendering of one ``klt pdk`` report."""
 
 import math
 import shlex
-import sys
 
+from .._broken_pipe import print_diagnostic
 from ..pdk import alternative_variants_warning
 from ..pdk_compat import compatibility_warning
 from ..pdk_descriptor import ASSET_KEYS
@@ -39,7 +39,7 @@ def _print_find_text(report: dict) -> None:
     _print_compatibility_text(report)
     alternatives = alternative_variants_warning(report)
     if alternatives:
-        print(alternatives, file=sys.stderr)
+        print_diagnostic(alternatives)
 
 
 def _print_check_text(report: dict) -> None:
@@ -84,7 +84,7 @@ def _print_compatibility_text(report: dict) -> None:
     print(f"compatibility: {compat['status']}")
     warning = compatibility_warning(compat)
     if warning:
-        print(warning, file=sys.stderr)
+        print_diagnostic(warning)
 
 
 def _print_list_text(report: dict) -> None:
@@ -390,6 +390,15 @@ def _print_pcell_check_text(report: dict) -> None:
             print(f"    {item['reason']}")
 
 
+def _format_corner_skew(section: dict) -> str:
+    devices = section.get("devices", [])
+    if len({device["skew"] for device in devices}) > 1:
+        return ",".join(
+            f"{device['flavour']}:{device['skew'] or '-'}" for device in devices
+        )
+    return section["skew"] or "-"
+
+
 def _print_corners_text(report: dict) -> None:
     corners = report["corners"]
 
@@ -410,7 +419,7 @@ def _print_corners_text(report: dict) -> None:
     rows = []
     for corner in corners:
         families = " ".join(
-            f"{section['family']}={section['skew'] or '-'}"
+            f"{section['family']}={_format_corner_skew(section)}"
             for section in corner["sections"]
         )
         complete = "yes" if corner["complete"] else "no"

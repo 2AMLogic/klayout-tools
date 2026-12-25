@@ -17,7 +17,7 @@ from __future__ import annotations
 import os
 
 from .place_and_route_base import STAGE_ORDER
-from .place_and_route_clock import ClockConstraints
+from .place_and_route_clock import CLOCK_MODE_LINE, ClockConstraints
 from .place_and_route_feedback import (
     feedback_after_lines,
     feedback_before_lines,
@@ -164,6 +164,9 @@ def cts_stage_lines(
         "sequential (registered) fanout -- skipping "
         'clock_tree_synthesis (see issue #1506)"',
         "}",
+        # Issue #10681: the mode this stage's own reports below run in, and
+        # the one every later session has to restore.
+        CLOCK_MODE_LINE,
         # `report_clock_skew_metric -setup` -- the caller appends it via
         # `_metrics_report_lines(include_clock_skew=True)` right after this
         # list -- is safe to run either way -- live-verified: it does not

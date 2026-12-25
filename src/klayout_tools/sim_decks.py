@@ -73,6 +73,7 @@ namespace, the same way ``tests/test_sim.py`` patches ``sim.RemoteLauncher``.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -90,14 +91,27 @@ from . import (
     sim_batch,
     sim_deck_expand,
     sim_decks_launch,
+    sim_decks_record,
     sim_decks_staging,
+    sim_decks_unit_ids,
     sim_memory_cap,
     sim_staging,
     sim_xspice_bridge,
 )
 from ._jsonnum import is_int, is_number
 from .remote_launcher import RemoteLauncher
+from .sim_decks_closure import (
+    _classify_include_target,
+    _library_destinations,
+    _read_closure_file,
+)
 from .sim_decks_engine import spawn_engine_process
+from .sim_decks_record import (
+    DECK_STDERR_FILENAME,
+    DECK_STDOUT_FILENAME,
+    UNIT_RECORD_FILENAME,
+)
+from .sim_decks_record import UNIT_RECORD_VERSION as UNIT_RECORD_VERSION
 from .sim_errors import SimError, ensure_outdir, request_options
 from .sim_remote_common import (
     build_remote_environment,
@@ -118,20 +132,6 @@ DECKS_FIELD = "decks"
 #: CLI's text renderer and exit-code mapping) can tell a deck report from a
 #: corner report at a glance.
 DECK_MODE = "decks"
-
-#: Unit-relative stream artifact names -- written raw (binary), always,
-#: success or failure.
-DECK_STDOUT_FILENAME = "stdout.bin"
-DECK_STDERR_FILENAME = "stderr.bin"
-
-#: Unit-relative completion record (issue #3957): written atomically after a
-#: unit's streams and declared outputs are on disk, and consulted by
-#: ``--resume`` to decide whether a valid result already exists.
-UNIT_RECORD_FILENAME = "unit.json"
-
-#: Bumped only when the record's own shape changes incompatibly; a record
-#: carrying any other value is "not complete" (the unit re-runs).
-UNIT_RECORD_VERSION = 1
 
 #: Unit-relative names the runner itself writes (the captured engine
 #: streams). No staged file or declared output may claim them -- a stream
@@ -293,19 +293,14 @@ def plan_deck_units(
     # way and by name in the check every backend funnels through.
     _validate_threads_per_worker(options.get("threads_per_worker"))
     roots = sim_staging.host_resolved_roots(request)
-    seen_ids: set[str] = set()
+    seen_ids = sim_decks_unit_ids.DeckIdClaims()
     units: list[dict[str, Any]] = []
     for index, entry in enumerate(decks):
         where = f"request.{DECKS_FIELD}[{index}]"
         if not isinstance(entry, dict):
             raise _deck_error(f"{where} must be a JSON object")
         unit_id = _validate_unit_id(entry.get("id"), where)
-        if unit_id in seen_ids:
-            raise _deck_error(
-                f"{where}.id ({unit_id!r}) duplicates an earlier deck id -- "
-                "unit ids must be unique"
-            )
-        seen_ids.add(unit_id)
+        seen_ids.claim(unit_id, where)
         units.append(
             _plan_one_unit(
                 entry,
@@ -564,27 +559,21 @@ def _scan_deck_closure(
     occupied: dict[str, str],
     where: str,
 ) -> tuple[list[dict[str, Any]], list[str]]:
-    """Resolve the deck's ``.include``/``.inc`` and file-bearing
-    ``.lib <file> <section>`` closure *without modifying the deck*: every
-    stageable target ships at its declared relative path inside the unit
-    directory, so the directive resolves there verbatim.
+    """Resolve local references relative to their parent and leave host paths
+    in ``host_resolved``. Stage and count each source/destination pair once.
 
-    Per target: ``$VAR`` targets and paths under the executing host's roots
-    (``models.pdk_root``/``$PDK_ROOT``) are left to the executing host
-    (returned as ``host_resolved``); any other absolute target, and any
-    ``..``-climbing relative, cannot be recreated under the unit directory
-    without rewriting the deck, so it is rejected by name; everything else
-    must resolve to a readable file here and is staged at its declared
-    destination. Included files are followed recursively, resolving their
-    own targets relative to the *including file's* directory, exactly as
-    ngspice will on the worker. Bounded by ``sim_staging``'s per-closure
-    file/byte caps.
+    A file that any ``.lib <file> <section>`` reference reaches is read as
+    a library, however the deck reached it (#10528): ngspice reads a
+    commented section header in it either way, and a bare ``.include`` of
+    a library fails in ngspice with or without one, so there is no stricter
+    reading a second visit of the same file could check.
     """
     includes: list[dict[str, Any]] = []
     host_resolved: list[str] = []
-    seen: set[tuple[str, str]] = set()
-    queue: list[tuple[str, str]] = [(deck_path, deck_name)]
-    file_count = 0
+    staged_files: set[tuple[str, str]] = set()
+    libraries = _library_destinations(deck_path, deck_name, roots=roots, where=where)
+    scheduled = {deck_name}
+    queue = [(deck_path, deck_name)]
     total_bytes = 0
     while queue:
         path, dest = queue.pop(0)
@@ -598,10 +587,15 @@ def _scan_deck_closure(
                 "environment variable (e.g. `$PDK_ROOT/...`) so it is not "
                 "staged per unit"
             )
-        text = raw.decode("utf-8", errors="replace")
-        for index, line in enumerate(text.splitlines(), start=1):
+        lines = raw.decode("utf-8", errors="replace").splitlines()
+        library = dest in libraries
+        for index, line in enumerate(lines, start=1):
             directive_target = sim_deck_expand.closure_directive_target(
-                line, where=f"{where} line {index}"
+                line,
+                where=f"{where} line {index}",
+                library=library,
+                lines=lines,
+                index=index,
             )
             if directive_target is None:
                 continue
@@ -620,88 +614,25 @@ def _scan_deck_closure(
             assert staged is not None  # _classify_include_target contract
             resolved, rel_dest = staged
             key = (os.path.realpath(resolved), rel_dest)
-            if key in seen:
-                continue
-            seen.add(key)
-            file_count += 1
-            if file_count > sim_staging.MAX_STAGED_INCLUDES:
-                raise SimError(
-                    f"{where}: include closure exceeds "
-                    f"{sim_staging.MAX_STAGED_INCLUDES} files -- same remedy "
-                    "as the byte cap: keep host-resident libraries under the "
-                    "PDK root or behind an environment variable"
+            if key not in staged_files:
+                _claim_destination(
+                    occupied, rel_dest, resolved, where=f"{where} line {index}"
                 )
-            _claim_destination(
-                occupied, rel_dest, resolved, where=f"{where} line {index}"
-            )
-            includes.append({"staged": resolved, "name": rel_dest})
-            if directive != "`pre_osdi`":  # a binary library holds no directives
+                staged_files.add(key)
+                includes.append({"staged": resolved, "name": rel_dest})
+                if len(includes) > sim_staging.MAX_STAGED_INCLUDES:
+                    raise SimError(
+                        f"{where}: include closure exceeds "
+                        f"{sim_staging.MAX_STAGED_INCLUDES} files -- same remedy "
+                        "as the byte cap: keep host-resident libraries under the "
+                        "PDK root or behind an environment variable"
+                    )
+            if directive == "`.lib`":
+                libraries.add(rel_dest)
+            if directive != "`pre_osdi`" and rel_dest not in scheduled:
+                scheduled.add(rel_dest)
                 queue.append((resolved, rel_dest))
     return includes, host_resolved
-
-
-def _read_closure_file(path: str, *, where: str) -> bytes:
-    try:
-        with open(path, "rb") as handle:
-            return handle.read()
-    except OSError as exc:
-        raise SimError(f"{where}: cannot read include target: {exc}") from exc
-
-
-def _classify_include_target(
-    target: str,
-    *,
-    origin_path: str,
-    origin_dest: str,
-    roots: tuple[str, ...],
-    where: str,
-    directive: str = "`.include`",
-) -> tuple[tuple[str, str] | None, str | None]:
-    """Decide what one ``.include`` target means for the preservation
-    contract: ``("staged", (resolved_path, unit_relative_destination)),
-    None`` for a target this host stages at its declared relative path, or
-    ``(None, target)`` for one the *executing host* resolves (``$VAR`` or
-    PDK-rooted). Anything that would need the deck rewritten -- an absolute
-    local path, a ``..``-climbing relative, a file that resolves nowhere --
-    raises ``SimError`` naming the directive site."""
-    if not target or "$" in target:
-        return None, target
-    expanded = os.path.expanduser(target)
-    if os.path.isabs(expanded):
-        resolved = os.path.abspath(expanded)
-        if any(sim_staging._is_under(resolved, root) for root in roots):
-            return None, target
-        raise SimError(
-            f"{where}: absolute {directive} target {target!r} cannot be "
-            "staged without modifying the deck -- reference the file by a "
-            "path relative to the deck, or, for a file in the runner's PDK, "
-            "write it as `$PDK_ROOT/<relative path>` (the executing host "
-            "expands it; the deck bytes are shipped unchanged)"
-        )
-    resolved = os.path.normpath(
-        os.path.join(os.path.dirname(os.path.abspath(origin_path)), expanded)
-    )
-    if any(sim_staging._is_under(resolved, root) for root in roots):
-        return None, target
-    rel_dest = os.path.normpath(os.path.join(os.path.dirname(origin_dest), target))
-    if rel_dest.startswith(".."):
-        raise SimError(
-            f"{where}: {directive} target {target!r} climbs above the deck's "
-            "directory and cannot be staged without modifying the deck -- "
-            "reference the file by a path relative to the deck's own "
-            "directory"
-        )
-    if not os.path.isfile(resolved):
-        raise SimError(
-            f"{where}: {directive} target {target!r} does not resolve to a "
-            f"readable file on this host (looked for '{resolved}'). A "
-            "deck-list request ships the deck byte-for-byte, so every "
-            "stageable include must exist here -- fix the path, inline the "
-            "file, or, if the target is meant to be resolved by the "
-            "executing host, name it under the PDK root or through an "
-            "environment variable (e.g. `$PDK_ROOT/...`)"
-        )
-    return (resolved, rel_dest), None
 
 
 # --------------------------------------------------------------------------- #
@@ -854,6 +785,7 @@ def run_deck_unit(
         if parent:
             os.makedirs(parent, exist_ok=True)
     _copy_unit_files(unit, unit_dir=unit_dir, staging_root=staging_root)
+    input_key = _unit_input_key(unit, staging_root=unit_dir, path_field="name")
     # Issue #5738: materialize the generated init in the unit's own
     # directory -- `_spawn_engine` runs with cwd=unit_dir, so ngspice reads
     # exactly this file before touching the deck. Only called with lines
@@ -863,7 +795,6 @@ def run_deck_unit(
     # own (issue #9908).
     if ngspice_init:
         write_deck_spiceinit(unit_dir, ngspice_init)
-    input_key = _unit_input_key(unit, staging_root=staging_root)
 
     deck_name = unit["deck"]["name"]
     diagnostics: list[dict[str, str]] = []
@@ -904,12 +835,14 @@ def run_deck_unit(
         "deck_sha256": _provenance.sha256_file(os.path.join(unit_dir, deck_name)),
         "stdout": os.path.join(unit["id"], DECK_STDOUT_FILENAME),
         "stderr": os.path.join(unit["id"], DECK_STDERR_FILENAME),
+        "stdout_sha256": spawn.stdout_sha256,
+        "stderr_sha256": spawn.stderr_sha256,
         "outputs": outputs,
         "missing_outputs": missing_outputs,
         "host_resolved": list(unit.get("host_resolved", ())),
         "diagnostics": diagnostics,
     }
-    _write_unit_record(
+    sim_decks_record.write_unit_record(
         unit_dir,
         key={**input_key, "engine_version": engine_version},
         result=result,
@@ -923,21 +856,21 @@ def run_deck_unit(
 # --------------------------------------------------------------------------- #
 
 
-def _staged_source(ref: dict[str, Any], staging_root: str) -> str:
-    source = ref["staged"]
-    return source if os.path.isabs(source) else os.path.join(staging_root, source)
-
-
-def _unit_input_key(unit: dict[str, Any], *, staging_root: str) -> dict[str, Any]:
+def _unit_input_key(
+    unit: dict[str, Any], *, staging_root: str, path_field: str = "staged"
+) -> dict[str, Any]:
     """The engine-independent part of a unit's resume key: the content
     hashes of its deck, declared inputs and staged include closure (by
     unit-relative name), its declared outputs, and its timeout. A seed the
-    caller bakes into the deck is part of ``deck_sha256``, so "same deck
-    and seed set" needs no field of its own."""
+    caller bakes into the deck is part of ``deck_sha256``. Resume checks
+    the source paths. Execution hashes the copies staged in the unit directory
+    before launch configuration or the engine can modify them."""
 
     def hashes(refs: list[dict[str, Any]]) -> dict[str, str | None]:
         return {
-            ref["name"]: _provenance.sha256_file(_staged_source(ref, staging_root))
+            ref["name"]: _provenance.sha256_file(
+                os.path.join(staging_root, ref[path_field])
+            )
             for ref in refs
         }
 
@@ -950,50 +883,6 @@ def _unit_input_key(unit: dict[str, Any], *, staging_root: str) -> dict[str, Any
         "outputs": sorted(unit.get("outputs", ())),
         "timeout_s": unit["timeout_s"],
     }
-
-
-def _write_unit_record(
-    unit_dir: str,
-    *,
-    key: dict[str, Any],
-    result: dict[str, Any],
-    diagnostics: list[dict[str, str]],
-) -> None:
-    """Write ``<unit_dir>/unit.json`` atomically (temp file + ``os.replace``,
-    the discipline ``sim._Checkpoint._flush_locked`` uses), so an interrupted
-    run leaves either no record or a whole one. A write failure costs only
-    the unit's resumability: it is a warning diagnostic, never a failed
-    unit."""
-    record = {
-        "record_version": UNIT_RECORD_VERSION,
-        "key": key,
-        "output_sha256": {
-            relative: _provenance.sha256_file(os.path.join(unit_dir, relative))
-            for relative in result["outputs"]
-        },
-        "result": result,
-    }
-    final = os.path.join(unit_dir, UNIT_RECORD_FILENAME)
-    temp = f"{final}.tmp-{os.getpid()}-{uuid.uuid4().hex[:8]}"
-    try:
-        with open(temp, "w", encoding="utf-8") as handle:
-            json.dump(record, handle)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temp, final)
-    except (OSError, TypeError, ValueError) as exc:
-        diagnostics.append(
-            {
-                "severity": "warning",
-                "code": "unit_record_unwritten",
-                "message": f"could not write {UNIT_RECORD_FILENAME} ({exc}) -- "
-                "this unit cannot be skipped by --resume",
-            }
-        )
-        try:
-            os.remove(temp)
-        except OSError:
-            pass
 
 
 def _keys_match(recorded: Any, current: dict[str, Any]) -> bool:
@@ -1014,11 +903,9 @@ def _load_complete_unit(
 ) -> dict[str, Any] | None:
     """The recorded result of a unit that is verifiably complete for ``key``,
     else ``None`` ("not complete -- run it"): its record verifies as
-    :func:`sim_decks_recovery.verified_unit_record` requires (``pass`` only, so
+    :func:`sim_decks_record.verified_unit_record` requires (``pass`` only, so
     every declared output is present) and matches ``key``; nothing raises."""
-    from . import sim_decks_recovery
-
-    record = sim_decks_recovery.verified_unit_record(
+    record = sim_decks_record.verified_unit_record(
         unit, unit_dir=unit_dir, statuses=("pass",)
     )
     if record is None:
@@ -1037,13 +924,19 @@ class _EngineSpawn:
     def __init__(
         self,
         *,
-        stdout: bytes,
-        stderr: bytes,
+        stdout: bytes | None,
+        stderr: bytes | None,
         exit_code: int | None,
         timed_out: bool,
     ) -> None:
-        self.stdout = stdout
-        self.stderr = stderr
+        self.stdout = stdout or b""
+        self.stderr = stderr or b""
+        self.stdout_sha256 = (
+            hashlib.sha256(stdout).hexdigest() if stdout is not None else None
+        )
+        self.stderr_sha256 = (
+            hashlib.sha256(stderr).hexdigest() if stderr is not None else None
+        )
         self.exit_code = exit_code
         self.timed_out = timed_out
 
@@ -1099,12 +992,15 @@ def _spawn_engine(
     )
 
 
-def _read_stream(unit_dir: str, name: str) -> bytes:
+def _read_stream(unit_dir: str, name: str) -> bytes | None:
     """The bytes on disk in ``<unit_dir>/<name>``: the copy the diagnostics
     and version probe read back once the engine is gone. The file, never
-    reopened for writing, is the evidence."""
-    with open(os.path.join(unit_dir, name), "rb") as handle:
-        return handle.read()
+    reopened for writing, is the evidence. A deck can remove its stream."""
+    try:
+        with open(os.path.join(unit_dir, name), "rb") as handle:
+            return handle.read()
+    except (FileNotFoundError, IsADirectoryError):
+        return None
 
 
 def _unit_status(spawn: _EngineSpawn, diagnostics: list[dict[str, str]]) -> str:
@@ -1391,10 +1287,9 @@ def _run_decks_remote(
         success_exit_codes=_REMOTE_DECK_SUCCESS_EXIT_CODES,
         artifacts_relative_dir=remote_transport.DEFAULT_ARTIFACTS_RELATIVE_DIR,
     )
-    # The worker writes every unit under its default artifacts directory
-    # (`.klt/sim` beside the pushed request), which
-    # `artifacts_relative_dir` above collects -- streams are the result, so
-    # there is no keep_artifacts switch on this path.
+    # The worker writes every unit under its default artifacts directory (`.klt/sim`
+    # beside the pushed request), which `artifacts_relative_dir` above collects --
+    # streams are the result, so there is no keep_artifacts switch on this path.
     ssh_timeout_s = remote_spec.get(
         "ssh_timeout_s",
         sum(unit["timeout_s"] for unit in units) + 120.0,
@@ -1472,10 +1367,12 @@ def _recover_failed_remote_deck_job(
     actually returned. Never raises -- a recovery problem is recorded on the units while
     the transport failure stays authoritative."""
     message = f"remote job failed: {error}"
+    pulled = False
     try:
         _pull_unit_trees(
             worker_request[DECKS_FIELD], job=job, transport=transport, outdir=outdir
         )
+        pulled = True
     except (remote_transport.RemoteTransportError, OSError, SimError) as pull_exc:
         message += f" [artifact recovery failed: {pull_exc}]"
     report = _synthesized_deck_report(
@@ -1498,6 +1395,10 @@ def _recover_failed_remote_deck_job(
         outputs, missing = _resolve_declared_outputs(unit, unit_dir=unit_dir)
         unit_report["outputs"] = outputs
         unit_report["missing_outputs"] = missing
+        if pulled and (
+            record := sim_decks_record.verified_unit_record(unit, unit_dir=unit_dir)
+        ):
+            unit_report.update(sim_decks_record.content_hashes(unit["outputs"], record))
         diagnostic = unit_report["diagnostics"][0]
         diagnostic["message"] += (
             f" (recovered from the instance: {', '.join(recovered)})"
@@ -1553,6 +1454,7 @@ def _failed_deck_unit(unit: dict[str, Any], code: str, message: str) -> dict[str
         "engine_version": None,
         "deck": unit["deck"]["name"],
         "deck_sha256": None,
+        **sim_decks_record.content_hashes(unit.get("outputs", ())),
         "stdout": os.path.join(unit["id"], DECK_STDOUT_FILENAME),
         "stderr": os.path.join(unit["id"], DECK_STDERR_FILENAME),
         "outputs": [],
@@ -1625,22 +1527,22 @@ def _deck_dry_run_report(
     backend: str,
 ) -> dict[str, Any]:
     """Report planned deck units after the off-host staging and batch preflight,
-    and the pre-launch ``warn`` feature diagnostic, when there is one (#9040)."""
+    its ceiling assessment (#10488) and its ``warn`` diagnostic, if any (#9040)."""
     from . import sim_decks_batch
     from .sim import SCHEMA_VERSION
 
     staged: list[sim_staging.StagedFile] = []
-    prelaunch_fields: dict[str, Any] = {}
+    batch_fields: dict[str, Any] = {}
     if backend in ("remote", "batch"):
-        staged, worker_request = stage_deck_job(request, request_dir=request_dir)
+        staged, _worker_request = stage_deck_job(request, request_dir=request_dir)
         if backend == "batch":
             try:
-                config, *_rest = sim_decks_batch._prepare_decks_batch(
-                    request, staged, worker_request, dry_run=True
+                config, job_ceiling = sim_decks_batch.assess_deck_list(
+                    request, units, check_runner=True, for_launch=False
                 )
-                prelaunch_fields = sim_decks_batch.dry_run_fields(request, config)
             except sim_batch.BatchError as exc:
                 raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
+            batch_fields = sim_decks_batch.dry_run_fields(request, config, job_ceiling)
     report: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "mode": DECK_MODE,
@@ -1662,7 +1564,7 @@ def _deck_dry_run_report(
         ],
         "warnings": [],
     }
-    return report | prelaunch_fields
+    return report | batch_fields
 
 
 def _run_decks_batch_pending(
@@ -1751,6 +1653,7 @@ def _run_decks_offhost(
             outdir=outdir,
             artifacts_dir=artifacts_dir,
             report_out=report_out,
+            capacity_wait_flag=capacity_wait_flag,
         )
     elif attach_job_id is not None:
         from . import sim_decks_split
@@ -1774,6 +1677,11 @@ def _run_decks_offhost(
             ngspice_binary=ngspice_binary,
             capacity_wait_flag=capacity_wait_flag,
         )
+    # An older worker can return a complete report with paths alone.
+    for result in report.get("units", []):
+        if "output_sha256" not in result:
+            names = [*result.get("outputs", ()), *result.get("missing_outputs", ())]
+            result.update(sim_decks_record.content_hashes(names))
     if resume:
         from . import sim_decks_resume
 

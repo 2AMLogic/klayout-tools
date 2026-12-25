@@ -45,6 +45,7 @@ from .sim import SimError, run_sim
 from .sim_batch_observer import RetryInputs, observe_batch_jobs
 from .sim_batch_plan import preflight_batch_request
 from .sim_batch_worker_engine_build import portable_batch_report
+from .sim_set_dry_run import dry_run_report
 from .sim_set_member import (
     CAPACITY_CODES,  # noqa: F401  (re-exported)
     CAPACITY_RETRY_BACKOFF_S,
@@ -199,6 +200,7 @@ def _run_one(
             observer,
             retry_inputs=retry_inputs,
             retry_report=previous_report if retry_inputs else None,
+            same_run_retry=resuming,
         )
         resume = resuming or observer.retry_report is not None
         with observe_batch_jobs(observer):
@@ -273,24 +275,32 @@ def _preflight_set(
     attaches: list[dict[str, Any]],
     *,
     dry_run: bool,
-) -> None:
-    """Run ``preflight`` over every member; raise one error naming all failures."""
+) -> dict[int, dict[str, Any]]:
+    """Collect built-in dry-run plans in order and report all preflight failures."""
+    plans: dict[int, dict[str, Any]] = {}
     failures: list[str] = []
-    for path, attach in zip(paths, attaches, strict=True):
+    carried: list[str] = []  # the callers' strings the refusal names (#10741)
+    for i, (path, attach) in enumerate(zip(paths, attaches, strict=True)):
         options = run_kwargs
         if preflight is preflight_batch_request:
             options = {**attempt_kwargs(attach, run_kwargs, False), "dry_run": dry_run}
+            if dry_run:
+                plans[i] = {}
+                options["plan_out"] = plans[i]
         try:
             preflight(path, **options)
         except (SimError, OutputLockError) as exc:
             code = getattr(exc, "code", None)
             failures.append(f"{path}: {code + ': ' if code else ''}{exc}")
+            carried += [path, *getattr(exc, "carried", ())]
     if failures:
         raise SimError(
             f"--batch-set refused before submitting anything: {len(failures)} of "
             f"{len(paths)} request(s) failed validation:\n  " + "\n  ".join(failures),
             code=SET_PREFLIGHT_CODE,
+            carried=carried,
         )
+    return plans
 
 
 def _execute_members(
@@ -409,33 +419,14 @@ def run_sim_set(
     ]
     if preflight is None and run is run_sim:
         preflight = preflight_batch_request
+    plans = {}
     if preflight is not None:
-        _preflight_set(request_paths, preflight, run_kwargs, attaches, dry_run=dry_run)
+        plans = _preflight_set(
+            request_paths, preflight, run_kwargs, attaches, dry_run=dry_run
+        )
 
     if dry_run:
-        return {
-            "schema_version": SET_SCHEMA_VERSION,
-            "status": "pass",
-            "dry_run": True,
-            "request_count": len(request_paths),
-            "max_in_flight": min(max_in_flight, len(request_paths)),
-            "submitted": 0,
-            "refused": 0,
-            "refused_codes": [],
-            "requests": [
-                {
-                    "index": i,
-                    "request": path,
-                    "status": "dry_run",
-                    "exit_code": 0,
-                    "job_id": None,
-                    "job_ids": [],
-                    "report": None,
-                    "error": None,
-                }
-                for i, path in enumerate(request_paths)
-            ],
-        }
+        return dry_run_report(request_paths, max_in_flight, plans, SET_SCHEMA_VERSION)
 
     manifest_dir = outdir if outdir is not None else os.path.dirname(dirs[0])
     reference_dir = (

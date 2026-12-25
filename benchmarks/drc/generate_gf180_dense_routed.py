@@ -48,13 +48,13 @@ import json
 import operator
 import os
 import random
-import shutil
 import sys
 import time
 from pathlib import Path
 from typing import Any
 
 from gf180_fixture_source import generate_from_source, source_options, write_fixture
+from klt_interpreter import ensure_klayout
 
 METAL1, CONTACT, VIA1, METAL2 = (34, 0), (33, 0), (35, 0), (36, 0)
 LAYERS = {"metal1": METAL1, "contact": CONTACT, "via1": VIA1, "metal2": METAL2}
@@ -83,35 +83,6 @@ PARAMETERS = (
     ("jog", 0, "y offset in DBU of contact segments after the first (0: straight)"),
 )
 TOP_CELL, TILE_CELL = "dense_routed_top", "dense_routed_tile"
-
-
-def _ensure_klayout() -> None:
-    """Re-exec into the interpreter behind ``klt`` when this one cannot import
-    ``klayout`` (a batch image's system ``python3``), with the checkout's ``src``
-    ahead on ``PYTHONPATH`` so the code under test is the one that runs."""
-    try:
-        import klayout.db  # noqa: F401
-    except ImportError:
-        if os.environ.get("KLT_BENCH_REEXEC") == "1":
-            raise SystemExit(
-                f"klt interpreter {sys.executable} cannot import klayout.db"
-            ) from None
-    else:
-        return
-    klt = shutil.which("klt")
-    if not klt:
-        raise SystemExit("klayout is not importable and no klt is on PATH")
-    with open(klt, encoding="utf-8") as handle:
-        words = handle.readline().rstrip("\n").split("#!", 1)[-1].split()
-    python = words[-1] if words else ""
-    if not python or not os.path.exists(python):
-        raise SystemExit(f"cannot find the interpreter behind {klt}")
-    source_root = str(Path(__file__).resolve().parents[2] / "src")
-    os.environ["PYTHONPATH"] = os.pathsep.join(
-        [source_root, os.environ.get("PYTHONPATH", "")]
-    ).rstrip(os.pathsep)
-    os.environ["KLT_BENCH_REEXEC"] = "1"
-    os.execv(python, [python, os.path.abspath(__file__), *sys.argv[1:]])
 
 
 def _generator_values(args: argparse.Namespace) -> dict[str, int]:
@@ -474,7 +445,7 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    _ensure_klayout()
+    ensure_klayout(__file__)
     args = _parser().parse_args(argv)
     if args.verb == "generate":
         record = generate(args)

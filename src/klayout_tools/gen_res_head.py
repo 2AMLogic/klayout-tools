@@ -22,6 +22,7 @@ imports nothing from ``gen``.
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 from .gen_res_sab import _res_sab_head_len_um
@@ -139,6 +140,32 @@ _PDK_RES_FLAVOR_MASK_ENCLOSURE_UM: dict[str, dict[tuple[int, int], float]] = {
 }
 
 
+#: Manufacturing grid (um) a resistor mask's outer edges are rounded outward to
+#: when ``family``'s curated deck declares no ``ongrid`` rule on its layer
+#: (issue #10431): sky130 urpm, and the IHP pSD, nSD and EXTBlock. sky130A_mr.drc
+#: itself grid-checks every neighbouring mask (``x.1b`` OFFGRID, 0.005um) but not
+#: urpm, so there is no urpm rule to curate. IHP's native decks do check its
+#: three layers at 5 nm (``geometry/3_1_offgrid.drc``; ``OffGrid.*`` in
+#: ``sg13cmos5l_maximal.drc``), the ``"grid": 0.005`` of ``sg13g2_tech.json`` and
+#: ``sg13cmos5l_tech.json``; the curated decks do not carry those rules.
+_PDK_RES_MASK_FALLBACK_GRID_UM: dict[str, float] = {
+    "sky130": 0.005,
+    "sg13g2": 0.005,
+    "sg13cmos5l": 0.005,
+}
+
+
+def _res_mask_grid_um(family: str, pair: tuple[int, int] | None) -> float:
+    """The grid (um) requires-mask ``pair`` of ``family`` is rounded outward to:
+    the curated deck's own, else :data:`_PDK_RES_MASK_FALLBACK_GRID_UM`'s --
+    ``0.0`` for ``pair=None``, an unused mask slot."""
+    from .gen_layer_params import mfg_grid_um
+
+    if pair is None:
+        return 0.0
+    return mfg_grid_um(family, pair) or _PDK_RES_MASK_FALLBACK_GRID_UM.get(family, 0.0)
+
+
 def _res_mask_head_enclosure_um(family: str, pair: tuple[int, int] | None) -> float:
     """Enclosure (um) of the whole unit -- end heads included -- by the
     requires-mask ``pair`` on ``family`` (see
@@ -239,6 +266,7 @@ def _res_flavor_slot_params(
             kdb.LayerInfo(*pair) if pair is not None else kdb.LayerInfo(0, 0)
         )
         resolved[f"res_flavor_{i}_present"] = present
+        resolved[f"res_flavor_{i}_grid_um"] = _res_mask_grid_um(family, pair)
         resolved[f"res_flavor_{i}_head_implant_um"] = _res_mask_head_implant_um(
             family, flavor, pair
         )
@@ -312,7 +340,10 @@ def _res_head_note(head_len_um: float) -> str:
 
 
 def _res_flavor_mask_box_um(
-    info: dict[str, Any], enclosure_um: float
+    info: dict[str, Any],
+    enclosure_um: float,
+    grid_um: float,
+    origin_um: tuple[float, float],
 ) -> tuple[float, float, float, float]:
     """Per-unit box (unit-local um) for a precision-resistor requires-mask
     that must cover the *whole* unit -- body plus contacted dogbone heads --
@@ -329,6 +360,11 @@ def _res_flavor_mask_box_um(
     or across a row fold) the box grows to half the gap when that is larger,
     so neighbouring masks abut and merge instead of leaving a sliver gap
     below ``rpm.2``'s 0.84um / ``psdm``'s 0.38um spacing floor.
+
+    With a mask grid (``grid_um`` > 0, issue #10403) the outer edges are
+    rounded outward onto it where the unit is drawn, at ``origin_um``: the
+    returned box is still unit-local, and its edges land on the grid once the
+    unit's placement offset is added.
 
     A serpentine body (``params.runs`` > 1, issue #8605) is one unit with no
     neighbour to merge with: its ``mask_bbox_um`` (the whole body, heads
@@ -348,11 +384,29 @@ def _res_flavor_mask_box_um(
     pad_y1 = pad_y0 + unit["pad_height_um"]
     ext_x = max(enclosure_um, info["spacing_um"] / 2.0)
     ext_y = max(enclosure_um, (info["row_pitch_um"] - unit["pad_height_um"]) / 2.0)
-    return (-ext_x, pad_y0 - ext_y, unit["total_len_um"] + ext_x, pad_y1 + ext_y)
+    x0, y0 = -ext_x, pad_y0 - ext_y
+    x1, y1 = unit["total_len_um"] + ext_x, pad_y1 + ext_y
+    if grid_um <= 0.0:
+        return (x0, y0, x1, y1)
+    # A gap of an odd number of grid steps has no on-grid midpoint.
+    # Round outward so facing masks overlap and the enclosure is always met.
+    # Round the placed edge, not the unit-local one: on an off-grid unit pitch
+    # (``snap: false`` or an off-grid ``spacing_um``) the placement offset
+    # would carry a unit-local grid edge back off the grid.
+    ox, oy = origin_um
+    return (
+        math.floor((x0 + ox) / grid_um + 1e-9) * grid_um - ox,
+        math.floor((y0 + oy) / grid_um + 1e-9) * grid_um - oy,
+        math.ceil((x1 + ox) / grid_um - 1e-9) * grid_um - ox,
+        math.ceil((y1 + oy) / grid_um - 1e-9) * grid_um - oy,
+    )
 
 
 def _res_head_implant_boxes_um(
-    info: dict[str, Any], enclosure_um: float
+    info: dict[str, Any],
+    enclosure_um: float,
+    grid_um: float,
+    origin_um: tuple[float, float],
 ) -> list[tuple[float, float, float, float]]:
     """Per-unit boxes (unit-local um) of a contacted-head implant drawn at
     ``enclosure_um`` (see :data:`_PDK_RES_FLAVOR_HEAD_IMPLANT_UM`, issue
@@ -367,18 +421,15 @@ def _res_head_implant_boxes_um(
     implant 0.2um past a contact on the narrowest body, across the body axis.
     """
     unit = info["unit"]
-    pad_y0 = unit["pad_y0_um"]
-    pad_y1 = pad_y0 + unit["pad_height_um"]
-    total_len_um = unit["total_len_um"]
-    row_gap_um = info.get("row_pitch_um", unit["pad_height_um"]) - unit["pad_height_um"]
-    ext_x = max(enclosure_um, info["spacing_um"] / 2.0)
-    ext_y = max(enclosure_um, row_gap_um / 2.0)
+    left, bottom, right, top = _res_flavor_mask_box_um(
+        info, enclosure_um, grid_um, origin_um
+    )
     boxes = []
     for x0, _, x1, _ in unit["boxes_um"]["metal"]:
         if x0 <= 0.0:
-            boxes.append((x0 - ext_x, pad_y0 - ext_y, x1, pad_y1 + ext_y))
-        if x1 >= total_len_um:
-            boxes.append((x0, pad_y0 - ext_y, x1 + ext_x, pad_y1 + ext_y))
+            boxes.append((left, bottom, x1, top))
+        if x1 >= unit["total_len_um"]:
+            boxes.append((x0, bottom, right, top))
     return boxes
 
 
@@ -399,23 +450,26 @@ def _grow_boxes_along_axis(
 def _res_flavor_mask_boxes_um(
     info: dict[str, Any],
     marker_boxes: list[tuple[float, float, float, float]],
+    origin_um: tuple[float, float],
     head_implant_um: float,
     head_enclosure_um: float,
     side_extension_um: float,
     end_extension_um: float,
+    grid_um: float,
 ) -> list[tuple[float, float, float, float]]:
-    """The per-unit boxes (unit-local um) a requires-mask is drawn on, by the
-    placement ``_resistor_layer_params`` resolved for its slot: over the two
-    contacted heads (:data:`_PDK_RES_FLAVOR_HEAD_IMPLANT_UM`), else over the
-    whole unit (:data:`_PDK_RES_FLAVOR_MASK_ENCLOSURE_UM`), else over the
-    body-segment ``marker_boxes`` -- the last two then grown by
-    ``side_extension_um`` across and ``end_extension_um`` along the body axis
-    (the gf180mcu SAB, :data:`~.gen_res_sab._PDK_RES_FLAVOR_SAB_UM`).
+    """The boxes (unit-local um) a requires-mask is drawn on for the unit at
+    ``origin_um``, by the placement ``_resistor_layer_params`` resolved for
+    its slot: over the two contacted heads
+    (:data:`_PDK_RES_FLAVOR_HEAD_IMPLANT_UM`), else over the whole unit
+    (:data:`_PDK_RES_FLAVOR_MASK_ENCLOSURE_UM`), else over the body-segment
+    ``marker_boxes`` -- the last two then grown by ``side_extension_um``
+    across and ``end_extension_um`` along the body axis (the gf180mcu SAB,
+    :data:`~.gen_res_sab._PDK_RES_FLAVOR_SAB_UM`).
     """
     if head_implant_um > 0.0:
-        return _res_head_implant_boxes_um(info, head_implant_um)
+        return _res_head_implant_boxes_um(info, head_implant_um, grid_um, origin_um)
     if head_enclosure_um > 0.0:
-        boxes = [_res_flavor_mask_box_um(info, head_enclosure_um)]
+        boxes = [_res_flavor_mask_box_um(info, head_enclosure_um, grid_um, origin_um)]
     else:
         boxes = marker_boxes
     return _grow_boxes_across_axis(

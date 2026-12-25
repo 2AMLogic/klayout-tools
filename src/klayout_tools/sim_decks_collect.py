@@ -38,7 +38,9 @@ collector re-attaches it (:func:`grading_request`) for the two reads that
 need it: ``_read_job_identity`` -- which marks the comparison ``required``
 and downgrades an image-only stamp (issue #7981) -- and :func:`grade`.
 :func:`attach_shard_stamps` keeps every slice's stamp on a split report,
-and the ``capacity_wait`` of each slice this client launched (issue #9944).
+under ``remote`` on each shard the slice's own ``environment.remote``
+block (issue #10200), and the ``capacity_wait`` of each slice whose launch
+is known to the reporting client or recorded in the map (issue #9944).
 
 **Launch configuration (issue #9908).** The worker's deck report records
 the thread pin and the init klt generated for it
@@ -69,7 +71,9 @@ from . import (
     sim_decks_resume,
 )
 from .sim_batch_capacity import CapacityWaitObserved
+from .sim_batch_contract import BATCH_JOB_CANCELLED_CODE
 from .sim_batch_launch_fields import annotate as _annotate_capacity
+from .sim_decks_batch import ClientTimestamps
 from .sim_errors import request_options
 
 #: What a report without a collected worker capture grades as: no observed
@@ -172,7 +176,13 @@ def attach_shard_stamps(
     the merged report has no single value and keeps each shard's own. The
     capacity each shard's job was selected for (issue #10198) -- the
     persisted one under ``--attach`` -- is copied the same way, ``None``
-    for a shard whose job left no environment."""
+    for a shard whose job left no environment.
+    Under ``remote`` each shard keeps its whole ``environment.remote``
+    block, as the client that collected the job assembled it (issue #10200):
+    instance type, elapsed seconds, runner identity, ``worker_environment``
+    and the launch facts the map recorded -- each of the last two ``None``
+    when unknown or nothing was collected. The merge keeps one ``remote``
+    for the run and would otherwise drop every slice's own."""
     for shard, report in zip(shards, reports, strict=True):
         remote = (report.get("environment") or {}).get("remote") or {}
         worker = remote.get("worker_environment") or {}
@@ -186,6 +196,14 @@ def attach_shard_stamps(
         recovery = remote.get(sim_decks_recovery.UNIT_RECOVERY_KEY)
         if recovery:
             shard[sim_decks_recovery.UNIT_RECOVERY_KEY] = recovery
+        # Always there, ``None`` when unknown: ``job_ceiling`` when the submit
+        # recorded no assessment for the shard, ``worker_environment`` when
+        # the job's outputs were not collected.
+        shard["remote"] = {
+            **remote,
+            "job_ceiling": remote.get("job_ceiling"),
+            "worker_environment": remote.get("worker_environment"),
+        }
 
 
 def _failure_message(
@@ -385,6 +403,7 @@ def collect(
     worker_request: dict[str, Any],
     *,
     outdir: str,
+    timestamps: ClientTimestamps | None = None,
     prelaunch: dict[str, Any] | None = None,
     read_report: Callable[[str], dict[str, Any]] = read_deck_report,
     policy: dict[str, Any] | None = None,
@@ -413,6 +432,7 @@ def collect(
     observed on Spot is reported once collected (issue #10282). For a split
     run, the merge compares the capacity of each slice."""
     units = worker_request[sim_decks.DECKS_FIELD]
+    timestamps = timestamps or ClientTimestamps()
     # The policy rides beside the staged layout, never inside the upload.
     grading = grading_request(worker_request, policy)
     try:
@@ -427,8 +447,14 @@ def collect(
             capacity_wait=capacity_wait,
             read_report=read_report,
         )
+        timestamps.add_to(report)
         sim_decks_pool.hoist_batch_diagnostics(report, prelaunch)
         return report
+    except sim_batch.BatchError as exc:
+        if exc.code == BATCH_JOB_CANCELLED_CODE:
+            timestamps.observe_terminal()
+        raise
+    timestamps.observe_terminal()
     if status.get("state") != "done" and (
         sim_batch.status_exit_code(status)
         not in sim_batch._BATCH_SIM_SUCCESS_EXIT_CODES
@@ -448,6 +474,7 @@ def collect(
                 job_id, status.get("state"), shard_map or job_id
             ):
                 sim_batch.collect_outputs(config, job_id, collected)
+            timestamps.client_collected_at = sim_batch._utc_now()
             report = read_report(collected)
             environment = {
                 **sim_batch.batch_environment(config, job_id, status),
@@ -462,6 +489,7 @@ def collect(
         report["backend"] = "batch"
         report.setdefault("environment", {})["remote"] = environment
         grade(report, grading)
+    timestamps.add_to(report)
     report["outdir"] = os.path.abspath(outdir)
     sim_decks_pool.annotate_pool(report, worker_request)
     sim_decks_pool.hoist_batch_diagnostics(report, prelaunch)

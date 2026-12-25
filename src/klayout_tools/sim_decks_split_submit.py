@@ -61,12 +61,15 @@ def submit(
     outdir: str,
     artifacts_dir: str | None,
     report_out: str | None = None,
+    capacity_wait_flag: float | None = None,
 ) -> dict[str, Any]:
     """``--submit-only`` for the deck list ``request``: the one job's
     receipt, or the recorded shards when the list is split.
     ``outdir`` is the resolved deck output directory a split writes its map
     under; ``artifacts_dir`` is ``-o`` as given, which the CLI reuses for the
-    implicit attach report."""
+    implicit attach report. ``capacity_wait_flag`` is ``--wait-for-capacity``
+    as the CLI gave it, so a shard's recorded ``capacity_wait.source`` says
+    ``flag`` (issue #10200), as a blocking split run's does."""
     map_path = os.path.join(outdir, sim_batch.BATCH_SHARDS_FILENAME)
     with hold_output_dir(outdir):
         document = None
@@ -87,7 +90,12 @@ def submit(
                 )
             slice_ids = [[unit["id"] for unit in chunk] for chunk in slices]
         _refuse_report_out(report_out, map_path)
-        prepared = _prepare(request, slice_ids, request_dir=request_dir)
+        prepared = _prepare(
+            request,
+            slice_ids,
+            request_dir=request_dir,
+            capacity_wait_flag=capacity_wait_flag,
+        )
         _refuse_capped_concurrency(prepared)
         _check_collection_dirs(prepared, outdir, map_path, report_out, artifacts_dir)
         with tempfile.TemporaryDirectory(prefix="klt-deck-shards-") as staging:
@@ -196,6 +204,7 @@ def _prepare(
     slices: list[list[str]],
     *,
     request_dir: str,
+    capacity_wait_flag: float | None = None,
 ) -> list[_Slice]:
     """Stage, validate and assess every slice -- the blocking run's own
     preflight -- so a bad one refuses before the map is written."""
@@ -205,7 +214,7 @@ def _prepare(
         files, worker = sim_decks.stage_deck_job(sub, request_dir=request_dir)
         try:
             config, spec, ceiling = sim_decks_batch._prepare_decks_batch(
-                sub, files, worker
+                sub, files, worker, capacity_wait_flag=capacity_wait_flag
             )
         except sim_batch.BatchError as exc:
             raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
@@ -316,6 +325,10 @@ def _new_plan(
     location: dict[str, Any],
     staging: str,
 ) -> tuple[sim_decks_shard_map.DeckShardManifest, dict[int, str]]:
+    """Record the whole plan -- every slice's inputs digest and job id --
+    before the first launch. Each shard's entry records its own ceiling
+    assessment (issue #10200): the receipt reports only the largest slice's,
+    and a later ``--attach`` has no other source for the others."""
     prior = {}
     uploads = {}
     for item in prepared:
@@ -325,6 +338,7 @@ def _new_plan(
             sim_batch.new_job_id(),
             sim_decks_split.units_digest(item.ids),
             inputs_sha256=digest,
+            job_ceiling=item.ceiling,
         )
     manifest = sim_decks_shard_map.DeckShardManifest(
         path,
@@ -364,7 +378,7 @@ def _launch(
             errors = dict(zip(indices, results, strict=True))
     # All workers settled. Report every unfinished job in stable shard order.
     failures = []
-    code = None
+    first_error = None
     for entry in manifest._merged_entries():
         error = errors.get(entry["index"])
         state = entry["state"]
@@ -375,16 +389,18 @@ def _launch(
             f"shard {entry['index']} (job {entry['job_id']}): {reason}"
             + (f" ({error})" if error else "")
         )
-        if error and code is None:
-            code = error.code or "batch_error"
+        if first_error is None:
+            first_error = error
     if failures:
         raise SimError(
             "--submit-only: "
             + "\n".join(failures)
             + f"\nShard map '{manifest.path}' retained. Re-run the same --submit-only "
             "to retry eligible shards, or use --attach with --collect-partial.",
-            code=code or "batch_launch_unknown",
-        )
+            code=(first_error.code or "batch_error")
+            if first_error
+            else "batch_launch_unknown",
+        ) from first_error
 
 
 def _launch_shard(
@@ -402,10 +418,16 @@ def _launch_shard(
                     item.config, job_id, item.spec, staged_inputs_root=uploads[index]
                 )
             manifest.mark(index, "submitted")
-            watch.launch(
+            observed = watch.launch(
                 item.config, job_id, index, on_phase=partial(manifest.mark, index)
             )
         manifest.mark(index, "launched")
+        # The wait this launch observed is the shard's provenance (issue
+        # #10200): a fresh client's --attach launched nothing, so the map
+        # is the only place it can read it from.
+        sim_decks_shard_map.annotate(
+            manifest, index, **sim_batch.capacity_wait_field(item.config, observed)
+        )
     except (sim_batch.BatchError, SimError) as exc:
         return exc
     finally:

@@ -137,6 +137,27 @@ def test_cut_json_stdout_is_one_document_when_the_reader_warns(tmp_path, capfd):
     assert "Warning:" not in captured.out
 
 
+def test_rescale_json_stdout_is_one_document_when_the_reader_warns(tmp_path, capfd):
+    path = _write_warning_stream(tmp_path / "off_grid.gds")
+    out_path = tmp_path / "rescaled.gds"
+
+    argv = [
+        "rescale",
+        str(path),
+        "--dbu",
+        "0.001",
+        "-o",
+        str(out_path),
+        "--format",
+        "json",
+    ]
+    assert main(argv) == 0
+    captured = capfd.readouterr()
+    assert json.loads(captured.out)["factor"] == 1
+    assert WARNING in captured.err
+    assert "Warning:" not in captured.out
+
+
 @pytest.mark.parametrize("verb", ["layers", "cells", "stats"])
 def test_text_format_carries_the_warning_on_stderr_only(tmp_path, capfd, verb):
     path = _write_warning_stream(tmp_path / "off_grid.gds")

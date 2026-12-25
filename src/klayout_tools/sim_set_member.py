@@ -25,10 +25,10 @@ the unfinished units again, up to N more times with doubling backoff.
 from __future__ import annotations
 
 import os
-import sys
 from collections.abc import Callable
 from typing import Any
 
+from ._broken_pipe import print_diagnostic
 from .output_lock import OutputLockError
 from .sim_batch import BATCH_JOB_INTERRUPTED_CODE, BATCH_SHARDS_FILENAME
 from .sim_batch_contract import (
@@ -39,6 +39,7 @@ from .sim_batch_contract import (
 )
 from .sim_batch_observer import retained_retry_units
 from .sim_batch_receipt import COLLECTED_NETLIST_MISMATCH
+from .sim_batch_refusal import refusal_fields
 from .sim_errors import SimError
 from .sim_set_runtime import NOT_LAUNCHED_CODE, REPORT_FILENAME, not_launched_message
 from .sim_set_tracker import RetrySignal, _ShardTracker
@@ -153,7 +154,7 @@ def raised_fields(
         "exit_code": 4
         if code in (COLLECTED_NETLIST_MISMATCH, NOT_LAUNCHED_CODE)
         else 1,
-        "error": {"message": message, "code": code},
+        "error": {"message": message, "code": code, **refusal_fields(exc)},
     }
     if outstanding:
         fields.update(
@@ -193,13 +194,21 @@ def _diagnostic_codes(report: dict[str, Any]) -> set[str | None]:
     }
 
 
+def _escaped(value: object) -> str:
+    """``value`` with each control character as a visible escape, for a text
+    row or notice that names a string from outside ``klt`` (issue #10741): a
+    member file name, a job id or state the fleet reported, an error message.
+    Imported on use: the ``cli`` package imports this module."""
+    from .cli._stdout_encoding import escaped
+
+    return escaped(value)
+
+
 def announce_resume(path: str, used: int, limit: int, backoff_s: float) -> None:
     """One stderr line per resume (stdout carries the JSON report)."""
-    print(
-        f"klt sim: {path}: job interrupted (Spot reclaimed); resuming member "
-        f"(retry {used} of {limit}) in {backoff_s:g}s",
-        file=sys.stderr,
-        flush=True,
+    print_diagnostic(
+        f"klt sim: {_escaped(path)}: job interrupted (Spot reclaimed); resuming member "
+        f"(retry {used} of {limit}) in {backoff_s:g}s"
     )
 
 
@@ -397,13 +406,11 @@ def _without_withdrawal(
     left = pending[index:]
     refused = signal == "launch_refusal"
     action = "re-submitting without withdrawing" if refused else "not re-submitting"
-    print(
-        f"klt sim: notice: {path}: the fleet's provisioner does not support "
+    print_diagnostic(
+        f"klt sim: notice: {_escaped(path)}: the fleet's provisioner does not support "
         f"cancel-queued (2AMLogic/klayout-tools#10053); {action} "
         f"{', '.join(left)}; cancel a job that stays queued with "
-        "klt sim --cancel <job id>",
-        file=sys.stderr,
-        flush=True,
+        "klt sim --cancel <job id>"
     )
     if not refused:
         tracker.hold_pending(left)
@@ -432,20 +439,18 @@ def _announce_capacity_retry(
     else:
         reason = f"launch refused ({code})"
     cancel = f"cancelled {', '.join(job_ids)} and " if job_ids else ""
-    print(
-        f"klt sim: {path}: {reason}; {cancel}re-submitting the member "
-        f"(retry {used} of {limit}) in {backoff_s:g}s",
-        file=sys.stderr,
-        flush=True,
+    print_diagnostic(
+        f"klt sim: {_escaped(path)}: {reason}; {cancel}re-submitting the member "
+        f"(retry {used} of {limit}) in {backoff_s:g}s"
     )
 
 
 def shard_text_lines(entry: dict[str, Any]) -> list[str]:
     """Text-mode per-shard summary lines for one request entry."""
     return [
-        f"    shard {sh['job_id']}: {sh['last_state']}  "
+        f"    shard {_escaped(sh['job_id'])}: {_escaped(sh['last_state'])}  "
         f"interrupted_observations={sh['interrupted_observations']}"
-        + (f" ({sh['error']['message']})" if "error" in sh else "")
+        + (f" ({_escaped(sh['error']['message'])})" if "error" in sh else "")
         for sh in entry.get("shards") or ()
     ]
 
@@ -459,14 +464,19 @@ def print_set_text(report: dict) -> None:
         f"max_in_flight: {report['max_in_flight']}"
     )
     for entry in report["requests"]:
-        line = f"  {entry['request']}  [{entry['status']}]"
+        line = f"  {_escaped(entry['request'])}  [{entry['status']}]"
         if entry["job_ids"]:
-            line += f"  job={','.join(entry['job_ids'])}"
+            line += f"  job={_escaped(','.join(entry['job_ids']))}"
         error = entry["error"]
         if error:
-            line += f"  {error['code'] or 'error'}: {error['message']}"
+            code, message = error["code"] or "error", error["message"]
+            line += f"  {_escaped(code)}: {_escaped(message)}"
         if entry.get("interrupted_retries"):
             line += f"  interrupted_retries={entry['interrupted_retries']}"
         if entry.get("capacity_retries"):
             line += f"  capacity_retries={entry['capacity_retries']}"
         print("\n".join([line, *shard_text_lines(entry)]))
+        if plan := entry.get("plan"):
+            print(f"    {plan['unit_count']} unit(s) in {plan['shard_count']} shard(s)")
+            for warning in plan["warnings"]:
+                print(f"    warning: {_escaped(warning)}")
