@@ -112,7 +112,9 @@ two disagree, this document (and the code) win.
   stage that holds the interpreter lock until it returns says so on its
   `started` line (issue #8469), and the `--abstract-cells` wiring stage
   carries `-- done/total instances` on its heartbeat and `finished` line
-  (issue #10075); `--no-progress` writes nothing. Unset (the
+  (issue #10075), and while `--resistance-graph` is on a net the heartbeat
+  ends with that net's name and terminal count, plus its node count once the
+  graph is built (issue #11175); `--no-progress` writes nothing. Unset (the
   default) is heartbeat-only and only when stderr is not a TTY, so a short run
   leaves stderr empty (the error envelope lives there) while an agent or CI
   log still shows life on a long one. stdout is never touched. See "Progress
@@ -488,6 +490,7 @@ Every field name is the flag's own `dest`, so the mapping is one-for-one:
 | `resistance_graph` | bool | `--resistance-graph` (issue #2982) |
 | `resistance_graph_r_cut` | number | `--resistance-graph-r-cut` (issue #2983); finite, `>= 0`, requires `resistance_graph` |
 | `resistance_graph_max_terminals` / `resistance_graph_max_cells` / `resistance_graph_max_nodes` / `resistance_graph_max_edges` | integer | `--resistance-graph-max-terminals` / `--resistance-graph-max-cells` / `--resistance-graph-max-nodes` / `--resistance-graph-max-edges` (issue #6964): positive, requires `resistance_graph`; a non-integer, including `2.5` or `true`, is rejected |
+| `resistance_graph_max_net_seconds` | number | `--resistance-graph-max-net-seconds` (issue #11175): positive and finite, fractions allowed, requires `resistance_graph` |
 | `distributed_rc` | bool | `--distributed-rc` |
 | `substrate_tie_ohms` | number | `--substrate-tie-ohms` (issue #3089) |
 | `resistance_paths` | array\<object\> | repeatable `--resistance-path NET_ID FROM TO` (issue #2765). Each entry is exactly `{"net_id": <int>, "from": <string>, "to": <string>}`; any other shape (a missing/extra key, a non-integer `net_id`, a bare array) is rejected. |
@@ -10022,7 +10025,7 @@ without the flag — output is byte-identical to a run that never had it):
 | `legacy_resistance_ohm` | The unchanged series-sum `resistance_ohm` of the same net, as a cross-check. |
 | `selected_resistance_ohm` / `resistance_source` / `resistance_source_reason` | Scalar selection (issue #2983, see below). `resistance_source` is `"graph"` or `"legacy"`; `selected_resistance_ohm` is the number a caller wanting the topology-aware scalar should read (never `null`). |
 | `nodes` / `edges` | Counts only; full node/edge lists are not part of this output. |
-| `diagnostics` | `{code, message, detail}` as produced by the builder/solver: `sheet_resistance_unknown`, `via_resistance_unknown`, `unsupported_geometry`, `graph_too_large`, `singular_system`, `terminals_disconnected`, `floating_component`, `too_few_terminals`, `unattached_port`, `spreading_mesh_reduced`. An `ok` net can carry the last one: its values may read high (see the limits below). |
+| `diagnostics` | `{code, message, detail}` as produced by the builder/solver: `sheet_resistance_unknown`, `via_resistance_unknown`, `unsupported_geometry`, `graph_too_large`, `graph_time_budget_exceeded` (only with `--resistance-graph-max-net-seconds`), `singular_system`, `terminals_disconnected`, `floating_component`, `too_few_terminals`, `unattached_port`, `spreading_mesh_reduced`. An `ok` net can carry the last one: its values may read high (see the limits below). |
 
 **Boundary conditions and limits.**
 
@@ -10272,6 +10275,45 @@ the message says which flag to raise. The node cap is then checked a second
 time on the assembled graph (pieces plus ports, together with the edge cap),
 which is why a large polygon usually takes `-max-cells` together with
 `-max-nodes` and `-max-edges`.
+
+**Bounding run time per net (`--resistance-graph-max-net-seconds`, issue
+#11175).** The four caps bound size, not time: raising one to admit a single
+large net admits every net of that size, however long it then takes to solve.
+`--resistance-graph-max-net-seconds SECONDS` gives each net a wall-time budget.
+It takes a positive number (fractions allowed), requires `--resistance-graph`
+and has no default, so without it nothing is bounded and the report and
+netlist are byte-identical to a run made before the flag existed. `klt pex`
+passes it through (see [pex.md](pex.md)).
+
+The budget covers everything done for one net: its ports, every graph build and
+every solve. The next net starts a new one. It is checked between the steps of
+the build and between solver iterations, so a net stops at the first check
+after its time is spent; one long step between two checks can overrun it. A net
+that runs out reports:
+
+- `status: "unsupported"` with one `graph_time_budget_exceeded` diagnostic,
+  `detail` `{"max_net_seconds": <seconds>}`;
+- empty `terminals` and `pair_resistance_ohm`, and `nodes` / `edges` of `0`,
+  however far the build had got;
+- `resistance_source: "legacy"`, so the netlist keeps the legacy R, and
+  `resistance_source_reason: "graph_status_unsupported"`. `klt pex` reports
+  `fallback_reason: "graph_time_budget_exceeded"`.
+
+The other nets are still solved and the report is still produced.
+
+**Which nets are skipped can vary between hosts**, and between runs on one
+loaded host, because the budget is measured in wall time. Where the report must
+be reproducible, leave the flag unset or set it well above the slowest net.
+
+To see which net a long run is on, read the progress heartbeat on stderr (see
+`--progress` above):
+
+```
+klt extract: parasitics_compute still running (60s in stage, 74s total) -- resistance graph on net 'VPWR': 212 terminals, 8812 nodes
+```
+
+Before the graph's ports are known the line counts the net's `device
+terminals` instead. A run too short for a heartbeat prints no net name.
 
 **The terminal cap counts contacts and faces per card terminal (issue #10135).** On a deck
 without curated diffusion contacts (sky130) a MOS source or drain is not a

@@ -17,6 +17,8 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
+from ._time_budget import checked
+
 if TYPE_CHECKING:
     import klayout.db as kdb
 
@@ -100,7 +102,7 @@ def decompose_manhattan_polygon(
     columns = {x: index for index, x in enumerate(xs)}
     poly_region = kdb.Region(polygon)
     cells: list[tuple[int, int, kdb.Box]] = []
-    for row in range(len(ys) - 1):
+    for row in checked(range(len(ys) - 1)):
         band = kdb.Region(kdb.Box(xs[0], ys[row], xs[-1], ys[row + 1])) & poly_region
         for part in band.merged().each():
             if not part.is_box():

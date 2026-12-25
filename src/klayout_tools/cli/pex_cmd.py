@@ -37,6 +37,7 @@ import sys
 from .. import pex_async, pex_runset
 from .._broken_pipe import print_diagnostic
 from ..extract import ExtractError
+from ..extract_progress import nested_heartbeat
 from ..extract_runset import parse_device_params
 from ..output_lock import OutputDirLockedError, OutputLockError
 from ..pex import PexError, run_pex
@@ -430,18 +431,19 @@ def run(args: argparse.Namespace) -> int:
             )
             emit_success(dry_report, args.format, _print_dry_run_text)
             return EXIT_PASS
-        report = run_pex(
-            args.layout,
-            args.testbenches,
-            args.deck,
-            output=args.output,
-            artifacts_dir=args.outdir,
-            submit_request=_submit_request(args) if args.submit_only else None,
-            # `--engine klayout-runset` (issue #6559): `None` for the curated
-            # engine, which leaves this call exactly as it was.
-            runset=runset,
-            **shared_kwargs,
-        )
+        with nested_heartbeat("klt pex", enabled=args.resistance_graph):
+            report = run_pex(
+                args.layout,
+                args.testbenches,
+                args.deck,
+                output=args.output,
+                artifacts_dir=args.outdir,
+                submit_request=_submit_request(args) if args.submit_only else None,
+                # `--engine klayout-runset` (issue #6559): `None` for the curated
+                # engine, which leaves this call exactly as it was.
+                runset=runset,
+                **shared_kwargs,
+            )
     except PexError as exc:
         # Issue #2889: a classified error (today: `schematic_flatten_*`)
         # carries `error.code`; every other PexError has `code=None`, so

@@ -673,6 +673,14 @@ whose `status` is `ok` when the mesh around small contacts was coarsened or not
 graded to stay within a limit, so its resistances may read high. Its `detail` is
 `{coarsened_polygons, ungraded_polygons, scale, limits, max_added_cells}`. It is
 never a `fallback_reason`. No `schema_version` bump.
+Issue #11175 adds the diagnostic code `graph_time_budget_exceeded`, which is
+also a `klt pex` `fallback_reason`, for a net that ran past
+`--resistance-graph-max-net-seconds`. Its `detail` is `{max_net_seconds}`
+(number); the net's `status` is `unsupported`, `terminals` and
+`pair_resistance_ohm` are empty and `nodes` / `edges` are `0`. The budget is
+also echoed as `extraction.resistance_graph.caps.max_net_seconds` (beside the
+four caps), only when given. Which nets run out can vary between hosts. Output
+without the flag is unchanged. No `schema_version` bump.
 
 **A *derived* per-entry identity field, present on every entry and
 `null` when not derivable, is additive the same way — flag-gated or not.**
@@ -3883,7 +3891,8 @@ usage error still exits `2`, and a PEX report with errored rows still reaches st
 and exits `4` if its stderr summary cannot be delivered (issue #10317).
 Progress written to stderr while a command runs is dropped the same way once
 its reader has gone, and the command finishes with the exit code a connected
-reader gets: the `klt lvs` and `klt extract` heartbeats, the `klt drc`
+reader gets: the `klt lvs`, `klt extract` and `klt pex --resistance-graph`
+heartbeats, the `klt drc`
 slow-rule and checkpoint lines, the batch backends' job lines and notices,
 `klt signoff --attest` item 9 progress, `klt artifact verify` progress and
 forwarded native KLayout diagnostics (issue #10414).

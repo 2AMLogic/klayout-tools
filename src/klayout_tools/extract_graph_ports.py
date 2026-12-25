@@ -14,8 +14,11 @@ from dataclasses import replace
 from functools import partial
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from ._time_budget import checked
 from .extract_cut_resistance import CutResistanceResolver, cut_resistance_resolver
 from .extract_graph_admission import build_admitted_graph
+from .extract_graph_budget import bounded_net_graph
+from .extract_graph_mesh import boundary_sides
 from .extract_graph_mos import (
     MOS_SD_ROLES,
     capacitor_plate_ports,
@@ -44,32 +47,6 @@ if TYPE_CHECKING:
     from .extract_graph_mos import DevicePort, GraphRole
     from .extract_network_mapping import PortOwner
     from .extract_resistance_graph import LandingInput, PortInput, RoleInput
-
-
-def _boundary_sides(box: kdb.Box, region: kdb.Region) -> list[kdb.Box]:
-    """The sides of ``box`` (as zero-width boxes, longest first, ties
-    left/right/bottom/top) that lie entirely on ``region``'s outline.
-
-    A contact/via with such a side shared by all its roles attaches along it
-    (Stage 3.D4's end-edge ports, issue #2982); one with none is attached by
-    its full bounding box instead (issue #4061)."""
-    import klayout.db as kdb
-
-    outline = region.merged().edges()
-    sides = [
-        kdb.Box(box.left, box.bottom, box.left, box.top),
-        kdb.Box(box.right, box.bottom, box.right, box.top),
-        kdb.Box(box.left, box.bottom, box.right, box.bottom),
-        kdb.Box(box.left, box.top, box.right, box.top),
-    ]
-    on_outline = [
-        side
-        for side in sides
-        if (side.width() or side.height())
-        and (kdb.Edges(kdb.Edge(side.p1, side.p2)) & outline).length()
-        == max(side.width(), side.height())
-    ]
-    return sorted(on_outline, key=lambda side: -max(side.width(), side.height()))
 
 
 class PinSite(NamedTuple):
@@ -227,7 +204,7 @@ def _graph_landings_and_ports(
     landings: list[LandingInput] = []
     metal_only_contacts = kdb.Region()
     for cut_region, lower_names, upper_name in joins:
-        for polygon in cut_region.merged().each():
+        for polygon in checked(cut_region.merged().each()):
             probe = kdb.Region(polygon)
             lower = next(
                 (
@@ -247,7 +224,7 @@ def _graph_landings_and_ports(
             attached = [r for r in (lower, upper) if r is not None]
             if not attached:
                 continue
-            sides = [_boundary_sides(box, region_of[r]) for r in attached]
+            sides = [boundary_sides(box, region_of[r]) for r in attached]
             shared = [side for side in sides[0] if all(side in s for s in sides)]
             patch = shared[0] if shared else box
             if lower is not None and upper is not None:
@@ -335,6 +312,7 @@ class ResistanceGraphCollector:
         if self._enabled:
             self._roles[net].append((name, sheet_res, region, drawn))
 
+    @bounded_net_graph
     def attach(self, entry: dict[str, Any], net: Any, dbu: float) -> None:
         """Add the additive ``resistance_graph`` key to a finished ground entry."""
         if self._enabled:
