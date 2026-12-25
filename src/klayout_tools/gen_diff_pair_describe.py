@@ -201,7 +201,6 @@ def _diff_pair_describe(
         _mfg_grid_warnings,
         _pitch_hints_and_warnings,
         _sd_implant_hints,
-        _tap_pad_ports,
         _tap_reach_um,
         _voltage_flavor_hints,
     )
@@ -217,6 +216,7 @@ def _diff_pair_describe(
         pdk_family,
     )
     from .gen_ring_ports import _optional_guard_ring_report
+    from .gen_tap_pads import _tap_pad_ports, _tap_pad_um
 
     family = pdk_family(pdk_info["variant"])
     # The strap geometry is drawn on the grid `_device_layer_params` threads
@@ -243,6 +243,7 @@ def _diff_pair_describe(
         _gate_bottom_endcap_um(family),
         top_endcap_um=_gate_top_endcap_um(family),
         tap_reach_um=_tap_reach_um(family),
+        tap_pad_um=_tap_pad_um(family),
         strap_splits=params["strap_splits"],
         strap_grid_um=strap_grid_um,
         pitch_x_um=params["pitch_x_um"],
@@ -409,6 +410,7 @@ def _diff_pair_layer_params(
         _role_layer_info,
         pdk_family,
     )
+    from .gen_tap_pads import _tap_pad_um
 
     family = pdk_family(pdk_info["variant"])
     _reject_deferred_family("diff_pair", family)
@@ -439,4 +441,5 @@ def _diff_pair_layer_params(
     layer_params["strap_via_layer"] = (
         strap_via if strap_via is not None else kdb.LayerInfo(0, 0)
     )
+    layer_params["tap_pad_um"] = _tap_pad_um(family)
     return apply_hv_mark_margins(layer_params, pdk_family(pdk_info["variant"]), params)

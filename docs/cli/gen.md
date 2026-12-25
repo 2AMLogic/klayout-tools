@@ -1015,16 +1015,24 @@ same-block self-net — no `gen-compose`-level change was needed for this
 ring around a *separately*-generated block is an explicit non-goal, tracked
 as a future follow-up if still needed).
 
-**Tap pads on gf180mcu (issue #3648).** gf180mcu's default deck enforces
-`DF.13_LV`/`DF.14_LV` (every active within 20 µm of a well/substrate tap), so
-on that family a `mos_array` or `diff_pair` with `add_guard_ring: false` still
-draws tap pads: 0.42 µm square tap/metal pads with one contact and the tap
-implant each (Nplus inside the pfet well, Pplus for nfet), in the band a ring
-would occupy (`ring_padding_um` outside the footprint). They sit at the
-footprint's top and bottom corners, plus evenly spaced interior pads on any
-side longer than 20 µm, so the band stays open where routes leave the block.
-The pads add no ports; `bbox_um` grows to enclose them (the pad band,
-`ring_padding_um` + 0.42 µm, at the top and bottom). A footprint
+**Tap pads on gf180mcu (issues #3648, #10166).** gf180mcu's default deck
+enforces `DF.13_LV`/`DF.14_LV` (every active within 20 µm of a well/substrate
+tap), so on that family a `mos_array` or `diff_pair` with `add_guard_ring:
+false` still draws tap pads: 0.45 µm square tap/metal pads with one contact
+and the tap implant each (Nplus inside the pfet well, Pplus for nfet), in the
+band a ring would occupy (`ring_padding_um` outside the footprint). The pad
+has its own size, not the 0.42 µm width of the ring band it stands in for:
+0.45 µm is the smallest 0.005 µm-grid square that clears the PDK runset's
+`DF.9` minimum COMP area of 0.2025 µm²
+(`comp.not(otp_mk).with_area(nil, 0.2025.um)`); a 0.42 µm pad is
+0.1764 µm² and draws one `DF.9` marker per pad. The curated deck does not
+transcribe `DF.9`, so `klt drc --deck gf180mcu` stays `clean` on an
+undersized pad — only the PDK's own deck (`--engine klayout`) reports it.
+The pads sit at the footprint's top and bottom corners, plus evenly spaced
+interior pads on any side longer than 20 µm, so the band stays open where
+routes leave the block. Each is reported as a `TAP_PAD<k>` port (see
+`add_guard_ring` above); `bbox_um` grows to enclose them (the pad band,
+`ring_padding_um` + 0.45 µm, at the top and bottom). A footprint
 deeper than about 17 µm from every side is out of reach of perimeter pads, as
 it is of the ring, and still reports `comp.tap_distance.*`. With
 `add_guard_ring: true` the ring is the tap and no pads are drawn. sky130 and

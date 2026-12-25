@@ -2520,6 +2520,18 @@ jobs:
     # over four runs on a shared 8-vCPU dispatch worker (2026-12-22): far
     # inside the 900 s row, which is left alone.
     #
+    # Issue #10166: the job also runs, as a whole file, the native ``DF.9``
+    # regression of the tap-pad module,
+    #   tests/test_gen_tap_pads_native.py
+    # Both of its tests gate on the same binary and the same ``gf180mcuD``
+    # install as the cross-check files (a whole file: every test in it gates
+    # on that tier and nothing else). The generators size their tap pads to the
+    # PDK's minimum COMP area, a rule the curated deck does not transcribe, so
+    # this deck is the only thing that can report an undersized pad. The 5
+    # tests took 34-40 s of pytest on a shared dispatch worker under load
+    # (KLayout 0.30.12, deck ``threads=2``, 2026-12-21): inside the 900 s
+    # row, which is left alone.
+    #
     # Issue #9466: why this job's KLayout is 0.30.12 and not the apt 0.28.16.
     # The unsalicided-resistor module's `W`-net assertion is version-dependent
     # for `npolyf_u` and `nplus_u`. The deck binds their bulk terminal to its
@@ -2891,7 +2903,8 @@ jobs:
         # `nplus_u` and `pplus_u` (#9439). And so does the installed-runset
         # check of the gf180mcu rule-id snapshot (#10208), which skips when
         # the pinned runset is missing -- the guard below turns that skip
-        # red like any other.
+        # red like any other. And so does the tap pads' own `DF.9` regression,
+        # as a whole file (#10166).
         shell: bash
         timeout-minutes: 15
         run: |
@@ -2908,6 +2921,7 @@ jobs:
             tests/test_gf180mcu_ppolyf_dw_lvs.py::test_well_connectivity_agrees_with_native_runset \
             tests/test_extract_gf180mcu_unsalicided_resistors.py::test_r_and_w_match_the_native_deck \
             tests/test_drc_gf180mcu_unmodeled_vs_native.py::test_installed_runset_matches_the_snapshot \
+            tests/test_gen_tap_pads_native.py \
             -v -rs -o addopts= \
             | tee pytest-native-extraction-cross-check.log
 

@@ -62,6 +62,7 @@ if TYPE_CHECKING:
         sd_implant_present: bool
         share_sd: bool
         tap_layer: kdb.LayerInfo
+        tap_pad_um: float
         top_endcap_um: float
         topology: str
         voltage_flavor_extra_mark_layer: kdb.LayerInfo
