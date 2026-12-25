@@ -69,6 +69,7 @@ from __future__ import annotations
 from typing import Any
 
 from .pdk_families import pdk_variant_family
+from .place_and_route_power_stack_index import PatchedLayer
 
 _ASAP7_FAMILY = "asap7"
 
@@ -168,36 +169,25 @@ def _repair_m4_enclosure(
     targets = bad_h & bad_v
     counts = report["v4_m4_enclosure"]
     counts["targets"] = targets.count()
+    layer = PatchedLayer(kdb, m4, dbu_um)
     for via in targets.each():
         b = via.bbox()
         patch = kdb.Box(b.left - ext, b.bottom, b.right + ext, b.top)
-        patch_region = _region(kdb, patch)
-        landing = m4.interacting(_region(kdb, b))
         # The strip of new metal, plus the spacing ring the M4-M7 family can
         # ask for around it (40 nm along, 24 nm across), must be free of
         # every other M4 polygon: no merge with a foreign conductor, no new
         # M4.S.1/M4.S.2 pair. Margins equal to the thresholds admit a
         # neighbour sitting exactly at them, which the deck accepts.
-        ring = (
-            _region(
-                kdb,
-                kdb.Box(
-                    patch.left - along,
-                    patch.bottom - across,
-                    patch.right + along,
-                    patch.top + across,
-                ),
-            )
-            - patch_region
-        )
-        if not _others_clear(patch_region | ring, m4 - landing):
+        zone = patch.enlarged(along, across)
+        others = layer.near(zone) - layer.conductor(b, zone)
+        if not _others_clear(_region(kdb, zone), others):
             counts["left"] += 1
             continue
         top_cell.shapes(m4_index).insert(patch)
-        m4 += patch_region
+        layer.add(patch)
         counts["repaired"] += 1
         report["patches"] += 1
-    return m4
+    return layer.region()
 
 
 def _repair_m5_enclosure(
@@ -209,9 +199,9 @@ def _repair_m5_enclosure(
     v4: Any,
     dbu_um: float,
     report: dict[str, Any],
-) -> Any:
+) -> None:
     """Extend the M5 strap 12 nm past every endmost V4 cut whose top/bottom
-    M5 enclosure is short. Returns the updated M5 region.
+    M5 enclosure is short.
 
     The deck wants 11 nm on *both* the top and the bottom, so a cut counts
     as ``repaired`` only when every short side was patched; a cut with a
@@ -227,9 +217,12 @@ def _repair_m5_enclosure(
     targets = v4.sized(0, enc, 2).not_inside(m5) & v4
     counts = report["v4_m5_enclosure"]
     counts["targets"] = targets.count()
+    layer = PatchedLayer(kdb, m5, dbu_um)
     for via in targets.each():
         b = via.bbox()
-        strap = m5.interacting(_region(kdb, b))
+        # The cut's own strap near either end, as it is before this cut's
+        # patches.
+        strap = layer.conductor(b, b.enlarged(across, ext + along))
         blocked = False
         for side in ("bottom", "top"):
             # The 11 nm strip past this end of the cut, inside the cut's
@@ -240,8 +233,8 @@ def _repair_m5_enclosure(
             y0, y1 = (
                 (b.bottom - enc, b.bottom) if side == "bottom" else (b.top, b.top + enc)
             )
-            strip = _region(kdb, kdb.Box(b.left, y0, b.right, y1))
-            if (strip - m5).is_empty():
+            strip = kdb.Box(b.left, y0, b.right, y1)
+            if (_region(kdb, strip) - layer.near(strip)).is_empty():
                 continue
             edge = b.bottom if side == "bottom" else b.top
             patch = (
@@ -249,27 +242,14 @@ def _repair_m5_enclosure(
                 if side == "bottom"
                 else kdb.Box(b.left, edge, b.right, edge + ext)
             )
-            patch_region = _region(kdb, patch)
-            ring = (
-                _region(
-                    kdb,
-                    kdb.Box(
-                        patch.left - across,
-                        patch.bottom - along,
-                        patch.right + across,
-                        patch.top + along,
-                    ),
-                )
-                - patch_region
-            )
-            if not _others_clear(patch_region | ring, m5 - strap):
+            zone = patch.enlarged(across, along)
+            if not _others_clear(_region(kdb, zone), layer.near(zone) - strap):
                 blocked = True
                 continue
             top_cell.shapes(m5_index).insert(patch)
-            m5 += patch_region
+            layer.add(patch)
             report["patches"] += 1
         counts["left" if blocked else "repaired"] += 1
-    return m5
 
 
 def _m3_spacing_violations(kdb: Any, region: Any, dbu_um: float) -> Any:
@@ -304,7 +284,9 @@ def _m3_spacing_violations(kdb: Any, region: Any, dbu_um: float) -> Any:
     return found
 
 
-def _adds_spacing_violation(kdb: Any, m3: Any, patch: Any, dbu_um: float) -> bool:
+def _adds_spacing_violation(
+    kdb: Any, m3: PatchedLayer, patch: Any, dbu_um: float
+) -> bool:
     """True when drawing ``patch`` would give the M3 layer an S.1-S.6 spacing
     violation it does not already have.
 
@@ -316,7 +298,7 @@ def _adds_spacing_violation(kdb: Any, m3: Any, patch: Any, dbu_um: float) -> boo
     is what catches a neighbour the clearance band cannot see.
     """
     reach = _nm_to_dbu(_M3_CLEAR_NM, dbu_um)
-    local = m3.interacting(_region(kdb, patch.enlarged(reach, reach))).merged()
+    local = m3.polygons(patch.enlarged(reach, reach))
     drawn = (local + _region(kdb, patch)).merged()
     before = _m3_spacing_violations(kdb, local, dbu_um).edges()
     after = _m3_spacing_violations(kdb, drawn, dbu_um).edges()
@@ -328,12 +310,12 @@ def _extend_stub(
     *,
     top_cell: Any,
     m3_index: int,
-    m3: Any,
+    m3: PatchedLayer,
     stub: Any,
     dbu_um: float,
 ) -> Any | None:
     """Draw the extension strip of one short stack stub and return its
-    region, or ``None`` when no direction is safe (the stub is then left as
+    box, or ``None`` when no direction is safe (the stub is then left as
     drawn).
 
     Downward first (the direction pdngen's own DRCFILL patches take), upward
@@ -348,7 +330,7 @@ def _extend_stub(
     b = stub.bbox()
     target = _nm_to_dbu(_STUB_TARGET_NM, dbu_um)
     clear = _nm_to_dbu(_M3_CLEAR_NM, dbu_um)
-    foreign = m3 - _region(kdb, stub)
+    own = _region(kdb, stub)
     for y0, y1, band in (
         (
             b.top - target,
@@ -365,11 +347,12 @@ def _extend_stub(
             continue
         patch = kdb.Box(b.left, y0, b.right, y1)
         zone = _region(kdb, patch) | _region(kdb, band)
+        foreign = m3.near(zone.bbox()) - own
         if _others_clear(zone, foreign) and not _adds_spacing_violation(
             kdb, m3, patch, dbu_um
         ):
             top_cell.shapes(m3_index).insert(patch)
-            return _region(kdb, patch)
+            return patch
     return None
 
 
@@ -388,7 +371,7 @@ def _repair_m3_stubs(
     """Lengthen every M2 -> M5 stack stub whose side edges the deck
     classifies as short, moving them into the long class where the 18 nm
     side-to-side spacing a neighbour track is entitled to applies. Every
-    strip drawn is added to ``m3`` so the next stub is checked against it."""
+    strip drawn joins the M3 index, so the next stub is checked against it."""
     short_max = _nm_to_dbu(_SHORT_EDGE_MAX_NM, dbu_um)
     # Stack stubs: the M3 polygons carrying the V3 cuts of the wide-V4
     # stack -- V3 cuts that land on an M4 polygon carrying a V4 cut.
@@ -397,6 +380,7 @@ def _repair_m3_stubs(
     if stack_v3.is_empty():
         return
     counts = report["m3_stub_spacing"]
+    layer = PatchedLayer(kdb, m3, dbu_um)
     # Earlier strips constrain later ones. KLayout region traversal can vary
     # with insertion order, so process the placed stubs in geometric order.
     for stub in sorted(m3.interacting(stack_v3).each(), key=lambda poly: poly.bbox()):
@@ -406,12 +390,17 @@ def _repair_m3_stubs(
             continue
         counts["targets"] += 1
         drawn = _extend_stub(
-            kdb, top_cell=top_cell, m3_index=m3_index, m3=m3, stub=stub, dbu_um=dbu_um
+            kdb,
+            top_cell=top_cell,
+            m3_index=m3_index,
+            m3=layer,
+            stub=stub,
+            dbu_um=dbu_um,
         )
         if drawn is None:
             counts["left"] += 1
             continue
-        m3 += drawn
+        layer.add(drawn)
         counts["repaired"] += 1
         report["patches"] += 1
 
