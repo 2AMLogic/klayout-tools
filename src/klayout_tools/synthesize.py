@@ -212,6 +212,7 @@ re-run on ``N`` seeded permutations of the eligible lines and their
 ``min``/``median``/``max`` reported beside the as-written control. The
 top-level figures always stay the as-written run's. Absent without the
 flag. See :mod:`klayout_tools.synthesize_order_sensitivity`.
+
 """
 
 from __future__ import annotations
@@ -230,6 +231,10 @@ from typing import Any, NamedTuple
 from . import env_provenance, env_provenance_repo, synthesize_abc
 from . import macros as macro_spec
 from . import synthesize_abc_stages as abc_stages
+
+# Issue #11250: `synthesize_elaborated.py` imports this module's helpers at
+# call time only, like `synthesize_memory.py`.
+from . import synthesize_elaborated as elab
 from . import synthesize_order_sensitivity as decl_order
 from . import synthesize_preplacement as preplacement
 from . import synthesize_timeout as ytimeout
@@ -353,6 +358,9 @@ from .synthesize_modules import (
 )
 from .synthesize_modules import adopt_top_rollup, module_rows
 from .synthesize_netlist_normalize import rewrite_netlist
+from .synthesize_netlist_normalize import (
+    strip_signed_qualifiers as _strip_signed_qualifiers,
+)
 from .synthesize_script import RUN_SCRIPT_SUFFIX as RUN_SCRIPT_SUFFIX
 
 # `synthesize_script` (issue #7010's split) owns the `.ys` rendering; the
@@ -646,46 +654,6 @@ _TIE_CELLS: dict[str, tuple[tuple[str, str], tuple[str, str]]] = {
     ),
 }
 
-#: Matches a Verilog ``signed`` qualifier immediately following a
-#: declaration keyword (``input``/``output``/``inout``/``wire``/``reg``/
-#: ``logic``) -- ``output signed [15:0] sample;``, ``wire signed [7:0]
-#: mid;``, ``input wire signed [3:0] a;`` -- issue #1973's Failure 1.
-#:
-#: Yosys's own ``write_verilog`` (:func:`_write_script`'s final line)
-#: preserves every port/wire's ``signed`` attribute verbatim and has no flag
-#: to suppress it, but OpenSTA's Verilog reader (used by ``klt
-#: place-and-route`` at the floorplan stage) rejects the keyword outright
-#: with a bare syntax error. :func:`_strip_signed_qualifiers` runs a
-#: post-write text rewrite -- the cleanest option Yosys's own pass set
-#: offers (there is no ``nosigned``-style ``write_verilog`` flag, and no
-#: separate pass clears a wire's ``is_signed`` attribute) -- so the emitted
-#: netlist never carries the keyword at all.
-#:
-#: Anchored to a declaration keyword (never a bare ``\bsigned\b``) so a
-#: ``$signed(...)`` cast used in an expression -- fully supported by every
-#: downstream reader, and RTL's own recommended replacement for a ``signed``
-#: port/wire (see ``docs/guides/digital-review/rtl-style-guide.md``) -- is
-#: never touched: `$signed(` is never immediately preceded by one of these
-#: keywords plus whitespace.
-_SIGNED_DECL_RE = re.compile(r"\b(input|output|inout|wire|reg|logic)(\s+)signed(\s+)")
-
-
-def _strip_signed_qualifiers(netlist_text: str) -> str:
-    """Rewrite every ``<decl-keyword> signed`` in ``netlist_text`` to just
-    ``<decl-keyword>``, dropping the ``signed`` qualifier and the single run
-    of whitespace that followed it while keeping the whitespace that
-    preceded it -- ``"output signed [15:0] sample;"`` becomes ``"output
-    [15:0] sample;"`` (issue #1973's Failure 1; see :data:`_SIGNED_DECL_RE`).
-
-    A pure text transform (no dependency on the writing Yosys version) so it
-    is safe to run over anything :func:`_run_yosys` produced -- and cheap
-    enough to always run, matching :func:`run_synthesize`'s existing
-    unconditional netlist-normalization posture (``-noattr`` itself is
-    unconditional).
-    """
-    return _SIGNED_DECL_RE.sub(r"\1\2", netlist_text)
-
-
 #: ``(category, pattern)`` taxonomy :func:`_summarize_warnings` groups every
 #: ``Warning: `` line in the captured Yosys run log into -- a small,
 #: hand-picked set of the messages this module's own docstring already
@@ -788,8 +756,9 @@ _ALLOWED_REQUEST_KEYS = frozenset(
     }
 )
 
-#: Keys allowed inside the optional request ``outputs`` object (issue #3795).
-_ALLOWED_OUTPUTS_KEYS = frozenset({"dir"})
+#: Keys allowed inside the optional request ``outputs`` object: ``dir``
+#: (issue #3795) and ``elaborated_design`` (issue #11250).
+_ALLOWED_OUTPUTS_KEYS = frozenset({"dir", "elaborated_design"})
 
 
 def load_request(request_path: str) -> dict[str, Any]:
@@ -838,6 +807,7 @@ def _validate_outputs(request: dict[str, Any], request_path: str) -> None:
                 "request.outputs.dir and request.run_id both name the run "
                 "directory; give only one"
             )
+    elab.validate_elaborated_design(outputs)  # issue #11250
 
 
 @ytimeout.scoped_yosys_timeout
@@ -918,6 +888,13 @@ def run_synthesize(
     every module the design uses, each within its own module, and adds a
     ``sensitivity`` block with the band of both figures beside the as-written
     run; ``order_seed`` (``--seed``) picks them, and ``None`` adds no key.
+
+    ``outputs.elaborated_design`` (issue #11250) adds, after the production
+    run succeeds, a separate Yosys invocation that writes the design as
+    elaborated -- ``<top>_elaborated.json`` next to the netlist -- and the
+    response's ``elaborated_design_path``/``elaborated_design_sha256``/
+    ``elaborated_design_script_path``. A run that cannot produce the file is
+    a :class:`SynthesizeError`; without the field there is no extra run.
 
     Returns a dict matching the documented JSON schema (see
     ``docs/cli/synthesize.md`` / ``docs/design/digital-flow-contracts-spike.md``
@@ -1081,6 +1058,7 @@ def run_synthesize(
     # that reads sources below gets the converted path, while the provenance
     # hashes above stay over the user's original sources.
     elab_sources = resolved_sources
+    converted_source: str | None = None
     if sv_frontend == "sv2v":
         converted_path, sv2v_version_text = convert_sources(
             resolved_sources,
@@ -1089,6 +1067,7 @@ def run_synthesize(
             defines,
         )
         elab_sources = [converted_path]
+        converted_source = converted_path
         provenance["sv_frontend"] = {
             "route": "sv2v",
             "sv2v_version": sv2v_version_text,
@@ -1311,6 +1290,23 @@ def run_synthesize(
         macro_inputs=tuple(macro_inputs),
     )
 
+    # Issue #11250: the opt-in elaborated (pre-mapping) design from its own
+    # Yosys run: `{}` unless `outputs.elaborated_design` is set, then required.
+    elaborated = elab.capture_elaborated_design(
+        request=request,
+        output_dir=output_dir,
+        sources=elab_sources,
+        converted_source=converted_source,
+        hdl_toplevel=hdl_toplevel,
+        liberty_path=liberty_path,
+        pdk_root=pdk_info["root"],
+        parameters=parameters,
+        defines=defines,
+        macro_inputs=tuple(macro_inputs),
+        repo_root=repo_root,
+        out_root=out_root,
+    )
+
     equivalence = None
     if verify_equivalence:
         equivalence = _verify_synthesis_equivalence(
@@ -1499,6 +1495,7 @@ def run_synthesize(
         "restructuring": restructuring,
         "arithmetic": arithmetic,
         "baseline": None,
+        **elaborated,
     }
     synthesize_abc.record_mapping(mapping, response, provenance)
     response.update(
@@ -3783,6 +3780,7 @@ RERUN_BOOKKEEPING_KEYS: frozenset[str] = frozenset(
         "blackbox_path",
         # Issue #10226: `--rerun` never replays `--order-sensitivity`.
         "sensitivity",
+        *elab.RERUN_BOOKKEEPING_KEYS,  # issue #11250: run-directory paths
         *ytimeout.RERUN_BOOKKEEPING_KEYS,  # host-level budget (#5773), not minted
     }
 )
