@@ -22,6 +22,14 @@ LVS (``ihp-sg13g2/libs.tech/xschem/sg13g2_pr/<model>.sym``, ``lvs_format``;
 
 ``El`` is in micrometres, so the symbol's ``El * 1e-6`` is the ``u`` suffix.
 
+An ideal ``L`` bound through ``reference.ideal_passives`` (issue #11087) is
+written by :func:`inductor_card`, the symbols' ``lvs_format`` for the two
+inductor models (an ``X`` call to either is :func:`rf_card`'s):
+
+* ``inductor``: ``L<n> A B SUB inductor w= s= d= nr_r= m=``; ``inductor3``:
+  ``L<n> A TAP B SUB inductor3 w= s= d= nr_r= m=`` (the tap sits between the
+  two signal terminals, as the symbol numbers its pins)
+
 The lateral ``pnpMPA`` is a three-terminal device whose reader takes
 ``a``/``p``/``m`` in metres (``map_bjt_params``), not ``le``/``we``. Its
 symbol emits ``a=[ev7 {@w * @l}] p=[ev7 {(@w + @l) * 2}]``, and an xschem
@@ -290,6 +298,41 @@ def passive_card(
         "m": params.get("m", "1"),
         **{key: params[key] for key in optional if key in params},
     }
+    return " ".join(
+        [
+            instance,
+            *nodes,
+            callee,
+            *(f"{key}={value}" for key, value in written.items()),
+        ]
+    )
+
+
+#: The geometry ``CustomReader#map_inductor_params`` reads, in the pinned
+#: symbols' ``lvs_format`` order (``rule_decks/custom_reader.lvs``). It takes
+#: no ``l``: ``w``, ``s`` and ``d`` are the winding width, spacing and outer
+#: diameter, ``nr_r`` the number of turns.
+_INDUCTOR_GEOMETRY = ("w", "s", "d", "nr_r")
+
+
+def inductor_card(
+    instance: str, nodes: list[str], callee: str, params: dict[str, str]
+) -> str | None:
+    """Write a supported native ``inductor``/``inductor3`` card for a bound
+    ideal ``L`` (issue #11087), or ``None`` when ``callee`` is not one of the
+    two models, ``instance`` is not an ``L``, ``nodes`` is not the shape's
+    terminal count or a geometry value is missing.
+
+    The pinned symbols' ``lvs_format``: the ideal inductance is replaced, and
+    the card's own ``m`` is carried as written (default ``1``), as the R/C
+    cards do. The reader ignores ``m`` for an inductor."""
+    shape = PASSIVE_CARD_SHAPES.get(callee.upper())
+    if shape is None or shape[0] != "L" or instance[:1].upper() != "L":
+        return None
+    if len(nodes) != shape[1] or any(not params.get(key) for key in _INDUCTOR_GEOMETRY):
+        return None
+    written = {key: params[key] for key in _INDUCTOR_GEOMETRY}
+    written["m"] = params.get("m", "1")
     return " ".join(
         [
             instance,

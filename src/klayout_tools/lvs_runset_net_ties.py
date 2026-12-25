@@ -274,22 +274,33 @@ def _port_owners(
 
     A ``.subckt`` header declares a node even where no card uses it, so a
     member naming only a port is not "unknown"; a replaced member that is a
-    port is refused whatever its scope. Scanned on the text with the xschem
-    wrapper promoted when top handling will promote it, so the top sheet's
-    ports count exactly when they will be an interface.
+    port is refused whatever its scope. This answers "is it a port anywhere";
+    for the ports of one circuit read :func:`_subckt_ports`.
+    """
+    owners: dict[str, str] = {}
+    for subckt, ports in _subckt_ports(text, layout_top, ref_top):
+        for name in ports:
+            owners.setdefault(name.lower(), subckt)
+    return owners
+
+
+def _subckt_ports(
+    text: str, layout_top: str | None, ref_top: str | None
+) -> Iterator[tuple[str, list[str]]]:
+    """``(name, ports)`` of each ``.subckt`` header of ``text``, in file order.
+
+    Scanned on the text with the xschem wrapper promoted when top handling
+    will promote it, so the top sheet's ports count exactly when they will be
+    an interface.
     """
     if promoted_wrapper_name(text, layout_top=layout_top, ref_top=ref_top):
         text = uncomment_xschem_wrapper(text, require_complete=True)[0]
-    owners: dict[str, str] = {}
     for _, raw in _cards(text.split("\n")):
         tokens = [token for token, _, _ in token_spans(raw)]
         if len(tokens) < 2 or tokens[0].lower() != ".subckt":
             continue
         positional, _ = split_params(tokens[2:])
-        for port in positional:
-            for name in port.split(","):
-                owners.setdefault(name.lower(), tokens[1])
-    return owners
+        yield tokens[1], [name for port in positional for name in port.split(",")]
 
 
 def _rewrite(
