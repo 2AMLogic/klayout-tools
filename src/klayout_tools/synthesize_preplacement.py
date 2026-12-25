@@ -28,13 +28,17 @@ def validate_request(request: dict[str, Any], request_path: str) -> None:
         raise SynthesizeError("request.preplacement_repair must be an object")
     reject_unknown_keys(
         config,
-        {"enabled", "max_fanout"},
+        {"enabled", "max_fanout", "structural_fallback"},
         request_path,
         "preplacement_repair",
         SynthesizeError,
     )
     if not isinstance(config.get("enabled"), bool):
         raise SynthesizeError("request.preplacement_repair.enabled must be a boolean")
+    if not isinstance(config.get("structural_fallback", False), bool):
+        raise SynthesizeError(
+            "request.preplacement_repair.structural_fallback must be a boolean"
+        )
     if "max_fanout" in config:
         limit = config["max_fanout"]
         if not is_int(limit) or limit <= 0:
@@ -151,6 +155,7 @@ def without_run_evidence(view: dict[str, Any]) -> dict[str, Any]:
     if isinstance(proof, dict):
         proof.pop("elapsed_s", None)
         proof.pop("artifacts", None)
+        proof.pop("reason", None)  # free text of an unproven run (#11118)
     return view
 
 
@@ -239,7 +244,14 @@ def repair_fields(
             macro_inputs=macro_inputs,
             top=hdl_toplevel,
             equiv_timeout_s=equiv_timeout_s,
+            structural_fallback=config.get("structural_fallback", False),
         )
+        if "accepted_on" in verification.get("equivalence", {}):
+            stage["disclosure"] += (
+                " Equivalence was NOT proven: the export rests on the "
+                "connectivity and scope checks, which compare it with "
+                "OpenROAD's own flat export of the mapped netlist."
+            )
         try:
             candidate.replace(repaired)
         except OSError as exc:

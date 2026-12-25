@@ -25,7 +25,12 @@ def _request(tmp_path, **fields):
 
 @pytest.mark.parametrize(
     "config",
-    [{"enabled": True}, {"enabled": False}, {"enabled": True, "max_fanout": 16}],
+    [
+        {"enabled": True},
+        {"enabled": False},
+        {"enabled": True, "max_fanout": 16},
+        {"enabled": True, "structural_fallback": True},
+    ],
 )
 def test_valid_request(tmp_path, config):
     assert (
@@ -47,6 +52,7 @@ def test_valid_request(tmp_path, config):
         ({"enabled": True, "max_fanout": 1.5}, "positive integer"),
         ({"enabled": True, "max_fanout": None}, "positive integer"),
         ({"enabled": True, "max_sinks": 16}, "preplacement_repair.max_sinks"),
+        ({"enabled": True, "structural_fallback": 1}, "fallback must be a boolean"),
     ],
 )
 def test_invalid_request_without_openroad(tmp_path, config, message):

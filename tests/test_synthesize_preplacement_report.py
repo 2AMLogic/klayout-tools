@@ -21,6 +21,26 @@ def test_text_report_names_the_checks_only_when_they_ran(capsys):
     )
 
 
+def test_text_report_does_not_claim_an_unproven_equivalence(capsys):
+    proof = {
+        "status": "inconclusive",
+        "accepted_on": ["connectivity", "scope"],
+        "reason": "a hard macro",
+    }
+    deltas = {"instances": {"before": 1, "after": 2}}
+    _print_preplacement_repair(
+        {
+            "status": "repaired",
+            "repaired_netlist_path": None,
+            "disclosure": "d",
+            "verification": {"deltas": deltas, "equivalence": proof},
+        }
+    )
+    out = capsys.readouterr().out
+    assert "verified: connectivity, scope, determinism; +1 instances" in out
+    assert "equivalence NOT proven: a hard macro" in out
+
+
 def test_rerun_diff_ignores_the_proofs_run_scoped_evidence_only():
     def report(elapsed, artifacts, digest="ab"):
         return {

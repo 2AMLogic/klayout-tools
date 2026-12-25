@@ -1,0 +1,129 @@
+"""Name pairing for the pre-placement repair proof (#11118).
+
+The mapped netlist keeps the design hierarchy. OpenROAD's export is flat and
+calls ``r0`` inside instance ``u_bank`` ``u_bank/r0``, but Yosys ``flatten``
+calls it ``u_bank.r0`` unless told otherwise, so ``klt equiv`` paired no
+registers across a hierarchy boundary. The proof therefore flattens with
+:data:`SEPARATOR`.
+
+That is only sound naming when joining the hierarchy with the separator gives
+every object its own name. A Verilog escaped identifier may itself contain
+``/``; OpenROAD then writes two objects under one name (which connects them)
+and Yosys renames one of them. Such a netlist fails here.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterator
+from pathlib import Path
+
+from ._verilog_text import split_top_level, split_verilog_modules
+from .synthesize_abc_stages import SynthesizeError
+
+#: OpenROAD's hierarchy divider in the flat names it writes.
+SEPARATOR = "/"
+
+_NAME = r"(?:\\\S+|[A-Za-z_][\w$]*)"
+_MODULE = re.compile(rf"module\s+({_NAME})")
+_DECLARATION = re.compile(
+    r"(?:input|output|inout|wire|reg|tri|supply0|supply1)\b\s*(?:signed\b\s*)?"
+    r"(?:\[\s*(-?\d+)\s*:\s*(-?\d+)\s*\])?(.*)",
+    re.S,
+)
+_ATTRIBUTE = re.compile(r"\(\*.*?\*\)", re.S)
+_NOT_AN_OBJECT = re.compile(r"(?:assign|defparam)\b")
+# `cell name (...)` or `cell #(...) name (...)`; the parameter list is skipped
+# by taking the last name before the connection list's opening parenthesis.
+_INSTANCE = re.compile(
+    rf"({_NAME})\s+(?:#\s*\(.*\)\s*)?({_NAME})\s*\((?:\s*\..*)?\s*\)", re.S
+)
+
+#: ``(nets, instances)``: ``{name: its bit names}`` and ``[(instance, cell)]``.
+_Module = tuple[dict[str, list[str]], list[tuple[str, str]]]
+
+
+def _plain(name: str) -> str:
+    return name.strip().removeprefix("\\")
+
+
+def _bits(name: str, msb: str | None, lsb: str | None) -> list[str]:
+    if msb is None or lsb is None:
+        return []
+    low, high = sorted((int(msb), int(lsb)))
+    return [f"{name}[{index}]" for index in range(low, high + 1)]
+
+
+def _read_module(chunk: str) -> tuple[str, _Module]:
+    statements = split_top_level(_ATTRIBUTE.sub(" ", chunk), seps=";")
+    header = _MODULE.match(statements[0]) if statements else None
+    if header is None:
+        raise SynthesizeError("cannot read a module header of the mapped netlist")
+    nets: dict[str, list[str]] = {}
+    instances: list[tuple[str, str]] = []
+    for statement in statements[1:]:
+        if declaration := _DECLARATION.fullmatch(statement):
+            msb, lsb, names = declaration.groups()
+            for raw in split_top_level(names):
+                name = _plain(raw.partition("=")[0])
+                # `input a; wire a;` declares one net twice.
+                nets[name] = nets.get(name) or _bits(name, msb, lsb)
+        elif _NOT_AN_OBJECT.match(statement):
+            continue
+        elif instance := _INSTANCE.fullmatch(statement):
+            instances.append((_plain(instance[2]), _plain(instance[1])))
+        else:
+            raise SynthesizeError(
+                f"cannot read a statement of the mapped netlist: {statement[:80]!r}"
+            )
+    return _plain(header[1]), (nets, instances)
+
+
+def _objects(
+    modules: dict[str, _Module], top: str
+) -> Iterator[tuple[str, tuple[str, ...], str]]:
+    """Every object below ``top`` as ``(flat name, scope path, description)``."""
+    pending: list[tuple[str, tuple[str, ...]]] = [(top, ())]
+    while pending:
+        module, scope = pending.pop()
+        nets, instances = modules[module]
+        where = f"in '{SEPARATOR.join(scope)}'" if scope else f"in module '{top}'"
+        prefix = "".join(f"{part}{SEPARATOR}" for part in scope)
+        for name, bits in nets.items():
+            yield prefix + name, scope, f"net '{name}' {where}"
+            for bit in bits:
+                yield prefix + bit, scope, f"a bit of bus '{name}' {where}"
+        for name, cell in instances:
+            yield prefix + name, scope, f"instance '{name}' {where}"
+            if cell in modules:
+                pending.append((cell, (*scope, name)))
+
+
+def hierarchy_separator(mapped: Path, top: str, *, strict: bool) -> str | None:
+    """The separator the proof must flatten with: :data:`SEPARATOR` when
+    ``top`` of the ``mapped`` netlist instantiates a module it defines, else
+    ``None`` (a flat netlist needs no name mapping).
+
+    Raises :class:`SynthesizeError` when objects in two different scopes have
+    the same flat name. ``strict`` also rejects that within one scope (a bus
+    bit and an escaped scalar spelled alike), which only a proof can tell apart.
+    """
+    try:
+        chunks = split_verilog_modules(mapped.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError) as exc:
+        raise SynthesizeError(f"cannot read netlist '{mapped}': {exc}") from exc
+    modules = dict(_read_module(chunk) for chunk in chunks[:-1])
+    if top not in modules:
+        raise SynthesizeError(f"netlist '{mapped}' has no module '{top}'")
+
+    seen: dict[str, tuple[tuple[str, ...], str]] = {}
+    for flat, scope, description in _objects(modules, top):
+        other = seen.setdefault(flat, (scope, description))
+        if other[1] != description and (strict or other[0] != scope):
+            raise SynthesizeError(
+                "preplacement repair cannot pair names across the hierarchy: "
+                f"{other[1]} and {description} are both '{flat}' in a flat "
+                "netlist; rename one of them"
+            )
+    hierarchical = any(cell in modules for _, cell in modules[top][1])
+    return SEPARATOR if hierarchical else None

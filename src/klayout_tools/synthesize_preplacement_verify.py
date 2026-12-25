@@ -6,6 +6,12 @@ from passing while damaging the netlist: connectivity and scope (pure
 comparison of the two flat netlists), functional equivalence (``klt equiv``),
 deltas measured under identical STA inputs, and byte-identical repeat runs.
 Any failure is a :class:`SynthesizeError`; nothing is published on one.
+
+The one exception is opt-in (``structural_fallback``, #11118): a proof that
+ends ``inconclusive`` -- a declared hard macro has no logic model -- may be
+replaced by the connectivity and scope checks. A counterexample (confirmed by
+simulation or not), a proof that could not run and a failed structural check
+still fail.
 """
 
 from __future__ import annotations
@@ -23,6 +29,7 @@ from .equiv import EquivError, run_equiv
 from .equiv_verdict import require_equivalence
 from .synthesize_abc_stages import SynthesizeError
 from .synthesize_equiv_declarations import equiv_declarations
+from .synthesize_preplacement_names import hierarchy_separator
 from .synthesize_preplacement_netlist import (
     FlatNetlist,
     Library,
@@ -53,6 +60,13 @@ set worst ""
 set sinks [open $sinks_path r]
 while {[gets $sinks name] >= 0} {
     set pin [sta::find_pin $name]
+    set cut [string last / $name]
+    if {$pin eq "NULL" && $cut > 0} {
+        # In a flat netlist the brackets of a generate block's instance name
+        # are literal characters, and only an escaped lookup finds them.
+        set instance [string map {[ \\[ ] \\]} [string range $name 0 $cut-1]]
+        set pin [sta::find_pin $instance[string range $name $cut end]]
+    }
     if {$pin eq "NULL"} { error "cannot resolve sink pin: $name" }
     foreach property {arrival_max_rise arrival_max_fall} {
         set arrival [get_property $pin $property]
@@ -122,8 +136,14 @@ def _prove_equivalent(
     liberty_path: str,
     macro_inputs: list[dict[str, str]],
     timeout_s: float | None,
+    separator: str | None = None,
+    structural_fallback: bool = False,
 ) -> dict[str, Any]:
-    """Prove the export equals the mapped netlist; both are gate-level."""
+    """Prove the export equals the mapped netlist; both are gate-level.
+
+    ``separator`` pairs the mapped netlist's hierarchy with the export's flat
+    names (:mod:`synthesize_preplacement_names`).
+    """
     # `klt equiv` keeps its artifacts under `<request dir>/.klt/equiv`, which
     # for the run directory would overwrite synthesis's own RTL equivalence.
     directory = candidate.parent / "preplacement_equiv"
@@ -138,6 +158,8 @@ def _prove_equivalent(
             "liberty": liberty_path,
             **extra,
         }
+        if separator:
+            request[side]["flatten_separator"] = separator
     request_path = directory / "request.json"
     try:
         directory.mkdir(exist_ok=True)
@@ -147,6 +169,8 @@ def _prove_equivalent(
         raise SynthesizeError(
             f"preplacement equivalence check could not be completed: {exc}"
         ) from exc
+    if structural_fallback and report["status"] == "inconclusive":
+        return _accepted_on_structure(report)
     return require_equivalence(
         report,
         error_cls=SynthesizeError,
@@ -155,6 +179,38 @@ def _prove_equivalent(
         ),
         no_verdict_prefix="equivalence check of the repaired netlist",
     )
+
+
+def _accepted_on_structure(report: dict[str, Any]) -> dict[str, Any]:
+    """The ``equivalence`` record of an export published without a proof.
+
+    ``status`` stays the proof's own ``inconclusive``; ``accepted_on`` names
+    the checks the export rests on instead.
+    """
+    # `klt equiv` reports a difference its simulation replay did not reproduce
+    # as `inconclusive` too. That is evidence against the export, not a proof
+    # that ran out of reach.
+    if report.get("counterexample"):
+        artifacts = report["artifacts"]
+        raise SynthesizeError(
+            "equivalence check of the repaired netlist found a difference that "
+            "simulation did not reproduce, which structural_fallback does not "
+            "accept -- see "
+            f"{artifacts.get('stage2_log_path') or artifacts.get('log_path')}"
+        )
+    diagnostics = report.get("diagnostics") or []
+    causes = [d for d in diagnostics if d.get("severity") != "info"]
+    reason = "; ".join(d["message"] for d in causes or diagnostics)
+    return {
+        "status": report["status"],
+        "accepted_on": ["connectivity", "scope"],
+        "reason": reason or "no diagnostic detail",
+        "engine": report["engine"],
+        "engine_version": report["engine_version"],
+        "timeout_s": report["timeout_s"],
+        "elapsed_s": report["elapsed_s"],
+        "artifacts": report["artifacts"],
+    }
 
 
 def _digest(path: Path) -> str:
@@ -204,6 +260,7 @@ def verify_repair(
     macro_inputs: list[dict[str, str]],
     top: str,
     equiv_timeout_s: float | None,
+    structural_fallback: bool = False,
 ) -> dict[str, Any]:
     """Run every check on ``candidate``, the unpublished export of ``original``.
 
@@ -211,6 +268,9 @@ def verify_repair(
     ``repair_commands(path)`` rebuilds that session's repair with a new export
     path. Cheap comparisons come first so a damaged export fails fast.
     """
+    # A name shared across the hierarchy makes both flat netlists ambiguous, so
+    # it fails before anything compares them.
+    separator = hierarchy_separator(original, top, strict=structural_fallback)
     directory = candidate.parent
     flat = directory / f"{top}_preplacement.original.v"
     run_session(
@@ -231,6 +291,8 @@ def verify_repair(
         liberty_path=liberty_path,
         macro_inputs=macro_inputs,
         timeout_s=equiv_timeout_s,
+        separator=separator,
+        structural_fallback=structural_fallback,
     )
     sinks = directory / "preplacement_sinks.txt"
     original_sinks = sinks
