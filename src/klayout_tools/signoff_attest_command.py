@@ -15,7 +15,9 @@ the CLI adds them to the *live* ``--format json`` result only, after any
 - which ledger entry served a command that was not launched at all
   (``reused``, issue #8481), plus the report of the ledger write for one
   that was -- the wrapper ``klt signoff --record-run`` reads that report,
-  an attestation never does.
+  an attestation never does;
+- why ``--retry-failed`` launched a command an earlier run had passed
+  (``launched_again``, issue #11132).
 
 None is ever written to an ``-o`` file, appears in a ``--check`` diff, or
 is produced by an attestation builder: a wall-clock value never repeats, so
@@ -29,10 +31,11 @@ import os
 import subprocess
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from . import signoff_attest_ledger as ledger
+from . import signoff_attest_retry as retry
 from .signoff_attest_env import command_env
 from .signoff_base import _COMMAND_EVIDENCE_TIMEOUT_S
 
@@ -44,6 +47,8 @@ class CommandEvidence:
     duration_s: float | None = None
     output_tail: str = ""
     reused: dict[str, Any] | None = None
+    carried: dict[str, Any] | None = None
+    launched_again: dict[str, Any] | None = None
 
 
 # Bounded tail of a failing command's captured output (issue #4698). Held out
@@ -67,7 +72,8 @@ def _bound_evidence(check: Mapping[str, Any]) -> CommandEvidence | None:
 def bind_check_evidence(check: dict[str, Any]) -> dict[str, Any]:
     """Bind the evidence of the command run that just produced ``check`` to
     this specific check occurrence, and mark ledger-sourced results in the
-    envelope itself (``"ledger_sourced": True``).
+    envelope itself (``"ledger_sourced": True``), plus ``"carried"`` when
+    ``--retry-failed`` took it from an earlier run.
 
     Preserving evidence per check occurrence avoids collisions when two
     checks share ``argv`` and ``cwd`` (different timeouts or nonadjacent
@@ -77,6 +83,8 @@ def bind_check_evidence(check: dict[str, Any]) -> dict[str, Any]:
         _check_evidence[id(check)] = (check, evidence)
         if evidence.reused is not None:
             check["ledger_sourced"] = True
+        if evidence.carried is not None:
+            check["carried"] = dict(evidence.carried)
     return check
 
 
@@ -241,6 +249,16 @@ def attach_reuse(envelope: Mapping[str, Any]) -> None:
                 check["reused"] = evidence
 
 
+def attach_launched_again(envelope: Mapping[str, Any]) -> None:
+    """Add the additive ``launched_again`` object to each command check of
+    ``envelope`` that ``--retry-failed`` launched although an earlier run had
+    passed it (in place). Live-result only, like :func:`attach_reuse`."""
+    for check in (envelope.get("attestation") or {}).get("checks") or []:
+        bound = _bound_evidence(check)
+        if bound is not None and bound.launched_again is not None:
+            check["launched_again"] = dict(bound.launched_again)
+
+
 def recorded_run(check: Mapping[str, Any]) -> dict[str, Any] | None:
     """The ledger write for the command ``check`` in the most recent run --
     the evidence :func:`attach_reuse` describes, or ``{"error": <reason>}``
@@ -260,6 +278,7 @@ def reset_command_side_channels() -> None:
     reset_failed_output()
     reset_durations()
     reset_reuse()
+    retry.reset()
     _check_evidence.clear()
     _last_evidence = None
 
@@ -277,7 +296,8 @@ def _run_command(
     result klt recorded earlier in this job for the same command on a
     provably unchanged tree is served instead of launching, and every launch
     is recorded. ``reuse=False`` is the ``--record-run`` wrapper's form: it
-    always launches."""
+    always launches. ``--retry-failed`` narrows what is served
+    (:func:`~.signoff_attest_retry.screen`)."""
     global _last_evidence
     key = (tuple(spec["argv"]), spec["cwd"])
     for channel in (_failed_output, _durations, _reused, _recorded):
@@ -288,10 +308,12 @@ def _run_command(
         return _launch(root, spec, key)
     if not reuse:
         return _launch_and_record(root, spec, key)
-    recorded = ledger.consult(root, spec)
-    if recorded is not None:
-        return _from_ledger(key, recorded)
-    return _launch_and_record(root, spec, key)
+    screened = retry.screen(root, spec, ledger.consult(root, spec))
+    if screened.serve is not None:
+        return _from_ledger(key, screened.serve, screened.carried)
+    outcome = _launch_and_record(root, spec, key)
+    _last_evidence = replace(_last_evidence, launched_again=screened.launched_again)
+    return outcome
 
 
 def _launch_and_record(
@@ -300,6 +322,7 @@ def _launch_and_record(
     outcome = _launch(root, spec, key)
     if ledger.ledger_directory() is not None:
         _recorded[key] = ledger.record(root, spec, outcome, _failed_output.get(key, ""))
+        retry.note_recorded(_recorded[key])
     return outcome
 
 
@@ -340,7 +363,9 @@ def _launch(
 
 
 def _from_ledger(
-    key: tuple[tuple[str, ...], str], recorded: ledger.Recorded
+    key: tuple[tuple[str, ...], str],
+    recorded: ledger.Recorded,
+    carried: dict[str, Any] | None,
 ) -> CommandOutcome:
     """Serve a ledger hit exactly as the launch that produced it reported
     it: same exit status and error token, and for a failing command the same
@@ -354,7 +379,9 @@ def _from_ledger(
     if tail:
         _failed_output[key] = tail
     _reused[key] = recorded.evidence
-    _last_evidence = CommandEvidence(output_tail=tail, reused=dict(recorded.evidence))
+    _last_evidence = CommandEvidence(
+        output_tail=tail, reused=dict(recorded.evidence), carried=carried
+    )
     return recorded.exit_status, recorded.error
 
 

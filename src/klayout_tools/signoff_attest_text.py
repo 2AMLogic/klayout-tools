@@ -73,9 +73,19 @@ def _what_command(c: dict) -> str:
     argv = " ".join(c["argv"])
     duration = c.get("duration_s")
     ran = f" in {duration:.1f}s" if duration is not None else ""
+    ledger = _ledger_suffix(c)
+    return f"{c['role']} {label}: {argv} ({status}){ran}{ledger}{documented_suffix(c)}"
+
+
+def _ledger_suffix(c: Mapping[str, Any]) -> str:
+    """How the ledger bears on a command check's line, else empty."""
+    carried, again = c.get("carried"), c.get("launched_again")
+    if carried:  # issue #11132: resumed from an earlier run
+        return f" [carried, recorded {carried['recorded_at']}]"
+    if again:  # live-only (issue #11132)
+        return f" [launched again, earlier pass not carried: {again['reason']}]"
     # Live-only (issue #8481): the check was served from the ledger, not run.
-    reused = " [reused earlier in this job]" if c.get("reused") else ""
-    return f"{c['role']} {label}: {argv} ({status}){ran}{reused}{documented_suffix(c)}"
+    return " [reused earlier in this job]" if c.get("reused") else ""
 
 
 def _what_unbenched(c: dict) -> str:
