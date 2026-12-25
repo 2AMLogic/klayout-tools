@@ -38,7 +38,9 @@ from .signoff_attest_item9_depends_on import (
 from .signoff_base import AttestationError
 
 #: Item 9's accepted inventory keys (``signoff_attest._ITEM_KEYS[9]``).
-ITEM9_KEYS = frozenset({"testbenches", "cold_start", "pins", "unbenched_rows"})
+ITEM9_KEYS = frozenset(
+    {"testbenches", "cold_start", "pins", "unbenched_rows", "documentation"}
+)
 
 
 #: The emitted-check fields a validation-only cold start adds (issue #5463).

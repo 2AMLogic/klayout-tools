@@ -19,10 +19,12 @@ the envelope. A yaml entry stamps the canonical digest as ``content_hash``
 bytes as ``raw_content_hash`` -- informational for ``--check``, excluded
 from the drift diff by :mod:`.signoff_attest_drift`.
 
-Only item 10's ``hygiene`` list accepts either option. Item 1's ``sources``
-are re-hashed by ``input_binding()`` regardless of the check dict, so the
-option would silently not work there; an item 9 bench *is* the attested
-file.
+Item 10's ``hygiene`` list accepts either option. Item 9's ``documentation``
+list accepts ``presence`` only (issue #11189): the document carrying a
+cold-start invocation is prose that changes independently of the bench.
+Item 1's ``sources`` are re-hashed by ``input_binding()`` regardless of the
+check dict, so the option would silently not work there; an item 9 bench
+*is* the attested file.
 
 The reduction mirrors :func:`signoff_attest_item9.split_testbenches` and is
 generic (driven by the item's path lists), so a later entry key adds to
@@ -49,12 +51,21 @@ ENTRY_KEYS = frozenset({"path", "attest", "select"})
 ATTEST_VALUES = ("content", "presence", "yaml")
 
 #: ``{item: path-list fields that accept "attest": "presence"}``.
-PRESENCE_FIELDS: dict[int, frozenset[str]] = {10: frozenset({"hygiene"})}
+PRESENCE_FIELDS: dict[int, frozenset[str]] = {
+    9: frozenset({"documentation"}),
+    10: frozenset({"hygiene"}),
+}
 
-#: ``{item: path-list fields that accept "attest": "yaml"}`` -- the same
-#: restriction as :data:`PRESENCE_FIELDS`: elsewhere the file's bytes are
-#: the attested property, and item 1's binding re-hashes raw regardless.
+#: ``{item: path-list fields that accept "attest": "yaml"}``. Elsewhere the
+#: file's bytes are the attested property, and item 1's binding re-hashes raw
+#: regardless.
 YAML_FIELDS: dict[int, frozenset[str]] = {10: frozenset({"hygiene"})}
+
+
+def accepted_modes(item: int, field: str) -> tuple[str, ...]:
+    """The non-default ``attest`` modes item ``item``'s ``field`` list takes."""
+    tables = (("presence", PRESENCE_FIELDS), ("yaml", YAML_FIELDS))
+    return tuple(mode for mode, table in tables if field in table.get(item, ()))
 
 
 def _validated_select(entry: Mapping[str, Any], where: str) -> str | None:
@@ -79,9 +90,9 @@ def _check_mode(
     mode: Any, select: str | None, where: str, item: int, field: str
 ) -> None:
     """Refuse an ``attest``/``select`` combination this path list does not
-    take: an unknown value; ``select`` outside ``attest: "yaml"``; and the
-    item-10-``hygiene``-only restriction both non-default modes share
-    (elsewhere the file's bytes are the attested property)."""
+    take: an unknown value; ``select`` outside ``attest: "yaml"``; and a
+    non-default mode :func:`accepted_modes` does not grant the list (there
+    the file's bytes are the attested property)."""
     if mode not in ATTEST_VALUES:
         raise AttestationError(
             f"'{where}.attest' must be one of "
@@ -91,17 +102,15 @@ def _check_mode(
         raise AttestationError(
             f"'{where}.select' is only accepted with 'attest': 'yaml', not {mode!r}"
         )
-    if mode == "content":
+    if mode == "content" or mode in accepted_modes(item, field):
         return
-    fields = (PRESENCE_FIELDS if mode == "presence" else YAML_FIELDS).get(
-        item, frozenset()
+    accepted_on = "an item 10 'hygiene' entry"
+    if mode == "presence":
+        accepted_on = "an item 10 'hygiene' or item 9 'documentation' entry"
+    raise AttestationError(
+        f"'{where}.attest' = {mode!r} is only accepted on {accepted_on} -- "
+        "elsewhere the file's bytes are the attested property"
     )
-    if field not in fields:
-        raise AttestationError(
-            f"'{where}.attest' = {mode!r} is only accepted on an item 10 "
-            "'hygiene' entry -- elsewhere the file's bytes are the "
-            "attested property"
-        )
 
 
 def split_entries(
