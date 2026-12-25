@@ -242,3 +242,111 @@ def test_out_of_range_isolation_box_is_an_erc_error(tmp_path, extent):
     )
     with pytest.raises(ErcError, match="exceeds the layout grid range"):
         _run(tmp_path, layout, spec, deck="sky130")
+
+
+#: A ``stackup[].name`` a spec may hold (issue #10818): an erase-line escape
+#: code, a carriage return and two line breaks, each followed by a row a
+#: reader of the error line could take for a report's own.
+_FORGED = "li\x1b[2K\r1\nerc_status: clean\nerc_findings: 0"
+
+#: How the text error line shows ``_FORGED``: each control character as the
+#: escape ``repr`` gives it.
+_SHOWN = "li\\x1b[2K\\r1\\nerc_status: clean\\nerc_findings: 0"
+
+#: Each ``expected_conductor_boxes`` value a role's boxes are refused for,
+#: and what the error then says after the role's name.
+_REFUSED = [
+    pytest.param([], " must be a non-empty array of boxes", id="empty-array"),
+    pytest.param(
+        [[0, 0, 1]],
+        "[0] must be a 4-number [left, bottom, right, top] array of finite numbers",
+        id="short-box",
+    ),
+    pytest.param(
+        [[1, 0, 0, 1]], "[0] must have left < right and bottom < top", id="inverted-box"
+    ),
+]
+
+
+def _footprint_spec(name: str, boxes: list) -> dict:
+    """A spec whose one net expects ``boxes`` of the conductor ``name``: the
+    ``li1`` entry of ``_STACKUP`` under another name."""
+    return {
+        "stackup": [_STACKUP[0], {"name": name, "layer": "3/0", "label_layer": "3/5"}],
+        "nets": [{"name": "VDD", "expected_conductor_boxes": {name: boxes}}],
+    }
+
+
+def _refusal(spec: str, name: str, said: str) -> str:
+    """The error for a role's refused boxes: ``said`` follows the name."""
+    return f"spec '{spec}': nets[0].expected_conductor_boxes.{name}{said}"
+
+
+@pytest.mark.parametrize("fmt", ["text", "json"])
+@pytest.mark.parametrize("mode", ["run", "--validate-spec", "--rerun"])
+@pytest.mark.parametrize(("boxes", "said"), _REFUSED)
+def test_refused_role_boxes_show_the_name_escaped(
+    tmp_path, capsys, monkeypatch, boxes, said, mode, fmt
+):
+    """A role's refused boxes name the role as the spec wrote it. In text
+    each control character in the name shows as one escape on the one line
+    the error is printed on; the JSON message holds the name as the spec
+    does. ``--rerun`` reaches the error through a committed report whose
+    spec changed since to one that is refused."""
+    (tmp_path / ".git").mkdir()
+    monkeypatch.chdir(tmp_path)
+    _write_with_geometry(tmp_path, _footprint_spec("li1", [[0.0, 0.0, 2.0, 1.0]]))
+    if mode == "--rerun":
+        # The footprint is met; the bare gate still floats, so the status
+        # is ``violations`` and a report is committed either way.
+        assert main(["erc", "boxes.gds", "boxes.erc.json", "-o", "report.json"]) == 3
+        capsys.readouterr()
+    for name, shown in (("li1", "li1"), (_FORGED, _SHOWN)):
+        (tmp_path / "boxes.erc.json").write_text(
+            json.dumps(_footprint_spec(name, boxes))
+        )
+        target = {
+            "run": ["boxes.gds", "boxes.erc.json"],
+            "--validate-spec": ["--validate-spec", "boxes.erc.json"],
+            "--rerun": ["--check", "report.json", "--rerun"],
+        }[mode]
+        assert main(["erc", *target, "--format", fmt]) == 1
+        streams = capsys.readouterr()
+        assert streams.out == ""
+        if fmt == "text":
+            assert (
+                streams.err == f"klt erc: {_refusal('boxes.erc.json', shown, said)}\n"
+            )
+        else:
+            assert json.loads(streams.err) == {
+                "schema_version": 1,
+                "error": {
+                    "command": "erc",
+                    "message": _refusal("boxes.erc.json", name, said),
+                },
+            }
+
+
+@pytest.mark.parametrize(("boxes", "said"), _REFUSED)
+def test_refused_role_boxes_error_carries_the_name(tmp_path, boxes, said):
+    """A library caller gets the message as composed, and the error carries
+    the role name it shows for the text error line."""
+    spec_path = tmp_path / "s.erc.json"
+    spec_path.write_text(json.dumps(_footprint_spec(_FORGED, boxes)))
+
+    with pytest.raises(ErcError) as excinfo:
+        validate_erc_spec(str(spec_path))
+
+    assert str(excinfo.value) == _refusal(str(spec_path), _FORGED, said)
+    assert excinfo.value.carried == (_FORGED,)
+
+
+def test_a_box_key_that_names_no_role_carries_nothing(tmp_path):
+    """The shared parser carries a name for a role-keyed caller only: the
+    same short box under ``ties[].tap_boxes`` names no spec string."""
+    gds, spec_path = _write(tmp_path, _tie_spec(tap_boxes=[_GOOD_BOX, [0, 0, 1]]))
+
+    with pytest.raises(ErcError) as excinfo:
+        run_erc(gds, spec_path)
+
+    assert excinfo.value.carried == ()

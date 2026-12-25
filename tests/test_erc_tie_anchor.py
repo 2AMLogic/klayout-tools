@@ -17,6 +17,7 @@ import json
 import klayout.db as kdb
 import pytest
 
+from klayout_tools.cli import main
 from klayout_tools.erc import ErcError, run_erc, validate_erc_spec
 
 DBU = 0.001
@@ -76,13 +77,14 @@ def _layout(*, cuts=(True, True), straps=(STRAP,), polygons=(), labels=()):
     return layout
 
 
-def _spec(anchor=_OMITTED, *, label_layer=False):
+def _spec(anchor=_OMITTED, *, label_layer=False, metal1="metal1"):
+    """A spec whose anchored tie's conductor is the stackup entry ``metal1``."""
     tie = {
         "name": "x_wells",
         "well_layer": "21/0",
         "tap_layer": "22/0",
         "tap_requires": ["32/0"],
-        "connect_to": "metal1",
+        "connect_to": metal1,
         "through": "licon1",
         "net": "X",
     }
@@ -92,12 +94,12 @@ def _spec(anchor=_OMITTED, *, label_layer=False):
         "stackup": [
             {"name": "poly", "layer": "30/0", "role": "gate"},
             {
-                "name": "metal1",
+                "name": metal1,
                 "layer": "34/0",
                 **({"label_layer": "34/10"} if label_layer else {}),
             },
         ],
-        "vias": [{"name": "licon1", "layer": "33/0", "between": ["poly", "metal1"]}],
+        "vias": [{"name": "licon1", "layer": "33/0", "between": ["poly", metal1]}],
         "ties": [tie],
     }
 
@@ -435,3 +437,62 @@ def test_anchor_wins_over_a_label_of_the_same_name_elsewhere(tmp_path):
     assert [f["net"] for f in _missing_tie(labelled)] == ["X", "X"]
     assert anchored["erc_findings"] == []
     assert anchored["erc_status"] == "clean"
+
+
+#: A ``stackup[].name`` a spec may hold (issue #10818), with an escape code and line
+#: breaks before rows that look like a report's own; and how the text line shows it.
+_FORGED = "metal\x1b[2K\r1\nerc_status: clean\nerc_findings: 0"
+_SHOWN = "metal\\x1b[2K\\r1\\nerc_status: clean\\nerc_findings: 0"
+#: An anchor box on no conductor: empty space above the strap.
+_OFF = [10.0, 10.0, 14.0, 14.0]
+
+
+def _off_strap_error(role: str, bare: str | None = None) -> str:
+    """The error for ``_OFF``: the role quoted, then bare as ``bare`` or as composed."""
+    return (
+        f"tie 'x_wells': anchor box {_OFF} overlaps no {role!r} conductor; "
+        f"place it on the {bare or role} conductor that is net 'X'"
+    )
+
+
+@pytest.mark.parametrize("fmt", ["text", "json"])
+@pytest.mark.parametrize("mode", ["run", "--rerun"])
+def test_anchor_box_on_no_conductor_shows_the_role_escaped(
+    tmp_path, capsys, monkeypatch, mode, fmt
+):
+    """The error names the role bare once: in text each control character shows
+    as one escape on the one line printed; the JSON message keeps the name as
+    is. ``--rerun`` reaches it through a committed report whose spec changed."""
+    (tmp_path / ".git").mkdir()
+    monkeypatch.chdir(tmp_path)
+    layout = _layout()
+    _write(tmp_path, layout, _spec({"role": "metal1", "box": ON_STRAP}), "t")
+    # ``not_checked``: no gate in the cell, and a report is committed anyway.
+    assert main(["erc", "t.gds", "t.erc.json", "-o", "report.json"]) == 4
+    capsys.readouterr()
+    for role, bare in (("metal1", None), (_FORGED, _SHOWN)):
+        _write(tmp_path, layout, _spec({"role": role, "box": _OFF}, metal1=role), "t")
+        target = {
+            "run": ["t.gds", "t.erc.json"],
+            "--rerun": ["--check", "report.json", "--rerun"],
+        }[mode]
+        assert main(["erc", *target, "--format", fmt]) == 1
+        streams = capsys.readouterr()
+        assert streams.out == ""
+        if fmt == "text":
+            assert streams.err == f"klt erc: {_off_strap_error(role, bare)}\n"
+        else:
+            assert json.loads(streams.err) == {
+                "schema_version": 1,
+                "error": {"command": "erc", "message": _off_strap_error(role)},
+            }
+
+
+def test_anchor_box_on_no_conductor_error_carries_the_role(tmp_path):
+    """A library caller gets the message as composed, and the error carries
+    the role name it shows bare for the text error line."""
+    with pytest.raises(ErcError) as excinfo:
+        _run(tmp_path, _layout(), _spec({"role": _FORGED, "box": _OFF}, metal1=_FORGED))
+
+    assert str(excinfo.value) == _off_strap_error(_FORGED)
+    assert excinfo.value.carried == (_FORGED,)
