@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import pathlib
 
 import klayout.db as kdb
 import pytest
@@ -161,14 +162,20 @@ def test_inline_request_keeps_the_netlist_under_the_working_directory(
 def test_off_writes_nothing_and_leaves_the_report_unchanged(
     tmp_path, fake_klayout, options
 ):
-    report = run_lvs(_request(tmp_path, **options))
+    path = pathlib.Path(_request(tmp_path, **options))
+    report = run_lvs(str(path))
 
     assert report["status"] == "match"
     assert report["environment"]["extracted_netlist"] is None
     assert not (tmp_path / ".klt").exists()
     assert report["options"] == {}
     assert "keep_extracted" not in json.dumps(report)
-    assert report == run_lvs(_request(tmp_path))
+    # The baseline reads the same layout bytes: a GDS header carries a write
+    # time, so a second ``_request`` could change the layout's content hash.
+    baseline = json.loads(path.read_text())
+    baseline["options"] = {}
+    path.write_text(json.dumps(baseline))
+    assert report == run_lvs(str(path))
 
 
 def test_option_is_not_echoed_so_a_rerun_writes_nothing_and_reports_no_drift(
