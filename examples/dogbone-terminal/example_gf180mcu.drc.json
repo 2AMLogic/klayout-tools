@@ -124,6 +124,18 @@
       "esd.space.1",
       "esd.width.1",
       "fusetop.ongrid.1",
+      "hres.coverage.res_mk.1",
+      "hres.enclosing.pplus.contact.1",
+      "hres.enclosing.resistor.poly2.1",
+      "hres.enclosing.sab.poly2.1",
+      "hres.overlap.pplus.sab.1",
+      "hres.separation.comp.1",
+      "hres.separation.poly2.1",
+      "hres.separation.sab.contact.1",
+      "hres.space.poly2.1",
+      "hres.space.res_mk.1",
+      "hres.space.resistor.1",
+      "hres.width.poly2.1",
       "ldmos_xtor.enclosing.mvpsd.1",
       "metal1.enclosing.via1.1",
       "metal1.separation.guard_ring_mk.1",
@@ -242,6 +254,7 @@
       "EF",
       "ESD",
       "GR",
+      "HRES",
       "MDN",
       "MDP",
       "OFFGRID",
@@ -429,18 +442,6 @@
       "GR.3",
       "GR.4",
       "GR.6",
-      "HRES.1",
-      "HRES.10",
-      "HRES.12a",
-      "HRES.12b",
-      "HRES.2",
-      "HRES.3",
-      "HRES.4",
-      "HRES.5",
-      "HRES.6",
-      "HRES.7",
-      "HRES.8",
-      "HRES.9",
       "LPW.11",
       "LPW.12",
       "LPW.1_LV",
@@ -1124,6 +1125,54 @@
       {
         "id": "fusetop.ongrid.1",
         "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "hres.coverage.res_mk.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "hres.enclosing.pplus.contact.1",
+        "reason": "inapplicable_empty_checked_region"
+      },
+      {
+        "id": "hres.enclosing.resistor.poly2.1",
+        "reason": "inapplicable_empty_checked_region"
+      },
+      {
+        "id": "hres.enclosing.sab.poly2.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "hres.overlap.pplus.sab.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "hres.separation.comp.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "hres.separation.poly2.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "hres.separation.sab.contact.1",
+        "reason": "inapplicable_empty_checked_region"
+      },
+      {
+        "id": "hres.space.poly2.1",
+        "reason": "inapplicable_empty_checked_region"
+      },
+      {
+        "id": "hres.space.res_mk.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "hres.space.resistor.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "hres.width.poly2.1",
+        "reason": "inapplicable_empty_checked_region"
       },
       {
         "id": "ldmos_xtor.enclosing.mvpsd.1",
