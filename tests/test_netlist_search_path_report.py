@@ -11,7 +11,7 @@ import pytest
 from klayout_tools import netlist_xschem
 from klayout_tools.cli import main
 from klayout_tools.netlist import NetlistError, run_netlist
-from klayout_tools.netlist_search_path import REPORT_ENV
+from klayout_tools.netlist_search_path import REPORT_ENV, symbol_search_path
 from klayout_tools.netlist_xschem import (
     FORCED_XSCHEM_TCL,
     STOCK_LIBRARY_TCL,
@@ -126,3 +126,75 @@ def test_timeout_quotes_only_the_child_output(tmp_path):
         str(exc.value).split("xschem's own output before the hang:\n")[1]
         == "export started"
     )
+
+
+@pytest.mark.parametrize("spelled", ["{flag}", "{flag}/", "~/placed"])
+def test_each_symbol_path_directory_is_labelled_however_it_got_there(
+    tmp_path, monkeypatch, spelled
+):
+    """Placed by an rc file under its own spelling, or appended by klt."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    placed, appended = tmp_path / "placed", tmp_path / "appended"
+    placed.mkdir()
+    appended.mkdir()
+    rc_entry = spelled.format(flag=placed)
+    before = os.pathsep.join(["/pdk", rc_entry])
+    after = os.pathsep.join([before, str(appended), ".", "/share/xschem_library"])
+    report = tmp_path / "report"
+    report.write_bytes(f"{before.encode().hex()}\n{after.encode().hex()}\n".encode())
+
+    entries = symbol_search_path(
+        report, [os.path.realpath(placed), os.path.realpath(appended)]
+    )
+
+    assert [(entry["path"], entry["source"]) for entry in entries] == [
+        ("/pdk", "xschem_default_or_rc_file"),
+        (rc_entry, "klt_symbol_path"),
+        (str(appended), "klt_symbol_path"),
+        (".", "klt_working_directory"),
+        ("/share/xschem_library", "klt_stock_library"),
+    ]
+
+
+@pytest.mark.usefixtures("stock_library")
+@pytest.mark.parametrize("given", [False, True], ids=["unused", "given"])
+def test_real_xschem_lists_the_symbol_path_an_rc_file_left_out(
+    tmp_path, monkeypatch, given
+):
+    """An rc file that sets one directory and ignores
+    ``XSCHEM_USER_LIBRARY_PATH``: every ``--symbol-path`` directory it did not
+    place is listed after it, one it did place is listed once in its position,
+    and without the flag the path holds nothing new."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("XSCHEM_USER_LIBRARY_PATH", raising=False)
+    searched, left_out = tmp_path / "searched", tmp_path / "left out"
+    searched.mkdir()
+    left_out.mkdir()
+    rc = tmp_path / "xschemrc"
+    rc.write_text(f"set XSCHEM_LIBRARY_PATH {{{searched}/}}\n", encoding="utf-8")
+    schematic = tmp_path / "block.sch"
+    schematic.write_text(_PINS_ONLY + "C {absent.sym} 0 0 0 0 {name=R1}\n")
+
+    with pytest.raises(NetlistError) as exc:
+        run_netlist(
+            str(schematic),
+            str(tmp_path / "block.spice"),
+            rcfile=str(rc),
+            symbol_path=[str(left_out), str(searched)] if given else [],
+        )
+
+    entries = exc.value.details["symbol_search_path"]
+    assert exc.value.code == "unresolved_symbol"
+    expected = [
+        (
+            f"{searched}/",
+            "klt_symbol_path" if given else "xschem_default_or_rc_file",
+        )
+    ]
+    if given:
+        expected.append((os.path.realpath(left_out), "klt_symbol_path"))
+    assert [(entry["path"], entry["source"]) for entry in entries[:-2]] == expected
+    assert [entry["source"] for entry in entries[-2:]] == [
+        "klt_working_directory",
+        "klt_stock_library",
+    ]

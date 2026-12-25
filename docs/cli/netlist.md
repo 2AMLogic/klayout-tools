@@ -35,13 +35,20 @@ klt netlist <schematic> (-o <netlist> | --output-dir <dir>) [--check] [--block] 
   With `--pdk`/`--pdk-root` (or `$PDK`/`$PDK_ROOT`), the PDK root the
   `xschemrc` declares is cross-checked against the resolved PDK — see
   [PDK-root consistency](#pdk-root-consistency).
-- `--symbol-path` — extra xschem symbol directory, repeatable. Exported to
-  xschem as `XSCHEM_USER_LIBRARY_PATH` (`DIR[:DIR…]`, absolute-resolved,
-  placed ahead of any value already in the environment), so a project's
-  sibling `.sym` files resolve without an exported variable or an `--rcfile`
-  edit. A missing or non-directory `DIR` is exit `1`. Under `--backend batch`
-  see [Batch backend](#batch-backend): each `DIR` must be under the batch
-  root. Recorded as `xschem.symbol_path`.
+- `--symbol-path` — extra xschem symbol directory, repeatable. Each `DIR`
+  (absolute-resolved) is on xschem's search path with or without an rc file,
+  so a project's sibling `.sym` files resolve without an exported variable or
+  an `--rcfile` edit. A directory an rc file already places, under any
+  spelling, keeps that position and is not repeated; the others are appended,
+  in the order given, after every entry the rc files set, so an rc entry
+  holding a symbol of the same name wins (issue #11138). klt also exports the
+  directories as `XSCHEM_USER_LIBRARY_PATH` (`DIR[:DIR…]`, ahead of any value
+  already in the environment), for an rc file that places them itself; klt
+  does not append values inherited in that variable. A missing or
+  non-directory `DIR`, or one whose resolved name contains the path separator
+  (`:`; `;` on Windows), is exit `1`. Under `--backend batch` see
+  [Batch backend](#batch-backend): each `DIR` must be under the batch root.
+  Recorded as `xschem.symbol_path`.
 - `--pdk`, `--pdk-root` — resolve a PDK the same way `klt sim` does, to
   cross-check against `--rcfile`'s declared PDK root. See
   [PDK-root consistency](#pdk-root-consistency).
@@ -115,7 +122,7 @@ caller supply their own. The invocation is always:
 | `-q` | Quit once the command line has been processed. |
 | `-x` | Do **not** use X. The load-bearing one — see below. |
 | `-r` | Do not use readline, so a batch run can never block on an interactive Tcl prompt. |
-| `--tcl` | Adds xschem's stock `devices/` library to the search path and reports the path it leaves. See [Stock `devices/` symbols](#stock-devices-symbols) and [The search path in the error](#the-search-path-in-the-error). |
+| `--tcl` | Adds the `--symbol-path` directories and xschem's stock `devices/` library to the search path and reports the path it leaves. See [Stock `devices/` symbols](#stock-devices-symbols) and [The search path in the error](#the-search-path-in-the-error). |
 
 `--tcl` is forced like the five flags, and like them it is not a caller-supplied option: its value is always the same one-line Tcl command, shown in [`xschem.argv`](#json-output) and in [Stock `devices/` symbols](#stock-devices-symbols).
 
@@ -260,10 +267,9 @@ klt netlist: the netlist has an unresolved symbol at line 6: '*  R2 -  nothere  
 The text message quotes each path and escapes control characters. The JSON
 `path` field preserves the original value. Each entry identifies its source.
 
-- `klt: --symbol-path`: a directory given with `--symbol-path`. klt exports
-  those as `XSCHEM_USER_LIBRARY_PATH` and an rc file that honours the
-  variable is what places one on the path, so a directory the rc file leaves
-  out is not listed either.
+- `klt: --symbol-path`: a directory given with `--symbol-path`, whether an rc
+  file placed it (listed in that position, as the rc file spelled it) or the
+  forced `--tcl` command appended it. Every such directory is listed.
 - `klt: working directory` (the entry `.`) and `klt: stock devices library`:
   appended by the forced `--tcl` command
   ([Stock `devices/` symbols](#stock-devices-symbols)).
@@ -744,6 +750,8 @@ S3 write otherwise). It is forwarded to the runner as a quoted root-relative
 `--symbol-path` argument; with the flag absent the job command is unchanged.
 The runner's `klt` must know `--symbol-path` (added with issue #4952); an older
 runner rejects the unknown flag, so use a runner image with a matching `klt`.
+A runner whose `klt` predates issue #11138 only exports the directories, so
+there an rc file still has to place them.
 
 **PDK-relative `--rcfile`.** An `xschemrc` that ships with the PDK is given in
 its PDK-relative form, quoted so the shell does not expand it:
@@ -1063,7 +1071,9 @@ schematic, `--pdk` and `--rcfile`, and a repository that pins klt for CI and
 signoff needs to pin above both floors to regenerate and `--check` its
 netlists with that pin. In every version `--pdk` itself adds no entry to
 xschem's search path: an rc file adds the PDK's symbol directory, through
-`PDK_ROOT`/`PDK`.
+`PDK_ROOT`/`PDK`, or `--symbol-path` names it. `--symbol-path` works without
+an rc file only from the release that carries issue #11138; before it, the
+flag had no effect unless an rc file read `XSCHEM_USER_LIBRARY_PATH`.
 
 | Floor | What it fixes |
 | --- | --- |
@@ -1101,7 +1111,11 @@ build prefix — and under any rc file that starts with
 `set XSCHEM_LIBRARY_PATH {}`, the usual shape of a PDK rc (issue #10029).
 
 `klt netlist` passes a single `--tcl` command, which xschem evaluates
-after every rc file. Its stock-library append is shown here.
+after every rc file. It first appends each `--symbol-path` directory that the
+search path does not already hold. klt hands those to the command in its own
+environment variable, `KLT_XSCHEM_SYMBOL_PATH`, so the command does not
+change with the flag. Its stock-library append, which comes next, is shown
+here.
 
 ```tcl
 if {[file isdir "$XSCHEM_SHAREDIR/xschem_library/devices"]} {
@@ -1114,7 +1128,8 @@ override, its source tree or its compile-time prefix, in xschem's order — so
 the directory added is the one that xschem loads its own files from, never a
 path klt guessed. The `if` appends two entries using Tcl's path separator
 (`;` on Windows and `:` on Unix). xschem searches the configured paths first,
-then its working directory (`.`), then the added stock library. A project-local
+then its working directory (`.`), then the added stock library.
+`--symbol-path` directories count as configured paths. A project-local
 `devices/res.sym` therefore keeps its pin connections and SPICE parameters
 while missing port symbols can resolve from stock. klt still passes
 `XSCHEM_USER_LIBRARY_PATH`, `PDK_ROOT` and `PDK` to xschem as before.
@@ -1124,7 +1139,7 @@ Tcl, not an exported variable: xschem ignores an `XSCHEM_LIBRARY_PATH` set in
 its environment.
 
 The same command records `XSCHEM_LIBRARY_PATH` immediately before and after
-the append. Each snapshot is written as hex-encoded UTF-8 to a private file
+these appends. Each snapshot is written as hex-encoded UTF-8 to a private file
 under the run's scratch directory. This lets the
 [unresolved-symbol diagnostic](#the-search-path-in-the-error) identify the
 appended entries and preserves xschem's stdout and stderr, including output
@@ -1141,7 +1156,7 @@ xschem can still append the stock library and netlist the schematic.
   "mode": "generate",
   "xschem": {
     "binary": "xschem",
-    "argv": ["xschem", "-n", "-s", "-q", "-x", "-r", "--rcfile", "design/xschemrc", "--tcl", "catch {apply {{mode path} {set report $::env(KLT_XSCHEM_PATH_REPORT); file mkdir [file dirname $report]; set channel [open $report $mode]; try {chan puts $channel [binary encode hex [encoding convertto utf-8 $path]]} finally {close $channel}}} wb [expr {[info exists XSCHEM_LIBRARY_PATH] ? $XSCHEM_LIBRARY_PATH : {}}]}; if {[file isdir \"$XSCHEM_SHAREDIR/xschem_library/devices\"]} {append XSCHEM_LIBRARY_PATH $tcl_platform(pathSeparator) . $tcl_platform(pathSeparator) \"$XSCHEM_SHAREDIR/xschem_library\"}; catch {apply {{mode path} {set report $::env(KLT_XSCHEM_PATH_REPORT); file mkdir [file dirname $report]; set channel [open $report $mode]; try {chan puts $channel [binary encode hex [encoding convertto utf-8 $path]]} finally {close $channel}}} ab [expr {[info exists XSCHEM_LIBRARY_PATH] ? $XSCHEM_LIBRARY_PATH : {}}]}", "-o", "/tmp/klt-netlist-ab12cd34", "design/block.sch"],
+    "argv": ["xschem", "-n", "-s", "-q", "-x", "-r", "--rcfile", "design/xschemrc", "--tcl", "catch {apply {{mode path} {set report $::env(KLT_XSCHEM_PATH_REPORT); file mkdir [file dirname $report]; set channel [open $report $mode]; try {chan puts $channel [binary encode hex [encoding convertto utf-8 $path]]} finally {close $channel}}} wb [expr {[info exists XSCHEM_LIBRARY_PATH] ? $XSCHEM_LIBRARY_PATH : {}}]}; catch {apply {{} {global XSCHEM_LIBRARY_PATH env tcl_platform; set sep $tcl_platform(pathSeparator); set canon {path {file dirname [file normalize [file join $path _]]}}; set seen {}; if {[info exists XSCHEM_LIBRARY_PATH]} {foreach entry [split $XSCHEM_LIBRARY_PATH $sep] {if {$entry ne {}} {catch {lappend seen [apply $canon $entry]}}}}; foreach dir [split $env(KLT_XSCHEM_SYMBOL_PATH) $sep] {set key [apply $canon $dir]; if {$key ni $seen} {append XSCHEM_LIBRARY_PATH $sep $dir; lappend seen $key}}}}}; if {[file isdir \"$XSCHEM_SHAREDIR/xschem_library/devices\"]} {append XSCHEM_LIBRARY_PATH $tcl_platform(pathSeparator) . $tcl_platform(pathSeparator) \"$XSCHEM_SHAREDIR/xschem_library\"}; catch {apply {{mode path} {set report $::env(KLT_XSCHEM_PATH_REPORT); file mkdir [file dirname $report]; set channel [open $report $mode]; try {chan puts $channel [binary encode hex [encoding convertto utf-8 $path]]} finally {close $channel}}} ab [expr {[info exists XSCHEM_LIBRARY_PATH] ? $XSCHEM_LIBRARY_PATH : {}}]}", "-o", "/tmp/klt-netlist-ab12cd34", "design/block.sch"],
     "forced_flags": ["-n", "-s", "-q", "-x", "-r"],
     "exit_status": 1,
     "exit_status_trusted": false,
@@ -1184,7 +1199,7 @@ xschem can still append the stock library and netlist the schematic.
 | --- | --- | --- |
 | `binary` | string | The executable that was run (`--xschem-binary`). |
 | `version` | string \| null | xschem's version (e.g. `"3.4.7"`), from a bounded `<binary> --version` probe run after the export. `null` — never an error — when the probe fails, times out, or prints nothing parseable. Always `null` for a `--backend batch` runner whose `klt` predates this field. |
-| `argv` | array\<string\> | The complete command line, so a consumer can verify `-x` was there. It also carries the fixed `--tcl` command that adds the stock `devices/` library and reports the search path ([Stock `devices/` symbols](#stock-devices-symbols)). |
+| `argv` | array\<string\> | The complete command line, so a consumer can verify `-x` was there. It also carries the fixed `--tcl` command that adds the `--symbol-path` directories and the stock `devices/` library and reports the search path ([Stock `devices/` symbols](#stock-devices-symbols)). |
 | `forced_flags` | array\<string\> | The flags this verb always passes, in a fixed order. |
 | `exit_status` | integer | xschem's own exit status. **Not the verdict** — non-zero on success. |
 | `exit_status_trusted` | boolean | Always `false`, stated in the payload so a consumer is not left to infer it. |
