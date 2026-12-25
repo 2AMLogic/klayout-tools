@@ -315,6 +315,7 @@ def _write_script_lines(
     adder_sources: tuple[str, ...],
     adder_techmap_path: str | None,
     latch_techmap_path: str | None,
+    pre_map_stats_path: str | None,
     macro_inputs: tuple[dict[str, str], ...],
     sources: list[str],
     hdl_toplevel: str,
@@ -397,6 +398,10 @@ def _write_script_lines(
     tail: list[str] = []
     if latch_techmap_path is not None:
         tail.append(f"techmap -map {path(latch_techmap_path)}")
+    if pre_map_stats_path is not None:
+        tail.append(
+            f"tee -q -o {path(pre_map_stats_path)} stat -json -top {hdl_toplevel}"
+        )
     tail += [f"dfflibmap -liberty {liberty_text}", abc_command, "clean"]
     if tie_cells is not None:
         (hi_cell, hi_port), (lo_cell, lo_port) = tie_cells

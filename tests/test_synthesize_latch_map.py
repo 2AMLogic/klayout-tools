@@ -1,16 +1,20 @@
-"""``request.latch_map`` (issue #4458): map inferred latches onto library cells."""
+"""``request.latch_map`` (issue #4458): map inferred latches onto library cells,
+and the latch verdict that stands without it (issue #10775)."""
 
 from __future__ import annotations
 
 import json
 import os
+import re
 
 import pytest
 
 from klayout_tools import synthesize, synthesize_driving_cell
+from klayout_tools.cli import main
 from klayout_tools.synthesize import SynthesizeError, _write_script
-from test_synthesize import _REAL_SKY130_VARIANT
+from test_synthesize import _REAL_SKY130_VARIANT, _base_request, _write_request
 from test_synthesize_arithmetic import _synth_script_path, requires_engine
+from test_synthesize_structural import _ACCIDENTAL_LATCH_RTL, _AUTO_MAPPED_LATCH
 
 _POS = {"cell": "DLAT", "enable": "GATE", "data": "D", "q": "Q"}
 _NEG = {"cell": "DLATN", "enable": "GATE_N", "data": "D", "q": "Q"}
@@ -119,6 +123,29 @@ def test_latch_techmap_runs_between_synth_and_dfflibmap(tmp_path):
     )
 
 
+def test_pre_map_stat_sits_between_latch_techmap_and_dfflibmap(tmp_path):
+    """Issue #10775: the stat `structural.latches` is read from must see
+    every inferred latch as a `$_DLATCH_*_` primitive, so it runs after the
+    `latch_map` techmap (a latch the request mapped is exempt) and before
+    `dfflibmap` (which maps the rest on Yosys 0.69+)."""
+    pre_map = "tee -q -o /abs/pre_map.json stat -json -top top"
+    dfflibmap = "dfflibmap -liberty /abs/lib.lib"
+    lines = _script_lines(tmp_path, pre_map_stats_path="/abs/pre_map.json")
+    after_synth = lines.index("synth -top top") + 1
+    assert lines[after_synth : after_synth + 2] == [pre_map, dfflibmap]
+    lines = _script_lines(
+        tmp_path,
+        latch_techmap_path="/abs/latch_map.v",
+        pre_map_stats_path="/abs/pre_map.json",
+    )
+    after_synth = lines.index("synth -top top") + 1
+    assert lines[after_synth : after_synth + 3] == [
+        "techmap -map /abs/latch_map.v",
+        pre_map,
+        dfflibmap,
+    ]
+
+
 _LATCH_CELLS = {
     "positive": {
         "cell": "sky130_fd_sc_hd__dlxtp_1",
@@ -174,12 +201,29 @@ def test_integration_clock_gate_maps_to_library_latch(tmp_path, monkeypatch):
     assert "techmap -map" in open(script).read()
 
 
+def _yosys_at_least(engine_version: str | None, minimum: tuple[int, int]) -> bool:
+    match = re.match(r"(\d+)\.(\d+)", engine_version or "")
+    return match is not None and tuple(map(int, match.groups())) >= minimum
+
+
+def _maps_latches(report) -> bool:
+    """Yosys 0.69 is the first release whose `dfflibmap` maps latches itself
+    (issue #10775); before it an unmapped latch stays `$_DLATCH_*_`."""
+    return _yosys_at_least(report["engine_version"], (0, 69))
+
+
 @requires_engine
 @requires_latch_engine
 def test_integration_without_latch_map_response_has_no_latch_map(tmp_path, monkeypatch):
     report = _run(tmp_path, monkeypatch, None, structural={"expected_latches": 1})
     assert "latch_map" not in report
-    assert any("dlatch" in n.lower() for n in report["instance_counts_by_type"])
+    assert report["structural"]["latches"] == 1
+    assert report["structural"]["has_critical"] is False
+    counts = report["instance_counts_by_type"]
+    # The transparent-low latch ends on `dlxtn_1` once `dfflibmap` maps
+    # latches, and on the bare `$_DLATCH_N_` primitive before that.
+    assert ("sky130_fd_sc_hd__dlxtn_1" in counts) is _maps_latches(report)
+    assert any("dlatch" in n.lower() for n in counts) is (not _maps_latches(report))
     script = open(_synth_script_path(tmp_path, report, "clk_gate")).read()
     assert "techmap" not in script
 
@@ -194,6 +238,69 @@ def test_integration_unmapped_polarity_stays_a_latch(tmp_path, monkeypatch):
         structural={"expected_latches": 1},
     )
     assert report["structural"]["latches"] == 1
+    assert report["structural"]["unexpected_latches"] == 0
+
+
+def _accidental_latch_request(tmp_path, monkeypatch, **extra) -> str:
+    """The issue #10775 request, written next to its Verilog in ``tmp_path``."""
+    root, variant = _REAL_SKY130_VARIANT
+    monkeypatch.setenv("PDK_ROOT", root)
+    monkeypatch.setenv("PDK", variant)
+    (tmp_path / "top.v").write_text(_ACCIDENTAL_LATCH_RTL)
+    return _write_request(
+        tmp_path / "request.json",
+        _base_request(hdl_toplevel="top", sources=["top.v"], **extra),
+    )
+
+
+@requires_engine
+@requires_latch_engine
+def test_cli_accidental_latch_exits_three_on_every_yosys(tmp_path, monkeypatch, capsys):
+    """Issue #10775: the request from the issue exits `3` whether or not the
+    Yosys in use maps the latch onto a library cell."""
+    request_path = _accidental_latch_request(tmp_path, monkeypatch)
+
+    exit_code = main(["synthesize", request_path, "--format", "json"])
+
+    assert exit_code == 3
+    report = json.loads(capsys.readouterr().out)
+    assert report["structural"] == {
+        "latches": 1,
+        "expected_latches": 0,
+        "unexpected_latches": 1,
+        "comb_loops": 0,
+        "multi_driven": 0,
+        "has_critical": True,
+    }
+    counts = report["instance_counts_by_type"]
+    if _yosys_at_least(report["engine_version"], (0, 72)):
+        assert counts == {_AUTO_MAPPED_LATCH: 1}
+    elif _maps_latches(report):
+        assert not any(name.startswith("$") for name in counts)
+    else:
+        assert counts == {"$_DLATCH_P_": 1}
+    script_dir = os.path.dirname(_synth_script_path(tmp_path, report, "top"))
+    with open(
+        os.path.join(script_dir, "top_pre_map_stats.json"), encoding="utf-8"
+    ) as handle:
+        pre_map = json.load(handle)["modules"]["\\top"]["num_cells_by_type"]
+    assert pre_map == {"$_DLATCH_P_": 1}
+
+
+@requires_engine
+@requires_latch_engine
+def test_cli_expected_latch_exits_zero_on_every_yosys(tmp_path, monkeypatch, capsys):
+    request_path = _accidental_latch_request(
+        tmp_path, monkeypatch, structural={"expected_latches": 1}
+    )
+
+    exit_code = main(["synthesize", request_path, "--format", "json"])
+
+    assert exit_code == 0
+    structural = json.loads(capsys.readouterr().out)["structural"]
+    assert structural["latches"] == 1
+    assert structural["unexpected_latches"] == 0
+    assert structural["has_critical"] is False
 
 
 @requires_engine
