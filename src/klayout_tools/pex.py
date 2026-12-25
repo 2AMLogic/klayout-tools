@@ -93,6 +93,7 @@ from .pex_netlist_text import (  # noqa: F401 -- re-exported, see pex_netlist_te
     _reference_is_hierarchical,
     _subckt_interfaces,
 )
+from .pex_port_binding import bind_leg_ports
 from .pex_resistance_graph import (
     _reject_resistance_graph_with_distributed_rc,
     _reject_resistance_network_without_graph,
@@ -100,6 +101,10 @@ from .pex_resistance_graph import (
 from .pex_resistance_graph import (
     _resistance_graph_echo as _resistance_graph_echo,
 )
+from .pex_schematic_leg import INCLUDE_RE as _INCLUDE_RE
+from .pex_schematic_leg import absolutize_includes as _absolutize_includes
+from .pex_schematic_leg import adapted_schematic_netlist
+from .pex_schematic_leg import strip_quotes as _strip_quotes
 from .pex_tie_nets import (  # noqa: F401 -- re-exported, see pex_tie_nets
     _apply_tie_nets,
     _tie_nets_in_legs,
@@ -131,13 +136,6 @@ __all__ = [
 #: here used to leak the author's home directory/worktree layout into every
 #: such record. See `env_provenance.repo_relative_path`.
 SCHEMA_VERSION = 2
-
-#: A `.include`/`.inc` directive line, ngspice's two spellings, either
-#: quoted or bare -- matches `_find_dut_include`'s "thin testbench" swap
-#: point. Case-insensitive: ngspice itself accepts either case.
-_INCLUDE_RE = re.compile(
-    r"^(?P<prefix>\s*\.(?:include|inc)\s+)(?P<target>.+?)\s*$", re.IGNORECASE
-)
 
 #: ngspice's own text when a subcircuit is instantiated with the wrong number
 #: of terminals -- verified against ngspice 46:
@@ -173,12 +171,6 @@ MEASUREMENT_MODE_EXTRACT_ONLY = "extract-only"
 #: Override per run with ``measure_timeout_s`` (``klt pex
 #: --measure-timeout-s``).
 MEASURE_COMMAND_TIMEOUT_S = 1800.0
-
-
-def _strip_quotes(token: str) -> str:
-    if len(token) >= 2 and token[0] == token[-1] and token[0] in ("'", '"'):
-        return token[1:-1]
-    return token
 
 
 def _find_dut_include(body_text: str, body_dir: str) -> tuple[int, str]:
@@ -1056,12 +1048,15 @@ def _validate_measure_mode(
     extract_only: bool = False,
     flatten_schematic: bool = False,
     schematic_top: str | None = None,
+    bind_pins_by_name: bool = False,
     device_only_leg: bool = False,
 ) -> list[str] | None:
     """Validate testbench, external measurement-command and extraction-only modes.
     Both dry-run and execution use the same checks before extraction starts."""
-    if schematic_top is not None and (extract_only or measure_command is not None):
-        raise PexError("--schematic-top requires testbench mode")
+    by_name = "--bind-pins-by-name" if bind_pins_by_name else None
+    bench_flag = "--schematic-top" if schematic_top is not None else by_name
+    if bench_flag and (extract_only or measure_command is not None):
+        raise PexError(f"{bench_flag} requires testbench mode")
     _validate_simulation_timeout(timeout_s, measure_command, extract_only)
     if extract_only:
         _reject_extract_only_conflicts(
@@ -1293,17 +1288,17 @@ def _prepare_extracted_request(
 def _prepare_schematic_request(
     *,
     testbench_path: str,
-    flattened_netlist_path: str,
+    dut_netlist_path: str,
     work_dir: str,
     label: str,
 ) -> str:
-    """The schematic-side DUT-swapped request copy ``--flatten-schematic``
-    runs (issue #2889): the testbench's DUT `.include` re-pointed at the
-    flattened schematic DUT, every other field (including the request's own
+    """The schematic-side DUT-swapped request copy (issues #2889, #11157):
+    the testbench's DUT `.include` re-pointed at the flattened or
+    ngspice-adapted schematic DUT, every other field (including the request's own
     ``netlist_source``) unchanged -- see :func:`_prepare_dut_swapped_request`."""
     return _prepare_dut_swapped_request(
         testbench_path=testbench_path,
-        dut_netlist_path=flattened_netlist_path,
+        dut_netlist_path=dut_netlist_path,
         work_dir=work_dir,
         label=label,
         side="schematic",
@@ -1417,33 +1412,6 @@ def _testbench_inputs(
 #: File name of the flattened schematic DUT ``--flatten-schematic`` writes
 #: under the run's artifact root (issue #2889).
 FLATTENED_SCHEMATIC_NAME = "schematic-dut.flat.spice"
-
-
-#: A file-level ``.lib <path> <section>`` card (the path form, not a
-#: ``.lib <section>`` section header inside a library file).
-_LIB_PATH_RE = re.compile(
-    r"^(?P<prefix>\s*\.lib\s+)(?P<target>\S+)(?P<rest>\s+\S+\s*)$", re.IGNORECASE
-)
-
-
-def _absolutize_includes(text: str, source_dir: str) -> str:
-    """``text`` with every relative ``.include``/``.inc``/``.lib <path>``
-    target joined onto ``source_dir`` (issue #2889; absolute, ``$``- and
-    ``~``-prefixed targets are left exactly as written): the flattened
-    copy is written under the artifact root, not next to the original DUT,
-    so a relative path would otherwise resolve against the wrong directory
-    (the #2891 shape)."""
-    lines = []
-    for line in text.splitlines(keepends=True):
-        body = line.rstrip("\n")
-        match = _INCLUDE_RE.match(body) or _LIB_PATH_RE.match(body)
-        target = _strip_quotes(match.group("target").strip()) if match else ""
-        if match and target and not target.startswith(("/", "$", "~")):
-            rest = match.groupdict().get("rest") or ""
-            resolved = os.path.join(source_dir, target)
-            line = f'{match.group("prefix")}"{resolved}"{rest}{line[len(body) :]}'
-        lines.append(line)
-    return "".join(lines)
 
 
 def _flatten_schematic_dut(
@@ -1724,6 +1692,7 @@ def run_pex(
     measure_timeout_s: float | None = None,
     flatten_schematic: bool = False,
     schematic_top: str | None = None,
+    bind_pins_by_name: bool = False,
     device_equivalence: Mapping[str, str] | None = None,
     device_only_leg: bool = False,
     extract_only: bool = False,
@@ -1848,6 +1817,7 @@ def run_pex(
         extract_only=extract_only,
         flatten_schematic=flatten_schematic,
         schematic_top=schematic_top,
+        bind_pins_by_name=bind_pins_by_name,
         device_only_leg=device_only_leg,
     )
     command_mode = command is not None
@@ -1867,6 +1837,7 @@ def run_pex(
         attach=attach,
         resume=resume,
         schematic_top=schematic_top,
+        bind_pins_by_name=bind_pins_by_name,
         runset_engine=runset is not None,
     )
     multi_top = len(tops) > 1
@@ -2052,6 +2023,7 @@ def run_pex(
         extracted_netlist_sha256=extracted_netlist_sha256,
         request_sha256=request_shas,
         schematic_top=schematic_top,
+        bind_pins_by_name=bind_pins_by_name,
     )
     # One `reference_netlist` for the whole run either way: every testbench's
     # single `.include` target in testbench mode, the caller's own
@@ -2067,6 +2039,21 @@ def run_pex(
     # (`None` for `--extract-only`, which has no reference netlist).
     reference_netlist_sha256 = content_hash(reference_netlist_path)
 
+    # Issue #11157: `--bind-pins-by-name` reorders each extracted leg's header,
+    # and the pin diagnostics below then compare against that bound copy.
+    leg_extracted, leg_device_only, port_binding = bind_leg_ports(
+        bind_pins_by_name,
+        reference_netlist=reference_netlist_path,
+        top=extract_report["top"],
+        schematic_top=schematic_top,
+        deck_name=deck_name,
+        extract_report=extract_report,
+        extracted=leg_extracted,
+        device_only=leg_device_only,
+        work_dir=work_dir,
+    )
+    pin_netlist = leg_extracted if bind_pins_by_name else extracted_netlist_path
+
     # Issue #2889: `--flatten-schematic` -- the netlist the schematic leg
     # actually runs (and every diagnostic below compares) is a flattened
     # copy of the DUT; `reference_netlist` keeps naming the caller's file.
@@ -2075,7 +2062,7 @@ def run_pex(
         extract_report["top"],
         reference_netlist_path,
         [item["netlist"] for item in input_identity],
-        extracted_netlist_path,
+        pin_netlist,
     )
     schematic_flatten: dict[str, Any] | None = None
     schematic_netlist_path = reference_netlist_path
@@ -2106,7 +2093,7 @@ def run_pex(
         if command_mode or extract_only
         else _flat_dut_mismatch(
             reference_netlist=schematic_netlist_path,
-            extracted_netlist=extracted_netlist_path,
+            extracted_netlist=pin_netlist,
             top_cell=extract_report["top"],
         )
     )
@@ -2134,6 +2121,14 @@ def run_pex(
         device_equivalence=equivalence,
     )
 
+    # Issue #11157: asap7 M cards in the schematic DUT become N cards in a copy.
+    schematic_leg_netlist = adapted_schematic_netlist(
+        deck_name,
+        schematic_netlist_path,
+        work_dir=work_dir,
+        skip=command_mode or extract_only,
+    )
+
     device_only_benches = 0
     testbenches_summary: list[dict[str, Any]] = []
     delta: list[dict[str, Any]] = []
@@ -2152,7 +2147,7 @@ def run_pex(
     elif not command_mode and not extract_only and flat_dut_mismatch is None:
         pin_count_mismatch = _pin_count_mismatch(
             reference_netlist=schematic_netlist_path,
-            extracted_netlist=extracted_netlist_path,
+            extracted_netlist=pin_netlist,
             subcircuit=extract_report["top"],
             schematic_top=schematic_top,
         )
@@ -2170,7 +2165,7 @@ def run_pex(
             (flat_dut_mismatch, pin_count_mismatch),
             extract_only=extract_only,
             reference_netlist=reference_netlist_path,
-            extracted_netlist=extracted_netlist_path,
+            extracted_netlist=pin_netlist,
             top_cell=extract_report["top"],
             schematic_top=schematic_top,
         )
@@ -2221,16 +2216,16 @@ def run_pex(
         dut_path = dut_paths[index]
 
         try:
-            # Issue #2889: `--flatten-schematic` runs a DUT-swapped copy of
+            # A flattened or adapted schematic DUT runs a DUT-swapped copy of
             # the testbench; otherwise the testbench itself, unmodified.
             schematic_request_path = (
                 _prepare_schematic_request(
                     testbench_path=testbench_path,
-                    flattened_netlist_path=schematic_netlist_path,
+                    dut_netlist_path=schematic_leg_netlist,
                     work_dir=work_dir,
                     label=label,
                 )
-                if flatten_schematic
+                if schematic_leg_netlist != reference_netlist_path
                 else testbench_path
             )
             schematic_report = legs.run(
@@ -2302,7 +2297,7 @@ def run_pex(
                 mismatch = _pin_count_mismatch_from_message(
                     str(exc),
                     reference_netlist=schematic_netlist_path,
-                    extracted_netlist=extracted_netlist_path,
+                    extracted_netlist=pin_netlist,
                 )
                 if mismatch is None:
                     backend_failure = backend_failure or _backend_failure(
@@ -2399,7 +2394,7 @@ def run_pex(
             pin_count_mismatch = _pin_count_mismatch_from_report(
                 extracted_report,
                 reference_netlist=schematic_netlist_path,
-                extracted_netlist=extracted_netlist_path,
+                extracted_netlist=pin_netlist,
             )
 
         delta.extend(
@@ -2603,6 +2598,7 @@ def run_pex(
         "flatten_schematic": bool(flatten_schematic),
         "schematic_flatten": schematic_flatten,
         "provenance": extract_report["provenance"],
+        **port_binding,
     }
     result |= _device_only_result_fields(
         device_only_netlist_path, device_only_parity, repo_root=outputs_root
