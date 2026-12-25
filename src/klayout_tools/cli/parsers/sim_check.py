@@ -22,14 +22,14 @@ def add_sim_check_args(sim_parser: argparse.ArgumentParser) -> None:
             "runner bindings and its option-controlled extraction "
             "declarations, never from a table in klt (e.g. gf180mcuD selects "
             "poly_res=1k, so a 2k poly resistor simulates and cannot be "
-            "built). Needs --pdk (and optionally --pdk-root); no request, no "
-            "engine, no backend. Emits mode 'check_models' with status "
+            "built). Needs --pdk or $PDK (and optionally --pdk-root); no "
+            "request, no engine, no backend. Emits mode 'check_models' with status "
             "'clean', 'findings' (exit 0) or 'not_checked' (exit 4: the "
             "variant's runset cannot be read, so nothing was judged), one "
             "model_option_excluded warning per excluded model, and the "
             "capability evidence. --fail-on-diagnostic model_option_excluded "
             "promotes an emitted warning to exit 1. See docs/cli/sim.md "
-            "'Checking a netlist's models against the variant options'."
+            "'Checking a netlist without a request'."
         ),
     )
     sim_parser.add_argument(

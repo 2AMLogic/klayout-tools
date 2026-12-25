@@ -20,4 +20,6 @@
   form, `klt sim --check-models <netlist.spice> --pdk <variant> [--pdk-root
   <dir>]`, runs the same check without a request or an engine and reports
   `clean`, `findings` (exit `0`) or `not_checked` (exit `4`: the variant's
-  runset cannot be read, so nothing is asserted either way).
+  runset cannot be read, so nothing is asserted either way). It needs `--pdk`
+  or `$PDK` (exit `2` otherwise), and an option whose runner binding cannot be
+  read is `unknown`, never the deck default.

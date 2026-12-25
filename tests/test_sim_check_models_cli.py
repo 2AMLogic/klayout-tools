@@ -13,7 +13,7 @@ import json
 
 import pytest
 
-from helpers.pdk_option_fixtures import VARIANT, make_option_pdk
+from helpers.pdk_option_fixtures import VARIANT, make_option_pdk, runner_with
 from helpers.pdk_option_sim_fixtures import (
     ONE_K,
     TWO_K,
@@ -171,6 +171,88 @@ def test_cli_check_models_not_checked_exits_4(tmp_path, monkeypatch, capsys):
     assert exit_code == 4
     assert "klt sim --check-models: not_checked" in out
     assert "unknown (no_klayout_asset)" in out
+
+
+def test_cli_check_models_every_option_unresolved_is_not_checked(
+    tmp_path, monkeypatch, capsys
+):
+    """A runset whose every option is unreadable must not read as ``clean``."""
+    store(tmp_path, monkeypatch, runner=runner_with(poly_res="4k", mim_cap="9"))
+
+    exit_code = main(
+        ["sim", "--check-models", body(tmp_path), "--pdk", VARIANT, "--format", "json"]
+    )
+
+    payload = json.loads(capsys.readouterr().out)
+    assert exit_code == 4
+    assert payload["status"] == "not_checked"
+    assert payload["capability"]["reason"] == "no_resolved_option"
+    assert payload["diagnostics"] == []
+
+
+@pytest.mark.parametrize("ambient", [None, ""])
+def test_cli_check_models_needs_a_named_variant(tmp_path, monkeypatch, capsys, ambient):
+    """With neither ``--pdk`` nor ``$PDK`` an installed variant is never
+    picked for the caller: usage error, nothing judged."""
+    store(tmp_path, monkeypatch)
+    if ambient is not None:
+        monkeypatch.setenv("PDK", ambient)
+
+    exit_code = main(["sim", "--check-models", body(tmp_path), "--format", "json"])
+
+    captured = capsys.readouterr()
+    assert exit_code == 2
+    assert captured.out == ""
+    message = json.loads(captured.err)["error"]["message"]
+    assert "--pdk" in message and "$PDK" in message
+
+
+def test_cli_check_models_takes_the_variant_from_the_environment(
+    tmp_path, monkeypatch, capsys
+):
+    store(tmp_path, monkeypatch)
+    monkeypatch.setenv("PDK", VARIANT)
+
+    exit_code = main(["sim", "--check-models", body(tmp_path), "--format", "json"])
+
+    payload = json.loads(capsys.readouterr().out)
+    assert exit_code == 0
+    assert payload["status"] == "findings"
+    assert payload["capability"]["variant"] == VARIANT
+
+
+def test_cli_check_models_refuses_closure_ignored_paths(tmp_path, monkeypatch, capsys):
+    store(tmp_path, monkeypatch)
+
+    exit_code = main(
+        [
+            "sim",
+            "--check-models",
+            body(tmp_path),
+            "--pdk",
+            VARIANT,
+            "--closure-ignored-paths",
+        ]
+    )
+
+    assert exit_code == 2
+    assert "cannot be combined with --check-models" in capsys.readouterr().err
+
+
+def test_cli_check_models_text_escapes_netlist_strings(tmp_path, monkeypatch, capsys):
+    """An instance name is the netlist's string: an escape code in it is shown,
+    never sent to the terminal (issue #10741)."""
+    store(tmp_path, monkeypatch)
+    hostile = body(tmp_path, TWO_K.replace("Xr ", "Xr\x1b[2K "))
+
+    assert main(["sim", "--check-models", hostile, "--pdk", VARIANT]) == 0
+    out = capsys.readouterr().out
+    assert "\x1b" not in out and "Xr\\x1b[2K" in out
+
+    argv = ["sim", "--check-models", hostile, "--pdk", VARIANT]
+    assert main([*argv, "--fail-on-diagnostic", _CODE]) == 1
+    err = capsys.readouterr().err
+    assert "\x1b" not in err and "Xr\\x1b[2K" in err
 
 
 def test_cli_check_models_promoted_warning_is_an_error_envelope(

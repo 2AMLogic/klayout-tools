@@ -236,7 +236,8 @@ this document (and the code) win.
   request or a simulation**: warn for every model the netlist instantiates
   that the resolved variant does not build (gf180mcuD selects `poly_res=1k`,
   so a 2k poly resistor simulates and cannot be built). `--pdk` names the
-  variant (the only `klt sim` mode that takes it) and `--pdk-root` pins the
+  variant (the only `klt sim` mode that takes it; `$PDK` otherwise, and with
+  neither it is a usage error, exit `2`) and `--pdk-root` pins the
   install. Emits `mode: "check_models"` with `status` `clean`/`findings`
   (exit `0`) or `not_checked` (exit `4`: the variant's runset cannot be
   read); `--fail-on-diagnostic model_option_excluded` promotes an emitted
@@ -14439,10 +14440,15 @@ both statically, as text — never imported, executed or evaluated:
 1. The **LVS runner** beside the runset (`run_lvs.py`): its per-variant `-rd`
    switch bindings select the option values
    (`switches["poly_res"] = "1k"` under `if arguments["--variant"] == "D":`;
-   a variant is matched by its name or its trailing suite letter). A runner
-   that binds nothing for the variant leaves the deck's own default
-   (`POLY_RES = $poly_res || '1k'`) as the selection, reported through the
-   deck file instead.
+   a variant is matched by its name or its trailing suite letter). Only a
+   literal binding in such a branch is read. The deck's own default
+   (`POLY_RES = $poly_res || '1k'`) is the selection, reported through the
+   deck file instead, only when the variant ships no runner or the runner
+   never names the option outside a comment. Otherwise an option with no
+   literal binding read is `unknown` (`runner_binding_unreadable`): the runner
+   overrides the deck's defaults, so a default is no evidence. The same holds
+   for every unbound option when the runner is not readable text, or when its
+   branch for the variant yields no literal binding at all.
 2. The **LVS deck closure** (`<variant>.lvs` and the files it includes): the
    option constants with their defaults, and every `case <CONST>` whose
    `when 'value'` branches carry `extract_devices(...('<model>', ...))`
@@ -14461,8 +14467,9 @@ which models warn.
 resolvable `models.pdk` (no variant, or one this host cannot resolve — the
 variant is never inferred from another installation), a variant without a
 readable LVS runset (sky130A declares no option-controlled families), a
-`when` clause that is not a literal list, or a selection the deck does not
-list all leave the capability *unknown*: no warning is emitted and nothing is
+runner binding that cannot be read, a `when` clause that is not a literal
+list, or a selection the deck does not list leave the capability (or the one
+option concerned) *unknown*: no warning is emitted and nothing is
 asserted either way. An absent warning is therefore "nothing was found",
 never "the netlist is compatible"; `--check-models` (below) is the form that
 reports the distinction.
@@ -14504,8 +14511,10 @@ The same check without a request document, an engine or a backend, so a
 schematic can be checked before any request is written. `--pdk` names the
 variant (it overrides `$PDK`; this is the only `klt sim` mode that takes
 `--pdk` — a sweep reads its variant from `models.pdk`) and `--pdk-root` pins
-the install exactly as on the graded path. Nothing is simulated, written or
-submitted.
+the install exactly as on the graded path. One of `--pdk` or `$PDK` must name
+the variant: with neither, the command is a usage error (exit `2`) rather
+than checking whichever installed variant sorts first. Nothing is simulated,
+written or submitted.
 
 ```json
 {
@@ -14538,7 +14547,7 @@ submitted.
 | Field | Meaning |
 | --- | --- |
 | `status` | `findings` — at least one `model_option_excluded` warning (exit `0`: it is a warning unless promoted). `clean` — the variant's capability is known and nothing excluded is instantiated (exit `0`). `not_checked` — the capability is unknown, so nothing was judged (exit `4`, the sweep's "incomplete" code); never a clean verdict on a variant whose runset cannot be read. |
-| `capability` | What the variant builds, as read: `status`/`reason` (`no_pdk`, `no_klayout_asset`, `no_lvs_deck`, `no_option_families`, `no_resolved_option`), the `sources` read, and one entry per option with its `selected` value and `selected_from` (`runner` or `deck_default`), the `values` the deck lists with the models each builds, the resulting `excluded` map (model → the value(s) that build it) and the `rule_decks` that declare them. An option whose own selection cannot be read has `status: "unknown"` with a `reason` (`no_selection`, `selection_not_in_deck`, `branch_values_not_literal`) and excludes nothing. |
+| `capability` | What the variant builds, as read: `status`/`reason` (`no_pdk`, `no_klayout_asset`, `no_lvs_deck`, `no_option_families`, `no_resolved_option`), the `sources` read, and one entry per option with its `selected` value and `selected_from` (`runner` or `deck_default`), the `values` the deck lists with the models each builds, the resulting `excluded` map (model → the value(s) that build it) and the `rule_decks` that declare them. An option whose own selection cannot be read has `status: "unknown"` with a `reason` (`runner_binding_unreadable`, `no_selection`, `selection_not_in_deck`, `branch_values_not_literal`) and excludes nothing. |
 | `instance_count` | Instance cards that name a model position, as scanned. |
 | `diagnostics` | The same `model_option_excluded` records the sweep reports; `[]` when none. |
 | `provenance` | The shared block; `provenance.pdk` names the variant, its source and version, and `provenance.input` pins the netlist by hash. |
@@ -16082,7 +16091,7 @@ Under `--check-models` (issue #10314): `0` is `clean` or `findings` — the
 `--fail-on-diagnostic model_option_excluded` promotes it to `1` — `4` is
 `not_checked` (the variant's runset cannot be read, so nothing was judged),
 `1` an unresolvable `--pdk` variant, an unreadable netlist or a promoted
-warning, and `2` a usage error. See "Models the variant's options exclude"
+warning, and `2` a usage error (including neither `--pdk` nor `$PDK`). See "Models the variant's options exclude"
 above.
 
 This resolves the open question the spike flagged (a pass/fail/error

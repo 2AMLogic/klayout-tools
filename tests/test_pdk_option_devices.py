@@ -127,8 +127,14 @@ def test_runner_binding_wins_over_a_different_deck_default(tmp_path):
     assert poly["excluded"]["ppolyf_u_3k"] == ["3k"]
 
 
+def _runner_without(word):
+    """The fixture runner with every line naming ``word`` removed."""
+    lines = runner_with().splitlines(keepends=True)
+    return "".join(line for line in lines if word not in line)
+
+
 def test_deck_default_is_the_selection_when_the_runner_binds_nothing(tmp_path):
-    runner = runner_with().replace('        switches["poly_res"] = "1k"\n', "")
+    runner = _runner_without("poly_res")
     families = option_device_families(
         _resolve(tmp_path, runner=runner, deck=deck_with(poly="2k"))
     )
@@ -136,16 +142,6 @@ def test_deck_default_is_the_selection_when_the_runner_binds_nothing(tmp_path):
     poly = _option(families, "poly_res")
     assert (poly["selected"], poly["selected_from"]) == ("2k", "deck_default")
     assert poly["excluded"]["ppolyf_u_1k_6p0"] == ["1k"]
-
-
-def test_runner_without_the_variant_branch_falls_back_to_the_deck_default(tmp_path):
-    """A runner that binds nothing for this variant (its ``--variant`` table
-    has no ``D`` row) leaves the deck's own default as the selection."""
-    runner = runner_with().replace('== "D"', '== "C"')
-    families = option_device_families(_resolve(tmp_path, runner=runner))
-
-    poly = _option(families, "poly_res")
-    assert (poly["selected"], poly["selected_from"]) == ("1k", "deck_default")
 
 
 def test_no_runner_uses_the_deck_default_for_every_option(tmp_path):
@@ -242,7 +238,7 @@ def test_a_selection_the_deck_does_not_list_leaves_that_option_unknown(tmp_path)
 
 def test_no_selection_at_all_leaves_the_option_unknown(tmp_path):
     """Neither the runner nor the deck says which value the option takes."""
-    runner = runner_with().replace('        switches["poly_res"] = "1k"\n', "")
+    runner = _runner_without("poly_res")
     deck = deck_with().replace(" || '1k'", "")
     families = option_device_families(_resolve(tmp_path, runner=runner, deck=deck))
 
@@ -441,21 +437,6 @@ def test_the_runner_is_read_without_being_executed(tmp_path):
     families = option_device_families(_resolve(tmp_path, runner=exploded))
 
     assert _option(families, "poly_res")["selected"] == "1k"
-
-
-def test_an_unreadable_runner_file_is_skipped(tmp_path):
-    """A runner that is not text leaves the deck default as the selection
-    instead of failing the whole read."""
-    root = make_option_pdk(tmp_path / "pdks")
-    runner_file = (
-        root / VARIANT / "libs.tech" / "klayout" / "tech" / "lvs" / "run_lvs.py"
-    )
-    runner_file.write_bytes(b"\xff\xfe\x00r\x00u\x00n")
-
-    families = option_device_families(pdk.find_pdk(variant=VARIANT, root=str(root)))
-
-    poly = _option(families, "poly_res")
-    assert (poly["selected"], poly["selected_from"]) == ("1k", "deck_default")
 
 
 def test_the_installed_gf180mcud_runset_is_read_when_present(monkeypatch):

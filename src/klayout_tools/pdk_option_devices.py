@@ -27,10 +27,13 @@ the deck extracts unconditionally, a name the deck never declares, or an
 option whose selection cannot be read all stay unjudged -- the caller is told
 the capability is *unknown*, never that the netlist is compatible.
 
-Reading is best-effort. A ``when`` clause that is not a literal list, or a
-selection the deck does not list, makes that option unknown rather than
-guessing which classes the value builds; a runner or deck that cannot be read
-is treated as absent.
+Reading is best-effort, and what cannot be read is never guessed. A ``when``
+clause that is not a literal list, or a selection the deck does not list,
+makes that option unknown. So does a runner that is present and may bind the
+option without a literal binding having been read for the variant: the runner
+overrides the deck's defaults, so a default is no evidence then. It stands
+only for a variant with no runner, or a runner that never names the option. A
+deck that cannot be read is treated as absent.
 """
 
 from __future__ import annotations
@@ -111,9 +114,11 @@ def option_device_families(pdk: dict[str, Any] | None) -> dict[str, Any]:
         }
 
     ``selected`` is the runner's binding for this variant, else the deck's
-    own default; ``excluded`` is filled only for a ``known`` option, whose
-    selected value the deck lists. Paths are relative to the variant
-    directory, so the payload never carries a host path.
+    own default -- ``None`` with reason ``runner_binding_unreadable`` when the
+    runner may bind the option in a form not read (see :meth:`_Runner.hides`).
+    ``excluded`` is filled only for a ``known`` option, whose selected value
+    the deck lists. Paths are relative to the variant directory, so the
+    payload never carries a host path.
     """
     pdk = pdk or {}
     variant = pdk.get("variant")
@@ -134,11 +139,11 @@ def option_device_families(pdk: dict[str, Any] | None) -> dict[str, Any]:
     if deck_file is None:
         return _unknown("no_lvs_deck", variant, sources)
 
-    bindings = _runner_bindings(runner_file, variant)
+    runner = _read_runner(runner_file, variant)
     families = _deck_families(_deck_script_files(deck_file), variant_dir)
     if not families:
         return _unknown("no_option_families", variant, sources)
-    options = [_option_entry(key, families[key], bindings) for key in sorted(families)]
+    options = [_option_entry(key, families[key], runner) for key in sorted(families)]
     if all(entry["status"] == STATUS_UNKNOWN for entry in options):
         return _unknown("no_resolved_option", variant, sources, options)
     return {
@@ -206,14 +211,15 @@ def _relative(path: str | None, variant_dir: str) -> str | None:
     return relative.replace(os.sep, "/")
 
 
-def _read(path: str | None) -> str:
+def _read(path: str | None) -> str | None:
+    """The file's text, or ``None`` when there is no path or it is unreadable."""
     if path is None:
-        return ""
+        return None
     try:
         with open(path, encoding="utf-8") as handle:
             return handle.read()
     except (OSError, UnicodeDecodeError):
-        return ""
+        return None
 
 
 def _indent(line: str) -> int:
@@ -229,28 +235,54 @@ def _variant_keys(variant: str) -> set[str]:
     return keys
 
 
-def _runner_bindings(runner_file: str | None, variant: str) -> dict[str, str]:
-    """``{switch key: value}`` the runner binds inside a branch whose
+@dataclass
+class _Runner:
+    """What was read of the variant's LVS runner (empty when it ships none)."""
+
+    #: ``{switch key: literal value}`` bound where the variant is selected.
+    bindings: dict[str, str] = field(default_factory=dict)
+    #: The runner's text without its comment lines.
+    code: str = ""
+    #: The runner is not readable text, or it has a branch selecting the
+    #: variant from which not one literal binding was read.
+    opaque: bool = False
+
+    def hides(self, key: str) -> bool:
+        """Whether the runner may bind ``key`` in a form not read here, so
+        the deck's default is no evidence of what the variant selects."""
+        if key in self.bindings:
+            return False
+        return self.opaque or re.search(rf"\b{re.escape(key)}\b", self.code) is not None
+
+
+def _read_runner(runner_file: str | None, variant: str) -> _Runner:
+    """Read the ``-rd`` switch bindings the runner makes inside a branch whose
     condition selects ``variant``; a later binding of the same key wins, as
     the runner's own dict assignment would."""
-    lines = _read(runner_file).splitlines()
+    if runner_file is None:
+        return _Runner()
+    text = _read(runner_file)
+    if text is None:
+        return _Runner(opaque=True)
+    lines = [line for line in text.splitlines() if not line.lstrip().startswith("#")]
     keys = _variant_keys(variant)
     bindings: dict[str, str] = {}
+    selected = False
     for index, line in enumerate(lines):
         branch = _RUNNER_BRANCH_RE.match(line)
         if branch is None or not _selects_variant(branch["cond"], keys):
             continue
+        selected = True
         depth = _indent(line)
         for body_line in lines[index + 1 :]:
-            stripped = body_line.lstrip()
-            if not stripped or stripped.startswith("#"):
+            if not body_line.strip():
                 continue
             if _indent(body_line) <= depth:
                 break
             binding = _RUNNER_BINDING_RE.match(body_line)
             if binding is not None:
                 bindings[binding["key"]] = binding["value"]
-    return bindings
+    return _Runner(bindings, "\n".join(lines), opaque=selected and not bindings)
 
 
 def _selects_variant(condition: str, keys: set[str]) -> bool:
@@ -280,7 +312,9 @@ def _deck_families(deck_files: list[str], variant_dir: str) -> dict[str, _Family
     """``{option key: family}`` over the deck closure, keeping the options
     whose branches build at least one device class."""
     families: dict[str, _Family] = {}
-    decks = [(_read(path), _relative(path, variant_dir) or "") for path in deck_files]
+    decks = [
+        (_read(path) or "", _relative(path, variant_dir) or "") for path in deck_files
+    ]
     # A constant is bound where the driver declares it and switched on in a
     # `%include`d rule deck, so the bindings are closure-wide.
     constants: dict[str, str] = {}
@@ -392,9 +426,7 @@ class _Case:
             )
 
 
-def _option_entry(
-    key: str, family: _Family, bindings: dict[str, str]
-) -> dict[str, Any]:
+def _option_entry(key: str, family: _Family, runner: _Runner) -> dict[str, Any]:
     entry: dict[str, Any] = {
         "option": key,
         "constant": family.constant,
@@ -410,8 +442,11 @@ def _option_entry(
         "excluded": {},
         "rule_decks": sorted(family.files),
     }
-    if key in bindings:
-        entry["selected"], entry["selected_from"] = bindings[key], "runner"
+    if key in runner.bindings:
+        entry["selected"], entry["selected_from"] = runner.bindings[key], "runner"
+    elif runner.hides(key):
+        entry["reason"] = "runner_binding_unreadable"
+        return entry
     elif family.default is not None:
         entry["selected"], entry["selected_from"] = family.default, "deck_default"
     reason = _unknown_reason(family, entry["selected"])

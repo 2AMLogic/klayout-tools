@@ -12,7 +12,8 @@ unless promoted), ``4`` ``not_checked`` (the variant's runset cannot be read,
 so nothing was judged -- the sweep's "incomplete" code), ``1`` an error: an
 unresolvable variant, an unreadable netlist, or ``--fail-on-diagnostic
 model_option_excluded`` selecting an emitted warning (the error envelope then
-carries the records under ``error.diagnostics``), ``2`` a usage error.
+carries the records under ``error.diagnostics``), ``2`` a usage error --
+including neither ``--pdk`` nor ``$PDK`` naming a variant.
 """
 
 from __future__ import annotations
@@ -77,7 +78,7 @@ def _capability_line(capability: dict[str, Any]) -> str:
     if capability["status"] != "known":
         return f"unknown ({capability['reason']})"
     selections = ", ".join(
-        f"{option['option']}={option['selected']}"
+        f"{option['option']}={option['selected'] or '?'}"
         + (" (unknown)" if option["status"] != "known" else "")
         for option in capability["options"]
     )
@@ -115,6 +116,15 @@ def reject_stray_pdk(args: argparse.Namespace) -> int | None:
 def run(args: argparse.Namespace) -> int:
     if (misuse := _misuse(args)) is not None:
         return misuse
+    # `find_pdk` with no variant picks the lowest installed one: a verdict
+    # about a variant the caller never named.
+    if not (args.pdk or os.environ.get("PDK")):
+        return emit_error(
+            "sim",
+            "--check-models needs a PDK variant: pass --pdk <variant> or set $PDK",
+            args.format,
+            exit_code=EXIT_USAGE_ERROR,
+        )
     pdk_root = args.pdk_root
     try:
         codes = _validate_fail_on_diagnostic(args.fail_on_diagnostic)
