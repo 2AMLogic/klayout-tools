@@ -251,10 +251,20 @@ def test_reference_source_census_folds_parallel_cards_as_the_runset_does(
             "C2 g w g2 sub sg13_hv_svaricap l=0.3u w=3.74u Nx=1\n",
             {"SG13_HV_SVARICAP": 2},
         ),
-        # KLayout names a device after its card minus the element letter, so
-        # ``C1`` and ``R1`` both read as ``1``: a card that cannot be told
-        # from another is never folded.
-        ("C1 p m 74f cap_cmim\nR1 a b 1k\nCdup p m 74f cap_cmim\n", None),
+        # KLayout drops the element letter, so ``C1`` and ``R1`` would both
+        # read as ``1``: the census keeps it, and they do not shadow each
+        # other (issue #11168).
+        (
+            "C1 p m 74f cap_cmim\nR1 a b 1k\nCdup p m 74f cap_cmim\n",
+            {"CAP_CMIM": 1, "RES": 1},
+        ),
+        # Two cards of one name in one circuit cannot be told apart.
+        ("C1 p m 74f cap_cmim\nc1 p m 74f cap_cmim\n", {"CAP_CMIM": 2}),
+        (
+            "M1 d g s b nmod W=1u L=1u\nM1 d g s b nmod W=1u L=1u\n"
+            "C1 p m 74f cap_cmim\n",
+            {"CAP_CMIM": 1, "NMOD": 2},
+        ),
     ],
 )
 def test_only_identical_parallel_cards_fold(tmp_path, cards, expected):
@@ -264,8 +274,6 @@ def test_only_identical_parallel_cards_fold(tmp_path, cards, expected):
     cards against the runset's 89)."""
     deck = _write_spice(tmp_path / "sg13g2.lvs", _DECK_TEXT)
     ref = _write_spice(tmp_path / "ref.spice", cards)
-    if expected is None:  # the name-collision case: three cards, no fold
-        expected = {"CAP_CMIM": 2, "RES": 1}
 
     assert lvs_runset_census._reference_source_census(ref, deck) == expected
 

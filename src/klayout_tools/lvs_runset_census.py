@@ -73,17 +73,18 @@ def _deck_combines_reference_devices(
 def _card_signatures(
     reference_path: str,
 ) -> dict[tuple[str, str], _CardSignature | None]:
-    """Map each ``(circuit, device name)`` to the card's element letter
+    """Map each ``(circuit, card name)`` to the card's element letter
     and its sorted, lower-cased ``key=value`` tokens. Store ``None``
-    where two cards would read under one name.
+    where two cards share one name.
 
     The reader drops what a card carries beyond its class's parameters (a
     valueless ``C``/``R``/``L`` card keeps no ``w``/``l``/``m``, a generic RF
     class none at all), so the netlist alone cannot tell two unit cards from
-    two different ones. KLayout names a device after its card minus the
-    element letter (``C1a`` -> ``1A``) and a flat file's circuit ``.TOP``.
-    A card read some other way is simply absent, and an absent card is never
-    folded: this lookup can only make the census stricter, never looser."""
+    two different ones. The census reader names a device after its whole card,
+    element letter included (``C1a`` -> ``C1A``), so ``M1`` and ``C1`` stay
+    apart (issue #11168), and a flat file's circuit ``.TOP``. A card read some
+    other way is simply absent, and an absent card is never folded: this
+    lookup can only make the census stricter, never looser."""
     try:
         with open(reference_path, encoding="utf-8", errors="replace") as handle:
             text = handle.read()
@@ -107,7 +108,7 @@ def _card_signatures(
         elif head.startswith(".ends"):
             scope = outer.pop() if outer else ".TOP"
         elif head[0].isalpha() and head[0] != "x":
-            key = (scope, words[0][1:].upper())
+            key = (scope, words[0].upper())
             tokens = tuple(sorted(w.lower() for w in words[1:] if "=" in w))
             cards[key] = None if key in cards else (head[0].upper(), tokens)
     return cards
@@ -237,7 +238,8 @@ def _reference_source_census(
 
     netlist = kdb.Netlist()
     try:
-        read_netlist(netlist, reference_path, reference_spice_reader(deck_file))
+        reader = reference_spice_reader(deck_file, card_names=True)
+        read_netlist(netlist, reference_path, reader)
     except Exception:
         return None
     fold = _deck_combines_reference_devices(deck_file, deck_vars)
