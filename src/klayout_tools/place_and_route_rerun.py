@@ -44,7 +44,8 @@ RERUN_BOOKKEEPING_KEYS: frozenset[str] = frozenset({"engine_logs"})
 #: *everywhere* in this verb's response, the precondition
 #: :func:`normalize_path_fields`' recursion-by-key-name shares with
 #: :func:`strip_keys`: the ``{path, scope}`` envelopes (``netlist``,
-#: ``provenance.deck.path``, ``layer_map.path``), the artifacts
+#: ``provenance.deck.path``, ``layer_map.path``,
+#: ``macro_views.lef.path``/``.lib.path``), the artifacts
 #: (``def_path``/``unrouted_def_path``/``gds_path``/``verilog_path``, at the
 #: top level, under ``power.placed``, and inside every ``corner_runs[]``
 #: entry), ``corner_runs[].output_dir``, ``macros[].lef``/``.lib``, and

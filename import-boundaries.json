@@ -1143,6 +1143,8 @@
         "klayout_tools.place_and_route_post_route",
         "klayout_tools.place_and_route_verilog",
         "klayout_tools.place_and_route_rerun",
+        "klayout_tools.place_and_route_check",
+        "klayout_tools.place_and_route_macro_views",
         "klayout_tools.place_and_route_power_audit",
         "klayout_tools.place_and_route_power_echo",
         "klayout_tools.place_and_route_power_pins",
