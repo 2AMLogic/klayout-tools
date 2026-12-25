@@ -26,6 +26,8 @@ not `klt --version`, if you need to detect this kind of drift. See
   unchanged; a larger value is still refused as an integer and must be passed
   as a string.
 
+## 0.10.12 (2026-12-25)
+
 ## 0.10.11 (2026-12-24)
 
 - `klt drc --engine both` accepts `--repeat N` and `--keep-deck-artifacts DIR`
