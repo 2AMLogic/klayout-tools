@@ -28,7 +28,8 @@ says it is redacted):
   the field and shows both pairs, never an entry, and a missing salt refuses
   the item: what cannot be compared cannot pass.
 - **Output.** :func:`redact_item_disclosures` rewrites every place a graded
-  item carries a deck name -- a citation's ``coverage``, a waiver run's
+  item carries a deck name -- a citation's ``coverage``, the ``skipped``
+  records of a partial run, a waiver run's
   per-rule counts, an applied foundry-cell exception's rules and a
   cross-check citation's per-engine coverage -- into counts and digests,
   each block marked ``"redacted": true``, on passing and failing paths alike.
@@ -249,6 +250,19 @@ def redact_exception(applied: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def redact_qualification(partial: Mapping[str, Any]) -> dict[str, Any]:
+    """A citation's ``coverage_qualification`` without its ``skipped``
+    records, each of which names a rule: the reason stays, and the records
+    become how many units they stood for."""
+    return {
+        REDACTED: True,
+        "reason": partial.get("reason"),
+        "skipped_total": partial.get(
+            "skipped_total", len(partial.get("skipped") or [])
+        ),
+    }
+
+
 def _redact_engines(crosscheck: dict[str, Any], salt: str | None) -> None:
     engines = crosscheck.get("engines")
     for engine in (engines if isinstance(engines, dict) else {}).values():
@@ -259,12 +273,16 @@ def _redact_engines(crosscheck: dict[str, Any], salt: str | None) -> None:
 
 def redact_citation(citation: dict[str, Any], salt: str | None) -> None:
     """Redact, in place, every name-carrying block of one ``drc`` citation:
-    ``coverage``, ``waived``, ``foundry_cell_exceptions`` and the per-engine
-    coverage of ``drc_crosscheck`` -- and of each part of a compound one.
+    ``coverage``, ``coverage_qualification``, ``waived``,
+    ``foundry_cell_exceptions`` and the per-engine coverage of
+    ``drc_crosscheck`` -- and of each part of a compound one.
     Other keys, and every other kind of citation, are left alone."""
     coverage = citation.get("coverage")
     if isinstance(coverage, dict):
         citation["coverage"] = redact_coverage(coverage, salt)
+    partial = citation.get("coverage_qualification")
+    if isinstance(partial, dict):
+        citation["coverage_qualification"] = redact_qualification(partial)
     waived = citation.get("waived")
     if isinstance(waived, dict):
         citation["waived"] = redact_waived(waived)

@@ -981,6 +981,7 @@ list, a refused declaration's echo:
 | Where | Plain | Under `redact_coverage_names` |
 | ----- | ----- | ----------------------------- |
 | `citation.coverage`, `detail.cited_evidence.coverage`, `blocks[].drc_coverage[]` | `{<field>: [<entry>…]}` | `{"redacted": true, <field>: {"count", "sha256"}}` |
+| `citation.coverage_qualification` (a partial run) | `{"reason", "skipped": [{"id": <rule id>, …}], …}` | `{"redacted": true, "reason", "skipped_total": <units skipped>}` |
 | `citation.waived` | `{"waived_count", "waived_rule_counts": {<rule id>: <count>}, "waivers_content_hash"}` | `{"redacted": true, "waived_count", "waived_rule_count": <number of rule ids>, "waivers_content_hash"}` |
 | `citation.foundry_cell_exceptions[]` | `{cell, cell_hash, rules: {<rule id>: <count>}, bare_cell_report}` | `{cell, cell_hash, rule_count: <number of rule ids>, bare_cell_report}` |
 | `citation.drc_crosscheck.engines.<engine>.coverage` | `{<field>: [<entry>…]}` | `{"redacted": true, <field>: {"count", "sha256"}}` |
@@ -988,8 +989,9 @@ list, a refused declaration's echo:
 
 The text line shows the first twelve digest digits; the JSON carries all
 64. Not redacted, by design: envelope aggregation (`klt signoff <file>`,
-which reads no manifest — `checks[].detail.coverage`, `waived` and
-`drc_crosscheck` name the entries as before), and `klt drc`'s own report,
+which reads no manifest — `checks[].detail.coverage`,
+`coverage_qualification`, `waived` and `drc_crosscheck` name the entries as
+before), and `klt drc`'s own report,
 whose `coverage`, `rule_counts`, `violations[]` and `waived[]` carry the
 names in full. A confidential project keeps that report private as well.
 

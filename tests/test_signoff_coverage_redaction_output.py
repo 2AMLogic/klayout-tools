@@ -13,6 +13,7 @@ import json
 import pytest
 
 from klayout_tools.cli import main
+from klayout_tools.coverage import build_check_coverage
 from klayout_tools.signoff import (
     build_fleet_report,
     build_signoff,
@@ -80,6 +81,42 @@ def test_the_salt_is_read_when_a_different_ratchet_key_is_malformed(tmp_path):
 
     item = next(i for i in report["items"] if i["id"] == 2)
     assert item["citation"]["coverage"] == {"redacted": True, **_gaps(SALT)}
+    _assert_no_names(report)
+
+
+@pytest.mark.parametrize(
+    ("status", "graded"), [("clean", "met"), ("clean_partial", "unmet")]
+)
+def test_a_partial_run_states_how_much_was_skipped_not_which_rules(
+    tmp_path, status, graded
+):
+    """A partial run's ``skipped`` records name rules, and a citation quotes
+    them -- on a met item and on a refused one."""
+    skipped = [
+        {"id": rule, "reason": "not_selected"} for rule in _GAPS["rules_skipped"]
+    ]
+    envelope = {
+        **DRC_CLEAN_ENVELOPE,
+        "status": status,
+        "coverage": {
+            **DRC_CLEAN_WITH_COVERAGE_GAPS_ENVELOPE["coverage"],
+            **build_check_coverage(
+                checked=["met1.1"], skipped=skipped, inapplicable=[]
+            ),
+        },
+    }
+    drc = _write(tmp_path, "drc.json", envelope)
+
+    report = build_tier_report(_manifest(evidence={"2": drc}, **_REDACT))
+
+    item = next(i for i in report["items"] if i["id"] == 2)
+    assert item["status"] == graded
+    cited = item["citation"] or item["detail"]["cited_evidence"]
+    assert cited["coverage_qualification"] == {
+        "redacted": True,
+        "reason": "partial_coverage",
+        "skipped_total": 2,
+    }
     _assert_no_names(report)
 
 
