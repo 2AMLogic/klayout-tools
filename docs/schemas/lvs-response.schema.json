@@ -80,6 +80,7 @@
       "oneOf": [
         {
           "required": ["form", "deck", "device_map"],
+          "not": {"required": ["gate_level_verilog"]},
           "properties": {
             "form": {"const": "subckt-call"},
             "deck": {"type": ["string", "null"]},
@@ -105,7 +106,24 @@
           }
         },
         {
+          "description": "Issue #11156: a composite reference -- the SPICE netlist's own form and settings plus the gate-level Verilog it instantiates and the library that resolved it. --check --rerun replays all of them.",
+          "required": ["form", "gate_level_verilog", "library", "pdk", "pdk_root", "pin_order_files"],
+          "properties": {
+            "form": {"enum": ["plain-element", "subckt-call"]},
+            "gate_level_verilog": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/path_value"}},
+            "library": {"type": ["string", "array", "null"], "items": {"type": "string"}},
+            "pdk": {"type": ["string", "null"]},
+            "pdk_root": {"type": ["string", "null"]},
+            "pin_order_files": {"type": ["array", "null"], "items": {"$ref": "#/$defs/path_value"}},
+            "deck": {"type": ["string", "null"]},
+            "device_map": {"type": ["object", "null"]},
+            "source_cards": {"$ref": "#/$defs/source_card_policy"},
+            "device_bulk": {"$ref": "#/$defs/device_bulk"}
+          }
+        },
+        {
           "required": ["form"],
+          "not": {"required": ["gate_level_verilog"]},
           "anyOf": [
             {"required": ["source_cards"]},
             {"required": ["device_bulk"]},
@@ -502,6 +520,20 @@
         "engine_version": {"type": ["string", "null"]},
         "netgen_binary": {"oneOf": [{"$ref": "#/$defs/path_value"}, {"type": "null"}], "description": "Resolved netgen executable; null for the klayout engine."},
         "layout_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "reference_verilog": {
+          "type": "array",
+          "minItems": 1,
+          "description": "Issue #11156. Present only for a composite reference (request.reference.gate_level_verilog): one record per Verilog file, in request order. klt lvs --check re-hashes each; reference_sha256 covers the SPICE netlist. `modules` maps each module the file declares (as named in SPICE) to its pins in the order an X card binds them.",
+          "items": {
+            "type": "object",
+            "required": ["path", "sha256", "modules"],
+            "properties": {
+              "path": {"$ref": "#/$defs/path_value"},
+              "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+              "modules": {"type": "object", "additionalProperties": {"type": "array", "items": {"type": "string"}}}
+            }
+          }
+        },
         "layout_netlist_closure": {
           "type": "array",
           "minItems": 1,

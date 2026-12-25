@@ -124,7 +124,6 @@ from collections.abc import Mapping, Sequence
 from collections.abc import Set as AbstractSet
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from ._c_stdout import read_netlist
 from ._jsonnum import is_int
 from ._paths import load_request_arg as _shared_load_request_arg
 from ._paths import load_request_json, resolve_relative
@@ -238,6 +237,7 @@ from .lvs_combine import (
 )
 from .lvs_combine_lineage import FoldLineage
 from .lvs_compare_parameters import apply_compare_parameters  # noqa: F401
+from .lvs_composite_reference import read_netlist
 from .lvs_coverage import _coverage_kind, _geometry_disclosure_kind
 from .lvs_deck_defaults import apply_deck_ignored_parameters  # noqa: F401
 from .lvs_deck_x_cards import _reject_bare_deck_x_cards, deck_missing_x_card_findings
@@ -1440,7 +1440,7 @@ def run_lvs(
             opts,
             flatten_warnings,
             power_connectivity,
-            ref_stage.reference_form,
+            ref_stage.gate_level_form,
         )
 
     if engine == "klayout":

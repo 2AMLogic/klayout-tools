@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from .lvs_composite_report import environment_block, report_conversion_echo
 from .lvs_derived_anchors import derived_net_anchors_block
 from .lvs_ignore_devices import ignore_devices_echo
 from .lvs_netgen_sources import portable_pin_order_files, portable_pin_order_sources
@@ -253,11 +254,20 @@ def assemble_lvs_report(
         # `reference.source_cards` policy and (issue #9362) a
         # `reference.device_bulk` map, which ride the same block so `--rerun`
         # replays them.
-        **_reference_conversion_echo(
-            reference_form,
+        # Issue #11156: a composite reference adds its Verilog inputs here.
+        **report_conversion_echo(
+            prepared_reference,
+            _reference_conversion_echo(
+                reference_form,
+                reference_spec,
+                portable_pin_order_files(
+                    reference_pin_order_files, pdk_root, repo_root
+                ),
+                source_cards=opts.source_cards,
+            ),
             reference_spec,
-            portable_pin_order_files(reference_pin_order_files, pdk_root, repo_root),
-            source_cards=opts.source_cards,
+            pdk_root,
+            repo_root,
         ),
         # Issue #589: the effective `options.parameter_tolerance`, echoed so a
         # consumer reading only the response can tell whether a `"match"` was
@@ -398,11 +408,11 @@ def assemble_lvs_report(
                 layout_hash_source, layout_input_role, repo_root=repo_root
             ),
             "reference_sha256": (
-                prepared_reference.source_sha256
-                if prepared_reference is not None
-                else sha256_file(reference_netlist_path)
-            ),
+                prepared_reference and prepared_reference.source_sha256
+            )
+            or sha256_file(reference_netlist_path),
             **reference_closure(reference_netlist_path, reference_form, repo_root),
+            **environment_block(prepared_reference, repo_root),
             "extracted_netlist": extracted_netlist_path,
             **(
                 prepared_reference.module_names
