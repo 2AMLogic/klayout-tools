@@ -1597,6 +1597,7 @@
         "klayout_tools.sim_echo_checks",
         "klayout_tools.sim_echo_messages",
         "klayout_tools.sim_energy",
+        "klayout_tools.sim_engine_version",
         "klayout_tools.sim_environment_report",
         "klayout_tools.sim_errors",
         "klayout_tools.sim_exit_reason",

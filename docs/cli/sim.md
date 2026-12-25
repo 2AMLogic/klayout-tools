@@ -420,11 +420,38 @@ Mirrors
 `--rerun` mode, so there is no drift-diff exclusion to add for this field.
 
 **Pinning the simulator version (`engine_version`, issue #3041).** A request
-may carry an optional `engine_version` string, `"MAJOR"` (e.g. `"44"`) or
-`"MAJOR.MINOR"`, naming the build it requires. When set, `klt sim` compares it
-with the engine it resolved and, on a mismatch, exits 1 *before simulating*
-with `error.code: "engine_version_unmet"` naming required vs found. A version
-that cannot be determined or parsed also fails (closed). On `local` and
+may carry an optional `engine_version` string naming the build it requires, in
+one of two forms:
+
+| Form | Example | Satisfied by |
+| ---- | ------- | ------------ |
+| `"MAJOR"` or `"MAJOR.MINOR"` (exact) | `"44"`, `"44.2"` | a version whose leading components equal these: `"44"` accepts `44.2`; `"44.2"` accepts neither `44` nor `44.3` |
+| `">=MAJOR"` or `">=MAJOR.MINOR"` (minimum, [#11215](https://github.com/2AMLogic/klayout-tools/issues/11215)) | `">=47"`, `">=44.2"` | that version or any newer one |
+
+A minimum compares component by component as numbers, and a missing component
+counts as `0`. ngspice usually reports a major version only, so `47` satisfies
+`">=47"` and `">=47.0"` but not `">=47.1"`. Everything this section says about
+the pin applies to both forms, and either way the version that ran is recorded
+in `environment.engine_version`. Any other value is an invalid request: there
+is no upper bound or range, no other operator, and no space after `>=`.
+
+**A minimum needs a runner that knows the form.** A `klt` built before the
+minimum form was added (0.10.11 included) rejects `">=..."` as an invalid
+`engine_version`. A local run says so at once. Off-host the request is
+forwarded unchanged, so a runner image carrying such a `klt` rejects it *on the
+runner, after launch*: no corner simulates and the run still fails closed (on
+`batch`, each unit reports `batch_job_failed` quoting the runner's error, and
+the submitter's post-run check raises `engine_version_unmet` because no version
+came back). Neither pre-submit check is meant to catch this — the image
+manifest check compares engine versions, and `batch.runner_version_check`
+compares `klt` major.minor only — so update the runner image before relying on
+a minimum off-host.
+
+When the pin is set, `klt sim` compares it with the engine it resolved and, on
+a mismatch, exits 1 *before simulating* with
+`error.code: "engine_version_unmet"` naming required vs found (a minimum is
+shown with its `>=`). A version that cannot be determined or parsed also fails
+(closed). On `local` and
 `local-parallel` the engine is probed (`ngspice --version` / `Xyce -v`) up
 front. `remote` and `batch` have no *submit-side* probe of the launched
 instance, but the pin is not post-run-only either. `batch` first checks it

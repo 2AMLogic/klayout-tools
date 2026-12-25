@@ -302,6 +302,12 @@ from .sim_echo_checks import (  # noqa: F401 -- codes stay public on ``sim``
     _require_supply_echo,
     check_ngspice_options_echo,
 )
+from .sim_engine_version import ENGINE_VERSION_UNMET_CODE as ENGINE_VERSION_UNMET_CODE
+from .sim_engine_version import check_engine_version_pin as _check_engine_version_pin  # noqa: F401
+from .sim_engine_version import (
+    validate_engine_version_pin as _validate_engine_version_pin,
+)
+from .sim_engine_version import version_components
 
 #: Moved to ``sim_environment_report`` (issue #5663) so this module stays
 #: under its per-file size ratchet; the coverage helper is self-aliased so
@@ -841,11 +847,6 @@ _PREREQUISITE_MESSAGES: dict[str, str] = {
 }
 
 
-#: ``SimError.code`` for a request whose ``engine_version`` pin the resolved
-#: engine does not satisfy (issue #3041): the *tool* is unavailable at the
-#: pinned build. Distinct from :data:`UNSUPPORTED_ANALYSIS_CODE`.
-ENGINE_VERSION_UNMET_CODE = "engine_version_unmet"
-
 #: ``SimError.code`` for a request whose ``models.pdk_version`` pin the
 #: installed PDK does not satisfy (issue #4046): the *PDK* drifted from the
 #: pinned revision, or could not be identified.
@@ -872,49 +873,6 @@ def reject_unsupported_analysis(kind: Any) -> None:
             'see docs/cli/sim.md "Supported analyses"',
             code=UNSUPPORTED_ANALYSIS_CODE,
         )
-
-
-def _version_components(text: str) -> tuple[int, ...] | None:
-    """Read leading dotted integers, including from versions with a suffix."""
-    match = re.match(r"\s*(\d+(?:\.\d+)*)", text)
-    return tuple(int(part) for part in match.group(1).split(".")) if match else None
-
-
-def _version_satisfies_pin(pin: tuple[int, ...], found: str | None) -> bool | None:
-    """Compare the pinned components, returning None for an unreadable version."""
-    parsed = _version_components(found) if found else None
-    return parsed[: len(pin)] == pin if parsed is not None else None
-
-
-def _validate_engine_version_pin(request: dict[str, Any]) -> tuple[int, ...] | None:
-    """Parse an optional major or major.minor engine pin (issue #3041)."""
-    pin = request.get("engine_version")
-    if pin is None:
-        return None
-    if not isinstance(pin, str) or not re.fullmatch(r"\d+(?:\.\d+)?", pin.strip()):
-        expected = "a string of the form 'MAJOR' or 'MAJOR.MINOR'"
-        raise SimError(f"request.engine_version must be {expected} (got {pin!r})")
-    return _version_components(pin) or None
-
-
-def _check_engine_version_pin(
-    pin: tuple[int, ...], found: str | None, engine: str, *, where: str
-) -> None:
-    """Raise engine_version_unmet when the reported version cannot satisfy the pin."""
-    matches = _version_satisfies_pin(pin, found)
-    if matches:
-        return
-    required = ".".join(str(part) for part in pin)
-    if found is None:
-        detail = f"{where} reported no {engine} version"
-    elif matches is None:
-        detail = f"{where} reported an unparseable {engine} version {found!r}"
-    else:
-        detail = f"{where} found {engine} {found}"
-    raise SimError(
-        f"pinned simulator unavailable: request requires {engine} {required}; {detail}",
-        code=ENGINE_VERSION_UNMET_CODE,
-    )
 
 
 def _probe_engine_version(engine: str, binary: str) -> str | None:
@@ -972,7 +930,7 @@ def _check_local_osdi_abi(
         if not probed:
             found = _probe_engine_version(engine, binary)
             probed = True
-        parsed = _version_components(found) if found else None
+        parsed = version_components(found) if found else None
         if parsed is None or parsed[0] >= OSDI_V04_MIN_NGSPICE_MAJOR:
             return
         raise SimError(
