@@ -12,6 +12,7 @@ pins, labels and device text. Request validation and reporting live in
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -21,7 +22,7 @@ from ._common_params import DynamicPCellAttrs
 
 
 def _declare_request_params(pcell: Any) -> None:
-    """Declare ``spiral_inductor``'s nine request-facing parameters."""
+    """Declare the request-facing parameters."""
     pcell.param(
         "topology",
         pcell.TypeString,
@@ -81,6 +82,12 @@ def _declare_request_params(pcell: Any) -> None:
         "and device text (sg13g2, sg13cmos5l, sky130 and gf180mcu)",
         default=False,
     )
+    pcell.param(
+        "shield",
+        pcell.TypeBoolean,
+        "Draw a slotted ground shield on the bottom metal",
+        default=False,
+    )
 
 
 def _declare_hidden_params(pcell: Any, kdb: Any) -> None:
@@ -90,6 +97,7 @@ def _declare_hidden_params(pcell: Any, kdb: Any) -> None:
         ("winding_layer", "Winding drawing layer"),
         ("underpass_layer", "Underpass drawing layer"),
         ("via_layer", "Winding-to-underpass via layer"),
+        ("shield_layer", "Patterned ground shield layer"),
         ("marker_layer", "Recognition marker layer"),
         ("pin_layer", "Recognition pin layer"),
         ("pin_label_layer", "Recognition pin label layer"),
@@ -104,8 +112,11 @@ def _declare_hidden_params(pcell: Any, kdb: Any) -> None:
         ("via_large_array_space_um", "Via cut spacing for arrays 4x4 or larger (um)"),
         ("via_enclosure_um", "Metal enclosure of the via landing (um)"),
         ("grid_um", "Manufacturing grid (um)"),
+        ("shield_grid_um", "Bottom metal manufacturing grid (um)"),
     ):
         pcell.param(name, pcell.TypeDouble, description, default=0.0, hidden=True)
+    for name in ("shield_side_steps", "shield_width_steps", "shield_gap_steps"):
+        pcell.param(name, pcell.TypeInt, name, default=0, hidden=True)
     pcell.param(
         "recognition", pcell.TypeBoolean, "Draw recognition", default=False, hidden=True
     )
@@ -129,7 +140,10 @@ def _polygon(
 
 
 def _boxes(
-    cell: Any, layout: Any, layer: Any, boxes: list[tuple[float, float, float, float]]
+    cell: Any,
+    layout: Any,
+    layer: Any,
+    boxes: Iterable[tuple[float, float, float, float]],
 ) -> None:
     import klayout.db as kdb
 
@@ -149,6 +163,26 @@ def _text(
     )
 
 
+def _draw_recognition(pcell: Any, shapes: dict[str, Any]) -> None:
+    """Draw the recognition marker, pins, labels and device text, plus the
+    MINUS landing pad and vias where ``shapes`` carries them."""
+    cell, klayout = pcell.cell, pcell.layout
+    if "minus_pad" in shapes:
+        _boxes(cell, klayout, pcell.winding_layer, [shapes["minus_pad"]])
+        _boxes(cell, klayout, pcell.via_layer, shapes["minus_vias"])
+    _boxes(cell, klayout, pcell.marker_layer, [shapes["marker"]])
+    for pin in shapes["pins"]:
+        _boxes(cell, klayout, pcell.pin_layer, [pin["box"]])
+        _text(cell, klayout, pcell.pin_label_layer, pin["label"], pin["label_point"])
+    _text(
+        cell,
+        klayout,
+        pcell.device_text_layer,
+        pcell.device_text,
+        shapes["device_text_point"],
+    )
+
+
 def _build_spiral_inductor_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
     """Build the ``spiral_inductor`` PCell -- a planar spiral, single-ended
     or symmetric centre-tapped.
@@ -160,6 +194,7 @@ def _build_spiral_inductor_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]
     import klayout.db as kdb
 
     from klayout_tools.gen_spiral_inductor import SpiralRules, spiral_inductor_layout
+    from klayout_tools.gen_spiral_inductor_shield import ShieldPattern
 
     class _SpiralInductorPCell(DynamicPCellAttrs, kdb.PCellDeclarationHelper):
         """Square or octagonal spiral on the winding metal with via-landed
@@ -175,6 +210,12 @@ def _build_spiral_inductor_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]
         winding_metal: int
         underpass_metal: int
         recognition_marker: bool
+        shield: bool
+        shield_layer: kdb.LayerInfo
+        shield_grid_um: float
+        shield_side_steps: int
+        shield_width_steps: int
+        shield_gap_steps: int
         winding_layer: kdb.LayerInfo
         underpass_layer: kdb.LayerInfo
         via_layer: kdb.LayerInfo
@@ -243,6 +284,14 @@ def _build_spiral_inductor_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]
             ):
                 _polygon(cell, klayout, self.underpass_layer, outline)
             _boxes(cell, klayout, self.via_layer, layout["via"])
+            if self.shield:
+                pattern = ShieldPattern(
+                    self.shield_grid_um,
+                    self.shield_side_steps,
+                    self.shield_width_steps,
+                    self.shield_gap_steps,
+                )
+                _boxes(cell, klayout, self.shield_layer, pattern.boxes())
             if self.recognition:
                 shapes = recognition_shapes(
                     request,
@@ -250,25 +299,6 @@ def _build_spiral_inductor_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]
                     rules,
                     (self.port_a_label, self.port_b_label, self.port_ct_label),
                 )
-                if "minus_pad" in shapes:
-                    _boxes(cell, klayout, self.winding_layer, [shapes["minus_pad"]])
-                    _boxes(cell, klayout, self.via_layer, shapes["minus_vias"])
-                _boxes(cell, klayout, self.marker_layer, [shapes["marker"]])
-                for pin in shapes["pins"]:
-                    _boxes(cell, klayout, self.pin_layer, [pin["box"]])
-                    _text(
-                        cell,
-                        klayout,
-                        self.pin_label_layer,
-                        pin["label"],
-                        pin["label_point"],
-                    )
-                _text(
-                    cell,
-                    klayout,
-                    self.device_text_layer,
-                    self.device_text,
-                    shapes["device_text_point"],
-                )
+                _draw_recognition(self, shapes)
 
     return {"spiral_inductor": _SpiralInductorPCell}

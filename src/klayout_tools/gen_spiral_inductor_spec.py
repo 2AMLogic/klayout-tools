@@ -34,7 +34,7 @@ from .gen_spiral_inductor import (
 )
 from .gen_spiral_inductor_model import inductor_report, lef_metal_names
 from .gen_spiral_inductor_mom import film_thickness_um, mom_report, mom_warnings
-from .gen_spiral_inductor_rules import check_request, metal_ladder
+from .gen_spiral_inductor_rules import check_request, metal_ladder, shield_pattern
 from .gen_spiral_inductor_symmetric import (
     TOPOLOGIES,
     TOPOLOGY_ALIASES,
@@ -194,6 +194,15 @@ def spiral_inductor_layer_params(
         "port_b_label": "",
         "port_ct_label": "",
     }
+    if params.get("shield"):
+        layer, pattern = shield_pattern(family, params["outer_diameter_um"])
+        hidden.update(
+            shield_layer=kdb.LayerInfo(*layer),
+            shield_grid_um=pattern.grid_um,
+            shield_side_steps=pattern.side,
+            shield_width_steps=pattern.width,
+            shield_gap_steps=pattern.gap,
+        )
     if params["recognition_marker"]:
         recognition = _recognition_params(family, params["topology"])
         # The metal each terminal's lead leaves on, in port order.
@@ -296,11 +305,22 @@ def spiral_inductor_describe(
     ]
     if symmetric:
         ports.append(_port("CT", rules.winding, layout["ct"], width))
+    min_spacing_um = params["spacing_um"]
+    if params.get("shield"):
+        layer, pattern = shield_pattern(family, params["outer_diameter_um"])
+        ports.append(
+            _port("SHIELD", layer, pattern.port, pattern.width * pattern.grid_um)
+        )
+        min_spacing_um = min(min_spacing_um, pattern.gap * pattern.grid_um)
+        notes.append(
+            "Bottom-metal shield fingers share a single SHIELD port. "
+            "The winding estimates omit the shield."
+        )
     return {
         "device_count": 1,
         "ports": ports,
         "drc_hints": {
-            "min_spacing_um": params["spacing_um"],
+            "min_spacing_um": min_spacing_um,
             "matched_group_id": None,
             "snapped_to_grid": False,
             "notes": notes,
@@ -318,7 +338,8 @@ SPIRAL_INDUCTOR_SPEC = _GeneratorSpec(
         "metal below, issue #10068) or symmetric centre-tapped (PLUS, MINUS "
         "and CT, issue #10069). Reports the modified-Wheeler inductance and a "
         "sheet-resistance estimate, and optionally draws the deck's inductor2 "
-        "or inductor3 recognition shapes."
+        "or inductor3 recognition shapes and a bottom-metal patterned ground "
+        "shield."
     ),
     dbu=0.001,
     validate=spiral_inductor_validate,
