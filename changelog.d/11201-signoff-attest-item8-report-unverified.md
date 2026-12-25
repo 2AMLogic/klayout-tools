@@ -1,0 +1,1 @@
+- **Docs: `klt signoff --attest 8` does not verify the report's content** (#11201). The item 8 section of the signoff guide now says that the `report` file is only hashed, so its figures are not compared with the bound `corners`/`metrics` values, and shows how to add that comparison to an `envelope_checks` command without dropping the freshness check.

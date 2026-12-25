@@ -3963,6 +3963,34 @@ metric value. The `field` of each metric binding is chosen by the inventory
 author for the cited envelope's kind (for example `place-and-route` reports
 Fmax as `fmax_mhz`); the producer reads only what is named.
 
+**The report's content is not verified (issue #11201).** klt checks that the
+`report` file exists and records its hash; it never reads what is in it. In
+particular, no figure in the report is compared with the values bound under
+`corners`/`metrics`, so a passing attestation does not mean the report agrees
+with the evidence — with or without those bindings. The hash only shows that
+the file changed: `--check` reports an edited report as drift, but a new
+attestation accepts whatever it now says.
+
+If the report must agree with the evidence, write that comparison yourself and
+run it from an `envelope_checks` command. Each cited envelope has exactly one
+command, so keep its freshness check: point the entry at a script that runs
+both and fails if either does (`argv` is not run through a shell, so it cannot
+chain two commands itself). A disagreement then shows as that envelope's
+`freshness` check failing.
+
+```json
+"envelope_checks": {
+  "sim/tt.json": {"argv": ["sh", "scripts/check_tt.sh"]}
+}
+```
+
+```sh
+# scripts/check_tt.sh
+set -e                        # exit at the first failure
+klt sim --check sim/tt.json   # the freshness check
+python3 scripts/compare_report.py report.md sim/tt.json   # your own script
+```
+
 A committed record a klt flow did not run — an OpenROAD/ORFS result collect,
 a vendor tool report, a lab measurement sheet — is citable through
 `external_records` (issue #6939): the listed path's `envelope` check records
