@@ -146,6 +146,8 @@ from ..signoff_coverage_disclosure import drc_citation_lines, format_undisclosed
 from ..signoff_coverage_disclosure import format_coverage as _format_coverage
 from ..signoff_details import _pex_citation_lines
 from ..signoff_evidence_pin import INPUT_VERIFIED_NOTE_GLOSSES
+from ..signoff_fleet_reduction import drc_coverage_row_has_gap
+from ..signoff_foundry_cell import disclosed_rules_text
 from ..signoff_generator_batch import (
     GeneratorApprovalError,
     GeneratorExecution,
@@ -561,12 +563,9 @@ def _print_regeneration(regeneration: Any) -> None:
 
 def _print_foundry_cell_exceptions(citation: dict) -> None:
     for exception in citation.get("foundry_cell_exceptions") or []:
-        rules = ", ".join(
-            f"{rule}={count}" for rule, count in exception["rules"].items()
-        )
         print_report_line(
             f"        foundry-cell exception: {exception['cell']} "
-            f"({exception['cell_hash']}): {rules}"
+            f"({exception['cell_hash']}): {disclosed_rules_text(exception)}"
         )
 
 
@@ -804,7 +803,7 @@ def _print_fleet_report_text(result: dict, palette: Palette) -> None:
         # block to a fleet-wide listing. The JSON always carries every
         # `drc_coverage` row, gaps or not.
         for row in block.get("drc_coverage") or []:
-            if not row["layers_in_stream_without_rules"] and not row["rules_skipped"]:
+            if not drc_coverage_row_has_gap(row):
                 continue
             row_partition = f" [{row['partition']}]" if row["partition"] else ""
             print_report_line(
