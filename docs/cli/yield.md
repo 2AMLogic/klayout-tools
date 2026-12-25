@@ -276,7 +276,7 @@ denominator, to an observed loss ceiling.
 | `criteria[].statistic` | string | What is compared: `"observed"` (the fraction `numerator / denominator`), `"lower_bound"` or `"upper_bound"` (an endpoint of the two-sided exact binomial interval on that count pair). |
 | `criteria[].comparator` | string | `"<"`, `"<="`, `">"` or `">="` — strict or inclusive, spelled as the operator itself. |
 | `criteria[].threshold` | number | The literal target, a fraction in `[0, 1]`. |
-| `seed` | integer \| string | Optional; the simulation seed, carried through to the report. |
+| `seed` | integer \| string | Optional; the simulation seed, carried through to the report. An integer may range from `-2^63` to `2^64 - 1` — the signed and unsigned 64-bit ranges combined (issue #11110) — and is echoed as that exact integer; pass a larger value as a string. |
 | `stop` | object | Optional; the trial sequence's stopping/cap outcome: `outcome` (a non-empty string — by convention `"completed"`, `"stopped"` when a stopping rule fired, or `"capped"`) and an optional `cap` on the number of trials. Carried through, never graded. |
 | `negative_control` | object | Optional; a second count population with its own `unit`, `numerator` and `denominator` (the same validity rule) and an optional `description`. It is reported as a **distinct population with its own denominator** and its own interval, never merged into the criteria. A `{"not_applicable": true, "reason": "..."}` disposition (issue #4523) is accepted here too. |
 
@@ -1638,7 +1638,7 @@ were graded — the report of `examples/yield/count-criteria.json` above:
 | Field | Type | Description |
 | --- | --- | --- |
 | `name` | string | Echoed from the input. |
-| `seed` | integer \| string \| null | The supplied simulation seed, carried through verbatim; `null` when none was supplied. |
+| `seed` | integer \| string \| null | The supplied simulation seed, carried through verbatim — an integer in the range `-2^63` to `2^64 - 1` is echoed as that exact integer; `null` when none was supplied. |
 | `stop` | object \| null | The supplied stopping/cap outcome: `outcome` and, when supplied, `cap`. `null` when none was supplied. Never graded. |
 | `criteria` | array\<object\> | One entry per declared criterion, in input order — see below. |
 | `negative_control` | object \| null | `null` unless one was supplied. A count population carries `unit`, `numerator`, `denominator`, `description` and `estimate` (`{method, estimate, confidence, confidence_interval, n}` with the control's **own denominator** as `n`) — a distinct population, never merged into the criteria. A `not_applicable` disposition carries `verdict: "not_applicable"` and `reason`. |

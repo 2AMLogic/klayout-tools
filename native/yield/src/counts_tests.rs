@@ -401,3 +401,56 @@ fn a_precision_shortfall_warns_without_failing_the_criterion() {
         .iter()
         .any(|w| w.contains("criterion 'delivery': N = 40 resolves the fraction")));
 }
+
+/// One passing operating point whose only variable is its `seed`, spelled
+/// as given so the caller controls the JSON token the parser sees.
+fn json_point(seed: &str) -> String {
+    format!(
+        r#"{{"measurements":[],"operating_points":[{{"name":"tt","seed":{seed},
+            "criteria":[{{"name":"loss","unit":"transaction","numerator":2,
+                         "denominator":100,"statistic":"observed",
+                         "comparator":"<=","threshold":0.02}}]}}]}}"#
+    )
+}
+
+/// Issue #11110: a hash-derived seed is often an unsigned 64-bit value, so
+/// an integer above `i64::MAX` must parse and be echoed as the very same
+/// JSON integer -- not a string, not a rounded float. The seed checks above
+/// build `Seed` values directly and never exercise the parser.
+#[test]
+fn seeds_across_the_signed_and_unsigned_64_bit_ranges_round_trip_exactly() {
+    for seed in [
+        "18446744073709551615",
+        "17486152220014074650",
+        "9223372036854775808",
+        "9223372036854775807",
+        "20261219",
+        "0",
+        "-1",
+        "-9223372036854775808",
+    ] {
+        let response = crate::run_json(&json_point(seed))
+            .unwrap_or_else(|err| panic!("{seed} was not accepted: {err}"));
+        let parsed: serde_json::Value = serde_json::from_str(&response).unwrap();
+        assert_eq!(parsed["operating_points"][0]["status"], "pass");
+        assert!(
+            response.contains(&format!(r#""seed":{seed},"#)),
+            "{seed} was not echoed as that integer: {response}"
+        );
+    }
+}
+
+/// Above `u64::MAX` an integer seed is still rejected (arbitrary precision
+/// is out of scope, #11110); the documented route is to pass it as a string.
+#[test]
+fn a_seed_above_the_unsigned_64_bit_range_is_passed_as_a_string() {
+    let err = crate::run_json(&json_point("18446744073709551616")).unwrap_err();
+    assert!(err.contains("untagged enum Seed"), "{err}");
+
+    let as_text = crate::run_json(&json_point(r#""18446744073709551616""#)).unwrap();
+    let parsed: serde_json::Value = serde_json::from_str(&as_text).unwrap();
+    assert_eq!(
+        parsed["operating_points"][0]["seed"],
+        "18446744073709551616"
+    );
+}
