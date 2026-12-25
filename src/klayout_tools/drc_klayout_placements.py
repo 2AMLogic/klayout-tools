@@ -126,6 +126,42 @@ def _variant_classes(
     return classes or None
 
 
+def _split_name(layout: Any, name: str) -> tuple[str, str | None] | None:
+    """A marker's ``cell`` as ``(cell name, variant or None)``, or ``None``
+    when it does not read as exactly one of the two in this layout."""
+    base, colon, variant = name.rpartition(":")
+    based = bool(colon) and layout.has_cell(base)
+    if layout.has_cell(name):
+        return None if based else (name, None)
+    return (base, variant) if based else None
+
+
+def _matched_placements(
+    match: tuple[str, str | None] | None,
+    top_cell: Any,
+    placed: dict[int, dict[_Class, tuple[int, Any]]],
+    variants: dict[str, set[str]],
+    grid_split: bool,
+) -> list[tuple[int, Any]]:
+    """The ``(count, first transform)`` entries of ``placed`` that a
+    :func:`_split_name` result covers, empty when they are not determined.
+    ``variants`` holds every variant the report names, by cell name, and
+    ``grid_split`` says whether any of them is a grid variant."""
+    if match is None:
+        return []
+    base, variant = match
+    index = top_cell.layout().cell(base).cell_index()
+    if index == top_cell.cell_index() or index not in placed:
+        return []
+    by_class = placed[index]
+    if variant is None:
+        return list(by_class.values())
+    if grid_split and variant != "1":
+        return []
+    classes = _variant_classes(variant, variants[base], set(by_class))
+    return [by_class[c] for c in classes or ()]
+
+
 def _place_child_cell_violations(
     violations: list[dict[str, Any]], top_cell: Any
 ) -> None:
@@ -143,36 +179,17 @@ def _place_child_cell_violations(
     layout = top_cell.layout()
     placed = _placements_by_cell(top_cell)
 
-    def split_name(name: str) -> tuple[str, str | None] | None:
-        base, colon, variant = name.rpartition(":")
-        based = bool(colon) and layout.has_cell(base)
-        if layout.has_cell(name):
-            return None if based else (name, None)
-        return (base, variant) if based else None
-
-    names = {v["cell"]: split_name(v["cell"]) for v in children}
+    names = {v["cell"]: _split_name(layout, v["cell"]) for v in children}
     variants: dict[str, set[str]] = {}
     for match in names.values():
         if match is not None and match[1] is not None:
             variants.setdefault(match[0], set()).add(match[1])
     grid_split = any("(" in v for found in variants.values() for v in found)
 
-    def placements(match: tuple[str, str | None] | None) -> list[tuple[int, Any]]:
-        if match is None:
-            return []
-        base, variant = match
-        index = layout.cell(base).cell_index()
-        if index == top_cell.cell_index() or index not in placed:
-            return []
-        by_class = placed[index]
-        if variant is None:
-            return list(by_class.values())
-        if grid_split and variant != "1":
-            return []
-        classes = _variant_classes(variant, variants[base], set(by_class))
-        return [by_class[c] for c in classes or ()]
-
-    found = {name: placements(match) for name, match in names.items()}
+    found = {
+        name: _matched_placements(match, top_cell, placed, variants, grid_split)
+        for name, match in names.items()
+    }
     for violation in children:
         matched = found[violation["cell"]]
         box = violation["bbox"]
