@@ -1134,6 +1134,16 @@ a compared circuit, say) still yields `mismatch`, and a run with a
   including the ones it renames), plus every device card the plain reader
   keeps (`M`/`Q`/`D`/`C`/`R`/`L`..., keyed by the model name the plain
   reader gives the class). `null` when the reference cannot be re-read.
+  For `sg13cmos5l.lvs` only, an `M` card is keyed by the device class the
+  pinned reader gives it, not by the model as written (issue #11169). This
+  covers `sg13_lv_nmos`, `sg13_hv_nmos`, `sg13_lv_pmos` and `sg13_hv_pmos`,
+  whose RF classes are `rfnmos`, `rfnmoshv`, `rfpmos` and `rfpmoshv`, all
+  matched case-insensitively: an `rfmode` of 0.5 or more gives the RF class;
+  a lower `rfmode` gives the base class, even on a card written with an `rf*`
+  name; without `rfmode`, an `rf*` name stays RF and a base name stays base.
+  Cards that land in one class this way also fold together, whether `rfmode`
+  was written or implied by the name. `sg13g2.lvs` keeps one class per model
+  plus an `rfmode` parameter, so its census is keyed by the model as written.
   For the IHP `sg13g2.lvs` and `sg13cmos5l.lvs`, duplicate parallel cards are
   folded the way the runset folds its reference (issue #9753). When
   simplification is enabled or `deck_vars.combine_devices` is `true`,

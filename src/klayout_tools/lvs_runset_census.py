@@ -9,7 +9,11 @@ from typing import TYPE_CHECKING, Any
 
 from ._c_stdout import read_netlist
 from .coverage import build_check_coverage
-from .lvs_runset_sg13g2_cards import folds_in_parallel, is_esd_clamp
+from .lvs_runset_sg13g2_cards import (
+    folds_in_parallel,
+    is_esd_clamp,
+    names_rf_mos_by_class,
+)
 from .lvs_runset_sg13g2_cards import sg13g2_model_name as _device_class_key
 
 if TYPE_CHECKING:
@@ -71,11 +75,13 @@ def _deck_combines_reference_devices(
 
 
 def _card_signatures(
-    reference_path: str,
+    reference_path: str, *, rfmode_in_class: bool = False
 ) -> dict[tuple[str, str], _CardSignature | None]:
     """Map each ``(circuit, device name)`` to the card's element letter
     and its sorted, lower-cased ``key=value`` tokens. Store ``None``
-    where two cards would read under one name.
+    where two cards would read under one name. With ``rfmode_in_class``
+    (:func:`.lvs_runset_sg13g2_cards.names_rf_mos_by_class`) an ``M`` card's
+    ``rfmode`` is left out: the reader has put it in the device class.
 
     The reader drops what a card carries beyond its class's parameters (a
     valueless ``C``/``R``/``L`` card keeps no ``w``/``l``/``m``, a generic RF
@@ -109,6 +115,8 @@ def _card_signatures(
         elif head[0].isalpha() and head[0] != "x":
             key = (scope, words[0][1:].upper())
             tokens = tuple(sorted(w.lower() for w in words[1:] if "=" in w))
+            if rfmode_in_class and head[0] == "m":
+                tokens = tuple(t for t in tokens if not t.startswith("rfmode="))
             cards[key] = None if key in cards else (head[0].upper(), tokens)
     return cards
 
@@ -223,7 +231,9 @@ def _reference_source_census(
     - every device card the plain reader keeps (``M``/``Q``/``D``/``C``/
       ``R``/``L``...), keyed by its device-class name -- for modelled cards
       that is the model string, as written, a CDL ``$[model]`` wrapper
-      folded into the model (:func:`_device_class_key`).
+      folded into the model (:func:`_device_class_key`). The exception is an
+      ``sg13cmos5l.lvs`` MOS card, keyed by the class the deck gives it
+      (:func:`.lvs_runset_sg13g2_cards.rf_mos_class`, issue #11169).
 
     ``None`` when the reference cannot be re-read: a report without this
     evidence cannot prove the delegate kept every reference device, and the
@@ -241,7 +251,10 @@ def _reference_source_census(
     except Exception:
         return None
     fold = _deck_combines_reference_devices(deck_file, deck_vars)
-    cards = _card_signatures(reference_path) if fold else None
+    cards = None
+    if fold:
+        rfmode_in_class = names_rf_mos_by_class(deck_file)
+        cards = _card_signatures(reference_path, rfmode_in_class=rfmode_in_class)
     device_list = _deck_device_list(deck_file)
     class_key = _device_class_key if is_sg13g2_runset(deck_file) else str.upper
     counts: dict[str, int] = {}
