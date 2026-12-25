@@ -4038,6 +4038,18 @@ case the rule above already fixes.
 | `power.unconnected_pin` | An instance's power/ground pin resolved to **no net at all** — it never landed on routed conductor. Reported separately because the defect differs in kind: not "wired to the wrong rail" but "wired to nothing". |
 | `power.merged_domains` | Issue #8996, and only when `options.power_connectivity.domains` is declared: a declared power domain resolves to a net that instances *outside* it also reach, or that another entry naming the same net also claims an instance of — the declared domains are not distinct, the signature of a short between two supply domains, or of a declaration that splits one domain in two. Each group is internally consistent in that case, so without this rule a short between the domains would pass as two clean ones. One finding per such entry, carrying its `domain_index`, the shared net as `expected_net`, and in `nets[]` the one group of instances on that net. |
 
+**Nets that share a name (issue #11196).** These rules tell nets apart by
+net, not by label text. Inline extraction can leave several disjoint nets of
+one circuit under one name, such as unjoined rails each labelled `VDD`. In
+`findings[].nets[].net` they are spelled `VDD`, `VDD$1`, `VDD$2`, ..., as the
+written SPICE spells them, so an inline run and a `layout.netlist` run of the
+same layout report the same groups. Names differing only in case count as one
+name here (`vdd`, then `VDD$1`). The suffix is counted per circuit: each
+circuit's own `VDD` still groups with the others'. An `expected_nets` entry or
+a literal domain `net` of `VDD` is satisfied by the unsuffixed net only. Which
+piece keeps the bare name follows net order, not size or position, so read the
+`instances` of every group to find the stray one.
+
 **Ground pins and substrate continuity (issue #2971).** For a ground-class
 pin (`VSS`, `VGND`, `GND`, `VNB` — matched by pin name),
 `power.inconsistent_pin_net`, `power.unexpected_pin_net` and
