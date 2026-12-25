@@ -13,6 +13,8 @@ imports ``test_extract`` the same way).
 from __future__ import annotations
 
 import json
+import math
+from dataclasses import replace
 
 import klayout.db as kdb
 import pytest
@@ -376,13 +378,14 @@ def test_grouping_call_is_not_counted_as_an_injection_solve(monkeypatch):
     calls = []
 
     def spy(node_ids, edges, **kwargs):
-        calls.append(dict(kwargs.get("injections") or {}))
+        calls.append(kwargs)
         return real(node_ids, edges, **kwargs)
 
     monkeypatch.setattr(erg, "solve_ir_drop", spy)
     matrix = terminal_resistance_matrix(_star_arms())
-    assert calls[0] == {}  # the pad-less, injection-less grouping call
-    assert len([c for c in calls if c]) == matrix.solves == 2
+    # The one iterative call is the pad-less grouping; injections are factored.
+    assert calls == [{}]
+    assert matrix.solves == 2
 
 
 def test_zero_resistance_path_is_exactly_zero():
@@ -392,8 +395,11 @@ def test_zero_resistance_path_is_exactly_zero():
     assert effective_resistance(graph, "A", "B", ties=[("A", "B")]) == 0.0
 
 
-def test_not_converged_component_is_singular_system_with_finite_json():
-    matrix = terminal_resistance_matrix(_f1(7), max_iterations=1)
+def test_unsolvable_component_is_singular_system_with_finite_json():
+    f1 = _f1(7)
+    # Joined only through infinite resistances: no finite operating point.
+    edges = tuple(GraphEdge(e.a, e.b, math.inf, e.kind) for e in f1.edges)
+    matrix = terminal_resistance_matrix(replace(f1, edges=edges))
     assert matrix.status == "unsupported"
     assert matrix.pair_resistance_ohm == ()
     assert [d.code for d in matrix.diagnostics] == ["singular_system"]

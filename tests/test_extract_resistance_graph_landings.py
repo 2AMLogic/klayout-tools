@@ -8,7 +8,15 @@ import klayout.db as kdb
 import pytest
 
 from klayout_tools import extract
-from klayout_tools.extract_resistance_graph import terminal_resistance_matrix
+from klayout_tools import extract_resistance_graph as erg
+from klayout_tools.extract_graph_mesh import PieceIndex
+from klayout_tools.extract_resistance_graph import (
+    LandingInput,
+    PortInput,
+    RoleInput,
+    build_resistance_graph,
+    terminal_resistance_matrix,
+)
 from test_extract_resistance_graph_admission import (
     _isolated_source_islands,
     _net,
@@ -201,3 +209,126 @@ def test_stacked_contacts_follow_physical_metal_between_islands(tmp_path, bridge
         (diagnostic,) = source["diagnostics"]
         assert diagnostic["detail"]["adjusted_terminals"] == 3
         assert source["network"]["fallback_reason"] == "graph_too_large"
+
+
+# -- Which pieces a port or landing looks at (issue #11174) -------------------
+
+
+class _EveryPiece(PieceIndex):
+    """The lookup with nothing narrowed: the reference the index must match."""
+
+    def __init__(self, boxes):
+        self._count = len(boxes)
+
+    def touching(self, box):
+        return list(range(self._count))
+
+
+def _via_lattice(n, ports=()):
+    """Two plates joined by ``n x n`` landings on a 2 um pitch."""
+    plate = (kdb.Polygon(kdb.Box(0, 0, n * 2000, n * 2000)),)
+    landings = [
+        LandingInput(
+            "M1",
+            "M2",
+            kdb.Box(i * 2000 + 500, j * 2000 + 500, i * 2000 + 700, j * 2000 + 700),
+            0.04,
+            1.0,
+        )
+        for i in range(n)
+        for j in range(n)
+    ]
+    return build_resistance_graph(
+        [RoleInput("M1", 0.1, plate), RoleInput("M2", 0.1, plate)],
+        list(ports),
+        landings,
+        0.001,
+        max_cells=10**5,
+        max_nodes=10**5,
+        max_edges=10**6,
+    )
+
+
+@pytest.mark.parametrize("n", [3, 9])
+def test_a_landing_examines_only_the_pieces_around_it(n, monkeypatch):
+    calls = []
+    real = erg.contact_factor
+
+    def spy(piece, patch):
+        calls.append(patch)
+        return real(piece, patch)
+
+    monkeypatch.setattr(erg, "contact_factor", spy)
+    graph = _via_lattice(n)
+    assert graph.status == "ok"
+    pieces = sum(node.kind == "piece" for node in graph.nodes)
+    attaches = 2 * n * n  # each landing attaches on both its roles
+    # A patch that is one piece touches that piece and its eight neighbours,
+    # whatever the size of the plate around them.
+    assert len(calls) <= 9 * attaches
+    assert pieces == 2 * (2 * n + 1) ** 2  # which examining every piece costs
+
+
+def test_indexed_lookup_builds_the_same_graph_as_examining_every_piece(monkeypatch):
+    ports = [
+        PortInput("edge", (("M1", kdb.Box(0, 300, 0, 3100)),)),
+        PortInput("area", (("M2", kdb.Box(100, 100, 2600, 900)),)),
+        PortInput(
+            "both",
+            (
+                ("M1", kdb.Box(3000, 6000, 3400, 6000)),
+                ("M1", kdb.Box(3200, 5800, 3900, 6000)),
+            ),
+        ),
+    ]
+    indexed = _via_lattice(3, ports)
+    monkeypatch.setattr(erg, "PieceIndex", _EveryPiece)
+    assert indexed.as_dict() == _via_lattice(3, ports).as_dict()
+
+
+def _port_edges(graph):
+    """``{piece left/bottom/right/top: resistance}`` of the one port."""
+    boxes = {node.id: node.bbox for node in graph.nodes}
+    return {boxes[e.a]: e.resistance_ohm for e in graph.edges if e.b.startswith("port")}
+
+
+def _edge_port_on_strip(edge):
+    """A 2 um strip cut at its middle, with one zero-width port ``edge``."""
+    strip = (kdb.Polygon(kdb.Box(0, 0, 2000, 500)),)
+    return build_resistance_graph(
+        [RoleInput("M1", 10.0, strip, extra_cut_x=(1000,))],
+        [PortInput("P", (("M1", edge),))],
+        [],
+        0.001,
+    )
+
+
+def test_pieces_that_only_touch_a_patch_are_still_found():
+    """An edge port abuts its pieces without overlapping any of them."""
+    middle = _edge_port_on_strip(kdb.Box(1000, 0, 1000, 500))
+    assert _port_edges(middle) == {
+        (0, 0, 1000, 500): 10.0,
+        (1000, 0, 2000, 500): 10.0,
+    }
+    # Partly off the metal: the part that lies along a side is the contact.
+    end = _edge_port_on_strip(kdb.Box(2000, 250, 2000, 900))
+    assert _port_edges(end) == {(1000, 250, 2000, 500): 20.0}
+    corner = _edge_port_on_strip(kdb.Box(2000, 500, 2000, 900))
+    assert [d.code for d in corner.diagnostics] == ["unattached_port"]
+
+
+def test_attachment_order_follows_node_id_strings():
+    """Twelve pieces under one patch: ``M1:10`` sorts before ``M1:2``."""
+    strip = (kdb.Polygon(kdb.Box(0, 0, 1200, 500)),)
+    box = kdb.Box(0, 0, 1200, 500)
+    graph = build_resistance_graph(
+        [
+            RoleInput("M1", 10.0, strip, extra_cut_x=tuple(range(100, 1200, 100))),
+            RoleInput("M2", 10.0, strip),
+        ],
+        [PortInput("P", (("M2", box),))],
+        [LandingInput("M1", "M2", box, 0.04, 0.0)],
+        0.001,
+    )
+    (joined,) = graph.shared_landing_pieces
+    assert joined == (*sorted(f"M1:{k}" for k in range(12)), "M2:0")

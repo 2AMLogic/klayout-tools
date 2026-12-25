@@ -582,8 +582,9 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
   model: a polygon's cell count grows with the product of its x and y cut
   lines (and each cell is a node), a mesh of `n` pieces has about `2 n`
   in-plane edges, and the terminal matrix is `T x T` from `sum(T_c - 1)`
-  injection solves per net over its terminal-bearing components (64 solves for
-  a 65-terminal rail, 1 for a two-terminal net). A net whose raw ports exceed
+  injections per net over its terminal-bearing components (64 for a
+  65-terminal rail, 1 for a two-terminal net), all answered from one
+  factorisation of the net's graph. A net whose raw ports exceed
   the terminal cap is first re-counted with the one-sided MOS contacts and
   device faces owned by each card terminal counted once, so a contacted parallel-finger
   net that reduces to its cards is admitted under the cap with a matrix sized
