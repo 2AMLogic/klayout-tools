@@ -45,13 +45,15 @@ Invariants that live only in code, and must be preserved:
 - ``--resume`` skips stage 1 only for a fully corroborated stage record
   (see ``equiv_stage.load_committed_stage1``); a discarded record emits a
   ``resume_stage_record_discarded`` warning. An envelope is never partial.
+- An instance of a declared blackbox ends the run ``"inconclusive"`` before
+  any proof is built (``equiv_opaque.opaque_check``, #10887): no engine can
+  reason through one, and the side preparation would silently drop it.
 
 Layout (#8630): the Yosys runner and SAT-output parsing live in
-``equiv_yosys``; side resolution -- with the top-level ``pdk`` selector
-applied first (``equiv_pdk``, #10194) -- the report envelope and the
-``--check``/``--rerun`` helpers live in ``equiv_report``. Both are acyclic
-leaves whose names are re-exported here, keeping this module's import surface
-(including the helpers tests and ``evidence_canonicalize`` look up) intact.
+``equiv_yosys``; side resolution (after the top-level ``pdk`` selector,
+``equiv_pdk`` #10194), the report envelope and the ``--check``/``--rerun``
+helpers in ``equiv_report``. Both are acyclic leaves whose names are
+re-exported here, keeping this module's import surface intact.
 """
 
 from __future__ import annotations
@@ -68,7 +70,7 @@ from ._provenance import yosys_version
 from ._yosys_error_messages import yosys_error_message
 from .equiv_aux import _equiv_aux_hash  # noqa: F401 -- re-exported: test hook
 from .equiv_errors import EquivError
-from .equiv_opaque import opaque_cell_diagnostic
+from .equiv_opaque import opaque_cell_diagnostic, opaque_check
 from .equiv_pdk import _PdkLiberty, _resolve_request_sides
 from .equiv_replay import (  # noqa: F401 -- sim-backend constants stay public here
     CANONICAL_SIM_BACKEND,
@@ -114,7 +116,7 @@ SUPPORTED_ENGINES = ("yosys", "yosys-sequential")
 #: proof, tight enough that an accidentally-hard SAT instance doesn't hang
 #: a CI job indefinitely. Applied independently to *each* stage of the
 #: ``"yosys-sequential"`` engine's run (see that engine's own docstring) --
-#: a worst-case run may take up to 3x this budget (#8185 adds a stage).
+#: a worst-case run may take up to 3x this budget, 4x with the opaque check.
 DEFAULT_TIMEOUT_S = 60.0
 
 #: Default ``equiv_induct -seq``/stage-2 ``sat -seq`` depth for the
@@ -354,7 +356,8 @@ def _run_combinational(
     request_doc: dict[str, Any],
     request_dir: str,
 ) -> dict[str, Any]:
-    """The ``engine == "yosys"`` (combinational, Phase 0/1) run: write the
+    """The ``engine == "yosys"`` (combinational, Phase 0/1) run: stop at an
+    instance of a declared blackbox (:func:`opaque_check`), else write the
     ``miter -equiv`` / ``sat -prove-asserts`` script, run Yosys once, classify
     the result, replay a counterexample, and build the report.
 
@@ -369,27 +372,30 @@ def _run_combinational(
     log_path = os.path.join(output_dir, "equiv.log")
 
     int_timeout = max(1, round(effective_timeout_s))
-    _write_script(
-        script_path=script_path,
-        gold=gold,
-        gate=gate,
-        port_map=port_map or {},
-        netlist_path=netlist_path,
-        sat_timeout_s=int_timeout,
-    )
+    stop = opaque_check(gold, gate, output_dir, effective_timeout_s, yosys_binary)
+    elapsed_s = stop.elapsed_s
+    run: _YosysRunResult | None = None
+    if not stop.diagnostics:
+        _write_script(
+            script_path=script_path,
+            gold=gold,
+            gate=gate,
+            port_map=port_map or {},
+            netlist_path=netlist_path,
+            sat_timeout_s=int_timeout,
+        )
+        run = _run_yosys_subprocess(script_path, effective_timeout_s, yosys_binary)
+        _write_yosys_log(log_path, run)
+        elapsed_s = round(elapsed_s + run.elapsed_s, 3)
 
-    run = _run_yosys_subprocess(script_path, effective_timeout_s, yosys_binary)
-    _write_yosys_log(log_path, run)
-
-    # Issue #2423: re-derive `engine_version` from the *same* binary that was
-    # actually invoked above, so a `request.yosys_binary`/`$KLT_YOSYS_BINARY`
-    # override never reports the bare-PATH `yosys`'s version (or `None`) instead.
+    # Issue #2423: `engine_version` comes from the *same* binary the run invoked,
+    # never from the bare-PATH `yosys` that a `yosys_binary` override hides.
     engine_version = yosys_version(yosys_binary)
 
-    status = "inconclusive"
-    counterexample = None
-    diagnostics: list[dict[str, str]] = []
-    if run.timed_out:
+    status, counterexample, diagnostics = "inconclusive", None, list(stop.diagnostics)
+    if run is None:
+        script_path, netlist_path, log_path = stop.script_path, "", stop.log_path
+    elif run.timed_out:
         diagnostics = [
             {
                 "severity": "error",
@@ -426,15 +432,13 @@ def _run_combinational(
                 request_dir=request_dir,
             )
             if replay_evidence_is_untrustworthy(counterexample):
-                # Either the replay through the flattened netlists did not
-                # reproduce a diverging output (`counterexample_not_reproduced`,
-                # appended above) -- an unsound `$equiv`/miter artifact, not a
-                # demonstrated functional difference -- or (`sim_backend: "both"`)
-                # the two replay backends disagreed. Either way "inconclusive" is
-                # the honest verdict, as in the sequential engine's stage 2
-                # (equiv_sequential). Never when `confirmed_by_simulation` is
-                # `None` because no simulator was available (e.g. no `iverilog` on
-                # $PATH): no evidence either way, so the solver's verdict stands.
+                # Either the replay did not reproduce a diverging output
+                # (`counterexample_not_reproduced`, appended above) -- an unsound
+                # `$equiv`/miter artifact, not a functional difference -- or the
+                # `sim_backend: "both"` backends disagreed: "inconclusive" is the
+                # honest verdict, as in the sequential engine's stage 2. Never when
+                # `confirmed_by_simulation` is `None` (no simulator available): no
+                # evidence either way, so the solver's verdict stands.
                 status = "inconclusive"
 
     return _build_report(
@@ -448,7 +452,7 @@ def _run_combinational(
         gate=gate,
         port_map=port_map,
         timeout_s=effective_timeout_s,
-        elapsed_s=run.elapsed_s,
+        elapsed_s=elapsed_s,
         counterexample=counterexample,
         diagnostics=diagnostics,
         script_path=script_path,

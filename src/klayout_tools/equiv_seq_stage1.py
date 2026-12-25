@@ -157,6 +157,11 @@ class _SequentialReportContext:
     stage's outcome; it supplies the additive ``transition_check`` block
     (``None`` when the stage did not run) and the three
     ``artifacts.transition_*`` paths.
+
+    ``output_dir`` is the request's ``.klt/equiv/`` every artifact above
+    sits under; the pre-proof opaque-instance check
+    (:func:`klayout_tools.equiv_opaque.opaque_stop_report`) writes its own
+    there.
     """
 
     engine: str
@@ -173,6 +178,7 @@ class _SequentialReportContext:
     netlist_path: str
     resume: dict[str, Any] | None
     pdk_liberty: _PdkLiberty | None
+    output_dir: str
 
     def build(
         self,

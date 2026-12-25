@@ -195,6 +195,49 @@ def _engine_liberty_path(path: str) -> str:
     return resolved
 
 
+def _side_read_lines(side: dict[str, Any]) -> list[str]:
+    """The ``.ys`` lines that read one side's inputs, in order: ``liberty``,
+    ``sources``, ``liberty_fallback``, both blackbox lists, then ``chparam``.
+    Liberty inputs (``liberty``, ``liberty_fallback``, ``blackbox_liberty``)
+    reach the engine through :func:`_engine_liberty_path`, i.e. with symbolic
+    links resolved where representable (issue #10195). Verilog inputs
+    (``sources``, ``blackbox_verilog``) keep the path as given: resolving one
+    would move its `` `include `` lookup away from the link's own directory."""
+    lines: list[str] = []
+    if side.get("liberty"):
+        # No `-lib`: turns each cell's liberty `function` string into
+        # real logic (a plain module `flatten` can inline), not an
+        # opaque blackbox -- see `_resolve_side`'s `liberty` docs.
+        # `-ignore_miss_func` skips any cell lacking a `function` spec
+        # (e.g. a pure sequential cell) rather than erroring the whole
+        # liberty read; such a cell surfaces instead as a missing-submodule
+        # `hierarchy` error if the netlist actually instantiates it.
+        liberty = _engine_liberty_path(side["liberty"])
+        lines.append(f"read_liberty -ignore_miss_func {liberty}")
+    for path in side["sources"]:
+        lines.append(
+            read_verilog_line(path, side.get("defines") or {}, side.get("parameters"))
+        )
+    # Issue #9652: modules the sources leave undefined, loaded after them and
+    # before `hierarchy` -- the position `klt synthesize`'s own script uses, so
+    # its `--verify-equivalence` gate elaborates the design it just synthesized.
+    # A library cell the RTL names resolves from the liberty as real logic
+    # (`liberty`'s own reading, so both sides expand it identically);
+    # `-ignore_redef` keeps a stub the RTL itself defines, which a plain read
+    # would reject as a re-definition. A macro stays an opaque `-lib` module.
+    if side.get("liberty_fallback"):
+        fallback = _engine_liberty_path(side["liberty_fallback"])
+        lines.append(f"read_liberty -ignore_miss_func -ignore_redef {fallback}")
+    lines += [f"read_verilog -lib {path}" for path in side.get("blackbox_verilog", ())]
+    lines += [
+        f"read_liberty -lib {_engine_liberty_path(path)}"
+        for path in side.get("blackbox_liberty", ())
+    ]
+    # Issue #3466: optional top-level parameter overrides.
+    lines += chparam_lines(side.get("parameters") or {}, side["top"])
+    return lines
+
+
 def _side_prep_lines(
     label: str,
     side: dict[str, Any],
@@ -202,11 +245,12 @@ def _side_prep_lines(
     *,
     extra_opt: bool = False,
 ) -> list[str]:
-    """Build the ``.ys`` script lines that read, elaborate, flatten, and
-    stash one side (``"gold"``/``"gate"``) of an equivalence request --
-    shared between the combinational engine's own miter/sat script
-    (:func:`_write_script`) and the ``"yosys-sequential"`` engine's
-    ``equiv_make``-based scripts (:func:`_write_sequential_stage1_script`/
+    """Build the ``.ys`` script lines that read (:func:`_side_read_lines`),
+    elaborate, flatten, and stash one side (``"gold"``/``"gate"``) of an
+    equivalence request -- shared between the combinational engine's own
+    miter/sat script (:func:`_write_script`) and the ``"yosys-sequential"``
+    engine's ``equiv_make``-based scripts
+    (:func:`_write_sequential_stage1_script` /
     :func:`_write_sequential_stage2_script`).
 
     ``extra_opt`` (issue #1353): runs a real ``opt -noff`` pass (the full
@@ -240,45 +284,8 @@ def _side_prep_lines(
     normalization -- ``opt_dff`` can merge/retime/remove registers, which
     would undercut the register-name correspondence ``equiv_make``'s
     name-based matching (and so this whole engine) depends on.
-
-    Liberty inputs (``liberty``, ``liberty_fallback``, ``blackbox_liberty``)
-    reach the engine through :func:`_engine_liberty_path`, i.e. with symbolic
-    links resolved where representable (issue #10195). Verilog inputs (``sources``,
-    ``blackbox_verilog``) keep the path as given: resolving one would move
-    its `` `include `` lookup away from the link's own directory.
     """
-    lines: list[str] = []
-    if side.get("liberty"):
-        # No `-lib`: turns each cell's liberty `function` string into
-        # real logic (a plain module `flatten` can inline), not an
-        # opaque blackbox -- see `_resolve_side`'s `liberty` docs.
-        # `-ignore_miss_func` skips any cell lacking a `function` spec
-        # (e.g. a pure sequential cell) rather than erroring the whole
-        # liberty read; such a cell surfaces instead as a missing-submodule
-        # `hierarchy` error if the netlist actually instantiates it.
-        liberty = _engine_liberty_path(side["liberty"])
-        lines.append(f"read_liberty -ignore_miss_func {liberty}")
-    for path in side["sources"]:
-        lines.append(
-            read_verilog_line(path, side.get("defines") or {}, side.get("parameters"))
-        )
-    # Issue #9652: modules the sources leave undefined, loaded after them and
-    # before `hierarchy` -- the position `klt synthesize`'s own script uses, so
-    # its `--verify-equivalence` gate elaborates the design it just synthesized.
-    # A library cell the RTL names resolves from the liberty as real logic
-    # (`liberty`'s own reading, so both sides expand it identically);
-    # `-ignore_redef` keeps a stub the RTL itself defines, which a plain read
-    # would reject as a re-definition. A macro stays an opaque `-lib` module.
-    if side.get("liberty_fallback"):
-        fallback = _engine_liberty_path(side["liberty_fallback"])
-        lines.append(f"read_liberty -ignore_miss_func -ignore_redef {fallback}")
-    lines += [f"read_verilog -lib {path}" for path in side.get("blackbox_verilog", ())]
-    lines += [
-        f"read_liberty -lib {_engine_liberty_path(path)}"
-        for path in side.get("blackbox_liberty", ())
-    ]
-    # Issue #3466: optional top-level parameter overrides.
-    lines += chparam_lines(side.get("parameters") or {}, side["top"])
+    lines = _side_read_lines(side)
     hierarchy = f"hierarchy -check -top {side['top']}"
     if extra_opt:
         # Module-qualified overrides defer elaboration. Materialize the design
