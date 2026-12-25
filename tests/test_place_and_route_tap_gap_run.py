@@ -1,0 +1,208 @@
+"""The tap-cell gap pre-flight through the orchestrator (issue #10883).
+
+The pure-function half lives in ``test_place_and_route_tap_gap.py``, whose
+LEF fixtures these tests stage into a stubbed gf180mcu install: the warning
+must be on stderr before the first stage runs and in ``warnings[]`` of a
+completed run, and it must stay non-fatal.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from helpers.subprocess_fakes import patch_openroad_run
+from klayout_tools import place_and_route
+from klayout_tools.cli import main
+from test_place_and_route import (
+    _script_lines,
+    _setup_gf180mcu_7t_success_env,
+    _setup_gf180mcu_success_env,
+    _stub_merge_def_to_gds,
+    _stub_openroad_success,
+    _write,
+)
+from test_place_and_route_tap_gap import (
+    _AT_THE_GAP,
+    _HEADLINE,
+    _NINE_TRACK,
+    _OVER_WIDE,
+    _PHYSICAL,
+    _SEVEN_TRACK,
+    _TAP,
+    _TECH,
+    _lef_text,
+)
+
+pytestmark = pytest.mark.usefixtures("real_build_identity_git")
+
+_NONCONVERGENCE = (
+    "[WARNING DPL-0701] NegotiationLegalizer did not fully converge. "
+    "Violations remain: 2\n"
+)
+
+
+def _setup(tmp_path, monkeypatch, cell_library=_NINE_TRACK, **request_overrides) -> str:
+    """A gf180mcu stub environment whose install carries the width ladder in
+    its cell LEF and ``UNITS`` in its tech LEF."""
+    setup = (
+        _setup_gf180mcu_7t_success_env
+        if cell_library == _SEVEN_TRACK
+        else _setup_gf180mcu_success_env
+    )
+    request_path = setup(tmp_path, monkeypatch, **request_overrides)
+    lib_dir = tmp_path / "install" / "gf180mcuC" / "libs.ref" / cell_library
+    _write(
+        lib_dir / "lef" / f"{cell_library}.lef",
+        _lef_text(
+            cell_library,
+            {**_AT_THE_GAP, **_OVER_WIDE},
+            {**_TAP[cell_library], **_PHYSICAL},
+        ),
+    )
+    _write(lib_dir / "techlef" / f"{cell_library}__nom.tlef", _TECH.format(2000))
+    return request_path
+
+
+def _stub_success(monkeypatch) -> None:
+    _stub_openroad_success(monkeypatch)
+    _stub_merge_def_to_gds(monkeypatch)
+
+
+def _stub_failing(monkeypatch, stage) -> None:
+    """The success stub, with ``stage``'s output ending in the legalizer's
+    nonconvergence verdict."""
+    _stub_success(monkeypatch)
+    succeeding = place_and_route.subprocess.run
+
+    def run(cmd, **kwargs):
+        result = succeeding(cmd, **kwargs)
+        if cmd[-1].endswith(f"_{stage}.tcl"):
+            result.stdout += "\n" + _NONCONVERGENCE
+        return result
+
+    patch_openroad_run(monkeypatch, run)
+
+
+def _tap_gap_warnings(report) -> list[str]:
+    """The response's tap-gap entries alone; the stubbed environment always
+    carries the measured power audit's own ``warnings[]`` strings."""
+    return [w for w in report["warnings"] if w.startswith(_HEADLINE)]
+
+
+@pytest.mark.parametrize(
+    ("cell_library", "preset"),
+    [(_NINE_TRACK, "gf180mcu_9t_6M"), (_SEVEN_TRACK, "gf180mcu_7t_6M")],
+)
+def test_run_warns_on_stderr_before_the_stages_and_echoes_in_the_report(
+    tmp_path, monkeypatch, capsys, cell_library, preset
+):
+    """Acceptance criterion: the string is on stderr before the first stage
+    and in ``warnings[]`` of a completed run, and nothing else changes."""
+    request_path = _setup(tmp_path, monkeypatch, cell_library, power={"preset": preset})
+    _stub_success(monkeypatch)
+
+    report = place_and_route.run_place_and_route(request_path)
+
+    assert report["status"] == "ok"
+    assert report["stage_reached"] == "route"
+    assert report["power"]["tapcell_distance_um"] == 15
+    (warning,) = _tap_gap_warnings(report)
+    assert (
+        f"tapcell master {cell_library}__filltie in every row every 29.12 um" in warning
+    )
+    assert f"klt place-and-route: warning: {warning}" in capsys.readouterr().err
+    floorplan = tmp_path / ".klt" / "place-and-route" / "pnr_gcd_floorplan.tcl"
+    assert (
+        f"tapcell -distance 15 -tapcell_master {cell_library}__filltie "
+        f"-endcap_master {cell_library}__endcap"
+    ) in _script_lines(floorplan)
+
+
+def test_run_with_the_dont_use_workaround_is_silent(tmp_path, monkeypatch, capsys):
+    """The workaround from the report: the same request with the masters in
+    ``library.dont_use`` no longer warns."""
+    request_path = _setup(
+        tmp_path,
+        monkeypatch,
+        power={"preset": "gf180mcu_9t_6M"},
+        library={"dont_use": [f"{_NINE_TRACK}__{name}" for name in _OVER_WIDE]},
+    )
+    _stub_success(monkeypatch)
+
+    report = place_and_route.run_place_and_route(request_path)
+
+    assert report["status"] == "ok"
+    assert _tap_gap_warnings(report) == []
+    assert _HEADLINE not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "power",
+    [{"preset": "gf180mcu_9t_6M", "tapcell": {"distance_um": 20}}, None],
+    ids=["wider-pitch", "no-power"],
+)
+def test_run_is_silent_without_a_risk(tmp_path, monkeypatch, capsys, power):
+    """A pitch wide enough to clear every master, and a request with no tap
+    insertion, both leave ``warnings`` as they were."""
+    request_path = _setup(tmp_path, monkeypatch, **({"power": power} if power else {}))
+    _stub_success(monkeypatch)
+
+    report = place_and_route.run_place_and_route(request_path)
+
+    assert report["status"] == "ok"
+    assert _tap_gap_warnings(report) == []
+    assert _HEADLINE not in capsys.readouterr().err
+
+
+def test_cli_json_mirrors_the_warning_once(tmp_path, monkeypatch, capsys):
+    """The pre-flight line and the report mirror are the same string, so
+    stderr carries it exactly once and stdout stays one JSON document."""
+    request_path = _setup(tmp_path, monkeypatch, power={"preset": "gf180mcu_9t_6M"})
+    _stub_success(monkeypatch)
+
+    exit_code = main(["place-and-route", request_path, "--format", "json"])
+
+    captured = capsys.readouterr()
+    assert exit_code == 0
+    (warning,) = _tap_gap_warnings(json.loads(captured.out))
+    assert captured.err.count(_HEADLINE) == 1
+    assert f"klt place-and-route: warning: {warning}" in captured.err
+
+
+def test_warning_reaches_stderr_before_a_failing_place_stage(
+    tmp_path, monkeypatch, capsys
+):
+    """Acceptance criterion: the ``place`` stage fails with ``DPL-0701`` and
+    assembles no report; the diagnosis is on stderr regardless."""
+    (tmp_path / ".git").mkdir()
+    request_path = _setup(tmp_path, monkeypatch, power={"preset": "gf180mcu_9t_6M"})
+    _stub_failing(monkeypatch, "place")
+
+    exit_code = main(["place-and-route", request_path])
+
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert "DPL-0701" in captured.err
+    assert f"klt place-and-route: warning: {_HEADLINE}" in captured.err
+    for name in _OVER_WIDE:
+        assert f"{_NINE_TRACK}__{name}" in captured.err
+
+
+def test_cli_json_place_abort_keeps_stderr_a_single_envelope(
+    tmp_path, monkeypatch, capsys
+):
+    """Under ``--format json`` a failed run defers and drops its warning in
+    favour of the error envelope (issue #6935); this pins that contract."""
+    (tmp_path / ".git").mkdir()
+    request_path = _setup(tmp_path, monkeypatch, power={"preset": "gf180mcu_9t_6M"})
+    _stub_failing(monkeypatch, "place")
+
+    exit_code = main(["place-and-route", request_path, "--format", "json"])
+
+    captured = capsys.readouterr()
+    assert exit_code == 1
+    assert captured.out == ""
+    assert "DPL-0701" in json.loads(captured.err)["error"]["message"]
+    assert _HEADLINE not in captured.err
