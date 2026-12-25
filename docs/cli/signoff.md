@@ -5444,6 +5444,23 @@ klt signoff --manifest manifest.json --check reports/block.signoff.json \
   #6452). A record that cites a PDK-runset LVS report therefore verifies
   across hosts only under `--reproducible` — see "Reproducible records:
   `--reproducible`" below.
+- **`--check` does not verify that cited evidence files are unchanged**
+  (issue #11151). It compares report fields, so editing a cited envelope
+  (even appending a newline) can still read `match` when no compared field
+  moves. A citation's `content_hash` normally pins the input the envelope
+  graded, not the envelope's own bytes. The exception is
+  `content_hash_basis: "evidence_file"` (a pinned, file-backed
+  `functional-verification` citation whose envelope has no
+  `provenance.input`): there the pin hashes the cited file's own bytes, so an
+  edit makes it stale. To gate on the bytes, commit a checksum list of the
+  cited files and run it beside `--check`:
+
+  ```bash
+  # When you commit or re-commit the report: list every cited file.
+  sha256sum reports/block.drc.json reports/block.lvs.json > evidence.sha256
+  # In CI, beside --check: exits non-zero if a listed file changed or is gone.
+  sha256sum -c evidence.sha256
+  ```
 - **A report predating the `build` block verifies normally.** An excluded
   path is skipped whether or not either side carries it, so a report
   committed before issue #2176 still verifies on its graded content instead
