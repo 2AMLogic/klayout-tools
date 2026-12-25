@@ -2,15 +2,17 @@
 
 ``post_route_sta.py`` is under the per-file size ratchet (issue #2766), so
 the ``klt sta`` known-request-key list (issue #5065), the SPEF net-name
-mismatch hint, the SPEF missing-nets sample parser, and the marker-block
+mismatch hint, the SPEF net-correlation Tcl and its missing-nets parser, the
+opt-in complete annotation lists (issue #11187), and the marker-block
 extractor every ``klt sta`` stdout parser shares (issue #6767) live here,
 alongside the connectivity test shared by both SPEF correlation loops.
 """
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
+from ._paths import tcl_net_list
 from .post_route_sta_errors import PostRouteStaError
 
 #: Top-level keys ``run_sta`` accepts: the fields it reads (``schema`` is
@@ -28,6 +30,7 @@ KNOWN_REQUEST_FIELDS = (
     "spef",
     "sdf",
     "sdf_time_unit",
+    "spef_annotation_full_lists",
     "geometry_source",
     "macros",
     "sdc_check",
@@ -67,9 +70,18 @@ SPEF_NO_PIN_ATTACH_HINT = (
     f"if this SPEF came from `klt extract`, re-run it with {SPEF_CONNECTIONS_FLAG})"
 )
 
-#: Delimits the (capped) sample of design-side net names that failed to
-#: correlate against the SPEF's own declared name set -- see
-#: ``_spef_net_check_lines`` and :func:`parse_spef_missing_nets`.
+#: Delimits the aggregate SPEF-side and design-side correlation counts.
+SPEF_NET_CHECK_BEGIN = "===KLT_STA_SPEF_NET_CHECK_BEGIN==="
+SPEF_NET_CHECK_END = "===KLT_STA_SPEF_NET_CHECK_END==="
+
+#: Upper bound on ``design_nets_missing_sample``. Unless the request asks for
+#: the full lists, the generated Tcl also stops collecting here, so a design
+#: with thousands of misnamed nets doesn't balloon the OpenSTA stdout.
+SPEF_MISSING_NETS_SAMPLE_LIMIT = 20
+
+#: Delimits the design-side net names that failed to correlate against the
+#: SPEF's own declared name set (capped unless the request asks for the full
+#: lists) -- see :func:`spef_net_check_lines`.
 SPEF_MISSING_NETS_BEGIN = "===KLT_STA_SPEF_MISSING_NETS_BEGIN==="
 SPEF_MISSING_NETS_END = "===KLT_STA_SPEF_MISSING_NETS_END==="
 
@@ -106,19 +118,144 @@ def extract_block(text: str, begin: str, end: str) -> str | None:
     return text[start_idx:stop_idx]
 
 
+def spef_net_check_lines(
+    net_names: list[str], *, full_lists: bool = False
+) -> list[str]:
+    """Correlate SPEF names with the linked design before reading parasitics.
+
+    ``net_names`` uses the unescaped design spelling returned by
+    ``post_route_sta._spef_net_names`` and OpenSTA's ``get_full_name`` (issue
+    #1422). The SPEF side counts every listed name found in the design. The
+    design side skips empty or driver-only internal nets and collects missing
+    names: the first :data:`SPEF_MISSING_NETS_SAMPLE_LIMIT`, or all of them
+    with ``full_lists`` (issue #11187)."""
+    if full_lists:
+        limit_lines: list[str] = []
+        missing_branch = "    } else {"
+    else:
+        limit_lines = [f"set klt_design_missing_limit {SPEF_MISSING_NETS_SAMPLE_LIMIT}"]
+        missing_branch = (
+            "    } elseif {[llength $klt_design_missing] < $klt_design_missing_limit} {"
+        )
+    return [
+        f"set klt_spef_nets [list {tcl_net_list(net_names)}]",
+        "set klt_spef_annotated 0",
+        "foreach klt_spef_net $klt_spef_nets {",
+        "    set klt_spef_have($klt_spef_net) 1",
+        "    if {[llength [get_nets -quiet $klt_spef_net]] > 0} {",
+        "        incr klt_spef_annotated",
+        "    }",
+        "}",
+        "set klt_design_total 0",
+        "set klt_design_annotated 0",
+        "set klt_design_missing {}",
+        *limit_lines,
+        "foreach klt_design_net [get_nets -quiet *] {",
+        *SPEF_SKIP_DRIVER_ONLY,
+        "    incr klt_design_total",
+        "    if {[info exists klt_spef_have([get_full_name $klt_design_net])]} {",
+        "        incr klt_design_annotated",
+        missing_branch,
+        "        lappend klt_design_missing [get_full_name $klt_design_net]",
+        "    }",
+        "}",
+        f'puts "{SPEF_NET_CHECK_BEGIN}"',
+        'puts "$klt_spef_annotated [llength $klt_spef_nets]"',
+        'puts "$klt_design_annotated $klt_design_total"',
+        f'puts "{SPEF_NET_CHECK_END}"',
+        f'puts "{SPEF_MISSING_NETS_BEGIN}"',
+        "foreach klt_missing_net $klt_design_missing {",
+        "    puts $klt_missing_net",
+        "}",
+        f'puts "{SPEF_MISSING_NETS_END}"',
+    ]
+
+
+def _missing_net_names(stdout: str) -> list[str] | None:
+    """Every name in the missing-nets block (one per line, already the design's
+    real ``get_full_name`` spelling), or ``None`` when the block is absent."""
+    block = extract_block(stdout, SPEF_MISSING_NETS_BEGIN, SPEF_MISSING_NETS_END)
+    if block is None:
+        return None
+    return [line.strip() for line in block.splitlines() if line.strip()]
+
+
 def parse_spef_missing_nets(stdout: str) -> list[str]:
     """A capped sample of design-side net names that failed to correlate
     against the SPEF's own declared name set, parsed from
-    ``_spef_net_check_lines``'s own
+    :func:`spef_net_check_lines`'s own
     ``===KLT_STA_SPEF_MISSING_NETS_BEGIN===``/``===END===``-delimited stdout
-    block (one net name per line, already the design's real spelling --
-    ``get_full_name``'s own output). Returns ``[]`` when the markers aren't
-    found (defensive; should not happen for a successful run) or the block
-    is empty (nothing missing)."""
-    block = extract_block(stdout, SPEF_MISSING_NETS_BEGIN, SPEF_MISSING_NETS_END)
-    if block is None:
-        return []
-    return [line.strip() for line in block.splitlines() if line.strip()]
+    block. Returns ``[]`` when the markers aren't found (defensive; should not
+    happen for a successful run) or the block is empty (nothing missing)."""
+    return (_missing_net_names(stdout) or [])[:SPEF_MISSING_NETS_SAMPLE_LIMIT]
+
+
+def pin_key(pin: str) -> str:
+    """Spelling-insensitive pin key: ``report_parasitic_annotation`` may print
+    escaped bus brackets (``a\\[0\\]/Z``) where ``get_full_name`` does not."""
+    return pin.replace("\\", "")
+
+
+def timed_pins(
+    unannotated_pins: list[str] | None, floating: list[str] | None
+) -> list[str] | None:
+    """The unannotated drivers that are *not* floating, in engine order.
+    ``None`` when the pin listing is unavailable."""
+    if unannotated_pins is None:
+        return None
+    skip = {pin_key(p) for p in floating or []}
+    return [p for p in unannotated_pins if pin_key(p) not in skip]
+
+
+def validate_full_lists(request: dict[str, Any], *, has_spef: bool) -> bool:
+    """The optional top-level ``request.spef_annotation_full_lists`` boolean
+    (issue #11187), ``False`` when omitted or ``null``. ``true`` needs a
+    ``spef``: without one there is no ``spef_annotation`` block to extend."""
+    value = request.get("spef_annotation_full_lists")
+    if value is None:
+        return False
+    if not isinstance(value, bool):
+        raise PostRouteStaError("request.spef_annotation_full_lists must be a boolean")
+    if value and not has_spef:
+        raise PostRouteStaError("request.spef_annotation_full_lists requires spef")
+    return value
+
+
+def full_annotation_lists(
+    stdout: str,
+    *,
+    design_missing_count: int | None,
+    unannotated_count: int | None,
+    unannotated_pins: list[str] | None,
+    floating: list[str] | None,
+) -> dict[str, Any]:
+    """The ``spef_annotation.full_lists`` block (issue #11187): every missing
+    design net and every gating unannotated driver, uncapped.
+
+    A list is ``complete`` only when its length agrees with the count the
+    engine reported for it, so a short or unavailable listing never reads as
+    "nothing missing"; ``names`` is ``None`` when there is nothing trustworthy
+    to show. ``floating_excluded`` is ``False`` when ``floating`` (the floating
+    split) is unknown, in which case the driver names may include floating
+    ones."""
+    missing = _missing_net_names(stdout) if design_missing_count is not None else None
+    drivers = timed_pins(unannotated_pins, floating)
+    drivers_complete = (
+        unannotated_pins is not None and len(unannotated_pins) == unannotated_count
+    )
+    if not drivers_complete and not drivers:
+        drivers = None
+    return {
+        "design_nets_missing": {
+            "names": missing,
+            "complete": missing is not None and len(missing) == design_missing_count,
+        },
+        "unannotated_drivers": {
+            "names": drivers,
+            "complete": drivers_complete,
+            "floating_excluded": floating is not None,
+        },
+    }
 
 
 def validate_name_list(
