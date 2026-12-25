@@ -46,6 +46,7 @@ from . import signoff_layout_stream as layout_stream
 from . import signoff_malformed_coverage as disclosure
 from . import signoff_nothing_checked as vacuous
 from . import signoff_reference_drift as reference_drift
+from ._engine_proc import run_with_group_stop
 from ._jsonnum import is_finite_number, is_int
 from ._provenance import INPUT_ROLE_LAYOUT, layout_geometry_digest, sha256_file
 from .build_identity import build_version, version_report
@@ -4891,7 +4892,7 @@ def _resolve_evidence(
     if spec["kind"] == "command":
         command_label = shlex.join(spec["command"])
         try:
-            completed = subprocess.run(
+            completed = run_with_group_stop(  # issue #11165
                 spec["command"],
                 cwd=spec.get("cwd"),
                 capture_output=True,
@@ -4904,7 +4905,6 @@ def _resolve_evidence(
             return None, _REASON_COMMAND_FAILED
 
         exit_status = completed.returncode
-
         try:
             envelope = json.loads(
                 completed.stdout,

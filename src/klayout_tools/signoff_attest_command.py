@@ -33,6 +33,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from . import signoff_attest_ledger as ledger
+from ._engine_proc import run_with_group_stop
 from .signoff_attest_env import command_env
 from .signoff_base import _COMMAND_EVIDENCE_TIMEOUT_S
 
@@ -313,7 +314,7 @@ def _launch(
     cwd = os.path.join(root, spec["cwd"]) if spec["cwd"] != "." else root
     started = time.monotonic()
     try:
-        completed = subprocess.run(
+        completed = run_with_group_stop(  # issue #11165
             spec["argv"],
             cwd=cwd,
             stdin=subprocess.DEVNULL,

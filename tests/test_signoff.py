@@ -7330,7 +7330,6 @@ def test_command_evidence_runs_and_grades_met(monkeypatch):
         return fake_completed(returncode=0, stdout=json.dumps(DRC_CLEAN_ENVELOPE))
 
     monkeypatch.setattr(signoff_module.subprocess, "run", fake_run)
-
     result = build_tier_report(
         _manifest(
             evidence={
@@ -7368,6 +7367,7 @@ def test_command_evidence_runs_and_grades_met(monkeypatch):
             "capture_output": True,
             "text": True,
             "timeout": signoff_module._COMMAND_EVIDENCE_TIMEOUT_S,
+            "start_new_session": True,  # issue #11165
         }
     ]
 
