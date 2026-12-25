@@ -4,10 +4,12 @@
 A report committed as evidence must not move with the PDK's mount point, so a
 path under the resolved PDK root is written as ``$PDK_ROOT/<relative>`` --
 ``klt place-and-route``'s ``portable_paths`` (#3820), ``klt lvs``'s
-``provenance.pin_order_sources[].path`` (#5812) and the ``deck`` /
+``provenance.pin_order_sources[].path`` (#5812), the ``deck`` /
 ``deck_file`` leaves of ``klt drc --engine klayout`` and ``klt lvs --engine
-klayout-runset`` (#8493). A path outside the root, a relative path and an
-already-tokenised value are returned unchanged.
+klayout-runset`` (#8493), and the whole of a ``klt pdk find
+--portable-paths`` report (#11261, :func:`portable_pdk_report`). A path
+outside the root, a relative path and an already-tokenised value are
+returned unchanged.
 
 The ``--check``/``--rerun`` consumers expand the token again on the verifying
 host (:func:`klayout_tools._report_verify.resolve_committed_path`), against the
@@ -25,6 +27,8 @@ from __future__ import annotations
 import os
 from collections.abc import Callable, Iterable
 from typing import Any
+
+from ._home_path import home_relative
 
 PDK_ROOT_TOKEN = "$PDK_ROOT"
 _PDK_ROOT_BRACED_TOKEN = "${PDK_ROOT}"
@@ -45,6 +49,28 @@ def path_under_root(path: str, root: str) -> str | None:
     return os.path.relpath(resolved, base).replace(os.sep, "/")
 
 
+def pdk_root_relative(path: str, root: str) -> str | None:
+    """``path`` relative to ``root`` as the two are spelled -- POSIX, ``"."``
+    for the root itself -- or, when that spelling is not inside, the
+    symlink-resolved one :func:`path_under_root` measures; ``None`` when
+    neither is.
+
+    The given spelling comes first because it is the one a report echoes and
+    the shorter of the two on a version-manager store: ``<root>/sky130A`` is
+    a symlink into ``<root>/ciel/sky130/versions/<rev>/sky130A``, so an asset
+    under it reads ``sky130A/libs.tech/ngspice`` rather than the long target
+    spelling (issue #11261). Both expand to the same directory, and so does
+    a path symlinked to a target outside the root, which keeps its in-root
+    spelling here where :func:`path_under_root` disowns it."""
+    given = os.path.normpath(path)
+    base = os.path.normpath(root)
+    if given == base:
+        return "."
+    if given.startswith(base.rstrip(os.sep) + os.sep):
+        return os.path.relpath(given, base).replace(os.sep, "/")
+    return path_under_root(path, root)
+
+
 def is_pdk_root_token(value: Any) -> bool:
     """Whether ``value`` is ``$PDK_ROOT`` itself or a path under it."""
     return isinstance(value, str) and (
@@ -61,6 +87,100 @@ def tokenise_pdk_path(path: str | None, pdk_root: str | None) -> str | None:
     if relative is None:
         return path
     return PDK_ROOT_TOKEN if relative == "." else f"{PDK_ROOT_TOKEN}/{relative}"
+
+
+#: The top-level key a ``klt pdk find --portable-paths`` report carries, and
+#: the only value it takes -- the same marker ``klt drc`` and ``klt lvs``
+#: give their rewritten reports.
+PORTABLE_PATHS_KEY = "portable_paths"
+
+
+def _home_or_none(value: Any) -> Any:
+    """A path no ``$PDK_ROOT`` places as ``~/...`` under ``$HOME``, else
+    ``None``: the spelling :func:`klayout_tools.pdk.ambiguity_warning` gives
+    a competing install's root (#8975), and the one
+    :func:`klayout_tools.env_provenance.absolute_paths_in` does not flag. A
+    value that is not an absolute path is returned unchanged."""
+    if not isinstance(value, str) or not os.path.isabs(value):
+        return value
+    shown = home_relative(value)
+    return shown if shown != value else None
+
+
+def _tokenised(value: Any, root: Any) -> Any:
+    """A path leaf as ``$PDK_ROOT/<relative>`` under ``root``, else whatever
+    :func:`_home_or_none` makes of it. A value that is not an absolute path
+    -- ``None`` for an asset the install does not ship, an already-tokenised
+    value -- is returned unchanged."""
+    if not isinstance(value, str) or not os.path.isabs(value):
+        return value
+    relative = pdk_root_relative(value, root) if root else None
+    if relative is not None:
+        return PDK_ROOT_TOKEN if relative == "." else f"{PDK_ROOT_TOKEN}/{relative}"
+    return _home_or_none(value)
+
+
+def _portable_resolved_via(label: Any) -> Any:
+    """A ``resolved_via`` label whose search root is an absolute path: that
+    root as ``~/...`` under ``$HOME``, else the resolution step alone
+    (``search root``). A label naming no absolute path (``--pdk-root flag``,
+    ``PDK_ROOT environment variable``, ``search root: ~/.ciel``) is returned
+    as is."""
+    if not isinstance(label, str):
+        return label
+    step, separator, location = label.partition(": ")
+    if not separator or not os.path.isabs(location):
+        return label
+    shown = _home_or_none(location)
+    return step if shown is None else f"{step}: {shown}"
+
+
+def portable_pdk_report(report: dict[str, Any]) -> dict[str, Any]:
+    """``find_pdk``'s ``report`` with every host path made committable
+    (issue #11261), for ``klt pdk find --portable-paths``.
+
+    The root is ``$PDK_ROOT`` and every path under it -- each shipped
+    ``assets`` entry, each ``broken_symlinks[].path`` -- is
+    ``$PDK_ROOT/<relative>`` in the spelling the report gives
+    (:func:`pdk_root_relative`), so :func:`expand_pdk_root_token` against the
+    reported root returns the default report's value byte for byte. An
+    ``ambiguous_roots[].root`` is another install's root, which ``$PDK_ROOT``
+    does not place: it is ``~/...`` under ``$HOME``, else ``None``, and so is
+    any other path outside the root. A ``resolved_via`` label naming an
+    absolute search root -- top level or in an ``ambiguous_roots`` entry --
+    is rewritten the same way (:func:`_portable_resolved_via`), keeping its
+    step. Every other field is carried unchanged; the result carries
+    ``portable_paths: true`` and passes
+    :func:`klayout_tools.env_provenance.find_absolute_path_fields` empty.
+    ``report`` is not mutated.
+
+    By field, not by value: ``install.via`` and ``install.synced`` are the
+    store marker's own free text, not paths klt resolved, and are left
+    alone. A path-bearing field ``find_pdk`` adds later belongs here.
+    """
+    root = report.get("root")
+    return {
+        **report,
+        "root": _tokenised(root, root),
+        "assets": {
+            key: _tokenised(value, root)
+            for key, value in (report.get("assets") or {}).items()
+        },
+        "broken_symlinks": [
+            {**entry, "path": _tokenised(entry.get("path"), root)}
+            for entry in report.get("broken_symlinks") or []
+        ],
+        "ambiguous_roots": [
+            {
+                **entry,
+                "root": _home_or_none(entry.get("root")),
+                "resolved_via": _portable_resolved_via(entry.get("resolved_via")),
+            }
+            for entry in report.get("ambiguous_roots") or []
+        ],
+        "resolved_via": _portable_resolved_via(report.get("resolved_via")),
+        PORTABLE_PATHS_KEY: True,
+    }
 
 
 def deck_token_root(pdk_info: dict[str, Any] | None, deck_file: str) -> str | None:
