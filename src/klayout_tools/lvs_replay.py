@@ -17,6 +17,7 @@ from ._provenance import INPUT_ROLE_LAYOUT
 from ._report_verify import get_path, resolve_committed_path, strip_path_patterns
 from .lvs_anonymous_handles import _ANONYMOUS_HANDLE, canonicalize_device_handles
 from .lvs_base import LvsError
+from .lvs_composite_report import conversion_replay
 from .lvs_portable import explicit_pdk_root, portable_lvs_replay
 from .pdk import PdkNotFoundError, find_pdk
 from .pdk_root_token import expand_pdk_root_token, is_pdk_root_token
@@ -117,6 +118,8 @@ def _reference_conversion_replay(committed: dict[str, Any]) -> dict[str, Any]:
     echoed = committed.get("reference_conversion")
     if not isinstance(echoed, dict):
         return {}
+    if "gate_level_verilog" in echoed:  # Issue #11156: composite reference.
+        return conversion_replay(echoed)
     device_bulk = echoed.get("device_bulk")
     spec: dict[str, Any]
     if echoed.get("form") == "gate-level-verilog":
@@ -172,9 +175,10 @@ def rerun_with_conversion_paths(
     run's (issue #9514). The reconstructed request is private to this rerun."""
     ref = request["reference"]
     root = ref.get("pdk_root")
-    files = ref.get("pin_order_files", [])
-    paths = [root, *files]
-    if ref.get("form") != "gate-level-verilog" or not any(
+    inputs = {k: ref.get(k, []) for k in ("pin_order_files", "gate_level_verilog")}
+    paths = [root, *(path for files in inputs.values() for path in files)]
+    verilog = ref.get("form") == "gate-level-verilog" or inputs["gate_level_verilog"]
+    if not verilog or not any(
         isinstance(path, dict) or is_pdk_root_token(path) for path in paths
     ):
         return run(request)
@@ -192,13 +196,12 @@ def rerun_with_conversion_paths(
         ref["pdk_root"] = _resolve_conversion_path(
             root, "pdk_root", report_path, pdk_root
         )
-    if files:
-        ref["pin_order_files"] = [
-            _resolve_conversion_path(
-                path, f"pin_order_files[{i}]", report_path, pdk_root
-            )
-            for i, path in enumerate(files)
-        ]
+    for key, files in inputs.items():
+        if files:
+            ref[key] = [
+                _resolve_conversion_path(path, f"{key}[{i}]", report_path, pdk_root)
+                for i, path in enumerate(files)
+            ]
     fresh = run(request)
     if pdk_root is not None and variant is None:
         # Keep the original request echo. The selected library variant is

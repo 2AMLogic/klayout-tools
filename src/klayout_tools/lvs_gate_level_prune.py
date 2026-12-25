@@ -307,6 +307,8 @@ def _prune_power_only_circuits(
     *,
     layout_keep_name: str | None = None,
     reference_keep_name: str | None = None,
+    evidence_netlist: Any | None = None,
+    only: frozenset[str] | None = None,
 ) -> dict[str, Any] | None:
     """Issue #1622 (layout side) / #2244 (reference side): remove every
     circuit whose entire declared pin list is power/ground -- a filler/
@@ -366,9 +368,13 @@ def _prune_power_only_circuits(
     pin-order data) rather than a hardcoded, per-PDK power-pin name table or
     a cell-name glob.
 
-    **Scoped to ``reference.form: "gate-level-verilog"`` only** -- the caller
-    invokes this for that form alone, and that restriction is load-bearing,
-    not caution. ``library_pin_orders`` (the resolved standard-cell
+    **Scoped to gate-level Verilog only** -- the caller invokes this for
+    ``reference.form: "gate-level-verilog"`` and for a composite reference
+    (issue #11156), where ``evidence_netlist`` (the converted Verilog alone)
+    supplies the power-pin universe and ``only`` limits pruning, on both
+    sides, to those upper-cased library cells: an analog block is never
+    removed. That restriction is load-bearing, not caution.
+    ``library_pin_orders`` (the resolved standard-cell
     library's full ``.subckt`` pin orders) exists only for that form, and
     the power-pin derivation it feeds is sound only because a
     ``gate-level-verilog`` reference is a *conversion of the same design*
@@ -417,7 +423,10 @@ def _prune_power_only_circuits(
     power-pin universe, e.g. a ``reference_netlist`` with no library-cell
     circuits at all), in which case there is nothing to disclose.
     """
-    power_pin_names = _gate_level_power_pin_names(reference_netlist, library_pin_orders)
+    power_pin_names = _gate_level_power_pin_names(
+        reference_netlist if evidence_netlist is None else evidence_netlist,
+        library_pin_orders,
+    )
     if not power_pin_names:
         return None
     # Resolved through the netlist's own `circuit_by_name` (whatever
@@ -443,6 +452,7 @@ def _prune_power_only_circuits(
             circuit.name
             for circuit in layout_netlist.each_circuit()
             if circuit != layout_keep_circuit
+            and (only is None or circuit.name.upper() in only)
             and _is_power_only_circuit(circuit, power_pin_names)
         }
     )
@@ -461,6 +471,10 @@ def _prune_power_only_circuits(
         power_pin_names,
         keep_circuit=reference_keep_circuit,
     )
+    if only is not None:
+        removed_reference_names = [
+            name for name in removed_reference_names if name.upper() in only
+        ]
     if not removed_layout_names and not removed_reference_names:
         return None
     _purge_named_circuits(layout_netlist, removed_layout_names)

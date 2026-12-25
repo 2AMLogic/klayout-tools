@@ -9,6 +9,7 @@ from typing import Any, NamedTuple
 from . import lvs as _lvs
 from .extract_progress import stage
 from .lvs_progress import REFERENCE_CONVERSION
+from .lvs_substrate import layout_substrate_bulk
 from .verilog_module_names import reference_module_names_from_text
 
 
@@ -37,18 +38,23 @@ class _GateLevelPreparation(NamedTuple):
     sources: list[dict[str, Any]]
     port_aliases: dict[str, dict[str, str]]
     case_folds: list[dict[str, str]]
-    converted_text: str
-    source_sha256: str
+    #: ``None`` for a composite reference, whose netlist is SPICE (and so is
+    #: ``source_sha256``).
+    converted_text: str | None
+    source_sha256: str | None
     module_names: dict[str, dict[str, str]]
+    #: The Verilog half of a composite reference (issue #11156).
+    composite: Any = None
 
 
 def _prepare_reference_stage(
     reference_spec: dict[str, Any], request_dir: str, opts: Any
 ) -> _GateLevelPreparation | None:
     """Issue #7822: validate and convert a ``gate-level-verilog`` reference
-    up front, before layout extraction.
+    (or the Verilog half of a composite one, issue #11156) up front, before
+    layout extraction.
 
-    Returns ``None`` for every other reference form (their reads stay in
+    Returns ``None`` for every other reference (their reads stay in
     :func:`_read_reference_stage`, unchanged). For the gate-level form this
     resolves the pin-order sources, converts the Verilog to plain-element
     SPICE and collects the conversion's metadata (port aliases, case folds)
@@ -59,10 +65,15 @@ def _prepare_reference_stage(
     The work is the ``reference_conversion`` stage of the run's narration
     (issue #10074): on a large block the conversion alone runs for minutes.
     """
-    if reference_spec.get("form", "plain-element") != "gate-level-verilog":
+    from .lvs_composite_reference import is_composite, prepare_composite_reference
+
+    prepare = _prepare_gate_level_reference
+    if is_composite(reference_spec):
+        prepare = prepare_composite_reference
+    elif reference_spec.get("form", "plain-element") != "gate-level-verilog":
         return None
     with stage(REFERENCE_CONVERSION):
-        return _prepare_gate_level_reference(reference_spec, request_dir, opts)
+        return prepare(reference_spec, request_dir, opts)
 
 
 def _prepare_gate_level_reference(
@@ -144,3 +155,103 @@ def _read_reference_text(path: str, *, prepared: str | None = None) -> str:
     if prepared is not None:
         return prepared
     return _decode_reference_text(_read_reference_bytes(path))
+
+
+def _apply_gate_level_steps(
+    port_aliases: dict[str, dict[str, str]],
+    pin_orders: dict[str, list[str]] | None,
+    composite: Any,
+    layout_netlist: Any,
+    reference_netlist: Any,
+    layout_spec: dict[str, Any],
+    reference_spec: dict[str, Any],
+    request_dir: str,
+    opts: Any,
+    layout_abstracted_cells: list[dict[str, Any]] | None,
+    port_alias_warnings: list[dict[str, Any]],
+    pruning_warnings: list[dict[str, Any]],
+    flatten_warnings: list[dict[str, Any]],
+) -> tuple[Any, dict[str, Any]]:
+    """The pre-compare steps a signal-only Verilog reference needs, returning
+    ``(supply_universe, power_connectivity)``.
+
+    Run for a ``gate-level-verilog`` reference and for a composite one (issue
+    #11156), where ``composite`` limits them to the Verilog side: the power-pin
+    universe comes from the converted Verilog alone (the SPICE top's supply
+    pins would otherwise read as signals), and only library cells the SPICE
+    side does not use are graded or pruned.
+    """
+    from .lvs_composite_reference import digital_view, eligible_cells, inline_modules
+
+    evidence, graded, scope = reference_netlist, layout_netlist, {}
+    if composite is not None:
+        eligible = eligible_cells(composite, reference_netlist)
+        evidence, graded = composite.netlist, digital_view(layout_netlist, eligible)
+        scope = {"evidence_netlist": evidence, "only": eligible}
+    # Issue #2021: joins every `assign`-aliased reference port's net onto
+    # its canonical target's net -- run first, before anything else below
+    # reads `reference_netlist`'s topology (the power connectivity report,
+    # the power-only prune, and the comparer itself all need the
+    # corrected shape).
+    port_alias_warnings.extend(
+        _lvs._apply_gate_level_port_aliases(port_aliases, reference_netlist)
+    )
+    # Issue #2136: derived here, before the power-only prune below, for
+    # the same reason `_power_pin_connections` must run before it -- the
+    # prune removes exactly the filler/tap instances whose power pins are
+    # part of the evidence that the layout's rails are supply nets. Not
+    # gated on `options.power_connectivity`: this is a disclosure about
+    # what the *compare* did or did not verify, which a caller who turned
+    # the separate power-connectivity check off needs at least as much.
+    supply_universe = _lvs._supply_pin_universe(layout_netlist, evidence, pin_orders)
+    # Issue #1952: the power/ground half of the compare, run *before*
+    # the power-only prune below -- see `_power_pin_connections`'s
+    # docstring for why that order is load-bearing (the prune removes
+    # exactly the filler/tap instances whose power connectivity is the
+    # only thing about them any check could verify).
+    power_connectivity = _lvs._stub_gate_level_power_connectivity(
+        opts.power_connectivity_enabled,
+        graded,
+        evidence,
+        pin_orders,
+        expected_nets=opts.power_connectivity_expected_nets,
+        domains=opts.power_connectivity_domains,
+        layout_abstraction=opts.layout_abstraction,
+        layout_netlist_path=(
+            _lvs.resolve_relative(layout_spec["netlist"], request_dir)
+            if "netlist" in layout_spec
+            else None
+        ),
+        layout_abstracted_cells=layout_abstracted_cells,
+        # Issue #8325: called only when `expected_nets` names a
+        # substrate-layer LEF pin -- a flat extraction of the same GDS.
+        substrate_bulk=lambda: layout_substrate_bulk(layout_spec, request_dir, opts),
+    )
+    # Issue #1622 (layout side) / #2244 (reference side, symmetric): a
+    # `klt place-and-route` `verilog_path` reference never instantiates a
+    # power-only cell (filler/tap) at all -- but a DEF-derived reference
+    # Verilog (any other `write_verilog` consumer) can, with an empty
+    # connection list per instance. See
+    # `_prune_power_only_circuits`'s docstring for why both sides must
+    # be pruned before `compare()` runs, rather than only suppress the
+    # resulting mismatch report after the fact. Run right after
+    # `reference_netlist` is read (the earliest point the
+    # library-derived power-pin universe is available), and before the
+    # `combine_devices_per_circuit`/flatten/`combine_devices` steps
+    # that follow, none of which have anything to do with a power-only
+    # circuit's own (device-less) content.
+    pruned = _lvs._prune_power_only_circuits(
+        layout_netlist,
+        reference_netlist,
+        pin_orders,
+        layout_keep_name=layout_spec.get("top"),
+        reference_keep_name=reference_spec.get("top"),
+        **scope,
+    )
+    if pruned is not None:
+        pruning_warnings.append(pruned)
+    if composite is not None:
+        inlined = inline_modules(composite, reference_netlist, layout_netlist)
+        if inlined is not None:
+            flatten_warnings.append(inlined)
+    return supply_universe, power_connectivity

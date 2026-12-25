@@ -794,6 +794,8 @@
         "klayout_tools.lvs_combine_origin",
         "klayout_tools.lvs_compare_parameters",
         "klayout_tools.lvs_comparer_setup",
+        "klayout_tools.lvs_composite_reference",
+        "klayout_tools.lvs_composite_report",
         "klayout_tools.lvs_coverage",
         "klayout_tools.lvs_deck_defaults",
         "klayout_tools.lvs_deck_x_cards",
