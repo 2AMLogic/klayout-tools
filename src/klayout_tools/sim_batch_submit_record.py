@@ -32,17 +32,15 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
 from . import _warn, sim_batch_receipt, sim_batch_shard_map
-from .sim_batch_contract import (
-    BATCH_RECEIPT_FILENAME,
-    BATCH_SUBMIT_RECORD_FILENAME,
-    BatchError,
-)
+from .sim_batch_contract import BATCH_RECEIPT_FILENAME, BatchError
 from .sim_errors import SimError
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from .remote_transport import CommandRunner
     from .sim_batch import BatchConfig
 
+#: The submit record, in the artifacts directory until the receipt names the job.
+BATCH_SUBMIT_RECORD_FILENAME = "batch-submit-{job_id}.json"
 #: ``error.code`` of a submit refused because its record cannot be written.
 SUBMIT_RECORD_UNWRITABLE_CODE = "batch_submit_record_unwritable"
 #: ``error.code`` of a token outside :data:`_TOKEN_RE`.

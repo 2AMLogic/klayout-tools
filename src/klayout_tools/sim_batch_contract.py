@@ -350,7 +350,6 @@ BATCH_INTERRUPTED_CODE = "batch_client_interrupted"
 #: orphaned if it dies mid-wait. A sharded run writes
 #: ``batch-receipt-<job-id>.json`` per shard instead.
 BATCH_RECEIPT_FILENAME = "batch-receipt.json"
-BATCH_SUBMIT_RECORD_FILENAME = "batch-submit-{job_id}.json"  # until then (#10745)
 
 #: Capacity-wait backoff (``request.batch.capacity_wait_s``, issue #2721):
 #: the first re-launch waits ~:data:`_CAPACITY_BACKOFF_BASE_S`, each further
