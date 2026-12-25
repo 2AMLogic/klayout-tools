@@ -186,6 +186,18 @@ application error (exit 1) and writes no file.
   `warnings[]` strings or `place-and-route`'s own downstream rejection.
   Discovered during Epic #393 Phase 3 (#456); see #464 for the full repro.
 
+- **`conductor_only`** — a same-named entry may carry this descriptor flag
+  (issue #10916) when nothing is labelled at its landing, as for a supply on
+  a long rail. This command does not read it: the entry is resolved like any
+  other and the LEF is byte-identical with and without the flag. It only
+  tells [`klt socket-check`](socket-check.md#pins) to grade that entry
+  against the conductor found here instead of a text label, so one
+  descriptor can pass both verbs. The descriptor is refused (exit 1, no
+  file written) when the entry also declares a `label`, a non-zero
+  `tolerance_um`, a `metal_layer` on another GDS layer than `layer` (this
+  command searches from `layer` and would synthesize the `PORT`), or when
+  no ordinary entry shares its `name`.
+
 ### Obstructions
 
 Every shape drawn on a routing-type LEF layer, unioned per layer, clipped

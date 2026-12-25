@@ -26,6 +26,12 @@ apart -- the case a document-wide ``label -> name`` map cannot express.
 Output rule: a violation's ``pin`` is always the published ``name``, never
 the label. ``expected`` gains a ``label`` entry only when one is declared,
 so a descriptor without ``label`` reports exactly what it always did.
+
+One kind of entry has no label to match: ``conductor_only`` (issue #10916)
+marks a second landing of a published pin, drawn conductor that ``klt
+lef-abstract`` emits as a further ``PORT``. :func:`_conductor_violation`
+writes its violation; the layout test itself is
+``socket_check._conductor_contains``.
 """
 
 from __future__ import annotations
@@ -143,3 +149,19 @@ def _pin_violation(
             "actual": actual,
         }
     return None
+
+
+def _conductor_violation(pin: dict[str, Any], drawn: bool) -> dict[str, Any] | None:
+    """The ``pins`` check's violation for a ``conductor_only`` entry (issue
+    #10916), or ``None`` when a drawn polygon contains its point. No text is
+    looked up for such an entry, so ``expected`` carries ``conductor_only``
+    to say what was graded instead -- and a report for a descriptor without
+    the field never shows the key."""
+    if drawn:
+        return None
+    return {
+        "pin": pin["name"],
+        "reason": "no_drawn_geometry",
+        "expected": {**_pin_expected(pin), "conductor_only": True},
+        "actual": [],
+    }
