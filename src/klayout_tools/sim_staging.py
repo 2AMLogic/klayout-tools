@@ -21,20 +21,29 @@ builders cannot drift apart on include handling:
   resolves to a readable file on the submitting host is uploaded alongside
   the netlist under a flat, job-relative name, and the directive is
   rewritten to that name -- recursively, so an included file's own includes
-  are staged too. ngspice resolves a relative ``.include`` against the
-  directory of the file that carries it (verified against ngspice 46), and
-  every staged file lands in the one job directory, so the rewritten
-  directives resolve there with no absolute path baked in.
+  are staged too. A relative target is resolved as ngspice 46/47 load it
+  (issue #10229: the working directory, then the directory of every file
+  read so far in textual depth-first order, first existing file wins; model
+  libraries are read during the subsequent library expansion phase (see
+  :class:`~klayout_tools.sim_netlist_includes.IncludeSearchPath`)). Every
+  staged file lands in the one job directory, so the rewritten directives
+  resolve there with no absolute path baked in.
 - **Refuse what cannot.** An include that resolves nowhere on this host
   raises :class:`IncludeStagingError`, which the backends re-raise as
   ``SimError`` -- a named, exit-1 submit-time failure instead of a job that
   cannot possibly run.
+- **Read each directive as one card.** A trailing ``;``/``$`` comment is
+  not part of the target -- a quoted filename keeps its own -- so
+  ``.include dut.spice $ the DUT`` stages like the plain line, and a
+  file-bearing ``.lib`` whose section is on a ``+`` continuation line is
+  refused where it starts rather than shipped with the submitting host's
+  path (issue #10268).
 
 Two classes of include are deliberately **left verbatim**, because they are
 the executing host's to resolve, not this host's:
 
-1. A target naming an environment variable (``$PDK_ROOT/...``): it
-   describes a path on whichever host expands it.
+1. A target naming the runner's PDK root (``$PDK_ROOT/...``). Other body
+   environment includes must resolve on the submitting host and are staged.
 2. A target resolving under the PDK root this request already forwards to
    the executing host (``models.pdk_root``, else ``$PDK_ROOT``) -- per
    ``docs/cli/sim.md``'s "Remote backend", the model library is baked into
@@ -42,11 +51,9 @@ the executing host's to resolve, not this host's:
    PDK's whole multi-megabyte model closure through the transport on every
    submit.
 
-Scope note: in the netlist's own closure only ``.include``/``.inc`` is
-followed. ``.lib`` is the *model-library* channel (``models``/
-``models.pdk``), by default resolved on the executing host by the same
-``pdk.find_pdk`` path a local run uses -- see ``docs/cli/sim.md``'s "Model
-library resolution".
+File-bearing netlist ``.lib`` directives are expanded after inline includes.
+Relative libraries are staged with their selected sections' dependencies.
+Request-level model libraries are resolved on the executing host by default.
 
 **Opt-in model staging (issue #2668).** With ``options.stage_model_inputs:
 true`` the request's own model inputs are shipped too, through
@@ -85,32 +92,37 @@ import copy
 import hashlib
 import os
 import re
-import shlex
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from ._paths import resolve_relative
 from ._provenance import sha256_file_required
 from .sim_errors import SimError
-from .sim_param_file import declared_model_refs, rewrite_model_refs
+from .sim_netlist_includes import IncludeRelocationError, IncludeSearchPath
+from .sim_param_file import declared_model_refs, read_param_file, rewrite_model_refs
+from .sim_pdk_include_search import check_pdk_include_search
 from .sim_provenance import closure_entries, staged_asset_json
-
-#: A ``.include``/``.inc`` directive line -- ngspice's two spellings, target
-#: either quoted or bare. Deliberately the same shape ``pex.py``'s own
-#: ``_INCLUDE_RE`` matches (the directive `klt pex` re-points for its
-#: extracted-side leg), so the file `klt pex` rewrites and the file this
-#: module stages are recognized by one convention, not two.
-_INCLUDE_RE = re.compile(
-    r"^(?P<prefix>\s*\.(?:include|inc)\s+)(?P<target>\S.*?)\s*$", re.IGNORECASE
+from .sim_staging_directives import (
+    _INCLUDE_RE,
+    _MODE_BINARY,
+    _MODE_LIBRARY,
+    _MODE_MODEL,
+    _MODE_NETLIST,
+    _DirectiveRewriter,
 )
-
-#: A ``.lib`` directive line (issue #2668, followed only inside a staged
-#: *model* closure). ``rest`` is tokenized by :meth:`_Stager._parse_lib`:
-#: one token is a section *definition* (``.lib tt`` ... ``.endl``), left
-#: verbatim; two tokens are a file-bearing ``.lib <file> <section>``
-#: reference, staged and rewritten; anything else is refused by name.
-_PDK_ROOT_VAR_RE = re.compile(r"\$\{?PDK_ROOT\b")
-_LIB_RE = re.compile(r"^(?P<prefix>\s*\.lib)(?P<rest>(?:\s.*)?)$", re.IGNORECASE)
+from .sim_staging_directives import _LIB_RE as _LIB_RE
+from .sim_staging_directives import (
+    IncludeStagingError as IncludeStagingError,
+)
+from .sim_staging_directives import (
+    ModelStagingError as ModelStagingError,
+)
+from .sim_staging_directives import (
+    _Pending as _Pending,
+)
+from .sim_staging_directives import _unquote as _unquote
+from .sim_staging_shadow import refuse_shadowed_libraries
 
 #: Characters allowed in a staged job-relative filename. Everything else in
 #: an included file's basename is replaced with ``_`` -- the staged name is
@@ -155,34 +167,6 @@ MAX_STAGED_MODEL_BYTES = 256 * 1024 * 1024
 #: set by an external caller.
 STAGED_MODEL_INPUTS_FIELD = "_staged_model_inputs"
 
-_MODE_NETLIST = "netlist"
-_MODE_MODEL = "model"
-_MODE_BINARY = "binary"
-
-
-class IncludeStagingError(Exception):
-    """Raised when a netlist's ``.include``/``.inc`` closure cannot be
-    staged for an off-host job: a target that resolves nowhere on this host,
-    a non-UTF-8 file whose directives cannot be rewritten, or a closure past
-    :data:`MAX_STAGED_INCLUDES`/:data:`MAX_STAGED_BYTES`.
-
-    Both backends re-raise this as ``sim.SimError`` (see
-    :func:`stage_sim_job`), so it surfaces as `klt sim`'s documented
-    "could not run" exit 1 with a named message -- never as a job that is
-    submitted, billed, and comes back as undiagnosable
-    ``unavailable_measurement`` rows.
-    """
-
-
-class ModelStagingError(IncludeStagingError):
-    """Raised when ``options.stage_model_inputs`` (issue #2668) cannot build
-    a self-contained model closure: a declared model input or one of its
-    dependencies is missing or unresolvable here, a directive has an
-    unsupported form, or the complete closure exceeds
-    :data:`MAX_STAGED_MODEL_FILES`/:data:`MAX_STAGED_MODEL_BYTES`. The
-    message always names the request field the failing file was reached
-    from. Re-raised as ``sim.SimError`` exactly like its base class."""
-
 
 @dataclass(frozen=True)
 class StagedFile:
@@ -225,6 +209,8 @@ class StagedNetlist:
     #: ``"env_var"`` or ``"pdk_root"`` (issue #2799).
     host_resolved_detail: tuple[tuple[str, str], ...] = ()
     host_resolved_includes: tuple[tuple[str, str], ...] = ()
+    search_dirs: tuple[str, ...] = ()  # first appearance in the source walk
+    targets: tuple[tuple[str, str], ...] = ()  # relative spelling, file found
 
     @property
     def files(self) -> tuple[StagedFile, ...]:
@@ -321,8 +307,6 @@ def runner_resolved_osdi(request: dict[str, Any], request_dir: str) -> dict[int,
     The executing host checks and hashes these entries. Malformed entries
     are left to the callers' own validation.
     """
-    from ._paths import resolve_relative
-
     raw = (request.get("options") or {}).get("osdi_preload")
     if isinstance(raw, str) or not isinstance(raw, (list, tuple)):
         return {}
@@ -351,6 +335,7 @@ def stage_netlist(
     reserved_names: Sequence[str] = (),
     roots: Sequence[str] = (),
     capture_bytes: bool = False,
+    design_only: bool = False,
 ) -> StagedNetlist:
     """Resolve ``netlist_path``'s ``.include``/``.inc`` closure and return
     every file the job must carry, with each staged file's own directives
@@ -359,7 +344,8 @@ def stage_netlist(
     ``reserved_names`` are job-relative filenames already spoken for by the
     caller (e.g. the generated ``request.json``) and are never handed to a
     staged include. ``roots`` are the executing host's own directories (see
-    :func:`host_resolved_roots`).
+    :func:`host_resolved_roots`). Design-only scans leave environment includes
+    and library contents outside their instance or subcircuit selection.
 
     Raises :class:`IncludeStagingError` for a target that resolves nowhere
     on this host -- the "refuse what cannot be staged" half of issue #2485.
@@ -367,6 +353,7 @@ def stage_netlist(
     stager = _Stager(
         reserved_names=(*reserved_names, netlist_staged_name), roots=tuple(roots)
     )
+    stager.design_only = design_only
     stager.capture_bytes = capture_bytes
     return _stage_netlist_with(stager, netlist_path, netlist_staged_name)
 
@@ -374,18 +361,23 @@ def stage_netlist(
 def _stage_netlist_with(
     stager: _Stager, netlist_path: str, netlist_staged_name: str
 ) -> StagedNetlist:
+    if not (stager.design_only or stager.local_libraries):
+        try:
+            check_pdk_include_search(netlist_path, stager.roots, client_pdk_root())
+        except IncludeRelocationError as exc:
+            raise IncludeStagingError(str(exc)) from exc
     netlist = stager.process(
         _Pending(netlist_path, netlist_staged_name, _MODE_NETLIST, "netlist"),
         label="netlist",
     )
-    includes = [
-        stager.process(item, label=f"include {item.staged_name}")
-        for item in stager.drain()
-    ]
+    includes = [entry[3] for entry in sorted(stager.read)][1:]
+    stager.read.clear()
     directives = stager.host_directives
     return StagedNetlist(
         netlist=netlist,
         includes=tuple(includes),
+        search_dirs=tuple(stager.search.dirs),
+        targets=tuple(stager.search.hits.items()),
         host_resolved=tuple(target for _, target, _ in directives),
         host_resolved_detail=tuple(
             (target, reason) for _, target, reason in directives
@@ -404,7 +396,7 @@ def netlist_closure(
     stage with (:func:`stage_netlist`), so a local report and a remote/batch
     report of one request describe the same file set.
 
-    Resolution order: the netlist first, then each include breadth-first.
+    Report order: the netlist first, then depth of first discovery, ties in read order.
     A hashed entry is ``{"path", "scope", "sha256"}`` (``path``/``scope`` as
     ``env_provenance.repo_relative_path``; digest of the original on-disk
     bytes, never the rewritten staged copy). A directive left to the
@@ -413,11 +405,11 @@ def netlist_closure(
 
     Raises :class:`IncludeStagingError` when the closure cannot be resolved.
     """
-    staged = stage_netlist(
-        netlist_path,
-        netlist_staged_name="netlist.cir",
-        roots=host_resolved_roots(request),
+    stager = _Stager(
+        reserved_names=("netlist.cir",), roots=host_resolved_roots(request)
     )
+    stager.local_libraries = True
+    staged = _stage_netlist_with(stager, netlist_path, "netlist.cir")
     return closure_entries(staged, repo_root)
 
 
@@ -441,8 +433,7 @@ def _normalized_netlist_text(text: str) -> str:
         lines.append(line)
     out: list[str] = []
     for line in fold_spice_continuations(lines):
-        match = _INCLUDE_RE.match(line)
-        if match:
+        if match := _INCLUDE_RE.match(line):
             line = match.group("prefix")
         out.append(" ".join(line.lower().split()))
     return "\n".join(out)
@@ -536,6 +527,7 @@ def stage_sim_job(
         else:
             netlist = captured_netlist
             # Model inputs share the flat filename namespace and staging caps.
+            stager.search.dirs.extend(netlist.search_dirs)
             stager.used_names.update(item.staged_name for item in netlist.includes)
             stager.total_files = len(netlist.includes)
             stager.total_bytes = sum(
@@ -596,10 +588,13 @@ def _stage_model_closure(
 
     model_files: list[StagedFile] = []
     assets: list[StagedModelAsset] = []
+    read_param_file(stager, netlist, request, lib_names)
     for item in stager.drain():
-        staged = stager.process(item, label=f"model {item.staged_name}")
-        model_files.append(staged)
+        stager.process(item, label=f"model {item.staged_name}")
+    refuse_shadowed_libraries(netlist, request, roots, stager.roots)
+    for _, _, item, staged in sorted(stager.read):
         root = root_by_name.get(item.staged_name)
+        model_files.append(staged)
         assets.append(
             StagedModelAsset(
                 name=item.staged_name,
@@ -640,15 +635,13 @@ def _collect_model_roots(request: dict[str, Any], request_dir: str) -> list[_Mod
         )
         for field_name, label, ref in _declared_lib_refs(request)
     ]
-    roots.extend(_osdi_roots(request, request_dir))
-    return roots
+    return [*roots, *_osdi_roots(request, request_dir)]
 
 
 def _declared_lib_refs(request: dict[str, Any]) -> Iterator[tuple[str, str, Any]]:
     """``(field, label, ref)`` for every model-library reference the request
     declares, in :func:`_collect_model_roots`'s order."""
-    models = request.get("models") or {}
-    yield from declared_model_refs(models)  # + param_file (#4759)
+    yield from declared_model_refs(request.get("models") or {})  # + param_file (#4759)
     corners = request.get("corners") or {}
     declared = [
         ("process", index, entry)
@@ -716,7 +709,6 @@ def _resolve_declared_lib(
 def _osdi_roots(request: dict[str, Any], request_dir: str) -> list[_ModelRoot]:
     """``options.osdi_preload`` entries, resolved like ``sim`` resolves them
     (request-relative), in preload order."""
-    from .sim_errors import SimError
     from .sim_osdi_pin import resolve_request_osdi
 
     options = request.get("options") or {}
@@ -757,8 +749,7 @@ def _rewrite_worker_request(
     ``osdi_names`` is the complete preload list in declared order, runner-
     resolved entries (issue #3819) verbatim among the staged names."""
     worker = copy.deepcopy(request)
-    models = worker.get("models")
-    rewrite_model_refs(models, lib_names)
+    rewrite_model_refs(worker.get("models"), lib_names)
     worker_corners = worker.get("corners") or {}
     process_entries = list(worker_corners.get("process") or []) + [
         unit.get("process")
@@ -797,32 +788,25 @@ def staged_input_sha256(content: str | bytes | None, local_path: str | None) -> 
 # --------------------------------------------------------------------------- #
 
 
-@dataclass(frozen=True)
-class _Pending:
-    """One queued file: where it lives here, the name it ships under, how
-    its directives are treated (``mode``), and the request field it was
-    reached from (for error messages and provenance)."""
-
-    local_path: str
-    staged_name: str
-    mode: str
-    field: str
-
-
-class _Stager:
+class _Stager(_DirectiveRewriter):
     """Mutable bookkeeping for one staging call: which job-relative names
     are taken, which ``(realpath, mode)`` pairs are already staged (so a
-    diamond -- or an outright cycle -- resolves to one upload and
-    terminates), and the running file/byte totals the caps are checked
-    against."""
+    diamond or a cycle resolves to one upload and terminates), the running
+    file/byte totals the caps are checked against, and every file read."""
 
     capture_bytes = False
+    design_only = False
+    local_libraries = False
+    resolve_host = False
 
     def __init__(self, *, reserved_names: Sequence[str], roots: Sequence[str]) -> None:
         self.used_names: set[str] = set(reserved_names)
         self.roots = tuple(roots)
         self.name_by_key: dict[tuple[str, str], str] = {}
         self.pending: list[_Pending] = []
+        self.inline_pending: _Pending | None = None
+        self.read: list[tuple[int, int, _Pending, StagedFile]] = []
+        self.search = IncludeSearchPath()
         self.host_directives: list[tuple[str, str, str]] = []
         self.netlist_files = 0
         self.netlist_bytes = 0
@@ -830,9 +814,7 @@ class _Stager:
         self.total_bytes = 0
 
     def drain(self) -> Iterator[_Pending]:
-        """Yield queued files FIFO until none remain -- including ones queued
-        while the caller processes earlier entries, which is how a closure is
-        followed recursively (and why this is a generator, not a list)."""
+        """Yield the files queued by :meth:`stage` that no read reached first."""
         while self.pending:
             yield self.pending.pop(0)
 
@@ -845,6 +827,7 @@ class _Stager:
         mode: str = _MODE_NETLIST,
         field: str = "netlist",
         where: str,
+        depth: int = 0,
     ) -> str:
         """Return the job-relative name ``local_path`` is staged under,
         queueing it for processing the first time it is seen in ``mode``.
@@ -861,7 +844,7 @@ class _Stager:
                 f"{where}: cannot stage '{local_path}': {exc}"
             ) from exc
 
-        if mode == _MODE_NETLIST:
+        if mode in (_MODE_NETLIST, _MODE_LIBRARY):
             if self.netlist_files >= MAX_STAGED_INCLUDES:
                 raise IncludeStagingError(
                     f"netlist include closure exceeds {MAX_STAGED_INCLUDES} files "
@@ -894,7 +877,7 @@ class _Stager:
                 f"{MAX_STAGED_MODEL_BYTES // (1024 * 1024)} MiB (at "
                 f"'{local_path}', {where}) -- same remedy as the file-count cap"
             )
-        if mode == _MODE_NETLIST:
+        if mode in (_MODE_NETLIST, _MODE_LIBRARY):
             self.netlist_files += 1
             self.netlist_bytes += size
         self.total_files += 1
@@ -902,7 +885,7 @@ class _Stager:
 
         name = self._allocate_name(local_path)
         self.name_by_key[key] = name
-        self.pending.append(_Pending(local_path, name, mode, field))
+        self.pending.append(_Pending(local_path, name, mode, field, depth))
         return name
 
     def _allocate_name(self, local_path: str) -> str:
@@ -922,223 +905,27 @@ class _Stager:
     # -- rewriting -------------------------------------------------------- #
 
     def process(self, item: _Pending, *, label: str) -> StagedFile:
-        """Read ``item``'s file, stage every dependency its directives name
-        (per its mode), and return the :class:`StagedFile` for it --
-        carrying rewritten ``content`` when at least one directive changed,
-        else the original ``local_path`` for a byte-for-byte upload. A
-        binary (``.osdi``) is never read here at all."""
-        local_path = item.local_path
-        if item.mode == _MODE_BINARY:
-            return StagedFile(
-                staged_name=item.staged_name,
-                label=label,
-                local_path=local_path,
-                source_path=local_path,
-            )
-        text, decodable, raw_bytes = _read_source(local_path)
-        lines = text.splitlines(keepends=True)
-        rewritten: list[str] = []
-        changed = False
+        """Read a file and its dependencies in engine order. The report sorts
+        the recorded reads by depth of first discovery, then read order."""
+        from .sim_staging_read import read_files
 
-        for index, raw_line in enumerate(lines, start=1):
-            body = raw_line.rstrip("\r\n")
-            ending = raw_line[len(body) :]
-            new_body = self._rewrite_line(body, item, index, decodable)
-            if new_body is None:
-                rewritten.append(raw_line)
-                continue
-            rewritten.append(new_body + ending)
-            changed = True
+        return read_files(self, item, label=label)
 
-        return StagedFile(
-            staged_name=item.staged_name,
-            label=label,
-            content="".join(rewritten) if changed else None,
-            local_path=None if changed else local_path,
-            source_path=local_path,
-            source_bytes=raw_bytes if self.capture_bytes else None,
-        )
-
-    def _rewrite_line(
-        self, body: str, item: _Pending, index: int, decodable: bool
-    ) -> str | None:
-        """The rewritten directive line, or ``None`` to keep it verbatim."""
-        local_path = item.local_path
-        match = _INCLUDE_RE.match(body)
-        if match is not None:
-            target = _unquote(match.group("target"))
-            if item.mode == _MODE_MODEL:
-                resolved = self._resolve_model_target(
-                    target, item=item, index=index, directive="`.include`"
-                )
-            else:
-                env_form = self._client_pdk_root_form(target, origin=local_path)
-                if env_form is not None:
-                    self._require_decodable(item, index, decodable)
-                    self.host_directives.append(("include", env_form, "env_var"))
-                    return f'{match.group("prefix")}"{env_form}"'
-                resolved = self._resolve(target, origin=local_path)
-                if resolved is None:
-                    reason = "env_var" if "$" in target else "pdk_root"
-                    self.host_directives.append(("include", target, reason))
-                    return None
-                if not os.path.isfile(resolved):
-                    raise IncludeStagingError(
-                        f"netlist '{local_path}' line {index}: `.include` target "
-                        f"{target!r} does not resolve to a readable file on this "
-                        f"host (looked for '{resolved}'). An off-host backend "
-                        "stages the netlist's whole include closure, so it cannot "
-                        "ship a file it cannot read -- fix the path, inline the "
-                        "file into the netlist, or, if the target is meant to be "
-                        "resolved by the executing host, name it under the PDK "
-                        "root or through an environment variable (e.g. "
-                        "`$PDK_ROOT/...`)"
-                    )
-            self._require_decodable(item, index, decodable)
-            name = self.stage(
-                resolved,
-                mode=item.mode,
-                field=item.field,
-                where=f"included from '{local_path}' line {index}",
-            )
-            return f'{match.group("prefix")}"{name}"'
-
-        if item.mode != _MODE_MODEL:
-            return self._rewrite_netlist_lib(body, item, index, decodable)
-        lib_match = _LIB_RE.match(body)
-        if lib_match is None:
-            return None
-        tokens = self._parse_lib(lib_match.group("rest"), item=item, index=index)
-        if len(tokens) == 1:
-            return None  # `.lib <section>` -- a section definition, kept intact
-        target, section = tokens
-        resolved = self._resolve_model_target(
-            target, item=item, index=index, directive="`.lib`"
-        )
-        self._require_decodable(item, index, decodable)
+    def _read_include(self, item: _Pending, path: str, *, mode: str, where: str) -> str:
         name = self.stage(
-            resolved,
-            mode=_MODE_MODEL,
-            field=item.field,
-            where=f"referenced by `.lib` in '{local_path}' line {index}",
+            path, mode=mode, field=item.field, where=where, depth=item.depth + 1
         )
-        return f'{lib_match.group("prefix")} "{name}" {section}'
-
-    def _rewrite_netlist_lib(
-        self, body: str, item: _Pending, index: int, decodable: bool
-    ) -> str | None:
-        """Rewrite a netlist-body ``.lib <file> <section>`` the way ``.include``
-        is (issue #4097): an absolute path under this host's ``$PDK_ROOT``
-        becomes ``$PDK_ROOT/<rel>``; an absolute submitter-local path outside
-        every PDK root is refused, since the runner cannot read it. One-token
-        ``.lib <section>``, ``$VAR`` and relative targets stay verbatim."""
-        lib_match = _LIB_RE.match(body)
-        if lib_match is None:
-            return None
-        try:
-            tokens = shlex.split(lib_match.group("rest"))
-        except ValueError:
-            return None
-        if len(tokens) != 2:
-            return None
-        target, section = tokens
-        env_form = self._client_pdk_root_form(target, origin=item.local_path)
-        if env_form is not None:
-            self._require_decodable(item, index, decodable)
-            self.host_directives.append(("lib", env_form, "env_var"))
-            return f'{lib_match.group("prefix")} "{env_form}" {section}'
-        if _PDK_ROOT_VAR_RE.search(target):
-            raise IncludeStagingError(
-                f"netlist '{item.local_path}' line {index}: `.lib` target "
-                f"{target!r} names `$PDK_ROOT` literally, which the runner "
-                "does not expand in a netlist body (every corner would end "
-                "`unknown subckt`). Write the absolute path under the "
-                "submitting host's `$PDK_ROOT` (with PDK_ROOT exported for "
-                "klt) and klt rewrites it for the runner, or add the section "
-                "via corners.process[].sections[]"
-            )
-        expanded = os.path.expanduser(target)
-        if "$" in target or not os.path.isabs(expanded):
-            return None
-        if self._resolve(target, origin=item.local_path) is None:
-            return None  # under a forwarded root: the executing host owns it
-        raise IncludeStagingError(
-            f"netlist '{item.local_path}' line {index}: `.lib` target "
-            f"{target!r} is an absolute path on this host that is not under "
-            "$PDK_ROOT, so the runner cannot read it (the job would die with "
-            "`Could not find library file`). Name it by an absolute path under "
-            "this host's `$PDK_ROOT` (exported for klt, which rewrites it for "
-            "the runner), or add the section via corners.process[].sections[]"
-        )
-
-    @staticmethod
-    def _require_decodable(item: _Pending, index: int, decodable: bool) -> None:
-        if decodable:
-            return
-        kind = "model file" if item.mode == _MODE_MODEL else "netlist"
-        raise IncludeStagingError(
-            f"{kind} '{item.local_path}' is not valid UTF-8, so its "
-            f"directive on line {index} cannot be rewritten for an off-host "
-            "job -- re-save the file as UTF-8, or inline the referenced file"
-        )
-
-    @staticmethod
-    def _parse_lib(rest: str, *, item: _Pending, index: int) -> list[str]:
-        """Tokenize a ``.lib`` line's arguments: one token (a section
-        definition) or two (``<file> <section>``); anything else is refused
-        by name rather than guessed at."""
-        try:
-            tokens = shlex.split(rest)
-        except ValueError as exc:
-            tokens = []
-            problem = str(exc)
+        for index, pending in enumerate(self.pending):
+            if pending.staged_name == name:
+                self.inline_pending = self.pending.pop(index)
+                break
         else:
-            problem = f"{len(tokens)} argument(s)"
-        if len(tokens) in (1, 2):
-            return tokens
-        raise ModelStagingError(
-            f"{item.field}: unsupported `.lib` directive form in "
-            f"'{item.local_path}' line {index} ({problem}) -- "
-            "options.stage_model_inputs understands `.lib <section>` "
-            "definitions and `.lib <file> <section>` references only"
-        )
-
-    @staticmethod
-    def _resolve_model_target(
-        target: str, *, item: _Pending, index: int, directive: str
-    ) -> str:
-        """Resolve a dependency of a staged model file on *this* host. A
-        staged model closure is self-contained, so ``$VAR`` targets are
-        expanded here and PDK-rooted targets are staged like any other;
-        anything that does not resolve to a readable file is an error."""
-        where = f"'{item.local_path}' line {index}"
-        if not target:
-            raise ModelStagingError(
-                f"{item.field}: {directive} in {where} names no file"
-            )
-        expanded = os.path.expandvars(target)
-        if "$" in expanded:
-            raise ModelStagingError(
-                f"{item.field}: {directive} target {target!r} in {where} names "
-                "an environment variable that is not set on this host -- "
-                "options.stage_model_inputs resolves the model closure on the "
-                "submitting host, so set the variable or use a literal path"
-            )
-        expanded = os.path.expanduser(expanded)
-        if not os.path.isabs(expanded):
-            expanded = os.path.join(
-                os.path.dirname(os.path.abspath(item.local_path)), expanded
-            )
-        resolved = os.path.abspath(expanded)
-        if not os.path.isfile(resolved):
-            raise ModelStagingError(
-                f"{item.field}: {directive} target {target!r} in {where} does "
-                f"not resolve to a readable file on this host (looked for "
-                f"'{resolved}') -- options.stage_model_inputs ships a "
-                "self-contained model closure, so every dependency must exist "
-                "here"
-            )
-        return resolved
+            if mode == _MODE_NETLIST:
+                # Replay library calls when another section includes this file.
+                self.inline_pending = _Pending(
+                    path, name, mode, item.field, item.depth + 1
+                )
+        return name
 
     def _client_pdk_root_form(self, target: str, *, origin: str) -> str | None:
         """``$PDK_ROOT/<rel>`` when ``target`` is an absolute path under this
@@ -1149,10 +936,7 @@ class _Stager:
         client = client_pdk_root()
         if client is None or not target or "$" in target:
             return None
-        expanded = os.path.expanduser(target)
-        if not os.path.isabs(expanded):
-            expanded = os.path.join(os.path.dirname(os.path.abspath(origin)), expanded)
-        resolved = os.path.abspath(expanded)
+        resolved = self.search.resolve(target, origin)
         if any(_is_under(resolved, root) for root in self.roots):
             return None
         if not _is_under(resolved, client):
@@ -1167,13 +951,7 @@ class _Stager:
         executing host owns its resolution (see this module's docstring)."""
         if not target or "$" in target:
             return None
-        expanded = os.path.expanduser(target)
-        if os.path.isabs(expanded):
-            resolved = os.path.abspath(expanded)
-        else:
-            resolved = os.path.abspath(
-                os.path.join(os.path.dirname(os.path.abspath(origin)), expanded)
-            )
+        resolved = self.search.resolve(target, origin)
         if any(_is_under(resolved, root) for root in self.roots):
             return None
         return resolved
@@ -1183,8 +961,9 @@ def resolve_include_target(
     target: str, *, origin: str, roots: Sequence[str] = ()
 ) -> str | None:
     """Absolute local path an ``.include`` ``target`` carried by ``origin``
-    names, by the same rule :func:`stage_netlist` follows; ``None`` when the
-    executing host owns its resolution (an env-var or PDK-root target)."""
+    names, by the same rule :func:`stage_netlist` follows for a file read on
+    its own (searched where it was read); ``None`` when the executing host
+    owns its resolution (an env-var or PDK-root target)."""
     return _Stager(reserved_names=(), roots=tuple(roots))._resolve(
         target, origin=origin
     )
@@ -1206,13 +985,6 @@ def _read_source(path: str) -> tuple[str, bool, bytes]:
         return raw.decode("utf-8"), True, raw
     except UnicodeDecodeError:
         return raw.decode("latin-1"), False, raw
-
-
-def _unquote(target: str) -> str:
-    text = target.strip()
-    if len(text) >= 2 and text[0] == text[-1] and text[0] in "\"'":
-        text = text[1:-1].strip()
-    return text
 
 
 def _is_under(path: str, root: str) -> bool:

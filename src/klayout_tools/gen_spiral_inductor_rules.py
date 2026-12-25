@@ -1,11 +1,18 @@
 """Deck-derived rules for the ``spiral_inductor`` generator (issue #10068).
 
+A request names metal levels of the resolved variant's own stack -- the
+leading run of its family's ladder that the variant's curated stackup lists
+-- so ``0`` (the default) is the top of that stack, and GF180A's thick 30K
+top metal is refused rather than drawn against rules the deck lacks.
+
 The spiral's metal and via layers come from the resolved family's extraction deck's
 ``metals``/``vias`` ladder (``vias[i]`` joins ``metals[i]`` to
 ``metals[i + 1]``), the ordinary minima from the curated DRC deck's ``width``/``space``/
 ``enclosing``/``enclosing_adjacent`` rules, and the manufacturing grid from
-its ``ongrid`` rules. Symmetric GF180 routing also checks the native
-``MT.2a`` spacing floor and the large via-array rule ``Vn.2b``.
+its ``ongrid`` rules. GF180 routing, single-ended or symmetric, also checks
+the native ``MT.2a`` spacing floor and the large via-array rule ``Vn.2b``,
+and every GF180 landing gives each cut side the conditional overlap of
+``Vn.3d``/``Vn.4c``.
 """
 
 from __future__ import annotations
@@ -25,7 +32,8 @@ Metals = tuple[tuple[int, int], ...]
 #: landing is a centred square array, so its four margins are equal and an
 #: ``enclosing_adjacent`` rule (sky130's ``via.5a``/``m2.5``/``via2.5``/
 #: ``via3.5``: two adjacent edges both under the threshold) binds exactly
-#: like a plain ``enclosing`` rule of the same threshold.
+#: like a plain ``enclosing`` rule of the same threshold. A conditional rule
+#: the deck does not transcribe is floored through :func:`via_side_overlap`.
 ENCLOSURE_CHECKS = ("enclosing", "enclosing_adjacent")
 
 #: GF180MCU DRM V1.2b through V4.2b (native ``rule_decks/via.rb``).
@@ -35,6 +43,24 @@ _GF180_LARGE_VIA_SPACE_UM = 0.36
 # drawing grid to metal1_drw. The curated decks omit that Metal1 check.
 _IHP_METAL1_GRID_UM = 0.005
 
+#: GF180MCU DRM ``Vn.3d``/``Vn.4c`` (native ``rule_decks/via.rb``,
+#: ``via_rule_3d``/``via_rule_4c``, which condition on no metal width): where
+#: the lower or upper metal overlaps a cut by under 0.04 um on one side, the
+#: adjacent sides must overlap by 0.06 um. The curated deck transcribes
+#: neither (``coverage.unmodeled_rules``). A uniform margin of at least
+#: 0.04 um on every side of a square via array satisfies the rule.
+_GF180_VIA_SIDE_OVERLAP_UM = 0.04
+_GF180_VIA_ADJACENT_SIDE_OVERLAP_UM = 0.06
+
+#: The variant whose top metal is the thick 30K MetalTop option, with the
+#: plane it is drawn on (native ``options.rb``: ``gf180mcuA`` is ``3LM`` with
+#: ``metal_top: '30K'``, so Metal3 is the top metal). Its ``metaltop_30k.rb``
+#: rules -- ``MT30.1a`` 1.8 um width, ``MT30.2`` 1.8 um spacing, ``MT30.5``/
+#: ``MT30.6`` via enclosure and ``MT30.8``'s 2x2 via array -- are rules the
+#: curated deck knowingly leaves unmodeled (``UNTRANSCRIBED_RULES``), so
+#: neither this generator nor ``klt drc`` can hold a winding on it to them.
+_GF180_THICK_TOP = ("gf180mcuA", (42, 0))
+
 
 def metal_ladder(family: str) -> tuple[Metals, Metals]:
     """``(metals, vias)`` GDS layers of ``family``'s extraction deck."""
@@ -42,6 +68,16 @@ def metal_ladder(family: str) -> tuple[Metals, Metals]:
 
     deck = get_extraction_deck(family)
     return tuple(deck.metals), tuple(deck.vias)
+
+
+def stack_metals(variant: str, family: str) -> tuple[Metals, tuple[str, ...]]:
+    """``(metals, LEF names)`` of ``variant``'s own stack: the leading run of
+    ``family``'s metal ladder whose conductors the variant's curated stackup
+    lists (:func:`~klayout_tools.pdk_stackup.conductor_layers`)."""
+    from .pdk_stackup import conductor_layers
+
+    names = conductor_layers(variant)
+    return metal_ladder(family)[0][: len(names)], names
 
 
 def levels(params: dict[str, Any], metals: Metals) -> tuple[int, int]:
@@ -94,6 +130,21 @@ def landing_enclosure(
     return rule_id, threshold * dbu
 
 
+def via_side_overlap(family: str, via_level: int) -> tuple[str, float, float]:
+    """``(rule id, side um, adjacent um)`` of the conditional side overlap
+    ``family``'s native runset demands of the via on metal level ``via_level``
+    (1 = the bottom via): a metal side overlapping a cut by under the side um
+    needs the adjacent um on both adjacent sides; ``("", 0.0, 0.0)`` when the
+    runset declares none."""
+    if family == "gf180mcu":
+        return (
+            f"V{via_level}.3d/V{via_level}.4c",
+            _GF180_VIA_SIDE_OVERLAP_UM,
+            _GF180_VIA_ADJACENT_SIDE_OVERLAP_UM,
+        )
+    return "", 0.0, 0.0
+
+
 def shield_pattern(
     family: str, diameter_um: float
 ) -> tuple[tuple[int, int], ShieldPattern]:
@@ -117,14 +168,15 @@ def shield_pattern(
     return layer, ShieldPattern.sized(diameter_um, grid, width[1] * dbu, space[1] * dbu)
 
 
-def spiral_rules(
-    family: str, winding: int, underpass: int, *, symmetric: bool = False
-) -> SpiralRules:
+def spiral_rules(family: str, winding: int, underpass: int) -> SpiralRules:
     """Layers and via constants of a spiral winding on metal level
     ``winding`` whose underpass is the level directly below it. The via
     landing's enclosure is the largest of both metals' enclosure rules
     (:func:`landing_enclosure`) plus one grid step, so a cut edge snapped to
-    grid never dips under the rule."""
+    grid never dips under the rule, and never under the family's conditional
+    side overlap (:func:`via_side_overlap`): gf180mcu's cut, spacing and grid
+    make every array half-side a whole number of grid steps, so the landing
+    meets that one exactly."""
     from .decks import get_nominal_dbu
     from .gen_layer_params import cut_fixed_size_um, mfg_grid_um
 
@@ -144,16 +196,17 @@ def spiral_rules(
         or dbu
     )
     _, enclosure = landing_enclosure(family, (winding_layer, underpass_layer), via)
+    _, side_overlap, _ = via_side_overlap(family, underpass)
     return SpiralRules(
         winding=winding_layer,
         underpass=underpass_layer,
         via=via,
         via_cut_um=cut,
         via_space_um=(deck_rule(family, "space", via) or ("", 0))[1] * dbu,
-        via_enclosure_um=enclosure + grid,
+        via_enclosure_um=max(enclosure + grid, side_overlap),
         grid_um=grid,
         via_large_array_space_um=(
-            _GF180_LARGE_VIA_SPACE_UM if symmetric and family == "gf180mcu" else 0.0
+            _GF180_LARGE_VIA_SPACE_UM if family == "gf180mcu" else 0.0
         ),
     )
 
@@ -166,15 +219,17 @@ def check_request(variant: str, params: dict[str, Any]) -> tuple[SpiralRules, in
     from .gen_layer_params import pdk_family
 
     family = pdk_family(variant)
-    metals, _ = metal_ladder(family)
+    metals, names = stack_metals(variant, family)
     winding, underpass = levels(params, metals)
     if winding - underpass != 1 or underpass < 1 or winding > len(metals):
         raise GenError(
             "generator 'spiral_inductor': winding_metal and underpass_metal must "
-            f"name two adjacent metal levels of {family} (1..{len(metals)}), the "
+            f"name two adjacent metal levels of {variant}'s {len(metals)}-metal "
+            f"stack ({names[0]}..{names[-1]}, levels 1..{len(metals)}), the "
             "winding directly above the underpass; resolved winding "
             f"{winding}, underpass {underpass}"
         )
+    _check_thick_top(variant, (metals, names), winding)
     if params.get("shield") and underpass == 1:
         raise GenError(
             "generator 'spiral_inductor': shield occupies metal level 1; "
@@ -202,9 +257,8 @@ def check_request(variant: str, params: dict[str, Any]) -> tuple[SpiralRules, in
                 f"below the {family} minimum for metal level {level} "
                 f"({layer[0]}/{layer[1]}, rule {rule[0]}: {rule[1] * dbu:g} um)"
             )
-    rules = spiral_rules(family, winding, underpass, symmetric=symmetric)
-    if symmetric:
-        _check_top_metal_spacing(variant, spacing, (rules.winding, rules.underpass))
+    rules = spiral_rules(family, winding, underpass)
+    _check_top_metal_spacing(variant, spacing, (rules.winding, rules.underpass))
     if not rules.via_cut_um:
         raise GenError(
             "generator 'spiral_inductor': the "
@@ -227,12 +281,13 @@ def check_request(variant: str, params: dict[str, Any]) -> tuple[SpiralRules, in
                 f"generator 'spiral_inductor': params.{name} {value:g} um must be "
                 f"a multiple of the {family} manufacturing grid, {grid:g} um"
             )
-    _check_landing_width(family, rules, width)
+    _check_landing_width(family, rules, width, underpass)
     return rules, winding, underpass
 
 
 def _check_top_metal_spacing(variant: str, spacing: float, layers: Metals) -> None:
-    """Both routing layers carry separate traces in a symmetric winding."""
+    """A winding's turns are separate traces on its metal, so ``spacing_um``
+    must clear the native top-metal floor of each routing layer."""
     from .gen_base import GenError
 
     for layer in layers:
@@ -245,7 +300,30 @@ def _check_top_metal_spacing(variant: str, spacing: float, layers: Metals) -> No
             )
 
 
-def _check_landing_width(family: str, rules: SpiralRules, width: float) -> None:
+def _check_thick_top(
+    variant: str, stack: tuple[Metals, tuple[str, ...]], winding: int
+) -> None:
+    """Refuse a winding on GF180A's thick 30K top metal, naming the pair below
+    it: the ordinary rules of that pair are the ones this generator checks."""
+    from .gen_base import GenError
+
+    metals, names = stack
+    layer = metals[winding - 1]
+    if (variant, layer) == _GF180_THICK_TOP:
+        raise GenError(
+            f"generator 'spiral_inductor': the winding resolves to metal level "
+            f"{winding} ({layer[0]}/{layer[1]}), {variant}'s thick 30K MetalTop, "
+            "whose native MT30 rules (MT30.1a 1.8 um width, MT30.2 1.8 um "
+            "spacing, MT30.5/MT30.6 via enclosure and MT30.8's 2x2 via array) "
+            "the curated deck does not model, so no spiral is drawn on it; on "
+            f"{variant} name winding_metal {winding - 1} and underpass_metal "
+            f"{winding - 2} ({names[winding - 2]} over {names[winding - 3]})"
+        )
+
+
+def _check_landing_width(
+    family: str, rules: SpiralRules, width: float, via_level: int
+) -> None:
     """Refuse a ``width_um`` too narrow to enclose a 2x2 underpass via by the
     binding enclosure rule on both metals, naming that rule."""
     from .gen_base import GenError
@@ -253,14 +331,25 @@ def _check_landing_width(family: str, rules: SpiralRules, width: float) -> None:
     rule_id, enclosure = landing_enclosure(
         family, (rules.winding, rules.underpass), rules.via
     )
+    side_rule, side_overlap, adjacent = via_side_overlap(family, via_level)
     needed = 2 * (via_array_extent(2, rules) + rules.via_enclosure_um)
     if width + 1e-9 < needed:
-        binding = f", rule {rule_id}: {enclosure:g} um" if rule_id else ""
+        if side_overlap > enclosure + rules.grid_um:
+            binding = (
+                f", rule {side_rule}: a side under {side_overlap:g} um needs "
+                f"{adjacent:g} um on its adjacent sides"
+            )
+        else:
+            binding = (
+                f" including one grid step, rule {rule_id}: {enclosure:g} um"
+                if rule_id
+                else ""
+            )
         raise GenError(
             f"generator 'spiral_inductor': params.width_um {width:g} cannot "
             "enclose a 2x2 underpass via on both metals (cut "
             f"{rules.via_cut_um:g} um, space {rules.via_space_um:g} um, "
-            f"enclosure {rules.via_enclosure_um:g} um including one grid step"
+            f"enclosure {rules.via_enclosure_um:g} um"
             f"{binding}); use a width of at least "
             f"{snap_up(needed, 2 * rules.grid_um):g} um"
         )

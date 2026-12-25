@@ -42,6 +42,14 @@ _DECLS: dict[str, dict] = {
         "peak": {"signal": "v(a)", "tol_pct": 5.0},
     },
     "eye": {"signal": "v(a)", "ui": "10n", "uis": 4, "from": "20n"},
+    "transition": {
+        "signal": "v(a)",
+        "edge": "rise",
+        "from": "8n",
+        "to": "12n",
+        "start_level": {"from": "2n", "to": "8n"},
+        "end_level": {"from": "12n", "to": "18n"},
+    },
     "step_resolution": {"signal": "v(a)", "level": 0.5, "window": "2n"},
 }
 FORMS = list(_DECLS)

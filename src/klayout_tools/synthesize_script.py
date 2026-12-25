@@ -4,7 +4,10 @@ Split out of ``synthesize.py`` (issue #7010, following the #4743 precedent)
 once the statistics-dump capture needed a second, absolute-path rendering of
 the same script: this module owns every path-text normalizer (issue #1844's
 repo-relative form, #1870's ``$PDK_ROOT`` token form), the commit/run
-sibling headers, and the line rendering shared by both forms.
+sibling headers, and the line rendering shared by both forms -- and, since
+issue #10226 (``synthesize.py``'s file-size ratchet), the sibling writer
+itself (:func:`_publish_script`/:func:`_write_script_text`), every helper of
+which lives here.
 """
 
 from __future__ import annotations
@@ -14,6 +17,7 @@ import os
 
 from . import env_provenance, env_provenance_repo, synthesize_abc
 from ._verilog_params import chparam_lines, read_verilog_line
+from .synthesize_abc_stages import SynthesizeError
 from .synthesize_abc_timing import AbcStatsCapture
 
 
@@ -143,6 +147,62 @@ def rehydrate_script_text(text: str, *, pdk_root: str) -> str:
     return text.replace(f"{PDK_ROOT_TOKEN}/", pdk_root.rstrip("/") + "/")
 
 
+def _write_script_text(script_path: str, text: str) -> None:
+    """Write one generated ``.ys`` file, raising :class:`SynthesizeError` on
+    any I/O failure -- shared by the commit-safe script and its rehydrated
+    sibling (issue #1870) so both report a write failure identically."""
+    try:
+        with open(script_path, "w", encoding="utf-8") as handle:
+            handle.write(text)
+    except OSError as exc:
+        raise SynthesizeError(
+            f"could not write synthesis script '{script_path}': {exc}"
+        ) from exc
+
+
+def _publish_script(
+    script_path: str,
+    lines: list[str],
+    pdk_root: str | None,
+    run_lines: list[str] | None = None,
+) -> str:
+    script_text = "\n".join(lines) + "\n"
+    if pdk_root is None or PDK_ROOT_TOKEN not in script_text:
+        # Issue #7010: without a token there is normally nothing to
+        # rehydrate, so no sibling -- unless the statistics-dump capture
+        # needs a runnable form whose paths are absolute (`run_lines`).
+        if run_lines is None:
+            _write_script_text(script_path, script_text)
+            return script_path
+        run_path = run_script_path(script_path)
+        _write_script_text(
+            script_path,
+            _COMMIT_RUNNABLE_HEADER.format(run_script=os.path.basename(run_path))
+            + script_text,
+        )
+        _write_script_text(
+            run_path,
+            _RUN_ABSOLUTE_HEADER.format(script=os.path.basename(script_path))
+            + "\n".join(run_lines)
+            + "\n",
+        )
+        return run_path
+
+    run_path = run_script_path(script_path)
+    run_text = "\n".join(run_lines) + "\n" if run_lines is not None else script_text
+    _write_script_text(
+        script_path,
+        _COMMIT_SCRIPT_HEADER.format(run_script=os.path.basename(run_path))
+        + script_text,
+    )
+    _write_script_text(
+        run_path,
+        _RUN_SCRIPT_HEADER.format(script=os.path.basename(script_path))
+        + rehydrate_script_text(run_text, pdk_root=pdk_root),
+    )
+    return run_path
+
+
 def _script_liberty_text(liberty_path: str, *, pdk_root: str | None) -> str:
     """The text :func:`_write_script` embeds for the resolved liberty (issue
     #1870) -- ``$PDK_ROOT/<path relative to the install root>`` when
@@ -255,11 +315,13 @@ def _write_script_lines(
     adder_sources: tuple[str, ...],
     adder_techmap_path: str | None,
     latch_techmap_path: str | None,
+    pre_map_stats_path: str | None,
     macro_inputs: tuple[dict[str, str], ...],
     sources: list[str],
     hdl_toplevel: str,
     parameters: dict[str, int | str] | None,
     defines: dict[str, str | None] | None,
+    include_dirs: dict[str, tuple[str, ...]] | None,
     abc_fast: synthesize_abc.FastMode,
     pdk_root: str | None,
     repo_root: str | None,
@@ -289,7 +351,10 @@ def _write_script_lines(
     # `read_verilog` of a legacy stub for the same cell still works.
     frontend = [f"read_liberty -lib {liberty_text}"]
     frontend += [
-        read_verilog_line(path(source), defines, parameters) for source in sources
+        read_verilog_line(
+            path(source), defines, parameters, (include_dirs or {}).get(source, ())
+        )
+        for source in sources
     ]
     # Issue #2635: every declared hard macro's blackbox declaration, before
     # `hierarchy` -- see :func:`_write_script`'s own docstring for why the
@@ -316,6 +381,10 @@ def _write_script_lines(
     tail: list[str] = []
     if latch_techmap_path is not None:
         tail.append(f"techmap -map {path(latch_techmap_path)}")
+    if pre_map_stats_path is not None:
+        tail.append(
+            f"tee -q -o {path(pre_map_stats_path)} stat -json -top {hdl_toplevel}"
+        )
     tail += [f"dfflibmap -liberty {liberty_text}", abc_command, "clean"]
     if tie_cells is not None:
         (hi_cell, hi_port), (lo_cell, lo_port) = tie_cells

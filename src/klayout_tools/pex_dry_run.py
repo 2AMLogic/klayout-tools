@@ -19,6 +19,7 @@ from dataclasses import replace
 from typing import Any
 
 from . import env_provenance, env_provenance_repo, pex_async
+from . import pex_digital_in_place as _dip
 from .decks import UnknownExtractionDeckError, get_parasitics_deck
 from .decks.parasitics import (
     InvalidDeckOptionError,
@@ -102,7 +103,9 @@ def _extraction_preflight(
     :class:`~klayout_tools.extract.ExtractError` is re-raised as the same
     ``extraction failed: ...`` :class:`~klayout_tools.pex.PexError`
     :func:`~klayout_tools.pex.run_pex` wraps its own ``run_extract`` call in,
-    so a dry run's message is the real run's message.
+    so a dry run's message is the real run's message. The deck error names
+    the deck it cites, for the ``--format text`` error line to show its
+    control characters as escapes (issue #10778).
     """
     device_options = device_deck_options(options.deck_options)
     try:
@@ -118,7 +121,7 @@ def _extraction_preflight(
                 deck_name, get_parasitics_deck(deck_name), options.deck_options
             )
         except (InvalidDeckOptionError, UnknownExtractionDeckError) as exc:
-            raise ExtractError(str(exc)) from exc
+            raise ExtractError(str(exc), carried=(deck_name,)) from exc
 
         _tie, critical_nets_set, parasitics_nets_set, _variants, net_selectors = (
             validate_run_extract_args(
@@ -285,6 +288,8 @@ def run_pex_dry_run(
     extract_only: bool = False,
     submit_only: bool = False,
     attach: str | None = None,
+    digital_in_place_cell: str | None = None,
+    digital_switch_sources: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """Validate ``layout_path`` / ``testbench_paths`` / ``deck_name`` and
     report the expansion, extracting and simulating nothing.
@@ -350,6 +355,16 @@ def run_pex_dry_run(
         schematic_top=schematic_top,
     )
     _reject_resistance_network_without_graph(resistance_network, resistance_graph)
+    # Issue #10244: the declaration's own refusals, then (below) its
+    # placement and switching cards -- all engine-free, so a dry run checks
+    # exactly what the real run checks before it extracts.
+    dip = _dip.validate_declaration(
+        digital_in_place_cell,
+        digital_switch_sources,
+        multi_top=len(tops) >= 2,
+        measure_command=measure_command,
+        extract_only=extract_only,
+    )
 
     # The full run's own root choice for every `{path, scope}` field echoed
     # below (`layout`/`reference_netlist`, each testbench's `request` and
@@ -392,6 +407,7 @@ def run_pex_dry_run(
         mom_rlc_inductance_nh=mom_rlc_inductance_nh,
     )
     resolved_top, tops_block = _preflight_tops(layout_path, deck_name, tops, options)
+    _dip.placement_count(layout_path, resolved_top, dip)
 
     body_paths = []
     dut_paths = []
@@ -400,6 +416,9 @@ def run_pex_dry_run(
         body_paths.append(body)
         dut_paths.append(dut)
     _require_single_dut(dut_paths)
+    _dip.switching_sources(
+        dip, list(zip(testbench_paths, body_paths, strict=True)), requests
+    )
     reference_netlist_path = _resolve_reference_netlist_path(
         extract_only, reference_netlist, dut_paths
     )

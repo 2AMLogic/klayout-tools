@@ -193,8 +193,57 @@ OFFGRID_UNCHECKED_LAYERS: dict[tuple[int, int], str] = {
     (89, 44): "capm.drawing -- no ongrid/with_angle call in the OFFGRID block",
     (97, 44): "capm2.drawing (source deck `cap2m`) -- likewise unchecked",
     (82, 44): "pnp.drawing -- device-recognition mark, not a patterned layer",
+    (66, 13): "poly.res (poly_rs) -- no ongrid/with_angle call in the OFFGRID block",
     (79, 20): "urpm.drawing -- no ongrid/with_angle call in the OFFGRID block",
 }
+
+
+#: Magic's edge-direction rules for the rows above whose corner bound is a
+#: different check: ``stem -> (Magic rule id, edge-direction step in degrees,
+#: Magic layer list, the corner check the KLayout runset applies)``. The
+#: `angles` statements of open_pdks `f6eeac7d`'s `sky130A.tech`, one row per
+#: `<stem>.angle.1` rule here that each covers.
+#:
+#: Disclosed, not enforced (issue #10417): this group transcribes
+#: `sky130.lydrc`, so the rows stay corner bounds and their verdicts stay
+#: comparable to both KLayout runsets (see "Angle:" above). An
+#: `edge_orientation` rule at the Magic step would add findings neither
+#: runset reports. `coreli` (local interconnect inside SRAM cells, step 45) is
+#: a Magic-only alias of li1 and has no row.
+_MAGIC_ANGLE_STATEMENTS: dict[str, tuple[str, int, str, str]] = {
+    "diff": ("x.2", 90, "allactive", "x.2 outside areaid_en & uhvi and x.2c inside"),
+    "tap": ("x.2", 90, "allactive", "x.2 outside areaid_en & uhvi and x.2c inside"),
+    "li1": ("x.2", 90, "*locali,rli", "x.3a across local interconnect"),
+    "poly": ("x.2", 90, "allpoly,polyfill", "x.2"),
+    "met1": ("x.3a", 45, "allm1,m1fill", "x.3a"),
+    "met2": ("x.3a", 45, "allm2", "x.3a"),
+    "met3": ("x.3a", 45, "allm3", "x.3a"),
+    "met4": ("x.3a", 45, "allm4", "x.3a"),
+    "met5": ("x.3a", 45, "allm5", "x.3a"),
+}
+
+
+def _orientation_gap(
+    stem: str, layer: tuple[int, int], angle_limit_deg: float
+) -> list[dict[str, str]] | None:
+    """Disclose the Magic edge-direction rule a corner-bound row leaves unchecked."""
+    statement = _MAGIC_ANGLE_STATEMENTS.get(stem)
+    if statement is None:
+        return None
+    magic_rule, magic_step, magic_layers, klayout_rule = statement
+    return [
+        {
+            "class": "edge_orientation",
+            "description": (
+                f"Only the {angle_limit_deg:g}-degree corner bound ran on "
+                f"{stem} ({layer[0]}/{layer[1]}). "
+                f"sky130A_mr.drc uses polygon corner checks for {klayout_rule}. "
+                f"Magic sky130A.tech {magic_rule} checks {magic_step}-degree "
+                f"edge directions (`angles {magic_layers} {magic_step}`), "
+                "which this rule leaves unchecked."
+            ),
+        }
+    ]
 
 
 def offgrid_rules(
@@ -243,6 +292,7 @@ def offgrid_rules(
                 check="angle",
                 threshold_dbu=0,  # unused by "angle" -- see angle_limit_deg
                 angle_limit_deg=angle_limit_deg,
+                approximations=_orientation_gap(stem, layer, angle_limit_deg),
                 # sky130.lydrc OFFGRID block:
                 # `<layer>.with_angle(0 .. <limit>)`
                 # -> "<rule id> : non <limit> degree angle <layer>"

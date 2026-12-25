@@ -2,7 +2,8 @@
 (issue #9085).
 
 `SB.13` (`sab.area.1`, issue #9059) needs every SAB (49/0) polygon to be at
-least 2um^2. A unit's SAB is `length_um` by `width_um + 2 * side_extension`,
+least 2um^2. A unit's SAB is `length_um` by `width_um + 2 * side_extension`
+(0.1um longer at each end for the high-sheet flavours, issue #10214),
 so at the 0.22um extension of `SB.9`/`SB.10` the default body drew 1.72um^2
 and every unit was reported, by the curated deck and the PDK's own runset
 alike. The generator now widens the extension until each unit clears the
@@ -24,6 +25,11 @@ from klayout_tools.gen_res_sab import (
 
 _SAB = (49, 0)  # gf180mcu SAB (salicide block)
 _FLAVORS = ("generic", "1k", "2k", "3k")
+#: How far each flavour's SAB runs past the body into the contacted heads
+#: (`HRES.10`, issue #10214); the area floor is met on the body alone.
+_END_UM = {"generic": 0.0, "1k": 0.1, "2k": 0.1, "3k": 0.1}
+# The high-sheet flavours retain a 0.42um default width.
+_HRES_FLAVORS = ("1k", "2k", "3k")
 
 
 @pytest.fixture()
@@ -76,23 +82,24 @@ def test_res_array_sab_clears_sb13_minimum_area(tmp_path, gf180mcu_root, flavor,
     assert report["status"] == "clean", report["violations"]
 
 
-@pytest.mark.parametrize("flavor", _FLAVORS)
-def test_res_array_default_sab_is_2um_by_1p01um(tmp_path, gf180mcu_root, flavor):
-    """At the defaults (`length_um=2.0`, `width_um=0.42`) the SAB is 2.0um long
-    by 1.01um tall (2.02um^2): the 0.295um side extension is the area floor's
-    0.29um plus one 0.005um grid step of margin, and both long edges stay on
-    the manufacturing grid."""
+@pytest.mark.parametrize("flavor", _HRES_FLAVORS)
+def test_res_array_default_sab_is_2p2um_by_1p01um(tmp_path, gf180mcu_root, flavor):
+    """At the defaults (`length_um=2.0`, `width_um=0.42`) the SAB is 1.01um
+    tall (2.02um^2 on the body): the 0.295um side extension is the area
+    floor's 0.29um plus one 0.005um grid step of margin, and both long edges
+    stay on the manufacturing grid. Its length is the 2.0um body plus the
+    flavour's end extensions. (`generic` defaults to 0.8um, issue #10168.)"""
     boxes = _sab_boxes_um(
         _generate(tmp_path, gf180mcu_root, "size", {"flavor": flavor})
     )
 
     assert len(boxes) == 6  # 4 units + 1 dummy per end
     for x0, y0, x1, y1 in boxes:
-        assert x1 - x0 == pytest.approx(2.0)
+        assert x1 - x0 == pytest.approx(2.0 + 2 * _END_UM[flavor])
         assert y1 - y0 == pytest.approx(1.01)
         assert -y0 == pytest.approx(0.295)
         assert y1 - 0.42 == pytest.approx(0.295)
-        assert round((x1 - x0) * (y1 - y0), 6) == pytest.approx(2.02)
+        assert round(2.0 * (y1 - y0), 6) == pytest.approx(2.02)
 
 
 @pytest.mark.parametrize("flavor", _FLAVORS)
@@ -113,7 +120,7 @@ def test_res_array_short_body_sab_keeps_sb13_area(
     boxes = _sab_boxes_um(output)
     assert len(boxes) == 6
     for x0, y0, x1, y1 in boxes:
-        assert x1 - x0 == pytest.approx(length_um)
+        assert x1 - x0 == pytest.approx(length_um + 2 * _END_UM[flavor])
         assert (x1 - x0) * (y1 - y0) >= 2.0
         for edge in (y0, y1):
             assert abs(edge / 0.005 - round(edge / 0.005)) < 1e-6
@@ -131,16 +138,16 @@ def test_res_array_short_body_sab_keeps_sb13_area(
         # The SAB width floor itself (0.42um): 2.1709 + 0.005 -> 2.18.
         (({"length_um": 0.42, "width_um": 0.42}), 2.18),
         # A wider body needs less: (2.0 / 2.0 - 0.8) / 2 + 0.005 = 0.105 ->
-        # the table's SB.9/SB.10 minimum governs.
-        (({"length_um": 2.0, "width_um": 0.8}), 0.22),
+        # the table's HRES.9 minimum governs.
+        (({"length_um": 2.0, "width_um": 0.8}), 0.28),
         # Long enough that the body alone clears the floor: unchanged.
-        (({"length_um": 4.0, "width_um": 0.42}), 0.22),
-        (({"length_um": 2.5, "width_um": 0.42}), 0.22),
+        (({"length_um": 4.0, "width_um": 0.42}), 0.28),
+        (({"length_um": 2.5, "width_um": 0.42}), 0.28),
     ],
 )
 def test_res_sab_side_extension_follows_the_area_floor(params, expected_ext_um):
-    assert _res_sab_geometry_um("gf180mcu", "generic", 0, **params) == (
-        0.15,
+    assert _res_sab_geometry_um("gf180mcu", "1k", 0, **params) == (
+        0.32,
         expected_ext_um,
     )
 
@@ -148,8 +155,8 @@ def test_res_sab_side_extension_follows_the_area_floor(params, expected_ext_um):
 def test_res_sab_side_extension_needs_a_body_length():
     """Without a body length (the describe callers) only the table's rule
     minimum applies; the area floor raises the extension, never lowers it."""
-    assert _res_sab_geometry_um("gf180mcu", "generic") == (0.15, 0.22)
-    assert _res_sab_geometry_um("gf180mcu", "generic", 0, 0.1, 0.42)[1] > 2.18
+    assert _res_sab_geometry_um("gf180mcu", "1k") == (0.32, 0.28)
+    assert _res_sab_geometry_um("gf180mcu", "1k", 0, 0.1, 0.42)[1] > 2.18
 
 
 @pytest.mark.parametrize(

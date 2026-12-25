@@ -15,6 +15,7 @@ run, text mode, an unarmed library call).
 from __future__ import annotations
 
 import json
+import sys
 
 import pytest
 
@@ -28,6 +29,7 @@ from klayout_tools import (
     sim_batch_job_timeout,
     sim_batch_warn,
     sim_memory_cap,
+    sim_resume_engine,
     sim_transient_noise,
 )
 from klayout_tools import sim_environment_report as sim_env_report
@@ -60,6 +62,10 @@ def _fire_sim_unseeded_noise(tmp_path, monkeypatch) -> None:
     sim_transient_noise.with_unseeded_noise(
         {}, str(netlist), request={}, repo_root=None
     )
+
+
+def _fire_sim_resume_discard(tmp_path, monkeypatch) -> None:
+    sim_resume_engine._notice_discarded(1, None, {"ngspice_binary": "/bin/ngspice"})
 
 
 def _fire_sim_batch_receipt(tmp_path, monkeypatch) -> None:
@@ -141,6 +147,7 @@ def _fire_device_multiplier(tmp_path, monkeypatch) -> None:
 EMITTERS = {
     "sim_meas_at_lint": _fire_sim_meas_at_lint,
     "sim_worker_cap_notice": _fire_sim_worker_cap_notice,
+    "sim_resume_discard": _fire_sim_resume_discard,
     "sim_unseeded_noise": _fire_sim_unseeded_noise,
     "sim_batch_receipt": _fire_sim_batch_receipt,
     "sim_serial_bound": _fire_sim_serial_bound,
@@ -163,6 +170,7 @@ EXPECTED = {
         f"{sim.MAX_WORKERS_ENV}=2 cap; clamping the local-parallel worker "
         "pool to 2."
     ),
+    "sim_resume_discard": "klt sim: notice: --resume discarded 1 checkpointed",
     "sim_unseeded_noise": f"warning: {sim_transient_noise._UNSEEDED_NOISE_NOTE}",
     "sim_batch_receipt": "klt sim: warning: could not write batch receipt ",
     "sim_serial_bound": (
@@ -248,6 +256,14 @@ def test_two_warnings_one_json_error_then_report_flush(capsys):
         "klt sim: warning: second flushes on success",
     ]
     assert json.loads(captured.out)["status"] == "ok"
+
+
+def test_deferred_warning_reaches_stderr_when_stdout_is_absent(monkeypatch, capsys):
+    _warn.arm()
+    _warn.warn("klt: warning: report advisory")
+    monkeypatch.setattr(sys, "stdout", None)
+    emit_success({}, "json", lambda payload: None)
+    assert capsys.readouterr().err == "klt: warning: report advisory\n"
 
 
 @pytest.mark.parametrize("emitter_name", sorted(EMITTERS))

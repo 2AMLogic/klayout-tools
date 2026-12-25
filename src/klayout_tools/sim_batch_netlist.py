@@ -7,10 +7,11 @@ every fresh shard from the snapshot that call returns (issue #8947).
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from . import sim_checkpoint, sim_staging
+from . import sim_batch_observer, sim_checkpoint, sim_staging
 from ._provenance import sha256_file
 from .sim_batch_contract import BATCH_NETLIST_FILENAME, BATCH_REQUEST_FILENAME
 from .sim_environment_report import NetlistDigests
@@ -70,6 +71,88 @@ class BatchNetlist(NetlistDigests):
             (entry["sha256"] for entry in entries[1 : 1 + len(self.staged.includes)]),
             self.staged.host_resolved_includes,
         )
+
+
+def unverifiable_closure_details(recorded: Any) -> list[str]:
+    """The unverifiable entries of a receipt's recorded ``netlist_closure``
+    (issue #8697): the directives left to the executing host and the
+    unresolvable closures ``sim_checkpoint.netlist_closure_key`` keys under a
+    fresh nonce, so they match no later run -- not even an unchanged deck.
+    A malformed value has none to name."""
+    if not isinstance(recorded, list):
+        return []
+    details: list[str] = []
+    for entry in recorded:
+        if not isinstance(entry, dict):
+            continue
+        if "host_resolved" in entry:
+            details.append(f"{entry['host_resolved']!r} ({entry.get('reason')})")
+        elif "unresolved" in entry:
+            details.append(f"unresolved: {entry['unresolved']}")
+    return details
+
+
+def resume_blockers(
+    receipt: dict[str, Any], supplied: Sequence[dict[str, Any]] | None
+) -> tuple[str, ...] | None:
+    """What keeps ``--resume`` from attaching to the receipt's job because of
+    its ``netlist_closure``, given this run's key (issue #10652).
+
+    Empty when the keys match or the receipt records none. ``None`` when they
+    differ in something this host can see: a changed request. Otherwise only
+    the entries neither run can verify differ, by their nonces, and those are
+    returned. A set retrying a job it submitted itself has none of them."""
+
+    def visible(closure: Sequence[Any]) -> list[Any]:
+        return [
+            {**entry, "nonce": None} if isinstance(entry, dict) else entry
+            for entry in closure
+        ]
+
+    if "netlist_closure" not in receipt:
+        return ()
+    if supplied is None:
+        return None
+    recorded = receipt["netlist_closure"]
+    if recorded == list(supplied):
+        return ()
+    details = unverifiable_closure_details(recorded)
+    if not details or visible(recorded) != visible(supplied):
+        return None
+    observer = sim_batch_observer.current_job_observer()
+    return () if observer and observer.same_run_retry else tuple(details)
+
+
+def capture_digests(
+    request: dict[str, Any],
+    netlist_path: str,
+    dispatch_netlist_path: str,
+    *,
+    backend: str,
+    repo_root: str | None = None,
+) -> tuple[NetlistDigests, NetlistDigests]:
+    """``(dispatch snapshot, report digests)`` captured before any dispatch.
+
+    The ``batch`` backend ships, verifies and fingerprints the closure of
+    ``dispatch_netlist_path`` -- the request's own netlist, unless a rewrite
+    produced a copy (the per-instance mismatch gate, issue #10175). The
+    report's digests always pin the request's own files, so
+    ``environment.netlist_sha256`` / ``netlist_closure``, the completion
+    record's netlist identity and ``provenance.input.content_hash`` read the
+    same for a gated run on any backend and stay stable across the temp
+    directories a gated copy is written to. Both returns are one object when
+    nothing was rewritten or the backend stages nothing.
+    """
+    if backend != "batch":
+        report = NetlistDigests.capture(request, netlist_path, repo_root=repo_root)
+        return report, report
+    snapshot = BatchNetlist.capture(request, dispatch_netlist_path, repo_root=repo_root)
+    report = (
+        snapshot
+        if dispatch_netlist_path == netlist_path
+        else NetlistDigests.capture(request, netlist_path, repo_root=repo_root)
+    )
+    return snapshot, report
 
 
 def job_netlist(

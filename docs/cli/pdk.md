@@ -600,7 +600,7 @@ Resolves one install/variant.
 | `broken_symlinks` | array | Dangling symlinks found under any resolved `assets` directory (issue #1406). `[]` when the install is clean. |
 | `has_pcell_library` | boolean | The variant ships at least one Python package under `libs.tech/klayout/python/` (issue #1535) — the PDK's own KLayout PCell library. See below. |
 | `pcell_shim` | string | Additive (issue #4236): `present`, `missing` or `not_required` — whether the vendored compat shim a shipped PyCell package imports (ihp-sg13g2's `pycell4klayout-api`) is on disk. `missing` means the package exists but cannot load. See below. |
-| `ambiguous_roots` | array | Later candidate roots in the search order that **also** hold a variant of the resolved name (issue #2564) — `[{"root", "resolved_via"}]`, in search order, one entry per distinct install (identified by its variant directory's realpath, issue #10153). `[]` for the common single-install case, and always `[]` when `--pdk-root` pinned the root (the search is disabled). See below. |
+| `ambiguous_roots` | array | Later candidate roots in the search order that **also** hold a variant of the resolved name (issue #2564) — `[{"root", "resolved_via"}]`, in search order, one entry per distinct install (identified by its variant directory itself, issues #10153 and #10161). `[]` for the common single-install case, and always `[]` when `--pdk-root` pinned the root (the search is disabled). See below. |
 | `alternative_variants` | array | Additive (issue #3814): sorted names of the *other* variants in the chosen root when no variant was selected (no `--pdk`, no `$PDK`) and the first variant was taken as the default. `[]` when a variant was pinned or the root holds only one. See below. |
 | `compatibility` | object | Additive (issue #2759): whether the install's version identity matches the one a klt technology package declares. See "Package compatibility" below. |
 
@@ -760,17 +760,22 @@ only prior trace was `resolved_via`, which nobody had reason to suspect.
 - A second install counts only when it holds the **resolved variant's own
   name**. A sibling `sky130B` next to the chosen `sky130A` is an unrelated
   PDK, not a competing build.
-- Installs are identified by the **realpath of their variant directory**,
-  never by the root spelling that reached them. A `$PDK_ROOT` naming the very
+- Installs are identified by **their variant directory itself** (its device and
+  inode, `os.stat`), never by a path string. A `$PDK_ROOT` naming the very
   store directory the search would have reached anyway is one install found
   twice, not two conflicting ones — and so is a `$PDK_ROOT` naming the
   symlink-resolved directory a PDK manager's `<root>/<variant>` link points
   at (`<root>/<family>/versions/<rev>`), the spelling a client that resolves
   symlinks before pinning passes
-  ([#10153](https://github.com/2AMLogic/klayout-tools/issues/10153)). A
+  ([#10153](https://github.com/2AMLogic/klayout-tools/issues/10153)), or one
+  that differs from a search root only in letter case on a case-insensitive
+  filesystem such as macOS's default, where the two spellings are the same
+  directory
+  ([#10161](https://github.com/2AMLogic/klayout-tools/issues/10161)). A
   genuinely separate install is still reported — once, under the first root
   that reaches it, even when later roots alias it or its version stamp equals
-  the chosen install's.
+  the chosen install's. A copied tree is separate: identity is the
+  directory's own inode, never its contents.
 - **The remedy is to pin the root** — `--pdk-root` (or a request-level
   `models.pdk_root` for [`klt sim`](sim.md)), which disables the search
   entirely and is therefore always unambiguous. `$PDK_ROOT` narrows the
@@ -1604,14 +1609,18 @@ pdk: gf180mcuD
 status: ok
 model_lib: /usr/share/pdk/gf180mcuD/libs.tech/ngspice/sm141064.ngspice
 
-corner    complete  families
---------  --------  ------------------------------------------------------------------------------
-typical   yes       mos=typical bjt=typical diode=typical resistor=typical mim_cap=typical mos_cap=typical
-ff        yes       mos=skewed bjt=param diode=param resistor=param mim_cap=param mos_cap=param
-ss        yes       mos=skewed bjt=param diode=param resistor=param mim_cap=param mos_cap=param
-fs        no        mos=skewed bjt=- diode=- resistor=- mim_cap=- mos_cap=-
-sf        no        mos=skewed bjt=- diode=- resistor=- mim_cap=- mos_cap=-
+corner   complete  families
+-------  --------  ----------------------------------------------------------------------------------------------------------
+typical       yes  mos=typical bjt=typical diode=typical resistor=typical mim_cap=typical mos_cap=typical
+ff            yes  mos=03v3:skewed,06v0:param,06v0_nvt:param bjt=param diode=param resistor=param mim_cap=param mos_cap=param
+ss            yes  mos=03v3:skewed,06v0:param,06v0_nvt:param bjt=param diode=param resistor=param mim_cap=param mos_cap=param
+fs             no  mos=03v3:skewed,06v0:param,06v0_nvt:param bjt=- diode=- resistor=- mim_cap=- mos_cap=-
+sf             no  mos=03v3:skewed,06v0:param,06v0_nvt:param bjt=- diode=- resistor=- mim_cap=- mos_cap=-
 ```
+
+The table lists each flavour's skew when flavours in a family differ. A dash
+beside a flavour means the corner omits it. When the flavours agree or the
+family has no per-flavour data, the table shows the family-level skew.
 
 ```json
 {
@@ -2077,7 +2086,7 @@ successful "this PDK ships no PyCell library", not an error.
 
 ### The `reason` string: missing dependency vs. empty vendored directory
 
-`unavailable[].reason` distinguishes three causes, rather than reporting every
+`unavailable[].reason` distinguishes four causes, rather than reporting every
 failure with the same generic import-error text:
 
 - **A genuinely missing third-party dependency** (issue #1535,
@@ -2107,8 +2116,21 @@ failure with the same generic import-error text:
   `sys.path` before importing the package that needs it (no manual step
   required once it is populated) — this reason only fires when that
   directory is still missing or empty afterward.
+- **A package that reads `USER` when it is imported, with no `USER` set and
+  no account entry for the process's uid** (issue #10500) — open_pdks
+  gf180mcu's `klayout_api_cells`, whose eFuse module evaluates
+  `os.environ["USER"]` at module scope: `"KeyError: 'USER' -- the package
+  reads the USER environment variable when it is imported, USER is unset, and
+  no account name could be looked up for this process to supply one; set USER
+  to the local service account name and retry"`. The fix is the one it names.
+  This is the fallback: when `USER` is unset, klt supplies the process's
+  account name (Python's `getpass.getuser()`) while each vendor package loads
+  and removes it again afterwards, so a service or CI environment loads the
+  library as a login shell does. The reason appears only where that lookup
+  fails, such as a container running under a uid with no passwd entry. A
+  `USER` the caller sets is passed through unchanged.
 
-Both of the latter two cases have the same fix, distinct from the
+The second and third cases have the same fix, distinct from the
 missing-dependency case: re-fetch the PDK with its submodules initialized
 (`git submodule update --init --recursive`, or use a checksum-verified clone
 script like [`scripts/fetch-ihp-sg13g2.sh`](../../pdks/README.md) rather than

@@ -1,0 +1,184 @@
+"""Launch a deck engine with the runner's lifetime on POSIX."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+from typing import BinaryIO
+
+# Run in a fresh interpreter before exec, since preexec_fn is unsafe in the
+# runner's thread pool. The parent's launch-error pipe closes at exec, just as
+# Popen's own does, so even a missing shebang interpreter remains a spawn error.
+_EXEC_WITH_PARENT_DEATH = """
+import ctypes
+import os
+import signal
+import sys
+
+parent, error_fd = map(int, sys.argv[1:3])
+argv = sys.argv[3:]
+os.set_inheritable(error_fd, False)
+try:
+    libc = ctypes.CDLL(None, use_errno=True)
+    PR_SET_PDEATHSIG = 1
+    if libc.prctl(PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0) != 0:
+        errno = ctypes.get_errno()
+        raise OSError(errno, os.strerror(errno))
+    # The runner may have died between Popen and prctl.
+    if os.getppid() != parent:
+        os._exit(1)
+    # Restore the signals Popen would reset before exec (Python ignores them).
+    for name in ('SIGPIPE', 'SIGXFZ', 'SIGXFSZ'):
+        if hasattr(signal, name):
+            signal.signal(getattr(signal, name), signal.SIG_DFL)
+    os.execvpe(argv[0], argv, os.environ)
+except OSError as exc:
+    os.write(error_fd, str(exc.errno).encode('ascii'))
+    os._exit(127)
+"""
+
+
+def spawn_engine_process(
+    argv: list[str], *, cwd: str, stdout: BinaryIO, stderr: BinaryIO
+) -> subprocess.Popen | _SupervisedEngine:
+    """Start the engine with file-backed streams and a wait/kill handle."""
+    if sys.platform != "linux":
+        if os.name == "posix":
+            return _spawn_supervised(argv, cwd=cwd, stdout=stdout, stderr=stderr)
+        return subprocess.Popen(argv, cwd=cwd, stdout=stdout, stderr=stderr)
+    read_fd, write_fd = os.pipe()
+    with os.fdopen(read_fd, "rb") as launch_error:
+        try:
+            process = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-I",
+                    "-S",
+                    "-c",
+                    _EXEC_WITH_PARENT_DEATH,
+                    str(os.getpid()),
+                    str(write_fd),
+                    *argv,
+                ],
+                cwd=cwd,
+                stdout=stdout,
+                stderr=stderr,
+                pass_fds=(write_fd,),
+            )
+        finally:
+            os.close(write_fd)
+        try:
+            error = launch_error.read()
+        except BaseException:
+            process.kill()
+            process.wait()
+            raise
+        if error:
+            process.wait()
+            errno = int(error)
+            raise OSError(errno, os.strerror(errno), argv[0])
+        return process
+
+
+class _SupervisedEngine:
+    """Closing the runner's pipe asks the supervisor to kill and reap its child."""
+
+    def __init__(self, supervisor: subprocess.Popen, stop: BinaryIO) -> None:
+        self._supervisor = supervisor
+        self._stop = stop
+        self._returncode: int | None = None
+
+    def kill(self) -> None:
+        self._stop.close()
+
+    def wait(self, timeout: float | None = None) -> int:
+        if self._returncode is None:
+            code = self._supervisor.wait(timeout=timeout)
+            self._stop.close()
+            assert self._supervisor.stdout is not None
+            with self._supervisor.stdout as status:
+                # On orderly exit the supervisor reports the engine's actual
+                # exit status, including negative signal numbers.
+                self._returncode = code or int(status.readline())
+        return self._returncode
+
+
+def _spawn_supervised(
+    argv: list[str], *, cwd: str, stdout: BinaryIO, stderr: BinaryIO
+) -> _SupervisedEngine:
+    read_fd, write_fd = os.pipe()
+    stop = os.fdopen(write_fd, "wb")
+    supervisor = None
+    try:
+        with os.fdopen(read_fd, "rb"):
+            supervisor = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-I",
+                    "-S",
+                    __file__,
+                    str(read_fd),
+                    str(stdout.fileno()),
+                    *argv,
+                ],
+                cwd=cwd,
+                stdout=subprocess.PIPE,
+                stderr=stderr,
+                pass_fds=(read_fd, stdout.fileno()),
+            )
+        assert supervisor.stdout is not None
+        error = supervisor.stdout.readline()
+        if not error:
+            raise ChildProcessError("deck engine supervisor exited during launch")
+        if errno := int(error):
+            raise OSError(errno, os.strerror(errno), argv[0])
+        return _SupervisedEngine(supervisor, stop)
+    except BaseException:
+        stop.close()
+        if supervisor is not None:
+            supervisor.wait()
+            assert supervisor.stdout is not None
+            supervisor.stdout.close()
+        raise
+
+
+def _supervise(stop_fd: int, stdout_fd: int, argv: list[str]) -> None:
+    from threading import Thread
+
+    # Only the runner owns the write end. Neither the engine nor a sibling
+    # unit inherits it. EOF therefore works even after a runner-only SIGKILL.
+    try:
+        engine = subprocess.Popen(argv, stdout=stdout_fd)
+    except OSError as exc:
+        os.write(1, f"{exc.errno}\n".encode("ascii"))
+        return
+
+    def watch_runner() -> None:
+        os.read(stop_fd, 1)
+        engine.kill()
+
+    try:
+        Thread(target=watch_runner, daemon=True).start()
+        os.write(1, b"0\n")
+        code = engine.wait()
+        os.write(1, f"{code}\n".encode("ascii"))
+    finally:
+        engine.kill()
+        engine.wait()
+
+
+if __name__ == "__main__":
+    import signal
+
+    # A group signal reaches the engine directly. Keep its supervisor alive
+    # to reap it or enforce cancellation. Caught handlers reset on exec.
+    for sig in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM):
+        if signal.getsignal(sig) != signal.SIG_IGN:
+            signal.signal(sig, lambda *_: None)
+
+    # A dead runner has also closed the reader for launch/exit status.
+    try:
+        _supervise(int(sys.argv[1]), int(sys.argv[2]), sys.argv[3:])
+    except BrokenPipeError:
+        pass

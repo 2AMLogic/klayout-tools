@@ -52,7 +52,18 @@ in CI.
 
 - `dbu_um` (number, optional, default `0.001`) — the database unit in microns.
   Every coordinate below is given in microns and converted to integer database
-  units by rounding to the nearest `dbu_um`.
+  units by rounding to the nearest `dbu_um`. For GDS2 output (a `.gds*` name, or
+  a name KLayout cannot resolve, which falls back to GDS2) an explicit `dbu_um`
+  must be encodable in both fields of the GDS2 `UNITS` record, one in microns
+  and one in metres. The request fails before writing if either field would
+  underflow to zero or overflow its exponent or mantissa. Mantissa overflow
+  can occur at or near powers of 16 even within the exponent range.
+  For OASIS output (`.oas` or
+  `.oas.gz`), the computed resolution `1 / dbu_um` must be finite and at
+  least `1e-6` database units per micron. At that floor, one database unit
+  represents one metre. A lower resolution produces an unreadable stream,
+  and an infinite resolution reads back as a zero unit. An explicit
+  `dbu_um` that produces either result fails validation before writing.
 - `shapes` (array, **required, non-empty**) — an empty or missing `shapes` is an
   error; `klt draw` will not write an empty layout. Exception: with `base_gds`
   set, `shapes` may be empty if `erase_um` is non-empty (see
@@ -61,6 +72,16 @@ in CI.
 - `base_gds`, `base_cell`, `keep_hierarchy`, `erase_um` (optional) — start
   from an existing stream. See
   ["Refining an existing layout"](#refining-an-existing-layout).
+- **Coordinate range.** KLayout stores a coordinate as a signed 32-bit
+  database unit, so every coordinate (`rect_um`, `polygon_um`,
+  `array.pitch_um`, `at_um`, `erase_um[].rect_um`) must round to a value from
+  `-2147483648` to `2147483647` at the request's `dbu_um` — the base's, when
+  `base_gds` is set. A coordinate outside that range is an application error
+  (exit 1) naming the field, raised before any geometry is built. The bound is
+  on the rounded value, and a tiny `dbu_um` reaches it as surely as a large
+  coordinate: at the default unit the last accepted values are `2147483.647`
+  and `-2147483.648` microns, and a `dbu_um` of `1e-30` refuses an ordinary
+  `1` micron. Non-finite coordinates are refused the same way.
 
 Unrecognised keys are **rejected**, with one reserved escape hatch for
 annotations — see ["Unrecognised keys"](#unrecognised-keys) below.
@@ -92,12 +113,29 @@ annotations — see ["Unrecognised keys"](#unrecognised-keys) below.
   - `count` (**required**) — `[nx, ny]` number of *instances* per axis (not
     gaps), each a positive integer. `[1, 1]` is equivalent to omitting `array`
     entirely — output is unchanged.
+  - **Limit:** `nx * ny` may be at most **1,000,000** placements per array.
+    The limit is inclusive, so exactly 1,000,000 is accepted. It applies to
+    each `array` on its own, to rectangles and polygons alike, at any pitch:
+    every placement is written as its own shape, so the cost follows the
+    count and not the area covered. A larger array is an application error
+    naming `shape[i].array.count` (exit 1). Every array is checked before any
+    geometry is drawn, so nothing is written and an existing file at the
+    output path is left as it was.
+  - A zero `pitch_um` component is allowed. The placements along that axis
+    are then coincident, and each one is still written and counted.
   - Instance `(i, j)` is placed at `unit_geometry + (i * pitch_x, j *
     pitch_y)`, computed in **integer database units after the unit shape (and
     the pitch) are snapped to `dbu_um`** — not by accumulating
     `origin_um + i * pitch_um` in floating point before conversion — so every
     instance lands exactly on pitch, by construction, regardless of whether
     `pitch_um` is exactly representable in binary float.
+  - Every instance must stay inside the [coordinate range](#params-schema):
+    the request is an application error (exit 1) naming `shape[i].array` if an
+    instance offset, or the geometry it places, would round outside it on
+    either axis. Nothing is written. KLayout would otherwise wrap such an
+    instance silently — `rect_um: [2000000, 0, 2100000, 1]` with
+    `pitch_um: [100000, 2]` and `count: [3, 1]` used to write its third
+    instance at `x = -2094967.296`.
   - The response's `shape_count` and the matching `layers[].shapes` entry
     count every expanded instance (`count: [71, 71]` contributes 5041), not 1
     per `shapes` array entry — see "Response" below.
@@ -147,6 +185,14 @@ window out of the seed and draws a replacement rectangle.
   y1]` in microns, corners normalised like a shape's `rect_um`) and an optional
   `layer` (`[layer, datatype]`); without `layer` the window applies to every
   layer. Unknown keys inside an entry are rejected like everywhere else.
+- An erase window takes a **tighter range** than an ordinary coordinate,
+  because it is subtracted with a region boolean: each rounded edge must lie
+  from `-2147483647` to `2147483646` and each axis may span at most
+  `2147483647` database units. A window outside those bounds is an application
+  error (exit 1) naming `erase_um[i].rect_um` (and the offending `[k]` for an
+  edge) before anything is erased. Every window is checked before the first is
+  applied. Without this check a window ending on `2147483.647` at the default
+  unit never finished.
 
 Semantics:
 
@@ -279,7 +325,7 @@ this one.
 | Code | Meaning |
 | ---- | ------- |
 | `0`  | The stream was written; the success payload is on stdout. |
-| `1`  | Application error: invalid/missing `--params`, a malformed shape/label, an [unrecognised key](#unrecognised-keys), empty `shapes`, an unreadable `base_gds`, a nonexistent output directory, or a write failure. Documented error envelope on stderr. |
+| `1`  | Application error: invalid/missing `--params`, a malformed shape/label, a coordinate outside the [signed 32-bit database-unit range](#params-schema) (or an erase window outside the range its region boolean supports), an [unrecognised key](#unrecognised-keys), empty `shapes`, an `array.count` above the [per-array placement limit](#shape-entry), an unreadable `base_gds`, a `dbu_um` the GDS2 `UNITS` record cannot encode or OASIS cannot resolve, a nonexistent output directory, or a write failure. Documented error envelope on stderr. |
 | `2`  | Usage error (bad `--format` value) — from argparse. |
 
 Per [`docs/json-contract.md`](../json-contract.md#exit-codes)'s additive

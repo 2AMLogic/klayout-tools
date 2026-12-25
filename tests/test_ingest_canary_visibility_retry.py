@@ -1,4 +1,4 @@
-"""The live cases' transient-visibility retry (issues #9723, #9728).
+"""The live cases' transient-visibility retry (issues #9723, #9728, #10272).
 
 GitHub's REST API answered the `gh api` visibility read with a 503 or a 504
 in two CI runs of one day (#9713, #9723), failing `Tests (Python 3.x)` legs
@@ -8,17 +8,22 @@ complaint, not an HTTP status (#9728); its rerun passed. The live cases --
 those of `test_ingest_canary_latest_pointer.py` and the GF180 layout ingest of
 `test_ingest_canary.py` -- now request `transient_visibility_retry`, the
 fixture `tests/conftest.py` shares, which wraps `repo_visibility` in
-`retry_transient_visibility` (`ingest_canary_helpers.py`): up to three reads,
-0.25 s and 0.5 s apart, for as long as the CLI reports one of those two
-statuses, or exactly the recorded decoder diagnostic from an exit-1 read of
-the repository being probed -- nothing that merely resembles it.
+`retry_transient_visibility` (`ingest_canary_helpers.py`): up to five reads,
+0.25 s, 0.5 s, 5 s and 15 s apart, for as long as the CLI reports one of
+those two statuses, or exactly the recorded decoder diagnostic from an exit-1
+read of the repository being probed -- nothing that merely resembles it. The
+three reads 0.75 s apart that #9723 and #9728 settled on were exhausted by a
+third incident (#10272), whose traceback reached the unguarded final read, so
+the window now spans 20.75 s of scheduled sleep.
 `scripts/ingest-canary.py` itself is unchanged -- its gate still fails closed
 on a single refusal.
 
 These tests script the CLI's answers, so they need no GitHub access. The two
 5xx are what the failed `Tests (Python 3.10)` leg of run 48582061285 printed
 (attempt 1 of PR #9720); the decoder diagnostic is what the failed `Tests
-(Python 3.12)` leg of run 48582626676 printed (attempt 1).
+(Python 3.12)` leg of run 48582626676 printed (attempt 1); the 503 that ended
+the third incident is what the failed `Tests (Python 3.12)` leg of run
+50906975819 printed (attempt 1 of PR #10225).
 """
 
 import inspect
@@ -30,7 +35,15 @@ import pytest
 
 import test_ingest_canary
 import test_ingest_canary_latest_pointer as pointer
-from ingest_canary_helpers import ic, retry_transient_visibility
+from ingest_canary_helpers import (
+    VISIBILITY_RETRY_DELAYS_S,
+    ic,
+    retry_transient_visibility,
+)
+
+# The backoff the live tests schedule between their at most five visibility
+# reads, one entry per read but the last.
+_DELAYS = [0.25, 0.5, 5, 15]
 
 # The tests here request the shared fixture (`tests/conftest.py`) by mark.
 _WITH_RETRY = pytest.mark.usefixtures("transient_visibility_retry")
@@ -127,6 +140,16 @@ def _card(tmp_path) -> Path:
     return tmp_path / "blocks" / "sky130-sar-adc" / "output" / "layout.json"
 
 
+def test_retry_window_is_bounded_at_five_reads():
+    """The schedule issue #10272 asked for: the two fast delays of #9723,
+    then 5 s and 15 s, between five reads at most. The 20.75 s is what a
+    leg sleeps only when GitHub refuses every read; a healthy read pays
+    none of it."""
+    assert VISIBILITY_RETRY_DELAYS_S == (0.25, 0.5, 5, 15)
+    assert list(VISIBILITY_RETRY_DELAYS_S) == _DELAYS
+    assert sum(VISIBILITY_RETRY_DELAYS_S) == 20.75
+
+
 @_WITH_RETRY
 def test_healthy_read_costs_one_call_and_no_delay(tmp_path, monkeypatch):
     """A read GitHub answers at once is one `gh api` call and no backoff, and
@@ -149,8 +172,35 @@ def test_healthy_read_costs_one_call_and_no_delay(tmp_path, monkeypatch):
         ((_GH_SERVER_TIMED_OUT, _GH_SERVER_UNAVAILABLE), [0.25, 0.5]),
         ((_GH_DECODE_FAILURE,), [0.25]),
         ((_GH_DECODE_FAILURE, _GH_SERVER_TIMED_OUT), [0.25, 0.5]),
+        # Past the three reads the window allowed before issue #10272, whose
+        # leg's recognized refusals outlived them and ended on the last read.
+        ((_GH_SERVER_UNAVAILABLE,) * 3, [0.25, 0.5, 5]),
+        (
+            (_GH_SERVER_UNAVAILABLE, _GH_DECODE_FAILURE, _GH_SERVER_UNAVAILABLE),
+            [0.25, 0.5, 5],
+        ),
+        ((_GH_SERVER_UNAVAILABLE,) * 4, [0.25, 0.5, 5, 15]),
+        (
+            (
+                _GH_DECODE_FAILURE,
+                _GH_SERVER_UNAVAILABLE,
+                _GH_SERVER_TIMED_OUT,
+                _GH_SERVER_UNAVAILABLE,
+            ),
+            [0.25, 0.5, 5, 15],
+        ),
     ],
-    ids=["503", "504", "504-then-503", "decoder-failure", "decode-then-504"],
+    ids=[
+        "503",
+        "504",
+        "504-then-503",
+        "decoder-failure",
+        "decode-then-504",
+        "503-x3",
+        "503-decode-503",
+        "503-x4",
+        "decode-503-504-503",
+    ],
 )
 @_WITH_RETRY
 def test_recovers_when_github_answers_again(tmp_path, monkeypatch, refusals, delays):
@@ -169,22 +219,23 @@ def test_recovers_when_github_answers_again(tmp_path, monkeypatch, refusals, del
 @pytest.mark.parametrize(
     ("refusals", "match"),
     [
-        ((_GH_SERVER_UNAVAILABLE,) * 3, r"\(HTTP 503\)$"),
-        ((_GH_SERVER_TIMED_OUT,) * 3, r"\(HTTP 504\)$"),
+        ((_GH_SERVER_UNAVAILABLE,) * 5, r"\(HTTP 503\)$"),
+        ((_GH_SERVER_TIMED_OUT,) * 5, r"\(HTTP 504\)$"),
+        ((*(_GH_SERVER_UNAVAILABLE,) * 4, _GH_SERVER_TIMED_OUT), r"\(HTTP 504\)$"),
+        ((_GH_DECODE_FAILURE,) * 5, re.escape(_GH_DECODE_FAILURE_ERROR)),
         (
-            (_GH_SERVER_UNAVAILABLE, _GH_SERVER_UNAVAILABLE, _GH_SERVER_TIMED_OUT),
-            r"\(HTTP 504\)$",
+            (*(_GH_SERVER_UNAVAILABLE,) * 4, _GH_DECODE_FAILURE),
+            re.escape(_GH_DECODE_FAILURE_ERROR),
         ),
-        ((_GH_DECODE_FAILURE,) * 3, re.escape(_GH_DECODE_FAILURE_ERROR)),
     ],
-    ids=["503", "504", "503-503-504", "decoder-failure"],
+    ids=["503", "504", "503-x4-then-504", "decoder-failure", "503-x4-then-decode"],
 )
 @_WITH_RETRY
-def test_gives_up_after_three_reads_with_the_last_error(
+def test_gives_up_after_five_reads_with_the_last_error(
     tmp_path, monkeypatch, refusals, match
 ):
-    """Three refusals end the ingest with the *last* read's `IngestError`,
-    0.75 s of backoff after the first: an outage longer than the backoff
+    """Five refusals end the ingest with the *last* read's `IngestError`,
+    20.75 s of backoff after the first: an outage longer than the backoff
     still fails the leg, without reaching the clone or writing anything."""
     commands, delays = _script_gh(monkeypatch, *refusals)
     ingest = _gate_only_ingest(tmp_path, monkeypatch)
@@ -193,8 +244,47 @@ def test_gives_up_after_three_reads_with_the_last_error(
     with pytest.raises(ic.IngestError, match=match):
         ingest()
 
-    assert commands == [_VISIBILITY_READ] * 3
-    assert delays == [0.25, 0.5]
+    assert commands == [_VISIBILITY_READ] * 5
+    assert delays == _DELAYS
+    assert clones == []
+    assert not (tmp_path / "blocks").exists()
+
+
+@pytest.mark.parametrize(
+    ("refusals", "delays"),
+    [
+        ((_GH_SERVER_UNAVAILABLE,), [0.25]),
+        ((_GH_SERVER_UNAVAILABLE, _GH_SERVER_TIMED_OUT), [0.25, 0.5]),
+        ((_GH_SERVER_UNAVAILABLE,) * 3, [0.25, 0.5, 5]),
+        (
+            (
+                _GH_DECODE_FAILURE,
+                _GH_SERVER_UNAVAILABLE,
+                _GH_SERVER_TIMED_OUT,
+                _GH_SERVER_UNAVAILABLE,
+            ),
+            [0.25, 0.5, 5, 15],
+        ),
+    ],
+    ids=["second-read", "third-read", "fourth-read", "fifth-read"],
+)
+@_WITH_RETRY
+def test_a_permanent_failure_during_the_retries_propagates_at_once(
+    tmp_path, monkeypatch, refusals, delays
+):
+    """A permanent failure -- here a 404 -- on any retry is the gate's
+    fail-closed failure from that read on: no further read, no further
+    backoff, no clone and nothing written, however many reads and delays the
+    window had left, even though the next read would have answered."""
+    commands, slept = _script_gh(monkeypatch, *refusals, _GH_NOT_FOUND, _PUBLIC)
+    ingest = _gate_only_ingest(tmp_path, monkeypatch)
+    clones = _spy_on_clone(monkeypatch)
+
+    with pytest.raises(ic.IngestError, match=r"\(HTTP 404\)$"):
+        ingest()
+
+    assert commands == [_VISIBILITY_READ] * (len(refusals) + 1)
+    assert slept == delays
     assert clones == []
     assert not (tmp_path / "blocks").exists()
 
@@ -245,26 +335,32 @@ def test_leaves_other_failures_alone(tmp_path, monkeypatch, refusal):
 
 
 @pytest.mark.parametrize(
-    "refusal",
-    [_GH_SERVER_UNAVAILABLE, _GH_DECODE_FAILURE],
-    ids=["503", "decoder-failure"],
+    ("refusals", "delays"),
+    [
+        ((_GH_SERVER_UNAVAILABLE,), [0.25]),
+        ((_GH_DECODE_FAILURE,), [0.25]),
+        ((_GH_SERVER_UNAVAILABLE,) * 3, [0.25, 0.5, 5]),
+        ((_GH_SERVER_UNAVAILABLE,) * 4, [0.25, 0.5, 5, 15]),
+    ],
+    ids=["503", "decoder-failure", "503-x3", "503-x4"],
 )
 @_WITH_RETRY
 def test_still_refuses_a_private_repo_after_a_transient_refusal(
-    tmp_path, monkeypatch, refusal
+    tmp_path, monkeypatch, refusals, delays
 ):
-    """A transient refusal followed by `private` is a refusal: the gate sees
-    the visibility GitHub returned and fails closed exactly as without the
-    retry, without reaching the clone or writing anything."""
-    commands, delays = _script_gh(monkeypatch, refusal, _PRIVATE)
+    """A transient refusal followed by `private` is a refusal, at whichever
+    read of the window GitHub returns it: the gate sees the visibility GitHub
+    returned and fails closed exactly as without the retry, without reaching
+    the clone or writing anything."""
+    commands, slept = _script_gh(monkeypatch, *refusals, _PRIVATE)
     ingest = _gate_only_ingest(tmp_path, monkeypatch)
     clones = _spy_on_clone(monkeypatch)
 
     with pytest.raises(ic.IngestError, match='not "public"'):
         ingest()
 
-    assert commands == [_VISIBILITY_READ] * 2
-    assert delays == [0.25]
+    assert commands == [_VISIBILITY_READ] * (len(refusals) + 1)
+    assert slept == delays
     assert clones == []
     assert not (tmp_path / "blocks").exists()
 

@@ -47,10 +47,9 @@ def _capture_stub_yosys(
             Path(path).write_text(text, encoding="utf-8")
 
         cwd = kwargs.get("cwd")
-        write(
-            f"{cwd}/gcd_stats.json",
-            json.dumps({"modules": {f"\\{top}": _GCD_MODULE_STATS}}),
-        )
+        stats = json.dumps({"modules": {f"\\{top}": _GCD_MODULE_STATS}})
+        write(f"{cwd}/gcd_stats.json", stats)
+        write(f"{cwd}/gcd_pre_map_stats.json", stats)
         write(f"{cwd}/gcd_synth.v", "// fake mapped netlist\n")
         write(f"{cwd}/gcd_abc.log", abc_log_text)
         if stats_dump is not None:

@@ -44,7 +44,6 @@ from .sim_batch import (
     _submit_batch_shards,
     _write_batch_receipt,
     job_uri,
-    launch_job,
     new_job_id,
     resolve_batch_config,
     submit_job,
@@ -52,6 +51,7 @@ from .sim_batch import (
 from .sim_batch import (
     refuse_hosts_over_units as refuse_hosts_over_units,
 )
+from .sim_batch_capacity_watch import launch_single_job
 from .sim_batch_netlist import BatchNetlist, job_netlist
 from .sim_batch_plan import plan_batch_job, prelaunch_diagnostics_field
 from .sim_batch_shards import (  # noqa: F401
@@ -62,7 +62,7 @@ from .sim_batch_shards import (  # noqa: F401
     shard_scoped_points,
 )
 from .sim_batch_stale import stale_fields
-from .sim_batch_transport import run_aws
+from .sim_batch_transport import CREDENTIAL_RETRY_DELAYS, run_aws
 from .sim_batch_unstarted import unstarted_fields
 from .sim_errors import SimError
 
@@ -187,11 +187,13 @@ def submit_only(
             batch_netlist=batch_netlist,
         )
     batch_netlist = job_netlist(request, netlist_path, batch_netlist, netlist_sha256)
+    job_id = new_job_id()
     try:
         spec = _prepare_batch_job_spec(
             request,
             netlist_path,
             config=config,
+            job_id=job_id,
             corner_count=len(corner_points),
             timeout_s=timeout_s,
             keep_artifacts=keep_artifacts,
@@ -202,6 +204,7 @@ def submit_only(
     except BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
     return launch_prepared_job(
+        job_id=job_id,
         request=request,
         config=config,
         spec=spec,
@@ -293,6 +296,7 @@ def launch_prepared_job(
     request: dict[str, Any],
     config: BatchConfig,
     spec: Any,
+    job_id: str | None = None,
     unit_count: int,
     job_ceiling: dict[str, Any] | None,
     receipt_identity: dict[str, Any] | None = None,
@@ -303,10 +307,10 @@ def launch_prepared_job(
     ``status: "submitted"`` payload. Shared by the corner and deck-list
     paths (issue #3958); ``job_ceiling`` is the pre-submit assessment each
     path makes (the deck-list path's since issue #8243)."""
-    job_id = new_job_id()
+    job_id = job_id or new_job_id()
     try:
         submit_job(config, job_id, spec, runner=runner)
-        observed = launch_job(config, job_id, runner=runner)
+        observed = launch_single_job(config, job_id, runner=runner)
     except BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
     launched_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -472,8 +476,11 @@ def read_job_status(
 def _read_status_and_head(
     config: BatchConfig, job_id: str, run: remote_transport.CommandRunner
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
-    """``(status, job.json head)``; neither present is a not-found error."""
-    status = _read_status(config, job_id, run)
+    """``(status, job.json head)``; neither present is a not-found error.
+
+    A one-shot read has no poll loop behind it, so a credential lookup that
+    timed out is replayed here before it is reported (issue #10485)."""
+    status = _read_status(config, job_id, run, retry_delays=CREDENTIAL_RETRY_DELAYS)
     if status is not None:
         return status, None
     job_head = _job_head(config, job_id, run)

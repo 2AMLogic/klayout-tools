@@ -19,7 +19,9 @@ from . import (
     sim_step_resolution,
     sim_stress,
     sim_transfer_meas,
+    sim_transition,
 )
+from .sim_corner_axes import declares_params
 from .sim_errors import SimError
 from .sim_validate import _expr_measurements
 
@@ -128,6 +130,11 @@ def refuse_control_block_measurements(
             "'ngspice'",
         ),
         (
+            sim_transition.transition_measurements,
+            "measurements[].transition requires ngspice to write a transient signal "
+            "from its .control block and is unsupported for engine 'xyce'",
+        ),
+        (
             sim_step_resolution.step_resolution_measurements,
             # Issue #4773: same `.control` let/write boundary as `crossings`.
             "measurements[].step_resolution is not supported for engine "
@@ -182,13 +189,14 @@ def refuse_options_axis(corners_spec: dict[str, Any]) -> None:
 
 
 def _refuse_params_axis(corners_spec: dict[str, Any]) -> None:
-    """The ``engine: "xyce"`` refusal for ``corners.params``. Split out of
+    """The ``engine: "xyce"`` refusal for ``corners.params`` and
+    ``corners.units[].params``. Split out of
     :func:`enforce_support_boundary` to keep that gate under the
     complexity limit."""
-    if corners_spec.get("params") or corners_spec.get("temperature_param"):
+    if declares_params(corners_spec) or corners_spec.get("temperature_param"):
         raise SimError(
-            "engine 'xyce' does not support corners.params or "
-            "corners.temperature_param: the parameter "
+            "engine 'xyce' does not support corners.params, "
+            "corners.units[].params or corners.temperature_param: the parameter "
             "axis is applied with ngspice's `alterparam` + `reset` control "
             "commands, which Xyce has no netlist equivalent of -- use engine "
             "'ngspice'"

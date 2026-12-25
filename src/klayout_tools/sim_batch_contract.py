@@ -128,6 +128,7 @@ REQUEST_FEATURE_MIN_RUNNER_VERSION: dict[str, str | None] = {
     # (`git tag --contains b24141ef9`). An older runner ignores the axis and
     # runs one default corner.
     "corners.units": "0.8.0",
+    "corners.units[].params": None,  # #10667: untagged; older runners refuse it
     # 0380f2a05 corners.temperature_param, after v0.7.0; first in v0.8.0
     # (`git tag --contains 0380f2a05`).
     "corners.temperature_param": "0.8.0",
@@ -421,23 +422,24 @@ FLEET_CONFIG_FILENAME = "batch-fleet.env"
 
 
 class BatchError(Exception):
-    """Raised when the S3/launch transport itself fails: an `aws` CLI call
-    or the provision script returns non-zero, the collected ``outputs/``
-    holds no readable report, or ``status.json`` reports a state outside the
-    documented set.
+    """Transport, remote status or collection failure.
 
-    :func:`_run_batch` carries the optional machine-readable ``code`` into
-    :class:`klayout_tools.sim.SimError` and its error envelope. The displayed
-    message includes any manual recovery hint. Automatic recovery reports
-    the underlying failure via ``detail``.
+    The sim error envelope carries the code and any capacity refusal fields.
+    The message includes manual recovery hints. Automatic recovery uses ``detail``.
     """
 
     def __init__(
-        self, message: str, *, code: str | None = None, recovery_hint: str | None = None
+        self,
+        message: str,
+        *,
+        code: str | None = None,
+        recovery_hint: str | None = None,
+        refusal: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(f"{message} {recovery_hint}" if recovery_hint else message)
         self.detail = message
         self.recovery_hint = recovery_hint
+        self.refusal = refusal
         self.code = code
 
 

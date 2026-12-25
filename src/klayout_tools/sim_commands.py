@@ -38,7 +38,6 @@ import shlex
 import shutil
 import subprocess
 import tarfile
-import tempfile
 import time
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -47,7 +46,9 @@ from typing import Any
 
 from . import _batch_approvals, _batch_common, _batch_tree, _provenance, sim_batch
 from ._jsonnum import is_number
-from .sim_errors import SimError, request_options
+from .sim_case_names import claim_unit_id
+from .sim_errors import SimError, ensure_fresh_dir, ensure_outdir, request_options
+from .sim_scratch import ScratchDirectory
 
 #: Top-level request field and report ``mode`` of a command-list request.
 COMMANDS_FIELD = "commands"
@@ -293,7 +294,7 @@ def _plan_unit(
     where: str,
     request_dir: str,
     approvals: Sequence[CommandApproval],
-    seen_ids: set[str],
+    seen_ids: dict[str, tuple[str, str]],
     default_timeout: float,
 ) -> dict[str, Any]:
     """Validate one unit and check each of its steps against the approvals."""
@@ -306,9 +307,7 @@ def _plan_unit(
         or unit_id.startswith(".")
     ):
         raise _error(f"{where}.id must match [A-Za-z0-9._-]+ and not start with '.'")
-    if unit_id in seen_ids:
-        raise _error(f"{where}.id ({unit_id!r}) duplicates an earlier unit id")
-    seen_ids.add(unit_id)
+    claim_unit_id(seen_ids, unit_id, where)
     steps = _plan_steps(entry, where)
     inputs = _plan_inputs(entry, request_dir=request_dir, where=where)
     outputs = entry.get("outputs", [])
@@ -353,7 +352,7 @@ def plan_command_units(
     default_timeout = _timeout(
         options.get("timeout_s"), "request.options.timeout_s", DEFAULT_TIMEOUT_S
     )
-    seen_ids: set[str] = set()
+    seen_ids: dict[str, tuple[str, str]] = {}
     return [
         _plan_unit(
             entry,
@@ -494,7 +493,7 @@ def _failed_units_report(
     reports = []
     for unit in units:
         unit_dir = os.path.join(outdir, unit["id"])
-        os.makedirs(unit_dir, exist_ok=True)
+        ensure_fresh_dir(unit_dir)
         reports.append(
             _unit_report(
                 unit,
@@ -520,12 +519,12 @@ def _failed_units_report(
 
 def run_command_unit(unit: dict[str, Any], *, unit_dir: str) -> dict[str, Any]:
     """Run one unit's steps in a fresh ``unit_dir``: stop at the first
-    non-zero step; each step is bounded by the unit's ``timeout_s``."""
-    shutil.rmtree(unit_dir, ignore_errors=True)
-    os.makedirs(unit_dir)
+    non-zero step; each step is bounded by the unit's ``timeout_s``. Raises
+    ``SimError`` if the unit directory cannot be created."""
+    ensure_fresh_dir(unit_dir)
     for item in unit["inputs"]:
         dest = os.path.join(unit_dir, item["name"])
-        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        ensure_outdir(os.path.dirname(dest))
         shutil.copyfile(item["source"], dest)
     diagnostics: list[dict[str, str]] = []
     exit_code: int | None = 0
@@ -571,7 +570,7 @@ def run_command_unit(unit: dict[str, Any], *, unit_dir: str) -> dict[str, Any]:
 def _run_local(
     units: list[dict[str, Any]], *, backend: str, outdir: str, max_workers: int
 ) -> dict[str, Any]:
-    os.makedirs(outdir, exist_ok=True)
+    ensure_outdir(outdir)
 
     def run(unit: dict[str, Any]) -> dict[str, Any]:
         return run_command_unit(unit, unit_dir=os.path.join(outdir, unit["id"]))
@@ -686,12 +685,11 @@ def _install_units(
     reports = []
     for unit in units:
         unit_dir = os.path.join(outdir, unit["id"])
-        shutil.rmtree(unit_dir, ignore_errors=True)
         source = os.path.join(collected, UNITS_OUTPUT_DIRNAME, unit["id"])
+        ensure_fresh_dir(unit_dir, keep=collected, source=source)
         diagnostics: list[dict[str, str]] = []
         exit_code: int | None = None
         if os.path.isdir(source):
-            shutil.copytree(source, unit_dir)
             try:
                 with open(
                     os.path.join(unit_dir, EXIT_CODE_FILENAME), encoding="utf-8"
@@ -699,8 +697,6 @@ def _install_units(
                     exit_code = int(handle.read().strip())
             except (OSError, ValueError):
                 pass
-        else:
-            os.makedirs(unit_dir)
         if exit_code is None:
             diagnostics.append(
                 {
@@ -725,14 +721,14 @@ def _install_units(
 def _run_batch(
     request: dict[str, Any], units: list[dict[str, Any]], *, outdir: str
 ) -> dict[str, Any]:
-    """Submit one batch job. After packaging, failures become failed units."""
-    os.makedirs(outdir, exist_ok=True)
+    """Refuse an unusable outdir, submit one batch job. Later failures are units."""
+    ensure_outdir(outdir, for_units=[unit["id"] for unit in units])
     serial_worst_s = sum(u["timeout_s"] * len(u["steps"]) for u in units)
     config = sim_batch.resolve_batch_config(
         request, corner_count=1, timeout_s=serial_worst_s, for_launch=True
     )
     job_id = _batch_common.make_job_id("commands")
-    with tempfile.TemporaryDirectory(prefix="klt-sim-commands-") as scratch:
+    with ScratchDirectory("klt-sim-commands-") as scratch:
         tarball = os.path.join(scratch, TREE_FILENAME)
         _package_tree(units, tarball)
         spec = build_job_spec(
@@ -744,7 +740,7 @@ def _run_batch(
         environment = sim_batch._batch_job_environment(config, job_id)
         try:
             sim_batch.submit_job(config, job_id, spec)
-            sim_batch.launch_job(config, job_id)
+            sim_batch.launch_single_job(config, job_id)
             status = sim_batch.poll_status(config, job_id)
         except sim_batch.BatchPollTimeout as exc:
             return _failed_units_report(
@@ -763,9 +759,8 @@ def _run_batch(
                 environment=environment,
             )
         environment = sim_batch.batch_environment(config, job_id, status)
-        collected = os.path.join(scratch, "outputs")
         try:
-            sim_batch.collect_outputs(config, job_id, collected)
+            collected = scratch.collect_outputs(config, job_id, outdir=outdir)
         except sim_batch.BatchError as exc:
             return _failed_units_report(
                 units,

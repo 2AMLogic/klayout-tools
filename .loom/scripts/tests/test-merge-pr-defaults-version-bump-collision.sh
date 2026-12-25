@@ -355,9 +355,14 @@ run_guard
 assert_eq 0 "$LAST_RC" "Concurrent machinery change on main does not block the PR"
 assert_not_contains "$LAST_OUT" "version-policy machinery" "Main-side machinery drift does not flip the oracle"
 
-# The guard must remain before either merge path.
-guard_line="$(grep -n '^_check_defaults_version_bump_collision$' "$MERGE_PR_SRC" | head -1 | cut -d: -f1)"
-automerge_line="$(grep -n '^# Handle auto-merge mode' "$MERGE_PR_SRC" | head -1 | cut -d: -f1)"
-assert_eq yes "$( [[ "$guard_line" -lt "$automerge_line" ]] && echo yes || echo no )" "Guard precedes merge paths"
+# The guard must remain before either merge path. That used to be pinned by
+# scanning THIS script's source for its call and comparing line numbers
+# against `# Handle auto-merge mode`; #8191's orchestrator slice moved the
+# invocation into `_run_pre_merge_guards` (loom-daemon merge-pr
+# pre-merge-guards), so the call is no longer a line of its own.
+retired "merge-pr.sh's source invokes _check_defaults_version_bump_collision on its own line, before '# Handle auto-merge mode'" \
+  "the version policy guard must run before the merge is attempted: a confirmed hand-edit of a version-bearing value refuses the merge, and after the merge there is nothing left to refuse" \
+  "the invocation is now the second guard of the sequence in loom-daemon/src/merge_pr/pre_merge_guards.rs, reached through _run_pre_merge_guards; this function remains only as the fallback a daemon predating the verb takes, and a line-number scan cannot see a call inside that dispatch" \
+  "merge_pr::pre_merge_guards::tests::a_confirmed_version_edit_blocks_with_its_message_intact and an_invalid_version_policy_ref_blocks_regardless_of_dry_run require the guard's refusal to be the sequence's outcome, with no later guard reached; merge_pr_pre_merge_guards_differential::live_wrapper_refuses_on_block_and_exits_one drives the real wrapper under set -euo pipefail and requires a refusal to exit 1 there, so nothing after the dispatch runs; differential_corpus_matches_the_retired_shell_byte_for_byte compares the blocked, dry-run and checker-fault outcomes and every forge call, in order, with the frozen shell that this assertion used to guard."
 echo "Results: $TESTS_PASSED/$TESTS_RUN passed, $TESTS_FAILED failed"
 [[ $TESTS_FAILED -eq 0 ]]
