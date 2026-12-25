@@ -1,0 +1,222 @@
+"""Macro PDN connects (issues #2635, #4703, #11123): which strap layer a
+macro's P/G pins are joined to, ordered by the tech LEF's routing layers."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+import pytest
+
+from klayout_tools import place_and_route
+from klayout_tools.place_and_route import PlaceAndRouteError, run_place_and_route
+from klayout_tools.place_and_route_layers import _pdn_routing_stack
+from test_place_and_route import (
+    _script_lines,
+    _setup_sg13g2_success_env,
+    _setup_success_env,
+    _stub_openroad_success,
+    _write_macro_lef_with_power_pins,
+)
+
+_SKY130_STACK = ("li1", "met1", "met2", "met3", "met4", "met5")
+_SG13G2_STACK = (
+    "Metal1",
+    "Metal2",
+    "Metal3",
+    "Metal4",
+    "Metal5",
+    "TopMetal1",
+    "TopMetal2",
+)
+_SKY130_POWER = {"preset": "sky130hd", "power_net": "VPWR", "ground_net": "VGND"}
+
+
+def _floorplan_lines(
+    tmp_path: Path,
+    monkeypatch,
+    *,
+    pg_layer: str,
+    stack: tuple[str, ...] = _SKY130_STACK,
+    setup=_setup_success_env,
+    power=_SKY130_POWER,
+) -> list[str]:
+    """Run the floorplan stage (OpenROAD stubbed) with one halo'd macro whose
+    supplies are on ``pg_layer``, and return the generated script."""
+    _write_macro_lef_with_power_pins(tmp_path / "sram.lef", pg_layer=pg_layer)
+    request_path = setup(
+        tmp_path,
+        monkeypatch,
+        target_stage="floorplan",
+        power=power,
+        macros=[
+            {
+                "instance": "u_sram",
+                "lef": "sram.lef",
+                "x_um": 10.0,
+                "y_um": 20.0,
+                "halo": 2.0,
+            }
+        ],
+    )
+    # The fabricated install's tech LEF is a placeholder with no layers.
+    (tech_lef,) = (tmp_path / "install").glob("**/*.tlef")
+    tech_lef.write_text(
+        "".join(f"LAYER {name}\n  TYPE ROUTING ;\nEND {name}\n" for name in stack)
+    )
+    _stub_openroad_success(monkeypatch, stages=("floorplan",))
+
+    run_place_and_route(request_path)
+
+    return _script_lines(
+        os.path.join(
+            os.path.dirname(request_path),
+            ".klt",
+            "place-and-route",
+            "pnr_gcd_floorplan.tcl",
+        )
+    )
+
+
+def test_macro_halo_with_power_on_an_unstrapped_layer_connects_to_next_strap(
+    tmp_path, monkeypatch
+):
+    """Issue #4703: only the *upper* layer of the macro connect needs a core
+    strap, so a met3 pin (sky130hd straps met1/met4/met5) joins met4."""
+    lines = _floorplan_lines(tmp_path, monkeypatch, pg_layer="met3")
+
+    assert "add_pdn_connect -grid {macro_u_sram} -layers {met3 met4}" in lines
+    assert not any("met3" in line and "add_pdn_stripe" in line for line in lines)
+
+
+def test_stubbed_sg13g2_preset_with_metal2_macro_halo_connects_to_topmetal1(
+    tmp_path, monkeypatch
+):
+    """Issue #11123: the stack is read from the installed tech LEF, so the
+    `sg13g2` preset plus a halo on a `Metal2`-pinned macro reaches OpenROAD."""
+    lines = _floorplan_lines(
+        tmp_path,
+        monkeypatch,
+        pg_layer="Metal2",
+        stack=_SG13G2_STACK,
+        setup=_setup_sg13g2_success_env,
+        power={"preset": "sg13g2"},
+    )
+
+    assert "add_pdn_connect -grid {macro_u_sram} -layers {Metal2 TopMetal1}" in lines
+
+
+@pytest.mark.parametrize("pg_layer", ["met6", "mettop"])
+def test_macro_halo_with_power_on_a_layer_with_no_strap_above_is_rejected(
+    tmp_path, monkeypatch, pg_layer
+):
+    with pytest.raises(
+        PlaceAndRouteError, match="strap \\*above\\* the macro's own P/G"
+    ):
+        _floorplan_lines(tmp_path, monkeypatch, pg_layer=pg_layer)
+
+
+# -- `_macro_pdn_grid_lines` with supplies on several layers ----------------- #
+
+
+def _pdn_macro(layers):
+    return {
+        "instance": "u_sram",
+        "halo": {"left": 2, "bottom": 2, "right": 2, "top": 2},
+        "power_ground_layers": layers,
+    }
+
+
+_PDN_POWER = {
+    "straps": [
+        {"layer": "met1"},
+        {"layer": "met3"},
+        {"layer": "met4"},
+        {"layer": "met5"},
+    ]
+}
+
+
+def test_macro_pdn_connects_every_supply_pin_layer():
+    """POWER on met1, GROUND on met3: each layer gets its own
+    `add_pdn_connect`, not just the first-declared one."""
+    lines = place_and_route._macro_pdn_grid_lines(
+        [_pdn_macro(["met1", "met3"])], _PDN_POWER
+    )
+
+    connects = [line for line in lines if line.startswith("add_pdn_connect")]
+    assert connects == [
+        "add_pdn_connect -grid {macro_u_sram} -layers {met1 met3}",
+        "add_pdn_connect -grid {macro_u_sram} -layers {met3 met4}",
+    ]
+
+
+def test_macro_pdn_connects_unstrapped_supply_layer_to_next_strap_above():
+    """A second supply layer with no matching strap connects to the lowest
+    strap above it (issue #4703) rather than being rejected."""
+    power = {"straps": [{"layer": "met1"}, {"layer": "met4"}, {"layer": "met5"}]}
+    lines = place_and_route._macro_pdn_grid_lines(
+        [_pdn_macro(["met1", "met3"])], power, _SKY130_STACK
+    )
+    assert "add_pdn_connect -grid {macro_u_sram} -layers {met1 met4}" in lines
+    assert "add_pdn_connect -grid {macro_u_sram} -layers {met3 met4}" in lines
+
+
+# -- "above" is the tech LEF's routing-layer order (issue #11123) ----------- #
+
+
+_SG13G2_POWER = {
+    "straps": [{"layer": "Metal1"}, {"layer": "TopMetal1"}, {"layer": "TopMetal2"}]
+}
+
+
+def test_macro_pdn_orders_layers_by_the_routing_stack_not_their_numbers():
+    """`TopMetal1` is above `Metal2` although its trailing number is lower."""
+    lines = place_and_route._macro_pdn_grid_lines(
+        [_pdn_macro(["Metal2"])], _SG13G2_POWER, _SG13G2_STACK
+    )
+
+    connects = [line for line in lines if line.startswith("add_pdn_connect")]
+    assert connects == [
+        "add_pdn_connect -grid {macro_u_sram} -layers {Metal2 TopMetal1}"
+    ]
+
+
+@pytest.mark.parametrize(
+    "pg_layer,stack,expected_order",
+    [
+        # Above every strap: `Metal5` outranks `TopMetal1` by number only.
+        ("TopMetal1", _SG13G2_STACK, ", ".join(_SG13G2_STACK)),
+        ("Via2", _SG13G2_STACK, ", ".join(_SG13G2_STACK)),
+        ("Metal2", (), "none could be read"),
+    ],
+)
+def test_macro_pdn_rejects_a_supply_layer_with_no_strap_above(
+    pg_layer, stack, expected_order
+):
+    power = {"straps": [{"layer": "Metal1"}, {"layer": "Metal5"}]}
+
+    with pytest.raises(PlaceAndRouteError) as excinfo:
+        place_and_route._macro_pdn_grid_lines([_pdn_macro([pg_layer])], power, stack)
+
+    message = str(excinfo.value)
+    assert f"'{pg_layer}' to connect up to" in message
+    assert f"tech LEF routing layers, bottom to top: {expected_order}" in message
+    assert "trailing number" not in message
+
+
+def test_routing_stack_is_the_routing_layers_in_tech_lef_order(tmp_path):
+    tech_lef = tmp_path / "tech.tlef"
+    tech_lef.write_text(
+        "".join(
+            f"LAYER {name}\n  TYPE {kind} ;\nEND {name}\n"
+            for name, kind in (
+                ("Metal5", "ROUTING"),
+                ("TopVia1", "CUT"),
+                ("TopMetal1", "ROUTING"),
+            )
+        )
+    )
+
+    assert _pdn_routing_stack(str(tech_lef)) == ("Metal5", "TopMetal1")
+    assert _pdn_routing_stack(str(tmp_path / "missing.tlef")) == ()
