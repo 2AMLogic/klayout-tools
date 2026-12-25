@@ -10,12 +10,13 @@ in is the parasitics computation over the routing metal an abstracted cell
 keeps, about 20 s of device recognition either way -- see
 `docs/cli/place-and-route.md`, "Hard macro with `post_route_spef`".)
 
-Three tiers:
+Four tiers:
 
 - **`abstract_cell_kwargs` itself**: the library's `MACRO`s follow the macros'
   patterns, their LEF follows the macros' LEFs, and a cell LEF that declares
   no `MACRO` adds nothing (neither a pattern nor a LEF path, which `run_extract`
-  would otherwise refuse).
+  would otherwise refuse). On a FinFET deck it abstracts nothing at all
+  (issue #10309).
 - **Stubbed `run_extract`** through `run_place_and_route`: the resolved
   `cell_lef` reaches the extraction, with and without `request.macros`.
 - **Real `run_extract`** on the macro fixture of
@@ -23,6 +24,9 @@ Three tiers:
   the macro is abstracted too, and the top-level nets' `*D_NET`/`*CONN`
   content is the same as it is with the inverter flat; a library cell with
   neither pin source fails the pass by name instead of being left flat.
+
+The FinFET deck's own real-extractor lane, where none of this abstraction
+applies, is `tests/test_place_and_route_spef_finfet.py`.
 """
 
 from __future__ import annotations
@@ -35,6 +39,7 @@ import pytest
 from klayout_tools import extract as extract_module
 from klayout_tools import place_and_route_sta as pnr_sta
 from klayout_tools._openroad_engine import write_sdf_line
+from klayout_tools.extract_finfet import is_finfet_deck_name
 from klayout_tools.place_and_route import PlaceAndRouteError, run_place_and_route
 from klayout_tools.place_and_route_clock import ClockConstraints
 from klayout_tools.place_and_route_spef_macros import abstract_cell_kwargs
@@ -134,6 +139,45 @@ def test_abstract_cell_kwargs_leaves_a_cell_lef_with_no_macro_out(tmp_path):
         abstract_cell_kwargs([_macro(macro_lef)], cell_lef=str(empty_lef)) == expected
     )
     assert abstract_cell_kwargs([_macro(macro_lef)]) == expected
+
+
+_FLAT = {"abstract_cell_patterns": (), "abstract_cell_lef_paths": ()}
+
+
+def test_abstract_cell_kwargs_abstracts_nothing_on_a_finfet_deck(tmp_path):
+    """Issue #10309: `klt extract` refuses `--abstract-cells` and
+    `--abstract-cell-lef` outright on a FinFET deck, before it looks at the
+    layout, so the pass hands it neither -- not the macros' patterns, not the
+    library's, no LEF -- nor, with no macro LEF left a pin source, a PDK. With
+    a macro and a cell LEF both resolvable on a planar deck, `asap7` gets the
+    empty abstraction the pass ran before #9312 and #9324, whichever of the
+    three inputs is present."""
+    macro_lef = _write_macro_lef_with_ports(
+        tmp_path / "macro_block.lef", "macro_block", {"A": (0.2, 0.2, 0.8, 0.8)}
+    )
+    library_lef = _write_library_lef(
+        tmp_path / "library.lef", {_INVERTER: _INVERTER_PINS, _FILLER: _FILLER_PINS}
+    )
+    pdk_info = {"variant": "asap7A", "root": str(tmp_path / "nowhere")}
+    assert is_finfet_deck_name("asap7")
+
+    assert (
+        abstract_cell_kwargs(
+            [_macro(macro_lef)],
+            deck_name="asap7",
+            pdk_info=pdk_info,
+            cell_lef=str(library_lef),
+        )
+        == _FLAT
+    )
+    assert (
+        abstract_cell_kwargs([], deck_name="asap7", cell_lef=str(library_lef)) == _FLAT
+    )
+    assert (
+        abstract_cell_kwargs([_macro(macro_lef)], deck_name="asap7", pdk_info=pdk_info)
+        == _FLAT
+    )
+    assert abstract_cell_kwargs([_macro(macro_lef)], deck_name="asap7") == _FLAT
 
 
 def _run_stubbed_spef_route(tmp_path, monkeypatch, library_lef, **request_overrides):

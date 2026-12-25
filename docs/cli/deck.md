@@ -310,7 +310,7 @@ The example uses a placeholder hash and shows selected device classes.
         "diode_pd2nw_06v0"
       ],
       "provides": ["curated_drc", "extraction"],
-      "enforced_rule_count": 128,
+      "enforced_rule_count": 136,
       "released": false,
       "release": null,
       "unmodeled_rules": ["CO.6a", "MSLOT.1", "MT.2b", "MT30.1a"]
@@ -366,7 +366,7 @@ The example uses a placeholder hash and shows selected device classes.
   checks in `sky130A_mr.drc`. For gf180mcu
   this is the thick-MetalTop `MT30.*`, `MT.2b`/`MT.3`/`MT.4` and `MSLOT.*`
   families, plus the Metal1–5 wide-metal `M1.2b`–`M5.2b` and the narrow-line
-  end-of-line `CO.6a`/`CO.6b`/`Vn.3c`/`Vn.3d`/`Vn.4b`/`Vn.4c` ids (issue #3968) (the example above is abbreviated). A clean `klt drc` result covers only the
+  end-of-line `CO.6a`/`CO.6b`/`Vn.3c`/`Vn.4b` ids (issue #3968) (the example above is abbreviated; the conditional via side overlap `Vn.3d`/`Vn.4c` is enforced since issue #10348). A clean `klt drc` result covers only the
   modeled rules, not full native-runset coverage. Additive and optional for
   consumers.
 
@@ -459,8 +459,9 @@ uses `sha256:...` for this build's deck hash.
   `0.0`.
 - `limits` — the kind-specific numerics for exactly those kinds:
   `area_min_um2`/`area_max_um2`, `density_window_um`/`density_min`/
-  `density_max`, `antenna_ratio_max`, `grid_um` (`ongrid`), or
-  `angle_limit_deg` (`angle`). Always present; `{}` for a plain
+  `density_max`, `antenna_ratio_max`, `grid_um` (`ongrid`),
+  `angle_limit_deg` (`angle`), or `orientation_step_deg` (`edge_orientation`).
+  Always present; `{}` for a plain
   distance check, whose one number is `value_um`. Unset bounds are `null`.
   `grid_um` is already a physical micrometre distance on the rule (a
   manufacturing grid, not a deck-nominal-dbu count), so unlike every other

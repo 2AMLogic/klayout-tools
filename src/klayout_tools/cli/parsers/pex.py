@@ -14,6 +14,7 @@ from typing import Any
 from ... import pex
 from .. import pex_cmd
 from .._batch_parser_args import add_wait_for_capacity_arg
+from .pex_digital_in_place import add_pex_digital_in_place_args
 from .pex_extract import add_pex_extraction_args
 
 
@@ -263,9 +264,14 @@ def add_pex_parser(
             "the reference sets that the extracted cards do not, and "
             "device_delta (issue #9409), naming per shared model the shared "
             "parameter values the two netlists disagree on; status and "
-            "the exit code are unchanged by any of them. Off by default."
+            "the exit code are unchanged by any of them. Without -o the "
+            "netlist goes to <outdir>/<layout-stem>_pex.spice (default: "
+            ".klt/pex/ beside <layout>), never to the <layout>.spice a "
+            "committed klt extract netlist occupies (issue #10369). Off by "
+            "default."
         ),
     )
+    add_pex_digital_in_place_args(pex_parser)
     pex_parser.add_argument(
         "--deck",
         default=None,
@@ -284,7 +290,11 @@ def add_pex_parser(
         default=None,
         help=(
             "path to write the extracted SPICE netlist "
-            "(default: <layout> with its extension replaced by .spice)"
+            "(default: <layout> with its extension replaced by .spice). "
+            "With --extract-only and no -o that default would overwrite a "
+            "committed `klt extract` netlist beside the layout, so the "
+            "extraction-only netlist is written to "
+            "<outdir>/<layout-stem>_pex.spice instead (issue #10369)"
         ),
     )
     pex_parser.add_argument(
@@ -318,7 +328,9 @@ def add_pex_parser(
             "override where this command writes its own generated "
             "artifacts (the extracted-side testbench body/request copies, "
             "and each `klt sim` call's own `options.keep_artifacts` "
-            "output, namespaced per testbench and per side) -- default: a "
+            "output, namespaced per testbench and per side), plus the "
+            "netlist an --extract-only run writes when -o is omitted "
+            "(<layout-stem>_pex.spice) -- default: a "
             "`.klt/pex/` directory next to <layout>"
         ),
     )

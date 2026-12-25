@@ -1,0 +1,60 @@
+{
+  "netlist": "testbench-mismatch-sensitivity.spice",
+  "engine": "ngspice",
+  "models": {
+    "pdk": "gf180mcuD",
+    "lib": "libs.tech/ngspice/sm141064.ngspice",
+    "param_file": "libs.tech/ngspice/design.ngspice"
+  },
+  "corners": {
+    "process": [
+      "typical"
+    ],
+    "temperature_c": [
+      27,
+      85
+    ]
+  },
+  "analysis": {
+    "kind": "tran",
+    "args": "10p 5n"
+  },
+  "measurements": [
+    {
+      "name": "ia",
+      "spice": ".meas tran ia find i(vda) at=5n",
+      "unit": "A"
+    },
+    {
+      "name": "ib",
+      "spice": ".meas tran ib find i(vdb) at=5n",
+      "unit": "A"
+    },
+    {
+      "name": "ic",
+      "spice": ".meas tran ic find i(vdc) at=5n",
+      "unit": "A"
+    }
+  ],
+  "mismatch_sensitivity": {
+    "measurement": "ia",
+    "probes": [
+      {
+        "instance": "xa",
+        "parameter": "delvto"
+      },
+      {
+        "instance": "xa",
+        "parameter": "mulu0"
+      },
+      {
+        "instance": "xc",
+        "parameter": "mulu0"
+      }
+    ]
+  },
+  "options": {
+    "timeout_s": 180,
+    "keep_artifacts": false
+  }
+}

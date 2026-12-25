@@ -54,12 +54,29 @@ def _print_coverage_gaps(coverage: dict) -> None:
             f"warning: {len(unmodeled)} foundry rule(s) not enforced by this "
             f"deck: {_abbreviate(unmodeled)} (see coverage.unmodeled_rules)"
         )
+    # Issue #10737: a deck whose list is partial says so, so the list above
+    # is not read as every rule the deck leaves out.
+    if coverage.get("unmodeled_rules_partial"):
+        print(
+            "warning: this list of unenforced rules is partial: other rule "
+            "ids this deck does not check are not listed "
+            "(see coverage.unmodeled_rules_partial)"
+        )
     # Issue #8663: the abbreviated list above can elide a whole family of
     # checks, so each deck-declared note states that family in words.
     for note in coverage.get("unmodeled_notes") or []:
         print(
             f"warning: {note['description']} "
             f"(rules: {', '.join(note['rules'])}; see coverage.unmodeled_notes)"
+        )
+    unbound = coverage.get("unbound_variant_rules") or []
+    for description in dict.fromkeys(record["description"] for record in unbound):
+        rules = [
+            record["rule"] for record in unbound if record["description"] == description
+        ]
+        print(
+            f"warning: {description} "
+            f"(rules: {', '.join(rules)}; see coverage.unbound_variant_rules)"
         )
 
 
@@ -206,3 +223,5 @@ def _print_crosscheck_text(report: dict) -> None:
     for engine in ("curated", "native"):
         if unmapped[engine]:
             print(f"unmapped {engine} rules: {len(unmapped[engine])}")
+    for entry in comparison.get("native_fired", []):
+        print(f"  {entry['id']}: markers={entry['markers']} curated={entry['curated']}")

@@ -7,10 +7,10 @@ blocking poller's never-started diagnostic and timeout check (moved out of
 
 from __future__ import annotations
 
-import sys
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
+from ._broken_pipe import print_diagnostic
 from .sim_batch_contract import (
     BATCH_WAITING_STATES,
     DEFAULT_POLL_INTERVAL_S,
@@ -78,7 +78,7 @@ def _report_if_unstarted(
         and elapsed >= grace_s
     )
     if due:
-        print(_format_never_started(job_id, elapsed), file=sys.stderr)
+        print_diagnostic(_format_never_started(job_id, elapsed))
     return reported or due
 
 

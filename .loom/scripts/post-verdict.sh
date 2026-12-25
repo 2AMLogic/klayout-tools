@@ -218,6 +218,10 @@
 #       (loom-daemon lease pr check, #13055): its reclaim was refused, it was
 #       displaced, or the state is unreadable. Stand down: do NOT retry, release
 #       the lease; nothing was posted. This lease check applies only to approvals.
+#  75 - DEFERRED (#17578): the fleet captain's content-creation budget said to
+#       wait for the writer identity's permit and none came within the bounded
+#       wait (`loom-daemon forge comment` exits 75). Nothing was posted and no
+#       verdict labels were applied; retry on a later pass.
 #
 #   A resolved loom-daemon without the #10581 verdict verbs (a capability
 #   probe, not a version guess) takes the legacy path for either verdict: the
@@ -747,7 +751,10 @@ elif [[ -n "$NONCE" ]]; then
 <!-- loom:verdict-nonce=$NONCE -->
 $POSTED_RUNTIME_MARKER
 <!-- loom:verdict-sha sha=$SHA verdict=$VERDICT -->"
-  forge_gh_comment_rl_safe "$REPO" "$PR" "$FULL_BODY" 1 || exit 1
+  _pv_rc=0; forge_gh_comment_rl_safe "$REPO" "$PR" "$FULL_BODY" 1 || _pv_rc=$?
+  # 75 (#17578): the captain said to wait; nothing was posted. Retryable.
+  [[ "$_pv_rc" -ne 75 ]] || { echo "post-verdict.sh: DEFERRED — the fleet captain's content-creation budget said to wait; no verdict was posted on PR #$PR. Retry on a later pass." >&2; exit 75; }
+  [[ "$_pv_rc" -eq 0 ]] || exit 1
 else
   echo "post-verdict.sh: not posting a duplicate verdict on PR #$PR (applying its labels only): $VG_OUT" >&2
 fi

@@ -1,0 +1,121 @@
+"""The executable a local ``--resume`` may reuse corners from (issue #10329).
+
+``sim_checkpoint``'s fingerprint covers the request, not the engine, so a
+local ``ngspice`` sweep interrupted under one executable and resumed under
+another -- an upgrade, a rebuild, a changed ``options.ngspice_binary``,
+``$KLT_NGSPICE_BINARY`` or ``PATH`` -- reused the first engine's corners
+while the report named the second. A local ngspice checkpoint therefore also
+records its executable (:func:`local_engine_identity`), and
+:func:`open_resume_checkpoint` reuses a recorded corner only under the same
+one. Off-host workers and ``xyce`` are judged by the fingerprint alone.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import TYPE_CHECKING, Any
+
+from . import _warn
+from .ngspice_build import engine_version, probe_engine_build
+from .sim_checkpoint import _Checkpoint, restore_checkpoint
+from .sim_echo_checks import OFFHOST_BACKENDS
+
+if TYPE_CHECKING:
+    from .sim import _ResolvedSimRequest
+
+
+def local_engine_identity(ngspice_binary: str | None) -> dict[str, Any] | None:
+    """The resume identity of the local ngspice executable ``ngspice_binary``:
+    the path ``_resolve_ngspice_binary`` settled on, the binary's content hash
+    and its ``--version`` banner -- what a local report already carries as
+    ``environment.ngspice_binary`` and ``engine_build``. A rebuilt binary at
+    the same path hashes differently. A replacement behind an unchanged
+    wrapper with an identical banner goes undetected. An unreadable field
+    stays ``None`` and prevents reuse. Returns ``None`` when there is no binary."""
+    if ngspice_binary is None:
+        return None
+    build = probe_engine_build(ngspice_binary) or {}
+    return {
+        "ngspice_binary": ngspice_binary,
+        "binary_sha256": build.get("binary_sha256"),
+        "version_banner": build.get("version_banner"),
+    }
+
+
+def open_resume_checkpoint(
+    checkpoint_path: str,
+    resume: bool | None,
+    fingerprint: Callable[[], str],
+    run: _ResolvedSimRequest,
+) -> tuple[dict[str, dict[str, Any]], str | None, _Checkpoint | None]:
+    """Hash the request inputs and open a checkpoint only when resuming.
+
+    Only a local ngspice sweep's checkpoint answers for its executable
+    (issue #10329). Whatever it sets aside is announced on stderr: a silent
+    rerun is indistinguishable from no checkpoint at all, as for an
+    unharvested shard (issue #7115)."""
+    if not resume:
+        return {}, None, None
+    identity = None
+    if run.backend not in OFFHOST_BACKENDS and run.engine == "ngspice":
+        identity = local_engine_identity(run.ngspice_binary)
+    completed, engine_version, checkpoint = restore_checkpoint(
+        checkpoint_path, fingerprint(), engine_identity=identity
+    )
+    if checkpoint.discarded_corners:
+        _notice_discarded(
+            checkpoint.discarded_corners, checkpoint.recorded_engine_identity, identity
+        )
+    return completed, engine_version, checkpoint
+
+
+def close_resume_checkpoint(checkpoint: _Checkpoint | None, outstanding: int) -> bool:
+    """Finish a run's checkpoint: with ``outstanding`` units still unrun it is
+    kept for the next ``--resume``, otherwise it is cleared. Returns whether
+    it was kept; ``False`` when the run opened no checkpoint."""
+    if checkpoint is None:
+        return False
+    if outstanding:
+        return True
+    # Nothing left to resume -- remove the checkpoint rather than leave a
+    # stale file a future --resume could misread (its fingerprint guard
+    # makes that safe even if left behind, but a completed sweep has no
+    # reason to leave one).
+    checkpoint.clear()
+    return False
+
+
+_NOTICE_FIELD_MAX = 300
+
+
+def _describe_engine(identity: Any) -> str:
+    """``identity`` as the notice prints it: each field cut to
+    :data:`_NOTICE_FIELD_MAX` characters (a longer one ends in ``...``), then
+    its control characters shown as escapes. A ``checkpoint.json`` may be
+    edited or written by anything, so a recorded path must neither drive the
+    terminal nor flood the log (issue #10359)."""
+    from .cli._stdout_encoding import escaped
+
+    if not isinstance(identity, dict):
+        return "an executable the checkpoint does not record (written before #10329)"
+
+    def field(name: str) -> str:
+        value = identity.get(name)
+        return value if isinstance(value, str) and value else "?"
+
+    def shown(text: str) -> str:
+        if len(text) > _NOTICE_FIELD_MAX:
+            text = text[: _NOTICE_FIELD_MAX - 3] + "..."
+        return escaped(text)
+
+    build = shown(engine_version(field("version_banner")) or "?")
+    digest = shown(field("binary_sha256")[:12])
+    return f"{shown(field('ngspice_binary'))} ngspice-{build} sha256 {digest}"
+
+
+def _notice_discarded(completed: int, recorded: Any, current: Any) -> None:
+    _warn.warn(
+        f"klt sim: notice: --resume discarded {completed} checkpointed "
+        f"corner(s) recorded under {_describe_engine(recorded)}; "
+        f"{_describe_engine(current)} resolves now -- re-running every corner"
+    )

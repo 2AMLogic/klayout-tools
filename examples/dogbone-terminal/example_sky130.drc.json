@@ -180,6 +180,7 @@
       "nwell.width.1",
       "pad.angle.1",
       "pad.ongrid.1",
+      "poly_rs.enclosed.rpm.1",
       "psdm.angle.1",
       "psdm.ongrid.1",
       "psdm.space.1",
@@ -192,6 +193,7 @@
       "pwell_rs.ongrid.1",
       "rpm.angle.1",
       "rpm.ongrid.1",
+      "rpm.separation.poly.1",
       "rpm.width.1",
       "tap.angle.1",
       "tap.enclosed.nwell.1",
@@ -519,11 +521,9 @@
       "rfdiode.2",
       "rpm.10",
       "rpm.2",
-      "rpm.3",
       "rpm.4",
       "rpm.5",
       "rpm.6",
-      "rpm.7",
       "rpm.8",
       "rpm.9",
       "thkox.1",
@@ -996,6 +996,10 @@
         "reason": "no_applicable_geometry"
       },
       {
+        "id": "poly_rs.enclosed.rpm.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
         "id": "psdm.angle.1",
         "reason": "no_applicable_geometry"
       },
@@ -1041,6 +1045,10 @@
       },
       {
         "id": "rpm.ongrid.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "rpm.separation.poly.1",
         "reason": "no_applicable_geometry"
       },
       {
@@ -1174,6 +1182,23 @@
     ],
     "unknown": [],
     "nothing_checked": false,
-    "nothing_checked_reasons": []
+    "nothing_checked_reasons": [],
+    "approximated_rules": [
+      {
+        "rule": "diff.angle.1",
+        "class": "edge_orientation",
+        "description": "Only the 45-degree corner bound ran on diff (65/20). sky130A_mr.drc uses polygon corner checks for x.2 outside areaid_en & uhvi and x.2c inside. Magic sky130A.tech x.2 checks 90-degree edge directions (`angles allactive 90`), which this rule leaves unchecked."
+      },
+      {
+        "rule": "li1.angle.1",
+        "class": "edge_orientation",
+        "description": "Only the 45-degree corner bound ran on li1 (67/20). sky130A_mr.drc uses polygon corner checks for x.3a across local interconnect. Magic sky130A.tech x.2 checks 90-degree edge directions (`angles *locali,rli 90`), which this rule leaves unchecked."
+      },
+      {
+        "rule": "poly.angle.1",
+        "class": "edge_orientation",
+        "description": "Only the 90-degree corner bound ran on poly (66/20). sky130A_mr.drc uses polygon corner checks for x.2. Magic sky130A.tech x.2 checks 90-degree edge directions (`angles allpoly,polyfill 90`), which this rule leaves unchecked."
+      }
+    ]
   }
 }

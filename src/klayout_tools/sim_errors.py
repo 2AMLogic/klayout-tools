@@ -5,6 +5,12 @@ from __future__ import annotations
 
 import errno
 import os
+import shutil
+import tempfile
+from collections.abc import Sequence
+from typing import NoReturn
+
+from ._broken_pipe import print_best_effort
 
 
 class SimError(Exception):
@@ -21,15 +27,32 @@ class SimError(Exception):
     the CLI emits as the error envelope's ``error.code`` -- e.g.
     ``"batch_no_capacity"`` for a retryable batch-fleet capacity refusal.
     ``None`` (every other error today) emits no ``code`` field at all.
+
+    ``carried`` (issue #10741) names the caller's strings the message
+    interpolates verbatim -- a request file's name, its ``engine`` -- for the
+    CLI's ``--format text`` error line to show each of their control
+    characters as an escape (``emit_error(..., carried=...)``). ``str(exc)``
+    and the JSON envelope's ``error.message`` are the message as composed.
+    Empty for an error that names none.
     """
 
-    def __init__(self, *args: object, code: str | None = None) -> None:
+    def __init__(
+        self, *args: object, code: str | None = None, carried: Sequence[str] = ()
+    ) -> None:
         super().__init__(*args)
         self.code = code
+        self.carried = tuple(carried)
 
 
 class ShardDispatchClosed(SimError):
     """The set closed this member before its fleet command could start."""
+
+
+class OutputsLeftInPlace(SimError):
+    """A refusal that could move a batch job's collected outputs nowhere, so
+    they are still in the scratch directory they were collected into:
+    :class:`~klayout_tools.sim_scratch.ScratchDirectory` does not remove
+    it."""
 
 
 def request_options(request: dict) -> dict:
@@ -49,7 +72,53 @@ def request_options(request: dict) -> dict:
     return options
 
 
-def ensure_outdir(outdir: str) -> None:
+def _plain_directory(path: str) -> bool:
+    """Whether ``path`` is a directory and not a symbolic link to one."""
+    return os.path.isdir(path) and not os.path.islink(path)
+
+
+def _refuse_blocked(path: str, leftover: str) -> NoReturn:
+    raise SimError(
+        f"cannot create output directory {path!r}: {leftover} "
+        "(remove it or choose another output directory)"
+    )
+
+
+def _ensure_replaceable(path: str) -> None:
+    """Raise :class:`SimError` naming ``path`` when something is there that
+    :func:`ensure_fresh_dir` could not replace: a regular file, or a
+    symbolic link -- to a directory or to nothing. A plain directory, or
+    nothing at all, is accepted."""
+    if os.path.lexists(path) and not _plain_directory(path):
+        _refuse_blocked(path, "a file or symbolic link is in its place")
+
+
+def _ensure_writable(path: str) -> None:
+    """Raise :class:`SimError` if a probe cannot be created and removed in ``path``.
+
+    The creation in :func:`ensure_outdir` accepts an existing directory this
+    identity cannot write into; the refusal would otherwise surface only
+    once something is written there. Proven by a real creation -- a probe
+    directory, removed again -- because mode bits alone do not establish it
+    (``root`` writes through ``0o555``).
+    """
+    try:
+        probe = tempfile.mkdtemp(prefix=".klt-probe-", dir=path)
+    except OSError as exc:
+        raise SimError(
+            f"cannot create output directory {path!r}: the directory exists "
+            f"but is not writable ({exc.strerror or exc})"
+        ) from exc
+    try:
+        os.rmdir(probe)
+    except OSError as exc:
+        raise SimError(
+            f"cannot create output directory {path!r}: could not remove "
+            f"probe directory {probe!r} ({exc.strerror or exc})"
+        ) from exc
+
+
+def ensure_outdir(outdir: str, *, for_units: Sequence[str] = ()) -> None:
     """Create the output directory ``outdir`` when it is missing, or raise
     :class:`SimError` naming it when it cannot be (issue #9320).
 
@@ -60,6 +129,14 @@ def ensure_outdir(outdir: str) -> None:
     lets through otherwise reached the ``klt sim`` caller as a traceback
     instead of the error envelope. Every other ``OSError`` from the creation
     is reported the same way, with the cause preserved.
+
+    With ``for_units``, the names of the unit directories a batch run will
+    install under ``outdir``, the directory is also proven ready to receive
+    them (issue #10311): a refusal at the install would come after the fleet
+    job had run, and take its paid-for outputs with it. So ``outdir`` must
+    be writable, and no unit's path may be taken by a file or a symbolic
+    link. A unit directory an earlier run left is accepted; the install
+    replaces it.
     """
     try:
         os.makedirs(outdir, exist_ok=True)
@@ -71,3 +148,155 @@ def ensure_outdir(outdir: str) -> None:
             else exc.strerror or str(exc)
         )
         raise SimError(f"cannot create output directory {outdir!r}: {detail}") from exc
+    if for_units:
+        _ensure_writable(outdir)
+        for name in for_units:
+            _ensure_replaceable(os.path.join(outdir, name))
+
+
+def _why_copy_failed(exc: OSError) -> str:
+    """The cause of a failed ``shutil.copytree``, short enough for a message.
+
+    It tries every entry and raises the failures together, as a list that
+    can run to one per file on a full disk: the first one's reason stands
+    for them, with a count of the rest."""
+    failures = exc.args[0] if isinstance(exc, shutil.Error) and exc.args else None
+    if isinstance(failures, list) and failures and isinstance(failures[0], tuple):
+        more = len(failures) - 1
+        return str(failures[0][-1]) + (f" (and {more} more)" if more else "")
+    return str(exc)
+
+
+def _copy_into(path: str, source: str) -> None:
+    """Copy the contents of the directory ``source`` into the empty
+    directory ``path``, or raise :class:`SimError` naming ``path`` and the
+    cause.
+
+    A copy that stops part-way (a full disk) leaves a directory that looks
+    like a unit's outputs and is not. It is removed again, and the message
+    says which of the two happened, removed or left."""
+    try:
+        shutil.copytree(source, path, dirs_exist_ok=True)
+    except OSError as exc:
+        shutil.rmtree(path, ignore_errors=True)
+        state = (
+            "the directory is incomplete and could not be removed"
+            if os.path.lexists(path)
+            else "the incomplete directory was removed"
+        )
+        raise SimError(
+            f"cannot copy collected outputs into {path!r}: "
+            f"{_why_copy_failed(exc)}; {state}"
+        ) from exc
+
+
+def _place_at(tree: str, claimed: str) -> None:
+    """Put the directory ``tree`` at the empty directory ``claimed``:
+    renamed over it, or -- on another filesystem -- copied into it. ``tree``
+    is never removed here, so a copy that fails has lost nothing; one that
+    succeeds leaves ``tree`` to the scratch directory that holds it."""
+    try:
+        os.rename(tree, claimed)
+    except OSError:
+        shutil.copytree(tree, claimed, symlinks=True, dirs_exist_ok=True)
+
+
+def _keep_beside(tree: str, directory: str) -> tuple[str, bool]:
+    """Take the directory ``tree`` out of the scratch directory holding it,
+    to ``directory`` under its own name. Return how an error message names
+    where the tree now is, and whether that is still the scratch directory.
+
+    The name in ``directory`` is claimed by creating it. An entry already
+    there is therefore never touched, and what this call removes is only
+    what it made: a copy onto another filesystem that stopped part-way (a
+    full disk), which would otherwise fill that disk and pass for the whole
+    tree. Where even that cannot be removed, the returned text names it.
+
+    An interrupt is re-raised, with the tree kept exactly once
+    (issue #10566). The rename is atomic: either the tree is at the claimed
+    name and stays there, or it never left the scratch directory -- and the
+    claim, empty or part-way, is released again so that it passes for
+    nothing. Only a name that was free before this call is released: one
+    that was taken is not this call's, however the interrupt came.
+
+    A tree that cannot be put into ``directory`` is left exactly where it
+    is, which asks nothing of the filesystem. Moving it to a temporary
+    directory of its own would need that directory created, and the full
+    disk that refused the name in ``directory`` refuses a new one there too:
+    the only complete copy would then go with the scratch directory."""
+    beside = os.path.join(directory, os.path.basename(tree))
+    taken = os.path.lexists(beside)
+    try:
+        try:
+            os.mkdir(beside)
+        except OSError:
+            return repr(tree), True
+        try:
+            _place_at(tree, beside)
+        except OSError:
+            shutil.rmtree(beside, ignore_errors=True)
+            left = f" (an incomplete copy was left in {beside!r})"
+            return repr(tree) + (left if os.path.lexists(beside) else ""), True
+    except KeyboardInterrupt:
+        if not taken and os.path.isdir(tree):
+            shutil.rmtree(beside, ignore_errors=True)
+        raise
+    return repr(beside), False
+
+
+def ensure_fresh_dir(
+    path: str, *, keep: str | None = None, source: str | None = None
+) -> None:
+    """Recreate ``path`` as an empty directory, or raise :class:`SimError`
+    naming it.
+
+    Whatever is at ``path`` is removed first, and that removal reports no
+    error of its own -- so anything still there afterwards is refused rather
+    than reused: an earlier run's directory (its results must never pass for
+    this run's), a file, a symbolic link. The creation itself is
+    :func:`ensure_outdir` (issue #10280).
+
+    ``keep`` is the tree a batch job's outputs were collected into, when
+    ``path`` is where part of it is installed (issue #10402), and ``source``
+    is that part: a directory whose contents are copied into the fresh
+    ``path``, or a path where nothing was collected and nothing is copied.
+    The job has run by then, and the caller's scratch directory would take
+    the tree with it as a refusal, or a copy that failed, unwinds. It is kept
+    instead, and the error says where: beside ``path`` under its own name,
+    or -- where that fails -- still in the scratch directory, with the error
+    an :class:`OutputsLeftInPlace` so that the directory is not removed. The
+    caller therefore holds ``keep`` in a
+    :class:`~klayout_tools.sim_scratch.ScratchDirectory`.
+
+    An interrupt during that install (issue #10566) is re-raised with
+    ``path`` either complete or gone: what the copy wrote is removed, so
+    that it cannot pass for the unit's outputs, and a line on stderr names
+    it as incomplete where it cannot be. The outputs themselves are the
+    scratch directory's to keep.
+    """
+    try:
+        shutil.rmtree(path, ignore_errors=True)
+        if os.path.lexists(path) and _plain_directory(path):
+            _refuse_blocked(path, "an earlier directory could not be removed")
+        _ensure_replaceable(path)
+        ensure_outdir(path)
+        if source is not None and os.path.isdir(source):
+            _copy_into(path, source)
+    except SimError as exc:
+        if keep is None:
+            raise
+        where, in_place = _keep_beside(keep, os.path.dirname(path))
+        raise (OutputsLeftInPlace if in_place else SimError)(
+            f"{exc}; the batch job had already run, and its collected outputs "
+            f"were kept in {where}",
+            code=exc.code,
+        ) from exc
+    except KeyboardInterrupt:
+        if keep is not None:
+            shutil.rmtree(path, ignore_errors=True)
+            if os.path.lexists(path):
+                print_best_effort(
+                    f"klt sim: interrupted; the directory {path!r} is incomplete "
+                    "and could not be removed"
+                )
+        raise

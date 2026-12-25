@@ -8,11 +8,10 @@ from __future__ import annotations
 
 import json
 
-import pytest
-
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_async as sba
+from klayout_tools import sim_batch_transport
 from klayout_tools.cli import main
 from test_sim_batch import (
     FAKE_BUCKET,
@@ -79,6 +78,66 @@ def test_cli_job_status_without_request_unknown_job_exits_1_with_code(
     assert code == 1
     error = _stderr_json(capsys)["error"]
     assert error["code"] == sba.BATCH_JOB_NOT_FOUND_CODE
+    # A missing object is not a credential failure: one read, never replayed.
+    assert len(runner.argvs_matching("status.json")) == 1
+
+
+_IMDS_TIMEOUT = fake_completed(
+    returncode=255,
+    stderr=(
+        "Error when retrieving credentials from Ec2InstanceMetadata: Read timeout "
+        'on endpoint URL: "http://169.254.169.254/latest/meta-data/iam/'
+        'security-credentials/"'
+    ),
+)
+
+
+def _credential_runner(tmp_path, monkeypatch, *status_reads):
+    """A transport whose first ``status.json`` reads are ``status_reads``, and
+    the backoff the client slept between them (issue #10485)."""
+    runner = _FakeRunner()
+    for read in status_reads:
+        runner.queue("status.json", read)
+    waits: list[float] = []
+    monkeypatch.setattr(sim_batch_transport, "sleep", waits.append)
+    _install_fake_batch_transport(monkeypatch, runner=runner)
+    _requestless_batch_env(tmp_path, monkeypatch)
+    return runner, waits
+
+
+def test_cli_job_status_replays_a_transient_credential_lookup(
+    tmp_path, monkeypatch, capsys
+):
+    runner, waits = _credential_runner(
+        tmp_path, monkeypatch, _IMDS_TIMEOUT, fake_completed(_status("done"))
+    )
+
+    assert main(["sim", "--job-status", "klt-sim-deadbeef", "--format", "json"]) == 0
+
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["state"] == "done" and payload["terminal"] is True
+    assert waits == [1.0] and len(runner.argvs_matching("status.json")) == 2
+    # The state is status.json's own: no job.json probe, and nothing launched.
+    assert runner.argvs_matching("head-object") == []
+    assert runner.argvs_matching("launch") == []
+
+
+def test_cli_job_status_reports_a_persistent_credential_failure_as_one(
+    tmp_path, monkeypatch, capsys
+):
+    runner, waits = _credential_runner(tmp_path, monkeypatch, *[_IMDS_TIMEOUT] * 3)
+
+    code = main(["sim", "--job-status", "klt-sim-deadbeef", "--format", "json"])
+
+    captured = capsys.readouterr()
+    error = json.loads(captured.err[captured.err.index("{") :])["error"]
+    assert code == 1 and error["code"] == "batch_launch_credentials"
+    assert "(status.json)" in error["message"]
+    assert "AWS_METADATA_SERVICE_TIMEOUT" in error["message"]
+    # Neither "pending" nor "not found": no state is printed and the job.json
+    # probe that tells those two apart never runs on an unreadable status.
+    assert captured.out == "" and runner.argvs_matching("head-object") == []
+    assert waits == [1.0, 2.0] and len(runner.argvs_matching("status.json")) == 3
 
 
 def test_cli_job_status_without_request_invalid_job_id(tmp_path, monkeypatch, capsys):
@@ -141,13 +200,9 @@ def test_cli_job_status_without_request_keeps_the_flag_conflicts(
 
 def test_request_is_still_required_without_job_status(capsys):
     """A bare ``klt sim`` (and ``--op-lint``, which needs the request
-    document) keep the argparse-style usage failure."""
-    with pytest.raises(SystemExit) as exc:
-        main(["sim"])
-    assert exc.value.code == 2
+    document) is still a usage error naming the missing request."""
+    assert main(["sim"]) == 2
     assert "arguments are required: request" in capsys.readouterr().err
 
-    with pytest.raises(SystemExit) as exc:
-        main(["sim", "--op-lint"])
-    assert exc.value.code == 2
+    assert main(["sim", "--op-lint"]) == 2
     assert "arguments are required: request" in capsys.readouterr().err

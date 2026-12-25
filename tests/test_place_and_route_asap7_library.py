@@ -57,7 +57,7 @@ def test_rvt_overrides_retain_other_defaults(name):
     assert override == {**base, "cts_buffer": "OTHER_BUF"}
     assert "OTHER_BUF" in "\n".join(_stage_lines(name, "cts", library=override))
     tapless = _validate_library({"tapcell": None}, name)
-    assert tapless == {**base, "tapcell": (None, None, None)}
+    assert tapless == {**base, "tapcell": (None, None, None, None)}
     assert pnr._tapcell_lines(name, None, tapless) == []
     assert pnr._audit_tapcell_masters(name, tapless) == (None, None)
 

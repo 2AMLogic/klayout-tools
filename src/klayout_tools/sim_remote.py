@@ -63,6 +63,7 @@ from . import remote_fleet, remote_transport, sim_derive, sim_staging, sim_steps
 from .remote_launcher import RemoteLaunchError
 from .sim_echo_checks import check_runner_option_echoes
 from .sim_errors import SimError
+from .sim_mismatch_gate import worker_request
 from .sim_remote_common import (
     build_remote_environment,
     build_remote_launcher,
@@ -700,13 +701,12 @@ def _build_remote_request(
     """Build the request document pushed to the remote host: a copy of the
     caller's own request with ``backend`` forced to ``local-parallel`` (per
     decision 2 -- the box runs #255's worker pool directly, never ``remote``
-    recursively) and ``netlist`` repointed at the pushed file's job-relative
-    path.
+    recursively), ``netlist`` repointed at the pushed file's job-relative path
+    and without ``monte_carlo.instances`` (the gate ran here, issue #10175).
 
     The host resolves the forwarded model library against its own PDK_ROOT;
     models.pdk_root must be accessible on the host (see docs/cli/sim.md).
     Dropping options.max_workers lets the host size its pool to its CPUs.
-
     Explicit points replace the original expansion axes. They carry resolved
     seeds on a single job and restrict a fleet job to its assigned shard.
     Each regrade shard receives the corresponding part of the client's
@@ -720,7 +720,7 @@ def _build_remote_request(
     from .sim import _corner_points_to_wire
     from .sim_regrade import REGRADE_REQUEST_FIELD
 
-    remote_request = sim_derive.without_derive(dict(request))  # issue #7184
+    remote_request = worker_request(sim_derive.without_derive(dict(request)))
     remote_request.pop("remote", None)
     remote_request["backend"] = "local-parallel"
     remote_request["netlist"] = remote_transport.REMOTE_NETLIST_FILENAME

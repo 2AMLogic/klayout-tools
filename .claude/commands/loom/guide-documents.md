@@ -1408,21 +1408,12 @@ bootstrap seed uses the same distinction).
 
 **#13909 stamp-on-write — the region carries its own generated-at line.** The
 spliced region's first line is a fixed-shape stamp,
-`_Generated: <UTC instant> (snapshot; compare against live labels)_` (the
-`plan_stamp_line()` helper below). It is written ONLY by the splice step at the
-bottom of `update_work_plan()`, never emitted by `render_plan_body()`. That
-split is load-bearing: `old_body` is normalized through `strip_plan_stamp()`
-before the `new_body = old_body` comparison, so wall-clock text participates in
-NEITHER side of the equality test and cannot make an unchanged tick look
-changed. Emitting the stamp from `render_plan_body()` instead would put a fresh
-timestamp into `new_body` on every tick, making that comparison permanently
-false — the #5413 dead-skip failure replayed as one content-free docs PR per
-debounce window (the #5930/#5890 churn class, throttled by the debounce but
-still pure noise). Because the stamp is written only when the body otherwise
-changed, it dates the last genuine label-state rewrite — never the last time
-Guide looked — so the committed snapshot is self-describing at zero churn
-cost. That is the line the `WORK_PLAN.md` header caveat (#13894) points readers
-at.
+`_Generated: <UTC instant> (snapshot; compare against live labels)_`.
+`update_work_plan()` builds the candidate with `plan_stamp_line()`. The
+splice compares the candidate after Git conversion with the committed region,
+ignoring the stamp. Only a substantive update that passes debounce and
+provenance publishes a fresh stamp. The committed stamp dates the last
+label-state rewrite referenced by the `WORK_PLAN.md` header (#13894).
 
 The generated region is never archived (`defaults/docs/work-docs-archive.md`, "WORK_PLAN").
 
@@ -1912,26 +1903,9 @@ render_plan_body() {
 Load the plan update and provenance functions in the same shell.
 
 ```bash
-# #13909 stamp-on-write, part 1: the generated region's FIRST line is a
-# generated-at stamp in this exact fixed shape (see the "#13909 stamp-on-write"
-# note above Step 3's code). Called ONLY by the splice step at the bottom of
-# update_work_plan() — part 2 below is why it must never be called from
-# render_plan_body().
+# #13909: the first line of a candidate region uses this fixed stamp shape.
 plan_stamp_line() {
   printf '_Generated: %s (snapshot; compare against live labels)_' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-}
-
-# #13909 stamp-on-write, part 2: strip that stamp line from a committed plan
-# body so update_work_plan()'s equality test compares ONLY label-derived
-# content. Applied to old_body alone — new_body comes straight from
-# render_plan_body() and never carries a stamp. The line-1 match is
-# conditional, never an unconditional `1d`: a region with no stamp (written
-# before #13909, or the empty first-ever region) passes through byte-identical
-# and still compares equal. The splice writes the stamp directly on line 1
-# with no blank line after it — exactly `stamp\n` + body — so one conditional
-# delete is the whole normalization.
-strip_plan_stamp() {
-  sed -e '1{/^_Generated: .* (snapshot; compare against live labels)_$/d;}'
 }
 
 # #14259 FILE-BACKED RECEIPT: the two WORK_PLAN_* globals below are process-local
@@ -1983,19 +1957,7 @@ update_work_plan() {
   # variable-built `$DOCS_WT` path is denied by the default guard.)
   loom-daemon guide work-plan-receipt reset --docs-worktree "$DOCS_WT" 2>/dev/null || true
 
-  # Change detection: compare the freshly-rendered body against the body already
-  # committed between the markers. No gitignored side-car (which resets to "" on
-  # every fresh checkout) — the committed file IS the state.
-  #
-  # #5413 BUG, DO NOT REINTRODUCE: this used to hash the bare concatenation
-  # `${urgent}${ready}${proposed}${epics}` and compare it to a hash of
-  # `sed -n '/start/,/end/p' WORK_PLAN.md` — bullet lines with no headings vs. a
-  # file region *with* marker lines, headings and blurbs. Those two strings are
-  # different by construction, so the hashes could never be equal, the "skip"
-  # branch was dead code, and every tick unconditionally rewrote the file.
-  # Comparing the SAME rendered text on both sides is what makes the skip real;
-  # a hash buys nothing here, so compare the strings directly.
-  local new_body old_body stamp written_render_hash
+  local new_body stamp spliced_region splice_result
   new_body="$(render_plan_body)"
   # #14204 RECEIPT: fingerprint the rendered body once, up front, so every
   # outcome below that does NOT write — current, debounced,
@@ -2018,19 +1980,19 @@ update_work_plan() {
     echo "WORK_PLAN.md NOT written: open-PR inventory unreadable — preserving the last good plan (#14785)." >&2
     return 1
   fi
-  # `sed '1d;$d'` drops the two marker lines, leaving only the generated region;
-  # `strip_plan_stamp` (#13909) then drops the region's generated-at stamp line
-  # so the comparison below sees ONLY label-derived content on both sides.
-  # new_body needs no such filter — render_plan_body() never emits a stamp, and
-  # if it ever did, the equality test below would go permanently false and
-  # every tick would rewrite the file (the #5413 dead-skip bug, replayed as one
-  # stamp-only docs PR per debounce window).
-  old_body="$(sed -n '/<!-- guide:plan-body:start -->/,/<!-- guide:plan-body:end -->/p' \
-    "$DOCS_WT/WORK_PLAN.md" 2>/dev/null | sed '1d;$d' | strip_plan_stamp)"
-
-  if [ "$new_body" = "$old_body" ]; then
+  # Compare the candidate after Git conversion with the committed region
+  # before debounce. The preview stages it privately and leaves the live
+  # plan in place. A current result restores the committed region if a
+  # previous attempt left a superseded render in this worktree.
+  stamp="$(plan_stamp_line)"
+  spliced_region="$(printf '%s\n%s\n' "$stamp" "$new_body")"
+  if ! splice_result="$(splice_plan_body "$spliced_region" --check)"; then
+    record_work_plan_receipt "write-failed"
+    return 1
+  fi
+  if [ "$splice_result" = current ]; then
     record_work_plan_receipt "current"
-    echo "WORK_PLAN.md is current (no label changes detected)."
+    echo "WORK_PLAN.md is current after Git conversion."
     return 1
   fi
 
@@ -2075,50 +2037,19 @@ update_work_plan() {
     return 1
   fi
 
-  # Replace ONLY the text between the markers in "$DOCS_WT/WORK_PLAN.md" with
-  # $new_body (keep both marker lines, and everything outside them, untouched).
-  # Both sides above are `$(...)`-captured, so trailing newlines are stripped on
-  # both — only the internal structure has to match.
-  #
-  # #13909 stamp-on-write: the spliced region's FIRST line is a fresh
-  # "$(plan_stamp_line)", directly above $new_body's first line with NO blank
-  # line between (strip_plan_stamp's shape contract). This is the ONLY place a
-  # stamp is ever written, and it runs only after BOTH gates above passed:
-  #   stamp="$(plan_stamp_line)"
-  #   spliced_region="$(printf '%s\n%s\n' "$stamp" "$new_body")"
-  # A no-change tick never reaches here, so the committed stamp is never
-  # refreshed in place and no PR's only diff can be a timestamp; a
-  # debounce-suppressed tick reaches it even less. Never hand-write the stamp
-  # either — a hand-written timestamp freezes at typing time and then asserts
-  # a specific wrong time; it appears only on the next genuine generation.
-  #
-  # #13923 SCRATCH DISCIPLINE: splice via `splice_plan_body`, which hands the
-  # body to `loom-daemon guide work-plan-splice` — the verb stages its scratch
-  # inside the docs worktree and replaces the region atomically. NEVER stage
-  # the body or the spliced file at a literal repo-independent path
-  # (`/tmp/body.md`, `/tmp/plan.new`): sibling repos' ticks share /tmp, and a
-  # tick whose own write was denied then consumes another repo's stale file.
-  # Never read a scratch file this tick did not write. (#15219: the splice
-  # lives in the verb precisely because the inline mktemp/rm/redirect shapes
-  # were denied by the default guard before they could execute.)
-  # A failed splice must not leave a stale receipt implying a write happened;
-  # classify it too (#14204).
-  #
-  # #17358: the verb owns the `written` receipt. It derives the render hash
-  # from the plan body it just wrote — the `_Generated:` stamp removed, one
-  # trailing newline, exactly what Judge's #15220 gate recomputes from the
-  # committed region — records the receipt itself and prints that hash.
-  # Never hash the region here and never record `written` by hand: a hash of
-  # the STAMPED region is syntactically valid yet fails the gate, which is
-  # why `work-plan-receipt record` refuses that outcome. The verb leaves no
-  # `written` receipt behind on any failure, so a failed splice can only be
-  # classified `write-failed`.
-  stamp="$(plan_stamp_line)"
-  if ! written_render_hash="$(splice_plan_body "$(printf '%s\n%s\n' "$stamp" "$new_body")")"; then
+  # Publish the stamped region only after both gates pass. The native
+  # splice stages through a private index and records its own `written`
+  # receipt from the staged blob's stamp-free hash (#17358).
+  if ! splice_result="$(splice_plan_body "$spliced_region")"; then
     record_work_plan_receipt "write-failed"
     return 1
   fi
-  WORK_PLAN_RENDER_HASH="$written_render_hash"
+  if [ "$splice_result" = current ]; then
+    record_work_plan_receipt "current"
+    echo "WORK_PLAN.md is current after Git conversion."
+    return 1
+  fi
+  WORK_PLAN_RENDER_HASH="$splice_result"
   WORK_PLAN_RECEIPT="written"
 
   return 0
@@ -2228,9 +2159,12 @@ verify_plan_provenance() {
 # block because its inline mktemp/rm/redirect shapes were denied by the
 # default guard before execution. #17358: the verb also records the `written`
 # receipt, with a render hash it derives from the body it wrote, and prints
-# that hash on stdout — the only source of a written plan's hash.
+# that hash on stdout. With --if-changed it prints `current` for a
+# stamp-free match with HEAD. Pass --check to preview a prospective change.
 splice_plan_body() {
-  printf '%s\n' "$1" | loom-daemon guide work-plan-splice --docs-worktree "$DOCS_WT"
+  local region="$1"
+  shift
+  printf '%s\n' "$region" | loom-daemon guide work-plan-splice --docs-worktree "$DOCS_WT" --if-changed "$@"
 }
 ```
 
@@ -2253,8 +2187,8 @@ execute. `WORK_PLAN_RECEIPT` is the
 outcome classification: `written`, `current`, `debounced (elapsed <X>s <
 window <Y>s)`, `provenance-refused`, `inventory-unreadable` (#14785: the
 open-PR inventory read failed, so the render's Ready filter is
-unsubstantiated and the last good plan is preserved), or `write-failed` (a
-splice that failed —
+unsubstantiated and the last good plan is preserved), or `write-failed` (the
+plan region could not be read for comparison or the splice failed —
 leaving a stale value there would read as a write that never happened).
 `WORK_PLAN_RENDER_HASH` is the first 12 hex of the rendered body's sha256, so
 the PR body can identify *which* render an outcome refers to. For every
@@ -2286,7 +2220,12 @@ therefore hash alike, exactly as the gate computes it.
 the stamped region can no longer be published as the hash of a successful
 write. The verb clears any earlier receipt before it writes, writes the
 plan, derives the hash from the staged result and records the receipt only
-if that succeeds; on any failure it restores the previous plan. A refused
+if that succeeds. With `--if-changed` it compares the staged region with HEAD
+using Step 5's stamp-free comparison. A match keeps the committed generated
+region and its stamp, restoring that region when an earlier render is still
+in the worktree. The caller records `current` with its original render hash.
+The `--check` pass also reports prospective changes before the caller runs
+debounce and provenance. A failure restores the previous plan. A refused
 splice, a region whose hash cannot be derived (markers missing, duplicated,
 unordered or not alone on their lines) or a failed write leaves no `written`
 receipt — fresh or stale — and is classified `write-failed`. Every other
@@ -2438,11 +2377,10 @@ spell out inline; none was dropped):
    discarded, lock released, no PR).
 4. Nothing staged: prints `No document changes to commit.` and stops.
 5. Step 3 bypass check (#16079): if the staged diff changes `WORK_PLAN.md`'s
-   `guide:plan-body` region with no `.loom-work-plan-receipt` (or makes a
-   stamp-only edit to the region, matching the #15220 gate), the verb fails
-   closed — exits non-zero, discards the staged diff, releases the lock, and
-   opens no PR — telling you to run Step 3's `update_work_plan()` instead of
-   hand-editing the region.
+   `guide:plan-body` region without a matching `written` receipt, or makes a
+   stamp-only edit to the region (#15220), the verb discards the staged diff,
+   releases the lock, and exits before opening a PR. Regenerate the region
+   through Step 3's `update_work_plan()`.
 6. Pool pressure (#6135, Step 4b): at or above the threshold inside the
    max-defer ceiling, discards the diff, releases the lock and defers.
 7. Verifies write access to the docs worktree's repository, commits

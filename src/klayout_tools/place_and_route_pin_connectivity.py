@@ -240,18 +240,20 @@ def apply_pin_connectivity(stage: dict, check: dict) -> bool:
         )
     comp = congestion["completeness"]
     total, unrouted = comp["signal_net_count"], comp["unrouted_net_count"]
+    # An abutted net has no routed wire in the DEF either (issue #10154).
+    abutted = comp.get("abutted_net_count") or 0
     wired = check.get("def_wired_signal_net_count")
     if (
         wired is not None
         and total is not None
         and unrouted is not None
-        and wired != total - unrouted
+        and wired != total - unrouted - abutted
     ):
         check.update(
             status="unchecked",
             reason=(
                 f"Routed DEF contains {wired} wired multi-terminal signal nets. "
-                f"OpenDB counted {total - unrouted}."
+                f"OpenDB counted {total - unrouted - abutted}."
             ),
         )
     comp["pin_connectivity"] = check

@@ -103,7 +103,10 @@ SDF_DIAGNOSTIC_MARKERS = ("SDF WARNING", "SDF ERROR")
 #:   on this would reject every real post-route SDF; the delays it *does*
 #:   apply are unaffected. The consequence worth knowing (no setup/hold
 #:   violation reporting on this path -- that is OpenSTA's job) is documented
-#:   in ``docs/cli/functional-verification.md``.
+#:   in ``docs/cli/functional-verification.md``. The scan's count of these
+#:   lines is only a floor: the reported ``timingcheck`` count is the SDF's
+#:   own section count (issue #10257), which a spliced transcript line
+#:   cannot lower.
 #: - ``COND not supported`` / ``CONDELSE not supported`` (issue #9917) --
 #:   Icarus 13.0 frees a conditional ``IOPATH`` whose condition its parser
 #:   accepts (``COND D``, ``COND D==1'b1``, ``CONDELSE``) without annotating
@@ -244,12 +247,25 @@ class FunctionalVerificationError(Exception):
 
     ``code`` is an optional stable machine-readable classification the CLI
     passes through as ``error.code`` (``None`` for every error without one).
+    ``carried`` names the strings a message interpolates verbatim that were
+    read from the request -- an engine, a testbench module, an RTL source --
+    for the ``--format text`` error line to show each of their control
+    characters as an escape (issue #10824). The JSON envelope is handed the
+    message as composed.
     """
 
     code: str | None = None
     details: dict[str, Any] | None = None
+    carried: tuple[str, ...] = ()
 
-    def __init__(self, message: str = "", *, code: str | None = None) -> None:
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        code: str | None = None,
+        carried: tuple[str, ...] = (),
+    ) -> None:
         super().__init__(message)
         if code is not None:
             self.code = code
+        self.carried = tuple(carried)

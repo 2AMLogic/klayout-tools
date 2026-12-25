@@ -141,8 +141,7 @@ def test_request_relative_path_and_rerun_exclusion(run_deck, capsys):
     assert not Path("another-host").exists()
 
 
-@pytest.mark.parametrize("engine", ["curated", "both"])
-def test_rejects_other_engines(engine, tmp_path, capsys):
+def test_rejects_curated_engine(tmp_path, capsys):
     dest = tmp_path / "artifacts"
     assert (
         main(
@@ -150,7 +149,7 @@ def test_rejects_other_engines(engine, tmp_path, capsys):
                 "drc",
                 "unused.gds",
                 "--engine",
-                engine,
+                "curated",
                 "--keep-deck-artifacts",
                 str(dest),
                 "--format",
@@ -160,8 +159,19 @@ def test_rejects_other_engines(engine, tmp_path, capsys):
         == 1
     )
     assert (
-        "--keep-deck-artifacts requires --engine klayout"
+        "--keep-deck-artifacts requires --engine klayout or both"
         in json.loads(capsys.readouterr().err)["error"]["message"]
+    )
+    assert not dest.exists()
+
+
+def test_check_rejects_artifact_retention(tmp_path, capsys):
+    dest = tmp_path / "evidence"
+    argv = ["drc", "--check", "saved.json", "--keep-deck-artifacts", str(dest)]
+    assert main([*argv, "--format", "json"]) == 1
+    assert (
+        "--keep-deck-artifacts cannot be combined with --check"
+        in capsys.readouterr().err
     )
     assert not dest.exists()
 

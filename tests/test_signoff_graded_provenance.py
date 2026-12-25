@@ -7,6 +7,7 @@ from klayout_tools.signoff import build_tier_report
 from test_signoff import (
     DRC_VIOLATIONS_ENVELOPE,
     _drc_evidence_beside_its_layout,
+    _hash_of,
     _item_11,
     _manifest,
     _power_delivery_evidence,
@@ -24,7 +25,7 @@ def _provenance(entry):
 
 
 def test_graded_members_match_the_individual_verification_states(tmp_path):
-    reports = []
+    reports = {}
     for name in ("verified", "changed", "unavailable"):
         directory = tmp_path / name
         directory.mkdir()
@@ -35,14 +36,25 @@ def test_graded_members_match_the_individual_verification_states(tmp_path):
             layout.write_bytes(b"modified")
         if name == "unavailable":
             layout.unlink()
-        reports.append(report)
+        reports[name] = report
 
-    expected = [_provenance(_drc_item(path)["citation"]) for path in reports]
-    assert [verified for _, verified in expected] == [True, False, None]
-    assert len({digest for digest, _ in expected}) == 3
-    item = _drc_item(reports)
+    # A changed layout refuses its own report (#10181), so that report cannot
+    # sit in a met list; the members that do grade copy their own state.
+    graded = [reports["verified"], reports["unavailable"]]
+    expected = [_provenance(_drc_item(path)["citation"]) for path in graded]
+    assert [verified for _, verified in expected] == [True, None]
+    assert len({digest for digest, _ in expected}) == 2
+    item = _drc_item(graded)
     assert item["status"] == "met"
     assert [_provenance(entry) for entry in item["citations_graded"]] == expected
+
+    stale = _drc_item([*graded, reports["changed"]])
+    assert (stale["status"], stale["reason"]) == ("unmet", "stale_evidence")
+    assert stale["detail"]["failed_citations"] == [reports["changed"]]
+    assert [_provenance(entry) for entry in stale["citations_graded"]] == [
+        *expected,
+        (None, None),
+    ]
 
 
 def test_unmet_and_unreadable_members_disclose_available_evidence(tmp_path):
@@ -66,6 +78,9 @@ def test_group_grade_uses_the_part_named_first_in_the_manifest(tmp_path):
     lvs_report = json.loads(Path(lvs).read_text())
     layout = tmp_path / lvs_report["layout"]
     layout.write_bytes(b"LVS layout")
+    # Item 11's ``lvs`` part refuses a drifted layout too (#10212), so the
+    # part records the digest of the file beside it: current, and its own.
+    lvs_report["provenance"]["input"]["content_hash"] = _hash_of(layout)
     composite = _write(
         tmp_path,
         "both.json",

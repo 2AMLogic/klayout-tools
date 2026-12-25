@@ -5778,7 +5778,6 @@ def test_cli_json_contract(tmp_path, capsys):
     _basic_spec(spec)
     assert main(["erc", str(gds), str(spec), "--format", "json"]) == 3
     data = json.loads(capsys.readouterr().out)
-
     assert set(data) == {
         "coverage",
         "erc_coverage",
@@ -5791,6 +5790,7 @@ def test_cli_json_contract(tmp_path, capsys):
         "antenna_tables_omitted",
         "gate_role",
         "gate_count",
+        "gate_population",
         "gates",
         "nets",
         "erc_findings",
@@ -8734,31 +8734,6 @@ def test_omit_antenna_tables_without_findings_only_no_pdk(tmp_path, capsys):
     assert code_omit == code_full
 
 
-def test_omit_antenna_tables_with_pdk_without_findings_only_raises(tmp_path):
-    gds = tmp_path / "basic.gds"
-    spec = tmp_path / "basic.erc.json"
-    _basic_fixture(gds)
-    _basic_spec(spec)
-
-    with pytest.raises(ErcError, match="--pdk"):
-        run_erc(str(gds), str(spec), pdk="sky130", omit_antenna_tables=True)
-    assert (
-        main(
-            [
-                "erc",
-                str(gds),
-                str(spec),
-                "--pdk",
-                "sky130",
-                "--omit-antenna-tables",
-                "--format",
-                "json",
-            ]
-        )
-        == 1
-    )
-
-
 def test_omit_antenna_tables_graded_antenna_limits_raises(tmp_path):
     gds = tmp_path / "basic.gds"
     _basic_fixture(gds)
@@ -9192,7 +9167,7 @@ def test_a_well_covering_the_whole_die_leaves_no_substrate_to_grade(tmp_path):
 @pytest.mark.parametrize(
     ("overrides", "match"),
     [
-        ({"well_boxes": [[0.0, 0.0, 4.0, 4.0]]}, "well_boxes and well_complement_of"),
+        ({"well_layer": "10/0", "well_boxes": [[0, 0, 4, 4]]}, "must be null"),
         ({"well_layer": "10/0"}, r"well_layer must be null"),
         ({"well_complement_of": []}, "non-empty array"),
         ({"well_complement_of": 5}, "non-empty array"),

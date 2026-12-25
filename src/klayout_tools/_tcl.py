@@ -1,7 +1,7 @@
 """Literal Tcl words shared by OpenROAD script generators."""
 
 _TCL_ESCAPES = {ch: "\\" + ch for ch in ' \\"$[]{};#'}
-_TCL_ESCAPES.update({"\n": r"\n", "\r": r"\r", "\t": r"\t"})
+_TCL_ESCAPES.update({"\n": r"\n", "\r": r"\r", "\t": r"\t", "\v": r"\v", "\f": r"\f"})
 
 
 def tcl_literal(text: str) -> str:

@@ -1788,6 +1788,10 @@
       "line": 96.9,
       "branch": 93.7
     },
+    "src/klayout_tools/sim_transition.py": {
+      "line": 80.0,
+      "branch": 80.0
+    },
     "src/klayout_tools/sim_twoport.py": {
       "line": 97.2,
       "branch": 95.0

@@ -29,6 +29,7 @@ scripts/
   _install_common.sh             # shared fetch/checksum/build boilerplate sourced by the install-*.sh and fetch-*.sh scripts (#687, #5635)
   ci-apt-install.sh              # mirror-resilient `apt-get update && apt-get install` for CI's package steps
   _ci_apt_mirror.sh              # apt-mirror selection (startup probe-and-rewrite, one mid-run switch) sourced by ci-apt-install.sh (#8869)
+  ci-pytest-memory.sh            # run a command and print the runner's peak memory while it ran; wraps ci.yml's pytest step (#10648)
   bootstrap-auditor-python.sh    # pinned, checksum-verified uv + managed CPython + host-local .venv + `klt` startup smoke for a Python-less Linux audit host (#2829)
   release_prep.py                # compute the two-file version bump for release.yml (#4920, #5005)
   release_notes.py               # build the GitHub Release notes from a CHANGELOG section + fragments for publish.yml (#5861, #5005)
@@ -44,6 +45,7 @@ scripts/
   ingest-canary.py               # ingest a public canary block repo (issue #62) into blocks/<slug>/output/layout.json
   _gallery_common.py             # render/label helpers shared by the two gallery content-pipeline scripts (#942)
   generate_deck_history.py       # regenerate src/klayout_tools/decks/_history.json for `klt deck resolve` (#623)
+  gf180mcu_native_rule_ids.py    # emit, or `--check`, the native gf180mcu DRC rule-id snapshot the deck's unmodeled-rule drift test reads (#10165)
   mom_nec_reference.py           # standalone NEC2++ reference solve for `klt mom` S-parameter cross-validation (#895)
   design_agent_benchmark.py      # design-agent benchmark harness: task set x PDK, S4->S6->S10 slice scored with pass@k (#1719)
   design_agent_benchmark_interactive.py  # multi-turn, tool-using agent provider for the benchmark harness (imported by the above, #1739)

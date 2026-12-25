@@ -159,11 +159,7 @@ from ._netlist_purge import purge_unconnected_nets as _purge_truly_floating_nets
 from ._paths import load_request_arg as _shared_load_request_arg
 from ._paths import load_request_json
 from ._paths import validate_request_shape as _shared_validate_request_shape
-from ._provenance import (
-    content_hash,
-    explicit_deck_options,
-    sha256_file,
-)
+from ._provenance import content_hash, explicit_deck_options, sha256_file
 from ._report_verify import (
     build_input_check_result,
     get_path,
@@ -171,6 +167,7 @@ from ._report_verify import (
     resolve_committed_path,
 )
 from ._report_verify import load_committed_report as _load_committed_report
+from .build_identity import require_supported_klayout
 from .decks import (
     DiodeDevice,
     ExtractionDeck,
@@ -241,6 +238,7 @@ from .extract_base import substrate_tie_written_ohms as substrate_tie_written_oh
 
 # Bipolar (BJT) device recognition moved out of `_extract_netlist` (issue #8194).
 from .extract_bipolar import extract_bipolars
+from .extract_cap_top_plate import _recognised_capacitor_top_regions
 
 # The pre-report detection/warning run also moved out of `run_extract`
 # (issue #5196, stage 7) -- see `extract_detect_block.py`'s module docstring.
@@ -335,6 +333,7 @@ from .extract_parasitics import (
 from .extract_parasitics import spice_safe_net_name as spice_safe_net_name
 from .extract_parasitics_block import build_parasitics_report
 from .extract_parasitics_delay import attach_delays, parse_delay_drivers
+from .extract_parasitics_unmodelled_overlap import attach_unmodelled_overlaps
 
 # Passive-device geometry and MoM-capacitor extraction live in their own
 # module (issue #2419, split out of this one at ~10,000 lines). The
@@ -369,6 +368,10 @@ from .extract_pin_source import (
     note_selected_label,
 )
 from .extract_preflight import preflight_layout, require_declared_set_for_rename
+
+# `--probe` evaluation (issues #2986, #10207) lives in its own module: the
+# rows now resolve `probe:` net selectors as well as filling `probes[]`.
+from .extract_probes import _evaluate_probes, _validate_probes
 from .extract_progress import _staged as _staged
 from .extract_progress import _timed, advance, stage
 
@@ -1156,6 +1159,8 @@ def run_extract(
     ``metal<i>``) answered on this run's own extraction -- no second pass --
     into the response's ``probes`` array. An unknown role is an
     :class:`ExtractError`; a point on no extracted net is ``found: false``.
+    A probe's net can also be selected for the parasitics passes of the same
+    run: see ``critical_nets`` below.
 
     ``def_net_names`` (``klt extract --def-net-names``, issue #951, Epic #700
     Phase 3) names each routed net from the **DEF net name** KLayout's LEF/DEF
@@ -1190,6 +1195,19 @@ def run_extract(
     since a caller may legitimately name several candidate nets across
     several blocks/runs. ``None``/empty (the default) skips this entirely --
     byte-identical to before this feature existed.
+
+    An entry of ``critical_nets`` or ``parasitics_nets`` spelled
+    ``probe:<name>`` (issue #10207) selects the net the ``probes`` entry
+    called ``<name>`` found, on this same extraction -- the way to scope a
+    pass to an unlabelled net without knowing its ``\\$N`` placeholder.
+    ``literal:<name>`` is the escape for a net literally spelled that way.
+    The probe rows are evaluated before the parasitics pass and reused for
+    ``probes[]``; a selector naming no probe, finding no net, or landing on a
+    net the passes never select is an :class:`ExtractError` raised before any
+    parasitics is computed. The resolved names join the net set the way a
+    pattern's matches do, and the response's ``parasitics.critical_net_probes``
+    / ``parasitics.parasitics_net_probes`` give ``{probe name: {"net",
+    "net_id"}}``.
 
     ``parasitic_variants`` (``klt extract --parasitic-variant <variant>``,
     repeatable, issue #3056) drops parasitic elements at injection time so a
@@ -2118,6 +2136,7 @@ def run_extract(
     extract_runset.validate_engine(engine)
     extract_runset.require_deck_file(engine, deck_file)
     extract_runset.require_runset_engine_for_deck_vars(engine, deck_vars)
+    require_supported_klayout(ExtractError)
     if engine == extract_runset.RUNSET_ENGINE:
         given = locals()
         extract_runset.refuse_unsupported(
@@ -2168,7 +2187,7 @@ def run_extract(
                 deck_name, get_parasitics_deck(deck_name), requested_deck_options
             )
         except (UnknownExtractionDeckError, InvalidDeckOptionError) as exc:
-            raise ExtractError(str(exc)) from exc
+            raise ExtractError(str(exc), carried=(deck_name,)) from exc
 
     # Invalid flag combinations fail here, before the costly extraction (issue #798).
     (
@@ -2207,6 +2226,7 @@ def run_extract(
         mom_rlc_inductance_nh=mom_rlc_inductance_nh,
         matched_device_groups=matched_device_groups,
         parasitics=parasitics,
+        probes=probes,
     )
 
     # Issue #9334: vet the LVS report before any geometry is evaluated, so a missing,
@@ -2440,6 +2460,10 @@ def run_extract(
         variants=variants,
         warnings=warnings,
     )
+    # Additive field (issue #10570): the non-adjacent metal overlaps no
+    # coupling element covers, attached after the block the same way
+    # `attach_delays` does.
+    attach_unmodelled_overlaps(parasitics_report, parasitic_nets, warnings)
     attach_delays(parasitics_report, delay_drivers, variants, net_selectors, warnings)
 
     spef_path = write_spef_block(
@@ -2818,6 +2842,7 @@ def _write_subcircuit_deck(
             "`klt extract --format json` run)"
         )
 
+    from .extract_netlist_target import OutputPathError, create_output_directory
     from .extract_subcircuit import (
         SubcircuitSliceError,
         selected_device_ids,
@@ -2829,11 +2854,7 @@ def _write_subcircuit_deck(
         if output is not None
         else _default_subcircuit_output_path(netlist_path, cell_name)
     )
-    out_dir = os.path.dirname(os.path.abspath(subcircuit_path))
-    try:
-        os.makedirs(out_dir, exist_ok=True)
-    except OSError as exc:
-        raise ExtractError(f"cannot create output directory {out_dir}: {exc}") from exc
+    create_output_directory(subcircuit_path)
     try:
         report = slice_subcircuit(
             circuit,
@@ -2876,69 +2897,60 @@ def _write_subcircuit_deck(
     try:
         write_spice_netlist(netlist, subcircuit_path, writer, description)
     except Exception as exc:
-        raise ExtractError(
-            f"could not write sub-circuit netlist '{subcircuit_path}': {exc}"
+        raise OutputPathError(
+            f"could not write sub-circuit netlist '{subcircuit_path}': {exc}",
+            subcircuit_path,
+            str(exc),
         ) from exc
     report["path"] = subcircuit_path
     report["sha256"] = sha256_file(subcircuit_path)
     return report
 
 
-def check_extract_report(
-    report_path: str, *, input_path: str | None = None
+def _netlist_sha256_check(
+    committed: dict[str, Any], report_path: str, override: str | None
 ) -> dict[str, Any]:
-    """``klt extract --check`` (cheap mode, issue #1149): verify a previously
-    committed ``klt extract --format json`` report at ``report_path`` still
-    reproduces, without re-running the extraction engine at all.
+    """Compare the raw SPICE bytes, or explain why the comparison was skipped."""
+    expected = committed.get("netlist_sha256")
+    if expected is None:
+        reason = (
+            "no netlist was written (--no-netlist)"
+            if "netlist_path" in committed and committed["netlist_path"] is None
+            else "report records no netlist_sha256"
+        )
+    else:
+        path = resolve_committed_path(
+            committed.get("netlist_path"), report_path=report_path, override=override
+        )
+        try:
+            actual = sha256_file(path)
+        except OSError as exc:
+            reason = f"could not read netlist: {exc}"
+        else:
+            if actual is not None:
+                return hash_check("netlist_sha256", expected, actual)
+            reason = (
+                f"netlist file unavailable: {path}"
+                if path
+                else "no resolvable netlist_path; supply --netlist FILE"
+            )
+    return {
+        **hash_check("netlist_sha256", expected, None),
+        "status": "not_checked",
+        "reason": reason,
+    }
 
-    Mirrors ``klt drc --check``'s ``check_drc_report()`` (``drc.py``) and
-    ``klt lvs --check``'s ``check_lvs_report()`` (``lvs.py``) exactly, wiring
-    ``klt extract`` up to the same shared ``_report_verify.py`` machinery
-    issue #1106 built for those two verbs: re-hashes the input layout stream
-    (``committed["file"]``) and the deck
-    (:func:`~klayout_tools.decks.deck_content_hash`, resolved from
-    ``committed["provenance"]["deck"]["name"]``) and compares each against
-    the ``sha256:``-prefixed digest already recorded in
-    ``provenance.input.content_hash``/``provenance.deck.content_hash``
-    using the same hash functions as the original report. Returns the
-    shared ``--check`` payload built by
-    :func:`klayout_tools._report_verify.build_input_check_result`: ``status:
-    "match"`` when both hashes agree, ``"unverifiable"`` for an unavailable
-    recorded input, or ``"drifted"`` for a changed digest or missing baseline.
 
-    This is what surfaces a deck rebuild that silently changed
-    device-recognition behavior (e.g. gf180mcu's substrate/well-tap
-    derivation, issue #1149) underneath a previously-committed extraction:
-    since a curated deck is a plain Python module (``decks/gf180mcu.py``),
-    *any* byte change to it -- including a device-recognition change --
-    changes ``content_hash``, so a caller re-checking a committed report
-    against a newer deck build sees ``status: "drifted"`` even though the
-    reported ``klt --version``/``klayout_version`` may be unchanged.
+def check_extract_report(
+    report_path: str, *, input_path: str | None = None, netlist_path: str | None = None
+) -> dict[str, Any]:
+    """Verify layout, deck (or runset), and raw netlist hashes without extraction.
 
-    A recorded hash that is itself ``None`` (a report predating
-    ``provenance.input``/``deck.content_hash``) never counts as a match --
-    see :func:`klayout_tools._report_verify.hash_check`'s docstring. ``klt
-    extract --deck`` is required for every run, so ``provenance.deck`` is
-    always populated for a genuine committed report; an unresolvable deck
-    name (e.g. the deck module was since renamed/removed) hashes to ``None``
-    via :func:`~klayout_tools.decks.deck_content_hash`, which likewise never
-    counts as a match.
-
-    Under ``--engine klayout-runset`` the deck entry is replaced by a runset
-    hash check -- :func:`extract_runset_flags.provenance_hash_check`.
-
-    ``committed["file"]`` is read through
-    :func:`klayout_tools._report_verify.resolve_committed_path` (issue
-    #2659), so both shapes a committed report can carry work: the ``{path,
-    scope}`` object this verb emits today resolves against the repo root of
-    **the committed report's own directory** -- which is what makes a
-    committed report re-checkable from any clone -- while a bare path string
-    (every report predating #2659) keeps resolving exactly as before,
-    against the current working directory.
-
-    Raises :class:`ExtractError` for a missing/unparseable committed report
-    (:func:`klayout_tools._report_verify.load_committed_report`) -- never a
-    traceback.
+    Explicit paths take precedence over the committed paths. Repo-scoped paths
+    resolve from the report's checkout and legacy strings from the current directory.
+    A netlist without a recorded digest is disclosed and leaves the input verdict
+    intact. An unavailable file with a recorded digest yields ``unverifiable``
+    unless another check establishes drift. See ``docs/cli/extract.md``.
     """
     committed = _load_committed_report(report_path, ExtractError)
     checks = [
@@ -2956,6 +2968,7 @@ def check_extract_report(
         extract_runset.provenance_hash_check(
             committed, deck_content_hash=deck_content_hash, report_path=report_path
         ),
+        _netlist_sha256_check(committed, report_path, netlist_path),
     ]
     return build_input_check_result(report_path=report_path, checks=checks)
 
@@ -3198,7 +3211,7 @@ def extract_netlist_from_layout(
     str,
     float,
     list[str],
-    tuple[list[dict[str, Any]], list[dict[str, Any]]] | None,
+    tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]] | None,
     list[dict[str, Any]],
     int,
     list[dict[str, Any]],
@@ -3358,17 +3371,20 @@ def extract_netlist_from_layout(
     and takes no parasitics), no per-net RC geometry is computed and the
     returned ``parasitic_nets`` is ``None``. When a
     :class:`~klayout_tools.decks.ParasiticsDeck` is given, ``parasitic_nets``
-    is the ``(ground_nets, coupled_pairs)`` 2-tuple :func:`_compute_parasitics`
-    returns: ``ground_nets`` a list of ``{"net", "resistance_ohm",
-    "capacitance_ff"}`` dicts (one per net carrying ground-eligible
-    geometry), ``coupled_pairs`` a list of ``{"net_a", "net_b", "net_a_id",
-    "net_b_id", "capacitance_ff", "levels", "lateral_levels"}`` dicts (one
-    per distinct net pair, keyed by its ``net_id``s, issue #9516, with
-    non-zero vertical-overlap coupling capacitance, issue #760, and/or --
-    when ``critical_nets`` names one side -- lateral, issue #976) -- computed
-    ``LayoutToNetlist.polygons_of_net`` per-net/per-layer geometry. The
-    caller (:func:`run_extract`) injects them into the netlist as ``R``/``C``
-    devices before writing. The netlist itself is unchanged by this
+    is the ``(ground_nets, coupled_pairs, unmodelled_overlap_fields)`` 3-tuple
+    :func:`_compute_parasitics` returns: ``ground_nets`` a list of
+    ``{"net", "resistance_ohm", "capacitance_ff"}`` dicts (one per net
+    carrying ground-eligible geometry), ``coupled_pairs`` a list of
+    ``{"net_a", "net_b", "net_a_id", "net_b_id", "capacitance_ff", "levels",
+    "lateral_levels"}`` dicts (one per distinct net pair, keyed by its
+    ``net_id``s, issue #9516, with non-zero vertical-overlap coupling
+    capacitance, issue #760, and/or -- when ``critical_nets`` names one
+    side -- lateral, issue #976) -- computed from
+    ``LayoutToNetlist.polygons_of_net`` per-net/per-layer geometry -- and
+    ``unmodelled_overlap_fields`` the report-only non-adjacent metal
+    overlap fields (issue #10570). The caller (:func:`run_extract`) injects the
+    first two into the netlist as ``R``/``C`` devices before writing. The
+    netlist itself is unchanged by this
     computation (the parasitics are returned as data, not yet injected).
 
     ``critical_nets`` (``klt extract --critical-net``, repeatable, issue
@@ -3402,11 +3418,10 @@ def extract_netlist_from_layout(
             "--abstract-cells": bool(abstract_cell_patterns),
             "--abstract-cell-lef": bool(abstract_cell_lef_paths),
             "--mom-net": mom_net is not None,
-            "--probe": bool(probes),
             "--critical-net": bool(critical_nets)
             or (net_selectors is not None and net_selectors.has_critical),
             "--parasitics-net": bool(parasitics_nets)
-            or (net_selectors is not None and bool(net_selectors.parasitics_patterns)),
+            or (net_selectors is not None and net_selectors.resolves_parasitics),
             "--def-pins": bool(def_pins),
             "--pin-source-cells": bool(pin_source_cells),
             "--rename-declared-pins": rename_declared_pins,
@@ -4064,89 +4079,6 @@ def _probe_named_net(
     return False
 
 
-def _probe_regions(
-    role: str,
-    poly: kdb.Region,
-    nwell: kdb.Region,
-    tap: kdb.Region,
-    metals: list[kdb.Region],
-) -> list[kdb.Region]:
-    """The conductor region(s) a ``--probe`` ``layer`` ``role`` addresses --
-    the same role -> region pairing :func:`_label_probe_targets` uses for
-    labels (``well`` -> ``nwell``/``tap``, ``poly``, ``metal<i>``)."""
-    if role == "well":
-        return [nwell, tap]
-    if role == "poly":
-        return [poly]
-    return [metals[int(role[len("metal") :])]]
-
-
-def _validate_probes(deck: ExtractionDeck, probes: Sequence[Mapping[str, Any]]) -> None:
-    """Refuse a ``--probe`` whose ``layer`` is not one of ``deck``'s roles
-    (issue #2986), quoting the available ones the way ``--label-layer`` does."""
-    roles = deck.label_layer_roles
-    for probe in probes:
-        if probe["layer"] not in roles:
-            raise ExtractError(
-                f"--probe {probe['name']!r}: deck has no layer role "
-                f"{probe['layer']!r} (available: {', '.join(roles)})"
-            )
-
-
-def _evaluate_probes(
-    l2n: kdb.LayoutToNetlist,
-    final_circuit: kdb.Circuit | None,
-    probes: Sequence[Mapping[str, Any]],
-    dbu: float,
-    poly: kdb.Region,
-    nwell: kdb.Region,
-    tap: kdb.Region,
-    metals: list[kdb.Region],
-) -> list[dict[str, Any]]:
-    """``--probe`` point-to-net results (issue #2986), in request order.
-
-    Runs on the live ``l2n`` after every rename/purge pass, so ``net`` is the
-    final ``nets[].name`` and ``cluster_id`` the final ``nets[].net_id``. A
-    probe is ``found`` only when the net under the point is one of
-    ``final_circuit``'s nets -- empty space, a masked black-box region and a
-    floating wire the purge removed all report ``found: false``.
-    """
-    import klayout.db as kdb
-
-    final_ids = (
-        {net.cluster_id for net in final_circuit.each_net()}
-        if final_circuit is not None
-        else set()
-    )
-    results: list[dict[str, Any]] = []
-    for probe in probes:
-        point = kdb.Point(round(probe["x"] / dbu), round(probe["y"] / dbu))
-        net = next(
-            (
-                hit
-                for region in _probe_regions(probe["layer"], poly, nwell, tap, metals)
-                if (hit := l2n.probe_net(region, point)) is not None
-            ),
-            None,
-        )
-        if net is not None and net.cluster_id not in final_ids:
-            net = None
-        results.append(
-            {
-                "name": probe["name"],
-                "layer": probe["layer"],
-                "x_um": probe["x"],
-                "y_um": probe["y"],
-                "found": net is not None,
-                "net": None
-                if net is None
-                else spice_safe_net_name(net.expanded_name()),
-                "cluster_id": None if net is None else net.cluster_id,
-            }
-        )
-    return results
-
-
 def _unnamed_label_positions(
     l2n: kdb.LayoutToNetlist,
     layout: kdb.Layout,
@@ -4438,7 +4370,9 @@ def _promote_orphan_named_nets(netlist: kdb.Netlist) -> None:
             circuit.connect_pin(pin, net)
 
 
-def _purge_preserving_named_nets(netlist: kdb.Netlist) -> None:
+def _purge_preserving_named_nets(
+    netlist: kdb.Netlist, *, keep_subcircuit_only_nets: bool = False
+) -> None:
     """Run ``Netlist.purge()`` without discarding named/labelled nets that
     are currently exposed as a pin but have no device terminal and no
     subcircuit pin attached (issue #539).
@@ -4453,22 +4387,16 @@ def _purge_preserving_named_nets(netlist: kdb.Netlist) -> None:
     an empty netlist even though its nets are real, distinct, and
     correctly labelled (the bug this issue reports).
 
-    Snapshots every currently-*pinned* net that would otherwise be treated
-    as floating -- name, owning circuit -- *before* calling the real
-    ``purge()``, so every other case is still cleaned up exactly as
-    before: genuinely floating unnamed junk nets, genuinely empty
-    circuits, *and* a named-but-never-promoted internal net (e.g. one the
-    below-top-label/declared-pins reconciliation passes deliberately left
-    unpinned) -- the latter has no SPICE representation at all (no pin, no
-    element references it), so preserving it in the in-memory netlist
-    would silently diverge from what a round trip through
-    ``NetlistSpiceWriter``/``NetlistSpiceReader`` (as `klt lvs`'s
-    pre-extracted-reference path does) can actually reproduce. Restricting
-    this guard to pinned nets keeps every consumer's view consistent.
+    By default, snapshot only pinned floating nets. An unpinned floating
+    net has no SPICE representation, so dropping it keeps the in-memory
+    netlist consistent with a SPICE round trip (including for `klt lvs`).
 
-    Restores whatever ``purge()`` removed from the pinned survivors:
-    recreating the owning circuit if it was dropped entirely, the net if
-    it was dropped, and the pin (reconnected to the recreated net).
+    The FinFET ``--def-net-names`` path sets ``keep_subcircuit_only_nets``
+    (issue #10321) to also snapshot named nets with subcircuit pins but no
+    device terminal. If purge removes the device-free subcircuits, the
+    parent net still supplies geometry for SPEF, including for an internal
+    macro-to-macro route. Recreate its circuit and net as needed, restoring
+    a circuit pin only if the net originally had one.
 
     A recreated circuit/net also carries its predecessor's
     ``Circuit.cell_index``/``Net.cluster_id`` across the purge. That pair is
@@ -4484,7 +4412,7 @@ def _purge_preserving_named_nets(netlist: kdb.Netlist) -> None:
 
     A circuit with genuinely no devices *and* no named/labelled nets finds
     no survivors to snapshot here, so it purges to nothing exactly as
-    before -- this function only ever *adds back* pinned nets ``purge()``
+    before -- this function only ever *adds back* named nets ``purge()``
     would otherwise silently drop, never changes behaviour for the
     legitimate "nothing extracted" case.
 
@@ -4511,20 +4439,29 @@ def _purge_preserving_named_nets(netlist: kdb.Netlist) -> None:
     """
     import klayout.db as kdb
 
-    survivors: list[tuple[str, int, str, int]] = []
+    survivors: list[tuple[str, int, str, int, bool]] = []
     for circuit in netlist.each_circuit():
         for net in circuit.each_net():
-            if not net.name or net.pin_count() == 0:
+            if not net.name or net.terminal_count():
                 continue
-            if net.terminal_count() or net.subcircuit_pin_count():
-                continue
-            survivors.append(
-                (circuit.name, circuit.cell_index, net.name, net.cluster_id)
-            )
+            had_pin = net.pin_count() > 0
+            has_subcircuit_pins = net.subcircuit_pin_count() > 0
+            if (had_pin and not has_subcircuit_pins) or (
+                keep_subcircuit_only_nets and has_subcircuit_pins
+            ):
+                survivors.append(
+                    (
+                        circuit.name,
+                        circuit.cell_index,
+                        net.name,
+                        net.cluster_id,
+                        had_pin,
+                    )
+                )
 
     netlist.purge()
 
-    for circuit_name, cell_index, net_name, cluster_id in survivors:
+    for circuit_name, cell_index, net_name, cluster_id, had_pin in survivors:
         circuit = netlist.circuit_by_name(circuit_name)
         if circuit is None:
             circuit = kdb.Circuit()
@@ -4539,19 +4476,11 @@ def _purge_preserving_named_nets(netlist: kdb.Netlist) -> None:
             circuit.cell_index = cell_index
             netlist.add(circuit)
 
-        # Matched by `cluster_id` when it is a real (non-zero) identity,
-        # falling back to the pre-#1540 by-`name` match only for the
-        # `cluster_id == 0` sentinel (issue #1540) -- see this function's own
-        # docstring for why a name-keyed match silently collapses distinct
-        # same-named survivors onto one recreated net. `cluster_id == 0`
-        # means "never tied to a real `LayoutToNetlist` cluster" (see
-        # `_compute_parasitics`'s own `cluster_id == 0` guard) -- true for
-        # every net a hand-built `kdb.Netlist` creates directly (as opposed
-        # to one `l2n.extract_netlist()` produced), where several genuinely
-        # distinct nets can share that same `0` default; matching those by
-        # `cluster_id` alone would reintroduce the identical "several
-        # distinct nets collapse onto one" bug this fix exists to close, just
-        # keyed on `0` instead of on a name string.
+        # By `cluster_id` when non-zero, by `name` only for the `0` sentinel
+        # (issue #1540; the docstring says why a name key collapses distinct
+        # same-named survivors). `0` -- what `_compute_parasitics` guards too --
+        # is never tied to a real `LayoutToNetlist` cluster: every net of a
+        # hand-built `kdb.Netlist`, which all share it, so key on `name` there.
         if cluster_id != 0:
             net = next(
                 (n for n in circuit.each_net() if n.cluster_id == cluster_id), None
@@ -4578,26 +4507,9 @@ def _purge_preserving_named_nets(netlist: kdb.Netlist) -> None:
             # seal rings, RDL, power straps) issue #539 exists to preserve.
             net.cluster_id = cluster_id
 
-        if net.pin_count() == 0:
+        if had_pin and net.pin_count() == 0:
             pin = circuit.create_pin(net_name)
             circuit.connect_pin(pin, net)
-
-
-def _recognised_capacitor_top_regions(
-    layout: kdb.Layout, top_cell: kdb.Cell, deck: ExtractionDeck
-) -> dict[str, kdb.Region]:
-    """Each drawn ``CapacitorDevice``'s top-plate marker region, keyed by
-    device name (issue #3021) -- what ``_compute_parasitics`` masks out of the
-    vertical-overlap pass for that capacitor's own plate nets. Capacitors with
-    no marker drawn are omitted, so a capacitor-free layout yields ``{}``.
-    """
-    regions: dict[str, kdb.Region] = {}
-    for capacitor in deck.capacitors:
-        top_region, bottom_region = capacitor_plate_regions(layout, top_cell, capacitor)
-        if top_region.is_empty() or bottom_region.is_empty():
-            continue
-        regions[capacitor.name] = top_region
-    return regions
 
 
 def _rewrite_dotted_net_names(netlist: kdb.Netlist) -> list[tuple[str, str, str]]:
@@ -5097,7 +5009,7 @@ def _extract_netlist(
 ) -> tuple[
     kdb.Netlist,
     list[str],
-    tuple[list[dict[str, Any]], list[dict[str, Any]]] | None,
+    tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]] | None,
     list[dict[str, Any]],
     int,
     list[dict[str, Any]],
@@ -5146,12 +5058,14 @@ def _extract_netlist(
     touching no diffusion) -- non-fatal notes surfaced in the JSON response's
     ``warnings`` field. ``parasitic_nets`` is ``None`` unless
     ``parasitics_deck`` is given, in which case it is the
-    ``(ground_nets, coupled_pairs)`` 2-tuple :func:`_compute_parasitics`
-    returns, computed from ``LayoutToNetlist.polygons_of_net`` while ``l2n``
-    is still alive (issue #760: ``coupled_pairs`` carries the vertical-overlap
-    net-to-net coupling capacitance alongside the pre-existing per-net
-    ground-RC list; issue #976: also lateral coupling, for any pair naming a
-    ``critical_nets`` entry). ``mom_crosscheck`` (issue #798, ``klt extract
+    ``(ground_nets, coupled_pairs, unmodelled_overlap_fields)`` 3-tuple
+    :func:`_compute_parasitics` returns, computed from
+    ``LayoutToNetlist.polygons_of_net`` while ``l2n`` is still alive (issue
+    #760: ``coupled_pairs`` carries the vertical-overlap net-to-net coupling
+    capacitance alongside the pre-existing per-net ground-RC list; issue
+    #976: also lateral coupling, for any pair naming a ``critical_nets``
+    entry; issue #10570: ``unmodelled_overlap_fields`` the report-only
+    non-adjacent metal overlap fields). ``mom_crosscheck`` (issue #798, ``klt extract
     --mom-net <net>``) is ``None`` unless ``mom_net`` is given, in which case
     it is :func:`_mom_ground_capacitance_for_net`'s result for the net named
     ``mom_net`` -- computed here, alongside ``parasitic_nets``, for the same
@@ -5457,10 +5371,10 @@ def _extract_netlist(
     ) = _resolve_resistors(layout, top_cell, deck, poly, active, metals, dummy)
     dummy_devices_dropped += resistor_dummy_dropped
 
-    # Spiral-inductor windings (issue #6726): a recognised winding is cut out
-    # of its conductor layers before `metals` is registered, so its two port
-    # nets are not joined through the spiral (`extract_inductors.py`).
-    metals, inductors = cut_inductor_windings(layout, top_cell, deck, metals)
+    # Recognised spiral windings (#6726) and their own vias (#10235) are cut first.
+    metals, vias, inductors = cut_inductor_windings(
+        layout, top_cell, deck, metals, vias
+    )
 
     # MiM top-plate-via / bottom-plate overlap exclusion (issue #364): must
     # run before `vias` is registered into the netlist graph below and
@@ -7224,12 +7138,42 @@ def _extract_netlist(
     if dead_metal:
         warnings.append(_dead_metal.dead_metal_warning(dead_metal, omitted=False))
 
+    # The *final* top circuit (after the purge and pin promotion/demotion
+    # passes above have already run), so `net_id`/`pin_index` in the JSON
+    # response line up with the exact net objects `nets[]`/the written
+    # `.SUBCKT` actually carry. It can be `None` here -- the legitimate
+    # "nothing extracted" case (no devices, no named/labelled nets, no
+    # subcircuits -- see `run_extract`'s own docstring comment on why
+    # `circuit` can be `None`) -- in which case there is nothing to map.
+    # Nothing below mutates the netlist before this function returns, so the
+    # parasitics pass and the label geometry below all read this same object.
+    final_circuit_for_labels = netlist.circuit_by_name(top_cell.name)
+
+    # `--probe` (issue #2986): point-to-net queries against this same live
+    # `l2n`, after every rename/purge pass. Evaluated once, here -- before
+    # the parasitics pass -- because a `probe:` net selector (issue #10207)
+    # resolves through these same rows, and an unresolved one must fail
+    # before `parasitics_compute` spends its time; the rows are then reused
+    # verbatim for the report's `probes[]` further down.
+    probe_report = _evaluate_probes(
+        l2n,
+        final_circuit_for_labels,
+        probes,
+        layout.dbu,
+        poly,
+        nwell,
+        tap,
+        metals,
+    )
+
     # Parasitics geometry must be read *before* `l2n` (which owns the shape
     # database `polygons_of_net` reads) is garbage-collected below, so compute
     # it here while the graph is still live. Returned as plain data; the R/C
     # devices are injected into the netlist by `run_extract` after it has
     # already captured the schematic-equivalent `devices[]`/`nets[]` view.
-    parasitic_nets: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None = None
+    parasitic_nets: (
+        tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any]] | None
+    ) = None
     mom_crosscheck: dict[str, Any] | None = None
     substrate_taps: dict[str, Any] | None = None
     if parasitics_deck is not None:
@@ -7237,7 +7181,11 @@ def _extract_netlist(
         if net_selectors is not None:
             # Issue #2974: patterns can only resolve once the nets exist.
             critical_nets, parasitics_nets = net_selectors.resolve(
-                circuit, deck, critical_nets, parasitics_nets
+                circuit,
+                deck,
+                critical_nets,
+                parasitics_nets,
+                probe_results=probe_report,
             )
         with stage("parasitics_compute"):
             parasitic_nets = _compute_parasitics(
@@ -7341,11 +7289,7 @@ def _extract_netlist(
     # the *final* top circuit (after the purge and pin promotion/demotion
     # passes above have already run), so `net_id`/`pin_index` in the JSON
     # response line up with the exact net objects `nets[]`/the written
-    # `.SUBCKT` actually carry. The top circuit can be `None` here -- the
-    # legitimate "nothing extracted" case (no devices, no named/labelled
-    # nets, no subcircuits -- see `run_extract`'s own docstring comment on
-    # why `circuit` can be `None`) -- in which case there is nothing to map.
-    final_circuit_for_labels = netlist.circuit_by_name(top_cell.name)
+    # `.SUBCKT` actually carry.
     net_label_positions = (
         _net_label_positions(
             l2n, final_circuit_for_labels, layout.dbu, label_layer_index
@@ -7354,23 +7298,11 @@ def _extract_netlist(
         else {}
     )
 
-    # `--probe` (issue #2986): point-to-net queries against this same live
-    # `l2n`, after every rename/purge pass, reported through the
+    # The `--probe` rows evaluated above, reported through the
     # `probe_results` out-parameter so this function's return tuple stays
     # unchanged.
-    if probes and probe_results is not None:
-        probe_results.extend(
-            _evaluate_probes(
-                l2n,
-                final_circuit_for_labels,
-                probes,
-                layout.dbu,
-                poly,
-                nwell,
-                tap,
-                metals,
-            )
-        )
+    if probe_report and probe_results is not None:
+        probe_results.extend(probe_report)
 
     # Issue #1666: per-device GDS-level instance attribution, keyed by
     # `Device.id()` -- unlike `net_label_positions` this needs no live `l2n`

@@ -302,7 +302,7 @@ def test_fresh_single_unit_probe_stays_local_with_or_without_resume(
 
 
 def test_interrupted_single_unit_probe_reuses_its_local_checkpoint(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, stub_sim_build
 ):
     monkeypatch.setenv(sim.BACKEND_ENV, "batch")
     monkeypatch.delenv(sb.PROVISION_SCRIPT_ENV, raising=False)

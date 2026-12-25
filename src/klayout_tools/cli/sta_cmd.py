@@ -7,7 +7,8 @@ every other ``klt`` subcommand -- see ``docs/json-contract.md``.
 Exit codes (see ``docs/cli/sta.md`` for the full table):
     0 - the analysis completed
     1 - failed to run (bad request, unresolvable def/PDK/LEF/spef, a missing
-        clock constraint, or an OpenROAD engine error) -- returned by
+        clock constraint, an OpenROAD engine error, or another run owning the
+        scratch directory -- ``error.code`` ``outdir_locked``) -- returned by
         ``emit_error`` as ``output.ERROR_EXIT_CODE``
     3 - ``--check`` only: the committed report no longer reproduces
         (``status: "drifted"``)
@@ -22,11 +23,19 @@ still reproduces from the request given positionally -- see
 request's geometry source and liberty(ies) and compare against the report's
 recorded ``provenance`` digests, no OpenROAD run. Full mode (``--check
 <report> --rerun``): re-run the analysis and diff verdict-bearing fields.
+
+``--work-dir DIR`` (issue #10184) moves everything a run writes out of the
+default ``.klt/sta/`` next to the request -- see ``docs/cli/sta.md``,
+"Scratch directory". That directory is the run's alone while it runs (issue
+#10330): a second run on it, fresh or ``--check --rerun``, is refused with
+``error.code`` ``outdir_locked`` instead of executing a script another run
+wrote.
 """
 
 import argparse
 
 from ..env_provenance import render_path_field
+from ..output_lock import OutputLockError
 from ..post_route_sta import PostRouteStaError, run_sta
 from ..post_route_sta_verify import check_sta_report, rerun_sta_report
 from .output import emit_error, emit_success, render_check_text, render_rerun_drift
@@ -41,8 +50,26 @@ EXIT_DRIFTED = 3
 def configure(
     sta_parser: argparse.ArgumentParser, add_format_arg, add_verify_args
 ) -> None:
-    """Attach ``--format`` and the shared ``--check``/``--rerun`` flags (issue
-    #5841), and bind :func:`run`. Called from ``parser._add_sta_parser``."""
+    """Attach ``--work-dir`` (issue #10184), ``--format`` and the shared
+    ``--check``/``--rerun`` flags (issue #5841), and bind :func:`run`. Called
+    from ``parser._add_sta_parser``."""
+    sta_parser.add_argument(
+        "--work-dir",
+        dest="work_dir",
+        metavar="DIR",
+        type=_work_dir,
+        default=None,
+        help=(
+            "directory for everything the run writes: the generated Tcl, the "
+            "OpenROAD metrics, the per-invocation logs under "
+            "DIR/openroad-logs/ and any `sdf` (default: .klt/sta/ next to the "
+            "request file). DIR itself is used, and created if missing; a "
+            "relative DIR resolves from the current directory. The request's "
+            "def/verilog/spef still resolve from the request file's own "
+            "directory. Also where `--check --rerun` runs; a plain `--check` "
+            "writes nothing -- see docs/cli/sta.md, 'Scratch directory'"
+        ),
+    )
     add_format_arg(sta_parser)
     add_verify_args(
         sta_parser,
@@ -54,6 +81,14 @@ def configure(
     sta_parser.set_defaults(func=run)
 
 
+def _work_dir(value: str) -> str:
+    """``--work-dir``'s value, refusing an empty one: an unset shell variable
+    would otherwise resolve to the caller's cwd and scatter scratch files there."""
+    if not value:
+        raise argparse.ArgumentTypeError("DIR must not be empty")
+    return value
+
+
 def run(args: argparse.Namespace) -> int:
     if args.check is not None:
         return _run_check(args)
@@ -61,9 +96,16 @@ def run(args: argparse.Namespace) -> int:
         return emit_error("sta", "--rerun requires --check <report>", args.format)
 
     try:
-        report = run_sta(args.request, pdk_variant=args.pdk, pdk_root=args.pdk_root)
+        report = run_sta(
+            args.request,
+            pdk_variant=args.pdk,
+            pdk_root=args.pdk_root,
+            work_dir=args.work_dir,
+        )
     except PostRouteStaError as exc:
         return emit_error("sta", str(exc), args.format)
+    except OutputLockError as exc:
+        return emit_error("sta", str(exc), args.format, code=exc.code)
 
     emit_success(report, args.format, _print_text)
 
@@ -78,7 +120,11 @@ def _run_check(args: argparse.Namespace) -> int:
     try:
         if args.rerun:
             result = rerun_sta_report(
-                args.check, args.request, pdk_variant=args.pdk, pdk_root=args.pdk_root
+                args.check,
+                args.request,
+                pdk_variant=args.pdk,
+                pdk_root=args.pdk_root,
+                work_dir=args.work_dir,
             )
         else:
             result = check_sta_report(
@@ -86,6 +132,8 @@ def _run_check(args: argparse.Namespace) -> int:
             )
     except PostRouteStaError as exc:
         return emit_error("sta", str(exc), args.format)
+    except OutputLockError as exc:
+        return emit_error("sta", str(exc), args.format, code=exc.code)
 
     emit_success(
         result, args.format, render_rerun_drift if args.rerun else render_check_text
@@ -188,18 +236,9 @@ def _print_slack_fields(fields: dict, *, indent: str) -> None:
         for side in ("setup", "hold"):
             _print_path_record(f"{indent}port_paths[{port}].{side}", entry[side])
     _print_instance_paths(fields, indent=indent)
+    _print_selected_paths(fields, indent=indent)
     print(f"{indent}clock_skew_ns: {fields['clock_skew_ns']}")
-    propagation = fields.get("clock_propagation")
-    if propagation is not None:
-        print(
-            f"{indent}clock_propagation: sinks={propagation['clock_sinks']} "
-            f"max_network_latency_ns={propagation['max_network_latency_ns']}"
-        )
-        if propagation["clock_sinks_sample"]:
-            print(
-                f"{indent}  sinks (sample): "
-                f"{', '.join(propagation['clock_sinks_sample'])}"
-            )
+    _print_clock_propagation(fields.get("clock_propagation"), indent=indent)
     print(f"{indent}estimated_power_mw: {fields['estimated_power_mw']}")
     basis = fields.get("power_basis")
     if basis is not None:
@@ -215,6 +254,27 @@ def _print_slack_fields(fields: dict, *, indent: str) -> None:
         print(f"{indent}sdf: {_render_input_path(sdf)} ({sdf['content_hash']})")
 
 
+def _print_clock_propagation(block: dict | None, *, indent: str) -> None:
+    """The propagated-clock evidence: one line for a single port clock, or
+    one line per port clock, naming it, when the request declared several
+    (issue #10480)."""
+    if block is None:
+        return
+    by_clock = block.get("by_clock") or {}
+    entries = (
+        [(f"clock_propagation[{name}]", entry) for name, entry in by_clock.items()]
+        if len(by_clock) > 1
+        else [("clock_propagation", block)]
+    )
+    for label, entry in entries:
+        print(
+            f"{indent}{label}: sinks={entry['clock_sinks']} "
+            f"max_network_latency_ns={entry['max_network_latency_ns']}"
+        )
+        if entry["clock_sinks_sample"]:
+            print(f"{indent}  sinks (sample): {', '.join(entry['clock_sinks_sample'])}")
+
+
 def _print_instance_paths(fields: dict, *, indent: str) -> None:
     """Issue #5754: four records per requested instance (into/out_of x
     setup/hold), rendered like the port records above."""
@@ -225,6 +285,21 @@ def _print_instance_paths(fields: dict, *, indent: str) -> None:
                     f"{indent}instance_paths[{instance}].{group}.{side}",
                     sides[group][side],
                 )
+
+
+def _print_selected_paths(fields: dict, *, indent: str) -> None:
+    """Issue #10679: per `constraints.report_paths` entry, the selection as
+    requested and its two records, rendered like the records above."""
+    for entry in fields.get("selected_paths") or ():
+        label = f"{indent}selected_paths[{entry['index']}]"
+        selection = " ".join(
+            f"{key}={value}"
+            for key, value in entry.items()
+            if key not in ("index", "setup", "hold") and value is not None
+        )
+        print(f"{label}: {selection}")
+        for side in ("setup", "hold"):
+            _print_path_record(f"{label}.{side}", entry[side])
 
 
 def _print_constraint_completeness(block: dict | None, *, indent: str) -> None:

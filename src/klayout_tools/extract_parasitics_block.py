@@ -97,7 +97,7 @@ def build_parasitics_report(
     mom_crosscheck_report: dict[str, Any] | None = None
     parasitics_report: dict[str, Any] | None = None
     if parasitic_nets is not None:
-        ground_nets, coupled_pairs = parasitic_nets
+        ground_nets, coupled_pairs, _unmodelled_overlap_fields = parasitic_nets
         # `--mom-net` (issue #798): swap this one net's lumped-RC ground
         # capacitance for `klt mom`'s field-solved value *before*
         # `_inject_parasitics` reads `ground_nets` below, so both the
@@ -314,12 +314,12 @@ def build_parasitics_report(
         )
         # Additive field (issue #1700): echoes the `--parasitics-net` request
         # back verbatim (as given, not sorted/deduplicated) -- `[]` when the
-        # flag was never given. Without it a scoped run's deliberately-short
-        # `parasitics.nets[]` would be indistinguishable from a layout whose
-        # other nets genuinely had no ground-eligible geometry.
+        # flag was never given, the resolved names once a selector was given.
+        # Without it a scoped run's deliberately-short `parasitics.nets[]` would
+        # be indistinguishable from a layout with no other ground-eligible net.
         parasitics_report["parasitics_nets"] = (
             sorted(parasitics_nets_set or ())
-            if net_selectors is not None and net_selectors.parasitics_patterns
+            if net_selectors is not None and net_selectors.resolves_parasitics
             else (list(parasitics_nets) if parasitics_nets else [])
         )
         # Additive fields (issue #2974): the requested selectors, present

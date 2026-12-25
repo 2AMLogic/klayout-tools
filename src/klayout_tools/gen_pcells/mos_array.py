@@ -84,7 +84,10 @@ def _build_mos_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
         of width ``fingers * w_um``; ``"series"`` draws the bare, unstrapped
         stripes -- a chain of transistors whose interior terminals are
         neither reported nor contactable (warned about by
-        :func:`_mos_array_describe`).
+        :func:`_mos_array_describe`). ``gate_contacts`` (issue #10573) then
+        decides how a contacted parallel unit's gate comb is cut: once at its
+        centre (``"single"``, the default) or once above every finger under
+        one strap (``"per_finger"``).
 
         ``voltage_flavor`` (issue #1054) optionally draws a PDK
         medium-voltage/thick-oxide device-class marker (e.g. gf180mcu's
@@ -192,6 +195,17 @@ def _build_mos_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 "bare poly. Raises the landing pad clear of the S/D metal, "
                 "so the unit device grows taller",
                 default=False,
+            )
+            self.param(
+                "gate_contacts",
+                self.TypeString,
+                "How a contacted parallel unit's gate comb is contacted: "
+                "'single' (default -- one contact at the comb's centre) or "
+                "'per_finger' (one contact on the comb above each finger, all "
+                "enclosed by one continuous local-metal strap). Requires "
+                "gate_contact=true, finger_topology='parallel' and fingers "
+                "> 1; anything else is rejected",
+                default="single",
             )
             self.param(
                 "dummy_ports",
@@ -387,6 +401,7 @@ def _build_mos_array_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
                 share_sd=self.share_sd,
                 mirror=self.mirror,
                 dogbone_terminals=self.dogbone_terminals,
+                gate_contacts=self.gate_contacts,
             )
             unit_boxes = info["unit"]["boxes_um"]
             _insert_unit_shapes(

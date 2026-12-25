@@ -13,8 +13,8 @@ establish -- is :mod:`klayout_tools.drc_klayout_list`.
 from __future__ import annotations
 
 import argparse
-import sys
 
+from .._broken_pipe import print_diagnostic
 from ..drc import DrcError
 from ..drc_klayout_list import list_klayout_deck_rule_categories
 from ..pdk import PdkNotFoundError
@@ -81,7 +81,7 @@ def print_rule_category_list(listing: dict) -> None:
         f"warning [{w['category']}]: {w['text']}" for w in listing.get("warnings", [])
     )
     for note in notes:
-        print(note, file=sys.stderr)
+        print_diagnostic(note)
 
 
 def run_list_rule_categories(

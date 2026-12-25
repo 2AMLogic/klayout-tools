@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pytest
 
+from helpers.batch_memory_fakes import assert_reattached_shards
+from helpers.pdk_install_fixtures import scrub_pdk_search_space
 from klayout_tools import sim
 from klayout_tools import sim_batch as sb
 from test_sim_decks import (
@@ -39,7 +41,7 @@ from test_sim_decks_worker_env import (
 
 
 def _no_local_pdk(monkeypatch, tmp_path):
-    monkeypatch.setenv("PDK_ROOT", str(tmp_path / "missing-install"))
+    scrub_pdk_search_space(monkeypatch)
 
 
 class _StampFleet(_MultiFleet):
@@ -326,9 +328,9 @@ class TestDeckPdkMatchSplit:
             "error",
         ]
         assert _codes(attached["units"][3]) == ["pdk_stamp_mismatch"]
-        assert (
-            attached["environment"]["remote"]["shards"]
-            == blocking["environment"]["remote"]["shards"]
+        assert_reattached_shards(
+            blocking["environment"]["remote"]["shards"],
+            attached["environment"]["remote"]["shards"],
         )
 
     def test_partial_attach_leaves_the_unfinished_shard_unstamped(

@@ -2,6 +2,99 @@
 
 Sections moved byte-for-byte from [WORK_LOG.md](../WORK_LOG.md) by `loom-daemon work-docs archive`.
 
+### 2026-10-23
+
+- **Issue #4108** (closed): Live-verify klt sim par() cap diagnostic against a real >99 par() deck (follow-up to #4093)
+- **PR #4112**: test: pin real ngspice-46 par() cap log in classifier test
+- **Issue #4101** (closed): klt artifact: no delete/prune verb, so unreferenced stored objects cannot be removed
+- **PR #4106**: feat(artifact): add klt artifact delete with dry-run default and reference guard
+- **Issue #4081** (closed): klt lvs (klayout-runset): empty extraction gives an error with no report instead of a graded mismatch
+- **PR #4092**: fix(lvs): grade empty runset extraction as a mismatch with reference census
+- **Issue #4117** (closed): klt lvs: gate-level-verilog reference rejects nested concatenation / replication in assign RHS
+- **PR #4119**: feat: expand nested and replicated concatenations in gate-level assign
+- **Issue #4113** (closed): klt artifact verify: no retry/backoff on broker HTTP 429, exits 1 indistinguishably from a bad manifest
+- **PR #4114**: feat: retry broker 429 with backoff and report broker_rate_limited
+- **Issue #4118** (closed): klt artifact verify: hits broker per-caller rate limit on manifests with many entries
+- **PR #4110**: fix(sim-batch): report decks[] runner support in runner_request_features
+- **Issue #4072** (closed): ci(design-agent-benchmark): pin the live job's actions/upload-artifact to a SHA
+- **PR #4073**: ci(design-agent-benchmark): pin layout-live upload-artifact to a SHA
+- **Issue #4086** (closed): place-and-route: a library with no built-in tables cannot pass floorplan (no CTS buffer, power pin-pattern or wire-RC entry, no request override)
+- **PR #4111**: feat(place-and-route): add request.library for libraries with no built-in tables
+- **Issue #4115** (closed): test flake: ASAP7 DRC deck fixtures (klayout binary) fails installing klayout via apt
+- **Issue #4088** (closed): place-and-route: bare make_tracks aborts (IFP-0039) when a tech-LEF routing layer declares a negative OFFSET; no track override
+- **PR #4105**: feat(place-and-route): add floorplan.tracks and preflight negative-OFFSET tech LEFs
+- **Issue #4082** (closed): drc asap7: no absolute fin/gate grid-origin check, and no placement-context (row / flipped stack) request form
+- **PR #4094**: feat(drc): opt-in ASAP7 fin/gate absolute grid-origin rules
+- **Issue #4103** (closed): klt sim --batch-set: fleet vCPU-budget refusal carries no error code, is not retried by --capacity-retries
+- **PR #4107**: fix(sim-batch): treat vCPU-budget launch refusal as batch_no_capacity
+- **Issue #4100** (closed): CI flake: apt install fails in 'Install Yosys build dependencies' (recurrence of #1224)
+- **PR #4104**: ci: skip Yosys apt prerequisites on a Yosys cache hit
+- **Issue #4087** (closed): klt-pdk.json descriptor maps Liberty only: LEF/tech LEF still need open_pdks file naming, and one Liberty file per corner
+- **PR #4096**: feat(pdk): descriptor views and multi-file Liberty corners
+- **Issue #4083** (closed): functional-verification: no path to reuse an existing self-checking Verilog testbench for an SDF-annotated gate-level run
+- **PR #4095**: feat(functional-verification): run self-checking Verilog benches via testbench.verilog_top
+- **Issue #4097** (closed): batch backend: .lib path not rewritten; corners.params/expr runner-skew and models.pdk_root accepted but unusable
+- **PR #4102**: feat(sim-batch): catch .lib host paths, params skew and local pdk_root at submit
+- **Issue #4084** (closed): klt sim: swept curves only via per-point .meas; par() cap and out-of-interval AT report as generic 'produced no value'
+- **PR #4093**: feat(sim): name par() cap and one-row ac sweep causes in diagnostics
+- **Issue #4089** (closed): klt sta: Liberty with time_unit 1ps makes the aggregate slack fields and fmax_mhz 1000x off from the worst-path slack
+- **PR #4099**: fix(sta): pin ns/pF command units before create_clock
+- **Issue #4079** (closed): klt sim batch: job records commit the storage bucket name (cloud account ID) into canary repos
+- **PR #4080**: fix(sim-batch): omit bucket from on-disk receipts and shard manifest
+- **Issue #4085** (closed): klt sim: transient waveform-only request exits 4 (not_checked); vector expressions rejected as measurements
+- **PR #4056**: chore(loom): resync installed Loom to v0.19.1209
+- **Issue #2703** (closed): klt erc's file and klt sta's def_path/verilog_path are input-artifact fields but stayed plain strings after #2659
+- **PR #4077**: feat(erc,lef-abstract): emit input layout as portable {path, scope} envelope
+- **Issue #2702** (closed): Docs still describe the pre-#2659 path shape: signoff.md's checks[].detail examples (and the mom-fidelity generator docstring)
+- **PR #4076**: docs(signoff): show {path, scope} envelope in detail.file/layout examples
+- **Issue #2699** (closed): drc/extract/lvs --check/--rerun can no longer verify a report whose input lives outside any repository
+- **PR #4078**: feat(cli): explicit input override for drc/extract/lvs --check and --rerun
+- **Issue #2659** (closed): drc/extract responses embed the producing host's absolute input path; signoff's input_verified gate cannot re-verify them from another checkout
+- **PR #2701**: feat(drc,extract,lvs): emit echoed input paths as the portable {path, scope} envelope
+- **Issue #2252** (closed): Epic: layout-tier flow-comparison benchmark — draw-only vs generator-first vs generator+refine (AHRR, ICCAD'26)
+- **PR #4070**: klt artifact: write logical artifact:<key> URIs; drop the bucket setting
+- **PR #3913**: feat(benchmark): add report-layout for ledger-only layout comparison reports
+- **PR #3903**: test: add live OpenROAD klt sta tests for write_spef NAME_MAP and driving cell/load
+- **Issue #4069** (closed): klt artifact: write logical artifact:<key> URIs; drop the bucket setting
+- **Issue #3027** (closed): Layout-flow benchmark phase 4: comparison reporting and bounded CI
+- **PR #4068**: security: bump certifi 2026.7.22 -> 2026.10.19 in uv.lock
+- **Issue #4067** (closed): security: bump certifi 2026.7.22 -> 2026.10.19 in uv.lock
+- **PR #4066**: klt artifact: put/get/verify client for the fleet artifact store
+- **Issue #4064** (closed): klt artifact put/get/verify client for the common artifact store (mirror of 2am#5564)
+- **Issue #4063** (closed): klt artifact: put/get/verify client for the fleet artifact store (manifest + hash verify)
+- **PR #4062**: fix: attach interior contact/via landings by footprint in resistance graph
+- **Issue #4061** (closed): resistance-graph: nets with interior contact/via landings fall back to legacy R
+### 2026-10-22
+
+- **PR #4060**: ci: widen apt budget for klayout install in ASAP7 deck job
+- **Issue #4059** (closed): test flake: ci-apt-install fails installing klayout on ASAP7 DRC deck fixtures (apt mirror, PR #4051)
+- **Issue #4058** (closed): test flake: ci-apt-install fails on Tests (Python 3.10) (apt mirror, PR #4049)
+- **PR #4057**: fix(tests): scope capacity-fleet fake clock to sim_batch to stop flaky sleep sum
+- **Issue #4055** (closed): test flake: test_fleet_capacity_wait_budget_is_shared_across_shards fails on Tests (Python 3.11/3.13)
+- **Issue #4054** (closed): CI flake: Yosys apt deps install fails after 3 attempts on Tests (Python 3.11)
+- **PR #4053**: feat: add klt evidence record writer for evidence-record/1
+- **PR #4052**: feat: pair a negative-control campaign inside klt yield-campaign specs
+- **PR #4051**: feat: add klt corner-matrix check for declared corner grids
+- **PR #4049**: feat(sim): add models.pdk_version pin checked before simulating
+- **PR #4048**: docs: survey six forked chip sim harnesses against klt
+- **Issue #4047** (closed): klt gap: Monte Carlo negative-control campaign shape (G5)
+- **Issue #4046** (closed): klt gap: toolchain/PDK pin and drift check before a run (G4)
+- **Issue #4045** (closed): klt gap: declared corner matrix and completeness check (G3)
+- **Issue #4044** (closed): klt gap: evidence-record writer for sim runs (G2)
+- **Issue #4042** (closed): Proposal: one shared chip sim harness in klt (six per-chip sim/harness forks are drifting apart)
+- **Issue #3874** (closed): Live-verify place-and-route portable_paths against a real route-stage response (follow-up to #3820)
+- **PR #4038**: feat(pex): consume terminal-aware selected resistance with --resistance-graph
+- **Issue #4037** (closed): klt pex: cannot consume the terminal-aware resistance graph (selected_resistance_ohm) from klt extract
+- **PR #4036**: feat(erc): add --validate-spec for layout-free spec validation
+- **Issue #4034** (closed): klt erc: no spec-only validation mode (spec can only be checked by running against a layout)
+- **Issue #4035** (closed): bug: klt gen guard_ring emits sky130 licon1 cuts off the 0.005um manufacturing grid (flagged by klt drc --deck sky130 since 8ad59bff4)
+- **PR #4033**: refactor(equiv): move replay and stage-record helpers into sibling modules
+- **Issue #4032** (closed): Split equiv.py: move shared replay and stage-record helpers into sibling modules (equiv_sequential imports ~25 private names)
+- **PR #4031**: chore(loom): resync installed Loom to v0.19.1205
+- **Issue #3871** (closed): Live batch-fleet verification of runner-resolved osdi_preload (PR #3853)
+- **Issue #2725** (closed): klt sim: no first-class design-parameter axis (and no per-unit .nodeset); supply_v alter is the only hook
+- **Issue #2458** (closed): klt extract --parasitics sums a net's per-level lumped R in series, so via-stitched strapping raises the reported resistance instead of lowering it
+
 ### 2026-10-21
 
 - **PR #4030**: feat(drc): flag isolation-only ASAP7 rules in coverage

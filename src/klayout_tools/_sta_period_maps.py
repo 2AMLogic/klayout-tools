@@ -1,8 +1,9 @@
 """Per-corner clock period maps for ``klt sta`` (issue #5240).
 
 A ``constraints.clocks[].period_ns`` (or the single-clock shorthand's
-period) may be a ``{corner: period}`` map instead of a scalar, valid only
-with ``pdk.corners`` and with keys equal to those corner names exactly.
+period, or a ``constraints.virtual_clocks[].period_ns`` -- issue #10192) may
+be a ``{corner: period}`` map instead of a scalar, valid only with
+``pdk.corners`` and with keys equal to those corner names exactly.
 Split out of ``post_route_sta.py`` to respect the per-file size ratchet.
 Validation raises the shared ``PostRouteStaError``.
 """
@@ -11,12 +12,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from ._jsonnum import is_number
+from ._jsonnum import is_finite_number
 from .post_route_sta_errors import PostRouteStaError
 
 
 def _period_number(value: Any, where: str) -> float:
-    if not is_number(value):
+    if not is_finite_number(value):
         raise PostRouteStaError(f"{where} must be a positive number")
     if value <= 0:
         raise PostRouteStaError(f"{where} must be greater than zero")
@@ -41,10 +42,43 @@ def validate_period(
     }
 
 
+def _secondary_clocks(clock_extras: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """Every declared clock after the primary: the ``clocks`` port clocks,
+    then the ``virtual_clocks`` entries (issue #10192)."""
+    extras = clock_extras or {}
+    return [*extras.get("clocks", []), *extras.get("virtual_clocks", [])]
+
+
 def has_period_maps(clock_period_ns: Any, clock_extras: dict[str, Any] | None) -> bool:
     return isinstance(clock_period_ns, dict) or any(
-        isinstance(c["period_ns"], dict) for c in (clock_extras or {}).get("clocks", [])
+        isinstance(c["period_ns"], dict) for c in _secondary_clocks(clock_extras)
     )
+
+
+def _period_maps(
+    clock_port: str, clock_period_ns: Any, clock_extras: dict[str, Any] | None
+) -> list[tuple[str, dict[str, float]]]:
+    """``(where, {corner: period})`` for every declared clock whose period is
+    a per-corner map, primary first."""
+    maps: list[tuple[str, dict[str, float]]] = []
+    if isinstance(clock_period_ns, dict):
+        maps.append(
+            (
+                f"request.constraints.clocks (clock '{clock_port}').period_ns",
+                clock_period_ns,
+            )
+        )
+    for clock in _secondary_clocks(clock_extras):
+        if isinstance(clock["period_ns"], dict):
+            field = "clocks" if "port" in clock else "virtual_clocks"
+            name = clock.get("port", clock.get("name"))
+            maps.append(
+                (
+                    f"request.constraints.{field} (clock '{name}').period_ns",
+                    clock["period_ns"],
+                )
+            )
+    return maps
 
 
 def check_period_maps(
@@ -55,14 +89,7 @@ def check_period_maps(
 ) -> None:
     """A corner-keyed ``period_ns`` map is valid only with ``pdk.corners``,
     and its keys must equal those corner names exactly."""
-    maps: list[tuple[str, dict[str, float]]] = []
-    if isinstance(clock_period_ns, dict):
-        maps.append((clock_port, clock_period_ns))
-    for clock in (clock_extras or {}).get("clocks", []):
-        if isinstance(clock["period_ns"], dict):
-            maps.append((clock["port"], clock["period_ns"]))
-    for port, mapping in maps:
-        where = f"request.constraints.clocks (clock '{port}').period_ns"
+    for where, mapping in _period_maps(clock_port, clock_period_ns, clock_extras):
         if requested_corners is None:
             raise PostRouteStaError(
                 f"{where} is a per-corner map, which requires request.pdk.corners"
@@ -81,6 +108,12 @@ def check_period_maps(
             )
 
 
+def _at_corner(clock: dict[str, Any], corner: str | None) -> dict[str, Any]:
+    """One declared clock with its per-corner ``period_ns`` map resolved."""
+    period = clock["period_ns"]
+    return {**clock, "period_ns": period[corner]} if isinstance(period, dict) else clock
+
+
 def clock_period_for_corner(
     corner: str | None,
     clock_port: str,
@@ -95,15 +128,12 @@ def clock_period_for_corner(
     if isinstance(clock_period_ns, dict):
         clock_period_ns = clock_period_ns[corner]
     if mapped and clock_extras:
-        clock_extras = {
-            **clock_extras,
-            "clocks": [
-                {**c, "period_ns": c["period_ns"][corner]}
-                if isinstance(c["period_ns"], dict)
-                else c
-                for c in clock_extras["clocks"]
-            ],
+        resolved: dict[str, Any] = {
+            field: [_at_corner(c, corner) for c in clock_extras[field]]
+            for field in ("clocks", "virtual_clocks")
+            if field in clock_extras
         }
+        clock_extras = {**clock_extras, **resolved}
     fields = (
         {"clock_targets": clock_targets(clock_port, clock_period_ns, clock_extras)}
         if mapped
@@ -118,10 +148,15 @@ def clock_targets(
     clock_extras: dict[str, Any] | None,
 ) -> dict[str, Any]:
     """The response's additive ``clock_targets`` echo (issue #4241): every
-    clock applied (primary first), and the asynchronous groups."""
+    port clock applied (primary first), the asynchronous groups, and -- only
+    when the request declared any (issue #10192) -- the ``virtual_clocks``."""
     clocks = [{"port": clock_port, "period_ns": clock_period_ns}]
-    groups: list[list[str]] = []
+    targets: dict[str, Any] = {"clocks": clocks, "clock_groups": []}
     if clock_extras:
         clocks += clock_extras["clocks"]
-        groups = clock_extras["groups"]
-    return {"clocks": clocks, "clock_groups": groups}
+        targets["clock_groups"] = clock_extras["groups"]
+        if clock_extras.get("virtual_clocks"):
+            targets["virtual_clocks"] = [
+                dict(c) for c in clock_extras["virtual_clocks"]
+            ]
+    return targets

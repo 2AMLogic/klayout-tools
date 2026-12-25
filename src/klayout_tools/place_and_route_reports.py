@@ -13,7 +13,25 @@ from .place_and_route_base import (
     _ANTENNA_CANDIDATES_END,
     _ANTENNA_REPAIR_PASS_LINE,
 )
+
+# The routing completeness block lives in ``place_and_route_completeness``;
+# its public names stay importable from here for the route script, the flow
+# and the tests that read them.
+from .place_and_route_completeness import _NO_PIN_SHAPES
+from .place_and_route_completeness import (
+    ROUTING_COMPLETENESS_BEGIN as ROUTING_COMPLETENESS_BEGIN,
+)
+from .place_and_route_completeness import (
+    ROUTING_COMPLETENESS_END as ROUTING_COMPLETENESS_END,
+)
+from .place_and_route_completeness import (
+    parse_routing_completeness as parse_routing_completeness,
+)
+from .place_and_route_completeness import (
+    routing_completeness_lines as routing_completeness_lines,
+)
 from .place_and_route_detour import detour_congestion
+from .place_and_route_pin_access import PinAccessSettings
 
 # Supports both TritonRoute's inline ``on Layer Metal2`` and its multiline
 # ``Layer: met1`` spelling. Retain all four identity fields: two violations
@@ -26,7 +44,13 @@ _DRC_RECORD = re.compile(
 
 
 def detailed_route_lines(
-    output_dir: str, top: str, seed: int, pass_index: int, final_pass: int
+    output_dir: str,
+    top: str,
+    seed: int,
+    pass_index: int,
+    final_pass: int,
+    *,
+    pin_access: PinAccessSettings | None = None,
 ) -> list[str]:
     """Keep the historical paths for the final pass, isolate earlier passes.
 
@@ -37,6 +61,9 @@ def detailed_route_lines(
     The pre-repair antenna check names candidates for the upcoming repair and
     attributes its net and pin counts to the detailed route it just measured.
     API: OpenROAD src/utl/include/utl/Logger.h, log_metric / metrics_stages_.
+    ``pin_access`` (issue #10349) appends ``request.route_pin_access``'s
+    arguments after the seed, so the report and maze paths keep their
+    positions for the parsers that index them.
     """
     suffix = "" if pass_index == final_pass else f"_pass_{pass_index}"
     drc_report = os.path.join(output_dir, f"{top}_route{suffix}_drc.rpt")
@@ -46,7 +73,7 @@ def detailed_route_lines(
         lines.append(f'utl::push_metrics_stage "route_pass:{pass_index}__{{}}"')
     lines.append(
         f"detailed_route -output_drc {drc_report} -output_maze {maze_log} "
-        f"-or_seed {seed}"
+        f"-or_seed {seed}{pin_access.tcl_flags() if pin_access else ''}"
     )
     if pass_index != final_pass:
         repair_pass = _ANTENNA_REPAIR_PASS_LINE.format(
@@ -142,15 +169,6 @@ def write_route_metrics(
 
 # Routability / congestion block (issue #2994)
 
-#: Marker pair isolating :func:`routing_completeness_lines`' one summary line
-#: from the rest of the route stage's stdout, same convention as the module
-#: constants ``place_and_route.py`` uses for its own scraped blocks.
-ROUTING_COMPLETENESS_BEGIN = "===KLT_ROUTING_COMPLETENESS_BEGIN==="
-ROUTING_COMPLETENESS_END = "===KLT_ROUTING_COMPLETENESS_END==="
-_COMPLETENESS_RE = re.compile(
-    r"KLT_ROUTING_COMPLETENESS signal_nets=(\d+) unrouted=(\d+)"
-)
-
 # One row of `global_route -verbose`'s "[INFO GRT-0096] Final congestion
 # report:" table (verified live, OpenROAD 26Q3-1510-g6cb3f2b704):
 #   met1   2811   695   24.72%   0 /  0 /  0
@@ -177,45 +195,6 @@ _NO_CONGESTION_REPORT = (
     "no congestion violations"
 )
 _NO_PARTIAL_ROUTE_CHECK = "Final-stream pin connectivity has not been checked."
-
-
-def routing_completeness_lines() -> list[str]:
-    """Tcl run after the final ``detailed_route``: count signal nets with two
-    or more terminals and how many of them carry no routed wire at all."""
-    return [
-        f'puts "{ROUTING_COMPLETENESS_BEGIN}"',
-        "set klt_block [ord::get_db_block]",
-        "set klt_total 0",
-        "set klt_unrouted 0",
-        "foreach klt_net [$klt_block getNets] {",
-        '  if {[$klt_net getSigType] ne "SIGNAL"} continue',
-        "  set klt_pins [expr {[llength [$klt_net getITerms]]"
-        " + [llength [$klt_net getBTerms]]}]",
-        "  if {$klt_pins < 2} continue",
-        "  incr klt_total",
-        '  if {[$klt_net getWire] eq "NULL"} { incr klt_unrouted }',
-        "}",
-        'puts "KLT_ROUTING_COMPLETENESS signal_nets=$klt_total unrouted=$klt_unrouted"',
-        f'puts "{ROUTING_COMPLETENESS_END}"',
-    ]
-
-
-def parse_routing_completeness(stdout: str) -> dict[str, int] | None:
-    """``{"signal_net_count", "unrouted_net_count"}`` from the marker-delimited
-    block, or ``None`` when it is missing (never a defensive ``0``)."""
-    try:
-        start = stdout.index(ROUTING_COMPLETENESS_BEGIN)
-        stop = stdout.index(ROUTING_COMPLETENESS_END, start)
-    except ValueError:
-        return None
-    match = _COMPLETENESS_RE.search(stdout[start:stop])
-    if match is None:
-        return None
-    return {
-        "signal_net_count": int(match.group(1)),
-        "unrouted_net_count": int(match.group(2)),
-    }
-
 
 # One violation record of `global_route -congestion_report_file` (captured
 # live from OpenROAD 26Q3-1510-g6cb3f2b704, fixture
@@ -422,7 +401,7 @@ def _iteration_series(metrics: dict[str, Any], prefix: str) -> list[int]:
 def build_congestion(
     *,
     global_route: dict[str, Any] | None,
-    completeness: dict[str, int] | None,
+    completeness: dict[str, Any] | None,
     placement: dict[str, Any],
     detailed: dict[str, Any],
     overflow: dict[str, Any] | None = None,
@@ -435,7 +414,9 @@ def build_congestion(
     worst-N ``overflow_regions`` list, the full-population
     ``overflow_by_region`` aggregates and the ``blocked_gcell_segments``
     diagnostic (issue #10002), all ``null`` (same reason) when no report was
-    produced."""
+    produced. ``completeness.abutted_net_count``/``abutted_nets`` (issue
+    #10154) count the wireless nets whose terminals meet by pin contact and
+    are ``null`` when the engine reported no placed pin shapes."""
     reasons: dict[str, str] = {}
     gr_keys = (
         "total_overflow",
@@ -460,6 +441,7 @@ def build_congestion(
         reasons["global_route.overflow_regions"] = _NO_CONGESTION_REPORT
         reasons["global_route.overflow_by_region"] = _NO_CONGESTION_REPORT
         reasons["global_route.blocked_gcell_segments"] = _NO_CONGESTION_REPORT
+    reasons.update((overflow or {}).get("null_reasons", {}))
     gr["max_gcell_usage_pct"] = None
     reasons["global_route.max_gcell_usage_pct"] = _NO_GCELL_USAGE
 
@@ -483,11 +465,19 @@ def build_congestion(
         "unrouted_net_count": None
         if completeness is None
         else completeness["unrouted_net_count"],
+        "abutted_net_count": (completeness or {}).get("abutted_net_count"),
+        "abutted_nets": (completeness or {}).get("abutted_nets"),
         "partially_routed_net_count": None,
     }
     if completeness is None:
         reasons["completeness.signal_net_count"] = _NOT_REPORTED
         reasons["completeness.unrouted_net_count"] = _NOT_REPORTED
+        reasons["completeness.abutted_net_count"] = _NOT_REPORTED
+        reasons["completeness.abutted_nets"] = _NOT_REPORTED
+    elif comp["abutted_net_count"] is None:
+        reason = completeness.get("abutment_reason") or _NO_PIN_SHAPES
+        reasons["completeness.abutted_net_count"] = reason
+        reasons["completeness.abutted_nets"] = reason
     reasons["completeness.partially_routed_net_count"] = _NO_PARTIAL_ROUTE_CHECK
 
     return {

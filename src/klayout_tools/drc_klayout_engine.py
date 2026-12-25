@@ -35,6 +35,7 @@ from ._layout import load_layout, select_top_cells
 from .coverage import coverage_rollup, rollup_status
 from .drc import CODE_MULTIPLE_TOP_CELLS, SCHEMA_VERSION, DrcError
 from .drc_deck_includes import _deck_script_files as _deck_script_files
+from .drc_gf180_options import gf180_effective_options
 from .drc_klayout_abort import (
     _KLAYOUT_DECK_ERROR_DETAIL_MAX_LINES as _KLAYOUT_DECK_ERROR_DETAIL_MAX_LINES,
 )
@@ -73,6 +74,7 @@ from .drc_klayout_launch import (
 from .drc_klayout_launch import (
     _check_klayout_run,
     _klayout_deck_output,
+    deck_input,
     launch_klayout_deck,
 )
 from .drc_klayout_preflight import _deck_tree_identity as _deck_tree_identity
@@ -201,7 +203,9 @@ def run_drc_klayout_engine(
     :class:`DrcError` (``code="multiple_top_cells"``) before KLayout is
     launched, and a single-top stream passes through unchanged. A given
     ``top`` is recorded as the report's ``top`` (issue #7000), replayed by
-    ``--check --rerun``.
+    ``--check --rerun``. That temporary stream is GDS2, so a database unit
+    GDS2 cannot carry raises :class:`DrcError` before it is written
+    (:func:`~klayout_tools.drc_klayout_launch.deck_input`, issue #10527).
 
     The returned dict matches :func:`run_drc`'s documented top-level shape
     (``schema_version``, ``file``, ``deck``, ``dbu_um``, ``status``,
@@ -337,13 +341,7 @@ def run_drc_klayout_engine(
     work_dir = tempfile.mkdtemp(prefix="klt-drc-klayout-")
     try:
         report_path = os.path.join(work_dir, "report.lyrdb")
-        input_path = path
-        if top is not None and [c.name for c in layout.top_cells()] != [top]:
-            # `top` names a cell other than the stream's sole top cell (one of
-            # several tops, or a child of a single top): only its subtree
-            # reaches the deck; the caller's file is untouched.
-            input_path = os.path.join(work_dir, "input-top.gds")
-            top_cells[0].write(input_path)
+        input_path = deck_input(work_dir, path, layout, top_cells, top)
         with retained_deck_artifacts(
             keep_deck_artifacts,
             report_path,
@@ -386,6 +384,8 @@ def run_drc_klayout_engine(
                 klayout_binary=klayout_binary,
             )
             _with_deck_tree(provenance, deck_file, native_deck)
+            if effective := gf180_effective_options(deck_file, completed.stdout):
+                provenance["deck"]["options_effective"] = effective
             _warn_binary_mismatch(provenance)
             fields["provenance"] = provenance
 

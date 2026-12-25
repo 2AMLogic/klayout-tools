@@ -239,6 +239,7 @@ from .gen_layer_params import (
 from .gen_layer_params import (
     resolve_expected_device_class as resolve_expected_device_class,
 )
+from .gen_mos_gate_contacts import check_gate_contacts, gate_comb
 from .gen_pcells import (
     _build_asap7_pcells,
     _build_bjt_array_pcell,
@@ -259,6 +260,7 @@ from .gen_pcells import (
 from .gen_pdk_cell import _PDK_CELL_SPEC
 from .gen_pitch import _clamp_pitch_override
 from .gen_res_serpentine import _res_array_layer_params, _res_runs_defaults
+from .gen_res_width import _res_width_default
 from .gen_ring_layout import (
     _guard_ring_layer_params,
     _ring_layout,
@@ -539,6 +541,7 @@ def _mos_unit_layout(
     top_endcap_um: float = 0.0,
     dogbone_terminals: bool = False,
     gate_pad_growth_um: float = 0.0,
+    gate_contacts: str = "single",
 ) -> dict[str, Any]:
     """One MOS-like unit device: a diffusion strip crossed by ``fingers``
     poly gates, with a contact + local-metal pad in each source/drain
@@ -656,9 +659,12 @@ def _mos_unit_layout(
     (active, contact, local-metal pad) up to ``contact_region_um`` tall while
     the channel keeps ``w_um``; the gate landing pad is lifted clear of the
     head. Series geometry only (``finger_topology='parallel'`` with
-    ``fingers > 1`` raises). ``False`` is a strict no-op.
+    ``fingers > 1`` raises). ``False`` is a strict no-op. ``gate_contacts``
+    (issue #10573) selects how the ``"parallel"`` shape's contacted gate comb
+    is cut -- see :func:`gate_comb` and :func:`check_gate_contacts`.
     """
     _check_dogbone_topology(dogbone_terminals, finger_topology, fingers)
+    check_gate_contacts(gate_contacts, gate_contact, finger_topology, fingers)
     if finger_topology == "parallel" and fingers > 1 and not mos_cap:
         return _mos_unit_strapped_layout(
             w_um,
@@ -668,6 +674,7 @@ def _mos_unit_layout(
             contact_gate_offset_um,
             bottom_endcap_um,
             sd_implant_margin_um,
+            gate_contacts,
         )
 
     contact_region_um = CONTACT_SIZE_UM + 2 * ENCLOSURE_MARGIN_UM
@@ -867,6 +874,7 @@ def _mos_unit_strapped_layout(
     contact_gate_offset_um: float = 0.0,
     bottom_endcap_um: float = 0.0,
     sd_implant_margin_um: float = 0.0,
+    gate_contacts: str = "single",
 ) -> dict[str, Any]:
     """One **parallel** multi-finger MOS unit device (issue #777): the same
     ``fingers``-stripe diffusion :func:`_mos_unit_layout` draws, plus the
@@ -906,10 +914,11 @@ def _mos_unit_strapped_layout(
     device the schematic states. Each gate stripe is simply extended past
     the drain rail into the comb (so the whole gate net stays one connected
     poly region, no per-finger landing pad needed), and the reported gate
-    terminal (with
-    ``gate_contact``, a contact + local-metal pad; without it, bare poly, as
-    ``mos_array``'s pre-#492 default) sits at the comb's centre, a full
-    :data:`MIN_SAME_LAYER_SPACING_UM` clear of the drain rail's metal.
+    terminal sits at the comb's centre, a full
+    :data:`MIN_SAME_LAYER_SPACING_UM` clear of the drain rail's metal. The
+    comb itself -- and, with ``gate_contact``, its cuts and strap for
+    ``gate_contacts`` (issue #10573), else bare poly as in the pre-#492
+    default -- is drawn by :func:`gate_comb`.
 
     Every clearance is :data:`MIN_SAME_LAYER_SPACING_UM`, which already
     exceeds the same-layer rules on the layers drawn here, and every rail and
@@ -967,9 +976,6 @@ def _mos_unit_strapped_layout(
             else []
         ),
     }
-    boxes["poly"].append(
-        (poly_positions[0][0], comb_y0, poly_positions[-1][1], comb_y1)
-    )
 
     contact_half = CONTACT_SIZE_UM / 2.0
     for i, (sx0, sx1) in enumerate(seg_positions):
@@ -995,19 +1001,8 @@ def _mos_unit_strapped_layout(
 
     g_cx = (poly_positions[0][0] + poly_positions[-1][1]) / 2.0
     g_cy = (comb_y0 + comb_y1) / 2.0
-    if gate_contact:
-        pad_half = contact_region_um / 2.0
-        boxes["contact"].append(
-            (
-                g_cx - contact_half,
-                g_cy - contact_half,
-                g_cx + contact_half,
-                g_cy + contact_half,
-            )
-        )
-        boxes["metal"].append(
-            (g_cx - pad_half, g_cy - pad_half, g_cx + pad_half, g_cy + pad_half)
-        )
+    comb_y = (comb_y0, comb_y1)
+    gate_comb(boxes, poly_positions, comb_y, gate_contacts if gate_contact else None)
 
     return {
         "total_len_um": total_len_um,
@@ -1164,14 +1159,15 @@ def _mos_array_layout(
     mirror: bool = False,
     tap_reach_um: float = 0.0,
     well_enclosure_um: float = WELL_ENCLOSURE_MARGIN_UM,
+    gate_contacts: str = "single",
     tap_pad_um: float = GUARD_RING_DEFAULT_WIDTH_UM,
 ) -> dict[str, Any]:
     """A ``rows`` x ``cols`` grid of :func:`_mos_unit_layout` unit devices,
     with ``dummy`` extra unit-device columns flanking each side.
 
     ``finger_topology`` is forwarded to :func:`_mos_unit_layout` and decides
-    whether a ``fingers > 1`` unit is one parallel folded device (the
-    default) or an unstrapped series chain (issue #777).
+    whether a ``fingers > 1`` unit is one parallel folded device (the default)
+    or an unstrapped series chain (issue #777), as is ``gate_contacts`` (#10573).
     ``gate_pad_clearance_um`` (issue #1450) is likewise forwarded; it grows
     each unit's ``bbox_height_um``, so the row pitch and the enclosing well
     follow it without any further arithmetic here (exactly as ``gate_contact``
@@ -1293,6 +1289,7 @@ def _mos_array_layout(
         mos_cap,
         top_endcap_um=top_endcap_um,
         dogbone_terminals=dogbone_terminals,
+        gate_contacts=gate_contacts,
     )
     min_col_pitch = unit["total_len_um"] + MIN_SAME_LAYER_SPACING_UM
     # Issue #3551: dummy columns keep the isolated-unit pitch under `share_sd`.
@@ -1507,11 +1504,9 @@ def _res_unit_layout(
     body segment. With both ``0.0`` every existing caller is unchanged.
 
     ``marker_contact_space_um`` (issue #3000, ``0.0`` by default) is the
-    minimum space from the body-segment marker -- and so from the salicide
-    block drawn over it -- to the end contact's edge: the head is lengthened
-    until ``contact_region_um`` leaves that much poly between the contact and
-    the marker. gf180mcu's ``SB.4`` needs 0.15um where the generic enclosure
-    margin leaves 0.10um.
+    minimum space from the body-segment marker -- and its salicide block -- to
+    the end contact's edge; the head lengthens to leave that much poly between
+    them (gf180mcu: 0.15um, ``SB.4``; 0.22um for ``generic``, ``PRES.7``).
 
     ``head_len_um`` (issue #5704, ``0.0`` by default) is a PDK-resolved
     minimum end-head length along the current-flow axis -- sky130's
@@ -2977,12 +2972,12 @@ def load_params_arg(value: str | None) -> dict[str, Any]:
                 data = json.load(handle)
         except (OSError, UnicodeDecodeError) as exc:
             raise GenError(f"could not read params file '{value}': {exc}") from exc
-        except json.JSONDecodeError as exc:
+        except (ValueError, RecursionError) as exc:  # long int #10421, deep JSON #10428
             raise GenError(f"params file '{value}' is not valid JSON: {exc}") from exc
     else:
         try:
             data = json.loads(value)
-        except json.JSONDecodeError as exc:
+        except (ValueError, RecursionError) as exc:
             raise GenError(
                 "--params must be a path to a JSON file or an inline JSON "
                 f"object: {exc}"
@@ -3186,6 +3181,7 @@ def _resolve_params(
         _esd_device_resolve_total_width(raw_params, resolved)
     if spec.name == "res_array":
         _res_runs_defaults(raw_params, resolved)  # issue #8605
+        _res_width_default(raw_params, resolved, pdk_info)  # issue #10168
     if spec.name == "cap_array":
         cap_sites_default_num(raw_params, resolved)  # issue #8882
     if spec.name in ("guard_ring", "well_island"):

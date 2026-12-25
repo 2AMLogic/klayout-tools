@@ -9,19 +9,25 @@ is the API.
 import sys
 
 from .. import _warn
+from .._broken_pipe import ensure_stderr, ignore_closed_stdout
 from ..build_identity import build_version
 from .parser import create_parser
 
 
 def main(argv: list[str] | None = None) -> int:
+    # Before anything can write: argparse's usage output included.
+    ensure_stderr()
     parser = create_parser()
     args = parser.parse_args(argv)
 
     # No subcommand: preserve the scaffold status blurb (and exit 0).
     if getattr(args, "func", None) is None:
-        print(
-            f"klt {build_version()} — scaffold; run `klt --help` for available commands"
-        )
+        with ignore_closed_stdout():
+            print(
+                f"klt {build_version()} — scaffold; "
+                "run `klt --help` for available commands",
+                flush=True,
+            )
         return 0
 
     # Usage checks a required mutually exclusive group cannot express (see
