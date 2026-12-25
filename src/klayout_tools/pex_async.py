@@ -181,6 +181,7 @@ class AsyncLegs:
         self._recorded: dict[tuple[str, str], dict[str, Any]] = {}
         self._manifest: dict[str, Any] = {}
         self._schematic_top: str | None = None
+        self._bind_pins_by_name = False
         self._extracted_netlist_sha256: str | None = None
         self._request_sha256: dict[str, str] = {}
         self._collected: set[tuple[str, str]] = set()
@@ -222,6 +223,7 @@ class AsyncLegs:
         extracted_netlist_sha256: str | None,
         request_sha256: Mapping[str, str],
         schematic_top: str | None = None,
+        bind_pins_by_name: bool = False,
     ) -> None:
         """Refuse a manifest recorded for different inputs than this
         invocation extracted/loaded (the sim ``--attach`` precedent), one
@@ -230,6 +232,7 @@ class AsyncLegs:
         self._schematic_top = (
             schematic_top.lower() if schematic_top is not None else None
         )
+        self._bind_pins_by_name = bind_pins_by_name
         self._extracted_netlist_sha256 = extracted_netlist_sha256
         self._request_sha256 = dict(request_sha256)
         if not self._manifest:
@@ -237,6 +240,11 @@ class AsyncLegs:
         if self._manifest.get("schematic_top") != self._schematic_top:
             raise PexError(
                 f"{self._flag()}: schematic DUT selection differs from the manifest",
+                code=FINGERPRINT_MISMATCH_CODE,
+            )
+        if self._manifest.get("bind_pins_by_name", False) != bind_pins_by_name:
+            raise PexError(
+                f"{self._flag()}: --bind-pins-by-name differs from the manifest",
                 code=FINGERPRINT_MISMATCH_CODE,
             )
         recorded = {
@@ -409,6 +417,7 @@ class AsyncLegs:
                 if self._schematic_top is not None
                 else {}
             ),
+            **({"bind_pins_by_name": True} if self._bind_pins_by_name else {}),
             "complete": complete,
             "extracted_netlist_sha256": self._extracted_netlist_sha256,
             "testbenches": [

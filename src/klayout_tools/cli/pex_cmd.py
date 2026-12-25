@@ -395,6 +395,7 @@ def run(args: argparse.Namespace) -> int:
             # that predates it.
             flatten_schematic=args.flatten_schematic,
             schematic_top=args.schematic_top,
+            bind_pins_by_name=args.bind_pins_by_name,
             # `--device-equivalence` (issue #9409): `{model: expression}`,
             # `None` when the flag was never given, which is the exact
             # `run_pex` call every site that predates it makes.

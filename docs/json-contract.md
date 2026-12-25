@@ -4037,6 +4037,7 @@ attest`'s stream checks.
   | `extract` | `lvs_report_net_unknown` | A `net_correspondence` row of the `--net-names-from-lvs` report names a layout net this extraction does not have: a report for another layout, or one produced with different net-naming options (issue #9334). Exit `1`; no net is renamed and no netlist is written. |
   | `extract` | `lvs_report_net_ambiguous` | The report's rows cannot be attributed to one net: a layout name two top-circuit nets share, or one layout name paired with two reference names (issue #9334). Exit `1`; nothing is renamed. |
   | `extract` | `lvs_report_net_conflict` | Applying the report would put two nets of the top circuit under one name: one reference name for two layout nets, a reference name another net keeps, or a reference name containing `.` (issue #9334). Exit `1`; nothing is renamed. |
+  | `pex` | `pin_name_mismatch` | `--bind-pins-by-name` (issue #11157): the schematic DUT and the extracted netlist do not name the same ports (a parasitic substrate reference absent from the schematic excepted), a name repeats on one side, or the schematic declares no `.subckt <top>`. Raised before anything simulates. See [docs/cli/pex.md](cli/pex.md) "Binding the DUT's ports by name". |
   | `pex` | `schematic_flatten_cycle`, `schematic_flatten_pin_count_mismatch`, `schematic_flatten_unsupported_card`, `schematic_flatten_wrapper_pin_unconnected`, `schematic_flatten_malformed` | `--flatten-schematic` (issue #2889): the schematic DUT could not be flattened faithfully — a subcircuit instantiation cycle, an `X` call whose node count differs from the subcircuit's pin count, a card the flattener cannot rename safely, unbalanced/duplicate `.subckt` definitions, or (issue #4625) a fragment DUT with no net for a pin of the synthesized `.subckt <top>` wrapper. Raised before anything simulates; no partial flatten is written. Not retryable without changing the DUT netlist. See [docs/cli/pex.md](cli/pex.md) "Flattening a hierarchical schematic DUT". |
   | `drc` | `klayout_unavailable` | `--engine klayout` (issue #3076): the standalone `klayout` application binary is missing or could not be launched (run or `--min-klayout-version` probe) — the second opinion could not run. Exit `1`, never a verdict; not a bad-input error. See [docs/cli/drc.md](cli/drc.md) "Machine-readable failure codes". |
   | `drc` | `klayout_version_too_old` | `--engine klayout`: the `klayout` application (`--klayout-binary`, `$KLT_KLAYOUT_BINARY` or `PATH`; the resolved binary is recorded as `environment.klayout_binary` on every run, issues #4950/#5844) is older than `--min-klayout-version`. Exit `1`; the deck is never launched. See [docs/cli/drc.md](cli/drc.md) "Machine-readable failure codes". |
@@ -4326,6 +4327,14 @@ Both are additive under the opt-in-flag rule above: no existing field
 changes name, type or meaning — `reference_netlist` and
 `testbenches[].schematic_netlist*` still name the caller's own DUT — so
 **no `schema_version` bump**. See [`cli/pex.md`](cli/pex.md).
+
+### `klt pex --bind-pins-by-name` (issue #11157)
+
+`klt pex` adds `port_binding` only when the flag is given: `{mode, subcircuit,
+schematic_pins, extracted_pins, grounded_ports}`. It is additive under the
+opt-in-flag rule, and a run without the flag is unchanged, so **no
+`schema_version` bump**. A dry run adds `bind_pins_by_name` to `not_checked[]`.
+See [`cli/pex.md`](cli/pex.md).
 
 ### `klt pex --digital-in-place` (issue #10244)
 
