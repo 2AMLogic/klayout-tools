@@ -916,8 +916,12 @@ _check_loom_pr_label() {
 # defensively; bash exempts AND-lists from `set -e`, so that one is style.)
 _mp_daemon_roll_hint() { local sub="${1:-}" bin="${2:-}" verb="${3:-}" min="" have=""; [[ -z "$verb" ]] || min="$(sed -n "/^# daemon-verb-hint: ${sub} ${verb} >= /{s|^# daemon-verb-hint: ${sub} ${verb} >= \\([0-9][0-9.]*\\).*|\\1|p;q;}" "${BASH_SOURCE[0]}" 2>/dev/null || true)"; if [[ -n "$min" ]]; then sub="$sub $verb"; else min="$(sed -n "/^# requires-daemon: ${sub} >= /{s|^# requires-daemon: ${sub} >= \\([0-9][0-9.]*\\).*|\\1|p;q;}" "${BASH_SOURCE[0]}" 2>/dev/null || true)"; fi; if [[ -n "$bin" && -x "$bin" ]]; then have="$("$bin" --version 2>/dev/null || true)"; have="${have%%$'\n'*}"; fi; local hv iv; hv="$(sed -n 's/^[^0-9]*\([0-9][0-9]*\.[0-9][0-9.]*\).*/\1/p;q' <<<"$have" 2>/dev/null || true)"; iv="$(jq -r '.loom_version // empty' "${REPO_ROOT:-.}/.loom/install-metadata.json" 2>/dev/null || true)"; if [[ -n "$hv" && -n "$iv" && "$hv" != "$iv" && "$(printf '%s\n%s\n' "$hv" "$iv" | sort -V | tail -n 1)" == "$hv" ]]; then printf "REMEDIATION: the resolved loom-daemon (%s) is NEWER than the installed Loom surfaces (%s), so these installed scripts are stale relative to the daemon — a verb they call may have been removed. Rolling or rebuilding loom-daemon will NOT help. Refresh the installed scripts: %s/resync-installed.sh, then re-run this merge." "$hv" "$iv" "${SCRIPT_DIR:-.loom/scripts}"; return 0; fi; printf "REMEDIATION: this script requires loom-daemon >= %s for '%s'%s. Roll THIS host, artifact-first: %s/cli/loom-daemon-update.sh --fetch — it resolves the newest published release >= the installed version, verifies its checksum (and signature when present), provisions it and restarts the daemon under its supervisor; then re-run this merge. If no release artifact carries %s yet (releases are cut at fleet-rollable boundaries, not on every VERSION bump — see .loom/docs/release-cadence.md), either build it yourself — cargo build --release -p loom-daemon — and export LOOM_DAEMON_BIN=<repo>/target/release/loom-daemon, or pin LOOM_DAEMON_BIN to an existing build that already has '%s'. Confirm before re-running: %s --version && %s %s --help" "${min:-<undeclared>}" "$sub" "${have:+ (the resolved binary reports: $have)}" "${SCRIPT_DIR:-.loom/scripts}" "${min:-that version}" "$sub" "${bin:-loom-daemon}" "${bin:-loom-daemon}" "$sub"; }
 # Invoke the guard before either merge path attempts the actual merge API
-# call — same reasoning as the two guards above.
-_check_loom_pr_label
+# call — same reasoning as the policy guards above. (#8191 orchestrator
+# slice) No longer from HERE: `_run_review_signal_guards` below dispatches
+# this guard, `--release-hold` and the contradiction guard in one process,
+# in that order, and this function is the fallback a daemon predating that
+# verb takes. The first line of this comment is an extraction anchor for
+# test-merge-pr-loom-pr-label-guard.sh; keep it.
 
 # #8191: prove the closing-reference analysis can actually RUN, here, while
 # `set -e` is live and before anything has been mutated.
@@ -979,7 +983,7 @@ _check_loom_pr_label
 # build-stampede guard (#8252). The refusal named neither the version nor the
 # roll command. That is what these markers and the hint below fix.
 #
-# requires-daemon: merge-pr >= 0.19.464   the NEWEST fail-closed verb in this family, not the oldest (#8967): partial-conflict (#9246); the other fail-closed verbs are classify-response >= 0.19.456 (#9228), loom-pr-guard >= 0.19.375 (#7419/#8926) and verdict-contradiction >= 0.19.172 (#8112/#8124). #12063 slice 1 LOWERED it from 0.19.763 by deleting ci-result (#10444) and stale-checks (#8248), and slice 2 from 0.19.465 by deleting checks-failure: removing a verb never makes an older binary refuse. One marker covers the whole `merge-pr` family, so it MUST name the highest of them — a host that satisfied an older floor but not the newest fail-closed verb had every merge refused while the hint quoted a floor it already met. Fail-open verbs (required-checks — a binary without it warns and leaves branch protection as the guard (#10688); tree-checks — opt-in, called only when merge.treeChecks is declared, then refusing on an older binary (#10026); hold-state, delete-branch, stacked-children, retarget-children — any non-0 exit keeps the merged parent's remote branch rather than deleting it (#9372), pr-state — no verdict falls back to the retired PR_MERGED/PR_STATE predicate (#8191 slice), merge-exec — an unavailable verb on the read-only capability probe falls back to the retired shell merge loop during rollout (#8191 orchestrator slice), version-policy, post-merge-bookkeeping (the attended no-daemon one-shot, #15714: a binary without the verb changes no issue and warns), partial-reset, partial-comment, loom-pr-override-comment, closed-building, issue-close-gate, dirty-guard, worktree-preserve, worktree-contains, cleanup-paths — partial-comment and loom-pr-override-comment each render a POST-merge audit comment and skip the note rather than posting an empty one; the last four decline only the post-merge worktree removal, never the merge; worktree-preserve preserves the worktree when the verb is missing, worktree-contains declines --worktree-path's override cleanup and keeps that path when it is missing, and cleanup-paths leaves the cleanup targets unnamed so nothing is removed; post-merge-cleanup (#8191 orchestrator slice 1) folds all of those into one in-process verb and fails the same way: a binary lacking it, or exiting without its DONE terminator, removes no worktree and deletes no local branch and warns, because the merge itself already succeeded) deliberately do NOT raise it; the fail-direction table in tests/test-merge-pr-daemon-version-floor.sh enforces both halves.
+# requires-daemon: merge-pr >= 0.19.464   the NEWEST fail-closed verb in this family, not the oldest (#8967): partial-conflict (#9246); the other fail-closed verbs are classify-response >= 0.19.456 (#9228), loom-pr-guard >= 0.19.375 (#7419/#8926) and verdict-contradiction >= 0.19.172 (#8112/#8124). #12063 slice 1 LOWERED it from 0.19.763 by deleting ci-result (#10444) and stale-checks (#8248), and slice 2 from 0.19.465 by deleting checks-failure: removing a verb never makes an older binary refuse. One marker covers the whole `merge-pr` family, so it MUST name the highest of them — a host that satisfied an older floor but not the newest fail-closed verb had every merge refused while the hint quoted a floor it already met. Fail-open verbs (required-checks — a binary without it warns and leaves branch protection as the guard (#10688); tree-checks — opt-in, called only when merge.treeChecks is declared, then refusing on an older binary (#10026); hold-state, delete-branch, stacked-children, retarget-children — any non-0 exit keeps the merged parent's remote branch rather than deleting it (#9372), pr-state — no verdict falls back to the retired PR_MERGED/PR_STATE predicate (#8191 slice), merge-exec — an unavailable verb on the read-only capability probe falls back to the retired shell merge loop during rollout (#8191 orchestrator slice), review-signal-guards — the capability probe again: a daemon lacking the verb, or a run that ends without its terminator, runs the same three retained functions, each through its own verb and its own floor, so the verb raises none (#8191 orchestrator slice), version-policy, post-merge-bookkeeping (the attended no-daemon one-shot, #15714: a binary without the verb changes no issue and warns), partial-reset, partial-comment, loom-pr-override-comment, closed-building, issue-close-gate, dirty-guard, worktree-preserve, worktree-contains, cleanup-paths — partial-comment and loom-pr-override-comment each render a POST-merge audit comment and skip the note rather than posting an empty one; the last four decline only the post-merge worktree removal, never the merge; worktree-preserve preserves the worktree when the verb is missing, worktree-contains declines --worktree-path's override cleanup and keeps that path when it is missing, and cleanup-paths leaves the cleanup targets unnamed so nothing is removed; post-merge-cleanup (#8191 orchestrator slice 1) folds all of those into one in-process verb and fails the same way: a binary lacking it, or exiting without its DONE terminator, removes no worktree and deletes no local branch and warns, because the merge itself already succeeded) deliberately do NOT raise it; the fail-direction table in tests/test-merge-pr-daemon-version-floor.sh enforces both halves.
 # requires-daemon: merge-pr-refs >= 0.19.170   closing-reference analysis (#8191, landed in #8199)
 # requires-daemon: forge optional   --merge-method validation (#8845); command -v probes first, and any non-0/1 exit (older daemon lacking the subcommand, or a Gitea decline) falls back to the unvalidated request with a warning
 # The `merge-pr >=` floor above covers the whole subcommand group, including
@@ -1015,10 +1019,106 @@ _check_verdict_label_contradiction() { local msg rc=0; msg="$(printf '%s\n' "$PR
 _HOLD_RELEASE_PENDING=false; _HOLD_RELEASE_OP=""; _HOLD_RELEASE_COMMENT=""
 # #16144: the verb also runs the stale-check guard over --repo/--base-ref (its own forge reads); --allow-stale-checks is passed through and the verb records the override in the audit body. Read ${ALLOW_STALE_CHECKS:-false}: a harness that sources this function alone (test-merge-pr-required-checks.sh) never sources the init line.
 _release_champion_hold() { [[ "$RELEASE_HOLD" == "true" ]] || return 0; local op out rc=0 cm base_ref sg=(); op="$(gh api user --jq '.login // empty' 2>/dev/null)" || op=""; cm="$(_trusted_pr_comments "$REPO_NWO" "$PR_NUMBER")"; base_ref="$(echo "$PR_JSON" | jq -r '.base.ref // empty')"; [[ "${ALLOW_STALE_CHECKS:-false}" != "true" ]] || sg=(--allow-stale-checks); out="$(printf '%s\n' "$cm" | "${LOOM_DAEMON_BIN:-loom-daemon}" merge-pr release-hold --pr "$PR_NUMBER" --head-sha "$PR_HEAD_SHA" --operator "$op" --labels "$PR_LABELS" --repo "$REPO_NWO" --base-ref "${base_ref:-${DEFAULT_BRANCH_NAME:-main}}" ${sg[@]+"${sg[@]}"} 2>/dev/null)" || rc=$?; if [[ $rc -ne 0 || "${out%%$'\n'*}" != "LOOM-HOLD-RELEASE-OK" ]]; then [[ $rc -eq 1 && "$out" == "Merge blocked:"* ]] || out="Merge blocked: --release-hold refused for PR #$PR_NUMBER: '${LOOM_DAEMON_BIN:-loom-daemon} merge-pr release-hold' exited $rc without the LOOM-HOLD-RELEASE-OK signal (a loom-daemon predating #13517 has no such verb, or predating #16144 its --repo/--base-ref). Nothing was written. $(_mp_daemon_roll_hint merge-pr "$(command -v "${LOOM_DAEMON_BIN:-loom-daemon}" 2>/dev/null || true)" release-hold)"; if [[ "$DRY_RUN" == "true" ]]; then warning "[dry-run] Would BLOCK merge of PR #$PR_NUMBER: $out"; return 0; fi; error "$out"; fi; [[ "${ALLOW_STALE_CHECKS:-false}" != "true" ]] || warning "--allow-stale-checks: PR #$PR_NUMBER is being released WITHOUT the stale-check guard (#16144); the audit comment records the override."; if [[ "$DRY_RUN" == "true" ]]; then warning "[dry-run] Would release the Champion hold on PR #$PR_NUMBER as @$op (comment + remove loom:blocked), then merge"; else _HOLD_RELEASE_PENDING=true; _HOLD_RELEASE_OP="$op"; _HOLD_RELEASE_COMMENT="${out#*$'\n'}"; fi; PR_LABELS="$(printf '%s\n' "$PR_LABELS" | grep -vx 'loom:blocked' || true)"; }
-_release_champion_hold
+# ---------------------------------------------------------------------------
+# Review-signal guard sequence (#8191 orchestrator slice;
+# loom-daemon/src/merge_pr/review_signal_guards.rs): _check_loom_pr_label
+# (with its hold-state warning and override comment), _release_champion_hold
+# and _check_verdict_label_contradiction, in this order, in one process —
+# `loom-daemon merge-pr review-signal-guards`. --release-hold strips
+# loom:blocked from the label set the contradiction guard reads, so its
+# decision, that strip and the contradiction read move together. The three
+# functions above are unchanged and are the fallback.
+#
+# Records come back one per line. `WARNING<TAB>text` is one warning() call;
+# `WARNING-LINES<TAB>n` announces n verbatim lines that are ONE call;
+# `STDERR-WARNING-LINES<TAB>n` is the same, redirected to stderr (the exit-7
+# path printed there); `PLAIN<TAB>text` is a bare echo (the
+# LOOM-SEQUENCED-HOLD line); `OVERRIDE-COMMENT` means the daemon took this
+# run's --allow-unapproved audit comment, so the shell must not post another
+# (#8896: at most once per run, from either side); `HOLD-RELEASE-LINES<TAB>n
+# <TAB>operator` and `LABELS-LINES<TAB>n` announce the deferred release's
+# operator and audit body (#14101: _apply_champion_hold_release still writes
+# them, after the required-context gate) and the label set after the strip.
+# A count, not a delimiter: a line a count covers is never parsed, so no
+# forge-controlled label or comment can spell a record or a terminator. The
+# run ends in `LOOM-REVIEW-SIGNAL-GUARDS DONE` (exit 0), `... BLOCK` and the
+# refusal, which error prints (exit 1), or `... SEQUENCED-HOLD` (exit 7).
+#
+# Fallback: a daemon whose `merge-pr --help` does not list the verb takes the
+# three retained functions, silently. A run that ends without a terminator is
+# said out loud and takes them too: every read is repeatable, the strip is
+# recomputed from the label set as first read, and the one write — the
+# override comment — was claimed by its record before it was sent, so a
+# re-run cannot post a second. A crash between that claim and the post can
+# lose the note, never duplicate it; the warning above it is still the log
+# record, which is the fail-open direction that comment always had.
+_run_review_signal_guards() {
+  local bin="${LOOM_DAEMON_SELF_BIN:-${LOOM_DAEMON_BIN:-loom-daemon}}" tab=$'\t'
+  local base_ref; base_ref="$(echo "$PR_JSON" | jq -r '.base.ref // empty')"
+  local base=(merge-pr review-signal-guards --repo "$REPO_NWO" --pr "$PR_NUMBER" --head-sha "$PR_HEAD_SHA" --base-ref "${base_ref:-${DEFAULT_BRANCH_NAME:-main}}" --forge-type "${FORGE_TYPE:-github}" --forge-helpers "$_LOOM_FORGE_HELPERS_LIB_DIR/forge-helpers.sh")
+  [[ "${DRY_RUN:-false}" != "true" ]] || base+=(--dry-run)
+  [[ "${ALLOW_UNAPPROVED:-false}" != "true" ]] || base+=(--allow-unapproved)
+  [[ "${RELEASE_HOLD:-false}" != "true" ]] || base+=(--release-hold)
+  [[ "${ALLOW_STALE_CHECKS:-false}" != "true" ]] || base+=(--allow-stale-checks)
+  [[ "${_LOOM_PR_OVERRIDE_COMMENTED:-false}" != "true" ]] || base+=(--override-commented)
+  local help out="" rc=0 line level text op entry n i verdict="" payload="" payload_started=false
+  if ! help="$("$bin" merge-pr --help 2>/dev/null)" || ! grep -Eq '^[[:blank:]]+review-signal-guards([[:blank:]]|$)' <<<"$help"; then
+    return 1
+  fi
+  out="$(printf '%s\n' "$PR_LABELS" | "$bin" "${base[@]}")" || rc=$?
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    if [[ -n "$verdict" ]]; then
+      if [[ "$payload_started" == "true" ]]; then payload+=$'\n'"$line"; else payload="$line"; payload_started=true; fi
+      continue
+    fi
+    case "$line" in
+      "LOOM-REVIEW-SIGNAL-GUARDS DONE") verdict="DONE" ;;
+      "LOOM-REVIEW-SIGNAL-GUARDS BLOCK") verdict="BLOCK" ;;
+      "LOOM-REVIEW-SIGNAL-GUARDS SEQUENCED-HOLD") verdict="HOLD" ;;
+      "OVERRIDE-COMMENT") _LOOM_PR_OVERRIDE_COMMENTED=true ;;
+      "PLAIN${tab}"*) echo "${line#*${tab}}" ;;
+      "WARNING-LINES${tab}"*|"STDERR-WARNING-LINES${tab}"*|"LABELS-LINES${tab}"*|"HOLD-RELEASE-LINES${tab}"*)
+        IFS="$tab" read -r level text op <<<"$line"
+        [[ "$text" =~ ^[0-9]+$ ]] || break
+        n="$text"; text=""
+        for (( i = 0; i < n; i++ )); do
+          IFS= read -r entry || break
+          [[ "$i" == 0 ]] || text+=$'\n'
+          text+="$entry"
+        done
+        case "$level" in
+          WARNING-LINES) warning "$text" ;;
+          STDERR-WARNING-LINES) warning "$text" >&2 ;;
+          LABELS-LINES) PR_LABELS="$text" ;;
+          HOLD-RELEASE-LINES) _HOLD_RELEASE_PENDING=true; _HOLD_RELEASE_OP="$op"; _HOLD_RELEASE_COMMENT="$text" ;;
+        esac ;;
+      "WARNING${tab}"*) warning "${line#*${tab}}" ;;
+      *) break ;;
+    esac
+  done <<<"$out"
+  case "$rc:$verdict" in
+    0:DONE|7:HOLD) [[ "$payload_started" == "false" ]] || return 2 ;;
+    1:BLOCK) [[ "$payload_started" == "true" ]] || return 2 ;;
+    *) return 2 ;;
+  esac
+  [[ "$verdict" != "BLOCK" ]] || error "$payload"
+  [[ "$verdict" != "HOLD" ]] || exit 7
+  return 0
+}
+# 1 = the daemon predates the verb (the same guards run in shell, as before);
+# 2 = it started and gave no result (said out loud, then the same).
+_RSG_LABELS_BEFORE="$PR_LABELS"; _REVIEW_SIGNAL_GUARDS_RC=0
+_run_review_signal_guards || _REVIEW_SIGNAL_GUARDS_RC=$?
+if [[ "$_REVIEW_SIGNAL_GUARDS_RC" -ne 0 ]]; then
+  [[ "$_REVIEW_SIGNAL_GUARDS_RC" -ne 2 ]] || warning "The review-signal guard sequence (#8191) gave no result — '${LOOM_DAEMON_SELF_BIN:-${LOOM_DAEMON_BIN:-loom-daemon}}' merge-pr review-signal-guards' ended without its LOOM-REVIEW-SIGNAL-GUARDS terminator (exit $_REVIEW_SIGNAL_GUARDS_RC). Re-running the loom:pr, release-hold and verdict-contradiction guards in shell: every read is repeatable and the label strip is recomputed, and an --allow-unapproved audit comment the daemon already took is not posted twice."
+  PR_LABELS="$_RSG_LABELS_BEFORE"; _HOLD_RELEASE_PENDING=false; _HOLD_RELEASE_OP=""; _HOLD_RELEASE_COMMENT=""
+  _check_loom_pr_label
+  _release_champion_hold
+  _check_verdict_label_contradiction
+fi
+unset _REVIEW_SIGNAL_GUARDS_RC _RSG_LABELS_BEFORE
 # #14101: the deferred forge writes of _release_champion_hold; a no-op unless it decided to release (never in --dry-run).
 _apply_champion_hold_release() { [[ "$_HOLD_RELEASE_PENDING" == "true" ]] || return 0; forge_gh_comment_rl_safe "$REPO_NWO" "$PR_NUMBER" "$_HOLD_RELEASE_COMMENT" 1 || error "--release-hold: could not post the audit comment on PR #$PR_NUMBER; loom:blocked was NOT removed."; forge_gh_remove_label_rl_safe "$REPO_NWO" "$PR_NUMBER" "loom:blocked" || error "--release-hold: audit comment posted but could not remove loom:blocked from PR #$PR_NUMBER; remove it and re-run."; success "Released Champion hold on PR #$PR_NUMBER as @$_HOLD_RELEASE_OP"; _HOLD_RELEASE_PENDING=false; }
-_check_verdict_label_contradiction
 
 # The #8248 required-check freshness guard, its #8508 re-date remedy (exit 4),
 # the #10388 merge-tree re-verification and the #10444/#10567 CI-run
@@ -1526,6 +1626,119 @@ _post_merge_follow_up() {
 # unneeded round trip, so read it live via the uncached helper immediately
 # before either merge path runs. A lookup failure falls back to the
 # already-known $PR_HEAD_SHA rather than merging with no precondition at all.
+#
+# (#8191 orchestrator slice) No longer from HERE: `_run_merge_precondition`
+# below dispatches this read, the `--expected-head` pin, the
+# required-context gate (_check_required_checks), the deferred --release-hold
+# write (_apply_champion_hold_release), the parent re-pin and the --dry-run
+# exit, in this order, in one process — `loom-daemon merge-pr
+# merge-precondition` (loom-daemon/src/merge_pr/merge_precondition.rs). The
+# steps after the dispatch are unchanged and are the fallback. Several suites
+# extract them by their exact text (test-merge-pr-expected-head.sh Part 3,
+# test-merge-pr-required-checks.sh wiring); keep that text.
+#
+# Records come back one per line, replayed through this script's own logging:
+# `WARNING<TAB>text`, `STDERR-WARNING<TAB>text`, `INFO<TAB>text`,
+# `SUCCESS<TAB>text`, `PLAIN<TAB>text` (a bare echo, the
+# LOOM-EXPECTED-HEAD-MISMATCH line), `STDERR-ERROR<TAB>text` (the exit-8
+# error line) and `PRECONDITION<TAB>text` (MERGE_PRECONDITION_SHA). A text
+# with a newline in it is announced instead: `LEVEL-LINES<TAB>n` followed by
+# n verbatim lines that are ONE call. A count, not a delimiter: a line a count
+# covers is never parsed, so no forge-controlled check name or SHA can spell
+# a record or a terminator. `BYPASS-COMMENT` and `HOLD-RELEASE` are write
+# claims, written and flushed BEFORE the write they name is sent. The run ends
+# in `LOOM-MERGE-PRECONDITION DONE` (exit 0, the merge goes on),
+# `... DRY-RUN` (exit 0), `... BLOCK` and the refusal, which error prints
+# (exit 1), `... HOLD` (exit 5) or `... HEAD-MISMATCH` (exit 8).
+#
+# Fallback: a daemon whose `merge-pr --help` does not list the verb takes the
+# retained steps, silently. A run that ends without a terminator is said out
+# loud and takes them too: every read is repeatable and nothing was written.
+# UNLESS the run claimed a forge write: the daemon may then have posted the
+# required-context audit comment or half-applied the hold release, and
+# re-running would either duplicate the comment or merge past the
+# half-applied release. That run stops (exit 1) without a second write;
+# re-running the merge is the operator's call, as it was for a shell that
+# died in the same place.
+_run_merge_precondition() {
+  local bin="${LOOM_DAEMON_SELF_BIN:-${LOOM_DAEMON_BIN:-loom-daemon}}" tab=$'\t'
+  local base_ref; base_ref="$(echo "$PR_JSON" | jq -r '.base.ref // empty')"
+  local base=(merge-pr merge-precondition --repo="$REPO_NWO" --pr="$PR_NUMBER" --head-sha="$PR_HEAD_SHA" --expected-head-sha="$EXPECTED_HEAD_SHA" --base-ref="${base_ref:-${DEFAULT_BRANCH_NAME:-main}}" --forge-type="${FORGE_TYPE:-github}" --forge-helpers="$_LOOM_FORGE_HELPERS_LIB_DIR/forge-helpers.sh" --gh-cmd="${GH:-gh}" --repo-root="$REPO_ROOT" --branch="$PR_BRANCH" --merge-method="$REPO_MERGE_METHOD")
+  local a
+  for a in ${ALLOW_RED_REQUIRED[@]+"${ALLOW_RED_REQUIRED[@]}"}; do base+=(--allow-red-required="$a"); done
+  for a in ${ALLOW_MISSING_REQUIRED[@]+"${ALLOW_MISSING_REQUIRED[@]}"}; do base+=(--allow-missing-required="$a"); done
+  [[ "$DRY_RUN" != "true" ]] || base+=(--dry-run)
+  [[ "$RELEASE_HOLD" != "true" ]] || base+=(--release-hold)
+  [[ "${STACKED_CHILDREN_PIN_WRITTEN:-}" != "true" ]] || base+=(--pin-written)
+  [[ "$CLEANUP_WORKTREE" == "true" ]] || base+=(--no-cleanup-worktree)
+  local help out="" rc=0 line level text entry n i verdict="" payload="" payload_started=false
+  if ! help="$("$bin" merge-pr --help 2>/dev/null)" || ! grep -Eq '^[[:blank:]]+merge-precondition([[:blank:]]|$)' <<<"$help"; then
+    return 1
+  fi
+  if [[ "${_HOLD_RELEASE_PENDING:-}" == "true" ]]; then
+    out="$(printf '%s' "$_HOLD_RELEASE_COMMENT" | "$bin" "${base[@]}" --release-hold-pending --release-operator="$_HOLD_RELEASE_OP")" || rc=$?
+  else
+    out="$("$bin" "${base[@]}")" || rc=$?
+  fi
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    if [[ -n "$verdict" ]]; then
+      if [[ "$payload_started" == "true" ]]; then payload+=$'\n'"$line"; else payload="$line"; payload_started=true; fi
+      continue
+    fi
+    case "$line" in
+      "LOOM-MERGE-PRECONDITION DONE") verdict="DONE" ;;
+      "LOOM-MERGE-PRECONDITION DRY-RUN") verdict="DRY-RUN" ;;
+      "LOOM-MERGE-PRECONDITION BLOCK") verdict="BLOCK" ;;
+      "LOOM-MERGE-PRECONDITION HOLD") verdict="HOLD" ;;
+      "LOOM-MERGE-PRECONDITION HEAD-MISMATCH") verdict="HEAD-MISMATCH" ;;
+      BYPASS-COMMENT) _MP_WRITE_CLAIMED=true ;;
+      HOLD-RELEASE) _MP_WRITE_CLAIMED=true; _HOLD_RELEASE_PENDING=false ;;
+      *"$tab"*)
+        level="${line%%"$tab"*}"; text="${line#*"$tab"}"
+        if [[ "$level" == *-LINES ]]; then
+          [[ "$text" =~ ^[0-9]+$ ]] || break
+          n="$text"; text=""
+          for (( i = 0; i < n; i++ )); do
+            IFS= read -r entry || break
+            [[ "$i" == 0 ]] || text+=$'\n'
+            text+="$entry"
+          done
+          level="${level%-LINES}"
+        fi
+        case "$level" in
+          WARNING) warning "$text" ;;
+          STDERR-WARNING) warning "$text" >&2 ;;
+          INFO) info "$text" ;;
+          SUCCESS) success "$text" ;;
+          PLAIN) echo "$text" ;;
+          STDERR-ERROR) echo -e "${RED}Error: $text${NC}" >&2 ;;
+          PRECONDITION) MERGE_PRECONDITION_SHA="$text" ;;
+          *) break ;;
+        esac ;;
+      *) break ;;
+    esac
+  done <<<"$out"
+  case "$rc:$verdict" in
+    0:DONE|0:DRY-RUN|5:HOLD|8:HEAD-MISMATCH) [[ "$payload_started" == "false" ]] || return 2 ;;
+    1:BLOCK) [[ "$payload_started" == "true" ]] || return 2 ;;
+    *) return 2 ;;
+  esac
+  [[ "$verdict" != "BLOCK" ]] || error "$payload"
+  [[ "$verdict" != "HOLD" ]] || exit 5
+  [[ "$verdict" != "HEAD-MISMATCH" ]] || exit 8
+  [[ "$verdict" != "DRY-RUN" ]] || exit 0
+  return 0
+}
+# 1 = the daemon predates the verb (the same steps run in shell, as before);
+# 2 = it started and gave no result (said out loud, then the same -- unless it
+# claimed a forge write, which stops the merge instead).
+_MP_WRITE_CLAIMED=false; _MP_RC=0
+_run_merge_precondition || _MP_RC=$?
+if [[ "$_MP_RC" -eq 2 && "$_MP_WRITE_CLAIMED" == "true" ]]; then
+  error "The merge-precondition gate (#8191) stopped after '${LOOM_DAEMON_SELF_BIN:-${LOOM_DAEMON_BIN:-loom-daemon}}' claimed a forge write and ended without its LOOM-MERGE-PRECONDITION terminator. Nothing was merged, and whether that write landed is unknown, so no step is re-run: a second attempt could post the audit comment twice or merge past a half-applied --release-hold. Re-run this merge."
+fi
+if [[ "$_MP_RC" -ne 0 ]]; then
+  [[ "$_MP_RC" -ne 2 ]] || warning "The merge-precondition gate (#8191) gave no result — '${LOOM_DAEMON_SELF_BIN:-${LOOM_DAEMON_BIN:-loom-daemon}}' merge-pr merge-precondition' ended without its LOOM-MERGE-PRECONDITION terminator. Re-running the head re-read, the required-context gate and the hold release in shell: every read is repeatable and no forge write was claimed, so nothing is done twice."
 MERGE_PRECONDITION_SHA="$PR_HEAD_SHA"
 _MPS_JSON="$(forge_get_pr_nocache "$REPO_NWO" "$PR_NUMBER" "$GH" 2>/dev/null || echo '{}')"
 _MPS_FRESH_SHA="$(echo "$_MPS_JSON" | jq -r '.head.sha // empty' 2>/dev/null || echo '')"
@@ -1569,6 +1782,8 @@ if [[ "$DRY_RUN" == "true" ]]; then
   fi
   exit 0
 fi
+fi
+unset _MP_RC _MP_WRITE_CLAIMED
 
 # Synchronous merge-retry loop and post-merge verification, ported to Rust
 # (#8191 orchestrator slice; loom-daemon/src/merge_pr/merge_exec.rs): executes

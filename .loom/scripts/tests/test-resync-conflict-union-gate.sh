@@ -32,6 +32,17 @@
 #        a non-resync title                -> skipped: no release is fetched
 #        every "cannot run" shape          -> non-zero (fail closed)
 #        the #16188 race                   -> non-zero, naming the entries
+#   2b. the same gate on what blocked example-org/tool-repo#202 (#17732): a consumer
+#       that keeps no tracked manifest, and a PR that carries only some of the
+#       release's outputs:
+#        no manifest, title names a release -> exit 0 (that tag's commit is
+#                                               the pin, fetched by sha)
+#        a manifest and a title that differ  -> non-zero, picks neither
+#        differences only OFF the PR's paths -> exit 0, reported not blocked
+#        a PR path put back to the base's    -> non-zero, naming the file the
+#                                               diff no longer shows
+#        no manifest, no usable version      -> non-zero (fail closed)
+#        a base that cannot be resolved      -> non-zero (fail closed)
 #   3. extracts judge-merge-conflicts.md's resync-title guard the same way (the first step of
 #      the simple-conflict recipe, mirrored in its skill twin) and RUNS it:
 #        either resync title               -> non-zero, routed to Doctor
@@ -49,6 +60,20 @@
 #      (#16171: a run extracts a ~92 MB release tree and hands the dry-run a
 #      staging parent, and a shared worker's /tmp is never swept):
 #        every run, passed or aborted      -> that $TMPDIR is empty again
+#   6. runs every gate under a strict POSIX sed (#17800): GNU sed accepts BRE
+#      alternation (`\|`) that BSD sed -- the macOS userland -- matches
+#      literally, so the gate's `would \(update\|create\|...\)` expression
+#      passed every Linux PR CI run while the macOS daily leg read no file
+#      from it. Where the host sed is GNU's, a `sed --posix` wrapper goes
+#      first on PATH for each gate run; BSD sed has no `--posix` and needs
+#      none (it is the dialect that failed), so on macOS the gate runs under
+#      the host's sed as is. A GNU-only construct put back into the gate
+#      fails here on Linux too. With a stub dry-run printing each kind of
+#      difference line the real one never produced:
+#        update, create, remove, move, blocked, none on a PR path
+#                                          -> exit 0, each path reported
+#        would remove / would move / blocked on a PR path
+#                                          -> non-zero, naming each file
 #
 # THE SECOND FAILURE MODE (#16188), AND WHY THE GATE READS THE DRY-RUN BACK
 #
@@ -68,6 +93,26 @@
 # absent" check is therefore NOT what this suite pins; what it pins is that
 # the abort names the entries the dry-run's prune preview named, and that
 # applying that prune satisfies the gate.
+#
+# THE THIRD FAILURE MODE (#17800), AND WHY EVERY GATE RUNS UNDER A STRICT SED
+#
+# The gate read the dry-run's lines back with one sed expression,
+# `would \(update\|create\|remove\|move\)`. `\|` alternation inside a BRE is
+# a GNU extension: BSD sed takes it for a literal `|`, so on macOS that
+# expression matched no line and RS_DRIFT was always empty. It failed closed
+# -- a dry-run that exited 2 aborted as "named no file" -- so nothing
+# wrongly passed, but differences OFF the PR's paths blocked (#17732's exact
+# case) and real drift aborted without naming the file. Linux PR CI was
+# green throughout, because GNU sed accepts `\|`; only the macOS daily leg
+# saw it. The gate now carries one POSIX expression per kind of line, and
+# this suite runs every gate under a strict sed, so a GNU-only construct
+# fails the Linux leg as well: where the host sed is GNU's, a `sed --posix`
+# wrapper goes first on PATH for each gate run (--posix turns GNU sed's
+# extensions off); BSD sed has no `--posix` and needs none -- it IS the
+# dialect that failed -- so on macOS the gate runs under the host's sed as
+# is. The wrapper proves it is strict before any gate uses it: a `\|` it
+# still accepted would make this suite vouch for a dialect it is not
+# running.
 #
 # Usage: ./.loom/scripts/tests/test-resync-conflict-union-gate.sh
 
@@ -163,6 +208,7 @@ assert_eq "" "$(nth_fence_with "$DOCTOR_MD" "$GATE_MARK" 3)" "and no third fence
 for needle in 'gh pr view "$N" --json title --jq .title' \
               '"chore(loom): resync installed Loom to v"*' '"chore: resync installed Loom surfaces"*' \
               'jq -r .loom_commit .loom/install-metadata.json' \
+              'if [ -e .loom/install-metadata.json ]; then' \
               'set -o pipefail' 'repos/2AMLogic/loom/tarball/$RS_COMMIT' \
               'RS_TMP=$(mktemp -d)' \
               'resync-installed.sh --dry-run --output "$RS_TMP/staging" --source "$RS_REL"' \
@@ -174,12 +220,39 @@ for needle in 'gh pr view "$N" --json title --jq .title' \
               'this gate removed its scratch before this line' \
               're-extract release $RS_COMMIT first' \
               'gh api repos/2AMLogic/loom/tarball/$RS_COMMIT | tar -xz -C a fresh directory' \
-              '[ "$RS_RC" = 0 ] ||'; do
+              '[ "$RS_RC" = 0 ] || [ "$RS_RC" = 2 ]'; do
     assert_contains "$GATE" "$needle" "the gate pins: $needle"
 done
+# #17732: the version a title names is untrusted text until it is a tag's
+# commit; a manifest and a title that differ pick neither; and the paths judged
+# are the PR's own, read from history so a revert cannot shrink them.
+# shellcheck disable=SC2016  # the needles are the gate's literal text, not expansions
+for needle in 'to\ v([0-9]+\.[0-9]+\.[0-9]+)$' 'surfaces\ to\ v([0-9]+\.[0-9]+\.[0-9]+)$' \
+              'RS_REF="git/ref/tags/$RS_VER"' 'repos/2AMLogic/loom/$RS_REF' \
+              'RS_REF="git/tags/$RS_SHA"' '[[ "$RS_SHA" =~ ^[0-9a-f]{40}$ ]]' \
+              'this gate picks neither' \
+              'RS_BASE="${BASE_TIP:-}"' '--json baseRefName --jq .baseRefName' \
+              'git merge-base "$RS_BASE" HEAD' \
+              'git diff --name-only --no-renames "$RS_MB" HEAD' \
+              'git log --first-parent --no-merges --no-renames --format= --name-only "$RS_MB"..HEAD' \
+              'grep -qxF -- "$RS_P"' \
+              'are not release $RS_COMMIT'"'"'s' \
+              '[ "$RS_RC" = 2 ] && [ -z "$RS_DRIFT" ]' \
+              'reported and not blocked'; do
+    assert_contains "$GATE" "$needle" "the gate pins: $needle"
+done
+# Whichever of the manifest or the title supplied the release, the tarball is
+# read at a commit, never at a tag or a literal version.
+assert_not_contains "$GATE" 'tarball/$RS_VER' "the gate pins: the tarball is never fetched at a tag"
+assert_not_contains "$GATE" 'tarball/v' "the gate pins: nor at a literal version"
 assert_contains "$GATE" "printf '%s\\n' \"\$RS_OUT\"" "the gate prints the dry-run's lines back: its stdout is captured, so that is the operator's only copy"
 assert_not_contains "$GATE" ' --force' "the gate never applies a resync (--force would write)"
 assert_not_contains "$GATE" '"$(mktemp -d)' "every scratch directory the gate creates is named (RS_TMP), so each can be removed"
+# #17800: no BRE alternation in anything the gate runs. `\|` is a GNU
+# extension that BSD sed matches literally, so on macOS the one expression
+# that used it read no dry-run line at all; the strict-sed runs in section 2
+# are this pin's behavioural half.
+assert_not_contains "$(grep -v '^[[:space:]]*#' <<<"$GATE")" '\|' "the gate pins: no GNU-only BRE alternation, which BSD sed matches literally"
 
 echo "the generated skill twin"
 assert_eq "$GATE" "$(nth_gate "$DOCTOR_GATE_SKILL" 1)" "loom-doctor/references/doctor-resync-gate.md carries the same gate"
@@ -187,7 +260,8 @@ assert_eq 1 "$(grep -cF -- "$GATE_MARK" "$DOCTOR_GATE_SKILL")" "exactly once in 
 assert_eq 2 "$(grep -cF -- "$GATE_MARK" "$DOCTOR_SKILL")" "and loom-doctor/SKILL.md calls out both push paths"
 
 # =====================================================================
-# 2. The REAL gate, run with gh stubbed on a hermetic consumer repo
+# 2. The REAL gate, run with gh stubbed under a strict sed, on a hermetic
+#    consumer repo
 # =====================================================================
 echo "the gate, run"
 WORKDIR="$(mktemp -d "${TMPDIR:-/tmp}/test-resync-union.XXXXXX")"
@@ -284,24 +358,51 @@ printf '{"loom_version": "0.20.59", "loom_commit": "%s", "install_date": "2026-1
 git -C "$PR" add -A >/dev/null 2>&1
 git -C "$PR" commit -qm "chore(loom): resync installed Loom to v0.20.59" >/dev/null 2>&1
 
-# Hermetic stand-ins, first on PATH. gh answers the two calls the gate makes
-# and logs every call; loom-daemon is "an older binary" for resync-installed.sh's
-# probes (each falls back to a warning), so a host's opt-out never reaches it.
+# Hermetic stand-ins, first on PATH. gh answers the calls the gate makes and
+# logs every call: the PR's title, its base branch, the tag ref a title names
+# (#17732: $STUB_TAGDIR/<tag> holds the ref's object, $STUB_TAGDIR/@<sha> a tag
+# object's), and the tarball; loom-daemon is "an older binary" for
+# resync-installed.sh's probes (each falls back to a warning), so a host's
+# opt-out never reaches it.
 STUB_BIN="$WORKDIR/bin"
 mkdir -p "$STUB_BIN"
 STUB_GH_LOG="$WORKDIR/gh.log"
 : > "$STUB_GH_LOG"
+STUB_TAGDIR="$WORKDIR/tags"
+mkdir -p "$STUB_TAGDIR"
+# v0.20.59 is the release the fixtures pin: a lightweight tag on its commit.
+# v0.20.60 is another release, and v0.20.61 an annotated tag on v0.20.59's.
+OTHER_SHA=1111111111111111111111111111111111111111
+TAG_OBJ=2222222222222222222222222222222222222222
+printf '{"sha":"%s","type":"commit"}' "$SHA" > "$STUB_TAGDIR/v0.20.59"
+printf '{"sha":"%s","type":"commit"}' "$OTHER_SHA" > "$STUB_TAGDIR/v0.20.60"
+printf '{"sha":"%s","type":"tag"}' "$TAG_OBJ" > "$STUB_TAGDIR/v0.20.61"
+printf '{"sha":"%s","type":"commit"}' "$SHA" > "$STUB_TAGDIR/@$TAG_OBJ"
 cat > "$STUB_BIN/gh" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$STUB_GH_LOG"
 case "$1 $2" in
     "pr view")
-        [[ "$*" == *"--json title --jq .title" ]] || { echo "stub gh: unexpected: $*" >&2; exit 99; }
-        [[ -z "${STUB_PR_RC:-}" ]] || exit "$STUB_PR_RC"
-        printf '%s\n' "$STUB_TITLE"; exit 0 ;;
+        case "$*" in
+            *"--json title --jq .title")
+                [[ -z "${STUB_PR_RC:-}" ]] || exit "$STUB_PR_RC"
+                printf '%s\n' "$STUB_TITLE"; exit 0 ;;
+            *"--json baseRefName --jq .baseRefName")
+                [[ -z "${STUB_PR_RC:-}" ]] || exit "$STUB_PR_RC"
+                printf '%s\n' "$STUB_BASE_NAME"; exit 0 ;;
+        esac
+        echo "stub gh: unexpected: $*" >&2; exit 99 ;;
     "api repos/2AMLogic/loom/tarball/"*)
         [[ -z "${STUB_API_RC:-}" ]] || exit "$STUB_API_RC"
         cat "$STUB_TARBALL"; exit $? ;;
+    "api repos/2AMLogic/loom/git/ref/tags/"*)
+        t="${2#repos/2AMLogic/loom/git/ref/tags/}"
+        [[ -f "$STUB_TAGDIR/$t" ]] || { echo "stub gh: no such tag: $t (HTTP 404)" >&2; exit 1; }
+        printf '{"ref":"refs/tags/%s","object":%s}\n' "$t" "$(cat "$STUB_TAGDIR/$t")"; exit 0 ;;
+    "api repos/2AMLogic/loom/git/tags/"*)
+        s="${2#repos/2AMLogic/loom/git/tags/}"
+        [[ -f "$STUB_TAGDIR/@$s" ]] || { echo "stub gh: no such tag object: $s (HTTP 404)" >&2; exit 1; }
+        printf '{"sha":"%s","object":%s}\n' "$s" "$(cat "$STUB_TAGDIR/@$s")"; exit 0 ;;
     "pr comment"|"pr edit") exit 0 ;;  # section 4: the DIRTY block's own writes (logged above)
 esac
 echo "stub gh: unexpected invocation: $*" >&2; exit 99
@@ -312,16 +413,41 @@ echo "stub loom-daemon: $*" >&2
 exit 1
 STUB
 chmod +x "$STUB_BIN/gh" "$STUB_BIN/loom-daemon"
-export STUB_GH_LOG STUB_TARBALL
+export STUB_GH_LOG STUB_TARBALL STUB_TAGDIR STUB_BASE_NAME=main
 
-# gate <label> -- run the SHIPPED gate in the PR head with gh stubbed. Prints
-# its exit code; the gate's stdout/stderr land in gate-<label>.out/.err. The
-# run gets its own empty TMPDIR (tmp-<label>) for the gate's scratch, so what
-# it left behind there can be read afterwards with scratch_left (#16171).
+# The strict sed every gate run sees first on PATH (#17800, the header's third
+# failure mode). Where the host sed takes `--posix` (GNU's does), a wrapper
+# turns its extensions off for the gate and for everything the gate calls;
+# BSD sed has no such flag and needs none, being the strict dialect itself,
+# so there the host's sed runs as is. The wrapper proves it is strict before
+# any gate uses it. STRICT_SED names which is in force.
+STRICT_BIN="$WORKDIR/bin-strict"
+mkdir -p "$STRICT_BIN"
+STRICT_SED=host
+if "$(command -v sed)" --posix -e '' </dev/null >/dev/null 2>&1; then
+    printf '#!/usr/bin/env bash\nexec %q --posix "$@"\n' "$(command -v sed)" > "$STRICT_BIN/sed"
+    chmod +x "$STRICT_BIN/sed"
+    # GNU sed matches `a` with /x\|a/; strict, it takes \| for a literal |, so
+    # only the line `x|a` matches.
+    if [ "$(printf 'a\nx|a\n' | "$STRICT_BIN/sed" -n '/x\|a/p')" != 'x|a' ]; then
+        echo "FATAL: sed --posix here still accepts BRE alternation, so this suite cannot hold the gate to a strict sed" >&2; exit 1
+    fi
+    STRICT_SED=gnu-posix
+fi
+pass "every gate run sees a strict POSIX sed first on PATH ($STRICT_SED)"
+
+# gate <label> -- run the SHIPPED gate in the PR head with gh stubbed and the
+# strict sed (#17800) first on PATH. Prints its exit code; the gate's
+# stdout/stderr land in gate-<label>.out/.err. The run gets its own empty
+# TMPDIR (tmp-<label>) for the gate's scratch, so what it left behind there
+# can be read afterwards with scratch_left (#16171).
+# BASE_TIP is what doctor.md's push paths hand the gate (branch-update apply's
+# tip); the default is the consumer's main, and STUB_BASE_TIP overrides it --
+# empty leaves the gate to ask gh for the PR's base branch (#17732).
 gate() {
     : > "$STUB_GH_LOG"
     RUN_TMP="$WORKDIR/tmp-$1"; rm -rf "$RUN_TMP"; mkdir -p "$RUN_TMP"
-    ( cd "$PR" && export PATH="$STUB_BIN:$PATH" TMPDIR="$RUN_TMP" && N=9 && eval "$GATE" ) >"$WORKDIR/gate-$1.out" 2>"$WORKDIR/gate-$1.err"
+    ( cd "$PR" && export PATH="$STUB_BIN:$STRICT_BIN:$PATH" TMPDIR="$RUN_TMP" BASE_TIP="${STUB_BASE_TIP-main}" && N=9 && eval "$GATE" ) >"$WORKDIR/gate-$1.out" 2>"$WORKDIR/gate-$1.err"
     echo $?
 }
 out() { cat "$WORKDIR/gate-$1.out"; }
@@ -465,6 +591,158 @@ git -C "$PR" commit -qa --amend --no-edit >/dev/null 2>&1
 assert_eq 0 "$(gate race-pruned)" "the entry dropped -> exit 0"
 assert_contains "$(out race-pruned)" "already in sync" "the dry-run agrees: the manifest is what a resync of this tree produces"
 
+# =====================================================================
+# 2b. No manifest in the tree, and only the PR's own paths judged (#17732)
+# =====================================================================
+# What blocked example-org/tool-repo#202, as a fixture. That consumer gitignores
+# .loom/install-metadata.json, so a PR worktree has none and the gate had no
+# release; and the PR's title carried the version as a suffix of the
+# versionless form. Its resync PR deliberately left alone the outputs the repo
+# excludes (.claude/* but commands/loom/, so .claude/biome.jsonc is in no
+# tree), paths the PR never carried (.loom/AGENTS.md, absent) and a
+# CONFIGURATION.md stale at the base already -- and the gate's "rc must be 0"
+# over the whole tree blocked on each. Here: a second base, base2, carries
+# that state one release behind; the PR branch is one resync commit on it.
+echo "#17732: a consumer that keeps no tracked manifest, and a PR that carries only some of the release's outputs"
+git -C "$CONS" checkout -q -b base2 main
+mkdir -p "$CONS/.github"
+printf 'config v1\n' > "$CONS/.github/CONFIGURATION.md"
+printf -- '---\nname: repo\n---\nRepo guide.\n' > "$CONS/AGENTS.md"
+printf '/.claude/*\n!/.claude/commands/\n.loom/install-metadata.json\n' > "$CONS/.gitignore"
+git -C "$CONS" add -A >/dev/null 2>&1
+git -C "$CONS" commit -qm "chore: resync installed Loom surfaces" >/dev/null 2>&1
+# What pr-worktree.sh leaves for a Doctor: the base as a remote-tracking ref.
+git -C "$CONS" update-ref refs/remotes/origin/base2 base2
+git -C "$PR" checkout -q --detach base2
+cp "$REL/defaults/hooks/guard.sh" "$PR/.loom/hooks/guard.sh"
+cp "$REL/defaults/scripts/tool.sh" "$PR/.loom/scripts/tool.sh"
+mkdir -p "$PR/.loom/docs"
+cp "$REL/defaults/docs/d.md" "$PR/.loom/docs/d.md"
+printf -- '---\nname: loom\n---\nLoom was installed here on 2026-11-30.\n' > "$PR/.loom/CLAUDE.md"
+printf '{"loom_version": "0.20.59", "loom_commit": "%s", "install_date": "2026-11-30", "installed_files": [".loom/hooks/guard.sh", ".loom/scripts/resync-installed.sh", ".loom/scripts/tool.sh", ".loom/docs/d.md"]}\n' "$SHA" \
+    > "$PR/.loom/install-metadata.json"
+git -C "$PR" add -A >/dev/null 2>&1
+git -C "$PR" commit -qm "chore(loom): resync installed Loom to v0.20.59" >/dev/null 2>&1
+export STUB_BASE_TIP=base2 STUB_BASE_NAME=base2 STUB_TARBALL="$WORKDIR/release.tgz"
+
+echo "a manifest and a title: agreed, or two different releases"
+export STUB_TITLE='chore(loom): resync installed Loom to v0.20.59'
+assert_eq 0 "$(gate agree)" "title v0.20.59, the manifest at that tag's commit -> exit 0"
+assert_eq "api repos/2AMLogic/loom/git/ref/tags/v0.20.59" "$(grep -F 'git/ref/tags/' "$STUB_GH_LOG")" "the title's version is resolved through its tag ref"
+assert_eq "api repos/2AMLogic/loom/tarball/$SHA" "$(grep -F 'tarball/' "$STUB_GH_LOG")" "and the release is fetched at the commit"
+export STUB_TITLE='chore(loom): resync installed Loom to v0.20.60'
+assert_eq 1 "$(gate disagree)" "title v0.20.60, the manifest at v0.20.59's commit -> abort"
+assert_contains "$(err disagree)" "two different releases, and this gate picks neither" "and it picks neither"
+assert_contains "$(err disagree)" "$OTHER_SHA" "naming the title's commit"
+assert_contains "$(err disagree)" "$SHA" "and the manifest's"
+assert_eq "" "$(grep -F 'tarball/' "$STUB_GH_LOG")" "and fetches no release: nothing was picked"
+export STUB_TITLE='chore(loom): resync installed Loom to v0.20.62'
+assert_eq 1 "$(gate no-such-tag)" "a title naming a version that is no tag -> abort, manifest or no manifest"
+assert_contains "$(err no-such-tag)" "v0.20.62, which is not a tag of 2AMLogic/loom" "and says which version, and why"
+assert_eq "" "$(grep -F 'tarball/' "$STUB_GH_LOG")" "and fetches no release"
+export STUB_TITLE='chore(loom): resync installed Loom to v0.20.61'
+assert_eq 0 "$(gate annotated)" "an annotated tag is followed to its commit -> exit 0"
+assert_eq "api repos/2AMLogic/loom/git/tags/$TAG_OBJ" "$(grep -F 'git/tags/' "$STUB_GH_LOG")" "through the tag object"
+assert_eq "api repos/2AMLogic/loom/tarball/$SHA" "$(grep -F 'tarball/' "$STUB_GH_LOG")" "and the tarball is read at the commit it names"
+assert_eq "" "$(scratch_left agree)$(scratch_left disagree)$(scratch_left no-such-tag)$(scratch_left annotated)" "and none of them left scratch behind"
+export STUB_TITLE='chore: resync installed Loom surfaces'
+assert_eq 0 "$(gate versionless)" "the versionless title, no version in it: the manifest alone still pins -> exit 0"
+assert_eq "" "$(grep -F 'git/ref/tags/' "$STUB_GH_LOG")" "no tag was asked for: the title names none"
+
+echo "only the PR's own paths are judged: the base's staleness and excluded outputs pass, reported"
+# The release now ships the three outputs the fixture leaves alone: the
+# gitignored .claude/biome.jsonc (synced unconditionally, #6031), .loom/AGENTS.md
+# (created when absent, #13576) and a CONFIGURATION.md one revision on.
+mkdir -p "$REL/defaults/.claude" "$REL/defaults/.loom" "$REL/defaults/.github"
+printf '{}\n' > "$REL/defaults/.claude/biome.jsonc"
+printf -- '---\nname: loom\n---\n# Loom guide\n' > "$REL/defaults/.loom/AGENTS.md"
+printf 'config v2\n' > "$REL/defaults/.github/CONFIGURATION.md"
+tar -czf "$WORKDIR/release2.tgz" -C "$WORKDIR" "$RELNAME"
+export STUB_TITLE='chore(loom): resync installed Loom to v0.20.59' STUB_TARBALL="$WORKDIR/release2.tgz"
+assert_eq "" "$(git -C "$PR" diff --name-only base2...HEAD -- .claude/biome.jsonc .loom/AGENTS.md .github/CONFIGURATION.md)" "none of the three is among the PR's changed paths"
+assert_eq "config v1" "$(cat "$PR/.github/CONFIGURATION.md")" "and the stale one is exactly the base's copy"
+assert_eq 0 "$(gate excluded)" "the only differences are off the PR's paths -> exit 0"
+assert_contains "$(out excluded)" "would create .claude/biome.jsonc" "the dry-run still reports the gitignored output"
+assert_contains "$(out excluded)" "would create .loom/AGENTS.md" "and the path the PR never carried"
+assert_contains "$(out excluded)" "would update .github/CONFIGURATION.md" "and the one stale at the base"
+assert_contains "$(out excluded)" "every installed path this PR changes is release $SHA's" "and the gate says what it passed on"
+RS_NOTICE="$(printf '%s\n' "$(out excluded)" | sed -n 's/^resync drift gate: passed.*reported and not blocked://p')"
+for p in .claude/biome.jsonc .loom/AGENTS.md .github/CONFIGURATION.md; do
+    assert_contains "$RS_NOTICE" "$p" "  and reports $p as passed over, not blocked"
+done
+assert_not_contains "$(err excluded)" "Aborting" "nothing aborted"
+assert_eq "" "$(scratch_left excluded)" "and its \$TMPDIR is empty again"
+
+echo "a repair that puts a PR path back to the base's copy does not shrink the set"
+# The PR had guard.sh at the release's; the repair takes the base's older copy
+# back. The PR's file list no longer names it -- the gate's set still does.
+git -C "$PR" checkout -q base2 -- .loom/hooks/guard.sh
+git -C "$PR" commit -qam "Merge origin/base2 into chore/loom-resync-v0.20.59 (Doctor: resolve conflicts)" >/dev/null 2>&1
+assert_eq "" "$(git -C "$PR" diff --name-only base2...HEAD -- .loom/hooks/guard.sh)" "the repaired head carries guard.sh exactly as the base does: the PR's file list no longer names it"
+assert_eq 1 "$(gate reverted)" "but the PR had put it at the release's: the gate aborts"
+assert_contains "$(err reverted)" "resync drift gate rc=2" "the abort says rc=2: drift"
+assert_contains "$(err reverted)" "not release $SHA" "on a path this PR changes"
+assert_contains "$(err reverted)" ".loom/hooks/guard.sh" "and names the file the diff no longer shows"
+assert_contains "$(err reverted)" "do not claim the conflict resolved" "and forbids the resolved claim"
+git -C "$PR" checkout -q HEAD~1 -- .loom/hooks/guard.sh
+git -C "$PR" commit -qam "guard.sh faithful to the release again" >/dev/null 2>&1
+
+echo "the base is the tip the block holds, or the PR's base branch"
+export STUB_TARBALL="$WORKDIR/release.tgz"
+export STUB_BASE_TIP=
+assert_eq 0 "$(gate base-branch)" "no BASE_TIP: the gate asks for the PR's base branch -> exit 0"
+assert_eq "pr view 9 --json baseRefName --jq .baseRefName" "$(grep -F 'baseRefName' "$STUB_GH_LOG")" "having read it from gh"
+export STUB_BASE_TIP=no-such-ref
+assert_eq 1 "$(gate base-missing)" "a base that resolves to nothing -> abort"
+assert_contains "$(err base-missing)" "cannot tell which paths are this PR's own" "and says so"
+assert_eq "" "$(grep -F 'tarball/' "$STUB_GH_LOG")" "before any release was fetched"
+export STUB_BASE_TIP=base2
+
+echo "no manifest in the tree: the release the title names is the pin"
+cp "$PR/.loom/install-metadata.json" "$WORKDIR/keep-manifest.json"
+git -C "$PR" rm -q --cached .loom/install-metadata.json
+rm -f "$PR/.loom/install-metadata.json"
+git -C "$PR" commit -qm "chore: stop tracking .loom/install-metadata.json" >/dev/null 2>&1
+export STUB_TITLE='chore(loom): resync installed Loom to v0.20.59'
+assert_eq 0 "$(gate no-manifest)" "no manifest, title v0.20.59, installed paths identical to it -> exit 0"
+assert_eq "api repos/2AMLogic/loom/git/ref/tags/v0.20.59" "$(grep -F 'git/ref/tags/' "$STUB_GH_LOG")" "the version comes from the title, through its tag"
+assert_eq "api repos/2AMLogic/loom/tarball/$SHA" "$(grep -F 'tarball/' "$STUB_GH_LOG")" "and the release is the tag's commit, never the tag"
+assert_contains "$(out no-manifest)" "already in sync" "the dry-run agrees"
+assert_not_contains "$(err no-manifest)" "Aborting" "and nothing aborted"
+export STUB_TITLE='chore: resync installed Loom surfaces to v0.20.59'
+assert_eq 0 "$(gate no-manifest-suffix)" "the versionless form carrying the version as a suffix -> exit 0 too"
+assert_eq "api repos/2AMLogic/loom/tarball/$SHA" "$(grep -F 'tarball/' "$STUB_GH_LOG")" "same release"
+echo "  and the union on that setup is still caught"
+cp "$UNION" "$PR/.loom/docs/d.md"
+git -C "$PR" commit -qam "Merge origin/base2 into chore/loom-resync-v0.20.59 (Doctor: resolve conflicts)" >/dev/null 2>&1
+assert_eq 1 "$(gate no-manifest-union)" "no manifest, title v0.20.59, one union-resolved installed file -> abort"
+assert_contains "$(out no-manifest-union)" "would update docs/d.md" "the dry-run names the file"
+assert_contains "$(err no-manifest-union)" "not release $SHA" "and the abort names the release it is not"
+assert_contains "$(err no-manifest-union)" ".loom/docs/d.md" "and the file itself"
+cp "$REL/defaults/docs/d.md" "$PR/.loom/docs/d.md"
+git -C "$PR" commit -qam "docs faithful to the release again" >/dev/null 2>&1
+
+echo "fail closed: no manifest and no version the title can be trusted for"
+N=0
+for t in 'chore: resync installed Loom surfaces' 'chore: resync installed Loom surfaces to v0.20' \
+         'chore: resync installed Loom surfaces to v0.20.59.1' 'chore: resync installed Loom surfaces to latest' \
+         'chore(loom): resync installed Loom to v0.20' 'chore(loom): resync installed Loom to v0.20.59.1' \
+         'chore(loom): resync installed Loom to v0.20.59-rc1' 'chore(loom): resync installed Loom to v9.9.9'; do
+    N=$((N + 1)); export STUB_TITLE="$t"
+    assert_eq 1 "$(gate "nomanifest-$N")" "no manifest, no usable version: $t"
+    assert_contains "$(err "nomanifest-$N")" "no .loom/install-metadata.json in the tree" "  and says what is missing"
+    assert_eq "" "$(grep -F 'tarball/' "$STUB_GH_LOG")" "  and no release was fetched"
+done
+export STUB_TITLE='chore(loom): resync installed Loom to v9.9.9'
+assert_contains "$(err nomanifest-8)" "v9.9.9 is not a tag of 2AMLogic/loom" "a version that names no tag is named in the abort"
+
+# Back to the tree the fail-closed section below expects: the manifest
+# tracked again (it is gitignored here, so added by force), the original
+# release tarball, the base the consumer's main.
+cp "$WORKDIR/keep-manifest.json" "$PR/.loom/install-metadata.json"
+git -C "$PR" add -f .loom/install-metadata.json >/dev/null 2>&1
+git -C "$PR" commit -qm "chore: track .loom/install-metadata.json again" >/dev/null 2>&1
+export STUB_TARBALL="$WORKDIR/release.tgz" STUB_BASE_TIP=main STUB_BASE_NAME=main STUB_TITLE='chore(loom): resync installed Loom to v0.20.59'
 echo "fail closed: the check cannot run"
 # A faithful tree again, so every abort below is about the injected fault.
 cp "$REL/defaults/docs/d.md" "$PR/.loom/docs/d.md"
@@ -512,6 +790,66 @@ mv "$PR/.loom/scripts/resync-installed.sh" "$WORKDIR/keep-resync.sh"
 assert_eq 1 "$(gate no-script)" "the installed resync-installed.sh is missing -> abort"
 assert_contains "$(err no-script)" "resync drift gate rc=127" "and reports the dry-run could not run"
 mv "$WORKDIR/keep-resync.sh" "$PR/.loom/scripts/resync-installed.sh"
+chmod +x "$PR/.loom/scripts/resync-installed.sh"
+# #17732: the gate judges the paths the dry-run names. A dry-run that exits 2
+# and names none leaves it nothing to judge on, and that is not a pass.
+cp "$PR/.loom/scripts/resync-installed.sh" "$WORKDIR/keep-resync2.sh"
+printf '#!/usr/bin/env bash\necho "[resync] DRY RUN: 1 file(s) would be updated."\nexit 2\n' > "$PR/.loom/scripts/resync-installed.sh"
+assert_eq 1 "$(gate silent-drift)" "a dry-run that exits 2 but names no file -> abort"
+assert_contains "$(err silent-drift)" "named no file" "and says so"
+assert_contains "$(err silent-drift)" "do not claim the conflict resolved" "and forbids the resolved claim"
+mv "$WORKDIR/keep-resync2.sh" "$PR/.loom/scripts/resync-installed.sh"
+chmod +x "$PR/.loom/scripts/resync-installed.sh"
+
+echo "every kind of difference line is read for its path (#17800)"
+# The gate's one sed reads five kinds of dry-run line, and the real dry-run
+# above produced would-update and would-create lines only. A stub dry-run
+# stands in and prints one of each kind, spelled as the dry-run spells them
+# -- two leading spaces, `blocked` padded to the same column, the path then a
+# parenthesised reason or an arrow (ASCII here: the gate never reads past the
+# path) -- beside its summary line, which names no file. First on paths this
+# PR does not change: each is reported, none blocks, and what comes back is
+# exactly one path per difference line. Under the strict sed (#17800) a GNU
+# alternation put back into the gate reads no `would` line, so the paths come
+# back short.
+cp "$PR/.loom/scripts/resync-installed.sh" "$WORKDIR/keep-resync3.sh"
+cat > "$PR/.loom/scripts/resync-installed.sh" <<'STUB'
+#!/usr/bin/env bash
+cat <<'LINES'
+  would update docs/report-only.md (differs from the release)
+  would create scripts/report-only.sh (absent)
+  would remove hooks/report-only.sh (retired from defaults/, #5981)
+  would move    roles/report-only.md -> .loom-project/roles/report-only.md
+  blocked   bin/report-only.sh (local fix would be lost, rerun with --force to override)
+  [resync] DRY RUN: 3 file(s) would be updated, 1 would be removed, 0 unchanged, 0 skipped, 1 blocked (needs --force, see above).
+LINES
+exit 2
+STUB
+chmod +x "$PR/.loom/scripts/resync-installed.sh"
+assert_eq 0 "$(gate kinds)" "would update, create, remove, move and blocked lines, none on a path this PR changes -> exit 0"
+RS_NOTICE="$(printf '%s\n' "$(out kinds)" | sed -n 's/^resync drift gate: passed.*reported and not blocked://p')"
+for p in .loom/docs/report-only.md .loom/scripts/report-only.sh .loom/hooks/report-only.sh .loom/roles/report-only.md .loom/bin/report-only.sh; do
+    assert_contains "$RS_NOTICE" "$p" "  and reports $p: the path its line named, in the tree's spelling"
+done
+assert_eq 5 "$(printf '%s\n' "$RS_NOTICE" | awk '{print NF}')" "  and nothing else: five difference lines, five paths (the summary line named none)"
+assert_not_contains "$(err kinds)" "Aborting" "  with nothing aborted"
+# The three kinds the real dry-run never produced, each on a path this PR
+# does change: each blocks, and the abort names every file.
+cat > "$PR/.loom/scripts/resync-installed.sh" <<'STUB'
+#!/usr/bin/env bash
+cat <<'LINES'
+  would remove docs/d.md (retired from defaults/, #5981)
+  would move    hooks/guard.sh -> .loom-project/hooks/guard.sh
+  blocked   scripts/tool.sh (local fix would be lost, rerun with --force to override)
+  [resync] DRY RUN: 0 file(s) would be updated, 1 would be removed, 0 unchanged, 0 skipped, 2 blocked (needs --force, see above).
+LINES
+exit 2
+STUB
+chmod +x "$PR/.loom/scripts/resync-installed.sh"
+assert_eq 1 "$(gate kinds-own)" "would remove, would move and blocked lines on paths this PR changes -> the gate aborts"
+assert_contains "$(err kinds-own)" "not release $SHA's: .loom/docs/d.md .loom/hooks/guard.sh .loom/scripts/tool.sh — the dry-run" "  and names each file, once: one per difference line"
+assert_contains "$(err kinds-own)" "do not claim the conflict resolved" "  and forbids the resolved claim"
+mv "$WORKDIR/keep-resync3.sh" "$PR/.loom/scripts/resync-installed.sh"
 chmod +x "$PR/.loom/scripts/resync-installed.sh"
 
 # =====================================================================

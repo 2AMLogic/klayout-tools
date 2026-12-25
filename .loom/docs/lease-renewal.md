@@ -89,8 +89,16 @@ startup" — because that is precisely what a restart would drop.
 
 ## Mechanism
 
+Since #17629 the behaviour lives in `loom-daemon lease renewer start |
+renew-once | loop` (`loom-daemon/src/cli/lease_renew.rs`), and
 `defaults/scripts/sweep-lease-renew.sh` (mirrored, via a symlink, into
-`.loom/scripts/`) provides:
+`.loom/scripts/`) is its entry point: when the binary `loom_select_lease_bin`
+selects serves those verbs, `start` and `renew-once` `exec` them and the
+verb's exit status is final; with no binary, or one predating the verbs, the
+script's own shell loop and cycle run exactly as before (the condition for
+retiring that path is recorded in the script and in
+`docs/design/loom-tools-cli-boundary.md` §15.1.3). The script's name, flags,
+stdout and exit codes are the same on either path. It provides:
 
 - **`start <issue> [--interval SECS] [--watch-pid PID] [--watch-ident TOKEN]
   [--max-age SECS] [--host H] [--sweep-id S]`**

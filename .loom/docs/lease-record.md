@@ -166,8 +166,8 @@ cannot tell them apart, and must not try to.
 | Writer | When | Code |
 |---|---|---|
 | **Daemon dispatch** (#6179) | Immediately after a confirmed `flip_label_to_building` | `SweepRegistry::write_lease_comment` (`loom-daemon/src/sweep_registry/guards.rs`) |
-| **In-session sweep** (#6320) | Per-issue pre-flight Step 1b, for every candidate the daemon did *not* claim (operator `/loom:sweep`, `--no-daemon`, GH Actions cron) | `defaults/scripts/sweep-lease-publish.sh publish` |
-| **In-session builder** (#8193) | Inside `worktree.sh`, which every builder runs immediately after claiming — so it covers a `/loom:builder` run with no sweep orchestrator above it | `loom-daemon lease ensure <N>` (`loom-daemon/src/cli/lease_ensure.rs`), which calls the same `sweep-lease-publish.sh` |
+| **In-session sweep** (#6320) | Per-issue pre-flight Step 1b, for every candidate the daemon did *not* claim (operator `/loom:sweep`, `--no-daemon`, GH Actions cron) | `defaults/scripts/sweep-lease-publish.sh publish` — an `exec` stub over `loom-daemon lease publish` wherever the selected binary serves it, the shell publisher elsewhere (#17628) |
+| **In-session builder** (#8193) | Inside `worktree.sh`, which every builder runs immediately after claiming — so it covers a `/loom:builder` run with no sweep orchestrator above it | `loom-daemon lease ensure <N>` (`loom-daemon/src/cli/lease_ensure.rs`), which calls the same `sweep-lease-publish.sh`, or the native `lease publish` itself where that script is not installed (#17628) |
 | **Direct hand-claim** (#9453) | A manual claim lane that does NOT go through `worktree.sh` (e.g. Superset-managed worktrees + pi subagents claiming via `gh issue edit` per CLAUDE.md manual mode) — it MUST call the same `lease ensure <N> --watch-pid …` itself, right after the label flip (CLAUDE.md Builder step 2) | the same `loom-daemon lease ensure <N>` |
 
 **Why the third writer exists.** The second one closes the hole for a sweep,
@@ -557,7 +557,12 @@ its `host=` field still names this sweep's own host (an optional
 `--sweep-id ID` — which the Builder recipe passes as `$LOOM_SWEEP_ID` when
 set, #15043 — additionally requires the lease's `sweep=` to equal `ID`, so
 same-host peer dispatches on a shared worker are told apart; callers
-omitting the flag keep host-only matching). It is wired into the
+omitting the flag keep host-only matching). Since #17630 that shell is the
+compatibility path: when the binary `loom_select_lease_bin` selected serves
+`lease fence`, the script `exec`s it and `loom-daemon`'s Rust
+(`cli/lease_fence.rs`) runs this same recipe — the same trusted read every
+other lease verb makes, the same parsers, the same exit codes and
+diagnostics. It is wired into the
 Builder phase immediately before `git push` + opening the PR
 (`defaults/roles/builder-pr.md` § "Lease Fencing: Confirm You Still Own the
 Claim") — on either failure (expired AND owned by this sweep's own host,
@@ -877,6 +882,61 @@ only when an App-authored record like this names its session and runtime.
   guard. On the step path exit 7 is the refusal `peer_active`, which the
   outcome ledger cools down like `claimed`. Code:
   `loom-daemon/src/cli/pr_lease/activity.rs`.
+- **A deferred lease comment (#17576).** While the captain's write gate stands
+  (GitHub blocked content creation, #17575, or the fleet's content-creation
+  budget is out, #17578), a merge, a review or a fix starts on the captain's
+  grant and its lease comment is written afterwards: the operator's
+  `defer-write` ruling of 2026-12-22. The claim asked with `defer_lease`, the
+  grant came back `lease_deferred`, and the step engine changes two things
+  (`sweep_registry/step_spawn`):
+  - The pre-claim runs every check of `claim` and writes nothing
+    (`--lease-deferred`): a peer's live lease (4), an unreadable list (5), the
+    Judge backstop (6) and the Doctor activity guard (7) still refuse the
+    step before it starts.
+  - Just before the spawn the daemon writes a record beside the step's lease
+    file (`.loom/state/pr-lease-held/<sweep>.deferred`, one line
+    `pr=<N> role=<role>`), which the session reads through the lease file it
+    inherits. Once the child exists a thread of the daemon runs
+    `lease pr claim --write-deferred --watch-pid <child>`: it asks the
+    captain for the write's own permit on `/v1/write-permit` (waiting up to
+    120 s an attempt and asking again every 15 s while the step runs, for at
+    most 30 min), posts nothing once the child has ended, and on landing
+    verifies the order and starts the renewer as any claim does. The record
+    goes when the comment lands or loses the order, when the session
+    releases, and when the step ends.
+
+  What the session sees until the comment lands: `claim` exits 0 and posts
+  nothing (the claim is the captain's; nothing is there to re-attach to),
+  `check` prints `PR_LEASE_STATE=deferred`, and `fence` passes as no evidence
+  either way, stopping only behind a peer's live lease. Afterwards every
+  verb reads an ordinary lease.
+
+  **The audit trail during a hold.** Until the comment lands the forge holds
+  no record of the claim: a person reading the PR, `claim-staleness.sh`, and
+  every reader outside the step see no lease, as for a claim that predates PR
+  leases. Readers that need the live record answer as for a claimant that
+  never leased: `post-verdict.sh` refuses an approval on `deferred` (exit 10,
+  #13055) and says to retry once the record lands; the held-review handback's
+  ownership check and a cycle grant's consumption, each of which writes only
+  once the step holds its lease, do not run ahead of it — a Doctor drawn
+  under a cycle grant is never deferred, and its claim is gated as before.
+  The window is the hold's (60 s by default, 15 min at most, longer only
+  while a blocked probe re-arms it) and ends at the writer's 30-minute
+  deadline. Past the deadline, or when the daemon that spawned the step
+  restarts mid-hold (the writer is its thread), the comment is never
+  written: the step ran on the captain's claim, the captain's table is the
+  audit trail, and the daemon's log says `deferred lease comment … not
+  written`.
+
+  **What still holds.** The captain's table keeps two fleet hosts off one
+  item, so no fleet step races another. A peer outside fleet mode (an
+  attended session) who claims in the window posts the earlier live lease,
+  and the running step stands down at its fence or verdict gate. With no
+  captain to grant the claim (fleet mode off, fallback dispatch) nothing is
+  deferred: the comment is written first, as always, since it is then the
+  only cross-host mutex. A Builder's issue lease is never deferred: its
+  label flip is idempotent, so `loom:building` without a lease comment is
+  not a claim (see "For Phase 2" above).
 - **Renewal** is a detached `lease pr renew-loop`, one per
   `(repo, host, sweep#pr-<role>, pr)` through the issue renewer's ownership
   store (#10229). Every 300 s (`SWEEP_LEASE_RENEW_INTERVAL_SECS`) it makes one
@@ -908,7 +968,9 @@ only when an App-authored record like this names its session and runtime.
   Recheck. Exit 0 if this claimant holds the
   earliest live lease, or if there is no evidence either way (an unreadable
   list, or a claimant on an older prompt that never leased). Exit 3 if its own
-  lease is no longer live. Exit 4 if a peer's live lease is earliest.
+  lease is no longer live. Exit 4 if a peer's live lease is earliest. A step
+  whose deferred lease comment has not landed yet is the no-evidence case
+  (below): exit 0, and still 4 behind a peer's live lease.
 - **A fence verdict describes one read (#16621).** Between a Doctor's exit 3
   and its next command a peer can claim the PR — at the very SHA the first
   Doctor pushed — and the ordinary hand-back, which checks the head and the
@@ -936,11 +998,12 @@ only when an App-authored record like this names its session and runtime.
   immediately. Other live leases and any Judge no-verdict hold still apply. A
   Judge's or a Doctor's release may also write a no-change record, and apply
   the per-head bound's hold (both below).
-- **`check`** prints `PR_LEASE_STATE=free|held-self|held-peer|unknown`: the
-  PR-phase shape of #11118's `claim_state(item)`.
-  This read-only command exits 0 for `free` or `held-self`, 4 for `held-peer`
-  (including the holder's host and sweep), and 5 for an unreadable lease list
-  (`unknown`). When a Judge has no live lease and the backstop holds the PR,
+- **`check`** prints `PR_LEASE_STATE=free|held-self|held-peer|unknown|deferred`:
+  the PR-phase shape of #11118's `claim_state(item)`.
+  This read-only command exits 0 for `free`, `held-self` or `deferred`, 4 for
+  `held-peer` (including the holder's host and sweep), and 5 for an unreadable
+  lease list (`unknown`). `deferred` is a step whose lease comment the daemon
+  has not written yet (below). When a Judge has no live lease and the backstop holds the PR,
   `check` exits 6 with `PR_LEASE_STATE=held-backstop` and
   `PR_LEASE_BACKSTOP_UNTIL=<RFC3339>`. A gate-refusal
   cooldown also includes `PR_LEASE_BACKSTOP_REFUSED=<token>`. A live lease

@@ -137,6 +137,8 @@ while [[ $# -gt 0 ]]; do
     --jq) jq_filter="$2"; shift 2 ;;
     -f|-F) [[ "${2:-}" == body=* ]] && { body="${2#body=}"; have_body=1; }; shift 2 ;;
     -H|--header|--hostname) shift 2 ;;
+    # The shared comment writer (#14940): `--input <json>`, which `gh` POSTs.
+    --input) method="POST"; body="$(jq -r '.body' "$2")"; have_body=1; shift 2 ;;
     *) [[ -n "$path" ]] || path="$1"; shift ;;
   esac
 done
@@ -243,14 +245,18 @@ wait_for() { # <seconds> <command...>
     while ((n-- > 0)); do "$@" && return 0; sleep 0.25; done
     return 1
 }
-# The detached renewal loop's root processes (the census test-loom-tools-lease.sh uses).
+# The detached renewal loop's root processes (the census test-loom-tools-lease.sh
+# uses): the shell loop `start` forks, or (since #17629) the native `lease
+# renewer loop` for the lease this suite publishes (issue 201) that the exec'd
+# verb forks.
 renewer_pids() {
     ps -axww -o pid= -o ppid= -o stat= -o command= | awk -v start="$CO/.loom/scripts/sweep-lease-renew.sh start " '
         { parent[$1] = $2
-          if ($3 ~ /^Z/ || $4 !~ /(^|\/)bash$/) next
+          if ($3 ~ /^Z/) next
           command = $0
           sub(/^[[:space:]]*[0-9]+[[:space:]]+[0-9]+[[:space:]]+[^[:space:]]+[[:space:]]+[^[:space:]]+[[:space:]]+/, "", command)
-          if (index(command, start) == 1) matching[$1] = 1 }
+          if ($4 ~ /(^|\/)bash$/ && index(command, start) == 1) matching[$1] = 1
+          if ($4 ~ /(^|\/)loom-(daemon|tools)$/ && command ~ /^lease renewer loop 201( |$)/) matching[$1] = 1 }
         END { for (pid in matching) { a = parent[pid]
                while (a > 1 && a in parent && !(a in matching)) a = parent[a]
                if (!(a in matching)) print pid } }' | sort -n

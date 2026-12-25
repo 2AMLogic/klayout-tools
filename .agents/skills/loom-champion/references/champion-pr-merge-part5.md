@@ -136,8 +136,9 @@ else
   #     when (a)-(d) fired.
   HOLD_LABEL_NOW=$(jq -r '[.labels[].name] | any(. == "loom:blocked")' <<<"$PR_JSON")
   # A `loom:operator` removal after the capped-hold recommendation (#11905) clears
-  # the inbox item, never the hold: only earlier removals can be a release.
-  REC_AT=$(jq -r '[.comments[] | select(.body | startswith("<!-- champion:capped-hold-recommendation -->"))] | last | .createdAt // ""' <<<"$PR_JSON")
+  # the inbox item, never the hold: only earlier removals can be a release. The
+  # FIRST recommendation bounds them: a re-capped PR carries several (#17616).
+  REC_AT=$(jq -r '[.comments[] | select(.body | startswith("<!-- champion:capped-hold-recommendation -->"))] | first | .createdAt // ""' <<<"$PR_JSON")
   MANUAL_RELEASE_SINCE_HOLD=false; LABEL_REPAIR=false
   if [ "$HOLD_LABEL_NOW" = false ]; then
     if REMOVED_BY=$(gh api "repos/{owner}/{repo}/issues/$PR_NUMBER/events" --paginate --jq \
@@ -367,6 +368,24 @@ CONCERN_BULLET="- **<AXIS>**: <SPECIFIC_CONCERN — name the file/function and w
 BLOCKER_NUMBERS=""   # #10937: open issue/PR numbers the concern names (e.g. "pending verification in #N"); empty if none
 PRIOR_CONCERN_BULLET=$(printf '%s\n' "$HOLD_BODY" | grep -m1 -E '^- \*\*.+\*\*:')
 
+# Digest of the effective standing authorizations, for the hold marker (#12933). A
+# private-clone seat knows the set only if its dispatching host passed it (#17695); otherwise its
+# own daemon would digest the committed set, so the hold is marked unresolved instead and the
+# daemon re-reads it until a run that knows the set records a digest.
+hold_auth_read() {
+  local tier
+  HOLD_AUTH=""; HOLD_AUTH_FIELD=""; HOLD_AUTH_UNRESOLVED=""
+  tier=$(loom-daemon config get champion.standingAuthorizations --json 2>/dev/null | jq -r '.tier // ""' 2>/dev/null)
+  if [ "$tier" = unresolved ] || { [ "${LOOM_PRIVATE_WORKSPACE:-}" = 1 ] && [ "$tier" != dispatcher ]; }; then
+    echo "Standing authorizations unresolved in this seat (#17695): no auth= digest recorded"
+    HOLD_AUTH_UNRESOLVED="
+<!-- champion:standing-auth state=unresolved -->"
+    return 0
+  fi
+  HOLD_AUTH=$(loom-daemon config get champion.standingAuthorizations --digest 2>/dev/null)
+  [ -z "$HOLD_AUTH" ] || HOLD_AUTH_FIELD=" auth=$HOLD_AUTH"
+}
+
 # Live, uncached re-read of the PR's state immediately before anything is posted
 # (#13534): `$PR_JSON` was read earlier in the pass and the assessment can outlast
 # a concurrent merge (human `merge-pr.sh`, a second Champion pass), which left
@@ -424,7 +443,7 @@ else
     # `champion:hold-state` record — or every later tick redraws it, the no-op
     # loop #12901 removed. Not a notice (no $HOLD_MARKER) and not a release
     # phrase, so the hold on record and the state machine are unchanged.
-    HOLD_AUTH=$(loom-daemon config get champion.standingAuthorizations --digest 2>/dev/null)
+    hold_auth_read
     RECORDED_AUTH=$(jq -r '[.comments[].body | capture("<!-- champion:hold-state head=[0-9a-f]+(?: auth=(?<a>[0-9a-f]+))?")] | last | .a // ""' <<<"$PR_JSON")
     if [ -n "$HOLD_AUTH" ] && [ "$RECORDED_AUTH" != "$HOLD_AUTH" ]; then
       ./.loom/scripts/post-comment.sh "$PR_NUMBER" --pr --body "<!-- champion:hold-state head=$HEAD_SHA auth=$HOLD_AUTH -->
@@ -433,10 +452,9 @@ else
   else
     # Standing-authorization digest (#12933): a later change to
     # `champion.standingAuthorizations` differs from it and re-reads this hold once.
-    HOLD_AUTH=$(loom-daemon config get champion.standingAuthorizations --digest 2>/dev/null)
-    HOLD_AUTH_FIELD=""; [ -n "$HOLD_AUTH" ] && HOLD_AUTH_FIELD=" auth=$HOLD_AUTH"
+    hold_auth_read
     ./.loom/scripts/post-comment.sh "$PR_NUMBER" --pr --body "$HOLD_MARKER
-<!-- champion:hold-state head=$HEAD_SHA${HOLD_AUTH_FIELD} -->
+<!-- champion:hold-state head=$HEAD_SHA${HOLD_AUTH_FIELD} -->${HOLD_AUTH_UNRESOLVED}
 **Champion: Holding for Human Merge**
 
 Judge-approved and passing the mechanical safety criteria, but not

@@ -52,6 +52,18 @@
 # pre-#7672 daemon binary, which rolls on a different cadence than the
 # installed prompt).
 #
+# ## Native renewal (#17629)
+#
+# When the binary `loom_select_lease_bin` selected serves `lease renewer
+# start` and `lease renewer renew-once`, `start` and `renew-once` exec them
+# unchanged and no shell renewal logic below runs: the Rust verbs
+# (loom-daemon/src/cli/lease_renew.rs) own the watched-process walk, the age
+# cap, the per-cycle gate, the heartbeat, the credential ladder, both forges
+# and the one-cycle PATCH, under this script's contract. `stop`, `stop-issue`
+# and `release` were already delegates. The shell loop and cycle that follow
+# are the compatibility path for a checkout with no compatible binary; the
+# comment at the exec names the condition for deleting them.
+#
 # ## Marker format (coordinated with #6179)
 #
 # At the time this script was written, #6179 had not yet merged. The format
@@ -321,6 +333,36 @@ if [[ -r "$SCRIPT_DIR/lib/locate-daemon-bin.sh" ]]; then
     # shellcheck source=lib/locate-daemon-bin.sh
     source "$SCRIPT_DIR/lib/locate-daemon-bin.sh" && loom_select_lease_bin "$PWD" || true
     loom_select_lease_read
+fi
+
+# --- Native renewal (#17629) --------------------------------------------------
+# requires-daemon: lease optional   `lease renewer start --help` / `lease renewer renew-once --help` are probed on the selected binary; with no binary, or one predating the verbs, `start` and `renew-once` below answer exactly as they did before the verbs existed.
+# When the binary chosen above serves the renewal verbs, this script is only
+# its name for `start` and `renew-once`: the invocation is handed over
+# unchanged (`exec "$LOOM_DAEMON_BIN" lease renewer "$@"`) and `exec` makes the
+# verb's exit status final, so a failed or refused cycle never falls back to a
+# second PATCH and no shell loop is forked after it. The Rust verbs own the
+# whole of `cmd_start` and `cmd_renew_once` (loom-daemon/src/cli/lease_renew.rs);
+# no shell renewal logic runs after the exec. The binary is `$LOOM_DAEMON_BIN`
+# as exported by loom_select_lease_bin above; a tree without the locator
+# probes `loom-daemon` on PATH.
+#
+# RETIREMENT CONDITION for the shell renewal path below (also recorded in
+# docs/design/loom-tools-cli-boundary.md §15.1.3): it may be deleted, leaving
+# the exec above as a plain stub, only when BOTH hold --
+#   1. REQUIRES_DAEMON (loom-daemon/src/install_compat.rs) is at least the
+#      first release that ships `lease renewer start|renew-once|loop`, so an
+#      install cannot pair this script with an older binary; and
+#   2. every supported install mode that receives sweep-lease-renew.sh also
+#      provisions a renewal-capable loom-daemon or loom-tools (a version floor
+#      alone does not cover a host with neither).
+# Until then a checkout with no compatible binary keeps renewing through this
+# shell path, and the behaviour it implements stays tested in shell
+# (test-sweep-lease-renew.sh, test-sweep-lease-renew-lifecycle.sh,
+# test-sweep-lease-renew-fd-hygiene.sh, test-sweep-lease-convergence.sh).
+if [[ "${1:-}" == start || "${1:-}" == renew-once ]] \
+    && "${LOOM_DAEMON_BIN:-loom-daemon}" lease renewer "${1}" --help > /dev/null 2>&1; then
+    exec "${LOOM_DAEMON_BIN:-loom-daemon}" lease renewer "$@"
 fi
 
 # lease_gh <read|write> <gh args...> (#10229): run one forge call on this host's

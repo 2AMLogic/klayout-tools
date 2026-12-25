@@ -28,6 +28,25 @@ _canonical_guard_compatible() {
     return 0
 }
 
+# True when <root>'s Repo Skills guard is reached through a symlink. Linked mode
+# commits `.claude/skills/repo` as a link, so which guard it reaches, if any, is
+# a property of the machine and not of the commit (#17668).
+_canonical_guard_linked() {
+    local path="$1" part
+    for part in .claude skills repo hooks guard-destructive.sh; do
+        path+="/$part"
+        [[ -L "$path" ]] && return 0
+    done
+    return 1
+}
+
+# True when an installer may leave the vendored guard out of <root>: the Repo
+# Skills guard there is compatible, and is a copy rather than a link.
+_canonical_guard_replaces_vendored() {
+    ! _canonical_guard_linked "$1" &&
+        _canonical_guard_compatible "$1/.claude/skills/repo/hooks/guard-destructive.sh"
+}
+
 # When sourced from the extracted library, verify an incoming dispatcher
 # carries these exact rules without executing any of its code.
 _guard_dispatcher_matches_probes() {
@@ -71,15 +90,76 @@ CANONICAL_GUARD="$CANONICAL_ROOT/.claude/skills/repo/hooks/guard-destructive.sh"
 # Vendored copy of the canonical guard, shipped by Loom for standalone repos.
 VENDORED_GUARD="$SCRIPT_DIR/guard-destructive-generic.sh"
 
+# guards.genericGuard: "vendored" (#17633) keeps a repository on the engine
+# Loom ships even when a compatible Repo Skills guard is installed. Loom's own
+# checkout sets it: that tree develops and dogfoods
+# guard-destructive-generic.sh, the only engine that records the guard.verdict
+# and guard.shadow spans the Rust-guard soak reads (#17242), so installing Repo
+# Skills there (a copy, or the committed linked-mode symlink) must not change
+# which Bash guard runs. Read from the guard root's .loom-project/project.json,
+# else .loom/config.json; the first file that has the key decides. Any other
+# value, no key, or a file that is not exactly one valid JSON document leaves
+# the selection below as it was. Consulted only when there is a choice: a repo
+# without Repo Skills reads nothing. The text match only saves the jq fork in
+# repos that never name the key; a key spelled with JSON escapes is therefore
+# not recognized, which leaves the canonical guard running (#17680).
+#
+# `jq -s` prints nothing unless the whole file parses. /dev/null is its stdin
+# because the hook event on ours belongs to the engine.
+_generic_guard_pinned_vendored() {
+    local cfg text value
+    for cfg in "$CANONICAL_ROOT/.loom-project/project.json" "$CANONICAL_ROOT/.loom/config.json"; do
+        [[ -f "$cfg" && -r "$cfg" ]] || continue
+        text=""
+        { IFS= read -r -d '' text < "$cfg"; } 2>/dev/null || true
+        [[ "$text" == *'"genericGuard"'* ]] || continue
+        value="$(jq -rs 'select(length == 1) | .[0].guards | objects
+            | select(has("genericGuard")) | .genericGuard | tojson' \
+            "$cfg" </dev/null 2>/dev/null)" || continue
+        [[ -n "$value" ]] || continue
+        [[ "$value" == '"vendored"' ]]
+        return
+    done
+    return 1
+}
+_vendored_guard_usable() {
+    [[ -f "$VENDORED_GUARD" && -r "$VENDORED_GUARD" && -s "$VENDORED_GUARD" ]]
+}
+# A vendored engine that is empty, only comments or cut short can exit 0 without
+# checking anything, so it must carry every marker to displace the canonical one.
+if [[ -r "$CANONICAL_GUARD" && -f "$VENDORED_GUARD" ]] \
+    && _generic_guard_pinned_vendored \
+    && _canonical_guard_compatible "$VENDORED_GUARD"; then
+    exec bash "$VENDORED_GUARD"
+fi
+
 # The readability check in the predicate keeps standalone Loom repos on the
 # no-grep path (#3687).
 if _canonical_guard_compatible "$CANONICAL_GUARD"; then
     exec bash "$CANONICAL_GUARD"
 fi
 
-if [[ -r "$VENDORED_GUARD" ]]; then
+if _vendored_guard_usable; then
     exec bash "$VENDORED_GUARD"
 fi
 
-# Neither guard is available — allow (fail-open).
+# Neither guard can run (#17668). An allow here would look exactly like a guard
+# that ran and approved, so deny, as hook-wiring.sh does for a missing hook
+# (#7761), with the same environment-only way out. The text is fixed and free of
+# quotes and backslashes, so it needs neither jq nor escaping.
+if [[ -e "$CANONICAL_GUARD" ]]; then
+    PROBLEM="the Repo Skills guard (.claude/skills/repo) is unreadable or lacks a check Loom requires"
+elif _canonical_guard_linked "$CANONICAL_ROOT"; then
+    PROBLEM="the Repo Skills link (.claude/skills/repo) leads to no guard on this machine"
+else
+    PROBLEM="there is no Repo Skills guard (.claude/skills/repo)"
+fi
+MSG="No generic command guard can run in this checkout: $PROBLEM, and Loom's own copy (guard-destructive-generic.sh, next to guard-destructive.sh) is missing, empty or unreadable. Repair, from a terminal in the main checkout: run .loom/scripts/resync-installed.sh, then commit .loom/hooks/guard-destructive-generic.sh if this repository tracks .loom/hooks. If the file is there but unreadable, make it readable (chmod +r). If .loom/hooks is a link, resync changes nothing: the machine-level Loom install it leads to is damaged. From the Loom source, run install.sh --host --root DIR --channel NAME, with the link_root and channel recorded in .loom/install-metadata.json, and follow what it reports."
+echo "[loom] BROKEN GUARD INSTALL: $MSG" >&2
+if [[ "${LOOM_GUARD_WIRING_FAILOPEN:-0}" == "1" ]]; then
+    printf '{"systemMessage":"%s"}\n' "Commands are running unguarded (LOOM_GUARD_WIRING_FAILOPEN=1). $MSG"
+else
+    printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}\n' \
+        "BLOCKED: $MSG To allow commands until then, set LOOM_GUARD_WIRING_FAILOPEN=1 in the environment that starts the session."
+fi
 exit 0

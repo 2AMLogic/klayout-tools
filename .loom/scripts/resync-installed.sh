@@ -338,7 +338,11 @@
 # NEITHER form (a typo, or a pin for a file upstream has since retired) is a
 # silent no-op no longer: every run ends with a `pin had no effect: '<entry>'`
 # warning for each dead entry, naming the closest walked path when one shares
-# its basename.
+# its basename. An entry naming a file that is present in the repo and that
+# the Loom source does not ship is NOT dead (#17777): the walk only visits
+# shipped files, so that pin is never matched by design. It is the documented
+# way to declare a repo-owned file (defaults/docs/repo-owned-files.md) and is
+# reported as such instead.
 #
 # RETIRED PAYLOAD FILES (#5981): the walk above only ever visits files that
 # CURRENTLY exist under defaults/, so a file retired upstream (deleted from
@@ -1451,21 +1455,95 @@ is_ignored() {
     return 1
 }
 
+# ---------- repo-owned pins (#17777) ----------
+#
+# The walk only visits files the Loom source ships, so a pin on a repo-owned
+# file upstream never ships can never be hit: "not hit" alone does not make a
+# pin dead. Such a pin is the documented way to declare a file the repo's
+# (defaults/docs/repo-owned-files.md), so report_dead_pins() below tells it
+# apart from a typo by asking whether the path it names is present in the
+# repo AND absent from the source.
+
+# pin_installed_path <pin line>
+#   The repo-relative path a `.loom/resync-ignore` entry names on disk: the
+#   inverse of the two spellings is_ignored() accepts (#6515). A repo-relative
+#   entry names its path as written; a report label resolves through its
+#   surface's install location, the same map resync_pin.rs keeps. Prints
+#   nothing for an entry no call site compares against (a bare top-level name
+#   such as package.json is checked whenever its file exists, so an unmatched
+#   pin there means the file is absent).
+pin_installed_path() {
+    local line="${1#./}"
+    case "$line" in
+        hooks/*|scripts/*|roles/*|docs/*|runtimes/*|bin/*) printf '.loom/%s' "$line" ;;
+        commands/loom/*|agents/*)                          printf '.claude/%s' "$line" ;;
+        agents-skills/*)                                   printf '.agents/skills/%s' "${line#agents-skills/}" ;;
+        .loom/*|.claude/*|.github/*|.agents/*)             printf '%s' "$line" ;;
+    esac
+    return 0
+}
+
+# installed_path_is_shipped <repo-relative installed path>
+#   True when the Loom source ships a file at that installed path: the copy
+#   walk's own inventory for a walked surface (#17592), the shipped skill set
+#   for .agents/skills/, and the defaults/ counterpart for a single-file
+#   surface (two install under a different name than they ship under). An
+#   unloaded skill inventory (no source skills/, or a linked destination)
+#   counts as shipped, so an unchecked pin keeps its warning.
+installed_path_is_shipped() {
+    local p="$1"
+    if loom_source_installed_origin "$p"; then
+        loom_source_ships "$p"
+        return
+    fi
+    case "$p" in
+        .agents/skills/?*)  [[ -z "$AGENT_SKILL_SOURCE_MODE" ]] || agent_skill_is_shipped "${p#.agents/skills/}" ;;
+        .loom/README.md)    [[ -e "$DEFAULTS_DIR/.loom-README.md" ]] ;;
+        .loom/pricing.json) [[ -e "$DEFAULTS_DIR/pricing.json" ]] ;;
+        *)                  [[ -e "$DEFAULTS_DIR/$p" ]] ;;
+    esac
+}
+
+# pin_file_present <repo-relative installed path>
+#   True when the path exists in the destination tree. Under --output the
+#   destination is a staging worktree checked out from a commit, so an
+#   untracked repo-owned file is only in the invoking or primary checkout
+#   (the same reference roots migrate_repo_owned_to_project() consults).
+pin_file_present() {
+    local p="$1"
+    [[ -e "$WRITE_ROOT/$p" || -L "$WRITE_ROOT/$p" ]] && return 0
+    [[ "$WRITE_ROOT" != "$REPO_ROOT" ]] || return 1
+    [[ -e "$REPO_ROOT/$p" || -L "$REPO_ROOT/$p" ]] && return 0
+    [[ -n "$WORKTREE_TOP" && "$WORKTREE_TOP" != "$REPO_ROOT" && "$WORKTREE_TOP" != "$WRITE_ROOT" ]] || return 1
+    [[ -e "$WORKTREE_TOP/$p" || -L "$WORKTREE_TOP/$p" ]]
+}
+
 # #6515: warn loudly, once per run, for every `.loom/resync-ignore` entry
 # that matched nothing this run — either a typo or a pin for a file upstream
 # has since retired. Either way the pin is doing nothing, and previously that
 # was silent forever: the pin *looks* installed and does nothing. Must run
 # AFTER the full walk (every is_ignored call site has already populated
 # SEEN_RELS/PIN_HIT by then).
+#
+# #17777: a pin naming a present file the source does not ship is skipped
+# first, with a note in its own terms — it was never walked, so it cannot
+# have been matched, and warning would invite deleting a pin that is doing
+# its documented job.
 report_dead_pins() {
     [[ -f "$IGNORE_FILE" ]] || return 0
-    local line base rel closest=""
+    local line base rel closest="" installed
     while IFS= read -r line || [[ -n "$line" ]]; do
         line="${line%%#*}"
         line="${line#"${line%%[![:space:]]*}"}"
         line="${line%"${line##*[![:space:]]}"}"
         [[ -z "$line" ]] && continue
         _pin_was_hit "$line" && continue
+
+        installed="$(pin_installed_path "$line")"
+        if [[ -n "$installed" ]] && ! installed_path_is_shipped "$installed" && pin_file_present "$installed"; then
+            note "${BLUE}[resync] pin protects a repo-owned file: '${line}' (present here, not shipped by the Loom source, so never walked)${NC}"
+            continue
+        fi
 
         # "did you mean" hint: the walked "$rel" (if any) sharing this pin's
         # basename — cheap and good enough to catch the common cases (a
@@ -1948,6 +2026,20 @@ dst_last_touch_is_install_baseline() {
     return 0
 }
 
+# vendored_guard_has_uncommitted_edit <dst> <src>
+#   True (0) when $dst is the vendored generic guard, tracked, with a staged or
+#   unstaged edit. The local-divergence check in sync_one reads commits and
+#   counts added lines, so it cannot see such an edit, or one that only deletes.
+#   A linked Repo Skills guard used to keep resync away from this file, so
+#   refreshing it there (#17668) must not cost the edit. An empty file is damage
+#   to repair, and bytes Loom shipped are an uncommitted resync: neither counts.
+vendored_guard_has_uncommitted_edit() {
+    local dst="$1" src="$2"
+    [[ "${dst##*/}" == guard-destructive-generic.sh && -s "$dst" ]] || return 1
+    [[ -n "$(consumer_checkout_git "$WRITE_ROOT" diff --name-only HEAD -- "$dst" 2>/dev/null)" ]] || return 1
+    ! dst_matches_installed_version "$src" "$dst"
+}
+
 # dst_diverged_from_resync_lineage <dst> [src]
 #   True (0 / success) when this installed copy has diverged from pure upstream
 #   lineage and needs protecting. False (1) when it has not.
@@ -2237,7 +2329,17 @@ sync_one() {
     if [[ "$verb_past" == "updated" ]]; then
         local removed=0
         removed="$(removed_line_count "$src" "$dst")"
-        if [[ "${removed:-0}" -gt 0 ]] && dst_diverged_from_resync_lineage "$dst" "$src"; then
+        if vendored_guard_has_uncommitted_edit "$dst" "$src"; then
+            if [[ "$FORCE" -eq 1 ]]; then
+                warn "$rel: overwriting an uncommitted edit (--force)."
+            else
+                warn "$rel: the installed copy has an uncommitted edit, which this sync would overwrite."
+                warn "  Review it: git diff HEAD -- '$dst'. Commit or discard it, or re-run with --force to overwrite it."
+                record_blocked "$rel"
+                printf '%b\n' "  ${RED}${BOLD}blocked${NC}   $rel ${RED}(uncommitted edit would be lost — rerun with --force to override)${NC}"
+                return 0
+            fi
+        elif [[ "${removed:-0}" -gt 0 ]] && dst_diverged_from_resync_lineage "$dst" "$src"; then
             if [[ "$FORCE" -eq 1 ]]; then
                 warn "$rel: forcing past local-divergence protection — this overwrite removes $removed line(s) present only in the installed copy (--force)."
             else
@@ -2742,6 +2844,12 @@ remove_retired_files() {
 # `git rm .loom/hooks/guard-destructive-generic.sh`, after which this branch stops
 # firing entirely.
 
+# #17668: only a COPIED canonical guard counts. Behind a linked
+# `.claude/skills/repo` the guard is whatever this machine's channel holds, so the
+# vendored one is synced like any other hook: installed, refreshed, never removed.
+# With --output the staged commit can add that link while the primary checkout
+# still holds a copy, so a link in either tree counts.
+
 # Read the two hooks as data, including during --dry-run. Only load code
 # shipped alongside the running resync, just like its other script libraries.
 _incoming_dispatcher="$DEFAULTS_DIR/hooks/guard-destructive.sh"
@@ -2754,7 +2862,8 @@ if [[ -f "$_canonical_guard" && -r "$_canonical_guard" ]] \
         # shellcheck source=lib/guard-probes.sh
         source "$(dirname "${BASH_SOURCE[0]}")/lib/guard-probes.sh" &&
             _guard_dispatcher_matches_probes "$_incoming_dispatcher" &&
-            _canonical_guard_compatible "$_canonical_guard"
+            _canonical_guard_replaces_vendored "$REPO_ROOT" &&
+            ! _canonical_guard_linked "$WRITE_ROOT"
     ); then
     CANONICAL_GUARD_PRESENT=1
 fi
@@ -4885,6 +4994,8 @@ if [[ -x "$GUARD_CHECK_SCRIPT" ]]; then
     case "$guard_rc" in
         0)
             note "  ${GREEN}unchanged${NC} guard-hook install (every hook wired in .claude/settings.json is runnable)"
+            # Runnable, but the checker still had a problem to report (#17668).
+            [[ -z "$guard_output" ]] || printf '%b\n' "$guard_output" >&2
             ;;
         *)
             warn "BROKEN GUARD INSTALL: a hook wired in .claude/settings.json is missing or not executable. PreToolUse tool calls are DENIED in this workspace until it is repaired (#7761)."

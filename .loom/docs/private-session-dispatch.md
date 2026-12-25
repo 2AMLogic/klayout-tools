@@ -34,6 +34,7 @@ recovery. Nonprivate escape flags and `LOOM_CODEX_NO_EXEC` previews are unchange
 - [Private context and control boundary](#private-context-and-control-boundary)
 - [Mutable-role admission (issue #8787)](#mutable-role-admission-issue-8787)
 - [Durable state and recovery](#durable-state-and-recovery)
+- [Standing authorizations in a seat (#17695)](#standing-authorizations-in-a-seat-17695)
 - [Rebinding a registration after a repository transfer](#rebinding-a-registration-after-a-repository-transfer)
 - [Credential-free integration evidence](#credential-free-integration-evidence)
 <!-- toc:end -->
@@ -59,7 +60,10 @@ never written into exports.
 
 Private v1 refuses the SSH/host/Docker `run-job` executor. Run supported builds
 directly inside the clone. No host repository, Docker socket or daemon-control
-socket is mounted. Host executor and control-routing environment variables are
+socket is mounted. A protected merge needs that daemon socket to register its
+revert watch, so its Champion step is placed on a host checkout instead
+([`host_checkout_required`](daemon-reference.md#main-branch-ci-watch-for-protected-merges-16710));
+ordinary merges still run here. Host executor and control-routing environment variables are
 not forwarded. Host worktree reapers skip issues with private ownership records;
 a same-named host worktree is never evidence of private job ownership.
 
@@ -98,6 +102,20 @@ containment could satisfy is admitted in two steps, inside one decision:
    subsequently passes over releases that selection (and its lease) before the
    walk continues, and a contained admission that reaches the launch site
    **without** its selection is refused rather than re-prepared.
+
+A draw tries each eligible seat at most once and takes the first that prepares.
+It stops early only when **three** seats have failed to read the repository (a
+failed clone or fetch, or a relay refusal of either), since the rest read the
+same repository; the refusal then says `stopped: 3 seats could not read the
+repository, others untried` instead of a pool size. Busy seats and failures of a
+seat's own (dirty clone, no space, stale lease, unproven containment) never stop
+it (#17684). Each failed preparation is one INFO line in the daemon log, with
+the whole reason, and so is a successful one that took 10 s or longer:
+
+```
+Codex seat agent-4: preparing https://github.com/owner/repo failed after 22.6s: private workspace preparation refused: workspace Git fetch failed (exit status: 128); work is retained for recovery
+Codex seat agent-7: preparing https://github.com/owner/repo took 14.2s
+```
 
 An explicit operator pin still disables fall-through: containment may satisfy
 the pinned runtime's own requirement, but a refusal never reroutes the launch to
@@ -203,6 +221,31 @@ refusal above still applies. Every path the reap removes is reported to the
 host on both success and refusal. The host logs each removed path with its
 account and repository before returning the preparation result.
 
+### A worktree that can no longer be read (#17224)
+
+A linked worktree Git still registers can stop being readable: its directory
+is deleted, or it loses the `.git` link that makes it this clone's worktree.
+Git keeps the registration, and with it the branch the checkout was on, so
+that branch cannot be checked out or deleted elsewhere until the registration
+is gone. Every Git read inside such a checkout fails with exit 128 — or, for
+a directory inside the clone, quietly answers for the enclosing checkout.
+
+`accounts session recover <account>` neither aborts on such a checkout nor
+takes the enclosing checkout's state for its own. The listing names it as a
+broken worktree with its path, the cause and the branch it is registered on;
+nothing is read inside it, so it is neither dirty nor clean. The commits its
+registration records are still reported like any other, on their branch or as
+stranded detached work, and recover never prunes the registration or removes
+the directory. `--publish`, and a `--discard` of branches the broken checkout
+is not on, are unaffected. A discard of the branch it is on refuses and names
+the checkout, because Git refuses to delete a branch a registered worktree is
+on; so does `--discard --worktree` on its path. Repair it by hand
+(`accounts session attach <account>`, then `git worktree repair <path>`), or
+remove the registration of one whose directory is gone (`git worktree remove
+--force <path>`). Any other Git failure that stops the listing names the
+checkout it stopped at. Directories under `work/` that are not Git
+repositories — role scratch — are not worktrees and never affect the listing.
+
 ### An unwritable seat temp directory (`seat_temp_unwritable`)
 
 Preparation refuses with a message starting `seat_temp_unwritable:` when the
@@ -300,6 +343,26 @@ Two paths reclaim inside a seat volume, with different rules (#14483 vs
   submodule metadata also keeps the checkout. The pass preserves a
   checkout when its Git index marks a path
   `assume-unchanged` or `skip-worktree`, since status can omit tracked edits.
+  Status also lists nothing under an ignored directory, and never a `.git`
+  entry, so a repository initialized under an ignored `target/` leaves its
+  parent clean while `git worktree remove` deletes it with its commits and
+  edits (#17651). Once the merge and grace checks have passed, the pass
+  therefore searches the checkout itself. An entry named `.git` anywhere
+  below the checkout's own — a repository's directory, the gitfile of a
+  checkout whose Git directory is elsewhere, or a link — keeps the checkout
+  as `contains a nested Git repository (<path>)`. For a bare repository,
+  the search recognizes a symbolic or detached `HEAD` beside an `objects`
+  or `refs` directory. These entries may be symlinks. The search never
+  traverses their targets. A repository with both storage directories also
+  counts if its `HEAD` is damaged or missing. A build manifest named
+  `HEAD` beside a directory of object files can still be reclaimed.
+  A `HEAD` beside `commondir` counts too, even with no local `objects` or
+  `refs`. A committed bare fixture is not exempt, so a repository that
+  commits one never has its worktrees reclaimed.
+  If the search cannot read a directory or inspect a
+  candidate's `HEAD`, it keeps the checkout as `nested Git repository check
+  incomplete (<path>: <error>)`. The report shows up to 64 characters of
+  the path relative to the checkout.
   Before removing worktrees, the pass inventories their registrations across
   the seat. A missing, unreadable, or foreign-account identity for an existing
   clone stops that inspection, including Git metadata in directories with
@@ -338,8 +401,9 @@ Two paths reclaim inside a seat volume, with different rules (#14483 vs
   otherwise the clone is preserved and the report names why (`linked worktree
   in use`, `uncommitted changes in clone`, `unpushed commits on branch …`,
   `unpushed commits on detached HEAD`, `stash in clone`, `worktree-local refs
-  present`, `unpublished refs in clone`, `clone used recently, grace period not
-  passed`). Eviction removes only the working tree, records
+  present`, `unpublished refs in clone`, `contains a nested Git repository
+  …`, `nested Git repository check incomplete …`, `clone used recently,
+  grace period not passed`). Eviction removes only the working tree, records
   `.git/info/loom-tree-evicted`, and keeps
   `.git` (and any `#14680`
   mirror alternate) intact; each eviction is exported as a typed
@@ -348,6 +412,16 @@ Two paths reclaim inside a seat volume, with different rules (#14483 vs
   re-materializes the working tree from `.git` before running
   `clean_worktrees`, while `accounts session recover` and `accounts session
   rebind` treat an evicted clone as clean.
+  Both clone windows also keep a clone that holds a Git repository of its
+  own (#17657), by the search the worktree reap runs above: status lists
+  nothing under an ignored directory, and evicting the working tree — or
+  removing the clone whole, below — would delete a repository under one with
+  its commits and edits, whether it was there all along or appeared in an
+  already evicted clone since. An entry named `.git` anywhere below the
+  clone's own, or a bare repository, keeps the clone as `contains a nested
+  Git repository (<path>)`; a directory the search cannot read keeps it as
+  `nested Git repository check incomplete (<path>: <error>)`. The path is
+  relative to the clone.
 - **Whole idle clone removal** (#16145). An additional clone whose tree an
   earlier pass evicted (`.git/info/loom-tree-evicted` still present) and whose
   last preparation is older still — at least
@@ -356,9 +430,11 @@ Two paths reclaim inside a seat volume, with different rules (#14483 vs
   passed to `private-workspace seat-reclaim` as `--clone-remove-after-secs`,
   default `2592000`) — is removed **whole**: `work/<slug>` with its `.git`,
   and its `work/.identity/<slug>.json` record with it. The same cleanliness
-  gates as the tree eviction apply. Before deleting `.git`, the pass also
-  verifies that HEAD and every local branch and origin-tracking tip are
-  reachable from currently advertised origin refs. A stale tracking ref
+  gates as the tree eviction apply, the nested-repository search included
+  (#17657): a repository that appeared under an ignored directory of the
+  clone after its eviction keeps the clone whole. Before deleting `.git`, the
+  pass also verifies that HEAD and every local branch and origin-tracking tip
+  are reachable from currently advertised origin refs. A stale tracking ref
   cannot vouch for a deleted or force-pushed branch. It reads the clone's
   own `.git` root-level refs and reflogs by the rule the worktree reap uses
   (#17513): a draft named only by `.git/ORIG_HEAD`, a custom root ref or a
@@ -401,8 +477,13 @@ Two paths reclaim inside a seat volume, with different rules (#14483 vs
   `preserved.private_workspace` wording for what it now handles. It is
   scheduled from the eager-reclaim pass below the free-space floor and, since
   #15968, from the scheduled reaper's tick above it as well — at most one
-  walk per host per `scratchReclaim.minIntervalSecs` from both paths
-  together, under the same `scratchReclaim.enabled` gate. The walk's
+  walk in flight per host from both paths together, under the same
+  `scratchReclaim.enabled` gate. A walk is disk-heavy (Git's status over
+  every linked checkout of every seat volume, 351–1,178 s on a 14-seat crew
+  host), so since #17497 the eager pass waits for
+  `scratchReclaim.minIntervalSecs` (30 min) where the reaper's routine tick
+  waits for `scratchReclaim.seatWalkIntervalSecs` (6 h); a walk either path
+  started resets both. The walk's
   completion line names each skipped seat's class
   (`agent-1=1.4s:skip(image)`, never a bare `:skip`): `busy`, `stopped` and
   `not-idle` are the pass working as designed and stay at `debug`; any other
@@ -552,6 +633,47 @@ name shape), so a pre-existing resident is never drained. On the volume the
 worker touches nothing but its own scratch directory (above): volume-side
 scratch stays with the age-gated seat pass, and the shapes never match the
 long-lived caches, which live on the cache volume.
+
+## Standing authorizations in a seat (#17695)
+
+A seat mounts neither the machine defaults file nor the host checkout with
+`.loom-local/fleet-repo.json`, so its own config tiers cannot say which
+`champion.standingAuthorizations` are in force: they answer with the set the
+repository commits, which the fleet tier may have replaced. The host resolves
+the set for the workspace the job was dispatched from and passes that one value
+on the job's exec, as `LOOM_DISPATCHED_STANDING_AUTHORIZATIONS` (compact JSON;
+`[]` when the key is unset). Argv carries the bare name. Nothing else of the
+host's config crosses, and a value supplied by the caller is dropped.
+
+In a seat, `loom-daemon config get champion.standingAuthorizations` answers from
+that value alone, so its value and `--digest` equal the host's:
+
+| `tier` | Meaning |
+|---|---|
+| `dispatcher` | The host's set. Holds only inside the clone the job was dispatched for. |
+| `unresolved` | The host did not pass a usable set. `value` is null, `reason` says why, and `--digest` prints nothing and fails. |
+
+An unresolved set is neither empty nor the committed one. No class waives a
+criterion in that run, the output says why, and a hold carries
+`<!-- champion:standing-auth state=unresolved -->` in place of an `auth=`
+digest. The daemon reads that marker as a digest that matches nothing, so the
+hold is re-read on the re-evaluation ladder, and at once when the policy
+changes, until a run that knows the set records its digest.
+
+The host daemon, the seat image and the installed prompts can differ in age:
+
+| Host | Image | What happens |
+|---|---|---|
+| new | new | The seat uses the host's set. Prompts older than #17695 do too. |
+| new | old | The image would answer from the clone, so Champion is not started on the seat (`seat image too old for Champion`) and the draw moves on. Other roles still run there. A stock seat is rolled to the daemon's release once idle; a configured override image has to be rebuilt, and a seat recorded as following the pin — or marked once with `loom-daemon accounts session follow-pin` — is then rolled onto it once idle (#17632); any other override seat is stopped and started by hand. |
+| old | new | Nothing is passed, so the set is unresolved. Older prompts read the null value as no classes and record no digest and no marker; such a hold is re-read on a push, a newer trusted comment or review, or `loom:auto-merge-ok`. |
+| old | old | A current prompt treats the image's answer as unresolved. An older prompt still reads the committed set: update the host. |
+
+A host that cannot read or parse one of its own config tiers passes nothing and
+says so at the start of the session's log. A hand-run `session-exec host` into a
+seat, outside a job, is passed nothing either.
+
+Other config keys read inside a seat still come from the clone's own tiers.
 
 ## Rebinding a registration after a repository transfer
 

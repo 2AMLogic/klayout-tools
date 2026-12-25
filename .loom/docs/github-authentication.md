@@ -636,18 +636,20 @@ on:
 - **Agent `gh` calls**: the front sends a read to the gateway only when it
   can classify it *and* name its owner for certain.
   - The reads it classifies: `issue|pr view|list`, `pr checks|diff`,
-    `repo view`, `run|workflow view|list`, `label list`, and `gh api <path>`
-    that is not `graphql`, has no method, field or input flag, and uses only
-    flags that shape is known to take.
+    `repo view`, `run|workflow view|list`, `label list`, `gh search
+    issues|prs` confined to exactly one `--repo owner/repo`, and
+    `gh api <path>` that is not `graphql`, has no method, field or input
+    flag, and uses only flags that shape is known to take.
   - A call whose `--json`/`--jq`/`--template` names a `viewer*` value is
     answered for the caller, so it stays on the caller, as do `issue|pr
     status`.
-  - The owner comes from the last `-R` (attached `-Rowner/repo` too), a
-    `repos/<o>/<r>` path, a positional `github.com` URL, `GH_REPO`, or a lone
-    `origin` remote. A flag's value is never read as a URL, and when two
+  - The owner comes from the last `-R` (attached `-Rowner/repo` and
+    `github.com/owner/repo` too), a `repos/<o>/<r>` path, a positional
+    `github.com` URL, `GH_REPO`, or a lone `origin` remote. A flag's value is never read as a URL, and when two
     sources disagree the call stays direct.
   - Everything else stays on the session's credential: every mutation,
-    `gh api -X …`, GraphQL, search, `gh release`, `gh auth git-credential`,
+    `gh api -X …`, GraphQL, any other search (it could come back short on a
+    credential that sees less), `gh release`, `gh auth git-credential`,
     `--watch`, `run view --log`, and any call on a TTY.
   - If the gateway attempt fails with a `5xx` or a transport error, the
     front tries an available reader or sheds. Separate one-shot fronts do
@@ -914,9 +916,10 @@ stopped it, and why it was hard to diagnose:
   write, from one bucket for the fleet's writer, at the fleet store's
   `fleetDispatch.writeBudgetPerHour` (default 1800, any rate up to 10000, or
   `off` to stop pacing while the hold stands; a malformed value falls to the
-  default and never switches pacing off). The default is sized above the
-  fleet's measured ordinary demand, not under GitHub's 500 an hour, which the
-  measured hours contradict for this App. In fleet mode a claim spends one on
+  default and never switches pacing off). The default allows headroom over
+  the 21:00Z replay workload, an estimate from spawn counts, command counts
+  and assumed merges. It exceeds GitHub's published 500 an hour for one
+  actor. The App's own limit is unknown. In fleet mode a claim spends one on
   its lease comment and is refused `write_queued` with `retry_after_s` when
   none is free; a direct write asks on `/v1/write-permit`
   (`loom-daemon fleet-dispatch write-permit acquire`). Which writes ask, and
@@ -931,12 +934,15 @@ credential is better than a complete one that throttles the host.
 
 GitHub limits how fast one identity may create content (comments, issues,
 pull requests, reviews), separately from the hourly quota. Until #17593 every
-such write from every host went direct to GitHub as the one dispatch App; on
-2026-12-21 that App made about 600 in an hour, GitHub refused more, and
-dispatch stopped for about 30 minutes (#17573). The operator ruled on
-2026-12-21 (recorded on #17593) that the writes which need no trusted author
-go through the `github-write` Worker, which writes as its own Apps and paces
-per App.
+such write from every host went direct to GitHub as the one dispatch App.
+On 2026-12-21 from 16:20 to 17:20 UTC, telemetry counted 598 invocations of
+four commands (`issue comment`, `issue create`, `pr create` and `pr comment`).
+How many succeeded is unknown. The first reported content-creation refusals
+came around 17:22 UTC, and dispatch stopped for about 30 minutes (#17573).
+
+The operator ruled on 2026-12-21 (recorded on #17593) that the writes which
+need no trusted author go through the `github-write` Worker, which writes
+as its own Apps and paces per App.
 
 **Off by default.** `forge.writeWorker.enabled: true` turns the route on
 (`LOOM_FORGE_WRITE_WORKER=1` / `0` overrides it either way for one process

@@ -20,6 +20,12 @@
 #      defaults/ fixture (#17425) for the same reason: its subjects are not
 #      shipped. It must SKIP when none of them is present, and still fail
 #      on a partially present defaults/ tree.
+#   4. test-strict-mode-entry-points.sh aborted ("FATAL: .../scripts/
+#      dev-daemon.sh not readable") because four of its nine entry points are
+#      Loom's repo-root launchers, which are not shipped (#17775). It must
+#      check the installed entry points and SKIP the launcher checks, without
+#      touching a consumer's own scripts/ files of those names, while a
+#      missing launcher in the source-tree shape stays fatal.
 #
 # Strategy: copy the shipped scripts tree into a scratch `.loom/scripts/` of
 # a fresh git repo (the installed layout) and run the subjects from there.
@@ -207,6 +213,67 @@ for fixture in agents/loom-judge.md agents/loom-doctor.md \
   check 1 "$rc" "$fixture alone triggers the missing-fixture check"
   contains "$(plain "$out")" "FAIL: missing $INSTALL/defaults/.claude/commands/loom/judge.md" "$fixture alone reports the missing Judge prompt"
   rm -f "$path"
+done
+
+echo "test-strict-mode-entry-points.sh in the installed layout"
+
+# T11: wired upstream, but four of its nine entry points are Loom's repo-root
+# launchers (scripts/dev-daemon.sh, daemon-headless.sh, start-daemon.sh,
+# stop-daemon.sh), which are not shipped. It used to abort on the first of
+# them (rc=2) in every installing repo, before the checks on the installed
+# scripts had run past the tenth. With no repo-root launchers the installed
+# checks must all run to a zero-failure summary and exit 0 with a SKIP notice.
+victim="$INSTALL/.loom/scripts/tests/test-strict-mode-entry-points.sh"
+rc=0; out="$(bash "$victim" 2>&1)" || rc=$?
+check 0 "$rc" "runs green with no repo-root launchers"
+contains "$out" "SKIP: the repo-root launcher checks are source-tree-only" "prints a SKIP line for the launcher checks"
+contains "$(plain "$out")" "PASS: worktree.sh --check, HOME unset: the missing implementation is named" "the checks on the installed scripts still run to the last one"
+contains "$out" " 0 failed" "ends with a zero-failure summary"
+lacks "$(plain "$out")" "FATAL:" "no longer aborts on scripts/dev-daemon.sh"
+lacks "$(plain "$out")" "FAIL:" "reports no failure"
+
+# T12: the skip keys on the layout, not on the launchers being absent. An
+# installing repo's own scripts/ files of those names are not Loom's: with
+# none of the strict-mode settings they would fail every check, and they must
+# be neither checked nor executed.
+launchers="dev-daemon.sh daemon-headless.sh start-daemon.sh stop-daemon.sh"
+for name in $launchers; do
+  printf '#!/bin/sh\necho ran > "%s/%s.ran"\nexit 3\n' "$INSTALL" "$name" > "$INSTALL/scripts/$name"
+  chmod +x "$INSTALL/scripts/$name"
+done
+rc=0; out="$(bash "$victim" 2>&1)" || rc=$?
+check 0 "$rc" "ignores an installing repo's own repo-root launchers"
+contains "$out" "SKIP: the repo-root launcher checks are source-tree-only" "still skips beside foreign launchers"
+lacks "$(plain "$out")" "FAIL:" "does not check a foreign launcher"
+ran=0
+for name in $launchers; do
+  if [[ -e "$INSTALL/$name.ran" ]]; then ran=1; fi
+  rm -f "$INSTALL/scripts/$name"
+done
+check 0 "$ran" "executes none of the foreign launchers"
+
+# T13: the other way round. In the source-tree shape (the suite under
+# defaults/scripts/tests/, beside the repo's own scripts/) the layout test
+# says nothing is missing, so each of the four is still required: one absent
+# is a broken checkout and must stay fatal rather than fold into the skip.
+# Stubs satisfy the suite's static checks; the launcher behaviour sections
+# need the real scripts and run in the suite's own wired invocation.
+SRC="$WORK/source"
+mkdir -p "$SRC/scripts" "$SRC/defaults"
+cp -R "$SCRIPTS_SRC" "$SRC/defaults/scripts"
+strict="$SRC/defaults/scripts/tests/test-strict-mode-entry-points.sh"
+for name in $launchers; do
+  printf '#!/usr/bin/env bash\nset -euo pipefail\n' > "$SRC/scripts/$name"
+done
+rc=0; out="$(bash "$strict" 2>&1)" || rc=$?
+lacks "$out" "SKIP:" "does not skip in the source-tree shape"
+contains "$(plain "$out")" "PASS: stop-daemon.sh enables errexit, nounset and pipefail" "checks the repo-root launchers in the source-tree shape"
+for name in $launchers; do
+  mv "$SRC/scripts/$name" "$SRC/scripts/$name.bak"
+  rc=0; out="$(bash "$strict" 2>&1)" || rc=$?
+  check 2 "$rc" "a missing scripts/$name is still fatal in the source-tree shape"
+  contains "$out" "FATAL: $SRC/scripts/$name not readable" "names the missing scripts/$name"
+  mv "$SRC/scripts/$name.bak" "$SRC/scripts/$name"
 done
 
 echo ""
