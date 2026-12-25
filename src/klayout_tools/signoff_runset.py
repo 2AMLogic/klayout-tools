@@ -68,6 +68,10 @@ REASON_RUNSET_UNRECOGNISED_DEVICE = "runset_unrecognised_device"
 #: Issue #6903: the cited `klayout-runset` LVS report failed with the
 #: pinned IHP runset's mirrored-``inductor2`` terminal-order limitation.
 REASON_RUNSET_INDUCTOR_TERMINAL_ORDER = "runset_inductor_terminal_order"
+#: Issue #10608: the cited report compared a copy of the layout with sub-cell
+#: text erased (``layout.label_scope``). The operator ruling on #6914 keeps a
+#: modified comparison diagnostic, so it never reaches ``met``.
+REASON_RUNSET_LABEL_SCOPED = "runset_label_scoped"
 
 #: ``citation.runset_rehash_status`` when the live re-hash was attempted and
 #: no digest could be read (issue #6452).
@@ -173,6 +177,24 @@ def mirrored_inductor_limitation(envelope: dict[str, Any]) -> dict[str, Any] | N
             and details.get("limitation") == LIMIT_MIRRORED_INDUCTOR2_TERMINAL_ORDER
         ):
             return entry
+    return None
+
+
+def label_scoped(envelope: dict[str, Any]) -> bool:
+    """Whether this ``klayout-runset`` report echoes an applied
+    ``layout.label_scope`` (issue #10608). Any recorded value counts: a value
+    klt never writes is no evidence that the stream was compared as drawn."""
+    return is_runset_report(envelope) and envelope.get("label_scope") is not None
+
+
+def named_runset_limit(envelope: dict[str, Any]) -> str | None:
+    """The reason that says more about a refused runset report than
+    ``check_failed`` does, or ``None``. A label-scoped report comes first: no
+    fix to its findings would make it evidence."""
+    if label_scoped(envelope):
+        return REASON_RUNSET_LABEL_SCOPED
+    if mirrored_inductor_limitation(envelope) is not None:
+        return REASON_RUNSET_INDUCTOR_TERMINAL_ORDER
     return None
 
 
@@ -299,7 +321,8 @@ def unrecognised_device_gaps(envelope: dict[str, Any]) -> list[str]:
 def check_runset(envelope: dict[str, Any]) -> tuple[str | None, bool]:
     """Return ``(refusal, rehash_unverifiable)`` for a passing LVS report.
 
-    The flag is true only when the recorded hash is pinned and no live
+    A label-scoped report is refused before its runset is looked at (issue
+    #10608). The flag is true only when the recorded hash is pinned and no live
     digest is available. Curated-deck reports need neither check. A
     ``$PDK_ROOT/`` ``deck_file`` token (issue #8493) is placed on this host
     first, like ``klt lvs --check`` does. :func:`reproducible_rendering`
@@ -307,6 +330,8 @@ def check_runset(envelope: dict[str, Any]) -> tuple[str | None, bool]:
     """
     if not is_runset_report(envelope):
         return None, False
+    if label_scoped(envelope):
+        return REASON_RUNSET_LABEL_SCOPED, False
     recorded = runset_block(envelope).get("content_hash")
     if not isinstance(recorded, str) or recorded not in PINNED_RUNSETS:
         return REASON_RUNSET_NOT_PINNED, False
@@ -395,6 +420,9 @@ def runset_refusal_detail(envelope: dict[str, Any]) -> dict[str, Any]:
 
     A refusal reports what the grader found, and a
     :data:`REASON_RUNSET_HASH_MISMATCH` beside ``"not_recorded"`` would
-    contradict itself.
+    contradict itself. A label-scoped report also names its scope.
     """
-    return _provenance(envelope)
+    detail = _provenance(envelope)
+    if label_scoped(envelope):
+        detail["label_scope"] = envelope["label_scope"]
+    return detail
