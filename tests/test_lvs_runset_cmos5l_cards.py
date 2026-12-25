@@ -87,7 +87,14 @@ def _control(runset: Path, tmp_path: Path, group: str, name: str) -> tuple[str, 
     return str(gds), cdl
 
 
-def _lvs(runset: Path, tmp_path: Path, gds: str, spice: str, **reference) -> dict:
+def _lvs(
+    runset: Path,
+    tmp_path: Path,
+    gds: str,
+    spice: str,
+    deck_vars: dict | None = None,
+    **reference,
+) -> dict:
     ref = tmp_path / f"ref_{abs(hash(spice))}.sp"
     ref.write_text(spice)
     return run_lvs(
@@ -95,6 +102,7 @@ def _lvs(runset: Path, tmp_path: Path, gds: str, spice: str, **reference) -> dic
             {
                 "engine": "klayout-runset",
                 "deck_file": str(runset),
+                "deck_vars": deck_vars or {},
                 "layout": {"file": gds, "top": "TOP"},
                 "reference": {"netlist": str(ref), "top": "top", **reference},
             }
@@ -133,6 +141,29 @@ def test_cmos5l_mos_calls_keep_the_runset_class(runset, tmp_path, model, count):
         assert report["device_census"]["reference"] == {model: count}
         assert report["device_census"]["layout"] == {model: count}
         _agrees_with_native(report, native)
+
+
+_RF_MOS = [("rfnmos", 15), ("rfnmoshv", 4), ("rfpmos", 20), ("rfpmoshv", 4)]
+
+
+@pytest.mark.parametrize(("cls", "count"), _RF_MOS, ids=[c for c, _ in _RF_MOS])
+def test_cmos5l_rf_mos_cards_are_counted_under_the_runset_class(
+    runset, tmp_path, cls, count
+):
+    """Issue #11169. This install has no RF MOS unit control; the ``sg13g2``
+    layouts and netlists extract on it, and their netlists write both
+    spellings (``rfnmos`` and ``sg13_lv_nmos rfmode=1``)."""
+    sg13g2 = _pinned_runset("ihp-sg13g2")
+    gds, cdl = _control(sg13g2, tmp_path, "rfmos_devices", cls)
+    assert "rfmode=1" in cdl
+    # The control's port labels are not under test.
+    ports = {"ignore_top_ports_mismatch": "true"}
+    report = _lvs(runset, tmp_path, gds, cdl, deck_vars=ports)
+    census = report["device_census"]
+    assert report["status"] == "match"
+    assert census["layout"] == census["reference"] == {cls: count}
+    assert census["reference_source"] == {cls.upper(): count}
+    assert unrecognised_device_gaps(report) == []
 
 
 def test_cmos5l_rppd_calls_pair_with_the_layout(runset, tmp_path):

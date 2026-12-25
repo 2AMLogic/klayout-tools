@@ -295,7 +295,7 @@ def reference_spice_reader(deck_file: str | None) -> Any:
     import klayout.db as kdb
 
     if deck_file and is_sg13g2_runset(deck_file):
-        return tolerant_spice_reader()
+        return tolerant_spice_reader(deck_file)
     return kdb.NetlistSpiceReader()
 
 
@@ -371,7 +371,7 @@ def _create_generic_device(
         device.connect_terminal(terminal.name, net)
 
 
-def tolerant_spice_reader() -> Any:
+def tolerant_spice_reader(deck_file: str | None = None) -> Any:
     """A ``NetlistSpiceReader`` that keeps the valueless ``R``/``C``/``L``
     cards ``sg13g2.lvs``'s own reader keeps (issue #7855).
 
@@ -379,10 +379,15 @@ def tolerant_spice_reader() -> Any:
     Valued poly resistors take their substrate from the CDL SUB parameter.
     Other valueless cards use the deck's stand-in value. RF inductor and
     varactor cards that KLayout still refuses use a generic device class, as
-    do the native three-terminal ESD clamp ``D`` cards (issue #9814)."""
+    do the native three-terminal ESD clamp ``D`` cards (issue #9814). For
+    ``sg13cmos5l.lvs``, MOS cards take the deck's RF class names (#11169)."""
     import klayout.db as kdb
 
-    from .lvs_runset_sg13g2_cards import stand_in_card, with_esd_clamps
+    from .lvs_runset_sg13g2_cards import (
+        stand_in_card,
+        with_esd_clamps,
+        with_rf_mos_classes,
+    )
 
     registry: dict[str, kdb.DeviceClass] = {}
 
@@ -439,7 +444,7 @@ def tolerant_spice_reader() -> Any:
             return True
 
     clamps = with_esd_clamps(_Delegate, _create_generic_device, registry)
-    return kdb.NetlistSpiceReader(clamps())
+    return kdb.NetlistSpiceReader(with_rf_mos_classes(clamps, deck_file)())
 
 
 def _converted_call_names(declared: dict[str, Any], deck_file: str) -> set[str]:
