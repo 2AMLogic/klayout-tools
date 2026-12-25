@@ -6,8 +6,8 @@ report violations as structured data.
 ```
 klt drc <file> --deck sky130|gf180mcu|sg13g2|sg13cmos5l [--top <cell>] [--rules '<id|glob>,...'] [--expect-deck-hash <hash>] [--pdk <variant> [--pdk-root <path>]] [--negative-control <layout> [--negative-control-categories <A,B>]] [--format text|json]
 klt drc --deck sky130|gf180mcu|sg13g2|sg13cmos5l --list-rules [--format text|json]
-klt drc <file> --engine both --deck <name> [--deck-file <path> | --pdk <variant> [--pdk-root <path>]] [--repeat <N>] [--keep-deck-artifacts <DIR>] [--format text|json]
-klt drc <file> --engine klayout [--deck-file <path> | --pdk <variant> [--pdk-root <path>]] [--timeout-s <seconds>] [--allow-deck-errors] [--allow-missing-host-tools] [--min-klayout-version <X.Y.Z>] [--klayout-binary <path>] [--repeat <N>] [--keep-deck-artifacts <DIR>] [--negative-control <layout> [--negative-control-categories <A,B>]] [--expect-rule-categories <N> | --expect-rule-categories-file <path>] [--expect-deck-hash <hash>] [--format text|json]
+klt drc <file> --engine both --deck <name> [--deck-file <path> | --pdk <variant> [--pdk-root <path>]] [--repeat <N>] [--keep-deck-artifacts <DIR>] [--omit-deck-output] [--format text|json]
+klt drc <file> --engine klayout [--deck-file <path> | --pdk <variant> [--pdk-root <path>]] [--timeout-s <seconds>] [--allow-deck-errors] [--allow-missing-host-tools] [--min-klayout-version <X.Y.Z>] [--klayout-binary <path>] [--repeat <N>] [--keep-deck-artifacts <DIR>] [--omit-deck-output] [--negative-control <layout> [--negative-control-categories <A,B>]] [--expect-rule-categories <N> | --expect-rule-categories-file <path>] [--expect-deck-hash <hash>] [--format text|json]
 klt drc <file> --deck <name> --waivers <waivers.json> [--format text|json]
 klt drc <file> --deck <name> -o <report.json[.gz]> [--format text|json]
 klt drc <request.json>|-|'{...}' [--format text|json]
@@ -259,6 +259,7 @@ A `--engine klayout` run, with the native deck's own script globals:
 | `allow_missing_host_tools` | boolean | `--allow-missing-host-tools` |
 | `min_klayout_version` | string | `--min-klayout-version` (dotted decimal, e.g. `"0.30.12"`) |
 | `keep_deck_artifacts` | string | `--keep-deck-artifacts DIR` (`klayout` or `both`). A relative directory resolves against the request document’s directory. |
+| `omit_deck_output` | boolean | `--omit-deck-output` (`klayout` or `both`). See "Engine" → `"klayout"`. |
 | `klayout_binary` | string | `--klayout-binary` (a path, resolved relative to the request document's directory) |
 | `repeat` | integer | Number of native deck runs for `klayout` or `both` (1–50). An invalid count is an application error (exit `1`) before either engine runs, as with `--repeat`. |
 | `negative_control` | string | `--negative-control` (a path, resolved relative to the request document's directory) |
@@ -274,8 +275,8 @@ A `--engine klayout` run, with the native deck's own script globals:
 | `tile` | string | `--tile` (issue #4226; `"<cols>x<rows>"`, odd counts, e.g. `"3x1"`). Curated engine only — see "Abutment context". |
 | `portable_paths` | boolean | `--portable-paths` |
 
-`portable_paths` (issue #8986) is the one field that shapes the report rather
-than the run: `true` rewrites the returned report's host paths to a committable
+`portable_paths` (issue #8986) and `omit_deck_output` (issue #11117) shape the
+report rather than the run. For `portable_paths`, `true` rewrites the returned report's host paths to a committable
 form and adds `portable_paths: true`; absent or `false` leaves the report
 unchanged. Any value that is not a boolean is an application error (exit `1`).
 See "Engine" → `"klayout"` → "Pinning the KLayout application". Under
@@ -729,6 +730,9 @@ klt drc layout/top.gds --deck sky130 --pdk sky130A --format json \
   `job_ceiling`, `stderr_tail`). The exit code is recomputed from the
   report: `0` / `3` / `4` mean what they mean locally. `-o` writes the
   collected report on this host.
+- **`--omit-deck-output` is applied on this host too.** The field is not
+  forwarded to the runner; `deck_output` is dropped from the collected report
+  here.
 - **`--portable-paths` is applied on this host, not by the runner** (issue
   #9007). The field never reaches the runner's `request.json`: the extracted
   tree there has no repository, so a rewrite on the runner could only
@@ -1733,6 +1737,21 @@ real open_pdks install never pays for the extra probe.
   contract). `--rerun` excludes the field from its diff, since a deck may
   legitimately echo timings or per-run paths; treat the log as evidence a
   human or downstream consumer cites, not a status upgrade.
+- **Leaving the log out of the report (issue #11117).** KLayout deck logs
+  carry `Elapsed:` and `Memory:` values, so two runs of the same layout,
+  deck and options write reports that differ in `deck_output` alone. Pass
+  `--omit-deck-output` (request field `omit_deck_output`) to leave the field
+  out, for example when committing a report as evidence and comparing a
+  regeneration byte for byte:
+  `klt drc chip.gds --engine klayout --pdk sky130A --omit-deck-output -o drc.json`.
+  It applies to `--engine klayout` and to `reports.native` under
+  `--engine both`; `--engine curated` and `--check` refuse it. Verdict, exit
+  code and the fields read from the log (`engine_deck_errors`,
+  `provenance.deck.options_effective`) are unchanged, and `--check --rerun`
+  still reports `match`. It removes this one field only, so two places can
+  still carry run-to-run log differences: `--keep-deck-artifacts` records
+  hashes of the raw logs in `deck_artifacts`, and a `--engine both` run whose
+  native deck failed quotes KLayout's output in `comparison.error.message`.
 - **Effective gf180mcu settings.** The runset echoes its worker and thread
   counts, run mode, MIM option, metal level and top metal at startup.
   The native report records these in `provenance.deck.options_effective`,
@@ -2900,7 +2919,7 @@ flagged.
 ### `"both"` — cross-check the two engines (issue #3973)
 
 ```
-klt drc <file> --engine both --deck <name> [--deck-file <path> | --pdk <variant> [--pdk-root <path>]] [--repeat <N>] [--keep-deck-artifacts <DIR>] [--format text|json]
+klt drc <file> --engine both --deck <name> [--deck-file <path> | --pdk <variant> [--pdk-root <path>]] [--repeat <N>] [--keep-deck-artifacts <DIR>] [--omit-deck-output] [--format text|json]
 ```
 
 Runs the curated deck (`--deck`) and the PDK-native deck on the **same

@@ -102,6 +102,17 @@ def add_klayout_app_args(drc_parser: argparse.ArgumentParser) -> None:
         ),
     )
     drc_parser.add_argument(
+        "--omit-deck-output",
+        action="store_true",
+        help=(
+            "leave `deck_output` (the deck's captured log, which can carry "
+            "timing and memory values) out of the native report, so runs "
+            "that differ only there write identical reports (--engine "
+            "klayout or both). Not with --check. Request field: "
+            "`omit_deck_output`. See docs/cli/drc.md, 'Engine' -> 'klayout'."
+        ),
+    )
+    drc_parser.add_argument(
         "--min-klayout-version",
         dest="min_klayout_version",
         metavar="VERSION",

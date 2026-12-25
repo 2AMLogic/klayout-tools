@@ -9,7 +9,8 @@ request-document validation is shared rather than copied. The core is
 :mod:`klayout_tools.drc_batch`. ``portable_paths`` is one of those
 caller-side fields (issue #9007): the collected report is rewritten here,
 where the layout's repository exists, by the same ``_drc_portable.apply`` the
-local path uses.
+local path uses. ``omit_deck_output`` (issue #11117) is another, applied by
+``drc_cmd._emit_report``.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ from typing import Any
 from .. import drc_batch
 from .._paths import looks_like_request_document
 from ..drc import REQUEST_SCHEMA, DrcError, load_request_arg
-from . import _drc_portable
+from . import _drc_deck_output, _drc_portable
 from .output import emit_error
 
 #: Batch-only flags and their parser defaults; set under ``--backend local``
@@ -74,6 +75,7 @@ def maybe_run(args: argparse.Namespace) -> int | None:
             args = drc_cmd._apply_request(
                 argparse.Namespace(**{**vars(args), "file": json.dumps(request)})
             )
+        _drc_deck_output.check_engine(args)  # before anything is submitted
         report = drc_batch.run_drc_batch(
             to_request(args, drc_cmd._REQUEST_FIELD_DESTS),
             os.getcwd(),
