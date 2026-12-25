@@ -3008,8 +3008,9 @@ edit to a covered file changes neither the envelope nor the manifest's
 `--check` reads the format off the committed envelope
 (`attestation.record_format`), so CI needs no new flag and a classic
 envelope is checked exactly as before. `--records` requires `--output`, is
-refused with `--check`, `--update-tool-pin`, `--record-run` and item 2, and
-must name a different file than the inventory and the envelope.
+refused with `--check`, `--update-tool-pin`, `--record-run`, `--bound-by`,
+`--diff-reports`, `--repin` and item 2, and must name a different file than
+the inventory and the envelope.
 `--skip-local-only` and a `takes_candidate` command work as for a classic
 envelope; the candidate such a command is handed is the envelope that gets
 committed.

@@ -155,6 +155,15 @@ def test_records_flag_refusals(tmp_path, capsys):
             ["signoff", "--record-run", "--records", "r.ndjson", "--", "true"],
             "record-run",
         ),
+        (["signoff", "--bound-by", "a.sch", "--records", "r.ndjson"], "--records"),
+        (
+            ["signoff", "--diff-reports", "a.json", "b.json", "--records", "r.ndjson"],
+            "--records",
+        ),
+        (
+            ["signoff", "--repin", "--manifest", "m.json", "--records", "r.ndjson"],
+            "--records",
+        ),
     ]
     for argv, needle in cases:
         argv = [*argv[:1], "--format", "json", *argv[1:]]
