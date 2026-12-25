@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .equiv_errors import EquivError
+from .equiv_fsm_encoding import _equiv_make_options
 from .equiv_fsm_reset import run_reset_check
 from .equiv_pdk import _PdkLiberty
 from .equiv_report import _build_report
@@ -24,7 +25,6 @@ from .equiv_stage import (
 )
 from .equiv_transition import TransitionOutcome, run_transition_check
 from .equiv_yosys import (
-    _equiv_make_options,
     _run_yosys_subprocess,
     _side_prep_lines,
 )

@@ -41,7 +41,7 @@ from ._report_verify import (
     strip_keys,
 )
 from ._verilog_params import validate_defines, validate_parameters
-from .equiv_aux import _equiv_aux_check, _equiv_aux_provenance, _equiv_request_aux
+from .equiv_aux import _equiv_aux_check, _equiv_aux_provenance
 from .equiv_errors import EquivError
 from .equiv_pdk import _pdk_provenance_kwargs, _PdkLiberty, _resolve_request_sides
 from .equiv_stage import stage_record_path
@@ -230,9 +230,7 @@ def _build_report(
         "content_hash": _equiv_input_hash(gold, gate),
         "role": INPUT_ROLE_SOURCE,
     }
-    provenance["input"].update(
-        _equiv_aux_provenance(gold, gate, (fsm_encoding,) if fsm_encoding else ())
-    )
+    provenance["input"].update(_equiv_aux_provenance(gold, gate, (fsm_encoding,)))
 
     report: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
@@ -421,8 +419,7 @@ def check_equiv_report_with(
 
     A side's liberty, fallback and blackbox files are compared on
     ``provenance.input.aux_content_hash`` too (issue #9665), one more entry
-    after those four (:func:`klayout_tools.equiv_aux._equiv_aux_check`),
-    as is the request's ``fsm_encoding`` map (issue #10176).
+    after those four (:func:`klayout_tools.equiv_aux._equiv_aux_check`).
 
     Because the hash is content-derived and path-independent, this is the
     verification step for a **retrieved remote-run envelope** (issue
@@ -452,10 +449,8 @@ def check_equiv_report_with(
     for field in _SIDE_VALUE_FIELDS:
         for label, side in (("gold", gold), ("gate", gate)):
             checks.append(_side_value_check(committed, label, field, side[field]))
-    aux_checks, skipped = _equiv_aux_check(
-        committed, gold, gate, _equiv_request_aux(request_doc, request_dir)
-    )
-    checks.extend(aux_checks)
+    aux, skipped = _equiv_aux_check(committed, gold, gate, (request_doc, request_dir))
+    checks.extend(aux)
     return build_check_result(report_path=report_path, checks=checks, skipped=skipped)
 
 

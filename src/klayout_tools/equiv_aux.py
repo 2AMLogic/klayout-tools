@@ -45,7 +45,7 @@ def _equiv_request_aux(
 
 
 def _equiv_aux_files(
-    gold: dict[str, Any], gate: dict[str, Any], extra: Sequence[str] = ()
+    gold: dict[str, Any], gate: dict[str, Any], extra: Sequence[str | None] = ()
 ) -> list[str]:
     """The paths :data:`_AUX_FILE_KEYS` name on the two sides, gold's first,
     then ``extra`` -- every input file other than ``sources``; empty if the
@@ -60,7 +60,7 @@ def _equiv_aux_files(
 
 
 def _equiv_aux_hash(
-    gold: dict[str, Any], gate: dict[str, Any], extra: Sequence[str] = ()
+    gold: dict[str, Any], gate: dict[str, Any], extra: Sequence[str | None] = ()
 ) -> str | None:
     """The report's ``provenance.input.aux_content_hash``, or ``None`` when the
     request has no aux input file: one file is its own content hash, several
@@ -72,7 +72,7 @@ def _equiv_aux_hash(
 
 
 def _equiv_aux_provenance(
-    gold: dict[str, Any], gate: dict[str, Any], extra: Sequence[str] = ()
+    gold: dict[str, Any], gate: dict[str, Any], extra: Sequence[str | None] = ()
 ) -> dict[str, str | None]:
     """What :func:`klayout_tools.equiv_report._build_report` adds to
     ``provenance.input``: the digest when the request has an aux file (``null``
@@ -86,7 +86,7 @@ def _equiv_aux_check(
     committed: dict[str, Any],
     gold: dict[str, Any],
     gate: dict[str, Any],
-    extra: Sequence[str] = (),
+    request: tuple[dict[str, Any], str] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, str]] | None]:
     """The cheap-mode ``(checks, skipped)`` contribution of the aux digest.
 
@@ -94,7 +94,9 @@ def _equiv_aux_check(
     ``actual: null``); one that predates it, against a request that declares an
     aux file, gets a ``skipped`` entry -- partial verification, not drift; a
     request with no aux file and a report without the field contributes
-    nothing."""
+    nothing. ``request`` is ``(request document, request directory)``, for the
+    request-level files of :func:`_equiv_request_aux`."""
+    extra = _equiv_request_aux(*request) if request else ()
     committed_input = get_path(committed, ("provenance", "input"))
     if isinstance(committed_input, Mapping) and _AUX_HASH_KEY in committed_input:
         actual = _equiv_aux_hash(gold, gate, extra)

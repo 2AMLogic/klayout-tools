@@ -147,6 +147,25 @@ def script_safe_encoding(path: str, staging_dir: str | None) -> str:
     return staged
 
 
+def _equiv_make_options(
+    blacklist_path: str | None = None,
+    encfile: str | None = None,
+    staging_dir: str | None = None,
+) -> str:
+    """The ``equiv_make`` options the ``"yosys-sequential"`` engine's script
+    writers share: ``-blacklist`` (stage 1's cut-point refinement, issue
+    #1353) and ``-encfile`` (the FSM encoding map, issue #10176). Empty for
+    the request that has neither, so that script is unchanged. A map whose
+    path Yosys would split is staged under ``staging_dir`` first."""
+
+    options = ""
+    if blacklist_path:
+        options += f" -blacklist {blacklist_path}"
+    if encfile:
+        options += f" -encfile {script_safe_encoding(encfile, staging_dir)}"
+    return options
+
+
 def resolve_fsm_encoding(
     request_doc: dict[str, Any], request_dir: str, engine: str
 ) -> str | None:

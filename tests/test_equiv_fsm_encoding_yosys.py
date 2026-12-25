@@ -211,6 +211,7 @@ def test_reset_check_alone_catches_a_mismatched_reset_code(tmp_path, gate):
             stage1_log_path=str(tmp_path / "s1.log"),
             netlist_path=str(tmp_path / "n.v"),
             resume=None,
+            pdk_liberty=None,
             fsm_encoding=str(tmp_path / "map.enc"),
             output_dir=str(tmp_path / ".klt" / "equiv"),
         )

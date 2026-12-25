@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any
 
 from ._yosys_error_messages import yosys_error_message
 from .equiv_errors import EquivError
+from .equiv_fsm_encoding import _equiv_make_options
 from .equiv_replay import replay_evidence_is_untrustworthy
 from .equiv_seq_trace import (
     _build_sequential_counterexample,
@@ -34,7 +35,6 @@ from .equiv_seq_trace import (
 )
 from .equiv_yosys import (
     _classify_sat_result,
-    _equiv_make_options,
     _side_prep_lines,
     _write_yosys_log,
 )

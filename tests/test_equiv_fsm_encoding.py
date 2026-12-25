@@ -309,6 +309,7 @@ def _context(tmp_path: Path, **extra) -> equiv_seq_stage1._SequentialReportConte
         stage1_log_path=str(tmp_path / "s1.log"),
         netlist_path=str(tmp_path / "n.v"),
         resume=None,
+        pdk_liberty=None,
         **extra,
     )
 

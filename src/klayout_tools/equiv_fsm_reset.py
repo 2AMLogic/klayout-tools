@@ -44,10 +44,9 @@ from typing import TYPE_CHECKING, Any
 from ._yosys_error_messages import yosys_error_message
 from .equiv_errors import EquivError
 from .equiv_fsm_design import MAP_MODULE, MODULE, ProofPlan, plan_proof
-from .equiv_fsm_encoding import load_fsm_encoding
+from .equiv_fsm_encoding import _equiv_make_options, load_fsm_encoding
 from .equiv_yosys import (
     _classify_sat_result,
-    _equiv_make_options,
     _side_prep_lines,
     _write_yosys_log,
 )

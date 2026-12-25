@@ -39,15 +39,7 @@ Invariants that live only in code, and must be preserved:
   ``"equivalent"``. That depends on ``equiv_sequential._parse_module_ports``
   seeing every port, including Verilog escaped identifiers (``\\q.x ;``);
   ``equiv_sequential._PORT_DECL_RE`` matches both spellings.
-- A state register that synthesis re-encoded is paired through
-  ``request.fsm_encoding`` only (issue #10176). A map-based proof models
-  undef values (a gate state that is not one of the mapped codes decodes to
-  ``x`` and equals nothing). Before it reports ``"equivalent"`` it also
-  proves the re-encoding never contradicts the register the gate's logic
-  would otherwise read, and that the pair has a corresponding start (an
-  asynchronous reset, or initial values that agree) with that state defined.
-  A map's contents are fingerprinted and hashed into the report, so an
-  edited map invalidates a cached proof.
+- ``request.fsm_encoding`` (issue #10176): see ``equiv_fsm_reset``.
 - Stage 2 uses ``-set-init-zero`` to avoid false positives from an
   unconstrained initial register state, and a bounded search that finds
   nothing is ``"inconclusive"``, never ``"equivalent"``.
