@@ -167,8 +167,11 @@ def test_run_sta_omitted_and_empty_leave_tcl_and_response_unchanged(
     empty = run_sta(empty_path)
 
     assert scripts_plain[0] == scripts_empty[0]
-    assert "request_sha256" not in plain["provenance"]
-    assert "request_sha256" not in empty["provenance"]
+    # Issue #11143: every report carries the request digest, and `null` and
+    # `[]` are two different request documents; all else is identical.
+    assert plain["provenance"].pop("request_sha256") != empty["provenance"].pop(
+        "request_sha256"
+    )
     assert "multicycle_paths" not in empty
     assert "multicycle_engine_sessions" not in plain
     assert "multicycle_engine_sessions" not in empty

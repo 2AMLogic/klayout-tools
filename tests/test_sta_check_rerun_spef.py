@@ -44,6 +44,11 @@ def _moved(out: dict) -> list[str]:
     return [c["field"] for c in out["checks"] if not c["match"]]
 
 
+def _entry(out: dict, field: str) -> dict:
+    (entry,) = [c for c in out["checks"] if c["field"] == field]
+    return entry
+
+
 @pytest.mark.parametrize("shared", [False, True], ids=["one_corner", "shared"])
 def test_check_scalar_spef_is_one_entry_and_names_only_itself(
     tmp_path, monkeypatch, capsys, shared
@@ -66,14 +71,17 @@ def test_check_scalar_spef_is_one_entry_and_names_only_itself(
     code, out = _verify(capsys, request, report)
     assert code == 0 and out["status"] == "match"
     # One entry however many Liberty corners share the SPEF, after every
-    # pre-existing entry.
+    # pre-existing entry but the request digest (#11143), which is last.
     assert [c["field"] for c in out["checks"]] == [
         "provenance.input.content_hash",
         *deck,
         "spef_content_hash",
+        "provenance.request_sha256",
     ]
     assert (
-        out["checks"][-1]["expected"] == out["checks"][-1]["actual"] == _sha256_of(spef)
+        _entry(out, "spef_content_hash")["expected"]
+        == _entry(out, "spef_content_hash")["actual"]
+        == _sha256_of(spef)
     )
 
     # Byte-identical rewrite: the digest decides, not the mtime.
@@ -85,7 +93,7 @@ def test_check_scalar_spef_is_one_entry_and_names_only_itself(
     code, out = _verify(capsys, request, report)
     assert code == 3 and out["status"] == "drifted"
     assert _moved(out) == ["spef_content_hash"]
-    assert out["checks"][-1]["actual"] == _sha256_of(spef)
+    assert _entry(out, "spef_content_hash")["actual"] == _sha256_of(spef)
 
 
 def test_check_map_spef_changed_entry_names_only_that_corner(
@@ -174,8 +182,8 @@ def test_check_unrecorded_spef_hash_never_matches(
 
     assert code == 3 and out["status"] == "drifted"
     assert _moved(out) == [field]
-    assert out["checks"][-1]["expected"] is None
-    assert out["checks"][-1]["actual"] is not None
+    assert _entry(out, field)["expected"] is None
+    assert _entry(out, field)["actual"] is not None
 
 
 def test_check_spef_symlink_is_hashed_at_its_target(tmp_path, monkeypatch, capsys):
@@ -189,14 +197,14 @@ def test_check_spef_symlink_is_hashed_at_its_target(tmp_path, monkeypatch, capsy
 
     code, out = _verify(capsys, request, report)
     assert code == 0
-    assert out["checks"][-1]["actual"] == _sha256_of(tmp_path / "a.spef")
+    assert _entry(out, "spef_content_hash")["actual"] == _sha256_of(tmp_path / "a.spef")
 
     link.unlink()
     link.symlink_to("b.spef")
     code, out = _verify(capsys, request, report)
     assert code == 3
     assert _moved(out) == ["spef_content_hash"]
-    assert out["checks"][-1]["actual"] == _sha256_of(tmp_path / "b.spef")
+    assert _entry(out, "spef_content_hash")["actual"] == _sha256_of(tmp_path / "b.spef")
 
 
 @pytest.mark.parametrize("scalar", [True, False], ids=["scalar", "map"])

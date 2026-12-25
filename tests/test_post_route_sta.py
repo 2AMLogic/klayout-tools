@@ -6621,6 +6621,10 @@ def test_run_sdf_false_or_omitted_keeps_script_byte_identical(
     )
     report.pop("engine_log")
     baseline.pop("engine_log")
+    # The request documents differ, so their digests do (#11143).
+    assert report["provenance"].pop("request_sha256") != baseline["provenance"].pop(
+        "request_sha256"
+    )
     assert report == baseline
     assert report["sdf"] is None
     assert not list((tmp_path / ".klt" / "sta").glob("*.sdf"))
