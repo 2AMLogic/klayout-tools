@@ -32,6 +32,15 @@ _UNSUPPORTED_RE = re.compile(
 #: different mapping renumbers.
 _AUTO_COMPONENT_RE = re.compile(r"^_\d+_$")
 
+#: Appended to the incomplete-map reason when the gate holds more registers
+#: than gold (issue #11130): state was added, so naming alone cannot fix it.
+_EXTRA_GATE_REGISTERS_HINT = (
+    "; the gate has more registers than gold -- possible causes include "
+    "synthesis merging an address register into an inferred ROM's read port "
+    "(klt synthesize's request.synthesis.memory_nordff prevents this) and "
+    "FSM re-encoding"
+)
+
 
 def _stable_keys(module: dict[str, Any]) -> dict[int, set[tuple[str, int]]]:
     """``{bit id: {(public stable name, bit index)}}`` for one module. A
@@ -151,10 +160,11 @@ def _map_registers(
         pairs.append((gold[left[0]], gate[right[0]], f"{shared[0][0]}[{shared[0][1]}]"))
     if len(pairs) != len(gold) or len(pairs) != len(gate):
         nameless = sum(1 for register in gold + gate if not register.keys)
+        hint = _EXTRA_GATE_REGISTERS_HINT if len(gate) > len(gold) else ""
         return (
             f"incomplete register map: {len(pairs)} of {len(gold)} gold and "
             f"{len(gate)} gate registers are paired by a shared stable RTL "
-            f"name ({nameless} carry no stable name at all)"
+            f"name ({nameless} carry no stable name at all){hint}"
         )
     pairs.sort(key=lambda pair: pair[2])
     return pairs

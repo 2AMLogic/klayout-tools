@@ -362,6 +362,7 @@ from .synthesize_script import RUN_SCRIPT_SUFFIX as RUN_SCRIPT_SUFFIX
 # the test suite's `synthesize.<name>` references.
 from .synthesize_script import (
     _script_liberty_text,
+    _write_constr,
     _write_script_lines,
     _write_script_text,
 )
@@ -1138,6 +1139,7 @@ def run_synthesize(
         abc_fast=abc_fast,
         abc_script_path=abc.stage_script(output_dir, SynthesizeError),
         abc_timeout_s=abc.timeout_s,
+        memory_nordff=abc.memory_nordff,
         liberty_path=liberty_path,
         cell_library=cell_library,
         delay_target_ps=delay_target_ps,
@@ -1178,6 +1180,7 @@ def run_synthesize(
         abc_timeout_s=engine_options.abc_timeout_s,
         abc_fast=engine_options.abc_fast,
         abc_script_path=engine_options.abc_script_path,
+        memory_nordff=engine_options.memory_nordff,
         script_path=script_path,
         sources=elab_sources,
         hdl_toplevel=hdl_toplevel,
@@ -1309,6 +1312,7 @@ def run_synthesize(
         liberty_path=liberty_path,
         defines=defines,
         macro_inputs=tuple(macro_inputs),
+        memory_nordff=engine_options.memory_nordff,
     )
 
     equivalence = None
@@ -2263,24 +2267,6 @@ def _resolve_abc_constr_request(
     return driving_cell, float(load_ff)
 
 
-def _write_constr(constr_path: str, driving_cell: str, load_ff: float) -> None:
-    """Write the two-line ABC constraint file ``abc -constr`` consumes --
-    ``set_driving_cell <cell>`` / ``set_load <femtofarads>``, the exact
-    shape ``help abc`` documents and ORFS's own
-    ``flow/scripts/synth_preamble.tcl`` generates.
-
-    Kept in ``.klt/synthesize/`` alongside the ``.ys`` script and the mapped
-    netlist, as a debuggable artifact, never deleted.
-    """
-    try:
-        with open(constr_path, "w", encoding="utf-8") as handle:
-            handle.write(f"set_driving_cell {driving_cell}\nset_load {load_ff:g}\n")
-    except OSError as exc:
-        raise SynthesizeError(
-            f"could not write ABC constraint file '{constr_path}': {exc}"
-        ) from exc
-
-
 def _abc_supports_dont_use() -> bool:
     return _abc_supports_option("-dont_use")
 
@@ -2539,6 +2525,7 @@ def _write_script(
     abc_script_path: str | None = None,
     abc_timeout_s: float | None = None,
     stats_capture: AbcStatsCapture | None = None,
+    memory_nordff: bool = False,
 ) -> str | abc_stages.StagedMapping:
     """Generate the ``.ys`` synthesis script (Yosys survey section 1's exact
     pass sequence: ``read_verilog`` -> ``hierarchy`` -> ``synth`` ->
@@ -2726,6 +2713,11 @@ def _write_script(
     directory, searched after the copy's own (verified live on 0.67). They
     are per source (issue #10756): one list shared by two copies lets one
     resolve the other's same-named include. None emits the identical line.
+
+    ``memory_nordff`` (issue #11130, ``request.synthesis.memory_nordff``)
+    adds ``-nordff`` to the ``synth`` line, whichever script carries it, so no
+    flip-flop is merged into a memory or ROM read port. False emits the
+    identical line.
     """
     liberty_text = _script_liberty_text(liberty_path, pdk_root=pdk_root)
     # Issue #7010: with the statistics-dump capture staged, the executed
@@ -2773,6 +2765,7 @@ def _write_script(
         pdk_root=pdk_root,
         run_frontend=run_frontend,
         run_tail=run_tail,
+        memory_nordff=memory_nordff,
     )
 
 
