@@ -266,7 +266,10 @@ def harvest_resume_shards(
         return [], None, None
     document, entries, hosts = loaded
     config = config or sim_batch.resolve_batch_config(
-        request, corner_count=len(corner_points), timeout_s=timeout_s
+        request,
+        corner_count=len(corner_points),
+        timeout_s=timeout_s,
+        check_budget_ceiling=False,
     )
     by_id = {point.corner_id: point for point in corner_points}
     probed: dict[str, str | None] = {}

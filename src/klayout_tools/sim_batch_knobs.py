@@ -109,27 +109,32 @@ def _resolve_image_profile(
     return value
 
 
-def _refuse_request_above_profile_ceiling(
-    requested_s: float, fleet: dict[str, str], fleet_key: str, image_profile: str | None
+def _refuse_budget_above_profile_ceiling(
+    source: str,
+    label: str,
+    budget_s: float,
+    fleet: dict[str, str],
+    fleet_key: str,
+    image_profile: str | None,
 ) -> None:
-    """Refuse a ``request.batch.max_job_seconds`` above the selected ``klt
-    sim`` image profile's configured ceiling (issue #10328), before any S3
-    write.
+    """Refuse a caller's budget above the selected ``klt sim`` image
+    profile's configured ceiling, before any S3 write: a
+    ``request.batch.max_job_seconds`` (issue #10328) or the
+    ``$KLT_BATCH_MAX_JOB_SECONDS`` fallback (issue #10357) -- ``source`` is
+    ``"request"`` or ``"env"`` and ``label`` names it in the error.
 
-    The request field is only the client's pre-submit budget: the fleet's
-    harness kills the job at the profile's ``MaxJobSeconds``, which 2am's
-    ``launch`` writes from ``fleet_key``, so a request value above it never
-    raises the kill and only hides that the job cannot finish. The error
-    names the request value, the profile and its configured limit, and
-    carries :data:`BATCH_IMAGE_PROFILE_CODE` so a fleet-backed dry run
-    re-raises it as the submit path's own refusal.
+    Either is only the client's pre-submit budget: the fleet's harness kills
+    the job at the profile's ``MaxJobSeconds``, which 2am's ``launch`` writes
+    from ``fleet_key``, so a budget above it never raises the kill and only
+    hides that the job cannot finish. The error names the source and its
+    value, the profile and its configured limit, and carries
+    :data:`BATCH_IMAGE_PROFILE_CODE` so a fleet-backed dry run re-raises it
+    as the submit path's own refusal.
 
     Nothing is compared, and nothing is guessed, unless the fleet config
     states the limit: a verb whose job names no profile or a profile outside
     :data:`SIM_IMAGE_PROFILES` (other batch verbs keep their behaviour), an
-    absent key, or one that is not a positive number all pass. The
-    ``$KLT_BATCH_MAX_JOB_SECONDS`` fallback is not this field and is never
-    compared.
+    absent key, or one that is not a positive number all pass.
     """
     if image_profile not in SIM_IMAGE_PROFILES:
         return
@@ -140,22 +145,27 @@ def _refuse_request_above_profile_ceiling(
         ceiling_s = float(raw.strip())
     except ValueError:
         return
-    if not is_finite_number(ceiling_s) or ceiling_s <= 0 or requested_s <= ceiling_s:
+    if not is_finite_number(ceiling_s) or ceiling_s <= 0 or budget_s <= ceiling_s:
         return
-    requested_text = str(requested_s).removesuffix(".0")
+    budget_text = str(budget_s).removesuffix(".0")
     ceiling_text = str(ceiling_s).removesuffix(".0")
+    noun = "field" if source == "request" else "variable"
     raise SimError(
-        f"request.batch.max_job_seconds {requested_text}s is above the "
+        f"{label} {budget_text}s is above the "
         f"{image_profile!r} image profile's whole-job ceiling of {ceiling_text}s "
         f"({fleet_key} in {FLEET_CONFIG_FILENAME} beside the provision script): "
-        "the fleet kills the job at that ceiling whatever this field says, so "
+        f"the fleet kills the job at that ceiling whatever this {noun} says, so "
         f"it cannot raise it -- use at most {ceiling_text}s",
         code=BATCH_IMAGE_PROFILE_CODE,
     )
 
 
 def _resolve_max_job_seconds(
-    batch_spec: dict[str, Any], fleet: dict[str, str], image_profile: str | None = None
+    batch_spec: dict[str, Any],
+    fleet: dict[str, str],
+    image_profile: str | None = None,
+    *,
+    check_ceiling: bool = True,
 ) -> tuple[float, str]:
     """The fleet's whole-job ceiling and its provenance (issue #2833).
 
@@ -168,9 +178,12 @@ def _resolve_max_job_seconds(
     naming its source, raised before any S3 write, never a silent fall
     through to a less specific source. An opt-in profile requires its fleet key.
 
-    A request value above the selected profile's configured ceiling is
-    refused by :func:`_refuse_request_above_profile_ceiling` (issue #10328);
-    an equal or lower one is the pre-submit budget as before.
+    A request or environment value above the selected profile's configured
+    ceiling is refused by :func:`_refuse_budget_above_profile_ceiling`
+    (issues #10328, #10357); an equal or lower one is the pre-submit budget
+    as before, and a request value wins before the environment is read.
+    ``check_ceiling=False`` skips that one refusal, for a caller that only
+    reads or cancels jobs already submitted.
 
     Moved from :mod:`klayout_tools.sim_batch` (issue #6437) so its size
     ratchet stays green; re-imported there under the same name. Unchanged
@@ -213,9 +226,9 @@ def _resolve_max_job_seconds(
                 if source == "fleet_config" and image_profile == "simlong"
                 else None,
             )
-        if source == "request":
-            _refuse_request_above_profile_ceiling(
-                float(value), fleet, fleet_key, image_profile
+        if check_ceiling and source != "fleet_config":
+            _refuse_budget_above_profile_ceiling(
+                source, label, float(value), fleet, fleet_key, image_profile
             )
         return float(value), source
     return DEFAULT_BATCH_MAX_JOB_SECONDS, "default"

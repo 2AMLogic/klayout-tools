@@ -439,7 +439,11 @@ def read_job_status(
     # Resolved at call time so a patched default transport is honoured.
     run = runner if runner is not None else sim_batch._run_subprocess
     config = resolve_batch_config(
-        request, corner_count=0, timeout_s=0.0, check_runner=False
+        request,
+        corner_count=0,
+        timeout_s=0.0,
+        check_runner=False,
+        check_budget_ceiling=False,
     )
     try:
         status, job_head = _read_status_and_head(config, job_id, run)
