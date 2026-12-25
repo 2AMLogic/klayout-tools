@@ -9,8 +9,9 @@ diff: ``output_tail`` (a failing command's captured output, issue #4698),
 ``duration_s`` (every launched command's observed wall time, issue #5817),
 ``reused`` (which ledger entry served a command that was not launched,
 issue #8481), ``launched_again`` (why ``--retry-failed`` repeated a command
-an earlier run had passed, issue #11132) and ``hint`` (this module). None is ever written to an ``-o``
-file, appears in a ``--check`` diff, or is produced by an attestation builder.
+an earlier run had passed, issue #11132) and ``hint`` (this module). None is
+ever written to an ``-o`` file, appears in a ``--check`` diff, or is produced
+by an attestation builder.
 """
 
 from __future__ import annotations

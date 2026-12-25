@@ -173,9 +173,7 @@ def test_a_first_attempt_with_the_flag_mints_the_same_bytes(
 
 
 @pytest.mark.parametrize("error", ["timeout", "launch_failed"])
-def test_a_command_that_never_finished_runs_again(
-    tmp_path, capsys, monkeypatch, error
-):
+def test_a_command_that_never_finished_runs_again(tmp_path, capsys, monkeypatch, error):
     repo = _repo(tmp_path)
     tool, ready = tmp_path / "tool", tmp_path / "ready"
     script = (
@@ -390,9 +388,7 @@ def test_text_output_marks_carried_and_repeated_checks(tmp_path, capsys, monkeyp
         ([], False, f"requires ${LEDGER_ENV}"),
     ],
 )
-def test_the_flag_is_refused(
-    tmp_path, capsys, monkeypatch, extra, ledger_set, message
-):
+def test_the_flag_is_refused(tmp_path, capsys, monkeypatch, extra, ledger_set, message):
     repo = _repo(tmp_path)
     inventory = _two(tmp_path, repo)
     if ledger_set:

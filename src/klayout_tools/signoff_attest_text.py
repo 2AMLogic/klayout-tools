@@ -80,8 +80,10 @@ def _what_command(c: dict) -> str:
 def _ledger_suffix(c: Mapping[str, Any]) -> str:
     """How the ledger bears on a command check's line, else empty."""
     carried, again = c.get("carried"), c.get("launched_again")
-    if carried:  # issue #11132: resumed from an earlier run
-        return f" [carried, recorded {carried['recorded_at']}]"
+    # Issue #11132: resumed from an earlier run. A `local_only` check copies the
+    # committed envelope's own value here, so its shape is not assumed.
+    if isinstance(carried, Mapping):
+        return f" [carried, recorded {carried.get('recorded_at')}]"
     if again:  # live-only (issue #11132)
         return f" [launched again, earlier pass not carried: {again['reason']}]"
     # Live-only (issue #8481): the check was served from the ledger, not run.
