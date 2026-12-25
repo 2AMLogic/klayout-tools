@@ -186,6 +186,7 @@ primary clock’s ideal slew during analysis.
 | `spef` | string \| object \| omitted | A caller-supplied SPEF (e.g. from `klt extract --parasitics`) to annotate real parasitics via `read_spef`, in place of OpenSTA's own default (unannotated, LEF-capacitance-only) timing. A long extraction need not run on this host: `klt extract --backend batch` with `spef` in its request document returns the SPEF from the fleet (see [`klt extract`'s "Batch backend"](extract.md#batch-backend)). **Only valid in `def` mode** — rejected together with `verilog` (no routed/placement geometry in that mode for a SPEF to annotate onto). Resolved relative to the request file's own directory, or an `artifact:<key>` URI (issue #10185; each value of the object form may be one too, mixed freely with paths) — see [Inputs from the artifact store](#inputs-from-the-artifact-store-artifact-uris-issue-10185). Omitted (the default) times the design with whatever parasitics OpenSTA derives from the loaded LEF/DEF alone. An **object** mapping a non-empty subset of `min`/`nom`/`max` to SPEF paths (same resolution rule) requests the liberty × interconnect matrix — see "Liberty × interconnect matrix" below (issue #3228). An unknown key, an empty object, or a missing/invalid path is a request error naming the offending key; the object form together with `verilog` is a request error. |
 | `sdf` | boolean \| omitted | Additive field (issue #2886). **`def` mode only, and requires `spef`.** `true` writes one post-route IEEE-1497 SDF per analyzed corner (`write_sdf -divider . -include_typ`, immediately after `read_spef`) to `.klt/sta/<def stem>.<corner>.sdf`, reported per corner as the response's `sdf` field. Omitted or `false` (the default) writes nothing and leaves the generated Tcl byte-identical. Any non-boolean value, `true` with `verilog`, and `true` without `spef`, and `true` with the map form of `spef` (one SDF per liberty corner is ambiguous across the interconnect axis) are each a request error (exit 1). See "Post-route SDF per corner" below. |
 | `sdf_time_unit` | `"1ps"` \| `"1ns"` \| `"1us"` \| omitted | Additive field (issue #8332). **Requires `sdf: true`.** Rewrites every written SDF into this time unit, exactly, before it is hashed and reported. Omitted (the default) leaves the SDF in the Liberty `time_unit`, byte for byte as before. Any other value, or the field without `sdf: true`, is a request error (exit 1). See "Explicit SDF time unit" below. |
+| `spef_annotation_full_lists` | boolean \| omitted | Additive field (issue #11187). **Requires `spef`.** `true` adds `spef_annotation.full_lists`: every uncorrelated design net and every gating unannotated driver, where the `*_sample` fields stop at 20. Omitted or `false` (the default) adds nothing and leaves the generated Tcl and the response unchanged. Any non-boolean value, and `true` without `spef`, is a request error (exit 1). See "Complete lists" below. |
 | `geometry_source` | string \| omitted | In `def` mode (issue #1826): `"routed"` (the default, when omitted) declares `def` a fully-implemented, detailed-SPEF-eligible signoff geometry — this command's original and only behaviour. `"placement_estimate"` declares `def` a pre-route DEF from `klt place-and-route`'s `"place"`/`"cts"` stages (its own `unrouted_def_path` output) — nothing about this command's OpenSTA session construction actually changes (it is a plain `read_def` either way), but a placement-/CTS-stage DEF's parasitics come from `estimate_parasitics -placement` (a placement/bounding-box estimate, not routing-derived RC), so the resulting slack numbers are real but less accurate than the same fields on a routed DEF. Purely a caller-supplied label — a bare DEF file carries no stage provenance, so this command cannot infer it — echoed back verbatim as the response's own `geometry_source` field (see "Pre-route DEFs" below). Any other value is a request error in `def` mode. In `verilog` mode (issue #1825): this field is forced to `"netlist_estimate"` regardless of whether the request supplies it — omit it, or set it explicitly to `"netlist_estimate"`; any other explicit value is a request error. |
 | `macros` | array\<object\> \| omitted | Hard-macro declarations (issue #2635) — the same shared shape `klt synthesize`/`klt place-and-route` accept, documented once in `klayout_tools.macros`. See "Hard macros" below. `[]`/omitted (the default) leaves every pre-#2635 request byte-identical. |
 
@@ -1459,7 +1460,7 @@ accepted anything:
   systematic naming-convention mismatch) without a separate DEF/SPEF
   cross-check. Not exhaustive on a design with more than 20 uncorrelated
   nets — a non-empty list here is a symptom to investigate, not a full
-  accounting.
+  accounting. For every name, see "Complete lists" below.
 
 **This pair alone is not proof of annotation, and is a name-match count
 only.** Read `annotation_complete` (the four-check verdict below) instead; it
@@ -1557,6 +1558,44 @@ reader's own. It answers "does the SPEF name the nets this design has", not
 
 All the fields above are additive; none of the existing fields changed meaning
 except that `unannotated_driver_count` now gates net of the floating drivers.
+
+### Complete lists (`full_lists`, opt-in)
+
+The `*_sample` fields stop at 20 entries. A caller that has to account for every
+gap (say, to tell unused input ports from missing parasitics on a real net) sets
+the top-level request field `"spef_annotation_full_lists": true` (issue #11187).
+Each `spef_annotation` block (one per `corners[]` entry) then also carries:
+
+```json
+"full_lists": {
+  "design_nets_missing": { "names": ["clk", "unused[0]"], "complete": true },
+  "unannotated_drivers": {
+    "names": ["clk", "unused[0]"],
+    "complete": true,
+    "floating_excluded": true
+  }
+}
+```
+
+- `design_nets_missing.names` — every design net counted in
+  `design_nets_total` but not in `design_nets_annotated`.
+- `unannotated_drivers.names` — every unannotated driver that is not floating,
+  i.e. the ones that gate.
+- Names are in engine order, so each `*_sample` field is the first 20 of its
+  full list. No bound applies to the full lists.
+- `complete` is `true` only when the listing agrees with the engine's own
+  count (`design_nets_total - design_nets_annotated`, and
+  `unannotated_driver_count`). Check it before reading an empty list as
+  "nothing missing": when it is `false`, `names` is either a partial listing or
+  `null` (nothing could be listed, e.g. an OpenSTA build without
+  `report_parasitic_annotation -report_unannotated`).
+- `floating_excluded` is `false` when the floating split is unknown
+  (`floating_driver_count: null`); `names` may then include floating drivers.
+
+The other samples (`floating_driver_sample`,
+`partially_unannotated_driver_sample`, `unannotated_driver_detail`,
+`reader_warning_sample`) have no complete form, and `annotation_complete` is
+decided exactly as without the field.
 
 ### Verdict
 
