@@ -69,7 +69,8 @@ def resolve_testbench_search_dirs(
         )
         raise _fv.FunctionalVerificationError(
             f"testbench module not found: expected {expected} "
-            f"(request.testbench.module names a Python module resolved via {location})"
+            f"(request.testbench.module names a Python module resolved via {location})",
+            carried=(module,),
         )
     return search_dirs
 
