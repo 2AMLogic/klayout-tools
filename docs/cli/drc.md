@@ -674,7 +674,9 @@ Rules:
   hash, before anything is written or emitted. A **mismatch** is the error
   envelope (exit `1`), naming the deck, both hashes, and
   `klt deck resolve --content-hash <observed>` to identify the revision that
-  moved — a deck change becomes a one-reviewed-change event.
+  moved — a deck change becomes a one-reviewed-change event. A curated
+  `--backend batch` run also checks the pin on the runner before DRC starts
+  (see "Batch backend" → "Deck pin and provenance").
 - An assertion against a run that recorded **no deck hash** never passes
   silently: it is the same error envelope, because an expectation that cannot
   be checked must fail loudly, not vacuously.
