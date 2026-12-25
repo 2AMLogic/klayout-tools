@@ -384,7 +384,7 @@ _ROUTE_SCRIPT = [
     "detailed_route -output_drc x/gcd_route_drc.rpt",
     _REPAIR_LINE,
     "detailed_route -output_drc x/gcd_route_drc.rpt",
-    "check_antennas",
+    "check_antennas -report_file x/gcd_route_antenna.rpt",
 ]
 
 

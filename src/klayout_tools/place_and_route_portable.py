@@ -15,8 +15,11 @@ the flow itself keeps working on the real paths.
 
 The walk is by value (any string that is an absolute path), not by a field
 list, so a path-bearing field added later is covered without touching this
-module. Which repository a value is measured against is
-:func:`portable_response`'s ``output_dir`` argument to say (issue #9510).
+module. The one exception is ``antenna_violations`` (issue #11119): it holds
+only design-object names, and a hierarchical name such as ``g[0]/u/x`` would
+otherwise be rewritten as if it embedded a host path. Which repository a
+value is measured against is :func:`portable_response`'s ``output_dir``
+argument to say (issue #9510).
 """
 
 from __future__ import annotations
@@ -33,6 +36,9 @@ from .env_provenance import (
 )
 from .env_provenance_repo import output_root
 from .pdk_root_token import PDK_ROOT_TOKEN, path_under_root
+
+#: Response keys whose values are design-object names, never host paths.
+_NAME_ONLY_KEYS = frozenset({"antenna_violations"})
 
 #: The ``repo_root`` for one absolute path. A by-value walk cannot tell an
 #: input from an output by its field, so the root is chosen per value.
@@ -99,7 +105,10 @@ def portable_response(
 
     def walk(node: Any) -> Any:
         if isinstance(node, dict):
-            return {key: walk(item) for key, item in node.items()}
+            return {
+                key: item if key in _NAME_ONLY_KEYS else walk(item)
+                for key, item in node.items()
+            }
         if isinstance(node, list):
             return [walk(item) for item in node]
         if isinstance(node, str) and os.path.isabs(node):

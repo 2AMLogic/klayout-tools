@@ -1,0 +1,173 @@
+"""Which nets and pins violate antenna rules after the ``"route"`` stage
+(issue #11119).
+
+The route script's final ``check_antennas`` -- after the repair loop -- writes
+``-report_file``: one block per violating net, then per gate pin, then per
+layer with an antenna rule. Without ``-verbose`` only violating nets are
+written, but every checked ratio of such a net is, so only the lines marked
+``(VIOLATED)`` become entries. Grammar as printed by OpenROAD
+``26Q3-1510-g6cb3f2b704`` (``src/ant/src/AntennaChecker.cc``; fixtures under
+``tests/fixtures/place_and_route/``)::
+
+    Net: n1
+      Pin:   u_t/A (sky130_fd_sc_hd__inv_1)
+        Layer: met1
+          Partial area ratio:  491.07
+          Required ratio:  400.00 (Side area) (VIOLATED)
+
+Parsing is strict: any line outside that grammar makes the whole list
+``None``, because a partial list reads exactly like a complete one. The
+report file itself is retained either way. ``check_antennas`` does not
+evaluate a layer's cumulative-area ratio once its partial-area ratio has
+failed, so the list carries the checks the engine ran, not all that could fail.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from typing import Any
+
+from ._tcl import tcl_literal
+from .place_and_route_base import _ANTENNA_VIOLATIONS_BEGIN, _ANTENNA_VIOLATIONS_END
+
+#: The response keys this module produces, ``"route"`` stage onward.
+RESPONSE_KEYS = (
+    "antenna_violations",
+    "antenna_violation_entry_count",
+    "antenna_report_path",
+)
+
+#: Most entries the response lists inline; the report file holds every one.
+ANTENNA_VIOLATION_LIMIT = 100
+
+_NET_RE = re.compile(r"Net: (?P<net>\S.*?)\s*")
+# Instance names may be hierarchical, so the pin is what follows the last `/`.
+_PIN_RE = re.compile(r"  Pin:\s+(?P<instance>.+)/(?P<pin>[^/]+?) \([^()]+\)\s*")
+_LAYER_RE = re.compile(r"    Layer: (?P<layer>\S+)\s*")
+_RATIO_RE = re.compile(
+    r"      (?:Partial|Cumulative) area ratio:\s*(?P<ratio>\d+(?:\.\d+)?)\s*"
+)
+_LIMIT_RE = re.compile(
+    r"      Required ratio:\s*(?P<limit>\d+(?:\.\d+)?) \((?P<label>[^()]+)\)"
+    r"\s*(?P<violated>\(VIOLATED\))?\s*"
+)
+
+#: The engine's label for a required ratio -> the response's ``check`` name.
+_CHECKS = {
+    "Gate area": "partial_area",
+    "Side area": "partial_side_area",
+    "Cumulative area": "cumulative_area",
+    "Cumulative side area": "cumulative_side_area",
+}
+
+
+def antenna_report_path(output_dir: str, hdl_toplevel: str) -> str:
+    """Where the route script writes the post-repair antenna report."""
+    return os.path.join(output_dir, f"{hdl_toplevel}_route_antenna.rpt")
+
+
+def antenna_check_lines(output_dir: str, hdl_toplevel: str) -> list[str]:
+    """``"route"`` stage only, run right after `repair_antennas`'s own
+    reroute -- reports the post-repair antenna-violation count via
+    `check_antennas`'s own stdout summary line ("Found N net violations."),
+    isolated the same `puts` marker way the setup/hold blocks are.
+    `-report_file` writes the per-pin detail to
+    :func:`antenna_report_path`, cleared first so a rerun cannot read
+    yesterday's."""
+    report = tcl_literal(antenna_report_path(output_dir, hdl_toplevel))
+    return [
+        f"file delete -force {report}",
+        f'puts "{_ANTENNA_VIOLATIONS_BEGIN}"',
+        f"check_antennas -report_file {report}",
+        f'puts "{_ANTENNA_VIOLATIONS_END}"',
+    ]
+
+
+def _excess(entry: dict[str, Any]) -> float:
+    return entry["ratio"] / entry["limit"] if entry["limit"] else float("inf")
+
+
+def parse_antenna_report(text: str) -> list[dict[str, Any]] | None:
+    """Every violated ratio in one ``check_antennas -report_file`` report,
+    worst (largest ``ratio / limit``) first; ``[]`` for an empty report and
+    ``None`` for one that is not entirely in the expected format."""
+    entries: list[dict[str, Any]] = []
+    # The block the cursor is in; each level resets the ones below it.
+    net = layer = ""
+    gate: dict[str, str] = {}
+    ratio: float | None = None
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        if match := _NET_RE.fullmatch(line):
+            net, gate, layer, ratio = match["net"], {}, "", None
+        elif net and (match := _PIN_RE.fullmatch(line)):
+            gate, layer, ratio = match.groupdict(), "", None
+        elif gate and (match := _LAYER_RE.fullmatch(line)):
+            layer, ratio = match["layer"], None
+        elif layer and (match := _RATIO_RE.fullmatch(line)):
+            ratio = float(match["ratio"])
+        elif ratio is not None and (match := _LIMIT_RE.fullmatch(line)):
+            if match["label"] not in _CHECKS:
+                return None
+            if match["violated"]:
+                entries.append(
+                    {
+                        "net": net,
+                        **gate,
+                        "layer": layer,
+                        "check": _CHECKS[match["label"]],
+                        "ratio": ratio,
+                        "limit": float(match["limit"]),
+                    }
+                )
+            ratio = None
+        else:
+            return None
+    entries.sort(
+        key=lambda e: (
+            -_excess(e),
+            e["net"],
+            e["instance"],
+            e["pin"],
+            e["layer"],
+            e["check"],
+        )
+    )
+    return entries
+
+
+def antenna_fields(
+    output_dir: str, hdl_toplevel: str, violating_net_count: int | None
+) -> dict[str, Any]:
+    """The route stage's ``antenna_violations``,
+    ``antenna_violation_entry_count`` and ``antenna_report_path``.
+
+    ``violating_net_count`` is ``antenna_violation_count``, read from the same
+    ``check_antennas`` run. The list is ``None`` -- never ``[]`` or partial --
+    when that count is unknown, the report is unreadable or unparseable, or
+    the nets it names do not number exactly that count.
+    """
+    path = antenna_report_path(output_dir, hdl_toplevel)
+    entries = None
+    try:
+        with open(path, encoding="utf-8") as handle:
+            entries = parse_antenna_report(handle.read())
+    except (OSError, UnicodeDecodeError):
+        pass
+    if entries is not None and len({e["net"] for e in entries}) != violating_net_count:
+        entries = None
+    return {
+        "antenna_violations": (
+            None if entries is None else entries[:ANTENNA_VIOLATION_LIMIT]
+        ),
+        "antenna_violation_entry_count": None if entries is None else len(entries),
+        "antenna_report_path": path if os.path.isfile(path) else None,
+    }
+
+
+def retained_artifacts(output_dir: str, stage: dict[str, Any]) -> list[str]:
+    """Include the report in checkpoint validation before reusing its path."""
+    path = stage.get("antenna_report_path")
+    return [] if path is None else [os.path.relpath(path, output_dir)]

@@ -19,9 +19,8 @@ from ._dont_use import effective_patterns
 from ._openroad_engine import timing_violation_report_lines
 from ._sta_multicycle import multicycle_lines
 from ._tcl import tcl_literal as _tcl_literal
+from .place_and_route_antenna import antenna_check_lines
 from .place_and_route_base import (
-    _ANTENNA_VIOLATIONS_BEGIN,
-    _ANTENNA_VIOLATIONS_END,
     _GLOBAL_PLACEMENT_DENSITY,
     _HOLD_VIOLATIONS_BEGIN,
     _HOLD_VIOLATIONS_END,
@@ -280,20 +279,6 @@ def _design_rule_check_lines(
         f'puts "{capacitance_begin}"',
         "report_check_types -max_capacitance -violators",
         f'puts "{capacitance_end}"',
-    ]
-
-
-def _antenna_check_lines() -> list[str]:
-    """``"route"`` stage only, run right after `repair_antennas`'s own
-    reroute -- reports the post-repair antenna-violation count via
-    `check_antennas`'s own stdout summary line ("Found N net violations."),
-    isolated the same `puts` marker way :func:`_violation_count_lines` isolates
-    the setup/hold blocks."""
-
-    return [
-        f'puts "{_ANTENNA_VIOLATIONS_BEGIN}"',
-        "check_antennas",
-        f'puts "{_ANTENNA_VIOLATIONS_END}"',
     ]
 
 
@@ -936,7 +921,7 @@ def _stage_script_lines(
             lines += [f"repair_antennas {diode_cell}", *reroute_detour_lines()]
             lines += route_pass(output_dir, hdl_toplevel, seed, pass_index)
         lines += finish_detour_lines(max_antenna_repair_iterations)
-        lines += _antenna_check_lines()
+        lines += antenna_check_lines(output_dir, hdl_toplevel)
         # Issue #2994: unrouted-net count, over the routing the antenna
         # check above just reported on.
         lines += routing_completeness_lines()
