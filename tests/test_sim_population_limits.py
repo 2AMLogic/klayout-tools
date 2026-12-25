@@ -364,7 +364,15 @@ def test_run_sim_population_limits_omitted_keeps_response_shape(tmp_path, monkey
         {"quantization_variance": 1.0},
         {"max_k_sigma": 1.0, "quantization_variance": -1.0},
         {"max_k_sigma": 1.0, "quantization_variance": "1"},
-        {"max_k_sigma": 1.0, "min_k_sigma": 0.0},
+        {"max_k_sigma": 1.0, "median_k_sigma": 0.0},
+        {"max_k_sigma": None, "min_k_sigma": None},
+        {"min_k_sigma": -1},
+        {"min_k_sigma": "0"},
+        {"min_k_sigma": False},
+        {"min_k_sigma": float("nan")},
+        {"min_k_sigma": 1.0, "max_k_sigma": 1.0},
+        {"min_k_sigma": 2.0, "max_k_sigma": 1.0},
+        {"min_k_sigma": 0.0, "max_k_sigma": 0.0},
     ],
 )
 def test_run_sim_population_limits_bad_declaration_raises(tmp_path, population_limits):
