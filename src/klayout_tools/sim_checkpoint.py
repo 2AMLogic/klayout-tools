@@ -12,16 +12,27 @@ from collections.abc import Callable, Iterable, Sequence
 from typing import TYPE_CHECKING, Any
 
 from . import sim_analysis_overrides as _sao
-from . import sim_batch_observer, sim_mismatch_scale
+from . import sim_batch_observer
 from ._provenance import sha256_file, sha256_file_required
+from .sim_batch_reuse import recorded_libraries, recorded_payload
+from .sim_checkpoint_keys import (
+    DEFAULT_MC_SEED_MODE as DEFAULT_MC_SEED_MODE,
+)
+from .sim_checkpoint_keys import (
+    DEFAULT_MC_SEED_SCOPE as DEFAULT_MC_SEED_SCOPE,
+)
+from .sim_checkpoint_keys import (
+    _key_in_initial_conditions,
+    _key_in_mc_mismatch_scale,
+    _key_in_mc_seed_options,
+    _key_in_mc_seeds,
+)
 from .sim_corner_point import CornerPoint
 from .sim_transient_noise import key_in_fingerprint
 
 if TYPE_CHECKING:
     from .sim_batch_netlist import BatchNetlist
 
-DEFAULT_MC_SEED_SCOPE = "per_corner"
-DEFAULT_MC_SEED_MODE = "derived"
 DEFAULT_SAVE_MODE = "all"
 
 
@@ -36,95 +47,38 @@ def _checkpoint_path(artifacts_dir: str) -> str:
 
 
 def restore_checkpoint(
-    checkpoint_path: str, fingerprint: str
+    checkpoint_path: str,
+    fingerprint: str,
+    *,
+    engine_identity: dict[str, Any] | None = None,
 ) -> tuple[dict[str, dict[str, Any]], str | None, _Checkpoint]:
-    """Restore matching completed corners and the checkpoint to extend."""
-    pre_completed, loaded_engine_version = _load_checkpoint(
+    """Restore matching completed corners and the checkpoint to extend.
+
+    With ``engine_identity`` (issue #10329) a recorded corner is reused only
+    when all required fields are available and match the checkpoint. The
+    fingerprint covers only the request. If the identity is incomplete or
+    differs, the checkpoint reports the corners set aside through
+    ``discarded_corners`` and ``recorded_engine_identity``.
+    """
+    completed, loaded_engine_version, recorded, libraries = _load_checkpoint(
         checkpoint_path, fingerprint
     )
     checkpoint = _Checkpoint(checkpoint_path, fingerprint)
-    checkpoint.completed = dict(pre_completed)
-    checkpoint.engine_version = loaded_engine_version
-    return pre_completed, loaded_engine_version, checkpoint
-
-
-def _key_in_initial_conditions(
-    payload: dict[str, Any], corner_points: Sequence[CornerPoint]
-) -> None:
-    """Issue #3881: a start state changes the transient result, so a changed
-    map must not reuse a stored one. Keyed in only when present, leaving every
-    legacy fingerprint untouched."""
-    ics = {
-        point.corner_id: point.initial_conditions
-        for point in corner_points
-        if point.initial_conditions
-    }
-    if ics:
-        payload["initial_conditions"] = ics
-
-
-def _key_in_mc_mismatch_scale(
-    payload: dict[str, Any], corner_points: Sequence[CornerPoint]
-) -> None:
-    """Issues #3942/#5486: corner IDs carry neither seeds nor the sigma scale,
-    so a resume under another ``monte_carlo.mismatch_scale`` would reuse
-    samples drawn at the old scale. Keyed in only when declared, as the
-    ``(param, value)`` cards actually written -- one for a switch family, one
-    per scanned sigma otherwise, so two sg13g2 runs differing only in the
-    scale key differently."""
-    mc_scales = sorted(
-        {
-            card
-            for point in corner_points
-            for card in sim_mismatch_scale.seed_cards(point.mc_seed)
-        }
-    )
-    if mc_scales:
-        payload["mc_mismatch_scale"] = mc_scales
-
-
-def _key_in_mc_seed_options(
-    payload: dict[str, Any], corner_points: Sequence[CornerPoint]
-) -> None:
-    """Issues #2899/#4173: corner IDs carry no seeds, so a resume under another
-    ``monte_carlo.seed_scope`` / ``seed_mode`` would reuse samples drawn from
-    other seeds. Each is keyed in off its default only, so an existing
-    checkpoint stays valid for a request that omits the field."""
-    for field, default, key in (
-        ("seed_scope", DEFAULT_MC_SEED_SCOPE, "mc_seed_scope"),
-        ("seed_mode", DEFAULT_MC_SEED_MODE, "mc_seed_mode"),
+    checkpoint.engine_identity = engine_identity
+    if engine_identity is not None and (
+        recorded != engine_identity
+        or not all(
+            engine_identity.get(field)
+            for field in ("ngspice_binary", "binary_sha256", "version_banner")
+        )
     ):
-        values = {
-            point.mc_seed[field]
-            for point in corner_points
-            if point.mc_seed and field in point.mc_seed
-        } - {default}
-        if values:
-            payload[key] = sorted(values)
-
-
-def _key_in_mc_seeds(
-    payload: dict[str, Any], corner_points: Sequence[CornerPoint]
-) -> None:
-    """Issue #8390: corner IDs carry no seeds, so a resume under another
-    ``monte_carlo.seed`` (or ``seed_mode``/``seed_scope``/``vary``) would
-    reuse samples drawn from the old seed. Keys one digest over each sample's
-    drawn ``process_seed``/``mismatch_seed``/``rndseed``, in corner order.
-    Only when some point is a Monte Carlo sample, so a non-MC fingerprint is
-    unchanged; an existing MC checkpoint or shard map stops matching once."""
-    rows = [
-        [
-            point.corner_id,
-            point.mc_seed.get("process_seed"),
-            point.mc_seed.get("mismatch_seed"),
-            point.mc_seed.get("rndseed"),
-        ]
-        for point in corner_points
-        if point.mc_seed
-    ]
-    if rows:
-        blob = json.dumps(rows, separators=(",", ":")).encode("utf-8")
-        payload["mc_seeds"] = hashlib.sha256(blob).hexdigest()
+        checkpoint.discarded_corners = len(completed)
+        checkpoint.recorded_engine_identity = recorded
+        completed, loaded_engine_version = {}, None
+    checkpoint.completed = dict(completed)
+    checkpoint.worker_models_lib = libraries
+    checkpoint.engine_version = loaded_engine_version
+    return completed, loaded_engine_version, checkpoint
 
 
 def _checkpoint_fingerprint(
@@ -241,6 +195,7 @@ def netlist_closure_key(
     netlist_path: str,
     *,
     local: bool = False,
+    pdk_root: str | None = None,
 ) -> list[dict[str, Any]]:
     """The resume identity of ``netlist_path``'s include closure (issue #8395),
     empty when the deck includes nothing (its fingerprint stays the
@@ -255,8 +210,10 @@ def netlist_closure_key(
     of the whole ``.include`` chain. A file read here is keyed
     ``{"sha256"}`` -- verified bytes, no path, so moving the tree keeps the key.
     A directive left to the executing host is read on *this* host when
-    ``local``: expanded as the deck writer does (the local runner gets no
-    pin, so ``$PDK_ROOT`` is this host's environment) and keyed
+    ``local``: visited inline in the original deck search context and expanded
+    as the deck writer does (``pdk_root`` is the run's PDK-root pin, which the
+    deck writer puts in place of ``$PDK_ROOT``; ``None`` reads this host's
+    environment, issue #10556) and keyed
     ``{"sha256"}`` for the file and its transitive closure, so editing or
     deleting it changes the key. Off-host its bytes cannot be
     verified: it is keyed ``{"host_resolved", "reason", "nonce"}``, which
@@ -270,20 +227,18 @@ def netlist_closure_key(
 
     try:
         staged = sim_local_closure.local_closure(
-            netlist_path, roots=sim_staging.host_resolved_roots(request)
+            netlist_path,
+            roots=sim_staging.host_resolved_roots(request),
+            resolve_host=local,
+            pdk_root=pdk_root,
         )
         digests = (
             sha256_file_required(item.source_path or item.local_path or "")
             for item in staged.includes
         )
         if not local:
-            return offhost_closure_key(digests, staged.host_resolved_detail)
-        return [
-            {"sha256": digest} for digest in digests
-        ] + sim_local_closure.host_resolved_key(
-            [target for target, _ in staged.host_resolved_detail],
-            roots=sim_staging.host_resolved_roots(request),
-        )
+            return offhost_closure_key(digests, staged.host_resolved_includes)
+        return [{"sha256": digest} for digest in digests]
     except (sim_staging.IncludeStagingError, OSError) as exc:
         return unresolved_closure_key(str(exc))
 
@@ -307,17 +262,22 @@ def resume_fingerprint(
     *,
     local: bool = False,
     snapshot: BatchNetlist | None = None,
+    pdk_root: str | None = None,
 ) -> Callable[[], str]:
     """The run's one shared resume fingerprint (checkpoint, run history and
     shard map), computed lazily and once: :func:`_checkpoint_fingerprint`
     over ``inputs`` plus the netlist's include closure. Batch jobs and their
-    shard map share the same captured source bytes."""
+    shard map share the same captured source bytes. ``pdk_root`` is the
+    local runner's PDK-root pin, which a ``local`` closure key expands
+    ``$PDK_ROOT`` with (:func:`netlist_closure_key`)."""
 
     @functools.cache
     def fingerprint() -> str:
         if snapshot is not None:
             return _checkpoint_fingerprint(**inputs, snapshot=snapshot)
-        closure = netlist_closure_key(request, inputs["netlist_path"], local=local)
+        closure = netlist_closure_key(
+            request, inputs["netlist_path"], local=local, pdk_root=pdk_root
+        )
         return _checkpoint_fingerprint(**inputs, netlist_closure=closure)
 
     if snapshot is not None:
@@ -335,27 +295,33 @@ def resume_fingerprint(
 
 def _load_checkpoint(
     path: str, fingerprint: str
-) -> tuple[dict[str, dict[str, Any]], str | None]:
+) -> tuple[dict[str, dict[str, Any]], str | None, Any, dict[str, str]]:
     """Read a checkpoint file, returning ``({corner_id: corner_report},
-    engine_version)`` -- both empty/``None`` when the file is missing,
-    unreadable, not valid JSON, or its own fingerprint does not match
-    ``fingerprint`` (see :func:`_checkpoint_fingerprint`). Never raises: a
-    corrupt or stale checkpoint degrades to "nothing completed yet", the
-    same outcome as no checkpoint at all, rather than aborting the sweep.
+    engine_version, engine_identity, {corner_id: models_lib_sha256})`` -- all
+    empty/``None`` when the file is missing, unreadable, not valid JSON, or
+    its own fingerprint does not match ``fingerprint`` (see
+    :func:`_checkpoint_fingerprint`). Never raises: a corrupt or stale
+    checkpoint degrades to "nothing completed yet", the same outcome as no
+    checkpoint at all, rather than aborting the sweep.
     """
     if not os.path.isfile(path):
-        return {}, None
+        return {}, None, None, {}
     try:
         with open(path, encoding="utf-8") as handle:
             data = json.load(handle)
     except (OSError, json.JSONDecodeError):
-        return {}, None
+        return {}, None, None, {}
     if not isinstance(data, dict) or data.get("fingerprint") != fingerprint:
-        return {}, None
+        return {}, None, None, {}
     completed = data.get("completed")
     if not isinstance(completed, dict):
-        return {}, None
-    return completed, data.get("engine_version")
+        return {}, None, None, {}
+    return (
+        completed,
+        data.get("engine_version"),
+        data.get("engine_identity"),
+        recorded_libraries(data),
+    )
 
 
 class _Checkpoint:
@@ -379,6 +345,12 @@ class _Checkpoint:
     it through :meth:`record_many` instead: one flush for the set, not one
     per corner (issue #9507). Each flush re-serialises every record so far,
     so recording N corners one at a time writes ~N^2/2 of them.
+
+    A local ngspice sweep's checkpoint also names the executable whose
+    corners it holds (``engine_identity``, issue #10329), written with every
+    flush so that :func:`restore_checkpoint` can tell another engine's
+    record from its own. Any other sweep leaves it ``None`` and its file
+    keeps its three original keys.
     """
 
     @property
@@ -391,6 +363,12 @@ class _Checkpoint:
         self._lock = threading.Lock()
         self.completed: dict[str, dict[str, Any]] = {}
         self.engine_version: str | None = None
+        self.engine_identity: dict[str, Any] | None = None
+        self.discarded_corners = 0
+        self.recorded_engine_identity: Any = None
+        #: ``{corner_id: models_lib_sha256}`` each batch worker reported for
+        #: the corners it produced (issue #10653).
+        self.worker_models_lib: dict[str, str] = {}
 
     def record(
         self, corner_id: str, report: dict[str, Any], engine_version: str | None
@@ -402,20 +380,28 @@ class _Checkpoint:
             self._flush_locked()
 
     def record_many(
-        self, items: Iterable[tuple[str, dict[str, Any]]], engine_version: str | None
+        self,
+        items: Iterable[tuple[str, dict[str, Any]]],
+        engine_version: str | None,
+        worker_models_lib: dict[str, str] | None = None,
     ) -> None:
         """Record ``(corner_id, report)`` pairs as :meth:`record` would, under
         one lock acquisition and one flush (issue #9507). The file ends up
         exactly where the same pairs recorded one at a time would leave it.
         An empty ``items`` records nothing: no flush, no file, and
         ``engine_version`` untouched -- a set with nothing to record must not
-        create a checkpoint that did not exist."""
+        create a checkpoint that did not exist.
+
+        ``worker_models_lib`` (issue #10653) is the ``{corner_id: sha256}``
+        the batch jobs reported; only entries whose corner is recorded reach
+        the file."""
         with self._lock:
             items = list(items)
             if not items:
                 return
             for corner_id, report in items:
                 self.completed[corner_id] = report
+            self.worker_models_lib.update(worker_models_lib or {})
             if engine_version is not None:
                 self.engine_version = engine_version
             self._flush_locked()
@@ -428,6 +414,7 @@ class _Checkpoint:
         but there is no reason to keep it around either)."""
         with self._lock:
             self.completed = {}
+            self.worker_models_lib = {}
             try:
                 os.remove(self._path)
             except OSError:
@@ -441,6 +428,9 @@ class _Checkpoint:
             "engine_version": self.engine_version,
             "completed": self.completed,
         }
+        if self.engine_identity is not None:
+            payload["engine_identity"] = self.engine_identity
+        payload.update(recorded_payload(self.worker_models_lib, self.completed))
         with open(tmp_path, "w", encoding="utf-8") as handle:
             json.dump(payload, handle)
         os.replace(tmp_path, self._path)

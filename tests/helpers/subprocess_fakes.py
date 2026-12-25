@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -26,7 +27,7 @@ from collections.abc import Callable
 from contextlib import contextmanager
 from pathlib import Path
 
-from klayout_tools import _openroad_engine, sim, synthesize
+from klayout_tools import _openroad_engine, sim, sim_batch, synthesize
 
 
 def fake_completed(
@@ -157,7 +158,12 @@ def patch_openroad_run(monkeypatch, fake_run: Callable) -> None:
 #: The per-root clock inventory a faked OpenROAD stage dump must carry.
 #: `ClockPlan.inventory` raises without it for every declared root: hex of the
 #: UTF-8 root name (here `clk`) keys the period and clocked-register count.
-CLOCK_METRICS = {"clock__period_ns__636c6b": 1.1, "clock__registers__636c6b": 2}
+#: `clock__propagated` is the `cts` stage's own clock mode (issue #10681).
+CLOCK_METRICS = {
+    "clock__period_ns__636c6b": 1.1,
+    "clock__registers__636c6b": 2,
+    "clock__propagated": 0,
+}
 
 
 _STUB_VERSION_BANNER = "ngspice-99 : stub banner\n"
@@ -331,8 +337,59 @@ def uploaded_request_of(argv: list[str]) -> tuple[dict, str] | None:
     document = Path(source, "request.json")
     if not document.is_file():
         return None
-    job_id = destination.partition("/jobs/")[2].split("/")[0]
+    job_id = job_id_of(destination)
     return json.loads(document.read_text()), job_id
+
+
+def job_id_of(s3_uri: str) -> str:
+    """The ``<job-id>`` segment of an ``s3://<bucket>/<jobs>/<job-id>/...``
+    key -- how a fake tells one job apart from another's."""
+    return s3_uri.partition("/jobs/")[2].split("/")[0]
+
+
+def fail_shard_uploads(
+    monkeypatch,
+    *,
+    fail_units: tuple[int, ...],
+    failed_status: str,
+    first_units: tuple[int, ...] | None = None,
+) -> list[tuple[str, tuple[int, ...]]]:
+    """Fail one shard of a concurrent batch-fleet dispatch, identified by its
+    units: the job whose upload carries ``fail_units`` (its explicit points'
+    temperatures) answers every ``status.json`` read with ``failed_status``
+    for the rest of the test, so the run leaves its shard map behind and a
+    ``--resume`` finds that same job terminally failed. Never "whichever
+    shard uploaded second": that flips with the dispatch schedule (issue
+    #10345). Given ``first_units``, that shard uploads first and every other
+    shard waits for it, fixing the arrival order while dispatch stays
+    concurrent. Returns ``(job id, its units)`` per upload, in arrival order.
+    """
+    inner = sim_batch._run_subprocess
+    uploads: list[tuple[str, tuple[int, ...]]] = []
+    failed: list[str] = []
+    first_uploaded = threading.Event()
+
+    def failing(argv: list[str], timeout_s: float) -> subprocess.CompletedProcess:
+        captured = uploaded_request_of(argv)
+        if captured is None:
+            if argv[-1] == "-" and argv[-2].endswith("/status.json"):
+                if job_id_of(argv[-2]) in failed:
+                    return fake_completed(failed_status)
+            return inner(argv, timeout_s)
+        document, job_id = captured
+        points = document["_explicit_points"]
+        units = tuple(sorted(int(point["temperature_c"]) for point in points))
+        if first_units is not None and units != first_units:
+            assert first_uploaded.wait(timeout=20), "the first shard never uploaded"
+        uploads.append((job_id, units))
+        if units == fail_units:
+            failed.append(job_id)
+        if units == first_units:
+            first_uploaded.set()
+        return inner(argv, timeout_s)
+
+    monkeypatch.setattr(sim_batch, "_run_subprocess", failing)
+    return uploads
 
 
 def _patch_yosys_run(monkeypatch, fake) -> None:
@@ -350,3 +407,29 @@ def _patch_yosys_run(monkeypatch, fake) -> None:
     ``yosys`` binary on ``PATH`` instead.
     """
     _git_passes_through(monkeypatch, fake, synthesize)
+
+
+_STAT_TEE_RE = re.compile(r"^tee -q -o (\S+) stat ")
+
+
+def write_yosys_stats(
+    script_path: str, final: object, pre_map: object = None, *, cwd: str | None = None
+) -> None:
+    """Write the ``tee -q -o <path> stat`` outputs of a generated Yosys
+    script the way a real run would, in script order: the last is the final
+    stat and gets ``final``; every earlier one is the pre-``dfflibmap``
+    latch stat (issue #10775) and gets ``pre_map``, defaulting to ``final``.
+    A relative path resolves against ``cwd``, as ``_run_yosys`` would."""
+    with open(script_path, encoding="utf-8") as handle:
+        paths = [
+            match.group(1)
+            for match in (_STAT_TEE_RE.match(line.rstrip("\n")) for line in handle)
+            if match
+        ]
+    assert paths, "generated .ys script has no `tee -q -o ... stat` line"
+    for path in paths:
+        payload = final if path == paths[-1] or pre_map is None else pre_map
+        if not os.path.isabs(path):
+            path = os.path.join(cwd or os.getcwd(), path)
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle)

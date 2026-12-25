@@ -80,8 +80,16 @@ def _vout(report: dict) -> list[float | None]:
     return values
 
 
-def _partial_checkpoint(tmp_path, monkeypatch) -> tuple[Path, Path]:
+def _partial_checkpoint(tmp_path, monkeypatch, *, library=False) -> tuple[Path, Path]:
     _write_divider(tmp_path)
+    if library:
+        lib = tmp_path / "lib"
+        lib.mkdir()
+        (lib / "models.lib").write_text(".lib tt\n.include load.inc\n.endl tt\n")
+        (tmp_path / "load.inc").rename(lib / "load.inc")
+        (tmp_path / "body.spice").write_text(
+            BODY.replace('.include "parts.inc"', f'.lib "{lib / "models.lib"}" tt')
+        )
     request = _local_request(tmp_path)
     artifacts = tmp_path / "results"
     with monkeypatch.context() as patch:
@@ -94,17 +102,54 @@ def _partial_checkpoint(tmp_path, monkeypatch) -> tuple[Path, Path]:
 
 
 @needs_ngspice
+@pytest.mark.parametrize("library", [False, True], ids=["include", "lib-section"])
 def test_transitive_include_edit_invalidates_a_partial_local_checkpoint(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, library
 ):
-    request, artifacts = _partial_checkpoint(tmp_path, monkeypatch)
-    (tmp_path / "load.inc").write_text("R2 out 0 900\n")
+    request, artifacts = _partial_checkpoint(tmp_path, monkeypatch, library=library)
+    leaf = tmp_path / "lib/load.inc" if library else tmp_path / "load.inc"
+    leaf.write_text("R2 out 0 900\n")
 
     resumed = sim.run_sim(str(request), artifacts_dir=str(artifacts), resume=True)
     fresh = sim.run_sim(str(request), artifacts_dir=str(tmp_path / "fresh"))
 
     assert resumed["environment"]["resume"]["resumed_corners"] == 0
     assert _vout(resumed) == pytest.approx([0.473684, 0.568421, 0.663158], abs=1e-5)
+    if library:
+        import hashlib
+
+        hashes = [entry["sha256"] for entry in fresh["environment"]["netlist_closure"]]
+        assert hashes == [
+            hashlib.sha256(p.read_bytes()).hexdigest()
+            for p in (tmp_path / "body.spice", tmp_path / "lib/models.lib", leaf)
+        ]
+    assert _vout(resumed) == _vout(fresh)
+    assert resumed["status"] == fresh["status"] == "fail"
+
+
+@needs_ngspice
+def test_host_include_edit_invalidates_a_partial_local_checkpoint(
+    tmp_path, monkeypatch
+):
+    _write_divider(tmp_path)
+    model = tmp_path / "model"
+    model.mkdir()
+    monkeypatch.setenv("MODEL", str(model))
+    (model / "parts.inc").write_text('.include "load.inc"\n')
+    (model / "load.inc").write_text("R2 out 0 2000\n")
+    (tmp_path / "body.spice").write_text(
+        BODY.replace('"parts.inc"', '"$MODEL/parts.inc"')
+    )
+    request = _local_request(tmp_path)
+    artifacts = tmp_path / "results"
+    with monkeypatch.context() as patch:
+        _interrupt_after_first_record(patch)
+        with pytest.raises(_Interrupted):
+            sim.run_sim(str(request), artifacts_dir=str(artifacts), resume=True)
+    (tmp_path / "load.inc").write_text("R2 out 0 900\n")
+    resumed = sim.run_sim(str(request), artifacts_dir=str(artifacts), resume=True)
+    fresh = sim.run_sim(str(request), artifacts_dir=str(tmp_path / "fresh"))
+    assert resumed["environment"]["resume"]["resumed_corners"] == 0
     assert _vout(resumed) == _vout(fresh)
     assert resumed["status"] == fresh["status"] == "fail"
 
@@ -152,6 +197,9 @@ def test_missing_include_is_never_answered_from_recorded_measurements(
     ],
 )
 def test_pre_change_checkpoints(tmp_path, fixture, load_ohms, resumed_corners):
+    """A pre-#10329 record names no executable, so it would be rerun for
+    that alone (test_sim_resume_engine_identity.py); each fixture is stamped
+    with this run's to leave the fingerprint as the only thing under test."""
     _write_divider(tmp_path, load_ohms or 1000)
     if load_ohms is None:
         (tmp_path / "body.spice").write_text(
@@ -161,6 +209,11 @@ def test_pre_change_checkpoints(tmp_path, fixture, load_ohms, resumed_corners):
     artifacts = tmp_path / "results"
     artifacts.mkdir()
     shutil.copy(FIXTURES / f"{fixture}.checkpoint.json", artifacts / "checkpoint.json")
+    document = json.loads((artifacts / "checkpoint.json").read_text())
+    document["engine_identity"] = sim.local_engine_identity(
+        sim._resolve_ngspice_binary({}, str(tmp_path))
+    )
+    (artifacts / "checkpoint.json").write_text(json.dumps(document))
 
     resumed = sim.run_sim(str(request), artifacts_dir=str(artifacts), resume=True)
 

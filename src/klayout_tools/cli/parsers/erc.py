@@ -74,8 +74,9 @@ def add_erc_parser(
             "limits'. Optional -- omit to still report every level's "
             "antenna_ratio, graded only where a spec antenna_limits entry "
             "applies and 'unchecked' everywhere else (status 'not_checked', "
-            "exit 4, when nothing is graded). Not validated by argparse -- "
-            "an unknown name exits 1 with a clean error, per "
+            "exit 4, when nothing is graded and erc_findings is empty; any "
+            "finding gives 'violations' (exit 3)). Not validated by argparse "
+            "-- an unknown name exits 1 with a clean error, per "
             "docs/cli/erc.md's exit-code contract, rather than argparse's "
             "usage-error exit 2."
         ),
@@ -112,11 +113,13 @@ def add_erc_parser(
             "to a full run -- including erc.floating_gate, whose predicate "
             "is evaluated directly off the connectivity graph -- while "
             "gates[].levels[]'s accumulated areas/ratios come back null, "
-            "every antenna verdict 'unchecked', and status 'not_checked' "
-            "(exit 4), with every level in coverage.skipped for reason "
-            "'findings_only'. Gate on erc_status, as any --pdk-less run "
-            "already must. Mutually exclusive with --pdk (a limit table "
-            "with nothing to grade) -- passing both exits 1."
+            "every antenna verdict 'unchecked', with every level in "
+            "coverage.skipped for reason 'findings_only'. No antenna level "
+            "is graded, so status is 'not_checked' (exit 4) only when "
+            "erc_findings is empty -- any finding gives 'violations' (exit "
+            "3). Gate on erc_status, as any --pdk-less run already must. "
+            "Mutually exclusive with --pdk (a limit table with nothing to "
+            "grade) -- passing both exits 1."
         ),
     )
     erc_parser.add_argument(
@@ -190,7 +193,7 @@ def add_erc_parser(
             "with status 'valid', or 1 with the usual field-path error. "
             "Mutually exclusive with 'file' and --check; the layout-only "
             "flags (--output, --top, --pdk, --deck, --findings-only, "
-            "--omit-antenna-tables, --compact, --rerun) are rejected"
+            "--omit-antenna-tables, --compact, --rerun, --progress) are rejected"
         ),
     )
     erc_parser.add_argument(
@@ -203,6 +206,18 @@ def add_erc_parser(
             "excluding provenance.klt_version/klayout_version/pdk.version. "
             "--top is not echoed in the report, so it is not replayed. "
             "Requires --check; a clean error (exit 1) otherwise"
+        ),
+    )
+    erc_parser.add_argument(
+        "--progress",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help=(
+            "write stage start/finish lines and a periodic heartbeat to "
+            "stderr (stdout stays the pure response). Default: heartbeat "
+            "lines only (every 30s of a long stage) when stderr is not a "
+            "TTY, nothing on a TTY; --no-progress forces off. Ignored with "
+            "--check"
         ),
     )
     _add_format_arg(erc_parser)

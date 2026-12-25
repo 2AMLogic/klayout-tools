@@ -43,11 +43,32 @@ if TYPE_CHECKING:
 STAGED_TRANSFORM_INCLUDE_REWRITE = "include-path-rewrite"
 
 
+def deck_pdk_root(pdk: dict[str, Any] | None, engine: str) -> str | None:
+    """The PDK root a local run pins ``$PDK_ROOT`` to, or ``None`` to leave it
+    to the environment.
+
+    For ``ngspice`` it is the install resolved for ``models.pdk`` /
+    ``models.pdk_root`` (``pdk`` is that :func:`~klayout_tools.pdk.find_pdk`
+    result): the deck writer expands an ``.include`` target with it and the
+    engine inherits it as ``$PDK_ROOT``. The resume key and the report's
+    ``runner_sha256`` take the same value, so both read the file the engine
+    is handed (issues #10544, #10556). An ``xyce`` run, and a request that
+    resolved no install, read the environment.
+    """
+    return pdk["root"] if pdk and engine == "ngspice" else None
+
+
 def closure_entries(
     staged: StagedNetlist, repo_root: str | None
 ) -> list[dict[str, Any]]:
-    """Source identities in staging order, followed by worker-resolved targets."""
-    from . import env_provenance, env_provenance_repo
+    """Source identities in staging order, followed by worker-resolved targets.
+
+    Each hashed entry's ``{path, scope}`` comes from
+    :func:`klayout_tools.sim_closure_paths.entry_fields`: the shared
+    normalizer's answer, or -- only inside a ``klt sim`` run that opted in
+    (issue #10246) -- a Git-ignored file's path under ``repo-ignored``.
+    """
+    from . import env_provenance_repo, sim_closure_paths
 
     entries: list[dict[str, Any]] = []
     # One git call for the whole closure, not one per entry (issue #9460).
@@ -56,7 +77,7 @@ def closure_entries(
     )
     for item in staged.files:
         source = item.source_path or item.local_path
-        entry = dict(env_provenance.repo_relative_path(source, repo_root=repo_root))
+        entry = sim_closure_paths.entry_fields(source, repo_root)
         entry["sha256"] = (
             sha256_file(source)
             if item.source_bytes is None

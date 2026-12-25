@@ -1,0 +1,10 @@
+* Schematic DUT for the digital-in-place example (issue #10244): the
+* enclosing top's own devices, declaring the pins the extracted
+* `.SUBCKT MIXED_TOP` carries. `klt pex` swaps exactly the testbench's one
+* `.include` line for the extracted netlist on the extracted leg; the
+* schematic leg runs this file, switching source and all.
+.SUBCKT MIXED_TOP A VPWR VGND VOUT
+M1 Y A VGND VGND nfet L=0.4U W=1U
+M2 Y A VPWR VPWR pfet L=0.4U W=1U
+R1 Y VOUT 289.2 res_generic_po L=6U W=1U
+.ENDS MIXED_TOP

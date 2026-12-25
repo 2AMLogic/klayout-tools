@@ -20,7 +20,10 @@ Exit codes (see ``docs/cli/pex.md`` for the full table):
         reports a named ``flat_dut_mismatch`` block the same way (issue
         #1255, Gap 2), and a same-pins-different-order mismatch, which
         reports a named ``pin_order_mismatch`` block the same way (issue
-        #2890)
+        #2890) -- or no row failed or errored but nothing can be called
+        checked: no comparison ran, or the two legs instantiate different
+        device model sets (``status: "not_checked"`` with a ``warnings[]``
+        entry beside ``model_mismatch.kind: "model_set"``, issue #9443)
 (2 is reserved for argparse usage errors, as with every other ``klt``
 subcommand. Exit codes 3/4 mirror `klt sim`'s own precedent -- see
 docs/cli/sim.md's "Exit codes" section.)
@@ -32,6 +35,7 @@ import shlex
 import sys
 
 from .. import pex_async, pex_runset
+from .._broken_pipe import print_diagnostic
 from ..extract import ExtractError
 from ..extract_runset import parse_device_params
 from ..output_lock import OutputDirLockedError, OutputLockError
@@ -130,6 +134,7 @@ def _fail(
     code: str | None = None,
     details: dict | None = None,
     exit_code: int | None = None,
+    carried: tuple[str, ...] = (),
 ) -> int:
     """``emit_error`` for ``klt pex``, mirroring the envelope to
     ``--envelope-out`` too."""
@@ -144,7 +149,27 @@ def _fail(
     )
     kwargs = {} if exit_code is None else {"exit_code": exit_code}
     finish_progress_line(sys.stderr)
-    return emit_error("pex", message, args.format, code=code, details=details, **kwargs)
+    return emit_error(
+        "pex",
+        message,
+        args.format,
+        code=code,
+        details=details,
+        carried=carried,
+        **kwargs,
+    )
+
+
+def _carried(exc: BaseException | None) -> tuple[str, ...]:
+    """The caller-supplied strings ``exc`` names in its message, and those of
+    every error it wraps (issue #10481): ``klt pex`` re-raises an extraction
+    failure as a ``PexError`` whose own prose carries none, so the ``-o``
+    path a failed netlist write names is read off the error it wraps."""
+    values: list[str] = []
+    while exc is not None:
+        values.extend(getattr(exc, "carried", ()))
+        exc = exc.__cause__
+    return tuple(values)
 
 
 def _lock_details(exc: OutputLockError) -> dict | None:
@@ -384,6 +409,11 @@ def run(args: argparse.Namespace) -> int:
             # `--submit-only` / `--attach` (issue #4619): async batch runs.
             submit_only=args.submit_only,
             attach=args.attach_manifest,
+            # `--digital-in-place` / `--digital-switch-source` (issue #10244):
+            # the coupled-run declaration. `None` when never given, which is
+            # the exact `run_pex` call every site that predates them makes.
+            digital_in_place_cell=args.digital_in_place_cell,
+            digital_switch_sources=args.digital_switch_sources,
         )
         if dry_run:
             # Issue #5464: a separate entry point, not a `dry_run=` parameter
@@ -416,7 +446,7 @@ def run(args: argparse.Namespace) -> int:
         # Issue #2889: a classified error (today: `schematic_flatten_*`)
         # carries `error.code`; every other PexError has `code=None`, so
         # its envelope is byte-identical to before.
-        return _fail(args, str(exc), code=exc.code)
+        return _fail(args, str(exc), code=exc.code, carried=_carried(exc))
     except OutputLockError as exc:
         return _fail(args, str(exc), code=exc.code, details=_lock_details(exc))
 
@@ -428,7 +458,7 @@ def _emit_report(args: argparse.Namespace, report: dict) -> int:
     in the requested format, and grade it into this command's exit code."""
     write_error = _write_envelope(args.envelope_out, report)
     if write_error is not None:
-        return _fail(args, write_error)
+        return _fail(args, write_error, carried=(args.envelope_out,))
 
     if report["status"] == "submitted":
         # Issue #4619: submitted, not run -- there is no verdict to grade.
@@ -440,7 +470,7 @@ def _emit_report(args: argparse.Namespace, report: dict) -> int:
     if report["status"] in {"error", "not_checked"}:
         summary = _errored_rows_summary(report)
         if summary:
-            print(summary, file=sys.stderr)
+            print_diagnostic(summary)
         return EXIT_ROW_ERRORED
     if report["status"] == "fail":
         return EXIT_ROW_FAILED

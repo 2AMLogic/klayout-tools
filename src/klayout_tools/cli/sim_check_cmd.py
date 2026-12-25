@@ -2,6 +2,11 @@
 
 Kept out of :mod:`klayout_tools.cli.sim_cmd` (at its size ceiling): the parser
 points ``func`` here, which handles ``--check`` and defers everything else.
+
+It also owns ``--closure-ignored-paths`` (issue #10246), the writer-side
+opt-in ``--check`` reads back: the flag is bound around the run it defers
+to (:func:`klayout_tools.sim_closure_paths.recording_ignored_paths`), and
+refused by name in every mode that captures no closure to apply it to.
 """
 
 from __future__ import annotations
@@ -9,9 +14,11 @@ from __future__ import annotations
 import argparse
 import re
 
+from .. import sim_closure_paths
 from ..sim_errors import SimError
 from ..sim_report_check import SimCheckUsageError, check_sim_report
 from . import sim_cmd, sim_regrade_cmd
+from ._stdout_encoding import escaped
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success, render_check_text
 
 EXIT_MATCH = 0
@@ -19,6 +26,56 @@ EXIT_DRIFTED = 3
 
 _NETLIST_AT_ONLY_WITH_CHECK = "--netlist-at only applies with --check"
 _INDEX = re.compile(r"[0-9]+")
+
+#: ``(flag, argparse dest)`` of the ``klt sim`` modes that write no report
+#: with an ``environment.netlist_closure`` of this invocation's own capture.
+#: A set (``--batch-set``) is here too: its members run on worker threads the
+#: opt-in's binding does not reach, so it is refused rather than dropped.
+_NO_CLOSURE_MODES = (
+    ("--batch-set", "batch_set"),
+    ("--op-lint", "op_lint"),
+    ("--job-status", "job_status"),
+    ("--cancel", "cancel"),
+    ("--list-jobs", "list_jobs"),
+    ("--check-models", "check_models"),
+)
+
+
+def closure_ignored_paths_misuse(args: argparse.Namespace) -> str | None:
+    """The usage error for ``--closure-ignored-paths`` (issue #10246) given
+    where nothing would honour it, or ``None`` when it is absent or usable.
+
+    The opt-in changes what a *run* records about its own closure, so it is
+    refused with the two modes that only read a finished report (``--check``,
+    ``--regrade``) and with every mode in :data:`_NO_CLOSURE_MODES` -- a named
+    refusal, never an opt-in silently left off."""
+    if not getattr(args, "closure_ignored_paths", False):
+        return None
+    flag = sim_closure_paths.FLAG
+    for reader in ("check", "regrade"):
+        if getattr(args, reader, None) is not None:
+            return (
+                f"{flag} applies to a run that writes a report; --{reader} "
+                "reads what a finished report already recorded"
+            )
+    for mode, dest in _NO_CLOSURE_MODES:
+        value = getattr(args, dest, None)
+        if value is not None and value is not False:
+            return f"{flag} cannot be combined with {mode}"
+    return None
+
+
+def _run_simulation(args: argparse.Namespace) -> int:
+    """Everything that is not ``--check``/``--regrade``, with the
+    ``--closure-ignored-paths`` opt-in bound for exactly that run."""
+    try:
+        binding = sim_closure_paths.recording_ignored_paths(
+            getattr(args, "closure_ignored_paths", False)
+        )
+    except SimError as exc:
+        return emit_error("sim", str(exc), args.format, exit_code=EXIT_USAGE_ERROR)
+    with binding:
+        return sim_cmd.run(args)
 
 
 def parse_netlist_at(raw: list[str] | None) -> dict[int, str] | None:
@@ -60,19 +117,21 @@ def _render(result: dict) -> None:
     render_check_text(result)
     for check in result["checks"]:
         if check.get("error"):
-            print(f"      error: {check['error']}")
-    print(f"diagnosis: {result['diagnosis']}")
+            print(f"      error: {escaped(check['error'])}")
+    print(f"diagnosis: {escaped(result['diagnosis'])}")
     if result.get("note"):
-        print(f"note: {result['note']}")
+        print(f"note: {escaped(result['note'])}")
 
 
 def run(args: argparse.Namespace) -> int:
-    if (misuse := _mode_misuse(args)) is not None:
-        return misuse
+    if (misuse := closure_ignored_paths_misuse(args)) is not None:
+        return _emit_usage(misuse, args)
+    if (misuse_code := _mode_misuse(args)) is not None:
+        return misuse_code
     if getattr(args, "regrade", None) is not None:
         return sim_regrade_cmd.run(args)
     if args.check is None:
-        return sim_cmd.run(args)
+        return _run_simulation(args)
     try:
         result = check_sim_report(
             args.check,

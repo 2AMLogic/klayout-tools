@@ -1,0 +1,31 @@
+{
+  "netlist": "testbench.spice",
+  "engine": "ngspice",
+  "analysis": {
+    "kind": "tran",
+    "args": "0.05n 200n"
+  },
+  "measurements": [
+    {
+      "name": "vout_avg",
+      "spice": ".meas tran vout_avg AVG v(VOUT) FROM=82n TO=162n",
+      "unit": "V",
+      "limits": {
+        "min": 0.8,
+        "max": 1.0
+      }
+    },
+    {
+      "name": "vout_delay",
+      "spice": ".meas tran vout_delay TRIG v(A) VAL=0.9 RISE=2 TARG v(VOUT) VAL=0.45 FALL=2",
+      "unit": "s",
+      "limits": {
+        "max": 2e-09
+      }
+    }
+  ],
+  "options": {
+    "timeout_s": 60,
+    "keep_artifacts": false
+  }
+}

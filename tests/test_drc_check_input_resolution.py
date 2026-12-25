@@ -111,7 +111,11 @@ def test_relative_path_beside_report_is_a_hint_never_silently_used(tmp_path, els
     assert entry["hint"] == (
         "run --check from the report's directory, or pass an absolute path as "
         "the positional <file> argument; request-file-relative paths resolve "
-        f"against {tmp_path}"
+        f"against {tmp_path}; a plain path resolves against the current working "
+        f"directory ({elsewhere}), not the report's directory; a repo-scoped "
+        'echo ({path, scope: "repo"}) resolves against the checkout containing '
+        "the report, but no git checkout contains the report's directory "
+        f"({tmp_path})"
     )
 
 
@@ -154,6 +158,34 @@ def test_repo_scoped_missing_path_is_diagnosed_at_the_report_repo_root(
     assert entry["path"] == resolved
     assert entry["resolved"] == resolved
     assert entry["resolved_against"] is None
+
+
+def test_repo_scoped_echo_outside_every_checkout_is_diagnosed(tmp_path):
+    """Issue #10218: with the report outside every checkout no root exists to
+    join a repo-scoped path to, so nothing was looked for. The line keeps its
+    comparison and says that, instead of a bare `actual: null`."""
+    expected = _recorded_hash(tmp_path)
+    report = _write(
+        tmp_path / "report.json",
+        _single_report({"path": "layout/top.gds", "scope": "repo"}, expected),
+    )
+    result = check_drc_report(report)
+    check = _input_check(result)
+    assert (check["actual"], check["match"], result["status"]) == (
+        None,
+        False,
+        "drifted",
+    )
+    entry = check["input_not_found"]
+    assert entry["path"] == "layout/top.gds"
+    assert entry["resolved"] == "layout/top.gds"
+    assert entry["resolved_against"] is None
+    assert entry["hint"] == (
+        'the recorded path is repo-scoped (scope: "repo") and resolves against '
+        "the checkout containing the report, but no git checkout contains the "
+        f"report's directory ({tmp_path}); run --check on a report kept inside "
+        "the checkout"
+    )
 
 
 def test_repo_scoped_existing_path_verifies_from_any_cwd(tmp_path, elsewhere):

@@ -177,8 +177,8 @@ from .place_and_route_portable import portable_response
 from .place_and_route_power_audit import (
     audit_power_delivery as audit_power_delivery,
 )
+from .place_and_route_power_echo import power_response_block
 from .place_and_route_power_pins import _POWER_PIN_PATTERNS as _POWER_PIN_PATTERNS
-from .place_and_route_power_pins import rail_label_evidence
 from .place_and_route_reports import (
     build_congestion,
     detailed_route_convergence,
@@ -240,6 +240,9 @@ from .place_and_route_request import (
 )
 from .place_and_route_request import (
     validate_tech_lef_track_offsets as validate_tech_lef_track_offsets,
+)
+from .place_and_route_request_checks import (
+    _ALLOWED_REQUEST_KEYS as _ALLOWED_REQUEST_KEYS,
 )
 from .place_and_route_request_checks import (
     _validate_request_level as _validate_request_level,
@@ -315,7 +318,8 @@ from .place_and_route_stage_output import (
     _extract_stage_metrics,
     _placement_routability_after,
 )
-from .place_and_route_stage_root import preflight_output_dir
+from .place_and_route_stage_root import _stage_root, preflight_output_dir
+from .place_and_route_tap_gap import preflight_tap_gap
 from .place_and_route_threads import observed_threads, validate_threads
 from .place_and_route_verilog import audit_verilog_port_bindings
 from .place_and_route_warnings import (
@@ -324,6 +328,7 @@ from .place_and_route_warnings import (
 from .place_and_route_warnings import (
     _response_warnings as _response_warnings,
 )
+from .place_and_route_well_overlap import merged_gds_well_overlap, well_overlap_warnings
 
 #: Bumped only on a non-additive (breaking) change to this command's own
 #: JSON shape -- see docs/json-contract.md.
@@ -448,42 +453,6 @@ _TOP_LEVEL_METRIC_KEYS = (
 )
 
 
-# All top-level keys accepted by the local and batch paths (#4230).
-_ALLOWED_REQUEST_KEYS = (
-    "schema",
-    "engine",
-    "netlist",
-    "hdl_toplevel",
-    "pdk",
-    "floorplan",
-    "io",
-    "macros",
-    "power",
-    "constraints",
-    "seed",
-    "threads",
-    "stage_timeout_s",
-    "target_stage",
-    "route_critical_nets_percentage",
-    "placement_density",
-    "route_congestion_iterations",
-    "route_allow_congestion",
-    "route_clock_layers",
-    "route_layer_adjustments",
-    "max_antenna_repair_iterations",
-    "library",
-    "post_route_spef",
-    "post_route_sdf",
-    "post_route_sdf_time_unit",
-    "portable_paths",
-    "output_dbu_um",
-    "backend",
-    "batch",
-    "outputs",
-    "instance_groups",
-)
-
-
 def load_request(
     request_path: str, *, threads: int | str | None = None
 ) -> dict[str, Any]:
@@ -526,16 +495,6 @@ def _validate_outputs(request: dict[str, Any], request_path: str) -> None:
         out_dir = outputs["dir"]
         if not isinstance(out_dir, str) or not out_dir.strip():
             raise PlaceAndRouteError("request.outputs.dir must be a non-empty string")
-
-
-def _stage_root(request_dir: str, request: dict[str, Any]) -> str:
-    """The directory every artifact of this request is written under: the
-    request's ``outputs.dir`` (relative to the request file's directory
-    unless absolute) or, by default, ``.klt/place-and-route/`` (#4231)."""
-    out_dir = request.get("outputs", {}).get("dir")
-    if out_dir is None:
-        return os.path.join(request_dir, ".klt", "place-and-route")
-    return os.path.normpath(os.path.join(request_dir, out_dir))
 
 
 def _validate_pdn_core_fit(
@@ -983,6 +942,7 @@ def _run_single_corner(
         multicycle,
         post_route_sdf_time_unit,
         timing_margins,
+        route_pin_access,
     ) = _validate_request_level(
         request,
         request_dir,
@@ -1048,6 +1008,9 @@ def _run_single_corner(
     pin_access = preflight_pin_access(
         cell_library, library, cell_lef, target_stage, corner_override
     )
+    tap_gap = preflight_tap_gap(
+        cell_library, library, power, cell_lef, tech_lef, corner_override
+    )
 
     placement_routability: dict[str, Any] = {}
     stages: list[dict[str, Any]] = []
@@ -1061,6 +1024,7 @@ def _run_single_corner(
     liberty_warning_lines: list[str] = []
 
     for stage in stages_to_run:
+        clocks = clocks.timed_after(stages)  # issue #10681
         script_path = os.path.join(output_dir, f"pnr_{hdl_toplevel}_{stage}.tcl")
         metrics_path = os.path.join(output_dir, f"{hdl_toplevel}_{stage}_metrics.json")
         next_checkpoint = os.path.join(output_dir, f"{hdl_toplevel}_{stage}.odb")
@@ -1097,6 +1061,7 @@ def _run_single_corner(
             route_allow_congestion=route_allow_congestion,
             route_layers=route_layers,
             max_antenna_repair_iterations=max_antenna_repair_iterations,
+            route_pin_access=route_pin_access,
             macro_liberty_paths=macro_liberty_paths,
             library=library,
         )
@@ -1104,7 +1069,6 @@ def _run_single_corner(
             script_path, lines, label="place-and-route", error_cls=PlaceAndRouteError
         )
 
-        # Invalidate stale resume records before rerunning (#4411).
         stage_hash = _resume.stage_input_hash(
             stage=stage,
             previous_hash=previous_hash,
@@ -1114,6 +1078,7 @@ def _run_single_corner(
                 [netlist_path, tech_lef, cell_lef, liberty_path],
                 macro_liberty_paths,
                 macros,
+                floorplan_def_path=_resume.floorplan_def_path(stage, floorplan),
             ),
         )
         stage_artifacts = _resume.stage_artifacts(
@@ -1130,8 +1095,6 @@ def _run_single_corner(
         can_resume = record is not None
         if record is not None:
             stages.append(record["stage_entry"])
-            stages[-1].setdefault("threads", 1)
-            stages[-1].setdefault("clock_roots", [])
             engine_logs.extend(record["engine_logs"])
             # Recover the resumed stage's Liberty warnings from its logs (#7411).
             liberty_warning_lines = _pnr_warnings.liberty_warning_lines_from_resumed(
@@ -1187,6 +1150,7 @@ def _run_single_corner(
                 object_pairs_hook=route_metrics_object if stage == "route" else dict,
             )
             inventory = clocks.stage_inventory(metrics, completed.stdout or "")
+            inventory["clock_mode"] = clocks.stage_clock_mode(stage, metrics)
         # Deduplicate this stage's Liberty warnings across stages (#7411).
         liberty_warning_lines = _pnr_warnings.liberty_warning_lines_after_stage(
             liberty_warning_lines, completed.stdout or "", completed.stderr or ""
@@ -1298,7 +1262,7 @@ def _run_single_corner(
             )
         )
         stages[-1]["threads"] = actual_threads
-        stages[-1].update(inventory)
+        stages[-1].update(inventory, **_route_overflow.gap_fields(stage, completed))
         checkpoint_path = next_checkpoint
         previous_hash = stage_hash
         _resume.write_commit(
@@ -1320,6 +1284,7 @@ def _run_single_corner(
     def_net_names_info: dict[str, Any] | None = None
     min_area_repair_info: dict[str, Any] | None = None
     merge_info: dict[str, Any] = {}
+    well_overlap_info: dict[str, Any] | None = None
     gds_dbu_um: float | None = None
     route_open = False
     if target_stage == "route":
@@ -1346,6 +1311,11 @@ def _run_single_corner(
             cell_lef,
         )
         route_open = apply_pin_connectivity(stages[-1], check)
+        # Issue #10203: advisory -- the physical-only cells' N-well against each
+        # macro, measured on the merged GDS this response points at.
+        well_overlap_info = merged_gds_well_overlap(
+            gds_path, hdl_toplevel, pdk_info, macros, cell_library, library, power
+        )
         gds_dbu_um = merge_info["output_dbu_um"]
         layer_map_info = {
             "path": merge_info["path"],
@@ -1404,119 +1374,12 @@ def _run_single_corner(
         else None
     )
 
-    # Additive field (issue #1091): reports what `request.power` actually drove, so a
-    # caller can tell a signal-only "route" result from a power-complete one without
-    # parsing the DEF for a missing `SPECIALNETS` section. See "Power delivery" in
-    # docs/cli/place-and-route.md. `pdn`/`global_connect` are `True` once
-    # `request.power` is present (both run unconditionally together, at the end of the
-    # `"floorplan"` stage -- every run reaches at least that stage).
-    # `tapcell_master`/`endcap_master`/`filler_masters` name the per-library masters
-    # :func:`_power_delivery_lines`/the `"route"` stage's own `filler_placement` call
-    # actually used -- **not** a live placed-instance count (OpenROAD reports that only
-    # via a `report_design_area`/`get_cells`-style query this module does not yet thread
-    # through its per-stage `-metrics` mechanism; see the module docstring's own "Scope
-    # deliberately excluded" note). `filler_masters` is `[]` unless this run actually
-    # reached the `"route"` stage (the `"floorplan"`-stage `tapcell`/PDN Tcl always runs
-    # first, but `filler_placement` is a `"route"`-stage-only call). Both master fields
-    # are `None` on a `_NO_TAPCELL_LIBRARIES` library (issue #2441) even though
-    # `request.power` ran and `pdn`/`global_connect` are `True` -- that library has no
-    # tap/endcap masters to name, and naming one would be the invention this module's
-    # table convention exists to avoid. `straps`/`connects` (issue #1133) echo exactly
-    # what `_power_delivery_lines` actually put on each `add_pdn_stripe`/
-    # `add_pdn_connect` call -- so a caller citing a real platform PDN config (e.g.
-    # gf180's own `pdn_grid_strategy_9t_6M.cfg`) can tell whether its request reproduced
-    # that config's `-spacing`/`-max_columns`/`-ongrid`/`-split_cuts` or silently fell
-    # back to this module's plain defaults, without re-deriving it from the request
-    # document itself. `connects` always lists one entry per consecutive strap pair
-    # (built via :func:`_pdn_connects_applied`), whether or not the caller supplied
-    # `power.connects[]` tuning for it. `split_cuts_drc` (issue #9239, attached below
-    # by :mod:`klayout_tools.place_and_route_split_cuts`) is the deck's split-cut rules
-    # measured on `gds_path` (`null` unless a routed gf180mcu run split cuts). `preset`
-    # (issue #2123) echoes the `request.power.preset` name `straps`/`connects` came from
-    # (`None` for a hand-supplied block, and for a `request.power`-less run). Because
-    # `straps`/`connects` are echoed identically either way -- a preset resolves into
-    # the *same* validated values an explicit request produces, before any Tcl is
-    # emitted (:func:`~klayout_tools.place_and_route_power_request._resolve_pdn_preset`)
-    # -- this field is what tells a reader *which* of the two a given
-    # response describes, keeping a preset auditable rather than opaque.
-    # `row_rail` (issue #1442): reports the separate, `request.power`-
-    # independent fallback :func:`~klayout_tools.place_and_route_script._row_rail_lines`
-    # may have emitted at the start of the `"route"` stage -- why it exists
-    # and why it is never active when `power is not None` is in its own and
-    # :data:`_ROW_RAIL_STRAP`'s docstrings. `emitted` is `True` only once a run both
-    # omitted `request.power` *and* reached the `"route"` stage on a `cell_library`
-    # with a verified :data:`_ROW_RAIL_STRAP` entry; its `filler_masters`
-    # mirror `power.filler_masters` (the fallback drives that `"route"`-only
-    # `filler_placement`, safe: its obstruction precedes `global_route`).
-    row_rail_emitted = (
-        power is None and target_stage == "route" and cell_library in _ROW_RAIL_STRAP
+    # Additive field (issue #1091): the `power` echo -- what `request.power` drove
+    # and what the row-rail fallback emitted -- is built in
+    # :mod:`klayout_tools.place_and_route_power_echo`; `power.placed` follows here.
+    power_info, row_rail_info = power_response_block(
+        power, cell_library, library, target_stage, macros
     )
-    if row_rail_emitted:
-        rail_layer, _w, _p, _o, rail_power_net, rail_ground_net = _ROW_RAIL_STRAP[
-            cell_library
-        ]
-        row_rail_info: dict[str, Any] = {
-            "emitted": True,
-            "layer": rail_layer,
-            "power_net": rail_power_net,
-            "ground_net": rail_ground_net,
-            "filler_masters": list(_filler_masters(cell_library, library)),
-        }
-    else:
-        row_rail_info = {
-            "emitted": False,
-            "layer": None,
-            "power_net": None,
-            "ground_net": None,
-            "filler_masters": [],
-        }
-    if power is None:
-        power_info: dict[str, Any] = {
-            "preset": None,
-            "connects_overridden": False,
-            "pdn": False,
-            "global_connect": False,
-            "power_net": None,
-            "ground_net": None,
-            "tapcell_master": None,
-            "tapless": False,
-            "endcap_master": None,
-            "tapcell_distance_um": None,
-            "filler_masters": [],
-            "straps": [],
-            "connects": [],
-            "row_rail": row_rail_info,
-        }
-    else:
-        tap_master, endcap_master, table_distance_um = _tapcell_masters(
-            cell_library, library
-        )
-        tapcell_distance_um = _effective_tapcell_distance(power, table_distance_um)
-        power_info = {
-            "preset": power["preset"],
-            "connects_overridden": power["connects_overridden"],
-            "pdn": True,
-            "global_connect": True,
-            "power_net": power["power_net"],
-            "ground_net": power["ground_net"],
-            "tapcell_master": tap_master,
-            "tapless": tap_master is None,
-            "endcap_master": endcap_master,
-            "tapcell_distance_um": tapcell_distance_um,
-            "filler_masters": (
-                list(_filler_masters(cell_library, library))
-                if target_stage == "route"
-                else []
-            ),
-            "straps": [
-                {"layer": strap["layer"], "spacing_um": strap["spacing_um"]}
-                for strap in power["straps"]
-            ],
-            "connects": _pdn_connects_applied(power),
-            "row_rail": row_rail_info,
-        }
-
-        power_info.update(rail_label_evidence(power, cell_library, library))
 
     # Additive field (issue #2086): what this run's own DEF says was
     # *actually placed*, as opposed to the fields above, which report what
@@ -1579,7 +1442,8 @@ def _run_single_corner(
     warnings.extend(_layer_map_warnings(layer_map_info))
     warnings.extend(split_cuts_warnings)
     warnings.extend(deck_warnings(cell_library, power, power_info))
-    warnings.extend(pin_access)
+    warnings.extend(well_overlap_warnings(well_overlap_info))  # issue #10203
+    warnings.extend([*pin_access, *tap_gap, *_route_overflow.gap_warnings(stages)])
     # Additive producer (issue #7411): one entry when any stage's Liberty read
     # discarded a timing model (STA-1253/STA-1311); a clean deck adds nothing.
     warnings.extend(
@@ -1727,6 +1591,9 @@ def _run_single_corner(
         # Derived-map pin coverage on conductor; null before route (#5700).
         # Status/layers/reason are documented in docs/cli/place-and-route.md.
         "pin_conductor": merge_info.get("pin_conductor"),
+        # Additive field (issue #10203): the physical-only cells' N-well inside each
+        # `macros[]` footprint, measured on `gds_path`; null unless `"route"`.
+        "physical_only_well_overlap": well_overlap_info,
         # Additive field (issue #4482): the dbu (um) of the merged `gds_path`
         # -- the tech LEF's native dbu unless `request.output_dbu_um` refined
         # it. `null` unless `stage_reached` is `"route"`, mirroring `gds_path`.

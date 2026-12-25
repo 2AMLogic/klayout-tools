@@ -95,6 +95,7 @@ def _resistance_graph_echo(
         if resistance_network:
             network = graph.get("network") or {}
             net_echo["network"] = graph.get("network")
+            net_echo["legacy_star_comparison"] = graph.get("legacy_star_comparison")
             graph_derived += network.get("written") in ("reduced", "scalar")
         else:
             graph_derived += graph.get("resistance_source") == "graph"

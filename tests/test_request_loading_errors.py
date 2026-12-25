@@ -20,8 +20,10 @@ parseable envelope naming the command from the CLI surface.
 
 from __future__ import annotations
 
+import io
 import json
 import os
+import sys
 
 import pytest
 
@@ -69,6 +71,44 @@ _skip_as_root = pytest.mark.skipif(
 def _error_envelope(capsys) -> dict:
     """Parse the JSON error envelope the CLI writes to stderr."""
     return json.loads(capsys.readouterr().err)
+
+
+@pytest.fixture(scope="module")
+def deeply_nested_request():
+    # Decoder depth limits vary by Python version and available stack space.
+    document = "[" * 1_000_000 + "]" * 1_000_000
+    with pytest.raises(RecursionError):
+        json.loads(document)
+    return document
+
+
+@pytest.mark.parametrize(
+    ("argv", "source"),
+    [
+        pytest.param(["route"], "file", id="route-file"),
+        pytest.param(["gen-compose"], "file", id="gen-compose-file"),
+        pytest.param(["layout-plan", "execute"], "file", id="layout-plan-execute-file"),
+        pytest.param(["eval"], "file", id="eval-file"),
+        pytest.param(["formal"], "stdin", id="formal-stdin"),
+        pytest.param(["formal"], "inline", id="formal-inline"),
+    ],
+)
+def test_cli_deeply_nested_request_emits_an_error_envelope(
+    argv, source, deeply_nested_request, tmp_path, monkeypatch, capsys
+):
+    request_arg = deeply_nested_request
+    if source == "file":
+        path = tmp_path / "deep.json"
+        path.write_text(deeply_nested_request, encoding="utf-8")
+        request_arg = str(path)
+    elif source == "stdin":
+        monkeypatch.setattr(sys, "stdin", io.StringIO(deeply_nested_request))
+        request_arg = "-"
+
+    assert main([*argv, request_arg, "--format", "json"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert json.loads(captured.err)["error"]["command"] == argv[0]
 
 
 # --------------------------------------------------------------------------- #
@@ -325,3 +365,55 @@ def test_cli_non_utf8_request_emits_an_error_envelope(argv, tmp_path, capsys):
     error = _error_envelope(capsys)["error"]
     assert error["command"] == argv[0]
     assert "could not read" in error["message"]
+
+
+# --------------------------------------------------------------------------- #
+# issue #10428 -- `klt draw`/`klt gen` --params nested deeper than the JSON
+# decoder will recurse. The decoder gives up with `RecursionError`, which is a
+# `RuntimeError`: no `ValueError` handler catches it, so it used to escape as
+# a traceback.
+# --------------------------------------------------------------------------- #
+
+#: One million unclosed arrays. Where CPython's decoder gives up depends on the
+#: interpreter: about 1,000 levels on 3.11, 10,000 on 3.12 and 3.13, and on
+#: 3.14 it follows the stack size (65,000 levels at 8 MB, 524,000 at 64 MB).
+#: A shallower document than that is a plain `JSONDecodeError`, which was
+#: always handled.
+_TOO_DEEP = "[" * 1_000_000
+
+
+def test_too_deep_document_makes_the_decoder_raise_recursionerror():
+    """Fixture guard. If this fails, `_TOO_DEEP` no longer reaches the
+    decoder's recursion limit on this interpreter, and the envelope test below
+    passes without exercising the `RecursionError` handlers."""
+    with pytest.raises(RecursionError):
+        json.loads(_TOO_DEEP)
+
+
+@pytest.mark.parametrize("form", ["file", "inline"])
+@pytest.mark.parametrize(
+    "argv",
+    [
+        pytest.param(["draw"], id="draw"),
+        pytest.param(["gen", "mos_array"], id="gen"),
+        pytest.param(["gen", "--pdk-pcell", "whatever"], id="gen-pdk-pcell"),
+    ],
+)
+def test_cli_too_deep_params_emits_an_error_envelope(argv, form, tmp_path, capsys):
+    """Every caller of the two `load_params_arg` loaders, through both of
+    their branches: a params file and an inline `--params` value. The params
+    are read before anything else, so no PDK is needed."""
+    value = _TOO_DEEP
+    if form == "file":
+        path = tmp_path / "deep.json"
+        path.write_text(_TOO_DEEP, encoding="utf-8")
+        value = str(path)
+    output = tmp_path / "out.gds"
+
+    exit_code = main([*argv, "--params", value, "-o", str(output), "--format", "json"])
+
+    assert exit_code == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert json.loads(captured.err)["error"]["command"] == argv[0]
+    assert not output.exists()

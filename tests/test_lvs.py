@@ -3448,26 +3448,8 @@ def test_inline_extraction_composes_extract_and_compare(tmp_path):
     ]
     assert len(body_unverified) == 1
     assert body_unverified[0]["device"]["class"] == "nfet"
-    # `layout.file` + `layout.deck` (inline extraction) was given -- echoes
-    # the sky130 deck's device-class coverage (issue #221, extended by
-    # #223/#225/#222) -- what the deck can *recognise*, independent of what
-    # this particular cap-free cell's netlist actually registered above.
-    assert report["device_classes"] == [
-        "nfet",
-        "pfet",
-        "pnp",
-        "sky130_fd_pr__model__cap_mim",
-        "sky130_fd_pr__model__cap_mim_m4",
-        "resistor",
-        "diode_pw2nd_05v5",
-        "diode_pw2nd_05v5_lvt",
-        "diode_pw2nd_05v5_nvt",
-        "diode_pw2nd_11v0",
-        "diode_pd2nw_05v5",
-        "diode_pd2nw_05v5_lvt",
-        "diode_pd2nw_05v5_hvt",
-        "diode_pd2nw_11v0",
-    ]
+    # Inline LVS echoes the same device classes as standalone extraction.
+    assert report["device_classes"] == extracted["device_classes"]
     assert (
         report["environment"]["extracted_netlist"] is None
     )  # keep_extracted defaults False
@@ -15640,9 +15622,9 @@ def test_check_lvs_report_names_unresolvable_input_path(tmp_path, monkeypatch):
     assert os.path.realpath(missing["found_relative_to_report"]) == os.path.realpath(
         pair / "ref.spice"
     )
-    assert missing["hint"] == (
+    assert missing["hint"].startswith(
         "run --check from the report's directory, or pass --reference/an absolute path;"
-        f" request-file-relative paths resolve against {pair.resolve()}"
+        f" request-file-relative paths resolve against {pair.resolve()}; a plain path"
     )
     assert by_field["environment.layout_sha256"]["match"] is True
     assert "input_not_found" not in by_field["environment.layout_sha256"]

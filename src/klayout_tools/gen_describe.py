@@ -81,7 +81,6 @@ from .gen_layer_params import (
     UNIT_MIN_W_UM,
     _bjt_unit_implant_margin_um,
     _contact_gate_extra_offset_um,
-    _deck_min_width_um,
     _device_implant,
     _device_well_enclosure_um,
     _gate_bottom_endcap_um,
@@ -91,7 +90,6 @@ from .gen_layer_params import (
     _metal_res_layers,
     _mos_array_well_tap_role_layer,
     _reject_deferred_family,
-    _res_body_masks,
     _res_flavor_min_width_um_floor,
     _res_sab_geometry_um,
     _ring_implant_margin_um,
@@ -101,10 +99,16 @@ from .gen_layer_params import (
     mfg_grid_um,
     pdk_family,
 )
+from .gen_mos_gate_contacts import gate_contacts_note, validate_gate_contacts
 from .gen_pitch import _pitch_hints_and_warnings
 from .gen_res_head import _res_end_contact_um, _res_head_note, _res_unit_head_len_um
 from .gen_res_metal_floors import _res_spacing_widen_reason
-from .gen_res_rounding import _res_array_rounding
+from .gen_res_rounding import (
+    _res_array_rounding,
+    _res_hres_warnings,
+    _res_min_length_floor_um,
+    _res_short_length_warnings,
+)
 from .gen_res_serpentine import (
     _res_array_series_note,
     _res_serpentine_describe,
@@ -363,6 +367,7 @@ def _mos_array_validate(params: dict[str, Any]) -> None:
     _validate_pitch_overrides(params)
     _validate_share_sd(params)
     _validate_mirror(params)
+    validate_gate_contacts(params)
 
     # `ring_gap_side`/`ring_gap_um`/`ring_gap_offset_um` are validated against
     # a hypothetical ring (`add_guard_ring=True`) regardless of the request's
@@ -602,9 +607,9 @@ def _mos_array_describe(
         params["topology"],
         params["gate_contact"],
         params["finger_topology"],
-        # Must match the value `_device_layer_params` threads to the PCell --
-        # the reported gate-port position is defined off the landing pad this
-        # clearance moves (issue #1450).
+        # Must match the values `_device_layer_params` threads to the PCell: the
+        # gate-pad clearance (issue #1450) moves the reported gate port, and the
+        # #1577 contact-gate offset below every seg/gate centre and the pitch.
         _gate_pad_clearance_um(family),
         draw_well_tap,
         params["add_guard_ring"],
@@ -612,10 +617,6 @@ def _mos_array_describe(
         params["ring_gap_um"],
         params["ring_gap_offset_um"],
         params["ring_padding_um"],
-        # Must match the values `_device_layer_params` threads to the PCell
-        # (issue #1577) -- `contact_gate_offset_um` moves every seg/gate
-        # centre and `total_len_um` (the column pitch) the same way
-        # `gate_pad_clearance_um` above moves the gate port's `y_um`.
         _contact_gate_extra_offset_um(family),
         _gate_bottom_endcap_um(family),
         interior_channel_um=params["interior_channel_um"],
@@ -628,6 +629,7 @@ def _mos_array_describe(
         share_sd=params["share_sd"],
         mirror=params["mirror"],
         dogbone_terminals=params["dogbone_terminals"],
+        gate_contacts=params["gate_contacts"],
     )
     unit = info["unit"]
     metal_pair = PDK_ROLE_LAYERS[family]["metal"]
@@ -799,6 +801,7 @@ def _mos_array_describe(
 
     share_sd_hints = _share_sd_hints(params, info, notes)
     mirror_hints = _mirror_hints(params, info, notes)
+    gate_contacts_note(params, notes)
 
     return {
         "device_count": device_count,
@@ -929,41 +932,6 @@ def _res_array_ports(
                 }
             )
     return ports
-
-
-def _res_min_length_floor_um(
-    family: str, params: dict[str, Any]
-) -> tuple[str, float] | None:
-    """``(rule id, um)`` of the largest deck minimum mask width among the
-    body-sized masks (:func:`_res_body_masks`; whole-unit masks do not track
-    ``length_um``) of a poly ``res_array``'s flavour (issue #4203), or ``None``
-    where no salicide block is drawn (:func:`_res_sab_geometry_um`) or the deck
-    declares no such rule. The minimum is read from the deck rule, never restated."""
-    flavor = params.get("flavor", _DEFAULT_RES_FLAVOR)
-    if _res_sab_geometry_um(family, flavor) == (0.0, 0.0):
-        return None
-    worst: tuple[str, float] | None = None
-    for pair in _res_body_masks(family, flavor):
-        rule = _deck_min_width_um(family, pair)
-        if rule is not None and (worst is None or rule[1] > worst[1]):
-            worst = rule
-    return worst
-
-
-def _res_short_length_warnings(family: str, params: dict[str, Any]) -> list[str]:
-    """Advisory ``warnings[]`` entry when a poly ``res_array``'s ``length_um``
-    is below the deck's minimum width of a body-sized mask (issue #4203): the
-    SAB and implant masks span the body segment, whose length is ``length_um``,
-    so a shorter body draws one narrower than the deck's ``*.width.*`` rule."""
-    worst = _res_min_length_floor_um(family, params)
-    if worst is None or params["length_um"] >= worst[1]:
-        return []
-    return [
-        f"generator 'res_array': params.length_um={_fmt_um(params['length_um'])} "
-        f"is below the '{family}' deck's {worst[0]} minimum mask width "
-        f"({_fmt_um(worst[1])}) -- the body-length SAB/implant mask will be "
-        "drawn narrower than that rule and expect a width DRC finding"
-    ]
 
 
 def _res_array_snap_length(
@@ -1164,6 +1132,7 @@ def _res_array_describe(
             )
             + _res_short_length_warnings(family, params)
             + _res_narrow_width_warnings(family, params)
+            + _res_hres_warnings(family, params, info, dbu)
         ),
     }
 

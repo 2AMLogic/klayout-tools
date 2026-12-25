@@ -342,8 +342,10 @@ def emit_reduced_network(
 
     An explicitly mapped pin keeps the original net and its own node.
     Otherwise the middle device terminal keeps the original net, which
-    also serves as the coupling attachment point. The net's
-    ground capacitance splits equally across the N terminal nodes (the
+    also serves as the coupling attachment point. Terminals the network
+    calls coincident (0 ohm apart, issue #10576) share one leg net, the
+    original net when the pin or the middle terminal is among them. The net's
+    ground capacitance splits equally across the N emitted nodes (the
     documented first-increment rule; per-node capacitance from the graph
     itself is the roadmap's open question). Returns ``(hub, hub_name,
     leg_uids, terminal_reports, device_count, emitted_r_ohm)``.
@@ -359,24 +361,34 @@ def emit_reduced_network(
     legs = [net] * terminal_count
     leg_names = [entry["net"]] * terminal_count
     leg_uids = [net_uid] * terminal_count
-    leg_of_graph = {graph: i for i, graph in enumerate(mapping.graph_indices)}
+    graph_of_leg = list(mapping.graph_indices)
     if mapping.pin_index is not None:
-        leg_of_graph[mapping.pin_index] = hub_index
-    node_c_farad = entry["capacitance_ff"] * 1e-15 / terminal_count
+        graph_of_leg.append(mapping.pin_index)
+    for group in network.coincident:
+        graph_of_leg = [group[0] if g in group else g for g in graph_of_leg]
+    # The leg that holds each node: the hub, else the node's first leg.
+    leg_of_graph = {graph_of_leg[hub_index]: hub_index}
+    for i, graph in enumerate(graph_of_leg):
+        leg_of_graph.setdefault(graph, i)
+    node_c_farad = entry["capacitance_ff"] * 1e-15 / len(leg_of_graph)
     device_count = 0
     terminal_reports: list[dict[str, Any]] = []
     for i, term_ref in enumerate(terminal_refs):
         device = term_ref.device()
         terminal_def = term_ref.terminal_def()
-        if i != hub_index:
-            leg_name = _unique_net_name(leg_base, existing_names, suffix=f"__t{i}")
-            existing_names.add(leg_name)
-            legs[i] = circuit.create_net(leg_name)
-            leg_names[i] = leg_name
-            _tag_slice_origin(legs[i], origin_id, record_slice_topology)
+        holder = leg_of_graph[graph_of_leg[i]]
+        if holder != hub_index:
+            if holder == i:
+                leg_name = _unique_net_name(leg_base, existing_names, suffix=f"__t{i}")
+                existing_names.add(leg_name)
+                legs[i] = circuit.create_net(leg_name)
+                leg_names[i] = leg_name
+                _tag_slice_origin(legs[i], origin_id, record_slice_topology)
+                leg_uids[i] = integ.add_node(spice_safe_net_name(leg_name), origin_id)
+            legs[i], leg_names[i] = legs[holder], leg_names[holder]
+            leg_uids[i] = leg_uids[holder]
             device.disconnect_terminal(terminal_def.id())
             device.connect_terminal(terminal_def.id(), legs[i])
-            leg_uids[i] = integ.add_node(spice_safe_net_name(leg_name), origin_id)
         terminal_reports.append(
             {
                 "device": device.expanded_name(),
@@ -386,18 +398,16 @@ def emit_reduced_network(
                 "leg_net": spice_safe_net_name(leg_names[i]),
                 # The geometry-derived graph terminal this leg was matched
                 # to (issue #6899's terminal mapping).
-                "graph_terminal": graph_report["terminals"][
-                    mapping.device_groups[i][0]
-                ],
+                "graph_terminal": graph_report["terminals"][mapping.graph_indices[i]],
             }
         )
         if len(mapping.device_groups[i]) > 1:
             terminal_reports[-1]["graph_terminals"] = [
                 graph_report["terminals"][j] for j in mapping.device_groups[i]
             ]
-    for i, leg in enumerate(legs):
+    for i in sorted(leg_of_graph.values()):
         node_cap = circuit.create_device(cap_class, f"{instance_name}_n{i}")
-        node_cap.connect_terminal("A", leg)
+        node_cap.connect_terminal("A", legs[i])
         node_cap.connect_terminal("B", ground)
         node_cap.set_parameter("C", node_c_farad)
         device_count += 1

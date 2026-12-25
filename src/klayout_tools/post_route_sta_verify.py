@@ -295,7 +295,9 @@ def rerun_sta_report(
     #10184) when given, leaving the request's directory untouched; the diff
     then also ignores :data:`RELOCATED_OUTPUT_PATHS`. Raises
     :class:`PostRouteStaError` for a missing/unparseable report or any error
-    the re-run raises.
+    the re-run raises -- and the re-run owns that directory while it runs, so
+    a run already writing there refuses it with
+    :class:`~klayout_tools.output_lock.OutputDirLockedError` (issue #10330).
     """
     committed = load_committed_report(report_path, PostRouteStaError)
     fresh = run_sta(

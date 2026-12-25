@@ -134,12 +134,14 @@ def _at(positional: list[str], index: int) -> str | None:
 def _load_instances(netlist_path: str) -> list[tuple[str, str]]:
     """The netlist's instance cards; raises naming a missing or non-UTF-8 file."""
     if not os.path.isfile(netlist_path):
-        raise SimError(f"netlist not found: {netlist_path}")
+        raise SimError(f"netlist not found: {netlist_path}", carried=[netlist_path])
     try:
         with open(netlist_path, encoding="utf-8") as handle:
             return instance_models(handle.read())
     except UnicodeDecodeError as exc:
-        raise SimError(f"netlist is not UTF-8 text: {netlist_path}") from exc
+        raise SimError(
+            f"netlist is not UTF-8 text: {netlist_path}", carried=[netlist_path]
+        ) from exc
 
 
 def exclusion_diagnostics(
@@ -305,4 +307,5 @@ def _promote(
             + " | ".join(d["message"] for d in selected),
             code=MODEL_OPTION_EXCLUDED_CODE,
             details={"diagnostics": selected},
+            carried=[d["message"] for d in selected],
         )

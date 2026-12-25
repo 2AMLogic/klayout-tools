@@ -102,14 +102,23 @@ def bare_name_ngspice_resolution(monkeypatch):
 
 
 @pytest.fixture
+def stub_sim_build(monkeypatch):
+    """Give a simulated executable a stable build identity across resume calls."""
+    from klayout_tools import sim_resume_engine
+
+    build = {"binary_sha256": "a" * 64, "version_banner": "ngspice test build"}
+    monkeypatch.setattr(sim_resume_engine, "probe_engine_build", lambda binary: build)
+
+
+@pytest.fixture
 def transient_visibility_retry(monkeypatch):
     """The live ingest-canary cases re-read a visibility `gh api` refused
     with a transient failure instead of failing the leg (issues #9723,
-    #9728): ``ingest_canary_helpers.retry_transient_visibility`` wraps
-    ``repo_visibility`` -- up to three reads, 0.25 s and 0.5 s apart -- for
-    ``(HTTP 503)`` / ``(HTTP 504)`` and the one recorded exit-1 decoder
-    failure. ``scripts/ingest-canary.py``'s own gate stays single-read: the
-    retry exists only where a test asks for it.
+    #9728, #10272): ``ingest_canary_helpers.retry_transient_visibility`` wraps
+    ``repo_visibility`` -- up to five reads, 0.25 s, 0.5 s, 5 s and 15 s
+    apart -- for ``(HTTP 503)`` / ``(HTTP 504)`` and the one recorded exit-1
+    decoder failure. ``scripts/ingest-canary.py``'s own gate stays
+    single-read: the retry exists only where a test asks for it.
 
     Opt in per test, by parameter or ``pytest.mark.usefixtures``.
     """
@@ -118,6 +127,25 @@ def transient_visibility_retry(monkeypatch):
     monkeypatch.setattr(
         ic, "repo_visibility", retry_transient_visibility(ic.repo_visibility)
     )
+
+
+@pytest.fixture
+def case_insensitive_fs(tmp_path):
+    """``tmp_path`` on a file system that ignores letter case (issue #10764).
+
+    A name in other letter case is the same file only there, so a test of
+    that spelling is skipped everywhere else, where it would be testing a
+    second, unrelated file. Opt in per test.
+    """
+    probe = tmp_path / "Case-Probe"
+    probe.touch()
+    try:
+        ignores_case = (tmp_path / "case-probe").exists()
+    finally:
+        probe.unlink()
+    if not ignores_case:
+        pytest.skip("needs a file system that ignores letter case")
+    return tmp_path
 
 
 @pytest.fixture(autouse=True)

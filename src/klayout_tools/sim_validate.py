@@ -18,6 +18,7 @@ from . import (
     sim_energy,
     sim_eye,
     sim_forms,
+    sim_measurement_limits,
     sim_noise,
     sim_search,
     sim_settled,
@@ -177,21 +178,20 @@ def _validate_measurement_forms(measurements_spec: list[dict[str, Any]]) -> None
     block), and that an ``expr`` entry's name/expression are emittable and
     harvestable.
 
-    Why ``expr`` exists at all (issue #2533): a top-level ``.meas`` card is
-    the *only* measurement shape ngspice's batch mode accepts at file scope,
-    and ``.MEASURE`` implements no ``op`` analysis type
-    (:data:`_SUPPORTED_MEAS_TYPES`) -- so an operating-point quantity, or any
-    quantity that is a reduction/combination of saved vectors rather than a
-    single card's search, had no expression in a request at all. The
-    *harvesting* side already tolerated it: a ``print``ed scalar lands in the
-    log as ``<name> = <value>``, the shape :data:`_MEAS_VALUE_RE` reads (see
-    that pattern's own note about the print fallback). Only the emitting side
-    was closed, because the netlist convention gives ``klt sim`` sole
-    ownership of the deck's single ``.control`` block (see this module's
-    docstring). ``expr`` is that block's caller-facing seam -- declarative
-    (one expression bound to one response name), so it composes with
-    ``corners.*``/``monte_carlo`` exactly like a ``.meas`` card does rather
-    than needing its own reduction contract.
+    Why ``expr`` exists at all (issue #2533): a top-level ``.meas`` card is the
+    *only* measurement shape ngspice's batch mode accepts at file scope, and
+    ``.MEASURE`` implements no ``op`` analysis type (:data:`_SUPPORTED_MEAS_TYPES`)
+    -- so an operating-point quantity, or any quantity that is a
+    reduction/combination of saved vectors rather than a single card's search, had
+    no expression in a request at all. The *harvesting* side already tolerated it:
+    a ``print``ed scalar lands in the log as ``<name> = <value>``, the shape
+    :data:`_MEAS_VALUE_RE` reads (see that pattern's own note about the print
+    fallback). Only the emitting side was closed, because the netlist convention
+    gives ``klt sim`` sole ownership of the deck's single ``.control`` block (see
+    this module's docstring). ``expr`` is that block's caller-facing seam --
+    declarative (one expression bound to one response name), so it composes with
+    ``corners.*``/``monte_carlo`` exactly like a ``.meas`` card does rather than
+    needing its own reduction contract.
 
     Validation rules, and why each is a hard error rather than a best-effort:
 
@@ -212,12 +212,11 @@ def _validate_measurement_forms(measurements_spec: list[dict[str, Any]]) -> None
       (issue #6289, by :func:`validate_case_variant_names`) -- before that
       issue, a spice-only duplicate crashed coverage as an unhandled ``ValueError``.
 
-    Does **not** validate the expression's ngspice syntax or that it reduces
-    to a scalar: neither is knowable without running the engine, and both
-    surface at harvest time as the measurement's own ``status: "error"``
-    (with the ``expr``-specific hint :func:`_run_corner` attaches). Same
-    boundary ``spice`` already has -- hand-written SPICE is passed through,
-    not parsed.
+    Does **not** validate the expression's ngspice syntax or that it reduces to a
+    scalar: neither is knowable without running the engine, and both surface at
+    harvest time as the measurement's own ``status: "error"`` (with the
+    ``expr``-specific hint :func:`_run_corner` attaches). Same boundary ``spice``
+    already has -- hand-written SPICE is passed through, not parsed.
 
     Split into helpers so no one function carries the whole rule set's
     branch count (see ``scripts/check_complexity_baseline.py``).
@@ -317,7 +316,8 @@ _EXCLUSIVE_FORM_VALIDATORS = (
 
 
 def _validate_measurement_form(spec: dict[str, Any]) -> None:
-    """Validate the measurement form and its name."""
+    """Validate a measurement's ``limits``, form and name."""
+    sim_measurement_limits.validate(spec.get("name"), spec)
     for validator in _EXCLUSIVE_FORM_VALIDATORS:
         if validator(spec):
             return

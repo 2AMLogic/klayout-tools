@@ -30,6 +30,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ._c_stdout import require_distinct_output
 from ._jsonnum import is_finite_number, is_number
 from ._layout import bbox_um_dict, clip_box, load_layout, resolve_top_cell, write_layout
 
@@ -88,7 +89,8 @@ _EXCLUDE_MARKERS: dict[str, list[tuple[int, int]]] = {
 
 class FillError(Exception):
     """Raised when fill cannot be attempted (bad request, unreadable layout,
-    unmapped layer, ...). The CLI turns this into exit code 1."""
+    unmapped layer, an output path that is the input, ...). The CLI turns
+    this into exit code 1."""
 
 
 def _finite_positive(value: Any, name: str, allow_zero: bool = False) -> float:
@@ -357,9 +359,22 @@ def run_fill(
 
     ``spacing_um`` is required: no PDK fill-to-drawing spacing is encoded in
     this repo with a citable source.
+
+    Raises :class:`FillError` before the input is read when ``output_path``
+    names the file of ``layout_path``: the same path, another spelling or a
+    symlink to it, and also a hard link, a name in other letter case on a
+    file system that ignores case, a ``~/`` path or a ``file:`` name (issue
+    #10764). Fill writes a new layout, it never modifies the input.
     """
     table, spacing, window, size, gap = _validate_params(
         pdk, layers, spacing_um, window_um, fill_size_um, fill_gap_um, target_density
+    )
+    require_distinct_output(
+        layout_path,
+        output_path,
+        FillError,
+        "--output must differ from the input: klt fill writes a new layout, "
+        "it never modifies the input",
     )
 
     layout = load_layout(layout_path, FillError)

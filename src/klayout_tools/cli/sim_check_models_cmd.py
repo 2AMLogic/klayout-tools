@@ -25,8 +25,9 @@ from ..pdk import PdkNotFoundError, find_pdk
 from ..sim_errors import SimError
 from ..sim_pdk_option_check import check_netlist
 from ..sim_validate import _validate_fail_on_diagnostic
+from ._stdout_encoding import escaped
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success
-from .sim_error_envelope import emit_sim_error
+from .sim_error import emit_sim_error
 
 #: ``status: "not_checked"``: the sweep's exit code for a verdict it cannot
 #: vouch for (``klt sim`` uses it for ``error``/``inconclusive``/``not_checked``).
@@ -53,17 +54,22 @@ def print_text(report: dict[str, Any]) -> None:
     capability = report["capability"]
     print(
         f"klt sim --check-models: {report['status']} "
-        f"(pdk {capability['variant']}, {report['instance_count']} instance(s) scanned)"
+        f"(pdk {escaped(capability['variant'])}, "
+        f"{report['instance_count']} instance(s) scanned)"
     )
     if pdk.get("version"):
-        print(f"  pdk: {pdk['name']} {pdk['version']} (via {pdk['source']})")
+        print(
+            f"  pdk: {escaped(pdk['name'])} {escaped(pdk['version'])} "
+            f"(via {escaped(pdk['source'])})"
+        )
     netlist = report["netlist"]
-    print(f"  netlist: {netlist['path'] or '<external>'} ({netlist['scope']})")
-    print(f"  capability: {_capability_line(capability)}")
+    path = netlist["path"] or "<external>"
+    print(f"  netlist: {escaped(path)} ({netlist['scope']})")
+    print(f"  capability: {escaped(_capability_line(capability))}")
     for diagnostic in report["diagnostics"]:
         print(
             f"  diagnostic: {diagnostic['severity']} {diagnostic['code']}"
-            f" - {diagnostic['message']}"
+            f" - {escaped(diagnostic['message'])}"
         )
 
 
@@ -118,6 +124,6 @@ def run(args: argparse.Namespace) -> int:
         )
         report = check_netlist(args.check_models, pdk=pdk, fail_on_diagnostic=codes)
     except (PdkNotFoundError, SimError) as exc:
-        return emit_sim_error(args, exc)
+        return emit_sim_error(exc, args.format)
     emit_success(report, args.format, print_text)
     return EXIT_NOT_CHECKED if report["status"] == "not_checked" else EXIT_PASS

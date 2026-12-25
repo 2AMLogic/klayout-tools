@@ -148,21 +148,12 @@ bootstrap seed uses the same distinction).
 
 **#13909 stamp-on-write — the region carries its own generated-at line.** The
 spliced region's first line is a fixed-shape stamp,
-`_Generated: <UTC instant> (snapshot; compare against live labels)_` (the
-`plan_stamp_line()` helper below). It is written ONLY by the splice step at the
-bottom of `update_work_plan()`, never emitted by `render_plan_body()`. That
-split is load-bearing: `old_body` is normalized through `strip_plan_stamp()`
-before the `new_body = old_body` comparison, so wall-clock text participates in
-NEITHER side of the equality test and cannot make an unchanged tick look
-changed. Emitting the stamp from `render_plan_body()` instead would put a fresh
-timestamp into `new_body` on every tick, making that comparison permanently
-false — the #5413 dead-skip failure replayed as one content-free docs PR per
-debounce window (the #5930/#5890 churn class, throttled by the debounce but
-still pure noise). Because the stamp is written only when the body otherwise
-changed, it dates the last genuine label-state rewrite — never the last time
-Guide looked — so the committed snapshot is self-describing at zero churn
-cost. That is the line the `WORK_PLAN.md` header caveat (#13894) points readers
-at.
+`_Generated: <UTC instant> (snapshot; compare against live labels)_`.
+`update_work_plan()` builds the candidate with `plan_stamp_line()`. The
+splice compares the candidate after Git conversion with the committed region,
+ignoring the stamp. Only a substantive update that passes debounce and
+provenance publishes a fresh stamp. The committed stamp dates the last
+label-state rewrite referenced by the `WORK_PLAN.md` header (#13894).
 
 The generated region is never archived (`defaults/docs/work-docs-archive.md`, "WORK_PLAN").
 

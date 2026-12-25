@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import re
+from functools import partial
 from typing import Any
 
 from ._dont_use import effective_patterns
@@ -36,9 +37,10 @@ from .place_and_route_cell_libraries import (
     _ANTENNA_DIODE_CELLS,
     _CTS_BUFFER_CELLS,
     _FILLER_CELLS,
-    _NO_TAPCELL_LIBRARIES,
     _ROW_RAIL_STRAP,
-    _TAPCELL_CELLS,
+)
+from .place_and_route_cell_libraries import (
+    _tapcell_masters as _tapcell_masters,
 )
 from .place_and_route_clock import ClockConstraints
 from .place_and_route_clock import _clock_lines as _clock_lines
@@ -49,12 +51,18 @@ from .place_and_route_groups import fixed_group_commands
 from .place_and_route_hints import global_route_lines as _global_route_lines
 from .place_and_route_hints import make_tracks_lines as _make_tracks_lines
 from .place_and_route_layers import _ROUTING_LAYER_RANGE, RouteLayerSettings
-from .place_and_route_macro_halo import merge_macro_margins
+from .place_and_route_macro_gaps import gap_probe_lines, pin_net_dump_lines
+from .place_and_route_macro_halo import _macro_footprint, merge_macro_margins
 from .place_and_route_pdn_script import _pdn_connects_applied as _pdn_connects_applied
 from .place_and_route_pdn_script import _standard_cell_pdn_lines
+from .place_and_route_pin_access import PinAccessSettings
 from .place_and_route_power_pins import applied_power_pins
 from .place_and_route_preplaced_pins import place_pins_lines
 from .place_and_route_reports import detailed_route_lines, routing_completeness_lines
+from .place_and_route_row_cut_halo import (
+    _effective_row_cut_halo as _effective_row_cut_halo,
+)
+from .place_and_route_row_cut_halo import row_cut_halo_flags
 from .place_and_route_timing_repair import TimingRepairMargins
 from .place_and_route_unconstrained import (
     cts_stage_lines,
@@ -289,30 +297,6 @@ def _antenna_check_lines() -> list[str]:
     ]
 
 
-def _tapcell_masters(
-    cell_library: str, library: dict[str, Any] | None = None
-) -> tuple[str | None, str | None, int | float | None]:
-    """``(tapcell_master, endcap_master, distance_um)`` for this library's
-    ``request.power`` ``tapcell`` call -- all ``None`` for a library with no
-    tap/endcap masters (:data:`_NO_TAPCELL_LIBRARIES`, or an explicit
-    ``request.library.tapcell: null``, issue #4127), which gets no
-    ``tapcell`` line at all (issue #2441). A supplied ``request.library.
-    tapcell`` takes precedence over the built-in tables.
-
-    Only ever reached after the ``request.power`` validation has
-    established that the library is known, so the ``KeyError`` a third,
-    unverified library would raise here is unreachable -- deliberately a
-    hard failure rather than a silent all-``None`` that would look
-    identical to the verified no-tapcell case.
-    """
-
-    if library is not None and "tapcell" in library:
-        return library["tapcell"]
-    if cell_library in _NO_TAPCELL_LIBRARIES:
-        return None, None, None
-    return _TAPCELL_CELLS[cell_library]
-
-
 def _filler_masters(
     cell_library: str, library: dict[str, Any] | None = None
 ) -> tuple[str, ...]:
@@ -329,12 +313,15 @@ def _tapcell_lines(
     cell_library: str,
     distance_um: int | float | None = None,
     library: dict[str, Any] | None = None,
+    row_cut_halo: dict[str, Any] | None = None,
 ) -> list[str]:
     """The ``request.power`` ``tapcell`` Tcl for ``cell_library`` -- one
     line, or **none at all** for a library with no tap/endcap masters to
     place (issue #2441). ``-endcap_master`` is appended only for a library
     whose entry names one. ``distance_um`` (issue #3051) overrides the
-    table pitch; ``None`` keeps the table value.
+    table pitch; ``None`` keeps the table value. ``row_cut_halo`` (issue
+    #10203) appends ``-halo_width_x``/``-halo_width_y`` for each axis it
+    names -- the :func:`_effective_row_cut_halo` result.
     """
     tap_master, endcap_master, table_distance_um = _tapcell_masters(
         cell_library, library
@@ -346,6 +333,7 @@ def _tapcell_lines(
     call = f"tapcell -distance {distance_um} -tapcell_master {tap_master}"
     if endcap_master is not None:
         call += f" -endcap_master {endcap_master}"
+    call += row_cut_halo_flags(row_cut_halo)
     return [call]
 
 
@@ -401,7 +389,10 @@ def _power_delivery_lines(
     ``define_pdn_grid -macro``/``add_pdn_connect`` pair for every macro that
     declared a ``halo`` -- see :func:`_macro_pdn_grid_lines`. ``None``/``[]``
     (every pre-#2635 caller, and any request whose macros declare no halo)
-    emits nothing extra and leaves this function's output byte-identical.
+    emits nothing extra and leaves this function's output byte-identical,
+    save for the ``tapcell`` line's row-cut halo (issue #10203): only a
+    request with macros applies one, by default just gf180mcu 9-track with
+    the library's own end cap (:func:`_effective_row_cut_halo`).
 
     The ``tapcell`` line is the one conditional piece: a ``cell_library``
     listed in :data:`_NO_TAPCELL_LIBRARIES` (issue #2441) ships no
@@ -417,8 +408,13 @@ def _power_delivery_lines(
     # No `tapcell` line at all on a library that ships no tap/endcap cells
     # (issue #2441) -- everything below is unchanged for it, since nothing
     # in the global-connect/PDN sequence depends on `tapcell` having run.
+    # `macros` also decides the row-cut halo (issue #10203): a macro is
+    # what the cut is made around.
     lines: list[str] = _tapcell_lines(
-        cell_library, power.get("tapcell_distance_um"), library
+        cell_library,
+        power.get("tapcell_distance_um"),
+        library,
+        _effective_row_cut_halo(cell_library, library, macros or []),
     )
 
     for net_role, pin_pattern, is_primary in applied_power_pins(cell_library, library):
@@ -446,36 +442,6 @@ def _power_delivery_lines(
     lines += _macro_pdn_grid_lines(macros or [], power)
     lines.append("pdngen")
     return lines
-
-
-#: ``request.macros[].orientation`` values that rotate the macro's own LEF
-#: ``SIZE`` by 90 degrees, so its placed footprint is ``height x width``
-#: rather than ``width x height`` -- what :func:`_macro_footprint` needs to
-#: get a halo blockage's rectangle right for a sideways-placed macro.
-_ROTATED_MACRO_ORIENTATIONS = frozenset({"R90", "R270", "MXR90", "MYR90"})
-
-
-def _macro_footprint(macro: dict[str, Any]) -> tuple[float, float, float, float]:
-    """The macro's placed footprint as ``(x1, y1, x2, y2)`` in microns.
-
-    ``x_um``/``y_um`` is the placed macro's **lower-left** corner -- live-
-    verified against OpenROAD 26Q3: ``place_macro -macro_name u_sram
-    -location {10 10} -orientation R0`` on a ``SIZE 20.0 BY 20.0`` macro
-    reports ``[INFO MPL-0035] Macro u_sram placed. Bounding box (10.000um,
-    10.000um), (30.000um, 30.000um)``. The width/height come from the
-    macro's own LEF ``SIZE``, swapped for the rotated orientations
-    (:data:`_ROTATED_MACRO_ORIENTATIONS`).
-    """
-    width = macro["width_um"]
-    height = macro["height_um"]
-    if macro["orientation"] in _ROTATED_MACRO_ORIENTATIONS:
-        width, height = height, width
-    return (
-        macro["x_um"],
-        macro["y_um"],
-        macro["x_um"] + width,
-        macro["y_um"] + height,
-    )
 
 
 def _macro_blockage_lines(macros: list[dict[str, Any]]) -> list[str]:
@@ -787,6 +753,7 @@ def _stage_script_lines(
     route_congestion_iterations: int | None = None,
     route_allow_congestion: bool = False,
     route_layers: RouteLayerSettings | None = None,
+    route_pin_access: PinAccessSettings | None = None,
     library: dict[str, Any] | None = None,
     macro_liberty_paths: list[str] | None = None,
     instance_groups: list[dict[str, Any]] | None = None,
@@ -850,7 +817,8 @@ def _stage_script_lines(
         lines += _metrics_report_lines(include_fmax=False, include_power=False)
         lines += clocks.timing_inventory_lines()
         lines += [f"write_db {_tcl_literal(checkpoint_out)}"]
-        return lines
+        # Issue #10486: the gap probe empties the design, so it follows the checkpoint.
+        return lines + gap_probe_lines(macros, route_layers, cell_library, library)
     assert checkpoint_in is not None  # every non-floorplan stage has a checkpoint
     # read_db restores the linked network before the clock constraints.
     lines = [
@@ -932,6 +900,7 @@ def _stage_script_lines(
         if row_rail_active:
             lines += _row_rail_lines(cell_library)
         lines += (route_layers or RouteLayerSettings()).script_lines(routing_range)
+        lines += pin_net_dump_lines(macros, output_dir, hdl_toplevel)  # issue #10486
         lines += _global_route_lines(
             output_dir,
             hdl_toplevel,
@@ -939,9 +908,12 @@ def _stage_script_lines(
             route_congestion_iterations,
             route_allow_congestion,
         )
-        lines += detailed_route_lines(
-            output_dir, hdl_toplevel, seed, 0, max_antenna_repair_iterations
+        route_pass = partial(  # every pass: initial route and each reroute
+            detailed_route_lines,
+            final_pass=max_antenna_repair_iterations,
+            pin_access=route_pin_access,
         )
+        lines += route_pass(output_dir, hdl_toplevel, seed, 0)
         # Post-route antenna repair (survey section 2.7/3.3): inserting a
         # diode instance on a violating net changes that net's routing,
         # so -- mirroring ORFS's own `flow/scripts/detail_route.tcl`,
@@ -962,13 +934,7 @@ def _stage_script_lines(
         # Recheck detour guides before reporting final antenna violations (#10002).
         for pass_index in range(1, max_antenna_repair_iterations + 1):
             lines += [f"repair_antennas {diode_cell}", *reroute_detour_lines()]
-            lines += detailed_route_lines(
-                output_dir,
-                hdl_toplevel,
-                seed,
-                pass_index,
-                max_antenna_repair_iterations,
-            )
+            lines += route_pass(output_dir, hdl_toplevel, seed, pass_index)
         lines += finish_detour_lines(max_antenna_repair_iterations)
         lines += _antenna_check_lines()
         # Issue #2994: unrouted-net count, over the routing the antenna
