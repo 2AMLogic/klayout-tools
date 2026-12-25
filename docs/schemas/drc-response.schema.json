@@ -324,6 +324,7 @@
         "layers_in_stream_without_rules": {"$ref": "#/$defs/strings"},
         "rules_checked": {"$ref": "#/$defs/strings"},
         "rules_skipped": {"$ref": "#/$defs/strings"},
+        "drm_rule_ids": {"description": "Curated engine only (issue #11142). Deck rule id to the official foundry rule id its provenance cites, for every id in rules_checked, rules_skipped and inapplicable. Ids without provenance are omitted. Informational: does not change `status`, the violations or the exit code.", "type": "object", "additionalProperties": {"type": "string"}},
         "implant_warnings": {
           "description": "SG13G2 selected cells with unimplanted source/drain active under the curated well checks.",
           "type": "array",

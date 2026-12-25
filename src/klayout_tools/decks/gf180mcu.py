@@ -511,6 +511,7 @@ from . import (
 from .extraction_resistor_well import ResistorWell
 from .gf180mcu_bond_pad import BOND_PAD_GUIDELINE_UNMODELED_RULES
 from .gf180mcu_diodes import DIODES_03V3
+from .gf180mcu_esd_gr import esd_gr_rules
 from .gf180mcu_inductor import INDUCTOR, INDUCTOR3
 from .gf180mcu_lvs_provenance import (
     _GF180MCU_MOS_LVS_SOURCE_PATH,
@@ -528,6 +529,7 @@ from .gf180mcu_via_side_overlap import via_side_overlap_rules
 # Siblings included in `provenance.deck.content_hash` by `_deck_hash.py`.
 DRC_RULE_SOURCES = (
     "gf180mcu_diodes",
+    "gf180mcu_esd_gr",
     "gf180mcu_inductor",
     "gf180mcu_metal",
     "gf180mcu_metaltop",
@@ -1295,6 +1297,23 @@ DECK: list[DrcRule] = [
         provenance=_gf180mcu_provenance("9.1 Bond Pad", "PAD.4"),
     ),
     DrcRule(
+        id="nwell.width.mv.1",
+        description="minimum Nwell width inside Dualgate (5V/6V)",
+        layer=(21, 0),  # Nwell
+        check="width",
+        threshold_dbu=860,  # 0.86 um
+        # nwell.rb "NW.1a_MV": `nw_mv = nwell.overlapping(dualgate)`, then
+        # `nw_mv.width(0.86.um, euclidian)`. The `_LV` half is unmodeled.
+        derived_layer=DerivedLayer(
+            base=(21, 0),  # Nwell
+            sized_by_um=0.0,  # unsized marker, as in the PDK's own deck
+            intersect_with=(55, 0),  # Dualgate
+            mode="overlapping",
+        ),
+        scope="7.4 Nwell",
+        provenance=_gf180mcu_klayout_deck_provenance("nwell", "NW.1a_MV"),
+    ),
+    DrcRule(
         id="nwell.space.1",
         description="minimum Nwell spacing (equipotential, 3.3V)",
         layer=(21, 0),  # Nwell
@@ -1987,17 +2006,14 @@ DECK += sab_rules(_gf180mcu_klayout_deck_provenance)
 # - `ESD.8`: `esd.separation(nplus.or(pplus), 0.3)`, one rule per implant
 #   (a union of two layers has no single-layer spelling; the violating
 #   distances are the same).
-# - `GR.2`: `<layer>.separation(guard_ring_mk, 10)` for COMP, Nwell, Poly2 and
-#   Metal1-5/MetalTop (the runset gates the metal levels on the stack depth;
-#   an absent level is simply inapplicable here).
+# - `ESD.3a` (derived NCOMP) and every `GR.*` rule (`GR.2`/`4`/`6`/`11`):
+#   `gf180mcu_esd_gr.py`.
 #
 # Everything else in the two files is in `UNTRANSCRIBED_RULES` below, with the
 # reason, and `klt drc` lists each in `coverage.unmodeled_rules` so a clean
 # report cannot be read as covering them (informational; `status` is unchanged).
 _ESD = (24, 0)  # ESD
-_GUARD_RING_MK = (167, 5)  # GUARD_RING_MK
 _ESD_PROVENANCE_FILE = "esd"
-_GR_PROVENANCE_FILE = "guard_ring"
 
 DECK += [
     DrcRule(
@@ -2089,31 +2105,7 @@ DECK += [
     ),
 ]
 
-DECK += [
-    DrcRule(
-        id=f"{stem}.separation.guard_ring_mk.1",
-        description=f"minimum {name} spacing to GUARD_RING_MK",
-        layer=layer,
-        other_layer=_GUARD_RING_MK,
-        check="separation",
-        threshold_dbu=10_000,  # 10 um
-        # guard_ring.rb "GR.2": `<layer>.separation(guard_ring_mk, 10.um)`
-        scope="GR",
-        provenance=_gf180mcu_klayout_deck_provenance(_GR_PROVENANCE_FILE, "GR.2"),
-        voltage_independent=True,
-    )
-    for stem, name, layer in (
-        ("comp", "Comp", (22, 0)),
-        ("nwell", "Nwell", (21, 0)),
-        ("poly2", "Poly2", (30, 0)),
-        ("metal1", "Metal1", (34, 0)),
-        ("metal2", "Metal2", (36, 0)),
-        ("metal3", "Metal3", (42, 0)),
-        ("metal4", "Metal4", (46, 0)),
-        ("metal5", "Metal5", (81, 0)),
-        ("metaltop", "MetalTop", (53, 0)),
-    )
-]
+DECK += esd_gr_rules(_gf180mcu_klayout_deck_provenance)
 
 # ---------------------------------------------------------------------------
 # 10V drain-extended LDMOS (`MDN.*` / `MDP.*`) rules -- `rule_decks/ldnmos.rb`,

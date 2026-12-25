@@ -656,6 +656,7 @@ def test_json_contract(tmp_path, capsys):
     assert keys == sorted(keys)
 
     coverage = {k: v for k, v in data["coverage"].items() if k != "unmodeled_notes"}
+    assert coverage.pop("drm_rule_ids")  # issue #11142: a map, unlike the rest
     assert set(coverage.keys()) == {
         "schema_version",
         "known",
@@ -674,8 +675,7 @@ def test_json_contract(tmp_path, capsys):
         "deck_scope",
         "unmodeled_rules",
         "approximated_rules",
-        # Issue #1996: the shared vacuous-verdict convention, emitted alongside the
-        # pre-existing layer/rule-level fields by `klayout_tools.coverage`.
+        # Issue #1996: the shared vacuous-verdict fields (`klayout_tools.coverage`).
         "nothing_checked",
         "nothing_checked_reasons",
     }
