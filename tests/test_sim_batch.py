@@ -3316,7 +3316,7 @@ def test_default_runner_is_the_only_subprocess_seam(monkeypatch):
     """`sim_batch` shells out in exactly one place, so a single injected
     runner is enough to make every test in this file hermetic."""
     source = (REPO_ROOT / "src" / "klayout_tools" / "sim_batch.py").read_text()
-    assert source.count("subprocess.run(") == 1
+    assert "subprocess.run(" not in source and source.count("launch_process.run(") == 1
     assert isinstance(sb._run_subprocess, type(lambda: None))
     calls: list[list[str]] = []
     monkeypatch.setattr(

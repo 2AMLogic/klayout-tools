@@ -114,6 +114,7 @@ from . import (
     sim_staging,
 )
 from . import sim_batch_corner_recovery as corner_recovery
+from . import sim_batch_launch_process as launch_process
 from ._broken_pipe import print_diagnostic
 from .pdk_families import family_subset, pdk_variant_family
 from .remote_launcher import (
@@ -1144,9 +1145,7 @@ def _run_subprocess(
     with _SPAWN_SEMAPHORE:
         if argv[1:3] == ["launch", "--job"] and "--apply" in argv:
             sim_batch_observer.admit_launch()
-        return subprocess.run(
-            argv, capture_output=True, text=True, timeout=timeout_s, env=env
-        )
+        return launch_process.run(argv, timeout_s, env)
 
 
 def job_uri(config: BatchConfig, job_id: str) -> str:
@@ -2487,7 +2486,7 @@ def _poll_status_interruptibly(
         raise BatchClientInterrupted(
             f"client terminated by {signal.Signals(signum).name} while waiting "
             f"on job {job_id} (region {config.region}); "
-            "the remote job is left running -- the fleet has no cancel",
+            "the remote job is left running; klt sim --cancel withdraws it",
             job_id=job_id,
             signum=signum,
         )
@@ -3104,10 +3103,10 @@ def _abortable_sleep(abort: threading.Event) -> Callable[[float], None]:
     def _sleep(seconds: float) -> None:
         remaining = seconds
         while True:
-            if abort.is_set():
+            if abort.is_set() or launch_process.stop_requested():
                 raise BatchClientInterrupted(
                     "client interrupted; shard abandoned (its job, if "
-                    "launched, keeps running -- the fleet has no cancel)",
+                    "launched, keeps running; see klt sim --cancel)",
                     job_id="",
                     signum=signal.SIGINT,
                 )
@@ -3123,6 +3122,7 @@ def _abortable_sleep(abort: threading.Event) -> Callable[[float], None]:
 _ShardResult = tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]
 
 
+@launch_process.stops_launchers
 def _raise_client_interrupted(signum: int, _frame: Any) -> None:
     raise BatchClientInterrupted(
         f"client terminated by {signal.Signals(signum).name}",
@@ -3457,7 +3457,7 @@ class _BatchFleetRun:
         _progress(
             "klt sim: interrupted; reporting the shards that finished and "
             "marking the rest lost (re-run with --resume to finish them; "
-            "launched jobs keep running -- the fleet has no cancel)"
+            "launched jobs keep running -- see klt sim --cancel)"
         )
         return "interrupted by client before this shard finished"
 
@@ -3684,7 +3684,7 @@ def _submit_batch_shards(
                 manifest.mark(index, "submitted")
                 state = "submitted"
             if state == "submitted":
-                launch_job(
+                launch_process.interruptible(launch_job)(
                     config,
                     job_id,
                     runner=runner,

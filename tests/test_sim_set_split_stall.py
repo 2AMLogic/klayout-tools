@@ -7,7 +7,7 @@ from contextlib import contextmanager
 import pytest
 
 from helpers.batch_memory_fakes import deck_fleet_read
-from helpers.subprocess_fakes import fake_completed
+from helpers.subprocess_fakes import fake_completed, stub_subprocess_run
 from klayout_tools import sim_batch as sb
 from klayout_tools import (
     sim_batch_observer,
@@ -487,7 +487,7 @@ def test_paid_launch_rechecks_admission_after_waiting_for_a_subprocess_slot(
         yield
 
     monkeypatch.setattr(sb, "_SPAWN_SEMAPHORE", occupied_slot())
-    monkeypatch.setattr(sb.subprocess, "run", lambda argv, **_: spawns.append(argv))
+    stub_subprocess_run(monkeypatch, lambda argv, **_: spawns.append(argv))
     with (
         sim_batch_observer.observe_batch_jobs(observer),
         pytest.raises(sim_set.SimError, match="closed before shard dispatch"),

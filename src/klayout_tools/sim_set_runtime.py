@@ -14,7 +14,9 @@ import time
 from collections.abc import Callable, Iterable
 from typing import Any
 
-from .sim_batch_contract import _BATCH_LAUNCH_TIMEOUT_S
+from . import sim_batch_launch_process as launch_process
+from ._broken_pipe import print_diagnostic
+from .sim_batch_contract import _BATCH_LAUNCH_TIMEOUT_S, BatchClientInterrupted
 from .sim_batch_failure import BATCH_JOB_FAILED_CODE
 from .sim_batch_observer import FleetAllocations
 from .sim_set_tracker import _ShardTracker  # (re-exported for sim_set)
@@ -258,7 +260,7 @@ class _MemberScheduler:
 
     def _next_index(self) -> int | None:
         """Take the next pending member (caller holds ``cond``)."""
-        if self.stopping or not self.pending:
+        if self.stopping or not self.pending or launch_process.stop_requested():
             return None
         index = self.pending.pop(0)
         self.started.add(index)
@@ -277,6 +279,8 @@ class _MemberScheduler:
             with self.cond:
                 if index in self.abandoned:
                     return  # superseded: a replacement worker took this slot
+                if entry.get("status") == "error" and launch_process.stop_requested():
+                    return  # the interrupt's own flush records this member
                 self.results[index] = entry
                 self.cond.notify_all()
                 if self.trackers[index].outstanding_jobs:
@@ -398,21 +402,34 @@ class _MemberScheduler:
         self._admit_replacements(self.launch_budget)
 
     def _flush_interrupted(self, exc: BaseException) -> None:
+        signalled = isinstance(exc, BatchClientInterrupted)
+        cause = str(exc) if signalled else type(exc).__name__
         with self.cond:
             self.stopping = True
-            reason = f"{type(exc).__name__} before the member finished"
+            reason = f"{cause} before the member finished"
+            job_ids: list[str] = []
             for index, result in enumerate(self.results):
                 if result is None:
                     self._finish(index, SET_INTERRUPTED_CODE, reason)
+                    job_ids += self.manifest.job_ids(index)
+        if signalled:
+            print_diagnostic(
+                f"klt sim: {cause}; jobs of unfinished members: "
+                f"{', '.join(job_ids) or 'none submitted'} (check klt sim "
+                "--job-status, withdraw with klt sim --cancel)"
+            )
+            launch_process.wait_for_launchers()
 
     def run(self, workers: int) -> list[dict[str, Any]]:
-        try:
-            with self.cond:
-                for _ in range(workers):
-                    self._spawn()
-                while any(r is None for r in self.results):
-                    self.cond.wait(timeout=self.poll_interval_s)
-                    self._scan_stalled()
-        except BaseException as exc:
-            self._flush_interrupted(exc)
+        # Members run on daemon threads, so a signal is handled here (#11158).
+        with launch_process.interrupts(lambda name: f"client terminated by {name}"):
+            try:
+                with self.cond:
+                    for _ in range(workers):
+                        self._spawn()
+                    while any(r is None for r in self.results):
+                        self.cond.wait(timeout=self.poll_interval_s)
+                        self._scan_stalled()
+            except BaseException as exc:
+                self._flush_interrupted(exc)
         return [r for r in self.results if r is not None]

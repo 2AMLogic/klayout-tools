@@ -13,6 +13,7 @@ import time
 from collections.abc import Callable, Collection
 from typing import TYPE_CHECKING, Any
 
+from . import sim_batch_launch_process as launch_process
 from ._broken_pipe import ignore_closed_stderr
 from .sim_batch_contract import BatchError
 from .sim_batch_observer import report_awaiting_retry
@@ -460,6 +461,7 @@ class _SingleJobRefusal:
             )
 
 
+@launch_process.interruptible
 def launch_single_job(
     config: BatchConfig, job_id: str, **kwargs: Any
 ) -> CapacityWaitObserved:

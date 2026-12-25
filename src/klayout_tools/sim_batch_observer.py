@@ -250,8 +250,10 @@ def launch_phase(on_phase: Callable[[str], None]) -> Iterator[None]:
     try:
         admit_launch()
         yield
-    except ShardDispatchClosed:
-        on_phase("launch_skipped")
+    except Exception as exc:
+        # ``not_launched``: an interrupt beat the launcher's start (#11158).
+        if isinstance(exc, ShardDispatchClosed) or getattr(exc, "not_launched", False):
+            on_phase("launch_skipped")
         raise
 
 

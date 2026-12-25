@@ -27,7 +27,13 @@ from collections.abc import Callable
 from contextlib import contextmanager
 from pathlib import Path
 
-from klayout_tools import _openroad_engine, sim, sim_batch, synthesize
+from klayout_tools import (
+    _openroad_engine,
+    sim,
+    sim_batch,
+    sim_batch_launch_process,
+    synthesize,
+)
 
 
 def fake_completed(
@@ -433,3 +439,18 @@ def write_yosys_stats(
             path = os.path.join(cwd or os.getcwd(), path)
         with open(path, "w", encoding="utf-8") as handle:
             json.dump(payload, handle)
+
+
+def stub_subprocess_run(monkeypatch, stub):
+    """Fake ``subprocess.run`` for Batch tests, the launcher included.
+
+    A real launch is spawned through a supervisor, not ``subprocess.run``
+    (issue #11158), so faking ``subprocess.run`` alone would let the
+    launcher start for real.
+    """
+
+    def launcher(argv, timeout_s, env):
+        return stub(argv, capture_output=True, text=True, timeout=timeout_s, env=env)
+
+    monkeypatch.setattr(subprocess, "run", stub)
+    monkeypatch.setattr(sim_batch_launch_process, "_run_launcher", launcher)
