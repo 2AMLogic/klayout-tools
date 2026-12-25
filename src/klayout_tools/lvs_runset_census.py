@@ -1,9 +1,12 @@
 """Device-class census and coverage block for the ``klayout-runset`` LVS
 engine (split out of :mod:`klayout_tools.lvs_runset` to keep it under its
-file-size ratchet ceiling, issue #5407)."""
+file-size ratchet ceiling, issue #5407), plus the deck's ``DEVICE_LIST``
+reader the reference census shares with the reference conversion (moved
+from the same module for the same reason, issue #11103)."""
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
@@ -41,6 +44,29 @@ def _class_census(
                     continue
                 counts[cls] = counts.get(cls, 0) + 1
     return declared, counts, unnamed
+
+
+_DEVICE_LIST_RE = re.compile(r"^\s*DEVICE_LIST\s*=\s*\[(.*?)\]", re.S | re.M)
+_DEVICE_LIST_ITEM_RE = re.compile(r"""["']([^"']+)["']""")
+
+
+def _deck_device_list(deck_file: str) -> set[str]:
+    """Upper-cased names in the runset's ``DEVICE_LIST = [...]`` -- the
+    subcircuits its SPICE reader delegate converts to devices, including ones
+    it renames (sky130 ``special_nfet_01v8`` -> ``nfet_01v8``). ``set()`` when
+    the deck has no such list or cannot be read. Moved here from
+    :mod:`klayout_tools.lvs_runset` for issue #11103 -- the same file-size
+    ratchet reason as the rest of this module."""
+    try:
+        with open(deck_file, encoding="utf-8", errors="replace") as handle:
+            text = handle.read()
+    except OSError:
+        return set()
+    match = _DEVICE_LIST_RE.search(text)
+    if match is None:
+        return set()
+    body = re.sub(r"#[^\n]*", "", match.group(1))
+    return {n.upper() for n in _DEVICE_LIST_ITEM_RE.findall(body)}
 
 
 def _deck_combines_reference_devices(
@@ -232,7 +258,6 @@ def _reference_source_census(
         return None
     import klayout.db as kdb
 
-    from .lvs_runset import _deck_device_list
     from .lvs_runset_reference import is_sg13g2_runset, reference_spice_reader
 
     netlist = kdb.Netlist()

@@ -15,13 +15,12 @@ An empty compare is inconclusive (exit 4, ``coverage.nothing_checked``).
 from __future__ import annotations
 
 import os
-import re
 import shutil
 import tempfile
 from collections import Counter
 from typing import Any
 
-from . import runset_launch
+from . import lvs_runset_netlist, runset_launch
 from ._c_stdout import read_netlist
 from .env_provenance_repo import checkout_root_for, repo_relative_path
 from .lvs_base import LvsError
@@ -73,9 +72,15 @@ RUNSET_DEFAULT_TIMEOUT_S = 600.0
 #: Options only this engine reads; other engines refuse them (#9697).
 RUNSET_ONLY_OPTIONS = ("runset_timeout_s", "klayout_binary", NAME_BINDING_OPTION)
 
+#: The ``options`` keys the report echoes: each shapes the verdict, so
+#: ``--check --rerun`` replays them from the echo.
+_ECHOED_OPTIONS = (*RUNSET_ONLY_OPTIONS, "power_connectivity")
+
 #: Request ``options`` keys this engine understands; anything else is refused,
 #: not silently ignored -- an option believed in force but absent is worse.
-_ALLOWED_OPTIONS = (*RUNSET_ONLY_OPTIONS, "power_connectivity")
+#: ``keep_extracted`` (issue #11103) is read but not echoed: an output-side
+#: flag cannot change a verdict, and replaying it would write a file.
+_ALLOWED_OPTIONS = (*_ECHOED_OPTIONS, lvs_runset_netlist.KEEP_EXTRACTED_OPTION)
 
 #: Status vocabulary shared with the other engines (see ``cli/lvs_cmd.py``).
 STATUS_MATCH = "match"
@@ -326,27 +331,6 @@ def read_lvsdb_verdict(
     }
 
 
-_DEVICE_LIST_RE = re.compile(r"^\s*DEVICE_LIST\s*=\s*\[(.*?)\]", re.S | re.M)
-_DEVICE_LIST_ITEM_RE = re.compile(r"""["']([^"']+)["']""")
-
-
-def _deck_device_list(deck_file: str) -> set[str]:
-    """Upper-cased names in the runset's ``DEVICE_LIST = [...]`` -- the
-    subcircuits its SPICE reader delegate converts to devices, including ones
-    it renames (sky130 ``special_nfet_01v8`` -> ``nfet_01v8``). ``set()`` when
-    the deck has no such list or cannot be read."""
-    try:
-        with open(deck_file, encoding="utf-8", errors="replace") as handle:
-            text = handle.read()
-    except OSError:
-        return set()
-    match = _DEVICE_LIST_RE.search(text)
-    if match is None:
-        return set()
-    body = re.sub(r"#[^\n]*", "", match.group(1))
-    return {n.upper() for n in _DEVICE_LIST_ITEM_RE.findall(body)}
-
-
 def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[str, Any]:
     """Run ``request`` through the PDK runset and return the ``klt lvs``
     envelope. See this module's docstring; request fields are documented in
@@ -363,6 +347,7 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
         request, request_dir
     )
     power = parse_power_connectivity(options)
+    keep_extracted = lvs_runset_netlist.keep_extracted_requested(options)
     # Tokenised like the DRC deck when the runset sits inside a PDK (#8493).
     deck_file_echo = tokenise_pdk_path(echo, install_root_of(deck_file))
     top = request["layout"].get("top")
@@ -443,6 +428,12 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
             + abstract_findings(abstract_echo, lvsdb_path)
             + name_binding_findings(record)
         )
+        # Issue #11103: read from the database before the work dir goes.
+        extracted_netlist = None
+        if keep_extracted:
+            extracted_netlist = lvs_runset_netlist.write_extracted_netlist(
+                lvsdb_path, request_dir, shown_top, deck_file=deck_file
+            )
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
 
@@ -496,7 +487,7 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
         "reference_top": source_top or verdict["reference_top"],
         "deck_file": deck_file_echo,
         "deck_vars": deck_vars,
-        "options": {k: options[k] for k in _ALLOWED_OPTIONS if k in options},
+        "options": {k: options[k] for k in _ECHOED_OPTIONS if k in options},
         "hints_applied": None,
         "status": verdict["status"],
         "power_connectivity": verdict["power_connectivity"],
@@ -513,7 +504,12 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
         "warnings": scope.warnings + verdict.get("warnings", []),
         "device_classes": verdict["coverage"]["declared_device_classes"]["layout"],
         "environment": runset_environment(
-            binary, runset_block, layout, reference, request["reference"]
+            binary,
+            runset_block,
+            layout,
+            reference,
+            request["reference"],
+            extracted_netlist,
         ),
         "provenance": provenance,
         "mismatches": mismatches,
