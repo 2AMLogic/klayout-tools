@@ -256,9 +256,10 @@ def _child(
     end too, so also check for reparenting while waiting for a stop or exit.
     """
     caller.close()
-    # Ctrl-C reaches the whole process group; the caller decides what it means.
-    signal.signal(signal.SIGINT, signal.SIG_IGN)
     try:
+        # Let the caller handle signals to its process group. The supervisor
+        # must survive group cancellation long enough to reap its worker.
+        os.setsid()
         with _fork_child(partial(_send_result, conn, run)) as worker_done:
             while os.getppid() == caller_pid:
                 if wait_any([conn, worker_done], timeout=0.25):
@@ -295,30 +296,36 @@ def run_with_deadline(
     # open stage's own is stopped until the child is reaped (and its thread
     # is not running when the child is forked).
     with heartbeat_paused():
-        try:
-            _wait_for_child(mp, run, timeout_s, context)
-        except OSError as exc:
-            raise LvsError(
-                f"could not run the netlist compare process ({exc})"
-            ) from exc
+        _wait_for_child(mp, run, timeout_s, context)
 
 
 def _wait_for_child(
     mp: Any, run: Callable[[], bool], timeout_s: float, context: Mapping[str, Any]
 ) -> None:
     """The forked child and the parent's wait of :func:`run_with_deadline`."""
-    parent_conn, child_conn = mp.Pipe()
-    with parent_conn, child_conn:
-        supervise = partial(_child, child_conn, parent_conn, os.getpid(), run)
-        started = time.monotonic()
-        with _fork_child(supervise, grace_s=_TERMINATE_GRACE_S):
-            child_conn.close()
-            try:
-                _wait_for_result(parent_conn, started, timeout_s, context)
-            finally:
-                # Another thread's fork may still hold a copy of this end.
-                with contextlib.suppress(OSError):
-                    parent_conn.send("stop")
+    with contextlib.ExitStack() as resources:
+        try:
+            parent_conn, child_conn = mp.Pipe()
+            resources.enter_context(parent_conn)
+            resources.enter_context(child_conn)
+            supervise = partial(_child, child_conn, parent_conn, os.getpid(), run)
+            started = time.monotonic()
+            resources.enter_context(_fork_child(supervise, grace_s=_TERMINATE_GRACE_S))
+        except TimeoutError:
+            # Pipe creation and fork have no timeout. A deadline here is the caller's.
+            raise
+        except OSError as exc:
+            raise LvsError(
+                f"could not start the netlist compare process ({exc})"
+            ) from exc
+
+        child_conn.close()
+        try:
+            _wait_for_result(parent_conn, started, timeout_s, context)
+        finally:
+            # Another thread's fork may still hold a copy of this end.
+            with contextlib.suppress(OSError):
+                parent_conn.send("stop")
 
 
 def _wait_for_result(

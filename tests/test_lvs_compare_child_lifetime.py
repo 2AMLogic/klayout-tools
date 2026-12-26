@@ -62,6 +62,47 @@ def test_killed_caller_leaves_no_process_behind(signum):
     assert caller.returncode != 0
 
 
+def test_group_termination_with_a_host_handler_reaps_the_worker():
+    script = """
+import os
+import signal
+import time
+from klayout_tools.lvs_timeout import run_with_deadline
+
+signal.signal(signal.SIGTERM, lambda signum, frame: os._exit(128 + signum))
+
+def compare():
+    # Model a native compare that cannot act on SIGTERM while it is running.
+    signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+    print(os.getpid(), flush=True)
+    time.sleep(60)
+
+run_with_deadline(compare, 60, {})
+"""
+    caller = subprocess.Popen(
+        [sys.executable, "-c", script],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    )
+    worker_pid = None
+    try:
+        readable, _, _ = select.select([caller.stdout], [], [], 15)
+        assert readable
+        worker_pid = int(caller.stdout.readline())
+        os.killpg(caller.pid, signal.SIGTERM)
+        _, stderr = caller.communicate(timeout=5)
+        assert caller.returncode == 128 + signal.SIGTERM, stderr
+        with pytest.raises(ProcessLookupError):
+            os.kill(worker_pid, 0)
+    finally:
+        caller.kill()
+        if worker_pid is not None:
+            with suppress(ProcessLookupError):
+                os.kill(worker_pid, signal.SIGKILL)
+        caller.wait()
+
+
 def test_normal_exit_during_a_daemon_threads_compare_reaps_the_worker():
     script = """
 import ctypes

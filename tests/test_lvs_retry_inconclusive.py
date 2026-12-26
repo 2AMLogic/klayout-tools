@@ -9,13 +9,15 @@ from __future__ import annotations
 import json
 import multiprocessing
 import os
+import signal
+import time
 from pathlib import Path
 
 import pytest
 
 import test_lvs_anonymous_net_retry as retry
 import test_lvs_repeated_label as repeated
-from klayout_tools import lvs, lvs_anonymous_nets
+from klayout_tools import lvs, lvs_anonymous_nets, lvs_timeout
 from klayout_tools.lvs_base import LvsError
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
@@ -54,6 +56,69 @@ def test_retry_start_failure_preserves_findings_and_closes_fds(
     assert "compare startup unavailable" in entry["description"]
     assert [m for m in report["mismatches"] if m != entry] == first["mismatches"]
     assert report["error_count"] == first["error_count"]
+
+
+@pytest.mark.skipif(
+    "fork" not in multiprocessing.get_all_start_methods(), reason="needs fork"
+)
+def test_callers_deadline_during_retry_startup_propagates(tmp_path, monkeypatch):
+    def cancel(*args):
+        raise TimeoutError("outer job deadline")
+
+    monkeypatch.setattr(os, "fork", cancel)
+    with pytest.raises(TimeoutError, match="outer job deadline"):
+        retry._report(
+            tmp_path,
+            retry._flat(retry._LAYOUT_NUMBERS),
+            retry._flat(retry._REFERENCE_NUMBERS),
+        )
+
+
+@pytest.mark.skipif(
+    "fork" not in multiprocessing.get_all_start_methods(), reason="needs fork"
+)
+def test_callers_deadline_during_optional_retry_propagates_and_reaps_children(
+    tmp_path, monkeypatch
+):
+    ctx = multiprocessing.get_context("fork")
+    pids = ctx.Array("i", 2, lock=False)
+    waiting = ctx.Event()
+    caller_pid = os.getpid()
+    wait_for_result = lvs_timeout._wait_for_result
+
+    def wait(*args):
+        waiting.set()
+        return wait_for_result(*args)
+
+    def timed_retry(run, timeout_s, context):
+        def compare():
+            pids[:] = [os.getppid(), os.getpid()]
+            assert waiting.wait(5)
+            os.kill(caller_pid, signal.SIGALRM)
+            time.sleep(30)
+            return run()
+
+        lvs_timeout.run_with_deadline(compare, timeout_s, context)
+
+    def cancel(signum, frame):
+        raise TimeoutError("outer job deadline")
+
+    monkeypatch.setattr(lvs_timeout, "_wait_for_result", wait)
+    monkeypatch.setattr(lvs, "run_with_deadline", timed_retry)
+    previous = signal.signal(signal.SIGALRM, cancel)
+    try:
+        with pytest.raises(TimeoutError, match="outer job deadline"):
+            retry._report(
+                tmp_path,
+                retry._flat(retry._LAYOUT_NUMBERS),
+                retry._flat(retry._REFERENCE_NUMBERS),
+            )
+    finally:
+        signal.signal(signal.SIGALRM, previous)
+    for pid in pids:
+        assert pid > 0
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)
 
 
 def test_retry_that_fails_inside_klayout_keeps_the_first_result(
