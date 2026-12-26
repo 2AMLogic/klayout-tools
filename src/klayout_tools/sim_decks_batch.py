@@ -10,8 +10,9 @@ inside the functions that use it, and :mod:`sim_decks_split` at load time.
 **One submit.** :func:`_prepare_decks_batch` resolves the launch config,
 assesses the deck ceiling and builds the job spec around
 :func:`sim_decks._deck_batch_command`. :func:`assess_deck_list` checks the
-planned slices for dry runs and batch-set preflight. :func:`_run_decks_batch` submits,
-launches and
+planned slices for dry runs and batch-set preflight, and
+:func:`describe_deck_units` gives the assessment its unit description.
+:func:`_run_decks_batch` submits, launches and
 collects the one job under the request's PDK policy (issue #9399), handing
 :func:`sim_decks_collect.collect` what :func:`sim_batch.launch_job` waited
 through for capacity, so the report carries the same ``capacity_wait``
@@ -150,6 +151,36 @@ def preflight_deck_member(
     if plan_out is not None:
         plan_out.update(deck_plan(units, config, largest))
     return largest
+
+
+def describe_deck_units(
+    job_ceiling: dict[str, Any],
+    units: list[dict[str, Any]],
+    config: sim_batch.BatchConfig,
+) -> dict[str, Any]:
+    """A deck job's ceiling assessment that describes the units the job
+    holds (issue #11342). :func:`sim_batch_plan.plan_deck_job` assesses a
+    deck job as one unit whose timeout is the list's serial worst case, and
+    the policy is read off that -- the bound, the verdict,
+    ``recommended_hosts``, ``split`` / ``effective_hosts`` and the refusals
+    -- because the split planner takes ``unit_count`` and
+    ``max_units_per_job`` from the assessment while deck slicing is
+    :func:`balanced_slices`'. Those fields are kept as they are. Only the
+    description is replaced, with what :func:`sim_batch.assess_job_ceiling`
+    says of the real units at their largest ``timeout_s`` -- the corner
+    meaning: ``unit_count`` and ``job_unit_count`` are the decks in the job,
+    ``per_unit_timeout_s`` the largest ``timeout_s`` among them (never the
+    sum, which is no unit's timeout) and ``max_units_per_job`` the number of
+    such units that fit the ceiling. Under a stated ``batch.job_timeout_s``
+    the last is the unit count, or ``0`` over the ceiling, and
+    ``job_unit_count`` stays absent, as it does for a corner request."""
+    described = sim_batch.assess_job_ceiling(
+        unit_count=len(units),
+        per_unit_timeout_s=max(unit["timeout_s"] for unit in units),
+        config=config,
+    )
+    fields = ("unit_count", "job_unit_count", "per_unit_timeout_s", "max_units_per_job")
+    return job_ceiling | {key: described[key] for key in fields if key in described}
 
 
 def _job_input(item: sim_staging.StagedFile, expected: dict[str, str]) -> Any:
