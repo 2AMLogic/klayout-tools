@@ -20,6 +20,8 @@ from typing import Any
 
 from ._jsonnum import is_int
 from ._provenance import content_hash
+from .equiv_errors import EquivError
+from .equiv_seq_trace import _parse_module_ports
 
 #: ``equiv_status``'s own exact success line (verified live against the
 #: pinned Yosys v0.67 this repo's own CI installs, `equiv_status.cc`'s
@@ -315,6 +317,62 @@ def _stage_log_corroborates(log_text: str, classification: str) -> bool:
     )
 
 
+def _blacklist_discard_reason(blacklist: list[str], netlist_path: str) -> str | None:
+    """Why a structurally valid record's ``blacklist`` discards it (issue
+    #10975), or ``None`` when the record is adoptable.
+
+    The live cut-point refinement loop never blacklists a top-level port:
+    before each widening it asks
+    :func:`~klayout_tools.equiv_sequential._parse_module_ports` which unproven
+    names are ports (``_new_blacklist_candidates``). A committed record that
+    names one was therefore written by a build whose port parser missed that
+    port's declaration -- a ``signed`` port, before issue #10963 -- and its
+    ``all_proven`` classification is the false ``"equivalent"`` that fix
+    corrected. Neither :func:`stage_fingerprint` nor the log corroboration
+    can show it: the request and its inputs are unchanged, only the parser
+    differs, so the record stays fingerprint-matched and its log really does
+    say every cell was proven. What contradicts it is the netlist committed
+    beside it.
+
+    So a non-empty ``blacklist`` is compared with the ``gold`` module's
+    top-level ports, parsed from the committed stage netlist by the
+    *current* parser. A name that is a port discards the record, and so do
+    ports that cannot be established at all -- a missing or unreadable
+    netlist, a parser error, no ports found for ``gold`` -- because an
+    unchecked blacklist is exactly the state that let the false verdict
+    through, and discarding only costs a stage-1 re-run. An empty
+    ``blacklist`` cannot contradict the port list and never opens the
+    netlist, so every record the loop converged without refinement is
+    adopted exactly as before.
+    """
+    if not blacklist:
+        return None
+    if not os.path.isfile(netlist_path):
+        return (
+            "the record's blacklist is not empty and the committed stage "
+            "netlist artifact is missing, so its top-level ports cannot be checked"
+        )
+    try:
+        ports = _parse_module_ports(netlist_path, "gold")
+    except (EquivError, OSError, ValueError) as exc:
+        return (
+            "the record's blacklist is not empty and the top-level ports of "
+            f"the committed stage netlist could not be read ({exc})"
+        )
+    if not ports:
+        return (
+            "the record's blacklist is not empty and the committed stage "
+            "netlist has no top-level ports for module 'gold'"
+        )
+    hit = sorted(set(blacklist) & set(ports))
+    if not hit:
+        return None
+    return (
+        "the record's blacklist names top-level port(s) "
+        f"{', '.join(repr(name) for name in hit)} of the committed stage netlist"
+    )
+
+
 def load_committed_stage1(
     record_path: str,
     fingerprint: str,
@@ -323,30 +381,14 @@ def load_committed_stage1(
     netlist_path: str,
     refusal: str | None = None,
 ) -> tuple[dict[str, Any] | None, str | None]:
-    """Read and fully validate stage 1's commit record for a ``--resume``
-    run. Returns ``(record, None)`` when the record is committed, intact,
-    fingerprint-matched, and corroborated by its own committed log bytes;
-    ``(None, None)`` when no record exists at all (the ordinary first-run
-    shape -- nothing was discarded, so no diagnostic is owed); and
-    ``(None, reason)`` when a record exists but is rejected -- the caller
-    surfaces ``reason`` as a ``resume_stage_record_discarded`` warning and
-    re-runs the stage.
+    """Return ``(record, None)`` on adoption, ``(None, None)`` if no record
+    exists, or ``(None, reason)`` for the caller's discard warning.
 
-    Every rejection below is issue #2280's negative-control property made
-    structural: the only verdict-bearing field a record carries is its
-    ``classification`` (an ``all_proven`` classification *is* the final
-    ``"equivalent"`` verdict for the resumed run), so each check exists to
-    make sure nothing but a fully-corroborated commit can reach it -- see
-    :func:`_stage_record_shape_error` (the structural checks) and
-    :func:`_stage_log_corroborates` (the log-bytes check). An
-    ``unproven_cells`` record additionally requires the committed stage-1
-    netlist (stage 2's own input) to still be on disk.
-
-    ``refusal`` (issue #10903, from :func:`stage_resume_refusal`) is a
-    reason no record may be adopted for *this* request at all, however
-    intact: its sources read files the fingerprint cannot see. An existing
-    record is then rejected with that reason before its own bytes are
-    consulted; with no record on disk there is nothing to reject.
+    An external source dependency (``refusal``) rules out an existing record
+    before it is read. Otherwise the record must match the request fingerprint
+    and its committed log must corroborate its classification. Stage 2 needs
+    the netlist for an ``unproven_cells`` record. For either classification,
+    a non-empty blacklist must exclude the gold module's top-level ports.
     """
     if not os.path.isfile(record_path):
         return None, None
@@ -376,6 +418,9 @@ def load_committed_stage1(
         netlist_path
     ):
         return None, "the committed stage netlist artifact (stage 2's input) is missing"
+    blacklist_error = _blacklist_discard_reason(data["blacklist"], netlist_path)
+    if blacklist_error is not None:
+        return None, blacklist_error
     return data, None
 
 

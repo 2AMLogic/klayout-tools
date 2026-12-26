@@ -325,6 +325,38 @@ def test_loader_discards_a_valid_record_once_the_request_refuses_resume(tmp_path
     assert record is not None
 
 
+@pytest.mark.parametrize(
+    ("source", "expected_reason"),
+    [
+        (_INCLUDE_GOLD, "`include"),
+        (_PLAIN_SOURCE, "top-level port(s) 'y'"),
+    ],
+)
+def test_resume_checks_source_dependencies_before_the_record_blacklist(
+    tmp_path, source, expected_reason
+):
+    sides = _sides(tmp_path)
+    _write(tmp_path / "gold.v", source)
+    record_path = _commit_record(tmp_path, extra={"blacklist": ["y"], "refinements": 1})
+    netlist = _write(
+        tmp_path / "netlist.v", "module gold(y);\n  output y;\nendmodule\n"
+    )
+
+    record, diagnostics = equiv_stage.load_stage1_for_resume(
+        {},
+        record_path,
+        "fp",
+        log_path=_committed_log_path(tmp_path),
+        netlist_path=netlist,
+        sides=sides,
+    )
+
+    assert record is None
+    [warning] = diagnostics
+    assert warning["code"] == "resume_stage_record_discarded"
+    assert expected_reason in warning["message"]
+
+
 # --------------------------------------------------------------------------- #
 # Real-Yosys integration tests: the three rows of the issue's table
 # --------------------------------------------------------------------------- #

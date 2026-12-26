@@ -184,6 +184,25 @@ def test_sta_clock_lines_quote_clock_port():
     ]
 
 
+def test_sta_clock_uncertainty_quotes_every_clock_name():
+    """Issue #10934: each secondary, virtual and generated clock reaches
+    `set_clock_uncertainty`'s `[get_clocks]` as one literal Tcl word."""
+    extras = {
+        "clocks": [{"port": "aux$x[0]", "period_ns": 4.0}],
+        "virtual_clocks": [{"name": "ext[1]", "period_ns": 8.0}],
+        "generated_clocks": [{"name": "div"}],
+    }
+
+    assert post_route_sta._clock_uncertainty_lines(
+        "clk", {"setup_ns": 0.1}, extras
+    ) == [
+        "set_clock_uncertainty -setup 0.1 [get_clocks clk]",
+        "set_clock_uncertainty -setup 0.1 [get_clocks aux\\$x\\[0\\]]",
+        "set_clock_uncertainty -setup 0.1 [get_clocks ext\\[1\\]]",
+        "set_clock_uncertainty -setup 0.1 [get_clocks div]",
+    ]
+
+
 def test_sta_read_paths_are_literal_words():
     """Issue #5708 audit: the `read_lef`/`read_def`/`read_liberty`/`read_spef`
     arguments are paths rooted at the request's own directories, so they are
