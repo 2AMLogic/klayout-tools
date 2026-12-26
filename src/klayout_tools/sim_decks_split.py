@@ -218,14 +218,24 @@ def _open_map(
 def _record_slices(
     manifest: sim_batch._ShardManifest | DeckShardManifest,
     fresh: list[tuple[Any, ...]],
+    *,
+    followed: bool,
 ) -> None:
-    """Record a new job id per slice, before the first submit."""
+    """Record a new job id per slice, before the first submit, and say how
+    the decks were split."""
     for index, ids, *_rest, ceiling in fresh:
         manifest.record(
             index,
             sim_batch.new_job_id(),
             units_digest(ids),
             job_ceiling=ceiling,  # per-shard ceiling (#10200)
+        )
+    if len(fresh) > 1 or not followed:
+        sizes = [len(ids) for _index, ids, *_rest in fresh]
+        print_diagnostic(
+            f"klt sim: notice: splitting {sum(sizes)} decks into "
+            f"{len(sizes)} batch jobs of at most {max(sizes)} decks each "
+            f"(shard map: {manifest.path})",
         )
 
 
@@ -279,13 +289,7 @@ def run_split(
         prepared = [
             (indexes[tuple(ids)], ids, *rest) for _index, ids, *rest in prepared
         ]
-    _record_slices(manifest, prepared[len(follow) :])
-    if len(slices) > 1 or not follow:
-        print_diagnostic(
-            f"klt sim: notice: splitting {sum(map(len, slices))} decks into "
-            f"{len(slices)} batch jobs of at most {max(map(len, slices))} decks each "
-            f"(shard map: {manifest.path})",
-        )
+    _record_slices(manifest, prepared[len(follow) :], followed=bool(follow))
 
     refusal = RunnerVersionRefusal()
     watch = sim_batch._CapacityWatch(len(prepared))

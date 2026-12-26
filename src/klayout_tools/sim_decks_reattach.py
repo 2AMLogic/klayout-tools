@@ -167,9 +167,10 @@ def _state_to_follow(config: sim_batch.BatchConfig, job: RecordedJob) -> str | N
         return None if gone or _never_started(config, job) else "unknown"
     state = str(status.get("state") or "unknown")
     if state == "interrupted":
-        state = _outlast_interruption(config, job.job_id)
-        if state is None:
+        reached = _outlast_interruption(config, job.job_id)
+        if reached is None:
             return _REPLACE_INTERRUPTED
+        state = reached
     if state == CANCELLED_STATE:
         return None
     if state in sim_batch.BATCH_TERMINAL_STATES and job.reported:

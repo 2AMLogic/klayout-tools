@@ -1508,7 +1508,6 @@ class TestBatchAsync:
     def test_submit_only_without_artifacts_dir_records_the_job_by_default(
         self, tmp_path, monkeypatch
     ):
-        """A later ``--resume`` without ``-o`` reads it there (issue #10669)."""
         write_stub_engine(tmp_path)
         self.install(monkeypatch, _FakeFleet({"state": "done"}))
         result = self.run(tmp_path, batch_deck_request(tmp_path), submit_only=True)
