@@ -345,13 +345,15 @@ class ResistanceGraphCollector:
                 unattached_plates=unattached,
             )
             labels = (self._l2n, net, self._label_layers)
+            scope = self._pin_labels
+            plan = scope.record_labels(entry, *labels) if scope is not None else None
             graph, port_owners = build(pin_site=promoted_pin_site(*labels))
             entry["resistance_graph"] = graph
             entry["_network_external_pins"] = external_pins
             if port_owners:
                 entry["_device_port_owners"] = port_owners
-            if self._pin_labels is not None:
-                self._pin_labels.attach(entry, *labels, dbu, build)
+            if scope is not None and plan is not None:
+                scope.solve(*plan, net, dbu, build)
 
 
 def copy_resistance_graph(entry: dict[str, Any], report_net: dict[str, Any]) -> None:

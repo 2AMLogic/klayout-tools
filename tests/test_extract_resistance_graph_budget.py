@@ -27,6 +27,7 @@ from klayout_tools.extract_resistance_graph_caps import (
     validate_resistance_graph_caps,
 )
 from klayout_tools.extract_runset_flags import refused_flags
+from test_extract_pin_split import AIN, PAD, _nmos, _Run
 
 UM = 1000
 LI1, LI1_LABEL, LICON1 = (67, 20), (67, 5), (66, 44)  # sky130 layers
@@ -303,6 +304,23 @@ def _pex(capsys, path, *flags):
     assert main([*argv, *flags]) == 4
     captured = capsys.readouterr()
     return json.loads(captured.out), captured.err
+
+
+@pytest.mark.parametrize("port_count", [1, 3], ids=["ordinary", "split"])
+def test_budget_expiry_keeps_admitted_labels(tmp_path, monkeypatch, clock, port_count):
+    # One device port in the ordinary build, plus two labels in the split build.
+    _slow_build(monkeypatch, clock, {port_count: 2.0})
+    run = _Run(tmp_path, _nmos(PAD, AIN), resistance_graph_caps={"max_net_seconds": 1})
+    network = run.net("AIN|PAD")["network"]
+    assert network["fallback_reason"] == CODE
+    assert network["pin_labels"] == {
+        "labels": ["AIN", "PAD"],
+        "separate_pins": False,
+        "reason": network["fallback_reason"],
+        "pins": [],
+    }
+    assert run.ports == ["AIN|PAD", "G", "S", "vsubs"]
+    assert "pin_labels" not in run.net("G")["network"]
 
 
 def test_pex_heartbeat_and_over_budget_fallback_reason(

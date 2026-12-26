@@ -8,7 +8,7 @@ label with a position of its own can be a pin of its own:
 
 1. :func:`pin_label_scope` records, once per circuit, which drawn labels may
    name a pin (the pin-promotion flags) and which names are already in use.
-2. :meth:`PinLabelScope.attach` solves a second graph for a net with two or more
+2. :meth:`PinLabelScope.solve` solves a second graph for a net with two or more
    such labels, with one port per label position.
 3. :func:`split_pin_plan` maps and reduces that graph. Only a verified result
    replaces the net's ordinary one, so every refusal writes exactly what the
@@ -79,26 +79,33 @@ class PinLabelScope:
             set(self.owners.get(name.casefold(), ())) - {net_id}
         )
 
-    def attach(
+    def record_labels(
         self,
         entry: dict[str, Any],
         l2n: kdb.LayoutToNetlist,
         net: kdb.Net,
         label_layers: Mapping[int, str],
-        dbu: float,
-        build: Callable[..., tuple[dict[str, Any], list[PortOwner]]],
-    ) -> None:
-        """Record a :class:`SplitPins` on ``entry`` for a pin net with two or
-        more admitted labels. ``build`` is the net's own graph builder; its
-        ``add_pins`` hook gets the port and role lists before the graph is
-        built, so a refused placement costs no solve."""
+    ) -> tuple[SplitPins, set[PinSite]] | None:
+        """Record admitted labels before either graph can run out of time."""
         if not net.cluster_id or net.pin_count() != 1:
-            return
+            return None
         sites = pin_label_sites(l2n, net, label_layers, None)
         labels = {site.name for site in sites if self.admits(net.cluster_id, site)}
         if len(labels) < 2:
-            return
+            return None
         split = SplitPins(tuple(sorted(labels)))
+        entry["_split_pins"] = split
+        return split, sites
+
+    def solve(
+        self,
+        split: SplitPins,
+        sites: set[PinSite],
+        net: kdb.Net,
+        dbu: float,
+        build: Callable[..., tuple[dict[str, Any], list[PortOwner]]],
+    ) -> None:
+        """Try a second graph with a port at each usable label position."""
         tied = net.expanded_name() in self.tied
 
         def add_pins(ports: list[PortInput], roles: list[RoleInput]) -> None:
@@ -109,7 +116,6 @@ class PinLabelScope:
             split.graph, split.owners = build(add_pins=add_pins)
         except _StaysJoined as refusal:
             split.reason = refusal.args[0]
-        entry["_split_pins"] = split
 
 
 def _name_owners(

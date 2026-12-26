@@ -90,6 +90,12 @@ def bounded_net_graph(
             entry["resistance_graph"] = _over_budget_report(
                 entry["resistance_ohm"], float(budget)
             )
+            if "_split_pins" in entry:
+                # A split build may already have placed ports. Only the joined
+                # pin survives, so release those names for internal nodes.
+                split = entry["_split_pins"]
+                split.pins = ()
+                split.reason = TIME_BUDGET_CODE
         finally:
             _net.reset(token)
             stage_detail(None)
