@@ -77,10 +77,12 @@ shipped — #55, closed) exports an xschem schematic to a SPICE netlist
 headlessly. `--block` emits an includable `.subckt` body rather than a
 testbench deck, and `--check` is the staleness gate: it regenerates the
 netlist and diffs it against the committed file (`"drifted"`, exit 3).
-Schematic *capture* itself (drawing the xschem schematic) remains
-out-of-repo. When a block has no xschem schematic, this stage's output is
-authored directly (by the agent, mechanically) rather than produced by a
-`klt` command.
+`--render PATH` draws a sheet to an SVG with no display, to check the
+drawing itself — placement, overlapping labels — without the editor
+(issue #11345). Schematic *capture* itself (drawing the xschem schematic)
+remains out-of-repo. When a block has no xschem schematic, this stage's
+output is authored directly (by the agent, mechanically) rather than produced
+by a `klt` command.
 
 **Practical verification, not a dedicated verb:** once the netlist file
 exists, the cheapest way to check "does it elaborate cleanly" without

@@ -89,6 +89,11 @@ _XSCHEM_VERSION_RE = re.compile(r"\d+\.\d+\.\d+")
 #: :func:`_launch_xschem`'s shape, ``(argv, timeout_s) -> (status, out, err, s)``.
 _LaunchFn = Callable[[list[str], float], tuple[int, str, str, float]]
 
+#: The timeout message a caller may hand :func:`_launch_xschem` instead of the
+#: netlist's own (:func:`_timeout_message`): ``(killed, stdout, stderr) ->
+#: message``, with the same facts the netlist wording is built from.
+_TimeoutMessageFn = Callable[[bool, str, str], str]
+
 
 def _signal_group(proc: subprocess.Popen, sig: int) -> None:
     """Send ``sig`` to ``proc``'s whole process group, falling back to the
@@ -184,11 +189,16 @@ def _launch_xschem(
     argv: list[str],
     timeout_s: float,
     env: dict[str, str] | None = None,
+    *,
+    timeout_message: _TimeoutMessageFn | None = None,
 ) -> tuple[int, str, str, float]:
     """Run ``argv`` under a ``timeout_s`` wall-clock bound.
 
     ``env`` replaces the child's environment when given; ``None`` inherits
-    klt's own.
+    klt's own. ``timeout_message`` (issue #11345) replaces the wording of the
+    timeout error for an invocation that is not a netlist, such as
+    ``klt netlist --render``; it receives whether SIGKILL was needed and the
+    child's last output, the facts :func:`_timeout_message` reports.
 
     Returns ``(exit_status, stdout, stderr, duration_s)``. The exit status is
     returned for the record, **not** as a verdict -- see the module docstring's
@@ -227,9 +237,12 @@ def _launch_xschem(
             stdout, stderr = proc.communicate(timeout=SIGTERM_GRACE_S)
         except subprocess.TimeoutExpired:  # pragma: no cover - pipes are closed by now
             stdout, stderr = "", ""
-        raise NetlistError(
-            _timeout_message(argv, timeout_s, killed, stdout, stderr)
-        ) from timeout_exc
+        describe = timeout_message or (
+            lambda was_killed, out, err: _timeout_message(
+                argv, timeout_s, was_killed, out, err
+            )
+        )
+        raise NetlistError(describe(killed, stdout, stderr)) from timeout_exc
 
     return proc.returncode, stdout or "", stderr or "", time.monotonic() - started
 

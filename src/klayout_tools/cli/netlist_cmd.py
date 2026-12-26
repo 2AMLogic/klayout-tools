@@ -5,16 +5,18 @@ Output goes through the shared envelope helpers in :mod:`.output`, as with
 every other ``klt`` subcommand -- see ``docs/json-contract.md``.
 
 Exit codes (see ``docs/cli/netlist.md`` for the full table):
-    0 - the netlist was exported (``status: "generated"``), or ``--check``
-        found the committed netlist still matches (``status: "match"``)
+    0 - the netlist was exported (``status: "generated"``), ``--check``
+        found the committed netlist still matches (``status: "match"``), or
+        ``--render`` drew the image (``status: "rendered"``)
     1 - failed to run: unreadable schematic, xschem not found, xschem hung
-        (timeout, after SIGTERM->SIGKILL escalation), or no fresh output file
+        (timeout, after SIGTERM->SIGKILL escalation), no fresh output file
         -- returned by ``emit_error`` as ``output.ERROR_EXIT_CODE``. Under
         ``--backend batch`` every batch failure is also exit 1, never a
         local fallback (``klayout_tools.netlist_batch``)
     2 - usage error: argparse's own, as with every other ``klt`` subcommand,
-        ``--ignore-comments`` without ``--check``, or ``--subckt`` without
-        ``--block --check`` (the envelope, via ``output.EXIT_USAGE_ERROR``)
+        ``--ignore-comments`` without ``--check``, ``--subckt`` without
+        ``--block --check``, or a flag that shapes the export given with
+        ``--render`` (the envelope, via ``output.EXIT_USAGE_ERROR``)
     3 - ``--check`` found the committed netlist drifted (or is absent)
 
 The 0/3 split under ``--check`` is deliberately the same one ``klt drc
@@ -33,11 +35,26 @@ from .. import _warn as _warn_deferral
 from ..netlist import NetlistError, run_netlist
 from ..netlist_batch import resolve_backend, run_netlist_batch
 from ..netlist_pdk import PDK_VARIANT_UNESTABLISHED_CODE
+from ..netlist_render import run_render
 from ._stdout_encoding import escaped, escaped_within
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success
 
 EXIT_OK = 0
 EXIT_DRIFTED = 3
+
+#: Flags that shape the SPICE export, so there is nothing for them to act on
+#: under ``--render``. In the order they are refused.
+_RENDER_INCOMPATIBLE = (
+    ("check", "--check"),
+    ("block", "--block"),
+    ("subckt", "--subckt"),
+    ("ignore_comments", "--ignore-comments"),
+    ("relative_paths", "--relative-paths"),
+    ("no_provenance_header", "--no-provenance-header"),
+    ("canonical_wrap", "--canonical-wrap"),
+    ("allow_unevaluated_expr", "--allow-unevaluated-expr"),
+    ("erc", "--erc"),
+)
 
 
 def _warn(message: str) -> None:
@@ -60,6 +77,9 @@ def register(parser: argparse.ArgumentParser) -> None:
 
 
 def run(args: argparse.Namespace) -> int:
+    render = getattr(args, "render", None)
+    if render is not None:
+        return _run_render(args, render)
     subckt = getattr(args, "subckt", None)
     if subckt is not None and not (args.check and args.block):
         return emit_error(
@@ -173,6 +193,58 @@ def run(args: argparse.Namespace) -> int:
     return EXIT_DRIFTED if report["status"] == "drifted" else EXIT_OK
 
 
+def _run_render(args: argparse.Namespace, render: str) -> int:
+    """``--render``: draw the schematic instead of netlisting it (issue #11345).
+
+    Nothing is silently ignored: a flag that only shapes the SPICE export is
+    a usage error, and the image is always drawn here -- the batch runner
+    has no ``--render``, so an exported ``$KLT_NETLIST_BACKEND=batch`` is
+    refused like the other local-only options rather than overridden.
+    """
+    for attribute, flag in _RENDER_INCOMPATIBLE:
+        if getattr(args, attribute, None):
+            return emit_error(
+                "netlist",
+                f"{flag} shapes the SPICE export and does not apply with --render",
+                args.format,
+                exit_code=EXIT_USAGE_ERROR,
+            )
+    try:
+        if resolve_backend(getattr(args, "backend", None)) == "batch":
+            raise NetlistError(
+                "--render is not supported with --backend batch; use --backend local"
+            )
+        report = run_render(
+            args.schematic,
+            render,
+            timeout_s=args.timeout_s,
+            xschem_binary=args.xschem_binary,
+            rcfile=args.rcfile,
+            pdk=args.pdk,
+            pdk_root=args.pdk_root,
+            symbol_path=getattr(args, "symbol_path", None) or (),
+        )
+    except NetlistError as exc:
+        return emit_error(
+            "netlist", str(exc), args.format, code=exc.code, details=exc.details
+        )
+    for entry in report.get("warnings") or ():
+        _warn(entry["message"])
+    emit_success(report, args.format, _print_render_text)
+    return EXIT_OK
+
+
+def _print_render_text(report: dict) -> None:
+    image = report["image"]
+    print(f"schematic: {report['schematic']}")
+    print(f"image: {image['path']}")
+    size = f"{image['width'] or '?'}x{image['height'] or '?'}"
+    print(f"format: {image['format']}  size: {size}  bytes: {image['bytes']}")
+    print(f"status: {report['status']}")
+    _print_xschem(report, "a fresh, well-formed image is")
+    _print_pdk(report)
+
+
 def _print_remote(report: dict) -> None:
     """The batch job line, only for a ``--backend batch`` run."""
     remote = (report.get("environment") or {}).get("remote")
@@ -247,37 +319,48 @@ def _selected_lines(side: dict, where: str) -> str:
     return f"lines {first}-{last} of {where}"
 
 
+def _print_xschem(report: dict, verdict_note: str) -> None:
+    """The xschem line and the forced flags, for a netlist and for an image.
+
+    The exit status is printed *with* its disclaimer, never bare: a reader
+    who sees "exit_status: 1" next to "status: generated" and no explanation
+    reasonably concludes something went wrong (issue #55, edge #1).
+    """
+    xschem = report["xschem"]
+    print(
+        f"xschem: {xschem['binary']}  version={xschem.get('version') or 'unknown'}"
+        f"  exit_status={xschem['exit_status']} "
+        f"(not the verdict -- {verdict_note})"
+        f"  duration={xschem['duration_s']}s"
+    )
+    print(f"  flags: {' '.join(xschem['forced_flags'])} (always forced)")
+
+
+def _print_pdk(report: dict) -> None:
+    pdk_block = report.get("pdk")
+    if pdk_block is None:
+        return
+    print(
+        f"pdk: {pdk_block['variant']} {pdk_block['version'] or '-'} "
+        f"(via {pdk_block['resolved_via']})"
+    )
+    if pdk_block["warning"]:
+        print(f"pdk: WARNING: {pdk_block['warning']}")
+    if pdk_block["ambiguity_warning"]:
+        print(f"pdk: {pdk_block['ambiguity_warning']}")
+
+
 def _print_text(report: dict) -> None:
     print(f"schematic: {report['schematic']}")
     print(f"output: {report['output']}")
     print(f"mode: {report['mode']}")
     print(f"status: {report['status']}")
 
-    xschem = report["xschem"]
-    # The exit status is printed *with* its disclaimer, never bare: a reader
-    # who sees "exit_status: 1" next to "status: generated" and no explanation
-    # reasonably concludes something went wrong (issue #55, edge #1).
-    print(
-        f"xschem: {xschem['binary']}  version={xschem.get('version') or 'unknown'}"
-        f"  exit_status={xschem['exit_status']} "
-        "(not the verdict -- xschem exits non-zero on a successful batch "
-        f"netlist)  duration={xschem['duration_s']}s"
-    )
-    print(f"  flags: {' '.join(xschem['forced_flags'])} (always forced)")
+    _print_xschem(report, "xschem exits non-zero on a successful batch netlist")
     _print_remote(report)
     _print_check_hashes(report)
     _print_selection(report)
-
-    pdk_block = report.get("pdk")
-    if pdk_block is not None:
-        print(
-            f"pdk: {pdk_block['variant']} {pdk_block['version'] or '-'} "
-            f"(via {pdk_block['resolved_via']})"
-        )
-        if pdk_block["warning"]:
-            print(f"pdk: WARNING: {pdk_block['warning']}")
-        if pdk_block["ambiguity_warning"]:
-            print(f"pdk: {pdk_block['ambiguity_warning']}")
+    _print_pdk(report)
 
     block_block = report.get("block")
     if block_block is not None:
