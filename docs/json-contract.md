@@ -4134,12 +4134,11 @@ unknown), `locked_directory` and `relation` (`same`/`ancestor`/`descendant`).
   execute whichever script was on disk when it started. `equiv`:
   `.klt/equiv/` beside the request (the stdin/inline forms: the current
   working directory), likewise taken before the directory is created
-  (issue #11349) — every stage script, netlist, log, replay testbench and
-  `--resume` stage record has a fixed name there. It is the one verb that
-  retries the lock for up to 10 minutes before reporting `outdir_locked`,
-  because several requests launched into one directory are each owed their
-  own verdict; an agent fleet that runs them together gets every report
-  instead of an error to retry. `--check` without `--rerun` takes no lock.
+  (issue #11349). Each invocation also holds an independent writer claim on
+  that root, including when a PEX measurement command delegated its ancestor
+  lock. Engines write into separate attempt directories. The flat report
+  and checkpoint paths follow the selected attempt. The wait is bounded at
+  ten minutes. Input-only `--check` takes no lock.
   Library callers get that refusal as `klayout_tools.equiv.EquivError`
   with the same `.code` (the error every `equiv` failure is raised as).
 - **Identity and policy.** Paths are canonicalised (relative, `..` and

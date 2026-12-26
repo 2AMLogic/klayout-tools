@@ -404,7 +404,8 @@ def test_resume_discards_a_port_blacklisting_record_and_reruns_stage1(
 
     resumed = run_equiv(request_path, resume=True)
 
-    assert scripts == [str(Path(_equiv_dir(tmp_path)) / "equiv_seq_stage1.ys")], (
+    published_script = Path(_equiv_dir(tmp_path)) / "equiv_seq_stage1.ys"
+    assert scripts == [str(published_script.resolve(strict=True))], (
         "stage 1 must re-run exactly once"
     )
     assert resumed["resume"] == {

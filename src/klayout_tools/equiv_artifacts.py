@@ -1,99 +1,167 @@
-"""Ownership of the ``.klt/equiv/`` artifact directory of
-:mod:`klayout_tools.equiv` (issue #11349).
-
-Every artifact a ``klt equiv`` run writes has a fixed name under
-``<request_dir>/.klt/equiv/`` -- the stage scripts, the flattened
-netlists, the Yosys logs, the counterexample replay testbenches and the
-sequential engine's resume record -- and the request directory is the only
-thing that tells one run's artifacts from another's. Two invocations whose
-request files share a directory therefore used to overwrite one another's
-files: a run could report ``"equivalent"`` for a non-equivalent pair,
-because Yosys executed whichever script was on disk when it opened it.
-
-A run now owns the directory for its whole lifetime through the shared
-output-directory lock (:mod:`klayout_tools.output_lock`, issue #2770),
-taken before anything under it is created or read, so concurrent
-invocations serialize: a second run waits for the first to finish and then
-finds the directory exactly as an isolated run would. Unlike ``klt sta`` /
-``klt sim`` / ``klt pex``, which refuse a competing run at once, the wait
-here is deliberate -- several requests launched in one directory each get
-their own verdict instead of an error to retry. The wait is bounded: past
-:data:`LOCK_WAIT_S` the run fails with the shared ``outdir_locked`` code.
-
-Leaf module: it imports nothing from the ``equiv`` group except
-``equiv_errors``.
-"""
+"""Private engine workspaces and the published artifacts under `.klt/equiv/`."""
 
 from __future__ import annotations
 
 import contextlib
 import os
+import shutil
+import tempfile
 import time
 from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
 
 from .equiv_errors import EquivError
 from .output_lock import CODE_LOCKED, OutputLockError, hold_output_dir
 
-#: How long a run waits for a concurrent run to release the artifact
-#: directory before failing with ``outdir_locked``. Generous enough to cover
-#: a default-budget ``"yosys-sequential"`` run at its worst -- three
-#: ``timeout_s`` stage budgets (60 s each) plus a Verilator replay compile --
-#: so requests launched together still each get their verdict, and no caller
-#: is blocked for longer than that. Read at call time, so a test can shrink
-#: it.
 LOCK_WAIT_S = 600.0
-
-#: How often a waiting run retries the shared lock, which never blocks.
 LOCK_POLL_S = 0.05
 
+_STAGE1_EVIDENCE = (
+    "equiv_seq_stage1.ys",
+    "equiv_seq_stage1.log",
+    "equiv_seq_netlist.v",
+    "equiv_seq_blacklist.txt",
+)
+_RECORD = "stage1.commit.json"
 
-def artifact_dir(request_dir: str) -> str:
-    """``<request_dir>/.klt/equiv``, where every generated artifact of a run
-    is written and kept -- the directory :func:`hold_artifact_dir` owns."""
 
-    return os.path.join(request_dir, ".klt", "equiv")
+class ProofWorkspace:
+    """Engines see only a unique physical path, even if their CLI is killed.
 
+    The public names are relative links so saved reports keep their historical
+    paths and a directory copied back from a remote worker stays resumable.
+    """
 
-def make_artifact_dir(path: str) -> None:
-    """Create ``path`` (if needed); :class:`EquivError` when that fails."""
+    def __init__(self, root: Path, engine: str) -> None:
+        self.root = root
+        self.sequential = engine == "yosys-sequential"
+        runs = root / "runs"
+        runs.mkdir(parents=True, exist_ok=True)
+        self.path = Path(tempfile.mkdtemp(prefix="run-", dir=runs))
+        self.current = root / f"current-{engine}"
+        self._active = False
 
-    try:
-        os.makedirs(path, exist_ok=True)
-    except OSError as exc:
-        raise EquivError(f"could not create output directory '{path}': {exc}") from exc
+    def _expose(self, name: str) -> None:
+        """Publish a flat compatibility name through the engine's current pointer."""
+        public = self.root / name
+        target = Path(self.current.name) / name
+        if public.is_symlink() and public.readlink() == target:
+            return
+        link = self.path / ".publish-link"
+        link.symlink_to(target)
+        link.replace(public)
+
+    def activate(self, *, reuse: bool = False) -> None:
+        """Publish a fresh attempt with one rename, including its stage-1 evidence."""
+        try:
+            if self.sequential:
+                self._prepare_stage1(reuse)
+            else:
+                for name in ("equiv.ys", "equiv_netlist.v", "equiv.log"):
+                    self._expose(name)
+            link = self.path / ".publish-link"
+            link.symlink_to(self.path.relative_to(self.root))
+            link.replace(self.current)
+            self._active = True
+        except OSError as exc:
+            raise EquivError(
+                f"could not activate proof artifacts in '{self.root}': {exc}"
+            ) from exc
+
+    def _prepare_stage1(self, reuse: bool) -> None:
+        names = (*_STAGE1_EVIDENCE, _RECORD)
+        if reuse:
+            for name in names:
+                public = self.root / name
+                if public.is_file():
+                    shutil.copyfile(public, self.path / name)
+
+        # Migrate a flat legacy checkpoint. Remove its record before changing
+        # any companion name, then expose the new record last. On subsequent
+        # runs all five aliases already follow the single atomic pointer.
+        record = self.root / _RECORD
+        if (
+            not record.is_symlink()
+            or record.readlink() != Path(self.current.name) / _RECORD
+        ):
+            record.unlink(missing_ok=True)
+        for name in names:
+            self._expose(name)
+
+    def publish_files(self) -> None:
+        """Expose the files produced, including logs from a failed proof."""
+        # A preparation error leaves the previous public snapshot alone.
+        if not self._active:
+            return
+        try:
+            # Keep compiler scratch files and other engines' reserved names private.
+            for entry in self.path.glob("equiv*"):
+                if (
+                    entry.name.startswith("equiv_seq_") == self.sequential
+                    and entry.is_file()
+                ):
+                    self._expose(entry.name)
+            for public in self.root.iterdir():
+                if (
+                    public.is_symlink()
+                    and public.readlink().parent == Path(self.current.name)
+                    and not public.exists()
+                ):
+                    public.unlink()
+        except OSError as exc:
+            raise EquivError(
+                f"could not publish proof artifacts in '{self.root}': {exc}"
+            ) from exc
+
+    def report(self, report: dict[str, Any]) -> dict[str, Any]:
+        """Use the published names in paths and in tool diagnostics about them."""
+        private = str(self.path) + os.sep
+        public = str(self.root) + os.sep
+        for name, value in report["artifacts"].items():
+            if value is not None:
+                report["artifacts"][name] = value.replace(private, public)
+        for diagnostic in report["diagnostics"]:
+            diagnostic["message"] = diagnostic["message"].replace(private, public)
+        transition = report.get("transition_check")
+        if transition and transition["reason"]:
+            transition["reason"] = transition["reason"].replace(private, public)
+        return report
 
 
 @contextlib.contextmanager
-def hold_artifact_dir(path: str) -> Iterator[str]:
-    """Own the artifact directory ``path`` for the duration of the ``with``
-    block, waiting for a concurrent run to release it first.
-
-    Yields the canonical directory. A run that still cannot take ownership
-    after :data:`LOCK_WAIT_S` fails with :class:`EquivError` carrying the
-    shared ``outdir_locked`` code (transient: retry once the owner
-    finished); a host that cannot provide the lock at all fails at once
-    with ``outdir_lock_unavailable``, since waiting cannot change that.
-    The messages are the shared lock's own, as ``klt sta`` reports them,
-    with the wait that already happened noted. Nothing under ``path`` is
-    created or modified until ownership is held.
-    """
-
+def _hold_writer(root: Path) -> Iterator[None]:
+    """Wait for the root, including sibling writers under the same PEX lock."""
     deadline = time.monotonic() + LOCK_WAIT_S
     while True:
-        held = contextlib.ExitStack()
+        with contextlib.ExitStack() as held:
+            try:
+                held.enter_context(hold_output_dir(root, independent_writer=True))
+            except OutputLockError as exc:
+                if exc.code != CODE_LOCKED:
+                    raise EquivError(str(exc), code=exc.code) from exc
+                if time.monotonic() >= deadline:
+                    raise EquivError(
+                        f"{exc} (klt equiv already waited {LOCK_WAIT_S:g} s for it)",
+                        code=exc.code,
+                    ) from exc
+            else:
+                yield
+                return
+        time.sleep(LOCK_POLL_S)
+
+
+@contextlib.contextmanager
+def artifact_workspace(request_dir: str, engine: str) -> Iterator[ProofWorkspace]:
+    root = Path(request_dir) / ".klt" / "equiv"
+    with _hold_writer(root):
         try:
-            canonical = held.enter_context(hold_output_dir(path))
-        except OutputLockError as exc:
-            held.close()
-            if exc.code != CODE_LOCKED:
-                raise EquivError(str(exc), code=exc.code) from exc
-            if time.monotonic() >= deadline:
-                raise EquivError(
-                    f"{exc} (klt equiv already waited {LOCK_WAIT_S:g} s for it)",
-                    code=exc.code,
-                ) from exc
-            time.sleep(LOCK_POLL_S)
-            continue
-        with held:
-            yield canonical
-        return
+            workspace = ProofWorkspace(root, engine)
+        except OSError as exc:
+            raise EquivError(
+                f"could not create output directory '{root}': {exc}"
+            ) from exc
+        try:
+            yield workspace
+        finally:
+            workspace.publish_files()

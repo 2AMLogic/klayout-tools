@@ -106,11 +106,6 @@ Equivalence successfully proven!
 """
 
 
-# --------------------------------------------------------------------------- #
-# Helpers
-# --------------------------------------------------------------------------- #
-
-
 def _write(path: Path, text: str) -> str:
     path.write_text(text, encoding="utf-8")
     return str(path)
@@ -377,10 +372,6 @@ def test_resume_waits_for_a_run_in_flight_and_adopts_only_its_own_record(
     assert again["diagnostics"] == []
 
 
-# --------------------------------------------------------------------------- #
-# The acceptance regression: two overlapping processes, both engines
-# --------------------------------------------------------------------------- #
-
 #: A ``yosys`` stand-in that records each script it runs, then runs the real
 #: one; ``yosys_hold.py`` also signals ``READY`` at its first script and waits,
 #: bounded, for ``RELEASE`` -- the moment the issue's reproduction overwrote it.
@@ -417,13 +408,21 @@ def _wait_for(path: Path) -> None:
 
 @pytest.mark.skipif(not HAVE_YOSYS, reason="yosys is not installed on this machine")
 @pytest.mark.parametrize("engine", ["yosys", "yosys-sequential"])
-def test_overlapping_processes_each_report_their_own_verdict(tmp_path, engine):
+@pytest.mark.parametrize("delegated", [False, True], ids=["standalone", "pex-children"])
+def test_overlapping_processes_each_report_their_own_verdict(
+    tmp_path, engine, delegated, monkeypatch, request
+):
     """Two requests share a directory and a gold design: an equivalent gate
     and a broken one. The broken run's ``yosys`` is held after its script
     was written; the equivalent run starts meanwhile and runs to
     completion if it can -- under serialization it waits for the broken
     run -- then the broken run's real Yosys executes. Each process must
     report its own verdict and have executed its own script."""
+    if delegated:
+        parent = Holder(tmp_path)
+        request.addfinalizer(parent.release)
+        monkeypatch.setenv(output_lock.INHERIT_ENV, str(tmp_path))
+
     gold, ok, bad = _SEQ_GOLD, _SEQ_GATE_EQUIVALENT, _SEQ_GATE_BROKEN
     if engine == "yosys":
         gold, ok, bad = _GOLD_AND, _GATE_EQUIVALENT, _GATE_BROKEN

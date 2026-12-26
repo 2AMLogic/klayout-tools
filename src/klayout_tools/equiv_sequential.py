@@ -18,6 +18,7 @@ import re
 from typing import Any
 
 from ._provenance import yosys_version
+from .equiv_artifacts import ProofWorkspace
 from .equiv_counterexample import (  # noqa: F401  (re-exported)
     _write_sequential_stage2_script,
     run_stage2,
@@ -221,7 +222,7 @@ def _run_sequential(
     gold: dict[str, Any],
     gate: dict[str, Any],
     port_map: dict[str, str],
-    output_dir: str,
+    workspace: ProofWorkspace,
     effective_timeout_s: float,
     induction_depth: int,
     engine: str,
@@ -242,6 +243,7 @@ def _run_sequential(
     envelope directly; an ``unproven_cells`` record re-enters at stage 2),
     and every other case re-runs stage 1, committing its own record for
     the next resume."""
+    output_dir = str(workspace.path)
     script1_path = os.path.join(output_dir, "equiv_seq_stage1.ys")
     netlist_path = os.path.join(output_dir, "equiv_seq_netlist.v")
     log1_path = os.path.join(output_dir, "equiv_seq_stage1.log")
@@ -276,19 +278,14 @@ def _run_sequential(
         sim_backend=sim_backend,
     )
 
-    # `resumed_stage` is upgraded to 1 inside
-    # `_resume_report_from_committed_stage1` iff a committed record was
-    # actually adopted; a discarded record keeps it at 0, with the
-    # `resume_stage_record_discarded` warning explaining why. The loader
-    # only runs when `resume_block` is not None, so a default run neither
-    # reads nor writes stage records.
     stage1_record, resume_diagnostics = load_stage1_for_resume(
         resume_block,
-        record_path,
+        stage_record_path(str(workspace.root), 1),
         fingerprint,
-        log_path=log1_path,
-        netlist_path=netlist_path,
+        log_path=str(workspace.root / "equiv_seq_stage1.log"),
+        netlist_path=str(workspace.root / "equiv_seq_netlist.v"),
     )
+    workspace.activate(reuse=stage1_record is not None)
 
     # Stage 1, run as a bounded cut-point refinement loop: each pass drops
     # the wrongly-paired *internal* wires the previous pass could not prove

@@ -46,9 +46,9 @@ Invariants that live only in code, and must be preserved:
 - ``--resume`` skips stage 1 only for a fully corroborated stage record
   (see ``equiv_stage.load_committed_stage1``); a discarded record emits a
   ``resume_stage_record_discarded`` warning. An envelope is never partial.
-- One run owns ``.klt/equiv/`` for its whole lifetime (#11349): the request
-  directory is the only thing separating one run's fixed-name artifacts from
-  another's, so concurrent runs there serialize instead of interleaving.
+- Engines and replay tools write to a unique attempt directory (#11349).
+  Concurrent runs serialize publication of the report paths and checkpoint
+  under ``.klt/equiv/``, including runs under a delegated PEX lock.
 
 Layout (#8630): the Yosys runner and SAT-output parsing live in
 ``equiv_yosys``; side resolution -- with the top-level ``pdk`` selector
@@ -71,7 +71,7 @@ from ._paths import load_request_arg as _shared_load_request_arg
 from ._paths import load_request_json, validate_request_shape
 from ._provenance import yosys_version
 from ._yosys_error_messages import yosys_error_message
-from .equiv_artifacts import artifact_dir, hold_artifact_dir, make_artifact_dir
+from .equiv_artifacts import artifact_workspace
 from .equiv_aux import _equiv_aux_hash  # noqa: F401 -- re-exported: test hook
 from .equiv_errors import EquivError
 from .equiv_opaque import opaque_cell_diagnostic
@@ -291,18 +291,8 @@ def run_equiv(
     )
     port_map = _validate_port_map(request_doc)
 
-    output_dir = artifact_dir(request_dir)
-
-    # The artifact directory is owned for the rest of the run (issue
-    # #11349): everything below -- the resume record's validation
-    # included -- reads and writes only this run's own artifacts, or waits
-    # for the concurrent run that owns the directory to finish.
-    with hold_artifact_dir(output_dir):
-        make_artifact_dir(output_dir)
-
-        # The additive `resume` envelope block (issue #2280) -- see
-        # `_build_resume_block`.
-        resume_block = _build_resume_block(engine, output_dir, resume)
+    with artifact_workspace(request_dir, engine) as workspace:
+        resume_block = _build_resume_block(engine, str(workspace.root), resume)
 
         if engine == "yosys-sequential":
             induction_depth = request_doc.get(
@@ -310,11 +300,11 @@ def run_equiv(
             )
             if not is_int(induction_depth) or induction_depth < 1:
                 raise EquivError("request.induction_depth must be a positive integer")
-            return equiv_sequential._run_sequential(
+            report = equiv_sequential._run_sequential(
                 gold=gold,
                 gate=gate,
                 port_map=port_map or {},
-                output_dir=output_dir,
+                workspace=workspace,
                 effective_timeout_s=effective_timeout_s,
                 induction_depth=induction_depth,
                 engine=engine,
@@ -325,21 +315,23 @@ def run_equiv(
                 request_doc=request_doc,
                 request_dir=request_dir,
             )
-
-        return _run_combinational(
-            engine=engine,
-            gold=gold,
-            gate=gate,
-            port_map=port_map,
-            output_dir=output_dir,
-            effective_timeout_s=effective_timeout_s,
-            sim_backend=effective_sim_backend,
-            resume_block=resume_block,
-            yosys_binary=yosys_binary,
-            pdk_liberty=pdk_liberty,
-            request_doc=request_doc,
-            request_dir=request_dir,
-        )
+        else:
+            workspace.activate()
+            report = _run_combinational(
+                engine=engine,
+                gold=gold,
+                gate=gate,
+                port_map=port_map,
+                output_dir=str(workspace.path),
+                effective_timeout_s=effective_timeout_s,
+                sim_backend=effective_sim_backend,
+                resume_block=resume_block,
+                yosys_binary=yosys_binary,
+                pdk_liberty=pdk_liberty,
+                request_doc=request_doc,
+                request_dir=request_dir,
+            )
+        return workspace.report(report)
 
 
 def _run_combinational(
