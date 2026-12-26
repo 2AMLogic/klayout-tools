@@ -5,6 +5,7 @@ and the concurrency-cap refusal a corner split shares with a split deck list
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -16,10 +17,12 @@ from klayout_tools.sim import SimError
 from klayout_tools.sim_request_overrides import _with_max_concurrent_override
 from test_sim_batch import (
     _SET_MEASUREMENT,
+    FAKE_BUCKET,
     _batch_request,
     _ceiling_request,
     _corner_points,
     _FakeRunner,
+    _grade_shard_reports,
     _install_fake_batch_transport,
     _split_runner,
     _write_body,
@@ -195,42 +198,120 @@ def test_attach_of_a_shard_map_is_not_held_to_the_cap(tmp_path, _fleet):
     assert len(runner.argvs_matching("launch", "--apply")) == 3
 
 
+def _cli_request(tmp_path, *, split=False, include_batch=True):
+    _write_body(tmp_path)
+    request = _batch_request(
+        tmp_path,
+        corners={"supply_v": {"vdd": [1.8]}, "temperature_c": [0, 1, 2, 3]},
+        measurements=[_SET_MEASUREMENT],
+        options={"timeout_s": 120},
+    )
+    if split:
+        request["batch"]["job_ceiling_check"] = "split"
+    if not include_batch:
+        del request["batch"]
+    path = tmp_path / "corners.json"
+    path.write_text(json.dumps(request))
+    return request, [
+        "sim",
+        str(path),
+        "--backend",
+        "batch",
+        "-o",
+        str(tmp_path / "out"),
+        "--format",
+        "json",
+    ]
+
+
+def _cli_error(capsys):
+    stderr = capsys.readouterr().err
+    return json.loads(stderr[stderr.index("{") :])["error"]
+
+
 def test_cli_reports_the_refusal_and_writes_no_map(tmp_path, _fleet, capsys):
     runner, _ = _fleet
-    _write_body(tmp_path)
-    path = tmp_path / "corners.json"
-    path.write_text(
-        json.dumps(
-            _batch_request(
-                tmp_path,
-                corners={"supply_v": {"vdd": [1.8]}, "temperature_c": [0, 1, 2, 3]},
-                measurements=[_SET_MEASUREMENT],
-            )
+    _, cli = _cli_request(tmp_path)
+
+    assert (
+        main(
+            [
+                *cli,
+                "--submit-only",
+                "--max-units-per-job",
+                "2",
+                "--max-concurrent-jobs",
+                "1",
+            ]
         )
+        == 1
     )
-
-    code = main(
-        [
-            "sim",
-            str(path),
-            "--backend",
-            "batch",
-            "--submit-only",
-            "--max-units-per-job",
-            "2",
-            "--max-concurrent-jobs",
-            "1",
-            "-o",
-            str(tmp_path / "out"),
-            "--format",
-            "json",
-        ]
-    )
-    captured = capsys.readouterr()
-
-    assert code == 1
-    error = json.loads(captured.err[captured.err.index("{") :])["error"]
+    error = _cli_error(capsys)
     assert error["code"] == "submit_only_concurrency_cap"
     assert "2 batch jobs" in error["message"]
     assert all("get-object" in " ".join(argv) for argv in runner.calls)
     assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize(("ceiling", "cap"), [("360", "2"), ("600", "1")])
+def test_cli_retry_uses_the_recorded_plan_after_the_ceiling_changes(
+    tmp_path, capsys, monkeypatch, ceiling, cap
+):
+    runner = _FakeRunner()
+    _install_fake_batch_transport(monkeypatch, runner=runner)
+    _, cli = _cli_request(tmp_path, split=True)
+    submit = [*cli, "--submit-only"]
+    monkeypatch.setenv(sb.MAX_JOB_SECONDS_ENV, "240")
+    assert main(submit) == 0
+    first = json.loads(capsys.readouterr().out)
+    assert len(first["shards"]) == 4
+    path = Path(first["manifest_path"])
+    before = path.read_bytes()
+    calls = len(runner.calls)
+
+    monkeypatch.setenv(sb.MAX_JOB_SECONDS_ENV, ceiling)
+    assert main([*submit, "--max-concurrent-jobs", cap]) == 1
+    error = _cli_error(capsys)
+    assert error["code"] == "submit_only_concurrency_cap"
+    assert "4 batch jobs" in error["message"]
+    assert path.read_bytes() == before
+    assert all("get-object" in argv for argv in runner.calls[calls:])
+
+    assert main([*submit, "--max-concurrent-jobs", "4"]) == 0
+    retried = json.loads(capsys.readouterr().out)
+    assert retried["job_ceiling"]["effective_hosts"] == 4
+    assert retried["shards"] == first["shards"]
+    assert path.read_bytes() == before
+    assert all("get-object" in argv for argv in runner.calls[calls:])
+
+
+@pytest.mark.parametrize("legacy", [False, True], ids=["new-map", "legacy-empty-batch"])
+def test_cli_attach_ignores_a_submit_cap_on_a_request_without_batch(
+    tmp_path, _fleet, capsys, monkeypatch, legacy
+):
+    runner, _ = _fleet
+    _grade_shard_reports(runner, monkeypatch)
+    request, cli = _cli_request(tmp_path, include_batch=False)
+    monkeypatch.setenv(
+        sb.PROVISION_SCRIPT_ENV, str(tmp_path / "batch-fleet-provision.sh")
+    )
+    monkeypatch.setenv(sb.BUCKET_ENV, FAKE_BUCKET)
+    cli += ["--hosts", "2"]
+
+    assert main([*cli, "--submit-only", "--max-concurrent-jobs", "2"]) == 0
+    submitted = json.loads(capsys.readouterr().out)
+    path = Path(submitted["manifest_path"])
+    manifest = json.loads(path.read_text())
+    if legacy:
+        manifest["request_sha256"] = sbs.legacy_request_sha256({**request, "batch": {}})
+        path.write_text(json.dumps(manifest))
+    else:
+        assert manifest["request_sha256"] == sbs.legacy_request_sha256(request)
+        assert manifest["request_sha256"] == submitted["request_sha256"]
+
+    assert main([*cli, "--attach", str(path)]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert [c["corner_id"] for c in report["corners"]] == [
+        f"default/1.800V/{t}C" for t in range(4)
+    ]
+    assert json.loads(path.read_text())["request_sha256"] == manifest["request_sha256"]

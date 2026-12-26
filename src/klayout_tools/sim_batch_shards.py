@@ -24,6 +24,7 @@ _SUBMISSION_ONLY_BATCH_FIELDS = ("capacity_wait_s", "max_concurrent_jobs")
 #: below its shard count: a split deck list (#9978) and a split corner
 #: request (#11253) alike.
 SUBMIT_ONLY_CONCURRENCY_CAP_CODE = "submit_only_concurrency_cap"
+SUBMIT_ONLY_UNSUPPORTED_CODE = "submit_only_unsupported"
 
 
 ShardFingerprint = str | Callable[[], str]
@@ -52,12 +53,15 @@ def request_sha256(request: dict[str, Any]) -> str:
     return _canonical_sha256(without_submission_only(request))
 
 
-def receipt_request_sha256(request: dict[str, Any]) -> str:
+def corner_request_sha256(request: dict[str, Any]) -> str:
     """:func:`request_sha256` that also drops a ``batch`` block the exclusion
     emptied, so a request that never had one (``--wait-for-capacity`` folds
     ``batch.capacity_wait_s`` in) hashes the same as the original file
-    (issue #5194). Used by single-job corner receipts."""
+    (issue #5194). Used by corner receipts and shard maps."""
     return _canonical_sha256(without_submission_only(request, drop_empty=True))
+
+
+receipt_request_sha256 = corner_request_sha256
 
 
 def without_submission_only(
@@ -119,7 +123,7 @@ def differing_request_fields(
 def shard_map_request_fields(request: dict[str, Any]) -> dict[str, Any]:
     """The request identity a shard map records (issue #4878)."""
     return {
-        "request_sha256": request_sha256(request),
+        "request_sha256": corner_request_sha256(request),
         "request_sections": request_section_digests(request),
     }
 
@@ -129,8 +133,14 @@ def shard_map_mismatch(document: dict[str, Any], request: dict[str, Any]) -> str
     from: ``None`` when it is (or the map records no digest), else the text to
     show the caller."""
     recorded = document.get("request_sha256")
-    current = request_sha256(request)
+    current = corner_request_sha256(request)
     if recorded in (None, current, legacy_request_sha256(request)):
+        return None
+    previous = without_submission_only(request)
+    # Older maps kept "batch": {} when a submit-only flag created the block.
+    if "batch" not in previous:
+        previous = {**previous, "batch": {}}
+    if recorded == _canonical_sha256(previous):
         return None
     sections = document.get("request_sections")
     differing = (
@@ -232,12 +242,38 @@ def refuse_capped_submit(shard_count: int, cap: int | None, subject: str) -> Non
     )
 
 
-def refuse_capped_shards(corner_points: list[Any], hosts: int, cap: int | None) -> None:
-    """:func:`refuse_capped_submit` for a corner request the client shards
-    into ``hosts`` jobs (issue #11253), by its non-empty shard count. Runs on
-    the plan alone, before the shard map is opened."""
-    shards = sim_batch._shard_corner_points(corner_points, hosts)
-    refuse_capped_submit(sum(1 for points in shards if points), cap, "a request")
+def open_submit_manifest(
+    artifacts_dir: str | None,
+    shard_fingerprint: ShardFingerprint | None,
+    config: sim_batch.BatchConfig,
+    request: dict[str, Any],
+    *,
+    hosts: int | None = None,
+) -> sim_batch._ShardManifest | None:
+    """Read a retry's plan before dispatch, or prepare a fresh map for ``hosts``."""
+    if hosts is None and (
+        artifacts_dir is None
+        or not os.path.isfile(
+            os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
+        )
+    ):
+        return None
+    fingerprint = resolve_fingerprint(shard_fingerprint)
+    if artifacts_dir is None or fingerprint is None:
+        raise SimError(
+            "--submit-only on a sharded request needs an artifacts dir and a "
+            "request fingerprint to write the shard map",
+            code=SUBMIT_ONLY_UNSUPPORTED_CODE,
+        )
+    return sim_batch._open_shard_manifest(
+        artifacts_dir,
+        fingerprint,
+        hosts or 1,
+        resume=True,
+        config=config,
+        request_identity=shard_map_request_fields(request),
+        submit_only=True,
+    )
 
 
 def check_shard_map_filename(manifest_path: str) -> None:

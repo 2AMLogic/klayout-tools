@@ -2024,10 +2024,11 @@ effective `--max-concurrent-jobs` / `batch.max_concurrent_jobs` below the shard
 count is refused with `error.code: "submit_only_concurrency_cap"`, as a split
 deck list's is ([#11253](https://github.com/2AMLogic/klayout-tools/issues/11253)).
 The message names the shard count and the cap: raise the cap to at least the
-shard count, unset it, or run without `--submit-only`. A re-run over an existing
-map is held to the same minimum on its full shard count and leaves the map
-untouched; raising the cap then resumes it, the cap being no part of the request
-fingerprint. `--attach <manifest_path>` ignores the cap.
+shard count, unset it, or run without `--submit-only`. A retry uses the full
+shard count from the recorded plan, even if the current fleet ceiling would
+choose a different split. A refusal leaves the map untouched. Raising or
+unsetting the cap lets the retry reuse the recorded job IDs.
+`--attach <manifest_path>` ignores the cap.
 
 `klt sim request.json --backend batch --attach <manifest_path>` waits for all
 shards and merges them exactly as the blocking sharded run does. The shard

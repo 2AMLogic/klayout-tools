@@ -212,8 +212,10 @@ from .sim_remote import (
     _build_remote_request,
     _points_to_push,
     _run_sharded,
-    _shard_corner_points,
     _unrun_corner_report,
+)
+from .sim_remote import (
+    _shard_corner_points as _shard_corner_points,
 )
 
 if TYPE_CHECKING:
@@ -1017,7 +1019,12 @@ def _plan_job_split(
 
 
 def assess_job_ceiling(
-    *, unit_count: int, per_unit_timeout_s: float, config: BatchConfig, hosts: int = 1
+    *,
+    unit_count: int,
+    per_unit_timeout_s: float,
+    config: BatchConfig,
+    hosts: int = 1,
+    shard_size: int | None = None,
 ) -> dict[str, Any]:
     """Deterministic pre-submit runtime-risk assessment of **one** batch job
     against the fleet's whole-job ceiling (issue #2833).
@@ -1029,8 +1036,8 @@ def assess_job_ceiling(
     ``hosts`` (the resolved ``remote.hosts``, issue #8011) shards the units
     first, as :func:`sim_remote._shard_corner_points` balances them, so the
     bound describes the largest shard, ``ceil(unit_count / hosts)`` units
-    (``job_unit_count``); ``unit_count`` stays the request's total, and a
-    bound *equal* to ``config.max_job_seconds`` does not exceed it.
+    unless the caller supplies its recorded ``shard_size``. ``unit_count``
+    stays the request's total. A bound equal to the ceiling fits.
 
     ``max_units_per_job`` is the largest shard whose own bound stays within
     the ceiling (``0`` when even one unit's exceeds it), ``recommended_hosts``
@@ -1048,7 +1055,7 @@ def assess_job_ceiling(
             config=config,
         )
     units = max(1, unit_count)
-    largest = math.ceil(units / max(1, hosts))
+    largest = shard_size if shard_size is not None else math.ceil(units / max(1, hosts))
     ceiling = config.max_job_seconds
     bound = default_batch_job_timeout_s(largest, per_unit_timeout_s)
     if per_unit_timeout_s > 0:
@@ -2326,7 +2333,12 @@ class _ShardManifest:
         location = sim_batch_shard_map.retained_identity(data, location)
         probed = data.get(sim_batch_shard_map.PROBED_KEY)
         return cls(
-            path, fingerprint, hosts, prior=shards, location=location, probed=probed
+            path,
+            fingerprint,
+            stored_hosts if submit_only and shards else hosts,
+            prior=shards,
+            location=location,
+            probed=probed,
         )
 
     def record(self, index: int, job_id: str, units_sha256: str, **extra: Any) -> None:
@@ -3614,15 +3626,12 @@ def _submit_batch_shards(
     *,
     config: BatchConfig,
     request: dict[str, Any],
-    corner_points: list[CornerPoint],
+    shards: list[list[CornerPoint]],
     netlist_path: str,
     timeout_s: float,
     keep_artifacts: bool,
     want_waveforms: bool,
-    artifacts_dir: str,
-    hosts: int,
-    shard_fingerprint: str,
-    request_identity: dict[str, Any],
+    manifest: _ShardManifest,
     request_dir: str | None = None,
     runner: remote_transport.CommandRunner | None = None,
     batch_netlist: BatchNetlist | None = None,
@@ -3635,19 +3644,7 @@ def _submit_batch_shards(
     launch raises :class:`BatchError`; shards already launched stay recorded
     and keep running. ``batch_netlist`` is as in :func:`_run_batch_fleet`.
     """
-    # Issue #4686: a re-run reuses the shard map of the same request, so a
-    # shard that already has a job id never gets a second one.
-    manifest = _open_shard_manifest(
-        artifacts_dir,
-        shard_fingerprint,
-        hosts,
-        resume=True,
-        config=config,
-        request_identity=request_identity,
-        submit_only=True,
-    )
-    assert manifest is not None
-    shards = _shard_corner_points(corner_points, hosts)
+    # A retry keeps the recorded job id for each recorded slice (issue #4686).
     staged = fleet_netlist(request, netlist_path, request_dir, batch_netlist)
     _prerecord_shards(manifest, shards)
     identities: list[dict[str, Any]] = []

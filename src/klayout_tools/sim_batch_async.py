@@ -31,7 +31,7 @@ import subprocess
 from datetime import datetime, timezone
 from typing import Any
 
-from . import remote_transport, sim_batch, sim_batch_receipt
+from . import remote_transport, sim_batch, sim_batch_receipt, sim_batch_shard_map
 from .sim_batch import (
     BATCH_RECEIPT_FILENAME,
     BATCH_TERMINAL_STATES,
@@ -55,8 +55,11 @@ from .sim_batch_capacity_watch import launch_single_job
 from .sim_batch_netlist import BatchNetlist, job_netlist
 from .sim_batch_plan import plan_batch_job, prelaunch_diagnostics_field
 from .sim_batch_shards import (  # noqa: F401
+    SUBMIT_ONLY_UNSUPPORTED_CODE,
     ShardFingerprint,
-    refuse_capped_shards,
+    corner_request_sha256,
+    open_submit_manifest,
+    refuse_capped_submit,
     request_sha256,
     resolve_fingerprint,
     shard_map_request_fields,
@@ -71,8 +74,6 @@ from .sim_errors import SimError
 #: documents (not a field on the sim report), so they start at 1.
 ASYNC_SCHEMA_VERSION = 1
 
-#: ``error.code`` for a request ``--submit-only`` cannot represent as one job.
-SUBMIT_ONLY_UNSUPPORTED_CODE = "submit_only_unsupported"
 #: ``error.code`` for a job id with no ``job.json`` under the jobs prefix.
 BATCH_JOB_NOT_FOUND_CODE = "batch_job_not_found"
 #: ``error.code`` for a job id that is not a legal S3-prefix / EC2-tag token.
@@ -132,36 +133,29 @@ def submit_only(
     netlist_sha256: str | None = None,
     batch_netlist: BatchNetlist | None = None,
 ) -> dict[str, Any]:
-    """Upload and launch one batch job, then return its identity at once.
+    """Upload and launch batch jobs, then return their identities for attach.
 
-    Never polls and never collects; the caller reads state with
-    :func:`read_job_status`. Applies the same pre-submit gates as the
-    blocking path (config/bucket resolution, runner-version check, the
-    whole-job ceiling), all before the first S3 write.
-
-    When ``artifacts_dir`` is given, the same ``batch-receipt.json`` the
-    blocking path writes (issue #3065) is written after ``launch`` with
-    ``state: null``, so the job id survives the caller; like the blocking
-    path's, it records the include-closure key (issue #8400). The receipt is
-    best-effort: a write failure is a stderr warning, never a failed submit.
-
-    A request the batch config splits (``max_units_per_job`` / ``split``
-    ceiling check) submits **every shard** instead (issue #4620): the payload
-    adds ``sharded: true``, ``shards[]`` (job id, unit slice) and
-    ``manifest_path`` -- the ``batch-shards.json`` shard map under
-    ``artifacts_dir`` that ``--attach`` takes -- and has no single
-    ``job_id``. It needs ``artifacts_dir`` and ``shard_fingerprint``.
-    An explicit host count above one also selects the sharded path, and the
-    ceiling assessment (``job_ceiling``) then describes the largest shard
-    it submits, as ``--dry-run`` and the ``--batch-set`` preflight do
-    (issue #8011). ``batch_netlist`` is the caller's netlist snapshot: every
-    job, single or shard, is built from the bytes it captured (#8947). Under
-    ``batch.runner_version_check: "warn"`` both payloads carry the pre-launch
-    request-feature diagnostic as a top-level ``diagnostics[]`` (#9040).
+    Bucket, runner-version and whole-job ceiling checks run before any S3
+    write. Each job uses the caller's captured netlist snapshot (#8947).
+    A single job writes a best-effort receipt when given ``artifacts_dir``.
+    A split from the batch config or hosts writes a shard map and returns
+    ``sharded``, ``shards`` and ``manifest_path`` in place of ``job_id``.
+    A retry uses the map's recorded plan. The ceiling assessment describes
+    the largest shard, and either receipt can carry runner diagnostics.
     """
     config = resolve_batch_config(
         request, corner_count=len(corner_points), timeout_s=timeout_s, for_launch=True
     )
+    manifest = open_submit_manifest(artifacts_dir, shard_fingerprint, config, request)
+    shards: list[list[Any]] = []
+    if manifest is not None and manifest.prior:
+        shards = sim_batch_shard_map.recorded_shards(
+            manifest.prior, corner_points, manifest.hosts
+        )
+        hosts = sum(bool(points) for points in shards)
+        refuse_capped_submit(
+            max(len(manifest.prior), hosts), config.max_concurrent_jobs, "a request"
+        )
     job_ceiling, hosts = plan_batch_job(
         config,
         unit_count=len(corner_points),
@@ -169,21 +163,33 @@ def submit_only(
         hosts=hosts or 1,
         runner=runner,
         request=request,
+        recorded_shard_size=max(map(len, shards), default=None),
     )
-    if hosts > 1:
+    if shards or hosts > 1:
+        if not shards:
+            shards = sim_batch._shard_corner_points(corner_points, hosts)
+            refuse_capped_submit(
+                sum(bool(points) for points in shards),
+                config.max_concurrent_jobs,
+                "a request",
+            )
+        if manifest is None:
+            manifest = open_submit_manifest(
+                artifacts_dir, shard_fingerprint, config, request, hosts=hosts
+            )
+        assert manifest is not None
+        manifest.hosts = len(shards)
         return _submit_sharded(
             request=request,
             config=config,
-            corner_points=corner_points,
+            shards=shards,
             netlist_path=netlist_path,
             timeout_s=timeout_s,
             keep_artifacts=keep_artifacts,
             want_waveforms=want_waveforms,
             request_dir=request_dir,
-            artifacts_dir=artifacts_dir,
+            manifest=manifest,
             runner=runner,
-            shard_fingerprint=resolve_fingerprint(shard_fingerprint),
-            hosts=hosts,
             job_ceiling=job_ceiling,
             batch_netlist=batch_netlist,
         )
@@ -236,42 +242,28 @@ def _submit_sharded(
     *,
     request: dict[str, Any],
     config: BatchConfig,
-    corner_points: list[Any],
+    shards: list[list[Any]],
     netlist_path: str,
     timeout_s: float,
     keep_artifacts: bool,
     want_waveforms: bool,
     request_dir: str | None,
-    artifacts_dir: str | None,
+    manifest: sim_batch._ShardManifest,
     runner: remote_transport.CommandRunner | None,
-    shard_fingerprint: str | None,
-    hosts: int,
     job_ceiling: dict[str, Any],
     batch_netlist: BatchNetlist | None = None,
 ) -> dict[str, Any]:
-    """The sharded ``--submit-only`` payload (issue #4620). A cap below the
-    shard count is refused first (#11253), as a split deck list's is."""
-    if artifacts_dir is None or shard_fingerprint is None:
-        raise SimError(
-            "--submit-only on a sharded request needs an artifacts dir and a "
-            "request fingerprint to write the shard map",
-            code=SUBMIT_ONLY_UNSUPPORTED_CODE,
-        )
-    refuse_capped_shards(corner_points, hosts, config.max_concurrent_jobs)
-    digest = request_sha256(request)
+    """Launch the admitted shard plan and return its submit receipt."""
     try:
-        shards, manifest_path = _submit_batch_shards(
+        identities, manifest_path = _submit_batch_shards(
             config=config,
             request=request,
-            corner_points=corner_points,
+            shards=shards,
             netlist_path=netlist_path,
             timeout_s=timeout_s,
             keep_artifacts=keep_artifacts,
             want_waveforms=want_waveforms,
-            artifacts_dir=artifacts_dir,
-            hosts=hosts,
-            shard_fingerprint=shard_fingerprint,
-            request_identity=shard_map_request_fields(request),
+            manifest=manifest,
             request_dir=request_dir,
             runner=runner,
             batch_netlist=batch_netlist,
@@ -282,14 +274,14 @@ def _submit_sharded(
         "schema_version": ASYNC_SCHEMA_VERSION,
         "status": "submitted",
         "sharded": True,
-        "shards": shards,
+        "shards": identities,
         "manifest_path": manifest_path,
         "bucket": config.bucket,
         "region": config.region,
         "jobs_prefix": config.jobs_prefix,
         "launched_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "request_sha256": digest,
-        "unit_count": len(corner_points),
+        "request_sha256": corner_request_sha256(request),
+        "unit_count": job_ceiling["unit_count"],
         "job_ceiling": job_ceiling,
     } | prelaunch_diagnostics_field(config)
 
