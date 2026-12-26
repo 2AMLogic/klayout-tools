@@ -6912,7 +6912,9 @@ A complete file for a made-up three-level stack (every value invented):
 must be present — `null` is the one way to say a role is not modelled, and it
 then appears in `metals_without_coefficient` /
 `overlap_pairs_without_coefficient` and their `warnings[]` entries exactly as
-a curated gap does (the warning names the file):
+a curated gap does (the warning names the file). A `null` or all-zero metal
+level still supplies the geometry of any `metal_overlaps` or `metal_sidewalls`
+term that reads it:
 
 | Key | Shape | Length |
 | --- | --- | --- |
@@ -6923,7 +6925,7 @@ a curated gap does (the warning names the file):
 | `metal_sidewall_lookback_um` | array of numbers or `null` (um) | one per metal; each entry `null` exactly when its `metal_sidewalls` entry is |
 | `cuts` | array of cut objects or `null` | `len(metals) - 1`, index-aligned with the adjacent metal pairs; a written `lower_metal_index` must equal the entry's position |
 | `poly_contact` | a cut object, or `null` | — |
-| `diffusion_contacts` | `{"nfet_sd": cut, "pfet_sd": cut}` with either role `null` or absent, or `null` | — |
+| `diffusion_contacts` | `{"nfet_sd": cut, "pfet_sd": cut}` with both roles written and either `null`, or `null` | — |
 
 A **conductor object** carries `sheet_res_ohm_sq`, `cap_area_ff_um2` and
 `cap_perim_ff_um` (required, numbers ≥ 0) and may carry the optional
@@ -6938,7 +6940,9 @@ corner, and no other deck option: without `--deck`, any other
 **The `layers` block** (deck-less runs only) carries `poly`, `contact`,
 `metals` and `cuts` (`layer/datatype` strings; `cuts` index-aligned with the
 adjacent metal pairs, one per pair) and optionally `metal_labels` (one per
-metal, `null` for none), `poly_label`, `substrate_net` (default `vsubs`) and
+metal, `null` for none), `poly_label`, `substrate_net` (default `vsubs`; one
+SPICE node name: letters, digits and `_.!<>[]:#-`, starting with a letter,
+digit or `_`) and
 `active` + `nwell` (both or neither). `diffusion` and `diffusion_contacts`
 measure MOS source/drain geometry, so without `active`/`nwell` they must be
 `null`. Two conductor roles on one `layer/datatype` is an error.
@@ -6954,9 +6958,11 @@ missing or unreadable file is the same exit `1`.
 `sha256` the bare hex digest `sha256sum` prints) and one header line to the
 written netlist naming the file's basename and its digest. `--check` compares the
 recorded digest with the file's current one: a changed file is `drifted`
-(exit `3`), a missing one `unverifiable` (exit `4`), as for the input
-layout and the netlist. `--check --rerun` does not replay `--parasitics`
-(its documented limitation), and a deck-less report has no `deck` to rerun.
+(exit `3`), a missing or unreadable one `unverifiable` (exit `4`), as for the input
+layout and the netlist. `--check --rerun` replays `--parasitics` with the
+recorded coefficient file, including for a deck-less report; the other
+parasitics flags (`--critical-net` and so on) are still not replayed. A file
+recorded as outside the checkout has no path to replay and is an error.
 A run without the flag writes the same report and netlist as before.
 
 ### Engine: a first-order lumped reduction (not a wrapped PEX engine)

@@ -308,7 +308,7 @@ def build_parasitics_report(
         # docs/cli/extract.md). Same `any(...)` predicate as the warning
         # below, which only fires for a resolved critical set.
         parasitics_report["lateral_coupling"] = (
-            ("computed" if any(parasitics_deck.metal_sidewalls) else "unmodelled")
+            ("computed" if parasitics_deck.has_sidewall else "unmodelled")
             if (_selects_critical(net_selectors) or bool(critical_nets))
             else None
         )
@@ -419,7 +419,7 @@ def build_parasitics_report(
                     "them. See docs/cli/extract.md's '--critical-net' "
                     "section."
                 )
-            if not any(parasitics_deck.metal_sidewalls):
+            if not parasitics_deck.has_sidewall:
                 warnings.append(
                     f"'{deck_name}' deck's PARASITICS.metal_sidewalls curates "
                     "no lateral (same-layer) coupling coefficient for any "

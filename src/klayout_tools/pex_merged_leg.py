@@ -479,7 +479,7 @@ def merged_runset_extract(
             report_block=corr,
             renames=renames,
             coefficient_file=(
-                coefficient_file.name if coefficient_file is not None else None
+                coefficient_file.comment_name if coefficient_file is not None else None
             ),
         )
         report["label_layers"] = curated["label_layers"]

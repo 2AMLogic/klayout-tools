@@ -178,21 +178,24 @@ def test_sky130_file_reproduces_the_curated_run(tmp_path, name):
     filed = run_extract(
         path,
         "sky130",
-        output=str(tmp_path / f"{name}.spice"),
+        output=str(tmp_path / f"{name}.filed.spice"),
         parasitics=True,
         parasitics_file=str(write_file(tmp_path, sky130_document())),
     )
     assert filed["devices"] == plain["devices"]
     assert filed["provenance"]["deck"] == plain["provenance"]["deck"]
 
-    # The netlists differ only in the header line naming the file.
+    # The netlists differ only in the two header lines naming the file: every
+    # device and RC card matches.
     def body(path: str) -> list[str]:
         return [
             line
             for line in Path(path).read_text().splitlines()
-            if not line.startswith("* parasitic coefficients from --parasitics-file")
+            if "--parasitics-file" not in line
+            and not line.startswith("* extracted by klt extract")
         ]
 
+    assert filed["netlist_path"] != plain["netlist_path"]
     assert body(filed["netlist_path"]) == body(plain["netlist_path"])
     assert filed["parasitics"].pop("coefficient_file")["name"] == "coeff.json"
     assert filed["parasitics"] == plain["parasitics"]

@@ -13,6 +13,7 @@ twice are errors; ``null`` is the one way to say a role is not modelled.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Mapping
 from dataclasses import replace
 from typing import Any
@@ -159,6 +160,20 @@ def _text(where: str, value: Any) -> str:
     return value
 
 
+#: One SPICE node token: the substrate name goes verbatim into ``.GLOBAL`` and
+#: element cards, where a space or ``=``/``(``/``;`` would split the card.
+_NODE_NAME_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.!<>\[\]:#-]*")
+
+
+def _node_name(where: str, value: Any) -> str:
+    if not isinstance(value, str) or not _NODE_NAME_RE.fullmatch(value):
+        raise ParasiticsFileError(
+            f"{where} must be one SPICE node name: letters, digits and "
+            f"'_.!<>[]:#-', starting with a letter, digit or '_' (got {value!r})"
+        )
+    return value
+
+
 def _layer(where: str, value: Any) -> tuple[int, int]:
     if not isinstance(value, str):
         raise ParasiticsFileError(
@@ -254,10 +269,11 @@ def _diffusion_contacts(value: Any) -> tuple[tuple[str, CutRC], ...]:
         return ()
     block = _object("diffusion_contacts", value)
     _reject_unknown("diffusion_contacts", block, _DIFFUSION_ROLES)
+    _require_keys("diffusion_contacts", block, _DIFFUSION_ROLES)
     return tuple(
         (role, cut)
         for role in _DIFFUSION_ROLES
-        if (cut := _cut(f"diffusion_contacts.{role}", block.get(role), index=None))
+        if (cut := _cut(f"diffusion_contacts.{role}", block[role], index=None))
         is not None
     )
 
@@ -355,7 +371,7 @@ def _label_layers(block: Mapping[str, Any]) -> ExtractionDeck:
                 )
             )
         ),
-        substrate_net=_text(
+        substrate_net=_node_name(
             "layers.substrate_net", block.get("substrate_net", "vsubs")
         ),
     )

@@ -687,7 +687,6 @@ def run_extract(
     pdk_variant: str | None = None,
     pdk_root: str | None = None,
     parasitics: bool = False,
-    parasitics_file: str | None = None,
     top_cell_pins_only: bool = False,
     declared_pins: frozenset[str] | None = None,
     apply_resistor_fixed_offset: bool = True,
@@ -747,6 +746,7 @@ def run_extract(
     klayout_binary: str | None = None,
     lvs_report: str | None = None,
     parasitics_delay: Sequence[str] | None = None,
+    parasitics_file: str | None = None,
 ) -> dict[str, Any]:
     """Extract a schematic-equivalent netlist from the layout at ``path``.
 
@@ -2995,9 +2995,8 @@ def rerun_extract_report(
     in the response, so none of them can be reconstructed here -- a committed report
     with any of those will legitimately (and unhelpfully) show drift in the
     corresponding fields/blocks under ``--rerun``. Use ``--check`` (cheap mode) instead
-    when any of these apply. A deck-less ``--parasitics-file`` report (issue
-    #11236) has no ``deck`` to rerun and fails the same clean way; cheap mode
-    verifies its file.
+    when any of these apply. A ``--parasitics-file`` report (issue #11236) is
+    the exception: its recorded file is replayed with ``--parasitics``.
 
     Diffs the fresh report against the committed one via
     :func:`klayout_tools._report_verify.diff_verdict_fields`, excluding
@@ -3045,8 +3044,13 @@ def rerun_extract_report(
         raise ExtractError(
             f"committed report has no 'file' field to rerun: {report_path}"
         )
+    # Issue #11236: a recorded coefficient file is replayed, and stands in
+    # for `deck` on a deck-less report.
+    coefficient_args = extract_rerun_replay._replay_coefficient_file(
+        committed, report_path
+    )
     deck_name = committed.get("deck")
-    if not deck_name:
+    if not deck_name and not coefficient_args:
         raise ExtractError(
             f"committed report has no 'deck' field to rerun: {report_path}"
         )
@@ -3125,6 +3129,7 @@ def rerun_extract_report(
             pdk_variant=pdk_variant,
             pdk_root=pdk_root,
             device_models=extract_rerun_replay._replay_device_models(committed),
+            **coefficient_args,
         )
     finally:
         if scratch_dir is not None:
@@ -3176,13 +3181,13 @@ def extract_netlist_from_layout(
     layout_coverage: dict[str, Any] | None = None,
     join_same_named_nets: bool = False,
     detect_dead_metal: bool = True,
-    deck: ExtractionDeck | None = None,
     lvs_net_names: LvsNetNames | None = None,
     lvs_net_names_out: dict[str, Any] | None = None,
     net_locations: LayoutNetLocations | None = None,
     ignore_devices_in_cells: tuple[str, ...] = (),
     ignored_device_cells_out: list[dict[str, Any]] | None = None,
     extractor_out: list[kdb.LayoutToNetlist] | None = None,
+    deck: ExtractionDeck | None = None,
 ) -> tuple[
     kdb.Netlist,
     str,

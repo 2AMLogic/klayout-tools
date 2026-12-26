@@ -226,6 +226,11 @@ class ParasiticsDeck:
     poly_contact: CutRC | None = None
     diffusion_contacts: tuple[tuple[str, CutRC], ...] = ()
 
+    @property
+    def has_sidewall(self) -> bool:
+        """Whether any level publishes a lateral coefficient, ``0.0`` included."""
+        return any(value is not None for value in self.metal_sidewalls)
+
 
 def describe_cut_resistance_gaps(
     deck: ParasiticsDeck, n_metals: int

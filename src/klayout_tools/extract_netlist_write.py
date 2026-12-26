@@ -169,7 +169,7 @@ def netlist_deck_description(deck_name: Any, coefficient_file: Any) -> str:
         # bytes `netlist_sha256` covers, and a host path would make the same
         # extraction hash differently in every checkout. The digest on the
         # next line is what identifies the coefficients.
-        parts.append(f"--parasitics-file {coefficient_file.name}")
+        parts.append(f"--parasitics-file {coefficient_file.comment_name}")
     return " ".join(parts)
 
 
@@ -231,7 +231,7 @@ def write_flat_netlist(
     if coefficient_file is not None:
         netlist_description += (
             "\n* parasitic coefficients from --parasitics-file "
-            f"{coefficient_file.name} (sha256 {coefficient_file.sha256})"
+            f"{coefficient_file.comment_name} (sha256 {coefficient_file.sha256})"
         )
     if parasitics_report is not None:
         netlist_description += "\n" + _parasitic_model_header_comment(

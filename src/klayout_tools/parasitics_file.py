@@ -25,14 +25,19 @@ that compare that hash. The file format is documented in
 
 from __future__ import annotations
 
+import contextlib
+import gzip
+import hashlib
 import json
 import os
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from typing import Any
 
 from ._digest import sha256_file
-from ._jsongz import READ_ERRORS, open_text
+from ._jsongz import GZIP_MAGIC, READ_ERRORS
+from ._provenance import deck_options_hash
 from ._report_verify import get_path, hash_check, resolve_committed_path
 from .decks import (
     NOMINAL_CORNER,
@@ -44,7 +49,9 @@ from .decks import (
     ParasiticsDeck,
     UnknownExtractionDeckError,
     get_extraction_deck,
+    resolve_deck_option_values,
 )
+from .decks.parasitics import device_deck_options
 from .env_provenance import repo_relative_path
 from .extract_spef import ExtractError
 from .parasitics_file_schema import (
@@ -82,6 +89,12 @@ class ParasiticsFile:
     def name(self) -> str:
         """The file's basename: how prose that names a deck refers to it."""
         return os.path.basename(self.path)
+
+    @property
+    def comment_name(self) -> str:
+        """:attr:`name` for a netlist comment: a control character (a newline
+        in a filename) would otherwise start a card of its own."""
+        return "".join(c if c.isprintable() else "?" for c in self.name)
 
     def report_block(self, *, repo_root: str | None = None) -> dict[str, Any]:
         """The additive ``parasitics.coefficient_file`` report field."""
@@ -173,7 +186,9 @@ def _at_corner(deck: ParasiticsDeck, corner: str) -> ParasiticsDeck:
             None if rc is None else conductor(f"metals[{index}]", rc)
             for index, rc in enumerate(deck.metals)
         ),
-        cuts=tuple(cut(f"cuts[{index}]", row) for index, row in enumerate(deck.cuts)),
+        # Named by the pair it joins: `null` entries are dropped from `cuts`,
+        # so a row's position is not its index in the file.
+        cuts=tuple(cut(f"cuts[{row.lower_metal_index}]", row) for row in deck.cuts),
         poly_contact=(
             None
             if deck.poly_contact is None
@@ -184,6 +199,38 @@ def _at_corner(deck: ParasiticsDeck, corner: str) -> ParasiticsDeck:
             for role, row in deck.diffusion_contacts
         ),
     )
+
+
+def recorded_deck_options(
+    deck_name: str, deck_options: Mapping[str, str] | None
+) -> dict[str, str]:
+    """The resolved option set of a ``--deck`` run with a coefficient file:
+    the device flavours are the curated deck's (defaults included), the
+    ``parasitic_corner`` is the file's, which the curated corner registry
+    does not know and would refuse."""
+    device = resolve_deck_option_values(deck_name, device_deck_options(deck_options))
+    corner = _selected_corner(deck_options)
+    return dict(sorted((device | {"parasitic_corner": corner}).items()))
+
+
+def bound_device_classes(deck: ExtractionDeck) -> list[str]:
+    """``deck.device_classes``, or nothing for a deck whose file bound no
+    ``active``/``nwell``: that one can recognise no MOS device."""
+    return [] if deck.active == UNBOUND_LAYER else list(deck.device_classes)
+
+
+def record_file_corner(
+    deck_block: dict[str, Any],
+    deck_name: str,
+    deck_options: Mapping[str, str] | None,
+) -> None:
+    """Rewrite a curated ``provenance.deck`` block's option fields with
+    :func:`recorded_deck_options`."""
+    options = recorded_deck_options(deck_name, deck_options)
+    passed = deck_options or {}
+    deck_block["options"] = options
+    deck_block["options_explicit"] = {key: key in passed for key in options}
+    deck_block["options_hash"] = deck_options_hash(options)
 
 
 # --------------------------------------------------------------------------- #
@@ -200,21 +247,61 @@ def _no_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return document
 
 
-def _read_document(path: str) -> Mapping[str, Any]:
-    """The JSON object at ``path`` (gzip-transparent), duplicate keys
-    refused -- a repeated key would otherwise silently keep its last value."""
+_SNAPSHOT: ContextVar[dict[str, bytes] | None] = ContextVar(
+    "parasitics_file_snapshot", default=None
+)
+
+
+@contextlib.contextmanager
+def one_snapshot() -> Iterator[None]:
+    """Read each coefficient file once for the whole invocation (also usable
+    as a decorator). Every load inside the scope -- each ``klt pex`` top and
+    leg -- then decodes and hashes the same bytes, so a file replaced mid-run
+    cannot mix two sets of coefficients. A nested scope joins the outer one."""
+    if _SNAPSHOT.get() is not None:
+        yield
+        return
+    token = _SNAPSHOT.set({})
+    try:
+        yield
+    finally:
+        _SNAPSHOT.reset(token)
+
+
+def _read_bytes(path: str) -> bytes:
+    cache = _SNAPSHOT.get()
+    key = os.path.abspath(path)
+    if cache is not None and key in cache:
+        return cache[key]
     if not os.path.isfile(path):
         raise ParasiticsFileError(f"file not found: {path}")
     try:
-        with open_text(path) as handle:
-            document = json.load(handle, object_pairs_hook=_no_duplicate_keys)
+        with open(path, "rb") as handle:
+            data = handle.read()
+    except OSError as exc:
+        raise ParasiticsFileError(f"could not read '{path}': {exc}") from exc
+    if cache is not None:
+        cache[key] = data
+    return data
+
+
+def _read_document(path: str) -> tuple[Mapping[str, Any], str]:
+    """``(JSON object, SHA-256 of the file's bytes)``, both from one read
+    (gzip-transparent), duplicate keys refused -- a repeated key would
+    otherwise silently keep its last value."""
+    data = _read_bytes(path)
+    try:
+        payload = gzip.decompress(data) if data.startswith(GZIP_MAGIC) else data
+        document = json.loads(
+            payload.decode("utf-8"), object_pairs_hook=_no_duplicate_keys
+        )
     except READ_ERRORS as exc:
         raise ParasiticsFileError(f"could not read '{path}': {exc}") from exc
     except ValueError as exc:  # malformed JSON, or a duplicate key
         raise ParasiticsFileError(f"'{path}' is not valid JSON: {exc}") from exc
     if not isinstance(document, dict):
         raise ParasiticsFileError(f"'{path}' must be a JSON object")
-    return document
+    return document, hashlib.sha256(data).hexdigest()
 
 
 def load_parasitics_file(
@@ -233,7 +320,7 @@ def load_parasitics_file(
     coefficients. Raises :class:`ParasiticsFileError` for anything the file
     gets wrong.
     """
-    document = _read_document(path)
+    document, digest = _read_document(path)
     n_metals, layers = resolve_layers(document, deck)
     _check_deck_options(deck_options, deck)
     parasitics = _at_corner(
@@ -243,9 +330,6 @@ def load_parasitics_file(
     if layers is not None:
         extraction_deck = layer_deck(layers)
         require_devices(parasitics, extraction_deck)
-    digest = sha256_file(path)
-    if digest is None:  # removed since it was read
-        raise ParasiticsFileError(f"file not found: {path}")
     return ParasiticsFile(
         path=os.path.abspath(path),
         sha256=digest,
@@ -335,7 +419,10 @@ def hash_checks(
     if not isinstance(record, Mapping):
         return None, None
     path = resolve_committed_path(record.get("path"), report_path=report_path)
-    digest = sha256_file(path) if path else None
+    try:
+        digest = sha256_file(path) if path else None
+    except OSError:  # present but unreadable: `unverifiable`, not a traceback
+        digest = None
     deck_row = (
         hash_check(
             "provenance.deck.content_hash",

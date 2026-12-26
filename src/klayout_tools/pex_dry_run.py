@@ -30,7 +30,7 @@ from .extract import ExtractError
 from .extract_pdk_resolve import resolve_pdk_and_model_bindings
 from .extract_preflight import preflight_layout, require_declared_set_for_rename
 from .extract_validate import validate_run_extract_args
-from .parasitics_file import resolve_parasitics_file
+from .parasitics_file import one_snapshot, resolve_parasitics_file
 from .pex import (
     SCHEMA_VERSION,
     PexError,
@@ -42,7 +42,7 @@ from .pex import (
     _validate_measure_mode,
 )
 from .pex_device_delta import require_device_equivalence
-from .pex_dry_run_report import legs, not_checked
+from .pex_dry_run_report import legs, not_checked, resolved_deck_options
 from .pex_multi_top import _require_subckt_per_top
 from .pex_multi_top_flags import resolve_tops
 from .pex_resistance_graph import (
@@ -194,8 +194,8 @@ def _preflight_tops(
     file_out: dict[str, Any] | None = None,
 ) -> tuple[str, list[dict[str, str]] | None]:
     """Resolve ``options.top`` once, or every ``--top`` in order (#5511). The
-    coefficient file is the same for every top, so only the first preflight
-    reports it into ``file_out``."""
+    coefficient file is the same for every top, so ``file_out`` holds one
+    record however many preflights write it."""
     if len(tops) < 2:
         return (
             _extraction_preflight(
@@ -205,28 +205,18 @@ def _preflight_tops(
         )
     resolved = [
         _extraction_preflight(
-            layout_path, deck_name, options=replace(options, top=t), for_top=t
+            layout_path,
+            deck_name,
+            options=replace(options, top=t),
+            for_top=t,
+            file_out=file_out,
         )
         for t in tops
     ]
     return resolved[0], [{"top": name} for name in resolved]
 
 
-def _resolved_deck_options(
-    deck_name: str, deck_options: Mapping[str, str] | None
-) -> dict[str, str]:
-    """The fully-resolved deck-option mapping this invocation would extract
-    with -- the same one ``provenance.deck.options`` records."""
-    from .decks import resolve_deck_option_values
-
-    try:
-        return dict(
-            resolve_deck_option_values(deck_name, deck_options, parasitics=True)
-        )
-    except Exception:  # pragma: no cover -- the deck resolved moments ago
-        return dict(deck_options or {})
-
-
+@one_snapshot()
 def run_pex_dry_run(
     layout_path: str,
     testbench_paths: Sequence[str],
@@ -470,10 +460,14 @@ def run_pex_dry_run(
         "deck": deck_name,
         "top": resolved_top,
         "tops": tops_block,
-        "deck_options": _resolved_deck_options(deck_name, deck_options),
+        "deck_options": resolved_deck_options(deck_name, deck_options, parasitics_file),
         # Additive (issue #11236): present only with `--parasitics-file`.
         **(
-            {"parasitics_file": file_out["coefficient_file"].report_block()}
+            {
+                "parasitics_file": file_out["coefficient_file"].report_block(
+                    repo_root=repo_root
+                )
+            }
             if "coefficient_file" in file_out
             else {}
         ),

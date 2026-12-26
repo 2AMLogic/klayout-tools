@@ -143,7 +143,8 @@ def curated_document(deck_name: str, **override) -> dict:
         "diffusion_contacts": (
             None
             if not deck.diffusion_contacts
-            else {role: cut(row) for role, row in deck.diffusion_contacts}
+            else {"nfet_sd": None, "pfet_sd": None}
+            | {role: cut(row) for role, row in deck.diffusion_contacts}
         ),
     }
     doc["cuts"] = [cut(row) if row is not None else None for row in doc["cuts"]]

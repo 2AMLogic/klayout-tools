@@ -150,7 +150,7 @@ def test_sky130_tables_round_trip_through_the_file(tmp_path):
         ),
         (
             lambda d: d["layers"].update(substrate_net=""),
-            "layers.substrate_net must be a non-empty string",
+            "layers.substrate_net must be one SPICE node name",
         ),
         (
             lambda d: d.update(diffusion=document()["poly"]),
@@ -158,7 +158,10 @@ def test_sky130_tables_round_trip_through_the_file(tmp_path):
         ),
         (
             lambda d: d.update(
-                diffusion_contacts={"nfet_sd": {"name": "nd", "nominal_ohm": 1.0}}
+                diffusion_contacts={
+                    "nfet_sd": {"name": "nd", "nominal_ohm": 1.0},
+                    "pfet_sd": None,
+                }
             ),
             "'diffusion_contacts' need(s) MOS source/drain geometry",
         ),
@@ -169,12 +172,6 @@ def test_misuses_are_errors_naming_the_key(tmp_path, mutate, message):
     doc = document()
     mutate(doc)
     assert message in error(tmp_path, doc, deck=None)
-
-
-def test_a_file_that_vanishes_before_hashing_is_an_error(tmp_path, monkeypatch):
-    """No report may carry an empty digest for ``--check`` to compare."""
-    monkeypatch.setattr("klayout_tools.parasitics_file.sha256_file", lambda _: None)
-    assert "file not found" in error(tmp_path, document(), deck=None)
 
 
 def test_layers_with_a_deck_is_refused(tmp_path):
@@ -226,7 +223,10 @@ def test_bound_devices_unlock_the_diffusion_roles(tmp_path):
         "cap_area_ff_um2": 0.0,
         "cap_perim_ff_um": 0.0,
     }
-    doc["diffusion_contacts"] = {"nfet_sd": {"name": "ND", "nominal_ohm": 10.0}}
+    doc["diffusion_contacts"] = {
+        "nfet_sd": {"name": "ND", "nominal_ohm": 10.0},
+        "pfet_sd": None,
+    }
     loaded = load_parasitics_file(str(write_file(tmp_path, doc)), deck=None)
     assert (loaded.extraction_deck.active, loaded.extraction_deck.nwell) == (
         (9, 0),

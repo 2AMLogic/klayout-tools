@@ -20,6 +20,7 @@ from .extract_base import SCHEMA_VERSION, _build_metrics, instantiated_device_co
 from .extract_progress import _staged
 from .extract_report_canonicalize import normalized_netlist_sha256
 from .extract_resistance_network import RESISTANCE_NETWORK_MODEL_NOTE
+from .parasitics_file import bound_device_classes, record_file_corner
 
 
 def finfet_device_census(deck: object, circuit: Any) -> dict[str, Any]:
@@ -132,7 +133,7 @@ def assemble_extract_report(
         # `ExtractionDeck.device_recognition_only_layers` for the field's
         # full meaning.
         "device_recognition_only_layers": device_recognition_only_layers,
-        "device_classes": list(deck.device_classes),
+        "device_classes": bound_device_classes(deck),
         "devices": devices,
         "nets": nets,
         "warnings": warnings,
@@ -331,6 +332,8 @@ def assemble_extract_report(
             result["provenance"]["deck"] = coefficient_file.provenance_deck_block(
                 deck_options
             )
+        else:
+            record_file_corner(result["provenance"]["deck"], deck_name, deck_options)
         if parasitics_report is not None:
             parasitics_report["coefficient_file"] = coefficient_file.report_block(
                 repo_root=repo_root

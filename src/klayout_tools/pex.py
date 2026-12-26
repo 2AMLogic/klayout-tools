@@ -42,6 +42,7 @@ from .coverage import (
     work_id,
 )
 from .extract import ExtractError, run_extract
+from .parasitics_file import one_snapshot
 from .pex_artifact_root import _netlist_output, _own_pex_root
 from .pex_asap7 import (
     adapt_leg_netlists,
@@ -1552,7 +1553,7 @@ def _extract_device_only_leg(
             deck_name,
             output=f"{stem}.device-only{ext}",
             parasitics=False,
-            **options.device_only_kwargs(),
+            **options.device_only_kwargs(deck_name),
         )
     except ExtractError as exc:
         raise PexError(f"device-only extraction failed: {exc}") from exc
@@ -1662,6 +1663,7 @@ def _require_single_dut(dut_paths: Sequence[str]) -> None:
 
 
 @output_lock.owns_run
+@one_snapshot()
 def run_pex(
     layout_path: str,
     testbench_paths: Sequence[str],

@@ -2,14 +2,16 @@
 the invocation (issues #5464, #5511): the ``legs[]`` it would run and the
 ``not_checked[]`` codes it must name.
 
-Moved verbatim out of :mod:`klayout_tools.pex_dry_run` when issue #11236's
+Moved out of :mod:`klayout_tools.pex_dry_run` when issue #11236's
 ``--parasitics-file`` preflight needed room under the file-size ratchet.
 Nothing here reads a file or an extraction; the dry run owns every check.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+
+from .parasitics_file import recorded_deck_options
 
 #: Codes a dry run always reports in ``not_checked[]`` -- what no amount of
 #: request validation can see without the extracted netlist. Documented in
@@ -56,3 +58,24 @@ def legs(device_only_leg: bool) -> list[str]:
     copies of the testbench request with only the DUT netlist swapped (see
     ``pex._prepare_dut_swapped_request``)."""
     return ["schematic", "extracted"] + (["device-only"] if device_only_leg else [])
+
+
+def resolved_deck_options(
+    deck_name: str | None,
+    deck_options: Mapping[str, str] | None,
+    parasitics_file: str | None,
+) -> dict[str, str]:
+    """The fully-resolved deck-option mapping this invocation would extract
+    with -- the same one ``provenance.deck.options`` records."""
+    from .decks import resolve_deck_option_values
+
+    if deck_name is None:  # the file is the deck: only what the caller passed
+        return dict(deck_options or {})
+    if parasitics_file is not None:
+        return recorded_deck_options(deck_name, deck_options)
+    try:
+        return dict(
+            resolve_deck_option_values(deck_name, deck_options, parasitics=True)
+        )
+    except Exception:  # pragma: no cover -- the deck resolved moments ago
+        return dict(deck_options or {})

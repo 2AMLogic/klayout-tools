@@ -106,6 +106,7 @@ from .extract_parasitics_emit import (
     emit_reduced_branch,
     emit_star_topology,
 )
+from .extract_parasitics_ground_c import _finalize_net_ground_c
 from .extract_parasitics_roles import _build_non_metal_roles
 from .extract_parasitics_unmodelled_overlap import (
     compute_unmodelled_overlaps,
@@ -581,10 +582,17 @@ def _measure_metal_roles(
     contributions added in level order."""
     for i in range(state.num_metals):
         layer_rc = parasitics_deck.metals[i]
-        if layer_rc is None or i >= len(metal_index):
+        if i >= len(metal_index):
+            continue
+        if layer_rc is None and not _level_couples(parasitics_deck, i):
             continue
         region = l2n.polygons_of_net(net, metal_index[i])
         if region.is_empty():
+            continue
+        if layer_rc is None:
+            # Issue #11236: a `null` level has no ground C or series R, but
+            # its geometry still feeds the coupling term it takes part in.
+            state.metal_regions[i][net] = region
             continue
         area_um2 = region.area() * dbu * dbu
         perim_um = region.perimeter() * dbu
@@ -625,6 +633,15 @@ def _measure_metal_roles(
                     drawn_region=metal_drawn,
                 )
     return top_c_ff, top_r_ohm
+
+
+def _level_couples(parasitics_deck: ParasiticsDeck, level: int) -> bool:
+    """Whether a modelled overlap or sidewall coefficient reads ``level``."""
+    overlaps = parasitics_deck.metal_overlaps
+    sidewalls = parasitics_deck.metal_sidewalls
+    return any(
+        overlaps[i] is not None for i in (level - 1, level) if 0 <= i < len(overlaps)
+    ) or (level < len(sidewalls) and sidewalls[level] is not None)
 
 
 def _measure_ground_roles(
@@ -1019,56 +1036,12 @@ def _compute_parasitics(
         deduction_um2,
         graph_collector,
         dbu,
+        coupled_pairs,
     )
     unmodelled_overlaps = compute_unmodelled_overlaps(
         state.metal_regions, net_ids, net_names, deck, dbu, drawn
     )
     return results, coupled_pairs, unmodelled_overlaps
-
-
-def _finalize_net_ground_c(
-    net: kdb.Net,
-    parasitics_deck: ParasiticsDeck,
-    state: _GroundMeasurements,
-    deduction_um2: Mapping[tuple[kdb.Net, int], float],
-) -> tuple[float, float, dict[int, float]]:
-    """Pass 3's capacitance arithmetic for one net, as ``(raw_c_ff, c_ff,
-    metal_c_ff)``.
-
-    ``raw_c_ff`` is the net's pre-coupling ground capacitance -- every
-    role's full area *and* perimeter term, no coupling deduction -- the
-    net-inclusion test :func:`_build_ground_entries` applies. ``c_ff`` is
-    the same with the coupling deduction applied to the metal-level *area*
-    terms only (perimeter/fringe and every non-metal role are untouched by
-    coupling). ``metal_c_ff[i]`` is each metal level's *effective*
-    (post-coupling-deduction) capacitance contribution -- exactly the term
-    folded into ``c_ff`` -- handed back purely so the ``by_layer[]``
-    breakdown (:func:`_build_net_by_layer`) reports the same number the
-    net's scalar total was actually built from (issue #1701), rather than
-    re-deriving it from the raw (pre-deduction) area a second time."""
-    raw_c_ff = state.base_c_ff.get(net, 0.0)
-    c_ff = raw_c_ff
-    metal_c_ff: dict[int, float] = {}
-    for i in range(state.num_metals):
-        layer_rc = parasitics_deck.metals[i]
-        if layer_rc is None:
-            continue
-        area_um2 = state.net_metal_area_um2.get((net, i))
-        if area_um2 is None:
-            continue
-        perim_um = state.net_metal_perim_um[(net, i)]
-        raw_c_ff += (
-            area_um2 * layer_rc.cap_area_ff_um2 + perim_um * layer_rc.cap_perim_ff_um
-        )
-        deduction = deduction_um2.get((net, i), 0.0)
-        effective_area_um2 = max(0.0, area_um2 - deduction)
-        metal_c = (
-            effective_area_um2 * layer_rc.cap_area_ff_um2
-            + perim_um * layer_rc.cap_perim_ff_um
-        )
-        c_ff += metal_c
-        metal_c_ff[i] = metal_c
-    return raw_c_ff, c_ff, metal_c_ff
 
 
 def _build_net_by_layer(
@@ -1138,6 +1111,7 @@ def _build_ground_entries(
     deduction_um2: Mapping[tuple[kdb.Net, int], float],
     graph_collector: ResistanceGraphCollector,
     dbu: float,
+    coupled_pairs: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
     """Pass 3: the ground list ``_compute_parasitics`` returns -- one entry
     per measured net that passes the inclusion test, sorted by ``(net,
@@ -1147,11 +1121,17 @@ def _build_ground_entries(
     resistance graph was requested, that graph attached
     (:meth:`ResistanceGraphCollector.attach`)."""
     results: list[dict[str, Any]] = []
+    coupled_ids = {
+        pair[key]
+        for pair in coupled_pairs
+        if pair["capacitance_ff"] > 0.0
+        for key in ("net_a_id", "net_b_id")
+    }
     for net in nets:
         raw_c_ff, c_ff, metal_c_ff = _finalize_net_ground_c(
             net, parasitics_deck, state, deduction_um2
         )
-        if raw_c_ff <= 0.0:
+        if raw_c_ff <= 0.0 and net.cluster_id not in coupled_ids:
             # `raw_c_ff` is exactly the pre-#760 ground capacitance (every
             # role's full area *and* perimeter term, no coupling deduction),
             # so this net-inclusion test is bit-for-bit the one `_compute_parasitics`
@@ -1166,6 +1146,9 @@ def _build_ground_entries(
             # still reaches here (raw_c_ff > 0), so it still gets a
             # star/hub for a coupling `C` card to attach to, even though its
             # own reported `capacitance_ff` can be `0.0`.
+            # An endpoint of a coupling term stays even with all-zero or
+            # `null` ground coefficients (issue #11236), or the capacitor
+            # would be lost; curated decks never reach that case.
             continue
 
         results.append(

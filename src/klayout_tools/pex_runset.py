@@ -157,7 +157,7 @@ class PexExtractOptions:
             "parasitics_file": self.parasitics_file,
         }
 
-    def device_only_kwargs(self) -> dict[str, Any]:
+    def device_only_kwargs(self, deck_name: str | None = None) -> dict[str, Any]:
         """The 12-field subset the parasitic-free device-only leg
         (:func:`klayout_tools.pex._extract_device_only_leg`, issue #3298)
         can serve: the parasitics-only options (``critical_nets``,
@@ -186,7 +186,9 @@ class PexExtractOptions:
             "pin_source_cells": self.pin_source_cells,
             "label_layers": self.label_layers,
             "device_models": self.device_models,
-            "parasitics_file": self.parasitics_file,
+            # Only when the file *is* the deck (issue #11236): beside a curated
+            # deck it supplies coefficients, which this leg does not model.
+            "parasitics_file": None if deck_name else self.parasitics_file,
         }
 
 
