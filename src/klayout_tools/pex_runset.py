@@ -278,11 +278,13 @@ def refuse_unsupported(
     """Refuse, by name, the ``klt pex`` options only a parasitic-annotated
     extraction can serve and ``run_extract``'s own refusal table never sees --
     they are not ``run_extract`` parameters: ``--device-only-leg`` (the
-    runset leg *is* already the parasitic-free one) and ``--tie-net`` (it ties
-    nets the curated deck reports as unbiased PMOS bodies, which this engine
-    never computes), plus ``--resistance-network`` (issue #6899): both runset
-    shapes re-emit lumped per-net networks, so a reduced terminal network
-    the curated extraction wrote would be silently dropped. And
+    runset leg *is* already the parasitic-free one) and ``--tie-net`` (its
+    rewrite is specified against the curated deck's floating-body report;
+    since issue #11088 a runset leg reports ``body_bias.unbiased_nets`` of
+    its own, but tying them is deliberately left out of scope), plus
+    ``--resistance-network`` (issue #6899): both runset shapes re-emit
+    lumped per-net networks, so a reduced terminal network the curated
+    extraction wrote would be silently dropped. And
     ``--digital-in-place`` (issue #10244) on a **plain** leg: its boundary-path
     disclosure describes the parasitic network the extracted leg carries, and
     a plain leg has none. Silence would be worse than refusal: a caller who
