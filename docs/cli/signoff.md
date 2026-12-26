@@ -4708,6 +4708,47 @@ is the shared `--check` drift shape (`schema_version`, `mode: "check"`,
 `report`, `status: "match"|"drifted"`, `drift[]`, `fresh`) plus
 `fresh_status`, the re-attested envelope's own `status`.
 
+**A failed declared command is named, not only diffed (issue #11262).** A
+declared command that exits non-zero makes the re-attested envelope differ
+from the committed one, so `--check` answers `status: "drifted"`, exit `3`,
+exactly as it does for a changed inventoried input. The additive top-level
+`failed_commands` list tells the two apart: every `command` check this run
+ran, or served from the ledger, and did not pass — `[]` when none did:
+
+```json
+"failed_commands": [
+  {
+    "role": "cold_start",
+    "testbench": "sim/tb/inv.spice",
+    "argv": ["ngspice", "-b", "sim/tb/inv.spice"],
+    "cwd": ".",
+    "exit_status": 1
+  }
+]
+```
+
+An entry carries what names the check — its `role`, then `target` / `name`
+/ `testbench` where it has one, the identity keys a `drift[].check` object
+uses — and the `argv` / `cwd` that ran with the `exit_status` it returned.
+`error` appears only on a check that carries one: `timeout` or
+`launch_failed` (`exit_status` is then `null`), or `candidate_mismatch` (a
+`takes_candidate` audit that exited `0` while moving the envelope it was
+handed; see "A command that audits the committed baseline"). The list is
+read off the re-attested checks, not off `drift[]`, so a failed command is
+listed whether or not an inventoried input also changed in the same run.
+
+A non-empty `failed_commands` means a declared command failed in this run,
+which re-attesting alone does not clear: `--attest` writes no envelope from
+a failing run. Fix or re-run what the entry names. The list does not claim
+the inputs are unchanged — `drift[]` says that — and does not say whether
+the failure is transient; the command's own output does (the live
+`output_tail` on the matching `fresh.attestation.checks[]` entry, or the
+`[FAIL]` block of `--format text`). A `local_only` command carried under
+`--check` did not run, so it is never listed even when its committed
+outcome is a failure: it is under `skipped_checks`, and still gives
+`fresh_status: "fail"`. Nor are the non-command failures — presence, pin,
+hash — which `fresh_status` and `drift[]` report as before.
+
 **A drift entry names the check, not only its index (issue #5460).** A
 `drift[]` entry that points at one `attestation.checks[]` entry carries an
 additive `check` object identifying it:
