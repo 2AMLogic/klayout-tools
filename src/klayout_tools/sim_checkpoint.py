@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import functools
 import hashlib
 import json
 import os
@@ -269,24 +268,26 @@ def resume_fingerprint(
     over ``inputs`` plus the netlist's include closure. Batch jobs and their
     shard map share the same captured source bytes. ``pdk_root`` is the
     local runner's PDK-root pin, which a ``local`` closure key expands
-    ``$PDK_ROOT`` with (:func:`netlist_closure_key`)."""
+    ``$PDK_ROOT`` with (:func:`netlist_closure_key`). The result can also key
+    the same run with another PDK requirement (issue #10900)."""
+    from . import sim_batch_shards
+    from .sim_batch_shard_fingerprint import RunFingerprint
 
-    @functools.cache
-    def fingerprint() -> str:
+    def keyed(requirement: dict[str, Any] | None) -> str:
+        keyed_inputs = {**inputs, "pdk_requirement": requirement}
         if snapshot is not None:
-            return _checkpoint_fingerprint(**inputs, snapshot=snapshot)
+            return _checkpoint_fingerprint(**keyed_inputs, snapshot=snapshot)
         closure = netlist_closure_key(
             request, inputs["netlist_path"], local=local, pdk_root=pdk_root
         )
-        return _checkpoint_fingerprint(**inputs, netlist_closure=closure)
+        return _checkpoint_fingerprint(**keyed_inputs, netlist_closure=closure)
 
+    fingerprint = RunFingerprint(keyed, inputs["pdk_requirement"])
     if snapshot is not None:
         # A batch member may need this identity even on its first, non-resume run.
         # The fingerprint leaves out request fields the worker still reads
         # (``options.ngspice_init``), so the request document is identity too,
         # as for a deck list. Checked here, before anything is written or sent.
-        from . import sim_batch_shards
-
         sim_batch_observer.check_capacity_retry_inputs(
             lambda: (fingerprint(), sim_batch_shards.request_sha256(request))
         )

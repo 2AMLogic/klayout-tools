@@ -143,12 +143,13 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
   ([#10812](https://github.com/2AMLogic/klayout-tools/issues/10812)). Such a
   leg shows as `error` `delta[]` rows too and `unfinished[]` does not list it,
   and a repeated `--attach` collects every leg once it reads a matching stamp.
-  A stamp corrected on the attaching host is not enough on its own: the shard
-  map's fingerprint includes the run's PDK requirement (the `models.pdk_expect`
-  pin, else the submitting host's own stamp), so the repeated `--attach` then
-  refuses the map (`resume_fingerprint_mismatch`) and each shard is collected
-  instead with `klt sim --attach <job id>` on the leg's request; the kept maps
-  are what record those job ids.
+  For a gated run without a `models.pdk_expect` pin, correct the host stamp
+  and repeat `klt pex --attach` with the same manifest. When the host stamp
+  is the only change, each leg whose map recorded the submit-time PDK
+  requirement collects its existing jobs and grades them against the current
+  stamp. If an older map lacks that requirement, the changed fingerprint
+  still produces `resume_fingerprint_mismatch`. Use the job IDs in the kept
+  map with `klt sim --attach <job id>` on that leg's request and output directory.
   For a run that must not block its
   caller use `--submit-only` / `--attach MANIFEST` below instead; a bare job id
   cannot address a pex run, which has at least two jobs per testbench. Shard-job re-attach is recorded only for sharded legs, so rely on it with

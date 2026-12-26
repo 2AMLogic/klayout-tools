@@ -118,9 +118,9 @@ def active_entries(document: dict[str, Any], hosts: int) -> list[dict[str, Any]]
     ]
 
 
-#: The fields recording which request a shard map's shards were submitted
-#: from (issue #4878).
-IDENTITY_FIELDS = ("request_sha256", "request_sections")
+#: The submitted request identity (#4878) and, for a gated unpinned run,
+#: the host PDK requirement used to fingerprint it (#10900).
+IDENTITY_FIELDS = ("request_sha256", "request_sections", "pdk_requirement")
 
 
 def retained_identity(
