@@ -81,22 +81,62 @@ def _mark_resumed(result: _ShardResult, resumed: bool) -> _ShardResult:
     return corners, engine_version, environment
 
 
+def reattach_entry(
+    manifest: _ShardManifest | None, index: int, points: list[Any]
+) -> dict[str, Any] | None:
+    """The matching prior job, unless the harvest already confirmed it missing."""
+    from .sim_batch import _units_digest
+
+    if manifest is None:
+        return None
+    entry = manifest.prior.get(str(index))
+    if entry is None or entry["job_id"] in manifest.missing_jobs:
+        return None
+    return entry if entry["units_sha256"] == _units_digest(points) else None
+
+
+def kept_groups(
+    prior: dict[str, dict[str, Any]],
+    probed: dict[str, Any],
+    corner_points: list[Any],
+    missing_jobs: frozenset[str] = frozenset(),
+) -> tuple[list[list[Any]], list[Any]]:
+    """Keep running jobs intact and replace each missing job's outstanding
+    units together. Return the groups in map order and the unclaimed units."""
+    from . import sim_batch_shard_map as shard_map
+
+    kept: list[list[Any]] = []
+    taken: set[str] = set()
+    by_id = {point.corner_id: point for point in corner_points}
+    for key in sorted(prior, key=int):
+        entry = prior[key]
+        if entry["job_id"] in missing_jobs:
+            # One replacement for the missing shard's outstanding units.
+            points = [
+                by_id[u]
+                for u in shard_map.recorded_units(entry) or []
+                if u in by_id and u not in taken
+            ]
+        elif shard_map.attached(entry, probed):
+            points = shard_map._entry_points(entry, by_id, taken) or []
+        else:
+            continue
+        if points:
+            kept.append(points)
+            taken.update(point.corner_id for point in points)
+    return kept, [point for point in corner_points if point.corner_id not in taken]
+
+
 def resumes_a_recorded_shard(
     artifacts_dir: str,
     shard_fingerprint: ShardFingerprint | None,
     checkpoint: Any,
     corner_points: list[Any],
 ) -> bool:
-    """Whether a retained shard map holds a job these units must re-attach to
-    (issue #10613): an attached entry -- one whose job may still be running,
-    :func:`sim_batch_shard_map.attached` -- whose recorded units are all among
-    ``corner_points``. The one-job path reads the submit receipt alone and
-    would submit again beside that job; told, it takes the fleet path, whose
-    plan keeps the recorded group. Without ``--resume`` (no ``checkpoint``) or
-    a retained map the answer is no before the fingerprint is resolved: an
-    unsharded run has no use for it and must not pay to compute it. The
-    harvest already checked the map against that fingerprint."""
-    from . import sim_batch, sim_batch_shard_map
+    """Use fleet dispatch for a recorded group even when one host suffices.
+    This preserves running jobs and replaces a missing shard as a group.
+    An unsharded run needs no shard fingerprint."""
+    from . import sim_batch
     from .sim_batch_shards import resolve_fingerprint
 
     path = os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
@@ -104,9 +144,7 @@ def resumes_a_recorded_shard(
         return False
     fingerprint = resolve_fingerprint(shard_fingerprint) or checkpoint.fingerprint
     manifest = sim_batch._ShardManifest.open(artifacts_dir, fingerprint, 1, resume=True)
-    wanted = {point.corner_id for point in corner_points}
-    return any(
-        sim_batch_shard_map.attached(entry, manifest.probed) and set(units) <= wanted
-        for entry in manifest.prior.values()
-        if (units := sim_batch_shard_map.recorded_units(entry))
+    kept, _ = kept_groups(
+        manifest.prior, manifest.probed, corner_points, manifest.missing_jobs
     )
+    return bool(kept)

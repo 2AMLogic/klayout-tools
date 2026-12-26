@@ -180,6 +180,7 @@ from .sim_batch_resume_map import (
     _mark_collected,
     _mark_resumed,
     _mark_unstarted_waited,
+    reattach_entry,
     resumes_a_recorded_shard,
 )
 from .sim_batch_runner_version import (
@@ -2241,16 +2242,9 @@ class _ShardManifest:
     ``<artifacts_dir>/batch-shards.json`` records the resume fingerprint from
     :func:`sim_checkpoint._checkpoint_fingerprint`, shard count, and job location
     (``jobs_prefix``, ``region``, ``profile``; the bucket is omitted, issue #4079).
-    Each shard entry records its index, submitted job ID, a digest of the corner IDs it
-    carries, and its client-side lifecycle -- ``state`` is ``pending`` (id
-    minted, not yet submitted), ``submitted``, ``launching`` (``launch_job``
-    started, outcome unknown), ``launched`` or ``collected``, with the
-    matching ``submitted_at`` / ``launch_started_at`` / ``launched_at`` /
-    ``collected_at`` (``null`` until reached). ``interrupted_at`` (issue
-    #8518) is stamped the first time the poller observes the job
-    ``interrupted`` and never advances ``state``: a Spot-stalled shard reads
-    ``launched`` with ``interrupted_at`` set, keeping its ``job_id`` for
-    ``--resume`` to harvest. A replacement job ID is recorded after admission
+    Each entry records its index, job ID, unit digest, and timestamps for
+    submission, launch and collection. An interrupted shard stays launched
+    under the recorded ID. A replacement ID is recorded after admission
     and before ``submit_job``, so a held-back shard keeps its last observed job.
     Shard threads serialize writes and publish each map by atomic rename.
     """
@@ -2263,6 +2257,7 @@ class _ShardManifest:
         prior: dict[str, dict[str, Any]] | None = None,
         location: dict[str, Any] | None = None,
         probed: dict[str, str | None] | None = None,
+        missing_jobs: frozenset[str] = frozenset(),
     ) -> None:
         self.path = path
         self._fingerprint = fingerprint
@@ -2274,6 +2269,7 @@ class _ShardManifest:
         self._retained: list[dict[str, Any]] = []
         #: What ``--resume``'s harvest read of each job (#10613), else empty.
         self.probed = dict(probed) if isinstance(probed, dict) else {}
+        self.missing_jobs = missing_jobs
 
     @classmethod
     def open(
@@ -2307,6 +2303,7 @@ class _ShardManifest:
                 str(entry["index"]): entry
                 for entry in sim_batch_shard_map.active_entries(data, stored_hosts)
             }
+            missing_jobs = sim_batch_shard_map.missing_job_ids(data)
             stored_fingerprint = data["fingerprint"]
             if data.get("schema_version") != 1:
                 raise ValueError("unsupported schema_version")
@@ -2328,7 +2325,13 @@ class _ShardManifest:
         location = sim_batch_shard_map.retained_identity(data, location)
         probed = data.get(sim_batch_shard_map.PROBED_KEY)
         return cls(
-            path, fingerprint, hosts, prior=shards, location=location, probed=probed
+            path,
+            fingerprint,
+            hosts,
+            prior=shards,
+            location=location,
+            probed=probed,
+            missing_jobs=missing_jobs,
         )
 
     def record(self, index: int, job_id: str, units_sha256: str, **extra: Any) -> None:
@@ -2415,7 +2418,7 @@ class _ShardManifest:
                 else []
             )
             self.prior, self._entries = sim_batch_shard_map.dispatch_entries(
-                self.prior, shards, self.probed
+                self.prior, shards, self.probed, self.missing_jobs
             )
             self._retained = kept
             self._flush_locked()
@@ -3415,10 +3418,9 @@ class _BatchFleetRun:
 
             return sim_batch_shards.attach_shard(self, shard_points, index)
         manifest = self.manifest
-        digest = _units_digest(shard_points)
-        prior = manifest.prior.get(str(index)) if manifest is not None else None
+        prior = reattach_entry(manifest, index, shard_points)
         job_id = None if manifest is None else manifest.planned_job_id(index)
-        if prior is not None and prior["units_sha256"] == digest:
+        if prior is not None:
             result = _try_reattach_shard(
                 lambda: self._run_job(
                     shard_points,

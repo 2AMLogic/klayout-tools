@@ -3944,11 +3944,12 @@ resubmitted (that job may still be running). Neither is a shard whose `job.json`
 lookup fails for any reason but a confirmed "not found"
 ([#10605](https://github.com/2AMLogic/klayout-tools/issues/10605)):
 its units are reported as `lost_shard` with the job id and the cause, the map
-keeps its entry, and the next `--resume` collects it. If that shard had already
-finished, the resume still collects the other finished shards, but launches and
-polls nothing: every unit still outstanding is reported as `lost_shard`, and the
-next `--resume` continues from there. The invocation's `environment.remote.fleet[]` includes harvested jobs and
-jobs observed during dispatch. Harvested entries carry `resumed: true`; the
+keeps its job ID and units, and a later `--resume` can collect them. Other
+shards continue under their own job IDs. A confirmed missing shard gets one
+replacement job for its outstanding units.
+
+The invocation's `environment.remote.fleet[]` includes harvested jobs and jobs
+observed during dispatch. Harvested entries carry `resumed: true`; the
 dispatch entries record whether the client re-attached. Reused units count
 toward `environment.resume.resumed_corners`.
 A map written before these fields existed carries no `state` and is only ever polled.

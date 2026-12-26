@@ -360,7 +360,7 @@ def _job_head(
     )
     try:
         result = run_aws(run, argv, 60.0, "aws s3api head-object (job.json)")
-    except (OSError, subprocess.TimeoutExpired) as exc:
+    except (OSError, subprocess.TimeoutExpired, UnicodeDecodeError) as exc:
         detail = str(exc).replace(config.bucket, "<bucket>")
         raise BatchError(f"aws s3api head-object (job.json) failed: {detail}") from exc
     if result.returncode == 0:

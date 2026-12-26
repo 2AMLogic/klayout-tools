@@ -3,7 +3,7 @@
   the recorded job's `job.json` was treated like a missing job, so the request
   was submitted again while the first job was running or finished. An unsharded
   resume now stops with `batch_job_lookup_failed` and names the job. A sharded
-  one collects the other finished shards and reports the affected units as
-  `lost_shard`. Either way nothing is launched for that job, and the next
-  `--resume` collects it. A job that is confirmed missing is still submitted
-  again. `--attach` reports the same new code.
+  resume keeps the job ID for a later retry, reports its units as `lost_shard`,
+  and continues polling and collecting the other jobs. A confirmed missing
+  shard gets one replacement job for its outstanding units. Single-job
+  `--attach` reports the same lookup error for corner and deck-list requests.

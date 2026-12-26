@@ -304,3 +304,32 @@ def test_a_run_without_a_shard_map_to_resume_never_resolves_the_fingerprint(
     assert not sbrm.resumes_a_recorded_shard(
         str(tmp_path), unwanted, checkpoint, points
     )
+
+
+def test_a_missing_shards_outstanding_units_stay_in_one_group(tmp_path):
+    path = tmp_path / sb.BATCH_SHARDS_FILENAME
+    points = _prior_map(path, ["launched"] * 3)
+    entry = json.loads(path.read_text())["shards"][1]
+    units = [point.corner_id for point in points]
+    entry.update(units=units, units_sha256=sb._ids_digest(units))
+    kept, rest = sbm.kept_groups(
+        {"1": entry},
+        {entry["job_id"]: "done"},
+        points[1:],
+        frozenset({entry["job_id"]}),
+    )
+
+    assert kept == [points[1:]]
+    assert rest == []
+
+
+def test_an_invalid_missing_jobs_record_refuses_resume(tmp_path):
+    path = tmp_path / sb.BATCH_SHARDS_FILENAME
+    _prior_map(path, ["launched"])
+    document = json.loads(path.read_text())
+    document[sbm.MISSING_JOBS_KEY] = {"klt-sim-prior-0": False}
+    path.write_text(json.dumps(document))
+
+    with pytest.raises(sb.SimError, match="missing_jobs must be a list") as error:
+        sb._ShardManifest.open(str(tmp_path), "fp-truncate", 1, resume=True)
+    assert error.value.code == sb.BATCH_SHARD_MANIFEST_CODE

@@ -5,7 +5,7 @@ file-size ceiling."""
 from __future__ import annotations
 
 import os
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from dataclasses import replace
 from functools import partial
 from typing import TYPE_CHECKING, Any, TypeVar
@@ -174,7 +174,7 @@ def _interrupted_state_hook(
 def require_recorded_job(
     config: BatchConfig,
     job_id: str,
-    runner: remote_transport.CommandRunner | None,
+    runner: remote_transport.CommandRunner | None = None,
 ) -> None:
     """Raise unless ``job_id`` has a ``job.json``. Only a confirmed missing
     object is ``batch_unknown_job``; a lookup that failed any other way keeps
@@ -200,25 +200,6 @@ def require_recorded_job(
             "bucket/profile/region, or expired)",
             code=BATCH_UNKNOWN_JOB_CODE,
         )
-
-
-def _hold_outstanding(
-    corner_points: Sequence[Any],
-    pre_completed: dict[str, dict[str, Any]],
-    measurements_spec: list[dict[str, Any]],
-    unreadable: Sequence[str],
-) -> None:
-    """Report outstanding units as ``lost_shard`` and defer dispatch when the
-    harvest cannot read a finished job (issue #10605). The map and checkpoint
-    retain its state for the next ``--resume``."""
-    from .sim_remote import _lost_shard_corner
-
-    reason = f"shard lost: --resume launched nothing: {'; '.join(unreadable)}"
-    for point in corner_points:
-        if point.corner_id not in pre_completed:
-            pre_completed[point.corner_id] = _lost_shard_corner(
-                point, measurements_spec, reason
-            )
 
 
 def _launch_attached_if_unlaunched(

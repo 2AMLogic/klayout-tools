@@ -27,6 +27,9 @@ from test_sim_batch import (
 from test_sim_batch_async import _launch_dies_on, _submit_shards
 from test_sim_batch_resume_harvest_run import _harvest_run_fixture
 from test_sim_batch_resume_interrupted import _one_job_resume_fixture
+from test_sim_batch_resume_running_shard import _abandoned, _Fleet, _unit
+from test_sim_decks import batch_deck_request, write_stub_engine
+from test_sim_decks_batch_split import _run as run_decks
 
 _ACCESS_DENIED = (
     "An error occurred (AccessDenied) when calling the HeadObject operation: "
@@ -275,16 +278,20 @@ _MISSING = "An error occurred (404) when calling the HeadObject operation: Not F
     params=[
         (_THROTTLED, _LOOKUP_FAILED),
         (_ACCESS_DENIED, _LOOKUP_FAILED),
-        (None, _LOOKUP_FAILED),
+        (subprocess.TimeoutExpired(cmd="aws", timeout=60.0), _LOOKUP_FAILED),
+        (
+            UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte"),
+            _LOOKUP_FAILED,
+        ),
         (_EXPIRED, sb.BATCH_LAUNCH_CREDENTIALS_CODE),
     ],
-    ids=["throttled", "denied", "timeout", "credentials"],
+    ids=["throttled", "denied", "timeout", "decode", "credentials"],
 )
 def failed_lookup(request):
     """A failed ``job.json`` lookup and the ``error.code`` it is reported with."""
     stderr, code = request.param
-    if stderr is None:
-        return subprocess.TimeoutExpired(cmd="aws", timeout=60.0), code
+    if isinstance(stderr, Exception):
+        return stderr, code
     return fake_completed(returncode=254, stderr=stderr), code
 
 
@@ -408,30 +415,63 @@ def test_run_sim_resume_launches_nothing_for_a_finished_shard_it_cannot_look_up(
 def test_run_sim_resume_keeps_a_running_shard_when_a_finished_one_is_unreadable(
     tmp_path, monkeypatch
 ):
-    runner, run, path = _launched_run(tmp_path, monkeypatch, hosts=3, units=3)
-    done, running, unreadable = _shards(path)
-    runner.queue(f"{running['job_id']}/status.json", fake_completed(_status("running")))
-    runner.queue(
-        f"{unreadable['job_id']}/job.json",
-        fake_completed(returncode=254, stderr=_THROTTLED),
+    fleet = _Fleet(tmp_path, monkeypatch, units=6, hosts=3)
+    _abandoned(fleet)
+    running = fleet.job(_unit(2), _unit(3))
+    unreadable = fleet.job(_unit(4), _unit(5))
+    before = fleet.entry(unreadable)
+    fleet.scripts[running] = ["running", "done"]
+    fleet.runner.queue(
+        f"{unreadable}/job.json", fake_completed(returncode=254, stderr=_THROTTLED)
     )
 
-    report = run(resume=True)
+    report = fleet.run(resume=True)
 
-    assert len(_launches(runner)) == 3
-    assert [c["status"] for c in report["corners"]] == ["pass", "error", "error"]
-    after = _shards(path)
-    assert after[0]["job_id"] == done["job_id"]
-    assert after[1:] == [running, unreadable]
+    assert len(_launches(fleet.runner)) == 3
+    assert [c["status"] for c in report["corners"]] == ["pass"] * 4 + ["error"] * 2
+    assert fleet.reads[running] == 2
+    for corner in report["corners"][4:]:
+        (diagnostic,) = corner["diagnostics"]
+        assert diagnostic["code"] == "lost_shard"
+        assert unreadable in diagnostic["message"]
+    after = fleet.entry(unreadable)
+    assert after == {**before, "index": after["index"]}
+
+    retry = fleet.run(resume=True)
+    assert [c["status"] for c in retry["corners"]] == ["pass"] * 6
+    assert len(_launches(fleet.runner)) == len(fleet.submitted) == 3
 
 
 @pytest.mark.usefixtures("bare_name_ngspice_resolution")
-def test_run_sim_resume_submits_a_confirmed_missing_shard_once(tmp_path, monkeypatch):
-    runner, run, path = _launched_run(tmp_path, monkeypatch, hosts=2, units=2)
-    gone = _shards(path)[1]["job_id"]
-    runner.queue(f"{gone}/job.json", fake_completed(returncode=254, stderr=_MISSING))
+@pytest.mark.parametrize(("units", "missing_index"), [(2, 1), (4, 0), (4, 1)])
+def test_run_sim_resume_submits_a_confirmed_missing_shard_once(
+    tmp_path, monkeypatch, units, missing_index
+):
+    fleet = _Fleet(tmp_path, monkeypatch, units=units, hosts=2)
+    _abandoned(fleet)
+    missing = fleet.read_map()["shards"][missing_index]
+    fleet.absent.add(missing["job_id"])
 
-    report = run(resume=True)
+    report = fleet.run(resume=True)
 
-    assert [c["status"] for c in report["corners"]] == ["pass", "pass"]
-    assert len(_launches(runner)) == 3
+    assert [c["status"] for c in report["corners"]] == ["pass"] * units
+    assert len(_launches(fleet.runner)) == 3
+    assert fleet.submitted[2:] == [missing["units"]]
+    assert fleet.job(*missing["units"]) != missing["job_id"]
+
+
+def test_deck_list_attach_names_the_job_when_the_lookup_fails(tmp_path, monkeypatch):
+    write_stub_engine(tmp_path)
+    job_id = "klt-sim-recorded"
+    runner = _FakeRunner()
+    runner.queue(
+        f"{job_id}/job.json", fake_completed(returncode=254, stderr=_THROTTLED)
+    )
+    monkeypatch.setattr(sb, "_run_subprocess", runner)
+
+    with pytest.raises(sim.SimError) as error:
+        run_decks(tmp_path, batch_deck_request(tmp_path), attach_job_id=job_id)
+
+    assert error.value.code == _LOOKUP_FAILED
+    assert job_id in str(error.value) and "SlowDown" in str(error.value)
+    assert not runner.argvs_matching("status.json") and not _launches(runner)
