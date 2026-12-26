@@ -12,7 +12,7 @@ import tempfile
 from functools import cache
 from typing import Any
 
-from ._c_stdout import native_stdout_to_stderr
+from ._c_stdout import native_stdout_to_stderr, read_layout
 from ._layout import write_layout
 from .place_and_route_base import PlaceAndRouteError
 from .place_and_route_def_syntax import _reject_def_empty_statements
@@ -26,7 +26,12 @@ from .place_and_route_pin_conductor import (
     _lef_net_layer_gds_map,
     _stage_pin_conductor_layer_map,
 )
-from .place_and_route_post_route import post_route_step, require_artifact
+from .place_and_route_post_route import (
+    narrated,
+    post_route_pass,
+    post_route_step,
+    require_artifact,
+)
 from .place_and_route_power_stack import repair_power_stack
 from .place_and_route_single_pin_nets import (
     _DEF_INSTANCE_NAME_PROPERTY_ID as _DEF_INSTANCE_NAME_PROPERTY_ID,
@@ -55,10 +60,11 @@ def _merge_gds_view(kdb: Any, main_layout: Any, gds_path: str) -> None:
     it via a temp file keeps both sides in one coordinate system: the
     DBU-adoption above then only ever applies to the scratch layout's own
     (already-rescaled) content, never to ``main_layout``'s existing geometry.
+
+    A Magic view is refused (issue #10749) through the shared guarded reader.
     """
     scratch = kdb.Layout()
-    with native_stdout_to_stderr():
-        scratch.read(gds_path)
+    read_layout(scratch, gds_path)
     if scratch.dbu != main_layout.dbu:
         scratch.transform(kdb.ICplxTrans(scratch.dbu / main_layout.dbu))
         scratch.dbu = main_layout.dbu
@@ -188,6 +194,17 @@ def read_routed_def(
     return main_layout, pin_conductor_info
 
 
+#: ``note`` on the ``started`` line of a pass made of native KLayout calls.
+#: They hold the interpreter lock, so the heartbeat thread prints nothing
+#: while one runs (as for ``klt extract``, issue #8469): the silence is
+#: expected, and a ``finished`` line that never comes is the hang signal.
+_SILENT_UNTIL_IT_RETURNS = (
+    "the heartbeat may stay silent until it returns: "
+    "KLayout calls hold the interpreter lock"
+)
+
+
+@narrated
 def _merge_def_to_gds(
     *,
     def_path: str,
@@ -244,6 +261,10 @@ def _merge_def_to_gds(
     :func:`~klayout_tools.place_and_route_m4_grid.repair_m4_grid`'s report
     (issue #7817), surfaced as the sibling ``m4_grid_repair`` response field.
     ``pin_conductor`` reports derived-map staging (issue #5700).
+
+    Every pass -- the reads and checks around the repair ones included --
+    announces itself on stderr and in the record file beside ``out_path``
+    (:mod:`~klayout_tools.place_and_route_post_route`, issue #10927).
     """
     # Deferred import: `place_and_route.py` imports this function back at
     # module scope (to preserve `klayout_tools.place_and_route.
@@ -265,12 +286,13 @@ def _merge_def_to_gds(
     layer_map_path, layer_map_resolution = resolve_klayout_layer_map(pdk_info)
 
     tech_lef_header = read_lef_header(tech_lef)
-    main_layout, pin_conductor_info = read_routed_def(
-        def_path,
-        [tech_lef, cell_lef, *(macro["lef"] for macro in macros)],
-        layer_map_path,
-        tech_lef_header["database_microns"],
-    )
+    with post_route_pass("def_read", note=_SILENT_UNTIL_IT_RETURNS):
+        main_layout, pin_conductor_info = read_routed_def(
+            def_path,
+            [tech_lef, cell_lef, *(macro["lef"] for macro in macros)],
+            layer_map_path,
+            tech_lef_header["database_microns"],
+        )
 
     top_cell = main_layout.cell(hdl_toplevel)
     if top_cell is None:
@@ -287,16 +309,18 @@ def _merge_def_to_gds(
             if not cell.name.startswith("VIA_") and not cell.name.endswith("_DEF_FILL"):
                 cell.clear()
 
-    _merge_library_views(kdb, main_layout, cell_gds, macros)
+    with post_route_pass("library_merge", note=_SILENT_UNTIL_IT_RETURNS):
+        _merge_library_views(kdb, main_layout, cell_gds, macros)
 
-    # Issue #4482: resolve the opt-in output dbu before any further work so a
-    # non-integer / coarsening request fails fast with no output written.
-    dbu_factor = _output_dbu_factor(main_layout.dbu, output_dbu_um)
+        # Issue #4482: resolve the opt-in output dbu before any further work
+        # so a non-integer / coarsening request fails fast with no output
+        # written.
+        dbu_factor = _output_dbu_factor(main_layout.dbu, output_dbu_um)
 
-    top_only = kdb.Layout()
-    top_only.dbu = main_layout.dbu
-    top = top_only.create_cell(hdl_toplevel)
-    top.copy_tree(main_layout.cell(hdl_toplevel))
+        top_only = kdb.Layout()
+        top_only.dbu = main_layout.dbu
+        top = top_only.create_cell(hdl_toplevel)
+        top.copy_tree(main_layout.cell(hdl_toplevel))
 
     # Some invalid layouts fail before any pass needs the map. Cache the NET
     # result only for this merge so a later invocation sees a changed map.
@@ -310,19 +334,21 @@ def _merge_def_to_gds(
     # `top_only`/`top` pair (not `main_layout`: the coverage guard inside
     # needs the cell GDS view's real drawn conductor), before the checks
     # below so everything they verify covers the final, as-written geometry.
-    def_net_names_info = stamp_single_pin_def_net_names(
-        kdb,
-        layout=top_only,
-        top_cell=top,
-        def_path=def_path,
-        lef_paths=[cell_lef, *(macro["lef"] for macro in macros)],
-        net_layers=net_layers,
-    )
+    with post_route_pass("single_pin_nets"):
+        def_net_names_info = stamp_single_pin_def_net_names(
+            kdb,
+            layout=top_only,
+            top_cell=top,
+            def_path=def_path,
+            lef_paths=[cell_lef, *(macro["lef"] for macro in macros)],
+            net_layers=net_layers,
+        )
 
-    check_empty_and_orphan_cells(top_only, hdl_toplevel, macros)
-    die_area_um = check_die_area_bounds(
-        def_path, top_only, top, tech_lef_header, cell_lef, read_lef_header
-    )
+    with post_route_pass("merge_checks"):
+        check_empty_and_orphan_cells(top_only, hdl_toplevel, macros)
+        die_area_um = check_die_area_bounds(
+            def_path, top_only, top, tech_lef_header, cell_lef, read_lef_header
+        )
 
     # Issue #2139: floor every routed-metal polygon against its own layer's
     # minimum-*area* rule before writing. The tech LEF's own via cells
@@ -392,9 +418,11 @@ def _merge_def_to_gds(
     # wall-clock GDS2 BGNLIB/BGNSTR timestamps, so re-running an identical
     # place-and-route request twice produces a byte-identical merged GDS --
     # not just a byte-identical DEF (#1367).
-    _refine_dbu(top_only, top, dbu_factor, main_layout.dbu)
-    write_layout(top_only, out_path, PlaceAndRouteError)
-    require_artifact("GDS", out_path)
+    with post_route_pass("dbu_refine", note=_SILENT_UNTIL_IT_RETURNS):
+        _refine_dbu(top_only, top, dbu_factor, main_layout.dbu)
+    with post_route_pass("gds_write", note=_SILENT_UNTIL_IT_RETURNS):
+        write_layout(top_only, out_path, PlaceAndRouteError)
+        require_artifact("GDS", out_path)
 
     return {
         "output_dbu_um": top_only.dbu,

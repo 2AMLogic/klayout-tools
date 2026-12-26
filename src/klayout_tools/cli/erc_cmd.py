@@ -90,11 +90,13 @@ def _emit_error(args: argparse.Namespace, exc: Exception) -> int:
     file -- and, under ``--check --rerun``, the inputs the report recorded,
     which the rerun's error hands up in its own ``carried``. A validation
     error hands up the names it lists from the spec file the same way (issue
-    #10784). Printed raw, a line break in one of them split the line and an
-    escape code reached the terminal (issue #10771); carried, each control
-    character shows as an escape. ``--pdk`` and ``--output`` are left out: a
-    message shows them through ``repr()``, which escapes them itself. The
-    JSON envelope keeps the message as composed.
+    #10784), and an extraction error what it read from the layout, such as
+    the top cell's name (issue #10801). Printed raw, a line break in one of
+    them split the line and an escape code reached the terminal (issue
+    #10771); carried, each control character shows as an escape. ``--pdk``
+    and ``--output`` are left out: a message shows them through ``repr()``,
+    which escapes them itself. The JSON envelope keeps the message as
+    composed.
     """
     return emit_error(
         "erc",

@@ -222,6 +222,36 @@ def critical_net_warnings(extract_report: Mapping[str, Any]) -> list[str]:
     return list(extract_report.get(CRITICAL_NET_WARNINGS) or ())
 
 
+#: Every warning the curated leg emits about a ``--critical-net*`` selection
+#: names the flag.
+_CRITICAL_NET_FLAG = "--critical-net"
+
+
+def carry_critical_net_selectors(
+    report: dict[str, Any],
+    parasitics: Mapping[str, Any],
+    curated_warnings: Sequence[str],
+) -> None:
+    """Put the curated leg's ``--critical-net*`` selection on the merged
+    report (issue #11075), or nothing at all when no selector was given.
+
+    The curated ``lateral_coupling`` is ``None`` exactly when no selector was
+    requested, so it is the switch. With one, the merged ``parasitics`` block
+    keeps the curated ``critical_nets`` echo (the request, or the resolved
+    names for the pattern/all forms) and ``lateral_coupling`` -- the two
+    fields ``klt pex``'s ``extraction`` block reads back -- and the curated
+    leg's warnings about the selection, a zero-match selector above all, are
+    appended to ``warnings`` and stashed under ``CRITICAL_NET_WARNINGS`` for
+    the envelope. Without one the block stays ``{"model": ...}`` as before."""
+    if parasitics.get("lateral_coupling") is None:
+        return
+    report["parasitics"]["critical_nets"] = parasitics.get("critical_nets") or []
+    report["parasitics"]["lateral_coupling"] = parasitics["lateral_coupling"]
+    selected = [w for w in curated_warnings if _CRITICAL_NET_FLAG in w]
+    report["warnings"].extend(selected)
+    report[CRITICAL_NET_WARNINGS] = selected
+
+
 #: The all-defaults bundle (B008: a module-level singleton, so it can serve
 #: as :func:`run_extract_leg`'s argument default). Every field is
 #: ``None``/``False``, the exact options a caller passed before issue #7818
@@ -291,11 +321,13 @@ def refuse_unsupported(
     """Refuse, by name, the ``klt pex`` options only a parasitic-annotated
     extraction can serve and ``run_extract``'s own refusal table never sees --
     they are not ``run_extract`` parameters: ``--device-only-leg`` (the
-    runset leg *is* already the parasitic-free one) and ``--tie-net`` (it ties
-    nets the curated deck reports as unbiased PMOS bodies, which this engine
-    never computes), plus ``--resistance-network`` (issue #6899): both runset
-    shapes re-emit lumped per-net networks, so a reduced terminal network
-    the curated extraction wrote would be silently dropped. And
+    runset leg *is* already the parasitic-free one) and ``--tie-net`` (its
+    rewrite is specified against the curated deck's floating-body report;
+    since issue #11088 a runset leg reports ``body_bias.unbiased_nets`` of
+    its own, but tying them is deliberately left out of scope), plus
+    ``--resistance-network`` (issue #6899): both runset shapes re-emit
+    lumped per-net networks, so a reduced terminal network the curated
+    extraction wrote would be silently dropped. And
     ``--digital-in-place`` (issue #10244): its boundary-path disclosure
     quotes the curated parasitic model's own scope, which this engine does
     not run. Silence would be worse than refusal: a caller who believes any

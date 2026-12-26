@@ -292,3 +292,34 @@ def test_live_engine_scalar_input_delay_keeps_each_clock_evidence(
         assert evidence["by_clock"][clock]["clock_sinks"] == 1
         assert evidence["by_clock"][clock]["clock_sinks_sample"] == [sink]
     assert delayed["estimated_power_mw"] == control["estimated_power_mw"]
+
+
+@_LIVE_ONLY
+@pytest.mark.parametrize("order", _ORDERS)
+def test_live_engine_uncertainty_derates_each_clock_domain(tmp_path, order):
+    """Issue #10934: the requested uncertainty reaches the secondary clock's
+    domain as well as the primary's, whichever clock is primary -- each
+    input's worst setup and hold path end loses exactly that uncertainty."""
+    maps = {
+        "input_delays": {
+            "d1": {"min_ns": 0.5, "max_ns": 0.5, "clock": "clk_a"},
+            "d2": {"min_ns": 0.5, "max_ns": 0.5, "clock": "clk_b"},
+        },
+        "report_ports": ["d1", "d2"],
+    }
+    control = _run_live(tmp_path, "two_flop", order, **maps)
+    derated = _run_live(tmp_path, "two_flop", order, clock_uncertainty_ns=0.3, **maps)
+
+    assert derated["clock_uncertainty"] == {
+        "applied": True,
+        "setup_ns": 0.3,
+        "hold_ns": 0.3,
+        "clocks": list(_CAPTURE["orders"][order]),
+    }
+    for port, endpoint in (("d1", "ffa/D"), ("d2", "ffb/D")):
+        for side in ("setup", "hold"):
+            path = derated["port_paths"][port][side]
+            assert (path["status"], path["endpoint"]) == ("ok", endpoint)
+            assert path["slack_ns"] == pytest.approx(
+                control["port_paths"][port][side]["slack_ns"] - 0.3, abs=1e-4
+            )

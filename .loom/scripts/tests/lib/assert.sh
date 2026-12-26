@@ -18,6 +18,10 @@
 # (e.g. no-colour or counter-less pass()/fail() variants, needle-before-haystack
 # argument order) must NOT source this library.
 
+# Keep fixture runs of the four operator scripts out of the user's local
+# usage journal (#17622). The recording suite supplies its own temp directory.
+export LOOM_SCRIPT_INVOCATION_DIR=off
+
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[0;33m'

@@ -1,34 +1,15 @@
 """SPICE card placement and cluster identity in the merged runset leg, and
-that leg's ``--critical-net*`` selectors (issue #11075).
+its ``body_bias`` (issue #11088).
 
-The selector cases run the whole merged route on the faked-subprocess layer
-``tests/test_pex_net_correspondence.py`` uses: the runset subprocess is
-stubbed and writes a real ``.lvsdb`` over a device-less layout of three
-same-level wires, while the curated ``sg13g2`` leg, which curates
-``metal_sidewalls``, runs for real in-process. ``AGR`` and ``VIC`` face each
-other across 0.22 um, inside Metal2's own 0.42 um lookback, so that pair
-couples; ``FAR`` sits 0.50 um from ``VIC`` and does not.
+The end-to-end merged-route fixtures live in ``tests/test_pex_net_correspondence.py``
+and are imported from there; everything here else is a hand-built report.
 """
 
-from __future__ import annotations
-
-import subprocess
-
-import klayout.db as kdb
-import pytest
-
-from klayout_tools.cli import main
-from klayout_tools.pex import run_pex
-from klayout_tools.pex_merged_leg import merge_parasitics, merged_runset_extract
-from klayout_tools.pex_runset import PexExtractOptions, PexRunset, extraction_fields
-
-#: The wire layout's layers, as ``tests/test_extract_lateral_coupling.py``
-#: draws them for sg13g2: Metal2.drawing and Metal2.text.
-METAL2, METAL2_TEXT = (10, 0), (10, 25)
-#: 1 um of facing edge at Metal2's 0.040981 fF/um ``defaultsidewall``.
-AGR_VIC_LATERAL_F = 4.0981e-17
-#: The coupling card the lateral pass adds between the two matched hubs.
-AGR_VIC_CARD = f"CAGR_VIC_plcc AGR__kltph VIC__kltph {AGR_VIC_LATERAL_F:g}"
+from klayout_tools.pex_body_bias import _body_bias_report
+from klayout_tools.pex_merged_leg import _adopt_written_names, merge_parasitics
+from klayout_tools.pex_merged_pins import _record_ports
+from test_pex_net_correspondence import _merged
+from test_pex_net_correspondence import fake_klayout as fake_klayout
 
 
 def test_merge_writer_preserves_pin_order_and_untouched_nets(tmp_path):
@@ -156,232 +137,109 @@ def test_writer_uses_cluster_rc_and_only_unambiguous_couplings(tmp_path):
 
 
 # --------------------------------------------------------------------------- #
-# --critical-net* on the merged route (issue #11075)
+# Device-body bias on the merged route (issue #11088)
 # --------------------------------------------------------------------------- #
 
-
-def _make_wire_layout() -> kdb.Layout:
-    layout = kdb.Layout()
-    layout.dbu = 0.001
-    top = layout.create_cell("TOP")
-    for name, left in (("AGR", 0), ("VIC", 2220), ("FAR", 4720)):
-        top.shapes(layout.layer(*METAL2)).insert(kdb.Box(left, 0, left + 2000, 1000))
-        top.shapes(layout.layer(*METAL2_TEXT)).insert(
-            kdb.Text(name, kdb.Trans(left + 1000, 500))
-        )
-    return layout
+BIASED = {
+    "status": "biased",
+    "unbiased_device_count": 0,
+    "unbiased_nets": [],
+    "unbiased_pmos_body_nets": [],
+}
 
 
-def _write_lvsdb(gds: str, schem: str, out: str, drop: kdb.Box | None) -> None:
-    """Stand in for the PDK runset: one net per wire. ``drop`` erases every
-    wire it overlaps from the runset's own view, a connectivity the two
-    engines disagree about."""
-    ly = kdb.Layout()
-    ly.read(gds)
-    top = ly.top_cell()
-    if drop is not None:
-        metal = top.shapes(ly.layer(*METAL2))
-        for shape in list(metal.each()):
-            if drop.overlaps(shape.bbox()):
-                metal.erase(shape)
-    l2n = kdb.LayoutVsSchematic(kdb.RecursiveShapeIterator(ly, ly.top_cell(), []))
-    l2n.connect(l2n.make_layer(ly.layer(*METAL2), "Metal2"))
-    l2n.extract_netlist()
-    l2n.netlist().make_top_level_pins()
-    ref = kdb.Netlist()
-    ref.read(schem, kdb.NetlistSpiceReader())
-    l2n.reference = ref
-    l2n.compare(kdb.NetlistComparer())
-    l2n.write(out)
-
-
-@pytest.fixture
-def wire_runset(monkeypatch, tmp_path):
-    """Replace the runset subprocess; ``state["drop"]`` is the box the fake
-    runset does not see."""
-    state: dict = {"drop": None}
-    fake_bin = tmp_path / "klayout"
-    fake_bin.write_text("#!/bin/sh\n")
-    fake_bin.chmod(0o755)
-    monkeypatch.setenv("KLT_KLAYOUT_BINARY", str(fake_bin))
-    real_run = subprocess.run
-
-    def fake_run(cmd, *a, **kw):
-        if cmd[0] != str(fake_bin):
-            return real_run(cmd, *a, **kw)
-        if cmd[1:] == ["-v"]:
-            return subprocess.CompletedProcess(cmd, 0, "KLayout 0.30.12\n", "")
-        args = dict(c.split("=", 1) for c in cmd if "=" in c and c != "-rd")
-        _write_lvsdb(args["input"], args["schematic"], args["report"], state["drop"])
-        return subprocess.CompletedProcess(cmd, 0, "", "")
-
-    monkeypatch.setattr(subprocess, "run", fake_run)
-    return state
-
-
-def _inputs(tmp_path, name):
-    work = tmp_path / name
-    work.mkdir()
-    gds = work / "wires.gds"
-    _make_wire_layout().write(str(gds))
-    deck_file = work / "pdk.lvs"
-    deck_file.write_text("# runset\n")
-    return str(gds), str(deck_file)
-
-
-def _merged(tmp_path, name="leg", **selectors):
-    """One merged run over the wires through the installed fake runset."""
-    gds, deck_file = _inputs(tmp_path, name)
-    report = merged_runset_extract(
-        layout_path=gds,
-        output=str(tmp_path / name / "leg.spice"),
-        runset=PexRunset(deck_file=deck_file),
-        deck_name="sg13g2",
-        options=PexExtractOptions(top="TOP", **selectors),
-    )
-    return report, (tmp_path / name / "leg.spice").read_text()
-
-
-def _plcc(text):
-    return [line for line in text.splitlines() if "_plcc" in line]
-
-
-def test_selector_adds_the_lateral_term_to_the_coupling_card(tmp_path, wire_runset):
-    """The one line a selector adds is the coupling card between the two
-    matched hubs; every other card is the one the unselected leg wrote."""
-    plain, plain_text = _merged(tmp_path, "plain")
-    selected, selected_text = _merged(tmp_path, "selected", critical_nets=["VIC"])
-
-    assert _plcc(plain_text) == []
-    assert _plcc(selected_text) == [AGR_VIC_CARD]
-    assert [
-        line for line in selected_text.splitlines() if line != AGR_VIC_CARD
-    ] == plain_text.splitlines()
-    assert selected["parasitics"]["critical_nets"] == ["VIC"]
-    assert selected["parasitics"]["lateral_coupling"] == "computed"
-    assert selected["net_correspondence"]["attached_card_count"] == 8
-    assert plain["net_correspondence"]["attached_card_count"] == 7
-    assert plain["parasitics"] == {"model": selected["parasitics"]["model"]}
-    assert "critical_net_warnings" not in plain
-    assert selected["net_correspondence"]["omitted_couplings"] == []
-
-
-def test_pattern_and_all_forms_echo_the_curated_names_they_resolved_to(
-    tmp_path, wire_runset
-):
-    """The selectors resolve against the curated leg's net names, and the
-    echo is the resolved set, as on the default engine."""
-    cases = [
-        ({"critical_net_patterns": ["V*"]}, ["VIC"]),
-        ({"critical_net_all": True}, ["AGR", "FAR", "VIC"]),
-        ({"critical_net_all": True, "critical_net_excludes": ["F*"]}, ["AGR", "VIC"]),
-    ]
-    for index, (selectors, echoed) in enumerate(cases):
-        report, text = _merged(tmp_path, f"p{index}", **selectors)
-
-        assert report["parasitics"]["critical_nets"] == echoed
-        assert report["parasitics"]["lateral_coupling"] == "computed"
-        assert _plcc(text) == [AGR_VIC_CARD]
-
-
-def test_selector_that_matches_no_net_is_reported_not_ignored(tmp_path, wire_runset):
-    """A selector naming nothing is echoed and warned about, exactly as
-    ``klt extract`` reports it, and adds no card."""
-    report, text = _merged(tmp_path, "exact", critical_nets=["NOPE"])
-    pattern, pattern_text = _merged(tmp_path, "pattern", critical_net_patterns=["Z*"])
-
-    assert report["parasitics"]["critical_nets"] == ["NOPE"]
-    assert report["warnings"][-1].startswith(
-        "--critical-net name(s) 'NOPE' match no net"
-    )
-    assert pattern["parasitics"]["critical_nets"] == []
-    assert pattern["warnings"][-1].startswith(
-        "--critical-net-pattern pattern(s) 'Z*' match no net"
-    )
-    assert _plcc(text) == []
-    assert _plcc(pattern_text) == []
-    for run in (report, pattern):
-        # Requested-ness, not matched-ness: the pass ran and found nothing.
-        assert run["parasitics"]["lateral_coupling"] == "computed"
-        assert run["net_correspondence"]["attached_card_count"] == 7
-
-
-def test_unmatched_endpoint_stays_in_omitted_couplings(tmp_path, wire_runset):
-    """The runset does not see ``VIC``, so the pair the lateral pass found
-    has an endpoint no hub names: it is listed, never guessed onto a node."""
-    wire_runset["drop"] = kdb.Box(2220, 0, 4220, 1000)
-    report, text = _merged(tmp_path, "dropped", critical_nets=["VIC"])
-
-    curated = [entry["curated"] for entry in report["net_correspondence"]["matched"]]
-    assert curated == ["AGR", "FAR"]
-    assert report["net_correspondence"]["unmatched_curated_nets"] == ["VIC"]
-    assert report["net_correspondence"]["omitted_couplings"] == [
-        {"curated_nets": ["AGR", "VIC"], "reason": "unmatched_endpoint"}
-    ]
-    assert report["parasitics"]["critical_nets"] == ["VIC"]
-    assert _plcc(text) == []
-
-
-def test_envelope_echoes_the_selector_and_its_warnings(tmp_path, wire_runset):
-    """``klt pex`` reads the merged leg's echo into ``extraction`` and its
-    selector warnings into the envelope's own ``warnings``."""
-    gds, deck_file = _inputs(tmp_path, "envelope")
-    envelope = run_pex(
-        gds,
-        [],
-        "sg13g2",
-        output=str(tmp_path / "envelope" / "out.spice"),
-        artifacts_dir=str(tmp_path / "envelope" / "art"),
-        extract_only=True,
-        runset=PexRunset(deck_file=deck_file),
-        critical_nets=["VIC", "NOPE"],
-    )
-
-    extraction = envelope["extraction"]
-    assert extraction["critical_nets"] == ["VIC", "NOPE"]
-    assert extraction["lateral_coupling"] == "computed"
-    assert extraction["parasitics_carried"] is True
-    assert any(
-        "--critical-net name(s) 'NOPE' match no net" in w for w in envelope["warnings"]
-    )
-    assert AGR_VIC_CARD in (tmp_path / "envelope" / "out.spice").read_text()
-
-
-def test_text_output_states_the_lateral_capability(tmp_path, wire_runset, capsys):
-    gds, deck_file = _inputs(tmp_path, "text")
-    code = main(
-        [
-            "pex",
-            gds,
-            "--engine",
-            "klayout-runset",
-            "--deck-file",
-            deck_file,
-            "--deck",
-            "sg13g2",
-            "--critical-net",
-            "VIC",
-            "--extract-only",
-        ]
-    )
-
-    assert code == 4  # extract-only: ran, graded nothing (`not_checked`)
-    out = capsys.readouterr().out
-    assert "critical_nets: VIC\n" in out
-    assert "lateral_coupling: computed\n" in out
-
-
-def test_lateral_coupling_is_absent_without_a_selector_or_off_the_merged_route():
-    """The field is additive: only a merged leg given a selector carries it,
-    so a plain runset leg and an unselected merged leg read as before."""
-    stub = {
+def _runset_report(body="\\$4"):
+    """One MOS over ``body`` in the shape ``merged_runset_extract`` receives
+    from ``run_extract_klayout_runset``: every net anonymous."""
+    nets = {"s": "\\$1", "g": "\\$2", "d": "\\$3", "b": body}
+    return {
         "engine": "klayout-runset",
-        "device_counts": {},
-        "params_not_carried": {},
+        "devices": [{"name": "$1", "class": "NMOS", "nets": nets, "params": {}}],
+        "nets": [
+            {
+                "name": name,
+                "pin": False,
+                "device_count": 1,
+                "structural_id": "$anon<$1." + terminal + ">",
+                "net_id": index,
+                "pin_index": None,
+            }
+            for index, (terminal, name) in enumerate(nets.items(), start=1)
+        ],
+        "device_class_kinds": {"NMOS": "mos4"},
         "extra_circuits": [],
+        "netlist_normalized_sha256": None,
     }
-    assert "lateral_coupling" not in extraction_fields(stub)
-    merged = {**stub, "net_correspondence": {"attached_card_count": 0}}
-    assert "lateral_coupling" not in extraction_fields(merged)
-    unmodelled = {**merged, "parasitics": {"lateral_coupling": "unmodelled"}}
-    assert extraction_fields(unmodelled)["lateral_coupling"] == "unmodelled"
+
+
+def test_adopted_names_follow_the_written_netlist():
+    report = _runset_report()
+
+    _adopt_written_names(report, {"\\$1": "VDD"})
+
+    assert report["devices"][0]["nets"] == {
+        "s": "VDD",
+        "g": "\\$2",
+        "d": "\\$3",
+        "b": "\\$4",
+    }
+    assert [net["name"] for net in report["nets"]] == sorted(
+        ["\\$2", "\\$3", "\\$4", "VDD"]
+    )
+    # The well no match adopted stays anonymous, and is reported as written.
+    assert _body_bias_report(report) == {
+        "status": "unbiased",
+        "unbiased_device_count": 1,
+        "unbiased_nets": ["\\$4"],
+        "unbiased_pmos_body_nets": [{"device": "$1", "net": "\\$4"}],
+    }
+
+
+def test_a_body_whose_well_adopted_a_curated_label_is_biased():
+    """The curated deck labelled the well the runset left anonymous, and the
+    merged netlist names the node after that label: the body sits on a named
+    net, exactly as the curated engine would read the same layout."""
+    report = _runset_report()
+
+    _adopt_written_names(report, {"\\$4": "VDD"})
+
+    assert report["devices"][0]["nets"]["b"] == "VDD"
+    assert _body_bias_report(report) == BIASED
+
+
+def test_a_body_net_bound_to_a_declared_port_is_biased():
+    """The ``--pins`` route names the node through ``_record_ports`` instead;
+    the verdict follows the written name the same way."""
+    report = _runset_report()
+    well = report["nets"][-1]
+    port = {"runset": "\\$4", "runset_cluster_id": well["net_id"], "curated": "VDD"}
+
+    _record_ports(report, [port], {"\\$4": "VDD"})
+
+    assert well["pin"] is True and well["pin_index"] == 0
+    assert report["devices"][0]["nets"]["b"] == "VDD"
+    assert _body_bias_report(report) == BIASED
+
+
+def test_merged_leg_reads_body_bias_off_its_own_devices(tmp_path, fake_klayout):
+    """Issue #11088: the merged route is assessed from the runset's devices,
+    never from the curated leg's floating-body array (which does not see
+    them), and it names nets as the written netlist spells them."""
+    report = _merged(tmp_path, fake_klayout)
+
+    body = _body_bias_report(report)
+    assert body["status"] == "unbiased"
+    assert body["unbiased_device_count"] == 2
+    # Both bodies share the one anonymous net no curated cluster matched.
+    assert body["unbiased_nets"] == ["\\$6"]
+    assert body["unbiased_pmos_body_nets"] == [
+        {"device": "$1", "net": "\\$6"},
+        {"device": "$2", "net": "\\$6"},
+    ]
+    text = (tmp_path / "leg.spice").read_text()
+    for device in report["devices"]:
+        card = next(
+            line for line in text.splitlines() if line.startswith("X" + device["name"])
+        )
+        for net in device["nets"].values():
+            assert net in card.split()

@@ -55,16 +55,12 @@ from .pex_net_correspondence import (
     correspondence,
     preferred_renames,
 )
-from .pex_runset import CRITICAL_NET_WARNINGS, PexExtractOptions
+from .pex_runset import PexExtractOptions, carry_critical_net_selectors
 
 #: The leg header line the merged writer replaces when it attaches cards.
 _HEADER_NO_PARASITICS = (
     "* no parasitics: this engine extracts devices and connectivity only\n"
 )
-
-#: Every warning the curated leg emits about a ``--critical-net*`` selection
-#: names the flag.
-_CRITICAL_NET_FLAG = "--critical-net"
 
 
 def _format_number(value: float) -> str:
@@ -214,6 +210,29 @@ def merge_parasitics(
     return len(cards)
 
 
+def _adopt_written_names(report: dict[str, Any], renames: Mapping[str, str]) -> None:
+    """Name the nodes the merged netlist writes in ``devices[]``/``nets[]``.
+
+    The labels ``renames`` lets an anonymous runset net adopt are the
+    netlist's node names, so the report has to carry the same ones -- a
+    body-bias verdict must not name a node the written leg does not have
+    (issue #11088). ``bind_declared_ports`` already does this for a leg with
+    declared ports, the ports included."""
+    from .extract_report_canonicalize import normalized_netlist_sha256
+
+    for net in report["nets"]:
+        net["name"] = renames.get(net["name"], net["name"])
+    report["nets"].sort(key=lambda net: net["name"])
+    for device in report["devices"]:
+        device["nets"] = {
+            terminal: None if net is None else renames.get(net, net)
+            for terminal, net in device["nets"].items()
+        }
+    report["netlist_normalized_sha256"] = normalized_netlist_sha256(
+        report["devices"], report["nets"]
+    )
+
+
 def _circuit_bounds(lines: Sequence[str], top: str) -> tuple[int, int]:
     start = None
     for i, line in enumerate(lines):
@@ -291,31 +310,6 @@ def _rewrite_netlist(
         else:
             lines.insert(0, header)
     path.write_text("".join(lines), encoding="utf-8")
-
-
-def _carry_critical_net_selectors(
-    report: dict[str, Any],
-    parasitics: Mapping[str, Any],
-    curated_warnings: Sequence[str],
-) -> None:
-    """Put the curated leg's ``--critical-net*`` selection on the merged
-    report (issue #11075), or nothing at all when no selector was given.
-
-    The curated ``lateral_coupling`` is ``None`` exactly when no selector was
-    requested, so it is the switch. With one, the merged ``parasitics`` block
-    keeps the curated ``critical_nets`` echo (the request, or the resolved
-    names for the pattern/all forms) and ``lateral_coupling`` -- the two
-    fields ``klt pex``'s ``extraction`` block reads back -- and the curated
-    leg's warnings about the selection, a zero-match selector above all, are
-    appended to ``warnings`` and stashed under ``CRITICAL_NET_WARNINGS`` for
-    the envelope. Without one the block stays ``{"model": ...}`` as before."""
-    if parasitics.get("lateral_coupling") is None:
-        return
-    report["parasitics"]["critical_nets"] = parasitics.get("critical_nets") or []
-    report["parasitics"]["lateral_coupling"] = parasitics["lateral_coupling"]
-    selected = [w for w in curated_warnings if _CRITICAL_NET_FLAG in w]
-    report["warnings"].extend(selected)
-    report[CRITICAL_NET_WARNINGS] = selected
 
 
 # --------------------------------------------------------------------------- #
@@ -453,7 +447,7 @@ def merged_runset_extract(
         if "runset_node_renames" in report:
             corr["runset_node_renames"] = report.pop("runset_node_renames")
         runset_nets = [entry["name"] for entry in report["nets"]]
-        renames = None
+        renames = preferred_renames(corr["matched"], runset_nets)
         if options.declared_pins is not None:
             report["rename_declared_pins"] = curated["rename_declared_pins"]
             renames = bind_declared_ports(
@@ -464,6 +458,8 @@ def merged_runset_extract(
                 report,
                 runset_nets,
             )
+        else:
+            _adopt_written_names(report, renames)
         corr["attached_card_count"] = merge_parasitics(
             str(staged),
             top=str(report["top"]),
@@ -480,7 +476,7 @@ def merged_runset_extract(
         # The curated integrity rows describe its own star, while this writer
         # emits a lumped network over just the matched clusters.
         report["parasitics"] = {"model": parasitics.get("model")}
-        _carry_critical_net_selectors(report, parasitics, curated["warnings"])
+        carry_critical_net_selectors(report, parasitics, curated["warnings"])
         report["netlist_sha256"] = sha256_file(str(staged))
         report["netlist_path"] = target
     return report

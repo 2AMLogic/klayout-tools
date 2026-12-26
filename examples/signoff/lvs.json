@@ -207,5 +207,79 @@
       "reference_anchor": null,
       "pin": true
     }
+  ],
+  "device_correspondence": [
+    {
+      "reference": {
+        "circuit": "CURRENT_MIRROR",
+        "class": "NFET",
+        "name": "1",
+        "members": [
+          {
+            "name": "1",
+            "class": "NFET",
+            "placement": null,
+            "source": {
+              "circuit": "CURRENT_MIRROR",
+              "device": "1",
+              "instance": "M1"
+            }
+          }
+        ]
+      },
+      "layout": {
+        "circuit": "CURRENT_MIRROR",
+        "class": "NFET",
+        "name": "A",
+        "members": [
+          {
+            "name": "A",
+            "class": "NFET",
+            "placement": null,
+            "source": {
+              "circuit": "CURRENT_MIRROR",
+              "device": "A",
+              "instance": "MA"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "reference": {
+        "circuit": "CURRENT_MIRROR",
+        "class": "NFET",
+        "name": "2",
+        "members": [
+          {
+            "name": "2",
+            "class": "NFET",
+            "placement": null,
+            "source": {
+              "circuit": "CURRENT_MIRROR",
+              "device": "2",
+              "instance": "M2"
+            }
+          }
+        ]
+      },
+      "layout": {
+        "circuit": "CURRENT_MIRROR",
+        "class": "NFET",
+        "name": "B",
+        "members": [
+          {
+            "name": "B",
+            "class": "NFET",
+            "placement": null,
+            "source": {
+              "circuit": "CURRENT_MIRROR",
+              "device": "B",
+              "instance": "MB"
+            }
+          }
+        ]
+      }
+    }
   ]
 }
