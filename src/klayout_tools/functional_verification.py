@@ -239,6 +239,7 @@ from .functional_verification_base import (  # noqa: F401 - public re-exports
     SDF_WRAPPER_DUT_INSTANCE,
     SDF_WRAPPER_MODULE,
     FunctionalVerificationError,
+    _InitialStateError,
 )
 from .functional_verification_command import resolve_command, run_command
 from .functional_verification_from_synthesize import (  # noqa: F401
@@ -251,9 +252,7 @@ from .functional_verification_initial_state import (
     build_initial_state_verilog,
     count_d_nets,
 )
-from .functional_verification_pdk import (
-    _resolve_defines,
-)
+from .functional_verification_pdk import _resolve_defines
 from .functional_verification_python_runtime import (
     _check_icarus_python_runtime,
     _interpreter_mismatch_hint,
@@ -306,7 +305,7 @@ from .functional_verification_tools import (
     _ENGINE_VERSION_COMMANDS,
     _check_required_tool,
 )
-from .request_paths import RequestPaths
+from .request_paths import RequestPaths, resolve_request_path
 from .verilog_cell_models import sequential_elements
 
 #: Bumped only on a non-additive (breaking) change to this command's own
@@ -587,6 +586,7 @@ def _resolve_options(
 
 
 INITIAL_STATE_MODES = ("x", "random")
+_NETLIST_FIELD = "request.options.initial_state.netlist"
 
 
 def _resolve_initial_state_seeds(mode: str, seeds: Any) -> list[int]:
@@ -664,15 +664,13 @@ def _resolve_initial_state(
             f"options.initial_state requires engine 'icarus' -- engine "
             f"'{engine}' cannot force cell-model pins hierarchically"
         )
-    netlist_path = (
-        _rpath(netlist, request_dir, "request.options.initial_state.netlist")
-        if require_netlist
-        else netlist
-    )
-    if require_netlist and not os.path.isfile(netlist_path):
-        raise FunctionalVerificationError(
-            f"request.options.initial_state.netlist '{netlist_path}' not found"
+    netlist_path = netlist
+    if require_netlist:
+        netlist_path = resolve_request_path(
+            netlist, request_dir, _InitialStateError, _NETLIST_FIELD
         )
+        if not os.path.isfile(netlist_path):
+            raise _InitialStateError(f"{_NETLIST_FIELD} '{netlist_path}' not found")
     return {
         "mode": mode,
         "seeds": seeds,
@@ -825,18 +823,18 @@ def _write_initial_state_shim(
         initial_state["netlist"],
         sources,
         hdl_toplevel,
-        error_cls=lambda m: FunctionalVerificationError(f"options.initial_state: {m}"),
+        error_cls=lambda m: _InitialStateError(f"options.initial_state: {m}"),
     )
     if unsupported:
         shown = ", ".join(
             f"{u['instance']} ({u['cell']}: {u['reason']})" for u in unsupported[:5]
         )
-        raise FunctionalVerificationError(
+        raise _InitialStateError(
             f"options.initial_state cannot drive {len(unsupported)} state "
             f"element(s): {shown}"
         )
     if not elements:
-        raise FunctionalVerificationError(
+        raise _InitialStateError(
             f"options.initial_state: netlist module '{hdl_toplevel}' has no "
             "sequential cell (per request.sources' cell models)"
         )
