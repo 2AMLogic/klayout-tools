@@ -1067,6 +1067,18 @@ LOGEOF
         printf 'I1202 02:12:25.100000 1 auth.go:1] HOME_LOG_PRIVATE_CANARY\nmodel alias "gemini-4-neon" resolved to "gemini-4-neon-high"\n' \
             >"$HOME/log/cli-20261202_021225.log"
         ;;
+    oversized)
+        mkdir -p "$HOME/log"
+        {
+            printf '{"event":"step_update","text_delta":"'
+            dd if=/dev/zero bs=8192 count=1024 2>/dev/null | tr '\000' x
+            printf '%s\n' ' model alias \"gemini-4-neon\" resolved to \"oversized-json\""}'
+            printf '%8192s' ''
+            printf 'model alias "gemini-4-neon" resolved to "oversized-diagnostic"\n'
+            # An unterminated short record at EOF is still eligible.
+            printf '%s' 'model alias "gemini-4-neon" resolved to "late-alias"'
+        } >"$HOME/log/cli-20261202_021225.log"
+        ;;
     both-dirs)
         mkdir -p "$HOME/.gemini/antigravity-cli/log" "$HOME/log"
         printf 'model alias "gemini-4-neon" resolved to "first-dir-alias"\n' \
@@ -1220,6 +1232,18 @@ assert_contains "$(cat "$TMPROOT/c8.err")" 'resolved to "first-dir-alias"' \
     "the first log directory's alias is the one emitted"
 assert_not_contains "$(cat "$TMPROOT/c8.err")" "second-dir-must-not-copy" \
     "a later log directory never overwrites the first match"
+
+# 7. Discard all chunks of large records and preserve the client's exit status.
+mkdir -p "$ALIAS_HOMES/c9"
+set +e
+AGY_STUB_LOG_MODE=oversized AGY_STUB_EXIT=23 \
+    run_alias_case "$ALIAS_HOMES/c9" "$TMPROOT/c9.out" "$TMPROOT/c9.err" -p "hi"
+rc=$?
+set -e
+assert_eq "23" "$rc" "large diagnostics preserve the CLI's exit status"
+assert_eq 'model alias "gemini-4-neon" resolved to "late-alias"' \
+    "$(grep '^model alias ' "$TMPROOT/c9.err" || true)" \
+    "large diagnostics are discarded through their newline before parsing the late alias"
 
 echo ""
 echo "==================================="

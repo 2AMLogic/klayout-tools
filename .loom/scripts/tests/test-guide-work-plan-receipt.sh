@@ -728,6 +728,16 @@ run_plan_update() (
     fi
     update_work_plan
 )
+# A pending WORK_LOG.md write carries a changed plan past the debounce, so a
+# case about the debounce itself runs the update with the log edit set aside.
+run_plan_update_without_log_edit() {
+    local update_rc=0
+    cp "$GDP_WT/WORK_LOG.md" "$GDP_SANDBOX/pending-log"
+    git -C "$GDP_WT" show HEAD:WORK_LOG.md > "$GDP_WT/WORK_LOG.md"
+    run_plan_update "$@" || update_rc=$?
+    cp "$GDP_SANDBOX/pending-log" "$GDP_WT/WORK_LOG.md"
+    return "$update_rc"
+}
 for mode in lf crlf legacy verbatim verbatim-trailing-crlf clean ident ident-window retry retry-crlf; do
     tick "current-inline-$mode"
     git -C "$GDP_WT" config core.autocrlf false
@@ -872,7 +882,7 @@ else
     fail "6e (interrupted): a prospective render escaped into the live plan"
 fi
 rc=0
-run_plan_update "$changed_render" 1000100 > "$GDP_SANDBOX/step3-retry.out" 2>&1 || rc=$?
+run_plan_update_without_log_edit "$changed_render" 1000100 > "$GDP_SANDBOX/step3-retry.out" 2>&1 || rc=$?
 assert_eq "$rc" 1 "6e (interrupted): retry suppresses the candidate inside the debounce window"
 assert_eq "$("$LOOM_DAEMON_SELF_BIN" guide work-plan-receipt read --docs-worktree "$GDP_WT" --field receipt)" \
     'debounced (elapsed 100s < window 3600s)' "6e (interrupted): the retry records debounced"
@@ -912,7 +922,7 @@ for mode in verbatim clean; do
     changed_hash="$(printf '%s\n' "$committed_render" | hash_of)"
     cp "$GDP_WT/WORK_PLAN.md" "$GDP_SANDBOX/plan-before"
     rc=0
-    run_plan_update "$changed_render" 1000100 > "$GDP_SANDBOX/step3-debounced.out" 2>&1 || rc=$?
+    run_plan_update_without_log_edit "$changed_render" 1000100 > "$GDP_SANDBOX/step3-debounced.out" 2>&1 || rc=$?
     assert_eq "$rc" 1 "6e (changed-$mode): a genuine change inside the window is suppressed"
     assert_eq "$("$LOOM_DAEMON_SELF_BIN" guide work-plan-receipt read --docs-worktree "$GDP_WT" --field receipt)" \
         'debounced (elapsed 100s < window 3600s)' "6e (changed-$mode): a suppressed render records debounced"

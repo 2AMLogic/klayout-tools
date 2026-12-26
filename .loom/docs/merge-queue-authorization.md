@@ -168,7 +168,38 @@ the same SHA, an unconfirmed withdrawal can leave the group mergeable.
 A commit outside the live groups receives `failure` if the write succeeds.
 A group-discovery outage skips the write. In queue mode, the daemon's
 `tick_groups` pass evaluates every live group and publishes through the
-trusted writer App or its enrolled broker.
+trusted writer App or its enrolled broker. It runs on its own interval
+(`forge.mergeQueue.groupIntervalSecs`, default 300 s, limit 600 s), not on the
+claim-reconciliation interval (#17666); see step 7 of
+[merge-queue-ci](merge-queue-ci.md). Inside the daemon, one group's
+evaluate-and-post and a stale-verdict revocation never interleave.
+
+### Status writes per group (#17850)
+
+Each write spends the publisher's daily `statuses` cap, so a group that stays
+`pending` is written once, not once per pass. The runner reads the commit's
+statuses first and skips the write when:
+
+- `pending`: the commit already shows `pending`, whatever the description says.
+  The description on the commit is the one from that first write; the daemon
+  log carries the current waiting-on detail (`debug`, "status unchanged").
+- `success` / `failure`: the state and the description both match.
+
+What "the commit shows" depends on the route:
+
+- Direct, or a status command with `statusCommandAppId`: the newest
+  `loom/merge-authorization` status is from the publisher App. Another App's
+  status never counts.
+- A status command without `statusCommandAppId`: nothing names the publisher,
+  so only `pending` can be skipped, and only when the newest status is
+  `pending` and no creator's newest one is `success` or `failure`. Whichever
+  creator is the publisher, another `pending` would then change nothing.
+  `success` and `failure` are posted on every pass, as before. No setting is
+  required; if another creator leaves a `success` or `failure` on a group
+  commit, its `pending` is re-posted on every pass until
+  `statusCommandAppId` is enrolled.
+
+An unreadable or incomplete listing never skips a write.
 
 `loom/merge-authorization` is an authorization context, separate from test
 success: it is a commit status (not a CI job) that turns `success` only while

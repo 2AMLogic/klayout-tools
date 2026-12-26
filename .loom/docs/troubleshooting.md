@@ -96,6 +96,19 @@ A *lost executable bit alone never denies*: `hook-wiring.sh` runs that hook via
 deny means the script is genuinely absent from both `.loom/hooks/` and the
 machine-level checkout.
 
+A deny that says **"No generic command guard can run in this checkout"** comes
+from `guard-destructive.sh` itself: the hook is installed, but the Repo Skills
+guard is missing or incompatible and Loom's vendored copy is not there either
+(#17668). Run `.loom/scripts/resync-installed.sh` from a terminal to restore the
+vendored copy, and commit it if the repo tracks `.loom/hooks/`. If the file is
+there but unreadable, `chmod +r` it. If `.loom/hooks` is a link into a
+machine-level Loom install, resync changes nothing: that install is damaged.
+From the Loom source, run `install.sh --host --root DIR --channel NAME`, with the
+`link_root` and `channel` recorded in `.loom/install-metadata.json`. That installs
+the source's version and points the channel at it, or, when that same version is
+the damaged one, names the damaged files and what to do. Without `--channel` the
+checkout stays on the damaged version.
+
 **If you need the session back before you can repair it**, set the escape hatch
 in the environment and relaunch:
 
@@ -2871,7 +2884,9 @@ scope parented to the user manager, not to `loom-daemon` — so it keeps running
 and drawing on the token pool with no forge-visible owner even after the
 daemon reports a clean stop (the 2026-08-13 `loom-worker-2` incident: role
 agents kept running after `systemctl --user stop loom-daemon` reported
-success).
+success). Since #16272 the Codex, tier-3 and native-harness (OpenCode / Pi /
+Kimi) launchers also request per-worker scopes, so their scoped workers can
+likewise outlive the dispatcher.
 
 If you are draining a host — for maintenance, cost, or an exhausted token
 pool — and actually need every Loom-spawned process gone, run:
@@ -2881,12 +2896,11 @@ pool — and actually need every Loom-spawned process gone, run:
 ./.loom/scripts/cli/loom-daemon-quiesce.sh --dry-run     # preview every target first
 ```
 
-This works the same way on launchd and systemd, and is the only mechanism
-that reaches a `systemd-run --user --scope`-wrapped agent (enumerated by its
-predictable `loom-agent-*.scope` name, grouped under `loom-agents.slice`) or a
-launchd-reparented one (matched by `claude`/`claude-wrapper.sh -p /loom:*` on
-the process table, the same shape as this section's own `pstree`/`ps` recipe
-above). See [`daemon-reference.md` → "Fleet quiesce"](daemon-reference.md#fleet-quiesce--stopping-the-daemon-is-not-a-fleet-stop-6129)
+On systemd, quiesce selects active scopes by their `loom-agent-*.scope` name or
+their exact `Loom agent` description. The description identifies workers whose
+unit name was assigned by systemd. On launchd, quiesce finds reparented workers
+by matching `claude` or `claude-wrapper.sh` with `-p /loom:*` in the process
+table. See [`daemon-reference.md` → "Fleet quiesce"](daemon-reference.md#fleet-quiesce--stopping-the-daemon-is-not-a-fleet-stop-6129)
 for the full mechanism and the `SuccessExitStatus=`/`failed`-vs-`inactive` fix
 that shipped alongside it.
 
@@ -3221,7 +3235,8 @@ This is a **detect → fix** pair:
   differ (#17473). Once they match and the canonical Repo Skills guard
   (`.claude/skills/repo/hooks/guard-destructive.sh`) passes the running
   release’s compatibility probes, resync can remove an untracked vendored
-  copy. Git-tracked copies remain in place.
+  copy. Git-tracked copies remain in place. If `.claude/skills/repo` is a
+  symlink, resync always installs or keeps the vendored copy (#17668).
 
 **Out of scope** (resync never touches these — they update by other mechanisms):
 `.loom/config.json` (operator-owned; needs merge-semantics design), `CLAUDE.md`

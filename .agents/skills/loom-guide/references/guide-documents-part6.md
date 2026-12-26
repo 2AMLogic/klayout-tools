@@ -73,8 +73,9 @@
   requires `render_plan_body`'s output and the committed marker region to be
   comparable byte-for-byte (see the #5413 bug note in Step 3)
 - **A WORK_PLAN diff must also survive `LOOM_WORK_PLAN_DEBOUNCE_SECS` (default
-  1h) since WORK_PLAN.md was last actually WRITTEN by a merged docs-maintenance
-  PR before it is written again** (#5890, refined by #5929 to anchor on a PR
+  24h) since WORK_PLAN.md was last actually WRITTEN by a merged docs-maintenance
+  PR before it is written again, unless this tick is already publishing
+  WORK_LOG.md** (#5890, refined by #5929 to anchor on a PR
   that touched WORK_PLAN.md specifically, not any docs-maintenance PR
   regardless of content) — otherwise a rapidly bouncing
   `loom:building`/`loom:issue` transition on any issue (Builder-claim ->
@@ -111,12 +112,11 @@
   finds one** (#6133) — WORK_LOG is append-only/event-driven (unlike
   WORK_PLAN's periodic full-regenerate), so the gate combines two knobs
   instead of pure elapsed time: a delta writes IMMEDIATELY once it reaches
-  `LOOM_WORK_LOG_MIN_ENTRIES` (default 5 combined new-PR-plus-closed-issue
-  entries — the "no starvation" guarantee for a large accumulated delta),
-  and otherwise waits for `LOOM_WORK_LOG_DEBOUNCE_SECS` (default 1800 = 30
-  min — shorter than WORK_PLAN's 3600s default because an unrecorded
-  merge/close event is a worse staleness trade than WORK_PLAN's
-  stale-tolerant backlog snapshot) since WORK_LOG.md was last actually
+  `LOOM_WORK_LOG_MIN_ENTRIES` (default 1000 combined new-PR-plus-closed-issue
+  entries — a backstop for an extraordinary burst, not a routine trigger),
+  and otherwise waits for `LOOM_WORK_LOG_DEBOUNCE_SECS` (default 86400 = 24h,
+  the same as WORK_PLAN's, for about one docs PR per repo per day) since
+  WORK_LOG.md was last actually
   WRITTEN by a merged docs-maintenance PR, anchored via
   `last_work_log_write_epoch()` the same way `last_work_plan_write_epoch()`
   anchors WORK_PLAN's clock (filtered to merges whose changed files include

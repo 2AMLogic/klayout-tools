@@ -1,6 +1,6 @@
 {
-  "loom_version": "0.20.165",
-  "loom_commit": "c69784f4429dde66b1d65e44baf66565c73b1e34",
+  "loom_version": "0.20.186",
+  "loom_commit": "d419c21d04cd952c6e226c368319138c0657db32",
   "install_date": "2026-08-02",
   "installed_files": [
     ".claude/agents/loom-architect.md",
@@ -477,7 +477,6 @@
     ".loom/docs/operator-decision.md",
     ".loom/docs/pr-latency.md",
     ".loom/docs/promotion-throughput.md",
-    ".loom/docs/unnamed-block-review.md",
     ".loom/scripts/classify-dependency-block.sh",
     ".loom/scripts/premise-check.sh",
     ".loom/scripts/tests/test-champion-epic-escalation-respects-human-hold.sh",
@@ -996,9 +995,27 @@
     ".loom/scripts/tests/test-verify-install-check-links-fds.sh",
     ".loom/docs/prompt-prefix-cache-ordering.md",
     ".loom/scripts/tests/test-resync-installed-source.sh",
-    ".loom/scripts/tests/test-spawn-codex-sealed.sh"
+    ".loom/scripts/tests/test-spawn-codex-sealed.sh",
+    ".loom/scripts/lib/agent-scope.sh",
+    ".loom/scripts/lib/spawn-codex-headless.sh",
+    ".loom/scripts/tests/test-check-shutdown.sh",
+    ".loom/scripts/tests/test-script-invocation-record.sh",
+    ".loom/scripts/tests/test-spawn-agent-scope.sh",
+    ".loom/scripts/tests/test-strict-mode-entry-points.sh",
+    ".loom/scripts/tests/test-sweep-lease-fence-native.sh",
+    ".loom/scripts/tests/test-sweep-lease-publish-native.sh",
+    ".loom/scripts/tests/test-sweep-lease-renew-native.sh",
+    ".loom/docs/private-control-bundle.md",
+    ".loom/scripts/check-defaults-version-bump.sh",
+    ".loom/scripts/check-ingest-key-file.sh",
+    ".loom/scripts/cli/loom-daemon-quiesce.sh",
+    ".loom/scripts/docs-worktree.sh",
+    ".loom/scripts/lib/body-repo-affinity.sh",
+    ".loom/scripts/safe-stash-pop.sh",
+    ".loom/scripts/tests/test-loom-daemon-quiesce.sh",
+    ".loom/scripts/tests/test-safe-stash-pop.sh"
   ],
-  "last_resync": "2026-12-22",
+  "last_resync": "2026-12-26",
   "loom_source_remote": "https://github.com/2AMLogic/loom.git",
-  "requires_daemon": "0.20.152"
+  "requires_daemon": "0.20.178"
 }

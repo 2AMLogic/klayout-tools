@@ -72,6 +72,15 @@ provider. CLI configuration can override upstream endpoints, so use a clean
 CLI profile for reproducible experiments. Paid plan allowance and PAYG prices
 are separate; a harness's cost estimate is not a measured subscription charge.
 
+**Per-message output cap (#17836).** OpenCode 1.19.6 caps one assistant message,
+reasoning included, at `min(model limit, 32000)` tokens, and reasoning alone can
+spend that before any tool call. For the `zai-coding-plan` provider Loom sets
+`OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX=65536` (z.ai's documented default
+`max_tokens` for GLM-5.x), whether the model came from a profile, a
+`modelProfileOverrides` entry or a qualified pin. A value already in the
+launching environment wins; other providers and harnesses are unchanged. The
+cost: a runaway message can use up to twice the tokens and time before it is cut.
+
 `zai-flash` also declares `"excludedRoles": ["judge", "curator"]` (#11400):
 Loom never admits Judge or Curator onto it, whatever selected it (a preference
 entry is skipped as `not-admitted(excludedRole)`; a pin, role binding or
@@ -487,7 +496,7 @@ about an hour after the 16:49:39Z refusal, and the 5-hour `1308` reset
 (`19:09:58`) is 11:09:58Z, under three minutes after the 11:07:07Z refusal;
 read as UTC, each would have held the seat eight hours past its reset. The
 `1302` rate limit names no reset and keeps the **60 s** default — except
-on the proxy's Z.ai ladder below; **6 h** applies only to an exhaustion with
+on the Z.ai ladder below; **6 h** applies only to an exhaustion with
 neither a usable reset nor a configured window. The three Z.ai events are live captures; the other reset shapes
 (RFC 3339 instants, epoch fields, `retry-after`) are generic HTTP
 conventions whose tests are labelled synthetic. `--plan-token-limit <tokens>`
@@ -495,22 +504,27 @@ declares the plan's allowance per window; it is exported
 (`loom.pool.plan_token_limit`) for the dashboard's utilization figure and is
 not enforced.
 
-*Local backoff for a Z.ai key's rate limits (#16600, proxy path).* Through
+*Local backoff for a Z.ai key's rate limits (#16600).* Through
 the egress proxy, a Z.ai key's `1302`-class refusal — a rate limit with no
 provider deadline — no longer falls back to the flat 60 s. Each such refusal
 on the key advances that key's own ladder: 30, 60, 120, 240, … s nominal, ±20 %
 jitter, never more than 15 minutes, and the ladder holds after a cooldown has
 expired. A generation request the provider admits on the key starts the
-ladder again, even before the key has a streak.
+ladder of the class it ran on again, even before the key has a streak: a
+success speaks for its own class and the account's, exactly as the marks
+store's release does (#16597), so a hold on another class is not that
+success's to release — it stands until it lapses or its own class succeeds
+(#17764).
 
 The key's streak and holds are a function of the *set* of refusals and
 admissions the proxy has seen, each stamped to the millisecond with when the
 provider answered — never of the order they reach the pool in. An admission
 is recorded only once its response has streamed, so it routinely arrives
-after refusals that came later; it still drops the refusals before it, and
-the refusals after it take their steps from the first again. A refusal's
-step is its place among the refusals since the latest admission, ordered by
-instant, then model class, then its jitter draw; its hold is its second plus
+after refusals that came later; it still drops the refusals of its class
+before it, and the refusals that remain take their steps from the first
+again. A refusal's step is its place among the refusals still counted — of
+every class, one ladder per key — ordered by instant, then model class,
+then its jitter draw; its hold is its second plus
 that step, with the jitter drawn once when it was counted; and a model class
 is held until the latest of its refusals' holds. A refusal in the **same
 millisecond** as an admission counts as after it — it is kept and holds —
@@ -530,20 +544,58 @@ never a deadline read from another response in the log — and writes nothing
 for a refusal whose hold has lapsed, that an admission proved over, or that
 the bounded streak has let go; replaying a refusal any number of times
 neither counts it twice nor shortens anything. The streak keeps at most 64
-refusals since the latest admission; past that it lets go the oldest one
+refusals; past that it lets go the oldest one
 after the first six steps, which is at the 15-minute cap whatever comes
 later, so with refusals alone the result is unchanged. Only an admission
 that falls among refusals already let go — more than 64 refusals since the
-last admission, and that admission arriving after them — cannot rank them
-again; it keeps them and holds every refusal after them at the cap, never
-shorter than the exact answer. The streak lives in
+key's last admission on that class, and that admission arriving after them —
+cannot rank them again; it keeps them and holds every refusal after them at
+the cap, never shorter than the exact answer. Refusals let go of a class the
+admission does not speak for stay let go, and that class at the cap.
+
+*The launch-log path.* A launch the egress proxy did not cover is **read**
+at exit instead, and the ladder is the same function of what its log says.
+The harness's own events are what it sees, each placed by the `timestamp`
+the harness stamps on it (Unix milliseconds; every OpenCode event carries
+one): a rate-limit error event is a refusal, and the model's own output —
+OpenCode's text, reasoning, tool and completed-step events, or Pi's
+completed assistant message that reports usage — is an admission, after
+every refusal it follows in the log. The exit pass reports them in the
+log's order as one pool update, so two distinct `1302` responses in one
+launch are two refusals, 30 s then 60 s, and refusals the harness then
+retried past — the provider admitting the next request — hold nothing: the
+run may still classify as rate-limited, and the key is not held. A log is
+read, not seen: the same lines reach the exit pass again whenever a pass
+re-reads them, so a refusal is known by its stamp and never by its text
+(two `1302` bodies are byte-identical). One already counted in that
+millisecond is the same response read again — asked for the hold it
+already has, with the jitter it drew when it was counted, never counted
+twice and never re-armed once that hold has lapsed. A refusal the log
+quotes without an instant — an error event with no `timestamp`, a raw
+error body, a retry banner in prose — cannot be told from a replay: it
+takes the 60 s default, leaves the ladder alone, and one such line keeps
+the whole log off the ladder. A launch whose log carries the proxy's usage
+line is the proxy's to observe and tells the ladder nothing, whether or
+not the proxy marked.
+
+Guard 3 stands: a run the harness completed is still never marked. Its log
+is read, though, for the admissions it reports, which restart its class's
+ladder as a proxy 2xx does — a failure, a day of successful runs on that
+class, then a failure climbs from 30 s again, not from where the first
+failure left off.
+Only the streak and the ladder's own holds move: no mark is written for a
+completed run, a hold another writer set is not released, and the fleet
+hears nothing.
+
+The streak lives in
 `<provider>/.backoff_accounts.json`, beside the marks: a daemon from before
 the backoff ignores it and reads `.bad_accounts.json` exactly as before; a
-file in the earlier shape of this PR is read and migrated, its holds left to
-expire as written; and a streak file that cannot be read or written costs the
+file in an earlier shape is read and migrated, its holds left to expire as
+written and its one admission, of no recorded class, speaking for the
+account alone; and a streak file that cannot be read or written costs the
 ladder, never the hold — the key is marked for the flat 60 s instead. A clock
-stepped backwards leaves the latest admission in the future, and refusals
-until it catches up hold nothing, as with the store's releases. The fleet's
+stepped backwards leaves an admission in the future, and refusals of its
+scope until it catches up hold nothing, as with the store's releases. The fleet's
 exchange orders a key's observations by instant and never shortens one, so a
 hold this host published before a late admission arrived stays published at
 its first length until it expires there. The host that published it is not
@@ -556,9 +608,8 @@ with an empty name holds as a peer's, and a captain answer whose records lack
 the field does not parse, so selection falls back to the host's own marks as
 for any malformed read. A usable deadline the provider names
 (`retry-after`, the `1310`/`1308` resets) takes precedence over both the
-ladder and the 60 s fallback and keeps its own length. Every other provider,
-and a rate limit that only an unproxied launch's log reports, keep the 60 s
-default.
+ladder and the 60 s fallback and keeps its own length, on either path. Every
+other provider keeps the 60 s default.
 
 *Model-class scoping.* `--model-class <model-id>` (e.g. `glm-5.3-flash`, an
 `#effort` suffix is stripped) scopes a mark to one allowance, mirroring the

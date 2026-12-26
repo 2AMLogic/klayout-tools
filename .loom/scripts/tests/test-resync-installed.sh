@@ -21,6 +21,10 @@
 #   (g3) a .loom/resync-ignore pin matching nothing this run (typo, or a
 #        retired file) is reported as "pin had no effect", with a "did you
 #        mean" hint when a walked file shares its basename (#6515)
+#   (g4) a pin naming a repo-owned file the Loom source does not ship can
+#        never be matched (only shipped files are walked), so it is reported
+#        as repo-owned, not dead — under --output too, where the file may
+#        exist only in the invoking checkout (#17777)
 #   (h) idempotent rerun     -> second run reports all unchanged
 # Widened surfaces (#4239):
 #   (i) drift in each new surface (roles/docs/bin/commands) -> updated + exit 2 on dry-run
@@ -54,6 +58,8 @@
 #       the vendored copy survives the upgrade, and exactly one engine decides
 #   (p4) (#17473) recovery from the first upgrade: the dispatcher verifies the
 #       canonical guard on its own, and resync restores the fallback if needed
+#   (u) LINKED canonical guard -> vendored guard installed, refreshed or kept, never
+#       removed (#17668)
 # Worktree-isolation refusal (#4563):
 #   (q) invoked from a linked worktree -> non-zero exit, NOTHING written to main
 #   (r) --allow-worktree / LOOM_RESYNC_ALLOW_WORKTREE=1 -> permitted (warns)
@@ -414,6 +420,153 @@ if grep -q "pin had no effect: 'scripts/nonexistent.sh'" <<<"$OUT" && ! grep -q 
     pass "(g3) only the dead pin is reported; the live pin in the same file is not"
 else
     fail "(g3) live/dead pin discrimination within one file failed (rc=$RC)"
+fi
+
+# --- (g4) a pin on a repo-owned file the source never ships (#17777) ---------
+# Only shipped files are walked, so a pin on a path the Loom source does not
+# ship can never be matched. That is the documented way to declare a file the
+# repo's (defaults/docs/repo-owned-files.md), so it must not be reported with
+# a warning that invites deleting a pin that is doing its job.
+echo "Test group 5d: a pin on a repo-owned file the Loom source never ships is not reported dead (#17777)"
+for FORM in "scripts/tests/mine.sh" ".loom/scripts/tests/mine.sh" "./.loom/scripts/tests/mine.sh" "hooks/tests/mine.sh" ".loom/hooks/tests/mine.sh"; do
+    for FLAGS in "" "--dry-run"; do
+        REPO="$(make_fixture)"
+        mkdir -p "$REPO/.loom/scripts/tests" "$REPO/.loom/hooks/tests"
+        printf 'MINE\n' > "$REPO/.loom/scripts/tests/mine.sh"
+        printf 'MINE\n' > "$REPO/.loom/hooks/tests/mine.sh"
+        printf '%s  # repo-owned regression suite\n' "$FORM" > "$REPO/.loom/resync-ignore"
+        git -C "$REPO" add -A >/dev/null 2>&1
+        git -C "$REPO" commit -qm "chore: add a repo-owned test" >/dev/null 2>&1
+        OUT="$(cd "$REPO" && bash "$SCRIPT" $FLAGS 2>&1)"
+        assert_not_contains "$OUT" "pin had no effect" "(#17777) pin '$FORM' ${FLAGS:-apply}: a repo-owned pin is not reported dead"
+        assert_contains "$OUT" "pin protects a repo-owned file: '$FORM'" "(#17777) pin '$FORM' ${FLAGS:-apply}: reported as repo-owned"
+    done
+done
+
+# A pin absent from the repo AND from defaults/ is a dead pin exactly as
+# before, and is never mistaken for a repo-owned one.
+REPO="$(make_fixture)"
+printf 'scripts/tests/never-existed.sh  # typo, or a file this repo deleted\n' > "$REPO/.loom/resync-ignore"
+OUT="$(cd "$REPO" && bash "$SCRIPT" 2>&1)"
+assert_contains "$OUT" "pin had no effect: 'scripts/tests/never-existed.sh' (no file matched this run — typo, or retired upstream?)" \
+    "(#17777) a pin absent from both the repo and defaults/ still warns as before"
+assert_not_contains "$OUT" "repo-owned" "(#17777) an absent path is not reported as repo-owned"
+
+# The "did you mean" hint for an absent path is unchanged; for a path that IS
+# present it yields to the repo-owned report -- the pin is where it says, so
+# a walked file sharing its basename is not what it meant.
+REPO="$(make_fixture)"
+printf 'scripts/tests/guard.sh\n' > "$REPO/.loom/resync-ignore"
+OUT="$(cd "$REPO" && bash "$SCRIPT" 2>&1)"
+assert_contains "$OUT" "pin had no effect: 'scripts/tests/guard.sh' (did you mean 'hooks/guard.sh'?)" \
+    "(#17777) absent path: the 'did you mean' hint on a basename match is unchanged"
+mkdir -p "$REPO/.loom/scripts/tests"
+printf 'MINE\n' > "$REPO/.loom/scripts/tests/guard.sh"
+OUT="$(cd "$REPO" && bash "$SCRIPT" 2>&1)"
+assert_not_contains "$OUT" "pin had no effect" "(#17777) present path: not reported dead although a walked file shares its basename"
+assert_not_contains "$OUT" "did you mean" "(#17777) present path: no 'did you mean' for a file exactly where the pin says"
+
+# A path the source ships is never repo-owned, even when the walk did not
+# reach it: defaults/hooks/example-context/ is shipped but not walked (only
+# top-level hooks and hooks/tests are). The pin keeps its warning until the
+# source stops shipping the file -- a Git source ships what it tracks.
+REPO="$(make_fixture)"
+mkdir -p "$REPO/defaults/hooks/example-context" "$REPO/.loom/hooks/example-context"
+printf 'SHIPPED\n' > "$REPO/defaults/hooks/example-context/ctx.sh"
+printf 'LOCAL\n' > "$REPO/.loom/hooks/example-context/ctx.sh"
+printf 'hooks/example-context/ctx.sh\n' > "$REPO/.loom/resync-ignore"
+git -C "$REPO" add -A >/dev/null 2>&1
+git -C "$REPO" commit -qm "chore: ship a nested hook" >/dev/null 2>&1
+OUT="$(cd "$REPO" && bash "$SCRIPT" 2>&1)"
+assert_contains "$OUT" "pin had no effect: 'hooks/example-context/ctx.sh'" \
+    "(#17777) a pin on a shipped path the walk does not reach keeps its warning"
+assert_not_contains "$OUT" "repo-owned" "(#17777) no repo-owned report for a shipped path"
+git -C "$REPO" rm -q --cached defaults/hooks/example-context/ctx.sh >/dev/null 2>&1
+git -C "$REPO" commit -qm "chore: stop tracking a nested hook" >/dev/null 2>&1
+OUT="$(cd "$REPO" && bash "$SCRIPT" 2>&1)"
+assert_not_contains "$OUT" "pin had no effect" "(#17777) the same pin is not dead once the source no longer ships the path"
+assert_contains "$OUT" "pin protects a repo-owned file: 'hooks/example-context/ctx.sh'" \
+    "(#17777) an untracked file in a Git source does not ship (#17592): the pin is repo-owned"
+
+# Labels resolve to where each surface installs: commands/loom/* under
+# .claude/commands/loom/, agents/* under .claude/agents/, agents-skills/*
+# under .agents/skills/. A consumer-authored skill at a name the source ships
+# is a shipped path all the same.
+REPO="$(make_fixture)"
+mkdir -p "$REPO/.claude/commands/loom" "$REPO/.claude/agents" \
+         "$REPO/.agents/skills/mine" "$REPO/.agents/skills/loom-foo" "$REPO/defaults/.agents/skills/loom-foo"
+printf 'MINE\n' > "$REPO/.claude/commands/loom/mine.md"
+printf 'MINE\n' > "$REPO/.claude/agents/mine.md"
+printf 'MINE\n' > "$REPO/.agents/skills/mine/SKILL.md"
+printf 'HAND-MADE\n' > "$REPO/.agents/skills/loom-foo/SKILL.md"
+printf '%s\n' "---" "name: loom-foo" 'description: "Foo"' "---" "<!-- loom-managed-skill -->" "Body." \
+    > "$REPO/defaults/.agents/skills/loom-foo/SKILL.md"
+printf '%s\n' "commands/loom/mine.md" "agents/mine.md" "agents-skills/mine/SKILL.md" "agents-skills/loom-foo/SKILL.md" \
+    > "$REPO/.loom/resync-ignore"
+git -C "$REPO" add -A >/dev/null 2>&1
+git -C "$REPO" commit -qm "chore: add repo-owned commands and skills" >/dev/null 2>&1
+OUT="$(cd "$REPO" && bash "$SCRIPT" 2>&1)"
+for LIVE in "commands/loom/mine.md" "agents/mine.md" "agents-skills/mine/SKILL.md"; do
+    assert_not_contains "$OUT" "pin had no effect: '$LIVE'" "(#17777) pin '$LIVE': a repo-owned file is not reported dead"
+    assert_contains "$OUT" "pin protects a repo-owned file: '$LIVE'" "(#17777) pin '$LIVE': reported as repo-owned"
+done
+assert_contains "$OUT" "pin had no effect: 'agents-skills/loom-foo/SKILL.md'" \
+    "(#17777) a pin on a shipped skill name keeps its warning"
+
+# --- (g4) under --output the destination is a staging worktree (#17777) ------
+# A committed repo-owned file is checked out into the staging worktree; an
+# UNTRACKED one is not, and exists only in the invoking checkout (or, from a
+# linked worktree, only there -- not in the primary checkout either).
+echo "Test group 5e: a repo-owned pin is not reported dead under --output (#17777)"
+REPO="$(make_fixture)"
+mkdir -p "$REPO/.loom/scripts/tests"
+printf 'MINE\n' > "$REPO/.loom/scripts/tests/mine.sh"
+printf '%s\n' "scripts/tests/mine.sh" "scripts/tests/never-existed.sh" > "$REPO/.loom/resync-ignore"
+git -C "$REPO" add -A >/dev/null 2>&1
+git -C "$REPO" commit -qm "chore: add a repo-owned test" >/dev/null 2>&1
+STAGE_RO="$WORKDIR/output-stage-repo-owned"
+rm -rf "$STAGE_RO"
+OUT="$(cd "$REPO" && bash "$SCRIPT" --output "$STAGE_RO" 2>&1)"
+assert_not_contains "$OUT" "pin had no effect: 'scripts/tests/mine.sh'" "(#17777) --output: a committed repo-owned pin is not reported dead"
+assert_contains "$OUT" "pin protects a repo-owned file: 'scripts/tests/mine.sh'" "(#17777) --output: reported as repo-owned"
+assert_contains "$OUT" "pin had no effect: 'scripts/tests/never-existed.sh'" "(#17777) --output: a dead pin in the same file still warns"
+git -C "$REPO" worktree remove --force "$STAGE_RO" >/dev/null 2>&1 || true
+
+REPO="$(make_fixture)"
+printf 'scripts/tests/mine.sh\n' > "$REPO/.loom/resync-ignore"
+git -C "$REPO" add .loom/resync-ignore >/dev/null 2>&1
+git -C "$REPO" commit -qm "chore: pin a repo-owned test" >/dev/null 2>&1
+mkdir -p "$REPO/.loom/scripts/tests"
+printf 'MINE\n' > "$REPO/.loom/scripts/tests/mine.sh"
+for EXTRA in "--output" "--dry-run --output"; do
+    STAGE_UN="$WORKDIR/output-stage-untracked-${EXTRA// /-}"
+    rm -rf "$STAGE_UN"
+    OUT="$(cd "$REPO" && bash "$SCRIPT" $EXTRA "$STAGE_UN" 2>&1)"
+    assert_not_contains "$OUT" "pin had no effect" "(#17777) $EXTRA: an untracked repo-owned pin is not reported dead"
+    assert_contains "$OUT" "pin protects a repo-owned file: 'scripts/tests/mine.sh'" "(#17777) $EXTRA: reported as repo-owned from the invoking checkout"
+    git -C "$REPO" worktree remove --force "$STAGE_UN" >/dev/null 2>&1 || true
+done
+
+# From a LINKED worktree of a primary checkout that never had the file: it is
+# in neither the staging worktree nor the primary, only in the invoking one.
+REPO="$(make_fixture)"
+printf 'scripts/tests/mine.sh\n' > "$REPO/.loom/resync-ignore"
+git -C "$REPO" add .loom/resync-ignore >/dev/null 2>&1
+git -C "$REPO" commit -qm "chore: pin a repo-owned test" >/dev/null 2>&1
+LINKED_RO_WT="$WORKDIR/linked-repo-owned-wt"
+rm -rf "$LINKED_RO_WT"
+if git -C "$REPO" worktree add -q -b wt-17777 "$LINKED_RO_WT" >/dev/null 2>&1; then
+    mkdir -p "$LINKED_RO_WT/.loom/scripts/tests"
+    printf 'MINE\n' > "$LINKED_RO_WT/.loom/scripts/tests/mine.sh"
+    STAGE_LRO="$WORKDIR/output-stage-linked-repo-owned"
+    rm -rf "$STAGE_LRO"
+    OUT="$(cd "$LINKED_RO_WT" && bash "$SCRIPT" --dry-run --output "$STAGE_LRO" 2>&1)"
+    assert_not_contains "$OUT" "pin had no effect" "(#17777) --output from a linked worktree: an untracked repo-owned pin is not reported dead"
+    assert_contains "$OUT" "pin protects a repo-owned file: 'scripts/tests/mine.sh'" "(#17777) --output from a linked worktree: reported as repo-owned from the invoking worktree"
+    assert_eq "absent" "$([[ -e "$REPO/.loom/scripts/tests/mine.sh" ]] && echo present || echo absent)" "(#17777) fixture check: the primary checkout never had the file"
+    git -C "$REPO" worktree remove --force "$LINKED_RO_WT" >/dev/null 2>&1 || true
+else
+    skip "(#17777) git worktree add unavailable in this environment"
 fi
 
 # --- (i) widened surfaces: drift detected + fixed ----------------------------
@@ -2106,6 +2259,87 @@ else
     fail "(#13680) mistyped pin not reported dead (canonical absent)"
 fi
 
+# --- (#17668) linked canonical guard: never replaces the vendored guard -----
+# `.claude/skills/repo` is a symlink, so the compatible guard behind it belongs to
+# this machine and not to the repo.
+echo "Test group 15i: LINKED canonical guard -> vendored guard in place, whatever its state before (#17668)"
+for STATE in tracked untracked missing; do
+    REPO="$(make_fixture)"
+    stage_dispatchers "$REPO" || exit 1
+    write_canonical_guard "$REPO" || exit 1
+    CHANNEL="$(mktemp -d "$WORKDIR/channel.XXXXXX")"
+    mv "$REPO/.claude/skills/repo" "$CHANNEL/repo" &&
+        ln -s "$CHANNEL/repo" "$REPO/.claude/skills/repo" || exit 1
+    write_vendored_source "$REPO" current || exit 1
+    GENERIC="$REPO/.loom/hooks/guard-destructive-generic.sh"
+    [[ "$STATE" == missing ]] || printf '#!/usr/bin/env bash\necho older\n' > "$GENERIC"
+    if [[ "$STATE" == tracked ]]; then
+        # A routine install subject, so the refresh is not held as a local fix.
+        git -C "$REPO" add "$GENERIC" && git -C "$REPO" commit -qm "chore: install Loom v0.0.1" || exit 1
+    fi
+    RC=0; OUT="$(cd "$REPO" && bash "$SCRIPT" 2>&1)" || RC=$?
+    assert_eq 0 "$RC" "(#17668) linked, $STATE vendored guard: apply exits 0"
+    if cmp -s "$GENERIC" "$REPO/defaults/hooks/guard-destructive-generic.sh"; then
+        pass "(#17668) linked, $STATE vendored guard: in place and current"
+    else
+        fail "(#17668) linked, $STATE vendored guard: missing or stale after resync: $OUT"
+    fi
+done
+
+# link_canonical_guard <dir>: turn <dir>'s copied Repo Skills guard into a link.
+link_canonical_guard() {
+    local channel
+    channel="$(mktemp -d "$WORKDIR/channel.XXXXXX")" &&
+        mv "$1/.claude/skills/repo" "$channel/repo" &&
+        ln -s "$channel/repo" "$1/.claude/skills/repo"
+}
+
+echo "Test group 15j: LINKED canonical guard -> an uncommitted edit to a tracked vendored guard is kept (#17668)"
+for CASE in "add no" "add yes" "delete no" "delete yes"; do
+    read -r EDIT STAGED <<<"$CASE"
+    REPO="$(make_fixture)"
+    stage_dispatchers "$REPO" && write_canonical_guard "$REPO" && link_canonical_guard "$REPO" &&
+        write_vendored_source "$REPO" current || exit 1
+    GENERIC="$REPO/.loom/hooks/guard-destructive-generic.sh"
+    # The committed copy is current, so only the edit differs from the source.
+    echo '# last line' >> "$REPO/defaults/hooks/guard-destructive-generic.sh"
+    cp "$REPO/defaults/hooks/guard-destructive-generic.sh" "$GENERIC"
+    git -C "$REPO" add "$GENERIC" && git -C "$REPO" commit -qm "chore: install Loom v0.0.1" || exit 1
+    if [[ "$EDIT" == add ]]; then echo '# local edit' >> "$GENERIC"
+    else printf '#!/usr/bin/env bash\necho current\n' > "$GENERIC"; fi
+    cp "$GENERIC" "$WORKDIR/edited"
+    [[ "$STAGED" == no ]] || git -C "$REPO" add "$GENERIC"
+    OUT="$(cd "$REPO" && bash "$SCRIPT" 2>&1)"
+    if cmp -s "$GENERIC" "$WORKDIR/edited"; then
+        pass "(#17668) uncommitted edit kept ($EDIT, staged: $STAGED)"
+    else
+        fail "(#17668) uncommitted edit overwritten ($EDIT, staged: $STAGED): $OUT"
+    fi
+    assert_contains "$OUT" "uncommitted edit would be lost" "(#17668) the kept edit is reported ($EDIT, staged: $STAGED)"
+    OUT="$(cd "$REPO" && bash "$SCRIPT" --force 2>&1)"
+    if cmp -s "$GENERIC" "$REPO/defaults/hooks/guard-destructive-generic.sh"; then
+        pass "(#17668) --force refreshes it ($EDIT, staged: $STAGED)"
+    else
+        fail "(#17668) --force left it stale ($EDIT, staged: $STAGED): $OUT"
+    fi
+done
+
+echo "Test group 15k: --output where the staged commit links Repo Skills and the primary still has a copy (#17668)"
+REPO="$(make_fixture)"
+stage_dispatchers "$REPO" && write_canonical_guard "$REPO" && write_vendored_source "$REPO" current &&
+    git -C "$REPO" add -A && git -C "$REPO" commit -qm "chore: install Loom v0.0.1" || exit 1
+LINK_WT="$WORKDIR/link-wt"; LINK_STAGE="$WORKDIR/link-stage"
+git -C "$REPO" worktree add -q -b link-repo-skills "$LINK_WT" && link_canonical_guard "$LINK_WT" &&
+    git -C "$LINK_WT" add -A && git -C "$LINK_WT" commit -qm "chore: link Repo Skills" || exit 1
+RC=0; OUT="$(cd "$LINK_WT" && bash "$SCRIPT" --output "$LINK_STAGE" 2>&1)" || RC=$?
+assert_eq 0 "$RC" "(#17668) staged link: --output exits 0"
+if cmp -s "$LINK_STAGE/.loom/hooks/guard-destructive-generic.sh" "$REPO/defaults/hooks/guard-destructive-generic.sh"; then
+    pass "(#17668) staged link: the vendored guard is in the staged tree"
+else
+    fail "(#17668) staged link: the staged tree has no vendored guard: $OUT"
+fi
+rm -rf "$LINK_WT" "$LINK_STAGE"
+
 # --- (#4894) capability-gap canonical guard: vendored guard must be KEPT ----
 # The canonical guard carries the repo#29 VERSION marker but NOT the
 # write-confinement CAPABILITY marker (the Repo Skills 0.7.0 shape that
@@ -2185,12 +2419,14 @@ stage_quick_install() {
         cp "$HELPERS_DIR/lib/repo-root.sh" "$repo/.loom/scripts/lib/"
 }
 
-# engine_in_repo <repo> -> canonical | vendored | none | MULTI: which engine the
+# engine_in_repo <repo> -> canonical | vendored | none (which includes the
+# dispatcher's own no-engine deny, #17668) | MULTI: which engine the
 # REAL dispatcher installed in <repo> decides with for a destructive payload.
 engine_in_repo() {
     local repo="$1" engine_out ran_canonical=no ran_vendored=no
     engine_out="$(printf '{"tool_input":{"command":"%s"},"cwd":"%s"}\n' "$danger" "$repo" \
         | LOOM_PROJECT_ROOT="$repo" bash "$repo/.loom/hooks/guard-destructive.sh" 2>/dev/null)"
+    if grep -q 'No generic command guard can run' <<<"$engine_out"; then echo none; return; fi
     grep -q 'CANON-RAN' <<<"$engine_out" && ran_canonical=yes
     grep -q '"permissionDecision"[[:space:]]*:[[:space:]]*"deny"' <<<"$engine_out" && ran_vendored=yes
     if [[ "$ran_canonical" == yes && "$ran_vendored" == yes ]]; then echo MULTI

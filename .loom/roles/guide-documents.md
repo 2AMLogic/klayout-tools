@@ -1117,24 +1117,23 @@ update_work_log() {
   # shape, plus an entry-count escape hatch WORK_PLAN has no equivalent of,
   # since a "diff" is binary for WORK_PLAN but WORK_LOG has a natural
   # "how much is pending" signal):
-  #   - `workLogMinEntries` (default 5): once the pending delta
-  #     reaches this size, write IMMEDIATELY, debounce window or not — this
-  #     is the "no starvation" guarantee for a large accumulated delta from
-  #     the acceptance criteria: a burst of activity must never sit
-  #     unrecorded for a full debounce window just because it arrived early
-  #     in the window.
-  #   - `LOOM_WORK_LOG_DEBOUNCE_SECS` (default 1800 = 30 min, roughly one
-  #     Guide tick at the documented 15-30 minute cadence): below the
+  #   - `workLogMinEntries` (default 1000): once the pending delta
+  #     reaches this size, write IMMEDIATELY, debounce window or not. The
+  #     default is a backstop for an extraordinary burst, not a routine
+  #     trigger: at the earlier default of 5 a busy repo reached it within
+  #     a tick or two, so the window below rarely applied (69 docs PRs in
+  #     7 days on Loom's own repo, 30% of its merges). No entry is lost by
+  #     waiting: the lookback is WORK_LOG_LOOKBACK_DAYS (30 days).
+  #   - `LOOM_WORK_LOG_DEBOUNCE_SECS` (default 86400 = 24h, so about one
+  #     docs PR per repo per day): below the
   #     min-entries threshold, a pending delta waits until at least this
   #     long has elapsed since WORK_LOG.md was last actually WRITTEN by a
   #     merged docs-maintenance PR, via `last_work_log_write_epoch()`
   #     (defined above) — the same forge-history anchor strategy as
   #     `last_work_plan_write_epoch()`, so nothing gitignored resets on a
-  #     fresh checkout. Deliberately shorter than
-  #     `LOOM_WORK_PLAN_DEBOUNCE_SECS`'s 3600s default: WORK_LOG entries are
-  #     individually small and cheap to batch, but a merge/close event
-  #     going unrecorded for a full hour is a worse staleness trade than for
-  #     WORK_PLAN's backlog snapshot, which is stale-tolerant by nature.
+  #     fresh checkout. The same length as
+  #     `LOOM_WORK_PLAN_DEBOUNCE_SECS`'s default, so both files normally
+  #     publish in one PR. The forge holds the live state meanwhile.
   # `LOOM_WORK_LOG_DEBOUNCE_NOW` is a test seam only (mirrors
   # `LOOM_WORK_PLAN_DEBOUNCE_NOW`) — never set it in normal operation.
   #
@@ -1144,12 +1143,12 @@ update_work_log() {
   # `poolPressureMaxDeferSecs` config-read pattern (#6141) below in Step 4b.
   # Precedence env var > config > default: `LOOM_WORK_LOG_DEBOUNCE_SECS`, if
   # set, always wins (preserves the existing test seam); otherwise the config
-  # value is used if present; otherwise the 1800s default. A fleet operator
+  # value is used if present; otherwise the 86400s default. A fleet operator
   # scaling dispatcher count up can widen this per-repo without hand-exporting
   # env vars into every host's role-runner environment.
   local debounce_secs min_entries
-  debounce_secs="${LOOM_WORK_LOG_DEBOUNCE_SECS:-$(jq -r '.guide.docsMaintenance.workLogDebounceSecs // 1800' .loom/config.json 2>/dev/null)}"
-  [ -n "$debounce_secs" ] || debounce_secs=1800
+  debounce_secs="${LOOM_WORK_LOG_DEBOUNCE_SECS:-$(jq -r '.guide.docsMaintenance.workLogDebounceSecs // 86400' .loom/config.json 2>/dev/null)}"
+  [ -n "$debounce_secs" ] || debounce_secs=86400
   min_entries="${LOOM_WORK_LOG_MIN_ENTRIES:-}"
   if [ -z "$min_entries" ]; then
     min_entries="$(jq -Rrs '
@@ -1179,7 +1178,7 @@ update_work_log() {
         end
     ' .loom/config.json 2>/dev/null)" || min_entries=""
     if ! [ "$min_entries" -gt 0 ] 2>/dev/null; then
-      min_entries=5
+      min_entries=1000
     fi
   fi
 
@@ -1245,13 +1244,14 @@ update_work_log() {
 
 Set `guide.docsMaintenance.workLogMinEntries` in `.loom/config.json` to a
 positive JSON integer that the shell can compare. An absent or invalid setting
-falls back to 5. A nonempty `LOOM_WORK_LOG_MIN_ENTRIES` still takes precedence.
+falls back to 1000. A nonempty `LOOM_WORK_LOG_MIN_ENTRIES` still takes precedence.
 
 For example, loom-ui could set `workLogMinEntries` to 12 and
 `workLogDebounceSecs` to 7200. Thirty minutes after a known Guide merge that
 touched WORK_LOG, six pending records would wait, and 12 would be eligible.
 A smaller delta becomes eligible two hours after that merge, on the next
-eligible Guide pass. WORK_PLAN keeps its independent publication window.
+eligible Guide pass. WORK_PLAN keeps its own window, except that a changed plan
+also publishes with any WORK_LOG write (see "WORK_PLAN debounce" in Step 3).
 
 **Entry format** (grouped by date, newest first):
 
@@ -1458,10 +1458,11 @@ defined in Step 2 above — reused verbatim here, via
 `last_work_plan_write_epoch()` below, so the two "is this a docs-maintenance
 PR" checks can never diverge) **AND** whose changed-files list includes
 `WORK_PLAN.md`. `update_work_plan()` only writes a rewritten body once at
-least `LOOM_WORK_PLAN_DEBOUNCE_SECS` (default 3600 = 1h, spanning 2-4 Guide
-ticks at the documented 15-30 minute cadence) have elapsed since that write;
-otherwise it skips this tick's rewrite exactly as if `new_body` had matched
-`old_body`.
+least `LOOM_WORK_PLAN_DEBOUNCE_SECS` (default 86400 = 24h) have elapsed since
+that write, or when this tick has already written `WORK_LOG.md` in the docs
+worktree. In that second case a docs PR is being filed anyway, so including the
+plan costs no extra PR and keeps the two clocks aligned. Otherwise it
+skips this tick's rewrite exactly as if `new_body` had matched `old_body`.
 
 **#5929 BUG, DO NOT REINTRODUCE:** an earlier version of this anchor
 (`last_docs_pr_merged_epoch()`) looked at the merge time of ANY
@@ -2014,13 +2015,21 @@ update_work_plan() {
   # same config-read pattern and env > config > default precedence as
   # `update_work_log()`'s `workLogDebounceSecs` above (see its #6327 note).
   local debounce_secs last_merged_epoch now_epoch elapsed
-  debounce_secs="${LOOM_WORK_PLAN_DEBOUNCE_SECS:-$(jq -r '.guide.docsMaintenance.workPlanDebounceSecs // 3600' .loom/config.json 2>/dev/null)}"
-  [ -n "$debounce_secs" ] || debounce_secs=3600
+  debounce_secs="${LOOM_WORK_PLAN_DEBOUNCE_SECS:-$(jq -r '.guide.docsMaintenance.workPlanDebounceSecs // 86400' .loom/config.json 2>/dev/null)}"
+  [ -n "$debounce_secs" ] || debounce_secs=86400
   last_merged_epoch="$(last_work_plan_write_epoch)"
   now_epoch="${LOOM_WORK_PLAN_DEBOUNCE_NOW:-$(date -u +%s)}"
   elapsed=$(( now_epoch - last_merged_epoch ))
 
-  if [ "$last_merged_epoch" -gt 0 ] && [ "$elapsed" -lt "$debounce_secs" ]; then
+  # A tick that already wrote WORK_LOG.md (Step 2) files a docs PR regardless,
+  # so the plan rides along instead of needing its own PR later. Read from the
+  # worktree, not a shell variable: Steps 2 and 3 may be separate shells.
+  # Exit 1 means "differs"; any other failure is a git error, not a pending write.
+  local work_log_pending=0
+  git -C "$DOCS_WT" diff --quiet HEAD -- WORK_LOG.md 2>/dev/null
+  [ "$?" -eq 1 ] && work_log_pending=1
+
+  if [ "$work_log_pending" -eq 0 ] && [ "$last_merged_epoch" -gt 0 ] && [ "$elapsed" -lt "$debounce_secs" ]; then
     record_work_plan_receipt "debounced (elapsed ${elapsed}s < window ${debounce_secs}s)"
     echo "WORK_PLAN.md differs, but only ${elapsed}s since WORK_PLAN.md was last written by a merged docs-maintenance PR (< ${debounce_secs}s debounce) — suppressing this tick's rewrite."
     return 1
@@ -2526,8 +2535,9 @@ green by the tick that opened it. The repo that installs the integrity check
   requires `render_plan_body`'s output and the committed marker region to be
   comparable byte-for-byte (see the #5413 bug note in Step 3)
 - **A WORK_PLAN diff must also survive `LOOM_WORK_PLAN_DEBOUNCE_SECS` (default
-  1h) since WORK_PLAN.md was last actually WRITTEN by a merged docs-maintenance
-  PR before it is written again** (#5890, refined by #5929 to anchor on a PR
+  24h) since WORK_PLAN.md was last actually WRITTEN by a merged docs-maintenance
+  PR before it is written again, unless this tick is already publishing
+  WORK_LOG.md** (#5890, refined by #5929 to anchor on a PR
   that touched WORK_PLAN.md specifically, not any docs-maintenance PR
   regardless of content) — otherwise a rapidly bouncing
   `loom:building`/`loom:issue` transition on any issue (Builder-claim ->
@@ -2564,12 +2574,11 @@ green by the tick that opened it. The repo that installs the integrity check
   finds one** (#6133) — WORK_LOG is append-only/event-driven (unlike
   WORK_PLAN's periodic full-regenerate), so the gate combines two knobs
   instead of pure elapsed time: a delta writes IMMEDIATELY once it reaches
-  `LOOM_WORK_LOG_MIN_ENTRIES` (default 5 combined new-PR-plus-closed-issue
-  entries — the "no starvation" guarantee for a large accumulated delta),
-  and otherwise waits for `LOOM_WORK_LOG_DEBOUNCE_SECS` (default 1800 = 30
-  min — shorter than WORK_PLAN's 3600s default because an unrecorded
-  merge/close event is a worse staleness trade than WORK_PLAN's
-  stale-tolerant backlog snapshot) since WORK_LOG.md was last actually
+  `LOOM_WORK_LOG_MIN_ENTRIES` (default 1000 combined new-PR-plus-closed-issue
+  entries — a backstop for an extraordinary burst, not a routine trigger),
+  and otherwise waits for `LOOM_WORK_LOG_DEBOUNCE_SECS` (default 86400 = 24h,
+  the same as WORK_PLAN's, for about one docs PR per repo per day) since
+  WORK_LOG.md was last actually
   WRITTEN by a merged docs-maintenance PR, anchored via
   `last_work_log_write_epoch()` the same way `last_work_plan_write_epoch()`
   anchors WORK_PLAN's clock (filtered to merges whose changed files include

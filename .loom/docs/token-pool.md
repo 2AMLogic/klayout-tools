@@ -285,14 +285,17 @@ mark, so its row is `blocked`, not a frozen `exhausted` one (#14317).
 overwrite the file. When an account's previous row was `exhausted` and this
 round's row carries no probe evidence — `error` (timeout, connection, 5xx) or
 `blocked` (empty token, credential-shape mismatch, `401`), or an `available`
-with no 5h-utilization header (#14195), or a codex `unknown` — the last two only
+with no 5h-utilization header (#14195) and no measured 7d utilization under the
+load gate, or a codex `unknown` — the last two only
 while the held reset is still in the future and within the eight-day credibility
 horizon (`MAX_WEEKLY_RESET_HORIZON_SECS`) — the previous `exhausted` row is
 written back unchanged, so one failed or header-less probe cannot shorten an
 active weekly hold to the 6h fixed cooldown. Once that reset has passed (or is
 missing, unparseable or beyond the horizon) the fresh row overwrites. Measured
-evidence (`available` with a 5h utilization, `rate_limited`, a fresh
-`exhausted`) overwrites as before. Two consequences for an operator
+evidence (`available` with a 5h utilization or with a 7d utilization under the
+load gate, `rate_limited`, a fresh `exhausted`) overwrites. The 7d case is how
+an account comes back after a usage-limit reset is spent: the reset zeroes the
+weekly usage and leaves the weekly reset date unchanged. Two consequences for an operator
 reading `.ranking` directly:
 
 - **A row may be a previous round's record, and nothing on disk marks it as
@@ -306,11 +309,12 @@ reading `.ranking` directly:
   while a probe keeps failing the `exhausted` row (with its recorded reset)
   persists. For a codex `unknown` or a header-less `available`, a later probe
   that answers the same way does **not** release it — a header-less 2xx is a
-  real answer but carries no 5h-utilization evidence — so the release is the
+  real answer but carries no 5h-utilization evidence, and here no 7d reading
+  under the load gate either — so the release is the
   carried reset elapsing (or being missing, unparseable or beyond the eight-day
   horizon), not the next answered probe. A round that measures (`available`
-  with a 5h utilization, `rate_limited`, a fresh `exhausted`) overwrites at
-  any time.
+  with a 5h utilization or a 7d one under the load gate, `rate_limited`, a
+  fresh `exhausted`) overwrites at any time.
   Throughout, the selector's `exhausted` hard exclusion keeps applying to the
   carried row. Carrying never widens the selectable set, for all four carried
   statuses: `error` and `blocked` are excluded or ranked after every selectable
