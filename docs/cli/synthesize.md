@@ -2762,6 +2762,30 @@ which has no mapped figures, does not carry the field. `--rerun` against a
 report committed before this field lists `modules` as drift, as it does any
 field a report grows.
 
+### Child instance names after linking
+
+`synth -top <hdl_toplevel>` maps each module once and leaves the hierarchy in
+place; nothing is flattened. `<top>_synth.v` still declares every child module,
+and the top instantiates each one under the instance name the RTL gave it:
+
+```verilog
+module child(...);
+  sky130_fd_sc_hd__xor2_1 _01_ (...);
+  ...
+endmodule
+module top(...);
+  child u_child_0 (...);
+  child u_child_1 (...);
+endmodule
+```
+
+When OpenROAD links that netlist (`link_design`), each child cell takes its
+instance path as a prefix: `u_child_0/_01_`, `u_child_1/_01_`, and that is the
+name in the placed DEF. Cells of the top module keep bare names. `klt
+place-and-route`'s `instance_groups` globs match these names, so
+`"u_child_0/*"` names one child instance's cells; see
+[Placement regions](place-and-route.md#placement-regions) (issue #11289).
+
 ## `warnings`: engine diagnostics and missing library capabilities
 
 A bounded, deterministic summary of every `Warning: ` line in the captured

@@ -4221,8 +4221,8 @@ live re-measurement above.
 | `io.pin_constraints` | array\<object\> \| omitted | Additive field (issue #3885). Pins top-level ports to a die edge so a block can abut or tile with a neighbour. Each entry: `pins` (non-empty array of port names or globs; bus bits are `a[3]`, `a[*]` matches a bus), `edge` (`"north"` \| `"east"` \| `"south"` \| `"west"`), `range_um` (optional `[lo, hi]` offset along that edge, `0 <= lo < hi`), `ordered` (optional boolean, default `false`; keeps the matched pins in listed order via `-group -order`). Each entry emits one `set_io_pin_constraint` before `place_pins`. A pattern matching no top-level port of `netlist`, or a port matched by two entries, is a request error. A `range_um` with fewer pin slots than the entry has pins fails `place`; the error names the `pin_constraints[i]` entry (or quotes OpenROAD's `PPL-0110` line) with its pin and slot counts. See "Pin placement" for slot pitch and range semantics. Omitted or `[]`, the Tcl is byte-identical to before. |
 | `pins` (response) | array\<object\> \| null | Additive field (issue #3885). Final placement of every top-level pin, read from the DEF this run wrote: `name`, `edge` (nearest die edge), `x_um`, `y_um`, `layer`. Present for every run that reaches `place` (constrained or not); `null` at `target_stage: "floorplan"`. Lets a caller verify abutment from the envelope without parsing the DEF. |
 | `pin_abutment` (response) | array\<object\> \| null | Additive field (issue #4156). Facing-pin abutment check over `pins[]`; see "Pin placement". `[]` without opposite-edge `io.pin_constraints` entries; `null` at `target_stage: "floorplan"`. |
-| `instance_groups` | array\<object\> \| omitted | Additive field (issue #4344). Names sets of instances whose final proximity the response reports. Each entry: `name` (unique non-empty string), `instances` (non-empty array of instance names or globs; `[`/`]` are literal), `max_extent_um` (optional number `> 0`), `region_um` (optional `[x0, y0, x1, y1]`, finite, `x0 < x1`, `y0 < y1`), `order` (optional `{axis: "x"\|"y", pitch_um?: number > 0, fixed_origin_um?: [x, y]}`; requires exact instance names, no globs, listed in the expected order). Groups measure final placement by default. Supplying `fixed_origin_um` and `pitch_um` fixes the listed standard cells before global placement. See [Fixed instance groups](#fixed-instance-groups). Set `enforce_region: true` with `region_um` and exact instance names to apply an OpenROAD placement fence. Globs match the instance names in the written DEF, which are the post-synthesis (yosys/ABC-renamed, flattened) names visible in `verilog_path`. Omitted or `[]`, the request and response are unchanged apart from `instance_groups: []`. |
-| `instance_groups` (response) | array\<object\> \| null | Additive field (issue #4344). One entry per request group, read from the DEF `COMPONENTS` section: `name`, `matched` (instances matching any glob), `bbox` (`x_min_um`/`x_max_um`/`y_min_um`/`y_max_um` over the matched instances' placed **origins** (COMPONENTS carries no master size, so this is not a cell-extent box); `null` when nothing matched, never a fabricated box), `max_extent_um` (echo, or `null`), `within_extent` (`max(x-span, y-span) <= max_extent_um`; `null` without a bound or without a `bbox`). With `region_um`: echo plus `within_region` (every placed origin inside the closed rectangle; for measurement-only groups, `null` if no member is placed, any matched member is unplaced, or a listed instance pattern matches nothing; with `enforce_region: true`, every requested member must match and satisfy `within_region: true` or the run fails). With `order`: `order` block `{axis, members, ordered, pitch_um_measured, pitch_ok}` where `ordered` is strictly monotonic along the axis (either direction), `pitch_um_measured` the successive deltas and `pitch_ok` whether each `abs(delta)` matches `pitch_um` within 0.01 um; `ordered`/`pitch_ok` are `null` (and the deltas `[]`) when a member is unplaced. All additive. An infeasible fixed placement fails the place stage. Measurement-only checks never fail the run on a violated extent, region or order (assert on them from the envelope); `enforce_region: true` groups fail the run (`PlaceAndRouteError`, exit 1) when fence installation, placement, or final-DEF verification (`within_region: true` with every unique requested member matched) is not satisfied (issue #7034). `[]` when no groups were requested; `null` at `target_stage: "floorplan"`. |
+| `instance_groups` | array\<object\> \| omitted | Additive field (issue #4344). Names sets of instances whose final proximity the response reports. Each entry: `name` (unique non-empty string), `instances` (non-empty array of instance names or globs; `[`/`]` are literal), `max_extent_um` (optional number `> 0`), `region_um` (optional `[x0, y0, x1, y1]`, finite, `x0 < x1`, `y0 < y1`), `order` (optional `{axis: "x"\|"y", pitch_um?: number > 0, fixed_origin_um?: [x, y]}`; requires exact instance names, no globs, listed in the expected order). Groups measure final placement by default. Supplying `fixed_origin_um` and `pitch_um` fixes the listed standard cells before global placement. See [Fixed instance groups](#fixed-instance-groups). Set `enforce_region: true` with `region_um` to apply an OpenROAD placement region to the listed instances, named exactly or by glob; `region_type` (optional, `"fence"` or `"guide"`, default `"fence"`; requires `enforce_region: true`) selects a hard fence or an advisory guide -- see [Placement regions](#placement-regions). Globs match the instance names in the written DEF: the post-synthesis (yosys/ABC-renamed) names visible in `verilog_path`, or `<child instance>/<cell>` (`u_child_0/_01_`) for a netlist that keeps its module hierarchy. Omitted or `[]`, the request and response are unchanged apart from `instance_groups: []`. |
+| `instance_groups` (response) | array\<object\> \| null | Additive field (issue #4344). One entry per request group, read from the DEF `COMPONENTS` section: `name`, `matched` (instances matching any glob), `bbox` (`x_min_um`/`x_max_um`/`y_min_um`/`y_max_um` over the matched instances' placed **origins** (COMPONENTS carries no master size, so this is not a cell-extent box); `null` when nothing matched, never a fabricated box), `max_extent_um` (echo, or `null`), `within_extent` (`max(x-span, y-span) <= max_extent_um`; `null` without a bound or without a `bbox`). With `region_um`: echo plus `within_region` (every placed origin inside the closed rectangle; for measurement-only groups, `null` if no member is placed, any matched member is unplaced, or a listed instance pattern matches nothing; with `enforce_region: true`, every requested member must match and satisfy `within_region: true` or the run fails). With `order`: `order` block `{axis, members, ordered, pitch_um_measured, pitch_ok}` where `ordered` is strictly monotonic along the axis (either direction), `pitch_um_measured` the successive deltas and `pitch_ok` whether each `abs(delta)` matches `pitch_um` within 0.01 um; `ordered`/`pitch_ok` are `null` (and the deltas `[]`) when a member is unplaced. All additive. An infeasible fixed placement fails the place stage. Measurement-only checks never fail the run on a violated extent, region or order (assert on them from the envelope); `enforce_region: true` fence groups fail the run (`PlaceAndRouteError`, exit 1) when fence installation, placement, or final-DEF verification (`within_region: true` with every unique requested member matched, or for a glob every matched cell inside) is not satisfied (issue #7034, #11289). A `region_type: "guide"` group instead echoes `region_type` and adds `inside_fraction` -- the share of its matched, placed instances whose origin lies inside `region_um`, `null` when none is placed -- and never fails the run for an outside cell (issue #11289). `[]` when no groups were requested; `null` at `target_stage: "floorplan"`. |
 | `macros` | array\<object\> \| omitted | Hard-macro instances to fix at a caller-given location — see "Hard-macro placement" above. `[]`/omitted when the design has none. |
 | `power` | object \| omitted | Power delivery (tapcell/PDN/fillers) — see "Power delivery" below. Omitted (the default) preserves prior behavior exactly for this full PDN: no tapcells/fillers. `sky130_fd_sc_hd` runs still emit a small, separate row-rail obstruction regardless (issue #1442) — see "Row-rail fallback" below. |
 | `power.power_net` / `.ground_net` | string \| omitted | Power/ground net names. Default `"VDD"`/`"VSS"`. Must differ from each other. |
@@ -7371,31 +7371,83 @@ To assert that a delay chain stayed together, name it and bound its footprint:
 ]
 ```
 
-The response's `instance_groups[0]` then reports `matched`, the origin `bbox` and `within_extent`. A `matched` of `0` means the glob names no instance in the DEF; yosys renames and flattens instances, so glob against the post-synthesis names in `verilog_path`. Without `enforce_region: true`, this example reports proximity only and does not steer placement.
+The response's `instance_groups[0]` then reports `matched`, the origin `bbox` and `within_extent`. A `matched` of `0` means the glob names no instance in the DEF. Yosys renames instances, so glob against the post-synthesis names in `verilog_path`; a netlist that keeps its module hierarchy names each child cell `<child instance>/<cell>` once OpenROAD links it (`u_child_0/_01_`, see [`synthesize.md`](synthesize.md#child-instance-names-after-linking)), and `[`/`]` in a pattern are literal. Without `enforce_region: true`, this example reports proximity only and does not steer placement.
 
-To place two post-synthesis standard cells inside a rectangle, add
-`enforce_region` to their group. The coordinates are in micrometres.
+To measure cells against a rectangle without steering placement, give the group `region_um` alone. The coordinates are in micrometres.
+
+```json
+{"instance_groups": [{"name": "clock_side", "instances": ["_31_", "_32_"], "region_um": [2.7, 1.35, 3.618, 2.16]}]}
+```
+
+The response then echoes `region_um` and reports `within_region` (every placed origin inside the closed rectangle). A successful measurement-only run can report `within_region: false`.
+
+### Placement regions
+
+Add `enforce_region: true` to a group with `region_um` to steer placement.
 
 ```json
 {"instance_groups": [{"name": "clock_side", "instances": ["_31_", "_32_"], "region_um": [2.7, 1.35, 3.618, 2.16], "enforce_region": true}]}
 ```
 
 OpenROAD clamps the requested rectangle to the floorplan core (failing if no
-positive core area remains), applies the fence to the linked instances before
-placement, and chooses their legal sites. The fence reserves the clamped
-rectangle for its members; `region_um` and `within_region` are still echoed and
-evaluated against the requested coordinates without a separate clamping signal.
-An unresolved name, an incompatible placement constraint, an infeasible fence,
-or a final DEF that does not place every requested member inside `region_um`
-fails the run. The placed DEF supplies the group's `within_region` result.
+positive core area remains), applies the region to the linked instances before
+placement, and chooses their legal sites. `region_um` and `within_region` are
+echoed and evaluated against the requested coordinates, without a separate
+clamping signal. An unresolved name, an incompatible placement constraint or a
+region that cannot hold its cells fails the floorplan stage with a
+`PlaceAndRouteError` naming the group. A fence also fails the run when the
+final DEF does not place every member inside `region_um`.
 
-To measure the same cells against the same rectangle, omit the flag.
+**Fence or guide.** `region_type` selects what the region is (issue #11289):
+
+- `"fence"` (the default): an OpenDB `EXCLUSIVE` region, written to the DEF as
+  `+ TYPE FENCE`. The placers keep the members inside, and the run fails
+  (`final DEF does not satisfy placement fence ...`) when one ends up outside.
+- `"guide"`: an OpenDB `SUGGESTED` region, written as `+ TYPE GUIDE`. The
+  members are pulled toward the rectangle, but an outside cell is reported,
+  never fatal. The group's response echoes `region_type: "guide"` and adds
+  `inside_fraction`, the share of its matched, placed instances whose origin
+  lies inside `region_um` (`null` when none is placed), next to
+  `within_region`.
+
+Measured on OpenROAD `26Q3-1510-g6cb3f2b704`: global placement pulled a
+guide's members in like a fence's. On a two-child `sky130_fd_sc_hd` fixture
+(24 cells each) the guide run placed both groups at the sites the fence run
+chose (`inside_fraction: 1.0` each), where the same request without regions
+intermixed them across the core. That is an observation, not a contract:
+nothing promises a guide keeps every member inside under every netlist and
+legalization, which is why klt only reports. Use a fence when an outside cell
+must stop the run.
 
 ```json
-{"instance_groups": [{"name": "clock_side", "instances": ["_31_", "_32_"], "region_um": [2.7, 1.35, 3.618, 2.16]}]}
+{"instance_groups": [{"name": "clock_side", "instances": ["_31_", "_32_"], "region_um": [2.7, 1.35, 3.618, 2.16], "enforce_region": true, "region_type": "guide"}]}
 ```
 
-A successful measurement-only run can report `within_region: false`.
+**Globs.** An enforced group's `instances` may name cells exactly or by glob,
+so one module instance's cells are one entry:
+
+```json
+{"instance_groups": [
+  {"name": "left",  "instances": ["u_child_0/*"], "region_um": [5, 5, 45, 55],   "enforce_region": true},
+  {"name": "right", "instances": ["u_child_1/*"], "region_um": [75, 5, 115, 55], "enforce_region": true}
+]}
+```
+
+Globs expand against the linked instances before anything is placed, with the
+matching the response uses. A pattern that matches nothing, or a cell matched
+by two fence groups, fails the floorplan stage:
+`placement fence 'left' pattern 'u_child_9/*' matches no instance`, or
+`placement fence 'right': instance 'u_child_0/_01_' is already in fence
+'left'`. A guide's messages say `guide`. `order` still requires exact names.
+
+An instance belongs to one OpenDB group. Fences are installed before guides
+whatever the request order, so a cell a fence claims is left out of a guide
+that also names it, and a cell two guides name stays with the first. A
+guide's `matched`, `within_region` and `inside_fraction` still count every
+cell its patterns match.
+
+A request with neither a glob nor a guide emits the script it did before
+issue #11289.
 
 ### Fixed instance groups
 
