@@ -44,7 +44,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import sys
 from collections.abc import Callable, Sequence
 from datetime import datetime, timezone
 from typing import Any
@@ -56,6 +55,7 @@ from . import (
     sim_batch_reuse,
     sim_closure_paths,
 )
+from ._broken_pipe import print_diagnostic
 from .sim_batch_knobs import _resolve_capacity
 from .sim_checkpoint import _checkpoint_path
 from .sim_errors import SimError
@@ -222,10 +222,9 @@ def _write(path: str, document: dict[str, Any]) -> bool:
             os.fsync(handle.fileno())
         os.replace(tmp_path, path)
     except OSError as exc:
-        print(
+        print_diagnostic(
             f"klt sim: warning: could not write completion record {path} "
-            f"({exc}); keeping the shard map for --resume",
-            file=sys.stderr,
+            f"({exc}); keeping the shard map for --resume"
         )
         try:
             os.unlink(tmp_path)
@@ -233,6 +232,28 @@ def _write(path: str, document: dict[str, Any]) -> bool:
             pass
         return False
     return True
+
+
+def _attach_keeps_map(artifacts_dir: str, attach_job_id: str | None) -> bool:
+    """A sharded ``--attach``, which keeps its map (#3300): one that names
+    the map, or a bare job id the map in ``artifacts_dir`` lists -- one
+    shard of a submit whose siblings are still collected through it, so the
+    run ends with neither the map removed nor a completion record standing
+    for the whole submit (issue #10913)."""
+    if attach_job_id is None:
+        return False
+    if attach_job_id.endswith(".json"):
+        return True
+    try:
+        path = os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
+        with open(path, encoding="utf-8") as handle:
+            shards = json.load(handle)["shards"]
+        return any(
+            isinstance(shard, dict) and shard.get("job_id") == attach_job_id
+            for shard in shards
+        )
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
 
 
 def finish(
@@ -253,7 +274,7 @@ def finish(
     """A finished ``batch`` run's last state change, replacing the plain map
     removal. A run on another backend, one with a unit ``outstanding``
     (skipped or lost, so a later ``--resume`` still has work) or a sharded
-    ``--attach`` (which keeps its map, #3300) is left alone. A sharded run
+    ``--attach`` (:func:`_attach_keeps_map`) is left alone. A sharded run
     (its map is present) or one re-reported from a record first writes the
     record, then removes the map: a client killed between the two leaves
     both, and ``--resume`` reads the record first. If the record cannot be
@@ -270,7 +291,7 @@ def finish(
     if (
         backend != "batch"
         or outstanding
-        or (attach_job_id is not None and attach_job_id.endswith(".json"))
+        or _attach_keeps_map(artifacts_dir, attach_job_id)
     ):
         return
     map_path = os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
@@ -368,10 +389,9 @@ def reuse_or_harvest(
                 # The record covers every corner, so it also replaces whatever
                 # a leftover checkpoint.json said about them (issue #10653).
                 checkpoint.worker_models_lib = libraries
-                print(
+                print_diagnostic(
                     f"klt sim: --resume reused all {len(corners)} unit(s) of a "
-                    f"completed run from {path}; nothing submitted",
-                    file=sys.stderr,
+                    f"completed run from {path}; nothing submitted"
                 )
                 return engine_version, remote, history
         elif not resume:

@@ -42,6 +42,14 @@ POWER_PORT_EDGES: tuple[str, ...] = ("left", "bottom", "right", "top")
 _VALID_PIN_DIRECTIONS = frozenset({"INPUT", "OUTPUT", "INOUT", "FEEDTHRU"})
 _VALID_PIN_USES = frozenset({"SIGNAL", "ANALOG", "POWER", "GROUND", "CLOCK"})
 
+#: Largest absolute coordinate, in database units, that ``klt socket-check``
+#: accepts from a descriptor (issue #10959). KLayout's coordinates are signed
+#: 32-bit integers; a pin's position is probed one database unit either side,
+#: and a region boolean on a box touching either end of the range is unsafe
+#: (``layout_diff_flat._BOOLEAN_COORD_MAX``), so ``2**31 - 2`` is the last
+#: value that cannot raise inside ``klayout.db``.
+DBU_COORDINATE_LIMIT = 2**31 - 2
+
 
 class SocketCheckError(Exception):
     """Raised when a layout cannot be checked against a socket descriptor:
@@ -134,6 +142,41 @@ def validate_socket_descriptor(data: Any) -> dict[str, Any]:
         "budgets": budgets,
         "power_ports": power_ports,
     }
+
+
+def validate_socket_descriptor_range(descriptor: dict[str, Any], dbu_um: float) -> None:
+    """Refuse a validated descriptor's micrometre value the layout's database
+    unit ``dbu_um`` cannot hold, naming the field (issue #10959).
+
+    :func:`validate_socket_descriptor` knows no database unit and accepts any
+    finite number. The checks round ``outline.x0/y0/x1/y1``, ``pins[].x``/
+    ``y`` and ``pins[].tolerance_um`` to database-unit integers, and past
+    KLayout's coordinate range that raises inside ``klayout.db`` (a supply
+    pin's probe box, a ``power_ports`` corridor to an outline corner) or in
+    :func:`round` once ``value / dbu_um`` is itself infinite. So
+    ``run_socket_check`` calls this once the layout is loaded, before any
+    check converts: every value must satisfy ``abs(value / dbu_um) <=
+    DBU_COORDINATE_LIMIT + 0.5``, the bound :func:`round` keeps within
+    ``+-DBU_COORDINATE_LIMIT``, whatever the pin's ``use``.
+
+    Raises :class:`SocketCheckError` for the first value past it.
+    """
+    limit_um = DBU_COORDINATE_LIMIT * dbu_um
+    fields = [
+        (f"outline.{key}", descriptor["outline"][key])
+        for key in ("x0", "y0", "x1", "y1")
+    ]
+    for index, pin in enumerate(descriptor["pins"]):
+        fields.extend(
+            (f"pins[{index}].{key}", pin[key]) for key in ("x", "y", "tolerance_um")
+        )
+    for field, value in fields:
+        if abs(value / dbu_um) > DBU_COORDINATE_LIMIT + 0.5:
+            raise SocketCheckError(
+                f"socket descriptor '{field}' must lie within "
+                f"{-limit_um:.12g}..{limit_um:.12g} um for this layout's "
+                f"{dbu_um:g} um database unit (got {value!r})"
+            )
 
 
 def _validate_outline(outline: Any) -> dict[str, float]:

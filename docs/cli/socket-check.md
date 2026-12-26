@@ -20,7 +20,14 @@ klt socket-check <file> --socket <descriptor.json> [--top <cell>]
   reader accepts but strict JSON does not) is refused the same way, naming
   the field (issue #8657). So is a `[layer, datatype]` pair whose layer
   number or datatype lies outside `0..2147483647` (issue #10966; see
-  [Descriptor schema](#descriptor-schema)).
+  [Descriptor schema](#descriptor-schema)). So is a coordinate too large for
+  the layout (issue #10959): KLayout's coordinates are signed 32-bit integers, so once
+  divided by the layout's `dbu_um` every `outline` corner and each pin's `x`,
+  `y` and `tolerance_um` must lie within ±2147483646 database units
+  (±2147483.646 um at a 0.001 um database unit) -- the range that still
+  leaves room for the probe one database unit either side of a pin's
+  position. The error names the field and the range for that layout, and a
+  signal pin is refused exactly like a supply pin.
 - `--top` -- top cell to check when the stream has more than one; omit to
   check every top cell (today's default, unchanged). Every check is scoped
   to that cell's own hierarchy -- itself plus every cell it calls, directly
@@ -434,7 +441,7 @@ units), `klt socket-check` reports positions/bounding boxes in
 | Code | Meaning                                                     |
 | ---- | ------------------------------------------------------------ |
 | `0`  | Ran successfully -- every check passed or was skipped, none failed. |
-| `1`  | Failed to run -- bad layout file, `--top` names a cell absent from the stream, or a missing/unreadable/malformed `--socket` descriptor. |
+| `1`  | Failed to run -- bad layout file, `--top` names a cell absent from the stream, or a missing/unreadable/malformed `--socket` descriptor (a non-finite number or a coordinate beyond the layout's coordinate range included). |
 | `2`  | Usage error (missing argument, bad `--format` value) -- from argparse. |
 | `3`  | Ran successfully, at least one check failed.                 |
 
@@ -453,4 +460,10 @@ is written to stdout. No Python traceback is printed.
 
   ```json
   { "schema_version": 1, "error": { "command": "socket-check", "message": "file not found: socket.json" } }
+  ```
+
+  A coordinate beyond the range reads, for example:
+
+  ```json
+  { "schema_version": 1, "error": { "command": "socket-check", "message": "socket descriptor 'pins[0].x' must lie within -2147483.646..2147483.646 um for this layout's 0.001 um database unit (got 1e+300)" } }
   ```
