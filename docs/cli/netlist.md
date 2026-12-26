@@ -79,14 +79,16 @@ A run that generates `driver.spice`, `a.spice`, and `b.spice` reports
 describe xschem's original bytes. No provenance header or port rewrite is
 applied. Other files already in the destination stay in place.
 
-Directory export checks every delivered deck for unresolved symbols and
-unevaluated `expr(...)` before replacing any destination file. A child error
-identifies its filename and line. With `--allow-unevaluated-expr`, the
-warning for a child includes its basename in `file` and its bytes are
-preserved. Unresolved symbols still prevent publication. xschem's stderr
-report of a missing symbol is read after those deck checks, so a deck with an
-`IS MISSING` marker is reported by name. A run with no marker in any deck
-fails on the stderr report and replaces nothing.
+Directory export checks every delivered deck for unresolved symbols,
+unevaluated `expr(...)`, and the [temporary netlist directory's
+path](#a-deck-that-names-netlist_dir-is-a-failure-not-a-netlist) before
+replacing any destination file. A child error identifies its filename and
+line. With `--allow-unevaluated-expr`, the warning for a child includes its
+basename in `file` and its bytes are preserved. Unresolved symbols still
+prevent publication. xschem's stderr report of a missing symbol is read
+after those deck checks, so a deck with an `IS MISSING` marker is reported
+by name. A run with no marker in any deck fails on the stderr report and
+replaces nothing.
 
 With `--output FILE`, local generation still post-processes the top-level
 netlist. If xschem also writes split siblings, the `split_netlists_omitted`
@@ -147,7 +149,76 @@ written where a consumer could read it. A hung or half-written run therefore
 cannot leave a plausible-looking artifact behind at `--output`, which is
 precisely how the gf180-bandgap netlist went silently stale (missing an entire
 subcircuit) while a wedged xschem was still "running". The temp directory is
-removed before the command returns.
+removed before the command returns. A symbol that names that directory
+through `$netlist_dir` is therefore refused rather than exported with a path
+that does not exist, as the next section describes.
+
+## A deck that names `$netlist_dir` is a failure, not a netlist
+
+A symbol's `spice_sym_def` may include a file through `$netlist_dir`, the
+directory xschem writes into (`tcleval(.include $netlist_dir/amp.txt)`).
+xschem's own `test_ne555.sch` does this through `ne555.sym`. Here that is
+[the private temp directory](#-o-always-points-at-a-private-temp-directory),
+removed before the command returns, so the deck would name a directory that
+no longer exists, on a path that is new on every run. Measured on xschem
+3.4.7 before this check: `-o` reported `generated` with no `warnings` while
+the deck held `.include <temp dir>/amp.txt`, `--check` straight after
+reported `drifted` (only the directory name differed), and `--output-dir`
+delivered the same path.
+
+The path cannot be rewritten in the finished deck, because the deck may
+already be wrong. While netlisting, xschem opens that include to take the
+symbol's pin order from its `.subckt` line, and the temp directory is empty,
+so the order comes from the symbol. Measured on xschem 3.4.7 with a symbol
+`amp2` whose pins are `A` then `B`, on nets `NA` and `NB`, and an include
+that declares `.subckt amp2 B A`:
+
+| Where xschem looks for the include | Instance line |
+| --- | --- |
+| `klt netlist`: the empty temp directory | `x1 NA NB amp2`, the symbol's order. |
+| Plain `xschem -o DIR`, file absent from `DIR` | `x1 NA NB amp2`, the same. |
+| Plain `xschem -o DIR`, file present in `DIR` | `x1 NB NA amp2`, following the file. |
+
+The export is therefore refused: exit `1` with
+`error.code: "netlist_dir_leak"`, and nothing is written, in every mode.
+
+- Every delivered deck is read for the directory's path, as `-o` gave it to
+  xschem and in its resolved form, with or without a file name after it (`cd
+  $netlist_dir` leaks the same path as an include does). With `--output-dir`
+  that is the top deck and each split sibling, and the error names the file
+  and line.
+- xschem's stdout is read for its report that it could not open such an
+  include (`has_included_subcircuit: error opening file <temp dir>/...`).
+  With `-o`, a [split sibling](#export-a-split-hierarchy) the delivery omits
+  can be the only deck that holds the path; this report is what still fails
+  the run.
+- `--check` fails with this cause instead of reporting `drifted`.
+
+There is no flag to accept it. Refer to the file by a path that depends
+neither on the netlist directory nor on where `klt` was started:
+
+- an absolute path; or
+- `tcleval(.include [abs_sym_path amp.txt])`, with the file's directory on
+  `XSCHEM_LIBRARY_PATH` (for example `append XSCHEM_LIBRARY_PATH :<dir>` in
+  the `--rcfile`).
+
+Do not use `[pwd]`: it is the directory `klt` was started in, not the
+schematic's. `abs_sym_path` falls back to that same directory when the file is
+not on `XSCHEM_LIBRARY_PATH`. Measured on xschem 3.4.7 with the symbol above
+and the file beside the schematic, from the schematic's directory and from
+another one:
+
+| Form | Started in the schematic's directory | Started elsewhere |
+| --- | --- | --- |
+| `[pwd]/amp2.txt` | `x1 NB NA amp2` | `x1 NA NB amp2`, file missing. |
+| `[abs_sym_path amp2.txt]`, directory on the path | `x1 NB NA amp2` | `x1 NB NA amp2` |
+| `[abs_sym_path amp2.txt]`, directory not on the path | `x1 NB NA amp2` | `x1 NA NB amp2`, file missing. |
+
+A wrong row raises no error: the status is `generated`, `warnings` is empty,
+and `--check` from the same directory reports `match`. The deck holds the
+file's absolute path, so a checkout at another location writes a different
+include line. Under `--backend batch` the runner's `klt` applies the same
+check, and `netlist_dir_leak` is the `error.code` the client reports.
 
 ## Timeout and SIGKILL escalation
 
@@ -861,6 +932,7 @@ envelope's `error.code` classifies it:
 | `batch_job_failed` | The job failed, or left no usable report or netlist. When the runner's own `klt netlist` reported an error, its message is quoted (and its `error.code` used, when it has one). |
 | `unevaluated_expr` | The netlist still contains a literal `expr(...)` (see above). Also returned by the local backend. |
 | `unresolved_symbol` | xschem reported a missing symbol on stderr, or the netlist contains an `IS MISSING` marker. The stderr report counts even when only a `spice_ignore` instance uses the symbol (see above). Also returned by the local backend, whose error additionally lists the symbol search path ([above](#the-search-path-in-the-error)). |
+| `netlist_dir_leak` | A deck names the temporary netlist directory, or xschem reported an include it could not open there (see above). Raised by the runner's `klt`; also returned by the local backend. |
 | `batch_input_too_large` | The input tree is above the size cap (below). Raised before any upload. |
 
 **What is uploaded.** The job instance holds no forge credential and cannot

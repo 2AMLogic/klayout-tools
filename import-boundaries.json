@@ -928,6 +928,7 @@
         "klayout_tools.netlist_class_registry",
         "klayout_tools.netlist_digest",
         "klayout_tools.netlist_diagnostics",
+        "klayout_tools.netlist_dir_leak",
         "klayout_tools.netlist_dropped_instances",
         "klayout_tools.netlist_dropped_wires",
         "klayout_tools.netlist_export",
