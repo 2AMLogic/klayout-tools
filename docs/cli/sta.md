@@ -2963,8 +2963,20 @@ and generated clocks do not count (issue #10687):
   secondary clock ports each have an `input_delays` entry that agrees with
   the line.
 
-`set_output_delay` is not affected: an output delay applies to every output
-port, clock ports included.
+`set_output_delay` is not affected by the clock-port rule: an output delay
+applies to every output port, clock ports included.
+
+An entry with one bound leaves the other bound of its port unconstrained in
+the session, while an all-ports line delays it. That bound is drift as well
+(issue #10863): for each `[all_inputs]` line that sets the omitted bound the
+port gets one mismatch, in the same record shape -- `subject` is the port,
+`sdc_value` the line's value, `request_value` is `null`, `bound` the
+omitted bound and `line` the `[all_inputs]` line. An entry on a secondary
+clock port is reported the same way. `output_delays` entries behave the same
+against `[all_outputs]`. When the SDC names the port for that bound, only
+that line is reported; a line that sets only the bound the entry gives adds
+no record. To constrain both bounds of a port, give the entry both bounds.
+
 For `set_multicycle_path`, the reader compares each positive integer
 multiplier exactly. Specify one of `-setup` or `-hold`, both `-from` and
 `-to`, and optionally `-through`. Each selector can be a bare name,
