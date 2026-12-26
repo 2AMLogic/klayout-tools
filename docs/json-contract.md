@@ -734,7 +734,9 @@ commands: `klt sta` has carried it since issue #2739, and `klt
 place-and-route` reports it at top level, on every `stages[]` entry and in
 `spef_sta` since issue #10681. The slack fields kept their type there, but
 their values moved for any run that builds a clock tree, because the sessions
-after `cts` now time propagated clocks.
+after `cts` now time propagated clocks, and (issue #10707) for any run that
+declares a generated clock, whose source flop's CLK->Q delay an ideal clock
+leaves out whether or not a tree was built.
 
 `klt gen res_array` additionally reports `drc_hints.length_snap` (issue #4666;
 additive, absent unless a poly-body `length_um` was changed): `{requested_um,

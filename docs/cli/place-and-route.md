@@ -2219,8 +2219,8 @@ The three slacks come back on the `cts` entry of `stages[]`:
   the path. The pre-tree measurement restores ideal clocks before CTS runs.
   The post-tree measurement keeps clocks propagated through setup and hold
   repair so both see the divider's CLK->Q delay. The stage then measures
-  `setup_slack_after_repair_ns`. If CTS built no tree, it restores ideal
-  clocks before reporting the stage's timing (see "Clock mode" below).
+  `setup_slack_after_repair_ns`, and leaves the clocks propagated whether or
+  not CTS built a tree (see "Clock mode" below).
 - `cts_changed_slack` is `true` when the pair differs by at least 0.01 ns
   (the tree the issue describes moved the path by hundreds of ps; the root
   net's own load change moves it by a few ps), `false` below that, `null`
@@ -2273,9 +2273,15 @@ mode. The top-level field restates the last stage's.
 The `cts` mode is read from OpenSTA (`get_property <clock> is_propagated`), not
 inferred. `clock_tree_synthesis` marks every clock propagated once it builds a
 tree. When it builds none — no clock, no clocked register, or only nets it
-skips, such as a net with a single register — the run reports `"ideal"` for
-every stage and later sessions use ideal clocks. A constrained `cts`
-stage that does not report the measurement is an error.
+skips, such as a net with a single register — a design of root clocks only
+reports `"ideal"` for every stage and later sessions use ideal clocks: with no
+tree the two modes agree. A declared generated clock does not (issue #10707).
+It reaches its registers late by its source flop's CLK->Q delay whether or not
+a tree was built, and an ideal clock leaves that delay out, so with a
+generated clock declared and a clocked register to time, the `cts` script
+switches to propagated clocks before its own setup and hold repair and every
+later session follows. A constrained `cts` stage that does not report the
+measurement is an error.
 
 Each session is a separate OpenROAD process and `read_db` restores no clock
 state, so the later scripts declare the clocks again and then add
@@ -2305,6 +2311,29 @@ router ranks nets by slack; it was not tested. In the SDF, 858 of 3,821 lines
 changed. `route` and the sweep differ at the same corner because the two
 sessions estimate different loads on the clock's root net, which only counts
 once the clock is propagated.
+
+**The numbers also move for a design with a generated clock whose tree `cts`
+did not build** (issue #10707). Before, such a run reported `"ideal"`
+throughout and timed the routed design without the divider's CLK->Q delay. A
+two-flop sky130 divider whose generated clock drives one register (2 ns clock,
+0.2 ns I/O delays, `tt_025C_1v80`, OpenROAD `26Q3-1510-g6cb3f2b704`), hold
+slack in ns; each `klt sta` row ran with `propagated_clock: true` on that
+run's own DEF and SPEF:
+
+| Source | Before | Now |
+|---|---:|---:|
+| `route` stage (`nominal_hold_slack_ns`) | +0.22778, 0 violations | +0.2277, 0 violations |
+| `klt sta`, worst hold | -0.06215, 1 violation | +0.22772, 0 violations |
+| `spef_sta.worst_slack_ns` (setup) | 1.52816 | 1.22843 |
+| `klt sta`, worst setup | 1.22843 | 1.22843 |
+
+Hold repair now sees the divider's delay and inserts a hold cell, which
+moves `klt sta` on the routed DEF too; `spef_sta` matches `klt sta`. At the
+`ss_100C_1v60` sweep corner the reported hold slack was +0.2669 against
+`klt sta`'s -0.33499 before, and +0.2668 in both now. With the divider's
+own feedback path on a 0.5 ns clock, hold repair will not worsen a setup
+path that is already violated, so the run reports the setup and the hold
+violation (`nominal_hold_slack_ns` -0.08865) it used to miss.
 
 **A reset port shows the mode in hold.** The removal check on a register's
 asynchronous reset compares the reset's release with the clock edge as it
