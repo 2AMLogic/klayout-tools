@@ -263,9 +263,9 @@ def _apply_request(args: argparse.Namespace) -> argparse.Namespace:
 
     Relative paths inside the document (``file``, ``deck_file``, ``pdk_root``,
     ``expect_rule_categories_file``, ``waivers_file``) resolve against the
-    document's own directory for the file form, or the current working directory for the
-    stdin/inline forms -- ``klt lvs``'s convention, implemented by the same
-    shared helper.
+    document's own directory (the cwd for stdin/inline) -- ``klt lvs``'s
+    convention, via the same shared helper -- except a ``deck_file`` spelled as
+    a ``$PDK_ROOT/`` token: :func:`.native_deck.request_deck_file` keeps that.
     """
     request, base_dir = load_request_arg(args.file)
     reqdoc.check_schema(
@@ -301,7 +301,7 @@ def _apply_request(args: argparse.Namespace) -> argparse.Namespace:
             # `args.engine` (still its parser default; `reject_argv_flags`
             # raised otherwise) keeps the two forms' defaults from drifting.
             "engine": engine if engine is not None else args.engine,
-            "deck_file": _path("deck_file"),
+            "deck_file": native_deck.request_deck_file(request, _path),
             "deck_var": reqdoc.get_str_map_as_pairs(
                 request, "deck_vars", verb="drc", flag="--deck-var", error_cls=DrcError
             ),

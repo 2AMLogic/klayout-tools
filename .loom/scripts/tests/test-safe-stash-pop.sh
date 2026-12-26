@@ -511,6 +511,73 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+echo "Test 22: failed stash lookups that print the SHA do not authorise the rollback (#17626)"
+# Rollback precondition #1 has two lookups. When the direct ref lookup fails,
+# the stack listing is the fallback. Both print the expected SHA and exit 42.
+# Those SHAs cannot justify resetting a tree that may be the only copy.
+# The control run uses the same shim with a listing that succeeds, so the
+# refusal is attributable to the listing's exit status alone.
+REAL_GIT="$(command -v git)"
+mkdir -p "$WORKDIR/shim"
+cat > "$WORKDIR/shim/git" <<SHIM
+#!/usr/bin/env bash
+# After the pop: fail the direct stash-ref lookup, and end the stack listing
+# with \$LIST_RC after it has printed what real git prints.
+all=("\$@")
+[[ "\${1:-}" == "-C" ]] && shift 2
+if [[ "\${1:-}" == "stash" && "\${2:-}" == "pop" ]]; then
+    "$REAL_GIT" "\${all[@]}"; rc=\$?
+    : > "$WORKDIR/shim/popped"
+    exit "\$rc"
+fi
+if [[ -f "$WORKDIR/shim/popped" ]]; then
+    if [[ "\${1:-}" == "rev-parse" && "\$*" == *'stash@{0}^{commit}'* ]]; then
+        "$REAL_GIT" "\${all[@]}" | tee "$WORKDIR/shim/resolved"
+        exit 42
+    fi
+    if [[ "\${1:-}" == "stash" && "\${2:-}" == "list" ]]; then
+        "$REAL_GIT" "\${all[@]}" | tee "$WORKDIR/shim/listed"
+        exit "\${LIST_RC:-0}"
+    fi
+fi
+exec "$REAL_GIT" "\${all[@]}"
+SHIM
+chmod +x "$WORKDIR/shim/git"
+
+run_shimmed() { # list-rc ; sets RC / OUT / ERR like run_script
+    rm -f "$WORKDIR/shim/popped" "$WORKDIR/shim/resolved" "$WORKDIR/shim/listed"
+    OUT="$(LIST_RC="$1" PATH="$WORKDIR/shim:$PATH" "$SCRIPT" --repo "$REPO" 2>"$WORKDIR/stderr")"
+    RC=$?
+    ERR="$(cat "$WORKDIR/stderr" 2>/dev/null)"
+}
+
+mk_repo
+stage_conflict "f.txt" 'STASHED\nline2\nline3\n' 'UPSTREAM\nline2\nline3\n'
+EXPECTED_SHA="$(git -C "$REPO" rev-parse 'stash@{0}')"
+run_shimmed 42
+assert_eq "the failed direct lookup did print the expected SHA" "$EXPECTED_SHA" \
+    "$(cat "$WORKDIR/shim/resolved" 2>/dev/null)"
+assert_eq "the failed listing did print the expected SHA" "$EXPECTED_SHA" \
+    "$(cat "$WORKDIR/shim/listed" 2>/dev/null)"
+assert_eq "a listing that fails after printing the SHA exits 4 (not restored)" "4" "$RC"
+assert_contains "the refusal names the unproven stash entry" "$ERR" "Could not verify that stash entry $EXPECTED_SHA"
+if has_markers "$REPO/f.txt"; then
+    pass "the conflicted tree was NOT reset"
+else
+    fail "the conflicted tree was reset on the word of a failed listing"
+fi
+
+mk_repo
+stage_conflict "f.txt" 'STASHED\nline2\nline3\n' 'UPSTREAM\nline2\nline3\n'
+run_shimmed 0
+assert_eq "control: the same listing, succeeding, authorises the rollback (exit 3)" "3" "$RC"
+if has_markers "$REPO/f.txt"; then
+    fail "control: the rollback left conflict markers behind"
+else
+    pass "control: the rollback restored the pre-pop tree"
+fi
+
+# ---------------------------------------------------------------------------
 echo ""
 echo "========================================"
 if [[ $TESTS_FAILED -eq 0 ]]; then

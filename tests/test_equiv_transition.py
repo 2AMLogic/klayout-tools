@@ -35,6 +35,11 @@ from klayout_tools.equiv_transition import (
     run_transition_check,
 )
 
+#: The fake Yosys claims each run's elapsed time; with the clock the check
+#: measures its post-processing on frozen (#10996), that is all an exact
+#: ``elapsed_s`` shows.
+pytestmark = pytest.mark.usefixtures("frozen_transition_clock")
+
 HAVE_YOSYS = shutil.which("yosys") is not None
 
 # Stage 1 cannot decide this pair: `n1` is a same-named wire carrying opposite
