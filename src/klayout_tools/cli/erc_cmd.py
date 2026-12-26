@@ -268,6 +268,30 @@ def _print_declared_nets(report: dict) -> None:
             )
 
 
+def _print_same_net_groups(report: dict) -> None:
+    """Each ``nets[].same_net_as`` group's island count (issue #11204) -- the
+    JSON payload's ``same_net_groups``, rendered whether or not the group
+    produced a finding.
+
+    The per-name ``matched_islands`` lines above cannot show a group split
+    in two, so a group that is not one island carrying every member also
+    lists the members on each island. ``.get`` because this renderer is also
+    pointed at stored payloads produced before the field existed; skipped
+    entirely when the spec declares no ``same_net_as``, so text output is
+    byte-identical for every spec that does not use the key.
+    """
+    groups = report.get("same_net_groups") or []
+    if not groups:
+        return
+    print(f"same_net_groups: {len(groups)}")
+    for group in groups:
+        members = ",".join(map(escaped, group["members"]))
+        print(f"  {members}: island_count={group['island_count']}")
+        if group["islands"] != [group["members"]]:
+            for i, island in enumerate(group["islands"]):
+                print(f"    island {i + 1}: {','.join(map(escaped, island))}")
+
+
 def _print_skipped_coverage(report: dict) -> None:
     """Name each skipped ``erc_coverage`` entry and its reason (issue #3745).
 
@@ -432,6 +456,7 @@ def _print_text(report: dict) -> None:
         if undeclared:
             print(f"  undeclared classes: {', '.join(map(escaped, undeclared))}")
     _print_declared_nets(report)
+    _print_same_net_groups(report)
     _print_skipped_coverage(report)
     print(f"erc_findings: {report['erc_finding_count']}")
     for finding in report["erc_findings"]:

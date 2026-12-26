@@ -36,8 +36,9 @@ MEMBERSHIP_GATE_LAYER_AREA = "positive_gate_layer_area"
 MEMBERSHIP_GATE_ACTIVE_OVERLAP = "positive_gate_active_overlap_area"
 
 #: Top-level fields added to the report after it was first committed as
-#: evidence, in the order they arrived (``top``: issue #7022).
-_LATER_TOP_LEVEL_FIELDS = ("top", FIELD)
+#: evidence, in the order they arrived (``top``: issue #7022;
+#: ``same_net_groups``: issue #11204).
+_LATER_TOP_LEVEL_FIELDS = ("top", FIELD, "same_net_groups")
 
 
 def _layer_text(layer: tuple[int, int]) -> str:

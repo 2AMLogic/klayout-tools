@@ -40,6 +40,7 @@
       "unlabelled_allowed_islands": null
     }
   ],
+  "same_net_groups": [],
   "erc_findings": [],
   "erc_finding_count": 0,
   "erc_status": "clean",

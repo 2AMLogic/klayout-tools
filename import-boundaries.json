@@ -341,6 +341,7 @@
         "klayout_tools.erc_progress",
         "klayout_tools.erc_provenance",
         "klayout_tools.erc_rerun",
+        "klayout_tools.erc_same_net_groups",
         "klayout_tools.erc_spec",
         "klayout_tools.erc_spec_boxes",
         "klayout_tools.erc_substrate",
