@@ -100,6 +100,11 @@ def _write_report_out(
     created too, so a completed run's failure envelope is saved where the
     caller asked instead of being lost behind a write error. Any other
     explicit destination keeps its parent's creation to the caller.
+
+    Issue #10770: the error of a failed write names ``report_out``, a path
+    the caller passed, and so does the writer's own message. Both are
+    carried, so the ``--format text`` line shows a control character in
+    either as an escape.
     """
     target = _report_target(report, args, implicit_outdir=implicit_outdir)
     if target is None:
@@ -107,10 +112,12 @@ def _write_report_out(
     try:
         _write_report(report, target)
     except OSError as exc:
+        report_out = target[0]
         return emit_error(
             "sim",
-            f"could not write report to '{target[0]}': {exc}",
+            f"could not write report to '{report_out}': {exc}",
             args.format,
+            carried=(report_out, str(exc)),
         )
     return None
 

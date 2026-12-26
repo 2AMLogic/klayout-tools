@@ -45,6 +45,7 @@ from ..sim import SimError, run_sim
 from ..sim_batch_plan import print_dry_run_plan_line
 from ..sim_batch_refusal import RETRYABLE_LAUNCH_CODES, refusal_fields
 from ..sim_batch_worker_engine_build import portable_batch_report
+from ..sim_errors import keeping_request_strings
 from ..sim_set import DEFAULT_MAX_IN_FLIGHT, print_set_text, run_sim_set
 from ._stdout_encoding import escaped
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success
@@ -160,6 +161,7 @@ def run(args: argparse.Namespace) -> int:
     return _run_sweep(args)
 
 
+@keeping_request_strings()
 def _run_sweep(args: argparse.Namespace) -> int:
     try:
         report = run_sim(
@@ -197,7 +199,9 @@ def _run_sweep(args: argparse.Namespace) -> int:
         # nothing, as before.
         if exc.code in RETRYABLE_LAUNCH_CODES:
             _save_refused_launch_report(sim_error_envelope(exc, details=details), args)
-        return emit_sim_error(exc, args.format, details=details)
+        return emit_sim_error(
+            exc, args.format, details=details, requests=(args.request,)
+        )
 
     report = portable_batch_report(
         report, enabled=getattr(args, "portable_paths", False), backend=args.backend
@@ -271,6 +275,7 @@ def _print_submitted_text(report: dict) -> None:
     print(f"poll with: klt sim <request> --job-status {report['job_id']}")
 
 
+@keeping_request_strings()
 def _run_batch_set(args: argparse.Namespace) -> int:
     """Submit a request set. Validation and usage failures return 1 and 2;
     a completed or partial set returns its worst member exit code."""
@@ -329,7 +334,7 @@ def _run_batch_set(args: argparse.Namespace) -> int:
             collect_partial=bool(getattr(args, "collect_partial", False)),
         )
     except SimError as exc:
-        return emit_sim_error(exc, args.format)
+        return emit_sim_error(exc, args.format, requests=args.batch_set)
 
     if (write_failure := _write_report_out(report, args)) is not None:
         return write_failure
