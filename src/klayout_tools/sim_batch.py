@@ -98,7 +98,7 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
-from functools import cache, partial
+from functools import cache
 from typing import TYPE_CHECKING, Any, NoReturn
 
 from . import (
@@ -3620,102 +3620,6 @@ def _run_batch_fleet(
             _signal_handlers_restore(prev_handlers)
         fleet.watch.summary()
         sim_batch_shards.warn_unlaunched(manifest, hosts)
-
-
-def _submit_batch_shards(
-    *,
-    config: BatchConfig,
-    request: dict[str, Any],
-    shards: list[list[CornerPoint]],
-    unit_starts: list[int],
-    netlist_path: str,
-    timeout_s: float,
-    keep_artifacts: bool,
-    want_waveforms: bool,
-    manifest: _ShardManifest,
-    staged: sim_staging.StagedNetlist,
-    request_dir: str | None = None,
-    runner: remote_transport.CommandRunner | None = None,
-) -> tuple[list[dict[str, Any]], str]:
-    """Submit and launch every shard of a split request without waiting
-    (issue #4620): the submit half of :func:`_run_batch_fleet`. Each shard is
-    recorded in the ``batch-shards.json`` shard map (with the request digest)
-    as it advances, so ``--attach <map>`` can wait for and merge them later.
-    Returns the per-shard identities and the map's path. A failed submit or
-    launch raises :class:`BatchError`; shards already launched stay recorded
-    and keep running.
-    """
-    from .sim_batch_complete import discard_record
-    from .sim_batch_submit_plan import prepare_model_uploads
-
-    def prepare(index: int, job_id: str) -> BatchJobSpec:
-        points = shards[index]
-        return _prepare_batch_job_spec(
-            request,
-            netlist_path,
-            config=config,
-            job_id=job_id,
-            corner_count=len(points),
-            timeout_s=timeout_s,
-            keep_artifacts=keep_artifacts,
-            want_waveforms=want_waveforms,
-            captured_netlist=staged,
-            explicit_points=_points_to_push(request, points, points),
-            request_dir=request_dir,
-        )
-
-    model_uploads: dict[int, BatchJobSpec] = {}
-
-    def admit(reusable: _ShardEntries, pending: _ShardEntries) -> None:
-        if sim_staging.stage_model_inputs_requested(request):
-            model_uploads.update(
-                prepare_model_uploads(manifest.path, reusable, pending, prepare)
-            )
-        discard_record(os.path.dirname(manifest.path))
-
-    _prerecord_shards(manifest, shards, before_publish=admit)
-    identities: list[dict[str, Any]] = []
-    with sim_batch_transport.scope_sharded_metadata_env():
-        for index, points in enumerate(shards):
-            job_id = manifest.planned_job_id(index)
-            if job_id is not None:
-                state = "pending"
-            else:
-                prior = manifest.prior[str(index)]
-                job_id = str(prior["job_id"])
-                state = str(prior.get("state") or "launched")
-                if state == "pending" and job_exists(config, job_id, runner=runner):
-                    state = "submitted"
-                    manifest.mark(index, "submitted")
-            if state == "pending":
-                spec = model_uploads.pop(index, None) or prepare(index, job_id)
-                submit_job(config, job_id, spec, runner=runner)
-                manifest.mark(index, "submitted")
-                state = "submitted"
-            if state == "submitted":
-                launch_job(
-                    config,
-                    job_id,
-                    runner=runner,
-                    on_phase=partial(manifest.mark, index),
-                )
-                manifest.mark(index, "launched")
-            elif state == "launching":
-                print_diagnostic(
-                    f"klt sim: notice: shard {index} (job {job_id}) was being "
-                    "launched when an earlier submit stopped; not launching it "
-                    "again -- --attach will report it if it never started"
-                )
-            identities.append(
-                {
-                    "index": index,
-                    "job_id": job_id,
-                    "job_uri": job_uri(config, job_id),
-                    "unit_start": unit_starts[index],
-                    "unit_count": len(points),
-                }
-            )
-    return identities, manifest.path
 
 
 #: Public batch constants, types and operations exported by this module.

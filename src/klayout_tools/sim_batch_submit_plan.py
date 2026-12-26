@@ -9,9 +9,17 @@ import json
 import os
 from collections.abc import Callable
 from dataclasses import replace
+from functools import partial
 from typing import Any
 
-from . import remote_transport, sim_batch, sim_batch_shard_map, sim_staging
+from . import (
+    remote_transport,
+    sim_batch,
+    sim_batch_shard_map,
+    sim_batch_transport,
+    sim_staging,
+)
+from ._broken_pipe import print_diagnostic
 from .sim_batch_contract import BATCH_REQUEST_FILENAME
 from .sim_batch_contract_spec import BatchJobInput, BatchJobSpec
 from .sim_batch_shards import (
@@ -277,3 +285,102 @@ def receipt_unit_starts(
             )
         starts.append(start)
     return starts
+
+
+def submit_batch_shards(
+    *,
+    config: sim_batch.BatchConfig,
+    request: dict[str, Any],
+    shards: list[list[CornerPoint]],
+    unit_starts: list[int],
+    netlist_path: str,
+    timeout_s: float,
+    keep_artifacts: bool,
+    want_waveforms: bool,
+    manifest: sim_batch._ShardManifest,
+    staged: sim_staging.StagedNetlist,
+    request_dir: str | None = None,
+    runner: remote_transport.CommandRunner | None = None,
+) -> tuple[list[dict[str, Any]], str]:
+    """Submit and launch every shard of a split request without waiting
+    (issue #4620): the submit half of :func:`sim_batch._run_batch_fleet`. Each shard is
+    recorded in the ``batch-shards.json`` shard map (with the request digest)
+    as it advances, so ``--attach <map>`` can wait for and merge them later.
+    Returns the per-shard identities and the map's path. A failed submit or
+    launch raises :class:`BatchError`; shards already launched stay recorded
+    and keep running.
+    """
+    from .sim_batch_complete import discard_record
+
+    def prepare(index: int, job_id: str) -> BatchJobSpec:
+        points = shards[index]
+        return sim_batch._prepare_batch_job_spec(
+            request,
+            netlist_path,
+            config=config,
+            job_id=job_id,
+            corner_count=len(points),
+            timeout_s=timeout_s,
+            keep_artifacts=keep_artifacts,
+            want_waveforms=want_waveforms,
+            captured_netlist=staged,
+            explicit_points=points,
+            request_dir=request_dir,
+        )
+
+    model_uploads: dict[int, BatchJobSpec] = {}
+
+    def admit(
+        reusable: sim_batch._ShardEntries, pending: sim_batch._ShardEntries
+    ) -> None:
+        if sim_staging.stage_model_inputs_requested(request):
+            model_uploads.update(
+                prepare_model_uploads(manifest.path, reusable, pending, prepare)
+            )
+        discard_record(os.path.dirname(manifest.path))
+
+    sim_batch._prerecord_shards(manifest, shards, before_publish=admit)
+    identities: list[dict[str, Any]] = []
+    with sim_batch_transport.scope_sharded_metadata_env():
+        for index, points in enumerate(shards):
+            job_id = manifest.planned_job_id(index)
+            if job_id is not None:
+                state = "pending"
+            else:
+                prior = manifest.prior[str(index)]
+                job_id = str(prior["job_id"])
+                state = str(prior.get("state") or "launched")
+                if state == "pending" and sim_batch.job_exists(
+                    config, job_id, runner=runner
+                ):
+                    state = "submitted"
+                    manifest.mark(index, "submitted")
+            if state == "pending":
+                spec = model_uploads.pop(index, None) or prepare(index, job_id)
+                sim_batch.submit_job(config, job_id, spec, runner=runner)
+                manifest.mark(index, "submitted")
+                state = "submitted"
+            if state == "submitted":
+                sim_batch.launch_job(
+                    config,
+                    job_id,
+                    runner=runner,
+                    on_phase=partial(manifest.mark, index),
+                )
+                manifest.mark(index, "launched")
+            elif state == "launching":
+                print_diagnostic(
+                    f"klt sim: notice: shard {index} (job {job_id}) was being "
+                    "launched when an earlier submit stopped; not launching it "
+                    "again -- --attach will report it if it never started"
+                )
+            identities.append(
+                {
+                    "index": index,
+                    "job_id": job_id,
+                    "job_uri": sim_batch.job_uri(config, job_id),
+                    "unit_start": unit_starts[index],
+                    "unit_count": len(points),
+                }
+            )
+    return identities, manifest.path

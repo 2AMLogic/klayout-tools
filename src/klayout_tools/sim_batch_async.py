@@ -42,7 +42,6 @@ from .sim_batch import (
     _aws_argv,
     _prepare_batch_job_spec,
     _read_status,
-    _submit_batch_shards,
     _write_batch_receipt,
     job_uri,
     new_job_id,
@@ -71,6 +70,7 @@ from .sim_batch_submit_plan import (
     open_submit_manifest,
     receipt_unit_starts,
     recorded_submit_shards,
+    submit_batch_shards,
 )
 from .sim_batch_transport import CREDENTIAL_RETRY_DELAYS, run_aws
 from .sim_batch_unstarted import unstarted_fields
@@ -255,7 +255,7 @@ def _submit_sharded(
 ) -> dict[str, Any]:
     """Launch the admitted shard plan and return its submit receipt."""
     try:
-        identities, manifest_path = _submit_batch_shards(
+        identities, manifest_path = submit_batch_shards(
             config=config,
             request=request,
             shards=shards,
