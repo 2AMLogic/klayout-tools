@@ -1505,14 +1505,15 @@ class TestBatchAsync:
         assert receipt["job_id"] == result["job_id"]
         assert receipt["request_sha256"] == result["request_sha256"]
 
-    def test_submit_only_without_artifacts_dir_writes_no_receipt(
+    def test_submit_only_without_artifacts_dir_records_the_job_by_default(
         self, tmp_path, monkeypatch
     ):
+        """A later ``--resume`` without ``-o`` reads it there (issue #10669)."""
         write_stub_engine(tmp_path)
         self.install(monkeypatch, _FakeFleet({"state": "done"}))
-        self.run(tmp_path, batch_deck_request(tmp_path), submit_only=True)
-        assert not list(tmp_path.rglob(sb.BATCH_RECEIPT_FILENAME))
-        assert not (tmp_path / ".klt").exists()
+        result = self.run(tmp_path, batch_deck_request(tmp_path), submit_only=True)
+        receipt = tmp_path / ".klt" / "sim" / sb.BATCH_RECEIPT_FILENAME
+        assert json.loads(receipt.read_text())["job_id"] == result["job_id"]
 
     def test_attach_collects_the_submitted_job_like_a_blocking_run(
         self, tmp_path, monkeypatch

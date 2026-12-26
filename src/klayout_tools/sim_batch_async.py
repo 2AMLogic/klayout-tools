@@ -300,6 +300,8 @@ def launch_prepared_job(
     receipt_identity: dict[str, Any],
     artifacts_dir: str | None = None,
     runner: remote_transport.CommandRunner | None = None,
+    submit_extra: dict[str, Any] | None = None,
+    launch_extra: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Upload and launch an already-built job spec, then return the
     ``status: "submitted"`` payload. Shared by the corner and deck-list
@@ -308,8 +310,10 @@ def launch_prepared_job(
     holds ``request_sha256`` and the path's other receipt fields."""
     job_id = job_id or new_job_id()
     try:
-        submit_job(config, job_id, spec, runner=runner)
-        observed = launch_single_job(config, job_id, runner=runner)
+        submit_job(config, job_id, spec, runner=runner, **(submit_extra or {}))
+        observed = launch_single_job(
+            config, job_id, runner=runner, **(launch_extra or {})
+        )
     except BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
     launched_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")

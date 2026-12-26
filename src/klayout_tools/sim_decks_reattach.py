@@ -1,15 +1,9 @@
-"""Which batch jobs a deck list already has, and collecting them again
-(issue #10669).
+"""Following the batch jobs a deck list already has (issue #10669).
 
 ``--resume`` used to submit every deck without a completion record, even while
-a job from an earlier run was still running it. Each submit now records what
-its job runs: a split run in its shard map, a single job in the
-``batch-receipt.json`` that ``--submit-only`` already wrote
-(:class:`JobReceipt`). The record holds a digest of every deck's inputs, the
-same key that decides whether a finished deck is skipped
-(:func:`sim_decks_record.unit_input_key`), so an edited deck never picks up the
-result of the old one. A record without digests gets them from the inputs
-the job uploaded (:mod:`sim_decks_inputs`).
+a job from an earlier run was still running it. :mod:`sim_decks_jobs` reads
+what each recorded job runs. A deck stays with a job only when its digest
+matches, so an edited deck never picks up the result of the old one.
 
 :func:`plan` splits the decks left to run into those a recorded job may still
 answer for and those to submit. :func:`collect_job` and
@@ -23,9 +17,8 @@ lazily, inside the functions that use it.
 
 from __future__ import annotations
 
-import json
-import os
-from dataclasses import dataclass, replace
+import math
+import threading
 from datetime import datetime, timezone
 from functools import partial
 from typing import Any
@@ -35,23 +28,16 @@ from . import (
     sim_batch_async,
     sim_batch_observer,
     sim_batch_plan,
-    sim_batch_receipt,
-    sim_batch_shard_map,
-    sim_batch_shards,
     sim_decks,
     sim_decks_collect,
     sim_decks_inputs,
+    sim_decks_jobs,
     sim_decks_resume,
 )
 from ._broken_pipe import print_diagnostic
 from .sim_batch_contract import BATCH_JOB_CANCELLED_CODE, CANCELLED_STATE
-from .sim_decks_shard_map import (
-    SLICES_KEY,
-    DeckShardManifest,
-    launch_facts,
-    slice_request,
-    units_digest,
-)
+from .sim_decks_jobs import RecordedJob, settle_receipt
+from .sim_decks_shard_map import DeckShardManifest, launch_facts, slice_request
 from .sim_decks_split_failure import (
     failure_report,
     held_back_report,
@@ -61,76 +47,68 @@ from .sim_errors import SimError
 
 #: Per-unit diagnostic code of a shard whose job is gone / never submitted.
 SHARD_LOST_CODE = "lost_shard"
-#: Key of a map entry or receipt holding deck id -> digest of its inputs.
-DECK_INPUTS_KEY = "deck_inputs"
+#: Per-unit code of a deck not submitted because ``batch.max_concurrent_jobs``
+#: is taken by earlier jobs that may still be running.
+CONCURRENCY_HELD_CODE = "batch_concurrency_held"
 
 #: Map entry states of a job no launch was accepted for. ``failed`` is a shard
 #: held back after a runner version refusal.
 _NEVER_LAUNCHED = ("pending", "submitted", "failed")
+#: :func:`_state_to_follow`'s answer for a job to give up on.
+_REPLACE_INTERRUPTED = "replace-interrupted"
 
 
-class JobReceipt:
-    """The submit receipt of a deck list that runs as one job, kept from
-    before the launch so a client that dies in between still leaves the job
-    id. ``launch_state`` follows a shard map entry's ``state``; the receipt's
-    own ``state`` stays ``null`` until the job's outcome was collected."""
+class JobSlots:
+    """``batch.max_concurrent_jobs`` over a run that also follows earlier jobs.
+    A followed job holds a slot from the start, and keeps it when the client
+    stops waiting while the job may still be running."""
 
-    def __init__(
-        self,
-        outdir: str,
-        config: sim_batch.BatchConfig,
-        job_id: str,
-        request: dict[str, Any],
-        deck_inputs: dict[str, str],
-    ) -> None:
-        self.path = os.path.join(outdir, sim_batch.BATCH_RECEIPT_FILENAME)
-        self._document = {
-            "job_id": job_id,
-            "jobs_prefix": getattr(config, "jobs_prefix", None),
-            "region": getattr(config, "region", None),
-            "profile": getattr(config, "profile", None),
-            "request_sha256": sim_batch_shards.request_sha256(request),
-            "unit_count": len(deck_inputs),
-            DECK_INPUTS_KEY: deck_inputs,
-            "state": None,
-        }
-        self._entry = sim_batch_shard_map.pending_entry(
-            0, job_id, units_digest(list(deck_inputs))
-        )
-        sim_batch_receipt.bind_allocation_record(config, job_id, self.path, None)
+    def __init__(self, cap: int | None, followed: int) -> None:
+        self._free = math.inf if cap is None else cap - followed
+        self._releasable = followed
+        self._changed = threading.Condition()
 
-    def mark(self, phase: str) -> None:
-        """Record a launch phase, as :meth:`_ShardManifest.mark` does."""
-        updated = sim_batch_shard_map.advance_entry(self._entry, phase)
-        if updated is None:
-            return
-        self._entry = updated
-        fields = ("launch_started_at", "launched_at", "allocation_confirmed")
-        launch = {key: value for key, value in updated.items() if key in fields}
-        sim_batch._write_batch_receipt(
-            self.path, {**self._document, **launch, "launch_state": updated["state"]}
-        )
+    def acquire(self) -> bool:
+        """Wait for a slot. ``False`` when every slot is held by a job that
+        will not release it in this run."""
+        with self._changed:
+            while self._free <= 0:
+                if not self._releasable:
+                    return False
+                self._changed.wait()
+            self._free -= 1
+            self._releasable += 1
+            return True
+
+    def release(self, *, keep: bool = False) -> None:
+        with self._changed:
+            self._releasable -= 1
+            if not keep:
+                self._free += 1
+            self._changed.notify_all()
 
 
-def settle_receipt(outdir: str, job_id: str, report: dict[str, Any]) -> None:
-    """Record the terminal state ``report`` was collected in, when the receipt
-    under ``outdir`` is this job's: a later ``--resume`` then submits the decks
-    that failed instead of collecting the same failure again."""
-    state = (report["environment"].get("remote") or {}).get("state")
-    receipt = sim_batch_receipt._read_receipt(outdir)
-    if (
-        state in sim_batch.BATCH_TERMINAL_STATES
-        and receipt is not None
-        and receipt.get("job_id") == job_id
-    ):
-        sim_batch._write_batch_receipt(
-            os.path.join(outdir, sim_batch.BATCH_RECEIPT_FILENAME),
-            {
-                **receipt,
-                "state": state,
-                "completed_at": datetime.now(timezone.utc).isoformat(),
-            },
-        )
+def cap_held_report(
+    worker: dict[str, Any], config: sim_batch.BatchConfig, outdir: str
+) -> dict[str, Any]:
+    """The report of a slice :class:`JobSlots` had no slot for."""
+    message = (
+        f"not submitted: batch.max_concurrent_jobs = {config.max_concurrent_jobs} "
+        "is taken by earlier job(s) that may still be running; run --resume again "
+        "once they have ended"
+    )
+    return held_back_report(worker, message, outdir, code=CONCURRENCY_HELD_CODE)
+
+
+def may_still_run(config: sim_batch.BatchConfig, job_id: str) -> bool:
+    """Whether nothing shows that ``job_id`` has ended or is gone."""
+    try:
+        status = sim_batch._read_status(config, job_id, sim_batch._run_subprocess)
+        if status is None:
+            return sim_batch.job_exists(config, job_id)
+    except sim_batch.BatchError:
+        return True
+    return status.get("state") not in sim_batch.BATCH_TERMINAL_STATES
 
 
 def is_settled(report: dict[str, Any], state: str) -> bool:
@@ -140,117 +118,6 @@ def is_settled(report: dict[str, Any], state: str) -> bool:
     return (
         state == "collected" or remote.get("state") in sim_batch.BATCH_TERMINAL_STATES
     )
-
-
-@dataclass(frozen=True)
-class RecordedJob:
-    """A job an earlier run recorded. ``entry`` has a shard map entry's shape
-    whichever file it came from; ``inputs`` maps each deck to its digest,
-    ``None`` in a file from before issue #10669."""
-
-    entry: dict[str, Any]
-    inputs: dict[str, str | None]
-    reported: bool
-    manifest: DeckShardManifest | None = None
-
-    @property
-    def job_id(self) -> str:
-        return self.entry["job_id"]
-
-    @property
-    def ids(self) -> list[str]:
-        return list(self.inputs)
-
-    @property
-    def launched_at(self) -> str:
-        entry = self.entry
-        return entry.get("launched_at") or entry.get("launch_started_at") or ""
-
-    def shared_with(self, left: dict[str, str]) -> dict[str, str]:
-        """The decks of ``left`` this job runs as they are now. A deck without
-        a recorded digest counts until :meth:`confirmed`."""
-        ran = self.inputs
-        return {i: d for i, d in left.items() if i in ran and ran[i] in (None, d)}
-
-    def confirmed(self, config: Any, left: dict[str, str]) -> dict[str, str]:
-        """:meth:`shared_with`, with the digests the record lacks taken from the
-        inputs the job uploaded: a deck may have been edited since."""
-        if None not in self.inputs.values():
-            return self.shared_with(left)
-        ran = sim_decks_inputs.submitted_digests(config, self.job_id, left)
-        return {i: d for i, d in left.items() if i in self.inputs and ran.get(i) == d}
-
-    def limited_to(self, inputs: dict[str, str]) -> RecordedJob:
-        entry = {
-            **self.entry,
-            "units_sha256": units_digest(list(inputs)),
-            DECK_INPUTS_KEY: inputs,
-        }
-        return replace(self, entry=entry, inputs=dict(inputs))
-
-
-def _map_jobs(request: dict[str, Any], outdir: str) -> list[RecordedJob]:
-    """The jobs of the shard map under ``outdir``. An unreadable map refuses
-    the resume, as it does for a corner request: its jobs may be running."""
-    path = os.path.join(outdir, sim_batch.BATCH_SHARDS_FILENAME)
-    if not os.path.isfile(path):
-        return []
-    try:
-        with open(path, encoding="utf-8") as handle:
-            document = json.load(handle)
-        if document.get("mode") != sim_decks.DECK_MODE:
-            return []
-        same = document.get("request_sha256") == sim_batch_shards.request_sha256(
-            request
-        )
-        slices = document[SLICES_KEY]
-        manifest = DeckShardManifest.from_document(path, document)
-        jobs = []
-        for entry in document["shards"]:
-            recorded = entry.get(DECK_INPUTS_KEY)
-            if recorded is None:
-                recorded = dict.fromkeys(slices[entry["index"]] if same else ())
-            jobs.append(
-                RecordedJob(
-                    {**entry, "job_id": str(entry["job_id"])},
-                    dict(recorded),
-                    entry["state"] == "collected",
-                    manifest,
-                )
-            )
-        return jobs
-    except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError) as e:
-        raise SimError(
-            f"--resume: shard map {path} is unreadable ({e}), and the jobs it "
-            "records may still be running. Restore it, or drop --resume to "
-            "submit every deck again",
-            code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
-        ) from e
-
-
-def _receipt_job(request: dict[str, Any], outdir: str) -> list[RecordedJob]:
-    """The job of the submit receipt under ``outdir``, if it ran decks."""
-    receipt = sim_batch_receipt._read_receipt(outdir)
-    if receipt is None or not isinstance(receipt.get("job_id"), str):
-        return []
-    recorded = receipt.get(DECK_INPUTS_KEY)
-    if not isinstance(recorded, dict):
-        if receipt.get("request_sha256") != sim_batch_shards.request_sha256(request):
-            return []
-        recorded = dict.fromkeys(d["id"] for d in request[sim_decks.DECKS_FIELD])
-    entry: dict[str, Any] = {
-        **sim_batch_shard_map.pending_entry(
-            0, receipt["job_id"], units_digest(list(recorded))
-        ),
-        "state": receipt.get("launch_state", "launched"),
-        **{
-            key: receipt[key]
-            for key in ("launch_started_at", "launched_at", "allocation_confirmed")
-            if key in receipt
-        },
-    }
-    reported = receipt.get("state") in sim_batch.BATCH_TERMINAL_STATES
-    return [RecordedJob(entry, recorded, reported)]
 
 
 def _never_started(config: sim_batch.BatchConfig, job: RecordedJob) -> bool:
@@ -269,6 +136,23 @@ def _never_started(config: sim_batch.BatchConfig, job: RecordedJob) -> bool:
     )
 
 
+def _outlast_interruption(config: sim_batch.BatchConfig, job_id: str) -> str | None:
+    """The state a Spot-reclaimed job reaches. The fleet may relaunch it, so it
+    is polled as any job is. ``None`` when it stayed ``interrupted`` for
+    ``batch.interrupted_grace_s``."""
+    try:
+        status = sim_batch.poll_status(config, job_id)
+    except sim_batch.BatchJobInterrupted:
+        return None
+    except sim_batch.BatchPollTimeout as exc:
+        return exc.last_state or "unknown"
+    except sim_batch.BatchError as exc:
+        if exc.code != BATCH_JOB_CANCELLED_CODE:
+            raise
+        return CANCELLED_STATE
+    return str(status.get("state") or "unknown")
+
+
 def _state_to_follow(config: sim_batch.BatchConfig, job: RecordedJob) -> str | None:
     """The state of a job that may still answer for its decks, ``None`` when
     they have to be submitted. Only evidence that the job cannot return them
@@ -283,18 +167,24 @@ def _state_to_follow(config: sim_batch.BatchConfig, job: RecordedJob) -> str | N
         return None if gone or _never_started(config, job) else "unknown"
     state = str(status.get("state") or "unknown")
     if state == "interrupted":
-        # The documented recovery of a Spot-reclaimed job, as for corners.
-        sim_batch_observer.report_replaced_job(job.job_id)
-        print_diagnostic(
-            f"klt sim: notice: batch job {job.job_id} is still interrupted (Spot "
-            f"reclaimed); submitting its unfinished decks again",
-        )
-        return None
+        state = _outlast_interruption(config, job.job_id)
+        if state is None:
+            return _REPLACE_INTERRUPTED
     if state == CANCELLED_STATE:
         return None
     if state in sim_batch.BATCH_TERMINAL_STATES and job.reported:
         return None
     return state
+
+
+def _replace_interrupted(request: dict[str, Any], outdir: str, job_id: str) -> None:
+    """The documented recovery of a Spot-reclaimed job, as for corners."""
+    sim_decks_jobs.abandon(request, outdir, job_id)
+    sim_batch_observer.report_replaced_job(job_id)
+    print_diagnostic(
+        f"klt sim: notice: batch job {job_id} is still interrupted (Spot "
+        "reclaimed); submitting its unfinished decks again",
+    )
 
 
 def plan(
@@ -308,11 +198,10 @@ def plan(
     the decks it is collected for, and the decks to submit. The newest job
     that may still return a deck gets it. A job whose state cannot be
     established refuses the resume before anything is submitted."""
-    found = [*_map_jobs(request, outdir), *_receipt_job(request, outdir)]
-    jobs = {job.job_id: job for job in reversed(found)}
+    jobs = sim_decks_jobs.recorded_jobs(request, outdir)
     if not jobs or sim_batch_observer.capacity_retry_report() is not None:
         return [], pending
-    left = sim_decks_inputs.input_digests(pending, request_dir)
+    left = sim_decks_inputs.input_digests(request, pending, request_dir)
     follow: list[RecordedJob] = []
     config = None
     for job in sorted(jobs.values(), key=lambda j: j.launched_at, reverse=True):
@@ -322,8 +211,12 @@ def plan(
         try:
             config = config or _collect_config(request, pending)
             state = _state_to_follow(config, job)
+            if state == _REPLACE_INTERRUPTED:
+                _replace_interrupted(request, outdir, job.job_id)
+                state = None
             if state is not None:
-                inputs = job.confirmed(config, left)
+                job = job.identified(config, left)
+                inputs = job.shared_with(left)
         except sim_batch.BatchError as exc:
             raise SimError(
                 f"--resume: cannot tell whether batch job {job.job_id} may still "
@@ -338,7 +231,7 @@ def plan(
             f"batch job {job.job_id} (state: {state}); collecting that job instead "
             "of submitting them again. To give up on a running job, --cancel it",
         )
-        follow.append(job.limited_to(inputs))
+        follow.append(job.limited_to(list(inputs)))
         for deck_id in inputs:
             del left[deck_id]
     return follow, [unit for unit in pending if unit["id"] in left]

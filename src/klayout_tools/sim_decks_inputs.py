@@ -10,30 +10,79 @@ job uploaded, before anything is collected from it.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import tempfile
+from collections.abc import Iterator
 from typing import Any
 
-from . import remote_transport, sim_batch, sim_batch_shards, sim_decks, sim_decks_record
+from . import (
+    remote_transport,
+    sim_batch,
+    sim_batch_shards,
+    sim_batch_transport,
+    sim_decks,
+    sim_decks_record,
+)
 from ._broken_pipe import print_diagnostic
 from .sim_errors import SimError
+from .sim_spiceinit import validate_ngspice_init
 
 
-def input_digests(units: list[dict[str, Any]], request_dir: str) -> dict[str, str]:
-    """Deck id -> digest of everything ``--resume`` compares for that deck.
+def _worker_settings(request: dict[str, Any]) -> dict[str, Any]:
+    """The request's settings that change what the worker computes for every
+    deck. ``models.pdk_expect`` only grades a collected report."""
+    options = request.get("options") or {}
+    models = request.get("models") or {}
+    return {
+        "models": {k: v for k, v in models.items() if k != "pdk_expect"},
+        "ngspice_binary": options.get("ngspice_binary"),
+        "ngspice_init": list(validate_ngspice_init(options.get("ngspice_init"))),
+        "threads_per_worker": options.get("threads_per_worker"),
+    }
+
+
+def input_digests(
+    request: dict[str, Any], units: list[dict[str, Any]], request_dir: str
+) -> dict[str, str]:
+    """Deck id -> digest of everything ``--resume`` compares for that deck: its
+    files, outputs and timeout, and the worker settings of ``request``.
 
     The digest is over JSON text, where ``120`` and ``120.0`` differ. The
     default timeout is an integer on the submitting host and a float once read
     back from the request a job uploaded, so it is always hashed as a float."""
+    settings = _worker_settings(request)
     digests = {}
     for unit in units:
         key = sim_decks_record.unit_input_key(
             unit, staging_root=request_dir, hash_host_resolved=False
         )
         key["timeout_s"] = float(key["timeout_s"])
+        key["worker"] = settings
         digests[unit["id"]] = sim_batch_shards._canonical_sha256(key)
     return digests
+
+
+def staged_digests(root: str) -> dict[str, str]:
+    """:func:`input_digests` of the decks in the upload tree ``root``."""
+    path = os.path.join(root, remote_transport.REMOTE_REQUEST_FILENAME)
+    with open(path, encoding="utf-8") as handle:
+        worker_request = json.load(handle)
+    units = sim_decks.plan_deck_units(worker_request, request_dir=root)
+    return input_digests(worker_request, units, root)
+
+
+@contextlib.contextmanager
+def upload_snapshot(
+    spec: sim_batch.BatchJobSpec,
+) -> Iterator[tuple[str, dict[str, str]]]:
+    """A job's inputs copied once, as ``(root, digests)``. The job is uploaded
+    from ``root``, so the digests describe the bytes it runs even when a source
+    file changes meanwhile."""
+    with tempfile.TemporaryDirectory(prefix="klt-deck-upload-") as staging:
+        root = sim_batch_transport.stage_job_inputs(spec, staging)
+        yield root, staged_digests(root)
 
 
 def submitted_digests(
@@ -62,15 +111,11 @@ def submitted_digests(
             aws_transfer=True,
             redact=config.bucket,
         )
-        path = os.path.join(local_dir, remote_transport.REMOTE_REQUEST_FILENAME)
         try:
-            with open(path, encoding="utf-8") as handle:
-                worker_request = json.load(handle)
-            units = sim_decks.plan_deck_units(worker_request, request_dir=local_dir)
+            ran = staged_digests(local_dir)
         except (OSError, ValueError, AttributeError, SimError):
             _notice(f"the uploaded inputs of batch job {job_id} are incomplete")
             return {}
-        ran = input_digests(units, local_dir)
     differ = sum(ran.get(deck, digest) != digest for deck, digest in current.items())
     if differ:
         _notice(

@@ -94,14 +94,18 @@ def unfinished_report(
 
 
 def held_back_report(
-    worker: dict[str, Any], message: str, outdir: str
+    worker: dict[str, Any],
+    message: str,
+    outdir: str,
+    *,
+    code: str = BATCH_RUNNER_MISMATCH_CODE,
 ) -> dict[str, Any]:
     sim_decks._install_unit_trees(
         worker[sim_decks.DECKS_FIELD], outdir=outdir, source_root=None
     )
     return failure_report(
         worker,
-        code=BATCH_RUNNER_MISMATCH_CODE,
+        code=code,
         message=message,
         outdir=outdir,
     )

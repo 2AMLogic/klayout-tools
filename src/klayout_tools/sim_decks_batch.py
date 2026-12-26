@@ -254,7 +254,6 @@ def run_pending(
     submits only the rest (issue #10669). ``capacity_wait_flag`` reaches every
     launch's report (issue #9944)."""
     from . import (
-        sim_decks_inputs,
         sim_decks_reattach,
         sim_decks_shard_map,
         sim_decks_split,
@@ -292,7 +291,6 @@ def run_pending(
         worker_request,
         outdir=outdir,
         capacity_wait_flag=capacity_wait_flag,
-        deck_inputs=sim_decks_inputs.input_digests(pending, request_dir),
     )
 
 
@@ -302,25 +300,27 @@ def _run_decks_batch(
     worker_request: dict[str, Any],
     *,
     outdir: str,
-    deck_inputs: dict[str, str],
     capacity_wait_flag: float | None = None,
 ) -> dict[str, Any]:
     """Submit one deck-list job and collect its report with the request's
     PDK policy (issue #9399). The report carries the launch's
-    ``capacity_wait`` (issue #9944). ``deck_inputs`` goes into the submit
-    receipt, for a ``--resume`` to find the job by (issue #10669)."""
-    from . import sim_decks_collect, sim_decks_reattach
+    ``capacity_wait`` (issue #9944). The submit receipt holds a digest of
+    every deck as uploaded, for a ``--resume`` to find the job by (issue
+    #10669); the job is not launched when the receipt cannot be written."""
+    from . import sim_decks_collect, sim_decks_inputs, sim_decks_jobs
 
     config, spec, job_ceiling = _prepare_decks_batch(
         request, files, worker_request, capacity_wait_flag=capacity_wait_flag
     )
     job_id = sim_batch.new_job_id()
-    receipt = sim_decks_reattach.JobReceipt(
-        outdir, config, job_id, request, deck_inputs
-    )
     try:
-        timestamps = ClientTimestamps(client_submitted_at=sim_batch._utc_now())
-        sim_batch.submit_job(config, job_id, spec)
+        timestamps = ClientTimestamps()
+        with sim_decks_inputs.upload_snapshot(spec) as (root, deck_inputs):
+            receipt = sim_decks_jobs.JobReceipt(
+                outdir, config, job_id, request, deck_inputs
+            )
+            timestamps.client_submitted_at = sim_batch._utc_now()
+            sim_batch.submit_job(config, job_id, spec, staged_inputs_root=root)
         observed = sim_batch.launch_single_job(config, job_id, on_phase=receipt.mark)
         timestamps.client_launched_at = sim_batch._utc_now()
         receipt.mark("launched")
@@ -335,7 +335,7 @@ def _run_decks_batch(
             capacity_wait=observed,
         )
         report["environment"]["remote"]["job_ceiling"] = job_ceiling
-        sim_decks_reattach.settle_receipt(outdir, job_id, report)
+        sim_decks_jobs.settle_receipt(outdir, job_id, report)
         return report
     except sim_batch.BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
@@ -346,25 +346,35 @@ def _submit_decks_batch_only(
     files: list[sim_staging.StagedFile],
     worker_request: dict[str, Any],
     *,
-    artifacts_dir: str | None,
-    deck_inputs: dict[str, str],
+    outdir: str,
 ) -> dict[str, Any]:
     """``--submit-only`` for a deck list (issue #3958): upload and launch the
     one deck job and return its identity, ceiling assessment included (#8243).
     The payload carries the pre-launch ``warn`` feature diagnostic as a
     top-level ``diagnostics[]`` when there is one (issue #9032)."""
+    from . import sim_decks_inputs, sim_decks_jobs
+
+    job_id = sim_batch.new_job_id()
     try:
         config, spec, job_ceiling = _prepare_decks_batch(request, files, worker_request)
+        with sim_decks_inputs.upload_snapshot(spec) as (root, deck_inputs):
+            receipt = sim_decks_jobs.JobReceipt(
+                outdir, config, job_id, request, deck_inputs
+            )
+            payload = sim_batch_async.launch_prepared_job(
+                config=config,
+                spec=spec,
+                job_id=job_id,
+                unit_count=len(worker_request[DECKS_FIELD]),
+                job_ceiling=job_ceiling,
+                receipt_identity={
+                    "request_sha256": sim_batch_async.request_sha256(request),
+                    "deck_inputs": deck_inputs,
+                },
+                artifacts_dir=outdir,
+                submit_extra={"staged_inputs_root": root},
+                launch_extra={"on_phase": receipt.mark},
+            )
     except sim_batch.BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
-    return sim_batch_async.launch_prepared_job(
-        config=config,
-        spec=spec,
-        unit_count=len(worker_request[DECKS_FIELD]),
-        job_ceiling=job_ceiling,
-        receipt_identity={
-            "request_sha256": sim_batch_async.request_sha256(request),
-            "deck_inputs": deck_inputs,
-        },
-        artifacts_dir=artifacts_dir,
-    ) | sim_batch_plan.prelaunch_diagnostics_field(config)
+    return payload | sim_batch_plan.prelaunch_diagnostics_field(config)

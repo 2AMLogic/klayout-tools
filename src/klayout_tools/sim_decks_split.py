@@ -47,6 +47,7 @@ from . import (
     sim_decks_batch,
     sim_decks_collect,
     sim_decks_inputs,
+    sim_decks_jobs,
     sim_decks_pool,
     sim_decks_reattach,
     sim_decks_resume,
@@ -97,6 +98,7 @@ def merge_reports(
     *,
     outdir: str,
     shard_map: str,
+    order: Sequence[str],
     extra_remote: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Merge units in request order and recount them. Each shard retains its
@@ -105,7 +107,12 @@ def merge_reports(
     Keep the first slice's pool diagnostic and first reported top-level diagnostics;
     append one warning (#10282) naming every on-demand shard that ran on Spot."""
     sim_decks_collect.attach_shard_stamps(shards, reports)
-    units = [unit for report in reports for unit in report["units"]]
+    # A resumed shard holds the decks its job was followed for, not a slice.
+    position = {deck_id: n for n, deck_id in enumerate(order)}
+    units = sorted(
+        (unit for report in reports for unit in report["units"]),
+        key=lambda unit: position.get(unit.get("id"), len(position)),
+    )
     errored = sum(1 for u in units if u.get("status") == "error")
     timed_out = sum(1 for u in units if u.get("status") == "timeout")
     passed = sum(1 for u in units if u.get("status") == "pass")
@@ -211,18 +218,19 @@ def _open_map(
 def _record_slices(
     manifest: sim_batch._ShardManifest | DeckShardManifest,
     fresh: list[tuple[Any, ...]],
-    slices: list[list[dict[str, Any]]],
-    request_dir: str,
 ) -> None:
     """Record a new job id per slice, before the first submit."""
-    for (index, ids, *_rest, ceiling), chunk in zip(fresh, slices, strict=True):
+    for index, ids, *_rest, ceiling in fresh:
         manifest.record(
             index,
             sim_batch.new_job_id(),
             units_digest(ids),
             job_ceiling=ceiling,  # per-shard ceiling (#10200)
-            deck_inputs=sim_decks_inputs.input_digests(chunk, request_dir),
         )
+
+
+def _order(request: dict[str, Any]) -> list[str]:
+    return [deck["id"] for deck in request[sim_decks.DECKS_FIELD]]
 
 
 def run_split(
@@ -259,6 +267,7 @@ def run_split(
         capacity_wait_flag=capacity_wait_flag,
     )
     config0 = prepared[-1][2]
+    sim_decks_jobs.keep_records(request, outdir)
     manifest: Any = _open_map(request, prepared, follow, outdir)
     if sim_decks_resume.retry_shards():
         # Preserve the completed rows and replace only the refused slices. The
@@ -270,7 +279,7 @@ def run_split(
         prepared = [
             (indexes[tuple(ids)], ids, *rest) for _index, ids, *rest in prepared
         ]
-    _record_slices(manifest, prepared[len(follow) :], slices, request_dir)
+    _record_slices(manifest, prepared[len(follow) :])
     if len(slices) > 1 or not follow:
         print_diagnostic(
             f"klt sim: notice: splitting {sum(map(len, slices))} decks into "
@@ -280,6 +289,7 @@ def run_split(
 
     refusal = RunnerVersionRefusal()
     watch = sim_batch._CapacityWatch(len(prepared))
+    slots = sim_decks_reattach.JobSlots(config0.max_concurrent_jobs, len(follow))
 
     @sim_batch_observer.observe_batch_jobs(sim_batch_observer.current_job_observer())
     def run_one(item: tuple[Any, ...]) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -290,7 +300,12 @@ def run_split(
         sim_batch_receipt.bind_allocation_record(
             config, job_id, manifest.path, (manifest, index)
         )
+        if recorded is None and not slots.acquire():
+            watch.finished(index)
+            report = sim_decks_reattach.cap_held_report(worker, config0, outdir)
+            return report, _shard_summary(index, ids, job_id, "pending")
         if recorded is None and (message := refusal.message) is not None:
+            slots.release()
             manifest.record(
                 index,
                 job_id,
@@ -303,20 +318,27 @@ def run_split(
                 index, ids, job_id, "failed"
             )
         timestamps = sim_decks_batch.ClientTimestamps()
+        settled = False
         try:
             if recorded is not None:
                 report, state = sim_decks_reattach.follow_job(
                     config, manifest, recorded, worker, outdir, request
                 )
-                if sim_decks_reattach.is_settled(report, state):
+                settled = sim_decks_reattach.is_settled(report, state)
+                if settled:
                     manifest.mark(index, "collected")
                 return report, _shard_summary(index, ids, job_id, state)
             with sim_batch_transport.scope_sharded_metadata_env():
-                timestamps.client_submitted_at = sim_batch._utc_now()
-                sim_batch.submit_job(config, job_id, spec)
+                with sim_decks_inputs.upload_snapshot(spec) as (root, digests):
+                    annotate(manifest, index, deck_inputs=digests)
+                    timestamps.client_submitted_at = sim_batch._utc_now()
+                    sim_batch.submit_job(config, job_id, spec, staged_inputs_root=root)
                 manifest.mark(index, "submitted")
                 observed = watch.launch(
-                    config, job_id, index, on_phase=partial(manifest.mark, index)
+                    config,
+                    job_id,
+                    index,
+                    on_phase=partial(sim_decks_jobs.mark_shard, manifest, index),
                 )
                 timestamps.client_launched_at = sim_batch._utc_now()
             manifest.mark(index, "launched")
@@ -350,6 +372,12 @@ def run_split(
             state = "failed"
         finally:
             watch.finished(index)
+            # Only a followed job keeps its slot past this run's wait for it.
+            slots.release(
+                keep=recorded is not None
+                and not settled
+                and sim_decks_reattach.may_still_run(config, job_id)
+            )
         return report, _shard_summary(index, ids, job_id, state)
 
     cap = (config0.max_concurrent_jobs or len(prepared)) if prepared else 1
@@ -362,6 +390,7 @@ def run_split(
         [summary for _r, summary in results],
         outdir=outdir,
         shard_map=_batch_common.repo_relative_str(manifest.path),
+        order=_order(request),
         extra_remote=config0.launch_environment(),
     )
 
@@ -429,7 +458,12 @@ def attach_split(
     if unfinished:
         extra.update(unfinished_shards=unfinished, resumable=True)
     return merge_reports(
-        reports, shards, outdir=outdir, shard_map=manifest_path, extra_remote=extra
+        reports,
+        shards,
+        outdir=outdir,
+        shard_map=manifest_path,
+        order=_order(request),
+        extra_remote=extra,
     )
 
 

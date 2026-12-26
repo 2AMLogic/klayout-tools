@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 from dataclasses import replace
 from pathlib import Path
@@ -35,13 +36,16 @@ class _Fleet(_MultiFleet):
         self.launched: list[str] = []
         self.gone: set[str] = set()
 
-    def submit(self, config, job_id, spec, **kwargs):
+    def submit(self, config, job_id, spec, *, staged_inputs_root=None, **kwargs):
         inputs = []
         for item in spec.inputs:
             if item.local_path is not None:
                 copy = self.uploads / job_id / item.name
                 copy.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(item.local_path, copy)
+                source = item.local_path
+                if staged_inputs_root is not None:  # what the real upload reads
+                    source = os.path.join(staged_inputs_root, item.name)
+                shutil.copyfile(source, copy)
                 item = replace(item, local_path=str(copy))
             inputs.append(item)
         super().submit(config, job_id, replace(spec, inputs=tuple(inputs)), **kwargs)

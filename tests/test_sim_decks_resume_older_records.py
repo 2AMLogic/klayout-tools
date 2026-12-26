@@ -49,13 +49,12 @@ def test_batch_digest_ignores_the_clients_copy_of_a_worker_file(tmp_path, monkey
     model = tmp_path / "x.lib"
     model.write_text(".lib tt\n.endl tt\n")
     (tmp_path / "d0.spice").write_text("* d0\n.lib $PDK_ROOT/x.lib tt\n")
-    units = sim_decks.plan_deck_units(
-        json.loads(path.read_text()), request_dir=str(tmp_path)
-    )
+    request = json.loads(path.read_text())
+    units = sim_decks.plan_deck_units(request, request_dir=str(tmp_path))
     assert units[0]["host_resolved_paths"] == [str(model)]
-    submitted = sim_decks_inputs.input_digests(units, str(tmp_path))
+    submitted = sim_decks_inputs.input_digests(request, units, str(tmp_path))
     model.write_text(".lib tt\n* changed\n.endl tt\n")
-    assert sim_decks_inputs.input_digests(units, str(tmp_path)) == submitted
+    assert sim_decks_inputs.input_digests(request, units, str(tmp_path)) == submitted
 
 
 @pytest.mark.parametrize("submit_only", [False, True], ids=["waited", "submit-only"])
