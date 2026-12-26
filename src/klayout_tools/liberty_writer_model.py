@@ -20,6 +20,12 @@ TIMING_SENSES = ("positive_unate", "negative_unate", "non_unate")
 #: emits one in this increment.
 DIRECTIONS = ("input", "output", "inout")
 
+#: Recognised ``kind`` values of a :class:`StateGroup` -- Liberty's two
+#: sequential ``cell()`` groups. An ``ff`` names its clock ``clocked_on`` and
+#: its next state ``next_state``; a ``latch`` names them ``enable`` and
+#: ``data_in``.
+STATE_KINDS = ("ff", "latch")
+
 
 class LibertyWriteError(Exception):
     """Raised when the data cannot be rendered as a well-formed Liberty file.
@@ -182,6 +188,29 @@ class Pin:
 
 
 @dataclass(frozen=True)
+class StateGroup:
+    """One ``ff (IQ, IQN)`` or ``latch (IQ, IQN)`` group: how a sequential
+    cell's stored state is written, read and forced (issue #11269).
+
+    ``IQ`` is the state and ``IQN`` its complement; an output pin whose
+    :attr:`Pin.function` names one of them is that state (or its complement).
+    An ``ff`` requires the ``clocked_on``/``next_state`` pair and a ``latch``
+    the ``enable``/``data_in`` pair; the rest are optional. Every value is a
+    Liberty boolean expression over the cell's input pins, in the strict
+    sense: a condition holds while the expression is true, so an active-low
+    pin appears negated (``"!CLK"``, ``"!R"``).
+    """
+
+    kind: str
+    clocked_on: str | None = None
+    next_state: str | None = None
+    enable: str | None = None
+    data_in: str | None = None
+    clear: str | None = None
+    preset: str | None = None
+
+
+@dataclass(frozen=True)
 class Cell:
     """One ``cell()`` group."""
 
@@ -192,6 +221,9 @@ class Cell:
     #: omitted from the file when ``None`` (never fabricated as ``0``).
     cell_leakage_power: float | None = None
     leakage_power: tuple[LeakagePower, ...] = ()
+    #: The ``ff``/``latch`` state group of a sequential cell; ``None`` for a
+    #: combinational cell (and for one whose state cannot be described).
+    state: StateGroup | None = None
 
 
 @dataclass(frozen=True)

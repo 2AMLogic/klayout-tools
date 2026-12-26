@@ -97,9 +97,13 @@ single `.lib`, and it is worth reading the output next to `request-dff.json`'s:
   [`docs/cli/characterize.md`](../../docs/cli/characterize.md)'s "The latch
   probe's pass criterion" for why a transparent cell needs the second one.
 
-No `latch (IQ, IQN)` group is emitted, the same way no `ff` group is emitted
-for `dff.spice` — read the absence as "this command did not model the state",
-never as an assertion about the cell.
+Both sequential cells also carry their state group (issue #11269), which is
+what Yosys' `dfflibmap` reads to map a flip-flop onto the cell: `dff.spice`
+and `dffsr.spice` an `ff (IQ, IQN)` group (`clocked_on : "CLK"`,
+`next_state : "D"`; the set/reset flop adds `clear : "!R"` and
+`preset : "!S"`), the latch a `latch (IQ, IQN)` group (`enable : "E"`,
+`data_in : "D"`), and each output pin's `function` names the state — `"IQ"`
+on `Q`, `"IQN"` on `QN`.
 
 The report's `liberty.roundtrip.status` is `pass` when the emitted file was
 parsed back through `native/statime`'s own Liberty reader, and `skipped`

@@ -146,6 +146,15 @@ def test_dff_example_yields_clock_to_q_arcs_end_to_end(tmp_path):
         assert all(v > 0 for v in flat)
     lib_text = next(tmp_path.glob("*.lib")).read_text()
     assert "timing_type : rising_edge" in lib_text
+    # The `ff` group dfflibmap needs (issue #11269), with Q as the state.
+    assert (
+        'ff (IQ, IQN) {\n      clocked_on : "CLK";\n      next_state : "D";\n    }'
+        in lib_text
+    )
+    assert 'function : "IQ";' in lib_text
+    # The emitted .lib still round-trips through statime's Liberty reader.
+    roundtrip = report["liberty"]["roundtrip"]
+    assert roundtrip["status"] != "fail", roundtrip["message"]
 
 
 def _latch_request(tmp_path: Path, level: str | None = None) -> dict:
@@ -333,6 +342,12 @@ def test_latch_example_yields_all_three_latch_shapes_end_to_end(tmp_path):
     assert "timing_type : rising_edge" in lib_text
     assert "timing_type : combinational" in lib_text
     assert "timing_type : setup_falling" in lib_text
+    # The `latch` group (issue #11269): an active-high enable opens rising.
+    assert (
+        'latch (IQ, IQN) {\n      enable : "E";\n      data_in : "D";\n    }'
+        in lib_text
+    )
+    assert 'function : "IQ";' in lib_text
 
     # AC: the emitted .lib must round-trip through statime's Liberty reader.
     # "skipped" (extension not built) is honest; "fail" never is.
