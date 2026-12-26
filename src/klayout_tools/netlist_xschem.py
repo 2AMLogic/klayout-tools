@@ -17,9 +17,10 @@ import signal
 import subprocess
 import time
 from collections.abc import Callable
+from pathlib import Path
 
 from .netlist_export import NetlistError
-from .netlist_search_path import report_tcl
+from .netlist_search_path import REPORT_ENV, REPORT_PATH, report_tcl
 
 #: The flags this wrapper **always** passes, whatever the caller asks for:
 #:
@@ -60,6 +61,30 @@ STOCK_LIBRARY_TCL = (
 #: xschem keeps the last ``--tcl`` it is given. Save the path around the
 #: append in that same command, even when an rc file has closed stdout.
 FORCED_XSCHEM_TCL = "; ".join((report_tcl("wb"), STOCK_LIBRARY_TCL, report_tcl("ab")))
+
+# The native layer limit is initialized after --tcl. Read it in --command,
+# once the schematic has loaded, and keep it beside the private path report.
+_LAYER_REPORT = "cadlayers"
+LAYER_COUNT_TCL = (
+    "catch {apply {{path} {"
+    "file mkdir [file dirname $path]; set channel [open $path w]; "
+    "try {chan puts $channel [xschem get cadlayers]} finally {close $channel}"
+    "}} "
+    f"[file join [file dirname $::env({REPORT_ENV})] {_LAYER_REPORT}]"
+    "}"
+)
+
+
+def read_layer_count(work_dir: str) -> int | None:
+    """The exporter's configured layer count, when the binary supplied it."""
+    try:
+        count = int(
+            (Path(work_dir) / REPORT_PATH.with_name(_LAYER_REPORT)).read_bytes()
+        )
+    except (OSError, ValueError):
+        return None
+    return count if count > 0 else None
+
 
 #: Default xschem executable. Overridable (``--xschem-binary``) for a pinned
 #: install, a PATH wrapper, or a test stub -- never to change the flag set.
@@ -170,12 +195,13 @@ def _build_argv(
     file the caller passes, xschem evaluates it first and this command last,
     so the stock ``devices/`` library is on the search path after every
     entry the rc file set (:data:`STOCK_LIBRARY_TCL`, issue #10029), and the
-    path is reported around that append (issue #10845).
+    path is reported around that append (issue #10845). ``--command`` records
+    the initialized layer count for the drawing-record checks (issue #10586).
     """
     argv = [xschem_binary, *FORCED_XSCHEM_FLAGS]
     if rcfile is not None:
         argv.extend(["--rcfile", rcfile])
-    argv.extend(["--tcl", FORCED_XSCHEM_TCL])
+    argv.extend(["--tcl", FORCED_XSCHEM_TCL, "--command", LAYER_COUNT_TCL])
     argv.extend(["-o", work_dir, schematic])
     return argv
 
