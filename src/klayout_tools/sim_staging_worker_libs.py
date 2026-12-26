@@ -8,7 +8,7 @@ submitter-side files a second time (#10632).
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator, Sequence
+from collections.abc import Collection, Iterator, Sequence
 from functools import cache
 
 from ._spice_text import SPICE_WS, spice_lib_section, spice_lib_tokens
@@ -47,6 +47,7 @@ def _inline_lines(
     limit: int,
     *,
     inline_libraries: bool,
+    keyed_includes: Collection[str],
 ) -> Iterator[str]:
     """Ngspice inlines includes *before* joining a library's continuations.
     A card may start inside an included file and end in its parent, or vice versa.
@@ -65,6 +66,11 @@ def _inline_lines(
                 continue
             target = _include_target(line, match)
             child = _staged_name(target)
+            if child not in files and target in keyed_includes:
+                # Existing closure nonces already guard these includes. Keep
+                # scanning to detect any additional library dependencies.
+                yield line
+                continue
             limit -= sizes.get(child, 0)
             if child not in files or child in visiting or limit < 0:
                 raise _IncompleteScan(f"cannot expand include {target!r}")
@@ -126,6 +132,7 @@ def unverified_libraries(
     include_limit: int,
     *,
     ngspice_init: Sequence[str] = (),
+    keyed_includes: Collection[str] = (),
 ) -> tuple[str, ...]:
     """Name unshipped dependencies or a library whose selection is unverifiable.
 
@@ -146,7 +153,12 @@ def unverified_libraries(
     @cache
     def calls(name: str, library: bool) -> dict[str | None, list[_Call]]:
         lines = _inline_lines(
-            name, files, sizes, include_limit, inline_libraries=inline_libraries
+            name,
+            files,
+            sizes,
+            include_limit,
+            inline_libraries=inline_libraries,
+            keyed_includes=keyed_includes,
         )
         return _library_calls(
             list(_join_backslash_lines(lines) if library else lines), library=library

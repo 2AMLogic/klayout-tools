@@ -272,6 +272,9 @@ def read_files(stager: _Stager, item: _Pending, *, label: str) -> StagedFile:
             {frame.item.staged_name: frame.lines for frame in frames},
             MAX_STAGED_BYTES,
             ngspice_init=stager.ngspice_init,
+            keyed_includes={
+                t for kind, t, _ in stager.host_directives if kind == "include"
+            },
         )
     files = [frame.staged(stager.capture_bytes) for frame in frames]
     for frame, staged in zip(frames, files, strict=True):

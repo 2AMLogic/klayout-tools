@@ -131,16 +131,26 @@ def may_reattach(checkpoint: Any, netlist: BatchNetlist, artifacts_dir: str) -> 
 
     if checkpoint is None:
         return False
-    if netlist.staged is None:
+    staged = netlist.staged
+    if staged is not None and not (
+        staged.worker_libraries or staged.host_resolved_includes
+    ):
+        return True
+    receipt = sim_batch_receipt._read_receipt(artifacts_dir) or {}
+    if staged is None:
         # Legacy receipts have no closure key to compare against the new nonce.
         error = netlist.closure["netlist_closure_error"]
         reason = f"this host cannot verify the netlist closure: {error}"
-    elif netlist.staged.worker_libraries:
-        reason = _describe(netlist.staged.worker_libraries)
-    else:
+    elif staged.worker_libraries:
+        reason = _describe(staged.worker_libraries)
+    elif "netlist_closure" in receipt:
+        # Modern receipts with these includes have their own resume policy.
         return True
-    job_id = (sim_batch_receipt._read_receipt(artifacts_dir) or {}).get("job_id")
-    if netlist.staged is not None and sim_batch_observer.owns_retry_job(job_id):
+    else:
+        targets = ", ".join(target for target, _ in staged.host_resolved_includes)
+        reason = f"this host cannot verify the netlist include closure ({targets})"
+    job_id = receipt.get("job_id")
+    if staged is not None and sim_batch_observer.owns_retry_job(job_id):
         return True
     if isinstance(job_id, str) and job_id:
         raise SimError(
