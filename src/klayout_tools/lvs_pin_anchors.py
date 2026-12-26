@@ -25,7 +25,7 @@ from .lvs_anonymous_nets import (
 )
 from .lvs_base import CATEGORY_TOPOLOGY_TOP_LEVEL_PINS_ANCHORED, LvsError
 from .lvs_mismatch import _mismatch
-from .lvs_timeout import CompareBudget, CompareTimeout
+from .lvs_timeout import CompareBudget, CompareProcessExited, CompareTimeout
 
 if TYPE_CHECKING:
     from .lvs_comparer_setup import _ComparerSetup
@@ -168,6 +168,9 @@ def _match_under_neutral_names(
     neutral_names = [(net.expanded_name(), net) for net, _ in restore]
     try:
         matched, timeout = budget.guarded_compare(comparer, *netlists, context)
+    except CompareProcessExited:
+        # The CLI reports the last stage reached by a worker that died.
+        raise
     except LvsError as exc:
         return exc
     finally:

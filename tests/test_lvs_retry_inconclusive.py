@@ -85,6 +85,7 @@ def test_callers_deadline_during_optional_retry_propagates_and_reaps_children(
     waiting = ctx.Event()
     caller_pid = os.getpid()
     wait_for_result = lvs_timeout._wait_for_result
+    run_with_deadline = lvs_timeout.run_with_deadline
 
     def wait(*args):
         waiting.set()
@@ -98,13 +99,13 @@ def test_callers_deadline_during_optional_retry_propagates_and_reaps_children(
             time.sleep(30)
             return run()
 
-        lvs_timeout.run_with_deadline(compare, timeout_s, context)
+        run_with_deadline(compare, timeout_s, context)
 
     def cancel(signum, frame):
         raise TimeoutError("outer job deadline")
 
     monkeypatch.setattr(lvs_timeout, "_wait_for_result", wait)
-    monkeypatch.setattr(lvs, "run_with_deadline", timed_retry)
+    monkeypatch.setattr(lvs_timeout, "run_with_deadline", timed_retry)
     previous = signal.signal(signal.SIGALRM, cancel)
     try:
         with pytest.raises(TimeoutError, match="outer job deadline"):

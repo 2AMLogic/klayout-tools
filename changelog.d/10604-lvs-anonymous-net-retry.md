@@ -11,10 +11,11 @@
   `severity: "warning"` entry; a real difference still reports `mismatch`.
   That compare is limited to `options.compare_timeout_s`, or by default to five
   times the time already spent comparing (at least 30 s). If it runs out of time,
-  cannot start, or fails inside KLayout, the first result is reported with a
+  cannot start, or KLayout raises an error, the first result is reported with a
   `severity: "warning"` entry `compare.retry_inconclusive`, because that
-  `mismatch` may come from the numbering alone. A compare with a time limit no
-  longer keeps running in the background when `klt` is killed. The retry for
+  `mismatch` may come from the numbering alone. If the native process dies,
+  the CLI reports the compare stage and exits 1 (#10590). A compare with a
+  time limit no longer keeps running in the background when `klt` is killed. The retry for
   repeated pin labels (`PAD`, `PAD$1`) also no longer reports a confirmed
   `hints.same_nets` pair as `hints.rejected`, or a `null` `layout_id` /
   `reference_id` for the nets it renamed.
