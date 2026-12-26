@@ -25,6 +25,7 @@ from typing import Any
 
 from .equiv_errors import EquivError
 from .equiv_opaque_parameters import CUT_FIELD, rtlil_parameters
+from .equiv_opaque_pins import match_pins, pin_states
 
 #: The one-cell module the planning pass derives the macro under.
 PROBE_MODULE = "__klt_opaque_probe"
@@ -55,6 +56,10 @@ class Interface:
     #: or declares parameters and needs a type-preserving probe, else empty.
     probe: tuple[str, ...]
     signed: frozenset[str] = frozenset()
+    #: ``{port: (start offset, ascending)}`` of the default declaration, and
+    #: at the instance's parameter values.
+    declared_indices: tuple[tuple[str, int, bool], ...] = ()
+    indices: tuple[tuple[str, int, bool], ...] = ()
 
 
 def probe_source(cell: tuple[str, ...]) -> str:
@@ -119,8 +124,15 @@ def read_side(
         declared=declared,
         ports=_port_shapes(ports),
         parameters=parameters,
-        pins=_pin_states(top_module, connections, declared),
+        pins=pin_states(
+            top_module,
+            connections,
+            declared,
+            frozenset(n for n in modules if _blackbox_ports(modules, n) is not None),
+        ),
         probe=block if len(block) > 1 or parameters else (),
+        declared_indices=_port_indices(ports),
+        indices=_port_indices(ports),
     )
 
 
@@ -162,7 +174,20 @@ def read_elaboration(
             )
         if net.get("signed"):
             signed.add(name)
-    return replace(side, ports=shapes, parameters=parameters, signed=frozenset(signed))
+    return replace(
+        side,
+        ports=shapes,
+        parameters=parameters,
+        signed=frozenset(signed),
+        indices=_port_indices(ports),
+    )
+
+
+def top_ports(path: str, top: str, label: str) -> frozenset[str]:
+    """The names of the top-level ports in a design JSON."""
+    module = _load_modules(path, label).get(top)
+    ports = module.get("ports") if isinstance(module, dict) else None
+    return frozenset(ports if isinstance(ports, dict) else ())
 
 
 def get_cell(modules: dict[str, Any], module: str, instance: str) -> dict[str, Any]:
@@ -207,7 +232,8 @@ def matching_interface(
             "and gate differ"
         )
     _match_parameters(instance, gold, gate)
-    _match_pins(instance, gold, gate)
+    _match_indices(instance, gold, gate)
+    match_pins(instance, gold.ports, gold.pins, gate.pins)
     return gold.ports
 
 
@@ -248,21 +274,26 @@ def _match_parameters(instance: str, gold: Interface, gate: Interface) -> None:
             )
 
 
-def _match_pins(instance: str, gold: Interface, gate: Interface) -> None:
-    """An input pin that is open (or ``x``) on one side only: ``expose`` ties
-    it to a constant before the solver sees it, erasing the difference."""
-    for name, (direction, width) in sorted(gold.ports.items()):
-        if direction != "input":
-            continue
-        states = zip(gold.pins[name][:width], gate.pins[name][:width], strict=True)
-        for bit, (gold_state, gate_state) in enumerate(states):
-            if gold_state != gate_state:
+def _match_indices(instance: str, gold: Interface, gate: Interface) -> None:
+    """Refuse equal-width ports whose bits are numbered differently: pins are
+    paired by position, and a macro names them by index."""
+    for gold_layout, gate_layout in (
+        (gold.declared_indices, gate.declared_indices),
+        (gold.indices, gate.indices),
+    ):
+        for gold_port, gate_port in zip(gold_layout, gate_layout, strict=True):
+            if gold_port != gate_port:
                 raise EquivError(
-                    f"{CUT_FIELD} '{instance}': input '{name}' bit {bit} is "
-                    f"{gold_state} on gold but {gate_state} on gate -- the cut "
-                    "would tie an open or x input to a constant and hide the "
-                    "difference. Connect the pin the same way on both sides"
+                    f"{CUT_FIELD} '{instance}': port '{gold_port[0]}' numbers its "
+                    f"bits differently -- {_shown_index(gold_port)} on gold but "
+                    f"{_shown_index(gate_port)} on gate. Declare the same range "
+                    "on both sides"
                 )
+
+
+def _shown_index(port: tuple[str, int, bool]) -> str:
+    _, offset, ascending = port
+    return f"{'ascending' if ascending else 'descending'} from offset {offset}"
 
 
 def _port_difference(
@@ -331,34 +362,11 @@ def _port_shapes(ports: dict[str, Any]) -> dict[str, tuple[str, int]]:
     }
 
 
-def _pin_states(
-    top_module: dict[str, Any],
-    connections: dict[str, list[Any]],
-    declared: dict[str, int],
-) -> dict[str, tuple[str, ...]]:
-    """How each declared bit of the instance is fed: ``"driven"`` (a constant
-    0/1, a top input or some cell's output), ``"x"``, or ``"open"`` (not
-    connected, ``z``, or a net nothing drives)."""
-    driven: set[Any] = {"0", "1"}
-    for port in top_module.get("ports", {}).values():
-        if port.get("direction") != "output":
-            driven.update(port["bits"])
-    for cell in top_module.get("cells", {}).values():
-        directions = cell.get("port_directions", {})
-        for name, bits in cell.get("connections", {}).items():
-            if directions.get(name) != "input":
-                driven.update(bit for bit in bits if isinstance(bit, int))
-
-    def state(bit: Any) -> str:
-        if bit in driven:
-            return "driven"
-        return "x" if bit == "x" else "open"
-
-    pins: dict[str, tuple[str, ...]] = {}
-    for name, width in declared.items():
-        bits = list(connections.get(name, ()))[:width]
-        pins[name] = tuple(map(state, bits)) + ("open",) * (width - len(bits))
-    return pins
+def _port_indices(ports: dict[str, Any]) -> tuple[tuple[str, int, bool], ...]:
+    return tuple(
+        (name, int(port.get("offset", 0)), bool(port.get("upto", 0)))
+        for name, port in sorted(ports.items())
+    )
 
 
 def _opaque_instances(modules: dict[str, Any], top_module: Any) -> str:

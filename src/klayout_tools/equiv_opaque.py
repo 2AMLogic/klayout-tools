@@ -20,8 +20,10 @@ assumption that both sides instantiate the same macro.
 from __future__ import annotations
 
 import copy
+import hashlib
 import os
 import re
+import tempfile
 from typing import Any
 
 from ._report_verify import get_path
@@ -34,6 +36,7 @@ from .equiv_opaque_interface import (
     probe_source,
     read_elaboration,
     read_side,
+    top_ports,
     verify_cut_ports,
 )
 from .equiv_opaque_parameters import CUT_FIELD, check_parameter_declarations
@@ -132,6 +135,17 @@ def stage1_failure_report(
 # --------------------------------------------------------------------------- #
 
 
+class CutPlan(dict[str, Any]):
+    """One side's ``opaque_cut`` report echo (the mapping itself), carrying
+    the validated design the proof consumes and its digest (attributes, so
+    that neither enters the report)."""
+
+    def __init__(self, echo: dict[str, Any], design: str, sha256: str) -> None:
+        super().__init__(echo)
+        self.design = design
+        self.sha256 = sha256
+
+
 def opaque_cut_checks(
     committed: dict[str, Any], request_doc: dict[str, Any]
 ) -> list[dict[str, Any]]:
@@ -144,14 +158,15 @@ def opaque_cut_checks(
     it -- the rule ``defines``/``parameters`` follow (issue #9668). A report
     or request that carries no cut contributes nothing on that side, so a
     request without ``opaque_cut`` keeps its payload unchanged; a value on
-    only one side reports ``drifted`` naming ``<side>.opaque_cut``. Absence
-    is ``null``, so no value a request can write (``{}``) reads as absent.
+    only one side reports ``drifted`` naming ``<side>.opaque_cut``. An
+    explicit ``null`` is a value, not an omission: a run would reject it.
     """
     selected = request_doc.get("opaque_cut")
+    given = "opaque_cut" in request_doc
     checks: list[dict[str, Any]] = []
     for label in ("gold", "gate"):
         recorded = get_path(committed, (label, "opaque_cut"))
-        if recorded is None and selected is None:
+        if recorded is None and not given:
             continue
         expected = recorded.get("instance") if isinstance(recorded, dict) else None
         checks.append(
@@ -159,7 +174,7 @@ def opaque_cut_checks(
                 "field": f"{label}.opaque_cut",
                 "expected": expected,
                 "actual": selected,
-                "match": expected == selected,
+                "match": given == (recorded is not None) and expected == selected,
             }
         )
     return checks
@@ -181,11 +196,14 @@ def plan_opaque_cut(
     cleanup. Derive a parameterized macro separately to check its effective
     interface. Evert exactly that cell in each validated snapshot, then check
     the exported proof ports after optimization. Every proof stage consumes
-    the resulting RTLIL. Return the Yosys time charged to the planning budget.
+    the resulting RTLIL, named by its content so that another run sharing
+    ``output_dir`` cannot replace it; all other planning files are written in
+    a directory private to this call. Return the Yosys time charged to the
+    planning budget.
     """
-    instance = request_doc.get("opaque_cut")
-    if instance is None:
+    if "opaque_cut" not in request_doc:
         return 0.0
+    instance = request_doc["opaque_cut"]
     if not isinstance(instance, str) or not _INSTANCE_NAME_RE.fullmatch(instance):
         raise EquivError(
             f"{CUT_FIELD} must be the flattened instance name of one declared "
@@ -199,8 +217,36 @@ def plan_opaque_cut(
             f"selects {given}, which does not support the cut"
         )
 
-    sides = {"gold": gold, "gate": gate}
-    paths = {label: _dump_paths(output_dir, _PLAN_NAME, label) for label in sides}
+    try:
+        work = tempfile.TemporaryDirectory(prefix=f"{_PLAN_NAME}_", dir=output_dir)
+    except OSError as exc:
+        raise EquivError(f"{CUT_FIELD} could not create a work dir: {exc}") from exc
+    with work as work_dir:
+        return _plan_in(
+            work_dir,
+            output_dir,
+            instance,
+            {"gold": gold, "gate": gate},
+            port_map or {},
+            timeout_s,
+            yosys_binary,
+        )
+
+
+def _plan_in(
+    work_dir: str,
+    output_dir: str,
+    instance: str,
+    sides: dict[str, dict[str, Any]],
+    port_map: dict[str, str],
+    timeout_s: float,
+    yosys_binary: str,
+) -> float:
+    paths = {label: _dump_paths(work_dir, _PLAN_NAME, label) for label in sides}
+    originals = {
+        label: os.path.join(work_dir, f"{_PLAN_NAME}_{label}_original.json")
+        for label in sides
+    }
     lines: list[str] = []
     for label, side in sides.items():
         lines += [
@@ -208,11 +254,14 @@ def plan_opaque_cut(
             f"hierarchy -check -top {side['top']}",
             "proc",
             "flatten",
-            *_port_rename_lines(label, side["top"], port_map or {}),
+            f"write_json {originals[label]}",
+            *_port_rename_lines(label, side["top"], port_map),
             *_dump_lines(paths[label]),
             "design -reset",
         ]
-    elapsed = _run_plan(lines, _PLAN_NAME, output_dir, timeout_s, yosys_binary)
+    elapsed = _run_plan(lines, _PLAN_NAME, work_dir, timeout_s, yosys_binary)
+    if port_map:
+        _check_port_map(port_map, originals, sides)
     interfaces = {
         label: read_side(*paths[label], side["top"], instance, label)
         for label, side in sides.items()
@@ -223,12 +272,12 @@ def plan_opaque_cut(
         elapsed += _run_probe(
             {label: sides[label] for label in probed},
             {label: interfaces[label] for label in probed},
-            output_dir,
+            work_dir,
             timeout_s - elapsed,
             yosys_binary,
         )
         for label in probed:
-            dumps = _dump_paths(output_dir, _PROBE_NAME, label)
+            dumps = _dump_paths(work_dir, _PROBE_NAME, label)
             interfaces[label] = read_elaboration(
                 interfaces[label], *dumps, instance, label
             )
@@ -247,15 +296,17 @@ def plan_opaque_cut(
             "memory_map",
             "opt_clean",
             "opt -noff",
-            *_dump_lines(_dump_paths(output_dir, OPAQUE_CUT_READY, label)),
+            *_dump_lines(_dump_paths(work_dir, OPAQUE_CUT_READY, label)),
             "design -reset",
         ]
     elapsed += _run_plan(
-        lines, OPAQUE_CUT_READY, output_dir, timeout_s - elapsed, yosys_binary
+        lines, OPAQUE_CUT_READY, work_dir, timeout_s - elapsed, yosys_binary
     )
+    ready: dict[str, tuple[str, str]] = {}
     for label, side in sides.items():
-        ready_json, _ = _dump_paths(output_dir, OPAQUE_CUT_READY, label)
+        ready_json, ready_il = _dump_paths(work_dir, OPAQUE_CUT_READY, label)
         verify_cut_ports(ready_json, side["top"], instance, label, interfaces[label])
+        ready[label] = _publish_design(ready_il, output_dir, label)
     plan = {
         "instance": instance,
         "module": interfaces["gold"].module,
@@ -265,9 +316,63 @@ def plan_opaque_cut(
         },
         "assumes_same_macro": True,
     }
-    for side in sides.values():
-        side["opaque_cut"] = copy.deepcopy(plan)
+    for label, side in sides.items():
+        side["opaque_cut"] = CutPlan(copy.deepcopy(plan), *ready[label])
     return elapsed
+
+
+#: The directory part of the source path inside a Yosys-generated name
+#: (``$xor$/work/gate.v:6$2``). The trailing ``:line$`` keeps a string
+#: constant that merely looks like a path out of it.
+_RTLIL_DIR_RE = re.compile(r'(?<=\$)/(?:[^\s/$"]*/)*(?=[^\s/$"]*:\d+\$)')
+
+
+def _publish_design(path: str, output_dir: str, label: str) -> tuple[str, str]:
+    """Move a validated design to a name taken from its content, so the proof
+    stages and the resume fingerprint refer to exactly this one.
+
+    The digest ignores ``src`` attributes and source directories: the same
+    request checked out elsewhere must still resume.
+    """
+    try:
+        with open(path, encoding="utf-8") as handle:
+            lines = handle.read().split("\n")
+        text = "\n".join(
+            _RTLIL_DIR_RE.sub("", line)
+            for line in lines
+            if not line.lstrip().startswith("attribute \\src ")
+        )
+        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        published = os.path.join(
+            output_dir, f"{OPAQUE_CUT_READY}_{label}_{digest[:16]}.il"
+        )
+        os.replace(path, published)
+    except (OSError, ValueError) as exc:
+        raise EquivError(
+            f"{CUT_FIELD} could not keep the validated {label} design: {exc}"
+        ) from exc
+    return published, digest
+
+
+def _check_port_map(
+    port_map: dict[str, str],
+    originals: dict[str, str],
+    sides: dict[str, dict[str, Any]],
+) -> None:
+    """With a cut, ``port_map`` may only rename top-level ports: renaming a
+    cell would let a missing instance be supplied by another one."""
+    ports = {
+        label: top_ports(originals[label], side["top"], label)
+        for label, side in sides.items()
+    }
+    for gate_name, gold_name in port_map.items():
+        for label, name in (("gate", gate_name), ("gold", gold_name)):
+            if name not in ports[label]:
+                raise EquivError(
+                    f"{CUT_FIELD}: request.port_map names '{name}', which is not "
+                    f"a top-level port of {label} -- with a cut, port_map may "
+                    "only rename top-level ports"
+                )
 
 
 def _dump_lines(paths: tuple[str, str]) -> list[str]:

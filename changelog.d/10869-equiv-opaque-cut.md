@@ -16,12 +16,15 @@
   module whose `blackbox` attribute is false, a port one side lacks, a
   direction or elaborated width mismatch, a differing elaborated parameter
   value, an input open on one side only, an instance port wider than its
-  declaration, an `inout` port and the `"yosys"` engine are each refused (exit `1`) naming `request.opaque_cut`.
+  declaration, differently numbered port bits, an input that logic can leave
+  floating, a `port_map` entry that is not a top-level port, an explicit
+  `null`, an `inout` port and the `"yosys"` engine are each refused (exit `1`)
+  naming `request.opaque_cut`.
   Every proof stage uses the same flattened design with the selected pins
   checked after optimization. A retained non-blackbox child or a parameter
   whose type or value cannot be established also prevents the proof.
   Other opaque instances keep the `"inconclusive"` result. Cheap `--check`
   reports a changed selection as `drifted`, and the `--resume` fingerprint
-  includes it. For a `klt synthesize` netlist, run `klt equiv` on the request
+  includes it and the prepared designs the proof reads. For a `klt synthesize` netlist, run `klt equiv` on the request
   its `--verify-equivalence` gate wrote, with the selection added. **`schema_version`
   unchanged.** See `docs/cli/equiv.md`, "Proving around one macro".

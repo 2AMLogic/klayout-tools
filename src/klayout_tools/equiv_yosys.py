@@ -260,10 +260,7 @@ def _side_prep_lines(
     if side.get("opaque_cut"):
         if sequential_script is None:
             raise EquivError("request.opaque_cut needs a prepared sequential proof")
-        path = os.path.join(
-            os.path.dirname(sequential_script), f"{OPAQUE_CUT_READY}_{label}.il"
-        )
-        lines = [f"read_rtlil {path}"]
+        lines = [f"read_rtlil {side['opaque_cut'].design}"]
     else:
         lines = _side_read_lines(side)
         lines += [f"hierarchy -check -top {side['top']}", "proc"]

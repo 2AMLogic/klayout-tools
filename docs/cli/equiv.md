@@ -386,7 +386,7 @@ Nothing is fabricated and nothing silently substitutes for it:
 | `sim_backend` | string | Which simulator replays a counterexample: `"iverilog"` (default, canonical), `"verilator"` (compiled fast path), or `"both"` (run both, require agreement). Overridden by `--sim-backend` when given. See "Replay backend" above. |
 | `timeout_s` | number | Overall wall-clock timeout in seconds (default `60`). Overridden by `--timeout-s` when given. Must be positive. Applied independently to *each* stage of the `"yosys-sequential"` engine's run — stage 1, the register-transition check, stage 2 — so a worst-case run may take up to 3x this budget (4x with an `opaque_cut`, whose planning pass takes the same budget first -- see "Timeout and the inconclusive verdict"). |
 | `induction_depth` | integer | **`"yosys-sequential"` only.** `equiv_induct -seq`/stage-2 `sat -seq` depth (default `4`, matching `equiv_induct`'s own Yosys-internal default). Must be a positive integer. Ignored (no effect) for the `"yosys"` engine. |
-| `opaque_cut` | string \| omitted | Issue #10869. **`"yosys-sequential"` only** (the `"yosys"` engine refuses it, exit `1`). The *flattened* instance name of one instance of a declared blackbox: `u_sram`, or `u_a.u_sram` for a nested one -- simple identifiers joined by `.`, no wildcards. The instance is cut out of the proof on both sides, so the logic *around* the macro is proven instead of the run stopping at it: each macro output becomes one shared, unconstrained input and each macro input is compared like a design output. Validated against both elaborated sides before any proof is built (see "Proving around one macro"). Omit it for the behavior of issue #9652 (`"inconclusive"`). |
+| `opaque_cut` | string \| omitted | Issue #10869. **`"yosys-sequential"` only** (the `"yosys"` engine refuses it, exit `1`). The *flattened* instance name of one instance of a declared blackbox: `u_sram`, or `u_a.u_sram` for a nested one -- simple identifiers joined by `.`, no wildcards; an explicit `null` is refused, not read as omitted. The instance is cut out of the proof on both sides, so the logic *around* the macro is proven instead of the run stopping at it: each macro output becomes one shared, unconstrained input and each macro input is compared like a design output. Validated against both elaborated sides before any proof is built (see "Proving around one macro"). Omit it for the behavior of issue #9652 (`"inconclusive"`). |
 | `yosys_binary` / `iverilog_binary` / `vvp_binary` | string \| omitted | Issue #2423. Explicit binary name or path for the corresponding tool, overriding `$KLT_YOSYS_BINARY`/`$KLT_IVERILOG_BINARY`/`$KLT_VVP_BINARY` and the bare name on `$PATH`. A path containing a separator resolves relative to the request file's own directory. See "Engine" above. |
 
 ### Resolving a side's liberty from the PDK
@@ -705,7 +705,9 @@ host, retrieving the envelope, and the checkpoint-push convention — is in
     `induction_depth`, `sim_backend`, `timeout_s`, and -- only when given -- the
     per-side `parameters` and `defines` (issues #3466, #10879: they change what
     elaborates, as the sources do), the declared-module files (issue #9652) and
-    the `opaque_cut` selection (issue #10869).
+    the `opaque_cut` selection with a digest of the prepared design each
+    side's proof reads (issue #10869), so that editing an included header
+    also discards a cut's record. The digest ignores source directories.
   - `classification` — `"all_proven"` or `"unproven_cells"`.
   - `blacklist` / `refinements` — the cut-point refinement loop's exact
     outcome (issue #1353), so a resumed run reconstructs the
@@ -1040,6 +1042,16 @@ constructed, so none of them can end `"equivalent"`:
 - a non-blackbox child remains under the top after flattening (for example,
   because of `keep_hierarchy`), or a generated port would reuse an existing wire;
 - the two default port widths would expose different numbers of bits;
+- a port of equal width numbers its bits differently (`[3:0]` against
+  `[0:3]` or `[4:1]`). Pins are paired by position, but a macro names them by
+  index;
+- an input bit is fed, on either side, by logic that can float: a tristate
+  buffer, a `z` arm (`sel ? d : 4'bz`) or an undriven net anywhere behind the
+  pin, up to another opaque instance. The two-state proof cannot tell when
+  such a pin is driven, so this holds even when both sides are written alike;
+- `port_map` names something that is not a top-level port. Without a cut
+  `port_map` can rename any object; with one, renaming an instance could
+  supply the name that is missing;
 - an input bit is open (unconnected, `z`, or on a net nothing drives) or `x`
   on one side and not the same on the other. The cut would tie it to a
   constant before the solver sees it, hiding the difference. A pin left open
@@ -1054,17 +1066,18 @@ constructed, so none of them can end `"equivalent"`:
 
 The value itself must be a non-empty instance name made of simple
 identifiers joined by `.`; anything else (a wildcard, a leading or trailing
-dot, a non-string) is rejected the same way, as is `opaque_cut` on the
+dot, a non-string, `null`) is rejected the same way, as is `opaque_cut` on the
 `"yosys"` engine.
 
-The planning pass keeps its own script, log and one design dump per side
-(`equiv_opaque_cut.ys`, `equiv_opaque_cut.log`,
-`equiv_opaque_cut_gold.json` / `.il` and `equiv_opaque_cut_gate.json` / `.il`,
-and `equiv_opaque_cut_probe*` for parameterized instances) under `.klt/equiv/`.
 The planner exposes the selected cell before memory mapping and checks each
-generated port's direction and width after optimization. Stage 1, stage 2
-and the transition check all read the checked `equiv_opaque_cut_ready_{gold,gate}.il`
-designs. An older resume record made before this check is rerun for a cut.
+generated port's direction and width after optimization. Its scripts, logs
+and design dumps are written to a temporary directory under `.klt/equiv/`
+that is private to the run and removed afterwards. What stays is the checked
+design of each side, `equiv_opaque_cut_ready_{gold,gate}_<digest>.il`, which
+stage 1, stage 2 and the transition check all read. It is named by its
+content, so another run cannot replace the design under a proof. The stage
+scripts, netlists and logs keep fixed names with or without a cut, so two
+requests in one directory should still not run at the same time.
 
 **Engines, and other macros.** Only `"yosys-sequential"` supports the cut. It
 proves combinational logic too, so a combinational design with a macro uses

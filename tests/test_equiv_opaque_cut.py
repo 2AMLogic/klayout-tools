@@ -64,6 +64,10 @@ _CUT_ECHO = {
 }
 
 
+def _plan(echo: dict, design: str = "/run/x.il", sha256: str = "a" * 64):
+    return equiv_opaque.CutPlan(echo, design, sha256)
+
+
 def _macro(ports: str) -> str:
     return f"(* blackbox *)\nmodule sram_256x32 ({ports});\nendmodule\n"
 
@@ -114,16 +118,21 @@ def _stage1_script(tmp_path: Path) -> Path:
 
 
 def test_proof_stashes_the_validated_cut_design():
-    side = {"top": "t", "sources": ["/a.v"], "liberty": None, "opaque_cut": _CUT_ECHO}
+    side = {
+        "top": "t",
+        "sources": ["/a.v"],
+        "liberty": None,
+        "opaque_cut": _plan(_CUT_ECHO, design="/run/ready_gate.il"),
+    }
     assert _side_prep_lines("gate", side, {}, sequential_script="/run/stage1.ys") == [
-        "read_rtlil /run/equiv_opaque_cut_ready_gate.il",
+        "read_rtlil /run/ready_gate.il",
         "design -stash gate_design",
     ]
     with pytest.raises(equiv.EquivError, match="needs a prepared sequential proof"):
         _side_prep_lines("gate", side, {})
 
 
-def test_stage_fingerprint_follows_only_the_selection(tmp_path):
+def test_stage_fingerprint_follows_the_selection_and_the_design(tmp_path):
     source = _write(tmp_path / "a.v", "module a; endmodule\n")
     plain = {"top": "t", "sources": [source], "liberty": None}
 
@@ -138,17 +147,18 @@ def test_stage_fingerprint_follows_only_the_selection(tmp_path):
             sim_backend="iverilog",
         )
 
-    cut = {**plain, "opaque_cut": {**_CUT_ECHO, "instance": "u_a.u_sram"}}
+    echo = {**_CUT_ECHO, "instance": "u_a.u_sram"}
+    cut = {**plain, "opaque_cut": _plan(echo)}
     assert fingerprint(plain) != fingerprint(cut)
-    # Only the selection is keyed: the rest of the plan is derived from it.
-    same = {
-        **plain,
-        "opaque_cut": {**cut["opaque_cut"], "module": "other", "ports": {}},
-    }
-    assert fingerprint(cut) == fingerprint(same)
-    assert fingerprint(cut) != fingerprint(
-        {**plain, "opaque_cut": {**cut["opaque_cut"], "instance": "u_b.u_sram"}}
-    )
+    # The selection and the proof design are keyed, not the rest of the echo
+    # or where the design was written.
+    same = _plan({**echo, "module": "other", "ports": {}}, design="/else/y.il")
+    assert fingerprint(cut) == fingerprint({**plain, "opaque_cut": same})
+    for other in (
+        _plan({**echo, "instance": "u_b.u_sram"}),
+        _plan(echo, sha256="b" * 64),
+    ):
+        assert fingerprint(cut) != fingerprint({**plain, "opaque_cut": other})
 
 
 @pytest.mark.parametrize(
@@ -166,7 +176,8 @@ def test_check_compares_the_echoed_selection(recorded, selected, expected):
     for label in ("gold", "gate"):
         if recorded is None:
             del committed[label]["opaque_cut"]
-    checks = equiv_opaque.opaque_cut_checks(committed, {"opaque_cut": selected})
+    request = {} if selected is None else {"opaque_cut": selected}
+    checks = equiv_opaque.opaque_cut_checks(committed, request)
     if expected is None and selected is None:
         assert checks == []
         return
