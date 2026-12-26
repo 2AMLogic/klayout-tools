@@ -1591,14 +1591,14 @@ def test_power_pins_fail_without_ground_and_for_synthesized_port(tmp_path, monke
 
 
 def test_read_back_pin_uses_reads_the_written_use():
-    from klayout_tools.lef_abstract import _read_back_pin_uses, check_power_pins
+    import klayout_tools.lef_abstract_pins as pins
 
     text = (
         "VERSION 5.7 ;\nMACRO m\n  PIN VDD\n    DIRECTION INOUT ;\n    USE SIGNAL ;\n"
         "  END VDD\n  PIN VSS\n    USE GROUND ;\n  END VSS\nEND m\nEND LIBRARY\n"
     )
-    assert _read_back_pin_uses(text) == {"VDD": "SIGNAL", "VSS": "GROUND"}
-    verdict = check_power_pins(
+    assert pins._read_back_pin_uses(text) == {"VDD": "SIGNAL", "VSS": "GROUND"}
+    verdict = pins.check_power_pins(
         [
             {
                 "name": "VDD",
