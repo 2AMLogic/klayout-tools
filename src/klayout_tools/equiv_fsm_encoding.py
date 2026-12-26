@@ -124,7 +124,7 @@ def load_fsm_encoding(path: str) -> FsmEncoding:
     try:
         with open(path, encoding="utf-8") as handle:
             text = handle.read()
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         raise EquivError(
             f"could not read request.{FSM_ENCODING_FIELD} '{path}': {exc}"
         ) from exc

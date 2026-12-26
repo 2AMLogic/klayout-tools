@@ -271,8 +271,9 @@ def run_stage2(
     # all-zero start is not one the re-encoded registers correspond on, and
     # the assertion that failed may be an internal one. Neither the solver's
     # trace nor a replay from unreset registers shows that the outputs differ
-    # from a corresponding start. The trace stays attached as evidence.
-    if fsm_encoding is not None and status3 == "counterexample":
+    # from a corresponding start. The trace stays attached as evidence, and
+    # every such trace says so, whatever its replay concluded.
+    if fsm_encoding is not None:
         status3 = "inconclusive"
         diagnostics2.append(_UNANCHORED_TRACE)
 

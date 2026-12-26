@@ -91,9 +91,12 @@ def _equiv_aux_check(
     """The cheap-mode ``(checks, skipped)`` contribution of the aux digest.
 
     A report carrying it is compared (``drifted`` once a file is gone,
-    ``actual: null``); one that predates it, against a request that declares an
-    aux file, gets a ``skipped`` entry -- partial verification, not drift; a
-    request with no aux file and a report without the field contributes
+    ``actual: null``). One without it, against a request that names a
+    request-level file, is ``drifted`` (``expected: null``): every run that
+    read an ``fsm_encoding`` map recorded the digest, so this one proved
+    without it. One that predates it, against a request whose *sides* declare
+    an aux file, gets a ``skipped`` entry -- partial verification, not drift.
+    A request with no aux file and a report without the field contributes
     nothing. ``request`` is ``(request document, request directory)``, for the
     request-level files of :func:`_equiv_request_aux`."""
     extra = _equiv_request_aux(*request) if request else ()
@@ -103,6 +106,9 @@ def _equiv_aux_check(
         return [
             hash_check(_AUX_HASH_FIELD, committed_input[_AUX_HASH_KEY], actual)
         ], None
-    if _equiv_aux_files(gold, gate, extra):
+    if extra:
+        actual = _equiv_aux_hash(gold, gate, extra)
+        return [hash_check(_AUX_HASH_FIELD, None, actual)], None
+    if _equiv_aux_files(gold, gate):
         return [], [{"field": _AUX_HASH_FIELD, "reason": _AUX_UNRECORDED_REASON}]
     return [], None

@@ -349,6 +349,7 @@ def test_a_trace_from_the_all_zero_start_is_never_a_counterexample(
     report = _report(tmp_path, _COUNTER_RTL, gate, encoding)
 
     assert report["status"] == "inconclusive", report["diagnostics"]
+    # Whatever a replay said of the trace, its start is the same.
+    assert "fsm_counterexample_start_unverified" in _codes(report)
     if replay == "yosys-only":
         assert report["counterexample"]["confirmed_by_simulation"] is None
-        assert "fsm_counterexample_start_unverified" in _codes(report)

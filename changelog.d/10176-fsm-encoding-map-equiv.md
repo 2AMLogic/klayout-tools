@@ -34,11 +34,13 @@
   `provenance.input.aux_content_hash` and the stage-1 fingerprint, so an
   edited map invalidates a cached proof and drifts `--check`, and a resumed
   run re-proves the base case even when it adopts an `all_proven` record.
+  Adding a map to a request drifts `--check` of a report proved without one,
+  and a map that is not UTF-8 text is a request error.
   A wrong map on a correct netlist stays `inconclusive`.
   A map-based run compares at its start the same pairs stage 1 proved (its
   cut-point `-blacklist` included), and never reports `counterexample`:
   stage 2's all-zero start is not a corresponding one, so its trace is
   `inconclusive` (`fsm_counterexample_start_unverified`). A hierarchical
-  A hierarchical design is not rewritten (`synth -encfile` names a submodule's bare signal)
+  design is not rewritten (`synth -encfile` names a submodule's bare signal)
   and stays unproven. Requests without a map are byte-identical to before.
   See `docs/cli/equiv.md`, "FSM encoding map".

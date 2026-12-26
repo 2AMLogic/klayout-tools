@@ -218,7 +218,7 @@ def fsm_encoding_artifact(
         with open(path, encoding="utf-8") as handle:
             if not handle.read().strip():
                 return None, None
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         return None, None
     return env_provenance.repo_relative_path(path, repo_root=repo_root), path
 

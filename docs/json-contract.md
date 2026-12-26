@@ -2499,7 +2499,9 @@ stability statement, concrete precedents, and drift-detection guidance, and
     re-hashes under it in `klt equiv --check`. That check compares this
     digest whenever the committed report carries it, and names it under
     `skipped[]` when the report predates it (the `skipped[]` paragraph
-    below). Additive; no `schema_version` bump. See
+    below). The `fsm_encoding` map is the exception: every report proved with
+    one carries the digest, so a request that names a map drifts a report
+    without it. Additive; no `schema_version` bump. See
     [`cli/equiv.md`](cli/equiv.md)'s "`--check` / `--rerun`".
 
 Fields that can't be resolved are `null` per the envelope convention — never
