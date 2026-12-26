@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { Suspense, lazy, useEffect, useMemo, useState } from "react";
 import type { KeyboardEvent } from "react";
 import type { Layout } from "@/data/types";
 import { Table, TableBody, TableRow, TableHead, TableCell } from "@/components/ui/table";
@@ -6,78 +6,30 @@ import { WaveformViewer } from "@/components/waveform";
 import { StimulusPlayground, isPlaygroundEligible } from "@/components/playground";
 import { GdsViewer } from "@/components/layout";
 import { BlockFieldPanel } from "@/components/field";
-// Imported from `@/lib/gds/layerNames` rather than the `@/lib/gds` barrel on
-// purpose: the barrel also reaches the generated PDK color tables, which must
-// stay inside the viewer's lazily-loaded chunk (see `GdsViewer.tsx`).
 import { layerNamesFromRenders, resolveViewerPdkFamily } from "@/lib/gds/layerNames";
 import { blockAssetUrl } from "@/lib/blockAssets";
+import { renderInlineMarkdown } from "@/lib/inlineMarkdown";
 
-/**
- * Per-block detail page (ported from `[slug].astro` in issue #92's Astro ->
- * React migration; originally issue #64, Epic #13 gallery).
- *
- * One static route `/<slug>/` per block discovered by `loadLayouts()`
- * (including `no_artifacts` stubs, so the gallery index never links to a
- * 404). Shows the block's available renders (the `renders` map, staged by
- * `site/scripts/copy-renders.mjs`) -- the all-layers `overview` composite
- * as a hero image, then every per-layer / zoomed-crop render grouped below
- * it in a grid, captioned with `formatRenderLabel()`'s human-readable label
- * rather than a raw id (issue #942) -- name + description, source
- * provenance (`layout.source`, issue #62), a Specification section gated
- * behind `layout.spec_summary` (issue #62, canary blocks' target-spec
- * table), a Schematic section (issue #1121) gated behind `layout.schematic`
- * -- the explainer for the renders below it, so it is placed directly above
- * them -- showing the staged SVG diagram plus a provenance line, a metrics
- * table covering every present optional field
- * (omit-absent rule — a missing field is never rendered as
- * "null"/"undefined"), a Signals section (issue #100, Epic #90 Phase 2)
- * gated behind `layout.signals` and rendered by `@/components/waveform`'s
- * `WaveformViewer` — or, for a sky130 gallery cell with a staged playground
- * model deck (Epic #90 phase C, issue #151), `@/components/playground`'s
- * `StimulusPlayground`, which wraps the same viewer with editable stimulus
- * controls and a client-side ngspice re-run, a downloads section gated
- * behind `layout.downloadable`, and a back-link to the gallery index.
- *
- * Render thumbnails and the downloads section's viewer entry both open
- * `@/components/layout`'s `GdsViewer` -- an in-page overlay that renders the
- * block's staged GDS client-side, same-origin (issue #943, superseding
- * #249's Option 1 link-out-to-a-new-tab and #1284's hosted-viewer iframe) --
- * so a reviewer can zoom/pan/toggle layers without a local KLayout install
- * and without leaving klayout-tools.org.
- * The gallery now spans multiple PDK families (sky130, gf180mcu, and
- * eventually ihp sg13g2 — issue #1060), so the viewer's layer styling is
- * derived per block from `layout.json`'s optional `pdk` field (issue #1285)
- * when the content pipeline knew the block's PDK, falling back to the
- * `inferPdkFamily()` slug-prefix heuristic below for blocks that carry no
- * such field. See `resolveViewerPdkFamily()` below.
- *
- * Matches the original Astro page's chrome exactly: no shared Header/Footer
- * — this page has always been a standalone document (see `[slug].astro`,
- * which never imported `Layout.astro`), preserved here rather than "fixed"
- * as part of a like-for-like platform migration.
- */
+const GdsCanvas = lazy(() => import("@/components/layout/GdsCanvas"));
+
 export interface DetailPageProps {
   layout: Layout;
 }
 
 const STATUS_BORDER_CLASS: Record<Layout["status"], string> = {
-  ok: "border-cyan text-cyan",
-  partial: "border-orange text-orange",
-  no_artifacts: "border-fog-dim text-fog-dim",
-  "in design — simulation evidence": "border-cyan text-cyan",
+  ok: "border-cyan-dim/70 bg-cyan/10 text-cyan",
+  partial: "border-orange-dim/70 bg-orange/10 text-orange",
+  no_artifacts: "border-border bg-night text-fog-dim",
+  "in design — simulation evidence": "border-cyan-dim/70 bg-cyan/10 text-cyan",
 };
 
-/**
- * Human-readable caption for one `layout.renders` entry (issue #942).
- *
- * The content pipeline (`scripts/_gallery_common.py`) already keys
- * `renders` with a human-readable label where possible -- a PDK layer name
- * (e.g. `"li1.drawing"`), or a `"layer_<n>_<n>"` fallback for an
- * unrecognised layer -- so most ids are shown verbatim; this just covers
- * the two synthetic ids the pipeline also emits (`"overview"`,
- * `"center_crop"`) and reformats the numeric fallback as `"Layer N/M"`
- * rather than echoing the bare `layer_67_20`-style id.
- */
+function formatStatusLabel(status: Layout["status"]): string {
+  if (status === "in design — simulation evidence") {
+    return "in design · simulation evidence";
+  }
+  return status;
+}
+
 function formatRenderLabel(id: string): string {
   if (id === "overview") return "Overview";
   if (id === "center_crop") return "Zoomed crop";
@@ -91,11 +43,12 @@ export function DetailPage({ layout }: DetailPageProps) {
   const isPreLayout = layout.status === "in design — simulation evidence";
   const isBuilt = layout.status !== "no_artifacts" && !isPreLayout;
 
-  // GdsViewer overlay state (issue #943). `useState` is safe in a
-  // server-rendered component -- `renderToString` only reads the initial
-  // value, and this can only ever flip to `true` from a client-side click,
-  // never during SSR (see `GdsViewer.tsx`'s module doc).
   const [isViewerOpen, setIsViewerOpen] = useState(false);
+  const [isClient, setIsClient] = useState(false);
+
+  useEffect(() => {
+    setIsClient(true);
+  }, []);
 
   const allRenderEntries = Object.entries(layout.renders ?? {});
   const overviewRender = allRenderEntries.find(([id]) => id === "overview");
@@ -125,24 +78,14 @@ export function DetailPage({ layout }: DetailPageProps) {
   }
 
   const canDownload = layout.downloadable === true && layout.layout_file !== undefined;
-  // Same-origin, root-relative URL: the viewer now parses and draws the file
-  // in the browser itself (issue #1284), so it must resolve against whatever
-  // origin is actually serving the page -- the deployed site, a local `npm
-  // run dev` preview, or a `vite preview` -- rather than a hardcoded
-  // production origin, which would make every non-production preview fetch
-  // cross-origin.
   const layoutFileUrl = canDownload
     ? blockAssetUrl(layout.slug, layout.layout_file as string)
     : undefined;
-  // Whether the GdsViewer overlay has a file to show -- gates the render
-  // thumbnails' click affordance and the Downloads section's viewer entry
-  // on the exact same condition as the raw-file download link.
   const canView = canDownload && layoutFileUrl !== undefined;
-  const viewerPdkFamily = canView
-    ? resolveViewerPdkFamily(layout.slug, layout.pdk)
-    : undefined;
-  // Memoized so the overlay's style table isn't rebuilt (and the canvas
-  // redrawn) on every re-render of this page.
+  const viewerPdkFamily = useMemo(
+    () => (canView ? resolveViewerPdkFamily(layout.slug, layout.pdk) : undefined),
+    [canView, layout.slug, layout.pdk],
+  );
   const viewerLayerNames = useMemo(
     () => (canView ? layerNamesFromRenders(layout.renders) : undefined),
     [canView, layout.renders],
@@ -156,74 +99,149 @@ export function DetailPage({ layout }: DetailPageProps) {
   };
 
   return (
-    <main className="mx-auto w-full max-w-[52rem] flex-1 px-6 pt-10 pb-16">
-      <div className="flex flex-wrap items-center justify-between gap-2 text-[0.9rem]">
-        <a href="/#gallery">&larr; Back to Silicon Signoff Bench</a>
+    <main className="mx-auto w-full max-w-[72rem] flex-1 px-5 pt-5 pb-12">
+      <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[0.8rem]">
+        <a href="/#gallery" className="no-underline hover:underline">
+          &larr; Back to Silicon Gallery
+        </a>
         {canView && (
           <button
             type="button"
             onClick={openViewer}
-            className="rounded border border-orange bg-panel px-3 py-1 font-mono text-[0.78rem] text-orange hover:border-cyan hover:text-cyan focus-visible:border-cyan focus-visible:outline-none"
+            className="rounded-[3px] border border-orange bg-panel px-2.5 py-1 font-mono text-[0.75rem] text-orange hover:border-cyan hover:text-cyan focus-visible:border-cyan focus-visible:outline-none"
           >
-            Inspect GDS in browser
+            Fullscreen GDS viewer
           </button>
         )}
       </div>
 
-      <header className="mt-6">
-        <h1 className="inline font-mono text-[1.8rem] break-words text-orange">{displayName}</h1>
-        <span
-          className={`ml-[0.6rem] inline-block rounded-full border px-[0.7rem] py-[0.15rem] align-middle text-[0.75rem] tracking-[0.04em] uppercase ${STATUS_BORDER_CLASS[layout.status]}`}
-        >
-          {layout.status}
-        </span>
-        {layout.description && <p className="mt-3 leading-[1.6] text-fog">{layout.description}</p>}
-        {layout.slug !== displayName && (
-          <p className="mt-1.5 font-mono text-[0.8rem] text-fog-dim">{layout.slug}</p>
-        )}
-        {layout.source && (
-          <p className="mt-1.5 font-mono text-[0.8rem] text-fog-dim">
-            Source:{" "}
-            <a href={`https://github.com/${layout.source.repo}`}>{layout.source.repo}</a>
-            {" @ "}
-            {layout.source.ref.slice(0, 12)}
+      <header className="mt-4 rounded-[3px] border border-border bg-night-900 px-4 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h1 className="font-mono text-[1.35rem] font-semibold break-words text-fog">
+              {displayName}
+            </h1>
+            <span
+              className={`inline-block rounded-[3px] border px-2 py-0.5 font-mono text-[0.7rem] tracking-[0.04em] uppercase ${STATUS_BORDER_CLASS[layout.status]}`}
+            >
+              {formatStatusLabel(layout.status)}
+            </span>
+          </div>
+          {layout.source && (
+            <p className="font-mono text-[0.75rem] text-fog-dim">
+              Source:{" "}
+              <a href={`https://github.com/${layout.source.repo}`}>{layout.source.repo}</a>
+              {" @ "}
+              {layout.source.ref.slice(0, 12)}
+            </p>
+          )}
+        </div>
+        {layout.description && (
+          <p className="mt-1.5 text-[0.88rem] leading-[1.55] text-fog-dim">
+            {renderInlineMarkdown(layout.description, layout.source)}
           </p>
+        )}
+        {layout.slug !== displayName && (
+          <p className="mt-1 font-mono text-[0.74rem] text-fog-dim">{layout.slug}</p>
         )}
       </header>
 
       {isPreLayout && (
-        <p className="mt-6 rounded-lg border border-l-[3px] border-border border-l-cyan bg-panel px-[1.1rem] py-[0.9rem] text-fog-dim">
-          This block is still in design — no layout exists yet. The specification and
-          signals below are simulation evidence from the source repo, not
-          measured/extracted silicon.
+        <p className="mt-4 rounded-[3px] border border-l-[3px] border-border border-l-cyan bg-panel px-4 py-3 text-[0.86rem] text-fog-dim">
+          This block is still in design (no layout exists yet). The specification and
+          signals below are simulation evidence from the source repo, not extracted
+          silicon.
         </p>
       )}
       {!isBuilt && !isPreLayout && (
-        <p className="mt-6 rounded-lg border border-l-[3px] border-border border-l-fog-dim bg-panel px-[1.1rem] py-[0.9rem] text-fog-dim">
-          This block has not been built yet — no renders, metrics, or downloads are
+        <p className="mt-4 rounded-[3px] border border-l-[3px] border-border border-l-fog-dim bg-panel px-4 py-3 text-[0.86rem] text-fog-dim">
+          This block has not been built yet: no renders, metrics, or downloads are
           available.
         </p>
       )}
 
+      {/* Prominent inline live GDSII workbench right at the top when available */}
+      {canView && layoutFileUrl && (
+        <section
+          aria-label="Interactive GDS Layout"
+          data-testid="detail-inline-gds"
+          className="mt-5 rounded-[3px] border border-border bg-panel p-3.5"
+        >
+          <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 border-b border-border pb-2">
+            <div className="flex flex-wrap items-center gap-2 font-mono text-[0.78rem]">
+              <span className="font-semibold text-orange uppercase">
+                Live GDSII Workbench
+              </span>
+              <span className="text-fog-dim">·</span>
+              <code className="text-cyan">{layout.layout_file}</code>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 font-mono text-[0.73rem]">
+              <a
+                href={layoutFileUrl}
+                download
+                className="rounded-[3px] border border-border bg-night px-2.5 py-0.5 text-fog no-underline hover:border-cyan hover:text-cyan"
+              >
+                Download .gds
+              </a>
+              <button
+                type="button"
+                onClick={openViewer}
+                className="rounded-[3px] border border-orange-dim bg-night px-2.5 py-0.5 text-orange hover:border-cyan hover:text-cyan focus-visible:border-cyan focus-visible:outline-none"
+              >
+                Expand fullscreen
+              </button>
+            </div>
+          </div>
+          <div className="flex h-[25rem] flex-col">
+            {isClient ? (
+              <Suspense
+                fallback={
+                  <p className="m-auto font-mono text-[0.8rem] text-fog-dim">
+                    Loading {layout.layout_file} stream…
+                  </p>
+                }
+              >
+                <GdsCanvas
+                  fileUrl={layoutFileUrl}
+                  displayName={displayName}
+                  pdkFamily={viewerPdkFamily}
+                  layerNames={viewerLayerNames}
+                  allowPdkSwitch={true}
+                />
+              </Suspense>
+            ) : (
+              <p className="m-auto font-mono text-[0.8rem] text-fog-dim">
+                Interactive client-side GDSII canvas ({layout.layout_file})
+              </p>
+            )}
+          </div>
+        </section>
+      )}
+
       {layout.spec_summary && (
-        <section aria-label="Specification" className="mt-9">
-          <h2 className="mb-4 font-mono text-[1.1rem] text-cyan">Specification</h2>
+        <section aria-label="Specification" className="mt-7">
+          <h2 className="mb-3 font-mono text-[1rem] text-cyan">Specification</h2>
           {layout.spec_summary.status_note && (
-            <p className="mb-3 text-[0.85rem] text-fog-dim">{layout.spec_summary.status_note}</p>
+            <p className="mb-2.5 text-[0.84rem] text-fog-dim">
+              {renderInlineMarkdown(layout.spec_summary.status_note, layout.source)}
+            </p>
           )}
           <Table>
             <TableBody>
               {layout.spec_summary.rows.map((row) => (
                 <TableRow key={row.parameter}>
-                  <TableHead>{row.parameter}</TableHead>
+                  <TableHead>{renderInlineMarkdown(row.parameter, layout.source)}</TableHead>
                   <TableCell>
-                    {row.target}
+                    {renderInlineMarkdown(row.target, layout.source)}
                     {row.stretch && (
-                      <span className="text-fog-dim"> · stretch: {row.stretch}</span>
+                      <span className="text-fog-dim">
+                        {" "}
+                        · stretch: {renderInlineMarkdown(row.stretch, layout.source)}
+                      </span>
                     )}
                     {row.corner_binding && (
                       <span className="block text-[0.8rem] text-fog-dim">
-                        {row.corner_binding}
+                        {renderInlineMarkdown(row.corner_binding, layout.source)}
                       </span>
                     )}
                   </TableCell>
@@ -235,9 +253,9 @@ export function DetailPage({ layout }: DetailPageProps) {
       )}
 
       {layout.schematic && (
-        <section aria-label="Schematic" className="mt-9">
-          <h2 className="mb-4 font-mono text-[1.1rem] text-cyan">Schematic</h2>
-          <figure className="overflow-hidden rounded-lg border border-border bg-panel">
+        <section aria-label="Schematic" className="mt-7">
+          <h2 className="mb-3 font-mono text-[1rem] text-cyan">Schematic</h2>
+          <figure className="overflow-hidden rounded-[3px] border border-border bg-panel">
             <img
               src={blockAssetUrl(layout.slug, layout.schematic.path)}
               alt={`Schematic diagram of ${displayName}`}
@@ -246,12 +264,14 @@ export function DetailPage({ layout }: DetailPageProps) {
               className="block w-full bg-night object-contain"
             />
           </figure>
-          <p className="mt-2 text-[0.8rem] text-fog-dim">{layout.schematic.provenance}</p>
+          <p className="mt-2 font-mono text-[0.76rem] text-fog-dim">
+            {renderInlineMarkdown(layout.schematic.provenance, layout.source)}
+          </p>
         </section>
       )}
 
-      <section aria-label="Renders" className="mt-9">
-        <h2 className="mb-4 font-mono text-[1.1rem] text-cyan">Renders</h2>
+      <section aria-label="Renders" className="mt-7">
+        <h2 className="mb-3 font-mono text-[1rem] text-cyan">Renders</h2>
         {canView && (
           <p className="mb-3 text-[0.8rem] text-fog-dim">
             Click a render to open an interactive, pan/zoom viewer of the actual GDS.
@@ -261,7 +281,7 @@ export function DetailPage({ layout }: DetailPageProps) {
           <>
             {overviewRender && (
               <figure
-                className={`group relative overflow-hidden rounded-lg border border-border bg-panel ${canView ? "cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan" : ""}`}
+                className={`group relative overflow-hidden rounded-[3px] border border-border bg-panel ${canView ? "cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan" : ""}`}
                 {...(canView
                   ? {
                       role: "button",
@@ -277,24 +297,24 @@ export function DetailPage({ layout }: DetailPageProps) {
                   alt={`Overview render of ${displayName}`}
                   loading="lazy"
                   decoding="async"
-                  className="block aspect-4/3 w-full bg-night object-contain"
+                  className="block max-h-[26rem] w-full bg-night object-contain"
                 />
                 {canView && (
-                  <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-night/60 font-mono text-[0.85rem] text-fog opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100">
-                    Click to explore &rarr;
+                  <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-night/75 font-mono text-[0.82rem] text-fog opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100">
+                    Click to explore fullscreen &rarr;
                   </span>
                 )}
-                <figcaption className="border-t border-border px-2.5 py-1.5 text-center font-mono text-[0.75rem] text-fog-dim">
+                <figcaption className="border-t border-border px-2.5 py-1.5 text-center font-mono text-[0.74rem] text-fog-dim">
                   {formatRenderLabel(overviewRender[0])}
                 </figcaption>
               </figure>
             )}
             {otherRenderEntries.length > 0 && (
-              <div className="mt-4 grid grid-cols-[repeat(auto-fill,minmax(9rem,1fr))] gap-4">
+              <div className="mt-3.5 grid grid-cols-[repeat(auto-fill,minmax(9rem,1fr))] gap-3">
                 {otherRenderEntries.map(([id, relPath]) => (
                   <figure
                     key={id}
-                    className={`group relative overflow-hidden rounded-lg border border-border bg-panel ${canView ? "cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan" : ""}`}
+                    className={`group relative overflow-hidden rounded-[3px] border border-border bg-panel ${canView ? "cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan" : ""}`}
                     {...(canView
                       ? {
                           role: "button",
@@ -313,11 +333,11 @@ export function DetailPage({ layout }: DetailPageProps) {
                       className="block aspect-4/3 w-full bg-night object-contain"
                     />
                     {canView && (
-                      <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-night/60 font-mono text-[0.75rem] text-fog opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100">
+                      <span className="pointer-events-none absolute inset-0 flex items-center justify-center bg-night/75 font-mono text-[0.74rem] text-fog opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100">
                         Click to explore &rarr;
                       </span>
                     )}
-                    <figcaption className="border-t border-border px-2.5 py-1.5 text-center font-mono text-[0.75rem] text-fog-dim">
+                    <figcaption className="border-t border-border px-2.5 py-1.5 text-center font-mono text-[0.74rem] text-fog-dim">
                       {formatRenderLabel(id)}
                     </figcaption>
                   </figure>
@@ -330,8 +350,8 @@ export function DetailPage({ layout }: DetailPageProps) {
         )}
       </section>
 
-      <section aria-label="Metrics" className="mt-9">
-        <h2 className="mb-4 font-mono text-[1.1rem] text-cyan">Metrics</h2>
+      <section aria-label="Metrics" className="mt-7">
+        <h2 className="mb-3 font-mono text-[1rem] text-cyan">Metrics</h2>
         {rows.length > 0 ? (
           <Table>
             <TableBody>
@@ -349,8 +369,8 @@ export function DetailPage({ layout }: DetailPageProps) {
       </section>
 
       {layout.signals !== undefined && (
-        <section aria-label="Signals" className="mt-9">
-          <h2 className="mb-4 font-mono text-[1.1rem] text-cyan">Signals</h2>
+        <section aria-label="Signals" className="mt-7">
+          <h2 className="mb-3 font-mono text-[1rem] text-cyan">Signals</h2>
           {isPlaygroundEligible(layout.slug) ? (
             <StimulusPlayground slug={layout.slug} signals={layout.signals} />
           ) : (
@@ -360,13 +380,14 @@ export function DetailPage({ layout }: DetailPageProps) {
       )}
 
       {layout.em_export_file !== undefined && (
-        <section aria-label="3D Electrostatic Field" className="mt-9">
-          <h2 className="mb-2 font-mono text-[1.1rem] text-cyan">
+        <section aria-label="3D Electrostatic Field" className="mt-7">
+          <h2 className="mb-2 font-mono text-[1rem] text-cyan">
             3D Electrostatic Coupling Field
           </h2>
-          <p className="mb-4 text-[0.85rem] text-fog-dim">
-            Solved directly from a parallel routed metal bundle extracted out of this block&rsquo;s
-            committed GDSII layout. Drag to orbit in 3D WebGL; scroll to zoom.
+          <p className="mb-3.5 text-[0.84rem] text-fog-dim">
+            Solved directly from a parallel routed metal bundle extracted out of this
+            block&rsquo;s committed GDSII layout. Drag to orbit in 3D WebGL; scroll to
+            zoom.
           </p>
           <BlockFieldPanel
             exportUrl={blockAssetUrl(layout.slug, layout.em_export_file)}
@@ -376,15 +397,15 @@ export function DetailPage({ layout }: DetailPageProps) {
         </section>
       )}
 
-      <section aria-label="Downloads" className="mt-9">
-        <h2 className="mb-4 font-mono text-[1.1rem] text-cyan">Downloads</h2>
+      <section aria-label="Downloads" className="mt-7">
+        <h2 className="mb-3 font-mono text-[1rem] text-cyan">Downloads</h2>
         {canDownload && layoutFileUrl ? (
-          <ul className="flex list-none flex-col gap-2.5 p-0">
+          <ul className="flex list-none flex-wrap gap-2.5 p-0">
             <li>
               <a
                 href={blockAssetUrl(layout.slug, layout.layout_file as string)}
                 download
-                className="inline-block rounded-lg border border-border bg-panel px-[0.9rem] py-[0.55rem] text-[0.9rem] text-fog no-underline hover:border-cyan focus-visible:border-cyan focus-visible:outline-none"
+                className="inline-block rounded-[3px] border border-border bg-panel px-3.5 py-2 font-mono text-[0.82rem] text-fog no-underline hover:border-cyan focus-visible:border-cyan focus-visible:outline-none"
               >
                 Layout ({layout.layout_file})
               </a>
@@ -393,7 +414,7 @@ export function DetailPage({ layout }: DetailPageProps) {
               <button
                 type="button"
                 onClick={openViewer}
-                className="inline-block rounded-lg border border-border bg-panel px-[0.9rem] py-[0.55rem] text-[0.9rem] text-fog hover:border-cyan focus-visible:border-cyan focus-visible:outline-none"
+                className="inline-block rounded-[3px] border border-border bg-panel px-3.5 py-2 font-mono text-[0.82rem] text-fog hover:border-cyan focus-visible:border-cyan focus-visible:outline-none"
               >
                 View in browser
               </button>
@@ -404,7 +425,7 @@ export function DetailPage({ layout }: DetailPageProps) {
         )}
       </section>
 
-      <footer className="mt-12 border-t border-border pt-6 text-[0.9rem]">
+      <footer className="mt-10 border-t border-border pt-5 font-mono text-[0.82rem]">
         <a href="/">&larr; Back to gallery</a>
       </footer>
 
