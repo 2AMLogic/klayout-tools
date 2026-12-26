@@ -268,6 +268,7 @@ from .equiv_verdict import require_equivalence
 from .evidence_canonicalize import rerun_result_for
 from .liberty_parse import LibertyParseError, parse_liberty_text
 from .macro_blackbox import verilog_declared_modules
+from .output_lock import OutputLockError
 from .pdk_cells import resolve_liberty_for_cell_library
 from .pdk_root_token import PdkRootSource, lazy_pdk_root_for_cell_library
 from .request_paths import RequestPaths, resolve_readable_files
@@ -1782,7 +1783,7 @@ def _verify_synthesis_equivalence(
 
     try:
         equiv_report = run_equiv(equiv_request_path, timeout_s=timeout_s)
-    except EquivError as exc:
+    except (EquivError, OutputLockError) as exc:
         raise SynthesizeError(
             f"equivalence check against source RTL could not be completed: {exc}"
         ) from exc

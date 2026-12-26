@@ -8,9 +8,9 @@ Exit codes (see ``docs/cli/equiv.md`` for the full table):
     0 - proven equivalent (``status: "equivalent"``)
     1 - failed to run at all (bad request, unresolvable/unreadable RTL
         source, unsupported engine, a sequential design in this
-        combinational-only MVP's scope, a Yosys elaboration/miter error, or
-        a missing ``yosys`` binary) -- returned by ``emit_error`` as
-        ``output.ERROR_EXIT_CODE``
+        combinational-only engine, a Yosys elaboration/miter error, a missing
+        ``yosys`` binary, or an output lock failure). Returned by
+        ``emit_error`` as ``output.ERROR_EXIT_CODE``.
     3 - ran successfully, proven non-equivalent (``status: "counterexample"``)
     4 - ran but the proof is inconclusive -- solver or process timeout
         (``status: "inconclusive"``); never ``0``
@@ -42,6 +42,7 @@ from ..equiv import (
     rerun_equiv_report,
     run_equiv,
 )
+from ..output_lock import OutputLockError, lock_details
 from .output import emit_error, emit_success, render_check_text, render_rerun_drift
 
 EXIT_EQUIVALENT = 0
@@ -84,6 +85,10 @@ def run(args: argparse.Namespace) -> int:
         )
     except EquivError as exc:
         return emit_error("equiv", str(exc), args.format)
+    except OutputLockError as exc:
+        return emit_error(
+            "equiv", str(exc), args.format, code=exc.code, details=lock_details(exc)
+        )
 
     emit_success(report, args.format, _print_text)
 
@@ -110,6 +115,10 @@ def _run_check(args: argparse.Namespace) -> int:
             result = check_equiv_report(args.check, args.request)
     except EquivError as exc:
         return emit_error("equiv", str(exc), args.format)
+    except OutputLockError as exc:
+        return emit_error(
+            "equiv", str(exc), args.format, code=exc.code, details=lock_details(exc)
+        )
 
     emit_success(
         result, args.format, render_rerun_drift if args.rerun else render_check_text

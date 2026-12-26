@@ -158,6 +158,18 @@ class OutputLockUnavailableError(OutputLockError):
     code = CODE_UNAVAILABLE
 
 
+def lock_details(exc: OutputLockError) -> dict[str, Any] | None:
+    """Structured lock owner details for error envelopes, if available."""
+    if not isinstance(exc, OutputDirLockedError):
+        return None
+    return {
+        "owner_pid": exc.owner_pid,
+        "owner_acquired_at": exc.owner_acquired_at,
+        "locked_directory": exc.locked_directory,
+        "relation": exc.relation,
+    }
+
+
 def _same_entry(path: Path, target: os.stat_result) -> bool:
     try:
         return os.path.samestat(os.lstat(path), target)
@@ -471,13 +483,9 @@ def hold_output_dir(path: str | os.PathLike[str]) -> Iterator[str]:
 def owns_run(fn: Any) -> Any:
     """Decorator: give a public ``run_*`` entry point an ownership stack.
 
-    The wrapped function takes a keyword-only ``_ownership``
-    :class:`contextlib.ExitStack`. A top-level call (``_ownership`` omitted)
-    gets a fresh stack that is closed -- releasing every lock entered on it,
-    on success or exception -- when the call returns; an internal nested call
-    passes its parent's stack through unchanged so ownership is inherited,
-    never re-acquired. Kept out of the entry points so their (baselined)
-    cyclomatic complexity does not grow for each integration site.
+    A top-level call gets an ``ExitStack`` that releases all locks on return
+    or exception. A nested call can inherit its parent's stack by passing
+    ``_ownership`` as a keyword argument.
     """
 
     @functools.wraps(fn)

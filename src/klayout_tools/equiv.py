@@ -101,7 +101,7 @@ from .equiv_yosys import (  # noqa: F401 -- re-exported: test-accessed helpers
     _write_yosys_log,
     _YosysRunResult,
 )
-from .output_lock import OutputLockError, hold_output_dir, owns_run
+from .output_lock import hold_output_dir, owns_run
 
 #: ``"yosys"`` (combinational, Phase 0/1) and ``"yosys-sequential"``
 #: (register-correspondence sequential, Phase 2) -- see this module's
@@ -203,10 +203,7 @@ def _validate_port_map(request_doc: dict[str, Any]) -> dict[str, str] | None:
 def _make_output_dir(request_dir: str, ownership: ExitStack) -> str:
     """Own the shared proof artifacts until the verdict and record are built."""
     output_dir = os.path.join(request_dir, ".klt", "equiv")
-    try:
-        ownership.enter_context(hold_output_dir(output_dir))
-    except OutputLockError as exc:
-        raise EquivError(str(exc)) from exc
+    ownership.enter_context(hold_output_dir(output_dir))
     try:
         os.makedirs(output_dir, exist_ok=True)
     except OSError as exc:
@@ -258,15 +255,14 @@ def run_equiv(
     :func:`~klayout_tools.equiv_opaque.plan_opaque_cut` before any proof is built.
 
     Returns a dict matching the documented JSON schema (see
-    ``docs/cli/equiv.md``). Raises :class:`EquivError` for anything that
-    prevents a verdict from being reached *at all* -- see
-    :class:`EquivError`'s own docstring. A solver/process timeout is
-    **not** an error: it is reported as ``status: "inconclusive"`` in the
-    returned dict (this module's own scope requires a timeout is never
-    silently reported as ``"equivalent"``).
+    ``docs/cli/equiv.md``). Request, engine and artifact errors raise
+    :class:`EquivError`. A solver/process timeout returns
+    ``status: "inconclusive"``.
 
     A run owns ``.klt/equiv/`` next to the request (or in the current
     directory for stdin/inline requests) while writing its proof artifacts.
+    Raises :class:`~klayout_tools.output_lock.OutputLockError` if it cannot
+    acquire ownership.
     """
     request_doc, request_dir = load_request_arg(request)
 
@@ -488,7 +484,7 @@ def rerun_equiv_report(
     request declares (via this module's :func:`run_equiv`) and diffing the
     fresh report against the committed one. Pass the same ``--timeout-s``/
     ``--sim-backend`` the original run used. Raises :class:`EquivError` for a
-    missing/unparseable report or any error the re-run raises.
+    missing/unparseable report and propagates errors from :func:`run_equiv`.
 
     The full contract -- what is excluded from the diff and the cross-host
     limitation -- lives on

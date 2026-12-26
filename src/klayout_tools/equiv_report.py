@@ -486,7 +486,7 @@ def rerun_equiv_report_with(
     since the response does not echo them.
 
     Raises :class:`EquivError` for a missing/unparseable committed report
-    or any error the re-run itself raises -- never a traceback.
+    and propagates errors from the proof runner.
 
     This is the body of :func:`klayout_tools.equiv.rerun_equiv_report`; the
     proof runner is injected so this module never imports ``equiv`` (#8630).

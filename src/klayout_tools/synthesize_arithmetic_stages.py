@@ -14,6 +14,7 @@ from typing import Any
 from . import env_provenance
 from ._verilog_params import chparam_lines, read_verilog_line
 from .arith_gen import ArithGenError, emit_techmap_verilog, generate_adder
+from .output_lock import OutputLockError
 from .synthesize_abc import FastMode
 from .synthesize_abc_stages import run_mapping
 from .synthesize_abc_timing import plan_abc_stats_capture
@@ -245,10 +246,9 @@ def _verify_generated_adder(
     :func:`klayout_tools.equiv.run_equiv`, returning
     ``{width, status, detail}``.
 
-    A :class:`~klayout_tools.equiv.EquivError` (a missing Yosys, an
-    unreadable source) is reported as ``status: "error"`` with the message as
-    ``detail`` -- the caller decides whether that disqualifies the candidate
-    or fails the run, exactly as it does for a ``"counterexample"``.
+    Proof and output lock errors are reported as ``status: "error"`` with the
+    message as ``detail``. The caller decides whether to disqualify the candidate
+    or fail the run, as it does for a ``"counterexample"``.
     """
     # `run_equiv`/`EquivError` are reached through `synthesize.py` rather
     # than straight from `equiv.py` so that a `monkeypatch.setattr(
@@ -271,7 +271,7 @@ def _verify_generated_adder(
 
     try:
         report = run_equiv(request_path, timeout_s=timeout_s)
-    except EquivError as exc:
+    except (EquivError, OutputLockError) as exc:
         return {"width": width, "status": "error", "detail": str(exc)}
 
     detail = None
