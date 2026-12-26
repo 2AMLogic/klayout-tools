@@ -2,14 +2,11 @@
 
 from __future__ import annotations
 
-import contextlib
-import contextvars
 import hashlib
 import json
 import os
 import tempfile
-from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +25,7 @@ from .sim_batch_failure import (
     classify_collected_report,
 )
 from .sim_batch_kept_artifacts import install_batch_artifacts
+from .sim_batch_reattach import followed_job
 from .sim_batch_receipt import receipt_request_sha256
 from .sim_corner_point import CornerPoint
 from .sim_errors import SimError
@@ -49,51 +47,9 @@ def _digest(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
-@dataclass
-class Followed:
-    """The recorded job a ``--resume`` is following (issue #10663)."""
-
-    job_id: str
-    #: The ``request_sha256`` the job was submitted under. The resume may have
-    #: regrouped the request since; the worker's records still carry this one.
-    submitted_sha256: str | None
-    #: A shard or partial dispatch must join these rows to units by ID.
-    require_corner_ids: bool
-    #: Why completed units may exist that this run could not read or install.
-    collection_error: str | None = None
-
-
-# Collection runs synchronously. A future thread-pool handoff for this job
-# must propagate its context; fresh capacity-retry shards have their own jobs.
-_FOLLOWED: contextvars.ContextVar[Followed | None] = contextvars.ContextVar(
-    "klt_followed_batch_job", default=None
-)
-
-
-@contextlib.contextmanager
-def following(
-    job_id: str, receipt: dict[str, Any], *, require_corner_ids: bool
-) -> Iterator[Followed]:
-    """Collect ``job_id`` as the submission its ``receipt`` recorded."""
-    digest = receipt.get("request_sha256")
-    followed = Followed(
-        job_id, digest if isinstance(digest, str) else None, require_corner_ids
-    )
-    token = _FOLLOWED.set(followed)
-    try:
-        yield followed
-    finally:
-        _FOLLOWED.reset(token)
-
-
-def _followed(job_id: str) -> Followed | None:
-    followed = _FOLLOWED.get()
-    return followed if followed and followed.job_id == job_id else None
-
-
 def note_collection_failure(job_id: str, error: str) -> None:
     """A failed read or install is no evidence that a unit did not complete."""
-    followed = _followed(job_id)
+    followed = followed_job(job_id)
     if followed is not None:
         followed.collection_error = error
 
@@ -102,7 +58,7 @@ def job_identity(
     job_id: str, request: dict[str, Any], inputs: tuple[str, list[str]]
 ) -> str:
     """Bind the worker's records to one submission, including the staged input bytes."""
-    followed = _followed(job_id)
+    followed = followed_job(job_id)
     submitted = followed.submitted_sha256 if followed else None
     return _digest([job_id, submitted or receipt_request_sha256(request), inputs])
 
@@ -408,7 +364,7 @@ def _missing_corner_ids(
     }
     missing = [p.corner_id for p in points if p.corner_id not in reported]
     if len(missing) == len(points):
-        followed = _followed(job_id)
+        followed = followed_job(job_id)
         if followed is None:
             return []
         # A complete standalone job can return its worker's own ID spelling.

@@ -38,7 +38,6 @@ from typing import TYPE_CHECKING, Any
 
 from . import (
     sim_batch,
-    sim_batch_corner_recovery,
     sim_batch_netlist,
     sim_batch_observer,
     sim_batch_reattach,
@@ -188,7 +187,7 @@ def recorded_job(
 
 
 def _killed_at_ceiling(
-    followed: sim_batch_corner_recovery.Followed, corners: list[dict[str, Any]]
+    followed: sim_batch_reattach.Followed, corners: list[dict[str, Any]]
 ) -> bool:
     """Whether the followed job was killed at the fleet's job ceiling before
     any unit could be recovered. The one-job path reports that job again, since
@@ -275,7 +274,7 @@ def follow_receipt_job(
             "is dispatched while it may still be running"
         )
     try:
-        with sim_batch_corner_recovery.following(
+        with sim_batch_reattach.following(
             resume_job.job_id, resume_job.receipt, require_corner_ids=True
         ) as followed_job:
             result = sim_batch_reattach._resume_one_job(

@@ -4,14 +4,15 @@ file-size ceiling."""
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import os
-from collections.abc import Callable
-from dataclasses import replace
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, replace
 from functools import partial
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from . import (
-    sim_batch_corner_recovery,
     sim_batch_launch_record,
     sim_batch_observer,
     sim_batch_receipt,
@@ -51,6 +52,48 @@ _CAPPED_INTERRUPTED_GRACE_S = 300.0
 _ConfigT = TypeVar("_ConfigT", bound="BatchConfig")
 
 _JobResult = tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]
+
+
+@dataclass
+class Followed:
+    """The recorded job a ``--resume`` is following (issue #10663)."""
+
+    job_id: str
+    #: The ``request_sha256`` the job was submitted under. The resume may have
+    #: regrouped the request since; the worker's records still carry this one.
+    submitted_sha256: str | None
+    #: A shard or partial dispatch must join these rows to units by ID.
+    require_corner_ids: bool
+    #: Why completed units may exist that this run could not read or install.
+    collection_error: str | None = None
+
+
+# Collection runs synchronously. A future thread-pool handoff for this job
+# must propagate its context; fresh capacity-retry shards have their own jobs.
+_FOLLOWED: contextvars.ContextVar[Followed | None] = contextvars.ContextVar(
+    "klt_followed_batch_job", default=None
+)
+
+
+@contextlib.contextmanager
+def following(
+    job_id: str, receipt: dict[str, Any], *, require_corner_ids: bool
+) -> Iterator[Followed]:
+    """Collect ``job_id`` as the submission its ``receipt`` recorded."""
+    digest = receipt.get("request_sha256")
+    followed = Followed(
+        job_id, digest if isinstance(digest, str) else None, require_corner_ids
+    )
+    token = _FOLLOWED.set(followed)
+    try:
+        yield followed
+    finally:
+        _FOLLOWED.reset(token)
+
+
+def followed_job(job_id: str) -> Followed | None:
+    followed = _FOLLOWED.get()
+    return followed if followed and followed.job_id == job_id else None
 
 
 class _AllocationIdentified(Exception):
@@ -325,7 +368,7 @@ def _resume_or_submit_one_job(
     from .sim_batch import _run_batch_job, new_job_id
 
     if resume_job is not None:
-        with sim_batch_corner_recovery.following(
+        with following(
             resume_job.job_id,
             resume_job.receipt,
             require_corner_ids=job_kwargs.get("explicit_points") is not None,
