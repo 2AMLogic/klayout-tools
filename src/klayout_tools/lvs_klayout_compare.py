@@ -17,6 +17,7 @@ from .lvs_device_class_pairs import (
     equivalent_class_names,
     resolve_device_class_pairs,
 )
+from .lvs_device_correspondence import build_device_correspondence
 from .lvs_placeholder_values import _apply_layout_placeholder_values
 from .lvs_progress import COMPARE, staged
 from .lvs_resistor_bends import enable_bend_parameter_comparison
@@ -61,6 +62,8 @@ class _CompareResult:
     constant_bindings: list[_ConstantNetBinding] = field(default_factory=list)
     passive_pairing: dict[str, Any] | None = None
     derived_anchors: _DerivedAnchors | None = None
+    #: Issue #10568: ``None`` on the netgen engine, whose report pairs no devices.
+    device_correspondence: list[dict[str, Any]] | None = None
 
 
 @staged(COMPARE)
@@ -343,6 +346,7 @@ def _run_klayout_compare(
         combine_lineage=combine_lineage,
         equivalent_classes=equivalent_classes,
         layout_net_locations=layout_net_locations,
+        flattened=bool(opts.flatten_layout) or bool(opts.flatten_reference),
     )
     # Issue #4165: after a timeout nothing the (empty) logger produced
     # describes the design; report only the timeout.
@@ -391,7 +395,7 @@ def _run_klayout_compare(
         "devices": {
             "layout": sum(1 for _ in layout_circuit.each_device()),
             "reference": sum(1 for _ in reference_circuit.each_device()),
-            "matched": logger.matched_devices,
+            "matched": len(logger.device_matches),
         },
         "pins": {
             "layout": layout_circuit.pin_count(),
@@ -433,4 +437,5 @@ def _run_klayout_compare(
         constant_bindings=constant_bindings,
         passive_pairing=passive_pairing,
         derived_anchors=derived,
+        device_correspondence=build_device_correspondence(logger),
     )

@@ -247,12 +247,37 @@ class FunctionalVerificationError(Exception):
 
     ``code`` is an optional stable machine-readable classification the CLI
     passes through as ``error.code`` (``None`` for every error without one).
+    ``carried`` names the strings a message interpolates verbatim that were
+    read from the request or from a file it names -- an engine, a testbench
+    module, an RTL source, a netlist's instance names -- for the ``--format
+    text`` error line to show each of their control characters as an escape
+    (issue #10824). The JSON envelope is handed the message as composed.
     """
 
     code: str | None = None
     details: dict[str, Any] | None = None
+    carried: tuple[str, ...] = ()
 
-    def __init__(self, message: str = "", *, code: str | None = None) -> None:
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        code: str | None = None,
+        carried: tuple[str, ...] = (),
+    ) -> None:
         super().__init__(message)
         if code is not None:
             self.code = code
+        self.carried = tuple(carried)
+
+
+class _InitialStateError(FunctionalVerificationError):
+    """An ``options.initial_state`` diagnostic whose message may hold a path
+    or a name read from the request or from the netlist and cell-model files
+    it names: it carries its message whole, for the ``--format text`` error
+    line to show each of its control characters as an escape (issue #10926).
+    ``klt``'s own wording in it has none, so only what was read changes on
+    that line; the JSON envelope is handed the message as composed."""
+
+    def __init__(self, message: str = "") -> None:
+        super().__init__(message, carried=(message,))

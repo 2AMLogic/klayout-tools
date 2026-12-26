@@ -72,6 +72,7 @@ from ._report_verify import (
 )
 from ._report_verify import load_committed_report as _load_committed_report
 from ._report_verify_hints import input_hash_check
+from .build_identity import require_supported_klayout
 from .coverage import build_check_coverage, coverage_rollup, rollup_status, work_id
 from .coverage_work import coverage_work_count
 from .decks import ExtractionDeck, deck_content_hash
@@ -1779,7 +1780,7 @@ def _extract_connectivity(
         with stage("l2n_extract_netlist", note="no further output until it returns"):
             l2n.extract_netlist()
     except Exception as exc:  # KLayout raises a bare RuntimeError on internal failure
-        raise ErcError(f"connectivity extraction failed: {exc}") from exc
+        raise ErcError(f"connectivity extraction failed: {exc}", str(exc)) from exc
 
     circuit = l2n.netlist().circuit_by_name(top_cell.name)
     if circuit is None and allow_empty:
@@ -1788,7 +1789,8 @@ def _extract_connectivity(
         circuit = kdb.Circuit()
     if circuit is None:
         raise ErcError(
-            f"no circuit named '{top_cell.name}' in the extracted connectivity graph"
+            f"no circuit named '{top_cell.name}' in the extracted connectivity graph",
+            top_cell.name,
         )
     # `anchor` (issue #9067): resolve each anchored tie's conductor to its
     # net -- here, where `layout.dbu` lives; read by `_tie_findings`.
@@ -1947,8 +1949,7 @@ def _accumulate_gates(
     # `cluster_id` for deterministic, reproducible output.
     nets = circuit.each_net() if circuit is not None else ()
     candidates = sorted(
-        (net for net in nets if net.cluster_id != 0),
-        key=lambda net: net.cluster_id,
+        (net for net in nets if net.cluster_id != 0), key=lambda net: net.cluster_id
     )
 
     gates: list[dict[str, Any]] = []
@@ -2301,12 +2302,12 @@ def run_erc(
     roll-up ``"clean_partial"`` rather than ``"clean"`` (issue #2199, see
     :func:`_degenerate_tie_reasons`).
 
-    Raises :class:`ErcError` for a malformed spec, an unknown ``pdk`` or
-    ``deck``, a ``findings_only`` run that also names a ``pdk``, a
-    ``rail_bindings`` spec without ``--deck gf180mcu``, an unresolvable
-    layout/top cell, or a layout in which no net carries any geometry on the
-    declared gate role at all.
-    """
+    Raises :class:`ErcError` for a malformed spec, an unknown ``pdk`` or ``deck``, a
+    ``findings_only`` run that also names a ``pdk``, a ``rail_bindings`` spec without
+    ``--deck gf180mcu``, an unresolvable layout/top cell, an imported ``klayout`` module
+    below the supported floor (issue #10842: the per-net geometry a layout run reads is
+    0.30 API), or a layout in which no net carries any geometry on the declared gate
+    role at all."""
     if compact and not findings_only:
         raise ErcError(
             "--compact summarises the per-gate antenna scaffolding a "
@@ -2340,6 +2341,7 @@ def run_erc(
     fg_allowed = validate_floating_gate_allowed(spec, spec_path)
     antenna_limits = _merge_antenna_limits(pdk_limits, pdk, spec_limits, stackup_names)
 
+    require_supported_klayout(ErcError)
     layout = load_layout(file, ErcError)
     top_cells = select_top_cells(layout, top, ErcError)
     if len(top_cells) != 1:
@@ -2730,9 +2732,8 @@ def check_erc_report(report_path: str) -> dict[str, Any]:
     (klt/klayout version drift) ``klt lvs --check`` emits; it never affects
     ``status`` or the exit code.
 
-    Raises :class:`ErcError` for a missing/unparseable committed report --
-    never a traceback.
-    """
+    Raises :class:`ErcError` for a missing/unparseable committed report -- never a
+    traceback."""
     from ._provenance import version_drift_advisories
 
     committed = _load_committed_report(report_path, ErcError)
@@ -2774,12 +2775,11 @@ def check_erc_report(report_path: str) -> dict[str, Any]:
 def rerun_erc_report(report_path: str) -> dict[str, Any]:
     """Rerun the saved file, spec, PDK, top, deck and report options (#3060).
 
-    Reports written before #7022 use automatic top selection and can replay
-    a single-top stream. A top-level field a report predates is left out of
-    its diff. Missing inputs and cell lookup failures raise :class:`ErcError`
-    naming the recorded input, which the error carries for the text error
-    line (issue #10771).
-    """
+    Reports written before #7022 use automatic top selection and can replay a single-top
+    stream. A top-level field a report predates is left out of its diff. Missing inputs
+    and cell lookup failures raise :class:`ErcError` naming the recorded input, which
+    the error carries for the text error line (issue #10771). A ``klayout`` module below
+    the supported floor is refused as a fresh run is (issue #10842)."""
     committed = _load_committed_report(report_path, ErcError)
     file_path = resolve_committed_path(committed.get("file"), report_path=report_path)
     if not file_path:

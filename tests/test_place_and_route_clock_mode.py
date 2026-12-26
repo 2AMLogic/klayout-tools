@@ -307,11 +307,14 @@ def test_a_generated_clock_stays_propagated_when_cts_builds_no_tree(tmp_path, fe
 
 
 def _live_request(
-    tmp_path, body: str, constraints: dict, corners=("tt_025C_1v80",), **overrides
+    tmp_path,
+    body: str,
+    constraints: dict,
+    corners=("tt_025C_1v80",),
+    ports="input clk, input d, output q",
+    **overrides,
 ) -> str:
-    (tmp_path / "ring.v").write_text(
-        f"module ring(input clk, input d, output q);\n{body}endmodule\n"
-    )
+    (tmp_path / "ring.v").write_text(f"module ring({ports});\n{body}endmodule\n")
     request = _base_request(
         netlist="ring.v", hdl_toplevel="ring", constraints=constraints, **overrides
     )
@@ -414,83 +417,65 @@ def test_live_sweep_reports_no_slack_that_no_corner_has(tmp_path, monkeypatch):
     assert report["worst_setup_slack_ns"] == min(setups)
 
 
-# --------------------------------------------------------------------------- #
-# A generated clock without a tree, live (issue #10707)
-# --------------------------------------------------------------------------- #
-
-
-def _divider_request(tmp_path, feedback: bool, constraints: dict) -> str:
-    """Two flops at 5% utilization: `div_ff` divides `clk` onto `dq`, which
-    clocks `one`. With `feedback` the divider's D is its own Q through an
-    inverter (the toggle flip-flop of issue #10098); without it, the port `e`."""
-    d, body = "e", "  wire dq;\n"
-    if feedback:
-        d = "dn"
-        body += "  wire dn;\n  sky130_fd_sc_hd__inv_1 inv(.A(dq), .Y(dn));\n"
-    body += f"  sky130_fd_sc_hd__dfxtp_1 div_ff (.CLK(clk), .D({d}), .Q(dq));\n"
-    body += "  sky130_fd_sc_hd__dfxtp_1 one (.CLK(dq), .D(d), .Q(q));\n"
-    (tmp_path / "top.v").write_text(
-        f"module top(input clk, input d, input e, output q);\n{body}endmodule\n"
-    )
-    request = _base_request(
-        netlist="top.v",
-        hdl_toplevel="top",
-        constraints=constraints,
-        post_route_spef=True,
-        outputs={"dir": "out"},
-    )
-    request["pdk"]["sweep_corners"] = CORNERS
-    request["floorplan"]["utilization_pct"] = 5
-    return _write_request(tmp_path / "top.json", request)
-
-
-@_LIVE_ONLY
-@pytest.mark.parametrize(
-    ("feedback", "period"), [(False, 2), (True, 0.5)], ids=["no-feedback", "feedback"]
-)
-def test_live_generated_clock_without_a_tree_reports_what_klt_sta_does(
-    tmp_path, monkeypatch, feedback, period
-):
-    """Before the fix ``route`` timed both designs with ideal clocks, which
-    leave out the divider's CLK->Q delay: the no-feedback design reported
-    +0.22778 ns of hold and no violation where ``klt sta`` with propagated
-    clocks gave -0.06215 ns and one, and the 0.5 ns feedback design reported
-    neither of its setup and hold violations."""
-    monkeypatch.setenv("PDK", "sky130A")
-    monkeypatch.chdir(tmp_path)
-    constraints = {
-        **DIVIDED,
-        "clock_period_ns": period,
-        "input_delay_ns": 0.2,
-        "output_delay_ns": 0.2,
-    }
-    report = run_place_and_route(_divider_request(tmp_path, feedback, constraints))
-    assert _modes(report) == _all("propagated")
-    spef = report["spef_sta"]
-    assert spef["clock_mode"] == "propagated"
-    sta = run_sta(
+def _propagated_sta(tmp_path, report, constraints: dict) -> dict:
+    """``klt sta`` with propagated clocks on the run's routed DEF and SPEF."""
+    return run_sta(
         _write_request(
             tmp_path / "sta.json",
             {
                 "def": report["def_path"],
-                "spef": spef["spef_path"],
-                "hdl_toplevel": "top",
+                "spef": report["spef_sta"]["spef_path"],
+                "hdl_toplevel": "ring",
                 "pdk": {"cell_library": "sky130_fd_sc_hd", "corner": CORNERS[1]},
                 "constraints": {**constraints, "propagated_clock": True},
             },
         )
     )
-    route = report["stages"][-1]
-    assert route["nominal_hold_slack_ns"] == pytest.approx(
-        sta["worst_hold_slack_ns"], abs=0.01
+
+
+@_LIVE_ONLY
+def test_live_a_removal_check_sets_the_hold_slacks(tmp_path, monkeypatch):
+    """A reset released 0.3 ns after the edge drives the `RESET_B` of a flop
+    on a propagated clock. Hold repair fixes the removal check, and it stays
+    the worst hold check by far more than the tolerance, so the `route` stage
+    can report its slack only by timing it (issue #10910). In sign-off with
+    ideal clocks the same check reads 0.527 ns."""
+    monkeypatch.setenv("PDK", "sky130A")
+    monkeypatch.chdir(tmp_path)
+    count = 201
+    body = f"  wire [{count}:0] r;\n" + _flop("g0", "d", "r[0]")
+    body += "".join(_flop(f"g{i}", f"r[{i - 1}]", f"r[{i}]") for i in range(1, count))
+    body += (
+        f"  sky130_fd_sc_hd__xor2_1 x0 (.A(r[{count - 1}]), .B(r[0]), "
+        f".X(r[{count}]));\n"
+        f"  sky130_fd_sc_hd__dfrtp_1 rf (.CLK(clk), .D(r[{count}]), "
+        ".RESET_B(rst_n), .Q(q));\n"
     )
-    assert route["hold_violation_count"] == sta["hold_violation_count"]
-    assert spef["worst_slack_ns"] == sta["worst_slack_ns"]
-    if feedback:
-        # Hold repair will not worsen a setup path that is already violated,
-        # so the hold violation stays, and is now reported.
-        assert (route["hold_violation_count"], route["setup_violation_count"]) == (1, 1)
-    else:
-        # Hold repair saw the divider's delay and inserted a hold cell.
-        assert route["hold_violation_count"] == 0
-        assert "dlygate" in Path(report["verilog_path"]).read_text()
+    constraints = {"clock_port": "clk", "clock_period_ns": 10, "input_delay_ns": 0.3}
+    report = run_place_and_route(
+        _live_request(
+            tmp_path,
+            body,
+            constraints,
+            post_route_spef=True,
+            ports="input clk, input d, output q, input rst_n",
+        )
+    )
+    assert _modes(report) == _all("propagated")
+
+    sta = _propagated_sta(tmp_path, report, constraints)
+    assert sta["worst_hold_path"]["check_type"] == "removal"
+    rows = sta["worst_paths_by_group"]["hold"]
+    worst = {
+        check: min(row["slack_ns"] for row in rows if row["check_type"] == check)
+        for check in ("removal", "hold")
+    }
+    tolerance = 0.05
+    assert worst["removal"] < worst["hold"] - tolerance
+
+    route = report["stages"][-1]
+    signoff = sta["worst_hold_slack_ns"]
+    assert route["nominal_hold_slack_ns"] == pytest.approx(signoff, abs=tolerance)
+    assert route["worst_hold_slack_ns"] == pytest.approx(signoff, abs=tolerance)
+    assert report["nominal_hold_slack_ns"] == route["nominal_hold_slack_ns"]
+    assert report["worst_hold_slack_ns"] == route["worst_hold_slack_ns"]

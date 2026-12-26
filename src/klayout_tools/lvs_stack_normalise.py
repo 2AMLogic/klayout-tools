@@ -41,6 +41,7 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 from .lvs_base import CATEGORY_TOPOLOGY_STACK_NORMALISED, LvsError
+from .lvs_fold_members import combine_circuit_devices
 from .lvs_stack_analysis import (
     _Analysis,
     _bundle_key,
@@ -371,7 +372,7 @@ def _combine_folded(netlist: kdb.Netlist, name: str) -> bool:
     for attempt in range(COMBINE_ATTEMPTS):
         candidate = netlist if attempt == 0 else netlist.dup()
         try:
-            candidate.circuit_by_name(name).combine_devices()
+            combine_circuit_devices(candidate, name)
         except RuntimeError:
             continue
         if candidate is not netlist:
