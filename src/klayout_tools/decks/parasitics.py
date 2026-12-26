@@ -251,16 +251,27 @@ class UnknownExtractionDeckError(Exception):
 
 
 class InvalidDeckOptionError(Exception):
-    """Raised by :func:`get_extraction_deck` for a ``deck_options`` entry
-    that names a key no declared :class:`ResistorDevice.flavour_option`
-    matches, or a value not among that entry's declared
-    :class:`ResistorFlavour.value` set (issue #595).
+    """An unknown deck-option key or a value the deck does not accept."""
 
-    ``extract.py`` turns this into an
-    :class:`~klayout_tools.extract.ExtractError` (a clean exit-1 message, not
-    a traceback), the same treatment it already gives
-    :class:`UnknownExtractionDeckError`.
-    """
+    prefix = ""
+    fields: tuple[tuple[str, str], ...] = ()
+
+    @classmethod
+    def with_fields(
+        cls, prefix: str, *fields: tuple[object, str]
+    ) -> InvalidDeckOptionError:
+        """Build the raw message from pairs of caller input and following prose.
+
+        Retain the pairs so text rendering can escape just the inserted fields
+        without searching the message for substrings (issue #10859).
+        """
+        # A saved report can supply a non-string JSON value. Keep its display
+        # spelling in both the raw diagnostic and the fields for text rendering.
+        text_fields = tuple((str(value), suffix) for value, suffix in fields)
+        error = cls(prefix + "".join(value + suffix for value, suffix in text_fields))
+        error.prefix = prefix
+        error.fields = text_fields
+        return error
 
 
 def device_deck_options(options: Mapping[str, str] | None) -> Mapping[str, str] | None:
@@ -281,9 +292,10 @@ def parasitic_corner(name: str, options: Mapping[str, str] | None) -> str:
 
         available.extend(CORNER_STYLES)
     if corner not in available:
-        raise InvalidDeckOptionError(
-            f"deck '{name}' has no parasitic_corner={corner} "
-            f"(available: {', '.join(available)})"
+        raise InvalidDeckOptionError.with_fields(
+            "deck '",
+            (name, "' has no parasitic_corner="),
+            (corner, f" (available: {', '.join(available)})"),
         )
     return corner
 

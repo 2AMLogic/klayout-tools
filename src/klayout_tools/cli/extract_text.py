@@ -23,10 +23,39 @@ reached the terminal. The report is left as it was given.
 from __future__ import annotations
 
 from .._jsonnum import is_int  # noqa: F401 -- kept for parity with the adapter
+from ..decks.parasitics import InvalidDeckOptionError
 from ..env_provenance import render_path_field
+from ..extract_base import ExtractError
 from ..extract_output_paths import scope_output_paths
 from ._stdout_encoding import escaped
-from .output import emit_success
+from .output import emit_error, emit_success
+
+
+def render_deck_option_error(message: str, exc: BaseException | None) -> str:
+    """Render the registry's fields in the diagnostic appended by extract/pex."""
+    while exc is not None and not isinstance(exc, InvalidDeckOptionError):
+        exc = exc.__cause__
+    if exc is None or not exc.fields or not message.endswith(str(exc)):
+        return message
+    rendered = exc.prefix + "".join(
+        escaped(value) + suffix for value, suffix in exc.fields
+    )
+    return message.removesuffix(str(exc)) + rendered
+
+
+def emit_extract_error(exc: ExtractError, format: str) -> int:
+    """Emit the error envelope or the rendered extraction diagnostic."""
+    message = str(exc)
+    if format == "text":
+        message = render_deck_option_error(message, exc)
+    return emit_error(
+        "extract",
+        message,
+        format,
+        code=getattr(exc, "code", None),
+        details=getattr(exc, "details", None),
+        carried=getattr(exc, "carried", ()),
+    )
 
 
 def _print_resistance_paths(parasitics: dict) -> None:
