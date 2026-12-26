@@ -417,7 +417,14 @@ def confirm_counterexample(
 ) -> None:
     """Independently confirm ``counterexample`` by actually running it
     through the flattened netlists: the combinational single-vector mode
-    of :func:`run_counterexample_confirmation` (shared contract there)."""
+    of :func:`run_counterexample_confirmation` (shared contract there).
+
+    A confirming replay also widens ``diverging_outputs`` (issue #11255):
+    the solver's table prints an ``x`` output as ``0``, so an
+    ``x``-against-a-value difference can leave that list empty or short
+    while the 4-state replay shows the port diverging. The list becomes
+    the sorted union with the replay's own; ``gold_outputs`` /
+    ``gate_outputs`` stay the solver's model."""
 
     def _summary(stdout):
         gold, gate = _parse_replay_outputs(stdout)
@@ -437,6 +444,11 @@ def confirm_counterexample(
         request_doc=request_doc,
         request_dir=request_dir,
     )
+    if counterexample["confirmed_by_simulation"]:
+        counterexample["diverging_outputs"] = sorted(
+            set(counterexample["diverging_outputs"])
+            | set(counterexample["simulation"]["diverging_outputs"])
+        )
 
 
 def build_testbench(counterexample: dict[str, Any]) -> str:
