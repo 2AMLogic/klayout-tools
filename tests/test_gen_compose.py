@@ -6162,7 +6162,7 @@ def test_compose_allows_connecting_directly_to_a_guard_ring_tap_port(
         inner_width_um=2.0,
         inner_height_um=2.0,
     )
-    output = tmp_path / "ring3.gds"
+    output = tmp_path / "tap_to_ring.gds"
     report = compose(
         {
             "pdk": {"variant": "sky130A", "root": str(pdk_root)},
@@ -11684,7 +11684,7 @@ def test_compose_mirrored_block_drawn_geometry_matches_reported_bbox(
     # actual GDS shapes _write_composed_gds inserts) must land exactly where
     # its reported bbox_um says -- no metadata/geometry mismatch.
     m1 = _gen_block(tmp_path, pdk_root, "mos_array", "geom_mirrored", rows=1, cols=1)
-    output = tmp_path / "geom_mirrored.gds"
+    output = tmp_path / "geom_mirrored_top.gds"
     report = compose(
         {
             "pdk": {"variant": "sky130A", "root": str(pdk_root)},
@@ -11718,7 +11718,7 @@ def test_compose_orientation_combines_with_explicit_placement_offset(
     m1 = _gen_block(
         tmp_path, pdk_root, "mos_array", "explicit_mirrored", rows=1, cols=1
     )
-    output = tmp_path / "explicit_mirrored.gds"
+    output = tmp_path / "explicit_mirrored_top.gds"
     report = compose(
         {
             "pdk": {"variant": "sky130A", "root": str(pdk_root)},

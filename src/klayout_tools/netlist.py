@@ -145,6 +145,7 @@ from .netlist_pdk import (
     unestablished_variant_warning,
 )
 from .netlist_port_order import sibling_symbol as _sibling_symbol
+from .netlist_record_braces import check_no_record_without_braces
 from .netlist_search_path import REPORT_ENV, REPORT_PATH, symbol_search_path
 from .netlist_symbol_content import (
     check_no_missing_schematic,
@@ -269,6 +270,7 @@ def run_netlist(
     relative_paths: bool = False,
     canonical_wrap: bool = False,
     provenance_header: bool = True,
+    subckt: str | None = None,
 ) -> dict[str, Any]:
     """Export ``schematic`` to a SPICE netlist at ``output`` via xschem.
 
@@ -284,6 +286,11 @@ def run_netlist(
     #2680 edge 1, #5439): see :func:`apply_block_mode`. The transform runs
     before ``check``'s comparison/diff and before the normal write, so both
     modes operate on the block-shaped netlist, not xschem's raw export.
+
+    ``subckt`` (issue #10851; ``check=True`` with ``block=True`` only) narrows
+    the comparison to the top-level ``.subckt subckt`` definition on each
+    side, for a committed deck that concatenates several exported cells; the
+    payload's ``drift.selection`` says what was compared.
 
     ``allow_unevaluated_expr=True`` downgrades the unevaluated-``expr()`` gate
     (issue #4305) to a ``warnings`` entry in the payload, for callers that
@@ -312,7 +319,9 @@ def run_netlist(
     output = export_destination(
         output, output_dir, check, block, relative_paths, canonical_wrap
     )
-    _validate_run_inputs(schematic, check, ignore_comments, timeout_s, rcfile)
+    _validate_run_inputs(
+        schematic, check, ignore_comments, timeout_s, rcfile, block=block, subckt=subckt
+    )
     resolved_symbol_path = _resolve_symbol_path(symbol_path)
     pdk_block = _pdk_consistency(rcfile, pdk, pdk_root)
 
@@ -352,6 +361,7 @@ def run_netlist(
         check_no_dropped_instance(stderr, schematic, work_dir, fresh)
         with open(produced, "rb") as handle:
             fresh_data = handle.read()
+        check_no_record_without_braces(schematic, work_dir, fresh)
 
         top = os.path.basename(produced)
         siblings = [
@@ -447,6 +457,7 @@ def run_netlist(
                     xschem_version=version,
                     inputs=inputs,
                     sibling_symbol=_sibling_symbol(schematic) if block else None,
+                    subckt=subckt,
                 )
                 nb = _netlist_block(None, written_data)
                 payload.update(status=status, netlist=nb, drift=drift)

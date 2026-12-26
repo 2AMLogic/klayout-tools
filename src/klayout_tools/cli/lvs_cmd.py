@@ -158,6 +158,7 @@ def run(args: argparse.Namespace) -> int:
     try:
         report = run_lvs(
             args.request,
+            supervise=True,
             deck=args.deck,
             deck_file=args.deck_file,
             # Repeatable `--deck-var NAME=VALUE` (issue #3206), parsed by the

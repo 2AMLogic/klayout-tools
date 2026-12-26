@@ -310,7 +310,7 @@ export function TapeoutXrayBench({ layouts }: TapeoutXrayBenchProps) {
   return (
     <div
       data-testid="tapeout-xray-bench"
-      className="mt-4 rounded-xl border border-border bg-panel p-4 sm:p-5"
+      className="mt-3 rounded-[3px] border border-border bg-panel p-3.5 sm:p-4"
     >
       {/* Hard-cut 8-stop stage selector bar */}
       <div
@@ -362,14 +362,14 @@ export function TapeoutXrayBench({ layouts }: TapeoutXrayBenchProps) {
           rel="noopener noreferrer"
           className="font-mono text-[0.75rem] text-cyan no-underline hover:underline"
         >
-          examples/design-pipeline/{stage.artifactFile} &nearr;
+          examples/design-pipeline/{stage.artifactFile} ↗
         </a>
       </div>
 
       {/* Split instrument bench: Physical artifact (left) + klt JSON contract (right) */}
       <div className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-12">
         {/* LEFT PANE: Physical / visual silicon artifact */}
-        <div className="flex flex-col justify-between rounded-lg border border-border bg-night p-4 lg:col-span-7">
+        <div className="flex flex-col justify-between rounded-[3px] border border-border bg-night p-3.5 lg:col-span-7">
           {stage.id === "spec" && (
             <div className="flex flex-col gap-3">
               <div className="flex items-center justify-between border-b border-border pb-2">
@@ -483,7 +483,7 @@ export function TapeoutXrayBench({ layouts }: TapeoutXrayBenchProps) {
                   Block page &rarr;
                 </a>
               </div>
-              <figure className="overflow-hidden rounded-lg border border-border bg-panel p-2">
+              <figure className="overflow-hidden rounded-[3px] border border-border bg-panel p-2">
                 <img
                   src="/blocks/sky130-ota-5t/schematic.svg"
                   alt="Schematic diagram of the sky130 5-transistor OTA"
@@ -652,7 +652,7 @@ M$5 VOUT $11 TAIL_A|TAIL_B vsubs nfet L=0.5U W=8U AS=3.36P AD=3.36P PS=16.84U PD
               </div>
 
               {showLiveWasmSpice ? (
-                <div className="rounded-lg border border-border bg-panel p-3">
+                <div className="rounded-[3px] border border-border bg-panel p-3">
                   <div className="mb-2 flex flex-wrap items-center justify-between gap-2 font-mono text-[0.74rem]">
                     <span className="text-orange">
                       Cell: sky130_fd_sc_hd__inv_1 (vendored BSIM4 tt/ss/ff decks)
@@ -771,7 +771,7 @@ M$5 VOUT $11 TAIL_A|TAIL_B vsubs nfet L=0.5U W=8U AS=3.36P AD=3.36P PS=16.84U PD
 
         {/* RIGHT PANE: Headless CLI invocation + JSON contract receipt */}
         <div className="flex flex-col gap-3 lg:col-span-5">
-          <div className="rounded-lg border border-border bg-night p-3.5">
+          <div className="rounded-[3px] border border-border bg-night p-3.5">
             <div className="mb-1.5 flex items-center justify-between font-mono text-[0.7rem] text-fog-dim uppercase">
               <span>Headless CLI Invocation</span>
               <span className="text-orange">batch mode · zero GUI</span>
@@ -781,7 +781,7 @@ M$5 VOUT $11 TAIL_A|TAIL_B vsubs nfet L=0.5U W=8U AS=3.36P AD=3.36P PS=16.84U PD
             </pre>
           </div>
 
-          <div className="flex flex-1 flex-col rounded-lg border border-border bg-night p-3.5">
+          <div className="flex flex-1 flex-col rounded-[3px] border border-border bg-night p-3.5">
             <div className="mb-1.5 flex items-center justify-between font-mono text-[0.7rem] text-fog-dim uppercase">
               <span>JSON Contract Receipt</span>
               <span className="text-cyan">{stage.artifactFile}</span>

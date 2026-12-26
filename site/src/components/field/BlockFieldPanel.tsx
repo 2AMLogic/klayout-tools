@@ -88,7 +88,7 @@ export function BlockFieldPanel({
     return (
       <div
         data-testid="block-field-loading"
-        className="flex min-h-[16rem] items-center justify-center rounded-lg border border-border bg-night p-6 font-mono text-[0.82rem] text-fog-dim"
+        className="flex min-h-[16rem] items-center justify-center rounded-[3px] border border-border bg-night p-6 font-mono text-[0.82rem] text-fog-dim"
       >
         Loading 3D FEM field mesh…
       </div>
@@ -99,7 +99,7 @@ export function BlockFieldPanel({
     return (
       <div
         data-testid="block-field-error"
-        className="rounded-lg border border-border bg-night p-4 font-mono text-[0.82rem] text-orange"
+        className="rounded-[3px] border border-border bg-night p-4 font-mono text-[0.82rem] text-orange"
       >
         Could not load 3D field export ({state.message}).
       </div>
@@ -126,7 +126,7 @@ export function BlockFieldPanel({
         height={height}
       />
 
-      <div className="grid grid-cols-2 gap-2 rounded-lg border border-border bg-night p-3 font-mono text-[0.75rem] sm:grid-cols-4">
+      <div className="grid grid-cols-2 gap-2 rounded-[3px] border border-border bg-night p-3 font-mono text-[0.75rem] sm:grid-cols-4">
         <div>
           <span className="block text-[0.66rem] text-fog-dim uppercase">Layer</span>
           <span className="text-fog">{geom?.source_layer ?? "Metal1"}</span>
@@ -147,14 +147,14 @@ export function BlockFieldPanel({
         <div>
           <span className="block text-[0.66rem] text-fog-dim uppercase">Self Capacitance</span>
           <span className="text-orange">
-            {selfCapFf !== undefined ? `${selfCapFf.toFixed(2)} fF` : "—"}
+            {selfCapFf !== undefined ? `${selfCapFf.toFixed(2)} fF` : "--"}
             {solve?.length_um ? ` (${solve.length_um.toFixed(1)} µm)` : ""}
           </span>
         </div>
       </div>
 
       {!compact && cap && cap.conductors.length > 0 && (
-        <div className="overflow-x-auto rounded-lg border border-border bg-panel p-3">
+        <div className="overflow-x-auto rounded-[3px] border border-border bg-panel p-3">
           <p className="mb-2 font-mono text-[0.75rem] text-fog-dim">
             Extracted bundle capacitance matrix (fF) across {cap.conductors.join(", ")}:
           </p>

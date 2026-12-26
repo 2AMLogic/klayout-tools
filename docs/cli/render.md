@@ -206,6 +206,11 @@ should show.
   the stale-image cleanup, so a missing, unreadable or malformed `.lyp`
   exits `1` with a path-specific error through the usual envelope and
   leaves whatever the directory already held in place.
+- **The palette's names reach only the image.** The report's `layers[].name`
+  stays what the stream carries, since `--lyp` changes only what is drawn.
+  To get a palette's layer names in JSON, run
+  [`klt layers <file> --lyp <table.lyp>`](layers.md) on the same layout
+  (issue #11009).
 
 ## Built-in palettes (`--preset showcase --pdk <deck>`)
 

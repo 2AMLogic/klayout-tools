@@ -7,7 +7,7 @@ on the SPICE side: it produces the netlist `klt sim` simulates and (eventually)
 `klt lvs` compares a layout against.
 
 ```
-klt netlist <schematic> (-o <netlist> | --output-dir <dir>) [--check] [--block] [--timeout-s <s>] [--rcfile <path>] [--symbol-path <dir>]... [--pdk <variant>] [--pdk-root <path>] [--xschem-binary <path>] [--backend local|batch] [--batch-root <dir>] [--batch-include <glob>]... [--batch-exclude <glob>]... [--format text|json]
+klt netlist <schematic> (-o <netlist> | --output-dir <dir>) [--check] [--block] [--subckt <name>] [--timeout-s <s>] [--rcfile <path>] [--symbol-path <dir>]... [--pdk <variant>] [--pdk-root <path>] [--xschem-binary <path>] [--backend local|batch] [--batch-root <dir>] [--batch-include <glob>]... [--batch-exclude <glob>]... [--format text|json]
 ```
 
 - `<schematic>` — path to the xschem schematic to netlist (`.sch`). Checked
@@ -27,6 +27,11 @@ klt netlist <schematic> (-o <netlist> | --output-dir <dir>) [--check] [--block] 
   testbench deck: uncomment xschem's commented top-level `**.subckt`/
   `**.ends` pair and drop the trailing `.end` it always appends. Off by
   default. See [Block mode](#block-mode-an-includable-subckt).
+- `--subckt <name>` — with `--block --check`: compare only the top-level
+  `.subckt <name>` definition of the committed deck at `--output` against the
+  regenerated block, for a deck that concatenates several exported cells.
+  Nothing else in the deck is compared. Local backend only. See
+  [One cell of a multi-cell deck](#one-cell-of-a-multi-cell-deck---subckt).
 - `--timeout-s` — wall-clock bound on the xschem run, in seconds (default
   `120`). Exceeding it is an error (exit `1`), never a silent empty result.
   See [Timeout and SIGKILL escalation](#timeout-and-sigkill-escalation).
@@ -325,6 +330,79 @@ message then says that xschem printed no name, and gives `@lib/nfet.sym`,
 `@model.sym` and a leading line break as forms to look for. When xschem names
 one missing symbol and not another, the message gives the first name.
 
+## A record without `{...}` is a failure, not a netlist
+
+Most records in an xschem schematic end in a `{...}` property string, which
+may be empty: a wire is `N x1 y1 x2 y2 {}`. xschem looks for that string by
+skipping to the next `{`, line breaks included. In
+
+```
+N 0 30 100 30
+C {devices/res.sym} 0 0 0 0 {name=R1 value=1k m=1}
+C {devices/res.sym} 100 0 0 0 {name=R2 value=2k m=1}
+```
+
+the wire takes `{devices/res.sym}` from the next line, xschem discards the
+rest of that line, and `R1` is absent from the netlist. The only trace is a
+`SKIPPING |...|` line on stderr with the discarded text, which xschem also
+prints for spaces after a complete record. xschem itself writes the braces, so
+this affects hand-written and generated schematics.
+
+An intervening comment can hide the same loss. With `# bias {` between the
+bare wire and `R1`, xschem opens the wire's property string inside the comment
+and closes it at the end of `{devices/res.sym}`. The error identifies the wire
+and the `R1` line. Giving the wire its own `{}` keeps both resistors.
+
+`klt netlist` reads the schematic records itself. A record whose string lies
+past text on a later line is an error (exit `1`) with
+`error.code: "record_without_braces"`, and nothing is written. It applies to
+`--check` too, which fails with this cause and leaves the committed netlist as
+it was, and to `--output-dir`, which publishes no file. It is on by default;
+there is no flag. To fix it, give the record its own `{...}`, or remove it.
+
+`error.records_without_braces` lists the first 20 records, and
+`error.record_without_braces_count` is how many were found:
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `schematic` | string | The schematic file: the path given on the command line, or the path the export names for a subcircuit. |
+| `line` | integer | The line the record starts on. |
+| `record` | string | The record, with each run of white space as one space, cut to 200 characters. |
+| `consumed_line` | integer | The line on which the text it consumed starts. |
+| `consumed` | string | That text, in the same form. |
+
+The top schematic is read, and so is each subcircuit schematic the export
+names in a `** sch_path:` comment. These are not read:
+
+- A file that cannot be read on this host.
+- A generator program, which is what that comment names for a generated
+  subcircuit. klt skips a file that starts with `#!`, and an executable file
+  that does not start with a `v {...}` record. A record without braces in a
+  generator's output is therefore not detected.
+
+**Measured (xschem 3.4.7, local backend):**
+
+- A wire, line, box, arc, polygon, text or `G` record without its string loses
+  the instance on the next line, in the top sheet. The wire was also measured
+  in a subcircuit's schematic.
+- The run fails whether or not the consumed record would have reached the
+  netlist.
+- These still generate: `{}` on a line of its own after the record, comment
+  lines between the two, coordinates split over two lines, and spaces after a
+  complete record. So does a schematic whose last record has no string,
+  because xschem keeps that record.
+- A record's own string that is opened and never closed is not detected. Its
+  text can span lines, so it reads as one long property string. A `{` in a
+  comment after a bare record is detected whether or not it is ever closed.
+- A drawing or text record with missing numeric fields can also consume an
+  instance. This case is tracked in #10586.
+- A bare drawing record on a positive layer outside xschem's configured range,
+  or a lone `C` before a complete instance, can trigger this check even when
+  xschem keeps the instance.
+
+`--backend batch` runs `klt netlist` on the runner, so it returns this code
+when the runner's `klt` has this check. That was not measured.
+
 ## An empty symbol reference is a failure, not a netlist
 
 An instance record whose symbol reference is empty, such as
@@ -584,7 +662,7 @@ are mapped back to the local checkout), and `--check` reports `match` against a
 committed netlist written either way. `netlist.content_hash` / `netlist.bytes`
 describe the rewritten text; no JSON field is added or changed.
 
-**`--check` text output labels its hashes** (issue #5743). The `netlist:` line becomes `netlist (generated, not compared): …` (it describes the raw generated bytes), and is followed by `committed:` (`drift.committed_content_hash`, equal to `sha256sum` of the `-o` file) and `compared:` (`drift.compared_content_hash`, `-` when drifted or absent). Generate-mode output is unchanged.
+**`--check` text output labels its hashes** (issue #5743). The `netlist:` line becomes `netlist (generated, not compared): …` (it describes the raw generated bytes), and is followed by `committed:` (`drift.committed_content_hash`, equal to `sha256sum` of the `-o` file) and `compared:` (`drift.compared_content_hash`, `-` when drifted or absent). Generate-mode output is unchanged. Under `--subckt` a `selection:` line states the scope, and the `compared:` label names the definition it hashed.
 
 **The comparison is also independent of `+` continuation layout** (issue
 #3324). Before comparing, each `+` continuation line is joined onto its
@@ -684,6 +762,90 @@ difference worth stating: those verbs' `--check` takes a committed
 `--format json` *report path* as the flag's value, whereas the artifact being
 re-verified here is the netlist itself, which `--output` already names — so
 here `--check` is a boolean switch.
+
+### One cell of a multi-cell deck: `--subckt`
+
+A project often commits **one deck that concatenates several independently
+exported `--block` cells**: a `library.spice` holding `.subckt amp … .ends`,
+`.subckt bias … .ends`, each generated from its own schematic. The whole-file
+check cannot verify that deck — checked against any one of those schematics
+it reports `"drifted"`, because the file holds the other cells too. `--subckt`
+narrows a `--block --check` run to the one definition the schematic stands
+for (issue #10851):
+
+```bash
+klt netlist design/cell.sch --block --check --subckt cell \
+    -o design/netlist/library.spice
+```
+
+`klt netlist` regenerates `cell.sch` as a block, finds the **top-level
+`.subckt cell` definition** in the committed `--output` deck and in the
+regenerated block, and compares those two definitions alone, through every
+normalization above (checkout paths, `+` layout, `--ignore-comments`, the
+`.subckt` port-order diagnosis). The verdict keeps the `match` / `drifted`
+(exit `3`) contract.
+
+**What is selected.** The name is matched as whole SPICE tokens,
+case-insensitively (`.SUBCKT CELL` is `--subckt cell`; `.subckt cellx` is
+not). Cards are read as ngspice reads them, so a second definition it would
+use is counted:
+
+- comments are dropped first: a line opening with `*`, `;`, `$`, `#` or `//`,
+  and the rest of a card from `;`, `//` or a `$` that begins a token. A `$`
+  inside a token is part of the name (`cell$1`);
+- `+` continuation lines belong to the card above them, across comment and
+  blank lines;
+- `.macro` … `.eom` is a definition of its name, like `.subckt` … `.ends`;
+- nesting is followed: a definition nested inside another belongs to its
+  parent's body and is never selected on its own.
+
+`.include` and `.lib` files are not followed, so a definition of the same name
+in one of them is not seen. A name that is not valid UTF-8 is refused (exit
+`1`) before xschem runs. `drift.selection` in JSON, and the text `selection:`
+line, say exactly what was compared:
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `subckt` | string | The name given to `--subckt`, as given. |
+| `scope` | `"subckt"` | Constant: one definition was compared, never the file. |
+| `committed` | object | `{"lines": [first, last], "problem": null}` — the definition's 1-based inclusive line span in the committed `-o` file; `lines` is `null` when `problem` is set. |
+| `regenerated` | object | The same for the regenerated block export, which is not retained. |
+| `…​.problem` | string \| null | `null`, or why that side yielded no single closed definition: `missing_file`, `not_found`, `duplicate`, `unterminated` (no `.ends` closes it; `.eom` for a `.macro`), `malformed` (an unclosed `.control` block inside it hides its closing card). |
+
+**Nothing else in the deck is compared.** Other blocks, deck-level cards
+(`.include`, `.param`, `.global`, a device outside every block) and every
+comment outside the selected definition — the deck's own
+`** klt-netlist-inputs:` lines included — are outside the verdict, however
+they differ. That is deliberate, and it is the caller's half of the contract:
+**run one `--subckt` check per cell** the project cares about, and keep the
+deck complete by other means — the selector never reports a stray card or a
+block nobody checked. Accordingly `drift.inputs.committed` is the inputs
+record of the comment run directly above the selected definition (the one klt
+wrote for that cell), not the deck's first record.
+
+**Hashes under `--subckt`.** `drift.committed_bytes` and
+`drift.committed_content_hash` keep their meaning — the whole `-o` file, so
+the text `committed:` line still reconciles with `sha256sum library.spice`.
+Only `drift.compared_content_hash` narrows with the verdict: it is the hash of
+the **normalized selected definition**, so two decks that agree on `cell`
+report the same value whatever else they hold.
+
+**A definition that cannot be located cannot match.** Each side must hold
+exactly one closed definition. A committed file that lacks `cell`, defines it
+twice or never closes it is `"drifted"` (exit `3`), with `reason` naming the
+committed deck and the problem; a regenerated export with the same defect is
+`"drifted"` naming the regenerated export — a schematic that no longer
+produces `.subckt cell` has, by definition, drifted from a deck that still
+holds one. An absent `--output` file keeps the existing missing-file contract
+above. `drift.diff` is `[]` in every one of these cases, and when both sides
+fail the committed side is reported. Nothing is ever written: `--subckt` is a
+`--check` mode, so the committed deck is only read.
+
+**Where it applies.** Local backend only, with `--block --check`: `--subckt`
+without both is a usage error (exit `2`), and `--backend batch` (or
+`KLT_NETLIST_BACKEND=batch`) refuses it (exit `1`) rather than silently
+running a whole-file check on the runner. `--ignore-comments` keeps its
+meaning for the comments *inside* the selected definition.
 
 ## Batch backend
 
@@ -802,6 +964,8 @@ this host's PDK install is ever sent.
   harness's outer bound.
 - `--block` is applied on the runner, by the same code as a local run. The
   client does not apply it again.
+- `--subckt` is refused (exit `1`): the selector is local-only, and a batch
+  run must not fall back to the whole-file check the caller opted out of.
 
 **What runs.** The job command is the runner-version preflight, then: extract
 the tree into a fresh directory, `cd` into it, and run
@@ -1283,16 +1447,17 @@ never an absent key, in either backend.
 | Field | Type | Description |
 | --- | --- | --- |
 | `committed_present` | boolean | Whether a file existed at `--output`. `false` reports `status: "drifted"`. |
-| `committed_bytes` | integer \| null | Size of the committed netlist, or `null` when absent. |
-| `committed_content_hash` | string \| null | `sha256:<hex>` of the committed netlist, or `null` when absent. |
-| `compared_content_hash` | string \| null | `sha256:<hex>` of the normalized body that both sides reduced to when the verdict is `"match"` (path-comment directories reduced to basenames, `+` continuations joined, whitespace runs collapsed, the inputs record excluded), so two checkouts that agree report the same value whatever their header or path comments say. With `--ignore-comments` and a match that relied on it (`comments_differ` is `true`), it is the hash of the comment-stripped body instead. `null` on `"drifted"` and when no committed file exists. Additive (issue #5743); no `schema_version` bump. |
+| `committed_bytes` | integer \| null | Size of the committed netlist, or `null` when absent. Under `--subckt` still the whole `-o` file. |
+| `committed_content_hash` | string \| null | `sha256:<hex>` of the committed netlist, or `null` when absent. Under `--subckt` still the whole `-o` file. |
+| `compared_content_hash` | string \| null | `sha256:<hex>` of the normalized body that both sides reduced to when the verdict is `"match"` (path-comment directories reduced to basenames, `+` continuations joined, whitespace runs collapsed, the inputs record excluded), so two checkouts that agree report the same value whatever their header or path comments say. With `--ignore-comments` and a match that relied on it (`comments_differ` is `true`), it is the hash of the comment-stripped body instead; under `--subckt` (issue #10851) it is the normalized **selected definition** alone. `null` on `"drifted"` and when no committed file exists. Additive (issue #5743); no `schema_version` bump. |
 | `path_comments_differ` | boolean | `true` when the files differ only in the directories of xschem's `** sch_path:` / `** sym_path:` comments, which `--check` ignores (status is then `"match"`). Additive (issue #3010). |
 | `layout_differs` | boolean | `true` when the files match only after `--check` ignored `+` continuation layout, whitespace runs, or the port order of the `**.subckt` comment line (issue #3743). Additive (issue #3324). |
 | `subckt_port_order` | array\<object\> | One `{subckt, committed, regenerated}` entry per `.subckt` card whose port set is unchanged but whose port order differs, when that is the *only* drift. Status stays `"drifted"` (port order is the positional contract of `subckt-call` and LVS), and `reason` names the local xschem version, says where the order comes from — the sibling `.sym`'s pin order for a `--block` top sheet that has one, otherwise the cell's symbol or its schematic's pins, with a different xschem build as a further possible cause (issue #5473) — and warns to recheck positional callers. `[]` otherwise, including a missing file or any other drift. Additive (issue #4524). |
 | `inputs` | object | `{committed, fresh, changed}` (issue #4945). `fresh` is the current `{xschem_version, rcfile, pdk_variant}`; `committed` is the record parsed from the committed netlist's `** klt-netlist-inputs:` line, or `null` for a legacy netlist or a missing file; `changed` lists the keys whose values differ (`[]` = none, `null` = no committed record to compare). `reason` quotes the changes. Additive; no `schema_version` bump. |
 | `diff` | array\<string\> | Unified diff lines, committed → regenerated. `[]` on `"match"`. Capped at 200 lines. |
 | `diff_truncated` | boolean | Whether `diff` was cut off at the cap. |
-| `reason` | string \| null | Human-readable explanation of the verdict; `null` on `"match"`. |
+| `reason` | string \| null | Human-readable explanation of the verdict; `null` on `"match"`. Under `--subckt`, a definition that could not be selected on one side is explained here, naming the side. |
+| `selection` | object | **`--subckt` only** (absent otherwise): `{subckt, scope, committed, regenerated}` — the name as given, the constant `"subckt"`, and per side `{"lines": [first, last], "problem": null}` or `{"lines": null, "problem": <why>}`. Additive (issue #10851); no `schema_version` bump. See [One cell of a multi-cell deck](#one-cell-of-a-multi-cell-deck---subckt). |
 
 ### `environment.remote` (`--backend batch` only)
 
@@ -1365,8 +1530,8 @@ $ klt netlist <sch> -o <spice> --block --format json \
 | Code | Meaning |
 | --- | --- |
 | `0` | The netlist was exported (`status: "generated"`), or `--check` found the committed netlist still matches (`"match"`). |
-| `1` | Failed to run — unreadable schematic, missing `--rcfile`, xschem not found or unlaunchable, xschem hung (timeout, after SIGTERM→SIGKILL escalation), disk-undo failure, no fresh output file, or an unwritable `--output`. Under `--backend batch`, also every batch failure (see [Batch backend](#batch-backend)), with `error.code` set. |
-| `2` | Usage error (missing `--output`, bad `--format` value) — from argparse. `--ignore-comments` without `--check` is reported through the [error envelope](../json-contract.md#exit-codes) instead. |
+| `1` | Failed to run — unreadable schematic, missing `--rcfile`, xschem not found or unlaunchable, xschem hung (timeout, after SIGTERM→SIGKILL escalation), disk-undo failure, no fresh output file, or an unwritable `--output`. Under `--backend batch`, also every batch failure (see [Batch backend](#batch-backend)), with `error.code` set, and `--subckt` under `--backend batch`. |
+| `2` | Usage error (missing `--output`, bad `--format` value) — from argparse. `--ignore-comments` without `--check`, and `--subckt` without `--block --check`, are reported through the [error envelope](../json-contract.md#exit-codes) instead. |
 | `3` | `--check` found the committed netlist drifted (or is absent). |
 
 **Gate on `status`, not the exit code.** These codes are additive — a future
@@ -1408,6 +1573,38 @@ klt netlist design/block.sch -o design/netlist/block.spice \
     --rcfile design/xschemrc --check --format json
 # exit 0 -> still current; exit 3 -> regenerate and commit the result
 ```
+
+Check one cell of a committed deck that concatenates several exported cells
+([One cell of a multi-cell deck](#one-cell-of-a-multi-cell-deck---subckt)):
+
+```bash
+klt netlist design/cell.sch --block --check --subckt cell \
+    -o design/netlist/library.spice --format json
+# exit 0 -> library.spice's .subckt cell is what cell.sch produces now
+# exit 3 -> it drifted, or the deck (or the export) has no single .subckt cell
+```
+
+Every other block, deck-level card and comment in `library.spice` is outside
+that verdict, so a project checks each cell it commits with its own
+invocation:
+
+```bash
+set -u
+rc=0
+for pair in design/amp.sch:amp design/bias.sch:bias; do
+  klt netlist "${pair%%:*}" --block --check --subckt "${pair##*:}" \
+      -o design/netlist/library.spice --rcfile design/xschemrc --format json \
+      > "${pair##*:}.check.json"
+  code=$?
+  [ "$code" -gt "$rc" ] && rc=$code
+done
+exit "$rc"
+```
+
+Verification status: the `--subckt` verdicts are pinned by
+`tests/test_netlist_check_subckt.py` against a stub `xschem` (a two-cell
+committed deck: match, drift, each selection failure, the exit codes); this
+loop was not run against a real `xschem`.
 
 Bound a suspect schematic more tightly while debugging a hang:
 

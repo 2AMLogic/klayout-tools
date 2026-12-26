@@ -1553,6 +1553,42 @@ JSON
     assert_contains "--provider claude" "$argv" \
         "a runtime manifest with no accountProvider field defaults to claude (#5609)"
 
+    # #17626: the capability probe reads the producer's exit status as well as
+    # its text. Under `set -o pipefail` a `--help` that prints the option and
+    # then fails made the original `cmd | grep -q` pipeline report failure; the
+    # probe keeps that answer, so a failing daemon is still refused (78) rather
+    # than taken as a selector on the strength of what it printed.
+    FAILING_BIN="$TMPROOT/provider-bin-failing"
+    mkdir -p "$FAILING_BIN"
+    cat > "$FAILING_BIN/loom-daemon" <<STUB
+#!/usr/bin/env bash
+if [[ "\$1" == "tokens" && "\$2" == "select" && "\$3" == "--help" ]]; then
+    echo "Usage: loom-daemon tokens select [--provider <PROVIDER>]"
+    exit 1
+fi
+printf '%s\n' "\$*" > "$PROVIDER_ARGV_LOG"
+exit 0
+STUB
+    chmod +x "$FAILING_BIN/loom-daemon"
+    rm -f "$PROVIDER_ARGV_LOG"
+    probe_rc=0
+    probe_out="$(env -u CODEX_HOME -u LOOM_CODEX_HOME -u LOOM_CODEX_PROFILE -u LOOM_CODEX_NO_EXEC \
+        -u LOOM_SPAWN_NO_EXPORT -u LOOM_ROLE LOOM_SWEEP_NICE=0 \
+        LOOM_WORKSPACE="$PROVIDER_WS" LOOM_DAEMON_BIN="$FAILING_BIN/loom-daemon" \
+        PATH="$PROVIDER_BIN:$PATH" \
+        bash "$SPAWN_CODEX" -p "hi" 2>&1)" || probe_rc=$?
+    assert_eq "78" "$probe_rc" \
+        "a daemon whose 'tokens select --help' prints --provider but exits nonzero is refused (#17626)"
+    assert_contains "No loom-daemon binary supporting provider-aware account selection was found." "$probe_out" \
+        "the refusal names the missing provider-aware selector (#17626)"
+    if [[ -e "$PROVIDER_ARGV_LOG" ]]; then
+        assert_eq "<no selection call captured>" "$(cat "$PROVIDER_ARGV_LOG")" \
+            "no selection is attempted on a daemon the probe refused (#17626)"
+    else
+        pass "no selection is attempted on a daemon the probe refused (#17626)"
+    fi
+    rm -rf "$FAILING_BIN"
+
     rm -rf "$PROVIDER_WS"
 else
     loom_test_skip "jq unavailable — account-provider resolution needs it"

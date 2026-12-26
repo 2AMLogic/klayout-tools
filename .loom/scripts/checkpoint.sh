@@ -3,8 +3,8 @@
 # checkpoint.sh - Manage builder checkpoints for progress tracking
 #
 # This script allows builders to write checkpoints as they progress through
-# stages of work. The shepherd uses these checkpoints to make smarter recovery
-# decisions when builders fail.
+# stages of work. `checkpoint.sh read` maps the recorded stage to a recovery
+# path, so whoever recovers a failed builder can resume instead of restarting.
 #
 # Usage:
 #   checkpoint.sh write --stage <stage> [options]
