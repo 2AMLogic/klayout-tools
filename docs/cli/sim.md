@@ -2422,9 +2422,24 @@ The provisioner also counts unreleased launch reservations against both limits,
 so a fleet with no instances can still refuse a launch. `vcpu_headroom` subtracts
 the vCPU those reservations hold. `instance_headroom` does not account for them
 and can be too high. If the provisioner does not report reservations, the
-remaining vCPU is unknown and `vcpu_headroom` is null. As of 2026-12-23 the 2am
-provisioner does not report them, so `vcpu_headroom` is null on every real fleet
-until [2AMLogic/2am#10107](https://github.com/2AMLogic/2am/issues/10107) ships.
+remaining vCPU is unknown and `vcpu_headroom` is null.
+
+A reservation belongs to a launch that is still waiting for admission, or to
+something else: an admitted launch whose instance is not in the inventory yet,
+or a hold that outlived its job. `vcpus_waiting` and `waiting_launch_count` are
+the waiting launches' share of `vcpus_reserved` and `reservation_count`
+([2AMLogic/2am#10172](https://github.com/2AMLogic/2am/issues/10172)). The
+difference is every other reservation, and the text output prints it as such.
+A fleet with launches waiting for admission is busy: they take the room as it
+frees. When much vCPU is reserved and little of it waits, each hold is either an
+admitted launch about to join the inventory or one that needs an operator, and
+the figures do not say which: the provisioner reports no per-hold rows.
+
+A finished job's `request-` hold is not released by waiting, `--cancel` or
+`--attach`: the provisioner's `cancel`, which `--cancel` calls, refuses a job
+whose status is already `done`, `failed` or `timeout`, and a later launch does
+not retire such a hold either. Releasing one is an operator reconcile (2am
+`infra/aws/batch-fleet.md`, "Holding the bound across hosts").
 
 The command calls the provisioner's `status --json` once, using the same fleet
 configuration as `--job-status`. An optional request supplies batch configuration.
@@ -2435,9 +2450,14 @@ A staged job without an instance is invisible until the fleet allocates one.
 | `schema_version`, `observed_at` | Version 2 and the observation time reported by the fleet. In version 1, `vcpu_headroom` ignored reservations. |
 | `fleet` (instances) | `instance_count`, `instance_cap` and their difference `instance_headroom`, which does not account for reservations. |
 | `fleet` (reservations) | `vcpus_reserved` is the vCPU held by unreleased launch reservations whose instances are not yet in this inventory. `reservation_count` is how many there are. `oldest_reservation_at` is the time of the oldest, null when there are none or the provisioner gave no time. All three are null when the provisioner omits `vcpus_reserved` or reports it as null. |
+| `fleet` (waiting) | `vcpus_waiting` and `waiting_launch_count` are the part of `vcpus_reserved` and `reservation_count` held by launches still waiting for admission. Both are null when the provisioner omits them or reports them as null, which is what a provisioner older than the split does, and whenever `vcpus_reserved` is null. |
 | `fleet` (vCPU) | `vcpus_in_use`, `vcpu_budget` and `vcpu_headroom` describe the shared vCPU budget. The headroom is `vcpu_budget - vcpus_in_use - vcpus_reserved` and can be negative. It is null when `vcpu_budget` is null (no budget is configured) or when `vcpus_reserved` is null (reservations were not reported). |
 | `jobs[]` | Each group has a `job_id`, an `instance_count`, its earliest `launched_at` and the individual `instances`. Instances without a job tag appear together under a null job ID. |
 | `jobs[].instances[]` | Each row gives the instance `id`, `type`, `az`, `state`, `lifecycle`, `launch_time` and nullable `image_profile`. |
+
+In text output the `Launch reservations:` line is followed by the waiting
+launches' count and vCPU and by the other reservations' count and vCPU, or by a
+line saying the provisioner did not report the split.
 
 Groups are ordered by earliest launch and then by job ID, with untagged
 groups last on ties. An empty fleet returns `jobs: []` and the budget figures.
@@ -2445,7 +2465,10 @@ If the inventory read fails, a reported field is invalid, or the provisioner
 lacks JSON status support, the command exits with
 `batch_fleet_status_unreadable`. An inventory without `vcpus_reserved` is not an
 error: the jobs are still listed and the exit code is 0. `vcpus_reserved` without
-a valid `reservation_count` is an error. The command conflicts with
+a valid `reservation_count` is an error. So is a waiting figure that is negative,
+not an integer, larger than its total (`vcpus_waiting` above `vcpus_reserved`,
+`waiting_launch_count` above `reservation_count`), or reported without the other.
+The command conflicts with
 `--dry-run`, `--submit-only`, `--wait-for-capacity`, `--attach`, `--job-status`,
 `--cancel`, `--op-lint`, `--pdk-root`, `--batch-set` and non-batch backends.
 
@@ -2599,7 +2622,13 @@ first failing shard in shard order, the same shard that supplies `error.code`.
 
 `--list-jobs` reports headroom under the instance cap and shared vCPU budget.
 Its vCPU figure subtracts launch reservations, or is null when the provisioner
-does not report them. Its instance figure never accounts for them.
+does not report them. Its instance figure never accounts for them. It also
+reports how much of the reserved vCPU is held by launches still waiting for
+admission (`fleet.vcpus_waiting`, `fleet.waiting_launch_count`; see "List jobs
+on the fleet"). `--wait-for-capacity` does not read that split: it waits out
+its window the same way whether the fleet is busy or the room is held with no
+launch waiting, so a caller that wants to stop waiting or escalate reads it
+from `--list-jobs`.
 Spot availability and the profile's vCPU slice are assessed separately at
 launch. A `WARNING: stale image for profile=…` line alongside a refusal is a
 pin-digest advisory. At 2am revision `b9cab8d26`, the provisioner compares the
@@ -7395,16 +7424,28 @@ root can do the same. The message names the file, line and section. Move the
 `.lib` line below the netlist's own definition, or remove one of the two. A
 `.lib` line after the definition, a section the netlist does not select, and a
 `.subckt` local to another one do not defeat the replacement and are accepted.
-This covers what the netlist itself names, not the libraries selected through
-`models.lib` or `corners.process[].sections[]`.
+
+The model cards `klt sim` writes ahead of the netlist count the same way
+([#10631](https://github.com/2AMLogic/klayout-tools/issues/10631)): the
+`.include` of `models.param_file`, then the `.lib` cards that select the
+`models.lib` or `corners.process[].sections[].lib` sections. Every deck reads
+them before the netlist, so a `<name>` that any selected section defines, or a
+file it includes, is the first definition in each corner that selects that
+section, and the replacement would have no effect there. The request is refused
+with a message naming that file, line and section; with several corners, one
+such section is enough. No edit of the netlist can put the replacement first:
+remove the definition from the library, or select a section that does not
+define it. A selected section that does not define `<name>` leaves the
+replacement in effect.
 
 `environment.netlist_overrides.subckt[]` records, per override: `name`,
 `source` and `replacement` (`{path, scope}`), `original_sha256` and
 `stripped_sha256` of the file that held the definition, and
-`replacement_sha256`. `not_scanned` is present only when the netlist names a
-file ahead of the replacement that `klt` could not read, as `{target, reason}`
-entries (`reason` is `unresolved`, `unreadable` or `env_var`). The override is
-then **unverified**: ngspice may find the file where `klt` does not look (a
+`replacement_sha256`. `not_scanned` is present only when the netlist or a
+selected library section names a file ahead of the replacement that `klt`
+could not read, as `{target, reason}` entries (`reason` is `unresolved`,
+`unreadable` or `env_var`). The override is then **unverified**: ngspice may
+find the file where `klt` does not look (a
 `sourcepath` in `.spiceinit`, or `$NGSPICE_INPUT_DIR`), and a definition in it
 would win. A line that ngspice loads but `klt` does not resolve is listed the
 same way: a `.lib` with further words after the section, or a longer directive
