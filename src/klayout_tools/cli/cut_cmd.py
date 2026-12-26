@@ -37,7 +37,9 @@ def run(args: argparse.Namespace) -> int:
             box_um=_load_box(args.remove_box),
         )
     except CutError as exc:
-        return emit_error("cut", str(exc), args.format, code=exc.code)
+        return emit_error(
+            "cut", str(exc), args.format, code=exc.code, carried=(args.output,)
+        )
 
     emit_success(report, args.format, _print_text)
     return 0

@@ -49,7 +49,7 @@ def run(args: argparse.Namespace) -> int:
             top=args.top,
         )
     except FillError as exc:
-        return emit_error("fill", str(exc), args.format)
+        return emit_error("fill", str(exc), args.format, carried=(args.output,))
 
     emit_success(report, args.format, _print_text)
     return EXIT_OK

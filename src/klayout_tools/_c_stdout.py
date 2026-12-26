@@ -101,8 +101,11 @@ def stream_format(path: str, options: Any) -> str:
     A name whose format KLayout cannot resolve leaves ``options`` unchanged,
     so the default (``"GDS2"``) is both reported here and used by the write.
     """
+    # KLayout expects UTF-8. Replace surrogates from undecodable filename
+    # bytes for this lookup so it can still inspect the original suffix.
+    lookup_name = re.sub(r"[\ud800-\udfff]", "\ufffd", os.fsdecode(path))
     with suppress(RuntimeError):
-        options.set_format_from_filename(path)
+        options.set_format_from_filename(lookup_name)
     return options.format
 
 

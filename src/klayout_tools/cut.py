@@ -35,10 +35,9 @@ renumbering, the same database unit, and the remaining records where the
 reader put them. What the copy can carry is therefore what KLayout's reader
 held, as for every ``klt``-written stream.
 
-The copy is one GDSII or OASIS file. An output name that selects KLayout's
-Magic writer is refused (issue #10748): a Magic layout is one file per cell,
-each written beside the output path under the cell's own name, so beside a
-Magic input the copy is the input's own cell files rewritten.
+GDSII and OASIS are the recommended output formats. Magic output is
+refused because KLayout writes one file per cell and can overwrite
+existing cell files beside the output path (issue #10748).
 
 Headless invariant: uses only the pip ``klayout`` package's batch database
 API (``klayout.db``) -- no GUI, no Qt, and no dependency on the standalone
@@ -110,12 +109,10 @@ def run_cut(
     zero width or height at the layout's database unit is refused rather than
     read as "nothing is there".
 
-    ``output_path`` is written in the stream format its name selects, GDSII
-    or OASIS. A name that selects KLayout's Magic writer (``.mag``, ``.MAG``,
-    ``.mag.gz``) raises :class:`CutError` before the input is read (issue
-    #10748): KLayout would write one file per cell beside ``output_path``
-    under each cell's own name, so beside a Magic input the copy is that
-    input's cell files rewritten.
+    The name of ``output_path`` selects the stream format. Use ``.gds`` for
+    GDSII or ``.oas`` for OASIS. A name that selects KLayout's Magic writer
+    (such as ``.mag``, ``.MAG`` or ``.mag.gz``) raises :class:`CutError` before
+    the input is read.
 
     Returns a dict matching the schema ``docs/cli/cut.md`` documents::
 

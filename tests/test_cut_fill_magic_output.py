@@ -13,7 +13,9 @@ error from the independent Magic input refusal (#10749).
 
 from __future__ import annotations
 
+import errno
 import json
+import os
 
 import klayout.db as kdb
 import pytest
@@ -201,7 +203,7 @@ def test_a_name_selecting_the_magic_writer_is_refused_and_nothing_changes(
 @pytest.mark.parametrize("name", ["out.gds", "out.oas"])
 @pytest.mark.parametrize("verb", sorted(_VERBS))
 def test_gds_input_is_written_to_gdsii_or_oasis(tmp_path, verb, name):
-    """The copy keeps its hierarchy in either supported output format."""
+    """The copy keeps its hierarchy in either recommended output format."""
     run, _, _ = _VERBS[verb]
     source = _write_gds_input(tmp_path / "src")
     before = _tree(source.parent)
@@ -272,7 +274,7 @@ def test_no_problem_for_a_name_written_as_one_stream(name):
 # --- CLI ----------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("name", _MAGIC_NAMES)
+@pytest.mark.parametrize("name", [*_MAGIC_NAMES, "two\nlines.mag"])
 @pytest.mark.parametrize("verb", sorted(_VERBS))
 def test_cli_refusal_is_one_envelope_and_leaves_every_file_alone(
     tmp_path, capfd, verb, name
@@ -299,7 +301,38 @@ def test_cli_refusal_is_one_envelope_and_leaves_every_file_alone(
     assert _tree(tmp_path) == before
 
 
-@pytest.mark.parametrize("name", _MAGIC_NAMES)
+@pytest.mark.skipif(
+    os.name != "posix" or os.fsdecode(b"\xff") != "\udcff",
+    reason="requires an undecodable POSIX filename byte",
+)
+@pytest.mark.parametrize("name", [b"tile_\xff.mag", b"tile_\xff.MAG.gz"])
+@pytest.mark.parametrize("verb", sorted(_VERBS))
+def test_cli_preserves_magic_output_with_undecodable_name(tmp_path, capfd, verb, name):
+    _, _, argv = _VERBS[verb]
+    source = _write_gds_input(tmp_path / "src")
+    cell = _write_magic_input(tmp_path / "cells")
+    output = cell.with_name(os.fsdecode(name))
+    try:
+        output.write_bytes(cell.read_bytes())
+    except OSError as exc:
+        if exc.errno in (errno.EINVAL, errno.EILSEQ):
+            pytest.skip("filesystem requires UTF-8 filenames")
+        raise
+    before = _tree(tmp_path)
+
+    code = main(argv(source, output, "--format", "json"))
+
+    captured = capfd.readouterr()
+    assert code == 1
+    assert captured.out == ""
+    error = json.loads(captured.err)["error"]
+    assert error["command"] == verb
+    assert str(output) in error["message"]
+    _assert_names_the_alternatives(error["message"])
+    assert _tree(tmp_path) == before
+
+
+@pytest.mark.parametrize("name", [*_MAGIC_NAMES, "two\nlines.mag"])
 @pytest.mark.parametrize("verb", sorted(_VERBS))
 def test_cli_text_refusal_is_one_line(tmp_path, capfd, verb, name):
     _, _, argv = _VERBS[verb]
@@ -314,7 +347,7 @@ def test_cli_text_refusal_is_one_line(tmp_path, capfd, verb, name):
     assert captured.out == ""
     (line,) = captured.err.splitlines()
     assert line.startswith(f"klt {verb}: Magic output is not supported: ")
-    assert str(output) in line
+    assert str(output).replace("\n", r"\n") in line
     _assert_names_the_alternatives(line)
     assert _tree(tmp_path) == before
 

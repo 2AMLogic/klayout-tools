@@ -27,9 +27,9 @@ klt fill <file> --pdk sky130|gf180mcu --layers <json> (--boundary prBoundary | -
 - `--target-density` -- stop filling each window once it reaches this
   density. Omitted: fill every free tile. `--window` (default 100 um) is the
   tiling used for both filling and the density figures.
-- `-o`/`--output` -- **required**. Path of the layout to write. Its name
-  selects the output format, GDSII or OASIS; a name that selects
-  [Magic output](#magic-output) is refused.
+- `-o`/`--output` -- **required**. Path of the layout to write. KLayout selects
+  the output format from the name. GDSII (`.gds`) and OASIS (`.oas`) are
+  recommended. [Magic output](#magic-output) is refused.
 
 Fill goes into the top cell (`--top` if several).
 

@@ -40,9 +40,9 @@ klt cut design.gds -o no_m4.gds --remove-layer 71/20      # the top cell's own 7
   `--remove-cell` it is only checked to exist.
 - `-o`/`--output` — **required**. Output path for the copy. It must differ
   from `<file>`: this verb writes a copy and never edits a stream in place.
-  Its name selects the output format, GDSII or OASIS; a name that selects
-  [Magic output](#magic-output) is refused. The name is also followed to the
-  file it denotes, under every spelling listed in
+  KLayout selects the output format from the name. GDSII (`.gds`) and OASIS
+  (`.oas`) are recommended. [Magic output](#magic-output) is refused.
+  The name is also followed to the file it denotes under every spelling in
   [the input is never the output](#the-input-is-never-the-output).
 - `--format` — `text` (default, a human-readable summary) or `json`.
 
