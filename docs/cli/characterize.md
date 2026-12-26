@@ -758,12 +758,15 @@ rule has to name nodes that exist in **every** deck the run generates:
 
 **`abstol` on constraint decks.** A constraint probe deck writes its own
 `.options abstol=1e-10` (a bisection walks its probes onto the metastable
-boundary, where ngspice's stock `abstol` can abort the whole transient), and
-ngspice honors the **first** `.options` card that sets a name. Measured on
-ngspice-47 for this section: the probe deck's value stays in force and the
-later card is ignored without a warning. So `options.ngspice_options.abstol`
-applies to the timing/power/leakage deck only and has no effect on any
-constraint deck; every other name applies on every deck.
+boundary, where ngspice's stock `abstol` can abort the whole transient).
+ngspice runs the circuit with the **last** `.options` card that sets a name,
+and `klt sim` writes its card after the deck body, so
+`options.ngspice_options.abstol` **replaces** that default on every constraint
+deck, as it sets `abstol` on the timing/power/leakage deck. Your tolerance can
+therefore change the setup/hold and recovery/removal measurements, and a
+tighter one can bring the transient aborts back; leave `abstol` out to keep
+`1e-10` on the constraint decks. (Measured on ngspice-47, from the `option`
+listing: `echo $abstol` reports the first card, not the one in force.)
 
 A request that sets none of the three generates byte-identical `klt sim`
 requests. The values are part of `--resume`'s reuse key (change one and the

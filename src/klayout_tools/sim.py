@@ -2829,6 +2829,7 @@ def _run_sim_corners(
         "save_vectors": save_vectors,
         "complex_vectors": complex_vectors,
         "ngspice_options": ngspice_options,
+        "ngspice_init": ngspice_init_lines,
         "transient_noise_seed": transient_noise_seed,
         "stimulus_lines": stimulus_lines,
     }

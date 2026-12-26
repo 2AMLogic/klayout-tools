@@ -16,8 +16,17 @@
   of timing instance `Xa0s0l0`), and since every deck gets the same rules and
   `klt sim` fails a deck whose hinted node is missing, a cell with constraint
   arcs can be hinted on `vdd` only (`{"vdd": 1.8}` passes every deck;
-  `xa0s0l0.s` fails the first constraint deck). A constraint probe deck's own
-  `.options abstol=1e-10` is the first card to set `abstol`, and ngspice
-  honors the first card, so `options.ngspice_options.abstol` reaches the
-  timing deck only. New module `characterize_sim_options.py`; `characterize.py`
-  shrinks by two lines.
+  `xa0s0l0.s` fails the first constraint deck). ngspice applies the last
+  `.options` card that sets a name, so `options.ngspice_options.abstol`
+  replaces a constraint probe deck's own `abstol=1e-10` and can change the
+  setup/hold and recovery/removal measurements. `--resume` compares sim
+  requests by JSON type, so changing an option from `false` to `0`
+  re-simulates a completed leg. New module `characterize_sim_options.py`;
+  `characterize.py` shrinks by two lines.
+- **`klt sim --resume` no longer reuses corners run under other
+  `options.ngspice_init` lines** (#11270). The ordered lines are now part of
+  the checkpoint and batch shard map fingerprint. A request without them
+  keeps its fingerprint. A checkpoint or shard map written earlier for a
+  request that declares them no longer matches: a checkpoint's corners run
+  again, and a retained batch shard map is refused with
+  `resume_fingerprint_mismatch`.

@@ -99,6 +99,7 @@ def _checkpoint_fingerprint(
     transient_noise_seed: int | None = None,
     stimulus_lines: tuple[str, ...] = (),
     pdk_requirement: dict[str, Any] | None = None,
+    ngspice_init: tuple[str, ...] = (),
     netlist_closure: Sequence[dict[str, Any]] = (),
     snapshot: BatchNetlist | None = None,
 ) -> str:
@@ -154,6 +155,7 @@ def _checkpoint_fingerprint(
         ("complex_vectors", complex_vectors),
         ("stimulus", stimulus_lines),
         ("netlist_closure", netlist_closure),
+        ("ngspice_init", ngspice_init),  # #11270: ordered `.spiceinit` lines
     ):
         if values:
             payload[key] = list(values)
@@ -282,9 +284,9 @@ def resume_fingerprint(
 
     if snapshot is not None:
         # A batch member may need this identity even on its first, non-resume run.
-        # The fingerprint leaves out request fields the worker still reads
-        # (``options.ngspice_init``), so the request document is identity too,
-        # as for a deck list. Checked here, before anything is written or sent.
+        # The fingerprint leaves out request fields the worker still reads, so
+        # the request document is identity too, as for a deck list. Checked
+        # here, before anything is written or sent.
         from . import sim_batch_shards
 
         sim_batch_observer.check_capacity_retry_inputs(

@@ -3023,8 +3023,8 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   collected results from a completed sibling, the next pass reuses those
   results and submits only the unfinished units. A deck resume with one batch
   job left retries that job on its own. Before reusing a partial result, the
-  worker checks the request document, including options the fingerprint omits
-  such as `options.ngspice_init`, together with the corner checkpoint
+  worker checks the request document, including options the fingerprint omits,
+  together with the corner checkpoint
   fingerprint or, for decks, the contents of the decks, declared inputs and
   staged includes. A change during backoff ends the retry with
   `resume_fingerprint_mismatch` before a replacement is submitted or a corner
@@ -6843,6 +6843,11 @@ three gaps directly, as an extension of `local`/`local-parallel` (and any
   `monte_carlo.seed` starts the local run fresh and makes a retained batch
   shard map fail with `resume_fingerprint_mismatch`. Monte Carlo samples
   checkpointed before #8390 run again once.
+
+  The ordered `options.ngspice_init` lines are part of the fingerprint too
+  ([#11270](https://github.com/2AMLogic/klayout-tools/issues/11270)). A
+  checkpoint or shard map written before that for a request that declares them
+  no longer matches; a request without them keeps its fingerprint.
 
   When the deck uses `.include` or selects a section with `.lib <file> <section>`,
   the fingerprint covers the library and the files it loads, including nested

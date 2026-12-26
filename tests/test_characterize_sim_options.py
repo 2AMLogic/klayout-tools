@@ -5,13 +5,16 @@ generates (issue #11270): `options.nodeset`, `options.ngspice_options` and
 from __future__ import annotations
 
 import json
+import re
+import subprocess
 from functools import partial
 from pathlib import Path
 
 import pytest
 
 from helpers.tool_probes import SKIP_NO_NGSPICE as _SKIP_NO_NGSPICE
-from klayout_tools import characterize, characterize_leg, sim
+from klayout_tools import characterize, characterize_leg, sim, sim_checkpoint
+from klayout_tools.characterize_bisect_deck import PROBE_ABSTOL
 from klayout_tools.characterize_sim_options import (
     merge_sim_options,
     resolve_sim_options,
@@ -262,10 +265,10 @@ def test_aids_reach_every_deck_through_the_real_engine(tmp_path, monkeypatch):
     request["models"]["lib"] = str(example / "models.lib")
     aids = {
         "nodeset": [{"match": {}, "values": {"vdd": 1.8}}],
-        "ngspice_options": {"itl1": 400},
+        "ngspice_options": {"abstol": 1e-9, "itl1": 400},
         "ngspice_init": ["set filetype=ascii"],
     }
-    request["options"] = {"timeout_s": 600, **aids}
+    request["options"] = {"timeout_s": 600, "keep_artifacts": True, **aids}
     path = tmp_path / "request.json"
     path.write_text(json.dumps(request))
     seen = _record_sim_requests(monkeypatch, fail=False)
@@ -281,3 +284,145 @@ def test_aids_reach_every_deck_through_the_real_engine(tmp_path, monkeypatch):
         assert {name: sim_request["options"][name] for name in aids} == aids
     cell = report["cells"][0] if "cells" in report else report
     assert len(cell["constraints"]) == 4
+
+    # The caller's `abstol` beats the probe deck's own on a constraint deck.
+    corner_deck = next(
+        deck
+        for deck in (tmp_path / "out").rglob("corner.cir")
+        if "constraints" in deck.parts
+    )
+    (probe_body,) = {
+        line
+        for sim_request in seen
+        if "constraints" in Path(sim_request["netlist"]).parts
+        for line in Path(sim_request["netlist"]).read_text().splitlines()
+        if line.startswith(".options")
+    }
+    assert probe_body == f".options abstol={PROBE_ABSTOL}"
+    text = corner_deck.read_text()
+    assert _active_abstol(corner_deck.parent, text) == 1e-9
+    without_caller_card = re.sub(r"(?m)^\.options abstol=.*\n", "", text)
+    assert _active_abstol(corner_deck.parent, without_caller_card) == float(
+        PROBE_ABSTOL
+    )
+
+
+def _active_abstol(corner_dir: Path, deck_text: str) -> float:
+    """The `abstol` the circuit actually runs with, read from ngspice's
+    `option` listing. `$abstol` is no substitute: it reports the first
+    `.options` card, while the circuit takes the last."""
+    probe = corner_dir / "option-probe.cir"
+    probe.write_text(deck_text.replace("\nquit\n", "\noption\nquit\n"))
+    run = subprocess.run(
+        ["ngspice", "-b", probe.name],
+        cwd=corner_dir,
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    found = re.search(r"(?m)^abstol\s+\(current\)\s*=\s*(\S+)", run.stdout)
+    assert found, run.stdout[-2000:] + run.stderr[-2000:]
+    return float(found.group(1))
+
+
+# --------------------------------------------------------------------------- #
+# `--resume`: nothing measured under other aids is reused
+# --------------------------------------------------------------------------- #
+
+
+def _resume_leg(tmp_path: Path, options: dict, **request) -> dict:
+    """One `--resume` leg over ``tmp_path/leg``."""
+    leg = tmp_path / "leg"
+    return characterize_leg.run_sim_leg(
+        testbench_path=str(leg / "testbench.spice"),
+        testbench_text="Vdd vdd 0 DC 1.8\nR1 vdd out 1k\nR2 out 0 2k\n",
+        sim_request={"netlist": "testbench.spice", **request, "options": options},
+        sim_request_path=str(leg / "sim-request.json"),
+        sim_report_path=str(leg / "sim-report.json"),
+        sim_dir=str(leg / "sim"),
+        backend="local",
+        resume=True,
+    )
+
+
+@pytest.mark.parametrize("before, after", [(False, 0), (0, False), (True, 1)])
+def test_completed_leg_is_reused_across_a_timeout_change_not_a_type_change(
+    tmp_path, monkeypatch, before, after
+):
+    """``false == 0`` in Python, but the two render different `.options`."""
+    seen: list[str] = []
+
+    def _run_sim(path, **kwargs):
+        options = json.loads(Path(path).read_text())["options"]
+        seen.append(json.dumps(options["ngspice_options"]))
+        return {"corners": [{"status": "pass"}]}
+
+    monkeypatch.setattr(sim, "run_sim", _run_sim)
+
+    _resume_leg(tmp_path, {"timeout_s": 10, "ngspice_options": {"gminsteps": before}})
+    _resume_leg(tmp_path, {"timeout_s": 20, "ngspice_options": {"gminsteps": before}})
+    assert len(seen) == 1
+    _resume_leg(tmp_path, {"timeout_s": 20, "ngspice_options": {"gminsteps": after}})
+    assert seen == [json.dumps({"gminsteps": value}) for value in (before, after)]
+
+
+class _Interrupted(BaseException):
+    """Stands in for a kill: nothing under `klt sim` catches it."""
+
+
+@_SKIP_NO_NGSPICE
+@pytest.mark.parametrize(
+    "resumed_lines, reused",
+    [(["set measureprec=3"], 1), (["set measureprec=12"], 0)],
+)
+def test_interrupted_leg_resumes_only_under_the_same_init_lines(
+    tmp_path, monkeypatch, resumed_lines, reused
+):
+    run = partial(
+        _resume_leg,
+        tmp_path,
+        analysis={"kind": "tran", "args": "1n 10n"},
+        measurements=[{"name": "v", "spice": ".meas tran v FIND v(out) AT=5n"}],
+    )
+    record = sim_checkpoint._Checkpoint.record
+
+    def _record_then_die(self, *args):
+        record(self, *args)
+        raise _Interrupted
+
+    with monkeypatch.context() as patched:
+        patched.setattr(sim_checkpoint._Checkpoint, "record", _record_then_die)
+        with pytest.raises(_Interrupted):
+            run({"ngspice_init": ["set measureprec=3"]})
+
+    report = run({"ngspice_init": resumed_lines})
+
+    assert report["corners"][0]["status"] == "pass"
+    assert report["environment"]["resume"]["resumed_corners"] == reused
+
+
+#: ``_checkpoint_fingerprint`` of the inputs below as computed before
+#: ``ngspice_init`` was keyed in.
+_LEGACY_FINGERPRINT = "6feac00e52b810abe7b5ed27a579b1863776d02a2881092234a3956925efc741"
+
+
+def test_checkpoint_fingerprint_keys_ordered_init_lines_only_when_set(tmp_path):
+    deck = tmp_path / "deck.spice"
+    deck.write_text("* deck\n")
+    fingerprint = partial(
+        sim_checkpoint._checkpoint_fingerprint,
+        netlist_path=str(deck),
+        models_lib=None,
+        analysis={"kind": "tran", "args": "1n 1u"},
+        measurements_spec=[],
+        corner_points=[sim.CornerPoint(None, {}, 27)],
+        timeout_s=5.0,
+        engine="ngspice",
+    )
+    lines = ("set ngbehavior=hsa", "set ngbehavior=ps")
+
+    # The value from before init lines were keyed: an existing checkpoint of a
+    # request without the option still resumes.
+    assert fingerprint() == fingerprint(ngspice_init=()) == _LEGACY_FINGERPRINT
+    assert fingerprint(ngspice_init=lines) != _LEGACY_FINGERPRINT
+    assert fingerprint(ngspice_init=lines) != fingerprint(ngspice_init=lines[::-1])
