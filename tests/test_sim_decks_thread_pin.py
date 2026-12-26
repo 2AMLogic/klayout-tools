@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from helpers.batch_memory_fakes import CLIENT_TIMESTAMP_FIELDS, assert_reattached_shards
 from klayout_tools import sim
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_decks as sd
@@ -463,6 +464,10 @@ class TestSplitReport:
         assert first["ngspice_init"]["source"] == "thread_pin"
         assert second["threads_per_worker"] is None  # one deck: nothing to share with
         assert second["ngspice_init"] is None
+        for shard in (first, second):
+            assert all(
+                isinstance(shard["remote"][key], str) for key in CLIENT_TIMESTAMP_FIELDS
+            )
         # No single value describes both shards.
         assert "threads_per_worker" not in report["environment"]
         assert "ngspice_init" not in report["environment"]
@@ -473,7 +478,9 @@ class TestSplitReport:
             attach_job_id=str(tmp_path / "out" / sb.BATCH_SHARDS_FILENAME),
             max_units_per_job=2,
         )
-        assert attached["environment"]["remote"]["shards"] == [first, second]
+        assert_reattached_shards(
+            [first, second], attached["environment"]["remote"]["shards"]
+        )
 
     def test_a_shard_that_collected_nothing_keeps_none(self, tmp_path, monkeypatch):
         fleet = _MultiFleet()

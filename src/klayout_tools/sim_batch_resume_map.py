@@ -1,0 +1,112 @@
+"""What a fleet run and ``--resume`` record on, and read back from, the retained
+shard map (``batch-shards.json``, issues #3896 and #10613). Split out of
+:mod:`sim_batch` and :mod:`sim_batch_resume`, which re-import these under the
+same names, to keep those modules under their file-size ceilings."""
+
+from __future__ import annotations
+
+import os
+from datetime import datetime, timezone
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from .sim_batch import _ShardManifest
+    from .sim_batch_shards import ShardFingerprint
+
+_ShardResult = tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]
+
+
+def _entry_index(entry: dict[str, Any]) -> int:
+    """A shard map entry's index (``0`` when absent or malformed)."""
+    return int(entry.get("index") or 0)
+
+
+def _mark_collected(
+    manifest: _ShardManifest | None, index: int, result: _ShardResult
+) -> None:
+    """Record a shard whose outputs were actually collected (issue #3896);
+    a failed or timed-out job returns unrun corners and stays ``launched``."""
+    environment = result[2]
+    if manifest is not None and environment and environment.get("client_collected_at"):
+        manifest.mark(index, "collected")
+
+
+def _mark_map_collected(
+    path: str, document: dict[str, Any], indexes: list[int]
+) -> None:
+    """Stamp ``collected`` on the harvested map entries, exactly as the
+    fleet's own collect path would (issue #5775), so the map a resumed run
+    leaves behind does not list as outstanding a shard whose outputs this
+    run already took."""
+    from . import sim_batch
+
+    wanted = set(indexes)
+    for entry in document.get("shards") or ():
+        if _entry_index(entry) not in wanted:
+            continue
+        if entry.get("state") == "collected":
+            continue
+        entry["state"] = "collected"
+        if not entry.get("collected_at"):
+            entry["collected_at"] = datetime.now(timezone.utc).isoformat()
+    sim_batch._write_batch_receipt(path, document)
+
+
+def _mark_unstarted_waited(
+    manifest: _ShardManifest | None,
+    index: int,
+    prior: dict[str, Any] | None,
+    result: _ShardResult,
+) -> None:
+    """Record a resumed re-attach that waited a ``launching`` shard out
+    without one ``status.json`` to show (issue #10613): nothing was collected
+    and no state was ever observed. A job that showed a state -- running, then
+    a poll that gave up -- is never stamped, and neither is a shard in any
+    other map state: a ``launched`` job was paid for, so one still queued, or
+    whose status reads fail, is polled again by every later ``--resume``."""
+    environment = result[2]
+    if manifest is None or prior is None or environment is None:
+        return
+    if prior.get("state") != "launching":
+        return
+    if not environment.get("client_collected_at") and environment.get("state") is None:
+        manifest.mark_unstarted_waited(index)
+
+
+def _mark_resumed(result: _ShardResult, resumed: bool) -> _ShardResult:
+    """Stamp the additive ``resumed`` flag on a shard's ``fleet[]`` entry."""
+    corners, engine_version, environment = result
+    if environment is not None:
+        environment = {**environment, "resumed": resumed}
+    return corners, engine_version, environment
+
+
+def resumes_a_recorded_shard(
+    artifacts_dir: str,
+    shard_fingerprint: ShardFingerprint | None,
+    checkpoint: Any,
+    corner_points: list[Any],
+) -> bool:
+    """Whether a retained shard map holds a job these units must re-attach to
+    (issue #10613): an attached entry -- one whose job may still be running,
+    :func:`sim_batch_shard_map.attached` -- whose recorded units are all among
+    ``corner_points``. The one-job path reads the submit receipt alone and
+    would submit again beside that job; told, it takes the fleet path, whose
+    plan keeps the recorded group. Without ``--resume`` (no ``checkpoint``) or
+    a retained map the answer is no before the fingerprint is resolved: an
+    unsharded run has no use for it and must not pay to compute it. The
+    harvest already checked the map against that fingerprint."""
+    from . import sim_batch, sim_batch_shard_map
+    from .sim_batch_shards import resolve_fingerprint
+
+    path = os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
+    if checkpoint is None or not os.path.isfile(path):
+        return False
+    fingerprint = resolve_fingerprint(shard_fingerprint) or checkpoint.fingerprint
+    manifest = sim_batch._ShardManifest.open(artifacts_dir, fingerprint, 1, resume=True)
+    wanted = {point.corner_id for point in corner_points}
+    return any(
+        sim_batch_shard_map.attached(entry, manifest.probed) and set(units) <= wanted
+        for entry in manifest.prior.values()
+        if (units := sim_batch_shard_map.recorded_units(entry))
+    )
