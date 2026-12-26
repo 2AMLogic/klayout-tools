@@ -121,7 +121,8 @@ def _upgrade_deck(root, form):
     # The first card changes discovery order if the reuse scan also stages files.
     (root / "body.spice").write_text(
         CIRCUIT
-        + "R2 out 0 {rload}\n.lib a.lib tt // nominal load\n.lib b.lib tt\n.lib a.lib ss\n"
+        + "R2 out 0 {rload}\n"
+        + ".lib a.lib tt // nominal load\n.lib b.lib tt\n.lib a.lib ss\n"
     )
     load = '.lib "/worker-pdk/x.lib" tt' if form == "worker" else ".param rload=1k"
     (root / "a.lib").write_text(
