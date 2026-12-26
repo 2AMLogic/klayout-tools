@@ -7308,7 +7308,7 @@ Output is additive:
 
 | Field | Meaning |
 |---|---|
-| `parasitics.nets[].coupled[]` | Per net, its coupling counterparts: `{"net", "net_id", "capacitance_ff", "levels", "lateral_levels"}`, sorted by counterpart name then `net_id`. `net_id` (additive, issue #9516) is the counterpart's own `parasitics.nets[].net_id` — the field that tells same-labelled islands apart, since `net` alone can name several. `levels` is the list of `[lower_metal_index, upper_metal_index]` deck-`metals` index pairs that contributed vertical coupling; `lateral_levels` (issue #976, see below) is the list of same-`metal_index` levels that contributed lateral coupling — `capacitance_ff` is their sum when a pair has both. Each pair appears from **both** sides, so summing `coupled[].capacitance_ff` across `nets[]` double-counts — use `total_coupling_capacitance_ff`. |
+| `parasitics.nets[].coupled[]` | Per net, its coupling counterparts: `{"net", "net_id", "capacitance_ff", "levels", "lateral_levels"}`, sorted by counterpart name then `net_id`. `net_id` (additive, issue #9516) is the counterpart's own `parasitics.nets[].net_id` — the field that tells same-labelled islands apart, since `net` alone can name several. `levels` is the list of `[lower_metal_index, upper_metal_index]` deck-`metals` index pairs that contributed vertical coupling; `lateral_levels` (issue #976, see below) is the list of same-`metal_index` levels that contributed lateral coupling; `cross_layer_pairs` (issue #11237, see below, present only where that pass fed) is the list of `[role, role]` pairs that contributed cross-layer coupling — `capacitance_ff` is their sum when a pair has more than one. Each pair appears from **both** sides, so summing `coupled[].capacitance_ff` across `nets[]` double-counts — use `total_coupling_capacitance_ff`. |
 | `parasitics.cc_count` | Number of coupled net **pairs** (equivalently, coupling `C` cards emitted) — vertical and lateral combined; a pair with both kinds still gets exactly one card. |
 | `parasitics.total_coupling_capacitance_ff` | Sum over distinct pairs, each counted once. |
 | `parasitics.overlap_pairs_without_coefficient[]` | Gap report — adjacent metal-level pairs the deck declares with no curated overlap coefficient. See below. |
@@ -7610,6 +7610,57 @@ for every requested net, `parasitics.lateral_coupling` reads `"unmodelled"`,
 and a `warnings` entry names the gap (mirroring
 `overlap_pairs_without_coefficient`'s gap-reporting discipline rather than
 silently zeroing).
+
+### Cross-layer (side-by-side) coupling capacitance for critical nets (issue #11237)
+
+The two passes above are blind to two conductors on *different* layers that
+run side by side without overlapping — a gate poly line next to a
+local-interconnect (`li1`) line in a transistor-level cell, one of the
+tightest spacings a standard cell has. Vertical overlap charges only what
+overlaps, and the same-layer pass compares nets within one metal level.
+`PARASITICS.cross_layer_sidewalls` closes that gap with one `CrossLayerRC`
+row per unordered pair of conductor roles — `"poly"` or a `metals` index
+against another — each with its own fF/µm coefficient and lookback in µm:
+
+- **Scope.** The same as the same-layer pass: a pair is considered only when
+  at least one side is named `--critical-net`, and only between two
+  *distinct* nets. Without a critical-net selection nothing runs and the
+  report is unchanged.
+- **Geometry.** `Region.separation_check` at the row's lookback, the
+  primitive the same-layer pass uses: the summed facing-edge length between
+  the two nets' shapes on the two roles, times the row's coefficient.
+- **Poly is field poly.** The poly side is the gate-subtracted region the
+  ground pass already measures (issue #226), so a poly edge running along a
+  transistor's gate over diffusion is never a facing edge.
+- **Zero from this pass** for a separation at or beyond the lookback, the
+  same net, two nets neither of which is critical, and shapes that overlap
+  (a separation check reports only edges that do not overlap).
+- **Additive.** Like the same-layer pass, the charge is not deducted from
+  either net's ground term.
+
+A pair that couples across layers *and* vertically or on one layer gets one
+`C` card with the sum — the pass folds into the coupled-pair list the other
+passes built — and its `coupled[]` entry names the cross-layer role pairs
+that fed it in `cross_layer_pairs`.
+
+**No built-in deck curates a coefficient.** The decks transcribe magic's
+`defaultsidewall` (same plane) and `defaultoverlap`; there is no verified
+public value for the side-by-side term between two planes (whether
+`defaultsideoverlap`, the roadmap's Stage 2c, covers it was not checked). On
+a built-in deck the result is therefore zero, and the report says so rather
+than reading as "no coupling": a run with a critical-net selection carries
+`parasitics.cross_layer_pairs_without_coefficient`, listing every role pair
+the pass can couple but the deck does not (see "Curated-coefficient gaps"
+below). No `warnings[]` entry mirrors it — with no built-in coefficient it
+would fire on every such run. Until the coefficient file of #11236 lands, a
+row can only be set on a `ParasiticsDeck` object.
+
+Output, additive:
+
+| Field | Meaning |
+|---|---|
+| `parasitics.cross_layer_pairs_without_coefficient` | Present only when a critical-net selection was requested: one `{"role_a", "role_b", "layer_a", "datatype_a", "layer_b", "datatype_b"}` entry per uncurated role pair, `"poly"` first and then ascending metal indices. See below. |
+| `parasitics.nets[].coupled[].cross_layer_pairs` | Present only on the pairs this pass fed: the sorted list of `[role, role]` pairs (`["poly", 0]` is poly against `metals[0]`) whose rows contributed to `capacitance_ff`. |
 
 ### Selecting a net by probe (`probe:<name>`, issue #10207)
 
@@ -8558,7 +8609,8 @@ carry. Per `parasitics.nets[]` entry it drops:
 - `coupled[]` — the per-side copy of every coupling capacitor (the SPEF's
   two-terminal `*CAP` rows carry the same values, bit-for-bit). The global
   `parasitics.coupling_by_layer_pair` histogram summarizes the vertical
-  `levels` and same-layer `lateral_levels` from those entries.
+  `levels`, same-layer `lateral_levels` and cross-layer `cross_layer_pairs`
+  from those entries.
 - `hub_net` — the net's hub node spelling, which the SPEF's own
   `*D_NET`/`*CONN` node naming already encodes.
 - `terminals[]`/`segments[]`/`pin_order` — **only when empty/constant**
@@ -8583,7 +8635,7 @@ shape it is looking at:
 | Field | Meaning |
 |---|---|
 | `parasitics.report_shape` | Always `"slim"` on a slimmed report; a `full` report carries no `report_shape` key at all (its shape is the documented default). |
-| `parasitics.coupling_by_layer_pair` | Maps `"<lower_metal_index>/<upper_metal_index>"` to `{"count", "capacitance_ff"}`. For same-layer coupling, both indices equal the level from `lateral_levels` (for example, `"1/1"`). The histogram is `{}` when no coupling was measured. |
+| `parasitics.coupling_by_layer_pair` | Maps `"<lower_metal_index>/<upper_metal_index>"` to `{"count", "capacitance_ff"}`. For same-layer coupling, both indices equal the level from `lateral_levels` (for example, `"1/1"`); for cross-layer coupling (issue #11237) the key spells the two roles the same way, for example `"poly/0"`. The histogram is `{}` when no coupling was measured. |
 
 Each capacitor contributes one count and its full measured capacitance to
 every layer pair it spans, after deduplicating the two `coupled[]` entries
@@ -9674,6 +9726,7 @@ treat the key as optional.
 | `nets`                 | array\<object\> | One entry per net carrying parasitics, sorted by `net` for deterministic output. See below.       |
 | `metals_without_coefficient` | array\<object\> | Metal stack levels the deck declares for connectivity but its `PARASITICS.metals` table has no coefficient for (issue #547). See below. Empty for both shipped decks. |
 | `overlap_pairs_without_coefficient` | array\<object\> | Adjacent metal-level pairs the deck declares but its `PARASITICS.metal_overlaps` table has no vertical-overlap coefficient for (issue #760). See below. Empty for both shipped decks. |
+| `cross_layer_pairs_without_coefficient` | array\<object\> | Additive field (issue #11237), **present only when a critical-net selection was requested**: conductor role pairs — `"poly"` against a metal level, or two metal levels — whose side-by-side coupling the deck's `PARASITICS.cross_layer_sidewalls` table has no coefficient for. See below. Every pair is listed for each built-in deck. |
 | `unmodelled_overlaps` | array\<object\> | Additive field (issue #10570). One finding per net pair and non-adjacent level pair whose conductors overlap with no metal drawn between them, at or above 10 µm² — geometry the coupling pass does not charge. `[]` when there is none. See "Non-adjacent metal overlap" above. |
 | `unmodelled_overlap_by_layer_pair` | object | Additive field (issue #10570). `{"<lo>/<hi>": {"count", "area_um2"}}` for every non-adjacent level pair with any exposed overlap, listed or not. `{}` when there is none. |
 | `critical_nets`        | array\<string\> | The `--critical-net` request, echoed back verbatim (issue #976). `[]` when the flag was never given. Once the list uses a selector (a glob, `--critical-net-all`, a `probe:` name or a `literal:` escape): the resolved concrete names, sorted. |
@@ -10419,6 +10472,23 @@ tuple; pair index 0 is between the bottom two levels), sorted by
 `defaultoverlap` coefficient per adjacent pair its stack declares — and
 trivially empty for a deck with fewer than two metal levels. A non-empty list
 is mirrored into top-level `warnings[]` the same way.
+
+### Curated-coefficient gaps: `cross_layer_pairs_without_coefficient` (issue #11237)
+
+The cross-layer lateral coupling family (`PARASITICS.cross_layer_sidewalls`)
+gets the same treatment, gated on the only runs its pass makes: the field is
+present only when a critical-net selection was requested. It names each
+uncurated pair among the roles the pass can couple — `"poly"` when the deck
+curates a poly coefficient, and every metal level with one; a role with no
+coefficient has no measured geometry and is never a pair. One entry per gap,
+`{"role_a", "role_b", "layer_a", "datatype_a", "layer_b", "datatype_b"}`
+(roles in canonical order, `"poly"` first as the lowest conductor, then
+ascending metal indices; the list sorted the same way). A deck-level
+statement independent of the layout, like its two siblings — and unlike
+them it is **not** mirrored into `warnings[]`: every built-in deck leaves
+every pair uncurated, so a warning would fire on every `--critical-net`
+run. sky130 lists 21 pairs (poly and six metal levels); a deck that curates
+a row drops that pair from the list.
 
 ### Driver-to-sink delay and matched-set statistics (`--parasitics-delay`, `parasitics.set_statistics`, issue #9674)
 

@@ -181,6 +181,7 @@ of this table; `docs/cli/extract.md` → "Parasitic model scope"):
 | Net-to-substrate **area** capacitance | ✅ modelled, per conductor layer | `model.capacitance` |
 | Net-to-substrate **perimeter/fringe** capacitance | ✅ modelled, isolated-edge coefficient applied to the net's whole perimeter | `model.capacitance` |
 | **Lateral** net-to-net coupling (same layer, sidewall) | ⚠️ **partial** (#976) — computed only for a same-layer pair naming a declared `--critical-net` net, and only on a deck curating `metal_sidewalls` (sky130, gf180mcu and sg13g2 today, #5742 / #9653); exactly zero for every other pair | `model.coupling` |
+| **Cross-layer lateral** net-to-net coupling (two conductors on *different* layers side by side) | ⚠️ **pass shipped, no coefficient** (#11237) — the facing-edge pass exists behind `PARASITICS.cross_layer_sidewalls` for the same `--critical-net` pairs, but no built-in deck curates a row: zero on every shipped deck, with `cross_layer_pairs_without_coefficient` listing the gap | `docs/cli/extract.md` → "Cross-layer (side-by-side) coupling" |
 | **Vertical** net-to-net coupling (crossover / plate overlap on adjacent layers) | ✅ **modelled** (#760) — overlap area charged between the two distinct nets and deducted from both nets' own ground area term, unconditionally under `--parasitics` wherever the deck curates `metal_overlaps` | `model.coupling` |
 | **Fringe shielding** (an edge facing a neighbour does not also see full substrate fringe) | ❌ not modelled — full substrate fringe charged regardless of neighbours | implied by `model.capacitance` |
 | Distributed RC (per-segment ladder) | ⚠️ **partial** (#977) — `--distributed-rc` (requires `--critical-net`) emits a multi-segment ladder for a declared critical net, ordered by terminal position rather than by decomposed routed geometry; every other net keeps one lumped R, star-apportioned | `model.resistance` |
@@ -631,6 +632,19 @@ additive only, still not removed from the substrate perimeter term, because
 the `defaultsidewall` second parameter's semantics (§1.4's flagged caution)
 remain unresolved. A full-layout, fringe-shielded Stage 2b (the version this
 section describes) is still open follow-on work.
+
+**Plumbing shipped, no coefficient yet, issue #11237 (2026-12-26):** the
+same facing-edge geometry now also runs between two conductor roles on
+*different* layers — poly beside li1, one metal level beside another — for
+the same `--critical-net`-scoped pairs, through
+`PARASITICS.cross_layer_sidewalls` (one `CrossLayerRC` row per role pair).
+No built-in deck curates a row: magic's `defaultsidewall` is a same-plane
+term and `defaultoverlap` an overlap area, and whether `defaultsideoverlap`
+(Stage 2c below) is the coefficient for side-by-side conductors on two
+planes was not checked. So on every shipped deck the term is zero and
+`parasitics.cross_layer_pairs_without_coefficient` says so. Curating a value
+from a public source — or showing that none applies — is the open work; the
+poly side counts field poly only (gate-subtracted, issue #226).
 
 Facing-edge length between neighbouring nets on the same level within a
 lookback distance, charged `defaultsidewall`, with the corresponding fringe
