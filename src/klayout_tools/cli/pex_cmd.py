@@ -32,7 +32,6 @@ subcommand. Exit codes 3/4 mirror `klt sim`'s own precedent: docs/cli/sim.md.)
 
 import argparse
 import os
-import shlex
 import sys
 
 from .. import pex_async, pex_runset
@@ -58,6 +57,7 @@ from ._parsing import (
     parse_tie_nets,
 )
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success, write_json_file
+from .pex_measure_options import measure_options
 from .pex_text import (
     _device_only_failure_summary,
     _errored_rows_summary,
@@ -276,12 +276,7 @@ def run(args: argparse.Namespace) -> int:
                 code=DEVICE_EQUIVALENCE_CODE,
                 exit_code=EXIT_USAGE_ERROR,
             )
-        # `--measure-command` (issue #2478): one shell-quoted string on the
-        # command line, an argv *list* everywhere below -- `shlex.split`
-        # here is the only place the string form exists. The command is
-        # never handed to a shell, so quoting is resolved once, visibly,
-        # rather than by whatever `/bin/sh` the host happens to have.
-        measure_command = _parse_measure_command(args.measure_command)
+        measurement = measure_options(args)
         dry_run = getattr(args, "dry_run", False)
         if dry_run and runset is not None:
             raise PexError(
@@ -290,7 +285,7 @@ def run(args: argparse.Namespace) -> int:
                 "this engine does not use. Run `klt pex --extract-only` "
                 "to exercise the extraction without a measurement leg"
             )
-        # Issue #7818: the 41 keyword arguments `run_pex_dry_run` and
+        # Issue #7818: the keyword arguments `run_pex_dry_run` and
         # `run_pex` take identically, built once so a new `klt pex` flag is
         # threaded to both entry points exactly once. Built after the
         # `--dry-run` + `--engine klayout-runset` refusal above so that
@@ -383,21 +378,7 @@ def run(args: argparse.Namespace) -> int:
             mom_rlc_resistance_ohm=args.mom_rlc_resistance_ohm,
             mom_rlc_capacitance_ff=args.mom_rlc_capacitance_ff,
             mom_rlc_inductance_nh=args.mom_rlc_inductance_nh,
-            # `--measure-command`/`--reference-netlist`/
-            # `--measure-timeout-s` (issue #2478): measure both legs with a
-            # caller-supplied command instead of `klt sim` testbenches.
-            # `None` for all three when the flags were never given, which is
-            # the exact `run_pex` call every site that predates them makes.
-            measure_command=measure_command,
-            reference_netlist=args.reference_netlist,
-            measure_timeout_s=args.measure_timeout_s,
-            # `--flatten-schematic` (issue #2889): flatten the schematic DUT
-            # to PDK leaf devices before the schematic-side run. `False`
-            # when the flag was never given, unchanged from every call site
-            # that predates it.
-            flatten_schematic=args.flatten_schematic,
-            schematic_top=args.schematic_top,
-            bind_pins_by_name=args.bind_pins_by_name,
+            **measurement,
             # `--device-equivalence` (issue #9409): `{model: expression}`,
             # `None` when the flag was never given, which is the exact
             # `run_pex` call every site that predates it makes.
@@ -478,23 +459,3 @@ def _emit_report(args: argparse.Namespace, report: dict) -> int:
     if report["status"] == "fail":
         return EXIT_ROW_FAILED
     return EXIT_PASS
-
-
-def _parse_measure_command(raw: str | None) -> list[str] | None:
-    """``--measure-command``'s shell-quoted string as an argv list (issue
-    #2478), or ``None`` when the flag was never given.
-
-    A string that splits to nothing (empty, or only whitespace/quotes) is a
-    clean :class:`~klayout_tools.pex.PexError` -- the same exit-1 error
-    envelope every other malformed `klt pex` flag produces -- rather than an
-    argv list that would fail much later inside :func:`subprocess.run`.
-    """
-    if raw is None:
-        return None
-    try:
-        argv = shlex.split(raw)
-    except ValueError as exc:
-        raise PexError(f"--measure-command could not be parsed: {exc}") from exc
-    if not argv:
-        raise PexError("--measure-command is empty -- name the command to run")
-    return argv

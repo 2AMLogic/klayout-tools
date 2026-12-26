@@ -430,3 +430,16 @@ def test_cli_flag_binds_by_name(design, legs, tmp_path, capsys):
     assert json.loads(capsys.readouterr().out)["port_binding"]["grounded_ports"] == [
         "vsubs"
     ]
+
+
+def test_cli_dry_run_takes_bind_pins_by_name(design, monkeypatch, capsys):
+    gds, _dut, request = design
+    monkeypatch.setattr(
+        "klayout_tools.pex_dry_run.run_sim", lambda *a, **k: {"dry_run": True}
+    )
+    argv = ["pex", gds, request, "--deck", "asap7", "--format", "json", "--dry-run"]
+
+    assert main([*argv, "--bind-pins-by-name"]) == 0
+    assert "bind_pins_by_name" in json.loads(capsys.readouterr().out)["not_checked"]
+    assert main(argv) == 0
+    assert "bind_pins_by_name" not in json.loads(capsys.readouterr().out)["not_checked"]

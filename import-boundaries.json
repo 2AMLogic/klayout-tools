@@ -1070,6 +1070,7 @@
       "description": "`klt pex` implementation: core modules (including the SPICE-text subckt flattener behind --flatten-schematic and the repeatable-`--top` multi-top mode) plus CLI adapter.",
       "modules": [
         "klayout_tools.cli.pex_cmd",
+        "klayout_tools.cli.pex_measure_options",
         "klayout_tools.pex",
         "klayout_tools.pex_async",
         "klayout_tools.pex_binding",
