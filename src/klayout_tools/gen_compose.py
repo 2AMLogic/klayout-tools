@@ -256,7 +256,7 @@ from .gen_compose_net_contact import leg_regions, net_pin_sets
 from .gen_compose_output import check_output_path
 from .gen_compose_pad_conflicts import _leg_route_conflict, leg_pad_notch_conflict
 from .gen_compose_pad_ports import endpoint_pad_ports
-from .gen_compose_pin_labels import plan_pin_label
+from .gen_compose_pin_labels import _label_promoted_pins
 from .gen_compose_pin_labels import promote_composed_ports as promote_composed_ports
 from .gen_compose_plane_change import RouteConflict, _blocking_net_field
 from .gen_compose_port_access import derive_label_ports, parse_ports_from_labels
@@ -2365,70 +2365,6 @@ def _check_pin_vs_connectivity(
     return True
 
 
-def _label_promoted_pins(
-    promoted_pins: list[dict[str, Any]],
-    blocks: dict[str, dict[str, Any]],
-    offsets_um: dict[str, dict[str, float]],
-    variant: Any,
-    port_request_plans: dict[int, dict[str, Any]],
-    routed_geometry: list[dict[str, Any]],
-    notes: list[str],
-    labelled_nets: set[str],
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Label every ``pins[]`` entry (#210); returns ``(label placements,
-    response pins)``. ``labelled_nets`` are the nets whose route wrote a label.
-
-    An entry with a planned ``request`` (#3971) is labelled at its achieved
-    coordinate, its stub is appended to ``routed_geometry`` (drawn by
-    :func:`_write_composed_gds` like any other path), and its response entry
-    reports ``requested`` / ``achieved``. A plan with no stub (a request that
-    states only ``direction_deg``, #9522) reports the same two fields and
-    draws nothing.
-    """
-    pin_placements: list[dict[str, Any]] = []
-    response_pins: list[dict[str, Any]] = []
-    for pin_index, entry in enumerate(promoted_pins):
-        block_id = entry["block"]
-        port = blocks[block_id]["ports"].get(entry["port"])
-        plan = port_request_plans.get(pin_index)
-        if plan is not None:
-            port = {
-                **port,
-                "x_um": plan["achieved"]["x_um"] - offsets_um[block_id]["x"],
-                "y_um": plan["achieved"]["y_um"] - offsets_um[block_id]["y"],
-            }
-        labelled, placement = plan_pin_label(
-            entry, port, variant, offsets_um, notes, labelled_nets
-        )
-        if placement is not None:
-            pin_placements.append(placement)
-        response_pin: dict[str, Any] = {
-            "net": entry["net"],
-            "block": block_id,
-            "port": entry["port"],
-            "labelled": labelled,
-        }
-        if plan is not None:
-            response_pin["requested"] = plan["requested"]
-            response_pin["achieved"] = plan["achieved"]
-            stub = plan["stub"]
-            if stub is not None:
-                routed_geometry.append(
-                    {
-                        "net": entry["net"],
-                        "points_um": stub["points_um"],
-                        "width_um": stub["width_um"],
-                        "via_drops": [],
-                        "stub_widen": [],
-                        "route_layer": stub["layer"],
-                        "label_layer": None,
-                        "label": False,
-                    }
-                )
-        response_pins.append(response_pin)
-    return pin_placements, response_pins
-
-
 #: Allowed keys in ``request.pdk`` (spike section 2). Any other key is an
 #: application error rather than a silent fallback -- see #328: a typo such
 #: as ``{"pdk": {"name": "gf180mcuD"}}`` (``name`` being what ``klt gen``'s
@@ -2774,7 +2710,9 @@ def compose(
     must exist); it is *routed* only when ``routing`` is given (#1188): with
     ``routing`` absent or ``{}`` this is a **declare-only** request whose nets
     all land in the response with ``status: "unrouted"``/``reason: "routing
-    not requested"`` and no metal drawn. Supplying any ``routing`` key opts
+    not requested"`` and no metal drawn -- a ``pins[]`` entry on such a net is
+    then labelled at its own port, since no route carries its label (#11244).
+    Supplying any ``routing`` key opts
     into point-to-point routing and requires both ``routing.layer_role`` and
     ``routing.width_um``. Returns a dict matching ``docs/cli/gen-compose.md``.
 
@@ -3885,6 +3823,8 @@ def compose(
     labelled_nets = apply_interface_labels(
         routed_geometry, promoted_pins, interface_labels, label_layer
     )
+    # A declare-only request drew no route, so a connectivity[]-wired pin has
+    # no router label to promote: it is labelled at its own port (#11244).
     pin_placements, response_pins = _label_promoted_pins(
         promoted_pins,
         blocks,
@@ -3894,6 +3834,7 @@ def compose(
         routed_geometry,
         notes,
         labelled_nets,
+        router_labels=not declare_only,
     )
 
     # The composed cell's own ports[] (#1189) -- promoted from the pins[]
