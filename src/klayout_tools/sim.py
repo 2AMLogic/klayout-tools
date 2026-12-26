@@ -1555,7 +1555,8 @@ def run_sim(
       checked against the shard map before launch. The caller writes it.
     - ``capacity_wait_s`` (``--wait-for-capacity``) /
       ``capacity_retries`` (``--capacity-retries``): ``batch`` capacity
-      refusals: launch wait budget and extra passes on sharded corner or deck runs.
+      refusals: launch wait budget and extra passes on sharded corner or
+      deck runs. See the guide's "Capacity refusal and `batch_no_capacity`".
     - ``command_approvals`` (``--command-approvals``): command lists only
       -- the trusted approvals file, else ``$KLT_SIM_COMMAND_APPROVALS``;
       refused on any other form.

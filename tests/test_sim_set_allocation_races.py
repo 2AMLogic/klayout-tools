@@ -7,7 +7,12 @@ from pathlib import Path
 import pytest
 
 from helpers.subprocess_fakes import fake_completed
-from klayout_tools import sim_batch, sim_batch_shard_map, sim_set
+from klayout_tools import (
+    sim_batch,
+    sim_batch_capacity_retry,
+    sim_batch_shard_map,
+    sim_set,
+)
 from klayout_tools.sim_batch_observer import FleetAllocations, current_job_observer
 from test_sim_batch import _CAPACITY_REFUSAL, _config, _FakeClock
 from test_sim_batch_fleet_status import AT, instance, inventory
@@ -113,20 +118,20 @@ def test_inner_retry_attaches_to_a_listed_shard_without_a_paid_launch(
     monkeypatch.setattr(sim_batch, "_abortable_sleep", lambda _: clock.sleep)
     fleet.queue("launch --job", fake_completed(returncode=75, stderr=_CAPACITY_REFUSAL))
     retry_jobs = []
-    start = sim_batch._BatchFleetRun.start_retry_pass
+    run_pass = sim_batch_capacity_retry._run_pass
 
-    def start_retry(batch):
+    def sight_then_run_pass(batch, *args):
         refused, _ = fleet.argvs_matching("launch", "--apply")
         retry_jobs.append(refused[3])
         batch.job_observer.on_inventory(batch.config, {refused[3]})
-        return start(batch)
+        return run_pass(batch, *args)
 
     def transport(argv, timeout):
         if retry_jobs and argv[-2].endswith(f"/{retry_jobs[0]}/status.json"):
             return fake_completed(returncode=1, stderr="NoSuchKey")
         return fleet(argv, timeout)
 
-    monkeypatch.setattr(sim_batch._BatchFleetRun, "start_retry_pass", start_retry)
+    monkeypatch.setattr(sim_batch_capacity_retry, "_run_pass", sight_then_run_pass)
     monkeypatch.setattr(sim_batch, "_run_subprocess", transport)
     out = tmp_path / "out"
     sim_set.run_sim_set(
