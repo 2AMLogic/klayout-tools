@@ -885,6 +885,19 @@ PDK's independent checker agree; the artifact is whatever the agent leaves at
 **Review this protocol before any paid run.** It is frozen: a change to any
 decision in the document is a new version.
 
+One part of the document is a mirror, not a decision: `tool_classes` tracks
+the live `klt` CLI verb set, because the `klt` arm's shim lets through only
+what it lists. A PR that adds a `klt` verb therefore adds it to
+`tool_classes` without bumping `protocol_version`. That edit still changes
+`protocol_sha256` (the hash of the whole document), so runs recorded before
+and after it are not interchangeable: a run record is accepted only against
+the document it was recorded under, the report never pairs runs with
+different fingerprints (`fingerprint_mismatch`) and flags a ledger that spans
+both (`mixed_fingerprints`). The new verb is available to the `klt` arm in
+runs made after it, and each run records the `klt` version it used under
+`versions.klt`; `seed_identity` hashes `protocol_version`, not the document,
+so it is unchanged.
+
 ### Isolation
 
 The difference between the arms is enforced by the kernel, not the prompt.
