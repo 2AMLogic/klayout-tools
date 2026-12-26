@@ -85,14 +85,13 @@ def _write_deck(tmp_path: Path, monkeypatch, form: str) -> tuple[dict, str | Non
         header = {
             "adjacent_comment": ".lib tt//nominal",
             "library_header": ".library tt",
+            "conditional": '.lib tt\n.if (0)\n.lib "legacy.lib"\n.endif',
         }
         if form in ("continued", "included_continuation"):
             card = f'.lib "{pdk}/x.lib"\n+ // nested file\n* corner selection\n+ tt\n'
         if form == "included_continuation":
             (tmp_path / "group.inc").write_text(card)
             card = '.include "group.inc"\n'
-        if form == "conditional":
-            card = '.if (0)\n.lib "legacy.lib"\n.endif\n' + card
         (tmp_path / "local.lib").write_text(
             f"* library\n{header.get(form, '.lib tt')}\n{card}.endl tt\n"
         )
