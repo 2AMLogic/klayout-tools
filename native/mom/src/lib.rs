@@ -112,36 +112,49 @@ fn solve_mom_json(request_json: &str) -> PyResult<String> {
         ));
     }
 
-    let (full_wave_sweep, full_wave_segment_count) =
-        if !request.frequencies_hz.is_empty() && !request.shunt_only {
-            let segment_size_um = request.segment_size_um.unwrap_or(DEFAULT_SEGMENT_SIZE_UM);
-            // The retarded model needs its own homogeneous C. A real projection
-            // of the layered shunt at the first frequency is not that model.
-            let full_wave_cap = if medium.is_some() {
-                Some(homogeneous()?)
-            } else {
-                None
-            };
-            let (points, segment_count) = fullwave::solve_full_wave_sweep(
-                &request.conductors,
-                request.background_permittivity,
-                &request.frequencies_hz,
-                segment_size_um,
-                full_wave_cap.as_ref().unwrap_or(&capacitance_matrix_ff),
-                &request.ports,
-            )
-            .map_err(PyValueError::new_err)?;
-            (Some(points), Some(segment_count))
+    let (full_wave_sweep, full_wave_segment_count) = if !request.frequencies_hz.is_empty()
+        && !request.shunt_only
+    {
+        let segment_size_um = request.segment_size_um.unwrap_or(DEFAULT_SEGMENT_SIZE_UM);
+        // The retarded model needs its own homogeneous C. A real projection
+        // of the layered shunt at the first frequency is not that model.
+        let full_wave_cap = if medium.is_some() {
+            Some(homogeneous()?)
         } else {
-            (None, None)
+            None
         };
+        let (mut points, segment_count) = fullwave::solve_full_wave_sweep(
+            &request.conductors,
+            request.background_permittivity,
+            &request.frequencies_hz,
+            segment_size_um,
+            full_wave_cap.as_ref().unwrap_or(&capacitance_matrix_ff),
+            &request.ports,
+        )
+        .map_err(PyValueError::new_err)?;
+        // The stack's eddy-current correction rides on every point.
+        if let Some(medium) = &medium {
+            layered::eddy::attach_sweep(&mut points, medium, &request.conductors, segment_size_um)
+                .map_err(PyValueError::new_err)?;
+        }
+        (Some(points), Some(segment_count))
+    } else {
+        (None, None)
+    };
 
     let conductors: Vec<String> = request.conductors.into_iter().map(|c| c.name).collect();
     let mut warnings = solver::physicality_warnings(&capacitance_matrix_ff, &conductors);
     warnings.extend(solver::discretisation_warnings(&panels, &conductors));
     if let Some(medium) = &medium {
         warnings.extend(medium.ground_gap_warnings(&panels, &conductors));
-        warnings.push("dielectric_stack drives quasi-static capacitance and shunt admittance. PEEC and full-wave outputs exclude substrate effects.".into());
+        warnings.push(
+            "dielectric_stack drives quasi-static capacitance, shunt admittance and the \
+             substrate eddy-current correction (full_wave_sweep[].substrate_impedance_*). \
+             Static inductance_matrix_nh/resistance_ohm and the full-wave impedance matrix \
+             themselves exclude substrate effects: add the correction for the layered series \
+             impedance"
+                .into(),
+        );
     }
 
     let response = MomResponse {

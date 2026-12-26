@@ -253,6 +253,7 @@ from .gen_compose_landing_pads import (
 from .gen_compose_layer_override import effective_width_um, resolve_override_layer
 from .gen_compose_layer_rules import _is_gf180_9k_11k_top, _route_spacing_rule
 from .gen_compose_net_contact import leg_regions, net_pin_sets
+from .gen_compose_output import check_output_path
 from .gen_compose_own_block_approach import own_block_approach_conflict
 from .gen_compose_pad_conflicts import _leg_route_conflict, leg_pad_notch_conflict
 from .gen_compose_pad_ports import endpoint_pad_ports
@@ -2798,7 +2799,8 @@ def compose(
     Raises :class:`GenComposeError` for an unresolvable PDK, an unrecognised
     ``request.pdk`` key, a malformed request, an unsupported
     ``placement.strategy``, a ``connectivity[]`` reference to a nonexistent
-    block ``id``/port, or a GDS read/write failure.
+    block ``id``/port, an ``options.output`` that names a block's stream
+    (issue #10962), or a GDS read/write failure.
     """
     if not isinstance(request, dict):
         raise GenComposeError("request must be a JSON object")
@@ -2853,10 +2855,7 @@ def compose(
     check_placement = options.get("check_placement", False)
     if not isinstance(check_placement, bool):
         raise GenComposeError("request.options.check_placement must be a boolean")
-
-    output_dir = os.path.dirname(os.path.abspath(output_path))
-    if output_dir and not os.path.isdir(output_dir):
-        raise GenComposeError(f"output directory does not exist: {output_dir}")
+    check_output_path(output_path, blocks)
 
     sources = _prepare_block_cells(blocks, order, required_stream_dbu(pdk_info))
     bboxes_um, local_boxes = _local_footprints(blocks, sources.cells)

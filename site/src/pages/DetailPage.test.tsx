@@ -75,6 +75,26 @@ async function openViewerFromDownloads(): Promise<HTMLElement> {
 }
 
 describe("DetailPage GdsViewer overlay (issue #943)", () => {
+  it("embeds the live GDS workbench inline at the top when downloadable with a layout_file", async () => {
+    const { container } = render(
+      <DetailPage
+        layout={makeLayout({
+          downloadable: true,
+          layout_file: "buf_4.gds",
+          status: "in design — simulation evidence",
+        })}
+      />,
+    );
+
+    const inlineSection = screen.getByTestId("detail-inline-gds");
+    const inlineCanvas = await within(inlineSection).findByTestId("gds-canvas-stub");
+    expect(inlineCanvas).toHaveAttribute(
+      "data-file-url",
+      "/blocks/sky130_fd_sc_hd__buf_4/buf_4.gds",
+    );
+    expect(container.textContent).not.toContain("\u2014");
+  });
+
   it("renders the download link and a 'View in browser' button that opens the embedded viewer when downloadable with a layout_file", async () => {
     render(
       <DetailPage
@@ -442,6 +462,47 @@ describe("DetailPage Schematic section (issue #1121)", () => {
     render(<DetailPage layout={makeLayout({ schematic: undefined })} />);
 
     expect(screen.queryByRole("heading", { name: "Schematic" })).not.toBeInTheDocument();
+  });
+});
+
+describe("DetailPage Specification inline markdown rendering", () => {
+  it("parses inline backticks and relative repo markdown links (including ingested links missing trailing paren)", () => {
+    const { container } = render(
+      <DetailPage
+        layout={makeLayout({
+          slug: "asap7-riscv-core",
+          name: "Asap7 Riscv Core",
+          source: {
+            repo: "2AMLogic/asap7-riscv-core",
+            ref: "09ca37af7c44d1a6ee3fd410d005fb2ef4fac3bd",
+            path: "layout/cve2_top.gds",
+          },
+          spec_summary: {
+            status_note: "ratified in [`spec/core.md`](spec/core.md",
+            rows: [
+              {
+                parameter: "DRC",
+                target: "clean against the ratified ASAP7 rule deck under `klt`",
+                stretch: "see [spec/soc.md](spec/soc.md",
+                corner_binding: "see [DRM](https://example.com/drm) — all corners",
+              },
+            ],
+          },
+        })}
+      />,
+    );
+
+    const specLink = screen.getByRole("link", { name: "spec/core.md" });
+    expect(specLink).toHaveAttribute(
+      "href",
+      "https://github.com/2AMLogic/asap7-riscv-core/blob/09ca37af7c44d1a6ee3fd410d005fb2ef4fac3bd/spec/core.md",
+    );
+    const extLink = screen.getByRole("link", { name: "DRM" });
+    expect(extLink).toHaveAttribute("href", "https://example.com/drm");
+    expect(container.querySelectorAll("code").length).toBeGreaterThanOrEqual(2);
+    expect(container.textContent).not.toContain("`");
+    expect(container.textContent).not.toContain("](");
+    expect(container.textContent).not.toContain("\u2014");
   });
 });
 

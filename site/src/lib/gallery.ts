@@ -9,7 +9,12 @@ export type PdkFilter = "all" | string;
 export type StatusFilter = "all" | "layout" | "partial" | "in-design" | "no-artifacts";
 
 /** Display order for known PDK families; unknown ones sort after, by name. */
-const PDK_ORDER = ["asap7", "sky130", "gf180mcu", "sg13g2", "sg13cmos5l"];
+const PDK_ORDER = ["sky130", "gf180mcu", "sg13g2", "sg13cmos5l", "asap7", "gf12"];
+
+/** True when a block carries at least one staged layout render image. */
+export function hasRender(l: Layout): boolean {
+  return l.renders !== undefined && Object.keys(l.renders).length > 0;
+}
 
 export interface FeaturedDieSpec {
   slug: string;
@@ -134,7 +139,7 @@ export function selectFeaturedLayouts(
  */
 export function pdkOf(l: Layout): string | undefined {
   if (l.pdk) return l.pdk;
-  const m = /^(gf180mcu|gf180|sky130|sg13cmos5l|sg13g2|asap7)[-_]/.exec(l.slug);
+  const m = /^(gf180mcu|gf180|gf12|sky130|sg13cmos5l|sg13g2|asap7)[-_]/.exec(l.slug);
   if (!m) return undefined;
   return m[1] === "gf180" ? "gf180mcu" : m[1];
 }

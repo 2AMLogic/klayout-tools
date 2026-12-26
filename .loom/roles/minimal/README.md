@@ -15,4 +15,12 @@ How to explore the codebase, write scripts, structure tests, and debug failures 
 
 ## Enabling
 
-Configure `runtimes.promptProfile` (or per-role `runtimes.rolePromptProfiles.<role>`) to `"minimal"`, `"freehand"`, `"slim-tools"`, or `"auto"` in `.loom/config.json`, or set `LOOM_PROMPT_PROFILE` in the environment. Default (`"stock"`) preserves `defaults/roles/*.md` unchanged. Installed consumer copies sync automatically to `.loom/roles/minimal/*.md`.
+These contracts are the default. With nothing configured, `runtimes.promptProfile` resolves to `"auto"`, which runs the contract for a `/loom:<role>` launch whose role has one here, and leaves every other launch (no prompt, a free-form prompt, `/loom:sweep*`, a role without a contract) on the stock prompt and tools.
+
+To choose explicitly, configure `runtimes.promptProfile` (or per-role `runtimes.rolePromptProfiles.<role>`) to `"minimal"`, `"freehand"`, `"slim-tools"`, or `"stock"` in `.loom/config.json`, or set `LOOM_PROMPT_PROFILE` in the environment. `"stock"` preserves `defaults/roles/*.md` unchanged:
+
+```json
+{ "runtimes": { "promptProfile": "stock" } }
+```
+
+On Claude Code the profile also selects tools: `auto` routes Frontier models to `Bash`-only `freehand` and Executor models to the six-tool `minimal`; see [the prompt-profile section of `runtime-adapters.md`](../../docs/runtime-adapters.md#runtimespromptprofile-and-runtimesrolepromptprofiles). Installed consumer copies sync automatically to `.loom/roles/minimal/*.md`.
