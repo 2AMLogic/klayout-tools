@@ -4607,7 +4607,11 @@ for tens of minutes with no output, which looks identical to a hang.
   stdout stays pure JSON. With `options.compare_timeout_s` set the lines come
   from the waiting parent process; without it they come from a helper thread
   and are best effort (they depend on the native compare releasing the
-  interpreter lock).
+  interpreter lock). A line is never waited for (issue #10747): while stderr
+  is a pipe that is full and not being read, or its reader has gone, the
+  heartbeat is skipped and the run ends with the report and exit code it has
+  when stderr is read, the deadline included. The lines resume once there is
+  room again.
 - **Run stages (issue #10074).** The work around the extraction runs long on
   a large gate-level block too, so `klt lvs --progress` names each phase on
   stderr as it starts and finishes, in the order the run executes them:
