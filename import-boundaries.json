@@ -1798,6 +1798,7 @@
         "klayout_tools._sta_false_paths",
         "klayout_tools._sta_generated_clocks",
         "klayout_tools._sta_io_delay_clock",
+        "klayout_tools._sta_macro_inputs",
         "klayout_tools._sta_multicycle",
         "klayout_tools._sta_path_selectors",
         "klayout_tools.post_route_sta_multicycle",

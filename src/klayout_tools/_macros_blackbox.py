@@ -15,7 +15,7 @@ pin-less stub LEF, the def-mode rejection, the response field and the
 missing-master hint -- so :mod:`klayout_tools.macros` and
 ``post_route_sta`` each stay within their per-file size ceilings (the
 ratchet gating every PR); they import from here the way they import every
-other shared-core helper. It also hosts ``macro_liberty_paths``
+other shared-core helper. It also hosts ``macro_liberty_selections``
 (issue #2635's per-corner macro-liberty resolution), macros-record logic
 ``post_route_sta`` shed for the same reason.
 ``missing_lef_master_hint`` is re-exported from
@@ -145,11 +145,18 @@ def reject_lefless_in_def(macros: Any, *, error_cls: type[Exception]) -> None:
             )
 
 
-def macro_liberty_paths(
-    macros: list[dict[str, Any]], corner: str, *, error_cls: type[Exception]
-) -> list[str]:
+def macro_liberty_selections(
+    macros: list[dict[str, Any]], corner: str | None, *, error_cls: type[Exception]
+) -> list[tuple[int, dict[str, Any], str, str]]:
     """The macro liberties to ``read_liberty`` alongside the standard-cell
-    library for the corner actually being analysed (issue #2635).
+    library for the corner actually being analysed (issue #2635), as
+    ``(index, macro, lib key, path)`` per liberty in request order, with
+    ``index`` the macro's position in ``macros``.
+
+    The key is the ``macros[].lib`` entry the liberty came through: the
+    corner's own name, or ``"default"`` when the map has no entry for the
+    corner -- so a report can say which timing model a corner read without
+    restating the resolution rule (issue #11038).
 
     A macro that declared no ``lib`` at all contributes nothing: its LEF is
     what fixes ``ORD-2013``, and OpenSTA then times the instance as an
@@ -167,14 +174,21 @@ def macro_liberty_paths(
     # top-level import back would be a partial-initialization cycle.
     from klayout_tools import macros as macros_module
 
-    paths: list[str] = []
-    for macro in macros:
+    selections: list[tuple[int, dict[str, Any], str, str]] = []
+    for index, macro in enumerate(macros):
         lib_path = macros_module.macro_lib_for_corner(
             macro, corner, error_cls=error_cls
         )
-        if lib_path is not None:
-            paths.append(lib_path)
-    return paths
+        if lib_path is None:
+            continue
+        lib = macro["lib"]
+        key = (
+            corner
+            if corner is not None and corner in lib
+            else macros_module.LIB_DEFAULT_CORNER
+        )
+        selections.append((index, macro, key, lib_path))
+    return selections
 
 
 def missing_lef_master_hint(
