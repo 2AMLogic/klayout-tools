@@ -15,7 +15,7 @@ from . import (
     sim_batch_transport,
     sim_decks,
 )
-from ._digest import sha256_file_required
+from ._digest import normalize_sha256, sha256_file_required
 from .sim_errors import SimError
 
 SHARD_MAP_UNWRITABLE_CODE = "batch_shard_manifest_unwritable"
@@ -131,7 +131,7 @@ def read_document(manifest_path: str, *, action: str) -> dict[str, Any]:
             or type(document["schema_version"]) is not int
             or document["schema_version"] != 1
             or type(document["hosts"]) is not int
-            or not isinstance(document["fingerprint"], str)
+            or not _valid_map_digests(document)
         ):
             raise ValueError("incomplete or invalid shard map")
         for index, ids in enumerate(slices):
@@ -219,3 +219,15 @@ def location_mismatch(
     if any(k not in document or document[k] != v for k, v in location.items()):
         return "the resolved batch job location differs from the map"
     return None
+
+
+def _valid_map_digests(document: dict[str, Any]) -> bool:
+    """A missing legacy field is valid. A malformed digest cannot identify a job."""
+    digests = [document["fingerprint"]]
+    digests.extend(
+        document[key] for key in ("request_sha256", "bucket_sha256") if key in document
+    )
+    digests.extend(
+        row["inputs_sha256"] for row in document["shards"] if "inputs_sha256" in row
+    )
+    return all(normalize_sha256(digest) is not None for digest in digests)

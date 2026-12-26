@@ -397,7 +397,7 @@ def test_interrupt_collecting_retry_reports_settled_shard(tmp_path, monkeypatch)
 
 
 @pytest.mark.parametrize(
-    "invalid", ["schema", "json", "job_id", "state", "bucket_probe"]
+    "invalid", ["schema", "json", "job_id", "state", "digest", "bucket_probe"]
 )
 def test_resume_refusal_preserves_map_and_submits_nothing(
     tmp_path, monkeypatch, capsys, invalid
@@ -412,6 +412,8 @@ def test_resume_refusal_preserves_map_and_submits_nothing(
         doc["shards"][1]["job_id"] = doc["shards"][0]["job_id"]
     elif invalid == "state":
         doc["shards"][0]["state"] = "unknown"
+    elif invalid == "digest":
+        doc["shards"][0]["inputs_sha256"] = "incomplete"
     elif invalid == "bucket_probe":
         del doc["bucket_sha256"]
         monkeypatch.setattr(
