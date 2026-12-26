@@ -755,7 +755,7 @@ if [[ "$HAS_PROMPT" == "true" && -z "${LOOM_SPAWN_NO_EXPORT:-}" && -z "${LOOM_CO
     fi
     _daemon_bin="$(loom_locate_daemon_bin "$WORKSPACE")"
     if [[ -z "$_daemon_bin" ]] \
-        || ! "$_daemon_bin" tokens select --help 2>&1 | grep -q -- '--provider'; then
+        || ! { _select_help="$("$_daemon_bin" tokens select --help 2>&1)" && grep -q -- '--provider' <<< "$_select_help"; }; then
         log_error "No loom-daemon binary supporting provider-aware account selection was found."
         exit 78
     fi
@@ -1065,11 +1065,11 @@ if [[ "${LOOM_2AM_REPLAY:-}" != "admit-v1" && -n "$EFFECTIVE_MODEL" && -z "${LOO
         _login_status_out="$(bounded_run 10 "${_codex_bin[@]}" login status </dev/null 2>&1)"
         _login_status_rc=$?
         if [[ $_login_status_rc -eq 0 ]] \
-            && printf '%s' "$_login_status_out" | grep -qi "logged in using chatgpt"; then
+            && grep -qi "logged in using chatgpt" <<< "$_login_status_out"; then
             _codex_pin_base="${EFFECTIVE_MODEL%%@*}"   # `model@effort` grammar (#3702): the base is what the CLI resolves
             _codex_read_catalog
             if [[ "$_codex_catalog_ok" == "true" ]] \
-                && printf '%s\n' "$_codex_catalog_slugs" | grep -qxF -- "$_codex_pin_base"; then
+                && grep -qxF -- "$_codex_pin_base" <<< "$_codex_catalog_slugs"; then
                 log_info "spawn-codex: ChatGPT-plan profile: pinned model '$_codex_pin_base' is listed in this account's catalog — keeping the pin (issue #14121)"
             else
                 CODEX_DROPPED_MODEL="$EFFECTIVE_MODEL"
@@ -1318,7 +1318,7 @@ if [[ "$HAS_PROMPT" == "true" && "${LOOM_2AM_REPLAY:-}" != "admit-v1" && -f "${_
     source "${_SCRIPT_DIR}/lib/expand-role-prompt.sh"
     _codex_prof_role="$(loom_extract_prompt_role "$PROMPT")"
     _codex_prof_req="$(loom_read_configured_prompt_profile "${WORKSPACE:-$(pwd)}" "$_codex_prof_role")"
-    _codex_prof_eff="$(loom_resolve_effective_prompt_profile "$_codex_prof_req" "codex" "${EFFECTIVE_MODEL:-${EXPLICIT_MODEL:-${LOOM_MODEL:-}}}" "$PROMPT")"
+    _codex_prof_eff="$(loom_resolve_effective_prompt_profile "$_codex_prof_req" "codex" "${EFFECTIVE_MODEL:-${EXPLICIT_MODEL:-${LOOM_MODEL:-}}}" "$PROMPT" "${WORKSPACE:-$(pwd)}")"
     if [[ "$_codex_prof_eff" == "minimal" ]]; then
         PROMPT="$(loom_expand_role_prompt "$PROMPT" "${WORKSPACE:-$(pwd)}" "minimal")"
     fi

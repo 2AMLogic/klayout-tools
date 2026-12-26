@@ -34,6 +34,7 @@ from dataclasses import dataclass
 from typing import Any, TypeVar
 
 from . import _batch_common
+from ._magic_input import refuse_magic_input
 
 _E = TypeVar("_E", bound=Exception)
 
@@ -77,6 +78,16 @@ def run_git(cwd: str, *args: str, err_cls: type[_E]) -> bytes:
         detail = result.stderr.decode("utf-8", errors="replace").strip()
         raise err_cls(f"git {' '.join(args)} failed in {cwd}: {detail}")
     return result.stdout
+
+
+def require_layout(path: str, err_cls: Callable[[str], Exception]) -> None:
+    """Refuse a layout a batch job cannot ship: not a file, or Magic.
+
+    Magic is refused here, before any upload, because the runner's ``klt`` may
+    predate the refusal and report the layout ``clean`` (issue #10749)."""
+    if not os.path.isfile(path):
+        raise err_cls(f"layout file not found: {path}")
+    refuse_magic_input(path, err_cls)
 
 
 def resolve_root(

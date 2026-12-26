@@ -15,13 +15,13 @@ from __future__ import annotations
 import os
 import time
 from collections.abc import Sequence
-from datetime import datetime, timezone
 from typing import Any
 
 from . import sim_batch, sim_batch_resume_status, sim_batch_reuse, sim_batch_shard_map
 from ._broken_pipe import print_diagnostic
 from .sim_batch_launch_fields import set_shared_selection
-from .sim_batch_reattach import JOB_UNKNOWN_CODES
+from .sim_batch_reattach import JOB_UNKNOWN_CODES, _hold_outstanding
+from .sim_batch_resume_map import _entry_index, _mark_map_collected
 from .sim_batch_shards import load_resume_shard_map
 
 #: Diagnostic codes of a ``batch`` corner that never ran: a lost Spot shard,
@@ -41,10 +41,8 @@ UNRUN_BATCH_CODES = frozenset(
 
 #: Every code that marks a unit that never started: the synthesized batch ones
 #: above plus the budget, orphan and fail-fast-probe ones, i.e. the "Units that
-#: never ran" block of ``sim.DIAGNOSTIC_CODES``. Deliberately not folded into
-#: ``UNRUN_BATCH_CODES``, which also decides what a checkpoint records and what
-#: counts as an attempted corner. ``timeout_budget_unreachable`` can arrive in a
-#: worker report adopted verbatim (``_BATCH_SIM_SUCCESS_EXIT_CODES`` holds 4).
+#: never ran" block of ``sim.DIAGNOSTIC_CODES``. Resume excludes all these
+#: codes. The lost-corner count uses only the synthesized batch codes above.
 NEVER_RAN_CODES = UNRUN_BATCH_CODES | frozenset(
     {"budget_exceeded", "orphaned", "timeout_budget_unreachable"}
 )
@@ -53,6 +51,16 @@ NEVER_RAN_CODES = UNRUN_BATCH_CODES | frozenset(
 def _is_unrun_batch_corner(corner: dict[str, Any]) -> bool:
     """True when a corner report is a synthesized batch one (never ran)."""
     return any(diag["code"] in UNRUN_BATCH_CODES for diag in corner["diagnostics"])
+
+
+def reused_units(pre_completed: dict[str, dict[str, Any]]) -> int:
+    """Count earlier results, excluding reports synthesized for held units."""
+    return sum(not _is_unrun_batch_corner(corner) for corner in pre_completed.values())
+
+
+def _corner_ran(corner: dict[str, Any]) -> bool:
+    """Whether the worker ran this corner, including a run that errored."""
+    return not any(diag["code"] in NEVER_RAN_CODES for diag in corner["diagnostics"])
 
 
 def _record_batch_checkpoint(
@@ -66,11 +74,9 @@ def _record_batch_checkpoint(
 
     Issue #3367: `_run_batch` collects a shard's reports in one
     ``report.json``, so there is nothing to record incrementally; record the
-    returned set after dispatch. A corner that never ran (``lost_shard``,
-    ``batch_launch_credentials``, ``batch_job_failed``, ``batch_job_timeout``,
-    ``batch_poll_timeout``, ``batch_job_interrupted``) is left out and stays
-    outstanding for the next ``--resume``; one that ran and genuinely errored
-    is recorded as locally. A no-op without a checkpoint or off ``batch``.
+    returned set after dispatch. A corner with a diagnostic in
+    ``NEVER_RAN_CODES`` stays out of the checkpoint. A corner that ran and
+    errored is recorded as locally. A no-op without a checkpoint or off ``batch``.
 
     The ran corners go into the checkpoint through one `record_many` call
     (issue #9507): the whole set is in hand, and each per-corner `record`
@@ -85,16 +91,11 @@ def _record_batch_checkpoint(
         [
             (corner["corner_id"], corner)
             for corner in corners_new
-            if not _is_unrun_batch_corner(corner)
+            if _corner_ran(corner)
         ],
         engine_version,
         sim_batch_reuse.worker_models_lib_by_corner(remote_environment),
     )
-
-
-def _entry_index(entry: dict[str, Any]) -> int:
-    """A shard map entry's index (``0`` when absent or malformed)."""
-    return int(entry.get("index") or 0)
 
 
 # A harvest's status probe re-reads an unreadable status this many times,
@@ -138,6 +139,7 @@ def _collect_resume_entry(
     by_id: dict[str, Any],
     known: frozenset[str] | set[str],
     *,
+    probed: dict[str, str | None],
     netlist_path: str,
     timeout_s: float,
     keep_artifacts: bool,
@@ -154,7 +156,9 @@ def _collect_resume_entry(
     never launched (``pending``/``submitted``) and a non-terminal status all
     stay untouched for the dispatch, each skip but the deliberate
     never-launched/known ones announced on stderr. A terminal entry is
-    collected through the attach machinery on its probe: never wait or launch."""
+    collected through the attach machinery on its probe: never wait or launch.
+    ``probed`` receives what the probe read (the job's state, or ``None`` when
+    ``status.json`` could not be read), for the dispatch (issue #10613)."""
     if entry.get("state") in _UNLAUNCHED_SHARD_STATES:
         # Never launched: nothing to read or harvest (a `pending` shard has not
         # even uploaded its job, #8441). Launching is the dispatch's decision
@@ -168,7 +172,10 @@ def _collect_resume_entry(
         return None
     job_id = str(entry["job_id"])
     status = _shard_status(config, job_id)
-    state = str((status or {}).get("state") or "unknown")
+    probed[job_id] = (status or {}).get("state")
+    if probed[job_id] is not None:  # the job started: an earlier wait is moot
+        entry[sim_batch_shard_map.UNSTARTED_WAITED_FIELD] = None
+    state = str(probed[job_id] or "unknown")
     if state not in sim_batch.BATCH_TERMINAL_STATES:
         reason = "status unreadable" if status is None else f"remote state {state}"
         _skip_notice(entry, reason)
@@ -213,31 +220,12 @@ def _report_harvest(
     failed shard's unrun corners are neither counted nor named."""
     if not corners_out:
         return
-    ran = sum(1 for corner in corners_out if not _is_unrun_batch_corner(corner))
+    ran = sum(1 for corner in corners_out if _corner_ran(corner))
     if ran:
         print_diagnostic(
             f"klt sim: --resume harvested {ran} already-completed "
             f"unit(s) from {len(harvested_indexes)} shard(s) of {path}"
         )
-
-
-def _mark_map_collected(
-    path: str, document: dict[str, Any], indexes: list[int]
-) -> None:
-    """Stamp ``collected`` on the harvested map entries, exactly as the
-    fleet's own collect path would (issue #5775), so the map a resumed run
-    leaves behind does not list as outstanding a shard whose outputs this
-    run already took."""
-    wanted = set(indexes)
-    for entry in document.get("shards") or ():
-        if _entry_index(entry) not in wanted:
-            continue
-        if entry.get("state") == "collected":
-            continue
-        entry["state"] = "collected"
-        if not entry.get("collected_at"):
-            entry["collected_at"] = datetime.now(timezone.utc).isoformat()
-    sim_batch._write_batch_receipt(path, document)
 
 
 def harvest_resume_shards(
@@ -266,8 +254,10 @@ def harvest_resume_shards(
     dispatch, which launches a submitted one under the recorded id when the
     partition is unchanged). A terminal entry is collected through the plain
     attach machinery (:func:`sim_batch._run_batch_job` with ``attach=True``)
-    and marked ``collected`` in the map; anything else is left alone. Returns
-    ``(corners, engine_version, remote_environment)`` -- the corners
+    and marked ``collected`` in the map; anything else is left alone, and the
+    map records what the probe read of it for the dispatch, which keeps a
+    shard whose job may still be running (issue #10613). Returns ``(corners,
+    engine_version, remote_environment)`` -- the corners
     :func:`_record_batch_checkpoint` filters and records (a terminally
     *failed* shard returns unrun corners, which that filter leaves
     outstanding). The environment carries only shards whose corners ran,
@@ -284,11 +274,11 @@ def harvest_resume_shards(
     if loaded is None:
         return [], None, None
     document, entries, hosts = loaded
-    if config is None:
-        config = sim_batch.resolve_batch_config(
-            request, corner_count=len(corner_points), timeout_s=timeout_s
-        )
+    config = config or sim_batch.resolve_batch_config(
+        request, corner_count=len(corner_points), timeout_s=timeout_s
+    )
     by_id = {point.corner_id: point for point in corner_points}
+    probed: dict[str, str | None] = {}
     recovered = sim_batch_shard_map.recover_legacy_units(entries, corner_points, hosts)
     corners_out: list[dict[str, Any]] = []
     engine_version: str | None = None
@@ -301,6 +291,7 @@ def harvest_resume_shards(
             config,
             by_id,
             known,
+            probed=probed,
             netlist_path=netlist_path,
             timeout_s=timeout_s,
             keep_artifacts=keep_artifacts,
@@ -315,7 +306,7 @@ def harvest_resume_shards(
             continue
         corners, entry_engine_version, environment, index = outcome
         corners_out.extend(corners)
-        if any(not _is_unrun_batch_corner(corner) for corner in corners):
+        if any(_corner_ran(corner) for corner in corners):
             harvested_indexes.append(index)
             fleet.append(
                 sim_batch._mark_resumed(
@@ -331,7 +322,9 @@ def harvest_resume_shards(
         if environment is None or not environment.get("client_collected_at"):
             continue
         collected_indexes.append(index)
-    if collected_indexes or recovered:
+    if collected_indexes or recovered or probed:
+        # What the probe read rides the same write for the dispatch (#10613).
+        document[sim_batch_shard_map.PROBED_KEY] = probed
         _mark_map_collected(path, document, collected_indexes)
     _report_harvest(corners_out, harvested_indexes, path)
     if not fleet:
@@ -354,19 +347,20 @@ def harvest_resume_shard_map(
     request_dir: str | None,
     checkpoint: Any,
     pre_completed: dict[str, dict[str, Any]],
-    unreadable: list[str] | None = None,
 ) -> tuple[str | None, dict[str, Any] | None]:
     """Harvest the retained shard map and absorb what it yields: the
     harvested corners are recorded into the live checkpoint (so an
     interrupted resumed run keeps them) and merged into ``pre_completed``
     (so ``dispatch_points`` shrinks and the ``resume: reused N`` summary
     counts them). Returns the harvested engine version and remote
-    environment, or ``(None, None)`` when nothing was harvested.
+    environment, or ``(None, None)`` when nothing was harvested. An unreadable
+    finished job holds back every outstanding unit for a later resume.
 
     Without ``--resume`` a sharded run persists no checkpoint, so this -- not
     ``checkpoint.json`` -- is what makes ``environment.remote.resumable:
     true`` satisfiable by ``--resume`` alone.
     """
+    unreadable: list[str] = []
     corners, engine_version, environment = harvest_resume_shards(
         artifacts_dir=artifacts_dir,
         corner_points=corner_points,
@@ -381,16 +375,17 @@ def harvest_resume_shard_map(
         known=frozenset(pre_completed),
         unreadable=unreadable,
     )
-    if not corners:
-        return None, None
-    _record_batch_checkpoint(checkpoint, "batch", corners, engine_version, environment)
-    pre_completed.update(
-        {
-            corner["corner_id"]: corner
-            for corner in corners
-            if not _is_unrun_batch_corner(corner)
-        }
-    )
+    if corners:
+        _record_batch_checkpoint(
+            checkpoint, "batch", corners, engine_version, environment
+        )
+        pre_completed.update(
+            {corner["corner_id"]: corner for corner in corners if _corner_ran(corner)}
+        )
+    else:
+        engine_version, environment = None, None
+    if unreadable:
+        _hold_outstanding(corner_points, pre_completed, measurements_spec, unreadable)
     return engine_version, environment
 
 
