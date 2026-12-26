@@ -15,7 +15,10 @@ roots the caller knows first and then the host's own: ``$PDK_ROOT`` when set,
 then the install ``klayout_tools.pdk.find_pdk`` resolves for the variant the
 token's path names (a store install reached without ``$PDK_ROOT``) -- the
 first segment that names one, which on a version-manager store is not the
-first of all. PDK resolution is the one shared concern ``docs/ARCHITECTURE.md``
+first of all. An *input* spelled with the token -- ``klt drc``'s ``--deck-file``
+and its request ``deck_file`` (#11018) -- is placed by
+:func:`place_pdk_root_token` instead, a pinned ``--pdk-root`` alone when given.
+PDK resolution is the one shared concern ``docs/ARCHITECTURE.md``
 carves out of verb self-containment, which is why this module sits in the
 ``pdk`` group rather than beside any one verb's report assembly.
 """
@@ -145,6 +148,40 @@ def host_pdk_roots(token: str) -> list[str]:
                 continue
             break
     return roots
+
+
+def canonical_pdk_root_token(value: Any) -> str | None:
+    """``value`` as an unbraced ``$PDK_ROOT`` token -- the token itself or a
+    path under it, ``${PDK_ROOT}`` accepted and respelled -- or ``None`` for
+    anything else. A variable merely *named* like it (``$PDK_ROOT_FD``) is
+    not a token."""
+    if not isinstance(value, str):
+        return None
+    for spelling in (PDK_ROOT_TOKEN, _PDK_ROOT_BRACED_TOKEN):
+        if value == spelling or value.startswith(f"{spelling}/"):
+            return PDK_ROOT_TOKEN + value.removeprefix(spelling)
+    return None
+
+
+def place_pdk_root_token(value: str, pdk_root: str | None = None) -> str:
+    """A ``$PDK_ROOT/`` token naming an *input* file, placed on this host;
+    any other value is returned unchanged (issue #11018).
+
+    ``pdk_root`` (``--pdk-root``) places the token, and only that root: the
+    pin says the install *is* there, so a deck missing from it is the
+    caller's not-found diagnostic naming the pinned path, never a reason to
+    run another install's deck. Without one, the host's own order applies
+    (:func:`host_pdk_roots`). The first placement that exists wins, else the
+    first looked for; with no root at all the token itself comes back, so
+    that diagnostic names the token.
+    """
+    token = canonical_pdk_root_token(value)
+    if token is None:
+        return value
+    if pdk_root:
+        pinned = os.path.abspath(os.path.expanduser(pdk_root))
+        return expand_pdk_root_token(token, pinned)
+    return resolve_pdk_root_token(token, host_pdk_roots(token))
 
 
 def pdk_request_path_parts(

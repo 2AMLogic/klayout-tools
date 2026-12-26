@@ -2,6 +2,8 @@
 
 The stub-runset cases run under both IHP runset file names (issue #9779):
 ``sg13g2.lvs`` and ``sg13cmos5l.lvs`` read through one model-keyed delegate.
+Issue #11087 adds the inductor bindings and the drop entries' report; the
+drop's scoped join itself is ``tests/test_lvs_runset_dropped_cards.py``.
 """
 
 import hashlib
@@ -32,13 +34,33 @@ CAPACITOR = {"model": "cap_cmim", "w": "1u", "l": "2u"}
 FORMS = pytest.mark.parametrize("form", ["plain-element", "subckt-call"])
 RUNSETS = pytest.mark.parametrize("runset", ["sg13g2.lvs", "sg13cmos5l.lvs"])
 
+#: A stub deck that extracts both inductor models, in the form the pinned
+#: decks' ``rule_decks/ind_extraction.lvs`` does.
+INDUCTOR_DECK = (
+    "# IHP native runset\n"
+    "extract_devices(GeneralNTerminalExtractor.new('inductor', 2), {})\n"
+    "extract_devices(GeneralNTerminalExtractor.new('inductor3', 3), {})\n"
+)
+COIL = {
+    "model": "inductor",
+    "substrate": "sub",
+    "w": "2u",
+    "s": "2.1u",
+    "d": "25.35u",
+    "nr_r": "1",
+}
+TAP = {**COIL, "model": "inductor3", "tap": "lc", "nr_r": "2"}
+_DROPPED = "reference.ideal_passive_dropped"
 
-def _request(tmp_path, spice, runset="sg13g2.lvs", **reference):
+
+def _request(
+    tmp_path, spice, runset="sg13g2.lvs", deck="# IHP native runset\n", **reference
+):
     """``ref._sg13g2_request`` for either IHP runset's stub file name."""
     request = ref._mim_request(tmp_path, form="subckt-call", **reference)
     (tmp_path / "ref.sp").write_text(spice)
     request["deck_file"] = str(tmp_path / runset)
-    (tmp_path / runset).write_text("# IHP native runset\n")
+    (tmp_path / runset).write_text(deck)
     return request
 
 
@@ -356,3 +378,118 @@ def test_other_engines_reject_ideal_passive_bindings(tmp_path, engine):
     request["engine"] = engine
     with pytest.raises(LvsError, match="unknown field.*ideal_passives"):
         run_lvs(json.dumps(request))
+
+
+@RUNSETS
+@FORMS
+def test_bound_inductors_reach_runset_and_replay(tmp_path, fake_klayout, form, runset):
+    """Issue #11087: the pinned symbols' ``lvs_format``, the tap between the
+    two signal terminals, the card's own ``m`` carried, the ideal value
+    replaced rather than read."""
+    source = ".subckt TOP\nL1 a b 1n\nL2 p q l=2n m=3\n.ends\n"
+    policy = {"top": {"L1": COIL, "L2": TAP}}
+    fake_klayout["netlist_options"]["reference_reader"] = tolerant_spice_reader()
+    request = _request(tmp_path, source, runset, INDUCTOR_DECK, ideal_passives=policy)
+    request["reference"]["form"] = form
+    if form == "subckt-call":
+        request["reference"]["deck"] = runset.removesuffix(".lvs")
+    report, seen = ref._capture_reference(request)
+    assert [line for line in seen["text"].splitlines() if line[:1] == "L"] == [
+        "L1 a b sub inductor w=2u s=2.1u d=25.35u nr_r=1 m=1",
+        "L2 p lc q sub inductor3 w=2u s=2.1u d=25.35u nr_r=2 m=3",
+    ]
+    assert report["reference_conversion"]["ideal_passives"] == policy
+    assert not [m for m in report["mismatches"] if m["category"] == _DROPPED]
+    _assert_conforms_to_shipped_schema(report)
+    assert Path(report["reference"]).read_text() == source
+    assert (
+        report["environment"]["reference_sha256"]
+        == hashlib.sha256(source.encode()).hexdigest()
+    )
+    committed = tmp_path / "report.json"
+    committed.write_text(json.dumps(report))
+    # One tolerant reader serves one read: its generic-class registry is
+    # per netlist, so the rerun's fake runset takes a fresh one.
+    fake_klayout["netlist_options"]["reference_reader"] = tolerant_spice_reader()
+    assert rerun_lvs_report(str(committed))["status"] == "match"
+
+
+@pytest.mark.parametrize(
+    ("binding", "why"),
+    [
+        ({**COIL, "model": "cap_cmim"}, "inductor"),
+        ({**COIL, "model": "INDUCTOR3"}, "tap"),
+        ({**COIL, "tap": "t"}, "tap"),
+        (
+            {key: value for key, value in COIL.items() if key != "substrate"},
+            "substrate",
+        ),
+        ({**COIL, "substrate": "sub 0"}, "substrate"),
+        ({**COIL, "w": "4K7"}, "w"),
+        ({**COIL, "s": "0"}, "s"),
+        ({**COIL, "d": "-1u"}, "d"),
+        ({**COIL, "nr_r": "two"}, "nr_r"),
+        ({**COIL, "l": "1u"}, "l"),
+        ({**COIL, "b": "2"}, "b"),
+    ],
+)
+def test_bad_inductor_binding_names_the_card(tmp_path, fake_klayout, binding, why):
+    request = _request(
+        tmp_path,
+        ".subckt TOP\nL1 a b 1n\n.ends\n",
+        deck=INDUCTOR_DECK,
+        ideal_passives={"top": {"L1": binding}},
+    )
+    with pytest.raises(LvsError) as exc:
+        run_lvs(json.dumps(request))
+    assert "line 2, circuit TOP, L1 (L)" in str(exc.value)
+    assert why in str(exc.value)
+    assert "cmd" not in fake_klayout
+
+
+@pytest.mark.parametrize(
+    ("deck", "model"),
+    [
+        ("# IHP native runset\n", "inductor"),
+        (INDUCTOR_DECK.replace("'inductor3', 3", "'ind3', 3"), "Inductor3"),
+    ],
+)
+def test_inductor_binding_needs_a_runset_that_extracts_the_model(
+    tmp_path, fake_klayout, deck, model
+):
+    request = _request(
+        tmp_path,
+        ".subckt TOP\nL1 a b 1n\n.ends\n",
+        deck=deck,
+        ideal_passives={"top": {"L1": {**COIL, "model": model}}},
+    )
+    with pytest.raises(LvsError, match="does not extract") as exc:
+        run_lvs(json.dumps(request))
+    assert repr(model) in str(exc.value)
+    assert "cmd" not in fake_klayout
+
+
+def test_inductor_extraction_is_read_from_the_deck_include_closure(
+    tmp_path, fake_klayout
+):
+    fake_klayout["netlist_options"]["reference_reader"] = tolerant_spice_reader()
+    for include, extracts in (("# %include", True), ("## %include", False)):
+        tech = tmp_path / "tech"
+        (tech / "rule_decks").mkdir(parents=True, exist_ok=True)
+        (tech / "rule_decks" / "ind_extraction.lvs").write_text(INDUCTOR_DECK)
+        deck = tech / "sg13g2.lvs"
+        deck.write_text(
+            f"# IHP native runset\n{include} rule_decks/ind_extraction.lvs\n"
+        )
+        request = ref._sg13g2_request(
+            tmp_path,
+            ".subckt TOP\nL1 a b 1n\n.ends\n",
+            ideal_passives={"top": {"L1": COIL}},
+        )
+        request["deck_file"] = str(deck)
+        if extracts:
+            _, seen = ref._capture_reference(request)
+            assert "L1 a b sub inductor w=2u s=2.1u d=25.35u nr_r=1 m=1" in seen["text"]
+        else:
+            with pytest.raises(LvsError, match="does not extract"):
+                run_lvs(json.dumps(request))

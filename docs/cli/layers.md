@@ -3,7 +3,7 @@
 Enumerate the layers of a GDSII or OASIS layout stream.
 
 ```
-klt layers <file> [--top <cell>] [--flattened] [--include-text] [--deck <name>] [--format text|json]
+klt layers <file> [--top <cell>] [--flattened] [--include-text] [--deck <name>] [--lyp <table.lyp>] [--format text|json]
 ```
 
 - `<file>` — path to a GDSII (`.gds`) or OASIS (`.oas`) file. KLayout
@@ -34,11 +34,25 @@ klt layers <file> [--top <cell>] [--flattened] [--include-text] [--deck <name>] 
   `sha256:` hash `klt deck rules` reports — pinning the table used. An unknown
   deck exits `1` through the standard error envelope. Omitting `--deck` leaves
   the report byte-identical. Layers absent from the deck's table keep
-  `name: null`. Purely additive — `schema_version` stays `1`.
+  `name: null`. Purely additive — `schema_version` stays `1`. Cannot be
+  combined with `--lyp`.
+- `--lyp` — opt-in. A path to a KLayout layer-properties file (`.lyp`, the
+  kind of palette `klt render --lyp` draws with). Its entries fill each
+  entry's `name` where the stream carries none (a name the stream does carry
+  is never overridden), and a top-level `lyp` object `{"file", "content_hash"}`
+  pins the table used: the path as given, and `sha256:` of the file's bytes.
+  KLayout's own reader parses the file, so what names a layer here is exactly
+  what `klt render --lyp` loads; see "Semantics and guarantees" for which
+  entries supply a name. A missing, unreadable or malformed file exits `1`
+  through the standard error envelope. Omitting `--lyp` leaves the report
+  unchanged. Cannot be combined with `--deck` (exit `1`). Purely additive —
+  `schema_version` stays `1`.
 - `--format` — `text` (default, a human-readable aligned table) or `json`.
 
 The command runs fully headless via KLayout's batch database API
-(`klayout.db`) — no GUI, no Qt — and is safe to run in CI.
+(`klayout.db`) — no GUI, no Qt — and is safe to run in CI. `--lyp` reads the
+palette through KLayout's headless `LayoutView` (`klayout.lay`), as
+`klt render` does.
 
 ## JSON schema (the contract)
 
@@ -78,6 +92,24 @@ fields (purely additive — `schema_version` stays `1`):
 }
 ```
 
+With `--lyp`, each entry the palette names gains that name and the report
+gains a top-level `lyp` object (purely additive — `schema_version` stays
+`1`); here for the two-entry table shown under "Semantics and guarantees":
+
+```json
+{
+  "schema_version": 1,
+  "file": "made-up.gds",
+  "dbu_um": 0.001,
+  "layer_count": 2,
+  "layers": [
+    { "layer": 10, "datatype": 0, "name": "gate.drawing", "shapes": 1, "annotation": false },
+    { "layer": 30, "datatype": 0, "name": "wire1.drawing", "shapes": 1, "annotation": false }
+  ],
+  "lyp": { "file": "made-up.lyp", "content_hash": "sha256:4cc8ca9c7a9358f5389e4c05d5ca3b9633fc5ac21124fe7b9d64dfc3381e22b7" }
+}
+```
+
 ### Top-level fields
 
 | Field            | Type            | Description                                                        |
@@ -88,6 +120,7 @@ fields (purely additive — `schema_version` stays `1`):
 | `layer_count`    | integer         | Number of entries in `layers` (i.e. `len(layers)`).                |
 | `layers`         | array\<object\> | One entry per layer in the stream's layer table (see below).       |
 | `deck`           | object          | *(`--deck` only)* `{"name": str, "content_hash": str \| null}` of the deck whose table filled `name`. |
+| `lyp`            | object          | *(`--lyp` only)* `{"file": str, "content_hash": str}` of the layer-properties file whose entries filled `name`; `file` is the path as given, `content_hash` is `sha256:<hex>` of its bytes. |
 
 ### `layers[]` entries
 
@@ -147,6 +180,52 @@ fields (purely additive — `schema_version` stays `1`):
 - **Names.** OASIS supports named layers; plain GDSII typically does not, so
   `name` is usually `null` for GDSII inputs. An empty layer name is normalised
   to `null` (never an empty string).
+- **`--deck` and `--lyp` name unnamed layers from one table.** Either option
+  fills `name` only where the stream carries none: a name the stream itself
+  carries always wins, and a layer the table does not name keeps `name: null`.
+  The two are mutually exclusive, since a report pins exactly one table.
+- **`--lyp` names a layer from every palette entry whose source is that exact
+  `layer/datatype`.** KLayout's own reader parses the file (the same
+  `LayoutView.load_layer_props()` call `klt render --lyp` makes), so the
+  nesting KLayout itself writes and a hand-edited file behave identically. In
+  particular:
+
+  - An entry inside a group, and an entry with `<visible>false</visible>`,
+    still names its layer: the palette names the layer whether or not it is
+    drawn. A group's own `*/*@*` header names nothing.
+  - A **wildcard** source (`*/*@1`, `10/*@1`, `*/0@1`) and a **layer-name**
+    source (`li1.drawing@1`) name nothing: only an exact `layer/datatype`
+    does. The source's cellview index is ignored (`10/0@1` and `10/0@2` both
+    name `(10, 0)`), and the name is used verbatim.
+  - An entry with an **empty** name supplies nothing.
+  - When **several entries** name the same `layer/datatype`, the first
+    non-empty name in file order wins (top to bottom, a group's members
+    standing where the group does).
+
+  For example, this two-entry table names `(10, 0)` `gate.drawing` and —
+  though hidden — `(30, 0)` `wire1.drawing`:
+
+  ```xml
+  <?xml version="1.0" encoding="utf-8"?>
+  <layer-properties>
+   <properties>
+    <fill-color>#ff0000</fill-color>
+    <visible>true</visible>
+    <name>gate.drawing</name>
+    <source>10/0@1</source>
+   </properties>
+   <properties>
+    <fill-color>#0000ff</fill-color>
+    <visible>false</visible>
+    <name>wire1.drawing</name>
+    <source>30/0@1</source>
+   </properties>
+  </layer-properties>
+  ```
+
+  The `lyp` block's `content_hash` lets a consumer check that the table a
+  report was named from is the table it holds, the way `deck.content_hash`
+  does for `--deck`.
 - **Reserved annotation layers.** `annotation` is `true` when the layer
   number falls in **990-999 (any datatype)**, the range reserved for
   floorplan reservations, out-of-scope regions, and black-box sub-cell
@@ -182,6 +261,23 @@ layer  datatype  name    shapes  annotation
 Unnamed layers render as `-` in the table (and as `null` in JSON). A layer
 whose `annotation` field is `true` renders as `yes` in the table.
 
+With `--deck` or `--lyp`, a `deck:` or `lyp:` line naming the table and its
+content hash follows the `layers:` count, and the table's names fill the
+`name` column:
+
+```
+$ klt layers made-up.gds --lyp made-up.lyp
+file: made-up.gds
+dbu_um: 0.001
+layers: 2
+lyp: made-up.lyp (sha256:4cc8ca9c7a9358f5389e4c05d5ca3b9633fc5ac21124fe7b9d64dfc3381e22b7)
+
+layer  datatype  name           shapes  annotation
+-----  --------  -------------  ------  ----------
+   10         0  gate.drawing        1           -
+   30         0  wire1.drawing       1           -
+```
+
 With `--flattened` (and `--include-text`), the table gains extra columns for
 the new fields; `contributors`/`texts` render as comma-separated
 `name:count` pairs, and `bbox_um` as `(left, bottom) - (right, top)`:
@@ -202,7 +298,7 @@ layer  datatype  name  shapes  annotation  flattened_shapes  bbox_um            
 | Exit code | Meaning                                                              |
 | --------- | ------------------------------------------------------------------- |
 | `0`       | Success — report written to stdout.                                 |
-| `1`       | The file is missing, unreadable, not a recognisable layout, `--top` names a cell absent from the stream, or `--include-text` is given without `--flattened`. |
+| `1`       | The file is missing, unreadable, not a recognisable layout, `--top` names a cell absent from the stream, `--include-text` is given without `--flattened`, or `--lyp` names a file that is missing, unreadable or not a layer-properties file KLayout can parse, or is given together with `--deck`. |
 | `2`       | Usage error (missing argument, bad `--format` value) — from argparse.|
 
 Per [`docs/json-contract.md`](../json-contract.md#exit-codes)'s additive
