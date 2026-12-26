@@ -258,16 +258,19 @@ class InvalidDeckOptionError(Exception):
 
     @classmethod
     def with_fields(
-        cls, prefix: str, *fields: tuple[str, str]
+        cls, prefix: str, *fields: tuple[object, str]
     ) -> InvalidDeckOptionError:
         """Build the raw message from pairs of caller input and following prose.
 
         Retain the pairs so text rendering can escape just the inserted fields
         without searching the message for substrings (issue #10859).
         """
-        error = cls(prefix + "".join(value + suffix for value, suffix in fields))
+        # A saved report can supply a non-string JSON value. Keep its display
+        # spelling in both the raw diagnostic and the fields for text rendering.
+        text_fields = tuple((str(value), suffix) for value, suffix in fields)
+        error = cls(prefix + "".join(value + suffix for value, suffix in text_fields))
         error.prefix = prefix
-        error.fields = fields
+        error.fields = text_fields
         return error
 
 

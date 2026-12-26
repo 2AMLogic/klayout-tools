@@ -22,12 +22,14 @@ resolves a PDK install holding only the directory ``find_pdk`` probes.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 
 import pytest
 
+from klayout_tools.cli import main
 from klayout_tools.decks import (
     InvalidDeckOptionError,
     get_extraction_deck,
@@ -210,6 +212,31 @@ def test_json_keeps_the_message_verbatim(row, gds, tmp_path, capsys):
     assert _json_error(case.argv, capsys) == {
         "command": case.argv[0],
         "message": case.message,
+    }
+
+
+def test_rerun_rejects_a_saved_numeric_deck_option_as_json(gds, tmp_path, capsys):
+    report = tmp_path / "extract.json"
+    report.write_text(
+        json.dumps(
+            {
+                "file": gds,
+                "deck": "gf180mcu",
+                "provenance": {"deck": {"options": {"mim_option": 42}}},
+            }
+        )
+    )
+
+    assert main(["extract", "--check", str(report), "--rerun", "--format", "json"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert json.loads(captured.err) == {
+        "schema_version": 1,
+        "error": {
+            "command": "extract",
+            "message": "deck 'gf180mcu' option 'mim_option=42' is not one of "
+            "this deck's declared values (available: B, A)",
+        },
     }
 
 
