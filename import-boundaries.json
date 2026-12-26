@@ -951,6 +951,7 @@
         "klayout_tools.netlist_resistor_recovery",
         "klayout_tools.netlist_search_path",
         "klayout_tools.netlist_subckt",
+        "klayout_tools.netlist_symbol_content",
         "klayout_tools.netlist_xschem"
       ]
     },

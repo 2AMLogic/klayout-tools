@@ -451,6 +451,34 @@ fields, with its fields or its `{}` on the next line, and in a subcircuit's
 schematic. A valid instance followed by two spaces, or by text shaped like
 the tail of an instance record, still generates the same netlist (#10545).
 
+## A symbol that loads empty, or a missing child schematic, is a failure
+
+xschem 3.4.7 can produce a fresh SPICE file even when a device or a block's
+contents are missing. The local backend checks for two failures before it
+writes or compares the export.
+
+- **`empty_symbol`**. An instance on the top sheet loaded without symbol
+  properties, pins or visible geometry. A zero-byte `.sym` or a generator
+  that produces no symbol can cause this. For example, a MOS instance with
+  an explicit `format` may keep its model and parameters but lose all four
+  terminals. Without a `format`, the entire device can disappear.
+  `error.instance` and `error.symbol` identify it. The check inspects
+  xschem's loaded instances, including embedded and generated symbols.
+  Working labels, logos and code blocks can have no device card. Instances
+  that xschem ignores or shorts for SPICE are skipped.
+- **`missing_schematic`**. xschem reports a schematic it could not open
+  and an instance in the export calls the empty `.subckt` produced for
+  that file. `error.schematic` gives the path from xschem's diagnostic.
+  This also covers nested children and split-file exports. A valid
+  `schematic=` redirect can leave an unused empty definition under the
+  default name. That export still succeeds. A missing child called with
+  `spice_stop=true` still fails. Intentional black boxes such as
+  `type=primitive` and `spice_sym_def` work as usual.
+
+Both errors exit `1`. Under `--check` the committed file stays intact.
+Under `--output-dir` the error occurs before publication. The client of
+`--backend batch` relies on the runner's local export checks.
+
 ## `diagnostics` and `--erc`
 
 Every local-backend payload carries `diagnostics`: `stdout` / `stderr` from
@@ -861,6 +889,8 @@ envelope's `error.code` classifies it:
 | `batch_job_failed` | The job failed, or left no usable report or netlist. When the runner's own `klt netlist` reported an error, its message is quoted (and its `error.code` used, when it has one). |
 | `unevaluated_expr` | The netlist still contains a literal `expr(...)` (see above). Also returned by the local backend. |
 | `unresolved_symbol` | xschem reported a missing symbol on stderr, or the netlist contains an `IS MISSING` marker. The stderr report counts even when only a `spice_ignore` instance uses the symbol (see above). Also returned by the local backend, whose error additionally lists the symbol search path ([above](#the-search-path-in-the-error)). |
+| `empty_symbol` | Local backend only. A top-sheet instance's symbol loaded with no content: a failed generator or an empty `.sym`, netlisted without terminals or dropped (see above). `error.instance` / `error.symbol` name it. |
+| `missing_schematic` | Local backend only. An instance calls the empty `.subckt` xschem emitted for a schematic it could not open (see above). `error.schematic` names the file. |
 | `batch_input_too_large` | The input tree is above the size cap (below). Raised before any upload. |
 
 **What is uploaded.** The job instance holds no forge credential and cannot

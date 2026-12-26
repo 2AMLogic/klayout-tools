@@ -6,7 +6,9 @@ touches the xschem process lives here -- the forced flag set, the private
 process group and its SIGTERM->SIGKILL escalation on timeout (issue #55; see
 :mod:`klayout_tools.netlist`'s module docstring for why a hang, not an error,
 is the failure this exists for), the command line with its forced ``--tcl``
-command, and the ``--version`` probe.
+command, and the ``--version`` probe. The startup command from
+:mod:`klayout_tools.netlist_symbol_content` inspects the symbols xschem loads
+for this export.
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ from collections.abc import Callable
 
 from .netlist_export import NetlistError
 from .netlist_search_path import report_tcl
+from .netlist_symbol_content import symbol_probe
 
 #: The flags this wrapper **always** passes, whatever the caller asks for:
 #:
@@ -175,7 +178,7 @@ def _build_argv(
     argv = [xschem_binary, *FORCED_XSCHEM_FLAGS]
     if rcfile is not None:
         argv.extend(["--rcfile", rcfile])
-    argv.extend(["--tcl", FORCED_XSCHEM_TCL])
+    argv.extend(["--preinit", symbol_probe(work_dir), "--tcl", FORCED_XSCHEM_TCL])
     argv.extend(["-o", work_dir, schematic])
     return argv
 
