@@ -205,7 +205,6 @@ def submit_only(
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
     return launch_prepared_job(
         job_id=job_id,
-        request=request,
         config=config,
         spec=spec,
         receipt_identity=sim_batch_receipt.corner_receipt_identity(
@@ -293,29 +292,31 @@ def _submit_sharded(
 
 def launch_prepared_job(
     *,
-    request: dict[str, Any],
     config: BatchConfig,
     spec: Any,
     job_id: str | None = None,
     unit_count: int,
     job_ceiling: dict[str, Any] | None,
-    receipt_identity: dict[str, Any] | None = None,
+    receipt_identity: dict[str, Any],
     artifacts_dir: str | None = None,
     runner: remote_transport.CommandRunner | None = None,
+    submit_extra: dict[str, Any] | None = None,
+    launch_extra: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Upload and launch an already-built job spec, then return the
     ``status: "submitted"`` payload. Shared by the corner and deck-list
     paths (issue #3958); ``job_ceiling`` is the pre-submit assessment each
-    path makes (the deck-list path's since issue #8243)."""
+    path makes (the deck-list path's since issue #8243). ``receipt_identity``
+    holds ``request_sha256`` and the path's other receipt fields."""
     job_id = job_id or new_job_id()
     try:
-        submit_job(config, job_id, spec, runner=runner)
-        observed = launch_single_job(config, job_id, runner=runner)
+        submit_job(config, job_id, spec, runner=runner, **(submit_extra or {}))
+        observed = launch_single_job(
+            config, job_id, runner=runner, **(launch_extra or {})
+        )
     except BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
     launched_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    if receipt_identity is None:  # deck-list jobs retain their own digest format
-        receipt_identity = {"request_sha256": request_sha256(request)}
     if artifacts_dir is not None:
         _write_batch_receipt(
             os.path.join(artifacts_dir, BATCH_RECEIPT_FILENAME),
@@ -350,19 +351,23 @@ def launch_prepared_job(
 
 
 def _job_head(
-    config: BatchConfig, job_id: str, run: remote_transport.CommandRunner
+    config: BatchConfig,
+    job_id: str,
+    run: remote_transport.CommandRunner,
+    name: str = "job.json",
 ) -> dict[str, Any] | None:
-    """``head-object`` of ``job.json`` (parsed JSON, ``{}`` if not JSON), or
-    ``None`` on a 404; any other failure is a transport error."""
-    bucket_key = f"{config.jobs_prefix}/{job_id}/job.json"
+    """``head-object`` of the job's ``name`` (parsed JSON, ``{}`` if not JSON),
+    or ``None`` on a 404; any other failure is a transport error."""
+    what = f"aws s3api head-object ({name})"
+    bucket_key = f"{config.jobs_prefix}/{job_id}/{name}"
     argv = _aws_argv(
         config, "s3api", "head-object", "--bucket", config.bucket, "--key", bucket_key
     )
     try:
-        result = run_aws(run, argv, 60.0, "aws s3api head-object (job.json)")
+        result = run_aws(run, argv, 60.0, what)
     except (OSError, subprocess.TimeoutExpired) as exc:
         detail = str(exc).replace(config.bucket, "<bucket>")
-        raise BatchError(f"aws s3api head-object (job.json) failed: {detail}") from exc
+        raise BatchError(f"{what} failed: {detail}") from exc
     if result.returncode == 0:
         try:
             head = json.loads(result.stdout or "")
@@ -373,7 +378,7 @@ def _job_head(
     if detail in _MISSING_HEAD_CODES or _MISSING_HEAD_ERROR.search(detail):
         return None
     raise BatchError(
-        f"aws s3api head-object (job.json) failed (exit {result.returncode}): "
+        f"{what} failed (exit {result.returncode}): "
         f"{detail.replace(config.bucket, '<bucket>')}"
     )
 

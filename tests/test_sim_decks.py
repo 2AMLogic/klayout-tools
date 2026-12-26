@@ -1123,7 +1123,7 @@ class _FakeFleet:
         if self.fail_collect:
             raise sb.BatchError("s3 collect failed")
         assert self.spec is not None
-        job_dir = os.path.join(local_dir, "..", "jobdir")
+        job_dir = os.path.join(local_dir, "jobdir")  # not shared between jobs
         os.makedirs(job_dir, exist_ok=True)
         worker_request = None
         for item in self.spec.inputs:
@@ -1505,14 +1505,14 @@ class TestBatchAsync:
         assert receipt["job_id"] == result["job_id"]
         assert receipt["request_sha256"] == result["request_sha256"]
 
-    def test_submit_only_without_artifacts_dir_writes_no_receipt(
+    def test_submit_only_without_artifacts_dir_records_the_job_by_default(
         self, tmp_path, monkeypatch
     ):
         write_stub_engine(tmp_path)
         self.install(monkeypatch, _FakeFleet({"state": "done"}))
-        self.run(tmp_path, batch_deck_request(tmp_path), submit_only=True)
-        assert not list(tmp_path.rglob(sb.BATCH_RECEIPT_FILENAME))
-        assert not (tmp_path / ".klt").exists()
+        result = self.run(tmp_path, batch_deck_request(tmp_path), submit_only=True)
+        receipt = tmp_path / ".klt" / "sim" / sb.BATCH_RECEIPT_FILENAME
+        assert json.loads(receipt.read_text())["job_id"] == result["job_id"]
 
     def test_attach_collects_the_submitted_job_like_a_blocking_run(
         self, tmp_path, monkeypatch

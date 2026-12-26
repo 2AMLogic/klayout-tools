@@ -25,6 +25,19 @@ def units_digest(ids: list[str]) -> str:
     return sim_batch._ids_digest(ids)
 
 
+def slice_request(request: dict[str, Any], ids: list[str]) -> dict[str, Any]:
+    """``request`` reduced to the decks ``ids``, in request order."""
+    wanted = set(ids)
+    return {
+        **request,
+        sim_decks.DECKS_FIELD: [
+            entry
+            for entry in request[sim_decks.DECKS_FIELD]
+            if entry.get("id") in wanted
+        ],
+    }
+
+
 def launch_facts(entry: dict[str, Any]) -> dict[str, Any]:
     """The launch facts a submit recorded for shard ``entry``, whichever it
     records. The map is a file anyone can edit, so a fact is taken only in

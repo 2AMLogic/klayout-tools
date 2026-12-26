@@ -41,6 +41,7 @@ class _WorkerFleet(_MultiFleet):
         self.version = "v1"
         self.jobs: list[list[str]] = []
         self.reclaim: set[str] = set()
+        self.reclaimed: set[str] = set()
 
     def submit(self, config, job_id, spec, **kwargs):
         self.jobs.append(_staged_ids(spec))
@@ -49,6 +50,8 @@ class _WorkerFleet(_MultiFleet):
     def poll(self, config, job_id, **kwargs):
         if hit := self.reclaim & set(_staged_ids(self.specs[job_id])):
             self.reclaim -= hit
+            self.reclaimed.add(job_id)
+        if job_id in self.reclaimed:  # its status.json stays ``interrupted``
             raise sb.BatchJobInterrupted("Spot reclaimed", interrupted_s=1.0)
         return super().poll(config, job_id, **kwargs)
 

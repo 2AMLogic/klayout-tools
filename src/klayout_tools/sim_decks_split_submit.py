@@ -24,6 +24,7 @@ from . import (
     sim_batch_transport,
     sim_decks,
     sim_decks_batch,
+    sim_decks_inputs,
     sim_decks_shard_map,
     sim_decks_split,
 )
@@ -83,10 +84,7 @@ def submit(
                     request, request_dir=request_dir
                 )
                 return sim_decks_batch._submit_decks_batch_only(
-                    request,
-                    files,
-                    worker,
-                    artifacts_dir=outdir if artifacts_dir is not None else None,
+                    request, files, worker, outdir=outdir
                 )
             slice_ids = [[unit["id"] for unit in chunk] for chunk in slices]
         _refuse_report_out(report_out, map_path)
@@ -339,6 +337,7 @@ def _new_plan(
             sim_decks_split.units_digest(item.ids),
             inputs_sha256=digest,
             job_ceiling=item.ceiling,
+            deck_inputs=sim_decks_inputs.staged_digests(uploads[item.index]),
         )
     manifest = sim_decks_shard_map.DeckShardManifest(
         path,
