@@ -42,6 +42,7 @@ def emit_sim_error(
     *,
     details: dict[str, Any] | None = None,
     requests: Sequence[str] = (),
+    recovery: str = "",
 ) -> int:
     """Emit ``exc`` as ``klt sim``'s error envelope and return the exit code.
 
@@ -50,14 +51,18 @@ def emit_sim_error(
     the request files the invocation names: under ``--format text`` each such
     path, and each string read from a request, that the message holds is
     shown with its control characters as escapes, as the strings in
-    ``exc.carried`` are."""
+    ``exc.carried`` are. The recovery suffix can quote other paths supplied
+    by the caller, so it is also escaped in text."""
+    carried = _carried(exc, format, requests)
+    if recovery:
+        carried = (*carried, recovery)
     return emit_error(
         "sim",
-        str(exc),
+        f"{exc}{recovery}",
         format,
         code=exc.code,
         details=details,
-        carried=_carried(exc, format, requests),
+        carried=carried,
     )
 
 

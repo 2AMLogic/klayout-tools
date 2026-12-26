@@ -29,6 +29,7 @@ from . import (
 )
 from ._digest import sha256_file_required
 from .output_lock import hold_output_dir
+from .sim_batch_refusal import BatchLaunchUnknown
 from .sim_errors import SimError
 
 #: ``error.code`` of a submit whose effective concurrency cap is below its
@@ -378,29 +379,37 @@ def _launch(
             errors = dict(zip(indices, results, strict=True))
     # All workers settled. Report every unfinished job in stable shard order.
     failures = []
-    first_error = None
+    causes = []
     for entry in manifest._merged_entries():
         error = errors.get(entry["index"])
         state = entry["state"]
         if state in ("launched", "collected") and error is None:
             continue
+        if state == "launching" and error is None:
+            error = BatchLaunchUnknown(
+                entry["job_id"], "An earlier launch is unconfirmed"
+            )
+        if isinstance(error, BatchLaunchUnknown):
+            error.attach_target = manifest.path
         reason = "launch outcome unknown" if state == "launching" else state
         failures.append(
             f"shard {entry['index']} (job {entry['job_id']}): {reason}"
             + (f" ({error})" if error else "")
         )
-        if first_error is None:
-            first_error = error
+        if error is not None:
+            causes.append(error)
     if failures:
+        # An unknown launch may still start, so it outranks a settled failure:
+        # callers branch on the code and need that job's id.
+        cause = min(causes, key=lambda e: not isinstance(e, BatchLaunchUnknown))
         raise SimError(
             "--submit-only: "
             + "\n".join(failures)
             + f"\nShard map '{manifest.path}' retained. Re-run the same --submit-only "
             "to retry eligible shards, or use --attach with --collect-partial.",
-            code=(first_error.code or "batch_error")
-            if first_error
-            else "batch_launch_unknown",
-        ) from first_error
+            code=cause.code or "batch_error",
+            carried=(manifest.path,),
+        ) from cause
 
 
 def _launch_shard(

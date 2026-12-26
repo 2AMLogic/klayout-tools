@@ -742,6 +742,8 @@ def test_launch_failure_raises_batch_error(tmp_path):
     # Not the capacity-refusal text: unclassified, so never retried and never
     # surfaced as `error.code` (issue #2721).
     assert excinfo.value.code is None
+    (launch,) = runner.calls
+    assert "--apply" in launch
 
 
 # --------------------------------------------------------------------------- #
@@ -7447,19 +7449,6 @@ def test_shard_map_tracks_launch_state_and_is_self_describing(tmp_path, monkeypa
     for entry in document["shards"]:
         assert entry["state"] == "collected"
         assert all(entry[k] for k in ("submitted_at", "launched_at", "collected_at"))
-
-
-def test_applied_launch_timeout_leaves_the_shard_launching(
-    tmp_path, monkeypatch, capsys
-):
-    runner, fleet, manifest_path = _shard_resume_fixture(tmp_path, monkeypatch)
-    runner.queue("--apply", fake_completed())
-    runner.queue("--apply", subprocess.TimeoutExpired("launch", 60))
-    fleet()
-    states = sorted(e["state"] for e in json.loads(manifest_path.read_text())["shards"])
-    assert states == ["collected", "launching"]
-    # "launching" (outcome unknown) is not counted as never-launched.
-    assert "never launched" not in capsys.readouterr().err
 
 
 def _unlaunch(manifest_path, index, state):

@@ -1857,6 +1857,30 @@ Each shard has its own job ID, so three shards capped at two permit up to six
 paid launches. Resubmitting with a fresh job ID starts a new count. Track
 campaign-wide attempts, runtime and cost separately.
 
+If the client times out waiting for a paid launch, it reads the fleet
+inventory and then the job's `status.json`, once each. An instance listed for
+that job or a readable status confirms the launch. A blocking run then polls
+and collects the same job, and `--submit-only` returns its usual receipt.
+
+If neither read confirms the launch, the job may still start. The client
+does not repeat the launch, even with `--wait-for-capacity`. A single-job
+request exits 1 with `error.code` set to `batch_launch_unknown` and the
+original ID in `error.job_id`. Use the commands in the message to check
+the job with `--job-status`, collect it with `--attach`, or stop it with
+`--cancel`. A blocking unsharded corner run keeps a
+[`launching` receipt](#submit-receipt-and-client-termination-3065) for
+`--resume` to check. If there is no matching receipt or shard map, use the
+original job ID with `--attach` to collect its results. `--resume` without
+that record can submit a new job and pay twice.
+
+An unconfirmed shard stays `launching` in `batch-shards.json`. The attach
+command for a sharded `--submit-only` names that map, while the status and
+cancel commands and `error.job_id` name the affected job. A split deck-list
+`--submit-only` can also report `batch_launch_unknown` when it reopens a map
+left in that state. It reports that code whenever a shard launch is unknown,
+even if an earlier shard failed another way. `error.job_id` names the first
+unknown launch in shard order, and the message lists every unfinished job.
+
 ### On-demand capacity (`batch.capacity`, [#10198](https://github.com/2AMLogic/klayout-tools/issues/10198))
 
 Every `klt sim` batch job is Spot by default, and a Spot instance can be
@@ -2845,7 +2869,7 @@ What the receipt says after a launch that did not succeed:
 | Outcome of `launch` | Receipt | Next `--resume` |
 | --- | --- | --- |
 | Refused for capacity or for an unconfirmed reservation (also between the attempts of `batch.capacity_wait_s`), or the command could not be started | As it was before: the earlier receipt, or none | As if this run had not been made |
-| Failed any other way, timed out, or the client was interrupted | `state: "launching"` with `launch_ended_at` (UTC). The fleet may have started an instance before the failure | Settles whether the job runs, see below |
+| Failed any other way, timed out with no launch confirmation, or the client was interrupted | `state: "launching"` with `launch_ended_at` (UTC). The fleet may have started an instance before the failure | Settles whether the job runs, see below |
 | The client was killed | `state: "launching"`, no `launch_ended_at` | The same, allowing for a `launch` command that outlived the client |
 
 **`--resume` re-attaches through the receipt, and resubmits a spent job.** On

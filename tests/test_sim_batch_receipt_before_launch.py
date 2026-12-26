@@ -277,15 +277,26 @@ def test_resume_launches_a_recorded_job_the_fleet_never_took(
     _assert_collected(report, recorded["job_id"])
 
 
-def test_resume_reattaches_to_a_job_whose_launch_command_timed_out(run, fleet):
+@pytest.mark.parametrize("confirmed", [True, False], ids=["confirmed", "unknown"])
+def test_receipt_survives_a_paid_launch_timeout(run, fleet, receipt_path, confirmed):
     fleet.launch_outcomes = [("paid", subprocess.TimeoutExpired("launch", 900.0))]
-    with pytest.raises(sim.SimError, match="timed out"):
-        run()
+    if confirmed:
+        report = run()
+        receipt = _read(receipt_path)
+        assert receipt["state"] == "done" and receipt["allocation_confirmed"] is True
+    else:
+        fleet.status_reads.append(subprocess.TimeoutExpired("status", 30.0))
+        with pytest.raises(sim.SimError) as failure:
+            run()
+        assert failure.value.code == "batch_launch_unknown"
+        receipt = _read(receipt_path)
+        assert receipt["state"] == "launching" and receipt["launch_ended_at"]
+        report = run(resume=True)
 
-    report = run(resume=True)
-
-    assert len(fleet.paid) == 1
-    _assert_collected(report, fleet.paid[0])
+    (job_id,) = fleet.paid
+    assert receipt["job_id"] == job_id
+    assert len(fleet.argvs_matching("--apply")) == 1
+    _assert_collected(report, job_id)
 
 
 # -- A client that died without recording how its launch ended -------------- #
@@ -423,14 +434,20 @@ def test_a_relaunch_that_waits_out_a_refusal_says_so(tmp_path, fleet, capsys):
 
 
 def test_a_relaunch_with_an_unknown_outcome_is_not_submitted_as_a_second_job(
-    run, fleet, killed_during_launch
+    run, fleet, killed_during_launch, receipt_path
 ):
     job_id = killed_during_launch(age_s=9000.0)
     fleet.launch_outcomes = [("paid", subprocess.TimeoutExpired("launch", 900.0))]
+    fleet.on_launch = lambda _: fleet.status_reads.append(
+        subprocess.TimeoutExpired("status", 30.0)
+    )
 
-    with pytest.raises(sim.SimError, match="timed out"):
+    with pytest.raises(sim.SimError) as failure:
         run(resume=True)
 
+    assert failure.value.code == "batch_launch_unknown"
+    receipt = _read(receipt_path)
+    assert (receipt["job_id"], receipt["state"]) == (job_id, "launching")
     assert fleet.submitted == {job_id}
     _assert_collected(run(resume=True), job_id)
     assert fleet.paid == [job_id]
