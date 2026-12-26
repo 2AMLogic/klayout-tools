@@ -175,6 +175,24 @@ def test_check_carries_the_same_warning(tmp_path, monkeypatch):
     assert output.read_bytes() == committed
 
 
+def test_cli_subckt_check_reports_an_include_from_an_omitted_sibling(
+    tmp_path, monkeypatch, capsys
+):
+    schematic, binary = _inputs(
+        tmp_path, monkeypatch, _SPLIT_DECK, _printing(_ONE_LINE)
+    )
+    output = tmp_path / "library.spice"
+    output.write_text(".subckt top a\nx1 NA NB amp2\n.ends\n", encoding="utf-8")
+
+    args = ["netlist", schematic, "-o", str(output), "--xschem-binary", binary]
+    assert main([*args, "--block", "--check", "--subckt", "top"]) == 0
+
+    captured = capsys.readouterr()
+    assert "status: match" in captured.out
+    assert "selection: .subckt top only" in captured.out
+    assert f"klt netlist: warning: xschem could not open {INCLUDE!r}" in captured.err
+
+
 def test_output_dir_carries_the_warning(tmp_path, monkeypatch):
     schematic, binary = _inputs(
         tmp_path, monkeypatch, _SPLIT_DECK, _printing(_ONE_LINE)

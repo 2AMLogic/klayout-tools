@@ -152,6 +152,28 @@ _loom_daemon_repo_candidates() {
     fi
 }
 
+# _loom_machine_install_path <binary-name> -- echo where the machine-level
+# install keeps <binary-name>: under $LOOM_DAEMON_BIN_DIR, else under
+# $HOME/.local/bin. Echoes nothing when neither names a directory, and every
+# caller then skips this tier and goes on to the next one.
+#
+# The ONE place the default is spelled. Each resolver below used to expand
+# `${LOOM_DAEMON_BIN_DIR:-$HOME/.local/bin}` itself, which is an unbound-variable
+# error under `set -u` when $HOME is unset (a stripped service or CI
+# environment): the caller's shell ended in the middle of resolution, before
+# the tiers below this one and before the caller's own "nothing resolved"
+# answer (#17626: `worktree.sh --check` exited 1, its "primary checkout"
+# answer, from a linked worktree). An EMPTY $HOME is treated like an unset one
+# rather than probed as `/.local/bin`.
+#
+# Always returns 0, so `x="$(_loom_machine_install_path ...)"` is safe under
+# `set -e`; test the result with `-x`, which is false for an empty path.
+_loom_machine_install_path() {
+    local dir="${LOOM_DAEMON_BIN_DIR:-${HOME:+$HOME/.local/bin}}"
+    [[ -z "$dir" ]] || printf '%s\n' "$dir/$1"
+    return 0
+}
+
 loom_locate_daemon_bin() {
     local root="$1"
     local resolved="" via=""
@@ -178,7 +200,8 @@ loom_locate_daemon_bin() {
     fi
 
     if [[ -z "$resolved" ]]; then
-        local machine_bin="${LOOM_DAEMON_BIN_DIR:-$HOME/.local/bin}/loom-daemon"
+        local machine_bin
+        machine_bin="$(_loom_machine_install_path loom-daemon)"
         if [[ -x "$machine_bin" ]]; then
             resolved="$machine_bin"
             via="machine-level install (\${LOOM_DAEMON_BIN_DIR:-\$HOME/.local/bin})"
@@ -218,7 +241,7 @@ loom_daemon_bin_search_paths() {
         done < <(_loom_daemon_repo_candidates "$root")
     fi
     echo "loom-daemon on \$PATH"
-    echo "${LOOM_DAEMON_BIN_DIR:-$HOME/.local/bin}/loom-daemon"
+    _loom_machine_install_path loom-daemon
     while IFS= read -r repo_candidate; do
         [[ -n "$repo_candidate" ]] && echo "$repo_candidate"
     done < <(_loom_daemon_repo_candidates "$root")
@@ -244,6 +267,35 @@ loom_daemon_bin_search_paths() {
 loom_daemon_self_bin_override() {
     [[ -n "${LOOM_DAEMON_SELF_BIN:-}" && -x "${LOOM_DAEMON_SELF_BIN}" ]] || return 1
     printf '%s\n' "$LOOM_DAEMON_SELF_BIN"
+}
+
+# loom_locate_installed_daemon_bin -- the INSTALLED daemon only: tiers 1, 3 and
+# 4 of loom_locate_daemon_bin ($LOOM_DAEMON_BIN, PATH, the machine-level
+# install), and never a repo-local build (#17622).
+#
+# For a caller whose use of the daemon is optional and has to stay cheap: the
+# usage record in lib/script-helper.sh. The repo-local tiers can run
+# `cargo metadata` (#6208), and through a rustup proxy in a checkout that pins
+# a toolchain that can turn into a toolchain download -- a network wait and a
+# side effect, for something the caller would sooner skip. It also takes no
+# repo root, so it serves a script that is not run inside one.
+#
+# Echoes the path and returns 0; echoes nothing and returns 1 otherwise. Prints
+# no resolution trace, and is safe under `set -u` with $HOME unset.
+loom_locate_installed_daemon_bin() {
+    local candidate
+    if [[ -n "${LOOM_DAEMON_BIN:-}" && -x "${LOOM_DAEMON_BIN}" ]]; then
+        printf '%s\n' "$LOOM_DAEMON_BIN"
+        return 0
+    fi
+    candidate="$(command -v loom-daemon 2>/dev/null || true)"
+    if [[ -n "$candidate" && -x "$candidate" ]]; then
+        printf '%s\n' "$candidate"
+        return 0
+    fi
+    candidate="$(_loom_machine_install_path loom-daemon)"
+    [[ -x "$candidate" ]] || return 1
+    printf '%s\n' "$candidate"
 }
 
 # loom_resolve_self_daemon_bin -- the loom-daemon that IMPLEMENTS a caller's
@@ -297,7 +349,7 @@ loom_resolve_self_daemon_bin() {
     # `unrecognized subcommand` on anything recent (e.g. `forge comment`).
     installed="$(command -v loom-daemon 2>/dev/null || true)"
     if [[ -z "$installed" || ! -x "$installed" ]]; then
-        installed="${LOOM_DAEMON_BIN_DIR:-$HOME/.local/bin}/loom-daemon"
+        installed="$(_loom_machine_install_path loom-daemon)"
     fi
     installed_v="$(_loom_daemon_reported_version "$installed")"
     for base in "${CARGO_TARGET_DIR:-}" "${self_root:+$self_root/target}" \
@@ -326,7 +378,7 @@ loom_resolve_self_daemon_bin() {
         printf '%s\n' "$candidate"
         return 0
     fi
-    candidate="${LOOM_DAEMON_BIN_DIR:-$HOME/.local/bin}/loom-daemon"
+    candidate="$(_loom_machine_install_path loom-daemon)"
     [[ -x "$candidate" ]] && printf '%s\n' "$candidate"
     return 0
 }
@@ -642,7 +694,7 @@ loom_locate_tools_bin() {
     if [[ -n "$candidate" && -x "$candidate" ]]; then
         printf '%s\n' "$candidate"; return 0
     fi
-    machine_bin="${LOOM_DAEMON_BIN_DIR:-$HOME/.local/bin}/loom-tools"
+    machine_bin="$(_loom_machine_install_path loom-tools)"
     if [[ -x "$machine_bin" ]]; then
         printf '%s\n' "$machine_bin"; return 0
     fi
