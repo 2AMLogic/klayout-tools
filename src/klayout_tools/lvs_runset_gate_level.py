@@ -25,10 +25,10 @@ from typing import Any, NamedTuple
 from .lvs_base import LvsError
 from .lvs_gate_level_convert import _convert_gate_level_reference
 from .lvs_netgen_sources import portable_pin_order_files, portable_pin_order_sources
+from .lvs_runset_dropped_cards import ReferenceFilter
 from .lvs_runset_net_ties import NetTies
 from .lvs_runset_passthrough import Passthrough
 from .lvs_runset_top import prepare_reference_top, rename_top_subckt
-from .lvs_source_cards import SourceCardFilter
 from .verilog_module_names import reference_module_names_from_text
 
 GATE_LEVEL_FORM = "gate-level-verilog"
@@ -135,14 +135,14 @@ def reference_fields(ref_spec: dict[str, Any], request: dict[str, Any]) -> list[
 
 
 #: What :func:`.lvs_runset_reference.prepare_reference` returns: the staged
-#: path, scan and source tops, DEVICE_LIST passthrough, removed source cards,
+#: path, scan and source tops, DEVICE_LIST passthrough, removed-card disclosures,
 #: applied net ties and the gate-level evidence (``None`` for a SPICE form).
 PreparedReference = tuple[
     str,
     str | None,
     str | None,
     Passthrough,
-    SourceCardFilter,
+    ReferenceFilter,
     NetTies,
     GateLevelReference | None,
 ]
@@ -154,7 +154,6 @@ def stage(
     request: dict[str, Any],
     work_dir: str,
     request_dir: str,
-    source_cards: SourceCardFilter,
 ) -> PreparedReference:
     """Convert the gate-level Verilog ``text`` and stage it as the runset's
     schematic, as :func:`.lvs_runset_reference.prepare_reference` does for
@@ -199,7 +198,7 @@ def stage(
         scan_top,
         source_top,
         Passthrough([], 0),
-        source_cards,
+        ReferenceFilter(None, []),
         NetTies(prepared, [], []),
         GateLevelReference(
             pin_order_files,

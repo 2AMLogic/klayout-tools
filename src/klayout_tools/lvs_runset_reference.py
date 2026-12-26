@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 from . import lvs_runset_gate_level as gate_level
 from ._c_stdout import read_netlist
 from .lvs_base import LvsError
+from .lvs_runset_dropped_cards import reference_filter
 from .lvs_runset_ideal_passives import bind_ideal_passives
 from .lvs_runset_label_scope import refuse_unsupported_scope
 from .lvs_runset_net_ties import refuse_unsupported_fields, request_net_ties
@@ -213,8 +214,8 @@ def prepare_reference(
     deck_file: str,
     request_dir: str = ".",
 ) -> gate_level.PreparedReference:
-    """Prepared path, scan top, source top, DEVICE_LIST passthrough, removed
-    cards, applied net ties and gate-level evidence (``None`` for SPICE);
+    """Prepared path, scan and source tops, DEVICE_LIST passthrough, card
+    filter, applied net ties and gate-level evidence (``None`` for SPICE);
     ``request_dir`` resolves a gate-level ``pin_order_files`` (#11284)."""
     from .lvs_runset import RUNSET_ENGINE, _deck_device_list
     from .netlist_normalize import NormalizeError, convert_reference_netlist
@@ -230,14 +231,13 @@ def prepare_reference(
         raise LvsError(
             f"could not read reference netlist '{reference}': {exc}"
         ) from exc
-    cards = filter_source_cards(raw_text, ref_spec, reference, RUNSET_ENGINE)
     if gate_level.is_gate_level(ref_spec):
-        return gate_level.stage(
-            raw_text, reference, request, work_dir, request_dir, cards
-        )
-    # Bind first so net ties see the substrate node added by a resistor binding.
-    bound_text = bind_ideal_passives(cards.text, ref_spec, reference, deck_file)
-    net_ties = request_net_ties(bound_text, request, reference)
+        return gate_level.stage(raw_text, reference, request, work_dir, request_dir)
+    source_cards = filter_source_cards(raw_text, ref_spec, reference, RUNSET_ENGINE)
+    # Bind or drop first so net ties see a binding's substrate node.
+    ideal = bind_ideal_passives(source_cards.text, request, reference, deck_file)
+    filtered = reference_filter(source_cards, ideal.dropped)
+    net_ties = request_net_ties(ideal.text, request, reference)
     text, effective_top, source_top, _ = prepare_reference_top(
         net_ties.text, layout_top=layout_top, ref_top=ref_top
     )
@@ -245,7 +245,7 @@ def prepare_reference(
     scan_top = source_top and (layout_top or effective_top)
     passthrough = Passthrough([], 0)
     if not subckt_call and not rename and text == raw_text:
-        return reference, scan_top, source_top, passthrough, cards, net_ties, None
+        return reference, scan_top, source_top, passthrough, filtered, net_ties, None
     # The converted copy lives in work_dir: keep relative .include paths valid.
     text = resolve_relative_includes(text, os.path.dirname(os.path.abspath(reference)))
     converted = text
@@ -277,7 +277,7 @@ def prepare_reference(
     out = os.path.join(work_dir, "reference_converted.sp")
     with open(out, "w", encoding="utf-8") as handle:
         handle.write(converted)
-    return out, scan_top, source_top, passthrough, cards, net_ties, None
+    return out, scan_top, source_top, passthrough, filtered, net_ties, None
 
 
 def convert_reference(
