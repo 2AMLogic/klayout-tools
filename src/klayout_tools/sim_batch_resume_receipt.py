@@ -173,6 +173,7 @@ def recorded_job(
         require_units_digest=require_units_digest,
         netlist_closure=netlist.closure_key(),
         sharded_resume=sharded_resume,
+        for_dispatch=True,
     )
 
 

@@ -431,6 +431,7 @@ def resumable_job(
     require_units_digest: bool = False,
     sharded_resume: bool = False,
     netlist_closure: Sequence[dict[str, Any]] | None = None,
+    for_dispatch: bool = False,
 ) -> ResumableJob | None:
     """Select a prior job by its request, ordered units and deck identity.
 
@@ -444,7 +445,7 @@ def resumable_job(
     if not resume or capacity_retry_report() is not None:
         return None
     receipt = _read_receipt_file(
-        os.path.join(artifacts_dir, BATCH_RECEIPT_FILENAME), for_resume=True
+        os.path.join(artifacts_dir, BATCH_RECEIPT_FILENAME), for_resume=for_dispatch
     )
     if receipt is None:
         return None
