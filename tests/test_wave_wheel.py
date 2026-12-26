@@ -7,8 +7,9 @@ the packaging facts that keep the wheel, the crate and the
 `bindings = "bin"`: its wheel has no module to import and simply installs
 the `klt-wave` executable into the environment's scripts directory.
 
-- **Lookup order**: `wave.py::_binary_path()` prefers a checkout cargo
-  build, then falls back to the installed wheel's executable (resolved
+- **Lookup order**: `wave.py::_binary_path()` loaded from a checkout's
+  `src/` prefers its cargo build; otherwise, or without one, it uses the
+  installed wheel's executable (resolved
   through the distribution's own record, never `PATH` alone, since a
   `uvx`/`uv tool` environment does not link a dependency's scripts onto
   `PATH`), and with neither raises a `WaveError` naming both remedies.
@@ -70,16 +71,24 @@ def test_binary_path_falls_back_to_the_wheel_binary(monkeypatch):
     assert calls == [("klt-wave-native", "klt-wave")]
 
 
-@pytest.mark.parametrize("has_manifest", [False, True], ids=["installed", "checkout"])
+@pytest.mark.parametrize(
+    ("package_parent", "has_manifest", "uses_cargo"),
+    [("site-packages", False, False), ("src", True, True), ("vendor", True, False)],
+    ids=["installed", "checkout", "vendored-inside-a-checkout"],
+)
 def test_binary_path_with_redirected_target_and_wheel(
-    monkeypatch, tmp_path, has_manifest
+    monkeypatch, tmp_path, package_parent, has_manifest, uses_cargo
 ):
-    """Only a wrapper running from a checkout may use CARGO_TARGET_DIR."""
+    """Only a wrapper loaded from a checkout's `src/` may use
+    CARGO_TARGET_DIR: a `pip install --target ./vendor` copy sees the same
+    crate manifest but belongs to the installed wheel."""
     crate = tmp_path / "native" / "wave"
     crate.mkdir(parents=True)
     if has_manifest:
         (crate / "Cargo.toml").touch()
     monkeypatch.setattr(wave, "_WAVE_CRATE_DIR", str(crate))
+    package = tmp_path / package_parent / "klayout_tools"
+    monkeypatch.setattr(wave, "_PACKAGE_DIR", str(package))
 
     target = tmp_path / "shared-target"
     cargo_binary = target / "debug" / "klt-wave"
@@ -100,7 +109,7 @@ def test_binary_path_with_redirected_target_and_wheel(
     wheel_binary.parent.mkdir()
     wheel_binary.touch()
 
-    assert wave._binary_path() == str(cargo_binary if has_manifest else wheel_binary)
+    assert wave._binary_path() == str(cargo_binary if uses_cargo else wheel_binary)
 
 
 # ---------------------------------------------------------------------------
@@ -184,13 +193,16 @@ def test_third_party_licenses_match_the_linked_dependencies():
 
 
 def test_installed_wheel_notices_cover_the_linked_dependencies():
-    """Run by `publish-native.yml` against the built wheel before publication."""
+    """Run by `publish-native.yml` against the built wheel before publication.
+    Needs no `cargo`: the test above ties the committed bundle to the
+    dependency graph, and this one ties the wheel to that bundle."""
     try:
         dist = importlib.metadata.distribution("klt-wave-native")
     except importlib.metadata.PackageNotFoundError:
         pytest.skip("klt-wave-native wheel is not installed")
     packaged = dist.read_text("licenses/LICENSE-THIRD-PARTY")
-    assert packaged == _third_party_licenses()
+    committed = (WAVE_DIR / "LICENSE-THIRD-PARTY").read_text(encoding="utf-8")
+    assert packaged == committed
 
 
 def test_wave_wheel_notice_restates_the_root_notice_attribution():

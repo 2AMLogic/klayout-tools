@@ -5,7 +5,10 @@ Each caller supplies its extension name, error type and installation hints.
 
 from __future__ import annotations
 
+import base64
+import csv
 import functools
+import hashlib
 import importlib
 import importlib.metadata
 import json
@@ -14,7 +17,6 @@ import shutil
 import site
 import subprocess
 import sysconfig
-from collections.abc import Iterator
 from typing import Any
 
 
@@ -170,6 +172,39 @@ def _script_dirs() -> list[str]:
     return [d for d in dirs if d]
 
 
+def _recorded_scripts(
+    dist: importlib.metadata.Distribution, exe: str
+) -> list[tuple[str, str]]:
+    """``(path, digest)`` of each installed-RECORD row naming ``exe``.
+
+    Read raw: on Python 3.12+ ``dist.files`` drops a row whose literal path
+    does not exist -- a ``pip install --target`` script -- and its digest is
+    still needed then.
+    """
+    record = dist.read_text("RECORD") or ""
+    return [
+        (row[0], row[1] if len(row) > 1 else "")
+        for row in csv.reader(record.splitlines())
+        if row and os.path.basename(row[0]) == exe
+    ]
+
+
+def _matches_digest(path: str, digest: str) -> bool:
+    """Whether the file at ``path`` has a RECORD ``digest``
+    (``<algorithm>=<unpadded urlsafe base64>``)."""
+    algorithm, _, expected = digest.partition("=")
+    if not expected:
+        return False
+    try:
+        hasher = hashlib.new(algorithm)
+        with open(path, "rb") as handle:
+            for chunk in iter(lambda: handle.read(1 << 20), b""):
+                hasher.update(chunk)
+    except (OSError, ValueError):
+        return False
+    return base64.urlsafe_b64encode(hasher.digest()).rstrip(b"=").decode() == expected
+
+
 def find_installed_binary(dist_name: str, name: str) -> str | None:
     """The ``name`` executable the ``dist_name`` wheel installed, or ``None``
     when that distribution is not installed.
@@ -179,37 +214,40 @@ def find_installed_binary(dist_name: str, name: str) -> str | None:
     else: no importable module, just a file the installer puts in the
     environment's scripts directory -- which is where this looks, never on
     ``PATH`` alone (under ``uvx``/``uv tool install`` a dependency's scripts
-    are installed but not linked onto ``PATH``). A ``--target`` tree's own
-    ``bin/`` comes first, then the location the installed RECORD gives
-    (installers rewrite it there: ``uv`` records ``../../../bin/<name>``,
-    ``pip`` a relative or absolute path), then the
-    interpreter's own scripts directory, then the user scheme's for a ``pip
-    install --user`` -- which ``importlib.metadata`` only sees when the user
-    site itself is enabled, so the two agree.
+    are installed but not linked onto ``PATH``).
+
+    The candidates, in order, are the location the installed RECORD gives
+    (``uv`` records ``../../../bin/<name>``, ``pip`` a relative or absolute
+    path), the ``bin/`` beside the distribution, the interpreter's own
+    scripts directory, then the user scheme's for a ``pip install --user``
+    -- which ``importlib.metadata`` only sees when the user site itself is
+    enabled, so the two agree.
+
+    No fixed order is right when several exist: ``pip install --target``
+    puts the script in the target's ``bin/`` but records ``../../bin/<name>``,
+    which may be another installation's, and a later ordinary reinstall
+    leaves that target ``bin/`` behind, stale. So the first candidate with
+    the RECORD digest wins, falling back to the order above if none has it.
     """
     try:
         dist = importlib.metadata.distribution(dist_name)
     except importlib.metadata.PackageNotFoundError:
         return None
     exe = f"{name}.exe" if os.name == "nt" else name
+    recorded = _recorded_scripts(dist, exe)
 
-    def _candidates() -> Iterator[str]:
-        # `pip install --target` keeps `bin/` inside the target but records
-        # `../../bin/<name>`, an entry `dist.files` drops on Python 3.12+ as
-        # missing. So look in the distribution's own tree first; an ordinary
-        # site-packages has no `bin/`.
-        yield os.path.normpath(str(dist.locate_file(f"bin/{exe}")))
-        for path in dist.files or ():
-            if os.path.basename(str(path)) == exe:
-                yield os.path.normpath(str(dist.locate_file(path)))
-        # Only reached when the recorded location is no help.
-        for scripts_dir in _script_dirs():
-            yield os.path.join(scripts_dir, exe)
+    paths = [str(dist.locate_file(path)) for path, _ in recorded]
+    paths.append(str(dist.locate_file(f"bin/{exe}")))
+    paths += [os.path.join(scripts_dir, exe) for scripts_dir in _script_dirs()]
+    unique = dict.fromkeys(os.path.normpath(path) for path in paths)
+    found = [path for path in unique if os.path.isfile(path)]
 
-    for candidate in _candidates():
-        if os.path.isfile(candidate):
-            return candidate
-    return None
+    # Hashing a multi-megabyte executable is only worth it to break a tie.
+    if len(found) > 1:
+        for candidate in found:
+            if any(_matches_digest(candidate, digest) for _, digest in recorded):
+                return candidate
+    return found[0] if found else None
 
 
 def build_cargo_binary(crate_dir: str, name: str, *, release: bool = False) -> str:

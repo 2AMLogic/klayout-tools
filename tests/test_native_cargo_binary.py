@@ -12,11 +12,14 @@ directory. ``find_installed_binary`` takes the installed RECORD's location
 for it (installers rewrite that entry: ``uv`` a relative
 ``../../../bin/<name>``, ``pip`` a relative or absolute path) and otherwise
 scans the scripts directories, so a ``uvx`` environment whose dependency
-scripts are not on ``PATH`` still resolves.
+scripts are not on ``PATH`` still resolves. When more than one copy exists,
+the one with the RECORD digest is the installed one.
 """
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import importlib.metadata
 import os
 from pathlib import Path
@@ -116,7 +119,13 @@ class _FakeDist:
 
     def __init__(self, site_packages, files):
         self._site = site_packages
-        self.files = files
+        self._files = files
+
+    def read_text(self, filename):
+        assert filename == "RECORD"
+        if self._files is None:
+            return None
+        return "".join(f"{path},,\n" for path in self._files)
 
     def locate_file(self, path):
         return self._site / str(path)
@@ -155,23 +164,78 @@ def test_installed_binary_follows_the_recorded_location(tmp_path, monkeypatch):
     assert _native.find_installed_binary("klt-wave-native", "klt-wave") == executable
 
 
-def test_installed_binary_prefers_a_pip_target_trees_own_script(tmp_path, monkeypatch):
-    """`pip install --target T` puts the script in `T/bin/` but records it as
-    `../../bin/<name>`, relative to `T`. Both the path that names literally
-    and the interpreter's scripts directory belong to other installations.
-    A real dist-info, so `importlib.metadata` treats RECORD as it would."""
-    target = tmp_path / "outer" / "inner" / "target"
-    dist_info = target / _DIST_INFO
+def _digest(path: str) -> str:
+    """A RECORD digest field, as `pip` and `uv` write it."""
+    digest = hashlib.sha256(Path(path).read_bytes()).digest()
+    return "sha256=" + base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
+
+
+def _install_three_copies(monkeypatch, tmp_path, *, recorded: str):
+    """A real dist-info under ``<tmp>/lib/python3.12/site-packages``, so
+    `importlib.metadata` treats it as it would, beside three different
+    executables: in the interpreter's scripts directory (``<tmp>/bin``), in
+    the site-packages' own ``bin/``, and where `pip install --target`'s
+    ``../../bin/<name>`` entry literally points (``<tmp>/lib/bin``)."""
+    site_packages = tmp_path / "lib" / "python3.12" / "site-packages"
+    dist_info = site_packages / _DIST_INFO
     dist_info.mkdir(parents=True)
     (dist_info / "METADATA").write_text("Name: klt-wave-native\nVersion: 0.1.0\n")
-    (dist_info / "RECORD").write_text("../../bin/klt-wave,,\n")
-    monkeypatch.syspath_prepend(str(target))
-    scripts = tmp_path / "venv" / "bin"
+    monkeypatch.syspath_prepend(str(site_packages))
+    scripts = tmp_path / "bin"
     monkeypatch.setattr(_native.sysconfig, "get_path", lambda *_a, **_k: str(scripts))
-    _touch_binary(scripts, "", "klt-wave")
-    _touch_binary(tmp_path / "outer" / "bin", "", "klt-wave")
-    executable = _touch_binary(target / "bin", "", "klt-wave")
-    assert _native.find_installed_binary("klt-wave-native", "klt-wave") == executable
+    copies = {
+        "scripts": scripts,
+        "own": site_packages / "bin",
+        "literal": tmp_path / "lib" / "bin",
+    }
+    for label, directory in copies.items():
+        copies[label] = _touch_binary(directory, "", "klt-wave")
+        Path(copies[label]).write_text(label)
+
+    def write_record(digest_of: str | None, digest: str = "") -> None:
+        if digest_of is not None:
+            digest = _digest(copies[digest_of])
+        (dist_info / "RECORD").write_text(f"{recorded},{digest},9\n")
+
+    return copies, write_record
+
+
+@pytest.mark.parametrize(
+    ("recorded", "installed"),
+    [
+        # `pip install --target`: the script is in the target's own `bin/`.
+        ("../../bin/klt-wave", "own"),
+        # An ordinary reinstall over it, which leaves that `bin/` behind.
+        (_RECORDED_BY_UV, "scripts"),
+    ],
+    ids=["pip-target", "reinstall-over-pip-target"],
+)
+def test_installed_binary_is_the_copy_with_the_recorded_digest(
+    tmp_path, monkeypatch, recorded, installed
+):
+    copies, write_record = _install_three_copies(
+        monkeypatch, tmp_path, recorded=recorded
+    )
+    write_record(installed)
+    found = _native.find_installed_binary("klt-wave-native", "klt-wave")
+    assert found == copies[installed]
+
+
+@pytest.mark.parametrize(
+    "digest",
+    ["", "sha256=not-this-file", "nosuchalgorithm=abc"],
+    ids=["no-digest", "no-match", "unknown-algorithm"],
+)
+def test_installed_binary_takes_the_recorded_location_without_a_digest_match(
+    tmp_path, monkeypatch, digest
+):
+    """E.g. an executable patched after installation."""
+    copies, write_record = _install_three_copies(
+        monkeypatch, tmp_path, recorded=_RECORDED_BY_UV
+    )
+    write_record(None, digest)
+    found = _native.find_installed_binary("klt-wave-native", "klt-wave")
+    assert found == copies["scripts"]
 
 
 def test_installed_binary_accepts_an_absolute_recorded_location(tmp_path, monkeypatch):

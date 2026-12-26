@@ -22,7 +22,8 @@ wheel install has the same surface a checkout has. The binary comes from
 one of two places, in this order:
 
 1. a checkout cargo build (``native/wave/target/{release,debug}/klt-wave``,
-   wherever cargo's target directory is);
+   wherever cargo's target directory is), only when this module was loaded
+   from that checkout's ``src/klayout_tools`` tree;
 2. the installed ``klt-wave-native`` wheel: the crate's own
    ``pyproject.toml`` sets maturin ``bindings = "bin"``, so that wheel
    carries no importable module and simply installs the same ``klt-wave``
@@ -64,15 +65,16 @@ from typing import Any
 from ._native import find_cargo_binary, find_installed_binary
 from ._provenance import klt_version
 
+#: The directory this module was loaded from.
+_PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__))
+
 #: `native/wave/`'s crate directory, relative to this file -- two levels up
 #: from `src/klayout_tools/wave.py` is `src/`, three levels up is the repo
-#: root -- mirrors `techmap.py::_TECHMAP_CRATE_DIR`'s own computation. It
-#: does not exist in a wheel install, which is exactly the case the
-#: installed-wheel lookup below (:data:`_NATIVE_DIST`) covers.
+#: root -- mirrors `techmap.py::_TECHMAP_CRATE_DIR`'s own computation. Only
+#: meaningful when :func:`_loaded_from_checkout`; an installed package uses
+#: the wheel lookup below (:data:`_NATIVE_DIST`).
 _WAVE_CRATE_DIR = os.path.normpath(
-    os.path.join(
-        os.path.dirname(os.path.abspath(__file__)), "..", "..", "native", "wave"
-    )
+    os.path.join(_PACKAGE_DIR, "..", "..", "native", "wave")
 )
 
 #: The PyPI distribution that ships a prebuilt `klt-wave` executable
@@ -112,10 +114,22 @@ class WaveError(Exception):
     """
 
 
+def _loaded_from_checkout() -> bool:
+    """Whether this module is the ``src/klayout_tools`` copy of the checkout
+    that holds the crate. A manifest nearby is not enough: a package
+    installed into a directory inside a checkout (``pip install --target
+    ./vendor``) sees that same crate."""
+    source_dir = os.path.join(_WAVE_CRATE_DIR, "..", "..", "src", "klayout_tools")
+    return os.path.normpath(source_dir) == _PACKAGE_DIR and os.path.isfile(
+        os.path.join(_WAVE_CRATE_DIR, "Cargo.toml")
+    )
+
+
 def _binary_path() -> str:
-    """Prefer a Cargo build when this Python package belongs to a source
-    checkout. An installed package resolves the binary from its native
-    wheel even if the caller set ``CARGO_TARGET_DIR`` for another project.
+    """Prefer a Cargo build when this module was loaded from a source
+    checkout's ``src/`` tree. An installed package resolves the binary from
+    its native wheel even if the caller set ``CARGO_TARGET_DIR`` for another
+    project.
 
     Raises :class:`WaveError` with a clear, actionable message naming both
     remedies if neither exists -- this module never silently shells out to
@@ -123,7 +137,7 @@ def _binary_path() -> str:
     spike a caller of `run_wave_build`/`run_wave_query` would not expect);
     building is a deliberate, explicit step.
     """
-    if os.path.isfile(os.path.join(_WAVE_CRATE_DIR, "Cargo.toml")):
+    if _loaded_from_checkout():
         found = find_cargo_binary(_WAVE_CRATE_DIR, _BIN_NAME)
         if found is not None:
             return found

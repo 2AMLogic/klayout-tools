@@ -45,11 +45,13 @@ engine. Like `klt lvs`/`klt sim`/`klt techmap`, both subcommands take a
 test` binary crate — no `pyo3` extension module, the same
 "deliberately a plain binary crate" shape [`klt techmap`](techmap.md) uses
 — and it ships prebuilt (issue #11114). There are two ways to get the
-binary. The lookup order depends on where the Python package is installed.
+binary. The lookup order depends on where the Python package is loaded from.
 
-1. **A checkout Cargo build.** When the Python package runs from a source
-   checkout containing `native/wave/Cargo.toml`, it looks for a Cargo build
-   first, including in a redirected `CARGO_TARGET_DIR`.
+1. **A checkout Cargo build.** When the Python package is loaded from a
+   source checkout's `src/klayout_tools/`, it looks for a Cargo build first,
+   including in a redirected `CARGO_TARGET_DIR`. A copy installed elsewhere
+   -- including into a directory inside a checkout, as with `pip install
+   --target ./vendor` -- does not.
 
    ```sh
    cd native/wave && cargo build --release
