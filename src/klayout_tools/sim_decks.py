@@ -1509,8 +1509,10 @@ def _deck_dry_run_report(
     backend: str,
 ) -> dict[str, Any]:
     """Report planned deck units after the off-host staging and batch preflight,
-    its ceiling assessment (#10488) and its ``warn`` diagnostic, if any (#9040)."""
-    from . import sim_decks_batch
+    its ceiling assessment (#10488) and its ``warn`` diagnostic, if any (#9040);
+    each ``staged_files[]`` entry also names its client source and sha256
+    (#11335)."""
+    from . import sim_decks_batch, sim_provenance
     from .sim import SCHEMA_VERSION
 
     staged: list[sim_staging.StagedFile] = []
@@ -1541,9 +1543,7 @@ def _deck_dry_run_report(
             }
             for unit in units
         ],
-        "staged_files": [
-            {"name": item.staged_name, "kind": item.label} for item in staged
-        ],
+        "staged_files": [sim_provenance.deck_staged_entry(item) for item in staged],
         "warnings": [],
     }
     return report | batch_fields

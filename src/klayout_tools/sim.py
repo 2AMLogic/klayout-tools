@@ -3789,6 +3789,7 @@ def _build_dry_run_report(
                 unit[key] = point.mc_seed[key]
         units.append(unit)
     warnings = unknown_key_warnings(request, _KNOWN_REQUEST_KEYS)
+    warnings += staged_model_environment.get("closure_warnings", [])
     report: dict[str, Any] = {
         "dry_run": True,
         "status": "valid",
@@ -3801,6 +3802,7 @@ def _build_dry_run_report(
         "units": units,
         "monte_carlo": monte_carlo_info,
         "staged_files": staged_model_environment.get("staged_model_inputs", []),
+        "staged_includes": staged_model_environment.get("staged_includes", []),
         "warnings": warnings,
     }
     if batch_fields:
@@ -3844,7 +3846,8 @@ def _preflight_staged_model_inputs(
 
     A dry run stages the netlist closure even with the option off, so it
     reports the same netlist refusals the real submit would, before any run
-    directory exists.
+    directory exists, and previews the includes it would ship (issue #11335;
+    :func:`klayout_tools.sim_provenance.staged_environment` owns the keys).
     """
     if backend not in OFFHOST_BACKENDS or not (enabled or dry_run):
         return {}
@@ -3856,12 +3859,9 @@ def _preflight_staged_model_inputs(
         reserved_names=(remote_transport.REMOTE_REQUEST_FILENAME,),
         backend=backend,
     )
-    if not enabled:
-        return {}
-    return {
-        "staged_model_inputs": [asset.to_json() for asset in staged_job.model_assets],
-        **sim_provenance.pdk_revision_environment(request),
-    }
+    return sim_provenance.staged_environment(
+        staged_job, request, enabled=enabled, dry_run=dry_run
+    )
 
 
 def _model_resolution_models(

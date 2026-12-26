@@ -148,7 +148,12 @@ this document (and the code) win.
   input and include resolution, the off-host staging closure, and (on `batch`)
   the batch config and runner-support checks; its response has `mode: "decks"`,
   `dry_run: true`, `status: "valid"`, `engine`, `backend`, `unit_count`,
-  `units[]` (`id`, `deck`, `outputs`), `staged_files[]` and `warnings[]` -- plus,
+  `units[]` (`id`, `deck`, `outputs`), `staged_files[]` (one `{name, kind,
+  source_path, sha256}` per file the job would ship -- the deck, each declared
+  input and each staged include -- where `source_path` is the client file it
+  ships from and `sha256` hashes those bytes,
+  [#11335](https://github.com/2AMLogic/klayout-tools/issues/11335); `[]` on
+  `local`/`local-parallel`) and `warnings[]` -- plus,
   on `batch`, `job_ceiling`: the whole-job-ceiling assessment of the planned
   slice with the greatest bound, in the shape a deck `--submit-only` payload
   reports (`image_profile` names the selected profile, and under the default
@@ -165,15 +170,23 @@ this document (and the code) win.
   it is compared when the job is collected, by a blocking run or (on
   `batch`) `--attach` ([#9181](https://github.com/2AMLogic/klayout-tools/issues/9181));
   it is empty otherwise, and a `--format text` dry run prints it as a
-  `warning:` line. The corner JSON response is the shared envelope
+  `warning:` line; it also prints one `stage: <name> (<kind> from
+  <source_path>, sha256 <hex>)` row per `staged_files[]` entry. The corner
+  JSON response is the shared envelope
   with: `dry_run: true`, `status: "valid"`, `engine`, `backend` (resolved),
   `hosts`, `netlist`, `models_lib`, `unit_count`, `units[]` (`corner_id`
   and, for Monte Carlo, `sample_index`, `rndseed`, `process_seed`,
   `mismatch_seed` -- the values the real run derives), `monte_carlo`,
   `staged_files[]` (the staged model inputs, as in
-  `environment.staged_model_inputs`), and `warnings[]` (unknown top-level
+  `environment.staged_model_inputs`), `staged_includes[]` (every netlist
+  include the off-host stager would ship, one `{name, source_path, sha256}`
+  per file; `[]` on `local`/`local-parallel` -- see
+  [Previewing what a job would ship](#previewing-what-a-job-would-ship---dry-run)),
+  and `warnings[]` (unknown top-level
   request keys and unknown keys under `corners`; a warning only, never an
-  error). On `batch`, when this host can resolve a batch configuration, the
+  error; on `remote`/`batch` with `models.pdk` set, also one entry per
+  staged include read from another PDK tree, see the same section). On
+  `batch`, when this host can resolve a batch configuration, the
   report also carries `job_ceiling` -- the submit path's own whole-job
   ceiling assessment, under the `environment.remote.job_ceiling` name and
   shape, including `split` / `effective_hosts` when a split mode is active
@@ -11810,6 +11823,65 @@ still refuses the whole submit before the first S3 write.
 
 `local`/`local-parallel` are unaffected: they run on the host that resolved
 the paths in the first place.
+
+### Previewing what a job would ship (`--dry-run`)
+
+The stager reads each include on the submitting host, so a deck whose
+`.include` names an absolute path outside `$PDK_ROOT` ships *that* file --
+another install's `design.ngspice`, say -- under a job-relative name, and
+before [#11335](https://github.com/2AMLogic/klayout-tools/issues/11335) nothing
+before the submit said which file it was or what it held: the collected
+report pinned its digest (`environment.netlist_closure[]`) only once the job
+had been paid for, and under the committable-evidence rule with `path: null`,
+so not where the file came from. On a host where that path holds an older
+PDK tree than `$PDK_ROOT`, the older file shipped while
+`pdk_stamp_comparison` still read `match`.
+
+A `--dry-run` on `remote` or `batch` stages the closure exactly as the submit
+would and reports it, before anything is submitted:
+
+```json
+"staged_includes": [
+  { "name": "design.ngspice",
+    "source_path": "/home/u/.volare/sky130A/libs.tech/ngspice/design.ngspice",
+    "sha256": "f1dd71cb79f3785996d2e8bbe17c219e4c6ffb50cc00b2ffed9509c10ff148b8" },
+  { "name": "dut.spice",
+    "source_path": "/home/u/chip/dut.spice",
+    "sha256": "a715824e4ee64f551113b18257a54fd0fc8848109c49652c40a941d5319b1542" }
+]
+```
+
+- `name` is the job-relative staged name the directive is rewritten to,
+  `source_path` the client file the stager read as resolved on this host, and
+  `sha256` the digest of those source bytes -- equal to the `sha256` the
+  collected `environment.netlist_closure[]` entry carries for the same file
+  (see [`environment.netlist_closure`](#environmentnetlist_closure-issue-2799)).
+  The netlist itself is not repeated (it is the response's own `netlist`);
+  nested includes are listed, in the closure's order.
+- A target under the client's `$PDK_ROOT`, or under `models.pdk_root`, is left
+  for the runner and is not listed. `staged_files[]` -- the staged model
+  inputs of `options.stage_model_inputs` -- keeps its shape; under that option
+  both lists are present.
+- **A warning for another PDK's file.** With `models.pdk` set, a staged
+  include that sits in a PDK install directory -- under a `libs.tech` or
+  `libs.ref` directory, the layout every open-PDK install has -- comes from a
+  tree neither `$PDK_ROOT` nor `models.pdk_root` names, so the job ships it at
+  a revision the `models.pdk` stamp does not describe. Each one adds a
+  `warnings[]` entry naming the file; `status` stays `valid` and nothing is
+  refused. A deck whose only staged includes are repo-local files (a DUT) adds
+  no such warning. Compare the listed `sha256` with the pinned install's file
+  before submitting, or write the include as `$PDK_ROOT/<rel>` so the runner
+  resolves its own copy.
+- `--format text` prints one `stage: <name> (include from <source_path>,
+  sha256 <hex>)` row per entry and each warning as a `warning:` line.
+
+A dry run is read on the submitting host before anything is submitted and is
+not committed evidence, so it may carry client paths -- as its `netlist` and
+`models_lib` fields already do. The collected report is unchanged: its
+external closure entries keep `{"path": null, "scope": "external"}` with the
+same `sha256`. A deck-list dry run stages at declared relative paths instead
+of rewriting, so it lists its includes in `staged_files[]`, each with the same
+`source_path` and `sha256`.
 
 ## Staging the request's model inputs (`options.stage_model_inputs`)
 
