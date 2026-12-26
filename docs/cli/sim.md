@@ -7424,16 +7424,28 @@ root can do the same. The message names the file, line and section. Move the
 `.lib` line below the netlist's own definition, or remove one of the two. A
 `.lib` line after the definition, a section the netlist does not select, and a
 `.subckt` local to another one do not defeat the replacement and are accepted.
-This covers what the netlist itself names, not the libraries selected through
-`models.lib` or `corners.process[].sections[]`.
+
+The model cards `klt sim` writes ahead of the netlist count the same way
+([#10631](https://github.com/2AMLogic/klayout-tools/issues/10631)): the
+`.include` of `models.param_file`, then the `.lib` cards that select the
+`models.lib` or `corners.process[].sections[].lib` sections. Every deck reads
+them before the netlist, so a `<name>` that any selected section defines, or a
+file it includes, is the first definition in each corner that selects that
+section, and the replacement would have no effect there. The request is refused
+with a message naming that file, line and section; with several corners, one
+such section is enough. No edit of the netlist can put the replacement first:
+remove the definition from the library, or select a section that does not
+define it. A selected section that does not define `<name>` leaves the
+replacement in effect.
 
 `environment.netlist_overrides.subckt[]` records, per override: `name`,
 `source` and `replacement` (`{path, scope}`), `original_sha256` and
 `stripped_sha256` of the file that held the definition, and
-`replacement_sha256`. `not_scanned` is present only when the netlist names a
-file ahead of the replacement that `klt` could not read, as `{target, reason}`
-entries (`reason` is `unresolved`, `unreadable` or `env_var`). The override is
-then **unverified**: ngspice may find the file where `klt` does not look (a
+`replacement_sha256`. `not_scanned` is present only when the netlist or a
+selected library section names a file ahead of the replacement that `klt`
+could not read, as `{target, reason}` entries (`reason` is `unresolved`,
+`unreadable` or `env_var`). The override is then **unverified**: ngspice may
+find the file where `klt` does not look (a
 `sourcepath` in `.spiceinit`, or `$NGSPICE_INPUT_DIR`), and a definition in it
 would win. A line that ngspice loads but `klt` does not resolve is listed the
 same way: a `.lib` with further words after the section, or a longer directive
