@@ -1,26 +1,65 @@
 @import "tailwindcss";
 
-/*
- * Dark theme parity with the pre-migration Astro site (issue #92): same
- * custom-property names/values as the old `Layout.astro` global style block
- * and `[slug].astro`'s inline `:root`, now exposed to Tailwind's `@theme`
- * so utilities like `bg-night`, `text-cyan`, `border-border` resolve to the
- * exact same colors. Do not change these values as part of a platform
- * migration — this is a like-for-like replatform, not a redesign.
- */
+:root {
+  --night-950: #0b0e13;
+  --night-900: #10141b;
+  --night-800: #161b24;
+  --night-700: #232a36;
+  --fog-400: #8d97a5;
+  --fog-200: #c6cdd6;
+  --neon-orange: #ffa028;
+  --neon-orange-dim: #cc7d1a;
+  --neon-cyan: #3ee0e8;
+  --neon-cyan-dim: #2aa8b0;
+  --neon-red: #ff4d4d;
+  --sans:
+    ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --mono:
+    ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New",
+    monospace;
+}
+
 @theme {
   --color-night: #0b0e13;
+  --color-night-900: #10141b;
   --color-panel: #161b24;
   --color-border: #232a36;
   --color-fog: #c6cdd6;
   --color-fog-dim: #8d97a5;
   --color-orange: #ffa028;
+  --color-orange-dim: #cc7d1a;
   --color-cyan: #3ee0e8;
+  --color-cyan-dim: #2aa8b0;
   --color-red: #ff4d4d;
 
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-mono:
+    ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New",
+    monospace;
   --font-sans:
     ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+}
+
+@keyframes owl-blink {
+  0%,
+  89.9% {
+    opacity: 0;
+  }
+  90%,
+  92.4% {
+    opacity: 1;
+  }
+  92.5%,
+  93.4% {
+    opacity: 0;
+  }
+  93.5%,
+  96% {
+    opacity: 1;
+  }
+  96.1%,
+  100% {
+    opacity: 0;
+  }
 }
 
 @layer base {
@@ -30,9 +69,9 @@
   }
 
   body {
-    background: var(--color-night);
-    color: var(--color-fog);
-    font-family: var(--font-sans);
+    background: var(--night-950);
+    color: var(--fog-200);
+    font-family: var(--sans);
     -webkit-font-smoothing: antialiased;
     min-height: 100vh;
     display: flex;
@@ -40,9 +79,17 @@
   }
 
   a {
-    color: var(--color-cyan);
+    color: var(--neon-cyan);
     text-decoration: underline;
     text-underline-offset: 3px;
+  }
+
+  button,
+  a,
+  input,
+  select,
+  summary {
+    transition: none !important;
   }
 
   #root {
@@ -51,4 +98,90 @@
     min-height: 100vh;
     width: 100%;
   }
+}
+
+.owl-sign {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 42px;
+  height: 34px;
+  padding: 2px;
+  background: var(--night-950);
+  border: 1px solid var(--night-700);
+  border-radius: 2px;
+  flex-shrink: 0;
+  overflow: hidden;
+  text-decoration: none;
+}
+
+.owl-sign:hover {
+  border-color: var(--neon-orange-dim);
+}
+
+.owl-stack {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.owl-layer {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.owl-off {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  animation: owl-blink 9s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .owl-off {
+    animation: none !important;
+    opacity: 0 !important;
+  }
+}
+
+.brand-wordmark {
+  font-family: var(--sans);
+  font-weight: 800;
+  font-size: 0.92rem;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: var(--neon-orange);
+  text-decoration: none;
+  text-shadow:
+    0 0 6px rgb(255 160 40 / 0.9),
+    0 0 24px rgb(255 160 40 / 0.45),
+    0 0 60px rgb(255 160 40 / 0.2);
+}
+
+.brand-wordmark:hover {
+  text-decoration: none;
+  color: var(--neon-orange);
+}
+
+.brand-sep {
+  font-family: var(--mono);
+  font-size: 0.85rem;
+  color: var(--fog-400);
+  user-select: none;
+}
+
+.instrument-id {
+  font-family: var(--mono);
+  font-weight: 700;
+  font-size: 0.95rem;
+  color: #ffffff;
+  text-decoration: none;
+}
+
+.instrument-id:hover {
+  color: var(--neon-cyan);
+  text-decoration: none;
 }

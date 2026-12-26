@@ -280,6 +280,7 @@ def test_absolute_include_is_split_only_by_its_own_spelling(tmp_path, spelling, 
         "common/i.cir": "R1 d 0 500\n",
         "i.cir": "R1 d 0 1k\n",
         "models/top.lib": PARAM_TOP,
+        "s s/keep": "",  # `s s/..` opens only where `s s` exists
     }
     body = _param_tree(tmp_path, files)
     job = _param_job(body, captured=False, param_file="p,f/p.cir")[1]()
@@ -305,6 +306,22 @@ def test_netlist_target_shadowed_by_param_file_is_refused(tmp_path, card, captur
     (body.parent / "pf/i.cir").unlink()
     (body.parent / "pf/i.cir").symlink_to(body.parent / "i.cir")
     assert stage().netlist.targets == (("i.cir", str(body.parent / "i.cir")),)
+
+
+@pytest.mark.parametrize("captured", [False, True])
+def test_shadowed_target_is_refused_without_a_process_axis(tmp_path, captured):
+    """The deck includes the parameter file even when it has no `.lib` card."""
+    files = {
+        "body.cir": PARAM_DIVIDER + ".include i.cir\n",
+        "i.cir": "R1 d 0 1k\n",
+        "pf/i.cir": "R1 d 0 500\n",
+        "models/top.lib": PARAM_NO_DEPS,
+    }
+    body = _param_tree(tmp_path, files)
+    request, stage = _param_job(body, captured=captured)
+    del request["corners"]
+    with pytest.raises(sim.SimError, match=r"relative target 'i\.cir' is ambiguous"):
+        stage()
 
 
 @requires_ngspice(min_major=46)

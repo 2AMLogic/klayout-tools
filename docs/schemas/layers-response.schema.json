@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://2amlogic.com/klayout-tools/schemas/layers-response.schema.json",
   "title": "klt layers --format json success response, version 1",
-  "description": "Success payload of `klt layers`. Fields marked *(--flattened)* / *(--include-text)* appear only when that flag is given. See docs/cli/layers.md.",
+  "description": "Success payload of `klt layers`. Fields marked *(--flattened)* / *(--include-text)* / *(--deck)* / *(--lyp)* appear only when that flag is given. See docs/cli/layers.md.",
   "type": "object",
   "required": ["schema_version", "file", "dbu_um", "layer_count", "layers"],
   "properties": {
@@ -10,10 +10,32 @@
     "file": {"type": "string"},
     "dbu_um": {"type": "number"},
     "layer_count": {"type": "integer", "minimum": 0},
-    "layers": {"type": "array", "items": {"$ref": "#/$defs/layer"}}
+    "layers": {"type": "array", "items": {"$ref": "#/$defs/layer"}},
+    "deck": {"$ref": "#/$defs/deck"},
+    "lyp": {"$ref": "#/$defs/lyp"}
   },
   "additionalProperties": true,
   "$defs": {
+    "deck": {
+      "description": "(--deck only) The built-in deck whose layer-name table filled `name`.",
+      "type": "object",
+      "required": ["name", "content_hash"],
+      "properties": {
+        "name": {"type": "string"},
+        "content_hash": {"type": ["string", "null"]}
+      },
+      "additionalProperties": true
+    },
+    "lyp": {
+      "description": "(--lyp only) The KLayout layer-properties file whose entries filled `name`.",
+      "type": "object",
+      "required": ["file", "content_hash"],
+      "properties": {
+        "file": {"type": "string"},
+        "content_hash": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+      },
+      "additionalProperties": true
+    },
     "layer": {
       "type": "object",
       "required": ["layer", "datatype", "name", "shapes", "annotation"],
