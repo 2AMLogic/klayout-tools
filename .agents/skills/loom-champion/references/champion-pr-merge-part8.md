@@ -564,10 +564,17 @@ if [ -z "$DIGEST_ISSUE" ]; then
     --jq "([.[] | select(.body | startswith(\"$DIGEST_MARKER\"))] as \$tagged | if (\$tagged | length) > 0 then (\$tagged | min_by(.number)) else min_by(.number) end) | .number // empty")
 fi
 if [ -z "$DIGEST_ISSUE" ]; then
-  # loom:blocked keeps this out of every role's work queue (Curator's
-  # Priority 2 fallback excludes it outright, and no `loom:issue` /
-  # `loom:curated` / `loom:pr` search can ever match it) while it stays a
-  # normal, findable OPEN issue for a human or Guide to read directly.
+  # Creation-time label only: it marks the new issue as not-work for anyone
+  # reading labels, and no `loom:issue` / `loom:curated` / `loom:pr` search
+  # can ever match it, while it stays a normal, findable OPEN issue for a
+  # human or Guide to read directly. It is NOT what keeps roles off the
+  # digest. The daemon knows the digest by identity (this exact title, or a
+  # body starting with the marker, from an author its comment-trust rules
+  # believe: a fleet App, a repo insider), and for that issue it dispatches
+  # no step and intake adds no `loom:triage`, with or without the label
+  # (#17660). So a maintainer may remove `loom:blocked` (the digest is
+  # informational, not a hold), and a refresh never puts it back: the edit
+  # branch below writes the body, and the pin is the only other write.
   DIGEST_URL=$(./.loom/scripts/create-issue.sh --title "$DIGEST_TITLE" --body "$DIGEST_BODY" --label "loom:blocked")
   DIGEST_ISSUE="${DIGEST_URL##*/}"
 else

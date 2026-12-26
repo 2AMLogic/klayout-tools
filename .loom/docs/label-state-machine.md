@@ -47,7 +47,7 @@ Loom has three hold labels, each with one meaning:
 
 | Label | Meaning | Release |
 |---|---|---|
-| `loom:blocked` | Waiting on something outside the item: another change merging, a capability, a dependency. The park record or a `Blocked by #N` line says what. Also Champion's own merge-risk and critical-file PR holds (#11861, "Champion's PR holds" below) | A role or a human, once the blocker resolves. Nothing lifts it automatically, with one carve-out (#13331): `merge-pr.sh`'s cleared-blocker notice (`notify-cleared-blockers`) swaps `loom:blocked` for `loom:curated` on an issue whose park records are all `by=curator`, name a blocker, and whose every blocker has merged or closed (no unticked dependency, no `loom:operator`/`loom:frozen`/hard-exclusion label); it never adds `loom:issue`, and on a split tracker whose children are all closed it also removes the one already there (#17222, "Split tracker" below). The daemon's release pass stays retired (#11301). `check-stale-blocked` and `merge-pr.sh`'s cleared-blocker notice report cleared blockers; see [`park-record.md`](park-record.md). Champion releases its own PR holds |
+| `loom:blocked` | Waiting on something outside the item: another change merging, a capability, a dependency. The park record or a `Blocked by #N` line says what. Also Champion's own merge-risk and critical-file PR holds (#11861, "Champion's PR holds" below) | A role or a human, once the blocker resolves. Nothing lifts it automatically, with one carve-out (#13331): `merge-pr.sh`'s cleared-blocker notice (`notify-cleared-blockers`) unparks an issue whose park records are all `by=curator`, name a blocker, and whose every blocker has merged or closed (no unticked dependency, no `loom:operator`/`loom:frozen`/hard-exclusion label) and leaves it on exactly one stage label. `loom:triage` stays wherever the issue still carries it — the park preceded a finished curation pass, or Champion sent the issue back — so the issue returns to Curator and no `loom:curated` is added (a `loom:curated` beside `loom:triage` is removed, #17441); otherwise `loom:blocked` is swapped for `loom:curated`. It never adds `loom:issue`, and on a split tracker whose children are all closed it also removes the one already there (#17222, "Split tracker" below). The daemon's release pass stays retired (#11301). `check-stale-blocked` and `merge-pr.sh`'s cleared-blocker notice report cleared blockers; see [`park-record.md`](park-record.md). Champion releases its own PR holds |
 | `loom:operator` | A human must act or decide. The body says which: a ```` ```decision ```` block is a ruling ([`operator-decision.md`](operator-decision.md)); otherwise the comment names the step; a `Blocked by #N` line says the human action waits on something named | A human removes it. Nothing else does, with one exception: the daemon's own per-head hold (#15967, a `<!-- loom:no-change-hold … -->` comment), which it also lifts itself on a new head, a change in the head's CI state or `lease pr backstop-clear` ([`lease-record.md`](lease-record.md) § "The per-head bound") |
 | `loom:frozen` | Not now; don't touch (#11743). No agent or daemon path reads it as work, comments on it or relabels it | A human removes it |
 
@@ -683,7 +683,13 @@ release (`restore_label_to_ready`) removes the stale `loom:building` and does
 not re-arm `loom:issue` on a finished tracker, and `notify-cleared-blockers`'
 unpark also drops the `loom:issue` the tracker still carries. Each logs one
 line naming the writer, and a child list or parent body that could not be
-read fails open to the write. Not covered: the other restore writers (the
+read fails open to the write — with one exception. The unpark's release either
+drops `loom:issue` or leaves it, and without the children neither is known to
+be right, so there an unreadable split state keeps the hold (#17729). The
+unpark reads the children again before it posts its notice: a child that
+reopened after the split check gets `loom:issue` put back, and the notice says
+so instead of calling the tracker finished. Not covered:
+the other restore writers (the
 quarantine release, the no-op hold lift, the claim reconciliation's reclaim),
 the Champion-promote step's release and the broker's own unpark on the fleet
 route, which still restore `loom:issue` — and the step draw still spends a
