@@ -109,7 +109,7 @@ def stage_fingerprint(
     # `parameters` (#3466) do. Only fingerprinted when set, so existing
     # records stay valid.
     for label, side in (("gold", gold), ("gate", gate)):
-        for field in ("parameters", "defines"):
+        for field in ("parameters", "defines", "flatten_separator"):
             if side.get(field):
                 payload[label][field] = side[field]
         # Issue #9652: the declared-module files change what elaborates, so a

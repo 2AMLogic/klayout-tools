@@ -9,7 +9,7 @@ directly instead of back through the ``equiv`` facade, which is what broke the
 ``equiv`` <-> ``equiv_sequential`` import cycle. Behaviour and JSON output are
 unchanged; ``equiv.py`` re-exports every name moved here.
 
-This module imports nothing from the ``equiv`` group except ``equiv_errors``.
+Its only imports from the ``equiv`` group are two leaves: errors and flatten.
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ from ._engine_proc import run_in_group
 from ._paths import resolve_tool_binary
 from ._verilog_params import chparam_lines, read_verilog_line
 from .equiv_errors import EquivError
+from .equiv_flatten import flatten_command
 
 #: Environment-variable overrides for this module's three wrapped engine
 #: binaries (issue #2423, the ``equiv.py``/``sim.py`` port of
@@ -293,7 +294,7 @@ def _side_prep_lines(
         # assertion -- a vacuous "equivalent" that also hides every `$dff`
         # from the sequential-scope guard in `_write_script`.
         lines += [hierarchy, "proc", "opt_clean"]
-    lines += ["flatten", "opt_clean"]
+    lines += [flatten_command(side), "opt_clean"]
     if extra_opt:
         lines.append("opt -noff")
     if label == "gate" and port_map:

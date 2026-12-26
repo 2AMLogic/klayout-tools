@@ -414,10 +414,14 @@ def _print_preplacement_repair(stage: dict | None) -> None:
         print(f"  repaired_netlist_path: {render_path_field(path)}")
     if (checks := stage.get("verification")) is not None:
         instances = checks["deltas"]["instances"]
+        proof = checks.get("equivalence", {})
+        proven = "accepted_on" not in proof
         print(
-            "  verified: connectivity, scope, equivalence, determinism; "
-            f"{instances['after'] - instances['before']:+d} instances"
+            f"  verified: connectivity, scope, {'equivalence, ' if proven else ''}"
+            f"determinism; {instances['after'] - instances['before']:+d} instances"
         )
+        if not proven:
+            print(f"  equivalence NOT proven: {proof['reason']}")
     print(f"  {stage['disclosure']}")
 
 

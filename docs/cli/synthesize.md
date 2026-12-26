@@ -1299,13 +1299,64 @@ is nothing to verify and `verification` is absent, like `reload_violations`.
 | --- | --- |
 | `connectivity` | The check compares the pins and ports each net joins and preserves the value of every constant tie-off. Every original instance must survive. Each added instance must be a Liberty buffer with one input and one output whose function is the input. Merging the nets joined by added buffers must reproduce the original connectivity, with every sink below its original driver. `repaired_nets` counts violating nets that were buffered, had their driver resized, or both. `sinks` counts their input pins, including Liberty bus bits. `unchanged_endpoints` counts pins and ports outside those nets. |
 | `scope` | The diff is confined to the violating nets' trees and their drivers. Each buffered net must contain a pin the first check reported as violating, and each instance whose cell changed must drive such a net and be a drive-strength variant of its old cell (same pins, directions and output functions). |
-| `equivalence` | `klt equiv` with the `yosys-sequential` engine proves the mapped netlist and the export equivalent, each read with the mapping Liberty and the request's macro declarations. Anything but `equivalent`, a timeout included, fails synthesis; `--equiv-timeout-s` bounds the proof. Its evidence is under `preplacement_equiv/.klt/equiv/` beside the mapped netlist, apart from synthesis's own RTL proof. |
+| `equivalence` | `klt equiv` with the `yosys-sequential` engine proves the mapped netlist and the export equivalent, each read with the mapping Liberty and the request's macro declarations. Anything but `equivalent`, a timeout included, fails synthesis unless the request opts into the [structural fallback](#structural-fallback-for-an-inconclusive-proof); `--equiv-timeout-s` bounds the proof. Its evidence is under `preplacement_equiv/.klt/equiv/` beside the mapped netlist, apart from synthesis's own RTL proof. |
 | `deltas` | `instances.by_type` counts cells in the two flat netlists and lists only the types whose count changed; `driver_resizes` names each resized driver. `area_um2` and `timing` are measured by OpenROAD sessions that give both netlists the same Liberty, LEF and clocks; `area_um2` is OpenROAD's design area. `worst_arrival_ns` is the latest arrival at the sink pins of the repaired nets; `setup_slack_ns` and `hold_slack_ns` are the design's worst slacks under `constraints.clocks`. A figure OpenSTA reports as infinity is unconstrained and is `null`, with no `delta`; a design without input and output delays on its paths usually has none. These compare the two netlists with pin capacitances only. They do not predict post-placement timing. |
 | `determinism` | The repair is repeated at `-threads 1` and `-threads 2`, and each export must be byte-identical to the one published. `sha256` is that export's digest. |
 
 OpenROAD's flat export of the mapped netlist, `<top>_preplacement.original.v`,
 is what `connectivity` and `scope` compare against; it and each session's
 script and report stay beside the mapped netlist, like the repair's own.
+
+### Hierarchical designs
+
+The mapped netlist keeps the design's hierarchy; the export is flat and calls
+net `r0` inside instance `u_bank` `u_bank/r0`. The proof flattens both sides
+with `/` as the separator (`flatten_separator` in
+`preplacement_equiv/request.json`, see [`klt equiv`](equiv.md#request)) so the
+two spellings pair. A flat mapped netlist gets the same request as before.
+
+That pairing needs every object to keep its own name once the hierarchy is
+joined. An escaped identifier may itself contain `/`, and a name such as
+`\u_bank/r0` beside an instance `u_bank` with a net `r0` would make OpenROAD
+write two objects under one name. Synthesis fails on such a netlist, naming
+both, before anything is compared; rename one of them. Names containing `.`
+(generate blocks, for example) or `/` that collide with nothing work as they
+are.
+
+### Structural fallback for an inconclusive proof
+
+Some designs cannot be proven. A declared hard macro has no logic model, so
+the proof stops at its instance and ends `inconclusive`. To publish a repaired
+netlist for such a design, opt in:
+
+```json
+"preplacement_repair": {"enabled": true, "structural_fallback": true}
+```
+
+The default is `false`. With `true`, a proof that ends `inconclusive` without
+finding a difference (a timeout included) no longer fails synthesis: the export is published on the
+strength of `connectivity` and `scope`. The report never says `equivalent`:
+
+```json
+"equivalence": {"status": "inconclusive", "accepted_on": ["connectivity", "scope"],
+                "reason": "cell 'u_mem_gate' instantiates 'sram_8x8', a declared blackbox with no logic model (a hard macro): ...",
+                "engine": "yosys-sequential", "engine_version": "0.67+post",
+                "timeout_s": 60.0, "elapsed_s": 3.8, "artifacts": {"...": "..."}}
+```
+
+`accepted_on` is present only on such a record, `reason` is the proof's own
+diagnostic, and the stage's `disclosure` says that equivalence was not proven.
+A `counterexample`, a proof that could not be run and a failed `connectivity`,
+`scope` or `determinism` check still fail synthesis. So does an `inconclusive`
+report that carries a counterexample: `klt equiv` uses that verdict for a
+difference its simulation replay did not reproduce, which is evidence against
+the export rather than a proof out of reach.
+
+What this rests on is weaker than a proof. The two checks compare the export
+with OpenROAD's **own** flat export of the mapped netlist, so they trust
+OpenROAD's reading of it. They compare a resized cell's pins, directions and
+output functions, not its sequential state tables, so for a flip-flop or latch
+driver they trust the resizer's choice of an equivalent cell.
 
 ## Timing-driven restructuring
 
@@ -1760,7 +1811,7 @@ separately if it turns out to matter for evidence-record committing.
 | `parameters` | object \| omitted | Top-level Verilog `parameter` overrides, `name -> value` (issue #3466), applied with Yosys `chparam -set` after the `read_verilog` lines and before `hierarchy`, so one committed RTL file can be synthesised at several parameterisations without per-point source rewrites. Keys must be Verilog identifiers; values must be integers or plain strings (booleans, floats, and strings containing quotes, backslashes, `;`, `#` or control characters are rejected — values land in a generated `.ys` script). A name the top module does not declare fails the run (`yosys synthesis failed: … Can't find object for defparam`). Unqualified keys target `hdl_toplevel`. A module-qualified key `module.PARAM` (issue #4698) overrides a parameter of another module (e.g. `"sub.INIT_FILE": "init.hex"` for a sub-module `$readmemh(INIT_FILE)`): when any key is qualified every RTL source is read with `read_verilog -defer`, so the override lands before the sub-module is elaborated, and each target module is checked to exist (`select -assert-any`) so an unknown module fails the run with `Assertion failed: selection is empty: $abstract\<module>`. Only one qualification level is accepted (`module.PARAM`); top-only requests keep their script unchanged. The same override is applied to every pass that re-elaborates the sources (arithmetic probe and trial runs, the memory-mapping evidence pass, and the `--verify-equivalence` gold side), so all reported numbers describe one elaboration. Echoed as the response's `parameters` and `provenance.parameters`. |
 | `defines` | object \| omitted | Verilog preprocessor defines, `name -> string \| null` (issue #4196): each is passed as `read_verilog -D NAME[=VALUE]` (`null` = bare `-D NAME`) on every `read_verilog` of the RTL sources, in sorted-name order, so a source that selects a variant with `` `ifdef `` can be synthesised in that variant. Keys must be Verilog identifiers; values may use only letters, digits and `_ . , : / + - = @ %` (quotes, backslashes, whitespace, `;`, `#` and control characters are rejected — values land in a generated `.ys` script). Applied to every pass that re-elaborates the sources (arithmetic probe and trial runs, the memory-mapping evidence pass, and the `--verify-equivalence` gold side via `gold.defines`). Echoed as the response's `defines` and `provenance.defines`. Recorded separately from `provenance.input.content_hash`, so existing committed reports keep their hash. |
 | `synthesis.abc_timeout_s` | number \| omitted | Wall-clock budget for the generic ABC stage. See [Generic ABC timeout and pre-ABC checkpoint](#generic-abc-timeout-and-pre-abc-checkpoint). |
-| `preplacement_repair` | object \| omitted | Requires boolean `enabled` and accepts an optional positive integer `max_fanout`. Omission and `{"enabled": false}` both leave the stage out of the response. See [Pre-placement electrical repair](#pre-placement-electrical-repair). |
+| `preplacement_repair` | object \| omitted | Requires boolean `enabled` and accepts an optional positive integer `max_fanout` and an optional boolean `structural_fallback` (default `false`, see [the structural fallback](#structural-fallback-for-an-inconclusive-proof)). Omission and `{"enabled": false}` both leave the stage out of the response. See [Pre-placement electrical repair](#pre-placement-electrical-repair). |
 | `yosys_timeout_s` | number \| omitted | Wall-clock budget, in seconds, for each `yosys -s` invocation, including synthesis, trials and evidence passes. The generic ABC stage uses `synthesis.abc_timeout_s` when set. Finite, `> 0` and `<= 3600`; a bool, string, `NaN`, `inf`, non-positive or over-cap value is a structured error naming the field and the cap. Default `300` when omitted. A run that exceeds it fails with `yosys did not complete within <N>s` (an error, exit 1, not a verdict). With `arithmetic: auto` the budget is paid **per trial** (10+ runs), so a raised value multiplies the worst-case wall time. The `help abc` capability probe keeps the default. The request field is the **lowest-precedence** source: `--yosys-timeout-s` and the `KLT_YOSYS_TIMEOUT_S` environment variable override it — see "Yosys budget overrides" below. |
 | `run_id` | string \| omitted | Optional safe identifier for an exclusively created invocation directory; see "Artifacts". Omit to allocate a new ID automatically. Reusing an existing ID fails. |
 | `pdk.cell_library` | string | Standard-cell library name. Required. |

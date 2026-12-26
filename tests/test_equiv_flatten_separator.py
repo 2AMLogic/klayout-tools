@@ -1,0 +1,127 @@
+"""A `klt equiv` side's ``flatten_separator`` (issue #11118).
+
+A hierarchical netlist against a flat one whose names are ``inst/object``,
+as OpenROAD writes it, pairs no register below the top unless both sides
+flatten with ``/``. Plumbing first, then live-Yosys runs with no PDK.
+"""
+
+from __future__ import annotations
+
+import shutil
+
+import pytest
+
+from klayout_tools import equiv
+from klayout_tools.equiv_errors import EquivError
+from klayout_tools.equiv_flatten import flatten_command
+from klayout_tools.equiv_report import _resolve_side
+from klayout_tools.equiv_stage import stage_fingerprint
+from klayout_tools.equiv_yosys import _side_prep_lines
+from test_synthesize_equiv_gate import _write, _write_request
+
+needs_yosys = pytest.mark.skipif(
+    shutil.which("yosys") is None, reason="yosys is not installed"
+)
+
+# No register is a top-level port, so only its name pairs one. `n` is a plain
+# combinational output for the altered-netlist case.
+_HIERARCHICAL = """\
+module bank (input wire clk, input wire d, output wire q, output wire n);
+  assign n = ~d;
+  reg r0, r1;
+  always @(posedge clk) {r1, r0} <= {r0, d};
+  assign q = r1;
+endmodule
+module mid (input wire clk, input wire d, output wire q, output wire n);
+  bank u_bank (.clk(clk), .d(d), .q(q), .n(n));
+endmodule
+module top (input wire clk, input wire d, output wire q, output wire n);
+  mid u_mid (.clk(clk), .d(d), .q(q), .n(n));
+endmodule
+"""
+
+_FLAT = r"""
+module top (input wire clk, input wire d, output wire q, output wire n);
+  assign n = ~d;
+  reg \u_mid/u_bank/r0 ;
+  reg \u_mid/u_bank/r1 ;
+  always @(posedge clk) begin
+    \u_mid/u_bank/r0  <= d;
+    \u_mid/u_bank/r1  <= \u_mid/u_bank/r0 ;
+  end
+  assign q = \u_mid/u_bank/r1 ;
+endmodule
+"""
+
+
+def _side(tmp_path, **fields):
+    source = _write(tmp_path / "top.v", _FLAT)
+    return _resolve_side(
+        {"sources": [source], "top": "top", **fields}, str(tmp_path), "gold"
+    )
+
+
+@pytest.mark.parametrize("separator", [".", "/"])
+def test_the_separator_reaches_the_flatten_line(tmp_path, separator):
+    side = _side(tmp_path, flatten_separator=separator)
+    assert side["flatten_separator"] == separator
+    lines = _side_prep_lines("gold", side, {}, extra_opt=True)
+    assert f"flatten -separator {separator}" in lines
+    assert "flatten" not in lines
+
+
+def test_a_side_without_it_is_unchanged(tmp_path):
+    side = _side(tmp_path)
+    assert "flatten_separator" not in side
+    assert flatten_command(side) == "flatten"
+
+
+@pytest.mark.parametrize("value", ["", "//", "; shell", "_", 1, ["/"]])
+def test_only_a_hierarchy_divider_is_accepted(tmp_path, value):
+    with pytest.raises(EquivError, match="gold.flatten_separator must be"):
+        _side(tmp_path, flatten_separator=value)
+
+
+def test_a_stage_record_does_not_resume_across_a_separator_change(tmp_path):
+    def fingerprint(**fields):
+        return stage_fingerprint(
+            gold=_side(tmp_path, **fields),
+            gate=_side(tmp_path, **fields),
+            port_map={},
+            effective_timeout_s=60.0,
+            engine="yosys-sequential",
+            induction_depth=4,
+            sim_backend="iverilog",
+        )
+
+    assert fingerprint() != fingerprint(flatten_separator="/")
+
+
+def _run(tmp_path, gate_text, **fields):
+    request = {"engine": "yosys-sequential"}
+    for side, text in (("gold", _HIERARCHICAL), ("gate", gate_text)):
+        source = _write(tmp_path / f"{side}.v", text)
+        request[side] = {"sources": [source], "top": "top", **fields}
+    return equiv.run_equiv(_write_request(tmp_path / "request.json", request))
+
+
+@needs_yosys
+def test_two_levels_of_hierarchy_prove_against_slash_names(tmp_path):
+    report = _run(tmp_path, _FLAT, flatten_separator="/")
+    assert report["status"] == "equivalent"
+    assert report["gold"]["flatten_separator"] == "/"
+
+
+@needs_yosys
+def test_the_same_pair_is_not_proven_with_the_default_divider(tmp_path):
+    report = _run(tmp_path, _FLAT)
+    assert report["status"] == "inconclusive"
+    assert "flatten_separator" not in report["gold"]
+
+
+@needs_yosys
+def test_an_altered_flat_netlist_is_still_rejected(tmp_path):
+    altered = _FLAT.replace("assign n = ~d;", "assign n = d;")
+    assert altered != _FLAT
+    report = _run(tmp_path, altered, flatten_separator="/")
+    assert report["status"] == "counterexample"
