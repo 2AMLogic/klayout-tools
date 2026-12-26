@@ -28,6 +28,7 @@ if TYPE_CHECKING:
 LAUNCH_LIMIT_UNSUPPORTED = "batch_launch_attempts_unsupported"
 LAUNCH_LIMIT_EXHAUSTED = "batch_launch_attempts_exhausted"
 BATCH_LAUNCH_CREDENTIALS_CODE = "batch_launch_credentials"
+BATCH_OUTPUTS_MISSING_CODE = "batch_outputs_missing"
 BATCH_COLLECT_CREDENTIALS_CODE = "batch_collect_credentials"
 BATCH_RESERVATION_UNCONFIRMED_CODE = "batch_reservation_unconfirmed"
 #: Backoff before each replay of a step that only read, or re-sent the same bytes.
@@ -394,6 +395,20 @@ def _read_status(
     except (TypeError, ValueError):
         return None
     return status if isinstance(status, dict) else None
+
+
+def missing_output_code(stderr: str, _returncode: int) -> str | None:
+    """Recognize an absent output object by its service error on download."""
+    from .sim_batch_cancel import _status_object_missing
+
+    for line in stderr.splitlines():
+        detail = line.strip()
+        if detail.startswith("download failed: "):
+            _, marker, reason = detail.partition(" An error occurred (")
+            detail = marker.lstrip() + reason
+        if detail.startswith("NoSuchKey:") or _status_object_missing(detail, ""):
+            return BATCH_OUTPUTS_MISSING_CODE
+    return None
 
 
 @contextlib.contextmanager

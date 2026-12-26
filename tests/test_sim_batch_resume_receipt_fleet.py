@@ -335,8 +335,13 @@ def test_every_way_to_raise_the_job_count_follows_the_recorded_job(
         assert _codes(resumed["corners"]) == (
             set() if finished else {"batch_poll_timeout"}
         )
-        fleet = resumed["environment"]["remote"]["fleet"]
-        assert [entry["job_id"] for entry in fleet] == [recorded]
+        remote = resumed["environment"]["remote"]
+        assert [entry["job_id"] for entry in remote["fleet"]] == [recorded]
+        receipt = json.loads(
+            (fixture.artifacts / sb.BATCH_RECEIPT_FILENAME).read_text()
+        )
+        assert remote["run"]["observed_launched_jobs"] == 1
+        assert remote["run"]["first_launch"] == _utc(receipt["launched_at"])
 
 
 def test_lowering_the_job_count_again_still_follows_the_recorded_job(

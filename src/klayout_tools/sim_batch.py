@@ -1529,6 +1529,7 @@ def collect_outputs(
         ),
         _BATCH_AWS_TIMEOUT_S,
         "aws s3 cp (outputs)",
+        classify=sim_batch_transport.missing_output_code,
         aws_transfer=True,
         redact=config.bucket,
     )
@@ -1545,7 +1546,10 @@ def read_collected_report(local_dir: str) -> dict[str, Any]:
     except OSError as exc:
         raise BatchError(
             f"collected outputs hold no {BATCH_REPORT_FILENAME} "
-            f"({path}) -- the job command never wrote its report"
+            f"({path}) -- the job command never wrote its report",
+            code=sim_batch_transport.BATCH_OUTPUTS_MISSING_CODE
+            if isinstance(exc, FileNotFoundError)
+            else None,
         ) from exc
     except ValueError as exc:
         raise BatchError(

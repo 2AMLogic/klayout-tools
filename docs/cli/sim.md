@@ -2859,8 +2859,9 @@ dispatched ([#5350](https://github.com/2AMLogic/klayout-tools/issues/5350),
 [#8400](https://github.com/2AMLogic/klayout-tools/issues/8400));
 any mismatch, or no receipt, submits afresh. An edit to a job-grouping field
 is therefore no mismatch. A receipt without `units_request_sha256` is compared
-by its `request_sha256`, which recognizes a request submitted with no grouping
-field, or with only `remote.hosts: 1`. When the run resumes a **partial
+by its `request_sha256`. Raising `remote.hosts` from one host, explicit or
+implicit, still matches when the original batch settings are retained. When
+the run resumes a **partial
 slice** of the expanded grid -- a subset of the points dispatched as explicit
 points through the single-job path -- a fourth criterion applies: the
 receipt's `units_sha256` must equal that slice's ordered-unit digest, because
@@ -2932,7 +2933,18 @@ submitted or launched (a deck with a [worker-read
 `.include`](#resume-worker-read-include) follows its own rule). A receipt in
 `launching` follows the launch-recovery rules above as well, including launching
 the recorded job once if it was never started. A job launched in this invocation
-is reported even if it fails or reaches the job ceiling.
+is reported even if it fails or reaches the job ceiling. If the lookup for
+`job.json` is throttled or `status.json` reports an unknown state, the command
+stops with the job ID. Retry with `--resume` when the lookup works again.
+
+An older receipt can match the ordered units and deck while leaving the original
+grouping uncertain. For example, lowering a cap in the request file overwrites
+the old value. In that case the client checks the job's status. A terminal
+status allows a fresh shard dispatch. A live or unreadable status stops the
+resume with `resume_fingerprint_mismatch` and the recorded job ID.
+
+When the receipt's job is followed, its launch timestamp counts toward
+`environment.remote.run.first_launch` even after a grouping edit.
 `environment.remote.fleet[]` holds that one job with
 `resumed: true`, `job_ceiling` still describes the plan assessed for the
 requested host count, and no shard map is written, so every further `--resume`

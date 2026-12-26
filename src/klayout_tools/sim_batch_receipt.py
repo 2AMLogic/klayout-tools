@@ -410,9 +410,8 @@ class ResumableJob(NamedTuple):
     job_id: str
     closure_verified: bool
     receipt: dict[str, Any]
-    #: Entries neither run can verify, when they alone keep the closures from
-    #: matching (issue #10652). Such a job is not attached to.
-    unverifiable: tuple[str, ...] = ()
+    #: Why this job may overlap the request but its results cannot be reused.
+    reuse_blocker: str | None = None
 
 
 def resumable_job(
@@ -424,19 +423,17 @@ def resumable_job(
     *,
     units_sha256: str | None = None,
     require_units_digest: bool = False,
+    sharded_resume: bool = False,
     netlist_closure: Sequence[dict[str, Any]] | None = None,
 ) -> ResumableJob | None:
-    """The job ``--resume`` should re-attach to instead of resubmitting
-    (issue #5350): the one a prior unsharded submit recorded in the local
-    receipt, when that receipt's request digest and unit count match this
-    run's. No receipt, an unreadable or older one (no ``unit_count``), or any
-    mismatch -> ``None`` (submit afresh; never attach stale results). A
-    recorded ``netlist_closure`` (issue #8400) that differs from the supplied
-    key is such a mismatch; a receipt without the field is an older one. When
-    only includes the worker reads keep the keys apart, the job is returned
-    with those entries named: it may still be running (issue #10652)."""
+    """Select a prior job by its request, ordered units and deck identity.
+
+    A worker-read include or ambiguous legacy grouping can leave a job that
+    covers these units but whose results cannot be verified. Return it with
+    the reason so dispatch can check its status before paying for replacement.
+    """
     from .sim_batch_observer import capacity_retry_report, is_retired_job
-    from .sim_batch_resume_receipt import runs_units_of
+    from .sim_batch_resume_receipt import overlapping_legacy_job, runs_units_of
 
     if not resume or capacity_retry_report() is not None:
         return None
@@ -459,9 +456,12 @@ def resumable_job(
     if unverifiable is None:
         return None
     if not runs_units_of(receipt, request):
-        return None
+        return overlapping_legacy_job(job_id, receipt) if sharded_resume else None
     if unverifiable:
-        return ResumableJob(job_id, False, receipt, unverifiable)
+        reason = "the worker reads an include this host cannot verify: " + "; ".join(
+            unverifiable
+        )
+        return ResumableJob(job_id, False, receipt, reason)
     print_diagnostic(
         f"klt sim: --resume re-attaching to batch job {job_id} instead of resubmitting"
     )
@@ -480,7 +480,7 @@ def resumable_job_id(
     job = resumable_job(
         artifacts_dir, request, unit_count, resume, netlist_sha256, **criteria
     )
-    return job.job_id if job and not job.unverifiable else None
+    return job.job_id if job and not job.reuse_blocker else None
 
 
 def note_closure_verification(environment: dict[str, Any] | None, basis: str) -> None:

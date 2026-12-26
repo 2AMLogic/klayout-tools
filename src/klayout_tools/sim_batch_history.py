@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from . import sim_batch, sim_batch_shards
+from . import sim_batch, sim_batch_resume_receipt, sim_batch_shards
 from .sim_batch_resume import NEVER_RAN_CODES
 
 _FILENAME = "batch-run-history.json"
@@ -123,16 +123,15 @@ class RunHistory:
                 launched=row.get("state") in ("launched", "collected"),
             )
             if Path(job_id).name == job_id:
-                self.observe_receipt(job_id, self.root / f"batch-receipt-{job_id}.json")
+                receipt = _read(self.root / f"batch-receipt-{job_id}.json")
+                if (receipt.get("job_id"), receipt.get("request_sha256")) == (
+                    job_id,
+                    self.digest,
+                ):
+                    self.observe_receipt(receipt)
 
-    def observe_receipt(self, job_id: str, path: Path) -> None:
-        # Other runs can share the artifact directory and even the request digest.
-        receipt = _read(path)
-        if (
-            receipt.get("job_id") != job_id
-            or receipt.get("request_sha256") != self.digest
-        ):
-            return
+    def observe_receipt(self, receipt: dict[str, Any]) -> None:
+        job_id = receipt["job_id"]
         self.observe(job_id, receipt.get("launched_at"))
         self.observe_terminal(job_id, receipt.get("state"), receipt.get("completed_at"))
 
@@ -143,15 +142,14 @@ class RunHistory:
             rows = [remote]
         else:
             rows = []
+        receipt = _read(self.root / sim_batch.BATCH_RECEIPT_FILENAME)
         for row in rows:
             self.observe(row["job_id"], row.get("client_launched_at"))
-            # The launch evidence of a job this client only collected is its
-            # submit receipt: the one job of an unsharded run, which a fleet
-            # row names when ``--resume`` followed it (issue #10663). It
-            # counts only for the job it records.
-            self.observe_receipt(
-                row["job_id"], self.root / sim_batch.BATCH_RECEIPT_FILENAME
-            )
+            # Following an unsharded receipt can change the job grouping.
+            if receipt.get("job_id") == row[
+                "job_id"
+            ] and sim_batch_resume_receipt.runs_units_of(receipt, self.request):
+                self.observe_receipt(receipt)
             self.observe_terminal(
                 row["job_id"], row.get("state"), row.get("client_status_terminal_at")
             )

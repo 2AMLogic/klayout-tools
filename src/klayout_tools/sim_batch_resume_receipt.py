@@ -14,7 +14,7 @@ twice and the first job left uncollected.
 :func:`follow_receipt_job` gives the receipt its standing on the shard path.
 A resumed shard dispatch with no map on disk, whose receipt names a job that
 covered exactly the units about to be dispatched, follows that job by the
-one-job path's own rules (:func:`sim_batch_reattach._resume_or_submit_one_job`):
+one-job path's own rules (:func:`sim_batch_reattach._resume_one_job`):
 a ``done`` job is collected, a live or unreadable one is polled, and nothing
 is submitted or launched. A receipt in ``launching`` follows the same
 launch-recovery rules as the one-job path, including reporting the result of
@@ -33,6 +33,7 @@ runs, so :func:`runs_units_of` leaves them out of the comparison.
 from __future__ import annotations
 
 import os
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 from . import (
@@ -61,23 +62,26 @@ _JOB_GROUPING_FIELDS = (
     ("batch", "job_ceiling_check"),
 )
 
-#: What the shard dispatch answers when it is asked for a one-job submission.
-_NOT_FOLLOWED: sim_batch_reattach._JobResult = ([], None, None)
 
-
-def units_request_sha256(request: dict[str, Any], **remote: Any) -> str:
-    """:func:`sim_batch_shards.receipt_request_sha256` of ``request`` without
-    :data:`_JOB_GROUPING_FIELDS`, and without a block that leaves empty.
-    ``remote`` fields are put back into that block."""
-    kept = sim_batch_shards.without_submission_only(request, drop_empty=True)
-    for block, field in _JOB_GROUPING_FIELDS:
+def _without_grouping(
+    request: dict[str, Any], fields: Sequence[tuple[str, str]]
+) -> dict[str, Any]:
+    kept = dict(request)
+    for block, field in fields:
         if isinstance(kept.get(block), dict):
-            rest = {k: v for k, v in kept[block].items() if k != field}
-            kept = {k: v for k, v in kept.items() if k != block}
-            kept.update({block: rest} if rest else {})
-    if remote:
-        kept = {**kept, "remote": {**(kept.get("remote") or {}), **remote}}
-    return sim_batch_shards.receipt_request_sha256(kept)
+            remaining = {k: v for k, v in kept[block].items() if k != field}
+            if remaining:
+                kept[block] = remaining
+            else:
+                del kept[block]
+    return kept
+
+
+def units_request_sha256(request: dict[str, Any]) -> str:
+    """Digest of what the units run, independent of their job grouping."""
+    return sim_batch_shards.receipt_request_sha256(
+        _without_grouping(request, _JOB_GROUPING_FIELDS)
+    )
 
 
 def request_digests(request: dict[str, Any]) -> dict[str, Any]:
@@ -95,20 +99,44 @@ def runs_units_of(receipt: dict[str, Any], request: dict[str, Any]) -> bool:
     groups its units into jobs. The caller compares the units, the deck and
     its closure.
 
-    A receipt that predates ``units_request_sha256`` records only the digest
-    of the request it was submitted from. A one-job request that said nothing
-    about grouping, or ``remote.hosts: 1``, is still recognized by that."""
-    grouped = units_request_sha256(request)
+    Older receipts can still prove an exact match. Try restoring the original
+    host setting both with the current batch policy and with grouping omitted.
+    A cap replaced in the request file cannot in general be reconstructed."""
     if "units_request_sha256" in receipt:
-        return receipt["units_request_sha256"] == grouped
-    accepted = {
-        sim_batch_shards.receipt_request_sha256(request),
-        grouped,
-        units_request_sha256(request, hosts=1),
-    }
-    if "netlist_sha256" not in receipt:
-        accepted.update(sim_batch_receipt._legacy_digests(request))
-    return receipt.get("request_sha256") in accepted
+        return receipt["units_request_sha256"] == units_request_sha256(request)
+    digest = receipt.get("request_sha256")
+    if not isinstance(digest, str):
+        return False
+    if digest in sim_batch_receipt._accepted_digests(receipt, request):
+        return True
+    for fields in ((("remote", "hosts"),), _JOB_GROUPING_FIELDS):
+        original = _without_grouping(request, fields)
+        one_host = {
+            **original,
+            "remote": {**(original.get("remote") or {}), "hosts": 1},
+        }
+        if digest in (
+            sim_batch_shards.receipt_request_sha256(original),
+            sim_batch_shards.receipt_request_sha256(one_host),
+        ):
+            return True
+    return False
+
+
+def overlapping_legacy_job(
+    job_id: str, receipt: dict[str, Any]
+) -> sim_batch_receipt.ResumableJob | None:
+    """After comparing the recorded unit and deck keys, only their actual
+    presence in an older receipt is evidence of an overlapping dispatch."""
+    if (
+        "units_request_sha256" in receipt
+        or not isinstance(receipt.get("request_sha256"), str)
+        or not receipt.get("units_sha256")
+        or not receipt.get("netlist_sha256")
+    ):
+        return None
+    reason = "the older receipt cannot verify the original job grouping"
+    return sim_batch_receipt.ResumableJob(job_id, False, receipt, reason)
 
 
 def recorded_job(
@@ -119,6 +147,7 @@ def recorded_job(
     *,
     resume: bool,
     require_units_digest: bool,
+    sharded_resume: bool = False,
 ) -> sim_batch_receipt.ResumableJob | None:
     """The receipt's job a ``--resume`` of ``corner_points`` re-attaches to:
     the one selection the one-job path and the shard path both make, so a
@@ -132,6 +161,7 @@ def recorded_job(
         units_sha256=sim_batch_receipt.units_digest(corner_points),
         require_units_digest=require_units_digest,
         netlist_closure=netlist.closure_key(),
+        sharded_resume=sharded_resume,
     )
 
 
@@ -199,6 +229,7 @@ def follow_receipt_job(
         snapshot,
         resume=True,
         require_units_digest=True,
+        sharded_resume=True,
     )
     if resume_job is None:
         return None
@@ -208,11 +239,10 @@ def follow_receipt_job(
         "dispatched while it may still be running"
     )
     try:
-        result = sim_batch_reattach._resume_or_submit_one_job(
+        result = sim_batch_reattach._resume_one_job(
             config=config,
             resume_job=resume_job,
             resume_grace_s=sim_batch._RESUME_INTERRUPTED_GRACE_S,
-            submit=lambda: _NOT_FOLLOWED,
             corner_points=corner_points,
             netlist_path=netlist_path,
             timeout_s=timeout_s,
@@ -225,8 +255,8 @@ def follow_receipt_job(
             batch_netlist=snapshot,
         )
     except BatchError as exc:
-        raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
-    if result is _NOT_FOLLOWED:
+        raise SimError(f"batch job {resume_job.job_id}: {exc}", code=exc.code) from exc
+    if result is None:
         return None
     # A launch recovered from a ``launching`` receipt is a fresh attempt
     # (#10567). Report its result, even at the ceiling, until the next resume.

@@ -18,7 +18,12 @@
   raised by `--hosts`, `--max-units-per-job` or an edit to `remote.hosts`,
   `batch.max_units_per_job` or `batch.job_ceiling_check` in the request file:
   the receipt gains `units_request_sha256`, a digest of the request without
-  these fields, and `--resume` compares that. Only a job that cannot be
+  these fields, and `--resume` compares that. A throttled job lookup or
+  malformed status names the recorded job and leaves it available for retry.
+  Older receipts retain their launch evidence when only the host setting
+  changes. If a prior grouping value cannot be recovered, matching units and
+  deck block a replacement until the recorded job reaches a terminal state.
+  Only a job that cannot be
   followed (never submitted, outputs gone, terminally `failed`, killed at the
   fleet's job ceiling with no unit recovered, or still `interrupted` past its
   grace) hands the units to the shard dispatch, which submits each exactly

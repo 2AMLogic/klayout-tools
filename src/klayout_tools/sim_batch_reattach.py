@@ -15,16 +15,11 @@ from ._broken_pipe import print_diagnostic
 from .sim_batch_capacity import CapacityWaitObserved
 from .sim_batch_contract import (
     BATCH_RECEIPT_FILENAME,
-    BatchClientInterrupted,
     BatchError,
     BatchJobInterrupted,
 )
 from .sim_batch_runner_version import newly_launched_version_refusal
-from .sim_batch_transport import (
-    BATCH_COLLECT_CREDENTIALS_CODE,
-    BATCH_LAUNCH_CREDENTIALS_CODE,
-    BATCH_RESERVATION_UNCONFIRMED_CODE,
-)
+from .sim_batch_transport import BATCH_OUTPUTS_MISSING_CODE
 from .sim_errors import SimError
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -46,17 +41,6 @@ _RESUME_INTERRUPTED_GRACE_S = 1.0
 #: ``reconcile`` latency; an explicit ``batch.interrupted_grace_s`` (including
 #: ``0``) is never overridden.
 _CAPPED_INTERRUPTED_GRACE_S = 300.0
-
-#: Failures of a re-attach that say nothing against the recorded job itself,
-#: so they propagate instead of submitting a replacement (issue #10485 added
-#: the unconfirmed reservation: its launch requested no instance).
-_KEEP_JOB_CODES = frozenset(
-    {
-        BATCH_LAUNCH_CREDENTIALS_CODE,
-        BATCH_COLLECT_CREDENTIALS_CODE,
-        BATCH_RESERVATION_UNCONFIRMED_CODE,
-    }
-)
 
 _ConfigT = TypeVar("_ConfigT", bound="BatchConfig")
 
@@ -242,12 +226,13 @@ def _try_reattach_job(
     (``"that shard"`` for a fleet shard, ``"the request"`` for the single-job
     path, issue #5459).
     """
+    from .sim_batch import BATCH_UNKNOWN_JOB_CODE
+
     try:
         result = attach()
-    except BatchClientInterrupted:
-        raise
     except BatchError as exc:
-        if exc.code in _KEEP_JOB_CODES:
+        # Only confirmed absence authorizes replacement after an exception.
+        if exc.code not in (BATCH_UNKNOWN_JOB_CODE, BATCH_OUTPUTS_MISSING_CODE):
             raise
         print_diagnostic(
             f"klt sim: notice: cannot re-attach batch job {job_id} ({exc.detail}); "
@@ -293,11 +278,7 @@ def _refuse_beside_unfinished_job(
     config: BatchConfig, job: sim_batch_receipt.ResumableJob
 ) -> None:
     """Refuse ``--resume`` while a recorded job it cannot attach to may still
-    be running (issue #10652). The worker reads one of the deck's includes
-    from its own PDK, so the job's result cannot be matched to this deck, and
-    a new job would be billed beside it. Only a terminal status lets the
-    caller submit afresh; an unreadable one is no evidence that the job ended.
-    The receipt is left alone, so repeating the command refuses again."""
+    be running. Only a terminal status lets the caller submit afresh."""
     from .sim_batch import (
         BATCH_SHARD_MANIFEST_CODE,
         BATCH_TERMINAL_STATES,
@@ -314,8 +295,7 @@ def _refuse_beside_unfinished_job(
     raise SimError(
         f"--resume: batch job {job.job_id} may still be running ({seen}), so no "
         "new job was submitted. Its result cannot be reused for this deck, because "
-        "the worker reads an include from its own PDK and this host cannot verify "
-        f"it: {'; '.join(job.unverifiable)}. To get that job's files, wait until "
+        f"{job.reuse_blocker}. To get that job's files, wait until "
         f"`klt sim <request> --job-status {job.job_id}` reports it finished, then "
         f"run `aws s3 cp --recursive {report_job_uri(config, job.job_id)}/outputs/ "
         "<dir>` with the request's bucket and AWS profile. To submit a new job "
@@ -329,72 +309,67 @@ def _resume_or_submit_one_job(
     config: BatchConfig,
     resume_job: sim_batch_receipt.ResumableJob | None,
     resume_grace_s: float,
-    submit: Callable[[], _JobResult] | None = None,
     **job_kwargs: Any,
-) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
-    """Run the single-job (unsharded) batch path, re-attaching to
-    the selected receipt's job when ``--resume`` recorded one and submitting afresh
-    otherwise (issue #5459).
-
-    ``submit`` replaces the fresh one-job submission when another dispatch
-    owns it: the shard path follows a receipt's job by these same rules, but
-    submits its shards itself (issue #10663).
-
-    This gives the one-job path the policy :func:`_try_reattach_shard` already
-    gives a fleet shard (issue #5371). The recorded job waited out the full
-    ``batch.interrupted_grace_s`` in the prior run, so the re-attach uses the
-    short ``resume_grace_s`` and a job that is *still* ``interrupted`` is
-    reported after about one poll instead of burning another full window.
-    :func:`_try_reattach_job` then returns ``None``, and the request is
-    submitted once -- at most once per invocation -- under a fresh job id with
-    the caller's original ``config``. A fresh launch rewrites
-    ``batch-receipt.json``, so the spent receipt is replaced with no extra
-    bookkeeping.
-
-    A ``batch_poll_timeout`` result is returned as is: that job may still be
-    running on the fleet, so resubmitting it would bill the same work twice.
-    For the same reason a recorded job that cannot be attached to because the
-    worker reads one of its includes is refused until it has finished.
-
-    A receipt still in ``launching`` (issue #10567) does not say whether its
-    job was launched. One that never got an instance is launched here under
-    its own id and is a fresh job from then on.
-    """
+) -> _JobResult:
+    """Follow the receipt if possible, otherwise submit one fresh job."""
     from .sim_batch import _run_batch_job, new_job_id
 
-    if resume_job is not None and resume_job.unverifiable:
-        _refuse_beside_unfinished_job(config, resume_job)
-    elif resume_job is not None:
-
-        def attach(job_config: BatchConfig, **launch: Any) -> Any:
-            return _run_batch_job(
-                config=job_config,
-                job_id=resume_job.job_id,
-                attach=True,
-                **launch,
-                **job_kwargs,
-            )
-
-        if sim_batch_launch_record.never_launched(config, resume_job):
-            result = sim_batch_launch_record.relaunch(
-                os.path.join(job_kwargs["artifacts_dir"], BATCH_RECEIPT_FILENAME),
-                resume_job,
-                partial(attach, config, launch_if_unlaunched=True),
-            )
-        else:
-            result = _try_reattach_job(
-                lambda: attach(_resume_attach_config(config, resume_grace_s)),
-                job_id=resume_job.job_id,
-            )
+    if resume_job is not None:
+        result = _resume_one_job(
+            config=config,
+            resume_job=resume_job,
+            resume_grace_s=resume_grace_s,
+            **job_kwargs,
+        )
         if result is not None:
-            if resume_job.closure_verified:
-                sim_batch_receipt.note_closure_verification(result[2], "receipt")
             return result
-    if submit is not None:
-        return submit()
     return _run_batch_job(
         config=config, job_id=new_job_id(), attach=False, **job_kwargs
     )
+
+
+def _resume_one_job(
+    *,
+    config: BatchConfig,
+    resume_job: sim_batch_receipt.ResumableJob,
+    resume_grace_s: float,
+    **job_kwargs: Any,
+) -> _JobResult | None:
+    """Follow the recorded job. Return None when the caller can replace it.
+
+    An uncertain launch is recovered under its original ID. A previously
+    launched job gets the short interrupted grace since the first run already
+    waited. The caller owns any fresh dispatch, whether one job or shards.
+    """
+    from .sim_batch import _run_batch_job
+
+    if resume_job.reuse_blocker:
+        _refuse_beside_unfinished_job(config, resume_job)
+        return None
+
+    def attach(job_config: BatchConfig, **launch: Any) -> _JobResult:
+        return _run_batch_job(
+            config=job_config,
+            job_id=resume_job.job_id,
+            attach=True,
+            **launch,
+            **job_kwargs,
+        )
+
+    if sim_batch_launch_record.never_launched(config, resume_job):
+        result = sim_batch_launch_record.relaunch(
+            os.path.join(job_kwargs["artifacts_dir"], BATCH_RECEIPT_FILENAME),
+            resume_job,
+            partial(attach, config, launch_if_unlaunched=True),
+        )
+    else:
+        result = _try_reattach_job(
+            lambda: attach(_resume_attach_config(config, resume_grace_s)),
+            job_id=resume_job.job_id,
+        )
+    if result is not None and resume_job.closure_verified:
+        sim_batch_receipt.note_closure_verification(result[2], "receipt")
+    return result
 
 
 def attach_recorded_job(
