@@ -5,7 +5,6 @@ submitted to; the location check is shared with the split deck-list retry."""
 
 from __future__ import annotations
 
-import json
 import os
 from typing import Any
 
@@ -17,23 +16,11 @@ from .sim_batch_shards import (
     corner_request_sha256,
     refuse_capped_submit,
     resolve_fingerprint,
+    shard_map_mismatch,
     shard_map_request_fields,
 )
 from .sim_corner_point import CornerPoint
 from .sim_errors import SimError
-
-#: Shard map field a blocking run records for the jobs it dispatched itself.
-#: Only a submit-only retry reads it. A ``--resume`` or ``--attach`` rewrite
-#: drops it: the map may then list jobs from more than one dispatch.
-DISPATCH_DIGEST_FIELD = "dispatch_request_sha256"
-
-
-def record_dispatch_identity(
-    manifest: sim_batch._ShardManifest | None, request: dict[str, Any]
-) -> None:
-    """Let a later submit-only retry verify a map whose jobs are all new."""
-    if manifest is not None and not manifest.prior:
-        manifest._location[DISPATCH_DIGEST_FIELD] = corner_request_sha256(request)
 
 
 def job_location(config: sim_batch.BatchConfig) -> dict[str, Any]:
@@ -71,42 +58,86 @@ def location_mismatch(
     return None
 
 
-def _verify_recorded_map(
+def verify_corner_location(
     path: str,
+    document: dict[str, Any],
     request: dict[str, Any],
     config: sim_batch.BatchConfig,
-    runner: remote_transport.CommandRunner | None,
+    operation: str,
+    runner: remote_transport.CommandRunner | None = None,
 ) -> None:
-    """Refuse a retry whose recorded jobs cannot be shown to be this request's,
-    at this location. Reads only; the map stays as it was for attach or resume."""
-    with open(path, encoding="utf-8") as handle:
-        document = json.load(handle)
-    # The fingerprint omits some execution settings (options.ngspice_init), so a
-    # map is adopted only when a request digest shows they are unchanged. A
-    # submit's own request_sha256 was already compared when the map was opened.
-    if "request_sha256" not in document and document.get(
-        DISPATCH_DIGEST_FIELD
-    ) != corner_request_sha256(request):
-        raise SimError(
-            f"--submit-only: cannot verify that the jobs in shard map {path} were "
-            "submitted with this request's settings (it records no matching "
-            "request digest); collect it with --attach or finish it with "
-            "--resume using the request it was run with, or use a distinct -o "
-            "directory for this request",
-            code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
-        )
+    """Validate the resolved location before probing, replacing or returning jobs."""
     try:
         reason = location_mismatch(request, document, config, runner=runner)
     except sim_batch.BatchError as exc:
         raise SimError(
-            f"--submit-only: cannot verify jobs in {path}: {exc}", code=exc.code
+            f"{operation}: cannot verify jobs in {path}: {exc}", code=exc.code
         ) from exc
     if reason is not None:
         raise SimError(
-            f"--submit-only: shard map {path}: {reason}; restore the location "
+            f"{operation}: shard map {path}: {reason}; restore the location "
             "it records, or use a distinct -o directory for this request",
             code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
         )
+
+
+def open_corner_manifest(
+    artifacts_dir: str,
+    fingerprint: str,
+    hosts: int,
+    config: sim_batch.BatchConfig,
+    request: dict[str, Any],
+    *,
+    resume: bool,
+    operation: str,
+    runner: remote_transport.CommandRunner | None = None,
+) -> sim_batch._ShardManifest:
+    """Initialize a fresh map or verify the identity accompanying the loaded rows."""
+    submit = operation == "--submit-only"
+    location = job_location(config)
+    dispatch_digest = sim_batch_shard_map.DISPATCH_DIGEST_FIELD
+    identity = (
+        shard_map_request_fields(request)
+        if submit
+        else {dispatch_digest: corner_request_sha256(request)}
+    )
+    manifest = sim_batch._ShardManifest.open(
+        artifacts_dir,
+        fingerprint,
+        hosts,
+        resume=resume,
+        location={**location, **identity},
+        submit_only=submit,
+    )
+    if not resume:
+        return manifest
+    stored = manifest._location
+    mismatch = shard_map_mismatch(stored, request, require_digest=submit)
+    if mismatch is not None:
+        raise SimError(
+            f"{operation}: shard map {manifest.path}: {mismatch}. "
+            "Use the original request to collect with --attach or finish with "
+            "--resume, or use a distinct -o directory for this request",
+            code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
+        )
+    verify_corner_location(
+        manifest.path,
+        {**stored, "shards": manifest.prior.values()},
+        request,
+        config,
+        operation,
+        runner,
+    )
+    stored.update(location)
+    if submit and stored.get("request_sha256") is None:
+        stored.update(identity)  # verified via the blocking dispatch digest
+    elif (
+        operation == "--resume"
+        and stored.get(dispatch_digest) != identity[dispatch_digest]
+    ):
+        # A replacement can use different settings from jobs the resume kept.
+        stored.pop(dispatch_digest, None)
+    return manifest
 
 
 def open_submit_manifest(
@@ -131,21 +162,16 @@ def open_submit_manifest(
             "request fingerprint to write the shard map",
             code=SUBMIT_ONLY_UNSUPPORTED_CODE,
         )
-    manifest = sim_batch._open_shard_manifest(
+    return open_corner_manifest(
         artifacts_dir,
         fingerprint,
         hosts or 1,
+        config,
+        request,
         resume=True,
-        config=config,
-        submit_request=request,
+        operation="--submit-only",
+        runner=runner,
     )
-    assert manifest is not None
-    if recorded:
-        _verify_recorded_map(manifest.path, request, config, runner)
-    if "request_sha256" not in manifest._location:  # a verified blocking map
-        manifest._location.update(shard_map_request_fields(request))
-    manifest._location["bucket_sha256"] = job_location(config)["bucket_sha256"]
-    return manifest
 
 
 def recorded_submit_shards(

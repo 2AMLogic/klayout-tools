@@ -17,9 +17,9 @@
   being no part of the request fingerprint, and `--attach` of a shard map
   ignores the cap. `klt pex --submit-only --max-concurrent-jobs N` passes the
   cap to each leg, so a leg that splits into more than `N` shards now fails
-  that submit. A corner retry over an existing shard map also refuses, before any upload or
-  launch, when no recorded request digest matches (a blocking run's map now
-  records `dispatch_request_sha256`; a `--resume` or `--attach` drops it), or
-  when the resolved jobs prefix, region, profile or bucket differs from the
-  one the jobs were submitted to; maps now record the bucket as
+  that submit. A corner submit-only retry also requires a matching request
+  digest. A blocking run records `dispatch_request_sha256` so a retry can
+  recover its job IDs after an attach or a resume with the same settings.
+  Submit, attach and resume verify the jobs prefix, region, profile and
+  bucket before using recorded jobs. The map stores the bucket as
   `bucket_sha256`.

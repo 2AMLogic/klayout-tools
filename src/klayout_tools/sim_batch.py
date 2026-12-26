@@ -2304,7 +2304,7 @@ class _ShardManifest:
         *,
         resume: bool,
         location: dict[str, Any] | None = None,
-        submit_request: dict[str, Any] | None = None,
+        submit_only: bool = False,
     ) -> _ShardManifest:
         """Open the manifest for this run. Without ``resume`` any existing
         file is ignored (and overwritten by the first write). With ``resume``
@@ -2318,20 +2318,16 @@ class _ShardManifest:
 
         path = os.path.join(artifacts_dir, BATCH_SHARDS_FILENAME)
         if not resume or not os.path.isfile(path):
-            if submit_request is not None:
-                location = (location or {}) | sim_batch_shards.shard_map_request_fields(
-                    submit_request
-                )
             return cls(path, fingerprint, hosts, location=location)
         data, stored_hosts, shards = sim_batch_shards.read_shard_manifest(
-            path, fingerprint, submit_request
+            path, fingerprint, submit_only
         )
-        location = sim_batch_shard_map.retained_identity(data, location)
+        location = sim_batch_shard_map.retained_identity(data)
         probed = data.get(sim_batch_shard_map.PROBED_KEY)
         return cls(
             path,
             fingerprint,
-            stored_hosts if submit_request is not None else hosts,
+            stored_hosts if submit_only else hosts,
             prior=shards,
             location=location,
             probed=probed,
@@ -3068,33 +3064,6 @@ def _feature_diagnostic_field(config: BatchConfig) -> dict[str, Any]:
     return {"request_feature_diagnostic": config.feature_diagnostic}
 
 
-def _open_shard_manifest(
-    artifacts_dir: str,
-    shard_fingerprint: str | None,
-    hosts: int,
-    *,
-    resume: bool,
-    config: BatchConfig,
-    submit_request: dict[str, Any] | None = None,
-) -> _ShardManifest | None:
-    """Open the run's shard map, recording where the jobs live (issue #3896);
-    ``None`` when the request has no fingerprint to key it by."""
-    if shard_fingerprint is None:
-        return None
-    return _ShardManifest.open(
-        artifacts_dir,
-        shard_fingerprint,
-        hosts,
-        resume=resume,
-        submit_request=submit_request,
-        location={
-            "jobs_prefix": getattr(config, "jobs_prefix", None),
-            "region": getattr(config, "region", None),
-            "profile": getattr(config, "profile", None),
-        },
-    )
-
-
 def _prerecord_shards(
     manifest: _ShardManifest | None,
     shards: Sequence[Sequence[CornerPoint]],
@@ -3534,7 +3503,7 @@ def _run_batch_fleet(
     ``batch_netlist`` (issue #8947) is the caller's netlist snapshot: every
     fresh shard's job is built from the bytes it captured.
     """
-    from . import sim_batch_shard_map, sim_batch_shards
+    from . import sim_batch_shard_map, sim_batch_shards, sim_batch_submit_plan
 
     refuse_hosts_over_units(hosts, len(corner_points))
 
@@ -3545,12 +3514,17 @@ def _run_batch_fleet(
             timeout_s=timeout_s,
             for_launch=not attach_only,
         )
-    manifest = _open_shard_manifest(
-        artifacts_dir, shard_fingerprint, hosts, resume=resume, config=config
-    )
-    from . import sim_batch_submit_plan
-
-    sim_batch_submit_plan.record_dispatch_identity(manifest, request)
+    manifest = None
+    if shard_fingerprint is not None:
+        manifest = sim_batch_submit_plan.open_corner_manifest(
+            artifacts_dir,
+            shard_fingerprint,
+            hosts,
+            config,
+            request,
+            resume=resume,
+            operation="--attach" if attach_only else "--resume",
+        )
     shards = sim_batch_shard_map.fleet_shards(
         manifest, corner_points, hosts, attach_only
     )

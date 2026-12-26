@@ -103,3 +103,34 @@ def test_retry_of_a_map_without_a_bucket_identity_confirms_the_bucket(
     assert main(submit) == 1
     assert "cannot verify jobs" in _cli_error(capsys)["message"]
     assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("operation", ["--resume", "--attach"])
+def test_collection_refuses_a_moved_bucket_before_using_the_shard_map(
+    tmp_path, _fleet, capsys, monkeypatch, operation
+):
+    runner, _ = _fleet
+    _, cli = _cli_request(tmp_path, include_batch=False)
+    monkeypatch.setenv(
+        sb.PROVISION_SCRIPT_ENV, str(tmp_path / "batch-fleet-provision.sh")
+    )
+    monkeypatch.setenv(sb.BUCKET_ENV, FAKE_BUCKET)
+    submit = [*cli, "--hosts", "2", "--submit-only"]
+    assert main(submit) == 0
+    receipt = json.loads(capsys.readouterr().out)
+    path = Path(receipt["manifest_path"])
+    before, calls = path.read_bytes(), len(runner.calls)
+
+    monkeypatch.setenv(sb.BUCKET_ENV, "replacement-bucket")
+    collect = ["--attach", str(path)] if operation == "--attach" else ["--resume"]
+    assert main([*cli, "--hosts", "2", *collect]) == 1
+    error = _cli_error(capsys)
+    assert error["code"] == sb.BATCH_SHARD_MANIFEST_CODE
+    assert "location differs" in error["message"]
+    assert path.read_bytes() == before
+    assert all("get-object" in argv for argv in runner.calls[calls:])
+
+    monkeypatch.setenv(sb.BUCKET_ENV, FAKE_BUCKET)
+    assert main(submit) == 0
+    assert json.loads(capsys.readouterr().out)["shards"] == receipt["shards"]
+    assert all("get-object" in argv for argv in runner.calls[calls:])

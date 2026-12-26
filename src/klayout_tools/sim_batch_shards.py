@@ -128,13 +128,22 @@ def shard_map_request_fields(request: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def shard_map_mismatch(document: dict[str, Any], request: dict[str, Any]) -> str | None:
-    """Why ``request`` is not the one ``document`` (a shard map) was submitted
-    from: ``None`` when it is (or the map records no digest), else the text to
-    show the caller."""
+def shard_map_mismatch(
+    document: dict[str, Any], request: dict[str, Any], *, require_digest: bool = False
+) -> str | None:
+    """Compare the recorded request settings. Collection accepts legacy maps
+    without a digest. A submit-only retry needs a matching request or blocking
+    dispatch digest before it can return the jobs in a new receipt."""
     recorded = document.get("request_sha256")
     current = corner_request_sha256(request)
-    if recorded in (None, current, legacy_request_sha256(request)):
+    if recorded is None:
+        if (
+            require_digest
+            and document.get(sim_batch_shard_map.DISPATCH_DIGEST_FIELD) != current
+        ):
+            return "cannot verify that the jobs match (no matching request digest)"
+        return None
+    if recorded in (current, legacy_request_sha256(request)):
         return None
     previous = without_submission_only(request)
     # Older maps kept "batch": {} when a submit-only flag created the block.
@@ -243,7 +252,7 @@ def refuse_capped_submit(shard_count: int, cap: int | None, subject: str) -> Non
 
 
 def read_shard_manifest(
-    path: str, fingerprint: str, submit_request: dict[str, Any] | None
+    path: str, fingerprint: str, submit_only: bool
 ) -> tuple[dict[str, Any], int, dict[str, dict[str, Any]]]:
     """Read active dispatch slots and validate identity before reusing any job."""
     try:
@@ -271,15 +280,7 @@ def read_shard_manifest(
         ) from exc
     # Issue #4821: ``hosts`` is not identity; resume re-splits remaining units.
     if stored_fingerprint != fingerprint:
-        raise mismatch_error(path, data, fingerprint, submit_request is not None)
-    if submit_request is not None:
-        mismatch = shard_map_mismatch(data, submit_request)
-        if mismatch is not None:
-            raise SimError(
-                f"--submit-only: shard map {path} belongs to a different request "
-                f"({mismatch}); use a distinct -o directory for this request",
-                code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
-            )
+        raise mismatch_error(path, data, fingerprint, submit_only)
     return data, stored_hosts, shards
 
 

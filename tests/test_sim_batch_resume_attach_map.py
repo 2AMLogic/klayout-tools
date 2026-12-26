@@ -152,11 +152,12 @@ def _resumed_with_unfinished(
 
 
 @PATTERNS
+@pytest.mark.parametrize("submit_first", [False, True], ids=["blocking", "submit-only"])
 def test_submit_receipt_identifies_the_original_units_of_each_resumed_job(
-    tmp_path, monkeypatch, failing_shards
+    tmp_path, monkeypatch, failing_shards, submit_first
 ):
     world = _resumed_with_unfinished(
-        tmp_path, monkeypatch, failing_shards, submit_first=True
+        tmp_path, monkeypatch, failing_shards, submit_first=submit_first
     )
     before = {row["job_id"]: row["units"] for row in world.read_map()["shards"]}
     launches = len(_launches(world.runner))
@@ -193,14 +194,14 @@ def test_submit_refuses_a_map_whose_job_settings_it_cannot_verify(
     world.failing = _shard_units(1)
     assert _unfinished(world.run()) == world.failing
     assert "request_sha256" not in world.read_map()
-    if case == "changed-setting":
+    if case in {"changed-setting", "resumed"}:
         request = json.loads(world.request_path.read_text())
         request.setdefault("options", {})["ngspice_init"] = ["set wnflag=1"]
         world.request_path.write_text(json.dumps(request))
-    elif case == "resumed":
+    if case == "resumed":
         world.run(resume=True)
         assert "dispatch_request_sha256" not in world.read_map()
-    else:
+    elif case == "older-client":
         document = world.read_map()
         del document["dispatch_request_sha256"]
         world.map_path.write_text(json.dumps(document))

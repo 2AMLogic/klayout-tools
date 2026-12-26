@@ -118,24 +118,23 @@ def active_entries(document: dict[str, Any], hosts: int) -> list[dict[str, Any]]
     ]
 
 
-#: The fields recording which request a shard map's shards were submitted
-#: from (issue #4878), and to which bucket (issue #11253).
-IDENTITY_FIELDS = ("request_sha256", "request_sections", "bucket_sha256")
+DISPATCH_DIGEST_FIELD = "dispatch_request_sha256"
 
 
-def retained_identity(
-    stored: dict[str, Any], location: dict[str, Any] | None
-) -> dict[str, Any]:
-    """The location fields a resumed manifest is opened with: ``location``
-    plus the request identity the map on disk (``stored``) recorded, so the
-    rewrites of an ``--attach`` or ``--resume`` collect keep it (issue #9983:
-    a rewrite that dropped ``request_sha256`` left a collected map no later
-    ``--attach`` could refuse). Each recorded field goes forward verbatim, a
-    legacy digest included. A map recording none stays without one -- its
-    identity is never inferred from the attaching request -- and a submit
-    that supplies its own keeps that."""
-    kept = {key: stored[key] for key in IDENTITY_FIELDS if key in stored}
-    return {**kept, **(location or {})}
+def retained_identity(stored: dict[str, Any]) -> dict[str, Any]:
+    """Read the job location and request identity from the same map as its rows.
+    Keep legacy digests verbatim. Missing fields must be verified before a
+    caller can add them to a rewritten map."""
+    fields = (
+        "jobs_prefix",
+        "region",
+        "profile",
+        "bucket_sha256",
+        "request_sha256",
+        "request_sections",
+        DISPATCH_DIGEST_FIELD,
+    )
+    return {key: stored[key] for key in fields if key in stored}
 
 
 def recorded_units(entry: dict[str, Any]) -> list[str] | None:

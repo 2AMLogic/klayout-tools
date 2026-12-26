@@ -2038,13 +2038,13 @@ If a single job spans disjoint ranges, use `--attach` on the map or
 A retry reuses a recorded job only when the map shows it is this request's, at
 this location; both refusals use `error.code: "resume_fingerprint_mismatch"`
 and happen before any upload or launch. The retry's request digest must match
-the map's `request_sha256`, or the `dispatch_request_sha256` a blocking run
-records for the jobs it launched itself. A map with neither (written by an
-older client, or rewritten by `--resume` or `--attach`) cannot show which
-execution settings its jobs got, so collect it with `--attach` or finish it
-with `--resume`, or give the retry its own `-o` directory. The resolved jobs
-prefix, region, profile and
-bucket (recorded only as `bucket_sha256`) must match the map's. An older map
+the map's `request_sha256` or the `dispatch_request_sha256` recorded by a
+blocking run. An attach keeps the dispatch digest. A blocking resume keeps it
+when the execution settings still match, so an unchanged retry can return the
+original job IDs. If a map has no verifiable digest, collect it with
+`--attach`, finish it with `--resume`, or give the new submission its own
+`-o` directory. Submit, attach and resume all check the resolved jobs prefix,
+region, profile and bucket before using recorded jobs. An older map
 without `bucket_sha256` needs `batch.bucket` in the request, or one of its jobs
 to be found at the resolved location.
 

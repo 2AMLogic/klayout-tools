@@ -377,8 +377,9 @@ def test_cli_retry_checks_the_ceiling_before_launching_a_submitted_shard(
     assert all("get-object" in argv for argv in runner.calls[calls:])
 
 
+@pytest.mark.parametrize("digest", ["original", "missing", "null"])
 def test_cli_retry_rejects_a_changed_worker_setting(
-    tmp_path, _fleet, capsys, monkeypatch
+    tmp_path, _fleet, capsys, monkeypatch, digest
 ):
     runner, _ = _fleet
     request, cli = _cli_request(tmp_path, split=True)
@@ -386,6 +387,12 @@ def test_cli_retry_rejects_a_changed_worker_setting(
     monkeypatch.setenv(sb.MAX_JOB_SECONDS_ENV, "240")
     assert main(submit) == 0
     path = Path(json.loads(capsys.readouterr().out)["manifest_path"])
+    document = json.loads(path.read_bytes())
+    if digest == "missing":
+        del document["request_sha256"]
+    elif digest == "null":
+        document["request_sha256"] = None
+    path.write_text(json.dumps(document))
     before, calls = path.read_bytes(), len(runner.calls)
 
     request["options"]["ngspice_init"] = ["set wnflag=1"]
@@ -394,7 +401,8 @@ def test_cli_retry_rejects_a_changed_worker_setting(
     assert main(submit) == 1
     error = _cli_error(capsys)
     assert error["code"] == sb.BATCH_SHARD_MANIFEST_CODE
-    assert "options.ngspice_init" in error["message"]
+    detail = "options.ngspice_init" if digest == "original" else "request digest"
+    assert detail in error["message"]
     assert path.read_bytes() == before
     assert all("get-object" in argv for argv in runner.calls[calls:])
 
