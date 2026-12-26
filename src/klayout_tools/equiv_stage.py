@@ -63,6 +63,8 @@ def stage_fingerprint(
     engine: str,
     induction_depth: int,
     sim_backend: str,
+    fsm_encoding_digest: str | None = None,
+    elaboration_hash: str | None = None,
 ) -> str:
     """A SHA-256 fingerprint of everything that determines what a
     sequential run's stages actually compute -- the basis for deciding
@@ -88,40 +90,39 @@ def stage_fingerprint(
     """
     payload: dict[str, Any] = {
         "engine": engine,
-        "gold": {
-            "top": gold["top"],
-            "sources_sha256": combined_content_hash(gold["sources"]),
-            "liberty_sha256": (
-                content_hash(gold["liberty"]) if gold.get("liberty") else None
-            ),
-        },
-        "gate": {
-            "top": gate["top"],
-            "sources_sha256": combined_content_hash(gate["sources"]),
-            "liberty_sha256": (
-                content_hash(gate["liberty"]) if gate.get("liberty") else None
-            ),
-        },
         "port_map": port_map,
         "timeout_s": float(effective_timeout_s),
         "induction_depth": induction_depth,
         "sim_backend": sim_backend,
     }
-    # `defines` (#10879) change what `read_verilog` elaborates just as
-    # `parameters` (#3466) do. Only fingerprinted when set, so existing
-    # records stay valid.
-    for label, side in (("gold", gold), ("gate", gate)):
-        for field in ("parameters", "defines"):
-            if side.get(field):
-                payload[label][field] = side[field]
-        # Issue #9652: the declared-module files change what elaborates, so a
-        # stage record made without (or with other) ones must not resume.
-        for key in ("liberty_fallback", "blackbox_verilog", "blackbox_liberty"):
-            if side.get(key):
-                files = side[key] if isinstance(side[key], list) else [side[key]]
-                payload[label][f"{key}_sha256"] = [content_hash(f) for f in files]
+    if elaboration_hash is None:
+        payload.update(gold=_side_fingerprint(gold), gate=_side_fingerprint(gate))
+    else:
+        payload["elaboration_hash"] = elaboration_hash
+    # Invalidate both edited-map records and records predating snapshots.
+    if fsm_encoding_digest is not None:
+        payload["fsm_encoding_snapshot_sha256"] = fsm_encoding_digest
     blob = json.dumps(payload, sort_keys=True).encode("utf-8")
     return hashlib.sha256(blob).hexdigest()
+
+
+def _side_fingerprint(side: dict[str, Any]) -> dict[str, Any]:
+    """Mapless checkpoint inputs, with optional values present when set."""
+    fields = {
+        "top": side["top"],
+        "sources_sha256": combined_content_hash(side["sources"]),
+        "liberty_sha256": content_hash(side["liberty"])
+        if side.get("liberty")
+        else None,
+    }
+    for key in ("parameters", "defines"):
+        if side.get(key):
+            fields[key] = side[key]
+    for key in ("liberty_fallback", "blackbox_verilog", "blackbox_liberty"):
+        if side.get(key):
+            files = side[key] if isinstance(side[key], list) else [side[key]]
+            fields[f"{key}_sha256"] = [content_hash(path) for path in files]
+    return fields
 
 
 def write_stage_record(path: str, record: dict[str, Any]) -> None:
@@ -288,7 +289,7 @@ def _blacklist_discard_reason(blacklist: list[str], netlist_path: str) -> str | 
             "the record's blacklist is not empty and the committed stage "
             "netlist has no top-level ports for module 'gold'"
         )
-    hit = sorted(set(blacklist) & set(ports))
+    hit = sorted(name for name in blacklist if name.removeprefix("\\") in ports)
     if not hit:
         return None
     return (

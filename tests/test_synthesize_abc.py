@@ -3,6 +3,7 @@
 import hashlib
 import io
 import json
+import re
 import sys
 from copy import deepcopy
 from pathlib import Path
@@ -58,7 +59,11 @@ def test_fast_replaces_both_mapping_passes(tmp_path, monkeypatch):
     monkeypatch.setattr(synthesize, "_abc_supports_option", lambda _: True)
     report = synthesize.run_synthesize(str(path))
     script = (tmp_path / report["script_path"]["path"]).read_text()
-    assert "synth -noabc -top gcd\nabc -fast\nopt -fast\n" in script
+    assert re.search(
+        r"^synth -noabc -top gcd -encfile \S+_fsm\.enc\nabc -fast\nopt -fast\n",
+        script,
+        re.MULTILINE,
+    )
     assert "abc -fast -liberty" in script
     assert report["synthesis"] == {
         "abc_fast": True,
@@ -73,7 +78,7 @@ def test_custom_script_hash_and_replay(tmp_path, monkeypatch):
     script_path.write_bytes(b"strash\nmap\n")
     report = synthesize.run_synthesize(str(path))
     script = (tmp_path / report["script_path"]["path"]).read_text()
-    assert "synth -top gcd\n" in script and "abc -fast" not in script
+    assert "synth -top gcd -encfile " in script and "abc -fast" not in script
     assert " -script " in script
     recorded = report["synthesis"]
     assert recorded["abc_script"] == {
@@ -110,7 +115,7 @@ def test_original_script_golden(tmp_path):
     assert out.read_bytes() == (
         b"read_liberty -lib cells.lib\nread_verilog unit.v\n"
         b"hierarchy -check -top unit\n"
-        b"synth -top unit\ndfflibmap -liberty cells.lib\n"
+        b"synth -top unit -encfile unit_fsm.enc\ndfflibmap -liberty cells.lib\n"
         b"abc -liberty cells.lib\nclean\n"
         b"tee -q -o out.json stat -liberty cells.lib -json -top unit\n"
         b"write_verilog -noattr unit_net.v\n"

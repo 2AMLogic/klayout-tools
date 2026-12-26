@@ -9,7 +9,7 @@ correspondence never forms and the proof stops at ``"inconclusive"`` even for
 a pair that is equivalent. This stage proves such a pair from the
 **transition relation** instead of from names:
 
-1. **Analyze.** Re-run the stage-1 preparation, lower every flip-flop with
+1. **Analyze.** Load the same designs as stage 1, lower every flip-flop with
    ``simplemap`` to a one-bit cell and ``check -assert`` both modules, then
    export them as Yosys JSON (:mod:`klayout_tools.equiv_transition_miter`
    explains why an alias is a shared bit id there).
@@ -48,6 +48,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ._yosys_error_messages import yosys_error_message
+from .equiv_elaboration import paired_design_lines
 from .equiv_transition_budget import Budget
 from .equiv_transition_map import plan
 from .equiv_transition_miter import MODULE, Comparison, Plan, Register, build_miter
@@ -55,7 +56,6 @@ from .equiv_yosys import (
     _classify_sat_result,
     _parse_signal_table,
     _run_yosys_subprocess,
-    _side_prep_lines,
     _write_yosys_log,
 )
 
@@ -113,6 +113,7 @@ def _write_analysis_script(
     gate: dict[str, Any],
     port_map: dict[str, str],
     json_path: str,
+    elaborated_path: str | None = None,
 ) -> None:
     """Stage 1's own preparation of both sides, then ``simplemap`` (one-bit
     flip-flop cells), ``check -assert`` (no combinational loop, no conflicting
@@ -120,11 +121,7 @@ def _write_analysis_script(
     defined is unsupported, never proven) and the JSON export the mapping is
     computed from. Every path is absolute, like stage 1's own scripts."""
 
-    lines: list[str] = []
-    for label, side in (("gold", gold), ("gate", gate)):
-        lines += _side_prep_lines(label, side, port_map, extra_opt=True)
-    lines.append(f"design -copy-from gold_design -as gold {gold['top']}")
-    lines.append(f"design -copy-from gate_design -as gate {gate['top']}")
+    lines = paired_design_lines(gold, gate, port_map, elaborated_path)
     lines += ["simplemap", "check -assert", f"write_json {json_path}"]
     _write_lines(path, lines)
 
@@ -272,6 +269,7 @@ def _analyze(
     yosys_binary: str,
     run_yosys: Callable[..., Any],
     budget: Budget,
+    elaborated_path: str | None,
 ) -> _Outcome:
     """Run the analysis script and map the registers:
     ``("planned", plan, elapsed)`` or ``(status, reason, elapsed)``. The
@@ -286,6 +284,7 @@ def _analyze(
             gate=gate,
             port_map=port_map,
             json_path=os.path.join(output_dir, ANALYSIS_JSON),
+            elaborated_path=elaborated_path,
         )
     except OSError as exc:
         return "inconclusive", f"could not write the analysis script ({exc})", 0.0
@@ -451,6 +450,7 @@ def run_transition_check(
     timeout_s: float,
     yosys_binary: str,
     run_yosys: Callable[..., Any] = _run_yosys_subprocess,
+    elaborated_path: str | None = None,
 ) -> TransitionOutcome:
     """Run the register-transition correspondence proof for one pair; never
     raises, since every failure is an outcome the caller falls back from.
@@ -477,6 +477,7 @@ def run_transition_check(
         yosys_binary=yosys_binary,
         run_yosys=run_yosys,
         budget=budget,
+        elaborated_path=elaborated_path,
     )
     if isinstance(mapped, str):
         return _fallback(status, mapped, elapsed, paths)

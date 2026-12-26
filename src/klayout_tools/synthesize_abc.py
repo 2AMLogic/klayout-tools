@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+from . import env_provenance
 from ._paths import reject_unknown_keys
 from .synthesize_timeout import validate_budget
 
@@ -169,10 +170,84 @@ def generic_abc(fast: FastMode) -> str:
     return "abc -fast" if fast == "native" else "abc -script +strash;dretime;map"
 
 
-def synth_lines(top: str, fast: FastMode) -> list[str]:
+#: Suffix of the FSM encoding map ``synth -encfile`` writes beside the netlist
+#: (issue #10176): ``<top>_fsm.enc``, Yosys's own ``.fsm``/``.map`` text.
+FSM_ENCODING_SUFFIX = "_fsm.enc"
+
+#: Response keys naming artifacts of the FSM encoding map and of the
+#: sequential equivalence gate's reset base case (issue #10176): both live
+#: under the run directory, so ``klt synthesize --rerun`` drops them from
+#: its diff like every other run-scoped path.
+FSM_ENCODING_RERUN_KEYS: frozenset[str] = frozenset(
+    {
+        "fsm_encoding_path",
+        "reset_design_path",
+        "reset_script_path",
+        "reset_log_path",
+    }
+)
+
+
+def fsm_encoding_path(netlist_path: str, top: str) -> str:
+    """Where the synthesis script tells ``synth`` to write its FSM encoding
+    map: ``<top>_fsm.enc`` in the netlist's own directory (issue #10176).
+
+    Yosys re-encodes every state machine ``synth`` detects (``fsm_recode``,
+    ``auto`` to one-hot), so the netlist has a different state register than
+    the RTL. ``synth -encfile`` records that recoding without changing the
+    netlist; the file is empty when no state machine was recoded.
+    """
+    return os.path.join(os.path.dirname(netlist_path), f"{top}{FSM_ENCODING_SUFFIX}")
+
+
+def fsm_encoding_artifact(
+    netlist_path: str, top: str, *, repo_root: str | None
+) -> tuple[dict[str, Any] | None, str | None]:
+    """The ``fsm_encoding_path`` response field and the absolute path a
+    ``klt equiv`` request names as ``fsm_encoding`` (issue #10176):
+    ``(field, path)`` when ``synth -encfile`` wrote a non-empty map beside
+    ``netlist_path``, ``(None, None)`` when Yosys recoded no state machine
+    (it then leaves an empty file behind).
+
+    A map that cannot be read is reported as absent rather than failing a
+    synthesis that succeeded: an equivalence gate then runs without one,
+    exactly as before this issue.
+    """
+    path = fsm_encoding_path(netlist_path, top)
+    try:
+        with open(path, encoding="utf-8") as handle:
+            if not handle.read().strip():
+                return None, None
+    except (OSError, UnicodeDecodeError):
+        return None, None
+    return env_provenance.repo_relative_path(path, repo_root=repo_root), path
+
+
+def record_fsm_encoding(
+    response: dict[str, Any], netlist_path: str, *, repo_root: str | None
+) -> None:
+    """Attach ``fsm_encoding_path`` to a synthesis response (issue #10176):
+    the encoding map ``synth -encfile`` wrote beside ``netlist_path``, or
+    ``None`` when no state machine was recoded. Synthesis output is
+    unchanged by the map; a ``klt equiv`` request names the file to prove
+    the RTL against this netlist or anything derived from it. In place, in
+    the documented key order (after ``run_script_path``): the caller keeps
+    adding to the same response object."""
+    field, _ = fsm_encoding_artifact(
+        netlist_path, response["hdl_toplevel"], repo_root=repo_root
+    )
+    items = list(response.items())
+    keys = [key for key, _ in items]
+    at = keys.index("run_script_path") + 1 if "run_script_path" in keys else len(keys)
+    response.clear()
+    response.update(items[:at] + [("fsm_encoding_path", field)] + items[at:])
+
+
+def synth_lines(top: str, fast: FastMode, encfile: str | None = None) -> list[str]:
+    enc = f" -encfile {encfile}" if encfile else ""
     if fast is None:
-        return [f"synth -top {top}"]
-    return [f"synth -noabc -top {top}", generic_abc(fast), "opt -fast"]
+        return [f"synth -top {top}{enc}"]
+    return [f"synth -noabc -top {top}{enc}", generic_abc(fast), "opt -fast"]
 
 
 def liberty_command(

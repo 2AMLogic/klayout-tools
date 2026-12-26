@@ -1,0 +1,268 @@
+"""Real-Yosys tests of ``klt equiv``'s FSM encoding map (issue #10176).
+
+The request, script and record mechanics are in
+``tests/test_equiv_fsm_encoding.py``; these run the engine on a binary
+counter against a hand-written one-hot ring counter -- the recoding
+``synth`` produces, without a PDK -- and pin that the mapped pair proves,
+that a gate leaving the mapped codes and a wrong map never do, and that a
+cached stage-1 proof never skips the reset base case or survives an edited
+map.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+from pathlib import Path
+
+import pytest
+
+from klayout_tools import equiv_fsm_reset, equiv_seq_stage1
+from klayout_tools.cli import main
+from klayout_tools.equiv import check_equiv_report, run_equiv
+from klayout_tools.equiv_fsm_encoding import load_fsm_encoding
+from klayout_tools.equiv_verdict import require_equivalence
+from klayout_tools.equiv_yosys import _run_yosys_subprocess
+from test_equiv_fsm_encoding import (
+    _COUNTER_MAP,
+    _COUNTER_RTL,
+    _MULTI_HOT_RING_RTL,
+    _RING_RTL,
+    _SWAPPED_MAP,
+    _ZERO_HOT_RING_RTL,
+)
+
+HAVE_YOSYS = shutil.which("yosys") is not None
+
+pytestmark = pytest.mark.skipif(
+    not HAVE_YOSYS, reason="yosys is not installed on this machine"
+)
+
+
+def _write(path: Path, text: str) -> str:
+    path.write_text(text, encoding="utf-8")
+    return str(path)
+
+
+def _write_request(path: Path, payload: dict) -> str:
+    return _write(path, json.dumps(payload))
+
+
+def _request(tmp_path: Path, gate: str, encoding: str | None = _COUNTER_MAP) -> str:
+    sources = {
+        "gold": [_write(tmp_path / "gold.v", _COUNTER_RTL)],
+        "gate": [_write(tmp_path / "gate.v", gate)],
+    }
+    request: dict = {
+        side: {"sources": paths, "top": "top"} for side, paths in sources.items()
+    }
+    request["engine"] = "yosys-sequential"
+    if encoding is not None:
+        request["fsm_encoding"] = _write(tmp_path / "map.enc", encoding)
+    return _write(tmp_path / "request.json", json.dumps(request))
+
+
+@pytest.fixture
+def gate(tmp_path):
+    def _make(rtl: str, encoding: str | None = _COUNTER_MAP) -> str:
+        return _request(tmp_path, rtl, encoding)
+
+    return _make
+
+
+def test_map_proves_the_recoded_pair_and_its_reset_base_case(tmp_path, gate):
+    report = run_equiv(gate(_RING_RTL))
+
+    assert report["status"] == "equivalent"
+    assert report["diagnostics"] == []
+    assert report["fsm_encoding"] == str(tmp_path / "map.enc")
+    assert report["reset_check"] == {
+        "status": "proven",
+        "signals": ["state"],
+        "resets": {"rst": "1"},
+        "reason": None,
+        "elapsed_s": report["reset_check"]["elapsed_s"],
+    }
+    assert report["provenance"]["input"]["aux_content_hash"].startswith("sha256:")
+    for key in ("reset_design_path", "reset_script_path", "reset_log_path"):
+        assert os.path.isfile(report["artifacts"][key])
+    script = Path(report["artifacts"]["reset_script_path"]).read_text()
+    assert "-prove-x klt_encoded_0 klt_gate_0" in script
+    assert "-set klt_reset_0 1'b1" in script
+    assert "-enable_undef" in script and "-prove-asserts" in script
+
+
+@pytest.mark.parametrize("rtl", [_ZERO_HOT_RING_RTL, _MULTI_HOT_RING_RTL])
+def test_a_gate_that_leaves_the_mapped_codes_is_never_equivalent(tmp_path, gate, rtl):
+    report = run_equiv(gate(rtl))
+
+    assert report["status"] != "equivalent"
+    assert report["status"] == "inconclusive"
+    assert report["reset_check"] is None
+    assert "equiv_transition_unsupported" in {d["code"] for d in report["diagnostics"]}
+    with pytest.raises(Exception, match="did not reach a verdict"):
+        require_equivalence(
+            report,
+            error_cls=RuntimeError,
+            counterexample_prefix="x",
+            no_verdict_prefix="y",
+        )
+
+
+def test_the_zero_hot_gate_is_a_false_proof_without_undef_modelling(tmp_path, gate):
+    """The reason the map-based proof carries `-undef`: Yosys's decoder
+    turns a code the map does not list into an undefined value, and a
+    solver that does not model it resolves that to a valid one and then
+    evaluates the gate's logic on a state it is not in. The engine's own
+    stage-1 recipe with only `-undef` removed proves this wrong netlist."""
+
+    report = run_equiv(gate(_ZERO_HOT_RING_RTL))
+    assert report["status"] == "inconclusive"
+    engine_script = Path(report["artifacts"]["script_path"]).read_text()
+    assert engine_script.count("-undef") == 2
+    trap = tmp_path / "trap.ys"
+    trap.write_text(engine_script.replace(" -undef", ""), encoding="utf-8")
+    naive = _run_yosys_subprocess(str(trap), 60.0, "yosys")
+    assert "Equivalence successfully proven!" in naive.stdout
+
+
+def test_a_wrong_map_on_a_correct_gate_is_rejected(tmp_path, gate):
+    report = run_equiv(gate(_RING_RTL, _SWAPPED_MAP))
+
+    assert report["status"] == "inconclusive"
+    assert report["reset_check"] is None
+
+
+def test_a_request_without_the_map_is_unchanged(tmp_path, gate):
+    report = run_equiv(gate(_RING_RTL, None))
+
+    assert report["status"] == "inconclusive"
+    assert "fsm_encoding" not in report and "reset_check" not in report
+    assert "reset_script_path" not in report["artifacts"]
+    script = Path(report["artifacts"]["script_path"]).read_text().splitlines()
+    assert "equiv_make gold gate equiv" in script
+    assert "equiv_simple" in script
+
+
+def test_resume_reuses_stage_one_but_still_proves_the_base_case(tmp_path, gate):
+    request = gate(_RING_RTL)
+    first = run_equiv(request, resume=True)
+    assert first["status"] == "equivalent"
+    assert first["resume"]["resumed_stage"] == 0
+
+    resumed = run_equiv(request, resume=True)
+    assert resumed["status"] == "equivalent"
+    assert resumed["resume"]["resumed_stage"] == 1
+    assert resumed["reset_check"]["status"] == "proven"
+    # The elapsed time includes a fresh elaboration and the base case.
+    assert resumed["elapsed_s"] >= resumed["reset_check"]["elapsed_s"]
+
+
+def test_an_edited_map_invalidates_the_cached_stage_one_proof(tmp_path, gate):
+    request = gate(_RING_RTL)
+    run_equiv(request, resume=True)
+
+    (tmp_path / "map.enc").write_text(_COUNTER_MAP + "# edited\n", encoding="utf-8")
+    resumed = run_equiv(request, resume=True)
+    assert resumed["resume"]["resumed_stage"] == 0
+    assert [d["code"] for d in resumed["diagnostics"]] == [
+        "resume_stage_record_discarded"
+    ]
+    assert "fingerprint mismatch" in resumed["diagnostics"][0]["message"]
+
+
+def test_cheap_check_compares_the_map_digest(tmp_path, gate):
+    request = gate(_RING_RTL)
+    report = run_equiv(request)
+    report_path = _write_request(tmp_path / "report.json", report)
+    matched = check_equiv_report(report_path, request)
+    assert matched["status"] == "match"
+
+    (tmp_path / "map.enc").write_text(_SWAPPED_MAP, encoding="utf-8")
+    drifted = check_equiv_report(report_path, request)
+    assert drifted["status"] == "drifted"
+    assert [c["field"] for c in drifted["checks"] if not c["match"]] == [
+        "provenance.input.aux_content_hash"
+    ]
+
+
+def test_reset_check_alone_catches_a_mismatched_reset_code(tmp_path, gate):
+    """Stage 1 catches a gate that resets to another code already, since
+    Yosys models an asynchronous reset combinationally; the base case is
+    the independent control that names the defect as what it is."""
+
+    request = gate(_RING_RTL.replace("4'b0001", "4'b0010"))
+    report = run_equiv(request)
+    assert report["status"] == "inconclusive"
+
+    side = {"sources": [str(tmp_path / "gold.v")], "top": "top", "liberty": None}
+    encoding = load_fsm_encoding(str(tmp_path / "map.enc"))
+    output_dir = str(tmp_path / ".klt" / "equiv")
+    outcome = equiv_fsm_reset.run_reset_check(
+        equiv_seq_stage1._SequentialReportContext(
+            engine="yosys-sequential",
+            engine_version=None,
+            yosys_binary="yosys",
+            sim_backend="iverilog",
+            gold=side,
+            gate={"sources": [str(tmp_path / "gate.v")], "top": "top", "liberty": None},
+            port_map=None,
+            timeout_s=60.0,
+            induction_depth=4,
+            stage1_script_path=str(tmp_path / "s1.ys"),
+            stage1_log_path=str(tmp_path / "s1.log"),
+            netlist_path=str(tmp_path / "n.v"),
+            resume=None,
+            pdk_liberty=None,
+            fsm_encoding=encoding,
+            encfile=encoding.stage(output_dir),
+            output_dir=output_dir,
+        )
+    )
+    assert outcome.status == "failed"
+    assert outcome.diagnostic["code"] == "fsm_reset_mismatch"
+
+
+def test_a_synchronous_reset_is_never_equivalent(tmp_path):
+    """A synchronous reset is folded into the next-state logic, where this
+    check cannot identify it: with no start to stand on, the induction's
+    verdict does not stand alone."""
+
+    sync = "posedge clk or posedge rst"
+    request = _request(tmp_path, _RING_RTL.replace(sync, "posedge clk"))
+    gold = tmp_path / "gold.v"
+    gold.write_text(_COUNTER_RTL.replace(sync, "posedge clk"), encoding="utf-8")
+    report = run_equiv(request)
+
+    assert report["status"] == "inconclusive"
+    assert report["reset_check"]["status"] == "inconclusive"
+    assert report["reset_check"]["resets"] is None
+    assert [d["code"] for d in report["diagnostics"]] == ["fsm_reset_inconclusive"]
+    assert "asynchronous reset" in report["diagnostics"][0]["message"]
+
+
+def test_text_output_names_the_map_and_the_base_case(tmp_path, capsys, gate):
+    assert main(["equiv", gate(_RING_RTL)]) == 0
+
+    out = capsys.readouterr().out
+    assert f"fsm_encoding: {tmp_path / 'map.enc'}\n" in out
+    assert "reset_check: proven  signals=['state']  resets={'rst': '1'}\n" in out
+    assert (
+        f"reset script: {tmp_path / '.klt' / 'equiv' / 'equiv_seq_reset.ys'}\n" in out
+    )
+    assert "reason:" not in out
+
+
+def test_text_output_explains_an_unestablished_base_case(tmp_path, capsys):
+    sync = "posedge clk or posedge rst"
+    request = _request(tmp_path, _RING_RTL.replace(sync, "posedge clk"))
+    (tmp_path / "gold.v").write_text(
+        _COUNTER_RTL.replace(sync, "posedge clk"), encoding="utf-8"
+    )
+
+    assert main(["equiv", request]) == 4
+
+    out = capsys.readouterr().out
+    assert "reset_check: inconclusive  signals=[]\n" in out
+    assert "  reason: no corresponding start can be established" in out

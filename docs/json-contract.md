@@ -2488,8 +2488,9 @@ stability statement, concrete precedents, and drift-detection guidance, and
     when a side of the request declares an input file besides `sources`
     (a side's `liberty` — its own, or the file the top-level `pdk`
     selector resolved for it, issue #10194 — its `liberty_fallback`,
-    `blackbox_verilog` or `blackbox_liberty`), and absent otherwise, so a
-    request without one keeps a byte-identical block. A `sha256:`-prefixed digest of
+    `blackbox_verilog` or `blackbox_liberty`), or — issue #10176 — the
+    request's `fsm_encoding` map when the engine reads one, and absent
+    otherwise, so a request without one keeps a byte-identical block. A `sha256:`-prefixed digest of
     those files, built the way `content_hash` is built for sources — a
     single file's own hash, several files' combined order-independent one —
     over content and never paths, so a remote-run envelope verifies from a
@@ -2498,8 +2499,15 @@ stability statement, concrete precedents, and drift-detection guidance, and
     re-hashes under it in `klt equiv --check`. That check compares this
     digest whenever the committed report carries it, and names it under
     `skipped[]` when the report predates it (the `skipped[]` paragraph
-    below). Additive; no `schema_version` bump. See
+    below). The `fsm_encoding` map is the exception: every report proved with
+    one carries the digest, so a request that names a map drifts a report
+    without it. Additive; no `schema_version` bump. See
     [`cli/equiv.md`](cli/equiv.md)'s "`--check` / `--rerun`".
+  - `elaboration_hash` (issue #10176, mapped sequential `klt equiv` only)
+    pins the exact RTLIL consumed by the proof stages. It covers Yosys's
+    resolved inputs, including Verilog includes and register initial values.
+    `--resume` and `--check` re-elaborate the input to verify this digest.
+    Moving input paths or changing Yosys builds can change the digest.
 
 Fields that can't be resolved are `null` per the envelope convention — never
 silently fabricated. The block is built once in

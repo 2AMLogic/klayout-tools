@@ -85,7 +85,7 @@ def _header_port_names(first: str, lines: Iterator[str]) -> list[str]:
         for token in _HEADER_TOKEN_RE.findall(line):
             if token == ")":
                 return names
-            names.append(token.lstrip("\\"))
+            names.append(token.removeprefix("\\"))
     return names
 
 
@@ -117,13 +117,10 @@ def _parse_module_port_decls(
     the miter does not have, and they hide a same-named internal wire from
     stage 1's cut-point refinement.
 
-    Port names are returned with Yosys's leading ``\\`` escape stripped --
-    the same spelling :func:`_parse_unproven_equiv_signals` produces, which
-    is what makes `_run_sequential`'s "is this unproven signal a top-level
-    port?" test comparable at all (issue #1999), and the same spelling
-    ``sat -show``'s own signal table is parsed back into by
-    :func:`_parse_multicycle_signal_table`. Use :func:`_verilog_ident` when
-    emitting one of these names back into generated Verilog.
+    Port names are returned with the Verilog escape prefix stripped.
+    Blacklist checks strip the RTLIL escape prefix when comparing a log
+    or checkpoint name against these ports. Use :func:`_verilog_ident`
+    when emitting a port name back into generated Verilog.
     """
     try:
         with open(netlist_path, encoding="utf-8") as handle:
@@ -155,7 +152,7 @@ def _parse_module_port_decls(
         if match:
             direction, range_text, name = match.groups()
             decls.setdefault(
-                name.lstrip("\\"), (direction, _port_decl_width(range_text))
+                name.removeprefix("\\"), (direction, _port_decl_width(range_text))
             )
     unread = [name for name in header or () if name not in decls]
     if unread:
