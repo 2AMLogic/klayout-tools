@@ -280,7 +280,7 @@ semantics, is in [`daemon-reference.md`](daemon-reference.md) (search for
 | `enabled` | `false` | Periodic standalone support-role runner on/off (#4015) |
 | `maxConcurrent` | the 7 interval-default roles | Host-wide ceiling on concurrently-running role agents (#6102) |
 | `roleMaxConcurrent` | `max(1, maxConcurrent / 2)` per role | Per-role budget under the ceiling (#9391) |
-| `eventTriggers.enabled` | `false` | Event-driven curator/auditor/guide launches instead of every interval (#10816) |
+| `eventTriggers.enabled` | `false` | Event-driven auditor/guide launches instead of every interval (#10816). Curator is not gated: it runs as a step (#11911) |
 | `eventTriggers.maxQuietSecs` | 86400 | A gated role that has not launched in this long launches anyway |
 | `demandWidth.enabled` | `true` | Demand-weighted role admission (#9392); `false` restores Phase 1 admission |
 | `demandWidth.perRun` | 3 | Queued PRs per role run in the PR-role width |

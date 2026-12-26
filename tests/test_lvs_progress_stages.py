@@ -51,9 +51,9 @@ def _index(lines: list[str], line_start: str) -> int:
     return found[0]
 
 
-def _run_cli(capsys, *flags: str) -> tuple[int, dict, list[str]]:
+def _run_cli(capfd, *flags: str) -> tuple[int, dict, list[str]]:
     code = main(["lvs", "lvs-pads.json", *flags, "--format", "json"])
-    captured = capsys.readouterr()
+    captured = capfd.readouterr()
     return code, json.loads(captured.out), captured.err.splitlines()
 
 
@@ -86,9 +86,9 @@ def _hold_until_named(monkeypatch, phase: str) -> None:
     monkeypatch.setattr(owner, name, hold)
 
 
-def test_progress_names_each_phase_in_execution_order(pads, capsys):
-    code, report, lines = _run_cli(capsys, "--progress")
-    quiet_code, quiet_report, quiet_lines = _run_cli(capsys, "--no-progress")
+def test_progress_names_each_phase_in_execution_order(pads, capfd):
+    code, report, lines = _run_cli(capfd, "--progress")
+    quiet_code, quiet_report, quiet_lines = _run_cli(capfd, "--no-progress")
 
     assert (code, quiet_code) == (0, 0)
     assert quiet_lines == []
@@ -121,11 +121,11 @@ def test_progress_names_each_phase_in_execution_order(pads, capsys):
 
 @pytest.mark.parametrize("phase", list(_PHASES))
 def test_a_long_phase_names_itself_in_the_default_heartbeat(
-    pads, capsys, monkeypatch, phase
+    pads, capfd, monkeypatch, phase
 ):
     _hold_until_named(monkeypatch, phase)
     # No flag: stderr is not a TTY under capture, so this is heartbeat-only.
-    code, report, lines = _run_cli(capsys)
+    code, report, lines = _run_cli(capfd)
 
     assert code == 0
     assert report["status"] == "match"
@@ -134,18 +134,12 @@ def test_a_long_phase_names_itself_in_the_default_heartbeat(
     assert not any(" started (" in line or " finished in " in line for line in lines)
 
 
-def test_no_progress_keeps_a_long_phase_silent(pads, capsys, monkeypatch):
+def test_no_progress_keeps_a_long_phase_silent(pads, capfd, monkeypatch):
     from klayout_tools import lvs_progress
-
-    emitted = []
 
     class Recording(StageTimer):
         def __init__(self, **kwargs):
             super().__init__(heartbeat_s=0.01, **kwargs)
-
-        def _emit(self, message):
-            emitted.append(message)
-            super()._emit(message)
 
     real = lvs._convert_gate_level_reference
     stalled = threading.Event()
@@ -157,12 +151,11 @@ def test_no_progress_keeps_a_long_phase_silent(pads, capsys, monkeypatch):
 
     monkeypatch.setattr(lvs_progress, "StageTimer", Recording)
     monkeypatch.setattr(lvs, "_convert_gate_level_reference", slow)
-    code, report, lines = _run_cli(capsys, "--no-progress")
+    code, report, lines = _run_cli(capfd, "--no-progress")
 
     assert code == 0
     assert report["status"] == "match"
     assert lines == []
-    assert emitted == []
 
 
 def test_native_compare_gets_one_heartbeat_per_interval(pads, capsys, monkeypatch):

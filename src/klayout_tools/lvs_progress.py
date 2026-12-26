@@ -59,7 +59,7 @@ COMPARE = "compare"
 
 
 def narrated(func: Callable[_P, _R]) -> Callable[_P, _R]:
-    """Run ``func`` (:func:`~klayout_tools.lvs.run_lvs`) under the run-level
+    """Run ``func`` (:func:`~klayout_tools.lvs._run_loaded_lvs`) under the run-level
     timer, built from its own ``progress`` argument: ``True`` narrates stage
     starts and finishes plus the heartbeat, ``"heartbeat"`` the heartbeat
     alone, ``False`` nothing."""

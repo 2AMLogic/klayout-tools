@@ -11,7 +11,7 @@ describe("injectPage OpenGraph & Twitter metadata", () => {
   it("preserves 1200x630 og.png social card and 2am.webp favicon on the index route", () => {
     const html = injectPage(INDEX_TEMPLATE, {
       appHtml: "<main>home</main>",
-      title: "klayout-tools — IC layout for AI agents",
+      title: "klayout-tools · IC layout for AI agents",
       description: "Headless IC layout tools.",
       canonicalUrl: "https://klayout-tools.org/",
       ogImage: "https://klayout-tools.org/og.png",
@@ -31,14 +31,14 @@ describe("injectPage OpenGraph & Twitter metadata", () => {
   it("rewrites og:image and twitter:image to /blocks/<slug>/renders/overview.png on block detail pages", () => {
     const html = injectPage(INDEX_TEMPLATE, {
       appHtml: "<main>detail</main>",
-      title: "Asap7 Riscv Core — klayout-tools",
+      title: "Asap7 Riscv Core · klayout-tools",
       description: "RV32IMC core on ASAP7 7 nm.",
       canonicalUrl: "https://klayout-tools.org/asap7-riscv-core/",
       ogImage: "https://klayout-tools.org/blocks/asap7-riscv-core/renders/overview.png",
       data: { page: "detail" },
     });
 
-    expect(html).toContain("<title>Asap7 Riscv Core — klayout-tools</title>");
+    expect(html).toContain("<title>Asap7 Riscv Core · klayout-tools</title>");
     expect(html).toContain(
       '<link rel="canonical" href="https://klayout-tools.org/asap7-riscv-core/" />',
     );
