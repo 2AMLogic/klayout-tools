@@ -88,7 +88,8 @@ def test_report_times_the_phases_this_client_observed(
 
 def test_refused_shards_keep_their_existing_remote_block(tmp_path, monkeypatch):
     _fleet(monkeypatch, refusals=1)
-    report = _run(tmp_path, _request(tmp_path, count=2, max_units_per_job=1))
+    request = _request(tmp_path, count=2, max_units_per_job=1, capacity_retries=0)
+    report = _run(tmp_path, request)
     for shard in report["environment"]["remote"]["shards"]:
         assert shard["state"] == "failed"
         assert set(CLIENT_TIMESTAMP_FIELDS).isdisjoint(shard["remote"])

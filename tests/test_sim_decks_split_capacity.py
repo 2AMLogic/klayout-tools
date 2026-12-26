@@ -166,11 +166,13 @@ def _waiter(
     return f"shard {index} ({job}) [{code}, {limit}, capacity wait budget {budget:g}s]"
 
 
-def _abandoned(index: int, job: str, why: str, limit: str = _SPOT) -> str:
+def _abandoned(
+    index: int, job: str, why: str, limit: str = _SPOT, *, blocking: bool = True
+) -> str:
     return (
         f"klt sim: shard {index} ({job}): launch refused [batch_no_capacity] "
         f"({limit}) -- {why}; shard left submitted, not launched"
-        ", no further capacity retry pass this run"
+        + (", no further capacity retry pass this run" if blocking else "")
     )
 
 
