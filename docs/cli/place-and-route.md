@@ -882,6 +882,22 @@ reporting what they did (`min_area_repair`, `via_pad_trim.tip_check`,
 `power_stack_repair`, `m4_grid_repair` in the response above) — an arbitrary
 consumer design can still have violations afterwards.
 
+**A non-zero count is not by itself a regression.** On ASAP7 a re-merge can
+leave `via_pad_trim.m1_v1_enclosures_remaining` and
+`via_pad_trim.tip_check.violations` above zero with every repair run, i.e.
+none of `min_area_repair`, `via_pad_trim`, `power_stack_repair` or
+`m4_grid_repair` reporting `status: "skipped"`. The merge loops its landing,
+enclosure and wire-tip passes until none makes progress, so the wire-tip
+pass has already revisited the landings the enclosure pass refused for
+spacing. What is still counted was refused by a guard or had no eligible
+repair, and nothing later in the merge goes back to it. Read a non-zero
+count in either family as a remainder to explain, not as evidence that a
+repair regressed; the dated per-pin records and the guards that refuse an
+edit are in [ASAP7: deck violations that remain after a successful
+route](#asap7-deck-violations-that-remain-after-a-successful-route-issue-9122).
+`tip_check` is a targeted measurement, not a deck run, so the packaged deck
+on the `_from_def` GDS remains the verdict.
+
 ### Bisecting a slow pass from a committed routed DEF (issue #10927)
 
 `--from-def` runs the merge alone, on a DEF that is already committed, with
@@ -4614,7 +4630,11 @@ measures the placed neighbourhood (adjacent cells, followpin rails) at the
 same spacing and is left with violations no access point can remove. No value
 of the five controls was shown to remove that block's 266 residuals, and none
 was evaluated against it for this change. Deck-aware access-point selection
-and targeted rerouting remain future work.
+and targeted rerouting remain future work. A cut-flush landing can also
+shorten a library flange edge beside a neighbouring pin, or leave its pad
+facing an arm of its own pin. The resulting `M1.S.2`/`M1.S.4` markers can
+survive even when the enclosure is repaired. See the pin-flange tip class in
+[ASAP7: deck violations that remain after a successful route](#asap7-deck-violations-that-remain-after-a-successful-route-issue-9122).
 
 **Verification of the spellings** (OpenROAD `26Q3-1510-g6cb3f2b704`, the
 `openroad/orfs` image installed at the time, 2026-12-22): `help detailed_route`
@@ -4986,10 +5006,11 @@ An inconclusive custom pattern yields `null`. This mapping lets
 ### ASAP7: deck violations that remain after a successful route (issue #9122)
 
 An ASAP7 block can route successfully, report every post-merge repair, and
-still carry real packaged-deck violations. The counts below are one
-downstream block's measurement under **klayout-tools v0.10.0**: a record to
-cite for that pin, not a universal residual, a pass/fail threshold, or a
-statement about later releases.
+still carry real packaged-deck violations. The counts below are two
+downstream blocks' measurements, each under the pin it names
+(**klayout-tools v0.10.0** for the first, **v0.10.9** for the second):
+records to cite for those pins, not a universal residual, a pass/fail
+threshold, or a statement about other releases.
 
 **The reported run ([#9122](https://github.com/2AMLogic/klayout-tools/issues/9122)).**
 A standard-cell block on the public `asap7sc7p5t_rvt` library, routed with
@@ -5024,6 +5045,146 @@ So the deck's 269 `V1.M1.EN.1` hits are exactly
 located the 47 `M1.S.3` hits on one tie-cell master, with zero pad-attributed
 hits: the same master and count as on the 0.9.2 stream, so cell geometry
 rather than a placed `VIA_*` landing, which the repairs here do not address.
+
+**A second data point: a `--from-def` re-merge at v0.10.9
+([#11080](https://github.com/2AMLogic/klayout-tools/issues/11080), reported
+2026-12-24).** A small ASAP7 standard-cell block (about 390 µm², roughly
+7,500 placed instances, `output_dbu_um` 0.00025) produced by
+`klt place-and-route` at klt 0.9.2 and re-merged from its committed routed
+DEF on **klayout-tools v0.10.9** (`af426809`) with
+[`--from-def`](#merging-a-committed-routed-def---from-def-issue-7721)
+(KLayout binary 0.30.12, Python module 0.30.14), graded with that pin's
+packaged `asap7.drc` (SHA-256 `82a03bff…`, the hash above). The reporter's
+counts, not re-measured here (the block is private):
+
+- The 0.9.2 stream, graded on that deck: `V1.M1.EN.1` 3,253, `M1.S.2` 31,
+  `M1.S.4` 9.
+- Re-merged on v0.10.9: `V1.M1.EN.1` 16 and 23 tip hits across two rules,
+  with `via_pad_trim` reporting `m1_v1_enclosures_repaired` 3,202 and
+  `m1_landing_wire_tips_retracted` 0.
+
+For the two families this section tracks, the deck's residual again matched
+the response, rule for rule:
+
+| Deck rule | Hits | `via_pad_trim` reports it as |
+| --- | ---: | --- |
+| `V1.M1.EN.1` | 16 | `m1_v1_enclosures_remaining` (16) |
+| `M1.S.2` | 21 | `tip_check.rules[]` entry (21) |
+| `M1.S.4` | 2 | `tip_check.rules[]` entry (2) |
+
+Every `V1.M1.EN.1` marker is again an 18 × 18 nm box on a placed
+`VIA_VIA12` cut, and `tip_check` attributes 3 of the 23 tip hits to `VIA_*`
+landing pads (`via_pad_violations` 3, `router_fill_violations` 0).
+
+`m1_v1_enclosures_remaining` alone does not say which guard refused a
+landing: it counts every refused landing, not only those the local M1
+spacing check refused, and the response does not report that subset. For
+these 16, the reporter replayed the guard on the same routed block
+([follow-up on #11080](https://github.com/2AMLogic/klayout-tools/issues/11080#issuecomment-8043249858),
+not re-run here) and found all of them refused by spacing. Each had an
+enclosure addition that passed the other guards and added no spacing pair,
+but a tip marker already in the stream sat in the guard's 75 nm window, with
+no edge the wire-tip pass could retract.
+[#11085](https://github.com/2AMLogic/klayout-tools/issues/11085) has the
+cut-by-cut results and tracks that guard behaviour.
+
+No `route_pin_access` value
+([#10349](#detailed-route-pin-access-controls-route_pin_access-issue-10349))
+has been measured to prevent either family. Those controls act at route time
+only, and `--from-def` runs no OpenROAD, so they cannot change what a
+re-merge reports.
+
+**A landing pad's overhang on a library pin: the pin-flange tip class (issue
+[#11090](https://github.com/2AMLogic/klayout-tools/issues/11090)), an accepted
+remainder.** The reporter of the second data point read its 23 tip markers
+one by one in the merged GDS. Each lies inside one library cell instance,
+with a placed `VIA_VIA12` within 60 nm, and none has a merge-time repair. The
+class is recorded here as a remainder of the routed stream: `tip_check`
+reports it, `via_pad_trim` leaves it, and the place to prevent it is the
+router's choice of landing.
+
+*How the landing gets there.* An 18 nm cell pin bar has an edge, not its
+centre, on an M1 track (site 54, M1 pitch 36). Pin access centres the V1 cut
+on the track, and the tech LEF's `VIA12` M1 pad (18 × 22 nm) is as wide as
+the cut across the bar, so it reaches 9 nm past it. On the public
+`NAND2xp33`, `NOR2xp33` and `AOI21xp33` that overhang lands in one of two
+ways (the reporter's reading, cell coordinates of the upright row; all
+figures ASAP7):
+
+| Markers | Cell, rule, marker box | The two facing edges |
+| ---: | --- | --- |
+| 20 | `NAND2xp33`, `M1.S.2`, 1 × 18 nm, touches no pad | the output pin's flange edge, which the overhang cuts from 37 nm to 28 nm, 18 nm from the input pin's 37 nm bottom edge (25 nm required) |
+| 2 | `NAND2xp33`, `NOR2xp33`, `M1.S.4`, 27 × 2 nm, pad-touching | the output landing pad's 20 nm overhang edge and the 16 nm stub of the input pin's edge below its own landing pad, 27 nm apart (31 nm required) |
+| 1 | `AOI21xp33`, `M1.S.2`, 9 × 24 nm, pad-touching | the A2 landing pad's overhang edge and the underside of the same pin's arm, 24 nm apart (25 nm required) |
+
+In the library the first row's two edges are 37 nm side edges 18 nm apart, a
+legal `M1.S.1`; the landing is what turns the flange edge into a tip edge.
+`NOR2xp33` draws a longer flange below its output bar, 77 nm after the cut,
+so it shows only the second marker.
+
+*Why the tip markers survive the merge.* The 18 × 22 nm M1 pad around the
+18 × 18 nm cut leaves at most 2 nm per side, so the shrink pass has no
+excess pad to remove. For `M1.S.2` and `M1.S.4`, the landing repair
+requires a complete side of a placed pad, as drawn in its `VIA_*` master.
+The pad-free pair consists of two library edges. In each pad-touching
+pair, the pad has merged into its pin and only part of its side faces the
+other edge. All three shapes also lack the top-level wire end that the
+wire-tip pass could retract. The enclosure fallback can still extend M1
+beside a cut where the addition preserves those edge pairs.
+
+*Why not a repair that moves or adds metal.* One M2 track further along the
+bar the output landing leaves the flange edge whole and reports nothing; but
+on the track where the input pin is landed the two overhangs face each other
+18 nm apart, a new `M1.S.4` pair (18 × 22 nm). Moving a landing is a new
+route for its net's M2 wire, chosen against the neighbour's landing: a
+router's decision, not an edit a merge that reads a committed DEF can make.
+Lengthening the flange would require extending the library conductor
+towards other pins and cuts inside a placed cell. Adding the cut's missing
+enclosure leaves that flange edge in place.
+
+*Why not a route-time rule.* Keeping a landing off the track beside a flange
+edge, and off a track that faces a neighbour's overhang, is where the fix
+belongs. `detailed_route` takes only the five
+[pin-access controls](#detailed-route-pin-access-controls-route_pin_access-issue-10349),
+none of which judges an access point by the deck's length-conditioned rules,
+and TritonRoute's rule set does not carry them (#4495). Deck-aware
+access-point selection remains future work; until it exists, expect this
+class in a routed ASAP7 block and read it from `tip_check`.
+
+*Reading the markers.* The reporter's block had `via_pad_violations` 3
+across 23 markers. On the other 20, `via_pad: false` means that neither
+reported edge touches the M* pad of a `VIA_*` cell, although the landing
+shortened the flange. Routed wire tips (#6992) and router-fill pairs can
+also read `via_pad: false`. To identify the flange case, inspect merged M1
+under `box_um`. In the reported examples the gap lies between two library
+conductors. A `VIA_VIA12` within 60 nm lands on one of them, and its pad
+shortens the flange edge that faces the other conductor.
+
+*The fixture.* `tests/test_place_and_route_via_tip_pin_flange.py` carries
+the public library's own M1 outlines for the four pins the markers sit on
+-- `NAND2xp33`'s and `NOR2xp33`'s output pin, the input pin and
+`AOI21xp33`'s A2 pin, in nm, traced at the library's commit `97f13d43`; the
+library itself is not vendored -- and places the tech LEF's `VIA12` at the
+issue's landings, as top-level instances. The pins alone report clean. With
+the landings, `tip_check` reports the three marker shapes in the table,
+in both upright and flipped rows. Two of the three `M1.S.2` pairs are
+pad-free. The remaining `M1.S.2` pair and the one `M1.S.4` pair touch pads.
+
+The packaged deck (`82a03bff…`, KLayout 0.30.12) gives the following
+counts before and after `trim_via_pads`. The second row uses all six
+variants from #11090 with the public cells and top-level via instances.
+
+| Geometry | `M1.S.2` before → after | `M1.S.4` before → after | `V1.M1.EN.1` before → after |
+| --- | ---: | ---: | ---: |
+| Pin-outline fixture (each orientation) | 3 → 3 | 1 → 1 | 2 → 0 |
+| Six public-cell variants | 4 → 4 | 3 → 3 | 4 → 0 |
+
+The #11085 enclosure fallback adds 2 nm of M1 beside the B and A2 cuts in
+the fixture. The two additions clear both enclosure markers. All four tip
+boxes and their `via_pad` flags survive, and the deck reports no other rule.
+The six-variant stream likewise keeps its seven tip boxes, four pad-touching
+and three pad-free. The pad-shrink, landing-pair extension and wire-tip
+retraction counters are zero on both geometries.
 
 **Why a refused edit remains.** Both enclosure counters cover only eligible
 placements: top-level instances of a `VIA_*` master whose one rectangular V1
@@ -5152,7 +5313,9 @@ the landings whose tip carried a connection and stayed as it was. A tip hit
 can have no eligible repair at all. The public wire-only fixture
 (`test_pad_free_wire_tips_stay_reported`, run through `trim_via_pads`) keeps
 its one `M1.S.4` hit with `via_pads` 0 and `m1_landing_pairs_extended` 0,
-because no placed `VIA_*` landing sits on it. The repair loop considers only
+because no placed `VIA_*` landing sits on it. In the pin-flange case above,
+20 of the 23 reported markers read `via_pad: false` even though a placed
+landing caused them. The repair loop considers only
 `M1.S.2`, `M1.S.4` and `M1.S.5`, so the reported 47 `M1.S.3` hits are not
 rejected edit attempts either. For tips, report how many hits remain
 (`violations`) and how many touch pads (`via_pads`, the per-rule subset that
