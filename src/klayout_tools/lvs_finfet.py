@@ -39,6 +39,7 @@ from .lvs_finfet_bulk import (
     parse_finfet_bulk,
 )
 from .lvs_stack_normalise import parse_normalize_stacks
+from .netlist_card_log import CardLog, logged_delegate
 
 if TYPE_CHECKING:
     import klayout.db as kdb
@@ -150,13 +151,16 @@ def _checked_positive(params: Mapping[str, Any], key: str, card: str) -> float:
     return number
 
 
-def make_finfet_reference_reader() -> kdb.NetlistSpiceReader:
+def make_finfet_reference_reader(
+    card_log: CardLog | None = None,
+) -> kdb.NetlistSpiceReader:
     """A ``NetlistSpiceReader`` that builds FinFET device classes for ``M``
     cards. ``L``/``W`` arrive SI-scaled (metres) and are converted to um, the
     unit the extractor reports; ``NFIN`` is validated, never defaulted or
     rounded; ``FINGERS`` is 1 per card (extraction metadata, not a fin-count
     multiplier). Model identity is preserved (lower-cased, like the
-    extractor's class names)."""
+    extractor's class names). ``card_log`` collects the cards read as
+    devices."""
     import klayout.db as kdb
 
     from .extract_finfet import finfet_device_class
@@ -198,13 +202,15 @@ def make_finfet_reference_reader() -> kdb.NetlistSpiceReader:
             device.set_parameter("FINGERS", 1.0)
             return True
 
-    return kdb.NetlistSpiceReader(_FinFETReferenceDelegate())
+    return kdb.NetlistSpiceReader(logged_delegate(_FinFETReferenceDelegate, card_log))
 
 
 def combine_reference_fingers(netlist: kdb.Netlist) -> None:
     """Merge exactly-parallel reference devices with the extractor's own
     combiner, so both sides count fins the same way."""
-    netlist.combine_devices()
+    from .lvs_fold_members import combine_netlist_devices
+
+    combine_netlist_devices(netlist)
 
 
 def configure_finfet_comparison(*netlists: kdb.Netlist) -> list[str]:
@@ -350,6 +356,9 @@ def sliced_reference_file(
     return tmp.name, sliced, tmp.name
 
 
-def reference_reader(finfet: bool, default_factory: Any) -> kdb.NetlistSpiceReader:
-    """The FinFET (nfin-preserving) reader, else ``default_factory()``."""
-    return make_finfet_reference_reader() if finfet else default_factory()
+def reference_reader(
+    finfet: bool, default_factory: Any, card_log: CardLog
+) -> kdb.NetlistSpiceReader:
+    """The FinFET (nfin-preserving) reader logging its cards to ``card_log``,
+    else ``default_factory()``."""
+    return make_finfet_reference_reader(card_log) if finfet else default_factory()

@@ -154,6 +154,17 @@ def test_output_path_error_carries_every_string_it_is_given():
     assert str(OutputPathError("m", "a", "b")) == "m"
 
 
+@pytest.mark.parametrize("values", [("ab\x1b", "\x1b\ncd"), ("\x1b\ncd", "ab\x1b")])
+def test_escaped_within_fits_values_that_overlap(values):
+    """Neither holds the other: rewriting the first would break the match of
+    the second and leave its line break raw."""
+    assert escaped_within("'ab\x1b\ncd'", values) == "'ab\\x1b\\ncd'"
+
+
+def test_escaped_within_fits_a_value_that_overlaps_itself():
+    assert escaped_within("a\na\na", ("a\na",)) == "a\\na\\na"
+
+
 def test_escaped_within_keeps_readable_unicode():
     assert escaped_within("cannot write café.gds", ("café.gds",)) == (
         "cannot write café.gds"

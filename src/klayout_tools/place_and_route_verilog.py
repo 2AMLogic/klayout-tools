@@ -54,9 +54,25 @@ def _renamed_pins(def_path: str) -> Iterator[tuple[str, str, str]]:
     raise PlaceAndRouteError("incomplete DEF PINS section")
 
 
+#: A DEF vector bit, split into its base name and trailing index. An escaped
+#: closing bracket (``b\[0\]``) does not match, so that name stays literal.
+_DEF_BUS_BIT_RE = re.compile(r"(.+)(\[-?\d+\])")
+_DEF_ESCAPE_RE = re.compile(r"\\(.)")
+
+
 def _def_name(name: str) -> str:
-    """Remove DEF escapes except those distinguishing literal brackets/backslashes."""
-    return re.sub(r"\\(.)", lambda m: m[0] if m[1] in "[]\\" else m[1], name)
+    r"""Spell a DEF name as the Verilog parser spells the same net.
+
+    This follows OpenROAD's writers. A trailing index is a vector bit unless
+    its closing bracket is escaped. Everything before it (or the whole name,
+    without one) is literal, whether or not the DEF escapes its brackets:
+    ``write_def`` leaves them bare in ``b[0]7`` and in ``u1.w[3]``, which
+    ``write_verilog`` writes as ``\b[0]7`` and bit 3 of ``\u1.w``.
+    """
+    bit = _DEF_BUS_BIT_RE.fullmatch(name)
+    base, index = bit.groups() if bit else (name, "")
+    plain = _DEF_ESCAPE_RE.sub(r"\1", base)
+    return plain.replace("\\", "\\\\").replace("[", "\\[").replace("]", "\\]") + index
 
 
 def _is_bound(

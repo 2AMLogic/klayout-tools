@@ -351,6 +351,7 @@ from .sim_batch_knobs import (
     resolve_capacity_wait_s,
 )
 from .sim_batch_launch_fields import launch_fields
+from .sim_batch_launch_record import LaunchRecord
 
 # --------------------------------------------------------------------------- #
 # Configuration resolution (nothing secret, nothing hardcoded)
@@ -2648,12 +2649,6 @@ def _run_batch_job(
     sim_batch_observer.report_submitted(job_id)
     if admit_dispatch is not None:
         admit_dispatch()
-    observed = launch_single_job(
-        config, job_id, runner=runner, on_phase=notify, **(launch_kwargs or {})
-    )
-    timestamps["client_launched_at"] = now()
-    notify("launched")
-    # Record the job before printing its id: that stderr write can fail (#10562).
     receipt = sim_batch_receipt.new_receipt(
         config,
         job_id,
@@ -2661,9 +2656,14 @@ def _run_batch_job(
         corner_points,
         batch_netlist.sha256 if batch_netlist else None,
         batch_netlist.closure_key() if batch_netlist else None,
-        allocation_confirmed=observed.allocated,
     )
-    _write_batch_receipt(receipt_path, receipt)
+    record = LaunchRecord(receipt_path, receipt, notify, before_launch=not receipt_name)
+    observed = record.run(
+        launch_single_job, config, job_id, runner=runner, **(launch_kwargs or {})
+    )
+    timestamps["client_launched_at"] = now()
+    notify("launched")
+    receipt = record.launched()  # before its id is printed, which can fail (#10562)
     print_progress(
         f"klt sim: batch job {job_id} launched; "
         f"re-attach with `klt sim <request> --backend batch --attach {job_id}`"

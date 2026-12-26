@@ -112,11 +112,12 @@ def drc_argv(layout: str, deck: str, exe: str, *extra: str) -> list[str]:
 
 
 def run(capsys, argv: list[str]) -> tuple[int, str]:
-    """``main(argv + --format json)`` as ``(exit code, what it printed)``: a
-    report goes to stdout, an error envelope to stderr."""
+    """``main(argv + --format json)`` as ``(exit code, the JSON document)``: a
+    report goes to stdout, an error envelope to stderr. A stderr advisory
+    ahead of a report -- a withheld output handle (#10993) -- is neither."""
     code = main([*argv, "--format", "json"])
     captured = capsys.readouterr()
-    return code, captured.out + captured.err
+    return code, captured.out or captured.err
 
 
 def run_json(capsys, argv: list[str]) -> tuple[int, dict]:

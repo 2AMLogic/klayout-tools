@@ -126,12 +126,23 @@ def _same_run(report: dict, other: dict) -> bool:
 def test_klt_sim_batch_keeps_the_report_and_the_exit_code(tmp_path, unread):
     _write_body(tmp_path)
     request = _write_request(tmp_path, _batch_request(tmp_path))
-    cmd = [sys.executable, "-c", textwrap.dedent(_SIM_CHILD), str(request)]
+    cmd = [
+        sys.executable,
+        "-c",
+        textwrap.dedent(_SIM_CHILD),
+        str(request),
+        "--outdir",
+        "out",
+    ]
 
     read, ignored = _twice(cmd, tmp_path, _child_env(), unread)
 
     assert ignored.returncode == read.returncode == 4
-    assert _same_run(json.loads(ignored.stdout), json.loads(read.stdout))
+    report = json.loads(ignored.stdout)
+    assert _same_run(report, json.loads(read.stdout))
+    receipt = json.loads((tmp_path / "out" / "batch-receipt.json").read_text())
+    assert receipt["job_id"] == report["environment"]["remote"]["job_id"]
+    assert receipt["launched_at"] and receipt["state"] == "done"
     assert json.loads(read.stdout)["corners"][0]["corner_id"] == "tt_1.800_27"
     # The lines the other run could not deliver: the launch line, one line
     # per observed state, and a beat per poll.
