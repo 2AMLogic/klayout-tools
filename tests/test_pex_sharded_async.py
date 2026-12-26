@@ -1,7 +1,8 @@
 """`klt pex --submit-only/--attach --hosts N` (issue #5292): every leg is
 sharded on submit and every leg's shard map is collected on attach. A leg
 that fails, loses shards or leaves units unrun keeps every map for the next
-attach (#10804)."""
+attach (#10804); one with only ordinary simulation errors does not (#10812).
+The withheld-results case lives in `test_pex_attach_pdk_stamp.py`."""
 
 # ruff: noqa: F401, F811
 from __future__ import annotations
@@ -141,13 +142,28 @@ def _lost_shard_report(shard_map):
     return report
 
 
+def _engine_error_report():
+    """A collected leg with one corner that ran and failed in the engine: an
+    ordinary simulation error, neither an unrun unit nor a withheld result."""
+    report = _two_corner_schematic_report()
+    report["corners"][1] = {
+        "corner_id": "ss/1.620V/-40C",
+        "measurements": [{**_measurement(None), "status": "error"}],
+        "diagnostics": [
+            {"severity": "error", "code": "engine_aborted", "message": "aborted"}
+        ],
+    }
+    return report
+
+
 def _sharded_sim(monkeypatch, tmp_path, calls, fail):
     """A sharded ``run_sim`` for every leg, told apart by the side its
     ``artifacts_dir`` names. A submit writes a real ``batch-shards.json``
     under ``<tmp>/shards/<side>/`` (as the fleet run leaves it) and records
     its path; an attach collects through it. While ``fail["side"]`` names a
-    side, that leg's attach raises a ``SimError`` or returns a report
-    with a lost shard (``fail["outcome"]``). The map paths, by side."""
+    side, that leg's attach raises a ``SimError``, returns a report with a
+    lost shard or one with an ordinary engine error (``fail["outcome"]``).
+    The map paths, by side."""
     import klayout_tools.pex as pex_module
     from klayout_tools.sim import SimError
 
@@ -169,6 +185,8 @@ def _sharded_sim(monkeypatch, tmp_path, calls, fail):
         if side == fail.get("side"):
             if fail["outcome"] == "raises":
                 raise SimError(f"{side} leg failed", code="batch_failed")
+            if fail["outcome"] == "engine_error":
+                return _engine_error_report()
             return _lost_shard_report(str(maps[side]))
         return _two_corner_schematic_report()
 
@@ -246,6 +264,36 @@ def test_attach_keeps_every_shard_map_until_every_leg_collects_clean(
     assert not any(path.exists() for path in maps.values())
 
 
+def test_attach_removes_shard_maps_after_a_leg_with_ordinary_errors(
+    tmp_path, resistor_layout, monkeypatch
+):
+    """A corner that ran and failed in the engine is a collected result, not
+    a withheld one (#10812): the attach spent the maps, as a clean one does,
+    while the report still carries the errors."""
+    calls: list = []
+    maps = _sharded_sim(
+        monkeypatch,
+        tmp_path,
+        calls,
+        fail={"side": "extracted", "outcome": "engine_error"},
+    )
+    request = _async_inputs(tmp_path)
+    common = dict(artifacts_dir=str(tmp_path / "art"), backend="batch", hosts=3)
+    submitted = run_pex(
+        resistor_layout, [request], "sky130", submit_only=True, **common
+    )
+    common["attach"] = submitted["manifest_path"]
+
+    calls.clear()
+    report = run_pex(resistor_layout, [request], "sky130", **common)
+
+    assert [called for called, _ in calls] == list(maps)
+    assert report["status"] == "error"
+    assert report["unfinished"] == []
+    assert report["backend_failure"] is None
+    assert not any(path.exists() for path in maps.values())
+
+
 def _fleet_request(tmp_path, **batch):
     """``_async_inputs`` as a two-unit ``batch`` request on the fake fleet of
     ``test_sim_batch``, so the real ``run_sim`` shards each leg in two."""
@@ -266,11 +314,12 @@ def _fleet_request(tmp_path, **batch):
     return path
 
 
-def _fake_fleet(monkeypatch, state_of):
+def _fake_fleet(monkeypatch, state_of, *, worker_environment=None):
     """The fake transport under the real ``run_sim``: each job's report covers
     its own shard's units, and ``status.json`` reports ``state_of[job id]``
-    (``done`` for a job not named). The runner and the job ids, in the order
-    they were uploaded."""
+    (``done`` for a job not named). ``worker_environment``, when given, is
+    the ``worker_environment.json`` every job's worker leaves beside its
+    report. The runner and the job ids, in the order they were uploaded."""
     runner = _FakeRunner()
     runner.default = fake_completed(_status("done"))
     _install_fake_batch_transport(monkeypatch, runner=runner)
@@ -291,7 +340,14 @@ def _fake_fleet(monkeypatch, state_of):
             )
             for corner in report["corners"]:
                 corner["measurements"] = [_measurement(1.4)]
-            runner.outputs_by_job[job_id] = {"report.json": json.dumps(report)}
+            runner.outputs_by_job[job_id] = {
+                "report.json": json.dumps(report),
+                **(
+                    {"worker_environment.json": worker_environment}
+                    if worker_environment is not None
+                    else {}
+                ),
+            }
         for job_id, state in state_of.items():
             if any(argv_part.endswith(f"/{job_id}/status.json") for argv_part in argv):
                 return fake_completed(_status(state))

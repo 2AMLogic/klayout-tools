@@ -25,6 +25,7 @@ from . import (
 from ._argv_flags import _REQUEST_ARGV_FLAG_EXCLUDE as _REQUEST_ARGV_FLAG_EXCLUDE
 from ._argv_flags import _record_request_argv_flags as _record_request_argv_flags
 from ._argv_flags import _require_one_input as _require_one_input
+from ._build_version_action import BuildVersionAction
 from ._doc_paths import DocArgumentParser
 from ._lvs_parser_args import add_lvs_parser
 from .parser_artifact import add_artifact_parser
@@ -141,29 +142,6 @@ def _deck_names_str() -> str:
     return ", ".join(deck_names())
 
 
-class _BuildVersionAction(argparse.Action):
-    """``--version``, printing the *build* identity (issue #1202).
-
-    Replaces argparse's built-in ``action="version"`` for one reason: the
-    string is computed when the flag is used, not when the parser is built.
-    Resolving a source checkout's identity shells out to git, and every ``klt``
-    invocation builds this parser -- an eagerly-formatted version string would
-    put those subprocesses in front of every single command.
-    """
-
-    def __init__(self, option_strings, dest=argparse.SUPPRESS, help=None):
-        super().__init__(
-            option_strings=option_strings, dest=dest, default=argparse.SUPPRESS, nargs=0
-        )
-        self.help = help
-
-    def __call__(self, parser, namespace, values, option_string=None):
-        from ..build_identity import build_version
-
-        print(f"klt {build_version()}")
-        parser.exit()
-
-
 def _no_subcommand_handler(parser: argparse.ArgumentParser):
     """Build a ``func`` default that prints ``parser``'s help and exits 2.
 
@@ -204,7 +182,7 @@ def create_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--version",
-        action=_BuildVersionAction,
+        action=BuildVersionAction,
         help=(
             "print the running build's identity and exit -- bare `klt X.Y.Z` "
             "for a tagged release, a dev version such as "

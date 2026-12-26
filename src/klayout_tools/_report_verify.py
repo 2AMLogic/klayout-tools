@@ -284,13 +284,16 @@ def build_input_check_result(
     report_path: str,
     checks: list[dict[str, Any]],
     skipped: list[dict[str, str]] | None = None,
+    unverifiable: bool = False,
 ) -> dict[str, Any]:
     """A mismatch wins over an unavailable file. An optional check with no
-    baseline and an explicit ``not_checked`` status only discloses the gap.
+    baseline and an explicit ``not_checked`` status only discloses the gap,
+    unless the caller named the file to verify (``unverifiable``): nothing was
+    compared, so with no drift the verdict is ``unverifiable``.
     ``skipped`` is passed through to :func:`build_check_result`.
     """
     result = build_check_result(report_path=report_path, checks=checks, skipped=skipped)
-    unavailable = drifted = False
+    unavailable, drifted = unverifiable, False
     for check in checks:
         if check["expected"] is not None and check["actual"] is None:
             check.setdefault("status", "unverifiable")

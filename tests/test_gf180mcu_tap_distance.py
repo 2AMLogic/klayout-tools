@@ -380,16 +380,12 @@ def test_all_four_tap_rules_disclose_when_all_checked(tmp_path):
     assert disclosed == checked_tap
 
 
-def test_clean_poly_without_approximations_emits_no_approximated_rules_key(tmp_path):
+def test_clean_nwell_without_approximations_emits_no_approximated_rules_key(tmp_path):
     # Only checked rules contribute their declared approximations.
-    layout = kdb.Layout()
-    layout.dbu = 0.001
-    top = layout.create_cell("TOP")
-    top.shapes(layout.layer(66, 20)).insert(kdb.Box(0, 0, 500, 500))  # poly
-    path = tmp_path / "f.gds"
-    layout.write(str(path))
-    report = run_drc(str(path), "sky130")
-    assert report["coverage"]["rules_checked"]
+    path = _write(tmp_path, [((64, 20), [0, 0, 5000, 5000])])  # sky130 nwell
+    report = run_drc(path, "sky130")
+    assert report["status"] == "clean"
+    assert "nwell.width.1" in report["coverage"]["rules_checked"]
     assert "approximated_rules" not in report["coverage"]
 
 

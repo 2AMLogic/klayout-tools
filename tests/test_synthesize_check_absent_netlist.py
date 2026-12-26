@@ -165,19 +165,27 @@ def test_missing_netlist_override_is_unverifiable(repo_path, monkeypatch, capsys
     assert str(repo_path / "nope.v") in row["reason"]
 
 
-def test_drift_elsewhere_outranks_an_absent_netlist(repo_path, monkeypatch, capsys):
+@pytest.mark.parametrize("skip_deck", [False, True], ids=["deck", "skip-deck"])
+def test_drift_elsewhere_outranks_an_absent_netlist(
+    repo_path, monkeypatch, capsys, skip_deck
+):
     """An edited source is known drift: the report is `drifted` (exit 3), not
     softened to `unverifiable`, and both rows stay visible."""
     request_path, report_path, _, _ = _fresh_clone(repo_path, monkeypatch)
     _write(repo_path / "gcd.v", _GCD_RTL + "\n// an edit after the fact\n")
 
-    code, result = _check(["synthesize", request_path, "--check", report_path], capsys)
+    argv = ["synthesize", request_path, "--check", report_path]
+    if skip_deck:
+        argv.append("--skip-deck")
+    code, result = _check(argv, capsys)
 
     assert (code, result["status"]) == (_EXIT_DRIFTED, "drifted")
     rows = _rows(result)
     assert [_INPUT, _NETLIST] == [f for f, row in rows.items() if not row["match"]]
     assert rows[_INPUT]["actual"] != rows[_INPUT]["expected"]
     assert rows[_NETLIST]["status"] == "unverifiable"
+    if skip_deck:
+        assert result["skipped"] == [_SKIPPED_DECK]
 
 
 def test_present_but_different_netlist_stays_drifted(repo_path, monkeypatch, capsys):

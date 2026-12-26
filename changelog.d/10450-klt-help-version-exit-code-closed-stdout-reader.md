@@ -1,0 +1,1 @@
+- A closed stdout reader now preserves exit `0` for the stdout writes outside a report: a bare `klt`, `klt --version` and argparse's help (`klt --help`, `klt <verb> --help`) exit `0` rather than `120` from a failed shutdown flush, or `1` with a `BrokenPipeError` traceback when stdout is unbuffered. A short help text was affected, where a long one already came out `0` (#10450).

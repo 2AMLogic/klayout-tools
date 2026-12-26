@@ -36,6 +36,16 @@
 
 set -euo pipefail
 
+# Usage record (#17622): this is an operator-manual tool with no in-repo
+# caller, so each run leaves one line in a host-local journal through
+# `loom-daemon script-invocation record`. Best-effort and silent: with no
+# daemon, an older one or an unwritable journal, this script's output and exit
+# code are the same.
+# shellcheck source=lib/script-helper.sh
+if source "$(dirname "${BASH_SOURCE[0]}")/lib/script-helper.sh" 2>/dev/null; then
+    loom_record_script_invocation "validate-roles.sh" >/dev/null 2>&1 || true
+fi
+
 # Colors for output
 RED='\033[0;31m'
 YELLOW='\033[1;33m'
@@ -150,7 +160,7 @@ ROLE_DEPENDENCIES=(
 is_role_configured() {
     local role="$1"
     local configured_roles="$2"
-    echo "$configured_roles" | grep -q "^${role}$"
+    grep -q "^${role}$" <<< "$configured_roles"
 }
 
 # Main validation logic
