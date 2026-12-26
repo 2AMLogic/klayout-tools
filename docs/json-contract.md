@@ -1433,6 +1433,14 @@ precedence is the corner report's, `--wait-for-capacity` > `batch.capacity_wait_
 `env` or `default` accordingly. A report collected with `--attach` omits the
 key. Additive field only; no `schema_version` bump.
 
+**Capacity retry passes for a sharded batch request (#11287).**
+A blocking corner or split deck run includes `environment.remote.capacity_retry_passes`.
+Its keys are shard indexes as decimal strings. Each value counts the extra
+passes that included that shard in this invocation. For example, `{"0": 2,
+"1": 0}` means shard 0 joined two retry passes and shard 1 finished in the
+initial wave. A shard that exhausts its retries still has a count. A deck
+resume lists the shards dispatched on that invocation, using their map indexes.
+
 **Worker pool width and recovered corners in `klt sim` batch reports (issues
 #10376, #10420).** For a corner-mode `batch` job that the client saw reach a
 terminal state, `environment.remote` (or the job's `fleet[]` member in a

@@ -15,6 +15,8 @@ from ._broken_pipe import print_diagnostic
 from .sim_batch_capacity import CapacityWaitObserved
 from .sim_batch_contract import (
     BATCH_RECEIPT_FILENAME,
+    BATCH_TERMINAL_STATES,
+    BATCH_WAITING_STATES,
     BatchClientInterrupted,
     BatchError,
     BatchJobInterrupted,
@@ -163,6 +165,36 @@ def _interrupted_state_hook(
     return _on_state
 
 
+def _attached_job_started(
+    config: BatchConfig,
+    job_id: str,
+    run: remote_transport.CommandRunner,
+    *,
+    confirm_queued: bool,
+    sharded: bool,
+) -> bool | None:
+    """Return None if a retained deck job's allocation remains uncertain."""
+    from . import sim_batch_cancel
+    from .sim_batch import _read_status
+
+    if confirm_queued:
+        # Workers can boot before status exists. Probe status on both sides
+        # of the live inventory read, as for queued-only withdrawal.
+        state = sim_batch_cancel.withdrawal_state(config, job_id, run)
+        if state == sim_batch_cancel.PENDING_STATE:
+            return False
+        if state in (
+            sim_batch_observer.INSTANCE_LISTED_STATE,
+            *BATCH_WAITING_STATES,
+            *BATCH_TERMINAL_STATES,
+        ):
+            return True
+        return None
+    if sharded:  # the shard map records that no launch was attempted
+        return _read_status(config, job_id, run) is not None
+    return sim_batch_launch_record.status_published(config, job_id, run)
+
+
 def _launch_attached_if_unlaunched(
     config: BatchConfig,
     job_id: str,
@@ -172,13 +204,14 @@ def _launch_attached_if_unlaunched(
     notify: Callable[[str], None],
     record: tuple[str, tuple[_ShardManifest, int] | None],
     admit_dispatch: Callable[[], None] | None = None,
+    confirm_queued: bool = False,
     launch_kwargs: dict[str, Any] | None = None,
 ) -> tuple[str | None, CapacityWaitObserved | None]:
     """Launch a re-attached job the shard map says was never launched (issue
     #3896). A harness status or positive evidence of an allocation already
     identifies a launched job. Returns the launch timestamp and capacity wait
     (issue #9729), or ``(None, None)`` when no launch was needed."""
-    from .sim_batch import _read_status, _run_subprocess, launch_single_job
+    from .sim_batch import _run_subprocess, launch_single_job
 
     def identified() -> bool:
         return sim_batch_receipt.attached_allocation_confirmed(config, job_id, *record)
@@ -194,14 +227,22 @@ def _launch_attached_if_unlaunched(
         notify(state)
 
     run = runner if runner is not None else _run_subprocess
-    if record[1] is None:
-        # Only the fleet can say: a status that cannot be read stops this launch.
-        published = sim_batch_launch_record.status_published(config, job_id, run)
-    else:  # the shard map records that no launch was attempted
-        published = _read_status(config, job_id, run) is not None
-    if published or identified():
+    started = _attached_job_started(
+        config,
+        job_id,
+        run,
+        confirm_queued=confirm_queued,
+        sharded=record[1] is not None,
+    )
+    if started or identified():
         notify("launched")
         return None, None
+    if started is None:
+        raise BatchError(
+            f"Cannot confirm batch job {job_id} is queued without an instance. "
+            "Keeping the submission for --resume.",
+            code=sim_batch_launch_record.STATUS_UNREADABLE_CODE,
+        )
     if admit_dispatch is not None:
         admit_dispatch()
     try:
@@ -298,7 +339,6 @@ def _refuse_beside_unfinished_job(
     The receipt is left alone, so repeating the command refuses again."""
     from .sim_batch import (
         BATCH_SHARD_MANIFEST_CODE,
-        BATCH_TERMINAL_STATES,
         _read_status,
         _run_subprocess,
         report_job_uri,

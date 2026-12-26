@@ -222,7 +222,7 @@ def test_a_shard_that_never_launched_reports_no_wait(tmp_path, monkeypatch):
     # the second refusal, so neither shard ever launches.
     _fleet(monkeypatch, refusals=2)
 
-    report = _submit(tmp_path, monkeypatch, flag=10, **_SPLITS)
+    report = _submit(tmp_path, monkeypatch, flag=10, capacity_retries=0, **_SPLITS)
 
     remote = report["environment"]["remote"]
     assert [shard["state"] for shard in remote["shards"]] == ["failed", "failed"]

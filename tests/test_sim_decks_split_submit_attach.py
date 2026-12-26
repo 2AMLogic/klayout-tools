@@ -177,7 +177,7 @@ def test_a_refused_launch_that_outlives_its_budget_fails_the_submit_and_keeps_th
     assert _capacity_lines(captured.err) == [
         _waiting("1 of 3", _waiter(1, job)),
         _waiting("1 of 3", _waiter(1, job)),
-        _abandoned(1, job, _EXHAUSTED),
+        _abandoned(1, job, _EXHAUSTED, blocking=False),
     ]
 
 

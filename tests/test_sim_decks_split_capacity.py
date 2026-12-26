@@ -1,13 +1,4 @@
-"""A split deck list names the shards that wait for fleet capacity (issue #9976).
-
-The real ``launch_job`` runs against the fake fleet on a fake clock (the
-fakes are those of ``test_sim_decks_capacity_provenance``), and the split
-path's watch is built on that clock too, so the heartbeat's 300 s throttle
-hides no line. ``_LAUNCH_JOB`` and ``_WATCH`` are the real ones, bound at
-import before any test swaps them for a fake. Each test pins the capacity
-lines the run puts on stderr; the report, stdout and the shard map are what
-they were before the watch was wired in.
-"""
+"""Split deck capacity reporting against a fake fleet and clock (issue #9976)."""
 
 from __future__ import annotations
 
@@ -26,6 +17,7 @@ from klayout_tools.cli import main
 from test_sim_batch import _CAP_REFUSAL, _fake_clock, _FakeClock, _FakeRunner
 from test_sim_batch_capacity_provenance import _on_clock
 from test_sim_batch_capacity_retry import _NO_CAPACITY
+from test_sim_batch_fleet_status import inventory
 from test_sim_decks import install_fake_batch, write_request
 from test_sim_decks_batch_split import _MultiFleet, _request, _run, _staged_ids
 
@@ -65,10 +57,7 @@ class _Launcher(_FakeRunner):
 
 
 class _Fleet(_MultiFleet):
-    """``_MultiFleet`` under the real ``launch_job``: launch commands go to
-    ``launcher``, every other read to the deck fakes. ``reported[index]`` is
-    set once the run's watch reported that shard's refusal, ``settled[index]``
-    once it reported the shard finished."""
+    """Run the real launch with fake status and events for refused or settled shards."""
 
     def __init__(self, status: dict | None = None) -> None:
         super().__init__(status)
@@ -77,6 +66,13 @@ class _Fleet(_MultiFleet):
         self.settled: dict[int, Event] = defaultdict(Event)
 
     def read(self, argv, timeout_s):
+        if argv[1] == "status":
+            return fake_completed(json.dumps(inventory()))
+        if argv[-2].endswith("/status.json"):
+            status = self.statuses.get(argv[-2].split("/")[-2])
+            if status is None:
+                return fake_completed(returncode=1, stderr="NoSuchKey")
+            return fake_completed(json.dumps(status))
         if "launch" in argv:
             return self.launcher(argv, timeout_s)
         return deck_fleet_read(argv, self.specs)
@@ -88,7 +84,7 @@ def _fleet(monkeypatch, status: dict | None = None):
     clock = _FakeClock()
     fleet = _Fleet(status)
     install_fake_batch(monkeypatch, fleet)
-    monkeypatch.setattr(sb, "job_exists", lambda config, job_id: True)
+    monkeypatch.setattr(sb, "job_exists", lambda config, job_id, **kwargs: True)
     monkeypatch.setattr(sb, "launch_job", _LAUNCH_JOB)
     monkeypatch.setattr(sb, "_run_subprocess", fleet.read)
     _on_clock(monkeypatch, clock)
@@ -172,10 +168,13 @@ def _waiter(
     return f"shard {index} ({job}) [{code}, {limit}, capacity wait budget {budget:g}s]"
 
 
-def _abandoned(index: int, job: str, why: str, limit: str = _SPOT) -> str:
+def _abandoned(
+    index: int, job: str, why: str, limit: str = _SPOT, *, blocking: bool = True
+) -> str:
     return (
         f"klt sim: shard {index} ({job}): launch refused [batch_no_capacity] "
         f"({limit}) -- {why}; shard left submitted, not launched"
+        + (", no further capacity retry pass this run" if blocking else "")
     )
 
 
@@ -220,7 +219,9 @@ def test_a_wait_that_outlives_its_budget_is_closed_with_one_terminal_line(
     The terminal refusal at 600 s closes the wait."""
     fleet, clock = _fleet(monkeypatch)
     fleet.launcher.refuse = _refuse_shard(fleet, ["d2", "d3"])
-    request = _request(tmp_path, capacity_wait_s=600, max_concurrent_jobs=1)
+    request = _request(
+        tmp_path, capacity_wait_s=600, max_concurrent_jobs=1, capacity_retries=0
+    )
 
     report = _run(tmp_path, request, max_units_per_job=2)
 
@@ -256,7 +257,11 @@ def test_a_refusal_with_no_budget_is_one_attempt_and_says_nothing_was_waited(
     fleet.launcher.refuse = _refuse_shard(fleet, ["d2", "d3"], message=message)
     fleet.launcher.refusal_exit_code = exit_code
 
-    report = _run(tmp_path, _request(tmp_path, capacity_wait_s=0), max_units_per_job=2)
+    report = _run(
+        tmp_path,
+        _request(tmp_path, capacity_wait_s=0, capacity_retries=0),
+        max_units_per_job=2,
+    )
 
     job = _shards(report)[1]["job_id"]
     assert [shard["state"] for shard in _shards(report)] == [
@@ -349,9 +354,7 @@ def test_each_shard_waiting_under_a_cap_is_named_at_once(tmp_path, monkeypatch, 
 def test_a_shard_held_back_by_a_runner_refusal_stops_counting_as_pending(
     tmp_path, monkeypatch, capsys
 ):
-    """Slice 0's worker reports a runner too old, so slices 2 and 3 are held
-    back while slice 1 waits for capacity: only slice 1 is pending in its
-    heartbeat."""
+    """Only slice 1 is waiting when the refusal blocks its next launch."""
     fleet, clock = _fleet(monkeypatch, status={"state": "failed", "exit_code": "87"})
 
     def collect(config, job_id, local_dir, **kwargs):
@@ -375,14 +378,13 @@ def test_a_shard_held_back_by_a_runner_refusal_stops_counting_as_pending(
     fleet.launcher.refuse = refuse
     request = _request(tmp_path, count=4, capacity_wait_s=600, max_concurrent_jobs=2)
 
-    report = _run(tmp_path, request, max_units_per_job=1)
+    report = _run(tmp_path, request, max_units_per_job=1, capacity_retries=0)
 
     assert [shard["state"] for shard in _shards(report)] == ["failed"] * 4
     assert _capacity_lines(_stderr(capsys)) == [
         _waiting("1 of 4", _waiter(1, _jobs(report)[1])),
-        _waiting("1 of 4", _waiter(1, _jobs(report)[1])),
-        _abandoned(1, _jobs(report)[1], _EXHAUSTED),
     ]
+    assert fleet.launcher.attempts[_jobs(report)[1]] == 1
 
 
 def test_a_split_with_no_refusal_prints_nothing_but_its_notice(
@@ -441,10 +443,11 @@ def _run_cli(monkeypatch, capsys, directory: Path):
     monkeypatch.setattr(sb, "new_job_id", lambda: f"klt-sim-{next(ids):012x}")
     monkeypatch.setattr(sb, "_utc_now", _fake_clock())
     report_out = directory / "report.json"
+    request = _request(directory, capacity_wait_s=600, capacity_retries=0)
     code = main(
         [
             "sim",
-            str(write_request(directory, _request(directory, capacity_wait_s=600))),
+            str(write_request(directory, request)),
             "--backend",
             "batch",
             "--max-units-per-job",
@@ -475,8 +478,10 @@ def test_the_capacity_lines_change_neither_stdout_nor_the_report(
     ``launch_job`` call the split path made before issue #9976, once with the
     launch wired to the watch."""
 
-    def bare_launch(self, config, job_id, index, *, on_phase):
-        return _LAUNCH_JOB(config, job_id, on_phase=on_phase)
+    def bare_launch(self, config, job_id, index, *, on_phase, attached):
+        assert attached is None
+        observed = _LAUNCH_JOB(config, job_id, on_phase=on_phase)
+        return sb._utc_now(), observed
 
     wired_launch = _WATCH.launch
     monkeypatch.setattr(_WATCH, "launch", bare_launch)
