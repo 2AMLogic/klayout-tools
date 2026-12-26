@@ -55,10 +55,10 @@ def _extend(kdb, box, vertical, target, bias):
     return kdb.Box(box.left - low, box.bottom, box.right + high, box.top)
 
 
-def _m1_spacing_clear(kdb, region, dbu, around):
-    """Check M1.W.1 and S.1–S.6 around the edit using the packaged rule bounds."""
-    if not region.width_check(_nm_to_dbu_ceil(18, dbu)).interacting(around).is_empty():
-        return False
+def _m1_spacing_pairs(kdb, region, dbu, around):
+    """The M1.W.1, S.6 and S.1–S.5 edge pairs around the edit that the packaged
+    rule bounds flag, one check at a time."""
+    yield region.width_check(_nm_to_dbu_ceil(18, dbu)).interacting(around)
     corners = region.space_check(
         _nm_to_dbu_ceil(20, dbu),
         False,
@@ -67,8 +67,7 @@ def _m1_spacing_clear(kdb, region, dbu, around):
         None,
         _nm_to_dbu_ceil(0.25, dbu),
     )
-    if not corners.interacting(around).is_empty():
-        return False
+    yield corners.interacting(around)
     classes = _edge_classes(region.edges(), dbu)
     for _, one, two, nm in (("S.1", "long", "long", 18.0), *_TIP_RULES):
         distance = _nm_to_dbu_ceil(nm, dbu)
@@ -77,9 +76,29 @@ def _m1_spacing_clear(kdb, region, dbu, around):
             pairs = a.space_check(distance, False, kdb.Edges.Projection)
         else:
             pairs = a.separation_check(b, distance, False, kdb.Edges.Projection)
-        if not pairs.interacting(around).is_empty():
-            return False
-    return True
+        yield pairs.interacting(around)
+
+
+def _m1_spacing_clear(kdb, region, dbu, around):
+    """Check M1.W.1 and S.1–S.6 around the edit using the packaged rule bounds."""
+    return all(
+        pairs.is_empty() for pairs in _m1_spacing_pairs(kdb, region, dbu, around)
+    )
+
+
+def _m1_spacing_created(kdb, before, after, dbu, around):
+    """The M1.W.1 and S.1–S.6 pairs ``after`` holds around the edit and
+    ``before`` does not: what an addition creates or changes, as opposed to a
+    marker already in the window (issue #11085). ``before`` is
+    ``list(_m1_spacing_pairs(...))`` for the unedited metal."""
+    created = set()
+    for was, now in zip(
+        before, _m1_spacing_pairs(kdb, after, dbu, around), strict=True
+    ):
+        created |= {(p.first, p.second) for p in now.each()} - {
+            (p.first, p.second) for p in was.each()
+        }
+    return created
 
 
 def _wire_end(edge, depth):

@@ -1,5 +1,6 @@
 """Clock constraints shared by the P&R stages and post-route timing sessions:
-root clocks, asynchronous clock groups and generated clocks."""
+root clocks, asynchronous clock groups, generated clocks and per-port I/O
+delays."""
 
 from __future__ import annotations
 
@@ -9,17 +10,29 @@ from typing import Any
 from . import _sta_generated_clocks as _generated
 from ._jsonnum import is_finite_number
 from ._openroad_io_delay import io_delay_lines
+from ._sta_io_delay_clock import IoDelayMap
 from ._sta_request_diag import extract_block as _extract_block
 from ._tcl import tcl_literal as _tcl_literal
 from .place_and_route_base import PlaceAndRouteError
 from .place_and_route_feedback import parse_feedback_paths
+from .place_and_route_io_delays import (
+    VIRTUAL_CLOCK_NAME,
+    port_delay_lines,
+    validate_io_delays,
+)
 from .post_route_sta_errors import PostRouteStaError
-
-VIRTUAL_CLOCK_NAME = "klt_virtual_clk"
 
 #: The ``request.constraints`` keys :func:`validate_clock_constraints` reads.
 CLOCK_CONSTRAINT_KEYS = frozenset(
-    {"clock_port", "clock_period_ns", "clocks", "clock_groups", "generated_clocks"}
+    {
+        "clock_port",
+        "clock_period_ns",
+        "clocks",
+        "clock_groups",
+        "generated_clocks",
+        "input_delays",
+        "output_delays",
+    }
 )
 
 #: Issue #10034: bracket the target check every session's generated-clock
@@ -34,6 +47,16 @@ _GENERATED_CLOCK_CHECK_END = "===KLT_PNR_GENERATED_CLOCK_CHECK_END==="
 #: :func:`~klayout_tools.place_and_route_stage_output._check_request_errors`
 #: names the request entry instead of the generic engine failure.
 _GENERATED_CLOCK_CHECK_EXIT_CODE = 3
+
+#: Issue #10681: the ``cts`` stage's own measurement of whether its clocks
+#: ended up propagated. ``clock_tree_synthesis`` marks every clock propagated
+#: once it builds a tree and leaves them ideal when it skips every net, so the
+#: mode is read off the session, never inferred from the stage or the sinks.
+_PROPAGATED_METRIC = "clock__propagated"
+CLOCK_MODE_LINE = (
+    f"utl::metric_integer {_PROPAGATED_METRIC} "
+    "[get_property [lindex [all_clocks] 0] is_propagated]"
+)
 
 
 def _pattern(port: str) -> str:
@@ -55,6 +78,41 @@ class ClockConstraints:
     #: order, in ``klt sta``'s shape: ``{index, name, source, pin,
     #: divide_by | edges}``.
     generated: tuple[dict[str, Any], ...] = ()
+    #: Validated ``constraints.input_delays``/``output_delays`` (issue
+    #: #10678) in ``klt sta``'s shape, ``None`` when omitted or empty.
+    input_delays: IoDelayMap | None = None
+    output_delays: IoDelayMap | None = None
+    #: Issue #10681: whether :meth:`declaration_lines` also marks the clocks
+    #: propagated, set by :meth:`timed_after` once ``cts`` built a tree.
+    propagated: bool = False
+
+    @property
+    def clock_mode(self) -> str:
+        """The mode a session declaring these clocks times them in, in ``klt
+        sta``'s own ``clock_mode`` values."""
+        return "propagated" if self.propagated else "ideal"
+
+    def timed_after(self, stages: list[dict[str, Any]]) -> ClockConstraints:
+        """These clocks in the mode the last completed stage left them in, for
+        the next session to declare (issue #10681). ``read_db`` restores no
+        SDC, so ``cts``'s switch to propagated clocks is lost unless every
+        later session states it again. Reads the stage *entry*, so a
+        ``--resume``d ``cts`` carries its mode like one that just ran."""
+        propagated = bool(stages) and stages[-1]["clock_mode"] == "propagated"
+        return replace(self, propagated=propagated)
+
+    def stage_clock_mode(self, stage: str, metrics: dict[str, Any]) -> str:
+        """``stages[].clock_mode``: what ``cts`` measured, and the declared
+        mode at every other stage. A constrained ``cts`` without the metric is
+        an error, since a guess would silently mistime every later session."""
+        if stage != "cts" or self.period_ns is None:
+            return self.clock_mode
+        if (measured := metrics.get(_PROPAGATED_METRIC)) is None:
+            raise PlaceAndRouteError(
+                "OpenROAD did not report whether the 'cts' stage's clocks are "
+                f"propagated (metric {_PROPAGATED_METRIC!r})"
+            )
+        return replace(self, propagated=bool(measured)).clock_mode
 
     @property
     def ports(self) -> tuple[str, ...]:
@@ -89,11 +147,15 @@ class ClockConstraints:
             groups.append(f"-group [get_clocks [list {names}]]")
         if groups:
             lines.append("set_clock_groups -asynchronous " + " ".join(groups))
+        if self.propagated:
+            lines.append("set_propagated_clock [all_clocks]")
         return lines
 
     def delay_lines(
         self, input_delay_ns: float | None, output_delay_ns: float | None
     ) -> list[str]:
+        if self.input_delays is not None or self.output_delays is not None:
+            return port_delay_lines(self, input_delay_ns, output_delay_ns)
         return _io_delay_lines(
             self.port, input_delay_ns, output_delay_ns, self.secondary
         )
@@ -204,13 +266,24 @@ class ClockConstraints:
             **parse_feedback_paths(stdout),
         }
 
+    def io_delay_response(self) -> dict[str, IoDelayMap]:
+        """The applied per-port maps, echoed only when the request gave
+        them (issue #10678)."""
+        maps = {
+            "input_delays": self.input_delays,
+            "output_delays": self.output_delays,
+        }
+        return {name: value for name, value in maps.items() if value is not None}
+
     def response_inventory(self, stage: dict[str, Any]) -> dict[str, Any]:
         """The top-level clock fields, read off the last completed stage's own
-        entry: ``clock_roots``, ``generated_clocks`` and ``timing_coverage``.
+        entry: ``clock_mode``, ``clock_roots``, ``generated_clocks`` and
+        ``timing_coverage``.
         The boolean states that the post-route sweep excludes the unclocked
         registers whenever there are any (issue #10034)."""
         unclocked = stage.get("unclocked_registers")
         return {
+            "clock_mode": stage["clock_mode"],
             "clock_roots": stage["clock_roots"],
             "generated_clocks": stage.get("generated_clocks", []),
             "timing_coverage": {
@@ -219,6 +292,7 @@ class ClockConstraints:
                     None if unclocked is None else unclocked > 0
                 ),
             },
+            **self.io_delay_response(),
         }
 
 
@@ -341,7 +415,9 @@ def validate_clock_constraints(constraints: dict[str, Any]) -> ClockConstraints:
         else _validate_scalar_clock(constraints)
     )
     generated = _generated_clocks(constraints, clocks.ports)
-    return replace(clocks, generated=generated) if generated else clocks
+    clocks = replace(clocks, generated=generated) if generated else clocks
+    input_delays, output_delays = validate_io_delays(constraints, clocks)
+    return replace(clocks, input_delays=input_delays, output_delays=output_delays)
 
 
 # Pins command units to ns / pF so the unit-less constraint numbers below and

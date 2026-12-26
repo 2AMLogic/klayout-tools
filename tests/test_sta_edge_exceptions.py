@@ -18,10 +18,10 @@ from klayout_tools import post_route_sta
 from klayout_tools._sta_false_paths import _validate_false_path_edges
 from klayout_tools._sta_multicycle import (
     multicycle_lines,
-    selector_fields,
     validate_multicycle_paths,
     without_script_lines,
 )
+from klayout_tools._sta_path_selectors import selector_fields
 from klayout_tools.post_route_sta import PostRouteStaError
 from klayout_tools.post_route_sta_io_constraints import _port_check_error_message
 from klayout_tools.post_route_sta_multicycle import (

@@ -48,7 +48,7 @@ from . import _batch_approvals, _batch_common, _batch_tree, _provenance, sim_bat
 from ._jsonnum import is_number
 from .sim_case_names import claim_unit_id
 from .sim_errors import SimError, ensure_fresh_dir, ensure_outdir, request_options
-from .sim_scratch import scratch_directory
+from .sim_scratch import ScratchDirectory
 
 #: Top-level request field and report ``mode`` of a command-list request.
 COMMANDS_FIELD = "commands"
@@ -728,7 +728,7 @@ def _run_batch(
         request, corner_count=1, timeout_s=serial_worst_s, for_launch=True
     )
     job_id = _batch_common.make_job_id("commands")
-    with scratch_directory("klt-sim-commands-") as scratch:
+    with ScratchDirectory("klt-sim-commands-") as scratch:
         tarball = os.path.join(scratch, TREE_FILENAME)
         _package_tree(units, tarball)
         spec = build_job_spec(
@@ -759,9 +759,8 @@ def _run_batch(
                 environment=environment,
             )
         environment = sim_batch.batch_environment(config, job_id, status)
-        collected = os.path.join(scratch, f".klt-collected-{job_id}")
         try:
-            sim_batch.collect_outputs(config, job_id, collected)
+            collected = scratch.collect_outputs(config, job_id, outdir=outdir)
         except sim_batch.BatchError as exc:
             return _failed_units_report(
                 units,

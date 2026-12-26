@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -157,7 +158,12 @@ def patch_openroad_run(monkeypatch, fake_run: Callable) -> None:
 #: The per-root clock inventory a faked OpenROAD stage dump must carry.
 #: `ClockPlan.inventory` raises without it for every declared root: hex of the
 #: UTF-8 root name (here `clk`) keys the period and clocked-register count.
-CLOCK_METRICS = {"clock__period_ns__636c6b": 1.1, "clock__registers__636c6b": 2}
+#: `clock__propagated` is the `cts` stage's own clock mode (issue #10681).
+CLOCK_METRICS = {
+    "clock__period_ns__636c6b": 1.1,
+    "clock__registers__636c6b": 2,
+    "clock__propagated": 0,
+}
 
 
 _STUB_VERSION_BANNER = "ngspice-99 : stub banner\n"
@@ -401,3 +407,29 @@ def _patch_yosys_run(monkeypatch, fake) -> None:
     ``yosys`` binary on ``PATH`` instead.
     """
     _git_passes_through(monkeypatch, fake, synthesize)
+
+
+_STAT_TEE_RE = re.compile(r"^tee -q -o (\S+) stat ")
+
+
+def write_yosys_stats(
+    script_path: str, final: object, pre_map: object = None, *, cwd: str | None = None
+) -> None:
+    """Write the ``tee -q -o <path> stat`` outputs of a generated Yosys
+    script the way a real run would, in script order: the last is the final
+    stat and gets ``final``; every earlier one is the pre-``dfflibmap``
+    latch stat (issue #10775) and gets ``pre_map``, defaulting to ``final``.
+    A relative path resolves against ``cwd``, as ``_run_yosys`` would."""
+    with open(script_path, encoding="utf-8") as handle:
+        paths = [
+            match.group(1)
+            for match in (_STAT_TEE_RE.match(line.rstrip("\n")) for line in handle)
+            if match
+        ]
+    assert paths, "generated .ys script has no `tee -q -o ... stat` line"
+    for path in paths:
+        payload = final if path == paths[-1] or pre_map is None else pre_map
+        if not os.path.isabs(path):
+            path = os.path.join(cwd or os.getcwd(), path)
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle)

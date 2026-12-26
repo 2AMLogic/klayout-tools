@@ -29,6 +29,7 @@ macro's, `read_def` of a hand-written DEF, `make_tracks` and `global_route`
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 from pathlib import Path
@@ -258,13 +259,12 @@ def _sweep(
     clock_port: str,
 ) -> tuple[Path, dict[str, float], float | None]:
     """One real `_run_corner_sweep`; its output directory, the per-corner
-    `setup_slack_ns` it reported, and the aggregate `worst_setup_slack_ns`.
+    `setup_slack_ns` it reported, and the combined session's own worst setup
+    slack.
 
-    The aggregate comes from the combined session's own unscoped
-    `report_worst_slack_metric -setup`; the per-corner entries come from the
-    single-corner sessions the sweep spawns after it. They are different
-    measurements, so a caller that wants to check the combined session has to
-    read both."""
+    The last comes from that session's `-metrics` file: with several corners
+    the reported aggregate is the worst per-corner value (issue #10681), so it
+    says nothing about what the combined session read."""
     output_dir = tmp_path / tag
     output_dir.mkdir()
     result = pnr_sta._run_corner_sweep(
@@ -279,7 +279,9 @@ def _sweep(
         macros=macros,
     )
     per_corner = {entry["name"]: entry["setup_slack_ns"] for entry in result[2]}
-    return output_dir, per_corner, result[0]
+    assert result[0] == min(per_corner.values())
+    combined = json.loads((output_dir / "TOP_route_corners_metrics.json").read_text())
+    return output_dir, per_corner, combined["timing__setup__ws"]
 
 
 @_LIVE_ONLY
@@ -290,8 +292,8 @@ def test_live_sweep_times_the_macro_with_each_corners_own_liberty(tmp_path):
     then checked twice, because it makes two kinds of measurement: its
     per-corner breakdown (one single-corner session per corner) reports the
     same two numbers as the one-corner runs, and its combined session's own
-    worst setup slack -- the aggregate, sourced separately -- equals the
-    smaller of those two numbers. The second check is what shows the combined
+    worst setup slack -- measured separately -- equals the smaller of those
+    two numbers. The second check is what shows the combined
     session itself read each corner's own liberty at that corner."""
     macro_lef = tmp_path / "macro_block.lef"
     macro_lef.write_text(_LIVE_MACRO_LEF, encoding="utf-8")
@@ -326,9 +328,8 @@ def test_live_sweep_times_the_macro_with_each_corners_own_liberty(tmp_path):
 
     assert combined == timed
     # The breakdown above cannot tell a wrong combined session from a right
-    # one: it is measured by separate single-corner sessions. The aggregate is
-    # the combined session's own number, and it must be the worst of the two
-    # corners it loaded.
+    # one: it is measured by separate single-corner sessions. With ideal clocks
+    # the combined session's own number must be the worst of its two corners.
     assert combined_worst == pytest.approx(min(timed.values()), abs=0.001)
 
 

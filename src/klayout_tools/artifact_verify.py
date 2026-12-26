@@ -671,10 +671,20 @@ def verify_manifest(
     }
 
 
+def _stderr_line(line: str) -> None:
+    """``line`` on stderr, flushed; silenced once its reader has gone (#10414)."""
+    try:
+        print(line, file=sys.stderr, flush=True)
+    except BrokenPipeError:  # left buffered, the line fails the exit flush too
+        with contextlib.suppress(AttributeError, OSError, ValueError):
+            with open(os.devnull, "wb") as devnull:
+                os.dup2(devnull.fileno(), sys.stderr.fileno())
+
+
 def progress_to_stderr(line: str) -> None:
     """One progress line on stderr, flushed; a broken stderr is dropped (#8985)."""
     with contextlib.suppress(OSError, ValueError):
-        print(line, file=sys.stderr, flush=True)
+        _stderr_line(line)
 
 
 # --- Standalone entry point (same report and exit codes as `klt artifact verify`) ---
@@ -691,24 +701,16 @@ def _print_verify_text(payload: dict[str, Any]) -> None:
     )
 
 
-def _emit_error(
-    message: str,
-    fmt: str,
-    code: str | None = None,
-    details: dict[str, Any] | None = None,
-) -> int:
+def _emit_error(exc: ArtifactError, fmt: str) -> int:
     """The ``docs/json-contract.md`` error envelope, inlined stdlib-only so
     this file runs alone; the same-report test pins it to the CLI's."""
+    text = f"artifact verify: {exc}"
     if fmt == "json":
-        error: dict[str, Any] = {"command": "artifact verify", "message": message}
-        if code is not None:
-            error["code"] = code
-        for key, value in (details or {}).items():
+        error = {"command": "artifact verify", "message": str(exc), "code": exc.code}
+        for key, value in exc.details.items():
             error.setdefault(key, value)
-        json.dump({"schema_version": 1, "error": error}, sys.stderr, indent=2)
-        print(file=sys.stderr)
-    else:
-        print(f"artifact verify: {message}", file=sys.stderr)
+        text = json.dumps({"schema_version": 1, "error": error}, indent=2)
+    _stderr_line(text)
     return 1
 
 
@@ -729,9 +731,7 @@ def main(argv: list[str] | None = None) -> int:
         client = resolve_broker(args.broker)
         report = verify_manifest(client, args.manifest, progress=progress_to_stderr)
     except ArtifactError as exc:
-        return _emit_error(
-            str(exc), args.format, code=exc.code, details=exc.details or None
-        )
+        return _emit_error(exc, args.format)
     payload = {"schema_version": 1, "manifest": args.manifest, **report}
     if args.format == "json":
         print(json.dumps(payload, indent=2))

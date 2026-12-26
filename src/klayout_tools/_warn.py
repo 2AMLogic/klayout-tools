@@ -60,12 +60,18 @@ def warn(message: str) -> None:
         print_diagnostic(message)
 
 
-def arm() -> None:
-    """Start buffering warnings for this invocation, dropping any state a
+def is_armed() -> bool:
+    """Whether this invocation defers warnings until it emits an envelope."""
+    return _deferred is not None
+
+
+def arm() -> list[str]:
+    """Return a fresh warning buffer for this invocation, dropping any state a
     previous invocation left behind (the same-process reset issue #6935's
     tests pin: every invocation starts from a clean buffer)."""
     global _deferred
     _deferred = []
+    return _deferred
 
 
 def flush() -> None:

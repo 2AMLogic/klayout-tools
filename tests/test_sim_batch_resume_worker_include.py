@@ -63,7 +63,9 @@ class _Fleet(_FakeRunner):
         return [argv[3] for argv in _launches(self)]
 
 
-def _deck(tmp_path, monkeypatch, state: str | None) -> tuple[_Fleet, Path]:
+def _deck(
+    tmp_path, monkeypatch, state: str | None, *, poll_timeout_s: float = 0.05
+) -> tuple[_Fleet, Path]:
     fleet = _Fleet(state)
     _install_fake_batch_transport(monkeypatch, runner=fleet)
     (tmp_path / "local.inc").write_text("C1 out 0 1n\n")
@@ -73,7 +75,7 @@ def _deck(tmp_path, monkeypatch, state: str | None) -> tuple[_Fleet, Path]:
     request = _batch_request(
         tmp_path, models={"pdk": "sky130A", "pdk_root": WORKER_PDK}
     )
-    request["batch"].update(poll_timeout_s=0.05, interrupted_grace_s=0.02)
+    request["batch"].update(poll_timeout_s=poll_timeout_s, interrupted_grace_s=0.02)
     return fleet, _write_request(tmp_path, request)
 
 
@@ -172,7 +174,7 @@ def test_retry_interrupted_keeps_its_policy(tmp_path, monkeypatch, relaunched):
     it collects the job when the fleet has brought it back, and only replaces
     one that is still interrupted."""
     monkeypatch.setattr(sb, "_RESUME_INTERRUPTED_GRACE_S", 0.01)
-    fleet, path = _deck(tmp_path, monkeypatch, "interrupted")
+    fleet, path = _deck(tmp_path, monkeypatch, "interrupted", poll_timeout_s=60.0)
     out = tmp_path / "out"
 
     def back_off(_seconds: float) -> None:

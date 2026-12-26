@@ -68,6 +68,7 @@ from ._layout_diff_placement import (
     grid_placement,
     placed_polygon,
 )
+from ._region_limits import BOOLEAN_COORD_MAX, BOOLEAN_COORD_MIN, BOOLEAN_SPAN_MAX
 from .layout_diff import LayoutDiffError
 
 LayerKey = tuple[int, int]
@@ -80,11 +81,6 @@ XOR_SKIP_NON_INTEGER_RATIO = "non_integer_dbu_ratio"
 #: The per-layer XOR was skipped because the flattened geometry lies outside
 #: the coordinate range KLayout's region booleans support.
 XOR_SKIP_BOOLEAN_RANGE = "boolean_coordinate_range"
-
-#: A box touching either end of the signed 32-bit range can stall merged(),
-#: and a span beyond the signed 32-bit maximum can raise an error.
-_BOOLEAN_COORD_MIN, _BOOLEAN_COORD_MAX = -(2**31) + 1, 2**31 - 2
-_BOOLEAN_SPAN_MAX = 2**31 - 1
 
 
 class _ComparisonGrid(NamedTuple):
@@ -145,14 +141,14 @@ def _fits_boolean_span(bounds: Bounds | None) -> bool:
     if bounds is None:
         return True
     left, bottom, right, top = bounds
-    return right - left <= _BOOLEAN_SPAN_MAX and top - bottom <= _BOOLEAN_SPAN_MAX
+    return right - left <= BOOLEAN_SPAN_MAX and top - bottom <= BOOLEAN_SPAN_MAX
 
 
 def _fits_boolean_limits(bounds: Bounds | None) -> bool:
     """Check the bounds in Python integers before invoking any region boolean."""
     return bounds is None or (
         _fits_boolean_span(bounds)
-        and all(_BOOLEAN_COORD_MIN <= coord <= _BOOLEAN_COORD_MAX for coord in bounds)
+        and all(BOOLEAN_COORD_MIN <= coord <= BOOLEAN_COORD_MAX for coord in bounds)
     )
 
 

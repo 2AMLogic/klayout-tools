@@ -12,17 +12,27 @@ from collections.abc import Callable, Iterable, Sequence
 from typing import TYPE_CHECKING, Any
 
 from . import sim_analysis_overrides as _sao
-from . import sim_batch_observer, sim_mismatch_scale
+from . import sim_batch_observer
 from ._provenance import sha256_file, sha256_file_required
 from .sim_batch_reuse import recorded_libraries, recorded_payload
+from .sim_checkpoint_keys import (
+    DEFAULT_MC_SEED_MODE as DEFAULT_MC_SEED_MODE,
+)
+from .sim_checkpoint_keys import (
+    DEFAULT_MC_SEED_SCOPE as DEFAULT_MC_SEED_SCOPE,
+)
+from .sim_checkpoint_keys import (
+    _key_in_initial_conditions,
+    _key_in_mc_mismatch_scale,
+    _key_in_mc_seed_options,
+    _key_in_mc_seeds,
+)
 from .sim_corner_point import CornerPoint
 from .sim_transient_noise import key_in_fingerprint
 
 if TYPE_CHECKING:
     from .sim_batch_netlist import BatchNetlist
 
-DEFAULT_MC_SEED_SCOPE = "per_corner"
-DEFAULT_MC_SEED_MODE = "derived"
 DEFAULT_SAVE_MODE = "all"
 
 
@@ -69,85 +79,6 @@ def restore_checkpoint(
     checkpoint.worker_models_lib = libraries
     checkpoint.engine_version = loaded_engine_version
     return completed, loaded_engine_version, checkpoint
-
-
-def _key_in_initial_conditions(
-    payload: dict[str, Any], corner_points: Sequence[CornerPoint]
-) -> None:
-    """Issue #3881: a start state changes the transient result, so a changed
-    map must not reuse a stored one. Keyed in only when present, leaving every
-    legacy fingerprint untouched."""
-    ics = {
-        point.corner_id: point.initial_conditions
-        for point in corner_points
-        if point.initial_conditions
-    }
-    if ics:
-        payload["initial_conditions"] = ics
-
-
-def _key_in_mc_mismatch_scale(
-    payload: dict[str, Any], corner_points: Sequence[CornerPoint]
-) -> None:
-    """Issues #3942/#5486: corner IDs carry neither seeds nor the sigma scale,
-    so a resume under another ``monte_carlo.mismatch_scale`` would reuse
-    samples drawn at the old scale. Keyed in only when declared, as the
-    ``(param, value)`` cards actually written -- one for a switch family, one
-    per scanned sigma otherwise, so two sg13g2 runs differing only in the
-    scale key differently."""
-    mc_scales = sorted(
-        {
-            card
-            for point in corner_points
-            for card in sim_mismatch_scale.seed_cards(point.mc_seed)
-        }
-    )
-    if mc_scales:
-        payload["mc_mismatch_scale"] = mc_scales
-
-
-def _key_in_mc_seed_options(
-    payload: dict[str, Any], corner_points: Sequence[CornerPoint]
-) -> None:
-    """Issues #2899/#4173: corner IDs carry no seeds, so a resume under another
-    ``monte_carlo.seed_scope`` / ``seed_mode`` would reuse samples drawn from
-    other seeds. Each is keyed in off its default only, so an existing
-    checkpoint stays valid for a request that omits the field."""
-    for field, default, key in (
-        ("seed_scope", DEFAULT_MC_SEED_SCOPE, "mc_seed_scope"),
-        ("seed_mode", DEFAULT_MC_SEED_MODE, "mc_seed_mode"),
-    ):
-        values = {
-            point.mc_seed[field]
-            for point in corner_points
-            if point.mc_seed and field in point.mc_seed
-        } - {default}
-        if values:
-            payload[key] = sorted(values)
-
-
-def _key_in_mc_seeds(
-    payload: dict[str, Any], corner_points: Sequence[CornerPoint]
-) -> None:
-    """Issue #8390: corner IDs carry no seeds, so a resume under another
-    ``monte_carlo.seed`` (or ``seed_mode``/``seed_scope``/``vary``) would
-    reuse samples drawn from the old seed. Keys one digest over each sample's
-    drawn ``process_seed``/``mismatch_seed``/``rndseed``, in corner order.
-    Only when some point is a Monte Carlo sample, so a non-MC fingerprint is
-    unchanged; an existing MC checkpoint or shard map stops matching once."""
-    rows = [
-        [
-            point.corner_id,
-            point.mc_seed.get("process_seed"),
-            point.mc_seed.get("mismatch_seed"),
-            point.mc_seed.get("rndseed"),
-        ]
-        for point in corner_points
-        if point.mc_seed
-    ]
-    if rows:
-        blob = json.dumps(rows, separators=(",", ":")).encode("utf-8")
-        payload["mc_seeds"] = hashlib.sha256(blob).hexdigest()
 
 
 def _checkpoint_fingerprint(
@@ -264,6 +195,7 @@ def netlist_closure_key(
     netlist_path: str,
     *,
     local: bool = False,
+    pdk_root: str | None = None,
 ) -> list[dict[str, Any]]:
     """The resume identity of ``netlist_path``'s include closure (issue #8395),
     empty when the deck includes nothing (its fingerprint stays the
@@ -279,8 +211,9 @@ def netlist_closure_key(
     ``{"sha256"}`` -- verified bytes, no path, so moving the tree keeps the key.
     A directive left to the executing host is read on *this* host when
     ``local``: visited inline in the original deck search context and expanded
-    as the deck writer does (the local runner gets no
-    pin, so ``$PDK_ROOT`` is this host's environment) and keyed
+    as the deck writer does (``pdk_root`` is the run's PDK-root pin, which the
+    deck writer puts in place of ``$PDK_ROOT``; ``None`` reads this host's
+    environment, issue #10556) and keyed
     ``{"sha256"}`` for the file and its transitive closure, so editing or
     deleting it changes the key. Off-host its bytes cannot be
     verified: it is keyed ``{"host_resolved", "reason", "nonce"}``, which
@@ -297,6 +230,7 @@ def netlist_closure_key(
             netlist_path,
             roots=sim_staging.host_resolved_roots(request),
             resolve_host=local,
+            pdk_root=pdk_root,
         )
         digests = (
             sha256_file_required(item.source_path or item.local_path or "")
@@ -328,17 +262,22 @@ def resume_fingerprint(
     *,
     local: bool = False,
     snapshot: BatchNetlist | None = None,
+    pdk_root: str | None = None,
 ) -> Callable[[], str]:
     """The run's one shared resume fingerprint (checkpoint, run history and
     shard map), computed lazily and once: :func:`_checkpoint_fingerprint`
     over ``inputs`` plus the netlist's include closure. Batch jobs and their
-    shard map share the same captured source bytes."""
+    shard map share the same captured source bytes. ``pdk_root`` is the
+    local runner's PDK-root pin, which a ``local`` closure key expands
+    ``$PDK_ROOT`` with (:func:`netlist_closure_key`)."""
 
     @functools.cache
     def fingerprint() -> str:
         if snapshot is not None:
             return _checkpoint_fingerprint(**inputs, snapshot=snapshot)
-        closure = netlist_closure_key(request, inputs["netlist_path"], local=local)
+        closure = netlist_closure_key(
+            request, inputs["netlist_path"], local=local, pdk_root=pdk_root
+        )
         return _checkpoint_fingerprint(**inputs, netlist_closure=closure)
 
     if snapshot is not None:

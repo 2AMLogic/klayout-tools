@@ -486,5 +486,8 @@ def test_dry_run_refuses_what_the_submit_refuses(tmp_path, monkeypatch, capsys):
     )
     report = sim.run_sim(str(path), backend="batch", dry_run=True)
     assert report["dry_run"] is True
-    assert "job_ceiling" not in report
-    assert "klt sim: warning: batch job bound" in capsys.readouterr().err
+    # Issue #10488: the assessment rides the report, its warning included.
+    ceiling = report["job_ceiling"]
+    assert ceiling["exceeds_ceiling"] is True
+    assert "whole-job ceiling of 200s" in ceiling["warning"]
+    assert f"klt sim: warning: {ceiling['warning']}" in capsys.readouterr().err

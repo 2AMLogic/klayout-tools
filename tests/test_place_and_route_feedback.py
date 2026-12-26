@@ -158,7 +158,11 @@ def test_generated_clock_feedback_load_leaves_the_net_around_the_tree():
     assert lines.index(f'puts "{FEEDBACK_END}"') < lines.index("detailed_placement")
     # Both tree-side measurements run under propagated clocks: CTS switches
     # to them, and an ideal clock leaves the divider's CLK->Q arc out.
-    propagated = [i for i, line in enumerate(lines) if "set_propagated_clock" in line]
+    propagated = [
+        i
+        for i, line in enumerate(lines)
+        if line.strip() == "set_propagated_clock [all_clocks]"
+    ]
     assert len(propagated) == 2
     assert (
         propagated[0] < measure < tree < reconnect < parasitics < propagated[1] < after
@@ -205,6 +209,8 @@ proc block {op name} {return root}
 proc root {op} {return clk}
 proc clk {op} {return clk}
 set phase before
+set propagated 0
+set tree 1
 proc note {event} {puts stderr $event}
 proc all_clocks {} {return {clk klt_gen_clk_0}}
 proc all_registers {args} {return ff}
@@ -212,6 +218,7 @@ proc get_name {clk} {return $clk}
 proc get_clocks {name} {return $name}
 proc get_property {obj prop} {
     if {$prop eq "sources"} {return {div_ff/Q}}
+    if {$prop eq "is_propagated"} {return $::propagated}
     return [dict get $obj slack]
 }
 proc get_cells {flag pin} {return div_ff}
@@ -236,13 +243,19 @@ proc find_timing_paths {args} {
     set slack [dict get {before 9.514419 after 9.545728 residual -0.465} $::phase]
     return [list [dict create slack $slack]]
 }
-proc set_propagated_clock {clocks} {note "propagate $clocks"}
+proc set_propagated_clock {clocks} {note propagate; set ::propagated 1}
+proc unset_propagated_clock {clocks} {note ideal; set ::propagated 0}
+namespace eval utl {proc metric_integer {key value} {note "$key $value"}}
 proc sta::sta_to_db_pin {pin} {return $pin}
 proc inv/A {op args} {
     note "$op inv/A [lindex $args 0]"
     return div_q
 }
-proc clock_tree_synthesis {args} {note cts; set ::phase after}
+proc clock_tree_synthesis {args} {
+    note cts
+    set ::phase after
+    if {$::tree} {set ::propagated 1}
+}
 proc estimate_parasitics {args} {note estimate}
 proc repair_timing {args} {
     note "repair $args"
@@ -253,14 +266,16 @@ foreach cmd {detailed_placement write_def} {proc $cmd {args} {}}
 
 #: The script's own order: the pre-tree estimate, the propagated-clock
 #: measurement with the load attached, the detach, the tree, the reconnect
-#: before the estimate the repairs time against, the repaired residual.
+#: before the estimate the repairs time against, the repaired residual. The
+#: pre-tree switch to propagated clocks is undone before the tree is built.
 EVENTS = (
-    "estimate|propagate clk klt_gen_clk_0|measure before|getNet inv/A |"
-    "disconnect inv/A |cts|connect inv/A div_q|estimate|"
-    "propagate clk klt_gen_clk_0|measure after|repair |repair -hold|"
-    "measure residual"
+    "estimate|propagate|measure before|getNet inv/A |disconnect inv/A |ideal|"
+    "cts|connect inv/A div_q|estimate|propagate|measure after|repair |"
+    "repair -hold|propagate|measure residual|clock__propagated 1"
 ).split("|")
-NO_PATH_EVENTS = "estimate|cts|estimate|repair |repair -hold".split("|")
+NO_PATH_EVENTS = "estimate|cts|estimate|repair |repair -hold|clock__propagated 1".split(
+    "|"
+)
 
 
 def _under_tclsh(tmp_path, engine=FAKE_ENGINE):

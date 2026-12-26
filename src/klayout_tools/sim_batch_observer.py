@@ -11,13 +11,13 @@ import contextlib
 import contextvars
 import os
 import re
-import sys
 import threading
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from functools import partial
 from typing import TYPE_CHECKING, Any
 
+from ._broken_pipe import print_diagnostic
 from .sim_errors import ShardDispatchClosed, SimError
 
 if TYPE_CHECKING:
@@ -261,7 +261,7 @@ def report_progress(
     """One per-job progress line on stderr (stdout carries the JSON report).
     In set mode the request is named: ``batch job <id> (<request>): state``."""
     label = f" ({observer.label})" if observer is not None and observer.label else ""
-    print(f"klt sim: batch job {job_id}{label}: {state}", file=sys.stderr, flush=True)
+    print_diagnostic(f"klt sim: batch job {job_id}{label}: {state}")
 
 
 @contextlib.contextmanager

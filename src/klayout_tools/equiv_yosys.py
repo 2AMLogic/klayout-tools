@@ -281,13 +281,10 @@ def _side_prep_lines(
     lines += chparam_lines(side.get("parameters") or {}, side["top"])
     hierarchy = f"hierarchy -check -top {side['top']}"
     if extra_opt:
-        # Every sequential-engine script writer (stage 1, stage 2 and the
-        # transition check) passes extra_opt=True; the combinational engine
-        # does not. `hierarchy` precedes `proc` because module-qualified
-        # overrides defer elaboration (issue #9770). `memory_map` (issue
-        # #5369) lowers every inferred memory to logic and flip-flops: one
-        # flip-flop per bit of a writable array, read logic for an array that
-        # is never written. equiv_make refuses a module that still has one.
+        # Sequential engine only: stage 1, stage 2 and the transition check pass
+        # extra_opt=True. `hierarchy` first: overrides defer elaboration (#9770).
+        # `memory_map` (#5369) lowers every inferred memory to flip-flops (one per
+        # bit of a writable array) and logic; equiv_make refuses a leftover memory.
         lines += [hierarchy, "proc", "memory_map", "opt_clean"]
     else:
         # Issue #9770: elaborate before lowering. A module-qualified override
@@ -298,6 +295,11 @@ def _side_prep_lines(
         # assertion -- a vacuous "equivalent" that also hides every `$dff`
         # from the sequential-scope guard in `_write_script`.
         lines += [hierarchy, "proc", "opt_clean"]
+    # Issue #10919: `flatten` keeps a `(* keep_hierarchy *)` module or
+    # instance intact, and `equiv_make` then pairs it as a shared free
+    # source whose inputs and body are never compared. Clear the attribute
+    # on modules and on cells so `flatten` inlines it on both sides.
+    lines += ["setattr -mod -unset keep_hierarchy", "setattr -unset keep_hierarchy */*"]
     lines += ["flatten", "opt_clean"]
     if extra_opt:
         lines.append("opt -noff")

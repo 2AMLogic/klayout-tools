@@ -26,11 +26,13 @@ from ..signoff_attest_input import input_line, with_entry
 from ..signoff_attest_live import attach_live_fields
 from ..signoff_attest_pin_bump import ToolPinUsageError, update_tool_pin
 from ..signoff_attest_pin_remedy import attach_pin_remedy, pin_remedy_lines
+from ..signoff_attest_retry import scope as retry_scope
 from ..signoff_attest_text import attestation_check_line as _attestation_check_line
 from ..signoff_attest_text import check_label, note_lines
 from ..signoff_output import non_attest_problem
 from ._stdout_encoding import encodable_on_stdout, escaped
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success, render_rerun_drift
+from .signoff_bound_by_cmd import run_bound_by
 from .signoff_flags import repo_root_problem
 from .signoff_record_run_cmd import record_run_option_problem, run_record_run
 
@@ -103,10 +105,16 @@ def maybe_run_attest(
 
     ``--record-run`` rides on this dispatch (issue #8481): it is the ledger's
     producer, run through the same command path as an attested check, and
-    its own refusals are its module's (:mod:`.signoff_record_run_cmd`).
+    its own refusals are its module's (:mod:`.signoff_record_run_cmd`). So
+    does ``--bound-by`` (issue #10832): the read-only reverse of the binding
+    ``--attest`` records over the same inventories, with its refusals in
+    :mod:`.signoff_bound_by_cmd`. Both are answered before ``--attest`` and
+    before the non-``--attest`` flag check, which knows neither flag.
     """
     if getattr(args, "record_run", False):
         return run_record_run(args)
+    if getattr(args, "bound_by", None) is not None:
+        return run_bound_by(args)
     if getattr(args, "attest", None) is not None:
         return _run_attest(args, manifest_source, fleet_source)
     problem = non_attest_problem(args, manifest_source, fleet_source)
@@ -183,11 +191,12 @@ def _run_attest(
     if problem is not None:
         return emit_error("signoff", problem, args.format)
     try:
-        if getattr(args, "update_tool_pin", False):
-            assert inventory is not None  # Required above for item 9.
-            result = update_tool_pin(args, inventory)
-        else:
-            result = _compute_attestation(args, inventory, stream, committed)
+        with retry_scope(getattr(args, "retry_failed", False)):
+            if getattr(args, "update_tool_pin", False):
+                assert inventory is not None  # Required above for item 9.
+                result = update_tool_pin(args, inventory)
+            else:
+                result = _compute_attestation(args, inventory, stream, committed)
     except ToolPinUsageError as exc:
         return emit_error("signoff", str(exc), args.format, EXIT_USAGE_ERROR)
     except SignoffError as exc:
