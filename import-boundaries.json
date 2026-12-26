@@ -886,6 +886,8 @@
         "klayout_tools.lvs_supply",
         "klayout_tools.lvs_supply_universe",
         "klayout_tools.lvs_timeout",
+        "klayout_tools.lvs_tolerance_pairing",
+        "klayout_tools.lvs_tolerance_passes",
         "klayout_tools.lvs_unmerged_fingers"
       ]
     },
