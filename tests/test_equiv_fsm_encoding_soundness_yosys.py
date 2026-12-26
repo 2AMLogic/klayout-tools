@@ -17,11 +17,15 @@ from __future__ import annotations
 
 import json
 import shutil
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 
 import pytest
 
-from klayout_tools.equiv import run_equiv
+from klayout_tools import equiv_sequential
+from klayout_tools._digest import content_hash_bytes
+from klayout_tools.equiv import EquivError, check_equiv_report, run_equiv
 from klayout_tools.equiv_verdict import require_equivalence
 from test_equiv_fsm_encoding import (
     _COUNTER_MAP,
@@ -91,11 +95,95 @@ def _assert_refused(report: dict, code: str) -> None:
 # --------------------------------------------------------------------------- #
 
 
-def test_a_wildcard_row_never_hides_a_state_the_gate_reaches(tmp_path):
-    report = _report(tmp_path, _COUNTER_RTL, _WILDCARD_MUTANT_RTL, _WILDCARD_MAP)
+@pytest.mark.parametrize("signal", ["state", r"\state"])
+def test_a_wildcard_row_never_hides_a_state_the_gate_reaches(tmp_path, signal):
+    encoding = _WILDCARD_MAP.replace(".fsm top state", f".fsm top {signal}")
+    report = _report(tmp_path, _COUNTER_RTL, _WILDCARD_MUTANT_RTL, encoding)
 
     _assert_refused(report, "fsm_map_unfaithful")
     assert report["reset_check"]["status"] == "failed"
+
+
+def _replace_map(path: Path, encoding: str) -> None:
+    replacement = path.with_suffix(".new")
+    replacement.write_text(encoding, encoding="utf-8")
+    replacement.replace(path)
+
+
+def test_a_map_replaced_after_stage_one_drifts_the_report(tmp_path, monkeypatch):
+    launch = equiv_sequential._run_yosys_subprocess
+    encoding = tmp_path / "map.enc"
+
+    def replace_after_stage_one(script, timeout, binary):
+        result = launch(script, timeout, binary)
+        if Path(script).name == "equiv_seq_stage1.ys":
+            _replace_map(encoding, _COUNTER_MAP)
+        return result
+
+    monkeypatch.setattr(
+        equiv_sequential, "_run_yosys_subprocess", replace_after_stage_one
+    )
+    report = _report(tmp_path, _COUNTER_RTL, _WILDCARD_MUTANT_RTL, _WILDCARD_MAP)
+
+    _assert_refused(report, "fsm_map_unfaithful")
+    assert report["provenance"]["input"]["aux_content_hash"] == content_hash_bytes(
+        _WILDCARD_MAP.encode()
+    )
+    committed = tmp_path / "report.json"
+    committed.write_text(json.dumps(report), encoding="utf-8")
+    check = check_equiv_report(str(committed), str(tmp_path / "request.json"))
+    assert check["status"] == "drifted"
+    assert [c["field"] for c in check["checks"] if not c["match"]] == [
+        "provenance.input.aux_content_hash"
+    ]
+
+
+def test_map_replacement_during_stage_one_cannot_poison_resume(tmp_path, monkeypatch):
+    launch = equiv_sequential._run_yosys_subprocess
+    encoding = tmp_path / "map.enc"
+
+    def replace_during_stage_one(script, timeout, binary):
+        if Path(script).name != "equiv_seq_stage1.ys":
+            return launch(script, timeout, binary)
+        _replace_map(encoding, _WILDCARD_MAP)
+        try:
+            return launch(script, timeout, binary)
+        finally:
+            _replace_map(encoding, _COUNTER_MAP)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            equiv_sequential, "_run_yosys_subprocess", replace_during_stage_one
+        )
+        first = _report(tmp_path, _COUNTER_RTL, _WILDCARD_MUTANT_RTL, resume=True)
+    resumed = run_equiv(str(tmp_path / "request.json"), resume=True)
+
+    assert first["status"] == resumed["status"] == "inconclusive"
+    assert resumed["resume"]["resumed_stage"] == 1
+
+
+def test_concurrent_proof_cannot_replace_the_running_script(tmp_path, monkeypatch):
+    launch = equiv_sequential._run_yosys_subprocess
+    entered, proceed = Event(), Event()
+
+    def pause_stage_one(script, timeout, binary):
+        if Path(script).name == "equiv_seq_stage1.ys":
+            entered.set()
+            assert proceed.wait(15)
+        return launch(script, timeout, binary)
+
+    monkeypatch.setattr(equiv_sequential, "_run_yosys_subprocess", pause_stage_one)
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        first = worker.submit(_report, tmp_path, _COUNTER_RTL, _RING_RTL)
+        try:
+            assert entered.wait(15)
+            _replace_map(tmp_path / "map.enc", _WILDCARD_MAP)
+            request = str(tmp_path / "request.json")
+            with pytest.raises(EquivError, match="owned by another run"):
+                run_equiv(request)
+        finally:
+            proceed.set()
+        assert first.result(timeout=15)["status"] == "equivalent"
 
 
 def test_an_unfaithful_map_is_refused_even_beside_a_correct_gate(tmp_path):
@@ -260,16 +348,26 @@ def test_a_map_path_with_a_space_proves(tmp_path):
         assert Path(report["artifacts"][key]).is_file()
 
 
-@pytest.mark.parametrize("name", ["\\fsm-reg ", "\\g[0].state "])
-def test_an_escaped_or_generated_register_name_proves(tmp_path, name):
+@pytest.mark.parametrize(
+    ("name", "spelling", "canonical"),
+    [
+        (r"\fsm-reg", "fsm-reg", "fsm-reg"),
+        (r"\g[0].state", "g[0].state", "g[0].state"),
+        (r"\fsm-reg", r"\fsm-reg", "fsm-reg"),
+        (r"\0fsm", r"\0fsm", r"\0fsm"),
+    ],
+)
+def test_an_escaped_or_generated_register_name_proves(
+    tmp_path, name, spelling, canonical
+):
     def renamed(rtl: str) -> str:
-        return rtl.replace("state", name)
+        return rtl.replace("state", f"{name} ")
 
-    encoding = _COUNTER_MAP.replace("state", name[1:].strip())
+    encoding = _COUNTER_MAP.replace("state", spelling)
     report = _report(tmp_path, renamed(_COUNTER_RTL), renamed(_RING_RTL), encoding)
 
     assert report["status"] == "equivalent", report["diagnostics"]
-    assert report["reset_check"]["signals"] == [name[1:].strip()]
+    assert report["reset_check"]["signals"] == [canonical]
 
 
 # --------------------------------------------------------------------------- #

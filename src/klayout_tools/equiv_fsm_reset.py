@@ -45,7 +45,7 @@ from typing import TYPE_CHECKING, Any
 from ._yosys_error_messages import yosys_error_message
 from .equiv_errors import EquivError
 from .equiv_fsm_design import MAP_MODULE, MODULE, ProofPlan, plan_proof
-from .equiv_fsm_encoding import _equiv_make_options, load_fsm_encoding
+from .equiv_fsm_encoding import _equiv_make_options
 from .equiv_yosys import (
     _classify_sat_result,
     _side_prep_lines,
@@ -61,6 +61,9 @@ ANALYSIS_LOG = "equiv_seq_reset_analysis.log"
 ANALYSIS_JSON = "equiv_seq_reset_design.json"
 PROOF_SCRIPT = "equiv_seq_reset.ys"
 PROOF_LOG = "equiv_seq_reset.log"
+
+# Yosys logs every encoder it creates, using the same names as write_json.
+_ENCODER_RE = re.compile(r"^Creating encoder/decoder for signal (.+)\.$", re.MULTILINE)
 
 #: ``sat``'s banner, one per invocation in a script.
 _SAT_PASS_RE = re.compile(r"^\d+\. Executing SAT pass.*$", re.MULTILINE)
@@ -134,9 +137,7 @@ def _analysis_lines(
         )
     lines.append(f"design -copy-from gold_design -as gold {report_ctx.gold['top']}")
     lines.append(f"design -copy-from gate_design -as gate {report_ctx.gate['top']}")
-    options = _equiv_make_options(
-        blacklist_path, report_ctx.fsm_encoding, os.path.dirname(json_path)
-    )
+    options = _equiv_make_options(blacklist_path, report_ctx.encfile)
     lines.append(f"equiv_make -make_assert{options} gold gate {MODULE}")
     lines += [f"hierarchy -top {MODULE}", f"write_json {json_path}"]
     return lines
@@ -253,7 +254,7 @@ def _run(
 
 def _analyze(
     report_ctx: _SequentialReportContext,
-    encoding: str,
+    signals: tuple[str, ...],
     output_dir: str,
     paths: dict[str, str | None],
     blacklist_path: str | None,
@@ -284,7 +285,7 @@ def _analyze(
         )
     paths["reset_design_path"] = design
     try:
-        plan = plan_proof(document, load_fsm_encoding(encoding).signals)
+        plan = plan_proof(document, signals, _ENCODER_RE.findall(analysis.stdout))
         if not isinstance(plan, ProofPlan):
             return plan[0], None, plan[1], elapsed
         with open(design, "w", encoding="utf-8") as handle:
@@ -385,9 +386,9 @@ def run_reset_check(
     }
     output_dir = report_ctx.output_dir or "."
     encoding = report_ctx.fsm_encoding
-    assert encoding is not None  # `build` runs the check for a map-based run only
+    assert encoding is not None and report_ctx.encfile is not None
     status, plan, reason, elapsed = _analyze(
-        report_ctx, encoding, output_dir, paths, blacklist_path
+        report_ctx, encoding.encoding.signals, output_dir, paths, blacklist_path
     )
     signals, resets = None, None
     if plan is not None:

@@ -306,10 +306,16 @@ keeps the synthesized encoding), and `klt synthesize --verify-equivalence
 format is Yosys's own (`yosys -h fsm_recode`); klt validates it up front —
 a malformed line, a pattern of the wrong width or a file naming no state
 machine is a request error, not a Yosys abort inside stage 1. `<module>` and
-`<signal>` are any name Yosys writes, `g[0].state` and an escaped identifier
-included; a map path with a space in it is staged under
-`.klt/equiv/equiv_seq_fsm_encoding.enc` for the scripts, since `equiv_make`
-reads no quoting.
+`<signal>` accept names such as `g[0].state` and escaped identifiers such as
+`\state`. Each run reads the map once and keeps a snapshot as
+`.klt/equiv/equiv_seq_fsm_encoding-*.enc`. Every Yosys stage uses that
+snapshot, and its bytes also determine the stage fingerprint and the report's
+auxiliary-input digest. The report echoes the original path, which `--check`
+reads to detect edits made after the snapshot was taken.
+
+Sequential runs acquire the output-directory lock for their shared scripts
+and resume records. A competing run using the same directory exits with an
+error.
 
 With a map, and only then, the engine changes in three ways:
 
@@ -394,11 +400,11 @@ the next-state logic and cannot be identified, so a design that only resets
 synchronously does not reach `"equivalent"` through a map), a reset that does
 not reach the mapped registers, a flip-flop type whose reset is not read
 (separate set and reset, or an asynchronous load), or a timeout or Yosys
-error. The one `unchecked` outcome is a map that re-encoded no register at
-all: the induction then ran as it does without a map, and its verdict stands
-behind the `fsm_reset_unchecked` warning. A resumed run repeats the check
-even when it adopts a cached `all_proven` record, so a cached stage-1 proof
-never yields `"equivalent"` past it.
+error. The analysis accounts for every encoder Yosys reports creating. A
+mismatch with the encoding map or the paired design is `inconclusive`. The
+`unchecked` outcome is reserved for a map that re-encoded no register. In
+that case the verdict carries the `fsm_reset_unchecked` warning. A resumed
+run repeats the check even when it adopts a cached `all_proven` record.
 
 ## Replay backend (`request.sim_backend` / `--sim-backend`, #2223)
 

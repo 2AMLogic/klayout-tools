@@ -217,7 +217,7 @@ def _build_report(
     resume: dict[str, Any] | None = None,
     induction_depth: int | None = None,
     extra_artifacts: dict[str, str | None] | None = None,
-    fsm_encoding: str | None = None,
+    fsm_encoding_digest: str | None = None,
     pdk_liberty: _PdkLiberty | None = None,
 ) -> dict[str, Any]:
     # A selector that supplied a side's liberty (issue #10194) makes that
@@ -230,7 +230,7 @@ def _build_report(
         "content_hash": _equiv_input_hash(gold, gate),
         "role": INPUT_ROLE_SOURCE,
     }
-    provenance["input"].update(_equiv_aux_provenance(gold, gate, (fsm_encoding,)))
+    provenance["input"].update(_equiv_aux_provenance(gold, gate, fsm_encoding_digest))
 
     report: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,

@@ -33,11 +33,13 @@ from pathlib import Path
 import pytest
 
 from klayout_tools import equiv_fsm_reset, equiv_seq_stage1, equiv_sequential
+from klayout_tools._provenance import combined_content_hash, content_hash_bytes
 from klayout_tools.equiv import EquivError
+from klayout_tools.equiv_aux import _equiv_aux_hash
 from klayout_tools.equiv_fsm_encoding import (
+    load_fsm_encoding,
     parse_fsm_encoding,
     resolve_fsm_encoding,
-    script_safe_encoding,
 )
 from klayout_tools.equiv_stage import stage_fingerprint
 
@@ -155,6 +157,7 @@ def test_parse_accepts_what_synth_encfile_writes(tmp_path):
         (".fsm top state\n.map 00 01\n.map 1 10\n", "mixes gold pattern widths"),
         (".fsm top state\n.map 00 01\n.map 11 1\n", "mixes gate pattern widths"),
         (".fsm top state\n.map 0x 01\n", "expected '.fsm"),
+        (".fsm top state\n.map 0 01\n.fsm sub \\state\n.map 1 10\n", "redefinition"),
     ],
 )
 def test_parse_rejects_what_yosys_would_abort_on(text, message):
@@ -193,7 +196,7 @@ def test_resolve_is_relative_to_the_request_and_expands_home(tmp_path, monkeypat
     _write(tmp_path / "sub" / "map.enc", _COUNTER_MAP)
     request = {"fsm_encoding": os.path.join("..", "sub", "map.enc")}
     resolved = resolve_fsm_encoding(request, str(tmp_path / "sub"), "yosys-sequential")
-    assert resolved == str(tmp_path / "sub" / "map.enc")
+    assert resolved.path == str(tmp_path / "sub" / "map.enc")
 
 
 # --------------------------------------------------------------------------- #
@@ -264,15 +267,14 @@ def test_fingerprint_follows_the_map_contents(tmp_path):
         sim_backend="iverilog",
     )
     plain = stage_fingerprint(**common)
-    first = stage_fingerprint(
-        **common, fsm_encoding=_write(tmp_path / "a.enc", _COUNTER_MAP)
-    )
+    first_map = load_fsm_encoding(_write(tmp_path / "a.enc", _COUNTER_MAP))
+    first = stage_fingerprint(**common, fsm_encoding_digest=first_map.digest)
     # Same bytes under another name: the fingerprint is path-independent.
-    same = stage_fingerprint(
-        **common, fsm_encoding=_write(tmp_path / "b.enc", _COUNTER_MAP)
-    )
+    same_map = load_fsm_encoding(_write(tmp_path / "b.enc", _COUNTER_MAP))
+    same = stage_fingerprint(**common, fsm_encoding_digest=same_map.digest)
+    _write(tmp_path / "a.enc", _COUNTER_MAP + "# edited\n")
     edited = stage_fingerprint(
-        **common, fsm_encoding=_write(tmp_path / "a.enc", _COUNTER_MAP + "# edited\n")
+        **common, fsm_encoding_digest=load_fsm_encoding(first_map.path).digest
     )
     assert plain != first == same != edited
 
@@ -291,7 +293,10 @@ def test_cut_point_refinement_never_drops_a_mapped_register(tmp_path):
         "acc",
     }
     assert equiv_sequential._new_blacklist_candidates(
-        stdout, netlist, set(), frozenset({"state"})
+        stdout,
+        netlist,
+        set(),
+        frozenset(parse_fsm_encoding(_COUNTER_MAP.replace("state", r"\state")).signals),
     ) == {"acc"}
 
 
@@ -333,6 +338,11 @@ def _reset(status: str, tmp_path: Path) -> equiv_fsm_reset.ResetOutcome:
     )
 
 
+def _mapped_context(tmp_path: Path) -> equiv_seq_stage1._SequentialReportContext:
+    encoding = load_fsm_encoding(_write(tmp_path / "map.enc", _COUNTER_MAP))
+    return _context(tmp_path, fsm_encoding=encoding)
+
+
 def test_report_carries_the_map_and_the_base_case_only_for_a_mapped_run(tmp_path):
     _write(tmp_path / "reset.ys", "")
     run = {
@@ -345,7 +355,7 @@ def test_report_carries_the_map_and_the_base_case_only_for_a_mapped_run(tmp_path
     assert "fsm_encoding" not in plain and "reset_check" not in plain
     assert "reset_script_path" not in plain["artifacts"]
 
-    mapped = _context(tmp_path, fsm_encoding="/abs/map.enc")
+    mapped = _mapped_context(tmp_path)
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(
             equiv_seq_stage1,
@@ -375,7 +385,7 @@ def test_a_base_case_that_does_not_hold_is_never_equivalent(tmp_path, status):
         "counterexample": None,
         "diagnostics": [],
     }
-    mapped = _context(tmp_path, fsm_encoding="/abs/map.enc")
+    mapped = _mapped_context(tmp_path)
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(
             equiv_seq_stage1,
@@ -402,7 +412,7 @@ def test_an_unchecked_base_case_is_a_warning_beside_the_verdict(tmp_path):
         "counterexample": None,
         "diagnostics": [],
     }
-    mapped = _context(tmp_path, fsm_encoding="/abs/map.enc")
+    mapped = _mapped_context(tmp_path)
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(
             equiv_seq_stage1, "run_reset_check", lambda _ctx, _blacklist: outcome
@@ -439,20 +449,37 @@ def test_reset_check_classification():
     assert classify(faithful, "reset")[0] == "inconclusive"
 
 
-@pytest.mark.parametrize("signal", ["g[0].state", "fsm-reg", "u.state", "a$b"])
-def test_parse_accepts_every_signal_name_yosys_writes(signal):
-    parsed = parse_fsm_encoding(f".fsm top {signal}\n.map 0 01\n.map 1 10\n")
-    assert parsed.signals == (signal,)
+@pytest.mark.parametrize(
+    ("spelling", "canonical"),
+    [
+        ("g[0].state", "g[0].state"),
+        ("fsm-reg", "fsm-reg"),
+        ("u.state", "u.state"),
+        ("a$b", "a$b"),
+        (r"\state", "state"),
+        (r"\0fsm", r"\0fsm"),
+        (r"\$fsm", r"\$fsm"),
+        (r"\\fsm", r"\\fsm"),
+    ],
+)
+def test_parse_accepts_yosys_names_and_normalizes_escapes(spelling, canonical):
+    parsed = parse_fsm_encoding(f".fsm top {spelling}\n.map 0 01\n.map 1 10\n")
+    assert parsed.signals == (canonical,)
 
 
-def test_only_a_map_path_yosys_would_split_is_staged(tmp_path):
-    plain = _write(tmp_path / "map.enc", _COUNTER_MAP)
-    assert script_safe_encoding(plain, str(tmp_path)) == plain
-    spaced = _write(tmp_path / "map file.enc", _COUNTER_MAP)
-    staging = tmp_path / "out"
-    staging.mkdir()
-    staged = script_safe_encoding(spaced, str(staging))
-    assert staged == str(staging / "equiv_seq_fsm_encoding.enc")
-    assert Path(staged).read_text(encoding="utf-8") == _COUNTER_MAP
+def test_staging_keeps_the_captured_bytes_after_a_replacement(tmp_path):
+    source = tmp_path / "map file.enc"
+    data = _COUNTER_MAP.replace("\n", "\r\n").encode()
+    source.write_bytes(data)
+    encoding = load_fsm_encoding(str(source))
+    liberty = _write(tmp_path / "side.lib", "library (example) {}\n")
+    expected_aux = combined_content_hash([liberty, str(source)])
+    source.write_text("# overwritten\n", encoding="utf-8")
+
+    staged = Path(encoding.stage(str(tmp_path)))
+    assert staged != source
+    assert staged.read_bytes() == data
+    assert encoding.digest == content_hash_bytes(data)
+    assert _equiv_aux_hash({"liberty": liberty}, {}, encoding.digest) == expected_aux
     with pytest.raises(EquivError, match="could not stage"):
-        script_safe_encoding(spaced, str(tmp_path / "absent"))
+        encoding.stage(str(tmp_path / "absent"))

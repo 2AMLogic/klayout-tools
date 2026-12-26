@@ -15,15 +15,17 @@ from __future__ import annotations
 
 import os
 import re
+from contextlib import ExitStack
 from typing import Any
 
+from . import output_lock
 from ._provenance import yosys_version
 from .equiv_counterexample import (  # noqa: F401  (re-exported)
     _write_sequential_stage2_script,
     run_stage2,
 )
 from .equiv_errors import EquivError
-from .equiv_fsm_encoding import load_fsm_encoding
+from .equiv_fsm_encoding import FsmEncodingInput
 from .equiv_opaque import stage1_failure_report
 from .equiv_pdk import _PdkLiberty
 from .equiv_replay import DEFAULT_SIM_BACKEND
@@ -132,20 +134,16 @@ def _run_stage1_refinement(
     induction_depth: int,
     effective_timeout_s: float,
     yosys_binary: str,
-    fsm_encoding: str | None = None,
+    encfile: str | None = None,
+    protected: frozenset[str] = frozenset(),
 ) -> tuple[Any, set[str], int, str | None, float]:
     """Stage 1's bounded cut-point refinement loop (issue #1353): each pass
     drops the wrongly-paired *internal* wires the previous pass could not
     prove (never a top-level port) from ``equiv_make``'s matching. Returns
     ``(last_stage1_result, blacklisted, refinements, active_blacklist_path,
-    total_elapsed_s)``. ``fsm_encoding`` (issue #10176) reaches every pass's
-    ``equiv_make -encfile``."""
+    total_elapsed_s)``. Every pass reads the same ``encfile`` and keeps the
+    mapped signals in ``protected`` paired (issue #10176)."""
     blacklisted: set[str] = set()
-    protected = (
-        frozenset(load_fsm_encoding(fsm_encoding).signals)
-        if fsm_encoding
-        else frozenset()
-    )
     refinements = 0
     total_elapsed_s = 0.0
     active_blacklist_path: str | None = None
@@ -158,7 +156,7 @@ def _run_stage1_refinement(
             netlist_path=netlist_path,
             induction_depth=induction_depth,
             blacklist_path=active_blacklist_path,
-            encfile=fsm_encoding,
+            encfile=encfile,
         )
 
         # Every refinement pass shares the single `timeout_s` budget (the
@@ -193,6 +191,7 @@ def _run_stage1_refinement(
     return stage1, blacklisted, refinements, active_blacklist_path, total_elapsed_s
 
 
+@output_lock.owns_run
 def _run_sequential(
     *,
     gold: dict[str, Any],
@@ -208,7 +207,8 @@ def _run_sequential(
     pdk_liberty: _PdkLiberty | None,
     request_doc: dict[str, Any],
     request_dir: str,
-    fsm_encoding: str | None = None,
+    fsm_encoding: FsmEncodingInput | None = None,
+    _ownership: ExitStack | None = None,
 ) -> dict[str, Any]:
     """The ``"yosys-sequential"`` engine's own top-level driver, called from
     ``run_equiv`` once ``gold``/``gate``/``port_map``/``output_dir`` are
@@ -225,12 +225,20 @@ def _run_sequential(
     map, or ``None``: it reaches stage 1 (every refinement pass), stage 2
     and the stage fingerprint, and -- through the report context -- the
     reset base case every ``"equivalent"`` verdict of a map-based run
-    passes. A run without one is unchanged."""
+    passes."""
+    assert _ownership is not None
+    # The scripts and resume record share stable paths. Own them until the
+    # report is built so another run cannot make a script read its snapshot.
+    try:
+        _ownership.enter_context(output_lock.hold_output_dir(output_dir))
+    except output_lock.OutputLockError as exc:
+        raise EquivError(str(exc)) from exc
     script1_path = os.path.join(output_dir, "equiv_seq_stage1.ys")
     netlist_path = os.path.join(output_dir, "equiv_seq_netlist.v")
     log1_path = os.path.join(output_dir, "equiv_seq_stage1.log")
     blacklist_path = os.path.join(output_dir, "equiv_seq_blacklist.txt")
     record_path = stage_record_path(output_dir, 1)
+    encfile = fsm_encoding.stage(output_dir) if fsm_encoding is not None else None
 
     int_timeout = max(1, round(effective_timeout_s))
     engine_version = yosys_version(yosys_binary)
@@ -249,6 +257,7 @@ def _run_sequential(
         netlist_path=netlist_path,
         resume=resume_block,
         fsm_encoding=fsm_encoding,
+        encfile=encfile,
         output_dir=output_dir,
         run_yosys=_run_yosys_subprocess,
         pdk_liberty=pdk_liberty,
@@ -261,7 +270,7 @@ def _run_sequential(
         engine=engine,
         induction_depth=induction_depth,
         sim_backend=sim_backend,
-        fsm_encoding=fsm_encoding,
+        fsm_encoding_digest=fsm_encoding.digest if fsm_encoding else None,
     )
 
     # `resumed_stage` is upgraded to 1 inside
@@ -324,7 +333,8 @@ def _run_sequential(
             induction_depth=induction_depth,
             effective_timeout_s=effective_timeout_s,
             yosys_binary=yosys_binary,
-            fsm_encoding=fsm_encoding,
+            encfile=encfile,
+            protected=frozenset(fsm_encoding.encoding.signals if fsm_encoding else ()),
         )
 
         refinement_diagnostics = resume_diagnostics + stage1_refinement_diagnostics(
@@ -478,5 +488,5 @@ def _run_sequential(
         run_yosys=_run_yosys_subprocess,
         parse_module_ports=_parse_module_ports,
         confirm_counterexample=_confirm_sequential_counterexample,
-        fsm_encoding=fsm_encoding,
+        encfile=encfile,
     )

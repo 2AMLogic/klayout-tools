@@ -16,10 +16,10 @@ the ``--check`` body import it.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from typing import Any
 
-from ._provenance import combined_content_hash, content_hash
+from ._digest import content_hash_bytes, sha256_file
 from ._report_verify import get_path, hash_check
 from .equiv_fsm_encoding import resolve_fsm_encoding
 
@@ -32,54 +32,45 @@ _AUX_UNRECORDED_REASON = (
 )
 
 
-def _equiv_request_aux(
-    request_doc: dict[str, Any], request_dir: str
-) -> tuple[str, ...]:
-    """The request-level aux files (issue #10176): the resolved
-    ``fsm_encoding`` map when the engine reads one, else nothing."""
-
-    path = resolve_fsm_encoding(
-        request_doc, request_dir, request_doc.get("engine", "yosys")
-    )
-    return (path,) if path else ()
-
-
-def _equiv_aux_files(
-    gold: dict[str, Any], gate: dict[str, Any], extra: Sequence[str | None] = ()
-) -> list[str]:
-    """The paths :data:`_AUX_FILE_KEYS` name on the two sides, gold's first,
-    then ``extra`` -- every input file other than ``sources``; empty if the
-    request has none."""
+def _equiv_aux_files(gold: dict[str, Any], gate: dict[str, Any]) -> list[str]:
+    """The aux paths the two sides name, gold's first."""
 
     candidates: list[Any] = []
     for side in (gold, gate):
         for key in _AUX_FILE_KEYS:
             value = side.get(key)
             candidates.extend(value if isinstance(value, list) else [value])
-    return [path for path in candidates if path] + [path for path in extra if path]
+    return [path for path in candidates if path]
 
 
 def _equiv_aux_hash(
-    gold: dict[str, Any], gate: dict[str, Any], extra: Sequence[str | None] = ()
+    gold: dict[str, Any], gate: dict[str, Any], fsm_encoding_digest: str | None = None
 ) -> str | None:
     """The report's ``provenance.input.aux_content_hash``, or ``None`` when the
     request has no aux input file: one file is its own content hash, several
-    the combined digest."""
-    files = _equiv_aux_files(gold, gate, extra)
-    if not files:
-        return None
-    return content_hash(files[0]) if len(files) == 1 else combined_content_hash(files)
+    the combined digest. The map digest comes from the captured bytes."""
+    digests = []
+    for path in _equiv_aux_files(gold, gate):
+        digest = sha256_file(path)
+        if digest is None:
+            return None
+        digests.append(digest)
+    if fsm_encoding_digest is not None:
+        digests.append(fsm_encoding_digest.removeprefix("sha256:"))
+    if len(digests) == 1:
+        return f"sha256:{digests[0]}"
+    return content_hash_bytes("".join(sorted(digests)).encode()) if digests else None
 
 
 def _equiv_aux_provenance(
-    gold: dict[str, Any], gate: dict[str, Any], extra: Sequence[str | None] = ()
+    gold: dict[str, Any], gate: dict[str, Any], fsm_encoding_digest: str | None = None
 ) -> dict[str, str | None]:
     """What :func:`klayout_tools.equiv_report._build_report` adds to
     ``provenance.input``: the digest when the request has an aux file (``null``
     if one is unreadable), nothing -- not even the key -- when none does."""
-    if not _equiv_aux_files(gold, gate, extra):
+    if fsm_encoding_digest is None and not _equiv_aux_files(gold, gate):
         return {}
-    return {_AUX_HASH_KEY: _equiv_aux_hash(gold, gate, extra)}
+    return {_AUX_HASH_KEY: _equiv_aux_hash(gold, gate, fsm_encoding_digest)}
 
 
 def _equiv_aux_check(
@@ -97,17 +88,23 @@ def _equiv_aux_check(
     without it. One that predates it, against a request whose *sides* declare
     an aux file, gets a ``skipped`` entry -- partial verification, not drift.
     A request with no aux file and a report without the field contributes
-    nothing. ``request`` is ``(request document, request directory)``, for the
-    request-level files of :func:`_equiv_request_aux`."""
-    extra = _equiv_request_aux(*request) if request else ()
+    nothing. ``request`` is ``(request document, request directory)``."""
+    fsm_encoding_digest = None
+    if request is not None:
+        request_doc, request_dir = request
+        encoding = resolve_fsm_encoding(
+            request_doc, request_dir, request_doc.get("engine", "yosys")
+        )
+        if encoding is not None:
+            fsm_encoding_digest = encoding.digest
     committed_input = get_path(committed, ("provenance", "input"))
     if isinstance(committed_input, Mapping) and _AUX_HASH_KEY in committed_input:
-        actual = _equiv_aux_hash(gold, gate, extra)
+        actual = _equiv_aux_hash(gold, gate, fsm_encoding_digest)
         return [
             hash_check(_AUX_HASH_FIELD, committed_input[_AUX_HASH_KEY], actual)
         ], None
-    if extra:
-        actual = _equiv_aux_hash(gold, gate, extra)
+    if fsm_encoding_digest is not None:
+        actual = _equiv_aux_hash(gold, gate, fsm_encoding_digest)
         return [hash_check(_AUX_HASH_FIELD, None, actual)], None
     if _equiv_aux_files(gold, gate):
         return [], [{"field": _AUX_HASH_FIELD, "reason": _AUX_UNRECORDED_REASON}]

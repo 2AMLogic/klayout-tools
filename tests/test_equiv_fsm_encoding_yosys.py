@@ -21,6 +21,7 @@ import pytest
 from klayout_tools import equiv_fsm_reset, equiv_seq_stage1
 from klayout_tools.cli import main
 from klayout_tools.equiv import check_equiv_report, run_equiv
+from klayout_tools.equiv_fsm_encoding import load_fsm_encoding
 from klayout_tools.equiv_verdict import require_equivalence
 from klayout_tools.equiv_yosys import _run_yosys_subprocess
 from test_equiv_fsm_encoding import (
@@ -196,6 +197,8 @@ def test_reset_check_alone_catches_a_mismatched_reset_code(tmp_path, gate):
     assert report["status"] == "inconclusive"
 
     side = {"sources": [str(tmp_path / "gold.v")], "top": "top", "liberty": None}
+    encoding = load_fsm_encoding(str(tmp_path / "map.enc"))
+    output_dir = str(tmp_path / ".klt" / "equiv")
     outcome = equiv_fsm_reset.run_reset_check(
         equiv_seq_stage1._SequentialReportContext(
             engine="yosys-sequential",
@@ -212,8 +215,9 @@ def test_reset_check_alone_catches_a_mismatched_reset_code(tmp_path, gate):
             netlist_path=str(tmp_path / "n.v"),
             resume=None,
             pdk_liberty=None,
-            fsm_encoding=str(tmp_path / "map.enc"),
-            output_dir=str(tmp_path / ".klt" / "equiv"),
+            fsm_encoding=encoding,
+            encfile=encoding.stage(output_dir),
+            output_dir=output_dir,
         )
     )
     assert outcome.status == "failed"

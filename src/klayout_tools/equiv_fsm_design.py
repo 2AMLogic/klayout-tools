@@ -77,13 +77,6 @@ def _bits(module: dict[str, Any], net: str) -> set[int]:
     return set() if info is None else set(_int_bits(info["bits"]))
 
 
-def _recoded_signals(module: dict[str, Any], signals: tuple[str, ...]) -> list[str]:
-    """The map's signals ``equiv_make`` built a decoder and encoder for, once
-    each: it names what the gate's logic then reads ``<signal>_encoded``."""
-
-    return [s for s in dict.fromkeys(signals) if f"{s}_encoded" in module["netnames"]]
-
-
 def _compared(module: dict[str, Any], signal: str) -> bool:
     """Whether a ``$eqx`` compares the gold register with the gate register's
     decode."""
@@ -219,14 +212,21 @@ def _initialized(module: dict[str, Any]) -> bool:
 
 
 def plan_proof(
-    document: dict[str, Any], signals: tuple[str, ...]
+    document: dict[str, Any], signals: tuple[str, ...], encoders: list[str]
 ) -> ProofPlan | NoPlan:
     """The proof plan for the analysis export ``document``, which gains the
     alias nets and :data:`MAP_MODULE` the plan refers to; or why there is
-    none."""
+    none. ``encoders`` lists the encoders Yosys reported creating."""
 
     module = document["modules"][MODULE]
-    recoded = _recoded_signals(module, signals)
+    recoded = [
+        signal for signal in signals if f"{signal}_encoded" in module["netnames"]
+    ]
+    if set(encoders) != set(recoded):
+        return "inconclusive", (
+            "the encoders reported by equiv_make do not match the encoding map "
+            "and the paired design"
+        )
     if not recoded:
         return "unchecked", (
             "the encoding map re-encoded no state register of the flattened "

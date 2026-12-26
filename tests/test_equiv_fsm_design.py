@@ -53,7 +53,7 @@ def _flop(kind: str, reset: int, **parameters) -> dict:
     ],
 )
 def test_a_pair_the_proof_cannot_cover_is_inconclusive(cells, reason):
-    status, why = plan_proof(_paired(cells), ("state",))
+    status, why = plan_proof(_paired(cells), ("state",), ["state"])
     assert status == "inconclusive"
     assert reason in why
 
@@ -61,12 +61,22 @@ def test_a_pair_the_proof_cannot_cover_is_inconclusive(cells, reason):
 def test_a_recoded_register_the_pairing_does_not_compare_is_inconclusive():
     document = _paired({})
     del document["modules"]["equiv_reset"]["netnames"]["state_decoded"]
-    status, why = plan_proof(document, ("state",))
+    status, why = plan_proof(document, ("state",), ["state"])
     assert status == "inconclusive" and "does not compare" in why
 
 
+@pytest.mark.parametrize(
+    ("signals", "encoders"), [(("absent",), ["state"]), (("state",), [])]
+)
+def test_a_mismatch_between_reported_and_exported_encoders_is_inconclusive(
+    signals, encoders
+):
+    status, why = plan_proof(_paired({}), signals, encoders)
+    assert status == "inconclusive" and "encoders reported by equiv_make" in why
+
+
 def test_a_map_that_recodes_nothing_leaves_the_verdict_unchecked():
-    status, why = plan_proof(_paired({}), ("absent",))
+    status, why = plan_proof(_paired({}), ("absent",), [])
     assert status == "unchecked" and "re-encoded no state register" in why
 
 
@@ -79,7 +89,7 @@ def test_the_plan_aliases_the_nets_the_proof_constrains():
     # A derived reset with no public name is still constrained by alias.
     document = _paired({"a": _flop("$adff", 7, ARST_POLARITY="0"), "d": decode})
 
-    plan = plan_proof(document, ("state", "state"))
+    plan = plan_proof(document, ("state",), ["state"])
 
     assert plan.signals == ["state"]
     assert plan.resets == {"klt_reset_0": "0"}

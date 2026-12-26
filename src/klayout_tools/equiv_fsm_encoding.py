@@ -24,10 +24,11 @@ from __future__ import annotations
 
 import os
 import re
-import shutil
+import tempfile
 from dataclasses import dataclass
 from typing import Any
 
+from ._digest import content_hash_bytes
 from .equiv_errors import EquivError
 from .request_paths import RequestPaths
 
@@ -39,17 +40,16 @@ FSM_ENCODING_ENGINE = "yosys-sequential"
 
 _rpath = RequestPaths(EquivError)
 
-#: ``<module> <signal>`` are RTLIL names without their leading backslash: any
-#: run of non-blanks (``g[0].state``, the escaped ``fsm-reg``).
+#: ``<module> <signal>`` are RTLIL names, optionally escaped.
 _FSM_LINE_RE = re.compile(r"^\.fsm\s+(\S+)\s+(\S+)$")
 _MAP_LINE_RE = re.compile(r"^\.map\s+([01-]+)\s+([01-]+)$")
 
-#: Characters that make Yosys split or cut a script argument. It reads no
-#: quoting for ``-encfile`` (the quotes become part of the file name).
-_UNSAFE_PATH_RE = re.compile(r"[\s\"';#]")
 
-#: The name an unsafe map path is staged under, beside the engine's scripts.
-STAGED_ENCODING = "equiv_seq_fsm_encoding.enc"
+def yosys_signal_name(name: str) -> str:
+    """Use the same RTLIL unescaping as Yosys's logs and JSON backend."""
+    if len(name) > 1 and name.startswith("\\") and name[1] not in "$\\0123456789":
+        return name[1:]
+    return name
 
 
 @dataclass(frozen=True)
@@ -63,6 +63,35 @@ class FsmEncoding:
     @property
     def signals(self) -> tuple[str, ...]:
         return tuple(signal for _, signal, _ in self.entries)
+
+
+@dataclass(frozen=True)
+class FsmEncodingInput:
+    """The original path and the bytes captured and parsed for this run."""
+
+    path: str
+    data: bytes
+    encoding: FsmEncoding
+
+    @property
+    def digest(self) -> str:
+        return content_hash_bytes(self.data)
+
+    def stage(self, output_dir: str) -> str:
+        """Keep a fresh snapshot beside the scripts that read it."""
+        try:
+            with tempfile.NamedTemporaryFile(
+                dir=output_dir,
+                prefix="equiv_seq_fsm_encoding-",
+                suffix=".enc",
+                delete=False,
+            ) as snapshot:
+                snapshot.write(self.data)
+            return snapshot.name
+        except OSError as exc:
+            raise EquivError(
+                f"could not stage request.{FSM_ENCODING_FIELD} '{self.path}': {exc}"
+            ) from exc
 
 
 def _entry(
@@ -97,6 +126,7 @@ def parse_fsm_encoding(text: str) -> FsmEncoding:
     pattern has one width and every gate pattern another.
     """
     entries: list[tuple[str, str, list[tuple[str, str]]]] = []
+    signals: set[str] = set()
     for number, raw in enumerate(text.splitlines(), start=1):
         line = raw.strip()
         if not line or line.startswith("#"):
@@ -104,7 +134,12 @@ def parse_fsm_encoding(text: str) -> FsmEncoding:
         where = f"request.{FSM_ENCODING_FIELD} line {number}"
         fsm, maps = _FSM_LINE_RE.match(line), _MAP_LINE_RE.match(line)
         if fsm:
-            entries.append((fsm.group(1), fsm.group(2), []))
+            # equiv_make indexes its map by signal alone, even across modules.
+            signal = yosys_signal_name(fsm.group(2))
+            if signal in signals:
+                raise EquivError(f"{where}: redefinition of signal {signal!r}")
+            signals.add(signal)
+            entries.append((fsm.group(1), signal, []))
         elif maps and entries:
             entries[-1][2].append((maps.group(1), maps.group(2)))
         elif maps:
@@ -119,59 +154,42 @@ def parse_fsm_encoding(text: str) -> FsmEncoding:
     return FsmEncoding(tuple(_entry(*entry) for entry in entries))
 
 
-def load_fsm_encoding(path: str) -> FsmEncoding:
-    """Read and validate the encoding file at ``path``."""
+def load_fsm_encoding(path: str) -> FsmEncodingInput:
+    """Read the encoding file once and validate those exact bytes."""
     try:
-        with open(path, encoding="utf-8") as handle:
-            text = handle.read()
+        with open(path, "rb") as handle:
+            data = handle.read()
+        text = data.decode("utf-8")
     except (OSError, UnicodeDecodeError) as exc:
         raise EquivError(
             f"could not read request.{FSM_ENCODING_FIELD} '{path}': {exc}"
         ) from exc
-    return parse_fsm_encoding(text)
-
-
-def script_safe_encoding(path: str, staging_dir: str | None) -> str:
-    """``path`` as one Yosys script argument: itself when it already is one,
-    else a copy of the map under :data:`STAGED_ENCODING` in ``staging_dir``."""
-
-    if staging_dir is None or not _UNSAFE_PATH_RE.search(path):
-        return path
-    staged = os.path.join(staging_dir, STAGED_ENCODING)
-    try:
-        shutil.copyfile(path, staged)
-    except OSError as exc:
-        raise EquivError(
-            f"could not stage request.{FSM_ENCODING_FIELD} '{path}': {exc}"
-        ) from exc
-    return staged
+    return FsmEncodingInput(path, data, parse_fsm_encoding(text))
 
 
 def _equiv_make_options(
     blacklist_path: str | None = None,
     encfile: str | None = None,
-    staging_dir: str | None = None,
 ) -> str:
     """The ``equiv_make`` options the ``"yosys-sequential"`` engine's script
     writers share: ``-blacklist`` (stage 1's cut-point refinement, issue
     #1353) and ``-encfile`` (the FSM encoding map, issue #10176). Empty for
-    the request that has neither, so that script is unchanged. A map whose
-    path Yosys would split is staged under ``staging_dir`` first."""
+    the request that has neither, so that script is unchanged. ``encfile``
+    is the staged snapshot, ready for the Yosys script."""
 
     options = ""
     if blacklist_path:
         options += f" -blacklist {blacklist_path}"
     if encfile:
-        options += f" -encfile {script_safe_encoding(encfile, staging_dir)}"
+        options += f" -encfile {encfile}"
     return options
 
 
 def resolve_fsm_encoding(
     request_doc: dict[str, Any], request_dir: str, engine: str
-) -> str | None:
-    """``request.fsm_encoding`` as an absolute path (issue #10176), or
-    ``None`` when the request omits it -- the pre-#10176 request, byte for
-    byte. Resolved like a side's ``liberty`` (relative to the request's own
+) -> FsmEncodingInput | None:
+    """Capture ``request.fsm_encoding`` once, or return ``None`` when omitted.
+    The path resolves like a side's ``liberty`` (relative to the request's own
     directory; ``~`` and ``$VAR`` expanded) and validated up front by
     :func:`load_fsm_encoding`, so a malformed map is a request error naming
     the line, not a Yosys abort inside stage 1.
@@ -191,5 +209,4 @@ def resolve_fsm_encoding(
     path = os.path.abspath(_rpath(value, request_dir, f"request.{FSM_ENCODING_FIELD}"))
     if not os.path.isfile(path):
         raise EquivError(f"request.{FSM_ENCODING_FIELD} not found: {value}")
-    load_fsm_encoding(path)
-    return path
+    return load_fsm_encoding(path)

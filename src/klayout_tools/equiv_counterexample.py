@@ -94,9 +94,7 @@ def _write_sequential_stage2_script(
 
     lines.append(f"design -copy-from gold_design -as gold {gold['top']}")
     lines.append(f"design -copy-from gate_design -as gate {gate['top']}")
-    options = _equiv_make_options(
-        encfile=encfile, staging_dir=os.path.dirname(script_path)
-    )
+    options = _equiv_make_options(encfile=encfile)
     lines.append(f"equiv_make -make_assert{options} gold gate equiv2")
     lines.append("hierarchy -top equiv2")
     lines.append("clk2fflogic")
@@ -139,16 +137,15 @@ def run_stage2(
     run_yosys: Callable[..., Any],
     parse_module_ports: Callable[[str, str], dict[str, str]] = _parse_module_ports,
     confirm_counterexample: Callable[..., None] = _confirm_sequential_counterexample,
-    fsm_encoding: str | None = None,
+    encfile: str | None = None,
 ) -> dict[str, Any]:
     """The stage-2 driver, called by :func:`equiv_sequential._run_sequential`
     once the pair is still undecided: the final ``report_ctx`` envelope. Every
     argument is the caller's own local of the same name; ``run_yosys`` is the
     caller's resolved launcher so a patched ``_run_yosys_subprocess`` is
     honored here too; ``parse_module_ports`` and ``confirm_counterexample``
-    are likewise the caller's resolved helpers. ``fsm_encoding`` (issue
-    #10176) is the request's FSM encoding map, rebuilt into this stage's
-    pairing exactly as stage 1 built it."""
+    are likewise the caller's resolved helpers. ``encfile`` (issue #10176)
+    is the FSM encoding snapshot stage 1 used to build the pairing."""
 
     ports = parse_module_ports(netlist_path, "gold")
 
@@ -163,7 +160,7 @@ def run_stage2(
         ports=ports,
         bmc_depth=induction_depth,
         sat_timeout_s=int_timeout,
-        encfile=fsm_encoding,
+        encfile=encfile,
     )
 
     stage2 = run_yosys(script2_path, effective_timeout_s, yosys_binary)
@@ -273,7 +270,7 @@ def run_stage2(
     # trace nor a replay from unreset registers shows that the outputs differ
     # from a corresponding start. The trace stays attached as evidence, and
     # every such trace says so, whatever its replay concluded.
-    if fsm_encoding is not None:
+    if encfile is not None:
         status3 = "inconclusive"
         diagnostics2.append(_UNANCHORED_TRACE)
 

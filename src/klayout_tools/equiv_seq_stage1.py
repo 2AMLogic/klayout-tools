@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .equiv_errors import EquivError
-from .equiv_fsm_encoding import _equiv_make_options
+from .equiv_fsm_encoding import FsmEncodingInput, _equiv_make_options, yosys_signal_name
 from .equiv_fsm_reset import run_reset_check
 from .equiv_pdk import _PdkLiberty
 from .equiv_report import _build_report
@@ -77,7 +77,7 @@ def _write_sequential_stage1_script(
     lines.append(f"design -copy-from gold_design -as gold {gold['top']}")
     lines.append(f"design -copy-from gate_design -as gate {gate['top']}")
     lines.append(f"write_verilog -noattr {netlist_path}")
-    options = _equiv_make_options(blacklist_path, encfile, os.path.dirname(script_path))
+    options = _equiv_make_options(blacklist_path, encfile)
     lines.append(f"equiv_make{options} gold gate equiv")
     lines.append("hierarchy -top equiv")
     # `clk2fflogic` (not `async2sync`): handles single- and multi-clock,
@@ -116,7 +116,7 @@ def _parse_unproven_equiv_signals(stdout: str) -> set[str]:
     names: set[str] = set()
     for match in UNPROVEN_EQUIV_RE.finditer(stdout):
         for token in match.group(1).split():
-            token = token.lstrip("\\")
+            token = yosys_signal_name(token)
             for suffix in ("_gold", "_gate"):
                 if token.endswith(suffix):
                     base = token[: -len(suffix)]
@@ -242,7 +242,8 @@ class _SequentialReportContext:
     netlist_path: str
     resume: dict[str, Any] | None
     pdk_liberty: _PdkLiberty | None
-    fsm_encoding: str | None = None
+    fsm_encoding: FsmEncodingInput | None = None
+    encfile: str | None = None
     output_dir: str | None = None
     run_yosys: Callable[..., Any] = _run_yosys_subprocess
 
@@ -302,7 +303,7 @@ class _SequentialReportContext:
                 **_transition_artifacts(transition),
                 **reset_artifacts,
             },
-            fsm_encoding=self.fsm_encoding,
+            fsm_encoding_digest=self.fsm_encoding.digest if self.fsm_encoding else None,
         )
         # `transition_check` follows `diagnostics`, the verdict-shaped block
         # it explains. `_build_report` is shared with the combinational
@@ -319,7 +320,7 @@ class _SequentialReportContext:
             # request's other inputs and reports the base case last; a
             # request without one is byte-identical to before.
             at = [key for key, _ in items].index("port_map") + 1
-            items.insert(at, ("fsm_encoding", self.fsm_encoding))
+            items.insert(at, ("fsm_encoding", self.fsm_encoding.path))
             items.append(("reset_check", reset.block if reset is not None else None))
         return dict(items)
 
