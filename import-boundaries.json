@@ -1160,6 +1160,7 @@
         "klayout_tools.place_and_route_power_echo",
         "klayout_tools.place_and_route_power_pins",
         "klayout_tools.place_and_route_power_request",
+        "klayout_tools.place_and_route_power_supplies",
         "klayout_tools.place_and_route_reports",
         "klayout_tools.place_and_route_completeness",
         "klayout_tools._dont_use",

@@ -18,6 +18,10 @@ from ._jsonnum import is_finite_number, is_int, is_number
 from .place_and_route_base import PlaceAndRouteError
 from .place_and_route_cell_libraries import _NO_TAPCELL_LIBRARIES
 from .place_and_route_pdn_presets import _PDN_PRESETS
+from .place_and_route_power_supplies import validate_global_connections
+from .place_and_route_power_supplies import (
+    validate_require_connected_supplies as _validate_supply_gate,
+)
 
 
 def _required_positive_number(value: Any, where: str) -> int | float:
@@ -349,6 +353,13 @@ def _validate_power(
     library -- see :func:`_resolve_pdn_preset`. ``None`` (the default)
     skips that cross-check, for callers validating a power block in
     isolation.
+
+    ``global_connections[]`` and ``require_connected_supplies`` (issue
+    #10923) are validated by
+    :mod:`klayout_tools.place_and_route_power_supplies`: additive
+    ``add_global_connection`` rules for pins no library table matches, and
+    the opt-in that fails the floorplan stage while any supply pin has no
+    net.
     """
     if power is None:
         return None
@@ -395,6 +406,12 @@ def _validate_power(
         "tapcell_distance_um": tapcell_distance_um,
         "straps": validated_straps,
         "connects": validated_connects,
+        "global_connections": validate_global_connections(
+            power.get("global_connections")
+        ),
+        "require_connected_supplies": _validate_supply_gate(
+            power.get("require_connected_supplies", False)
+        ),
     }
 
 
