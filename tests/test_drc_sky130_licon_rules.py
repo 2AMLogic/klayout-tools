@@ -13,6 +13,7 @@ import pytest
 from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from helpers.sky130_resistor_fixtures import (
     INAPPLICABLE,
+    LICON,
     OTHER_LICON_RULE,
     POLY,
     POLY_RS,
@@ -23,6 +24,7 @@ from helpers.sky130_resistor_fixtures import (
     URPM,
     outcomes,
     resistor,
+    run_boxes,
     slot,
     square,
 )
@@ -71,6 +73,12 @@ def test_whole_poly_polygon_selects_the_resistor_licon(tmp_path):
     [
         ([slot(0, 0), slot(695, 0)], 1),  # side by side: long edges, 5 nm short
         ([slot(0, 0), slot(700, 0)], 0),  # side by side, exactly 0.51 um
+        (
+            [slot(95, 0), slot(-190, 2501)],
+            1,
+        ),  # short and long pairs share a point marker
+        ([slot(0, 0), slot(690, 1910)], 1),  # 500 nm gap, long sides overlap 90 nm
+        ([slot(0, 0), slot(120, 2505)], 0),  # 505 nm gap, short ends overlap 70 nm
         ([slot(0, 0), slot(0, 2505)], 0),  # two short edges: licon.2b's 0.35um
         ([slot(0, 0, vertical=False), slot(2505, 0)], 1),  # short opposite long
         ([slot(0, 0, vertical=False), slot(2510, 0)], 0),  # exactly 0.51 um
@@ -78,6 +86,9 @@ def test_whole_poly_polygon_selects_the_resistor_licon(tmp_path):
     ids=[
         "long_edges_short",
         "long_edges_at",
+        "shared_corner_marker",
+        "staggered_long_edges",
+        "staggered_short_edges",
         "short_edges",
         "corner_short",
         "corner_at",
@@ -92,6 +103,19 @@ def test_slots_keep_051um_apart_except_across_their_short_edges(
         "checked",
         expected,
     )
+
+
+@pytest.mark.parametrize("dbu", [0.001, 0.005], ids=["1nm", "5nm"])
+@pytest.mark.parametrize("width", [185, 190, 195])
+def test_only_exact_190nm_slot_ends_get_the_short_edge_rule(tmp_path, dbu, width):
+    # All coordinates are representable at both DBUs. At a 345 nm gap
+    # exactly one spacing rule fires, depending only on the physical width.
+    cuts = [(LICON, kdb.Box(0, y, width, y + 2000)) for y in (0, 2345)]
+    rules = [SHORT_EDGE_RULE, SLOT_RULE]
+    report = run_boxes(tmp_path, "exact_length", resistor(cuts), dbu=dbu, rules=rules)
+
+    assert set(report["coverage"]["rules_checked"]) == set(rules)
+    assert report["rule_counts"] == {SHORT_EDGE_RULE if width == 190 else SLOT_RULE: 1}
 
 
 @pytest.mark.parametrize("gap", [505, 510])
@@ -153,7 +177,7 @@ def test_licon_2c_follows_the_published_text_over_the_legacy_line(tmp_path):
     0.35um) and side by side 0.505um apart are a finding."""
     end_to_end = [slot(0, 0), slot(0, 2400)]
     slots = (kdb.Region(end_to_end[0][1]) + kdb.Region(end_to_end[1][1])).merged()
-    legacy_operand = slots.interacting(slots.edges().with_length(1998, 2003, False))
+    legacy_operand = slots.interacting(slots.edges().with_length(2000, False))
 
     assert legacy_operand.count() == slots.count() == 2
     assert outcomes(

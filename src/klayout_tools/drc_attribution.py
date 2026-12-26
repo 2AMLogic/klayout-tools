@@ -42,6 +42,7 @@ from collections.abc import Callable, Iterator
 from typing import Any
 
 from .drc_check_kinds import _GRID_CHECKS
+from .drc_operand import OperandSpec
 
 #: ``(source_cell, source_path)`` -- both ``None`` when unattributed.
 Attribution = tuple[str | None, list[str] | None]
@@ -222,7 +223,12 @@ def _source_layers(rule: Any) -> tuple[tuple[int, int], ...]:
     forms no part of a marker and is deliberately absent.
     """
     derived = rule.derived_layer
-    if derived is None:
+    operand = rule.region_spec
+    if isinstance(operand, OperandSpec):
+        layers = set(operand.clip)
+        if operand.select is not None:
+            layers.add(operand.select[0])  # the selected polygons supply geometry
+    elif derived is None:
         layers = {rule.layer}
     else:
         layers = {derived.base}

@@ -2,8 +2,7 @@
 
 Shared by ``tests/test_drc_sky130_resistor_operand.py`` (the ``rpm`` rules
 and deck registration) and ``tests/test_drc_sky130_licon_rules.py`` (the
-``licon`` rules): 1 nm DBU boxes written into one top cell and checked with
-``run_drc(path, "sky130")``.
+``licon`` rules). Boxes are specified in nm and checked with ``run_drc``.
 """
 
 from __future__ import annotations
@@ -29,20 +28,22 @@ SLOT_RULES = (SHORT_EDGE_RULE, SLOT_RULE, OTHER_LICON_RULE)
 NEW_RULES = (PSDM_RULE, NPC_RULE, STRADDLE_RULE, *SLOT_RULES)
 LYDRC = "sky130/klayout/sky130.lydrc"
 OPEN_PDKS_COMMIT = "f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7"
-#: A rule that ran with none of its operand layers drawn.
+#: No applicable operand geometry in the selected cells.
 INAPPLICABLE = ("inapplicable", None)
 
 
-def run_boxes(tmp_path, name, boxes):
-    """``run_drc`` on ``boxes`` written into one 1 nm-dbu top cell."""
+def run_boxes(tmp_path, name, boxes, *, dbu=0.001, rules=None):
+    """Check boxes specified in nm on a layout with the given database unit."""
     layout = kdb.Layout()
-    layout.dbu = 0.001
+    layout.dbu = dbu
     top = layout.create_cell("TOP")
     for (layer, datatype), box in boxes:
-        top.shapes(layout.layer(layer, datatype)).insert(box)
+        top.shapes(layout.layer(layer, datatype)).insert(
+            box.to_dtype(0.001).to_itype(dbu)
+        )
     path = tmp_path / f"{name}.gds"
     layout.write(str(path))
-    return run_drc(str(path), "sky130")
+    return run_drc(str(path), "sky130", rules=rules)
 
 
 def outcomes(tmp_path, name, boxes, rules):

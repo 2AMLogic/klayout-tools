@@ -132,10 +132,37 @@ def test_an_urpm_resistor_is_outside_rpm_4_and_rpm_5(tmp_path):
         rules, INAPPLICABLE
     )
     boxes.append((RPM, kdb.Box(10000, 0, 12000, 2000)))
-    assert outcomes(tmp_path, "rpm4_urpm_rpm_elsewhere", boxes, rules) == {
-        PSDM_RULE: ("checked", 0),
-        NPC_RULE: ("checked", 0),
-    }
+    report = run_boxes(tmp_path, "rpm4_urpm_rpm_elsewhere", boxes, rules=rules)
+
+    assert report["status"] == "not_checked"
+    coverage = report["coverage"]
+    assert coverage["nothing_checked"] is True
+    assert coverage["rules_checked"] == []
+    assert coverage["inapplicable"] == [
+        {"id": rule, "reason": "inapplicable_empty_checked_region"}
+        for rule in sorted(rules)
+    ]
+
+
+def test_operand_coverage_uses_the_selected_tops(tmp_path):
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+    for name, rpm in (("DISJOINT", _BODY.moved(10000, 0)), ("MARKED", _BODY)):
+        cell = layout.create_cell(name)
+        for layer, box in ((POLY, _BODY), (POLY_RS, _BODY), (RPM, rpm)):
+            cell.shapes(layout.layer(*layer)).insert(box)
+    path = tmp_path / "two_tops.gds"
+    layout.write(str(path))
+
+    all_tops = run_drc(str(path), "sky130", rules=[NPC_RULE])
+    assert all_tops["coverage"]["rules_checked"] == [NPC_RULE]
+    assert [v["cell"] for v in all_tops["violations"]] == ["MARKED"]
+
+    disjoint = run_drc(str(path), "sky130", rules=[NPC_RULE], top="DISJOINT")
+    assert disjoint["status"] == "not_checked"
+    assert disjoint["coverage"]["inapplicable"] == [
+        {"id": NPC_RULE, "reason": "inapplicable_empty_checked_region"}
+    ]
 
 
 def test_ordinary_poly_under_rpm_is_not_a_marked_body(tmp_path):
@@ -148,7 +175,7 @@ def test_ordinary_poly_under_rpm_is_not_a_marked_body(tmp_path):
     )
     boxes.append((POLY_RS, kdb.Box(10000, 0, 11000, 1000)))
     assert outcomes(tmp_path, "rpm4_ordinary_elsewhere", boxes, rules) == dict.fromkeys(
-        rules, ("checked", 0)
+        rules, INAPPLICABLE
     )
 
 
@@ -161,7 +188,7 @@ def test_ordinary_poly_under_rpm_is_not_a_marked_body(tmp_path):
         (kdb.Box(2000, 1000, 4000, 2000), 1),  # crosses the rpm boundary
         (kdb.Box(500, 500, 3000, 2500), 0),  # exactly flush with it
         (kdb.Box(500, 500, 2500, 2500), 0),  # interior poly
-        (kdb.Box(3200, 500, 4000, 2500), 0),  # disjoint poly
+        (kdb.Box(3200, 500, 4000, 2500), None),  # empty intersection
     ],
     ids=["crossing", "flush", "interior", "disjoint"],
 )
@@ -171,7 +198,9 @@ def test_poly_must_not_straddle_rpm(tmp_path, poly, expected):
     )
     straddles = [v for v in report["violations"] if v["rule"] == STRADDLE_RULE]
 
-    assert STRADDLE_RULE in report["coverage"]["rules_checked"]
+    assert (STRADDLE_RULE in report["coverage"]["rules_checked"]) == (
+        expected is not None
+    )
     assert [v["polygon"] for v in straddles] == (
         [[[3000, 1000], [3000, 2000]]] if expected else []
     )

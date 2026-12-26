@@ -2698,6 +2698,8 @@ every other distance.
   intersected with the whole `a` polygons that touch `b` (`poly.interacting
   (poly_rs)`). Every operand layer must be in the stream or the rule is
   *inapplicable* (`coverage.inapplicable`, `no_applicable_geometry`).
+  If the layers exist but their clip is empty in every selected top cell,
+  the reason is `inapplicable_empty_checked_region`.
 - **`"operand_enclosed"`**: `other_layer` encloses the operand by
   `threshold_dbu` (`Region.enclosed_check`), plus one polygon per part of the
   operand that escapes the cover. Unlike `"enclosed"`, an `other_layer`
@@ -2709,12 +2711,12 @@ every other distance.
   `other_layer` crosses the boundary of `layer`. `threshold_dbu` is unused
   (`threshold_um: null` in `--list-rules`).
 - **`"edge_length_space"`**: the operand's edges of length
-  `edge_length_um` (±2 nm) keep `threshold_dbu` from each other
-  (`Edges.space_check`).
+  `edge_length_um` keep `threshold_dbu` from each other. KLayout applies
+  the exact length selector after conversion to stream database units.
 - **`"operand_separation"`**: the operand keeps `threshold_dbu` from
   `other_layer` minus the operand, or from its other polygons when
-  `other_layer` is unset. With `edge_length_um` set, a pair whose two edges
-  both have that length is left to `"edge_length_space"`.
+  `other_layer` is unset. With `edge_length_um` set, a pair whose two complete
+  operand edges both have that length is left to `"edge_length_space"`.
 
 ### `"comp_coverage"` check kind (issue #3587)
 
@@ -6035,15 +6037,17 @@ A rule whose layer *is* drawn can still be inapplicable, and that case is also
 decided directly rather than through the absent-layer question: when the
 rule's own checked region comes out empty anyway, it reports `reason:
 "inapplicable_empty_checked_region"` under `inapplicable`, with the same "no
-effect on the rollup" consequence as `no_applicable_geometry`. Two narrowings
-reach it, each graded on the very region the check measures:
+effect on the rollup" consequence as `no_applicable_geometry`. The following
+checks grade coverage on the region they measure.
 
 - a `"comp_coverage"` rule whose marker exemption exempts every checked
   polygon (issue #3587 — see that check kind's section above), and the
-  equivalent empty voltage-selected region for `"tap_distance"` (#3607);
+  equivalent empty voltage-selected region for `"tap_distance"` (#3607).
 - a rule whose `layer_selection` selects away all of its layer's geometry in
   every top cell (issue #5435 — see "`layer_selection` decides coverage"
   above).
+- a clipped-operand rule whose input layers are present but whose intersection
+  is empty in every selected top cell (issue #11358).
 
 The distinction from `no_applicable_geometry` is the actionable part: the
 layer is present, so the geometry this stream *does* draw on it may be the

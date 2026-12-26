@@ -27,7 +27,8 @@ do (:mod:`klayout_tools.drc_two_mask`):
   edges both have that length is left to ``"edge_length_space"``.
 
 Every layer the operand reads must be present for the rule to run; absent
-input layers are recorded like any other rule's skip. Distances rescale
+input layers are recorded like any other rule's skip. An operand empty in
+every selected top cell is inapplicable. Distances rescale
 with the layout's database unit exactly as ``drc._run_check``'s do.
 
 Split out of :mod:`klayout_tools.drc` to respect its per-file size ratchet,
@@ -54,12 +55,6 @@ from .drc_edge_band import _foundry_dbu
 
 #: Kinds whose checked region is built from an :class:`OperandSpec`.
 _SPEC_CHECKS = frozenset({OPERAND_ENCLOSED, EDGE_LENGTH_SPACE, OPERAND_SEPARATION})
-
-#: An operand edge counts as ``edge_length_um`` long within this much either
-#: side: the DRC-DSL ``with_length(l)`` is an exact-length selector, and a
-#: stream's database unit rounds a drawn length. Two layout units at the
-#: sky130 1 nm grid.
-EDGE_LENGTH_TOLERANCE_UM = 0.002
 
 #: ``DrcRule`` fields that reshape a checked region or its result. These
 #: checks read the drawn layers as they are, so setting one is a
@@ -218,96 +213,83 @@ def operand_region(cell: Any, layout: Any, spec: OperandSpec) -> Any:
     return region.merged()
 
 
-def _is_length(edge: Any, length_dbu: int, tolerance: int) -> bool:
-    return length_dbu - tolerance <= edge.length() < length_dbu + tolerance + 1
+def _checked_regions(cell: Any, layout: Any, rule: Any) -> tuple[Any, Any]:
+    """The clipped operand and the other drawn region (if the rule names one)."""
+    other = (
+        _merged(cell, layout, rule.other_layer)
+        if rule.other_layer is not None
+        else None
+    )
+    if rule.check == EDGE_STRADDLE:
+        return _merged(cell, layout, rule.layer) & other, other
+    spec = spec_of(rule)
+    assert spec is not None
+    return operand_region(cell, layout, spec), other
 
 
-def _pair_markers(pairs: Any):
-    """``(bbox, points)`` for every edge pair, in the shape every distance
-    rule reports."""
-    for pair in pairs.each():
-        yield pair.bbox(), _edge_pair_hull_points(pair)
-
-
-def _straddle_findings(cell: Any, layout: Any, rule: Any, distance: int):
-    """``"edge_straddle"``: each edge of ``layer & other_layer`` that is not
-    an edge of ``other_layer`` itself, as its own marker. ``distance`` is
-    unused: it is part of the shared :data:`_FINDINGS` signature."""
+def _localized_pair_keys(sources: Any, distance: int):
+    """Recreate the ordinary markers of whole edge pairs, ignoring pair order."""
     import klayout.db as kdb
 
-    other = _merged(cell, layout, rule.other_layer)
-    inner = _merged(cell, layout, rule.layer) & other
-    for edge in (inner.edges() - other.edges()).each():
-        pair = kdb.EdgePair(edge, edge)
+    for source in sources.each():
+        markers = kdb.Edges(source.first).separation_check(
+            kdb.Edges(source.second), distance
+        )
+        for pair in markers.each():
+            yield frozenset((pair.first, pair.second))
+
+
+def _separation_pairs(operand: Any, other: Any, distance: int, length: int | None):
+    """Keep the region check's shielded, localized markers, except those made
+    by two full edges of the exempt length."""
+    neighbor = operand if other is None else other - operand
+    pairs = operand.separation_check(neighbor, distance)
+    if length is None or pairs.is_empty():
+        yield from pairs.each()
+        return
+
+    # Whole-edge shielding covers a different span. Classify the unshielded
+    # source pairs by exact length, but report the original, shielded markers.
+    sources = operand.separation_check(
+        neighbor, distance, whole_edges=True, shielded=False
+    )
+    exempt = set(
+        _localized_pair_keys(sources.with_length_both(length, False), distance)
+    )
+    if exempt:
+        # Two different source pairs can collapse to the same corner marker.
+        # Keep it if either source edge in a contributing pair is non-exempt.
+        exempt.difference_update(
+            _localized_pair_keys(sources.with_length(length, True), distance)
+        )
+    yield from (
+        pair
+        for pair in pairs.each()
+        if frozenset((pair.first, pair.second)) not in exempt
+    )
+
+
+def _findings(rule: Any, operand: Any, other: Any, distance: int, length: int | None):
+    """Yield edge-pair markers and, for enclosure, each uncovered polygon."""
+    import klayout.db as kdb
+
+    if rule.check == EDGE_STRADDLE:
+        pairs = (
+            kdb.EdgePair(edge, edge)
+            for edge in (operand.edges() - other.edges()).each()
+        )
+    elif rule.check == OPERAND_ENCLOSED:
+        pairs = operand.enclosed_check(other, distance).each()
+    elif rule.check == EDGE_LENGTH_SPACE:
+        pairs = operand.edges().with_length(length, False).space_check(distance).each()
+    else:
+        pairs = _separation_pairs(operand, other, distance, length)
+    for pair in pairs:
         yield pair.bbox(), _edge_pair_hull_points(pair)
-
-
-def _enclosed_findings(cell: Any, layout: Any, rule: Any, distance: int):
-    """``"operand_enclosed"``: the marginal shortfall edge pairs, then each
-    part of the operand that escapes the cover (all of it when the cover is
-    absent). A partly covered operand can therefore be reported by both, as
-    an edge pair and as its uncovered polygon."""
-    spec = spec_of(rule)
-    assert spec is not None  # validated with the rule
-    operand = operand_region(cell, layout, spec)
-    cover = _merged(cell, layout, rule.other_layer)
-    yield from _pair_markers(operand.enclosed_check(cover, distance))
-    for polygon in (operand - cover).each_merged():
-        yield polygon.bbox(), _hull(polygon)
-
-
-def _edge_space_findings(cell: Any, layout: Any, rule: Any, distance: int):
-    """``"edge_length_space"``: the operand's edges of the selected length
-    against each other."""
-    spec = spec_of(rule)
-    assert spec is not None  # validated with the rule
-    length, tolerance = _edge_window(spec, layout.dbu)
-    edges = (
-        operand_region(cell, layout, spec)
-        .edges()
-        .with_length(length - tolerance, length + tolerance + 1, False)
-    )
-    yield from _pair_markers(edges.space_check(distance))
-
-
-def _separation_findings(cell: Any, layout: Any, rule: Any, distance: int):
-    """``"operand_separation"``: the operand against ``other_layer`` minus
-    itself, or against its other polygons, less the pairs of two selected-
-    length edges."""
-    spec = spec_of(rule)
-    assert spec is not None  # validated with the rule
-    operand = operand_region(cell, layout, spec)
-    other = (
-        operand
-        if rule.other_layer is None
-        else _merged(cell, layout, rule.other_layer) - operand
-    )
-    window = _edge_window(spec, layout.dbu) if spec.edge_length_um is not None else None
-
-    def exempt(edge: Any) -> bool:
-        return window is not None and _is_length(edge, *window)
-
-    for pair in operand.separation_check(other, distance).each():
-        if exempt(pair.first) and exempt(pair.second):
-            continue
-        yield pair.bbox(), _edge_pair_hull_points(pair)
-
-
-_FINDINGS = {
-    EDGE_STRADDLE: _straddle_findings,
-    OPERAND_ENCLOSED: _enclosed_findings,
-    EDGE_LENGTH_SPACE: _edge_space_findings,
-    OPERAND_SEPARATION: _separation_findings,
-}
-
-
-def _edge_window(spec: OperandSpec, dbu: float) -> tuple[int, int]:
-    """``(length, tolerance)`` in layout dbu for the spec's ``edge_length_um``."""
-    assert spec.edge_length_um is not None  # validated with the rule
-    return (
-        _foundry_dbu(spec.edge_length_um, dbu),
-        max(1, _foundry_dbu(EDGE_LENGTH_TOLERANCE_UM, dbu)),
-    )
+    if rule.check == OPERAND_ENCLOSED:
+        # Marginal edge shortfalls and uncovered polygons can both be present.
+        for polygon in (operand - other).each_merged():
+            yield polygon.bbox(), _hull(polygon)
 
 
 def run_operand_rule(rule: Any, setup: Any, state: Any, record: Any) -> None:
@@ -321,13 +303,27 @@ def run_operand_rule(rule: Any, setup: Any, state: Any, record: Any) -> None:
     if any(layout.find_layer(*layer) is None for layer in required_layers(rule)):
         state.rules_skipped.append(rule.id)
         return
-    state.rules_checked.append(rule.id)
-
+    spec = spec_of(rule)
+    length = (
+        _foundry_dbu(spec.edge_length_um, layout.dbu)
+        if spec is not None and spec.edge_length_um is not None
+        else None
+    )
     distance = round(rule.threshold_dbu * setup.dbu_scale)
     label = setup.layer_names.get(rule.layer, f"{rule.layer[0]}/{rule.layer[1]}")
+    any_checked = False
     for cell in setup.top_cells:
-        for bbox, points in _FINDINGS[rule.check](cell, layout, rule, distance):
+        operand, other = _checked_regions(cell, layout, rule)
+        if operand.is_empty():
+            continue
+        any_checked = True
+        for bbox, points in _findings(rule, operand, other, distance, length):
             record(state, rule, label, cell, bbox, points)
+    if any_checked:
+        state.rules_checked.append(rule.id)
+    else:
+        state.rules_skipped.append(rule.id)
+        state.empty_checked_region_ids.add(rule.id)
 
 
 def _hull(polygon: Any) -> list[list[int]]:

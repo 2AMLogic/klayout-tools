@@ -235,7 +235,7 @@ def test_shapes_in_a_child_cell_are_checked(monkeypatch, tmp_path):
         ((2000, 1000, 4000, 2000), 1),  # crosses the mark's right edge
         ((500, 500, 3000, 2500), 0),  # flush with it
         ((500, 500, 2500, 2500), 0),  # inside it
-        ((3200, 500, 4000, 2500), 0),  # disjoint
+        ((3200, 500, 4000, 2500), None),  # disjoint
     ],
 )
 def test_only_a_body_crossing_the_mark_boundary_is_a_straddle(
@@ -248,7 +248,9 @@ def test_only_a_body_crossing_the_mark_boundary_is_a_straddle(
         {MARK: [(0, 0, 3000, 3000)], BODY: [body]},
     )
 
-    assert _outcome(report, STRADDLE_RULE.id) == ("checked", expected)
+    assert _outcome(report, STRADDLE_RULE.id) == (
+        ("inapplicable", None) if expected is None else ("checked", expected)
+    )
 
 
 def test_a_straddle_finding_is_the_marker_edge_inside_the_body(monkeypatch, tmp_path):
