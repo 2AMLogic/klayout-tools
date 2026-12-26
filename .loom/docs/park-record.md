@@ -691,13 +691,32 @@ PRs) — this document defines the wire format both sit on top of, nothing more.
 One mechanical carve-out (#13331): when a merge clears the blockers of an
 **issue** whose park records are all `by=curator`, each naming a blocker, and no
 other blocker, unticked dependency, or hold label remains,
-`loom-daemon notify-cleared-blockers` removes `loom:blocked`, adds
-`loom:curated` (never `loom:issue`), and says so in its cleared-blocker comment.
+`loom-daemon notify-cleared-blockers` removes `loom:blocked`, settles the issue
+on exactly one stage label, and says which in its cleared-blocker comment.
+There are two destinations (#17441):
+
+- **Curated**: the issue carries no `loom:triage`. `loom:curated` is kept when
+  present and restored when it was lost.
+- **Triage**: the issue still carries `loom:triage`, so the park preceded a
+  finished curation pass, or Champion sent the issue back. The label stays, no
+  `loom:curated` is added, and a `loom:curated` beside `loom:triage` is
+  removed, so an outstanding Curator pass can finish; the comment says the
+  issue returned to Curator. No points label or curation marker is written.
+
+Neither destination adds `loom:issue`, so a release never promotes work.
 `by=` is self-declared, which is accepted because the action approves nothing.
 When the issue is a split tracker whose children are all closed, the same edit
 also removes the `loom:issue` it still carries (#17222), so the unpark does not
 return a finished tracker to the Builder queue; see
-[`label-state-machine.md`](label-state-machine.md) § "Split tracker".
+[`label-state-machine.md`](label-state-machine.md) § "Split tracker". An
+unreadable split state keeps the hold, and the children are read again before
+the notice is posted: a child that reopened after the split check gets
+`loom:issue` put back, and the comment says so rather than calling the tracker
+finished (#17729). In fleet
+mode the github-write broker's `notify_cleared_blocker` operation owns the
+transition. The two destinations and confirmed label delta on that route
+depend on [2am#9829](https://github.com/2AMLogic/2am/issues/9829)
+([`docs/design/loom-tools-cli-boundary.md`](https://github.com/2AMLogic/loom/blob/main/docs/design/loom-tools-cli-boundary.md) § 13.9).
 
 See also: [`label-state-machine.md`](label-state-machine.md) for where
 `loom:blocked` sits relative to `loom:operator`/`loom:frozen`, and
