@@ -16,7 +16,8 @@ stem**: ``my_deck.py`` is deck ``my_deck``, so every
 ``klt lvs`` already make resolves it unchanged, and nothing downstream has
 to learn that the deck came from a file. The registration lasts exactly as
 long as :func:`registered_user_deck`'s ``with`` block (or, for ``klt lvs``,
-the ``run_lvs`` call): it never joins the build-time registries
+the ``run_lvs`` compare, in whichever process runs it): it never joins the
+build-time registries
 :func:`~klayout_tools.decks.deck_names` /
 :func:`~klayout_tools.decks.known_extraction_deck_names` list, which
 describe what this install ships.

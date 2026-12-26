@@ -51,6 +51,16 @@ def compares(monkeypatch) -> list:
     return _spy(monkeypatch, lvs, "_guarded_compare")
 
 
+@pytest.fixture
+def forbid_compare(monkeypatch):
+    """Fail inside the CLI worker if an exhausted budget launches a compare."""
+
+    def unexpected_compare(*args):
+        raise AssertionError("launched a compare after the budget expired")
+
+    monkeypatch.setattr(lvs, "_guarded_compare", unexpected_compare)
+
+
 def _handed(compares: list) -> list[float | None]:
     """The ``timeout_s`` of each recorded guarded compare."""
     return [args[3] for args, _ in compares]
@@ -162,7 +172,7 @@ def _assert_timed_out(report: dict, timeout_s: float, elapsed_s: float | None = 
 # --------------------------------------------------------------------------- #
 
 
-def test_a_budget_no_derivation_can_meet_exits_4(tmp_path, capsys, compares):
+def test_a_budget_no_derivation_can_meet_exits_4(tmp_path, capsys, forbid_compare):
     """The real clock, with a budget the very first graph build outlives."""
     path = _request(
         tmp_path,
@@ -180,7 +190,6 @@ def test_a_budget_no_derivation_can_meet_exits_4(tmp_path, capsys, compares):
     assert entry["description"].startswith("the netlist compare did not finish")
     assert report["options"]["compare_timeout_s"] == 1e-9
     assert report["options"]["derive_net_anchors"] is True
-    assert compares == []
 
 
 def test_a_round_that_outlives_the_budget_stops_the_next_one(
@@ -262,7 +271,7 @@ def test_expired_final_round_stops_before_pair_collection(
 
 
 def test_completed_empty_derivation_is_disclosed_on_timeout(
-    tmp_path, clock, monkeypatch, compares, capsys
+    tmp_path, clock, monkeypatch, forbid_compare, capsys
 ):
     path = _request(
         tmp_path,
@@ -283,7 +292,6 @@ def test_completed_empty_derivation_is_disclosed_on_timeout(
     assert derived["pairs"] == []
     assert derived["pair_count"] == 0
     assert derived["skipped_occupied_count"] == len(_LADDER_PAIRS)
-    assert compares == []
 
 
 def test_a_compare_that_outlives_what_is_left_reports_the_callers_budget(
@@ -403,8 +411,9 @@ def test_a_retry_derivation_that_outlives_its_budget_keeps_the_first_pass_mismat
     derivations = _delay_before_derivation(monkeypatch, clock, nth=2)
 
     rc, expired = _cli(path, capsys)
-
     assert rc == lvs_cmd.EXIT_MISMATCH == 3
+    # Exercise the same pass in-process to inspect its clock and call spies.
+    assert run_lvs(path) == expired
     assert expired["status"] == "mismatch"
     assert expired["mismatches"]
     assert _timeouts(expired) == []
@@ -446,8 +455,9 @@ def test_repeated_label_retry_excludes_renaming_from_its_fresh_budget(
     path = _swapped_pairing_request(tmp_path, compare_timeout_s=_BUDGET, **options)
 
     rc, report = _cli(path, capsys)
-
     assert rc == 0
+    assert run_lvs(path) == report
+
     assert report["status"] == "match"
     assert len(renames) == 2
     assert _handed(compares) == [_BUDGET, _BUDGET - 1.0 if derive else _BUDGET]

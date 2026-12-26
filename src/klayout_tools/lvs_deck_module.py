@@ -13,7 +13,8 @@ every hint. Under ``engine: klayout-runset`` it stays the PDK's runset
 Split out of ``lvs.py`` (file-size ratchet). ``lvs.py`` calls
 :func:`merge_deck_flags`, :func:`register_deck_module`,
 :func:`deck_hash_check`, :func:`deck_module_rerun_gate` and
-:func:`replay_deck_module`, and wraps ``run_lvs`` in :func:`user_deck_scope`.
+:func:`replay_deck_module`, and wraps ``_run_loaded_lvs`` -- the function that
+runs in ``klt lvs``'s supervised worker process -- in :func:`user_deck_scope`.
 """
 
 from __future__ import annotations
@@ -130,8 +131,8 @@ def register_deck_module(
     pre-extracted ``layout.netlist`` shape alike. ``deck_vars`` is a runset's
     knob and is refused. No ``deck_file``, the runset engine (its own
     ``deck_file`` is a runset) and every other engine leave the request
-    untouched. The registration lasts until ``run_lvs`` returns
-    (:func:`user_deck_scope`).
+    untouched. The registration is made in the process that runs the compare
+    and lasts until that run returns (:func:`user_deck_scope`).
     """
     deck_file = request.get("deck_file")
     if deck_file is None or engine != "klayout":
@@ -159,9 +160,9 @@ def register_deck_module(
 def user_deck_scope(
     func: Callable[..., dict[str, Any]],
 ) -> Callable[..., dict[str, Any]]:
-    """Clear every deck module :func:`klayout_tools.lvs.run_lvs` registered,
-    however it returns (issue #11060): the registration is per run, never per
-    process."""
+    """Clear every deck module the wrapped :mod:`klayout_tools.lvs` run
+    registered, however it returns (issue #11060): the registration is per
+    run, never per process."""
 
     @functools.wraps(func)
     def wrapper(*args: Any, **kwargs: Any) -> dict[str, Any]:
