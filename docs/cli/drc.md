@@ -2397,9 +2397,14 @@ the sizing cutoff with zero gap, the synthetic seam the whole-polygon
 exclusion exists to avoid. A lead that runs back beside its plate and a slot
 cut in that plate are the same shape, a notch in one polygon, so this also
 reports the far wall of a slot within 1.2 um of the virtual bottom plate, as
-the PDK deck does; #1033 had kept that clean. Zero-distance pairs are
-dropped: a lead meeting its own plate at an angle produces them in the PDK
-deck, and they are continuous metal touching itself, not a spacing gap.
+the PDK deck does; #1033 had kept that clean. A pair that touches at the
+join is kept when it spans a wedge: its two edges leave the join at less
+than a right angle and the gap opens within the pair, as it does for a lead
+that leaves the plate at an angle, which the PDK deck reports too
+(#10796). Edges meeting at a right angle or steeper are never paired, with
+one degree of tolerance so that a perpendicular lead stays clean when a
+rotated layout is snapped to the database grid, and the slivers that
+snapping gives a join are dropped as well.
 
 ### Voltage-domain rule pairs (`_LV`/`_MV`, issue #1110)
 
@@ -4040,9 +4045,11 @@ rule (the conservative direction, and confined to `Metal4` that already
 touches a `FuseTop`). Measuring clipped outlines instead would split a
 *shared* bottom plate carrying two top plates more than 2 x 1.06 um apart
 into two "plates" and report a violation across continuous metal — a false
-positive of exactly the kind #1033 removed. The other is at a lead's join: a
-lead meeting its own plate at an angle draws a zero-distance edge pair in
-the PDK deck, which is not reported here.
+positive of exactly the kind #1033 removed. The other is at a lead's join:
+the PDK deck also draws a zero-width edge pair at the corner where a lead
+meets its own plate, which is not reported here, and a lead within one
+degree of perpendicular to the plate edge reads as perpendicular and is
+not reported either.
 
 Coverage does **not** yet include: `Pplus`/`Nplus` implant-specific rules
 (width/space/enclosure of the implant layers themselves), `LVPWELL` or
