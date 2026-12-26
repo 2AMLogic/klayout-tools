@@ -9,5 +9,10 @@
   the decks no job may still return. An edited deck is submitted while the
   others stay with their job, also when an older klt recorded the job without
   digests: they are then computed from the inputs the job uploaded. If a job
-  cannot be looked up at all, the resume is refused and nothing is submitted.
+  cannot be looked up at all, or a job record cannot be read, the resume is
+  refused and nothing is submitted. A job is recorded before it is launched
+  (with `--submit-only` too, also without `-o`), and earlier jobs are kept in
+  `batch-deck-jobs.json`. A changed worker setting such as
+  `options.ngspice_init` is submitted again. A followed job that may still be
+  running keeps its `batch.max_concurrent_jobs` slot (`batch_concurrency_held`).
   The rule also holds for each member of `--batch-set`.

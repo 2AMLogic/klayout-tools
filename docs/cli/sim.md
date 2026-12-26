@@ -2834,8 +2834,9 @@ record a later `--resume` would launch a second job for the same corners. Any
 receipt already in the directory is left as it was. Once the job is launched,
 an update that cannot be written is a stderr warning, not a failed sweep: the
 client keeps polling and collects the job. So is a per-shard receipt that
-cannot be written, and the receipt of `--submit-only`, which still writes it
-only after the launch.
+cannot be written, and the receipt of a corner request's `--submit-only`, which
+still writes it only after the launch. A deck list records each job before its
+launch, with or without `--submit-only`, see below.
 
 Because the receipt is updated before the `launched` line, a stderr write
 that fails there (stderr redirected to a file on a full disk) still leaves
@@ -2852,12 +2853,15 @@ What the receipt says after a launch that did not succeed:
 | The client was killed | `state: "launching"`, no `launch_ended_at` | The same, allowing for a `launch` command that outlived the client |
 
 A **deck list** that runs as one job writes the receipt too ([#10669](https://github.com/2AMLogic/klayout-tools/issues/10669)),
-in the `-o` directory and already when the launch starts, so a client that
-dies during the launch leaves the job id. It has three more fields:
+in the output directory (`-o`, default `<request dir>/.klt/sim`), with or
+without `--submit-only`, and before the `launch` command. A client that dies
+during the launch leaves the job id, and a receipt that cannot be written
+means no launch (`batch_receipt_unwritable`; on a split run, the shard map
+likewise). It has three more fields:
 
 | field | meaning |
 | --- | --- |
-| `deck_inputs` | deck id -> digest of everything `--resume` compares for that deck. The `--submit-only` receipt of a deck list has it too |
+| `deck_inputs` | deck id -> digest of everything `--resume` compares for that deck: its files as uploaded, declared outputs and timeout, and the worker settings (`models` without `pdk_expect`, `options.ngspice_binary`, `options.ngspice_init`, `options.threads_per_worker`) |
 | `launch_state` | `launching` (`launch` started, outcome unknown), `launched`, or `submitted` (the fleet refused the launch) |
 | `launch_started_at` | ISO-8601 UTC |
 
@@ -5913,8 +5917,10 @@ return.** A client that stops waiting (`batch.poll_timeout_s`, Ctrl-C, a lost
 session) leaves its job running. Each batch run of a deck list therefore
 records its jobs in the `-o` directory: a run with one job in
 `batch-receipt.json`, a split run in `batch-shards.json`. Both hold
-`deck_inputs`, a digest of each deck's inputs. `--resume` looks up those jobs
-for the decks that are not complete, newest job first:
+`deck_inputs`, a digest of each deck's inputs, taken from the copy that is
+uploaded. Before a later run replaces either file, the jobs it named are kept
+in `batch-deck-jobs.json`. `--resume` looks up all of those jobs for the decks
+that are not complete, newest job first:
 
 | The recorded job | `--resume` |
 | --- | --- |
@@ -5923,7 +5929,7 @@ for the decks that are not complete, newest job first:
 | ended (`done`, `failed`, `timeout`) and was not collected yet | collects it. Decks that failed are reported, and the next `--resume` submits them |
 | ended and was collected | submits the decks that did not pass |
 | was cancelled, was never launched, or its `job.json` is gone | submits its decks |
-| is `interrupted` (Spot reclaimed) | submits its decks once and says so on stderr. Later resumes wait for the replacement |
+| is `interrupted` (Spot reclaimed) | waits up to `batch.interrupted_grace_s` for the fleet to relaunch it. If it stays `interrupted`, submits its decks once and says so on stderr. Later resumes wait for the replacement |
 | has an unknown launch outcome (`launching`) | waits for it. After 1800 s without a `status.json`, submits its decks |
 | cannot be looked up at all, for example without credentials | exits `1`, names the job, submits nothing |
 
@@ -5938,13 +5944,21 @@ klt sim: notice: --resume found 4 unfinished deck(s) in batch job klt-sim-012345
 - **Decks without a job** are submitted in the same call. The new shard map
   then holds both: the earlier jobs first, under their own ids, then the new
   ones. `--attach <shard map>` collects all of them. The earlier jobs count
-  toward `batch.max_concurrent_jobs`.
+  toward `batch.max_concurrent_jobs`, and one that may still be running when
+  this client stops waiting keeps its slot. A deck left without a slot is not
+  submitted: its unit carries `batch_concurrency_held`, and the same
+  `--resume` submits it once the earlier job has ended.
 - **An edited deck** has a different digest, so it is submitted. The unchanged
-  decks of the same job are still collected from it.
+  decks of the same job are still collected from it. A deck restored to what
+  an earlier job ran is found in that job again. A changed worker setting
+  (above) changes every deck's digest.
+- **Units are reported in request order**, also by `--attach <shard map>`.
 - **To give up on a running job**, cancel it with `--cancel <job id>`, then
   run `--resume`. Without `--resume`, every deck is submitted again.
-- **An unreadable `batch-shards.json`** is refused with
-  `resume_fingerprint_mismatch`, because the jobs it names may be running.
+- **An unreadable `batch-shards.json`, `batch-receipt.json` or
+  `batch-deck-jobs.json`** is refused with `resume_fingerprint_mismatch`,
+  because the jobs it names may be running. A run without `--resume` renames an
+  unreadable `batch-deck-jobs.json` to `batch-deck-jobs.json.unreadable`.
 - **Records from an older klt** have no `deck_inputs`. A shard map or
   `--submit-only` receipt without them counts when its `request_sha256`
   matches the request. That hash does not cover the deck files, so `--resume`

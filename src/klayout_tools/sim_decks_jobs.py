@@ -17,6 +17,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import threading
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any
@@ -38,6 +39,8 @@ from .sim_errors import SimError
 DECK_INPUTS_KEY = "deck_inputs"
 #: The jobs a newer shard map or receipt may no longer name.
 EARLIER_JOBS_FILENAME = "batch-deck-jobs.json"
+#: Followed jobs are collected in parallel, and each one rewrites that file.
+_earlier_lock = threading.Lock()
 
 
 @dataclass(frozen=True)
@@ -115,9 +118,13 @@ def mark_shard(
     """``manifest.mark``, refusing a launch the map cannot record."""
     manifest.mark(index, phase)
     if phase == "launching":
-        with manifest._lock:
-            document = sim_batch_shard_map.map_document(manifest)
-            publish_before_launch(manifest.path, document)
+        try:
+            with manifest._lock:
+                document = sim_batch_shard_map.map_document(manifest)
+                publish_before_launch(manifest.path, document)
+        except sim_batch.BatchError:
+            manifest.mark(index, "launch_skipped")  # no launch to wait for
+            raise
 
 
 class JobReceipt:
@@ -186,7 +193,9 @@ def settle_receipt(outdir: str, job_id: str, report: dict[str, Any]) -> None:
             },
         )
     path = os.path.join(outdir, EARLIER_JOBS_FILENAME)
-    if os.path.isfile(path):
+    with _earlier_lock:
+        if not os.path.isfile(path):
+            return
         try:
             jobs, abandoned = _earlier_jobs(outdir)
         except SimError:

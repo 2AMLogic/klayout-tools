@@ -154,6 +154,26 @@ def test_a_job_whose_receipt_cannot_be_written_is_not_launched(
     assert fleet.new_jobs() == []
 
 
+def test_a_split_job_whose_map_cannot_be_written_is_not_launched(
+    tmp_path, fleet, monkeypatch
+):
+    path = _request(tmp_path, max_units_per_job=2)
+    publish = sim_batch_shard_map._publish_batch_json
+
+    def full_disk(target, document):
+        if any(s["state"] == "launching" for s in document.get("shards", ())):
+            raise OSError(28, "No space left on device")
+        publish(target, document)
+
+    with monkeypatch.context() as full:
+        full.setattr(sim_batch_shard_map, "_publish_batch_json", full_disk)
+        report = _run(path, resume=False)
+    assert _codes(report) == {"batch_receipt_unwritable"}
+    assert fleet.new_jobs() == []
+    assert _statuses(_run(path)) == dict.fromkeys(IDS, "pass")
+    assert fleet.new_jobs() == [IDS[:2], IDS[2:]]
+
+
 @pytest.mark.parametrize(
     "name", [sb.BATCH_RECEIPT_FILENAME, "batch-deck-jobs.json"], ids=["receipt", "kept"]
 )
