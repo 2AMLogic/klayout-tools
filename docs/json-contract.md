@@ -2947,6 +2947,14 @@ force-added beneath an ignored directory is a `repo` path.
   or hung, and no git ancestry at all keep the previous output byte for byte.
   The closure is asked about in one batched `git check-ignore -z --stdin`
   per report, not one subprocess per entry.
+- When the request's directory itself is excluded, so that the run's *output*
+  handles are withheld, `klt` prints one `klt: warning:` line on stderr
+  naming that directory (issue #10993): the redaction is otherwise silent,
+  and the files are still written (under `<request dir>/.klt/<verb>/<run_id>/`,
+  or the named `outputs.dir`). One line per directory per process; stdout
+  JSON, exit codes and every `{path, scope}` value are unchanged. Under
+  `--format json` it is flushed ahead of the report and dropped ahead of the
+  error envelope, like every `klt: warning:` line (issue #6935).
 
 **The request-anchored verbs ask the same question of the request (issue
 #9510).** `klt synthesize`/`op-sanity`/`size`/`place-and-route`/`sta`/`em`/
@@ -3929,7 +3937,12 @@ happen, byte-identical to before, ahead of the plain-text error line.
 
 Not deferred, by design: streaming batch progress/heartbeat lines, the
 curated `klt drc` engine's slow-rule progress lines (issue #8307, see
-[`klt drc`](cli/drc.md) → "Large layouts") and `klt sim: notice:` lifecycle
+[`klt drc`](cli/drc.md) → "Large layouts"), the per-pass lines of
+`klt place-and-route`'s post-route DEF→GDS merge (issue #10927: `klt
+place-and-route post-route: <pass> started|finished …`, on the full flow and
+on `--from-def` alike, ahead of the envelope when a pass fails; see
+[`klt place-and-route`](cli/place-and-route.md) → "Passes, progress lines
+and the record file") and `klt sim: notice:` lifecycle
 narration print as they happen (they are progress, not one-shot warnings),
 and so do the `--resume` recovery hints (`_warn_unlaunched`,
 `apply_unrun_signal`). So does a `klt pex --measure-command` harness's own
@@ -4008,6 +4021,8 @@ attest`'s stream checks.
   | `sim` | `unsupported_analysis` | The request names a periodic analysis (`pss`, `pnoise`, `pac`) that `klt sim` does not implement. The *capability* is absent regardless of simulator build. Raised before any corner runs. See [docs/cli/sim.md](cli/sim.md) "Supported analyses". |
   | `sim` | `batch_no_capacity` | `--backend batch`: 2am's fleet launcher refused the job for a Spot pool shortage or a temporary capacity limit. Exit `75` covers the shared vCPU budget (`BATCH_MAX_VCPU`) and profile-specific vCPU slices. The fleet instance cap has its own code below. Returned after any configured `batch.capacity_wait_s` budget is spent. See [docs/cli/sim.md](cli/sim.md) "Batch backend". |
   | `sim` | `batch_concurrency_cap` | `--backend batch`: 2am's fleet launcher refused the job because the shared fleet is at `BATCH_MAX_CONCURRENT_INSTANCES` (after any `batch.capacity_wait_s` budget was spent). Transient slot contention, distinct from a Spot shortage; retrying later is reasonable. See [docs/cli/sim.md](cli/sim.md) "Batch backend". |
+  | `sim` | `batch_receipt_unwritable` | `--backend batch`, unsharded: the submit receipt (`batch-receipt.json`) could not be written to the artifacts directory before the launch, so the job was not launched and nothing was spent (issue #10567). Make the directory writable, with free space, and run again. See [docs/cli/sim.md](cli/sim.md#submit-receipt-and-client-termination-3065). |
+  | `sim` | `batch_job_status_unreadable` | `--backend batch --resume`, unsharded: the receipt does not say whether the recorded job was launched, and the job's `status.json` could not be read to find out (issue #10567). The job was not launched again, since it may be running or finished. The message names it. Run `--resume` again later, or collect the job with `--attach`. See [docs/cli/sim.md](cli/sim.md#submit-receipt-and-client-termination-3065). |
   | `sim` | `batch_reservation_unconfirmed` | `--backend batch`: 2am's fleet launcher refused the job because it could not confirm the reservation record it writes before requesting an instance (an S3 error, a denied write, throttling, or a credential lookup that timed out on the submitting host; the launcher does not say which). No instance was requested and the submitted job is intact. Used only for the launcher's own refusal (exit status `1` and its `error: cannot confirm this launch's ... refusing to launch` line): the same text as a warning, inside another error, or beside a signal or another exit status never gets this code and is never launched again. Returned after the client re-launched the same job id up to 3 times within any configured `batch.capacity_wait_s` budget; never treated as a capacity refusal. See [docs/cli/sim.md](cli/sim.md) "Capacity refusal and `batch_no_capacity`". |
   | `sim` | `batch_fleet_status_unreadable` | `klt sim --list-jobs` could not obtain a valid inventory from the fleet provisioner. A successful empty inventory returns `jobs: []` and the fleet capacity figures. |
   | `sim` | `batch_cancel_nothing_to_cancel` | `klt sim --cancel JOB_ID`: the fleet's cancel verb found no pending or running instance for that job (already finished or cancelled, or unknown to the fleet tag) and wrote nothing (issue #4351). Not an infrastructure failure. The optional string `error.hint` explains that a queued job needs fleet-side cancellation (issue #8359). It appears only if `status.json` explicitly reports `pending`, or if S3 confirms that `status.json` is missing and `job.json` exists. Other states and inconclusive reads omit the hint. Exit code and `error.code` unchanged. See [docs/cli/sim.md](cli/sim.md) "Asynchronous submit, status and cancel". |

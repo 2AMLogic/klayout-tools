@@ -27,7 +27,9 @@ checkout's reports are byte-identical.
 *Output* paths (a run's artifacts directory, a checkpoint) are the exception
 :func:`output_root` draws: they follow the anchor, not their own ignore
 status, because ``.klt/`` -- where they land by default -- is ignored by
-convention and would otherwise lose its handle in every such checkout.
+convention and would otherwise lose its handle in every such checkout. When
+the anchor itself is excluded the handles are withheld -- silently no longer:
+:func:`output_root` says so on stderr, once per directory (issue #10993).
 
 :func:`checkout_roots` is the one root choice a request-anchored verb makes
 (the two roots above, from its request's directory; issue #9510),
@@ -44,6 +46,8 @@ import subprocess
 import threading
 from collections.abc import Iterable
 from typing import Any
+
+from . import _warn
 
 __all__ = [
     "NO_REPO_ROOT",
@@ -390,6 +394,30 @@ def excluded_relative_path(
     return repo_root._relative(path) if repo_root.excludes(path) else None
 
 
+#: Anchors :func:`output_root` has announced as excluded in this process.
+_announced: set[str] = set()
+_announce_lock = threading.Lock()
+
+
+def _announce_excluded(repo_root: CheckoutRoot) -> None:
+    """Warn, once per anchor directory, that the run's output handles are
+    withheld: the redaction is otherwise silent while the files are still
+    written (issue #10993). A run scopes several output paths, each through a
+    fresh :class:`CheckoutRoot`, so the memory is the module's, not the
+    root's."""
+    with _announce_lock:
+        first = repo_root._anchor not in _announced
+        _announced.add(repo_root._anchor)
+    if first:
+        _warn.warn(
+            "klt: warning: this run's anchor directory is git-ignored "
+            f"({repo_root._relative(repo_root._anchor)}/), so its output paths "
+            'are reported as {"path": null, "scope": "external"}; the files '
+            "are still written there, under .klt/<verb>/<run_id>/ or the "
+            "named outputs.dir"
+        )
+
+
 def output_root(repo_root: Any) -> Any:
     """The ``repo_root`` to normalise a run's *output* paths against: the
     plain root, or :data:`NO_REPO_ROOT` when the repository excludes the run's
@@ -400,11 +428,15 @@ def output_root(repo_root: Any) -> Any:
     repository ignores by convention, and ``external`` there would take away
     the caller's only machine-readable handle on a file it asked ``klt`` to
     write (``docs/json-contract.md``, "Which checkout ..."). Any other
-    ``repo_root`` is returned unchanged.
+    ``repo_root`` is returned unchanged. Withholding the handle is announced
+    on stderr, once per anchor directory (:func:`_announce_excluded`).
     """
     if not isinstance(repo_root, CheckoutRoot):
         return repo_root
-    return NO_REPO_ROOT if repo_root.anchor_excluded() else str(repo_root)
+    if not repo_root.anchor_excluded():
+        return str(repo_root)
+    _announce_excluded(repo_root)
+    return NO_REPO_ROOT
 
 
 def plain_root(repo_root: Any) -> Any:

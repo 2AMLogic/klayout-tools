@@ -405,7 +405,7 @@ github_delete_label() {
   local label="$1"
   if output=$(gh label delete "$label" -R "$REPO" --yes 2>&1); then
     info "Deleted default label: $label"
-  elif ! echo "$output" | grep -qi "not found\|404"; then
+  elif ! grep -qi "not found\|404" <<< "$output"; then
     warning "Could not delete label '$label': $output"
   fi
 }
