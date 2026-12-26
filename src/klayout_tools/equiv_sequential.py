@@ -14,7 +14,6 @@ and Yosys helpers at their historical import paths.
 from __future__ import annotations
 
 import os
-import re
 from contextlib import ExitStack
 from typing import Any
 
@@ -24,9 +23,9 @@ from .equiv_counterexample import (  # noqa: F401  (re-exported)
     _write_sequential_stage2_script,
     run_stage2,
 )
+from .equiv_elaboration import ELABORATION_HASH, prepare_mapped_inputs
 from .equiv_errors import EquivError
 from .equiv_fsm_encoding import FsmEncodingInput
-from .equiv_opaque import stage1_failure_report
 from .equiv_pdk import _PdkLiberty
 from .equiv_replay import DEFAULT_SIM_BACKEND
 from .equiv_replay import diverging_names as diverging_names
@@ -35,6 +34,8 @@ from .equiv_replay import (
 )
 from .equiv_report import _build_report as _build_report
 from .equiv_seq_stage1 import (  # noqa: F401  (re-exported)
+    _EQUIV_NONE_FOUND_RE,
+    _finish_stage1,
     _parse_unproven_equiv_signals,
     _resume_report_from_committed_stage1,
     _run_transition_stage,
@@ -60,26 +61,16 @@ from .equiv_seq_trace import (  # noqa: F401  (re-exported)
 )
 from .equiv_stage import (
     EQUIV_ALL_PROVEN_RE,
-    STAGE1_ALL_PROVEN,
-    STAGE1_UNPROVEN_CELLS,
     load_stage1_for_resume,
     stage1_refinement_diagnostics,
     stage_fingerprint,
     stage_record_path,
     write_partial_stage_record,
-    write_stage_record,
 )
 from .equiv_stage import UNPROVEN_EQUIV_RE as UNPROVEN_EQUIV_RE
 from .equiv_yosys import _decode_bin as _decode_bin
 from .equiv_yosys import _run_yosys_subprocess, _write_yosys_log
 from .equiv_yosys import _side_prep_lines as _side_prep_lines
-
-#: `equiv_make`'s own degenerate-case line: zero `$equiv` cells were even
-#: created (no matching gold/gate wire names found at all) -- a request-
-#: shape problem (missing/wrong `port_map`, or gold/gate share no register
-#: names), not a real proof outcome. Reported as an `EquivError`, not a
-#: (misleading) `"inconclusive"` verdict.
-_EQUIV_NONE_FOUND_RE = re.compile(r"No \$equiv cells found in")
 
 #: How many times stage 1 may re-run `equiv_make` with a widened
 #: `-blacklist` before giving up and falling through to stage 2 (issue
@@ -115,7 +106,7 @@ def _new_blacklist_candidates(
     candidates = {
         name
         for name in _parse_unproven_equiv_signals(stdout)
-        if name not in ports and name not in protected
+        if name.removeprefix("\\") not in ports and name not in protected
     }
     if candidates <= blacklisted:
         return None
@@ -135,6 +126,7 @@ def _run_stage1_refinement(
     effective_timeout_s: float,
     yosys_binary: str,
     encfile: str | None = None,
+    elaborated_path: str | None = None,
     protected: frozenset[str] = frozenset(),
 ) -> tuple[Any, set[str], int, str | None, float]:
     """Stage 1's bounded cut-point refinement loop (issue #1353): each pass
@@ -157,6 +149,7 @@ def _run_stage1_refinement(
             induction_depth=induction_depth,
             blacklist_path=active_blacklist_path,
             encfile=encfile,
+            elaborated_path=elaborated_path,
         )
 
         # Every refinement pass shares the single `timeout_s` budget (the
@@ -262,6 +255,11 @@ def _run_sequential(
         run_yosys=_run_yosys_subprocess,
         pdk_liberty=pdk_liberty,
     )
+    report_ctx, preparation_elapsed, stopped = prepare_mapped_inputs(
+        report_ctx, output_dir
+    )
+    if stopped is not None:
+        return stopped
     fingerprint = stage_fingerprint(
         gold=gold,
         gate=gate,
@@ -271,6 +269,7 @@ def _run_sequential(
         induction_depth=induction_depth,
         sim_backend=sim_backend,
         fsm_encoding_digest=fsm_encoding.digest if fsm_encoding else None,
+        elaboration_hash=(report_ctx.input_hashes or {}).get(ELABORATION_HASH),
     )
 
     # `resumed_stage` is upgraded to 1 inside
@@ -294,7 +293,7 @@ def _run_sequential(
     # docstring, "Stage 1 cut-point refinement" (issue #1353).
     blacklisted: set[str] = set()
     refinements = 0
-    total_elapsed_s = 0.0
+    total_elapsed_s = round(preparation_elapsed, 3)
     active_blacklist_path: str | None = None
 
     if stage1_record is not None:
@@ -312,6 +311,7 @@ def _run_sequential(
             report_ctx=report_ctx,
             blacklist_path=blacklist_path,
             resume_diagnostics=resume_diagnostics,
+            elapsed_s=total_elapsed_s,
         )
         if resumed_report is not None:
             return resumed_report
@@ -331,11 +331,13 @@ def _run_sequential(
             port_map=port_map,
             netlist_path=netlist_path,
             induction_depth=induction_depth,
-            effective_timeout_s=effective_timeout_s,
+            effective_timeout_s=effective_timeout_s - preparation_elapsed,
             yosys_binary=yosys_binary,
             encfile=encfile,
+            elaborated_path=report_ctx.elaborated_path,
             protected=frozenset(fsm_encoding.encoding.signals if fsm_encoding else ()),
         )
+        total_elapsed_s = round(total_elapsed_s + preparation_elapsed, 3)
 
         refinement_diagnostics = resume_diagnostics + stage1_refinement_diagnostics(
             refinements, blacklisted
@@ -385,54 +387,19 @@ def _run_sequential(
                 transition=transition,
             )
 
-        if stage1.returncode != 0:
-            write_partial_stage_record(record_path, fingerprint, reason="yosys_error")
-            return stage1_failure_report(
-                report_ctx,
-                stage1,
-                elapsed_s=total_elapsed_s,
-                diagnostics=refinement_diagnostics,
-                blacklist_path=active_blacklist_path,
-            )
-
-        if _EQUIV_NONE_FOUND_RE.search(stage1.stdout):
-            write_partial_stage_record(
-                record_path, fingerprint, reason="no_equiv_cells"
-            )
-            raise EquivError(
-                "yosys-sequential engine found no matching gold/gate signals to "
-                "compare (equiv_make only matches identically-named wires) -- "
-                "check that gold/gate share port and register names, or supply "
-                "request.port_map"
-            )
-
-        # Stage 1 reached a classified outcome -- commit it (issue #2280) so a
-        # later `--resume` run of this same request can re-enter from here
-        # instead of re-running the (potentially multi-pass, minutes-long)
-        # induction proof. Atomic write; `partial` forced false; see the
-        # "Resumable runs" module-docstring section.
-        stage1_all_proven = bool(EQUIV_ALL_PROVEN_RE.search(stage1.stdout))
-        write_stage_record(
+        finished = _finish_stage1(
+            stage1,
+            report_ctx,
             record_path,
-            {
-                "stage": 1,
-                "fingerprint": fingerprint,
-                "classification": (
-                    STAGE1_ALL_PROVEN if stage1_all_proven else STAGE1_UNPROVEN_CELLS
-                ),
-                "blacklist": sorted(blacklisted),
-                "refinements": refinements,
-            },
+            fingerprint,
+            blacklisted,
+            refinements,
+            active_blacklist_path,
+            total_elapsed_s,
+            refinement_diagnostics,
         )
-
-        if stage1_all_proven:
-            return report_ctx.build(
-                status="equivalent",
-                elapsed_s=total_elapsed_s,
-                counterexample=None,
-                diagnostics=refinement_diagnostics,
-                stage1_blacklist_path=active_blacklist_path,
-            )
+        if finished is not None:
+            return finished
 
     # `refinement_diagnostics` is (re)built here for whichever fall-through
     # path reached this point: a live stage-1 run that left cells unproven,

@@ -43,12 +43,13 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from ._yosys_error_messages import yosys_error_message
+from .equiv_elaboration import paired_design_lines
 from .equiv_errors import EquivError
 from .equiv_fsm_design import MAP_MODULE, MODULE, ProofPlan, plan_proof
 from .equiv_fsm_encoding import _equiv_make_options
+from .equiv_transition_budget import Budget
 from .equiv_yosys import (
     _classify_sat_result,
-    _side_prep_lines,
     _write_yosys_log,
 )
 
@@ -130,13 +131,12 @@ def _analysis_lines(
     start has to establish what that induction assumed, so it compares the
     same pairs: a wire stage 1 stopped pairing is not compared here either."""
 
-    lines: list[str] = []
-    for label, side in (("gold", report_ctx.gold), ("gate", report_ctx.gate)):
-        lines += _side_prep_lines(
-            label, side, report_ctx.port_map or {}, extra_opt=True
-        )
-    lines.append(f"design -copy-from gold_design -as gold {report_ctx.gold['top']}")
-    lines.append(f"design -copy-from gate_design -as gate {report_ctx.gate['top']}")
+    lines = paired_design_lines(
+        report_ctx.gold,
+        report_ctx.gate,
+        report_ctx.port_map or {},
+        report_ctx.elaborated_path,
+    )
     options = _equiv_make_options(blacklist_path, report_ctx.encfile)
     lines.append(f"equiv_make -make_assert{options} gold gate {MODULE}")
     lines += [f"hierarchy -top {MODULE}", f"write_json {json_path}"]
@@ -235,21 +235,26 @@ def _outcome(
 
 
 def _run(
-    report_ctx: _SequentialReportContext, script: str, budget: float, log: str
-) -> tuple[Any, str | None]:
-    """One Yosys run of this check: ``(result, failure)``. A failure -- a
-    process killed at the budget, a nonzero exit -- carries the diagnostic
-    text; a completed run carries ``None``."""
+    report_ctx: _SequentialReportContext, script: str, budget: Budget, log: str
+) -> tuple[str, str | None]:
+    """One Yosys run of this check: ``(stdout, failure)``."""
 
-    result = report_ctx.run_yosys(script, budget, report_ctx.yosys_binary)
+    remaining = budget.remaining
+    try:
+        result = report_ctx.run_yosys(script, remaining, report_ctx.yosys_binary)
+    except EquivError as exc:
+        budget.spent("launching Yosys")
+        return "", str(exc)
+    budget.ran(result)
     _write_yosys_log(log, result)
+    expired = budget.spent("running Yosys and writing its log")
     if result.timed_out:
-        return result, (f"yosys did not complete within {budget}s (process killed)")
+        return "", f"yosys did not complete within {remaining}s (process killed)"
     if result.returncode != 0:
-        return result, yosys_error_message(
-            result.stdout, result.stderr, result.returncode
-        )
-    return result, None
+        return "", yosys_error_message(result.stdout, result.stderr, result.returncode)
+    if expired:
+        return "", f"exceeded the {budget.timeout_s}s budget while writing the log"
+    return result.stdout, None
 
 
 def _analyze(
@@ -258,8 +263,9 @@ def _analyze(
     output_dir: str,
     paths: dict[str, str | None],
     blacklist_path: str | None,
-) -> tuple[str, ProofPlan | None, str | None, float]:
-    """``(status, plan, reason, elapsed)`` of the analysis: ``"ok"`` with the
+    budget: Budget,
+) -> tuple[str, ProofPlan | None, str | None]:
+    """``(status, plan, reason)`` of the analysis: ``"ok"`` with the
     plan (and the export rewritten with what the plan refers to), else why
     there is nothing to prove."""
 
@@ -268,43 +274,56 @@ def _analyze(
     try:
         _write_lines(script, _analysis_lines(report_ctx, design, blacklist_path))
     except (OSError, EquivError) as exc:
-        return "inconclusive", None, f"could not write the analysis script ({exc})", 0.0
-    analysis, failure = _run(
-        report_ctx, script, report_ctx.timeout_s, os.path.join(output_dir, ANALYSIS_LOG)
+        budget.spent("writing the analysis script")
+        return "inconclusive", None, f"could not write the analysis script ({exc})"
+    expired = budget.spent("writing the analysis script")
+    if expired:
+        return "inconclusive", None, expired
+    stdout, failure = _run(
+        report_ctx, script, budget, os.path.join(output_dir, ANALYSIS_LOG)
     )
-    elapsed = analysis.elapsed_s
     if failure is not None:
-        return "inconclusive", None, f"the analysis {failure}", elapsed
+        return "inconclusive", None, f"the analysis {failure}"
+    return _plan_analysis(design, signals, stdout, paths, budget)
+
+
+def _plan_analysis(
+    design: str,
+    signals: tuple[str, ...],
+    stdout: str,
+    paths: dict[str, str | None],
+    budget: Budget,
+) -> tuple[str, ProofPlan | None, str | None]:
     document = _load(design)
+    expired = budget.spent("loading the analysis design JSON")
+    if expired:
+        return "inconclusive", None, expired
     if document is None:
-        return (
-            "inconclusive",
-            None,
-            "the analysis produced no readable design JSON",
-            elapsed,
-        )
+        return "inconclusive", None, "the analysis produced no readable design JSON"
     paths["reset_design_path"] = design
     try:
-        plan = plan_proof(document, signals, _ENCODER_RE.findall(analysis.stdout))
+        plan = plan_proof(document, signals, _ENCODER_RE.findall(stdout))
+        expired = budget.spent("planning the reset proof")
+        if expired:
+            return "inconclusive", None, expired
         if not isinstance(plan, ProofPlan):
-            return plan[0], None, plan[1], elapsed
+            return plan[0], None, plan[1]
         with open(design, "w", encoding="utf-8") as handle:
             json.dump(document, handle)
     except OSError as exc:
-        return (
-            "inconclusive",
-            None,
-            f"the proof design was not written ({exc})",
-            elapsed,
-        )
+        budget.spent("writing the proof design JSON")
+        return "inconclusive", None, f"the proof design was not written ({exc})"
     except (KeyError, TypeError, ValueError, AttributeError, IndexError) as exc:
+        budget.spent("preparing the proof design JSON")
         return (
             "inconclusive",
             None,
             f"the analysis export is not a Yosys design ({exc!r})",
-            elapsed,
         )
-    return "ok", plan, None, elapsed
+    expired = budget.spent("writing the proof design JSON")
+    if expired:
+        return "inconclusive", None, expired
+    return "ok", plan, None
 
 
 def _classify(stdout: str, base: str) -> tuple[str, str | None]:
@@ -339,13 +358,11 @@ def _prove(
     output_dir: str,
     paths: dict[str, str | None],
     plan: ProofPlan,
-    elapsed: float,
-) -> tuple[str, str | None, float]:
-    """``(status, reason, elapsed)`` of the proof, given the analysis spent
-    ``elapsed`` seconds of the check's one budget."""
+    budget: Budget,
+) -> tuple[str, str | None]:
+    """Run SAT with the budget left after analysis and proof setup."""
 
     script = os.path.join(output_dir, PROOF_SCRIPT)
-    budget = report_ctx.timeout_s - elapsed
     try:
         _write_lines(
             script,
@@ -353,21 +370,29 @@ def _prove(
                 os.path.join(output_dir, ANALYSIS_JSON),
                 plan,
                 report_ctx.induction_depth,
-                max(1, round(budget)),
+                max(1, round(budget.remaining)),
             ),
         )
     except OSError as exc:
-        return "inconclusive", f"could not write the proof script ({exc})", elapsed
+        budget.spent("writing the proof script")
+        return "inconclusive", f"could not write the proof script ({exc})"
     paths["reset_script_path"] = script
-    proof, failure = _run(
-        report_ctx, script, max(budget, 0.001), os.path.join(output_dir, PROOF_LOG)
-    )
-    paths["reset_log_path"] = os.path.join(output_dir, PROOF_LOG)
-    elapsed = round(elapsed + proof.elapsed_s, 3)
+    expired = budget.spent("writing the proof script")
+    if expired:
+        return "inconclusive", expired
+    log = os.path.join(output_dir, PROOF_LOG)
+    stdout, failure = _run(report_ctx, script, budget, log)
+    paths["reset_log_path"] = log
     if failure is not None:
-        return "inconclusive", f"the proof {failure}", elapsed
-    status, reason = _classify(proof.stdout, _base(plan))
-    return status, reason, elapsed
+        return "inconclusive", f"the proof {failure}"
+    verdict = _classify(stdout, _base(plan))
+    expired = budget.spent("classifying the reset proof")
+    if expired:
+        return (
+            "inconclusive",
+            f"exceeded the {budget.timeout_s}s budget classifying the proof",
+        )
+    return verdict
 
 
 def run_reset_check(
@@ -387,13 +412,19 @@ def run_reset_check(
     output_dir = report_ctx.output_dir or "."
     encoding = report_ctx.fsm_encoding
     assert encoding is not None and report_ctx.encfile is not None
-    status, plan, reason, elapsed = _analyze(
-        report_ctx, encoding.encoding.signals, output_dir, paths, blacklist_path
+    budget = Budget(report_ctx.timeout_s)
+    status, plan, reason = _analyze(
+        report_ctx, encoding.encoding.signals, output_dir, paths, blacklist_path, budget
     )
     signals, resets = None, None
     if plan is not None:
         signals, resets = plan.signals, plan.resets
-        status, reason, elapsed = _prove(report_ctx, output_dir, paths, plan, elapsed)
+        status, reason = _prove(report_ctx, output_dir, paths, plan, budget)
     return _outcome(
-        status, elapsed, paths, reason=reason, signals=signals, resets=resets
+        status,
+        round(budget.elapsed, 3),
+        paths,
+        reason=reason,
+        signals=signals,
+        resets=resets,
     )

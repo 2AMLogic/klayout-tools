@@ -20,6 +20,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from ._digest import content_hash_bytes, sha256_file
+from ._provenance import combined_content_hash, content_hash
 from ._report_verify import get_path, hash_check
 from .equiv_fsm_encoding import resolve_fsm_encoding
 
@@ -30,6 +31,17 @@ _AUX_UNRECORDED_REASON = (
     "committed report predates the field (issue #9665); the gold/gate liberty, "
     "fallback and blackbox inputs are unverified -- rerun klt equiv to pin them"
 )
+
+
+def _equiv_input_hash(gold: dict[str, Any], gate: dict[str, Any]) -> str | None:
+    """The ``provenance.input.content_hash`` a fresh run of this request
+    would record -- the one recipe :func:`_build_report` writes for both
+    engines and :func:`check_equiv_report` re-derives **without invoking
+    Yosys**, so a committed report can never drift from its own ``--check``."""
+    all_sources = gold["sources"] + gate["sources"]
+    if len(all_sources) == 1:
+        return content_hash(all_sources[0])
+    return combined_content_hash(all_sources)
 
 
 def _equiv_aux_files(gold: dict[str, Any], gate: dict[str, Any]) -> list[str]:

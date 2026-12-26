@@ -155,8 +155,8 @@ def test_resume_reuses_stage_one_but_still_proves_the_base_case(tmp_path, gate):
     assert resumed["status"] == "equivalent"
     assert resumed["resume"]["resumed_stage"] == 1
     assert resumed["reset_check"]["status"] == "proven"
-    # Stage 1 did not run: only the base case's own time is accounted.
-    assert resumed["elapsed_s"] == resumed["reset_check"]["elapsed_s"]
+    # The elapsed time includes a fresh elaboration and the base case.
+    assert resumed["elapsed_s"] >= resumed["reset_check"]["elapsed_s"]
 
 
 def test_an_edited_map_invalidates_the_cached_stage_one_proof(tmp_path, gate):

@@ -2503,6 +2503,11 @@ stability statement, concrete precedents, and drift-detection guidance, and
     one carries the digest, so a request that names a map drifts a report
     without it. Additive; no `schema_version` bump. See
     [`cli/equiv.md`](cli/equiv.md)'s "`--check` / `--rerun`".
+  - `elaboration_hash` (issue #10176, mapped sequential `klt equiv` only)
+    pins the exact RTLIL consumed by the proof stages. It covers Yosys's
+    resolved inputs, including Verilog includes and register initial values.
+    `--resume` and `--check` re-elaborate the input to verify this digest.
+    Moving input paths or changing Yosys builds can change the digest.
 
 Fields that can't be resolved are `null` per the envelope convention — never
 silently fabricated. The block is built once in

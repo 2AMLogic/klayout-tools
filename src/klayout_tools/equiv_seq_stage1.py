@@ -9,25 +9,36 @@ from :mod:`klayout_tools.equiv_sequential`.
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
+from .equiv_elaboration import paired_design_lines
 from .equiv_errors import EquivError
 from .equiv_fsm_encoding import FsmEncodingInput, _equiv_make_options, yosys_signal_name
 from .equiv_fsm_reset import run_reset_check
+from .equiv_opaque import stage1_failure_report
 from .equiv_pdk import _PdkLiberty
 from .equiv_report import _build_report
 from .equiv_stage import (
+    EQUIV_ALL_PROVEN_RE,
     STAGE1_ALL_PROVEN,
+    STAGE1_UNPROVEN_CELLS,
     UNPROVEN_EQUIV_RE,
     stage1_refinement_diagnostics,
+    write_partial_stage_record,
+    write_stage_record,
 )
 from .equiv_transition import TransitionOutcome, run_transition_check
-from .equiv_yosys import (
-    _run_yosys_subprocess,
-    _side_prep_lines,
-)
+from .equiv_yosys import _run_yosys_subprocess, _YosysRunResult
+
+#: `equiv_make`'s own degenerate-case line: zero `$equiv` cells were even
+#: created (no matching gold/gate wire names found at all) -- a request-
+#: shape problem (missing/wrong `port_map`, or gold/gate share no register
+#: names), not a real proof outcome. Reported as an `EquivError`, not a
+#: (misleading) `"inconclusive"` verdict.
+_EQUIV_NONE_FOUND_RE = re.compile(r"No \$equiv cells found in")
 
 
 def _write_sequential_stage1_script(
@@ -40,6 +51,7 @@ def _write_sequential_stage1_script(
     induction_depth: int,
     blacklist_path: str | None = None,
     encfile: str | None = None,
+    elaborated_path: str | None = None,
 ) -> None:
     """Generate stage 1's ``.ys`` script: the named register-correspondence
     technique (``equiv_make``/``equiv_simple``/``equiv_induct``/
@@ -70,12 +82,7 @@ def _write_sequential_stage1_script(
     "write the netlist once, reuse it for confirmation" convention
     :func:`_write_script` already uses for the combinational engine.
     """
-    lines: list[str] = []
-    for label, side in (("gold", gold), ("gate", gate)):
-        lines += _side_prep_lines(label, side, port_map, extra_opt=True)
-
-    lines.append(f"design -copy-from gold_design -as gold {gold['top']}")
-    lines.append(f"design -copy-from gate_design -as gate {gate['top']}")
+    lines = paired_design_lines(gold, gate, port_map, elaborated_path)
     lines.append(f"write_verilog -noattr {netlist_path}")
     options = _equiv_make_options(blacklist_path, encfile)
     lines.append(f"equiv_make{options} gold gate equiv")
@@ -106,8 +113,9 @@ def _parse_unproven_equiv_signals(stdout: str) -> set[str]:
 
     ``equiv_make`` renames each side's copy of a paired wire by appending
     ``_gold``/``_gate``, so the name to feed back to ``equiv_make
-    -blacklist`` is the reported signal with that suffix (and Yosys's
-    leading ``\\`` escape) stripped. Bit-select tokens (``[3]``) and the
+    -blacklist`` is the reported signal with that suffix stripped. Keep
+    escapes that distinguish RTLIL identifiers such as ``\\0sig``.
+    Bit-select tokens (``[3]``) and the
     synthetic ``$auto$...`` names Yosys generates for its own internal cells
     carry no such suffix and are ignored: only real, named wires can be
     blacklisted by name, and it is exactly the real, named wires a P&R tool
@@ -159,6 +167,7 @@ def _run_transition_stage(
         timeout_s=effective_timeout_s,
         yosys_binary=report_ctx.yosys_binary or "yosys",
         run_yosys=report_ctx.run_yosys,
+        elaborated_path=report_ctx.elaborated_path,
     )
     total_elapsed_s = round(total_elapsed_s + transition.elapsed_s, 3)
     if transition.status != "proven":
@@ -246,6 +255,8 @@ class _SequentialReportContext:
     encfile: str | None = None
     output_dir: str | None = None
     run_yosys: Callable[..., Any] = _run_yosys_subprocess
+    elaborated_path: str | None = None
+    input_hashes: dict[str, str | None] | None = None
 
     def build(
         self,
@@ -304,6 +315,7 @@ class _SequentialReportContext:
                 **reset_artifacts,
             },
             fsm_encoding_digest=self.fsm_encoding.digest if self.fsm_encoding else None,
+            input_hashes=self.input_hashes,
         )
         # `transition_check` follows `diagnostics`, the verdict-shaped block
         # it explains. `_build_report` is shared with the combinational
@@ -325,12 +337,74 @@ class _SequentialReportContext:
         return dict(items)
 
 
+def _finish_stage1(
+    stage1: _YosysRunResult,
+    report_ctx: _SequentialReportContext,
+    record_path: str,
+    fingerprint: str,
+    blacklisted: set[str],
+    refinements: int,
+    active_blacklist_path: str | None,
+    total_elapsed_s: float,
+    refinement_diagnostics: list[dict[str, str]],
+) -> dict[str, Any] | None:
+    """Commit a completed stage for resume and report a terminal outcome."""
+    if stage1.returncode != 0:
+        write_partial_stage_record(record_path, fingerprint, reason="yosys_error")
+        return stage1_failure_report(
+            report_ctx,
+            stage1,
+            elapsed_s=total_elapsed_s,
+            diagnostics=refinement_diagnostics,
+            blacklist_path=active_blacklist_path,
+        )
+
+    if _EQUIV_NONE_FOUND_RE.search(stage1.stdout):
+        write_partial_stage_record(record_path, fingerprint, reason="no_equiv_cells")
+        raise EquivError(
+            "yosys-sequential engine found no matching gold/gate signals to "
+            "compare (equiv_make only matches identically-named wires) -- "
+            "check that gold/gate share port and register names, or supply "
+            "request.port_map"
+        )
+
+    # Stage 1 reached a classified outcome -- commit it (issue #2280) so a
+    # later `--resume` run of this same request can re-enter from here
+    # instead of re-running the (potentially multi-pass, minutes-long)
+    # induction proof. Atomic write; `partial` forced false; see the
+    # "Resumable runs" module-docstring section.
+    stage1_all_proven = bool(EQUIV_ALL_PROVEN_RE.search(stage1.stdout))
+    write_stage_record(
+        record_path,
+        {
+            "stage": 1,
+            "fingerprint": fingerprint,
+            "classification": (
+                STAGE1_ALL_PROVEN if stage1_all_proven else STAGE1_UNPROVEN_CELLS
+            ),
+            "blacklist": sorted(blacklisted),
+            "refinements": refinements,
+        },
+    )
+
+    if stage1_all_proven:
+        return report_ctx.build(
+            status="equivalent",
+            elapsed_s=total_elapsed_s,
+            counterexample=None,
+            diagnostics=refinement_diagnostics,
+            stage1_blacklist_path=active_blacklist_path,
+        )
+    return None
+
+
 def _resume_report_from_committed_stage1(
     stage1_record: dict[str, Any],
     *,
     report_ctx: _SequentialReportContext,
     blacklist_path: str,
     resume_diagnostics: list[dict[str, str]],
+    elapsed_s: float = 0.0,
 ) -> tuple[dict[str, Any] | None, set[str], int, str | None]:
     """Adopt a loader-validated stage-1 commit record (issue #2280): the
     committed record IS stage 1's outcome, so reconstruct the exact
@@ -378,7 +452,7 @@ def _resume_report_from_committed_stage1(
     return (
         report_ctx.build(
             status="equivalent",
-            elapsed_s=0.0,
+            elapsed_s=elapsed_s,
             counterexample=None,
             diagnostics=refinement_diagnostics,
             stage1_blacklist_path=active_blacklist_path,

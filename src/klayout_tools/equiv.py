@@ -68,6 +68,7 @@ from ._paths import load_request_json, validate_request_shape
 from ._provenance import yosys_version
 from ._yosys_error_messages import yosys_error_message
 from .equiv_aux import _equiv_aux_hash  # noqa: F401 -- re-exported: test hook
+from .equiv_elaboration import _validate_port_map
 from .equiv_errors import EquivError
 from .equiv_fsm_encoding import resolve_fsm_encoding
 from .equiv_opaque import opaque_cell_diagnostic
@@ -185,22 +186,6 @@ def _effective_timeout_s(timeout_s: float | None, request_doc: dict[str, Any]) -
     if not is_number(effective_timeout_s) or effective_timeout_s <= 0:
         raise EquivError("timeout_s must be a positive number")
     return effective_timeout_s
-
-
-def _validate_port_map(request_doc: dict[str, Any]) -> dict[str, str] | None:
-    """``request.port_map`` (``{gate_port_name: gold_port_name}``) or ``None``
-    when absent; :class:`EquivError` for any other shape."""
-    port_map = request_doc.get("port_map")
-    if port_map is not None:
-        if not isinstance(port_map, dict) or not all(
-            isinstance(k, str) and isinstance(v, str) and k and v
-            for k, v in port_map.items()
-        ):
-            raise EquivError(
-                "request.port_map must be a JSON object of "
-                "{gate_port_name: gold_port_name} string pairs"
-            )
-    return port_map
 
 
 def _make_output_dir(request_dir: str) -> str:
@@ -465,10 +450,10 @@ def _run_combinational(
 def check_equiv_report(report_path: str, request: str) -> dict[str, Any]:
     """``klt equiv <request> --check <report>`` (cheap mode, issues #2224 +
     #2280): verify a committed ``klt equiv --format json`` report still
-    reproduces from ``request`` by re-resolving and re-hashing its sources,
-    without invoking Yosys. Returns the shared ``--check`` payload (``status:
-    "match"`` / ``"drifted"``); raises :class:`EquivError` for a missing/
-    unparseable report or an unresolvable request -- never a traceback.
+    reproduces from ``request`` by re-hashing its sources and, for mapped
+    proofs, checking its Yosys elaboration. Returns the shared ``--check``
+    payload (``status: "match"`` / ``"drifted"``); raises :class:`EquivError`
+    for a missing/unparseable report or an unresolvable request.
 
     The full contract lives on
     :func:`~klayout_tools.equiv_report.check_equiv_report_with`, which this

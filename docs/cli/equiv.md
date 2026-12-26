@@ -314,6 +314,12 @@ snapshot, and its bytes also determine the stage fingerprint and the report's
 auxiliary-input digest. The report echoes the original path, which `--check`
 reads to detect edits made after the snapshot was taken.
 
+For a mapped proof, Yosys also elaborates both sides once into
+`.klt/equiv/equiv_seq_inputs.il`. The induction, reset, register-transition,
+and bounded SAT stages all read that file. It carries resolved includes,
+library logic, parameter values, and register initialization. Its digest is
+recorded as `provenance.input.elaboration_hash` and used to validate resumes.
+
 Sequential runs acquire the output-directory lock for their shared scripts
 and resume records. A competing run using the same directory exits with an
 error.
@@ -362,7 +368,7 @@ map it proves that step about a gate whose logic reads the register *decoded
 and encoded again* in place of the register itself. So every map-based
 `"equivalent"` verdict passes one more check, `reset_check` in the response:
 
-1. *Analyze.* Both sides are prepared as for stage 1, paired with
+1. *Analyze.* The same elaborated designs as stage 1 are paired with
    `equiv_make -make_assert -encfile` — and with the stage-1 proof's own
    `-blacklist` when cut-point refinement wrote one, on a resumed run too,
    so the start compares exactly the pairs the induction assumed — and
@@ -861,17 +867,15 @@ host, retrieving the envelope, and the checkpoint-push convention — is in
   `os.replace`, the same never-partially-written discipline `klt sim`'s
   checkpoint uses). The record carries:
   - `fingerprint` — SHA-256 over everything that determines what the
-    stages compute: the gold/gate source **content hashes** (path-independent,
-    so a moved checkout — or an artifact set pulled back from a remote
-    host — is still resumable), tops, liberty (each side's effective file,
-    whichever way the request named it — issue #10194), each side's
-    `parameters` and `defines` when the request sets them (issues #3466
-    and #10879: they change what elaborates, as the sources do), `port_map`,
-    `engine`, `induction_depth`, `sim_backend`, `timeout_s`, and — when the
-    request gives one (issue #10176) — the **content hash of the
-    `fsm_encoding` map**: the map decides the correspondence, so a record
-    committed against another map (even the same bytes plus a comment) is
-    discarded and stage 1 re-runs.
+    stages compute. It includes `port_map`, `engine`, `induction_depth`,
+    `sim_backend`, and `timeout_s`. Without a map it includes the
+    path-independent file digests, tops, `parameters`, and `defines`.
+    With a map it includes the **map bytes** and the **elaborated RTLIL
+    digest**. A resume elaborates the current request before consulting the
+    record. Changes to an included file that affect the elaboration, or any
+    change to the map, invalidate the record. Yosys embeds source paths and
+    its version in RTLIL, so mapped checkpoints can also be invalidated by
+    moving the inputs or changing Yosys builds.
   - `classification` — `"all_proven"` or `"unproven_cells"`.
   - `blacklist` / `refinements` — the cut-point refinement loop's exact
     outcome (issue #1353), so a resumed run reconstructs the
@@ -967,7 +971,7 @@ evidence" table), built on the same `src/klayout_tools/_report_verify.py`
 machinery:
 
 ```
-klt equiv <request> --check <report>           # cheap mode: re-hash, no engine
+klt equiv <request> --check <report>           # cheap mode: verify proof inputs
 klt equiv <request> --check <report> --rerun   # full mode: re-run and diff
 ```
 
@@ -982,7 +986,7 @@ reproduce *from this request*".
   report's `provenance.input.content_hash`. For a multi-source report from
   releases through 0.10.0, the check also accepts the digest computed in
   relative path sort order. In that case `expected` holds the recorded digest
-  and `actual` holds the current one. No Yosys run. It then compares
+  and `actual` holds the current one. It then compares
   each side's `defines` and `parameters` (issue #9668): four more
   `checks[]` entries — `gold.defines`, `gate.defines`, `gold.parameters`,
   `gate.parameters`, in that order after the content hash, so no earlier
@@ -993,8 +997,8 @@ reproduce *from this request*".
   define flips the verdict. A dropped, added or changed value reports
   `drifted` naming `<side>.<field>`; a recorded value that is absent (a
   report predating the echo) counts as `{}`, so such a report matches only
-  a request with no override. Because the hash is content-derived and
-  path-independent, this is the verification
+  a request with no override. For a mapless proof the hash is content-derived
+  and path-independent, so this is the verification
   step for a **retrieved remote-run envelope** — the report may carry the
   remote host's absolute paths and `--check` still verifies it against
   local copies of the same sources (see
@@ -1031,6 +1035,12 @@ reproduce *from this request*".
     one reports `status: "drifted"` against such a report, with `expected:
     null` on the `provenance.input.aux_content_hash` entry and no `skipped`
     list.
+  - **Mapped proofs also verify the elaboration.** After the file and
+    request-value checks pass, Yosys elaborates the current request in a
+    temporary directory. It runs no proof. A missing or different
+    `provenance.input.elaboration_hash` reports `drifted`, including when
+    an included file changed the elaboration or Yosys could not produce it.
+    Check mapped evidence with the same source paths and Yosys build.
 - **Full mode** (`--rerun`) re-runs the proof the request declares and
   diffs verdict-bearing fields against the committed report, excluding
   the shared volatile identity set (`provenance.klt_version`,
@@ -1045,8 +1055,8 @@ reproduce *from this request*".
   limitation is the mirror
   image of cheap mode's strength: the echoed `gold`/`gate` paths are
   absolute, so a full-mode re-run on a different host legitimately drifts
-  on those paths even when the verdict is identical — cheap mode is the
-  cross-host path, full mode answers "does this reproduce *here*". Pass
+  on those paths even when the verdict is identical. For mapless proofs,
+  cheap mode supports cross-host checks. Pass
   the same `--timeout-s`/`--sim-backend` the original run used (the
   response does not echo them). A report written before #9665 lacks
   `provenance.input.aux_content_hash`, so for a request that declares a
@@ -1084,12 +1094,10 @@ caller should rely on.
 
 Under `"yosys-sequential"` the budget is per stage — stage 1, the
 register-transition check (issue #8185), stage 2, and the reset base case
-for a map-based run (issue #10176). The reset check shares its budget
-between its two Yosys runs. The register-transition check covers its two
-Yosys runs *and* the Python post-processing between them
-(issue #10996): loading the analysis design JSON, mapping the registers,
-and building and writing the comparison circuit are part of the stage
-budget, and their time is part of `transition_check.elapsed_s`. The budget
+for a map-based run (issue #10176). The mapped run charges elaboration to
+stage 1. Both the reset and register-transition checks cover their two Yosys
+runs and the Python work for loading design JSON, planning the proof, and
+writing proof inputs. Each check includes this time in its `elapsed_s`. The budget
 is checked as each of those phases ends — a running `json.load` cannot be
 interrupted, so one phase can overshoot it by its own length — and once it
 is spent the check stops `"inconclusive"`, naming the phase that spent it,

@@ -24,8 +24,9 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from ._yosys_error_messages import yosys_error_message
+from .equiv_elaboration import paired_design_lines
 from .equiv_errors import EquivError
-from .equiv_fsm_encoding import _equiv_make_options
+from .equiv_fsm_encoding import _equiv_make_options, yosys_signal_name
 from .equiv_replay import replay_evidence_is_untrustworthy
 from .equiv_seq_trace import (
     _build_sequential_counterexample,
@@ -35,7 +36,6 @@ from .equiv_seq_trace import (
 )
 from .equiv_yosys import (
     _classify_sat_result,
-    _side_prep_lines,
     _write_yosys_log,
 )
 
@@ -67,6 +67,7 @@ def _write_sequential_stage2_script(
     bmc_depth: int,
     sat_timeout_s: int,
     encfile: str | None = None,
+    elaborated_path: str | None = None,
 ) -> None:
     """Generate stage 2's ``.ys`` script: a genuinely bounded (not
     inductive) ``sat -seq <bmc_depth> -set-init-zero -prove-asserts`` search
@@ -88,19 +89,13 @@ def _write_sequential_stage2_script(
     so :func:`run_stage2` never reports a map-based pair's trace as
     ``"counterexample"``.
     """
-    lines: list[str] = []
-    for label, side in (("gold", gold), ("gate", gate)):
-        lines += _side_prep_lines(label, side, port_map, extra_opt=True)
-
-    lines.append(f"design -copy-from gold_design -as gold {gold['top']}")
-    lines.append(f"design -copy-from gate_design -as gate {gate['top']}")
+    lines = paired_design_lines(gold, gate, port_map, elaborated_path)
     options = _equiv_make_options(encfile=encfile)
     lines.append(f"equiv_make -make_assert{options} gold gate equiv2")
     lines.append("hierarchy -top equiv2")
     lines.append("clk2fflogic")
-    show_args = " ".join(
-        f"-show {name}_gold -show {name}_gate" for name in sorted(ports)
-    )
+    names = (yosys_signal_name(f"\\{name}") for name in sorted(ports))
+    show_args = " ".join(f"-show {name}_gold -show {name}_gate" for name in names)
     lines.append(
         f"sat -seq {bmc_depth} -set-init-zero -prove-asserts -show-ports "
         f"{show_args} -timeout {sat_timeout_s} equiv2"
@@ -161,6 +156,7 @@ def run_stage2(
         bmc_depth=induction_depth,
         sat_timeout_s=int_timeout,
         encfile=encfile,
+        elaborated_path=report_ctx.elaborated_path,
     )
 
     stage2 = run_yosys(script2_path, effective_timeout_s, yosys_binary)

@@ -53,12 +53,15 @@ def _report(
     tmp_path: Path,
     gold: str,
     gate: str,
-    encoding: str = _COUNTER_MAP,
+    encoding: str | None = _COUNTER_MAP,
     map_name: str = "map.enc",
     resume: bool = False,
 ) -> dict:
-    for name, text in (("gold.v", gold), ("gate.v", gate), (map_name, encoding)):
+    for name, text in (("gold.v", gold), ("gate.v", gate)):
         (tmp_path / name).write_text(text, encoding="utf-8")
+    map_field = {} if encoding is None else {"fsm_encoding": map_name}
+    if encoding is not None:
+        (tmp_path / map_name).write_text(encoding, encoding="utf-8")
     request = tmp_path / "request.json"
     request.write_text(
         json.dumps(
@@ -66,7 +69,7 @@ def _report(
                 "gold": {"sources": ["gold.v"], "top": "top"},
                 "gate": {"sources": ["gate.v"], "top": "top"},
                 "engine": "yosys-sequential",
-                "fsm_encoding": map_name,
+                **map_field,
             }
         ),
         encoding="utf-8",
@@ -104,7 +107,7 @@ def test_a_wildcard_row_never_hides_a_state_the_gate_reaches(tmp_path, signal):
     assert report["reset_check"]["status"] == "failed"
 
 
-def _replace_map(path: Path, encoding: str) -> None:
+def _replace_file(path: Path, encoding: str) -> None:
     replacement = path.with_suffix(".new")
     replacement.write_text(encoding, encoding="utf-8")
     replacement.replace(path)
@@ -117,7 +120,7 @@ def test_a_map_replaced_after_stage_one_drifts_the_report(tmp_path, monkeypatch)
     def replace_after_stage_one(script, timeout, binary):
         result = launch(script, timeout, binary)
         if Path(script).name == "equiv_seq_stage1.ys":
-            _replace_map(encoding, _COUNTER_MAP)
+            _replace_file(encoding, _COUNTER_MAP)
         return result
 
     monkeypatch.setattr(
@@ -145,11 +148,11 @@ def test_map_replacement_during_stage_one_cannot_poison_resume(tmp_path, monkeyp
     def replace_during_stage_one(script, timeout, binary):
         if Path(script).name != "equiv_seq_stage1.ys":
             return launch(script, timeout, binary)
-        _replace_map(encoding, _WILDCARD_MAP)
+        _replace_file(encoding, _WILDCARD_MAP)
         try:
             return launch(script, timeout, binary)
         finally:
-            _replace_map(encoding, _COUNTER_MAP)
+            _replace_file(encoding, _COUNTER_MAP)
 
     with monkeypatch.context() as patch:
         patch.setattr(
@@ -177,7 +180,7 @@ def test_concurrent_proof_cannot_replace_the_running_script(tmp_path, monkeypatc
         first = worker.submit(_report, tmp_path, _COUNTER_RTL, _RING_RTL)
         try:
             assert entered.wait(15)
-            _replace_map(tmp_path / "map.enc", _WILDCARD_MAP)
+            _replace_file(tmp_path / "map.enc", _WILDCARD_MAP)
             request = str(tmp_path / "request.json")
             with pytest.raises(EquivError, match="owned by another run"):
                 run_equiv(request)
