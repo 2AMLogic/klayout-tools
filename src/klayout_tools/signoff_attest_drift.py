@@ -15,6 +15,11 @@ This module supplies the additive ``drift[].check`` object that names the
 check instead, which matters most where the report is the only artifact a
 reader has: a CI job log, or a reviewer on a PR they did not write.
 
+It also supplies the additive ``failed_commands`` list (issue #11262): a
+failed declared command and a changed inventoried input both report
+``status: "drifted"`` and exit ``3``, and only this list says which of the
+two this run saw.
+
 Split out of ``signoff_attest`` for the per-file size ratchet
 (``scripts/check_file_size_baseline.py``), the same reason
 ``signoff_attest_text`` and ``signoff_attest_item9`` are separate modules.
@@ -50,6 +55,24 @@ SKIPPED_CHECK_KEYS = (
     "cwd",
     "passed",
     *item9.DOCUMENTED_KEYS,
+)
+
+#: The keys a ``failed_commands[]`` entry reports for a ``command`` check
+#: that ran in this ``--check`` (or was served from the ledger) and did not
+#: pass (issue #11262): what names it -- ``role``, then ``target`` /
+#: ``name`` / ``testbench`` where the check carries one -- and the ``argv``
+#: / ``cwd`` that ran, with the ``exit_status`` it returned and its
+#: ``error`` token where it carries one (``timeout``, ``launch_failed``,
+#: ``candidate_mismatch``).
+FAILED_COMMAND_KEYS = (
+    "role",
+    "target",
+    "name",
+    "testbench",
+    "argv",
+    "cwd",
+    "exit_status",
+    "error",
 )
 
 #: Keys beyond ``role`` (and the check's own ``check`` kind, which
@@ -207,9 +230,21 @@ def drift_result(
     committed_path: str, committed: dict[str, Any], fresh: dict[str, Any]
 ) -> dict[str, Any]:
     """The ``--attest --check`` response: ``fresh`` diffed against the
-    committed envelope, with ``skipped_checks`` and ``fresh_status`` beside
-    it and every check-scoped ``drift`` entry annotated by
-    :func:`annotate_check_drift`.
+    committed envelope, with ``skipped_checks``, ``failed_commands`` and
+    ``fresh_status`` beside it and every check-scoped ``drift`` entry
+    annotated by :func:`annotate_check_drift`.
+
+    ``failed_commands`` (issue #11262) tells a failed declared command from
+    input drift, which share ``status`` and the exit code: it lists every
+    ``command`` check this run ran, or served from the ledger, and did not
+    pass -- ``[]`` when none did. It is read off the fresh envelope's own
+    checks, so a failed command is listed whether or not an inventoried
+    input also changed in the same run. A ``local_only`` check carried from
+    the committed envelope did not run here: it is reported under
+    ``skipped_checks`` with its committed outcome and never under
+    ``failed_commands``, as are the non-command failures (presence, pin,
+    hash), which stay where they always were -- ``fresh_status`` and
+    ``drift[]``.
 
     For item 1, ``shape_mismatch`` also names a change in the
     ``provenance.input`` binding keys across releases (#4764), and the
@@ -220,10 +255,15 @@ def drift_result(
     # (carried-through) outcome is the committed one, so it is reported beside
     # the diff rather than as a difference from the committed envelope.
     skipped = []
+    failed = []
     for check in fresh["attestation"]["checks"]:
         if check.pop("skipped", False):
             skipped.append(
                 {key: check[key] for key in SKIPPED_CHECK_KEYS if key in check}
+            )
+        elif check["check"] == "command" and not check["passed"]:
+            failed.append(
+                {key: check[key] for key in FAILED_COMMAND_KEYS if key in check}
             )
     # A yaml check's raw_content_hash is deliberately unbound (informational
     # only), so it is excluded here per call -- VOLATILE_ATTESTATION_PATHS is
@@ -270,5 +310,6 @@ def drift_result(
     fresh_payload = result.pop("fresh")
     result["fresh_status"] = fresh_payload["status"]
     result["skipped_checks"] = skipped
+    result["failed_commands"] = failed
     result["fresh"] = fresh_payload
     return result

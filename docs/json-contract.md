@@ -1878,6 +1878,20 @@ emits none, so its envelope is unchanged; no `schema_version` bump. An envelope
 committed before this check existed re-checks as `drifted` (the whole-list
 `attestation.checks` entry) until re-attested.
 
+Issue #11262 adds the additive top-level `failed_commands` list to the
+`klt signoff --attest --check` response (items 1, 2, 8, 9 and 10; no
+`schema_version` bump), so a gate can tell a failed declared command from
+input drift without matching a command's output: the two share
+`status: "drifted"` and exit `3`. It holds one entry per `command` check
+this run ran, or served from the ledger, and did not pass — `[]` when none
+did — shaped `{"role", "target"?, "name"?, "testbench"?, "argv", "cwd",
+"exit_status", "error"?}`; `error` is the check's own token where it carries
+one (`timeout`, `launch_failed`, `candidate_mismatch`). A `local_only`
+command carried under `--check` did not run and is never listed (it is under
+`skipped_checks`), nor is a non-command failure (presence, pin, hash).
+`status`, `drift[]`, `fresh_status` and the exit code are unchanged. See
+[`docs/cli/signoff.md`](cli/signoff.md)'s "CI usage: `--check`".
+
 Issue #5963 adds two additive, optional keys to a **file-backed**
 `evidence[]` entry of the `klt signoff --manifest` request (no
 `schema_version` bump; absent they change nothing): `artifact_manifest`
