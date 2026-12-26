@@ -536,14 +536,8 @@ def _resolve_device_flavours(
     ``capacitors`` (issue #1151) -- see :func:`get_extraction_deck` for the
     contract.
 
-    A single combined validation pass runs first, over every
-    ``flavour_option`` declared across *both* device families, so a key
-    that is only valid for a capacitor (say) is never misreported as
-    "unknown" while resolving the unrelated resistor family, or vice versa
-    -- :func:`_resolve_resistor_flavours` (issue #595's original,
-    single-family resolver this generalises) validated only against
-    ``deck.resistors``, which was correct back when capacitors had no
-    ``flavour_option`` field to collide with.
+    Validate keys against both device families before resolving either,
+    so options belonging to one family are recognised in the same pass.
     """
     selectable_keys = {
         device.flavour_option
@@ -603,16 +597,9 @@ def _resolve_flavour(
     unchanged when this entry has no ``flavour_option`` or its key was not
     given (issues #595, #1151).
 
-    ``replace_fields`` maps the matched flavour object
-    (:class:`ResistorFlavour`/:class:`CapacitorFlavour`) to the
-    ``dataclasses.replace`` kwargs for ``device``'s own dataclass shape --
-    the one piece the two device families do not share, so this stays a
-    small per-call closure rather than a third dataclass field both families
-    would need to carry. The raised :class:`InvalidDeckOptionError` still
-    names the *matched entry itself* (``device.name``), not a generic
-    "device", preserving the per-device-kind clarity
-    :func:`_resolve_resistor_flavours` (issue #595's original single-family
-    version of this function) had before this generalisation.
+    ``replace_fields`` maps the matched resistor or capacitor flavour to the
+    keyword arguments for that device's dataclass. A refusal names the device
+    and the specific option value it rejected.
     """
     option_key = device.flavour_option
     if option_key is None or option_key not in deck_options:

@@ -60,7 +60,7 @@ from ._parsing import (
     parse_probes,
     parse_resistance_graph_caps,
 )
-from .extract_text import _print_text, emit_scoped_report, render_deck_option_error
+from .extract_text import _print_text, emit_extract_error, emit_scoped_report
 from .output import (
     EXIT_USAGE_ERROR,
     emit_error,
@@ -480,19 +480,7 @@ def run(args: argparse.Namespace) -> int:
             runset_timeout=args.runset_timeout,
         )
     except ExtractError as exc:
-        # `error.code` is only set for classified failures (#2761's FinFET geometry
-        # refusals); every other error keeps the two-field envelope byte-for-byte.
-        message = str(exc)
-        if args.format == "text":
-            message = render_deck_option_error(message, exc)
-        return emit_error(
-            "extract",
-            message,
-            args.format,
-            code=getattr(exc, "code", None),
-            details=getattr(exc, "details", None),
-            carried=getattr(exc, "carried", ()),
-        )
+        return emit_extract_error(exc, args.format)
 
     if (rc := fail_on_unmodelled_exit(report, args)) is not None:  # issue #5388
         return rc
