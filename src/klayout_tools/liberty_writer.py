@@ -30,9 +30,10 @@ units, thresholds and operating conditions, lookup table templates, and
 per-cell leakage power. Pins carry direction, capacitance (including the
 rise/fall split), output function, and internal power. Timing groups cover
 combinational and clock-to-output delays, forced async ``preset``/``clear``
-arcs, and setup/hold and recovery/removal constraints. Bus and bundle pins,
-``when``-qualified timing arcs, and hidden input-pin power are outside this
-subset.
+arcs, and setup/hold and recovery/removal constraints. A sequential cell
+carries one ``ff``/``latch`` state group (issue #11269). Bus and bundle
+pins, ``when``-qualified timing arcs, and hidden input-pin power are outside
+this subset.
 
 Every number is rendered through :func:`format_number` (``%.<n>g``, default
 6 significant digits) rather than ``repr``/``str``: a fixed-precision
@@ -48,6 +49,7 @@ from collections.abc import Callable
 from .liberty_writer_model import (
     DEFAULT_PRECISION,
     DIRECTIONS,
+    STATE_KINDS,
     TIMING_SENSES,
     Cell,
     ConstraintArc,
@@ -57,6 +59,7 @@ from .liberty_writer_model import (
     Library,
     OperatingConditions,
     Pin,
+    StateGroup,
     Table2D,
     Thresholds,
     TimingArc,
@@ -74,6 +77,8 @@ __all__ = [
     "Library",
     "OperatingConditions",
     "Pin",
+    "STATE_KINDS",
+    "StateGroup",
     "TIMING_SENSES",
     "Table2D",
     "Thresholds",
@@ -84,6 +89,7 @@ __all__ = [
     "render_constraint",
     "render_library",
     "render_pin_capacitance",
+    "render_state_group",
 ]
 
 
@@ -216,9 +222,47 @@ def _render_cell(cell: Cell, library: Library, precision: int) -> list[str]:
         lines.append(f"      value : {number(leakage.value)};")
         lines.append(f'      when : "{_escape(leakage.when)}";')
         lines.append("    }")
+    if cell.state is not None:
+        lines.extend(render_state_group(cell.state, cell))
     for pin in cell.pins:
         lines.extend(_render_pin(pin, cell, library, number))
     lines.append("  }")
+    return lines
+
+
+#: Each state-group kind's attributes, the kind's own pair first -- it is
+#: what makes the group a flop or a latch at all -- then the optional
+#: conditions on the state.
+_STATE_ATTRIBUTES = {
+    "ff": ("clocked_on", "next_state", "clear", "preset"),
+    "latch": ("enable", "data_in"),
+}
+
+
+def render_state_group(group: StateGroup, cell: Cell) -> list[str]:
+    """One ``ff (IQ, IQN)`` or ``latch (IQ, IQN)`` group on a sequential cell.
+
+    ``clear``/``preset`` are optional; the kind's own pair of attributes is
+    not, and a group without it is an error rather than a syntactically valid
+    group that describes nothing.
+    """
+    if group.kind not in STATE_KINDS:
+        raise LibertyWriteError(
+            f"cell '{cell.name}': unknown state group kind {group.kind!r} "
+            f"(expected one of {', '.join(STATE_KINDS)})"
+        )
+    attributes = _STATE_ATTRIBUTES[group.kind]
+    if any(getattr(group, name) is None for name in attributes[:2]):
+        raise LibertyWriteError(
+            f"cell '{cell.name}': a {group.kind} group needs both "
+            f"{' and '.join(attributes[:2])}"
+        )
+    lines = [f"    {group.kind} (IQ, IQN) {{"]
+    for name in attributes:
+        value = getattr(group, name)
+        if value is not None:
+            lines.append(f'      {name} : "{_escape(value)}";')
+    lines.append("    }")
     return lines
 
 

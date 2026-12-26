@@ -129,7 +129,10 @@ arcs (`timing_type : rising_edge`/`falling_edge`), a latch's **transparent**
 data-to-output arcs (`timing_type : combinational`) and, for each pin listed
 in `cell.constrained_pins`, its **setup/hold** constraint arcs
 (`setup_rising`/`hold_rising` or the `*_falling` pair) — see ["Sequential
-cells"](#sequential-cells-clock-to-output-latches-and-setuphold).
+cells"](#sequential-cells-clock-to-output-latches-and-setuphold) — and, for
+either kind of sequential cell, its **state group** (`ff`/`latch`) with an
+`IQ`/`IQN` `function` on every output — see ["State
+groups"](#state-groups-ff-and-latch-issue-11269).
 
 **Out of scope**, deliberately — read the absence of a group as "this
 command did not measure it", never as an assertion about the cell:
@@ -137,7 +140,7 @@ command did not measure it", never as an assertion about the cell:
 | Not emitted | Where it belongs |
 |---|---|
 | more than one corner per invocation / per file | invoke once per corner; see "Multiple corners" below |
-| the `ff`/`latch` **state** groups, `min_pulse_width`/`min_period`, set-vs-reset priority characterization | not filed (clock-to-output, transparent latch, setup/hold, async `preset`/`clear` and `recovery_*`/`removal_*` are supported; see "Sequential cells") |
+| `min_pulse_width`/`min_period`, set-vs-reset priority characterization | not filed (clock-to-output, transparent latch, setup/hold, async `preset`/`clear`, `recovery_*`/`removal_*` and the `ff`/`latch` state groups are emitted; see "Sequential cells") |
 | `when`-qualified arc/power splitting, `bus`/`bundle` pins, input-pin (hidden) `internal_power` | not yet filed |
 
 ## How it works
@@ -273,8 +276,9 @@ expression over the data pins** (`D` for a `Q`, `!D` for a `QN`) — not an
 output pin is emitted: `related_pin` = the clock, `timing_type :
 rising_edge` (or `falling_edge`), `timing_sense : non_unate`, with all six
 NLDM tables measured on the same slew × load grid (slew = clock slew). The
-response arc carries `timing_type`. The output pin's Liberty `function` is
-not emitted for these cells.
+response arc carries `timing_type`. The cell also gets an `ff` state group
+and each output a `function` of `"IQ"`/`"IQN"` — see ["State
+groups"](#state-groups-ff-and-latch-issue-11269) below.
 
 The testbench drives three clock pulses: a priming pulse that captures the
 output-low state, a pulse after the data moved to the output-high state
@@ -282,9 +286,8 @@ output-low state, a pulse after the data moved to the output-high state
 (→ `cell_fall`/`fall_transition`). Setup/hold constraint arcs **are**
 supported — see ["Setup/hold constraint arcs"](#setuphold-constraint-arcs-issue-4756)
 below; they, and the asynchronous set/reset arcs below, are opt-in through
-their own request fields. Still **not supported**: the `ff`/`latch`
-**state** groups, latch time borrowing, min-pulse-width and
-`when`-qualified arcs. Worked example:
+their own request fields. Still **not supported**: latch time borrowing,
+min-pulse-width and `when`-qualified arcs. Worked example:
 `examples/characterize/request-dff.json`. Internal-power tables for these
 arcs cover the active clock edge's window only and are first-order.
 
@@ -295,6 +298,73 @@ transparent cell on both counts. A latch must be declared with
 `cell.enable_pin` (next section) — the request carries nothing else that
 would tell a latch from a flop, so a latch declared through `clock_pin` is
 characterized as the flop it claims to be rather than refused.
+
+#### State groups: `ff` and `latch` (issue #11269)
+
+Timing arcs say how fast a sequential cell's outputs move, not what the cell
+*is*. Without a state group, and an output `function` that names the state,
+Yosys' `dfflibmap` maps no flip-flop from the file and a synthesis against
+the library cannot use the cell. So a flop emits one `ff (IQ, IQN)` group, a
+latch one `latch (IQ, IQN)` group, and every output pin a `function` of
+`"IQ"` or `"IQN"`:
+
+```
+    ff (IQ, IQN) {
+      clocked_on : "CLK";
+      next_state : "D";
+      clear : "!R";
+      preset : "!S";
+    }
+    ...
+    pin (Q) {
+      direction : "output";
+      function : "IQ";
+```
+
+| Attribute | Value |
+|---|---|
+| `clocked_on` | the `clock_pin` — `"!CLK"` for `clock_edge: "falling"`. |
+| `next_state` | the first output pin's `function`: its next-state expression over the data pins, verbatim, however many pins it names (a scan or mux input). |
+| `enable` | the `enable_pin` — `"!G"` for `enable_level: "low"`. |
+| `data_in` | as `next_state`. |
+| `clear` / `preset` | the `async_pins` entries of a flop (below). A latch is declared without them. |
+
+`IQ` is the stored state and `IQN` its complement. The first output pin is
+`IQ`, unless its `function` is a top-level negation (`"!D"`, `"D'"`): the
+negation then moves into the role, so that output is `IQN` and `next_state`
+is the expression without it (`"D"`). Every other output is compared with
+the first **by value** over the whole data-pin cube — not by spelling — and
+is `IQ` where equivalent (`"!A + !B"` against `"!(A*B)"`) and `IQN` where
+complementary.
+
+For a flop with `async_pins` the group also carries `clear` and `preset`;
+without them it would describe a flop with no set or reset. Which attribute
+a pin appears under follows its **measured** forced level, read through the
+`IQ`/`IQN` roles — a pin that drives `IQ` low (`QN` high) is `clear` — and
+must agree with its declared `kind`, and it must force **every** output the
+same way: an output a reset spares is not that reset's state. Each condition
+is a boolean expression that is true while the pin is asserted, so an
+active-low pin is negated (`clear : "!R"`), exactly as Yosys reads it, and
+two pins of one kind are OR-ed (`clear : "!R1 + !R2"`).
+`clear_preset_var1`/`var2` are never written, because set-vs-reset priority
+is not measured.
+
+**All or nothing.** When one `(IQ, IQN)` pair cannot describe the cell
+truthfully, no state group and no sequential output `function` is emitted and
+the timing arcs are unchanged:
+
+- outputs that are neither equivalent nor complementary (two outputs with
+  independent next states);
+- an input pin that is not the clock/enable, not named by the `next_state`
+  expression and not a declared async pin — for example one tied by
+  `static_inputs`, which no output `function` may reference;
+- an async pin that forces only some of the outputs (a reset that clears `Q`
+  but spares a second state output), whose forced levels disagree across
+  outputs, or whose measured level contradicts its declared `kind`.
+
+The response is the same either way: `cells[].cell.pins[].function` always
+echoes the request's next-state expression, and the `.lib` is where the
+group is read back.
 
 #### Level-sensitive latches (issue #5521)
 
@@ -325,11 +395,11 @@ enable arc's deck: the sequential schedule's two measured-edge slots are each
 as wide as the whole combinational schedule, so one ramp on the data pin
 measures the same quantity there as it would in a combinational run.
 
-The output pin's Liberty `function` is not emitted (as for a flop), and
-neither is a `latch (IQ, IQN)` state group — the absence of one means this
-command did not model the state, never that the cell has none. Latch time
-borrowing in `klt sta`, async set/reset arcs and `min_pulse_width` stay out
-of scope. Worked example: `examples/characterize/request-dlat.json`.
+The cell gets a `latch (IQ, IQN)` state group and each output a `function`
+of `"IQ"`/`"IQN"`, by the same rules as a flop's `ff` group — see ["State
+groups"](#state-groups-ff-and-latch-issue-11269) above. Latch time borrowing
+in `klt sta`, async set/reset arcs and `min_pulse_width` stay out of scope.
+Worked example: `examples/characterize/request-dlat.json`.
 
 ##### The latch probe's pass criterion
 
@@ -482,10 +552,11 @@ Internal-power tables are not emitted for forced arcs.
 
 **Out of scope here**: set-vs-reset priority when both pins are asserted (the
 vendor `dffsr_1` expresses this with `when`-qualified arcs; every arc here is
-measured with the other async pin inactive and emitted unqualified),
-`min_pulse_width`/`min_period`, `ff`/`latch` groups, `non_seq_setup`/
-`non_seq_hold` between the two async pins, and making `klt sta` *use* the new
-groups (`native/statime` keeps reading them as an untyped arc). Worked
+measured with the other async pin inactive and emitted unqualified, and it is
+why the `ff` group carries no `clear_preset_var1`/`var2`),
+`min_pulse_width`/`min_period`, `non_seq_setup`/`non_seq_hold` between the
+two async pins, and making `klt sta` *use* the new groups
+(`native/statime` keeps reading them as an untyped arc). Worked
 example: `examples/characterize/request-dffsr.json`.
 
 ### Multiple corners
@@ -771,7 +842,7 @@ shape as the request-level one below). The object's fields:
 |---|---|---|
 | `name` | string, **required** | Must be a terminal of the subcircuit. |
 | `direction` | `"input"` \| `"output"`, **required** | `inout` is out of scope. |
-| `function` | string, **required for outputs** | The pin's Liberty boolean expression over the declared input pins. Accepted syntax: `( )`, prefix `!`, postfix `'`, AND (`&`, `*`, or juxtaposition), `^`, OR (`+`, `|`), and the constants `0`/`1`. |
+| `function` | string, **required for outputs** | The pin's Liberty boolean expression over the declared input pins. Accepted syntax: `( )`, prefix `!`, postfix `'`, AND (`&`, `*`, or juxtaposition), `^`, OR (`+`, `\|`), and the constants `0`/`1`. For a sequential cell it is the output's **next-state expression** over the data pins (the clock and async pins may not appear in it), which becomes the cell's `ff`/`latch` state group and the output's `function` of `"IQ"`/`"IQN"`. |
 | `capacitance_pf` | number | **Optional override.** Input pin capacitance is *measured* (see "Pin capacitance"); give this only to override the measurement with a known-good value. A declared value is emitted as the pin's `capacitance` **alone** — the measured `rise_capacitance`/`fall_capacitance` split is dropped, because a reader that prefers the pair would otherwise discard the override. Ignored on an output pin. |
 
 Every subcircuit terminal must be accounted for by `pins` + `power_pins`:
