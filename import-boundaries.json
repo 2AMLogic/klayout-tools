@@ -1125,6 +1125,7 @@
         "klayout_tools.place_and_route_library_limits",
         "klayout_tools.place_and_route_multicycle",
         "klayout_tools.place_and_route_layers",
+        "klayout_tools.place_and_route_macro_gap_probe",
         "klayout_tools.place_and_route_macro_gaps",
         "klayout_tools.place_and_route_macro_halo",
         "klayout_tools.place_and_route_m4_grid",

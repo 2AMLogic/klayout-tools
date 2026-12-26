@@ -2711,7 +2711,7 @@ def _stub_openroad_success(
 
         return fake_completed(returncode=0, stdout="\n".join(stdout_lines))
 
-    patch_openroad_run(monkeypatch, fake_run)
+    patch_openroad_run(monkeypatch, fake_run, answer_gap_probe=True)
 
 
 def _stub_merge_def_to_gds(monkeypatch) -> list[dict]:

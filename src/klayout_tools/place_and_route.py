@@ -98,6 +98,7 @@ from .place_and_route_base import _SPEF_NET_CHECK_BEGIN as _SPEF_NET_CHECK_BEGIN
 from .place_and_route_base import _SPEF_NET_CHECK_END as _SPEF_NET_CHECK_END
 from .place_and_route_base import _SPEF_NET_CHECK_RE as _SPEF_NET_CHECK_RE
 from .place_and_route_base import STAGE_ORDER as STAGE_ORDER
+from .place_and_route_base import _coverage_declaration as _coverage_declaration
 from .place_and_route_base import (
     _require_extract_deck_for_cell_library as _require_extract_deck_for_cell_library,
 )
@@ -348,33 +349,6 @@ SUPPORTED_ENGINES = ("openroad",)
 #: :func:`_resolve_liberty`-style file-existence resolution needs to
 #: enumerate.
 _TECH_LEF_CORNERS = frozenset({"min", "nom", "max"})
-
-
-def _coverage_declaration():
-    """Issue #2781: fixed declaration of metal-density coverage.
-
-    Standard-cell gap fillers (`filler_placement`) are not metal density
-    fill, and a zero routing-DRC count is not density compliance.
-    """
-    return {
-        "metal_density_fill": {
-            "status": "unsupported",
-            "inserted": False,
-            "reason": (
-                "no metal density fill is inserted at any stage; "
-                "standard-cell gap fillers are not metal fill"
-            ),
-        },
-        "density_compliance": {
-            "status": "unsupported",
-            "evaluated": False,
-            "reason": (
-                "metal density rules are not evaluated by place-and-route; "
-                "a zero route_drc_violation_count does not imply density "
-                "compliance"
-            ),
-        },
-    }
 
 
 #: Response fields whose value is always "the last completed stage's own
@@ -1262,7 +1236,22 @@ def _run_single_corner(
             )
         )
         stages[-1]["threads"] = actual_threads
-        stages[-1].update(inventory, **_route_overflow.gap_fields(stage, completed))
+        # Issue #11124: the macro pin gap probe is its own OpenROAD run.
+        gap_fields = _route_overflow.gap_fields(
+            stage,
+            script_path=script_path,
+            checkpoint=next_checkpoint,
+            liberty_paths=[liberty_path, *macro_liberty_paths],
+            macros=macros,
+            route_layers=route_layers,
+            cell_library=cell_library,
+            library=library,
+            threads=threads,
+            timeout_s=request.get("stage_timeout_s"),
+            engine_logs=engine_logs,
+            repo_root=out_root,
+        )
+        stages[-1].update(inventory, **gap_fields)
         checkpoint_path = next_checkpoint
         previous_hash = stage_hash
         _resume.write_commit(
