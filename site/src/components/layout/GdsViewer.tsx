@@ -104,13 +104,13 @@ export function GdsViewer({
         onClick={(event) => event.stopPropagation()}
       >
         <div className="flex flex-wrap items-baseline gap-3">
-          <p className="font-mono text-[0.9rem] text-fog">{displayName} — GDS viewer</p>
+          <p className="font-mono text-[0.9rem] text-fog">{displayName} · GDS viewer</p>
           {subtitle && <span className="font-mono text-[0.75rem] text-cyan">{subtitle}</span>}
         </div>
         <button
           type="button"
           onClick={onClose}
-          className="rounded-lg border border-border bg-panel px-[0.9rem] py-[0.4rem] text-[0.85rem] text-fog hover:border-cyan focus-visible:border-cyan focus-visible:outline-none"
+          className="rounded-[3px] border border-border bg-panel px-[0.9rem] py-[0.4rem] font-mono text-[0.82rem] text-fog hover:border-cyan focus-visible:border-cyan focus-visible:outline-none"
         >
           Close
         </button>

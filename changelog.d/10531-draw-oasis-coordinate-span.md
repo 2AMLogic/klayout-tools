@@ -1,0 +1,1 @@
+- `klt draw` now reports which entry exceeds the OASIS coordinate span before writing, preserving an existing output file (#10531).

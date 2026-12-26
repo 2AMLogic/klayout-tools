@@ -183,8 +183,12 @@ def test_a_repeated_library_card_is_compared_when_expanded(tmp_path, model):
             "options": {"stage_model_inputs": True},
             "models": {"lib": "top.lib"},
         }
-    with pytest.raises(SimError, match=r"common.inc' line 1: 'm.lib' names .*q q/m"):
+    with pytest.raises(SimError) as exc:
         _job(body, request)
+    message = str(exc.value)
+    assert "common.inc' line 1" in message
+    for directory in ("p p", "q q"):
+        assert str(tmp_path / directory / "m.lib") in message
     # One m.lib that both libraries reach through the search list is not refused.
     for directory in ("p p", "q q"):
         (tmp_path / directory / "m.lib").unlink()

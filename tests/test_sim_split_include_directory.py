@@ -445,3 +445,21 @@ def test_nested_library_card_matches_ngspice(tmp_path):
     _materialize(_job(body, "remote").files, job)
     for name, deck in {"original": body, "staged": job / "netlist.cir"}.items():
         assert _op_current(str(deck), tmp_path / name, 1) == pytest.approx(-0.0005)
+
+
+@requires_ngspice(min_major=47)
+def test_split_directory_with_symlink_followed_by_parent(tmp_path):
+    """Traversing the link selects the physical parent. Its spelling still
+    contributes the split prefix to ngspice's subsequent search."""
+    (tmp_path / "physical" / "child").mkdir(parents=True)
+    (tmp_path / "link dir").symlink_to(tmp_path / "physical" / "child")
+    _write(tmp_path, "physical/part.cir", ".include params.cir\n")
+    _write(tmp_path, "part.cir", ".param res=4000\n")
+    _write(tmp_path, "link/params.cir", ".param res=1000\n")
+    _write(tmp_path, "physical/params.cir", ".param res=2000\n")
+    body = _write(tmp_path, "body.cir", '.include "link dir/../part.cir"\n' + _CIRCUIT)
+    root = tmp_path / "job"
+    root.mkdir()
+    _materialize(_job(body, "batch").files, root)
+    for name, path in (("original", body), ("staged", root / "netlist.cir")):
+        assert _op_current(str(path), tmp_path / name, 1) == pytest.approx(-0.001)

@@ -4,8 +4,9 @@
 module decides what each ``.include``/``.inc``/``.lib`` line of it means and
 how it is rewritten. It holds the directive patterns, the rule for a trailing
 ``;``/``$`` comment and a ``+`` continuation (issue #10268), which token of
-an unquoted target is the filename (issue #10343), and the rewrite
-methods ``sim_staging._Stager`` inherits from :class:`_DirectiveRewriter`.
+an unquoted target is the filename (issue #10343), the card parsers and the
+rewrite methods ``sim_staging._Stager`` inherits from
+:class:`_DirectiveRewriter`.
 The staging errors and the queued-file record live here too, so the
 dependency runs one way only: ``sim_staging`` imports this module.
 """
@@ -109,15 +110,8 @@ class _Pending:
 
     @property
     def search_origin(self) -> str:
-        """The path ngspice takes this file's directory from: an ``.include``
-        as written (``..`` and all), a ``.lib``'s real path. A declared model
-        has no directive here; the corner deck reads ``models.param_file``
-        with ``.include`` and every other one with ``.lib``."""
-        if self.written is not None:
-            return self.written
-        if self.mode == _MODE_MODEL and self.field != "models.param_file":
-            return os.path.realpath(self.local_path)
-        return self.local_path
+        """A netlist include as written, or the real path used for a library."""
+        return self.written or self.local_path
 
 
 class _DirectiveRewriter:
@@ -141,38 +135,41 @@ class _DirectiveRewriter:
         def _resolve(self, target: str, *, origin: str) -> str | None: ...
 
     def _rewrite_line(
-        self,
-        body: str,
-        item: _Pending,
-        index: int,
-        decodable: bool,
-        *,
-        lines: Sequence[str],
+        self, body: str, item: _Pending, index: int, decodable: bool
     ) -> str | None:
-        """The rewritten directive line, or ``None`` to keep it verbatim."""
-        local_path = item.local_path
-        if _INCLUDE_RE.match(body) is not None:
-            directive = spice_directive_text(body)
-            match = _NETLIST_INCLUDE_RE.match(directive)
-            if match is None:
-                if item.mode == _MODE_MODEL:
-                    raise ModelStagingError(
-                        f"{item.field}: `.include` in '{local_path}' line {index} "
-                        "names no file"
-                    )
-                return None
-            with self.search.card(local_path, index, include=True):
-                return self._rewrite_include(
-                    match, body[len(directive) :], item, index, decodable
-                )
-
-        if item.mode != _MODE_MODEL:
-            return None  # file-bearing libraries are expanded after inline includes
-        lib_match = _LIB_RE.match(body)
-        if lib_match is None:
+        """Rewrite a netlist include. Library cards expand after the inline reads."""
+        if _INCLUDE_RE.match(body) is None:
             return None
+        match, comment = self._include_card(body, item, index)
+        if match is None:
+            return None
+        with self.search.card(item.local_path, index, include=True):
+            return self._rewrite_include(match, comment, item, index, decodable)
+
+    @staticmethod
+    def _include_card(
+        body: str, item: _Pending, index: int
+    ) -> tuple[re.Match[str] | None, str]:
+        """``(match over an ``.include``/``.inc`` line's directive text, its
+        trailing comment)``; the match is ``None`` when no file is named."""
         directive = spice_directive_text(body)
-        prefix = lib_match.group("prefix")
+        match = _NETLIST_INCLUDE_RE.match(directive)
+        if match is None and item.mode == _MODE_MODEL:
+            raise ModelStagingError(
+                f"{item.field}: `.include` in '{item.local_path}' line {index} "
+                "names no file"
+            )
+        return match, body[len(directive) :]
+
+    def _lib_card(
+        self, body: str, item: _Pending, index: int, *, lines: Sequence[str]
+    ) -> tuple[str, str, list[str]]:
+        """``(prefix, trailing comment, arguments)`` of a model file's ``.lib``
+        line: one argument is a section definition, two a file reference."""
+        directive = spice_directive_text(body)
+        lib = _LIB_RE.match(directive)
+        assert lib is not None  # the caller matched the line
+        prefix = lib.group("prefix")
         rest = directive[len(prefix) :]
         if not rest.strip():
             continuation = _continuation(lines, index)
@@ -186,22 +183,7 @@ class _DirectiveRewriter:
         tokens = self._parse_lib(rest, item=item, index=index)
         if len(tokens) == 1:
             self._refuse_split_model_lib(tokens[0], item=item, index=index, lines=lines)
-            return None  # `.lib <section>` -- a section definition, kept intact
-        target, section = tokens
-        with self.search.card(local_path, index, include=False):
-            resolved = self._resolve_model_target(
-                target, item=item, index=index, directive="`.lib`"
-            )
-        self.search.record(local_path, index, copy=item.staged_name)
-        self._require_decodable(item, index, decodable)
-        name = self._read_include(
-            item,
-            resolved,
-            mode=_MODE_MODEL,
-            where=f"referenced by `.lib` in '{local_path}' line {index}",
-            written=os.path.realpath(resolved),
-        )
-        return f'{prefix} "{name}" {section}{body[len(directive) :]}'
+        return prefix, body[len(directive) :], tokens
 
     def _rewrite_include(
         self,
@@ -213,50 +195,42 @@ class _DirectiveRewriter:
     ) -> str | None:
         local_path = item.local_path
         _, written = _split_include_target(match)
-        target = written
         tail = match.group("tail") + comment
-        resolved: str | None
-        if item.mode == _MODE_MODEL:
-            resolved = self._resolve_model_target(
-                target, item=item, index=index, directive="`.include`"
-            )
-        else:
-            target = self._include_spelling(target, item, index)
-            env_form = self._client_pdk_root_form(target, origin=item.search_origin)
-            if env_form is not None:
+        target = self._include_spelling(written, item, index)
+        env_form = self._client_pdk_root_form(target, origin=item.search_origin)
+        if env_form is not None:
+            self._require_decodable(item, index, decodable)
+            self.search.leave_to_host(item.staged_name, local_path, index, target)
+            self.host_directives.append(("include", env_form, "env_var"))
+            return f'{match.group("lead")}"{env_form}"{tail}'
+        resolved = self._resolve(target, origin=item.search_origin)
+        if resolved is None:
+            reason = "env_var" if "$" in target else "pdk_root"
+            self.search.leave_to_host(item.staged_name, local_path, index, target)
+            self.host_directives.append(("include", target, reason))
+            if target != written:
                 self._require_decodable(item, index, decodable)
-                self.search.leave_to_host(item.staged_name, local_path, index, target)
-                self.host_directives.append(("include", env_form, "env_var"))
-                return f'{match.group("lead")}"{env_form}"{tail}'
-            resolved = self._resolve(target, origin=item.search_origin)
-            if resolved is None:
-                reason = "env_var" if "$" in target else "pdk_root"
-                self.search.leave_to_host(item.staged_name, local_path, index, target)
-                self.host_directives.append(("include", target, reason))
-                if target != written:
-                    self._require_decodable(item, index, decodable)
-                    return f'{match.group("lead")}"{target}"{tail}'
-                return None
-            if not os.path.isfile(resolved):
-                raise IncludeStagingError(
-                    f"netlist '{local_path}' line {index}: `.include` target "
-                    f"{target!r} does not resolve to a readable file on this "
-                    f"host (looked for '{resolved}'"
-                    f"{self.search.split_directory_note()}). "
-                    "An off-host backend stages the netlist's whole include closure, "
-                    "so it cannot ship a file it cannot read -- fix the path, "
-                    "inline the file into the netlist, or, if the target is meant to "
-                    "be resolved by the executing host, name it under the PDK "
-                    "root or through an environment variable (e.g. "
-                    "`$PDK_ROOT/...`)"
-                )
+                return f'{match.group("lead")}"{target}"{tail}'
+            return None
+        if not os.path.isfile(resolved):
+            raise IncludeStagingError(
+                f"netlist '{local_path}' line {index}: `.include` target "
+                f"{target!r} does not resolve to a readable file on this "
+                f"host (looked for '{resolved}'{self.search.split_directory_note()}). "
+                "An off-host backend "
+                "stages the netlist's whole include closure, so it cannot "
+                "ship a file it cannot read -- fix the path, inline the "
+                "file into the netlist, or, if the target is meant to be "
+                "resolved by the executing host, name it under the PDK "
+                "root or through an environment variable (e.g. "
+                "`$PDK_ROOT/...`)"
+            )
         self._require_decodable(item, index, decodable)
         written = self.search.written
-        mode = _MODE_NETLIST if item.mode == _MODE_LIBRARY else item.mode
         name = self._read_include(
             item,
             resolved,
-            mode=mode,
+            mode=_MODE_NETLIST,
             where=f"included from '{local_path}' line {index}",
             written=written,
         )
@@ -266,7 +240,7 @@ class _DirectiveRewriter:
             # back so its library cards are expanded in this context too.
             self.search.reread(name, written, local_path, index)
             self.inline_pending = _Pending(
-                resolved, name, mode, item.field, item.depth + 1, written
+                resolved, name, _MODE_NETLIST, item.field, item.depth + 1, written
             )
         return f'{match.group("lead")}"{name}"{tail}'
 
@@ -383,14 +357,17 @@ class _DirectiveRewriter:
         """Refuse a split file reference in a staged model closure.
 
         ngspice also accepts continuations on section definitions. Preserve
-        those unless the first argument is an absolute path or resolves to
-        a file relative to the carrying model.
+        those unless the first argument is an absolute path or resolves to a
+        file beside the carrying model, or beside its real file, which a
+        ``.lib`` card opens.
         """
         if _continuation(lines, index) is None:
             return
         expanded = os.path.expanduser(os.path.expandvars(target))
-        if not os.path.isabs(expanded) and not os.path.isfile(
-            os.path.join(os.path.dirname(item.search_origin), expanded)
+        carriers = (item.local_path, os.path.realpath(item.local_path))
+        if not os.path.isabs(expanded) and not any(
+            os.path.isfile(os.path.join(os.path.dirname(carrier), expanded))
+            for carrier in carriers
         ):
             return
         raise ModelStagingError(
@@ -434,8 +411,16 @@ class _DirectiveRewriter:
             "definitions and `.lib <file> <section>` references only"
         )
 
+    @staticmethod
     def _resolve_model_target(
-        self, target: str, *, item: _Pending, index: int, directive: str
+        target: str,
+        *,
+        item: _Pending,
+        index: int,
+        directive: str,
+        search: IncludeSearchPath,
+        origin: str,
+        include: bool,
     ) -> str:
         """Resolve a dependency of a staged model file on *this* host. A
         staged model closure is self-contained, so ``$VAR`` targets are
@@ -446,15 +431,21 @@ class _DirectiveRewriter:
             raise ModelStagingError(
                 f"{item.field}: {directive} in {where} names no file"
             )
-        expanded = os.path.expandvars(target)
-        if "$" in expanded:
+        if "$" in os.path.expandvars(target):
             raise ModelStagingError(
                 f"{item.field}: {directive} target {target!r} in {where} names "
                 "an environment variable that is not set on this host -- "
                 "options.stage_model_inputs resolves the model closure on the "
                 "submitting host, so set the variable or use a literal path"
             )
-        resolved = self.search.resolve(expanded, item.search_origin)
+        with search.card(
+            item.local_path,
+            index,
+            include=include,
+            context=f"{item.field}: {directive} {target!r} in {where}",
+        ):
+            search.resolve(os.path.expandvars(target), origin)
+        resolved = search.written
         if not os.path.isfile(resolved):
             raise ModelStagingError(
                 f"{item.field}: {directive} target {target!r} in {where} does "

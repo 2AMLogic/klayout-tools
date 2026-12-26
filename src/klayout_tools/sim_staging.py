@@ -62,12 +62,17 @@ true`` the request's own model inputs are shipped too, through
   under collision-safe flat names, and rewritten in a deep *copy* of the
   request (the caller's request is never mutated).
 - Each staged model library's own closure is followed recursively and made
-  **self-contained**: ``.include``/``.inc`` and file-bearing ``.lib <file>
-  <section>`` targets are staged and rewritten (``$VAR`` targets are
-  expanded here, and PDK-rooted targets are staged rather than left to the
-  executing host); ``.lib <section>``/``.endl`` section definitions are left
-  intact. An unresolvable target or an unsupported directive form is a
-  named error.
+  **self-contained**: ``.include``/``.inc`` and file-bearing
+  ``.lib <file> <section>`` targets are staged and rewritten (``$VAR``
+  targets are expanded here, and PDK-rooted targets are staged rather than
+  left to the executing host); ``.lib <section>``/``.endl`` section
+  definitions are left intact. An unresolvable target or an unsupported
+  directive form is a named error. A dependency is resolved where the
+  engine meets it (issue #10324): in the corner whose deck selects the
+  section it sits in, against the directories that corner read first, so a
+  section no corner selects cannot move it. A later corner meeting the same
+  directive must resolve it to the same file, or staging refuses by name;
+  sections no corner selects are read last, so the closure still ships whole.
 - ``.osdi`` binaries are uploaded byte-for-byte, never parsed, and keep
   their declared preload order.
 - The rewritten worker request carries the internal
@@ -95,14 +100,12 @@ from ._paths import resolve_relative
 from ._provenance import sha256_file_required
 from .sim_errors import SimError
 from .sim_netlist_includes import IncludeRelocationError, IncludeSearchPath
-from .sim_param_file import declared_model_refs, read_param_file, rewrite_model_refs
+from .sim_param_file import declared_model_refs, rewrite_model_refs
 from .sim_pdk_include_search import check_pdk_include_search
 from .sim_provenance import closure_entries, staged_asset_json
 from .sim_staging_directives import (
     _INCLUDE_RE,
-    _MODE_BINARY,
     _MODE_LIBRARY,
-    _MODE_MODEL,
     _MODE_NETLIST,
     _DirectiveRewriter,
 )
@@ -117,7 +120,6 @@ from .sim_staging_directives import (
     _Pending as _Pending,
 )
 from .sim_staging_directives import _unquote as _unquote
-from .sim_staging_shadow import refuse_shadowed_libraries
 
 #: Characters allowed in a staged job-relative filename. Everything else in
 #: an included file's basename is replaced with ``_`` -- the staged name is
@@ -191,11 +193,7 @@ class StagedFile:
 
 @dataclass(frozen=True)
 class StagedNetlist:
-    """Netlist, staged includes and directives left for the worker to resolve.
-
-    Reports describe both include and library directives. The shared resume
-    key only uses the include directives.
-    """
+    """Netlist, staged includes and directives left for the worker to resolve."""
 
     netlist: StagedFile
     includes: tuple[StagedFile, ...] = ()
@@ -205,8 +203,12 @@ class StagedNetlist:
     host_resolved_detail: tuple[tuple[str, str], ...] = ()
     host_resolved_includes: tuple[tuple[str, str], ...] = ()
     search_dirs: tuple[str, ...] = ()  # first appearance in the source walk
-    last_include_dir: str | None = None
     targets: tuple[tuple[str, str], ...] = ()  # relative spelling, file found
+
+    # Search state after the netlist's deferred libraries expand, for model
+    # sections shipped only to complete the closure.
+    library_dirs: tuple[str, ...] = ()
+    last_include_dir: str | None = None
 
     @property
     def files(self) -> tuple[StagedFile, ...]:
@@ -372,7 +374,8 @@ def _stage_netlist_with(
     return StagedNetlist(
         netlist=netlist,
         includes=tuple(includes),
-        search_dirs=tuple(stager.search.dirs),
+        search_dirs=tuple(stager.inline_dirs),
+        library_dirs=tuple(stager.search.dirs[len(stager.inline_dirs) :]),
         last_include_dir=stager.search.last_include,
         targets=tuple(stager.search.hits.items()),
         host_resolved=tuple(target for _, target, _ in directives),
@@ -524,8 +527,6 @@ def stage_sim_job(
         else:
             netlist = captured_netlist
             # Model inputs share the flat filename namespace and staging caps.
-            stager.search.dirs.extend(netlist.search_dirs)
-            stager.search.last_include = netlist.last_include_dir
             stager.used_names.update(item.staged_name for item in netlist.includes)
             stager.total_files = len(netlist.includes)
             stager.total_bytes = sum(
@@ -538,7 +539,9 @@ def stage_sim_job(
                 f"backend {backend!r}: options.stage_model_inputs needs the "
                 "request file's directory to resolve model sources"
             )
-        return _stage_model_closure(stager, netlist, request, request_dir)
+        from .sim_staging_models import stage_model_closure
+
+        return stage_model_closure(stager, netlist, request, request_dir)
     except IncludeStagingError as exc:
         raise SimError(f"backend {backend!r}: {exc}") from exc
     except SimError as exc:
@@ -548,7 +551,8 @@ def stage_sim_job(
 
 
 # --------------------------------------------------------------------------- #
-# Model closure (issue #2668)
+# Model closure roots and the worker request (issue #2668); the closure
+# itself is read by `sim_staging_models` (issue #10324)
 # --------------------------------------------------------------------------- #
 
 
@@ -561,58 +565,6 @@ class _ModelRoot:
     kind: str  # "library" | "osdi"
     ref: str
     path: str
-
-
-def _stage_model_closure(
-    stager: _Stager,
-    netlist: StagedNetlist,
-    request: dict[str, Any],
-    request_dir: str,
-) -> StagedSimJob:
-    roots = _collect_model_roots(request, request_dir)
-    lib_names: dict[str, str] = {}
-    staged_osdi: list[str] = []
-    root_by_name: dict[str, _ModelRoot] = {}
-    for root in roots:
-        mode = _MODE_BINARY if root.kind == "osdi" else _MODE_MODEL
-        name = stager.stage(
-            root.path, mode=mode, field=root.field, where=f"declared by {root.field}"
-        )
-        root_by_name.setdefault(name, root)
-        if root.kind == "osdi":
-            staged_osdi.append(name)
-        else:
-            lib_names[root.ref] = name
-
-    model_files: list[StagedFile] = []
-    assets: list[StagedModelAsset] = []
-    read_param_file(stager, netlist, request, lib_names)
-    for item in stager.drain():
-        stager.process(item, label=f"model {item.staged_name}")
-    refuse_shadowed_libraries(netlist, request, roots, stager.roots)
-    for _, _, item, staged in sorted(stager.read):
-        root = root_by_name.get(item.staged_name)
-        model_files.append(staged)
-        assets.append(
-            StagedModelAsset(
-                name=item.staged_name,
-                field=item.field,
-                kind=root.kind if root is not None else "dependency",
-                source_path=item.local_path,
-                sha256=staged_input_sha256(staged.content, staged.local_path),
-                rewritten=staged.content is not None,
-                source_sha256=sha256_file_required(item.local_path),
-            )
-        )
-
-    osdi_names = _osdi_forward_order(request, request_dir, staged_osdi)
-    worker = _rewrite_worker_request(request, lib_names, osdi_names)
-    return StagedSimJob(
-        netlist=netlist,
-        request=worker,
-        model_files=tuple(model_files),
-        model_assets=tuple(assets),
-    )
 
 
 def _collect_model_roots(request: dict[str, Any], request_dir: str) -> list[_ModelRoot]:
@@ -804,8 +756,9 @@ class _Stager(_DirectiveRewriter):
         self.pending: list[_Pending] = []
         self.inline_pending: _Pending | None = None
         self.read: list[tuple[int, int, _Pending, StagedFile]] = []
-        self.deferred: dict[str, list[Any]] = {}  # library cards of each file read
         self.search = IncludeSearchPath(IncludeStagingError, self._in_pdk)
+        # Directories available before the first model library expands.
+        self.inline_dirs: list[str] = []
         self.host_directives: list[tuple[str, str, str]] = []
         self.netlist_files = 0
         self.netlist_bytes = 0
@@ -910,16 +863,21 @@ class _Stager(_DirectiveRewriter):
 
         return read_files(self, item, label=label)
 
+    def dequeue(self, name: str) -> _Pending | None:
+        """Take the file queued for processing under ``name``, if it waits."""
+        for index, pending in enumerate(self.pending):
+            if pending.staged_name == name:
+                return self.pending.pop(index)
+        return None
+
     def _read_include(
         self, item: _Pending, path: str, *, mode: str, where: str, written: str
     ) -> str:
         name = self.stage(
             path, mode=mode, field=item.field, where=where, depth=item.depth + 1
         )
-        for index, pending in enumerate(self.pending):
-            if pending.staged_name == name:
-                self.inline_pending = replace(self.pending.pop(index), written=written)
-                break
+        queued = self.dequeue(name)
+        self.inline_pending = replace(queued, written=written) if queued else None
         return name
 
     def _client_pdk_root_form(self, target: str, *, origin: str) -> str | None:

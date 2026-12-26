@@ -341,7 +341,7 @@ def refuse_shadowed_libraries(
         fields: dict[str, str] = {}
         if param_file is not None:
             deck.read(param_file[1])
-            deck.search.drop_unsplittable()
+            deck.search.drop_empty_param_dirs()
             fields = dict.fromkeys(deck.search.dirs, param_file[0])
         # The body's own includes are staged as the body finds them.
         deck.found.update(body_found)
@@ -353,7 +353,7 @@ def refuse_shadowed_libraries(
             for directory in deck.search.dirs:
                 fields.setdefault(directory, name)
             if param_file is not None and path == param_file[1]:
-                deck.search.drop_unsplittable(keep=body_dirs)
+                deck.search.drop_empty_param_dirs()
         difference = _first_difference(
             deck.expand(_Visit(body)), job.expand(_Visit(body))
         )

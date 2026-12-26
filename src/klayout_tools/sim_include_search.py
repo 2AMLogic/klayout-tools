@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from functools import lru_cache
@@ -35,7 +35,17 @@ def as_written(path: str) -> str:
     directory = os.path.dirname(absolute)
     if ".." in directory.split(os.sep) and _SPECIAL.search(directory):
         return absolute
-    return os.path.abspath(absolute)
+    return _file_path(absolute)
+
+
+def _file_path(absolute: str) -> str:
+    """Keep a symlink followed by ``..`` when collapsing it changes the file."""
+    normalized = os.path.abspath(absolute)
+    if ".." in absolute.split(os.sep) and os.path.realpath(
+        absolute
+    ) != os.path.realpath(normalized):
+        return absolute
+    return normalized
 
 
 def _split_words(directory: str) -> list[str]:
@@ -80,14 +90,6 @@ def _sourcepath_words(directory: str) -> tuple[str, ...]:
     if directory.endswith("\\") or ("\\" in directory and "'" in directory):
         raise _UnsupportedDirectory(directory)
     return (re.sub(r"\\(.)", r"\1", directory).replace("'", ""),)
-
-
-def _splittable(directory: str) -> bool:
-    try:
-        _sourcepath_words(directory)
-    except _UnsupportedDirectory:
-        return False
-    return True
 
 
 @dataclass(frozen=True)
@@ -186,7 +188,7 @@ class IncludeSearchPath:
         ``copy`` names the one rewritten copy of ``origin`` (default: its real
         path). Refuse a card that named another file before, because the copy
         can only name one of them."""
-        hit = os.path.realpath(os.path.abspath(self.written))
+        hit = os.path.realpath(self.written)
         card = _Card(origin, line, self.target, hit, child, child is not None)
         cards = self._cards.setdefault(copy or os.path.realpath(origin), {})
         first = cards.setdefault(line, card)
@@ -292,6 +294,7 @@ class IncludeSearchPath:
         *,
         include: bool,
         strict: bool = True,
+        context: str | None = None,
     ) -> Iterator[None]:
         """Use the recent include fallback only while resolving an inline card.
 
@@ -305,15 +308,17 @@ class IncludeSearchPath:
         try:
             yield
         except _UnsupportedDirectory as exc:
+            where = context or f"netlist '{origin}' line {line}"
             raise self.error(
-                f"netlist '{origin}' line {line}: cannot reproduce ngspice's "
+                f"{where}: cannot reproduce ngspice's "
                 f"sourcepath search through directory {str(exc)!r}"
             ) from exc
         except UnsearchedLibrary as exc:
             if not strict:
                 raise
+            where = context or f"netlist '{origin}' line {line}"
             raise self.error(
-                f"netlist '{origin}' line {line}: ngspice does not find `.lib` file "
+                f"{where}: ngspice does not find `.lib` file "
                 f"{str(exc)!r}, because it splits or transforms the directory name"
             ) from exc
         finally:
@@ -328,9 +333,19 @@ class IncludeSearchPath:
                     raise
                 yield directory
 
-    def drop_unsplittable(self, keep: Sequence[str] = ()) -> None:
-        """Forget the directories whose words klt cannot tell, except ``keep``."""
-        self.dirs = [d for d in self.dirs if d in keep or _splittable(d)]
+    def drop_empty_param_dirs(self) -> None:
+        """After reading the parameter file, omit simple unmatched-quote paths
+        whose only sourcepath word names no directory. In ``it's m`` the quote
+        protects the space, so ngspice searches ``its m``. Keep unknown syntax
+        in the list: a later lookup through it must be refused."""
+        self.dirs = [
+            directory
+            for directory in self.dirs
+            if not (
+                re.fullmatch(r"[\w./-]+'[\w./ -]* [\w./ -]*", directory)
+                and not os.path.isdir(directory.replace("'", ""))
+            )
+        ]
 
     def _altered(self) -> list[str]:
         return [directory for directory in self.dirs if _SPECIAL.search(directory)]
@@ -355,7 +370,7 @@ class IncludeSearchPath:
         self.written = as_written(self._find(expanded, origin))
         if not os.path.isabs(expanded) and os.path.isfile(self.written):
             self.hits[expanded] = self.written
-        return os.path.abspath(self.written)
+        return _file_path(self.written)
 
     def _find(self, expanded: str, origin: str) -> str:
         self._base = None
