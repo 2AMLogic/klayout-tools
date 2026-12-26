@@ -218,6 +218,16 @@ _ATTEST_CHILD = """
 """
 
 
+def _without_durations(stdout: bytes) -> dict:
+    """An attest envelope without each command check's ``duration_s``, the one
+    value two runs of the same inventory differ in: it is wall time, rounded to
+    0.1 s, so even a no-op command reads 0.0 in one run and 0.1 in the next."""
+    envelope = json.loads(stdout)
+    for check in envelope["attestation"]["checks"]:
+        check.pop("duration_s", None)
+    return envelope
+
+
 @posix_pipes
 @pytest.mark.parametrize("unread", [_abandoned_pipe, _full_pipe], ids=["gone", "full"])
 def test_klt_signoff_attest_item9_keeps_the_envelope_and_the_exit_code(
@@ -234,7 +244,7 @@ def test_klt_signoff_attest_item9_keeps_the_envelope_and_the_exit_code(
     read, ignored = _twice(cmd, repo, _child_env(), unread)
 
     assert ignored.returncode == read.returncode == 0
-    assert ignored.stdout == read.stdout != b""
+    assert _without_durations(ignored.stdout) == _without_durations(read.stdout)
     assert json.loads(read.stdout)["status"] == "pass"
     lines = [line for line in read.stderr.decode().splitlines() if "item 9" in line]
     assert [re.sub(r" in \d+\.\ds$", " in Ns", line) for line in lines] == [
