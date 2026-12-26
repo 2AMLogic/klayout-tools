@@ -90,15 +90,15 @@ functional-verification = [
 # release carrying this extra is published, otherwise `[yield]` fails with "no
 # matching distribution" (the base install is unaffected -- an extra's
 # requirements are only resolved when it is requested). The floor/ceiling pin
-# below tracks the 0.1.x wheel line; bump it when the extension's Python-visible
-# API changes. In a checkout, `[tool.uv.sources]` below still resolves the name
+# below tracks the 0.2.x wheel line. Older wheels silently ignore count entries
+# and per-corner sigma gates. In a checkout, `[tool.uv.sources]` resolves the name
 # from `native/yield/`, so `uv sync --extra yield` builds from source.
 # The same-named `yield` dependency group further down stays for CI's
 # from-source build (`uv sync --group yield`, which must exercise the checkout's
 # own Rust source, never a published wheel). The other three Rust crates remain
 # dependency groups until each is asked for (same recipe).
 yield = [
-    "klt-yield-native>=0.1.0,<0.2",
+    "klt-yield-native>=0.2.0,<0.3",
 ]
 # Backs `tests/test_mom_cross_validation.py` (issue #895, Phase 2c of the
 # Method-of-Moments epic #701): the external MoM oracle used to cross-check
