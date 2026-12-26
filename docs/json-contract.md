@@ -2947,6 +2947,14 @@ force-added beneath an ignored directory is a `repo` path.
   or hung, and no git ancestry at all keep the previous output byte for byte.
   The closure is asked about in one batched `git check-ignore -z --stdin`
   per report, not one subprocess per entry.
+- When the request's directory itself is excluded, so that the run's *output*
+  handles are withheld, `klt` prints one `klt: warning:` line on stderr
+  naming that directory (issue #10993): the redaction is otherwise silent,
+  and the files are still written (under `<request dir>/.klt/<verb>/<run_id>/`,
+  or the named `outputs.dir`). One line per directory per process; stdout
+  JSON, exit codes and every `{path, scope}` value are unchanged. Under
+  `--format json` it is flushed ahead of the report and dropped ahead of the
+  error envelope, like every `klt: warning:` line (issue #6935).
 
 **The request-anchored verbs ask the same question of the request (issue
 #9510).** `klt synthesize`/`op-sanity`/`size`/`place-and-route`/`sta`/`em`/
@@ -4617,6 +4625,17 @@ internal to the reduction. The flag adds the following fields.
   The net's ground capacitance splits equally across its emitted nodes (the
   documented first-increment rule; per-node capacitance from the graph itself
   is the roadmap's open question).
+- `network.pin_labels` (issue #10720, additive): present only on a pin net
+  with two or more labels that may name a pin. `{labels, separate_pins,
+  reason, pins}`. `separate_pins` is `true` when the netlist has one
+  `.SUBCKT` pin per label position; `pins[]` then lists them, the pin that
+  replaced the joined one first, as `{pin, labels, graph_terminal}`. When it
+  is `false`, `pins` is `[]`, the labels share one pin, and `reason` says why:
+  `repeated_label`, `coincident_labels`, `unplaced_label`,
+  `equal_span_label`, `name_unavailable`, `subcircuit_pins` or a
+  `fallback_reason` value.
+  `parasitics.nets[].net` keeps the joined name; `hub_net` and `spice_name`
+  name the first pin.
 - `parasitics.nets[].resistance_graph.legacy_star_comparison`, echoed verbatim
   into `extraction.resistance_graph.nets[].legacy_star_comparison`, compares
   the whole-net series sum (`legacy_resistance_ohm`) with the largest graph

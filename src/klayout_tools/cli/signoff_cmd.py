@@ -60,14 +60,12 @@ commit*, purely on provisioning route, and again whenever an upstream release
 reworded the bundled checklist. Refused (exit 1) with the envelope-aggregation
 and ``--describe-grader`` modes, neither of which renders such a report.
 
-The second exclusion is reported, not silently dropped: the ``--check``
-response carries ``doc_drift`` (bool) and ``doc_drift_fields`` (the
-``{field, committed, fresh}`` entries excluded from the verdict), so a
-consumer can warn on "the yardstick was reworded" while still failing only
-on "the evidence moved". ``doc_drift`` never affects the exit code; a
-change to any item's ``status``/``reason``/``citation``/``tier`` still
-reports ``"drifted"`` and exits ``3``, including when it co-occurs with a
-prose change on the same item.
+The second exclusion is reported, not silently dropped: the ``--check`` response carries
+``doc_drift`` (bool) and ``doc_drift_fields`` (the ``{field, committed, fresh}`` entries
+excluded from the verdict), so a consumer can warn on "the yardstick was reworded" while
+still failing only on "the evidence moved". ``doc_drift`` never affects the exit code: a
+change to any item's ``status``/``reason``/``citation``/``tier`` still reports
+``"drifted"`` and exits ``3``, with or without a prose change on the same item.
 
 The two doc-parsing modes read ``design-evidence-tiers.md`` from
 ``--tiers-doc``, else ``$KLT_TIERS_DOC``, else the copy bundled inside the
@@ -112,11 +110,10 @@ Exit codes (see ``docs/cli/signoff.md`` for the full table):
         consistent, but at least one check failed. Tier-report mode: ran
         successfully, but at least one T1 item is ``"unmet"``
         (``tier: null``). Fleet mode: ran successfully, but at least one
-        block's tier is not ``"T1"``. Under ``--check``: ``status:
-        "drifted"`` -- at least one field outside ``build`` and the
-        checklist's own wording moved (the tier verdict itself does not
-        decide this mode's exit code; a report of a not-yet-T1 block that
-        still reproduces exactly is ``0``).
+        block's tier is not ``"T1"``. Under ``--check``: ``status: "drifted"``
+        -- a field outside ``build`` and the checklist's own wording moved (the
+        tier verdict does not decide it: a not-yet-T1 block that reproduces
+        exactly is ``0``).
     4 - envelope-aggregation mode only: refused -- two or more inputs'
         provenance blocks disagree (see docs/cli/signoff.md's "Provenance
         consistency" section) -- no pass/fail verdict is produced
@@ -167,6 +164,7 @@ from .signoff_flags import (
     pre_dispatch_problem,
 )
 from .signoff_repin_cmd import run_repin
+from .signoff_scorer_text import command_scorer_suffix, print_command_scorers
 from .signoff_tier_text import (
     _composed_suffix,
     _justified_gap_suffix,
@@ -473,7 +471,7 @@ def _print_text(result: dict) -> None:
         if reasons is not None:
             joined = ", ".join(reasons) if reasons else "unspecified"
             line += f" (nothing checked: {joined})"
-        print_report_line(line)
+        print_report_line(line + command_scorer_suffix(check["detail"]))
 
 
 def _print_input_verified(citation: dict) -> None:
@@ -722,6 +720,7 @@ def _print_tier_report_text(result: dict, palette: Palette) -> None:
             # Issues #9884, #10448: name the conflicting layout streams, or
             # the `klt sta` corners that failed timing.
             print_unmet_listings(item)
+        print_command_scorers(item)
 
     # Issue #5691: the per-spec-row table, when the manifest declared a
     # top-level `spec_rows` map (silent otherwise, like every disclosure).
