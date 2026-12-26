@@ -14,10 +14,13 @@ or by the dispatch's own poll -- the entry is now ``launched``, which every
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim
+from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_resume as sbr
 from klayout_tools import sim_batch_shard_map as sbm
 from test_sim_batch import _launches
@@ -173,3 +176,157 @@ def test_partial_attach_persists_observed_launch(waited_shard):
     assert fleet.entry(sibling) == unreadable
     fleet.scripts[sibling] = ["running"]
     _assert_launch_survives_unreadable_resumes(fleet, job)
+
+
+def _launching_shard(tmp_path, monkeypatch):
+    """The first run gives up on two shards, the first one still mid-launch."""
+    fleet = _Fleet(tmp_path, monkeypatch, units=4, hosts=2)
+    _abandoned(fleet)
+    job, sibling = fleet.job(_unit(0)), fleet.job(_unit(2))
+    fleet.set_launching(job)
+    fleet.scripts[sibling] = ["running"]
+    return fleet, job, sibling
+
+
+@pytest.mark.parametrize(
+    ("options", "reads"),
+    [
+        ({"resume": True}, [*_UNREADABLE * sbr._STATUS_READ_ATTEMPTS, "running"]),
+        ({"resume": True}, ["running", UNREADABLE]),
+        ({"attach": True}, ["running"]),
+    ],
+    ids=["read-by-the-error-probe", "read-by-the-harvest-only", "plain-attach"],
+)
+def test_a_running_job_is_not_replaced_when_reattaching_fails(
+    tmp_path, monkeypatch, options, reads
+):
+    """The job's ``head-object`` is throttled once, and its state is read by
+    the lost-shard probe or was already read by the harvest."""
+    fleet, job, _sibling = _launching_shard(tmp_path, monkeypatch)
+    fleet.scripts[job] = reads
+    fleet.runner.queue(f"/{job}/job.json", _throttled())
+    if "attach" in options:
+        options = {"attach_job_id": str(fleet.map_path)}
+
+    report = fleet.run(**options)
+
+    assert "lost_shard" in _codes(report)
+    _assert_launch_survives_unreadable_resumes(fleet, job)
+
+
+def _throttled():
+    return fake_completed(
+        returncode=254,
+        stderr="An error occurred (SlowDown) when calling the HeadObject operation",
+    )
+
+
+def _fail_map_writes(monkeypatch, times):
+    publish = sbm._publish_batch_json
+    left = [times]
+
+    def flaky(path, document):
+        if path.endswith(sb.BATCH_SHARDS_FILENAME) and left[0]:
+            left[0] -= 1
+            raise OSError("No space left on device")
+        publish(path, document)
+
+    monkeypatch.setattr(sbm, "_publish_batch_json", flaky)
+
+
+_OBSERVERS = {
+    "harvest": {"resume": True},
+    "partial-attach": {"attach": True, "collect_partial": True},
+    "poll": {"attach": True},
+}
+
+
+def _observe(fleet, observer):
+    options = dict(_OBSERVERS[observer])
+    if options.pop("attach", False):
+        options["attach_job_id"] = str(fleet.map_path)
+    return fleet.run(**options)
+
+
+@pytest.mark.parametrize("observer", _OBSERVERS)
+def test_a_transient_map_write_failure_still_records_the_launch(
+    waited_shard, monkeypatch, observer
+):
+    fleet, job, _sibling = waited_shard
+    fleet.scripts[job] = ["running"]
+    _fail_map_writes(monkeypatch, 1)
+
+    _observe(fleet, observer)
+
+    _assert_launch_survives_unreadable_resumes(fleet, job)
+
+
+@pytest.mark.parametrize("observer", _OBSERVERS)
+def test_a_launch_that_cannot_be_recorded_is_reported(
+    waited_shard, monkeypatch, observer
+):
+    """The map write keeps failing: the run says which job was seen and what
+    to do about the map, and launches nothing."""
+    fleet, job, _sibling = waited_shard
+    fleet.scripts[job] = ["running"]
+    before = fleet.entry(job)
+    _fail_map_writes(monkeypatch, 1000)
+
+    if observer == "harvest":
+        with pytest.raises(sim.SimError) as raised:
+            _observe(fleet, observer)
+        said = str(raised.value)
+    else:
+        said = " ".join(
+            d["message"]
+            for corner in _observe(fleet, observer)["corners"]
+            for d in corner["diagnostics"]
+        )
+
+    assert f"batch job {job} was observed" in said
+    assert '"state" to "launched"' in said
+    assert fleet.entry(job) == before
+    assert len(_launches(fleet.runner)) == len(fleet.submitted) == 2
+
+
+@pytest.mark.parametrize("stateless", ["{}", '{"state": ""}', '{"state": null}'])
+@pytest.mark.parametrize("observer", _OBSERVERS)
+def test_a_status_without_a_state_does_not_record_a_launch(
+    tmp_path, monkeypatch, observer, stateless
+):
+    """Such a shard is still waited out once and then submitted again."""
+    fleet, job, _sibling = _launching_shard(tmp_path, monkeypatch)
+    answer = fleet._status
+    supplied = [stateless]
+    monkeypatch.setattr(
+        fleet,
+        "_status",
+        lambda asked: (
+            fake_completed(supplied[0]) if supplied and asked == job else answer(asked)
+        ),
+    )
+    fleet.scripts[job] = _UNREADABLE
+
+    if observer != "harvest":
+        _observe(fleet, observer)
+        assert fleet.entry(job)["state"] == "launching"
+        supplied.clear()
+        paid = []
+        for _ in range(3):
+            seen = len(_launches(fleet.runner))
+            fleet.run(resume=True)
+            paid.append(len(_launches(fleet.runner)) - seen)
+        assert paid == [0, 1, 0]
+    else:
+        published = []
+        replace = os.replace
+
+        def record(source, target):
+            replace(source, target)
+            if str(target) == str(fleet.map_path):
+                published.append(_entry(fleet, job))
+
+        monkeypatch.setattr(os, "replace", record)
+        fleet.run(resume=True)
+        assert published
+        assert all(e is None or e["state"] == "launching" for e in published)

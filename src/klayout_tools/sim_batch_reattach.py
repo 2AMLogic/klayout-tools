@@ -19,6 +19,7 @@ from .sim_batch_contract import (
     BatchError,
     BatchJobInterrupted,
 )
+from .sim_batch_launch_seen import JobStillAtWork, record_observed_launch
 from .sim_batch_runner_version import newly_launched_version_refusal
 from .sim_batch_transport import (
     BATCH_COLLECT_CREDENTIALS_CODE,
@@ -160,7 +161,8 @@ def _interrupted_state_hook(
         return None
 
     def _on_state(state: str) -> None:
-        manifest.mark(index, "launched")
+        if state:  # a status.json with no state says nothing about the job
+            record_observed_launch(manifest, index)
         if state == "interrupted":
             manifest.mark_interrupted(index)
 
@@ -238,6 +240,7 @@ def _try_reattach_job(
     be collected, it ended in a terminal failure, or it stayed ``interrupted``
     past its grace. Client interrupts and credential failures propagate, as does
     an unconfirmed launch reservation: that job is intact and merely unlaunched.
+    So does a failure beside a job last seen at work (issue #10670).
     A poll-budget overrun is returned as is because the job may still be running.
 
     ``resubmit_what`` names what gets submitted again in the stderr notice
@@ -249,7 +252,7 @@ def _try_reattach_job(
     except BatchClientInterrupted:
         raise
     except BatchError as exc:
-        if exc.code in _KEEP_JOB_CODES:
+        if exc.code in _KEEP_JOB_CODES or isinstance(exc, JobStillAtWork):
             raise
         print_diagnostic(
             f"klt sim: notice: cannot re-attach batch job {job_id} ({exc.detail}); "

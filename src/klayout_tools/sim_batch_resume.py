@@ -21,6 +21,7 @@ from typing import Any
 from . import sim_batch, sim_batch_resume_status, sim_batch_reuse, sim_batch_shard_map
 from ._broken_pipe import print_diagnostic
 from .sim_batch_launch_fields import set_shared_selection
+from .sim_batch_launch_seen import observed_state, publish_launch
 from .sim_batch_resume_map import _entry_index, _mark_map_collected
 from .sim_batch_shards import load_resume_shard_map
 
@@ -135,7 +136,7 @@ def _collect_resume_entry(
     known: frozenset[str] | set[str],
     *,
     probed: dict[str, str | None],
-    publish_map: Callable[[], None],
+    publish_map: Callable[[str], None],
     netlist_path: str,
     timeout_s: float,
     keep_artifacts: bool,
@@ -169,13 +170,13 @@ def _collect_resume_entry(
         return None
     job_id = str(entry["job_id"])
     status = _shard_status(config, job_id)
-    probed[job_id] = (status or {}).get("state")
+    probed[job_id] = observed_state(status) or None
     if probed[job_id] is not None:
         launched = sim_batch_shard_map.advance_entry(entry, "launched")
         if launched is not None:
             # This job's collection or a later shard's probe may abort.
             entry.update(launched)
-            publish_map()
+            publish_map(job_id)
     state = str(probed[job_id] or "unknown")
     if state not in sim_batch.BATCH_TERMINAL_STATES:
         reason = "status unreadable" if status is None else f"remote state {state}"
@@ -279,7 +280,7 @@ def harvest_resume_shards(
     )
     by_id = {point.corner_id: point for point in corner_points}
     probed: dict[str, str | None] = {}
-    publish_map = partial(sim_batch._write_batch_receipt, path, document)
+    publish_map = partial(publish_launch, path, document)
     recovered = sim_batch_shard_map.recover_legacy_units(entries, corner_points, hosts)
     corners_out: list[dict[str, Any]] = []
     engine_version: str | None = None
