@@ -742,6 +742,23 @@ by `tests/test_equiv_resume.py`):
   past, never trusted. (An `unproven_cells` record additionally requires
   the committed `equiv_seq_netlist.v` — stage 2's input — to still be on
   disk.)
+- **A record whose `blacklist` names a top-level port is never adopted**
+  (issue #10975). The refinement loop never drops a port, so such a record
+  was committed by a build whose port parser could not read that port's
+  declaration (`signed` ports, before issue #10963), and the
+  `all_proven` classification beside it is the false `"equivalent"` that
+  fix corrected. A fingerprint cannot show this, because the request never
+  changed — only the parser did — so the loader checks the record against
+  the netlist committed beside it. Whenever `blacklist` is not empty it
+  parses the committed `equiv_seq_netlist.v`'s `gold` ports with the
+  *current* parser and discards the record when a blacklisted name is one
+  of them, or when the ports cannot be established at all: the netlist is
+  missing or unreadable, the port parser fails, or no ports are found for
+  `gold`. The discard reason is reported in the
+  `resume_stage_record_discarded` warning like any other, stage 1 re-runs,
+  and its own commit replaces the record. A `blacklist` of internal wires
+  only, or an empty one, is adopted as before. Pinned by
+  `tests/test_equiv_resume_blacklist.py`.
 - **An envelope is never partial.** A run that dies mid-way emits no JSON
   at all; what it left behind says `partial` on itself. A committed
   `--format json` envelope exists only for a run that reached a verdict.

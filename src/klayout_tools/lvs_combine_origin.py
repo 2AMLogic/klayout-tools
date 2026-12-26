@@ -16,6 +16,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from .lvs_device_identity import carry_identity
+
 #: ``NetlistObject`` property naming the device a re-created one stands for. It
 #: outlives ``Netlist.dup()``, ``combine_devices()`` and ``Netlist.assign()``.
 ORIGIN_PROPERTY = "klt:combine_origin"
@@ -46,5 +48,7 @@ def stamp_origin(device: Any) -> str:
 
 def carry_origin(original: Any, replacement: Any) -> None:
     """Record that ``replacement`` re-creates ``original``; a second
-    re-creation keeps the first one's name."""
+    re-creation keeps the first one's name. What the original was in its input
+    goes with it (issue #10568)."""
     replacement.set_property(ORIGIN_PROPERTY, origin_of(original))
+    carry_identity(original, replacement)
