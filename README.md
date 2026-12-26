@@ -157,12 +157,12 @@ uv tool install git+https://github.com/2AMLogic/klayout-tools
 > from-source gap for their own Rust extensions; every other verb works
 > from the commands above alone.
 >
-> As of 2026-11-06 the prebuilt `klt-yield-native` 0.1.0 wheel (Linux
-> x86_64, macOS arm64) is on PyPI, so `[yield]` resolves for klayout-tools
-> 0.9.1 and later. Linux aarch64, Windows and Intel macOS have no wheel and
-> build from source. Without the `[yield]` extra, `klt yield` fails with
-> "the klt_yield_native extension is not installed"
-> ([`docs/releasing-native.md`](docs/releasing-native.md)).
+> This version requires `klt-yield-native>=0.2.0,<0.3`. The 0.1.0 wheel can
+> report a pass while ignoring count entries or per-corner sigma limits.
+> Upgrade with `pip install --upgrade 'klayout-tools[yield]'`. The
+> [release workflow](docs/releasing-native.md) builds wheels for Linux
+> x86_64 and macOS arm64. If a compatible wheel is unavailable, follow the
+> checkout instructions above.
 
 ### Container image (`klt` + the analog sim toolchain)
 

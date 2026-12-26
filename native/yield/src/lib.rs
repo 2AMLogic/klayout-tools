@@ -97,6 +97,7 @@ fn analyze_sensitivity_json(request_json: &str) -> PyResult<String> {
 /// The `klt_yield_native` Python extension module.
 #[pymodule]
 fn klt_yield_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     m.add_function(wrap_pyfunction!(analyze_yield_json, m)?)?;
     m.add_function(wrap_pyfunction!(analyze_sensitivity_json, m)?)?;
     // Build provenance (issue #1889) -- see native/mom/src/lib.rs's own

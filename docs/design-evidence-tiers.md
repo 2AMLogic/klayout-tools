@@ -411,10 +411,10 @@ written to every block.
    verb needs the `yield` extra.** Unlike every other T1 item's
    evidence verb (`drc`, `lvs`, `extract`, `sim`, `pex`, `sta`,
    `functional-verification`, `erc`, `place-and-route`), `klt yield`
-   requires the `klt_yield_native` Rust extension: install it with the
-   `[yield]` extra (`pip install 'klayout-tools[yield]'`). As of 2026-11-06 the
-   prebuilt `klt-yield-native` 0.1.0 wheel (Linux x86_64, macOS arm64) is on
-   PyPI and the extra resolves for klayout-tools 0.9.1 and later. A bare
+   requires the Rust extension `klt-yield-native>=0.2.0,<0.3`. Install it
+   with `pip install --upgrade 'klayout-tools[yield]'`. Regenerate evidence
+   that relied on count entries or per-corner sigma limits with the 0.1.0
+   wheel, which could silently ignore them. A bare
    `pip install klayout-tools` and the git-pinned form do not include it. A
    consumer on another platform (Linux aarch64, Windows, Intel macOS) needs a
    repo checkout with a Rust toolchain; see

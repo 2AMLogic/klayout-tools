@@ -8013,11 +8013,11 @@ campaign was known to clear. No new field, no `schema_version` bump.
 
 #### Item 6's evidence needs the `[yield]` extra (issue #2466)
 
-Item 6 accepts only a `yield` envelope, and `klt yield` requires the
-`klt_yield_native` Rust extension. Install it with
-`pip install 'klayout-tools[yield]'`: as of 2026-11-06 the prebuilt
-`klt-yield-native` 0.1.0 wheel (Linux x86_64, macOS arm64) is on PyPI and the
-extra resolves for klayout-tools 0.9.1 and later; other platforms need a repo
+Item 6 accepts only a `yield` envelope. Producing one with `klt yield` requires
+`klt-yield-native>=0.2.0,<0.3`. Upgrade with
+`pip install --upgrade 'klayout-tools[yield]'` and regenerate evidence that
+used count entries or per-corner sigma limits with 0.1.0. That wheel could
+silently skip those checks. Platforms without a compatible wheel need a repo
 checkout with a Rust toolchain. A bare
 `pip install klayout-tools` and the git-pinned (`@git+…`) form do not
 include it either (see
