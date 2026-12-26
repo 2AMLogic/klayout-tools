@@ -505,10 +505,10 @@ def run_tap_distance(
     region_um: tuple[float, float, float, float] | None = None,
     top: str | None = None,
 ) -> dict[str, Any]:
-    """Assert every point of ``subject`` is within ``max_distance_um`` (Euclidean) of a
-    qualifying tap. The one bound applies to all of the subject: only the layers the
-    expressions name are read, so no marker (e.g. sky130's ``areaid.ld`` waiver, 81/14)
-    changes it (issue #10385).
+    """Check the Euclidean distance to a qualifying tap for every subject point
+    remaining after the optional ``region_um`` clip and ``island`` restriction.
+    The same ``max_distance_um`` applies throughout, including inside sky130's
+    ``areaid.ld`` (81/14) waiver marker (issue #10385).
 
     ``subject`` / ``taps`` / ``island`` are layer expressions (see
     :func:`parse_layer_expr`). ``island``, when given, partitions the check: each merged

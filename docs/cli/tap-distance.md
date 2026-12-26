@@ -27,11 +27,12 @@ klt tap-distance <file> --subject <expr> --taps <expr> --max-distance-um <um>
 - `--subject` / `--taps` / `--island` -- layer expressions: `<layer>/<datatype>`
   terms joined by `+` (union), `&` (intersection), `-` (difference), applied
   left to right (`65/20 & 125/44`). Hierarchy is flattened.
-- `--max-distance-um` -- the allowed Euclidean subject-to-tap distance: **one
-  limit for all the geometry `--subject` selects**. No marker layer overrides
-  it automatically. The verb reads only the layers the expressions (and
-  `--net-spec`) name, so a waiver drawn in the stream, such as sky130's
-  `areaid.ld` (81/14), has an effect only where an expression names it. See
+- `--max-distance-um` -- the allowed Euclidean subject-to-tap distance.
+  **One limit covers the subject remaining after any `--region` and `--island`
+  filters.** No marker layer overrides it automatically. The verb reads only
+  the layers named by the expressions and `--net-spec`. A drawn waiver marker
+  such as sky130's `areaid.ld` (81/14) affects the geometry only when an
+  expression names it. See
   [One bound, whatever the stream marks](#one-bound-whatever-the-stream-marks).
 - `--island` -- optional partition region (e.g. a well layer). Each merged
   polygon is an island: the subject is restricted to it and only taps that
@@ -55,7 +56,7 @@ klt tap-distance <file> --subject <expr> --taps <expr> --max-distance-um <um>
 
 | Code | Meaning |
 | ---- | ------- |
-| `0` | `status: "pass"` -- every subject point is within the bound. |
+| `0` | `status: "pass"` -- every subject point in scope meets the distance limit. |
 | `1` | Failed to run (bad file, malformed expression/spec, unknown `--top`, or an imported `klayout` module below the supported floor when `--tap-net` and `--net-spec` select taps by net, issue #10842 -- a geometry-only run is unaffected). Error envelope on stderr. See [Engine version compatibility](../design/klayout-engine-version-pin.md#engine-version-compatibility). |
 | `3` | `status: "fail"` -- some subject area is too far from every tap (or an island has no tap). |
 | `4` | `status: "unsupported"` -- the rule could not be evaluated; **never a pass**. |
@@ -99,17 +100,20 @@ The `violations[]` entries follow the `rule`/`check`/`description`/`cell`/
 them. `unsupported` reuses the "no verdict reached" meaning of exit `4` from
 `docs/json-contract.md`; it is never graded as a pass.
 
-`max_distance_scope` (issue #10385) is the **configured scope** of
-`max_distance_um`, on every report and always `"all_subject_geometry"`: one
-limit for all the geometry `--subject` selects, which no marker layer
-overrides automatically. It describes the policy, not a measurement. On an
-`unsupported` run it is still the configured scope and nothing was measured,
-as `status` and `reason` say. A marker named in an expression changes which
-geometry is selected, never this value. Additive; `schema_version` stays `1`.
-The text form states the same policy on the `max_distance_um:` line:
+`max_distance_scope` is always `"all_subject_geometry"`. One `max_distance_um`
+covers the result of `--subject` after clipping to `region_um` (if supplied)
+and intersecting with each island from `island` (if supplied). A pass covers
+only those subject points. A marker named in an expression can change the
+geometry. No marker changes the distance limit automatically. On an
+`unsupported` run the field still describes the configured scope, and
+`reason` explains why no measurement was possible.
+
+The text report shows the active subject filters before the limit. For
+example, a run with `--island 81/14` includes the following lines.
 
 ```
-max_distance_um: 6.0 (one limit for the selected subject geometry; no marker layer overrides it automatically)
+island: 81/14
+max_distance_um: 6.0 (one limit for the subject remaining after any region and island filters, with no automatic marker override)
 ```
 
 ## One bound, whatever the stream marks
@@ -117,11 +121,11 @@ max_distance_um: 6.0 (one limit for the selected subject geometry; no marker lay
 A PDK may select a tap-distance limit with a marker layer. sky130's published
 layer table documents a 6 um tap-to-diffusion rule that "will not be checked"
 inside `areaid.ld` (81/14); the PDK's Magic tech file checks 15 um instead.
-This verb knows no PDK and never switches the limit on a marker. With a
-`--subject` that does not name it, the same `--max-distance-um` applies inside
-and outside `areaid.ld`: a diffusion 8 to 9 um from the supplied tap fails at
-`--max-distance-um 6` and passes at `15`, and drawing 81/14 over it changes
-neither result nor any measured distance.
+This verb uses the caller's limit for every point in scope, including points
+inside `areaid.ld`. For example, with no region or island filter and no
+expression naming the marker, a diffusion 8 to 9 um from the supplied tap
+fails at `--max-distance-um 6` and passes at `15`. Drawing 81/14 over it
+changes neither result nor any measured distance.
 
 To apply a different bound inside and outside a marker, say so in `--subject`
 and run once per bound:

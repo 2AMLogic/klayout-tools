@@ -53,13 +53,14 @@ def run(args: argparse.Namespace) -> int:
 def _print_text(report: dict) -> None:
     print(f"file: {report['file']}")
     print(f"subject: {report['subject']}  taps: {report['taps']}")
-    # Issue #10385: the configured policy, not a claim that anything was
-    # measured (an `unsupported` run prints it too). A marker such as sky130
-    # areaid.ld (81/14) has an effect only where an expression names it.
+    if report["region_um"] is not None:
+        print(f"region_um: {report['region_um']}")
+    if report["island"] is not None:
+        print(f"island: {report['island']}")
     print(
         f"max_distance_um: {report['max_distance_um']} "
-        "(one limit for the selected subject geometry; "
-        "no marker layer overrides it automatically)"
+        "(one limit for the subject remaining after any region and island filters, "
+        "with no automatic marker override)"
     )
     print(f"status: {report['status']}")
     if report["status"] == "unsupported":
