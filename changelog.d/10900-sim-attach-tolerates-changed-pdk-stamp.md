@@ -22,7 +22,11 @@
   per-shard `--attach <job id>`, and names the PDK requirement as the cause
   when the request shows it changed (as a possible cause when the map does
   not record it); it never says `--resume` or asks for the map to be deleted.
-  A pinned request behaves as before, the gate still fails a run whose worker
-  stamp does not match, and the `--resume` and `--submit-only` refusals are
-  unchanged. See `docs/cli/sim.md`, "Requiring a PDK revision match" and the
-  shard-map notes under `--submit-only`.
+  A pinned request behaves as before and the gate still fails a run whose
+  worker stamp does not match. A retry never records a requirement for jobs
+  that were submitted with a pin. A repeated sharded `--submit-only` into an
+  occupied directory is now also refused when the request differs outside its
+  `batch` fields, also where the fingerprint does not show it (a dropped pin,
+  for one), rather than recording the new request over the old jobs. The
+  `--resume` refusals are unchanged. See `docs/cli/sim.md`, "Requiring a PDK
+  revision match" and the shard-map notes under `--submit-only`.

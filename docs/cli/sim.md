@@ -2132,7 +2132,10 @@ or `--resume` bounds its no-`status.json` wait to 600 s,
 `batch-shards.json`, so each sharded request needs its own `-o` directory. A
 second, different `--submit-only` request into an occupied directory is
 refused (`resume_fingerprint_mismatch`, the first map is left untouched);
-give it a distinct `-o`, or finish or attach the first request first.
+give it a distinct `-o`, or finish or attach the first request first. A repeat
+that differs only in `batch` fields, which say how the client submits and
+waits, is the same request and records its own digest
+([#10900](https://github.com/2AMLogic/klayout-tools/issues/10900)).
 
 *Attaching one shard.* `--attach <shard job_id>` with the same request and
 `-o` dir collects only that shard (found via the `batch-shards.json` there)
@@ -12083,6 +12086,12 @@ variant and `options.stage_model_inputs` must still match. A sharded
 pin changes its identity. A blocking run's map checks only the fingerprint.
 Dropping a pin whose requirement already equals the host's leaves that
 fingerprint valid.
+
+`pdk_requirement` describes how the map's jobs were submitted, so a retry that
+carries those jobs forward never adds or changes it. A repeated `--submit-only`
+or a `--resume` of jobs submitted with a pin records none, even with the pin
+dropped. A pinned `--resume` that submits a failed shard's job again removes
+it, since not every listed job was then submitted without a pin.
 
 If the fingerprint differs and the map lacks the original requirement (as on
 maps written before #10900), or another input such as the netlist or seeds

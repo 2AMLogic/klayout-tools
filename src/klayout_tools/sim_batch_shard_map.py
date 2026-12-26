@@ -130,12 +130,13 @@ def retained_identity(
     plus the request identity the map on disk (``stored``) recorded, so the
     rewrites of an ``--attach`` or ``--resume`` collect keep it (issue #9983:
     a rewrite that dropped ``request_sha256`` left a collected map no later
-    ``--attach`` could refuse). Each recorded field goes forward verbatim, a
-    legacy digest included. A map recording none stays without one -- its
-    identity is never inferred from the attaching request -- and a submit
-    that supplies its own keeps that."""
+    ``--attach`` could refuse). Recorded fields go forward verbatim. A map
+    recording none stays without one -- identity is never inferred from the
+    attaching request -- and a submit that supplies its own keeps that.
+    ``pdk_requirement`` says how the jobs were submitted: ``stored``'s only."""
     kept = {key: stored[key] for key in IDENTITY_FIELDS if key in stored}
-    return {**kept, **(location or {})}
+    new = {k: v for k, v in (location or {}).items() if k != "pdk_requirement"}
+    return {**kept, **new}
 
 
 def recorded_units(entry: dict[str, Any]) -> list[str] | None:

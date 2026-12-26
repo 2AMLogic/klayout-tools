@@ -40,12 +40,13 @@ def open_manifest(
     attach: bool = False,
 ) -> sim_batch._ShardManifest | None:
     """Open the run's shard map, recording where the jobs live (issue #3896)
-    and -- given the ``request`` of a gated, unpinned run -- the PDK
-    requirement its fingerprint was keyed with (issue #10900); ``None`` when
-    the run has no fingerprint to key it by. ``request_identity`` is recorded
-    by a sharded ``--submit-only`` only (issue #4620). ``attach`` words a
-    refusal for ``--attach <shard map>``."""
-    from .sim_batch_shards import resolve_fingerprint
+    and -- given the ``request`` of a gated, unpinned run that submits them --
+    the PDK requirement its fingerprint was keyed with (issue #10900);
+    ``None`` when the run has no fingerprint to key it by. ``request_identity``
+    is recorded by a sharded ``--submit-only`` only (issue #4620), which is
+    refused a map another request's identity is recorded on. ``attach`` words
+    a refusal for ``--attach <shard map>``."""
+    from .sim_batch_shards import refuse_resubmitted_request, resolve_fingerprint
 
     fingerprint = resolve_fingerprint(shard_fingerprint)
     if fingerprint is None:
@@ -56,11 +57,10 @@ def open_manifest(
         "profile": getattr(config, "profile", None),
         **(request_identity or {}),
     }
-    if isinstance(
-        shard_fingerprint, RunFingerprint
-    ) and sim_batch_pdk.requirement_read_from_host(request):
+    from_host = sim_batch_pdk.requirement_read_from_host(request)
+    if from_host and isinstance(shard_fingerprint, RunFingerprint):
         location["pdk_requirement"] = shard_fingerprint.requirement
-    return sim_batch._ShardManifest.open(
+    manifest = sim_batch._ShardManifest.open(
         artifacts_dir,
         fingerprint,
         hosts,
@@ -69,6 +69,10 @@ def open_manifest(
         attach=attach,
         location=location,
     )
+    if submit_only and request is not None:
+        refuse_resubmitted_request(manifest.path, request)
+    manifest.pinned_launches = request is not None and not from_host
+    return manifest
 
 
 def _requirement_key(value: Any) -> str | None:

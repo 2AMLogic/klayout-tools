@@ -2274,6 +2274,9 @@ class _ShardManifest:
         self._retained: list[dict[str, Any]] = []
         #: What ``--resume``'s harvest read of each job (#10613), else empty.
         self.probed = dict(probed) if isinstance(probed, dict) else {}
+        #: This run's PDK requirement is not the host's own stamp, so a job it
+        #: mints drops the map's ``pdk_requirement`` (issue #10900).
+        self.pinned_launches = False
 
     @classmethod
     def open(
@@ -2340,6 +2343,7 @@ class _ShardManifest:
         from . import sim_batch_shard_map
 
         with self._lock:
+            self._note_new_job()
             self._entries[str(index)] = sim_batch_shard_map.pending_entry(
                 index, job_id, units_sha256, **extra
             )
@@ -2423,7 +2427,13 @@ class _ShardManifest:
                 self.prior, shards, self.probed
             )
             self._retained = kept
+            if self._entries:  # newly minted jobs
+                self._note_new_job()
             self._flush_locked()
+
+    def _note_new_job(self) -> None:
+        if self.pinned_launches:
+            self._location.pop("pdk_requirement", None)
 
     def _merged_entries(self) -> list[dict[str, Any]]:
         from . import sim_batch_shard_map
