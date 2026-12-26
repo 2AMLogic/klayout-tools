@@ -90,6 +90,7 @@ from .drc_check_kinds import (
     _COMP_COVERAGE_CHECKS,
     _DENSITY_CHECKS,
     _GRID_CHECKS,
+    _MASK_CHECKS,
     _MAX_BOUND_CHECKS,
     _SINGLE_LAYER_CHECKS,
     _TAP_DISTANCE_CHECKS,
@@ -110,6 +111,7 @@ from .drc_report_check import report_checks, resolve_report_deck
 from .drc_rule_progress import run_rules as _run_rules
 from .drc_sg13g2_implant import implant_coverage
 from .drc_text_exempt import text_exempt
+from .drc_two_mask import run_mask_rule
 from .drc_unmodeled_families import _marker_interacts_in_cell, unmodeled_family_skips
 from .drc_variant_rules import bind_deck_variant, variant_rule_coverage
 from .drc_via_side_overlap import (
@@ -1755,17 +1757,7 @@ def _evaluate_rule(rule: DrcRule, setup: _DrcSetup, state: _DrcState) -> None:
     # `rule.layer`'s own raw shapes -- see `DerivedLayer`'s docstring. `rule.layer`
     # itself is resolved only for `coverage`/`layer_label` reporting below, never used
     # to build the checked region in this branch.
-    if _dispatch_region_rule(
-        rule,
-        layout,
-        setup.top_cells,
-        setup.layer_names,
-        state.violations,
-        state.rule_counts,
-        state.rules_checked,
-        state.rules_skipped,
-        state.empty_checked_region_ids,
-    ):
+    if _dispatch_region_rule(rule, setup, state):
         return
 
     base_index: int | None = None
@@ -3275,19 +3267,9 @@ def _run_density_check(region: Any, rule: DrcRule, dbu: float) -> list[Any]:
     return violations
 
 
-def _dispatch_region_rule(
-    rule: DrcRule,
-    layout: Any,
-    top_cells: list[Any],
-    layer_names: dict[tuple[int, int], str],
-    violations: list[dict[str, Any]],
-    rule_counts: dict[str, int],
-    rules_checked: list[str],
-    rules_skipped: list[str],
-    empty_checked_region_ids: set[str],
-) -> bool:
-    """Run a :data:`_REGION_CHECKS` rule (issues #3587, #3607), recording its
-    outcome in the caller's accumulators; ``False`` when ``rule`` is not one.
+def _dispatch_region_rule(rule: DrcRule, setup: _DrcSetup, state: _DrcState) -> bool:
+    """Run a :data:`_REGION_CHECKS` rule (issues #3587, #3607) or a two-mask
+    rule (#10984), recording its outcome in ``state``; ``False`` otherwise.
 
     A region rule resolves its own layers (named layers other than the
     checked one may be absent) and decides checked-vs-inapplicable itself --
@@ -3295,25 +3277,28 @@ def _dispatch_region_rule(
     an empty checked region lands the rule in ``rules_skipped`` (the latter
     also in ``empty_checked_region_ids``).
     """
+    if rule.check in _MASK_CHECKS:
+        run_mask_rule(rule, setup, state, _record_violation)
+        return True
     if rule.check not in _REGION_CHECKS:
         return False
-    if layout.find_layer(*rule.layer) is None:
-        rules_skipped.append(rule.id)  # absent checked layer
+    if setup.layout.find_layer(*rule.layer) is None:
+        state.rules_skipped.append(rule.id)  # absent checked layer
         return True
     runner = (
         _run_tap_distance_check
         if rule.check in _TAP_DISTANCE_CHECKS
         else _run_comp_coverage_check
     )
-    found = runner(rule, layout, top_cells, layer_names)
+    found = runner(rule, setup.layout, setup.top_cells, setup.layer_names)
     if found is None:
-        rules_skipped.append(rule.id)
-        empty_checked_region_ids.add(rule.id)
+        state.rules_skipped.append(rule.id)
+        state.empty_checked_region_ids.add(rule.id)
         return True
-    rules_checked.append(rule.id)
-    violations.extend(found)
+    state.rules_checked.append(rule.id)
+    state.violations.extend(found)
     if found:
-        rule_counts[rule.id] = rule_counts.get(rule.id, 0) + len(found)
+        state.rule_counts[rule.id] = state.rule_counts.get(rule.id, 0) + len(found)
     return True
 
 
