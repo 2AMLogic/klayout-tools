@@ -58,6 +58,7 @@ from .place_and_route import (
 )
 from .place_and_route_base import PlaceAndRouteError
 from .place_and_route_gds_merge import _merge_def_to_gds
+from .place_and_route_macro_views import validate_macro_views
 from .place_and_route_portable import portable_response
 from .place_and_route_request import (
     _resolve_gds_view,
@@ -147,6 +148,11 @@ def _merge_request_fields(
             "--from-def runs only the DEF->GDS merge; request.post_route_spef "
             "needs the route stage's OpenSTA checkpoint a placement run "
             "produces"
+        )
+    if validate_macro_views(request.get("macro_views")):
+        raise PlaceAndRouteError(
+            "--from-def runs only the DEF->GDS merge; request.macro_views "
+            "needs the routed OpenROAD database a placement run produces"
         )
     return {
         "hdl_toplevel": hdl_toplevel,

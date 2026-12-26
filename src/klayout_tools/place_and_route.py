@@ -39,7 +39,9 @@ import subprocess  # noqa: F401 -- tests patch place_and_route.subprocess.run
 from typing import Any
 
 from . import env_provenance_repo, output_lock
+from . import place_and_route_check as _place_and_route_check
 from . import place_and_route_library_limits as _library_limits
+from . import place_and_route_macro_views as _macro_views
 from . import place_and_route_multicycle as _multicycle
 from . import place_and_route_rerun as _place_and_route_rerun
 from . import place_and_route_resume as _resume
@@ -52,12 +54,6 @@ from ._openroad_io import read_metrics, write_script
 from ._paths import load_request_json, reject_unknown_keys, validate_request_shape
 from ._power_activity import power_basis_block
 from ._provenance import INPUT_ROLE_NETLIST, build_provenance, content_hash
-from ._report_verify import (
-    build_check_result,
-    get_path,
-    hash_check,
-    load_committed_report,
-)
 from .env_provenance import repo_relative_path
 from .lef_header import read_lef_header as read_lef_header
 from .macro_lef_binding import bind_macro_lefs
@@ -943,6 +939,7 @@ def _run_single_corner(
         post_route_sdf_time_unit,
         timing_margins,
         route_pin_access,
+        macro_views,
     ) = _validate_request_level(
         request,
         request_dir,
@@ -970,6 +967,9 @@ def _run_single_corner(
     output_dir = _stage_root(request_dir, request)
     if output_subdir is not None:
         output_dir = os.path.join(output_dir, output_subdir)
+    views = _macro_views.MacroViews(
+        macro_views, output_dir, hdl_toplevel, post_route_spef
+    )
     with preflight_output_dir(output_dir):
         bindings = bind_macro_lefs(
             macros,
@@ -1065,6 +1065,7 @@ def _run_single_corner(
             macro_liberty_paths=macro_liberty_paths,
             library=library,
         )
+        lines += views.stage_lines(stage)  # issue #11141
         write_script(
             script_path, lines, label="place-and-route", error_cls=PlaceAndRouteError
         )
@@ -1083,7 +1084,7 @@ def _run_single_corner(
         )
         stage_artifacts = _resume.stage_artifacts(
             hdl_toplevel, stage, next_checkpoint, metrics_path
-        )
+        ) + views.stage_artifacts(stage)
         record = _resume.reuse_or_invalidate(
             output_dir,
             hdl_toplevel,
@@ -1106,6 +1107,7 @@ def _run_single_corner(
             previous_hash = stage_hash
             continue
         logs_before = len(engine_logs)
+        views.discard_stale(stage)
         report_path = _route_overflow.clear_congestion_report(
             stage, output_dir, hdl_toplevel
         )
@@ -1350,6 +1352,7 @@ def _run_single_corner(
                     # Issues #1002/#8332: `write_sdf` after that session's `read_spef`.
                     write_sdf=post_route_sdf,
                     sdf_time_unit=post_route_sdf_time_unit,
+                    trailing_lines=views.spef_lines(),
                     repo_root=out_root,
                 )
     else:
@@ -1443,6 +1446,7 @@ def _run_single_corner(
     warnings.extend(split_cuts_warnings)
     warnings.extend(deck_warnings(cell_library, power, power_info))
     warnings.extend(well_overlap_warnings(well_overlap_info))  # issue #10203
+    warnings.extend(views.warnings(spef_sta))
     warnings.extend([*pin_access, *tap_gap, *_route_overflow.gap_warnings(stages)])
     # Additive producer (issue #7411): one entry when any stage's Liberty read
     # discarded a timing model (STA-1253/STA-1311); a clean deck adds nothing.
@@ -1600,6 +1604,8 @@ def _run_single_corner(
         "gds_dbu_um": gds_dbu_um,
         # The as-built LVS reference includes CTS and route-stage repairs (#996).
         "verilog_path": verilog_path,
+        # Additive key (issue #11141), present only with `request.macro_views`.
+        **views.response_fields(target_stage, corner),
         # Additive field (issue #948): `null` unless `post_route_spef` was `true` *and*
         # `stage_reached` is `"route"` -- the real-parasitics A/B counterpart to the
         # top-level timing fields; opt-in: `sdf_path` (#1002), `sdf_time_unit` (#8332).
@@ -1795,105 +1801,6 @@ _canonicalize_place_and_route_report_for_rerun_diff = (
 rerun_place_and_route_report = _place_and_route_rerun.rerun_place_and_route_report
 
 
-def _place_and_route_provenance_hashes(
-    request_path: str,
-    request: dict[str, Any],
-    *,
-    pdk_variant: str | None = None,
-    pdk_root: str | None = None,
-    corner: str | None = None,
-) -> tuple[str | None, str | None]:
-    """Re-derive ``(input_content_hash, deck_content_hash)`` for the request
-    at ``request_path`` **without invoking OpenROAD** -- the cheap half of
-    :func:`check_place_and_route_report`.
-
-    Mirrors :func:`run_place_and_route`'s own hashing step for step: the
-    gate-level netlist resolves through the same :func:`_resolve_netlist` and
-    is hashed as ``provenance.input`` (role ``netlist``), and the liberty
-    resolves through the same :func:`_resolve_liberty` and is hashed as
-    ``provenance.deck``. Raises :class:`PlaceAndRouteError` for a request
-    that cannot be read, validated, or resolved -- never a traceback.
-    """
-    request_dir = os.path.dirname(os.path.abspath(request_path))
-    netlist_path = _resolve_netlist(request["netlist"], request_dir)
-
-    pdk_spec = request["pdk"]
-    if not isinstance(pdk_spec, dict):
-        raise PlaceAndRouteError("request.pdk must be a JSON object")
-    cell_library = pdk_spec.get("cell_library")
-    if not isinstance(cell_library, str) or not cell_library:
-        raise PlaceAndRouteError("request.pdk.cell_library is required")
-    liberty_path, _corner, _pdk_info = _resolve_liberty(
-        cell_library,
-        corner if corner is not None else pdk_spec.get("corner"),
-        variant=pdk_variant,
-        root=pdk_root,
-    )
-    return content_hash(netlist_path), content_hash(liberty_path)
-
-
-def check_place_and_route_report(
-    report_path: str,
-    request_path: str,
-    *,
-    threads: int | str | None = None,
-    pdk_variant: str | None = None,
-    pdk_root: str | None = None,
-) -> dict[str, Any]:
-    """Compare committed netlist and Liberty digests to the current inputs.
-
-    Each rebuilt corner has its own pair. This engine-free check excludes thread count.
-    See the ``--check`` / ``--rerun`` contract in ``docs/cli/place-and-route.md``.
-    """
-    committed = load_committed_report(report_path, PlaceAndRouteError)
-    request = load_request(request_path, threads=threads)
-    rebuild_corners = _validate_rebuild_corners(request)
-    if rebuild_corners is not None:
-        # Issue #3507: a multi-corner request is verified per unit -- each
-        # corner's recorded input/deck digests against a fresh re-hash.
-        by_corner = {
-            run.get("corner"): run
-            for run in committed.get("corner_runs") or []
-            if isinstance(run, dict)
-        }
-        unit_checks = []
-        for name in rebuild_corners:
-            input_hash, deck_hash = _place_and_route_provenance_hashes(
-                request_path,
-                request,
-                pdk_variant=pdk_variant,
-                pdk_root=pdk_root,
-                corner=name,
-            )
-            recorded = by_corner.get(name, {})
-            unit_checks.append(
-                hash_check(
-                    f"corner_runs[{name}].input_content_hash",
-                    recorded.get("input_content_hash"),
-                    input_hash,
-                )
-            )
-            unit_checks.append(
-                hash_check(
-                    f"corner_runs[{name}].deck_content_hash",
-                    recorded.get("deck_content_hash"),
-                    deck_hash,
-                )
-            )
-        return build_check_result(report_path=report_path, checks=unit_checks)
-    input_hash, deck_hash = _place_and_route_provenance_hashes(
-        request_path, request, pdk_variant=pdk_variant, pdk_root=pdk_root
-    )
-    checks = [
-        hash_check(
-            "provenance.input.content_hash",
-            get_path(committed, ("provenance", "input", "content_hash")),
-            input_hash,
-        ),
-        hash_check(
-            "provenance.deck.content_hash",
-            get_path(committed, ("provenance", "deck", "content_hash")),
-            deck_hash,
-        ),
-    ]
-    return build_check_result(report_path=report_path, checks=checks)
+#: Cheap mode lives in :mod:`place_and_route_check`, out of this module's
+#: size ratchet; re-exported under the same name.
+check_place_and_route_report = _place_and_route_check.check_place_and_route_report
