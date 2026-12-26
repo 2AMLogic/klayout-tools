@@ -22,6 +22,12 @@ RUNNER_CLOSURE = "runner_netlist_closure"
 #: matched the staged inputs, ``"receipt"`` when the submit receipt recorded
 #: the same closure key. Absent when neither did (issue #8400).
 CLOSURE_VERIFIED_BY = "netlist_closure_verified_by"
+#: ``environment.remote``: one ``{target, unhashed_reason}`` per include the
+#: executing host reads for itself, which the submit receipt recorded under a
+#: nonce no later run re-matches. Present only when ``--attach`` collected the
+#: job on such a receipt: everything else matched, these stay unverified
+#: (issue #11346).
+UNVERIFIED_CLOSURE = "netlist_closure_unverified"
 
 _STAGED = "staged"
 _AT_COLLECTION = "client-at-collection"
@@ -82,6 +88,7 @@ def netlist_environment(
 __all__ = [
     "CLOSURE_VERIFIED_BY",
     "RUNNER_CLOSURE",
+    "UNVERIFIED_CLOSURE",
     "collection_only",
     "netlist_environment",
 ]

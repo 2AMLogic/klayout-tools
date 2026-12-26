@@ -2477,7 +2477,10 @@ Unsharded `--attach <job_id>` checks the supplied request against the
 for the same job id. New corner receipts also record `netlist_sha256`, the
 SHA-256 of the top-level input deck before dispatch. Changing the request or
 the deck at the same path raises `resume_fingerprint_mismatch` before
-collection. Older receipts verify the request JSON only. No receipt, or a receipt for another job id, proceeds unchanged
+collection. The receipt's include closure is checked the same way, and a deck
+with an include the worker reads from its own PDK collects with those entries
+reported as unverified (see [Netlist digest
+scope](#environmentnetlist_closure_scope-issue-8400)). Older receipts verify the request JSON only. No receipt, or a receipt for another job id, proceeds unchanged
 ([#4971](https://github.com/2AMLogic/klayout-tools/issues/4971)).
 
 The wait for a batch job is bounded by **`batch.poll_timeout_s`** (table
@@ -2898,8 +2901,9 @@ says so on stderr and checks again every 30 s; this wait is not charged to
 the launch or the job itself fails, the run reports that instead of submitting a
 second job.
 `--attach <job_id>` never launches the job, whatever its receipt says.
-A deck with a worker-read `.include` is not launched or re-attached from any
-receipt; [its own rule](#resume-worker-read-include) applies instead.
+`--resume` neither launches nor re-attaches a deck with a worker-read
+`.include` from a receipt; [its own rule](#resume-worker-read-include)
+applies instead.
 
 A `status.json` that cannot be read (throttling, a network failure, expired
 credentials) is not a missing one: the job may be running or finished, so its
@@ -2928,12 +2932,16 @@ the recorded job's `status.json` once:
   gives the same answer while the job is unfinished.
 
 The message names the job. `klt sim <request> --job-status <job_id> --format
-json` shows when it finishes and gives its `job_uri`; then `aws s3 cp --recursive
-<job_uri>/outputs/ <dir>` copies its report and logs. `--attach` with the same
-`-o` is refused for such a deck
-([why](#environmentnetlist_closure_scope-issue-8400)). To submit a new job
-without waiting, drop `--resume`. The passes of `--retry-interrupted` continue
-the job their own command submitted, so they still collect or replace it.
+json` shows when it finishes and gives its `job_uri`. To collect it, run
+`klt sim <request> --attach <job_id>` with the same `-o`: it waits for the
+job, then collects and grades it with no new launch. The report lists the
+worker-read entries under `environment.remote.netlist_closure_unverified`,
+since this host cannot verify them
+([how](#environmentnetlist_closure_scope-issue-8400)). `aws s3 cp --recursive
+<job_uri>/outputs/ <dir>` copies its raw report and logs instead. To submit a
+new job without waiting, drop `--resume`. The passes of `--retry-interrupted`
+continue the job their own command submitted, so they still collect or
+replace it.
 
 **Terminating the client does not cancel the job.** The fleet has no cancel
 primitive, so a SIGINT/SIGTERM during the wait prints one stderr line naming
@@ -16278,19 +16286,25 @@ pin the closure:
   with `error.code: "resume_fingerprint_mismatch"` (exit `1`) before any
   poll, collection or launch -- the same refusal, and the same remedy
   (restore the original files), as an edited top deck. An unchanged closure
-  collects with zero launches. A receipt whose closure holds unverifiable
-  entries refuses with the same `error.code` but a different diagnostic,
-  whether or not verified digests sit beside them (issue
+  collects with zero launches. So does one that differs only in the nonces of
+  the includes the worker reads for itself (issue
+  [#11346](https://github.com/2AMLogic/klayout-tools/issues/11346)): the
+  request, the top deck, the staged includes and the worker-read targets are
+  compared as for any other deck, and only the nonce, which says nothing
+  about the file, is let through. Such a collection reports those entries as
+  unverified (`netlist_closure_unverified`, below) and never cites the
+  receipt as having verified them. Anything else that differs refuses as an
+  edit: an include changed beside a worker-read one, or another number or set
+  of worker-read targets. A receipt that recorded an `unresolved` closure
+  refuses with the same `error.code` but a different diagnostic (issue
   [#8697](https://github.com/2AMLogic/klayout-tools/issues/8697)): it states
-  that `--attach` cannot verify the closure on this host and names each
-  `host_resolved` / `unresolved` entry, since those are keyed to never match
-  a later run -- restoring files cannot change that. `--resume` applies the
-  same rule to implicit reuse: a changed closure submits afresh and grades the
-  edited deck instead of re-attaching. A closure that differs only in its
-  unverifiable entries is [refused while the recorded job is
-  unfinished](#resume-worker-read-include). Attach captures the source and staged
-  inputs before polling. Resume takes receipt evidence from the receipt that
-  selected the job.
+  that `--attach` cannot verify the closure on this host and names the entry.
+  `--resume` applies the same rule to implicit reuse: a changed closure
+  submits afresh and grades the edited deck instead of re-attaching. A
+  closure that differs only in its unverifiable entries is
+  [refused while the recorded job is unfinished](#resume-worker-read-include).
+  Attach captures the source and staged inputs before polling. Resume takes
+  receipt evidence from the receipt that selected the job.
 - **The runner's report decides when the receipt cannot.** No receipt (an
   empty artifacts dir, one for another job), an unreadable one, or one
   predating the field lets collection proceed under the existing rules. If
@@ -16319,8 +16333,8 @@ initial scan. Their reports retain the scanned digests and omit the scope.
 still `client-at-collection` for the top deck even when the closure is
 corroborated, since the digest names the *source* deck, not the staged one).
 
-Two additive keys on `environment.remote` (and each `fleet[]` member) carry
-the evidence, so a later client scan cannot overwrite it:
+Additive keys on `environment.remote` carry the evidence, so a later client
+scan cannot overwrite it. The first two repeat on each `fleet[]` member:
 
 - `runner_netlist_closure`: the `environment.netlist_closure` the runner's
   own `klt sim` reported, in its resolution order -- `{"sha256"}` per staged
@@ -16338,6 +16352,15 @@ the evidence, so a later client scan cannot overwrite it:
   matched the staged inputs, `"receipt"` when the submit receipt recorded the
   same closure key and the runner reported none. Absent when neither -- the
   `client-at-collection` case above.
+- `netlist_closure_unverified`: one `{target, unhashed_reason}` per include
+  the worker reads for itself, which the submit receipt recorded under a
+  nonce no later run re-matches (issue
+  [#11346](https://github.com/2AMLogic/klayout-tools/issues/11346)). Present
+  only when `--attach <job_id>` collected the job on such a receipt: the
+  receipt vouched for the request, the top deck and the staged includes,
+  never for these. `netlist_closure_verified_by` is then `"worker"` or
+  absent, never `"receipt"`. The field discloses; it never changes a run's
+  status or exit code.
 
 ### `environment.corner_coverage` (issue #3794; `unknown_devices` issue #5663)
 
