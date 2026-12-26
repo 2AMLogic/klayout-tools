@@ -20,6 +20,12 @@ from .sim_errors import SimError
 #: ``--attach <map>`` that (by design) cannot repeat that flag (issue #4878).
 _SUBMISSION_ONLY_BATCH_FIELDS = ("capacity_wait_s", "max_concurrent_jobs")
 
+#: ``error.code`` of a ``--submit-only`` whose effective concurrency cap is
+#: below its shard count: a split deck list (#9978) and a split corner
+#: request (#11253) alike.
+SUBMIT_ONLY_CONCURRENCY_CAP_CODE = "submit_only_concurrency_cap"
+SUBMIT_ONLY_UNSUPPORTED_CODE = "submit_only_unsupported"
+
 
 ShardFingerprint = str | Callable[[], str]
 
@@ -47,12 +53,15 @@ def request_sha256(request: dict[str, Any]) -> str:
     return _canonical_sha256(without_submission_only(request))
 
 
-def receipt_request_sha256(request: dict[str, Any]) -> str:
+def corner_request_sha256(request: dict[str, Any]) -> str:
     """:func:`request_sha256` that also drops a ``batch`` block the exclusion
     emptied, so a request that never had one (``--wait-for-capacity`` folds
     ``batch.capacity_wait_s`` in) hashes the same as the original file
-    (issue #5194). Used by single-job corner receipts."""
+    (issue #5194). Used by corner receipts and shard maps."""
     return _canonical_sha256(without_submission_only(request, drop_empty=True))
+
+
+receipt_request_sha256 = corner_request_sha256
 
 
 def without_submission_only(
@@ -114,18 +123,33 @@ def differing_request_fields(
 def shard_map_request_fields(request: dict[str, Any]) -> dict[str, Any]:
     """The request identity a shard map records (issue #4878)."""
     return {
-        "request_sha256": request_sha256(request),
+        "request_sha256": corner_request_sha256(request),
         "request_sections": request_section_digests(request),
     }
 
 
-def shard_map_mismatch(document: dict[str, Any], request: dict[str, Any]) -> str | None:
-    """Why ``request`` is not the one ``document`` (a shard map) was submitted
-    from: ``None`` when it is (or the map records no digest), else the text to
-    show the caller."""
+def shard_map_mismatch(
+    document: dict[str, Any], request: dict[str, Any], *, require_digest: bool = False
+) -> str | None:
+    """Compare the recorded request settings. Collection accepts legacy maps
+    without a digest. A submit-only retry needs a matching request or blocking
+    dispatch digest before it can return the jobs in a new receipt."""
     recorded = document.get("request_sha256")
-    current = request_sha256(request)
-    if recorded in (None, current, legacy_request_sha256(request)):
+    current = corner_request_sha256(request)
+    if recorded is None:
+        if (
+            require_digest
+            and document.get(sim_batch_shard_map.DISPATCH_DIGEST_FIELD) != current
+        ):
+            return "cannot verify that the jobs match (no matching request digest)"
+        return None
+    if recorded in (current, legacy_request_sha256(request)):
+        return None
+    previous = without_submission_only(request)
+    # Older maps kept "batch": {} when a submit-only flag created the block.
+    if "batch" not in previous:
+        previous = {**previous, "batch": {}}
+    if recorded == _canonical_sha256(previous):
         return None
     sections = document.get("request_sections")
     differing = (
@@ -200,6 +224,63 @@ def mismatch_error(
             f"({difference}); delete it or drop --resume"
         )
     return SimError(message, code=sim_batch.BATCH_SHARD_MANIFEST_CODE)
+
+
+def refuse_capped_submit(shard_count: int, cap: int | None, subject: str) -> None:
+    """Refuse a ``--submit-only`` whose effective ``batch.max_concurrent_jobs``
+    is below the ``shard_count`` jobs it would launch; ``subject`` names what
+    is split (``"a request"``, ``"a deck list"``).
+
+    A blocking run starts a queued shard as an earlier one is *collected*, and
+    a submit-only client collects nothing: it launches every eligible job
+    before it exits, so it could never start the queued ones. An unset cap
+    (``None``) never refuses. The cap is compared with the **full** shard
+    count, so the same check refuses a re-run over an existing shard map,
+    which it leaves untouched; the cap is a submission-only field
+    (:data:`_SUBMISSION_ONLY_BATCH_FIELDS`), so raising it resumes that map.
+    """
+    if cap is None or cap >= shard_count:
+        return
+    raise SimError(
+        f"--submit-only cannot submit {subject} split into {shard_count} "
+        f"batch jobs under batch.max_concurrent_jobs = {cap}: a submit-only "
+        "client launches every job before it exits, so it cannot start the "
+        f"other {shard_count - cap} later. Raise the cap to at least "
+        f"{shard_count}, unset it, or run without --submit-only",
+        code=SUBMIT_ONLY_CONCURRENCY_CAP_CODE,
+    )
+
+
+def read_shard_manifest(
+    path: str, fingerprint: str, submit_only: bool
+) -> tuple[dict[str, Any], int, dict[str, dict[str, Any]]]:
+    """Read active dispatch slots and validate identity before reusing any job."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+        stored_hosts = int(data["hosts"])
+        entries = sim_batch_shard_map.active_entries(data, stored_hosts)
+        shards = {str(int(entry["index"])): entry for entry in entries}
+        if len(shards) != len(entries):
+            raise ValueError("duplicate shard index")
+        if len({entry["job_id"] for entry in entries}) != len(entries):
+            raise ValueError("duplicate shard job id")
+        stored_fingerprint = data["fingerprint"]
+        if data.get("schema_version") != 1:
+            raise ValueError("unsupported schema_version")
+        for entry in shards.values():
+            str(entry["units_sha256"])
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise SimError(
+            f"--resume: shard map {path} is unreadable ({exc}); delete it "
+            "or drop --resume (resuming would otherwise re-submit shards "
+            "that may already have finished)",
+            code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
+        ) from exc
+    # Issue #4821: ``hosts`` is not identity; resume re-splits remaining units.
+    if stored_fingerprint != fingerprint:
+        raise mismatch_error(path, data, fingerprint, submit_only)
+    return data, stored_hosts, shards
 
 
 def check_shard_map_filename(manifest_path: str) -> None:

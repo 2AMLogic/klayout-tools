@@ -219,7 +219,7 @@ def test_legacy_map_can_launch_uploaded_jobs(tmp_path, monkeypatch, pinned_bucke
     for entry in doc["shards"]:
         del entry["inputs_sha256"]
     path.write_text(json.dumps(doc))
-    exists = Mock(side_effect=lambda config, job: job in fleet.specs)
+    exists = Mock(side_effect=lambda config, job, *, runner=None: job in fleet.specs)
     monkeypatch.setattr(sb, "job_exists", exists)
     receipt = _submit(tmp_path, request)
     assert [s["job_id"] for s in receipt["shards"]] == [
@@ -240,7 +240,7 @@ def test_legacy_missing_evidence_stops_all_launches(tmp_path, monkeypatch, missi
     for entry in doc["shards"]:
         del entry["inputs_sha256"]
     path.write_text(json.dumps(doc))
-    monkeypatch.setattr(sb, "job_exists", lambda config, job: False)
+    monkeypatch.setattr(sb, "job_exists", lambda config, job, *, runner=None: False)
     if missing == "original bucket":
         monkeypatch.setenv(sb.BUCKET_ENV, "new-bucket")
     with pytest.raises(sim.SimError) as err:

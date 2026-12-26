@@ -320,9 +320,12 @@ def finish(
     sim_batch._remove_shard_manifest(artifacts_dir)
 
 
-def _discard(path: str) -> None:
+def discard_record(artifacts_dir: str | None) -> None:
+    """Drop the record a dispatch is about to supersede, if there is one."""
+    if artifacts_dir is None:
+        return
     try:
-        os.remove(path)
+        os.remove(record_path(artifacts_dir))
     except OSError:
         pass
 
@@ -349,8 +352,8 @@ def reuse_or_harvest(
     for :func:`sim_batch_history.begin` (issue #9356). Otherwise
     :func:`sim_batch_resume.maybe_harvest_resume_shards` runs as before and
     the history is ``None``. A batch run that is not resuming discards a
-    stale record before it dispatches. ``--attach`` and ``--dry-run`` leave
-    the record alone."""
+    stale record before it dispatches; ``--submit-only`` does so itself, once
+    admitted. ``--attach`` and ``--dry-run`` leave the record alone."""
     if resume and backend == "batch":
         # A fully cached resume launches nothing, so nothing later would
         # refuse a bad selection (issue #10198).
@@ -380,8 +383,8 @@ def reuse_or_harvest(
                 checkpoint, backend, units, version, harvested
             )
             return version, harvested, None
-        path = record_path(artifacts_dir)
         if resume and checkpoint is not None and not submit_only:
+            path = record_path(artifacts_dir)
             loaded = load(path, checkpoint.fingerprint, corner_points, netlist_sha)
             if loaded is not None:
                 corners, engine_version, remote, history, libraries = loaded
@@ -394,8 +397,8 @@ def reuse_or_harvest(
                     f"completed run from {path}; nothing submitted"
                 )
                 return engine_version, remote, history
-        elif not resume:
-            _discard(path)
+        elif not resume and not submit_only:
+            discard_record(artifacts_dir)
     version, environment = sim_batch_resume.maybe_harvest_resume_shards(
         resume=resume,
         backend=backend,

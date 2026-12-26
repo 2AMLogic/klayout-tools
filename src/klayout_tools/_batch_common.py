@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import tarfile
 import uuid
 from collections.abc import Sequence
@@ -28,6 +29,14 @@ BATCH_TREE_ROOT_FILENAME = "tree_root.txt"
 BATCH_JOB_FAILED_CODE = "batch_job_failed"
 BATCH_JOB_TIMEOUT_CODE = "batch_job_timeout"
 BATCH_POLL_TIMEOUT_CODE = "batch_poll_timeout"
+
+#: What ``batch-fleet-provision.sh launch`` accepts, so what can name a job.
+JOB_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
+def is_job_id(value: object) -> bool:
+    """Whether ``value`` is a string that can name a batch job."""
+    return isinstance(value, str) and JOB_ID_RE.fullmatch(value) is not None
 
 
 def _ctor(err_cls: type[_E]) -> Any:

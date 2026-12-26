@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from . import sim_batch
+from ._batch_common import is_job_id
 
 #: Top-level key the ``--resume`` harvest writes (issue #10613): what its
 #: probe read of each launched shard's ``status.json`` -- the state, or
@@ -108,34 +109,33 @@ def resumed_shards(
 
 
 def active_entries(document: dict[str, Any], hosts: int) -> list[dict[str, Any]]:
-    """Ignore the stale tail older clients left beyond the stored host count."""
+    """Ignore the stale tail older clients left beyond the stored host count,
+    and refuse a row within it whose job ID cannot name a job."""
     from .sim_batch_observer import is_retired_job
 
-    return [
-        entry
-        for entry in document["shards"]
-        if 0 <= int(entry["index"]) < hosts and not is_retired_job(entry["job_id"])
-    ]
+    entries = [e for e in document["shards"] if 0 <= int(e["index"]) < hosts]
+    if not all(is_job_id(e["job_id"]) for e in entries):
+        raise ValueError("invalid recorded job ID")
+    return [e for e in entries if not is_retired_job(e["job_id"])]
 
 
-#: The fields recording which request a shard map's shards were submitted
-#: from (issue #4878).
-IDENTITY_FIELDS = ("request_sha256", "request_sections")
+DISPATCH_DIGEST_FIELD = "dispatch_request_sha256"
 
 
-def retained_identity(
-    stored: dict[str, Any], location: dict[str, Any] | None
-) -> dict[str, Any]:
-    """The location fields a resumed manifest is opened with: ``location``
-    plus the request identity the map on disk (``stored``) recorded, so the
-    rewrites of an ``--attach`` or ``--resume`` collect keep it (issue #9983:
-    a rewrite that dropped ``request_sha256`` left a collected map no later
-    ``--attach`` could refuse). Each recorded field goes forward verbatim, a
-    legacy digest included. A map recording none stays without one -- its
-    identity is never inferred from the attaching request -- and a submit
-    that supplies its own keeps that."""
-    kept = {key: stored[key] for key in IDENTITY_FIELDS if key in stored}
-    return {**kept, **(location or {})}
+def retained_identity(stored: dict[str, Any]) -> dict[str, Any]:
+    """Read the job location and request identity from the same map as its rows.
+    Keep legacy digests verbatim. Missing fields must be verified before a
+    caller can add them to a rewritten map."""
+    fields = (
+        "jobs_prefix",
+        "region",
+        "profile",
+        "bucket_sha256",
+        "request_sha256",
+        "request_sections",
+        DISPATCH_DIGEST_FIELD,
+    )
+    return {key: stored[key] for key in fields if key in stored}
 
 
 def recorded_units(entry: dict[str, Any]) -> list[str] | None:

@@ -119,23 +119,29 @@ def _fleet(tmp_path, monkeypatch):
     )
     path = _write_request(tmp_path, request)
     artifacts = tmp_path / "artifacts"
+    world.request_path = path
     world.map_path = artifacts / sb.BATCH_SHARDS_FILENAME
     world.read_map = lambda: json.loads(world.map_path.read_text())
     world.run = lambda **kw: sim.run_sim(
-        str(path), artifacts_dir=str(artifacts), hosts=HOSTS, **kw
+        str(path), artifacts_dir=str(artifacts), **{"hosts": HOSTS, **kw}
     )
     world.holder_jobs = lambda ids: {world.holder[unit] for unit in ids}
     return world
 
 
-def _resumed_with_unfinished(tmp_path, monkeypatch, failing_shards):
+def _resumed_with_unfinished(
+    tmp_path, monkeypatch, failing_shards, *, submit_first=False
+):
     """A first run whose ``failing_shards`` jobs fail, then a ``--resume`` that
     completes every outstanding unit but the first and last: their
-    replacement jobs fail, so the run ends unfinished and keeps its map."""
+    replacement jobs fail, so the run ends unfinished and keeps its map.
+    ``submit_first`` makes the first run a ``--submit-only``, whose map records
+    the request identity."""
     world = _fleet(tmp_path, monkeypatch)
     world.failing = _shard_units(*failing_shards)
-    first = world.run()
-    assert _unfinished(first) == world.failing
+    first = world.run(submit_only=submit_first)
+    if not submit_first:
+        assert _unfinished(first) == world.failing
     outstanding = sorted(world.failing)
     world.unfinished = {outstanding[0], outstanding[-1]}
     world.failing = set(world.unfinished)
@@ -143,6 +149,70 @@ def _resumed_with_unfinished(tmp_path, monkeypatch, failing_shards):
     assert _unfinished(resumed) == world.unfinished
     world.failing = set()
     return world
+
+
+@PATTERNS
+@pytest.mark.parametrize("submit_first", [False, True], ids=["blocking", "submit-only"])
+def test_submit_receipt_identifies_the_original_units_of_each_resumed_job(
+    tmp_path, monkeypatch, failing_shards, submit_first
+):
+    world = _resumed_with_unfinished(
+        tmp_path, monkeypatch, failing_shards, submit_first=submit_first
+    )
+    before = {row["job_id"]: row["units"] for row in world.read_map()["shards"]}
+    launches = len(_launches(world.runner))
+    receipt = world.run(submit_only=True)
+    assert {row["job_id"] for row in receipt["shards"]} == set(before)
+    for row in receipt["shards"]:
+        start = row["unit_start"]
+        assert UNIT_IDS[start : start + row["unit_count"]] == before[row["job_id"]]
+    assert len(_launches(world.runner)) == launches
+
+
+def test_submit_refuses_a_resumed_job_that_spans_disjoint_ranges(tmp_path, monkeypatch):
+    world = _fleet(tmp_path, monkeypatch)
+    world.failing = _shard_units(1, 3, 5)
+    world.run(submit_only=True)
+    world.run(resume=True, hosts=2)
+    rows = world.read_map()["shards"]
+    assert rows[0]["units"] == [UNIT_IDS[i] for i in (2, 3, 6)]
+    before, calls = world.map_path.read_bytes(), len(world.runner.calls)
+
+    with pytest.raises(sim.SimError, match="not a contiguous slice") as err:
+        world.run(submit_only=True)
+    assert err.value.code == "submit_only_unsupported"
+    assert world.map_path.read_bytes() == before
+    assert all("get-object" in argv for argv in world.runner.calls[calls:])
+
+
+@pytest.mark.parametrize("case", ["changed-setting", "resumed", "older-client"])
+def test_submit_refuses_a_map_whose_job_settings_it_cannot_verify(
+    tmp_path, monkeypatch, case
+):
+    """Worker settings are outside the fingerprint, so a digest must match."""
+    world = _fleet(tmp_path, monkeypatch)
+    world.failing = _shard_units(1)
+    assert _unfinished(world.run()) == world.failing
+    assert "request_sha256" not in world.read_map()
+    if case in {"changed-setting", "resumed"}:
+        request = json.loads(world.request_path.read_text())
+        request.setdefault("options", {})["ngspice_init"] = ["set wnflag=1"]
+        world.request_path.write_text(json.dumps(request))
+    if case == "resumed":
+        world.run(resume=True)
+        assert "dispatch_request_sha256" not in world.read_map()
+    elif case == "older-client":
+        document = world.read_map()
+        del document["dispatch_request_sha256"]
+        world.map_path.write_text(json.dumps(document))
+    before, calls = world.map_path.read_bytes(), len(world.runner.calls)
+
+    with pytest.raises(sim.SimError, match="cannot verify that the jobs") as err:
+        world.run(submit_only=True)
+
+    assert err.value.code == sb.BATCH_SHARD_MANIFEST_CODE
+    assert world.map_path.read_bytes() == before
+    assert all("get-object" in argv for argv in world.runner.calls[calls:])
 
 
 @PATTERNS

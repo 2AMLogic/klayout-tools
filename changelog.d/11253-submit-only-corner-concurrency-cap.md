@@ -1,0 +1,33 @@
+- **`klt sim --submit-only` refuses a corner split whose shard count exceeds
+  the effective `batch.max_concurrent_jobs` / `--max-concurrent-jobs`**
+  (#11253; behavior change -- a submit that launched every shard and
+  silently ignored the cap now exits `1`). The deck-list split submit already
+  refused this combination with `submit_only_concurrency_cap`; the corner
+  path (`--hosts N`, `--max-units-per-job` / `batch.max_units_per_job`, or
+  `job_ceiling_check: "split"`) launched every shard back to back. A
+  submit-only client launches every eligible job before it exits and
+  collects nothing, so it could never start a queued shard later. The refusal
+  now runs before any S3 write, launch or shard-map creation and names the
+  shard count, the cap and the remedies (raise the cap to at least the shard
+  count, unset it, or run without `--submit-only`). The request field and the
+  flag are each the effective cap, and the flag wins. An unset cap, one at or
+  above the shard count, and a one-job request submit as before. A re-run over
+  an existing shard map is held to the same minimum on its full shard count
+  and leaves the map untouched; raising the cap then resumes it, the cap
+  being no part of the request fingerprint. A corner shard-map `--attach`
+  accepts a cap below the shard count and applies it to concurrent collection.
+  `klt pex --submit-only --max-concurrent-jobs N` passes the
+  cap to each leg, so a leg that splits into more than `N` shards now fails
+  that submit. A corner submit-only retry also requires a matching request
+  digest. A blocking run records `dispatch_request_sha256` so a retry can
+  recover its job IDs after an attach or a resume with the same settings.
+  When model staging is enabled, a retry also verifies the original staged
+  inputs for each recorded shard before submitting or launching any job.
+  Submit, attach and resume verify the jobs prefix, region, profile and
+  bucket before using recorded jobs. The map stores the bucket as
+  `bucket_sha256`.
+  A refused `--submit-only` leaves the finished run's `batch-complete.json` in
+  place, so the next `--resume` still submits nothing; the record is dropped
+  only once the new jobs are about to be uploaded. A shard map whose recorded
+  job ID is not a non-empty string of `[A-Za-z0-9._-]` is refused as
+  unreadable, before anything is launched or the map rewritten.

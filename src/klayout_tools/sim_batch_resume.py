@@ -22,6 +22,7 @@ from ._broken_pipe import print_diagnostic
 from .sim_batch_launch_fields import set_shared_selection
 from .sim_batch_resume_map import _entry_index, _mark_map_collected
 from .sim_batch_shards import load_resume_shard_map
+from .sim_batch_submit_plan import verify_corner_location
 
 #: Diagnostic codes of a ``batch`` corner that never ran: a lost Spot shard,
 #: a job that failed or was stopped by the harness, or a poll that gave up
@@ -269,6 +270,7 @@ def harvest_resume_shards(
     config = config or sim_batch.resolve_batch_config(
         request, corner_count=len(corner_points), timeout_s=timeout_s
     )
+    verify_corner_location(path, document, request, config, "--resume")
     by_id = {point.corner_id: point for point in corner_points}
     probed: dict[str, str | None] = {}
     recovered = sim_batch_shard_map.recover_legacy_units(entries, corner_points, hosts)

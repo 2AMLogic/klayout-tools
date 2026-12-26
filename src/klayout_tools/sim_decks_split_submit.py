@@ -21,6 +21,7 @@ from . import (
     sim_batch_plan,
     sim_batch_shard_map,
     sim_batch_shards,
+    sim_batch_submit_plan,
     sim_batch_transport,
     sim_decks,
     sim_decks_batch,
@@ -33,7 +34,7 @@ from .sim_errors import SimError
 
 #: ``error.code`` of a submit whose effective concurrency cap is below its
 #: shard count.
-CONCURRENCY_CAP_CODE = "submit_only_concurrency_cap"
+CONCURRENCY_CAP_CODE = sim_batch_shards.SUBMIT_ONLY_CONCURRENCY_CAP_CODE
 #: ``error.code`` when the receipt or implicit attach report would replace the map.
 REPORT_OUT_COLLISION_CODE = "batch_shard_manifest_report_out"
 #: A submit output would occupy a directory needed to collect a deck.
@@ -224,19 +225,10 @@ def _prepare(
 
 def _refuse_capped_concurrency(prepared: list[_Slice]) -> None:
     """A submit cannot honor ``batch.max_concurrent_jobs`` below the shard
-    count: the blocking run starts a queued slice as an earlier one is
-    *collected*, and a submit-only client collects nothing, so the queued
-    slices would never launch. The same preflight applies to a retry."""
-    cap = prepared[0].config.max_concurrent_jobs
-    if cap is not None and cap < len(prepared):
-        raise SimError(
-            f"--submit-only cannot submit a deck list split into {len(prepared)} "
-            f"batch jobs under batch.max_concurrent_jobs = {cap}: a submit-only "
-            "client launches every job before it exits, so it cannot start the "
-            f"other {len(prepared) - cap} later. Raise the cap to at least "
-            f"{len(prepared)}, unset it, or run without --submit-only",
-            code=CONCURRENCY_CAP_CODE,
-        )
+    count; the same preflight applies to a retry."""
+    sim_batch_shards.refuse_capped_submit(
+        len(prepared), prepared[0].config.max_concurrent_jobs, "a deck list"
+    )
 
 
 def _stage_inputs(item: _Slice, staging: str) -> tuple[str, str]:
@@ -251,35 +243,6 @@ def _stage_inputs(item: _Slice, staging: str) -> tuple[str, str]:
     return root, sim_batch_shards._canonical_sha256(hashes)
 
 
-def _location(config: sim_batch.BatchConfig) -> dict[str, Any]:
-    # The bucket name can contain the account number. Keep it out of the map.
-    return {
-        "jobs_prefix": config.jobs_prefix,
-        "region": config.region,
-        "profile": config.profile,
-        "bucket_sha256": sim_batch_shards._canonical_sha256(config.bucket),
-    }
-
-
-def _verify_location(
-    request: dict[str, Any],
-    document: dict[str, Any],
-    config: sim_batch.BatchConfig,
-    path: str,
-) -> None:
-    location = _location(config)
-    if "bucket_sha256" not in document:
-        # Older submit-only maps omitted the bucket. An explicit request pins
-        # it. Otherwise confirm an original job at the resolved location.
-        del location["bucket_sha256"]
-        if not request.get("batch", {}).get("bucket") and not any(
-            sim_batch.job_exists(config, e["job_id"]) for e in document["shards"]
-        ):
-            raise _mismatch(path, "cannot verify the bucket of this older map")
-    if any(k not in document or document[k] != v for k, v in location.items()):
-        raise _mismatch(path, "the resolved batch job location differs from the map")
-
-
 def _record(
     request: dict[str, Any],
     prepared: list[_Slice],
@@ -289,13 +252,20 @@ def _record(
 ) -> tuple[sim_decks_shard_map.DeckShardManifest, dict[int, str]]:
     """Verify every pending upload before allowing any shard to launch."""
     try:
-        location = _location(prepared[0].config)
-        if any(_location(item.config) != location for item in prepared):
+        location = sim_batch_submit_plan.job_location(prepared[0].config)
+        if any(
+            sim_batch_submit_plan.job_location(item.config) != location
+            for item in prepared
+        ):
             raise _mismatch(path, "shards resolved to different batch locations")
         if document is None:
             return _new_plan(request, prepared, path, location, staging)
         manifest = sim_decks_shard_map.DeckShardManifest.from_document(path, document)
-        _verify_location(request, document, prepared[0].config, path)
+        reason = sim_batch_submit_plan.location_mismatch(
+            request, document, prepared[0].config
+        )
+        if reason is not None:
+            raise _mismatch(path, reason)
         uploads = {}
         for item in prepared:
             entry = manifest.prior[str(item.index)]

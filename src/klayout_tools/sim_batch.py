@@ -98,7 +98,7 @@ import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
-from functools import cache, partial
+from functools import cache
 from typing import TYPE_CHECKING, Any, NoReturn
 
 from . import (
@@ -212,8 +212,10 @@ from .sim_remote import (
     _build_remote_request,
     _points_to_push,
     _run_sharded,
-    _shard_corner_points,
     _unrun_corner_report,
+)
+from .sim_remote import (
+    _shard_corner_points as _shard_corner_points,
 )
 
 if TYPE_CHECKING:
@@ -985,7 +987,11 @@ def refuse_hosts_over_units(hosts: int, unit_count: int) -> None:
 
 
 def _plan_job_split(
-    assessment: dict[str, Any], config: BatchConfig, hosts: int = 1
+    assessment: dict[str, Any],
+    config: BatchConfig,
+    hosts: int = 1,
+    *,
+    recorded_shard_size: int | None = None,
 ) -> int:
     """The effective ``remote.hosts`` for an opted-in split (issue #3446).
 
@@ -996,7 +1002,7 @@ def _plan_job_split(
     :data:`BATCH_JOB_CEILING_CODE` when even one unit exceeds the ceiling
     (no split can help; lower ``options.timeout_s``). An explicit cap whose
     shards exceed the (serial upper-bound) ceiling is honored with a stderr
-    warning (issue #4982).
+    warning (issue #4982). A recorded layout must already fit that cap.
     """
     units = assessment["unit_count"]
     per_job = assessment["max_units_per_job"]
@@ -1009,8 +1015,18 @@ def _plan_job_split(
             code=BATCH_JOB_CEILING_CODE,
         )
     cap = requested if requested is not None else per_job
-    hosts = max(hosts, math.ceil(units / cap))
-    largest = math.ceil(units / hosts)
+    if recorded_shard_size is None:
+        hosts = max(hosts, math.ceil(units / cap))
+        largest = math.ceil(units / hosts)
+    else:
+        largest = recorded_shard_size
+        if largest > cap:
+            raise SimError(
+                f"--submit-only: the recorded plan has a shard of {largest} units, "
+                f"but the current split policy allows at most {cap} per job; "
+                "use --attach to collect the recorded jobs or --resume to re-plan",
+                code=BATCH_JOB_CEILING_CODE,
+            )
     if largest > per_job:
         # An explicit cap is the caller's call; the bound is serial (#4982).
         warn_over_serial_bound_once(requested, largest, per_job, assessment)
@@ -1018,7 +1034,12 @@ def _plan_job_split(
 
 
 def assess_job_ceiling(
-    *, unit_count: int, per_unit_timeout_s: float, config: BatchConfig, hosts: int = 1
+    *,
+    unit_count: int,
+    per_unit_timeout_s: float,
+    config: BatchConfig,
+    hosts: int = 1,
+    shard_size: int | None = None,
 ) -> dict[str, Any]:
     """Deterministic pre-submit runtime-risk assessment of **one** batch job
     against the fleet's whole-job ceiling (issue #2833).
@@ -1030,8 +1051,8 @@ def assess_job_ceiling(
     ``hosts`` (the resolved ``remote.hosts``, issue #8011) shards the units
     first, as :func:`sim_remote._shard_corner_points` balances them, so the
     bound describes the largest shard, ``ceil(unit_count / hosts)`` units
-    (``job_unit_count``); ``unit_count`` stays the request's total, and a
-    bound *equal* to ``config.max_job_seconds`` does not exceed it.
+    unless the caller supplies its recorded ``shard_size``. ``unit_count``
+    stays the request's total. A bound equal to the ceiling fits.
 
     ``max_units_per_job`` is the largest shard whose own bound stays within
     the ceiling (``0`` when even one unit's exceeds it), ``recommended_hosts``
@@ -1049,7 +1070,7 @@ def assess_job_ceiling(
             config=config,
         )
     units = max(1, unit_count)
-    largest = math.ceil(units / max(1, hosts))
+    largest = shard_size if shard_size is not None else math.ceil(units / max(1, hosts))
     ceiling = config.max_job_seconds
     bound = default_batch_job_timeout_s(largest, per_unit_timeout_s)
     if per_unit_timeout_s > 0:
@@ -2233,6 +2254,9 @@ def _manifest_difference(stored_fingerprint: Any, fingerprint: str) -> str:
     )
 
 
+_ShardEntries = dict[str, dict[str, Any]]
+
+
 class _ShardManifest:
     """The persisted shard-to-job-id map of a sharded batch run (issues #3300,
     #3896).
@@ -2293,41 +2317,23 @@ class _ShardManifest:
         count is not compared, issue #4821: resume re-splits under the new
         count). The recorded request identity is kept through this run's
         rewrites (issue #9983)."""
-        from . import sim_batch_shard_map
+        from . import sim_batch_shard_map, sim_batch_shards
 
         path = os.path.join(artifacts_dir, BATCH_SHARDS_FILENAME)
         if not resume or not os.path.isfile(path):
             return cls(path, fingerprint, hosts, location=location)
-        try:
-            with open(path, encoding="utf-8") as handle:
-                data = json.load(handle)
-            stored_hosts = int(data["hosts"])
-            shards = {
-                str(entry["index"]): entry
-                for entry in sim_batch_shard_map.active_entries(data, stored_hosts)
-            }
-            stored_fingerprint = data["fingerprint"]
-            if data.get("schema_version") != 1:
-                raise ValueError("unsupported schema_version")
-            for entry in shards.values():
-                str(entry["job_id"])
-                str(entry["units_sha256"])
-        except (OSError, ValueError, KeyError, TypeError) as exc:
-            raise SimError(
-                f"--resume: shard map {path} is unreadable ({exc}); delete it "
-                "or drop --resume (resuming would otherwise re-submit shards "
-                "that may already have finished)",
-                code=BATCH_SHARD_MANIFEST_CODE,
-            ) from exc
-        # Issue #4821: ``hosts`` is not identity; resume re-splits remaining units.
-        if stored_fingerprint != fingerprint:
-            from . import sim_batch_shards
-
-            raise sim_batch_shards.mismatch_error(path, data, fingerprint, submit_only)
-        location = sim_batch_shard_map.retained_identity(data, location)
+        data, stored_hosts, shards = sim_batch_shards.read_shard_manifest(
+            path, fingerprint, submit_only
+        )
+        location = sim_batch_shard_map.retained_identity(data)
         probed = data.get(sim_batch_shard_map.PROBED_KEY)
         return cls(
-            path, fingerprint, hosts, prior=shards, location=location, probed=probed
+            path,
+            fingerprint,
+            stored_hosts if submit_only else hosts,
+            prior=shards,
+            location=location,
+            probed=probed,
         )
 
     def record(self, index: int, job_id: str, units_sha256: str, **extra: Any) -> None:
@@ -2402,7 +2408,11 @@ class _ShardManifest:
             self._flush_locked()
 
     def prerecord(
-        self, shards: Sequence[Sequence[CornerPoint]], *, retain: bool
+        self,
+        shards: Sequence[Sequence[CornerPoint]],
+        *,
+        retain: bool,
+        before_publish: Callable[[_ShardEntries, _ShardEntries], None] | None = None,
     ) -> None:
         """Publish the complete dispatch plan before a worker can submit a shard."""
         from . import sim_batch_shard_map
@@ -2413,9 +2423,12 @@ class _ShardManifest:
                 if retain
                 else []
             )
-            self.prior, self._entries = sim_batch_shard_map.dispatch_entries(
+            reusable, pending = sim_batch_shard_map.dispatch_entries(
                 self.prior, shards, self.probed
             )
+            if before_publish is not None:
+                before_publish(reusable, pending)
+            self.prior, self._entries = reusable, pending
             self._retained = kept
             self._flush_locked()
 
@@ -2644,6 +2657,18 @@ def _run_batch_job(
     if admit_dispatch is not None:
         admit_dispatch()
     notify("submitting")
+    if shard_record is not None and sim_staging.stage_model_inputs_requested(request):
+        from .sim_batch_submit_plan import seal_shard_inputs
+
+        manifest, index = shard_record
+        spec, digest = seal_shard_inputs(spec)
+        manifest.record(
+            index,
+            job_id,
+            _units_digest(corner_points),
+            units=[point.corner_id for point in corner_points],
+            inputs_sha256=digest,
+        )
     submit_job(config, job_id, spec, runner=runner)
     notify("submitted")
     sim_batch_observer.report_submitted(job_id)
@@ -2845,16 +2870,24 @@ def _poll_and_collect(
 
 
 def _apply_job_split(
-    job_ceiling: dict[str, Any], config: BatchConfig, hosts: int = 1
+    job_ceiling: dict[str, Any],
+    config: BatchConfig,
+    hosts: int = 1,
+    *,
+    recorded_shard_size: int | None = None,
 ) -> tuple[dict[str, Any], int]:
     """Apply the split and ceiling policy and return the assessed job count."""
     if config.job_ceiling_check == "split" or config.max_units_per_job is not None:
-        hosts = _plan_job_split(job_ceiling, config, hosts)
+        hosts = _plan_job_split(
+            job_ceiling, config, hosts, recorded_shard_size=recorded_shard_size
+        )
         if hosts > 1:
+            largest = recorded_shard_size or math.ceil(
+                job_ceiling["unit_count"] / hosts
+            )
             print_diagnostic(
                 f"klt sim: notice: splitting {job_ceiling['unit_count']} units "
-                f"into {hosts} batch jobs of at most "
-                f"{math.ceil(job_ceiling['unit_count'] / hosts)} units "
+                f"into {hosts} batch jobs of at most {largest} units "
                 "each (request.batch.job_ceiling_check / max_units_per_job)"
             )
     else:
@@ -3053,46 +3086,17 @@ def _feature_diagnostic_field(config: BatchConfig) -> dict[str, Any]:
     return {"request_feature_diagnostic": config.feature_diagnostic}
 
 
-def _open_shard_manifest(
-    artifacts_dir: str,
-    shard_fingerprint: str | None,
-    hosts: int,
-    *,
-    resume: bool,
-    config: BatchConfig,
-    request_identity: dict[str, Any] | None = None,
-    submit_only: bool = False,
-) -> _ShardManifest | None:
-    """Open the run's shard map, recording where the jobs live (issue #3896);
-    ``None`` when the request has no fingerprint to key it by."""
-    if shard_fingerprint is None:
-        return None
-    return _ShardManifest.open(
-        artifacts_dir,
-        shard_fingerprint,
-        hosts,
-        resume=resume,
-        submit_only=submit_only,
-        location={
-            "jobs_prefix": getattr(config, "jobs_prefix", None),
-            "region": getattr(config, "region", None),
-            "profile": getattr(config, "profile", None),
-            # Only a sharded --submit-only records it (issue #4620).
-            **(request_identity or {}),
-        },
-    )
-
-
 def _prerecord_shards(
     manifest: _ShardManifest | None,
     shards: Sequence[Sequence[CornerPoint]],
     *,
     retain: bool = False,
+    before_publish: Callable[[_ShardEntries, _ShardEntries], None] | None = None,
 ) -> None:
     """Pre-record every non-empty shard's entry and ``units`` ids (#3896/#5775);
     ``retain`` (a resumed fleet dispatch) keeps the prior shards it leaves out."""
     if manifest is not None:
-        manifest.prerecord(shards, retain=retain)
+        manifest.prerecord(shards, retain=retain, before_publish=before_publish)
 
 
 def _abortable_sleep(abort: threading.Event) -> Callable[[float], None]:
@@ -3522,7 +3526,7 @@ def _run_batch_fleet(
     ``batch_netlist`` (issue #8947) is the caller's netlist snapshot: every
     fresh shard's job is built from the bytes it captured.
     """
-    from . import sim_batch_shard_map, sim_batch_shards
+    from . import sim_batch_shard_map, sim_batch_shards, sim_batch_submit_plan
 
     refuse_hosts_over_units(hosts, len(corner_points))
 
@@ -3533,9 +3537,17 @@ def _run_batch_fleet(
             timeout_s=timeout_s,
             for_launch=not attach_only,
         )
-    manifest = _open_shard_manifest(
-        artifacts_dir, shard_fingerprint, hosts, resume=resume, config=config
-    )
+    manifest = None
+    if shard_fingerprint is not None:
+        manifest = sim_batch_submit_plan.open_corner_manifest(
+            artifacts_dir,
+            shard_fingerprint,
+            hosts,
+            config,
+            request,
+            resume=resume,
+            operation="--attach" if attach_only else "--resume",
+        )
     shards = sim_batch_shard_map.fleet_shards(
         manifest, corner_points, hosts, attach_only
     )
@@ -3608,106 +3620,6 @@ def _run_batch_fleet(
             _signal_handlers_restore(prev_handlers)
         fleet.watch.summary()
         sim_batch_shards.warn_unlaunched(manifest, hosts)
-
-
-def _submit_batch_shards(
-    *,
-    config: BatchConfig,
-    request: dict[str, Any],
-    corner_points: list[CornerPoint],
-    netlist_path: str,
-    timeout_s: float,
-    keep_artifacts: bool,
-    want_waveforms: bool,
-    artifacts_dir: str,
-    hosts: int,
-    shard_fingerprint: str,
-    request_identity: dict[str, Any],
-    request_dir: str | None = None,
-    runner: remote_transport.CommandRunner | None = None,
-    batch_netlist: BatchNetlist | None = None,
-) -> tuple[list[dict[str, Any]], str]:
-    """Submit and launch every shard of a split request without waiting
-    (issue #4620): the submit half of :func:`_run_batch_fleet`. Each shard is
-    recorded in the ``batch-shards.json`` shard map (with the request digest)
-    as it advances, so ``--attach <map>`` can wait for and merge them later.
-    Returns the per-shard identities and the map's path. A failed submit or
-    launch raises :class:`BatchError`; shards already launched stay recorded
-    and keep running. ``batch_netlist`` is as in :func:`_run_batch_fleet`.
-    """
-    # Issue #4686: a re-run reuses the shard map of the same request, so a
-    # shard that already has a job id never gets a second one.
-    manifest = _open_shard_manifest(
-        artifacts_dir,
-        shard_fingerprint,
-        hosts,
-        resume=True,
-        config=config,
-        request_identity=request_identity,
-        submit_only=True,
-    )
-    assert manifest is not None
-    shards = _shard_corner_points(corner_points, hosts)
-    staged = fleet_netlist(request, netlist_path, request_dir, batch_netlist)
-    _prerecord_shards(manifest, shards)
-    identities: list[dict[str, Any]] = []
-    unit_start = 0
-    with sim_batch_transport.scope_sharded_metadata_env():
-        for index, points in enumerate(shards):
-            if not points:
-                continue
-            job_id = manifest.planned_job_id(index)
-            if job_id is not None:
-                state = "pending"
-            else:
-                prior = manifest.prior[str(index)]
-                job_id = str(prior["job_id"])
-                state = str(prior.get("state") or "launched")
-                if state == "pending" and job_exists(config, job_id, runner=runner):
-                    state = "submitted"
-                    manifest.mark(index, "submitted")
-            if state == "pending":
-                spec = _prepare_batch_job_spec(
-                    request,
-                    netlist_path,
-                    config=config,
-                    job_id=job_id,
-                    corner_count=len(points),
-                    timeout_s=timeout_s,
-                    keep_artifacts=keep_artifacts,
-                    want_waveforms=want_waveforms,
-                    captured_netlist=staged,
-                    explicit_points=_points_to_push(request, points, points),
-                    request_dir=request_dir,
-                )
-                submit_job(config, job_id, spec, runner=runner)
-                manifest.mark(index, "submitted")
-                state = "submitted"
-            if state == "submitted":
-                launch_job(
-                    config,
-                    job_id,
-                    runner=runner,
-                    on_phase=partial(manifest.mark, index),
-                )
-                manifest.mark(index, "launched")
-            elif state == "launching":
-                print_diagnostic(
-                    f"klt sim: notice: shard {index} (job {job_id}) was being "
-                    "launched when an earlier submit stopped; not launching it "
-                    "again -- --attach will report it if it never started"
-                )
-            identities.append(
-                {
-                    "index": index,
-                    "job_id": job_id,
-                    "job_uri": job_uri(config, job_id),
-                    "unit_start": unit_start,
-                    "unit_count": len(points),
-                }
-            )
-            unit_start += len(points)
-    return identities, manifest.path
 
 
 #: Public batch constants, types and operations exported by this module.

@@ -7851,7 +7851,7 @@ def test_refused_shard_rolls_back_to_submitted_for_resume(tmp_path, monkeypatch)
     # launched and collected, is not.
     assert sorted(entry["state"] for entry in shards) == ["collected", "submitted"]
     raw = (tmp_path / "artifacts" / "batch-shards.json").read_text()
-    assert "bucket" not in raw
+    assert "bucket" not in json.loads(raw) and FAKE_BUCKET not in raw
     assert "s3://" not in raw
     assert "arn:" not in raw
 

@@ -1,11 +1,9 @@
 """A batch job input whose staged copy must match a digest taken earlier.
 
-A capacity retry reuses the results of an earlier attempt, so the replacement
-job must run the bytes that attempt did. Digesting a source path and copying it
-later leaves a window in which the file can change. :class:`VerifiedBatchInput`
-closes it where the upload tree is built: the copy in the private staging
-directory is what ``aws s3 cp`` sends, so hashing that copy verifies the bytes
-that actually ship, and nothing has been uploaded when a mismatch is raised.
+A retry that reuses earlier jobs or results needs to run on the same inputs.
+Digesting a source path and copying it later leaves a window in which the file
+can change. :class:`VerifiedBatchInput` checks the copy in the private staging
+directory that ``aws s3 cp`` will send, before the job uploads any bytes.
 """
 
 from __future__ import annotations
@@ -36,8 +34,7 @@ class VerifiedBatchInput(BatchJobInput):
         if sha256_file_required(os.path.join(inputs_root, self.name)) != self.sha256:
             raise BatchError(
                 f"the {self.label} input changed after it was checked and before "
-                "it was staged for upload, so results gathered across capacity "
-                "retries would not all come from the same bytes. Submit a fresh "
-                "run in a new output directory.",
+                "it was staged for upload. Restore the original input or submit "
+                "a fresh run in a new output directory.",
                 code=INPUT_CHANGED_CODE,
             )

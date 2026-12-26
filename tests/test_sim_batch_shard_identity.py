@@ -111,33 +111,31 @@ def test_attach_leaves_a_map_that_records_no_identity_without_one(
     assert _identity(path) == {}
 
 
-def test_a_resubmit_still_records_the_request_it_submitted(tmp_path, monkeypatch):
-    """Retention is for attaches and resumes: a ``--submit-only`` re-run keeps
-    recording its own request, the one its caller attaches with next."""
-    _split_runner(monkeypatch)
+def test_a_resubmit_preserves_the_submitted_request_identity(tmp_path, monkeypatch):
+    """A retry cannot reassign the original jobs to a different request."""
+    runner, _ = _split_runner(monkeypatch)
     monkeypatch.delenv(sb.MAX_JOB_SECONDS_ENV, raising=False)
     request, first = _submit_shards(tmp_path)
     other = {**request, "batch": {**request["batch"], "poll_timeout_s": 12345}}
 
-    second = sba.submit_only(
-        request=other,
-        corner_points=_corner_points(10),
-        netlist_path=str(_write_body(tmp_path)),
-        timeout_s=120.0,
-        keep_artifacts=False,
-        want_waveforms=False,
-        artifacts_dir=str(tmp_path / "artifacts"),
-        shard_fingerprint="fp-async",
-    )
-
     path = first["manifest_path"]
-    assert second["manifest_path"] == path
-    assert _identity(path)["request_sha256"] == second["request_sha256"]
-    corners, _, _ = _attach_shards(tmp_path, other, path)
-    assert len(corners) == 10
+    before, calls = open(path, "rb").read(), len(runner.calls)
     with pytest.raises(sim.SimError) as err:
-        _attach_shards(tmp_path, request, path)
+        sba.submit_only(
+            request=other,
+            corner_points=_corner_points(10),
+            netlist_path=str(_write_body(tmp_path)),
+            timeout_s=120.0,
+            keep_artifacts=False,
+            want_waveforms=False,
+            artifacts_dir=str(tmp_path / "artifacts"),
+            shard_fingerprint="fp-async",
+        )
     assert "differing request field(s): batch.poll_timeout_s" in str(err.value)
+    assert open(path, "rb").read() == before
+    assert len(runner.calls) == calls
+    corners, _, _ = _attach_shards(tmp_path, request, path)
+    assert len(corners) == 10
 
 
 def _four_unit_request(tmp_path) -> str:

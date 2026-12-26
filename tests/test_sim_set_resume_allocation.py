@@ -103,7 +103,7 @@ def test_resume_keeps_confirmed_shards_while_inventory_is_empty(
         str(path),
         artifacts_dir=str(directory),
         submit_only=submit_only,
-        **({} if submit_only else {"capacity_retries": 1}),
+        **({"max_concurrent_jobs": 2} if submit_only else {"capacity_retries": 1}),
     )
     shard_map = json.loads((directory / sim_batch.BATCH_SHARDS_FILENAME).read_text())
     jobs = {row["job_id"] for row in shard_map["shards"]}
@@ -216,9 +216,19 @@ def test_resumed_shard_remembers_inventory_seen_before_its_attach(
             "launch --job", fake_completed(returncode=75, stderr=_CAPACITY_REFUSAL)
         )
         with pytest.raises(sim.SimError, match="capacity"):
-            sim.run_sim(str(path), artifacts_dir=str(directory), submit_only=True)
+            sim.run_sim(
+                str(path),
+                artifacts_dir=str(directory),
+                submit_only=True,
+                max_concurrent_jobs=2,
+            )
     else:
-        sim.run_sim(str(path), artifacts_dir=str(directory), submit_only=True)
+        sim.run_sim(
+            str(path),
+            artifacts_dir=str(directory),
+            submit_only=True,
+            max_concurrent_jobs=2,
+        )
     shard_map = directory / sim_batch.BATCH_SHARDS_FILENAME
     rows = json.loads(shard_map.read_text())["shards"]
     first, later = [row["job_id"] for row in rows]
