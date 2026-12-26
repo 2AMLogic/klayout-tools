@@ -163,7 +163,21 @@ was given. An older `klt` silently ignores the key the same way, since
 `constraints` has no unknown-key check, so that echo is how a caller confirms
 the clocks were declared. See `docs/cli/sta.md`'s "Timing exceptions".
 
-`klt sta`'s selected paths are a fourth case (issue #10679): the additive
+`klt place-and-route`'s per-port I/O delays are a fourth case (issue
+#10678): the additive request fields `constraints.input_delays` and
+`constraints.output_delays`, which are `klt sta`'s per-port maps (`{port:
+{min_ns, max_ns, clock}}`, issues #2740 and #7399) validated by `klt sta`'s
+own validator, again with no `schema_version` bump. Every request without
+the keys generates byte-identical Tcl and an unchanged response; on the
+response side `input_delays` and `output_delays` appear only when the
+request gave them, echoing the applied map in the request's shape, which is
+how a caller confirms the maps reached the run and compares the request with
+the `klt sta` request it is signed off under. Unlike `klt sta`, `klt
+place-and-route` rejects unknown `constraints` keys, so an older build
+refuses the request with its usual unknown-field error (exit 1) rather than
+ignoring the maps. See `docs/cli/place-and-route.md`'s "Per-port delays".
+
+`klt sta`'s selected paths are a fifth case (issue #10679): the additive
 request key `constraints.report_paths` (a list of path selections spelled with
 the `multicycle_paths[]` selector keys, without `setup`/`hold`) and the additive
 response key `selected_paths`, one record per entry with `setup` and `hold` in
@@ -1037,10 +1051,16 @@ run go to stderr only; stdout stays the envelope.
 under that engine, so a default-engine envelope is byte-identical to before —
 and
 `body_bias.status` gains the value `"not_assessed"` (only ever emitted by that
-engine). `klt extract --engine klayout-runset` reports gain a top-level
-`params_not_carried` (`{class: [param, …]}`; `{}` when nothing is dropped),
-`instantiated_device_counts` (`{class: count}` across the instantiated
-hierarchy) and `extra_circuits` (`[circuit, …]`; `[]` when flat).
+engine: since issue #11088, when the leg's own netlist cannot decide every
+device body, with the additive `body_bias.reason` beside its `null` counts
+naming the limit — the same leg reports `"biased"`/`"unbiased"` with counts
+when its netlist decides). `klt extract --engine klayout-runset` reports gain
+a top-level `params_not_carried` (`{class: [param, …]}`; `{}` when nothing is
+dropped), `instantiated_device_counts` (`{class: count}` across the
+instantiated hierarchy), `extra_circuits` (`[circuit, …]`; `[]` when flat)
+and `device_class_kinds` (issue #11088: `{class: kind}`, sorted by class —
+the KLayout device-class type each runset class derives from, which `klt
+pex`'s DC-path rule for body bias reads).
 For `klt extract`, read the top-level `engine` field to identify the engine.
 A runset report has `engine: "klayout-runset"`. A curated report omits `engine`.
 `instantiated_device_counts` is always present under `klayout-runset`. On the
@@ -3064,6 +3084,7 @@ its handle in an ordinary checkout.
 | `size` | `models_lib` | 2 | #1274 |
 | `em` | `artifacts.{mesh,spec,report,log}` (retained layout runs also `layout`, `mesh_report`, `mesh_log`), each with additive `sha256` — the hashed envelope #4931 defines. All of them use the repo containing the request file (#6764): same request, same report from any invoking directory; present paths outside that repo (or no repo at all) have scope `external` | 1 | #5616 |
 | `place-and-route`, `sta` | `provenance.derived_macro_lefs[]` for a bound vendor LEF. Each entry carries the request-repo-scoped path, its `content_hash`, and the run-directory `filename` for use even when the path is external. | 1 (P&R), 2 (STA) | #9326 |
+| `sta` | `macro_liberties[].path` — one record per macro liberty a corner's session `read_liberty`'d, with its `content_hash` pinning the bytes read and `lib_key` naming the `macros[].lib` entry it came through (the corner, or `default`). With it the additive digest `macros[].lef_content_hash` of the request's own macro LEF, also when a derived LEF was bound (`null` for a black box). Both always present, `[]` when a corner read no macro liberty. Resolved against the repository containing the request file, like `def_path` | 2 | #11038 |
 | `place-and-route`, `sta` | New OpenROAD log fields `engine_logs[]` (P&R), `engine_log` / `corners[].engine_log` (STA): `script_path`, `metrics_path`, `directory`, `stdout_path`, `stderr_path`, `metadata_path`. Since #6764 every field resolves against the repo containing the request file (never the invoking cwd); an `outputs.dir` outside that repo makes the P&R fields `external` | 1 | #2124 |
 | `characterize` | `cell.netlist`, `cells[].cell.netlist` | 1 | #2502 (`cells[]` #2503) |
 | `drc` | `file` (the hashed input layout; both engines) | 3 | #2659 |
@@ -4633,6 +4654,17 @@ internal to the reduction. The flag adds the following fields.
   The net's ground capacitance splits equally across its emitted nodes (the
   documented first-increment rule; per-node capacitance from the graph itself
   is the roadmap's open question).
+- `network.pin_labels` (issue #10720, additive): present only on a pin net
+  with two or more labels that may name a pin. `{labels, separate_pins,
+  reason, pins}`. `separate_pins` is `true` when the netlist has one
+  `.SUBCKT` pin per label position; `pins[]` then lists them, the pin that
+  replaced the joined one first, as `{pin, labels, graph_terminal}`. When it
+  is `false`, `pins` is `[]`, the labels share one pin, and `reason` says why:
+  `repeated_label`, `coincident_labels`, `unplaced_label`,
+  `equal_span_label`, `name_unavailable`, `subcircuit_pins` or a
+  `fallback_reason` value.
+  `parasitics.nets[].net` keeps the joined name; `hub_net` and `spice_name`
+  name the first pin.
 - `parasitics.nets[].resistance_graph.legacy_star_comparison`, echoed verbatim
   into `extraction.resistance_graph.nets[].legacy_star_comparison`, compares
   the whole-net series sum (`legacy_resistance_ohm`) with the largest graph

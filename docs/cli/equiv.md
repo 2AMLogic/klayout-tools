@@ -413,6 +413,41 @@ mismatch with the encoding map or the paired design is `inconclusive`. The
 that case the verdict carries the `fsm_reset_unchecked` warning. A resumed
 run repeats the check even when it adopts a cached `all_proven` record.
 
+### Hierarchy and `(* keep_hierarchy *)` (issue #10919)
+
+Both engines compare each side as **one flattened module**. For a mapped
+proof, the elaboration step flattens both sides before writing the RTLIL
+snapshot that the proof stages share. Yosys's `flatten` on its own keeps
+a module or an instance that carries
+`(* keep_hierarchy *)` — the attribute `klt synthesize` honours for
+replicated drivers (`docs/cli/synthesize.md`, "Fan-out control"). With such
+an instance left in place, `equiv_make` paired it as a source shared by both
+sides: its inputs and its body were never compared, so two designs that
+differed only inside that module reported `"equivalent"` (the `"yosys"`
+engine aborted with `No SAT model available`). The proof scripts therefore
+clear the attribute on modules and on cells immediately before `flatten`
+(`setattr -mod -unset keep_hierarchy`, `setattr -unset keep_hierarchy */*`).
+
+- In the examples from #10919, both engines report `"counterexample"` for
+  a difference in the kept module's body or in the inputs to an instance.
+  This holds with the attribute on the module or on the instance alone,
+  including when the kept module is nested in another. Identical designs
+  still prove `"equivalent"`. A mapped run reports a trace as
+  `"inconclusive"` (see "FSM encoding map" above).
+- Only the comparison flattens. `klt synthesize`'s own netlist keeps its
+  hierarchy and its replicated drivers exactly as before.
+- A module declared opaque (`blackbox_verilog` / `blackbox_liberty`) has no
+  body to flatten and stays an opaque instance ("Opaque instances" below).
+
+**Verdicts from before this fix are not evidence.** An `"equivalent"` that an
+earlier build reported for a design with `keep_hierarchy` says nothing about
+the kept module's contents. Without a map, the stage record fingerprints
+the request, so `--resume` can still adopt an earlier build's
+`.klt/equiv/stage1.commit.json` and replay its `all_proven` verdict without
+re-running Yosys. Run once without `--resume` (or delete the record) to
+prove the pair again. With a map, a change to the flattened RTLIL
+invalidates the stage record.
+
 ## Replay backend (`request.sim_backend` / `--sim-backend`, #2223)
 
 An axis **orthogonal to `engine`**: `engine` selects the *proof* engine

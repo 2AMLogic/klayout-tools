@@ -93,6 +93,14 @@ klt drc --check <report.json> [<file>] [--rerun] [--format text|json]
 - `--deck-file` — explicit path to a KLayout DRC-DSL script (`.lydrc`/`.drc`)
   to run with `--engine klayout`, overriding `--pdk`/`--pdk-root` resolution.
   klt ships one such script of its own, for ASAP7 — see "ASAP7 deck" below.
+  A leading `$PDK_ROOT/` or `${PDK_ROOT}/` names a file of the PDK install —
+  the form the report's own `deck` is written in (issue #11018) — and is
+  placed before the run: against `--pdk-root` when given, and only that root;
+  otherwise against `$PDK_ROOT` when set, then the store install of the
+  variant the token's path names. Quote it so the shell leaves the token
+  alone. The request field `deck_file` and the `--check --deck-file` override
+  take the same token (see "Request document" → "Relative paths" and
+  "`--check` / `--rerun`").
 - `--pdk` / `--pdk-root` — PDK variant/install-root (same resolution
   semantics as `klt lef-abstract`'s `--pdk`/`--pdk-root`, see
   [`klt pdk`](pdk.md)). For `--engine klayout`, also resolves the native deck
@@ -252,7 +260,7 @@ A `--engine klayout` run, with the native deck's own script globals:
 | `deck` | string | `--deck` |
 | `top` | string | `--top` |
 | `engine` | string | `--engine` (`"curated"` or `"klayout"`) |
-| `deck_file` | string | `--deck-file` |
+| `deck_file` | string | `--deck-file`. A leading `$PDK_ROOT/` or `${PDK_ROOT}/` is a token placed as the flag's is — against this request's `pdk_root` when given, else by the host order — and never joined onto the document's directory; any other value is a path resolved like every other field (see [Relative paths](#relative-paths)). |
 | `deck_vars` | object\<string, string\|number\|bool\> | repeatable `--deck-var NAME=VALUE`. JSON `true`/`3` are rendered as the strings `"true"`/`"3"`, so a deck flag can be written as a natural JSON boolean. A key containing `=` is rejected (the flag encoding cannot represent it). |
 | `timeout_s` | number | `--timeout-s` |
 | `allow_deck_errors` | boolean | `--allow-deck-errors` |
@@ -350,6 +358,20 @@ against **the document's own directory** for the file form, and against the
 current working directory for the `-` (stdin) and inline-JSON forms — there is
 no request file to anchor them to in those cases. `~` and `$VAR` are expanded.
 This is `klt lvs`'s convention verbatim (both use the same shared helper).
+
+The one exception is a `deck_file` that **starts with** `$PDK_ROOT/` or
+`${PDK_ROOT}/` (issue #11018). It is not expanded here and is never joined
+onto the document's directory. It is placed when the deck is resolved: against
+the request's own `pdk_root` when given — and only that root, so an exported
+`$PDK_ROOT` cannot outvote the pin — otherwise by the host order the flag form
+uses (`$PDK_ROOT` when set, then the store install of the variant the token's
+path names). A committed request can therefore name a PDK-shipped deck the way
+the report records it, without one machine's install path, and `--deck-file`
+takes the same token. A token that names no file is the usual `deck file not
+found: <expanded path>` error (exit `1`), naming the token itself when no root
+is available. Only a leading token gets this treatment: `$DECKS/rules.drc` is
+expanded like any other `$VAR`, and `decks/$PDK_ROOT/x.drc` is an ordinary
+relative path.
 
 This is distinct from the report's `file.path`, which is a repo-relative
 envelope (`{"path", "scope"}`) computed from the invocation's repo root, never
@@ -718,8 +740,10 @@ klt drc layout/top.gds --deck sky130 --pdk sky130A --format json \
   `KLT_DRC_BACKEND=local` (no recursion). Both forms are forwarded: argv flags
   become request fields. The layout and any `deck_file`, `waivers_file`,
   `negative_control` or `expect_rule_categories_file` must be tracked files
-  under the root. `--pdk` is required (it selects the runner image and its
-  PDK).
+  under the root — so a `$PDK_ROOT/` token is refused like any other path
+  outside the tree: it names a file of an install, not of the upload, and the
+  token's [local placement](#relative-paths) does not apply here. `--pdk` is
+  required (it selects the runner image and its PDK).
 - **Refused before any S3 write.** `pdk_root`, `klayout_binary` and
   `keep_deck_artifacts` name host paths the runner cannot see or return; each
   is refused naming the field. The runner resolves its own PDK and KLayout.
@@ -1553,10 +1577,15 @@ changes `status`, `violation_count` or the exit code, and does not fire for a
 self-contained deck such as `sky130A.lydrc`. The scan is the same static
 heuristic `klt pdk decks` uses.
 
-**Deck resolution.** `<deck_file>` is resolved, in order: `--deck-file` (an
-explicit path) if given; otherwise the sibling deck an opt-in `--deck-var`
-selects (sky130A's `--deck-var feol=true` → `sky130A_mr.drc`, with `beol` and
-`offgrid` defaulted to `true` — see "FEOL checks on sky130A" above); otherwise
+**Deck resolution.** `<deck_file>` is resolved, in order: `--deck-file` if
+given — an explicit path, or a `$PDK_ROOT/` (`${PDK_ROOT}/`) token placed
+against `--pdk-root` alone when given, else against `$PDK_ROOT` and then the
+store install of the variant the token names (issue #11018; the same for
+`--engine both` and `--list-rule-categories`), a token no root can place
+failing with `deck file not found: $PDK_ROOT/<relative>`; otherwise the
+sibling deck an opt-in `--deck-var` selects (sky130A's
+`--deck-var feol=true` → `sky130A_mr.drc`, with `beol` and `offgrid` defaulted
+to `true` — see "FEOL checks on sky130A" above); otherwise
 `klayout_tools.pdk.drc_deck_file(variant=
 --pdk, root=--pdk-root)` (issue #565), which resolves a PDK-native,
 directly-runnable `<variant>.lydrc`/`.drc` script from the same
@@ -2397,9 +2426,14 @@ the sizing cutoff with zero gap, the synthetic seam the whole-polygon
 exclusion exists to avoid. A lead that runs back beside its plate and a slot
 cut in that plate are the same shape, a notch in one polygon, so this also
 reports the far wall of a slot within 1.2 um of the virtual bottom plate, as
-the PDK deck does; #1033 had kept that clean. Zero-distance pairs are
-dropped: a lead meeting its own plate at an angle produces them in the PDK
-deck, and they are continuous metal touching itself, not a spacing gap.
+the PDK deck does; #1033 had kept that clean. A pair that touches at the
+join is kept when it spans a wedge: its two edges leave the join at less
+than a right angle and the gap opens within the pair, as it does for a lead
+that leaves the plate at an angle, which the PDK deck reports too
+(#10796). Edges meeting at a right angle or steeper are never paired, with
+one degree of tolerance so that a perpendicular lead stays clean when a
+rotated layout is snapped to the database grid, and the slivers that
+snapping gives a join are dropped as well.
 
 ### Voltage-domain rule pairs (`_LV`/`_MV`, issue #1110)
 
@@ -4040,9 +4074,11 @@ rule (the conservative direction, and confined to `Metal4` that already
 touches a `FuseTop`). Measuring clipped outlines instead would split a
 *shared* bottom plate carrying two top plates more than 2 x 1.06 um apart
 into two "plates" and report a violation across continuous metal — a false
-positive of exactly the kind #1033 removed. The other is at a lead's join: a
-lead meeting its own plate at an angle draws a zero-distance edge pair in
-the PDK deck, which is not reported here.
+positive of exactly the kind #1033 removed. The other is at a lead's join:
+the PDK deck also draws a zero-width edge pair at the corner where a lead
+meets its own plate, which is not reported here, and a lead within one
+degree of perpendicular to the plate edge reads as perpendicular and is
+not reported either.
 
 Coverage does **not** yet include: `Pplus`/`Nplus` implant-specific rules
 (width/space/enclosure of the implant layers themselves), `LVPWELL` or
@@ -6637,14 +6673,18 @@ always read from `<report.json>` itself, and so is the input path unless you
 pass the positional `<file>` (below). `-o/--output`, `--portable-paths`,
 `--waivers`, `--tile` and `--rules` are clean exit-1 errors (the report's own
 recorded values are replayed). The honoured overrides are the positional
-`<file>` (input), `--deck-file` (deck), `--pdk-root` in either mode (it places
+`<file>` (input), `--deck-file` (deck; a `$PDK_ROOT/` token in it is placed
+first, against `--pdk-root` alone when given, else the host's own roots —
+issue #11018), `--pdk-root` in either mode (it places
 a recorded `$PDK_ROOT/` deck token first, below) and — full mode only — `--pdk`
 (PDK selection, below).
 
 **Deck resolution order (issue #5709)**, shared by `--check`, `--check
 --rerun` and both sides of an `--engine both` report: (1) `--deck-file
 <path>`, which wins for a `klayout`-engine report only, and only when it
-names an existing file. On a curated single-engine report `--check
+names an existing file — a `$PDK_ROOT/` token is placed first as described
+above, and one no root can place is a `--deck-file` naming no file. On a
+curated single-engine report `--check
 --deck-file` is a clean exit-1 error (issue #6070), the same as `--rerun`;
 the curated side of an `--engine both` report keeps resolving its recorded
 deck *name* and ignores the flag; (2) the report's recorded `deck` -- a deck name for

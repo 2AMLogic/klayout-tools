@@ -2422,9 +2422,24 @@ The provisioner also counts unreleased launch reservations against both limits,
 so a fleet with no instances can still refuse a launch. `vcpu_headroom` subtracts
 the vCPU those reservations hold. `instance_headroom` does not account for them
 and can be too high. If the provisioner does not report reservations, the
-remaining vCPU is unknown and `vcpu_headroom` is null. As of 2026-12-23 the 2am
-provisioner does not report them, so `vcpu_headroom` is null on every real fleet
-until [2AMLogic/2am#10107](https://github.com/2AMLogic/2am/issues/10107) ships.
+remaining vCPU is unknown and `vcpu_headroom` is null.
+
+A reservation belongs to a launch that is still waiting for admission, or to
+something else: an admitted launch whose instance is not in the inventory yet,
+or a hold that outlived its job. `vcpus_waiting` and `waiting_launch_count` are
+the waiting launches' share of `vcpus_reserved` and `reservation_count`
+([2AMLogic/2am#10172](https://github.com/2AMLogic/2am/issues/10172)). The
+difference is every other reservation, and the text output prints it as such.
+A fleet with launches waiting for admission is busy: they take the room as it
+frees. When much vCPU is reserved and little of it waits, each hold is either an
+admitted launch about to join the inventory or one that needs an operator, and
+the figures do not say which: the provisioner reports no per-hold rows.
+
+A finished job's `request-` hold is not released by waiting, `--cancel` or
+`--attach`: the provisioner's `cancel`, which `--cancel` calls, refuses a job
+whose status is already `done`, `failed` or `timeout`, and a later launch does
+not retire such a hold either. Releasing one is an operator reconcile (2am
+`infra/aws/batch-fleet.md`, "Holding the bound across hosts").
 
 The command calls the provisioner's `status --json` once, using the same fleet
 configuration as `--job-status`. An optional request supplies batch configuration.
@@ -2435,9 +2450,14 @@ A staged job without an instance is invisible until the fleet allocates one.
 | `schema_version`, `observed_at` | Version 2 and the observation time reported by the fleet. In version 1, `vcpu_headroom` ignored reservations. |
 | `fleet` (instances) | `instance_count`, `instance_cap` and their difference `instance_headroom`, which does not account for reservations. |
 | `fleet` (reservations) | `vcpus_reserved` is the vCPU held by unreleased launch reservations whose instances are not yet in this inventory. `reservation_count` is how many there are. `oldest_reservation_at` is the time of the oldest, null when there are none or the provisioner gave no time. All three are null when the provisioner omits `vcpus_reserved` or reports it as null. |
+| `fleet` (waiting) | `vcpus_waiting` and `waiting_launch_count` are the part of `vcpus_reserved` and `reservation_count` held by launches still waiting for admission. Both are null when the provisioner omits them or reports them as null, which is what a provisioner older than the split does, and whenever `vcpus_reserved` is null. |
 | `fleet` (vCPU) | `vcpus_in_use`, `vcpu_budget` and `vcpu_headroom` describe the shared vCPU budget. The headroom is `vcpu_budget - vcpus_in_use - vcpus_reserved` and can be negative. It is null when `vcpu_budget` is null (no budget is configured) or when `vcpus_reserved` is null (reservations were not reported). |
 | `jobs[]` | Each group has a `job_id`, an `instance_count`, its earliest `launched_at` and the individual `instances`. Instances without a job tag appear together under a null job ID. |
 | `jobs[].instances[]` | Each row gives the instance `id`, `type`, `az`, `state`, `lifecycle`, `launch_time` and nullable `image_profile`. |
+
+In text output the `Launch reservations:` line is followed by the waiting
+launches' count and vCPU and by the other reservations' count and vCPU, or by a
+line saying the provisioner did not report the split.
 
 Groups are ordered by earliest launch and then by job ID, with untagged
 groups last on ties. An empty fleet returns `jobs: []` and the budget figures.
@@ -2445,7 +2465,10 @@ If the inventory read fails, a reported field is invalid, or the provisioner
 lacks JSON status support, the command exits with
 `batch_fleet_status_unreadable`. An inventory without `vcpus_reserved` is not an
 error: the jobs are still listed and the exit code is 0. `vcpus_reserved` without
-a valid `reservation_count` is an error. The command conflicts with
+a valid `reservation_count` is an error. So is a waiting figure that is negative,
+not an integer, larger than its total (`vcpus_waiting` above `vcpus_reserved`,
+`waiting_launch_count` above `reservation_count`), or reported without the other.
+The command conflicts with
 `--dry-run`, `--submit-only`, `--wait-for-capacity`, `--attach`, `--job-status`,
 `--cancel`, `--op-lint`, `--pdk-root`, `--batch-set` and non-batch backends.
 
@@ -2599,7 +2622,13 @@ first failing shard in shard order, the same shard that supplies `error.code`.
 
 `--list-jobs` reports headroom under the instance cap and shared vCPU budget.
 Its vCPU figure subtracts launch reservations, or is null when the provisioner
-does not report them. Its instance figure never accounts for them.
+does not report them. Its instance figure never accounts for them. It also
+reports how much of the reserved vCPU is held by launches still waiting for
+admission (`fleet.vcpus_waiting`, `fleet.waiting_launch_count`; see "List jobs
+on the fleet"). `--wait-for-capacity` does not read that split: it waits out
+its window the same way whether the fleet is busy or the room is held with no
+launch waiting, so a caller that wants to stop waiting or escalate reads it
+from `--list-jobs`.
 Spot availability and the profile's vCPU slice are assessed separately at
 launch. A `WARNING: stale image for profile=…` line alongside a refusal is a
 pin-digest advisory. At 2am revision `b9cab8d26`, the provisioner compares the
@@ -5803,26 +5832,40 @@ disk), so an interrupted run leaves either no record or a whole one. With
   declared `outputs[]`, `timeout_s`, and `engine_version` (probed from the
   local `ngspice --version`; **not compared on `batch`**, where the fleet's
   engine cannot be probed before submit — a unit produced by a different
-  engine build is still skipped there). Files listed in the unit's
-  `host_resolved` are not part of the key: `batch` names them in the report
-  ([below](#resume-deck-worker-files)), while `local` and `local-parallel` do
-  not notice a change to one
-  ([#10656](https://github.com/2AMLogic/klayout-tools/issues/10656));
+  engine build is still skipped there);
+- on `local` and `local-parallel`, the key's `host_resolved` digests match:
+  one per target the deck leaves to the host — an `.include`, `.lib` or
+  `pre_osdi` file under `models.pdk_root` or spelled through `$VAR`, listed in
+  the unit's `host_resolved` and read in place rather than staged — over the
+  file as it is on this host now (`null` while the target names none, or
+  names a file that is missing or cannot be read). An edited PDK library
+  therefore re-runs the units that load it
+  ([#10656](https://github.com/2AMLogic/klayout-tools/issues/10656)). A file
+  that cannot be read does not stop the run: the engine reports it on the unit
+  that loads it. Its contents are not watched while the digest is `null`, and
+  a unit recorded that way re-runs once when the file can be read again. Only
+  the file the deck names is hashed, not what that file itself loads. On
+  `batch` these files are not part of the key: the report names them instead
+  ([below](#resume-deck-worker-files));
 - it recorded `status: "pass"` with no `missing_outputs`;
 - every declared output still exists with its recorded SHA-256, and
   `stdout.bin`/`stderr.bin` exist and match any stream digests in the record.
 
 Anything else — no record, a truncated or unparseable one, a changed deck,
-include, `timeout_s` or engine version, a non-`pass` status, a deleted or
-edited output — means "not complete": that unit re-runs and its directory is
-replaced, and **nothing else is touched or aborted** (units not in the
-request, and units that verify, are left alone; stale records are never
-deleted on their own). Skipped units appear in `units[]` with `resumed: true`
-and the earlier run's recorded streams/outputs paths, and
+include, PDK file, `timeout_s` or engine version, a non-`pass` status, a
+deleted or edited output — means "not complete": that unit re-runs and its
+directory is replaced, and **nothing else is touched or aborted** (units not
+in the request, and units that verify, are left alone; stale records are
+never deleted on their own). Skipped units appear in `units[]` with
+`resumed: true` and the earlier run's recorded streams/outputs paths, and
 `environment.resume.resumed_units` counts them. On `batch`, only the
 non-skipped units are submitted; if every unit is skipped nothing is
 submitted. Units that never came back from the fleet (`lost_shard`, a failed
 job) have no record and re-run.
+
+A record written before #10656 carries no `host_resolved` digests, so a unit
+whose deck names such a file re-runs once after the upgrade on `local` and
+`local-parallel`; a unit that names none keeps its record.
 
 <a id="resume-deck-worker-files"></a>
 **Files only the worker can read are not checked on `batch`**
@@ -7381,16 +7424,28 @@ root can do the same. The message names the file, line and section. Move the
 `.lib` line below the netlist's own definition, or remove one of the two. A
 `.lib` line after the definition, a section the netlist does not select, and a
 `.subckt` local to another one do not defeat the replacement and are accepted.
-This covers what the netlist itself names, not the libraries selected through
-`models.lib` or `corners.process[].sections[]`.
+
+The model cards `klt sim` writes ahead of the netlist count the same way
+([#10631](https://github.com/2AMLogic/klayout-tools/issues/10631)): the
+`.include` of `models.param_file`, then the `.lib` cards that select the
+`models.lib` or `corners.process[].sections[].lib` sections. Every deck reads
+them before the netlist, so a `<name>` that any selected section defines, or a
+file it includes, is the first definition in each corner that selects that
+section, and the replacement would have no effect there. The request is refused
+with a message naming that file, line and section; with several corners, one
+such section is enough. No edit of the netlist can put the replacement first:
+remove the definition from the library, or select a section that does not
+define it. A selected section that does not define `<name>` leaves the
+replacement in effect.
 
 `environment.netlist_overrides.subckt[]` records, per override: `name`,
 `source` and `replacement` (`{path, scope}`), `original_sha256` and
 `stripped_sha256` of the file that held the definition, and
-`replacement_sha256`. `not_scanned` is present only when the netlist names a
-file ahead of the replacement that `klt` could not read, as `{target, reason}`
-entries (`reason` is `unresolved`, `unreadable` or `env_var`). The override is
-then **unverified**: ngspice may find the file where `klt` does not look (a
+`replacement_sha256`. `not_scanned` is present only when the netlist or a
+selected library section names a file ahead of the replacement that `klt`
+could not read, as `{target, reason}` entries (`reason` is `unresolved`,
+`unreadable` or `env_var`). The override is then **unverified**: ngspice may
+find the file where `klt` does not look (a
 `sourcepath` in `.spiceinit`, or `$NGSPICE_INPUT_DIR`), and a definition in it
 would win. A line that ngspice loads but `klt` does not resolve is listed the
 same way: a `.lib` with further words after the section, or a longer directive
@@ -11864,6 +11919,23 @@ them with the job
   unsupported `.lib` form (no arguments, more than two, unbalanced quotes)
   is a named error. Shared dependencies are uploaded once; cycles
   (including a library that `.lib`-references itself) terminate.
+  For each process corner, ngspice reads every `.include` in a model library
+  in textual order, including those above the first section and inside
+  unselected sections. Inline includes use the path as written, even when two
+  paths open the same file. ngspice splits directory names such as `b b` into
+  separate search entries. A later inline include can still use the full
+  directory of its carrier or of the most recently completed include. Staging
+  reports the file and line if it cannot reproduce a directory's spelling.
+  The engine then expands the selected section's nested `.lib` cards, including
+  those in included files. A symlinked library uses its real file's directory.
+  Staging follows this order and ships the remaining libraries afterward.
+  Two corners can find different files at the same directive. They share one
+  staged copy when the choice cannot change either circuit: the files have the
+  same bytes and contain no `.include` or file-bearing `.lib` line, or the
+  include is outside the selected section and cannot supply it. An include
+  cannot supply a section that is already defined above it, or one that neither
+  file defines directly or through its own includes. Otherwise staging reports
+  the library, section, line and both paths before upload. ([#10324](https://github.com/2AMLogic/klayout-tools/issues/10324))
 - **`models.param_file` is searched first.** The corner deck includes it before
   the netlist, so ngspice searches its directory, and those of its own
   includes, ahead of the netlist's. Staged model dependencies resolve in that
@@ -11875,7 +11947,8 @@ them with the job
   ngspice stops searching a directory once it has read the next file if the
   path it was reached by contains a space, tab or any of `& ' , ; < > \ {`.
   Such a directory of the parameter file is therefore not searched for the
-  netlist or the model libraries, and does not cause a refusal.
+  netlist or the model libraries, and a file only there does not cause a
+  refusal; the words ngspice makes of its path are searched instead.
 - **Binaries are opaque.** `.osdi` files are uploaded byte-for-byte, never
   parsed or re-encoded, and `options.osdi_preload` keeps its declared order
   (repeated entries stay repeated). Runner-resolved entries (`$PDK_ROOT/...`, or under
@@ -14042,7 +14115,7 @@ block — the block is present only for a measurement that actually ran under
 | `quantiles`     | object              | One key per requested percentile, `p<percentile>` (`p5`, `p50`, `p2.5`, …), in `monte_carlo.quantiles` order. Values are linearly interpolated between order statistics (numpy's default / `statistics.quantiles(method="inclusive")`); `p0`/`p100` degenerate to `min`/`max`. Each value is `null` when `n == 0`. |
 | `sigma_window`  | object \| null      | The `mean ± k*stddev` limit-window check — `null` unless a `k_sigma` was declared *and* `mean`/`stddev` both exist. See below.        |
 | `by_corner`     | array\<object\>     | The same statistics recomputed per originating (pre-sampling) corner, in corner order, each with its own `corner_id`. One entry for the common single-corner request. |
-| `population_limits` | object \| null  | The declared dispersion bound (issue #6967) — present only when the measurement declared one. See below.                                                  |
+| `population_limits` | object \| null  | The declared dispersion bound(s) (issue #6967) — present only when the measurement declared one. See below.                                                 |
 
 **The limit window.** With a `k_sigma` declared (run-wide on `monte_carlo`,
 or per measurement — the per-measurement value wins), `sigma_window` reports
@@ -14108,6 +14181,8 @@ it already is in a single-corner run. It changes no status and no exit code —
 a deliberate `mismatch_scale: 0` control is flat by design and is still named,
 with the declared scale quoted instead of the remedy. Declare
 `monte_carlo.mismatch_scale: 1` to turn the switch on at nominal sigma.
+To make spread a graded requirement instead, declare
+`population_limits.min_k_sigma` (below).
 
 **A statistical parameter the library draws constant.** ngspice accepts a
 two-argument `gauss(nom, rel)` / `agauss(nom, abs)` and returns the nominal
@@ -14125,13 +14200,34 @@ reads arguments, not sampled values, so it names the cause rather than the
 effect; the card is named, never fixed, and no status or exit code changes.
 
 **Population limits.** `measurements[].population_limits` (issue #6967)
-bounds the **dispersion itself** — a bound on `k·σ` alone, independent of the
+bounds the **dispersion itself** — bounds on `k·σ` alone, independent of the
 mean and of per-sample `limits`:
 
 ```json
 { "name": "noise_sigma", "k_sigma": 3,
   "population_limits": { "max_k_sigma": 0.004, "quantization_variance": 1.0e-6 } }
 ```
+
+Declare a ceiling (`max_k_sigma`), a floor (`min_k_sigma`, issue #11153), or
+both. A floor requires the spread to be **there**, which is how a campaign
+shows that its variation source acts:
+
+```json
+{ "name": "offset", "k_sigma": 3,
+  "population_limits": { "min_k_sigma": 0 } }
+```
+
+A ceiling of `0` states the opposite, that a measurement must repeat exactly
+(a switched-off source). With `k_sigma: 1` the statistic is `σ` itself:
+
+```json
+{ "name": "offset_control", "k_sigma": 1,
+  "population_limits": { "max_k_sigma": 0 } }
+```
+
+A ceiling alone does not grade a corner with fewer than 2 trusted samples, so
+sample at least `n: 2`. Do not use `k_sigma: 0` for this: `S` is then `0`
+whatever the samples did.
 
 - **Statistic**: `S = k · σ_net` for each `by_corner[]` population, where `k`
   is the measurement's resolved `k_sigma` (per-measurement override, else
@@ -14141,27 +14237,42 @@ mean and of per-sample `limits`:
   is declared as a **variance**, not a step, so no distribution assumption is
   baked into the tool — the caller already knows the number they trust; for a
   uniformly binned/LSB-quantized `.meas` pass `step²/12`.
-- **Grading**: a corner passes iff `S <= max_k_sigma`; its margin is
-  `max_k_sigma − S`. A corner with `stddev: null` (`n < 2` trusted samples) is
-  not graded, and the pooled population is **never** graded (it is not a
-  distribution anyone sampled). For a single-corner request the one corner is
-  the whole population.
+- **Grading**: a corner passes iff `S <= max_k_sigma` and `S > min_k_sigma`,
+  for whichever are declared. The floor is **strict**, so `min_k_sigma: 0`
+  means "it varied at all". It applies to `σ_net`: spread at or below a
+  declared `quantization_variance` (equality judged to a relative `1e-12`)
+  does not pass it. The margin is the distance to the nearest declared bound
+  (`max_k_sigma − S`, `S − min_k_sigma`), negative past it; a margin of `0`
+  passes a ceiling and fails a floor. A corner with `stddev: null` (`n < 2`
+  trusted samples) is not graded, and the pooled population is **never**
+  graded (it is not a distribution anyone sampled). For a single-corner
+  request the one corner is the whole population.
 - **Aggregation**: worst-first — the measurement fails if any graded corner
-  fails, and the worst corner (smallest margin, first in corner order on ties)
-  is named. `error` and `inconclusive` outrank a population `fail`, exactly as
-  they outrank a window `fail`. `window_scope` and per-sample `limits` keep
-  their meaning unchanged when a bound is declared alongside them.
+  fails either bound, and the worst corner (smallest margin, a failing corner
+  ahead of a passing one, first in corner order on ties) is named. `error` and
+  `inconclusive` outrank a population `fail`, exactly as they outrank a window
+  `fail`. `window_scope` and per-sample `limits` keep their meaning unchanged
+  when a bound is declared alongside them.
+- **A floor that cannot be graded**: if a floor is declared, any corner is
+  ungraded and nothing else fails the measurement, it is `inconclusive` (exit
+  `4`), never `pass`. An ungraded corner under a ceiling alone leaves the
+  measurement's status unaffected.
 - **Output** (additive, present only when declared): the measurement's
   `monte_carlo` block carries a `population_limits` object —
-  `{statistic: "k_sigma", k, max[, quantization_variance], status, margin,
-  worst_corner, by_corner: [{corner_id, value, margin, status}]}` — where
-  `status`/`margin`/`worst_corner` are `null` when no corner could be graded,
-  and each ungraded corner's `value`/`margin`/`status` are `null`.
-- Declaring the bound requires `request.monte_carlo` and a resolvable
-  `k_sigma` (per-measurement or run-wide); anything else — a non-object, a
-  missing/negative/non-numeric `max_k_sigma`, a bad `quantization_variance`,
-  an unknown key — is a `SimError` naming the field, raised before any corner
-  is dispatched.
+  `{statistic: "k_sigma", k[, min], max[, quantization_variance], status,
+  margin, worst_corner, by_corner: [{corner_id, value, margin, status[,
+  failed_bound]}]}` — where `status`/`margin`/`worst_corner` are `null` when
+  no corner could be graded, and each ungraded corner's
+  `value`/`margin`/`status` are `null`. `min` and `failed_bound` appear only
+  when a floor is declared: `failed_bound` is `"min"`, `"max"` or `null`,
+  `max` is `null` for a floor alone, and the block's `status` is also `null`
+  when no graded corner failed but some corner is ungraded.
+- Declaring a bound requires `request.monte_carlo` and a resolvable
+  `k_sigma` (per-measurement or run-wide); anything else — a non-object,
+  neither bound, a negative or non-numeric bound, a `min_k_sigma` at or above
+  `max_k_sigma`, a floor with a resolved `k_sigma` of `0`, a bad
+  `quantization_variance`, an unknown key — is a `SimError` naming the field,
+  raised before any corner is dispatched.
 
 ### Noise sigma from binary decisions at two stimuli
 
@@ -15636,7 +15747,7 @@ the *response* echoes back.
 | `monte_carlo.window_scope` | string          | `"pooled"` (default) or `"per_corner"`: which `mean ± k*stddev` window gates status. `"per_corner"` fails a measurement if any `by_corner[]` window fails and adds `failing_corners` to its `monte_carlo` block; see "Pooled vs. per corner". |
 | `analysis`               | object            | `kind` (e.g. `"op"`, `"dc"`, `"ac"`, `"tran"`) and `args`, the engine-syntax analysis-card arguments. One analysis per corner. `"op"` is a valid `kind`, but see `measurements[]` below — it cannot be paired with a `.meas op` card; measure an operating-point quantity with `measurements[].expr` instead. Required unless the request declares `analysis_steps` instead; declaring both is an application error (exit 1). |
 | `analysis_steps[]`       | array\<object\>   | Issue #2482. Additive alternative to `analysis`: an ordered, non-empty sequence of named solves run inside each corner's one deck — each step `{name, analysis: {kind, args}, alter?, reset?, measurements?}` (`alter` values are a finite number, or `{"pwl": [t0, v0, ...]}` for a `pwl`-declared source). With it, the top-level `measurements[]` are **derived** `expr`s over `<step>.<measurement>` results. ngspice only (refused for `engine: "xyce"`); refuses `options.waveforms`/`--plot`. See "Several solves per corner (`analysis_steps[]`)" above for the full rules. |
-| `measurements[]`         | array\<object\>   | Each entry requires a `name` (stable response key) and **exactly one measurement form**. Declaring two or more forms, or none, is an application error (exit 1). See [Measurements that are not `.meas` cards](#measurements-that-are-not-meas-cards-measurementsexpr) and the form-specific sections that follow for accepted forms and their fields. Optional fields include `unit`, `optional` (issue #2925 — boolean, default `false`; `true` grades a value-less result `status: "absent"` instead of `error`, `spice`/`expr` on the scalar `analysis` only — see [Optional measurements](#optional-measurements-measurementsoptional)), `limits` (`min`/`max`, either optional; each a number or a supply-relative object — a string or boolean bound is refused up front, issue #10228, see [Measurement limits](#measurement-limits)), `k_sigma` (per-measurement override of `monte_carlo.k_sigma`), `population_limits` (issue #6967 — `{max_k_sigma, [quantization_variance]}`, a bound on each `by_corner[]` population's `k·σ` dispersion with worst-corner aggregation; requires `monte_carlo` and a resolvable `k_sigma`; see [Population limits](#monte-carlo-statistics) under "Monte Carlo statistics"), and `plausible_range` (issue #2493 — `min`/`max`, either optional but at least one required; per-measurement plausibility bound, unscoped by `unit`; overrides `options.node_voltage_bounds` when both apply), and `spec_row` (issue #3778 — non-empty string, the spec row this measurement grades, echoed on the rollup entry only when declared; `klt signoff` item 5 derives a citation's row coverage from it, see `docs/cli/signoff.md` "Derived coverage". Same meaning as `spec_row` in `klt pex` delta rows). Optional `on_unreached` (issue #3108 — `"error"` (default) or `"null"`, `spice` only; see [Unreached `.meas` targets](#unreached-meas-targets-measurementson_unreached)). No `limits` -> reported, never fails; no `plausible_range` (and no applicable `options.node_voltage_bounds`) -> plausibility check never runs, exactly as before this issue. `spice`'s declared analysis type must be one ngspice's own `.MEASURE` implements (`dc`/`ac`/`tran`/`sp`) — there is no `.MEASURE OP`; a `.meas op` card is rejected up front (`SimError`), regardless of the request's own `analysis.kind`. `expr` must reduce to a single real scalar, must be one line, must have a name matching `[A-Za-z_][A-Za-z0-9_]*` unique across `measurements[]`, and is refused for `engine: "xyce"`. An entry may also be a **template**: write `{case}` where a copy's own names go and declare the scopes under `options.measurement_cases`, and `klt sim` expands the entry into one ordinary measurement per case before any of the rules above run — see [Measurement templates over a case list](#measurement-templates-over-a-case-list-optionsmeasurement_cases-issue-5731). |
+| `measurements[]`         | array\<object\>   | Each entry requires a `name` (stable response key) and **exactly one measurement form**. Declaring two or more forms, or none, is an application error (exit 1). See [Measurements that are not `.meas` cards](#measurements-that-are-not-meas-cards-measurementsexpr) and the form-specific sections that follow for accepted forms and their fields. Optional fields include `unit`, `optional` (issue #2925 — boolean, default `false`; `true` grades a value-less result `status: "absent"` instead of `error`, `spice`/`expr` on the scalar `analysis` only — see [Optional measurements](#optional-measurements-measurementsoptional)), `limits` (`min`/`max`, either optional; each a number or a supply-relative object — a string or boolean bound is refused up front, issue #10228, see [Measurement limits](#measurement-limits)), `k_sigma` (per-measurement override of `monte_carlo.k_sigma`), `population_limits` (issue #6967 — `{[max_k_sigma], [min_k_sigma], [quantization_variance]}` with at least one of the two bounds, a ceiling and a strict floor (issue #11153) on each `by_corner[]` population's `k·σ` dispersion with worst-corner aggregation; requires `monte_carlo` and a resolvable `k_sigma`; see [Population limits](#monte-carlo-statistics) under "Monte Carlo statistics"), and `plausible_range` (issue #2493 — `min`/`max`, either optional but at least one required; per-measurement plausibility bound, unscoped by `unit`; overrides `options.node_voltage_bounds` when both apply), and `spec_row` (issue #3778 — non-empty string, the spec row this measurement grades, echoed on the rollup entry only when declared; `klt signoff` item 5 derives a citation's row coverage from it, see `docs/cli/signoff.md` "Derived coverage". Same meaning as `spec_row` in `klt pex` delta rows). Optional `on_unreached` (issue #3108 — `"error"` (default) or `"null"`, `spice` only; see [Unreached `.meas` targets](#unreached-meas-targets-measurementson_unreached)). No `limits` -> reported, never fails; no `plausible_range` (and no applicable `options.node_voltage_bounds`) -> plausibility check never runs, exactly as before this issue. `spice`'s declared analysis type must be one ngspice's own `.MEASURE` implements (`dc`/`ac`/`tran`/`sp`) — there is no `.MEASURE OP`; a `.meas op` card is rejected up front (`SimError`), regardless of the request's own `analysis.kind`. `expr` must reduce to a single real scalar, must be one line, must have a name matching `[A-Za-z_][A-Za-z0-9_]*` unique across `measurements[]`, and is refused for `engine: "xyce"`. An entry may also be a **template**: write `{case}` where a copy's own names go and declare the scopes under `options.measurement_cases`, and `klt sim` expands the entry into one ordinary measurement per case before any of the rules above run — see [Measurement templates over a case list](#measurement-templates-over-a-case-list-optionsmeasurement_cases-issue-5731). |
 | `options.node_voltage_bounds` | object       | Issue #2493. Run-wide plausibility default (`min`/`max`, either optional but at least one required) — see "Plausibility bounds" above. **Voltage-scoped**: only auto-applies to a measurement declaring `unit: "V"` that has no own `plausible_range`. Omit for no default (today's behaviour, unchanged). |
 | `options.timeout_s`      | number            | Per-corner wall-clock budget. Defaults to `120`. Exceeding it kills the process and yields an `error`-status corner.                                                    |
 | `options.keep_artifacts` | boolean           | Retain per-corner logs/rawfiles on disk under `--outdir` (or its default) and reference them from the response. Defaults to `false`.                                   |
