@@ -5,11 +5,10 @@ The standalone application reads the supplied layout and schematic with the
 PDK's device definitions. ``layout.abstract_cells`` and ``layout.label_scope``
 hand the same runset a temporary stream. See ``docs/cli/lvs.md``.
 
-A readable cross-reference database supplies the comparison even when the
-driver exits nonzero. A nonzero exit without a usable database raises
-``LvsError``; the process exit is recorded in ``provenance.runset``.
-Coverage records declared and recognized device classes on both sides.
-An empty compare is inconclusive (exit 4, ``coverage.nothing_checked``).
+A readable cross-reference database supplies the comparison even when the driver exits
+nonzero; without one, a nonzero exit raises ``LvsError``. ``provenance.runset`` records
+the exit. Coverage records declared and recognized device classes on both sides. An
+empty compare is inconclusive (exit 4, ``coverage.nothing_checked``).
 """
 
 from __future__ import annotations
@@ -518,4 +517,5 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
         "provenance": provenance,
         "mismatches": mismatches,
         "net_correspondence": verdict["net_correspondence"],
+        "device_correspondence": None,
     }

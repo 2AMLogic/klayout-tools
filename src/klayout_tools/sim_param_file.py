@@ -1,29 +1,22 @@
 """``models.param_file`` (issue #4759): a SPICE parameter file (e.g. gf180mcu's
 ``libs.tech/ngspice/design.ngspice``) ``.include``d ahead of the ``.lib``
 cards. Split out of ``sim.py`` / ``sim_staging.py`` to keep the file-size
-ratchet; ``sim.py`` re-exports :func:`corner_lib_lines`, and ``sim_staging``
-reads a staged parameter file with :func:`read_param_file`.
+ratchet; ``sim.py`` re-exports :func:`corner_lib_lines`, and
+``sim_staging_models`` takes from here the cards each corner's staged deck
+carries and the refusal of a netlist target the parameter file shadows.
 """
 
 from __future__ import annotations
 
 import os
-import re
 from collections.abc import Callable, Iterator, Sequence
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from ._provenance import sha256_file
 from .sim_errors import SimError
+from .sim_include_search import _sourcepath_words, _UnsupportedDirectory
 from .sim_model_paths import resolve_lib_ref
-from .sim_netlist_includes import IncludeSearchPath
 from .sim_staging_directives import ModelStagingError
-
-if TYPE_CHECKING:
-    from .sim_staging import StagedNetlist, _Stager
-
-#: ngspice splits or rewrites a directory spelled with one of these, and stops
-#: searching it once it has read the next file (issue #10634).
-_SPLIT_DIRECTORY_RE = re.compile(r"[\t\n\r\x16\x1b &',;<>\\{]")
 
 
 def resolve_param_file(
@@ -107,87 +100,87 @@ def rewrite_model_refs(models: Any, lib_names: dict[Any, str]) -> None:
             models[key] = lib_names[models[key]]
 
 
-class _ParamFileSearch(IncludeSearchPath):
-    """The search list, noting each directory :data:`_SPLIT_DIRECTORY_RE` names.
-
-    ngspice keeps a ``..`` as written, so ``p,f/../common`` is one of them, and
-    so is any directory reached from there by a relative path."""
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.split: set[str] = set()
-
-    def visit(self, path: str) -> None:
-        directory = os.path.dirname(os.path.abspath(path))
-        if _SPLIT_DIRECTORY_RE.search(directory):
-            self.split.add(directory)
-        super().visit(path)
-
-    def resolve(self, target: str, origin: str) -> str:
-        resolved = super().resolve(target, origin)
-        found = os.path.dirname(resolved)
-        expanded = os.path.expanduser(target)
-        own = os.path.dirname(os.path.abspath(origin))
-        carriers = ("",) if os.path.isabs(expanded) else (*self.dirs, own)
-        spellings = [(entry, os.path.join(entry, expanded)) for entry in carriers]
-        carrier, spelled = next(
-            pair for pair in spellings if os.path.abspath(pair[1]) == resolved
-        )
-        if found not in self.dirs and (
-            carrier in self.split
-            or _SPLIT_DIRECTORY_RE.search(os.path.dirname(spelled))
-        ):
-            self.split.add(found)
-        return resolved
+def _process_cards(entry: Any, default: str | None) -> list[tuple[str | None, str]]:
+    """``(library ref, section)`` per ``.lib`` card a process entry's deck
+    carries, in declaration order: a bare string is one section of
+    ``models.lib``; a bundle names each section, optionally against its own
+    library (issue #2522). A fleet shard's wire entry (``_explicit_points[]``)
+    carries those libraries in ``process_section_libs``."""
+    if isinstance(entry, str):
+        return [(None, entry)]
+    if not isinstance(entry, dict):
+        return []
+    sections = entry.get("sections")
+    libs: Any = []
+    if sections is None:
+        sections = entry.get("process_sections")
+        if sections is None:
+            return _process_cards(entry.get("process"), default)
+        libs = entry.get("process_section_libs") or []
+    cards = []
+    for index, section in enumerate(sections if isinstance(sections, list) else []):
+        lib = None
+        if isinstance(section, dict):
+            lib, section = section.get("lib"), section.get("section")
+        elif index < len(libs):
+            lib = libs[index]
+        if isinstance(section, str) and section:
+            cards.append((lib if isinstance(lib, str) and lib else None, section))
+    return cards
 
 
-def read_param_file(
-    stager: _Stager,
-    netlist: StagedNetlist,
-    request: dict[str, Any],
-    staged_names: dict[str, str],
-) -> None:
-    """Read a staged ``models.param_file`` in the deck's order (issue #10637).
-
-    :func:`corner_lib_lines` puts its ``.include`` before the netlist's, and
-    ngspice searches directories in the order it read them, expanding every
-    ``.lib`` card last. So the parameter file and its includes are read
-    against their own directories only, the netlist's directories follow, and
-    then come the libraries, starting with the parameter file's own.
-
-    ngspice stops searching a directory it splits (issue #10634), so one that
-    only the parameter file brought must not precede what is read next.
-    """
-    ref = (request.get("models") or {}).get("param_file")
-    if ref is None:
-        return
-    from .sim_staging_read import read_files
-
-    name = staged_names[ref]
-    item = next(entry for entry in stager.pending if entry.staged_name == name)
-    stager.pending.remove(item)
-    search = stager.search = _ParamFileSearch()
-    dirs = search.dirs
-
-    def read_netlist() -> None:
-        dirs[:] = [entry for entry in dirs if entry not in search.split]
-        _refuse_shadowed_targets(netlist.targets, dirs)
-        dirs.extend(entry for entry in netlist.search_dirs if entry not in dirs)
-
-    label = f"model {item.staged_name}"
-    read_files(stager, item, label=label, after_includes=read_netlist)
-    dropped = search.split.difference(netlist.search_dirs)
-    dirs[:] = [entry for entry in dirs if entry not in dropped]
+def model_selections(request: dict[str, Any]) -> list[list[tuple[str, str | None]]]:
+    """For every corner of ``request``, the ``.lib <file> <section>`` cards
+    its deck carries, in deck order, as ``(library as declared, section)``
+    with ``models.param_file`` (the deck's own ``.include``) leading: what
+    the engine expands for that corner. Identical corners appear once, in
+    declaration order; a request without a process axis has none."""
+    models = request.get("models") or {}
+    default = models.get("lib")
+    param_file = models.get("param_file")
+    lead: list[tuple[str, str | None]] = [(param_file, None)] if param_file else []
+    explicit = request.get("_explicit_points")
+    corners = request.get("corners") or {}
+    entries = (
+        explicit
+        if isinstance(explicit, list)
+        else [
+            *(corners.get("process") or []),
+            *(
+                unit.get("process")
+                for unit in corners.get("units") or []
+                if isinstance(unit, dict)
+            ),
+        ]
+    )
+    selections: list[list[tuple[str, str | None]]] = []
+    for entry in entries:
+        cards: list[tuple[str, str | None]] = list(lead)
+        for lib, section in _process_cards(entry, default):
+            ref = lib or default
+            if ref:
+                cards.append((ref, section.lower()))
+        if len(cards) > len(lead) and cards not in selections:
+            selections.append(cards)
+    return selections
 
 
-def _refuse_shadowed_targets(
+def refuse_shadowed_targets(
     targets: Sequence[tuple[str, str]], param_dirs: Sequence[str]
 ) -> None:
     """The netlist was staged on its own, possibly by an earlier capture.
     Refuse a relative target of it that the deck would find in a directory
-    the parameter file put on the search list first."""
+    the parameter file put on the search list first (issue #10637). Each
+    directory is searched as the words ngspice makes of it (issue #10634)."""
     for target, staged in targets:
-        for directory in param_dirs:
+        try:
+            words = [w for d in param_dirs for w in _sourcepath_words(d)]
+        except _UnsupportedDirectory as exc:
+            raise ModelStagingError(
+                "models.param_file: cannot reproduce ngspice's search through "
+                f"directory {str(exc)!r}"
+            ) from exc
+        for directory in words:
             loaded = os.path.abspath(os.path.join(directory, target))
             if not os.path.isfile(loaded):
                 continue

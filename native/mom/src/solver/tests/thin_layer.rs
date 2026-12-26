@@ -103,6 +103,11 @@ fn image_series_capacitance(panels: &[Panel], images: &[(Complex64, f64)]) -> Co
     let mut diagonals: HashMap<u64, Complex64> = HashMap::new();
     let mut p = DMatrix::zeros(panels.len(), panels.len());
     for (i, a) in panels.iter().enumerate() {
+        let [u, v] = a.side_vectors;
+        assert!(
+            (norm3(&u) - norm3(&v)).abs() <= 1e-12 * norm3(&u),
+            "the radial reference integrates over the square: square panels only"
+        );
         let half = 0.5 * a.area_um2.sqrt();
         p[(i, i)] = *diagonals
             .entry(half.to_bits())
