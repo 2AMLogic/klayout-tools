@@ -42,7 +42,7 @@ from typing import Any
 
 from .output_lock import OutputLockError, owns_run
 from .sim import SimError, run_sim
-from .sim_batch_observer import RetryInputs, observe_batch_jobs
+from .sim_batch_observer import RetryCheckpoint, RetryInputs, observe_batch_jobs
 from .sim_batch_plan import preflight_batch_request
 from .sim_batch_worker_engine_build import portable_batch_report
 from .sim_set_dry_run import dry_run_report
@@ -161,8 +161,15 @@ def _run_one(
     _ownership: ExitStack,
 ) -> dict[str, Any]:
     retry_inputs = RetryInputs() if run is run_sim and capacity_retries else None
-    # Inventory probes can update a resume record after run_sim returns.
-    member_run = partial(run_sim, _ownership=_ownership) if retry_inputs else run
+    retry_checkpoint = (
+        RetryCheckpoint() if capacity_retries or retry_interrupted else None
+    )
+    # Keep the output lock through backoff and through the final report write.
+    member_run = (
+        partial(run_sim, _ownership=_ownership)
+        if run is run_sim and retry_checkpoint is not None
+        else run
+    )
     tracker = tracker if tracker is not None else _ShardTracker()
     entry: dict[str, Any] = {
         "index": index,
@@ -179,6 +186,7 @@ def _run_one(
     interrupted_retries = 0
     resuming = False
     record = _record_job(manifest, index)
+    planned_jobs: set[str] = set()
 
     def _on_job(job_id: str) -> None:
         record(job_id)
@@ -201,7 +209,9 @@ def _run_one(
             observer,
             retry_inputs=retry_inputs,
             retry_report=previous_report if retry_inputs else None,
-            same_run_retry=resuming,
+            on_job_planned=planned_jobs.add,
+            retry_jobs=frozenset(planned_jobs),
+            retry_checkpoint=retry_checkpoint,
         )
         resume = resuming or observer.retry_report is not None
         with observe_batch_jobs(observer):

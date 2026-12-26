@@ -1,0 +1,189 @@
+"""Check library dependencies against the flat upload the batch worker reads.
+
+The original staging order and rewrites identify jobs already submitted. Read
+the staged lines to check reuse without changing that identity or opening
+submitter-side files a second time (#10632).
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Collection, Iterator, Sequence
+from functools import cache
+
+from ._spice_text import SPICE_WS, spice_lib_section, spice_lib_tokens
+from .sim_netlist_includes import _NETLIST_INCLUDE_RE, _split_include_target
+
+# Ngspice matches directive prefixes, including .library and .incl.
+_LIBRARY = re.compile(rf"^\ufeff?\s*\.lib[^{SPICE_WS}]*", re.IGNORECASE)
+_INCLUDE = re.compile(rf"^\ufeff?\s*\.inc[^{SPICE_WS}]*", re.IGNORECASE)
+_END = re.compile(r"^\ufeff?\s*\.endl", re.IGNORECASE)
+_Call = tuple[str, str | None]
+_LEADING_DOTS = re.compile(r"^(?:\./+)+")
+_INLINE_LIB_MODE = re.compile(r"\bngbehavior[ \t]*=[ \t'\"]*[a-z]*(?:ps|lt)", re.I)
+
+
+class _IncompleteScan(Exception):
+    """The staged bytes do not establish the file's dependencies."""
+
+
+def _include_target(line: str, directive: re.Match[str]) -> str:
+    match = _NETLIST_INCLUDE_RE.match(".include" + line[directive.end() :])
+    if match is None:
+        raise _IncompleteScan(f"cannot parse include {line.strip()!r}")
+    return _split_include_target(match)[1]
+
+
+def _staged_name(target: str) -> str:
+    # Strip only leading current-directory components. The upload is flat;
+    # other directory components could resolve through worker-side symlinks.
+    return _LEADING_DOTS.sub("", target)
+
+
+def _inline_lines(
+    top: str,
+    files: dict[str, list[str]],
+    sizes: dict[str, int],
+    limit: int,
+    *,
+    inline_libraries: bool,
+    keyed_includes: Collection[str],
+) -> Iterator[str]:
+    """Ngspice inlines includes *before* joining a library's continuations.
+    A card may start inside an included file and end in its parent, or vice versa.
+    """
+    visiting: set[str] = set()
+
+    def read(name: str) -> Iterator[str]:
+        nonlocal limit
+        visiting.add(name)
+        for line in files[name]:
+            match = _INCLUDE.match(line)
+            if match is None and inline_libraries:
+                match = _LIBRARY.match(line)
+            if match is None:
+                yield line
+                continue
+            target = _include_target(line, match)
+            child = _staged_name(target)
+            if child not in files and target in keyed_includes:
+                # Existing closure nonces already guard these includes. Keep
+                # scanning to detect any additional library dependencies.
+                yield line
+                continue
+            limit -= sizes.get(child, 0)
+            if child not in files or child in visiting or limit < 0:
+                raise _IncompleteScan(f"cannot expand include {target!r}")
+            yield from read(child)
+        visiting.remove(name)
+
+    yield from read(top)
+
+
+def _join_backslash_lines(lines: Iterator[str]) -> Iterator[str]:
+    """In a library, a trailing pair of backslashes joins the next line."""
+    parts: list[str] = []
+    for raw in lines:
+        line = raw.rstrip(SPICE_WS)
+        if not line:
+            continue
+        if not parts and line.lstrip(SPICE_WS).startswith(("*", "$")):
+            yield line
+            continue
+        if line.endswith("\\\\"):
+            parts.append(line[:-2])
+        elif parts:
+            yield " ".join((*parts, line))
+            parts.clear()
+        else:
+            yield line
+    if parts:
+        raise _IncompleteScan("unterminated library continuation")
+
+
+def _library_calls(lines: list[str], *, library: bool) -> dict[str | None, list[_Call]]:
+    """Index file calls by section after expanding inline includes."""
+    scope: str | None = None
+    calls: dict[str | None, list[_Call]] = {None: []}
+    for index, line in enumerate(lines):
+        if _LIBRARY.match(line):
+            args = spice_lib_tokens(lines, index, library=library)
+            if not args:
+                raise _IncompleteScan(f"cannot parse library {line.strip()!r}")
+            target = args[0][1].group()
+            if library and len(args) == 1:
+                scope = spice_lib_section(target)
+                calls.setdefault(scope, [])
+            else:
+                section = (
+                    spice_lib_section(args[1][1].group()) if len(args) > 1 else None
+                )
+                if target.startswith(("'", '"')):
+                    target = target[1:-1]
+                calls[scope].append((target, section))
+        elif _END.match(line):
+            scope = None
+    return calls
+
+
+def unverified_libraries(
+    top: str,
+    files: dict[str, list[str]],
+    include_limit: int,
+    *,
+    ngspice_init: Sequence[str] = (),
+    keyed_includes: Collection[str] = (),
+) -> tuple[str, ...]:
+    """Name unshipped dependencies or a library whose selection is unverifiable.
+
+    Only the optional proof for reuse is bounded. Repeated includes can
+    expand a small staged graph exponentially. The original stage (including
+    the top deck) has already succeeded and can be submitted or collected.
+    """
+    # PSpice and LTspice compatibility read .lib as an inline include,
+    # even if the card supplies an argument where a section would normally go.
+    inline_libraries = any(
+        _INLINE_LIB_MODE.search(line)
+        for entry in ngspice_init
+        for line in entry.splitlines()
+        if not line.lstrip().startswith("*")
+    )
+    sizes = {name: sum(map(len, lines)) for name, lines in files.items()}
+
+    @cache
+    def calls(name: str, library: bool) -> dict[str | None, list[_Call]]:
+        lines = _inline_lines(
+            name,
+            files,
+            sizes,
+            include_limit,
+            inline_libraries=inline_libraries,
+            keyed_includes=keyed_includes,
+        )
+        return _library_calls(
+            list(_join_backslash_lines(lines) if library else lines), library=library
+        )
+
+    pending: list[tuple[str, str | None]] = [(top, None)]
+    visited: set[tuple[str, str | None]] = set()
+    unverified: dict[str, None] = {}
+    while pending:
+        call = pending.pop()
+        if call in visited:
+            continue
+        visited.add(call)
+        target, section = call
+        name = _staged_name(target)
+        if name not in files:
+            unverified[target] = None
+            continue
+        try:
+            sections = calls(name, section is not None)
+        except _IncompleteScan as exc:
+            unverified[f"{name} ({exc})"] = None
+            continue
+        if section not in sections:
+            unverified[f"{name} (cannot verify section {section!r})"] = None
+            continue
+        pending.extend(reversed(sections[section]))
+    return tuple(unverified)

@@ -22,6 +22,7 @@ from .sim_errors import ShardDispatchClosed, SimError
 
 if TYPE_CHECKING:
     from .sim_batch import BatchConfig
+    from .sim_checkpoint import _Checkpoint
 
 #: What a fleet probe reports through ``on_state`` when the inventory lists an
 #: instance for the job (``sim_batch_cancel.withdrawal_state``). It is never a
@@ -94,6 +95,13 @@ class RetryInputs:
     identity: object = None
 
 
+@dataclass
+class RetryCheckpoint:
+    """Checkpoint opened by this batch-set member, shared across its attempts."""
+
+    saved: tuple[str, _Checkpoint] | None = None
+
+
 @dataclass(frozen=True)
 class JobObserver:
     """Who to tell, and what to call the request, when a batch job id exists.
@@ -135,10 +143,12 @@ class JobObserver:
     was_listed: Callable[[BatchConfig, str], bool] | None = None
     #: Results from this member's previous attempt, available without re-reading S3.
     retry_report: dict[str, Any] | None = None
-    #: This attempt resumes the set's own interrupted one (``--retry-interrupted``).
-    same_run_retry: bool = False
+    #: Job IDs this member minted in earlier attempts, including unpublished shards.
+    retry_jobs: frozenset[str] = frozenset()
+    retry_checkpoint: RetryCheckpoint | None = None
     retired_job: Callable[[str], bool] | None = None
     retry_inputs: RetryInputs | None = None
+    on_job_planned: Callable[[str], None] | None = None
 
 
 _JOB_OBSERVER: contextvars.ContextVar[JobObserver | None] = contextvars.ContextVar(
@@ -191,6 +201,24 @@ def admit_launch() -> None:
 def is_retired_job(job_id: str) -> bool:
     observer = current_job_observer()
     return bool(observer and observer.retired_job and observer.retired_job(job_id))
+
+
+def planned_job_id(job_id: str) -> str:
+    """Remember a newly minted ID before upload, without reporting a submission."""
+    observer = current_job_observer()
+    if observer is not None and observer.on_job_planned is not None:
+        observer.on_job_planned(job_id)
+    return job_id
+
+
+def owns_retry_job(job_id: object) -> bool:
+    """Whether this member minted the job ID before the current attempt."""
+    observer = current_job_observer()
+    return bool(
+        observer is not None
+        and isinstance(job_id, str)
+        and job_id in observer.retry_jobs
+    )
 
 
 def capacity_retry_report() -> dict[str, Any] | None:

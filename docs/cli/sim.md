@@ -1604,7 +1604,9 @@ identified by `corners[].diagnostics[].code`, not by `status` (it stays
 that ([#5364](https://github.com/2AMLogic/klayout-tools/issues/5364)).
 
 **What `--resume` does with a retained shard map**
-([#5775](https://github.com/2AMLogic/klayout-tools/issues/5775)). Before the
+([#5775](https://github.com/2AMLogic/klayout-tools/issues/5775)). A deck with
+an include or a `.lib` the worker reads from its own PDK is refused
+([rule](#resume-worker-resolved-lib)). For any other deck, before the
 outstanding units are dispatched, `--resume` **harvests** the map: each
 recorded shard's `status.json` is read (an unreadable read is re-read a
 small fixed number of times before it counts as `unknown`,
@@ -2854,7 +2856,14 @@ records when its `request_sha256`, `unit_count`, and (when recorded)
 `netlist_sha256` and `netlist_closure` match the run about to be
 dispatched ([#5350](https://github.com/2AMLogic/klayout-tools/issues/5350),
 [#8400](https://github.com/2AMLogic/klayout-tools/issues/8400));
-any mismatch, or no receipt, submits afresh. When the run resumes a **partial
+a mismatch or a missing receipt normally starts a new job. If the receipt
+names a job and the worker reads a netlist `.lib` from its own PDK,
+`--resume` refuses before a launch and gives the `--attach <job-id>` command
+([rule](#resume-worker-resolved-lib)). If the client cannot finish scanning
+the netlist, automatic reattachment is also refused, including for an older
+receipt with no recorded closure. The error identifies the staging problem
+and the job available for explicit collection.
+When the run resumes a **partial
 slice** of the expanded grid -- a subset of the points dispatched as explicit
 points through the single-job path -- a fourth criterion applies: the
 receipt's `units_sha256` must equal that slice's ordered-unit digest, because
@@ -3281,8 +3290,9 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   prior directory runs fresh. A non-sharded or deck-list request resumes through its
   own checkpoint (the set always runs on `batch`, which supports `--resume`
   for both). A request whose resume is refused -- a shard map written for a
-  different request (`resume_fingerprint_mismatch`; the shard count may differ, since a resume splits only the remaining units, so `--resume` is repeatable), or an
-  unreadable one -- becomes an ordinary `error` entry, as it does for a single
+  different request (`resume_fingerprint_mismatch`; the shard count may differ, since a resume splits only the remaining units, so `--resume` is repeatable), an
+  unreadable one, or retained state of a deck whose `.lib` the worker reads from
+  its own PDK ([rule](#resume-worker-resolved-lib)) -- becomes an ordinary `error` entry, as it does for a single
   request, and its siblings still run. A job
   still `interrupted` is re-polled first, but only briefly: the prior run
   already waited out `batch.interrupted_grace_s`, so the resume reports it
@@ -4039,7 +4049,9 @@ refused with `resume_fingerprint_mismatch` before any S3 write; delete it or
 drop `--resume`. An include only the executing host holds (under
 `models.pdk_root`, recorded with `sha256: null`) cannot be verified here:
 the fresh run executes and writes its record, but that record is refused on
-reuse — the client cannot see an edit to a file it does not have.
+reuse — the client cannot see an edit to a file it does not have. The same
+holds for a netlist `.lib` the worker reads from its own PDK
+([rule](#resume-worker-resolved-lib)).
 A `batch` run without `--resume` deletes it before
 dispatching; `--dry-run` and `--attach` leave it alone. The record is written
 before the map is removed, so a client killed in between leaves both and
@@ -6860,13 +6872,51 @@ three gaps directly, as an extension of `local`/`local-parallel` (and any
   keys match and corners simulated from the old pin are reused. Run without
   `--resume` then. With a pinned install and `$PDK_ROOT` unset,
   the key now resolves, so such a run can resume. An edit
-  or deletion invalidates the key. A missing include, or a host-resolved
-  target whose bytes cannot be verified off-host, prevents reuse:
+  or deletion invalidates the key. A missing include, or an include the
+  worker resolves, whose bytes cannot be verified off-host, prevents reuse:
   `--resume` recomputes and a retained shard map is refused with
   `resume_fingerprint_mismatch`. The closure uses local semantics for
   fingerprinting, including for `--attach`. The off-host staging limits
   (64 include files, 32 MiB, an absolute `.lib` outside `$PDK_ROOT`) do
   not apply to the key.
+
+  <a id="resume-worker-resolved-lib"></a>
+  **A `.lib` the `batch` worker resolves prevents reuse too**
+  ([#10632](https://github.com/2AMLogic/klayout-tools/issues/10632)). The
+  worker reads a netlist `.lib <file> <section>` from its own PDK when the file
+  is under `models.pdk_root` or the submitter's `$PDK_ROOT`, or is named through
+  another `$VAR`. This host cannot see whether that file changed since the
+  earlier run, for example with a new runner image. The rule is the same when
+  the `.lib` is in an included file or in a selected section of a shipped
+  library. The client checks the staged files, including `.library` cards,
+  continued lines, and `.lib` files read as includes in ngspice compatibility
+  modes. An include such as `.incl` can itself load a library. If the client
+  cannot expand an include or verify a selected section, it treats the results
+  as unverifiable.
+  For such a deck `--resume`:
+
+  - refuses a retained `batch-shards.json` or `batch-complete.json` with
+    `resume_fingerprint_mismatch` before any S3 read or write, naming the
+    library. Delete the file or drop `--resume` to run every unit again;
+    `--attach <batch-shards.json> --collect-partial` still reports the jobs
+    that finished;
+  - does not reuse the corners in a `checkpoint.json`, and says so on stderr;
+  - refuses an unsharded request whose `batch-receipt.json` names an earlier
+    job, with `resume_fingerprint_mismatch`. The error names the library and
+    job ID. Use `--attach <job-id>` to collect that submission, or drop
+    `--resume` to submit a new job. Repeated resume attempts launch nothing.
+
+  This holds even when nothing changed, and for state written by an older klt.
+  `environment.remote.resumable: true` still means only that the state was kept.
+  Unlike an include, the `.lib` is not part of the key, so `--attach` collects
+  an unchanged submission. A library that ships with the job (a relative path)
+  is hashed like any other file and resumes normally. The `--capacity-retries`
+  and `--retry-interrupted` passes of one `--batch-set` invocation continue
+  their own run and keep the units it finished. A retry can also finish a
+  shard it planned whose input upload failed before submission. It refuses a
+  retained shard map or receipt that names jobs from another invocation. Use a new
+  output directory if earlier state blocks the retry. The library named in
+  `models.lib` is not covered by this rule.
 
   Checkpoints and shard maps written before #8395 for decks with includes
   no longer match. Earlier fingerprints stay valid for non-Monte Carlo

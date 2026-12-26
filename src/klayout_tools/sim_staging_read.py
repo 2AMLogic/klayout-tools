@@ -14,6 +14,7 @@ from dataclasses import dataclass, replace
 from ._spice_text import spice_lib_tokens
 from .sim_staging import (
     _LIB_RE,
+    MAX_STAGED_BYTES,
     IncludeStagingError,
     StagedFile,
     _Pending,
@@ -22,6 +23,7 @@ from .sim_staging import (
     _unquote,
 )
 from .sim_staging_directives import _MODE_BINARY, _MODE_LIBRARY
+from .sim_staging_worker_libs import unverified_libraries
 
 
 @dataclass
@@ -262,6 +264,18 @@ def read_files(stager: _Stager, item: _Pending, *, label: str) -> StagedFile:
     stager.inline_dirs = list(stager.search.dirs)
     _expand_libraries(stager, frames, deferred, includes)
 
+    if not (stager.design_only or stager.local_libraries):
+        # Inspect the bytes the worker will receive. Changing discovery order or
+        # rewrites here would invalidate receipts and shard maps from older clients.
+        stager.worker_libraries = unverified_libraries(
+            item.staged_name,
+            {frame.item.staged_name: frame.lines for frame in frames},
+            MAX_STAGED_BYTES,
+            ngspice_init=stager.ngspice_init,
+            keyed_includes={
+                t for kind, t, _ in stager.host_directives if kind == "include"
+            },
+        )
     files = [frame.staged(stager.capture_bytes) for frame in frames]
     for frame, staged in zip(frames, files, strict=True):
         stager.read.append((frame.item.depth, len(stager.read), frame.item, staged))

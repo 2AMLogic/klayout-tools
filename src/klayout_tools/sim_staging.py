@@ -200,9 +200,8 @@ class StagedFile:
 class StagedNetlist:
     """Netlist, staged includes and directives left for the worker to resolve.
 
-    Reports describe both include and library directives. The shared resume
-    key only uses the include directives.
-    """
+    Reports use ``host_resolved_detail``. The shared resume key uses only the includes;
+    ``--resume`` also checks ``worker_libraries`` (:mod:`sim_batch_worker_library`)."""
 
     netlist: StagedFile
     includes: tuple[StagedFile, ...] = ()
@@ -213,6 +212,7 @@ class StagedNetlist:
     host_resolved_includes: tuple[tuple[str, str], ...] = ()
     search_dirs: tuple[str, ...] = ()  # first appearance in the source walk
     targets: tuple[tuple[str, str], ...] = ()  # relative spelling, file found
+    worker_libraries: tuple[str, ...] = ()  # library dependencies unverified here
 
     @property
     def files(self) -> tuple[StagedFile, ...]:
@@ -338,25 +338,23 @@ def stage_netlist(
     roots: Sequence[str] = (),
     capture_bytes: bool = False,
     design_only: bool = False,
+    ngspice_init: Sequence[str] = (),
 ) -> StagedNetlist:
-    """Resolve ``netlist_path``'s ``.include``/``.inc`` closure and return
-    every file the job must carry, with each staged file's own directives
-    rewritten to the flat job-relative names its targets were staged under.
+    """Stage the netlist and its includes, rewriting directives to flat names.
 
-    ``reserved_names`` are job-relative filenames already spoken for by the
-    caller (e.g. the generated ``request.json``) and are never handed to a
-    staged include. ``roots`` are the executing host's own directories (see
-    :func:`host_resolved_roots`). Design-only scans leave environment includes
-    and library contents outside their instance or subcircuit selection.
+    ``reserved_names`` belong to the caller. ``roots`` are the worker's own
+    directories (see :func:`host_resolved_roots`). Design-only scans skip
+    environment includes and library contents. ``ngspice_init`` supplies
+    compatibility settings for the reuse check.
 
-    Raises :class:`IncludeStagingError` for a target that resolves nowhere
-    on this host -- the "refuse what cannot be staged" half of issue #2485.
+    Raises :class:`IncludeStagingError` when a required target cannot be staged.
     """
     stager = _Stager(
         reserved_names=(*reserved_names, netlist_staged_name), roots=tuple(roots)
     )
     stager.design_only = design_only
     stager.capture_bytes = capture_bytes
+    stager.ngspice_init = ngspice_init
     return _stage_netlist_with(stager, netlist_path, netlist_staged_name)
 
 
@@ -381,9 +379,8 @@ def _stage_netlist_with(
         search_dirs=tuple(stager.inline_dirs),
         targets=tuple(stager.search.hits.items()),
         host_resolved=tuple(target for _, target, _ in directives),
-        host_resolved_detail=tuple(
-            (target, reason) for _, target, reason in directives
-        ),
+        host_resolved_detail=tuple((name, why) for _, name, why in directives),
+        worker_libraries=stager.worker_libraries,
         host_resolved_includes=tuple(
             (target, reason) for kind, target, reason in directives if kind == "include"
         ),
@@ -751,6 +748,7 @@ class _Stager(_DirectiveRewriter):
     design_only = False
     local_libraries = False
     resolve_host = False
+    ngspice_init: Sequence[str] = ()
 
     def __init__(self, *, reserved_names: Sequence[str], roots: Sequence[str]) -> None:
         self.used_names: set[str] = set(reserved_names)
@@ -765,6 +763,7 @@ class _Stager(_DirectiveRewriter):
         #: where a corner's model cards start resolving (issue #10324).
         self.inline_dirs: list[str] = []
         self.host_directives: list[tuple[str, str, str]] = []
+        self.worker_libraries: tuple[str, ...] = ()
         self.netlist_files = 0
         self.netlist_bytes = 0
         self.total_files = 0

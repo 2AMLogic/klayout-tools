@@ -17,6 +17,7 @@ from .sim_batch_contract import BATCH_NETLIST_FILENAME, BATCH_REQUEST_FILENAME
 from .sim_environment_report import NetlistDigests
 from .sim_errors import SimError
 from .sim_provenance import closure_entries
+from .sim_spiceinit import validate_ngspice_init
 
 
 @dataclass(frozen=True)
@@ -34,6 +35,9 @@ class BatchNetlist(NetlistDigests):
                 reserved_names=(BATCH_REQUEST_FILENAME,),
                 roots=sim_staging.host_resolved_roots(request),
                 capture_bytes=True,
+                ngspice_init=validate_ngspice_init(
+                    (request.get("options") or {}).get("ngspice_init")
+                ),
             )
         except sim_staging.IncludeStagingError as exc:
             # A legacy report with no comparable evidence can still be collected.
@@ -119,8 +123,11 @@ def resume_blockers(
     details = unverifiable_closure_details(recorded)
     if not details or visible(recorded) != visible(supplied):
         return None
-    observer = sim_batch_observer.current_job_observer()
-    return () if observer and observer.same_run_retry else tuple(details)
+    return (
+        ()
+        if sim_batch_observer.owns_retry_job(receipt.get("job_id"))
+        else tuple(details)
+    )
 
 
 def capture_digests(
