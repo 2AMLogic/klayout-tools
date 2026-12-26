@@ -20,9 +20,11 @@ from-source build (`docs/cli/yield.md#building-the-native-extension`,
 `docs/cli/wave.md#building-the-native-binary`).
 
 The `wave` wheel and sdist carry the project `LICENSE` (MIT), `NOTICE`
-and `LICENSE-APACHE` for the ported code, and the full upstream notices in
-`LICENSE-fst-reader` and `LICENSE-fst-writer`. When updating either FST
-dependency, check its `LICENSE` against the copy in `native/wave/`.
+and `LICENSE-APACHE` for the ported code, and `LICENSE-THIRD-PARTY`, the
+license texts of every Cargo dependency linked into the executable. After any
+change to `native/wave/Cargo.lock` (a Dependabot bump included), run
+`python3 scripts/gen_wave_third_party_licenses.py` and commit the result;
+`tests/test_wave_wheel.py` fails while the file is stale.
 
 ## One-time operator setup (not automatable by an agent)
 

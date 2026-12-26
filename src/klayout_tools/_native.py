@@ -179,9 +179,10 @@ def find_installed_binary(dist_name: str, name: str) -> str | None:
     else: no importable module, just a file the installer puts in the
     environment's scripts directory -- which is where this looks, never on
     ``PATH`` alone (under ``uvx``/``uv tool install`` a dependency's scripts
-    are installed but not linked onto ``PATH``). The installed RECORD gives
-    the exact location first (installers rewrite it there: ``uv`` records
-    ``../../../bin/<name>``, ``pip`` a relative or absolute path), then the
+    are installed but not linked onto ``PATH``). A ``--target`` tree's own
+    ``bin/`` comes first, then the location the installed RECORD gives
+    (installers rewrite it there: ``uv`` records ``../../../bin/<name>``,
+    ``pip`` a relative or absolute path), then the
     interpreter's own scripts directory, then the user scheme's for a ``pip
     install --user`` -- which ``importlib.metadata`` only sees when the user
     site itself is enabled, so the two agree.
@@ -193,6 +194,11 @@ def find_installed_binary(dist_name: str, name: str) -> str | None:
     exe = f"{name}.exe" if os.name == "nt" else name
 
     def _candidates() -> Iterator[str]:
+        # `pip install --target` keeps `bin/` inside the target but records
+        # `../../bin/<name>`, an entry `dist.files` drops on Python 3.12+ as
+        # missing. So look in the distribution's own tree first; an ordinary
+        # site-packages has no `bin/`.
+        yield os.path.normpath(str(dist.locate_file(f"bin/{exe}")))
         for path in dist.files or ():
             if os.path.basename(str(path)) == exe:
                 yield os.path.normpath(str(dist.locate_file(path)))

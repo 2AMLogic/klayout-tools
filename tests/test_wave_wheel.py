@@ -15,14 +15,15 @@ the `klt-wave` executable into the environment's scripts directory.
 - **Packaging**: `native/wave/pyproject.toml` is a bin wheel named and
   versioned like the crate, the `wave` extra's pin tracks that version, and
   the wheel carries the repository's license and attribution along with
-  the upstream license texts for the FST reader and writer.
+  the license texts of every Cargo dependency linked into the executable.
 """
 
 from __future__ import annotations
 
-import hashlib
 import importlib.metadata
 import re
+import runpy
+import shutil
 from pathlib import Path
 
 import pytest
@@ -165,28 +166,31 @@ def test_wave_wheel_ships_the_apache_license_text():
     assert apache.rstrip().endswith("limitations under the License.")
 
 
-@pytest.mark.parametrize(
-    ("filename", "upstream_sha256"),
-    [
-        (
-            "LICENSE-fst-reader",
-            "c34cebd3f2d9a3a6aa405584dca875f0ef521bb1513cd9feb2bef1edf126713d",
-        ),
-        (
-            "LICENSE-fst-writer",
-            "838f73831b25e903b178538f8ec9bae583e448d0b89603ec50f3e84480501be4",
-        ),
-    ],
-)
-def test_installed_wheel_contains_fst_license(filename, upstream_sha256):
-    """Match LICENSE from the locked fst-reader 0.17.1 and fst-writer 0.3.2."""
+def _third_party_licenses() -> str:
+    """What the locked dependency graph says `LICENSE-THIRD-PARTY` holds."""
+    script = REPO_ROOT / "scripts" / "gen_wave_third_party_licenses.py"
+    return runpy.run_path(str(script))["generate"]()
+
+
+@pytest.mark.skipif(shutil.which("cargo") is None, reason="cargo is not installed")
+def test_third_party_licenses_match_the_linked_dependencies():
+    committed = (WAVE_DIR / "LICENSE-THIRD-PARTY").read_text(encoding="utf-8")
+    assert committed == _third_party_licenses(), (
+        "stale: run python3 scripts/gen_wave_third_party_licenses.py"
+    )
+    # An MIT-only crate's copyright line must travel with the binary.
+    assert "lz4_flex 0.14.2 (LICENSE)" in committed
+    assert "Copyright (c) 2020 Pascal Seitz" in committed
+
+
+def test_installed_wheel_notices_cover_the_linked_dependencies():
+    """Run by `publish-native.yml` against the built wheel before publication."""
     try:
         dist = importlib.metadata.distribution("klt-wave-native")
     except importlib.metadata.PackageNotFoundError:
         pytest.skip("klt-wave-native wheel is not installed")
-    license_text = dist.read_text(f"licenses/{filename}")
-    assert license_text is not None, f"wheel is missing {filename}"
-    assert hashlib.sha256(license_text.encode("utf-8")).hexdigest() == upstream_sha256
+    packaged = dist.read_text("licenses/LICENSE-THIRD-PARTY")
+    assert packaged == _third_party_licenses()
 
 
 def test_wave_wheel_notice_restates_the_root_notice_attribution():

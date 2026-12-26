@@ -155,6 +155,25 @@ def test_installed_binary_follows_the_recorded_location(tmp_path, monkeypatch):
     assert _native.find_installed_binary("klt-wave-native", "klt-wave") == executable
 
 
+def test_installed_binary_prefers_a_pip_target_trees_own_script(tmp_path, monkeypatch):
+    """`pip install --target T` puts the script in `T/bin/` but records it as
+    `../../bin/<name>`, relative to `T`. Both the path that names literally
+    and the interpreter's scripts directory belong to other installations.
+    A real dist-info, so `importlib.metadata` treats RECORD as it would."""
+    target = tmp_path / "outer" / "inner" / "target"
+    dist_info = target / _DIST_INFO
+    dist_info.mkdir(parents=True)
+    (dist_info / "METADATA").write_text("Name: klt-wave-native\nVersion: 0.1.0\n")
+    (dist_info / "RECORD").write_text("../../bin/klt-wave,,\n")
+    monkeypatch.syspath_prepend(str(target))
+    scripts = tmp_path / "venv" / "bin"
+    monkeypatch.setattr(_native.sysconfig, "get_path", lambda *_a, **_k: str(scripts))
+    _touch_binary(scripts, "", "klt-wave")
+    _touch_binary(tmp_path / "outer" / "bin", "", "klt-wave")
+    executable = _touch_binary(target / "bin", "", "klt-wave")
+    assert _native.find_installed_binary("klt-wave-native", "klt-wave") == executable
+
+
 def test_installed_binary_accepts_an_absolute_recorded_location(tmp_path, monkeypatch):
     """`pip` has recorded scripts as absolute paths; `locate_file` returns
     those unchanged."""

@@ -36,5 +36,10 @@ code copied):
 
 This file restates the `native/wave/ (klt-wave-native)` section of the
 2AMLogic/klayout-tools repository-root NOTICE for the distributed wheel.
-The upstream FST license texts accompany this notice in LICENSE-fst-reader
-and LICENSE-fst-writer.
+The license texts of every Cargo dependency linked into the executable,
+those two included, accompany this notice in LICENSE-THIRD-PARTY.
+
+The executable also statically links the Rust standard library
+(https://github.com/rust-lang/rust), Copyright (c) The Rust Project
+Contributors, licensed "MIT OR Apache-2.0" and redistributed here under the
+Apache License, Version 2.0 (LICENSE-APACHE).

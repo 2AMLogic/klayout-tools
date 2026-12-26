@@ -26,9 +26,11 @@ cd native/wave && cargo build --release
 ## Licensing
 
 This crate's own code is MIT (`LICENSE`). `NOTICE` and `LICENSE-APACHE`
-cover the portions ported from `boldaxolotl/booley`. The wheel and sdist
-also include the full BSD-3-Clause texts from the linked FST crates in
-`LICENSE-fst-reader` and `LICENSE-fst-writer`.
+cover the portions ported from `boldaxolotl/booley`. `LICENSE-THIRD-PARTY`
+holds the license texts of every Cargo dependency linked into the executable;
+regenerate it after a dependency change
+(`python3 scripts/gen_wave_third_party_licenses.py` from the repository root).
+The wheel and sdist carry all four files.
 
 ## Testing
 

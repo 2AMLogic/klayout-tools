@@ -13,7 +13,7 @@
   installed wheel's binary (found through the distribution's own record,
   not `PATH`); with neither, the error names both remedies. The base install
   is unchanged. The wheel and sdist carry the MIT license, the `bwave`
-  attribution notice, the Apache-2.0 text and the full BSD-3-Clause texts
-  for the linked FST reader and writer. Until the `klt-wave-native`
+  attribution notice, the Apache-2.0 text and the license texts of every
+  Cargo dependency linked into the executable. Until the `klt-wave-native`
   project is published on PyPI, the extra does not resolve there and the
   release guard holds a klayout-tools release (`docs/releasing-native.md`).
