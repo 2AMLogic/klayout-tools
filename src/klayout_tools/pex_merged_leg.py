@@ -1,31 +1,17 @@
-"""The merged ``klt pex --engine klayout-runset --deck <curated>`` leg
-(issue #6606): the runset leg's own netlist with the curated deck's
-parasitic network attached through the geometric net correspondence of
-:mod:`klayout_tools.pex_net_correspondence`.
+"""Attach lumped parasitics to the KLayout runset netlist by geometric
+net correspondence (issue #6606).
 
-The merged leg is the runset leg rewritten in place: matched nodes renamed
-to their correspondence-preferred name (a named runset net keeps its own
-name -- device-side truth; an anonymous runset net adopts its curated
-counterpart's label when it has one, never onto a colliding name), plus the
-curated deck's lumped parasitic network appended for the matched nets --
-one series ``R`` per net (node -> hub), one ground ``C`` per hub, coupling
-capacitors between matched hubs, and the deck's substrate DC tie. This is
-**coarser than the curated engine's own star**: the curated netlist
-distributes a net's series R across its *curated* device terminals,
-terminals that do not exist in a runset leg, so the merged writer collapses
-to the single-lumped-R form the ``parasitics.nets[]`` report already
-publishes (``rc_model: "lumped"``). Unmatched nets get no parasitics --
-listed in the envelope, never silently dropped or silently merged.
+:func:`merged_runset_extract` joins the runset and parasitic legs when
+``--deck`` or ``--parasitics-file`` selects the merged route. A file used
+on its own supplies both coefficients and layers (issue #11236).
 
-:func:`merged_runset_extract` drives the whole route: the runset leg
-exactly as the parasitic-free one runs it, a second curated-deck extraction
-**with** parasitics, the join, the merge, and the report enrichment. It
-runs under ``klt pex`` only when the caller gave ``--deck`` (or, since
-issue #11236, ``--parasitics-file``) under ``--engine klayout-runset``;
-without either the runset route is byte-identical to before this module
-existed. A coefficient file without ``--deck`` brings its own layers, so
-the parasitic leg needs no curated deck; its sidewall coefficients do not
-apply here, because this route refuses ``--critical-net*``.
+Named runset nodes retain their names. An anonymous match can adopt its
+counterpart's label when the name is free. Each matched net can get one
+series resistor to a hub, ground and coupling capacitance at the hub, and
+a shared substrate DC tie. The lumped model uses the reported per-net
+resistance because the runset and curated legs have different device
+terminals. The report lists unmatched nets. This route refuses
+``--critical-net*``, which the sidewall model requires.
 """
 
 from __future__ import annotations
@@ -224,6 +210,23 @@ def _attachment_source(deck_name: str | None, coefficient_file: str | None) -> s
     if deck_name is None:
         return f"parasitics coefficient file '{coefficient_file}'"
     return f"curated deck '{deck_name}' with coefficients from '{coefficient_file}'"
+
+
+def _adopt_written_names(report: dict[str, Any], renames: Mapping[str, str]) -> None:
+    """Use the written node names in the report and body-bias verdict (#11088)."""
+    from .extract_report_canonicalize import normalized_netlist_sha256
+
+    for net in report["nets"]:
+        net["name"] = renames.get(net["name"], net["name"])
+    report["nets"].sort(key=lambda net: net["name"])
+    for device in report["devices"]:
+        device["nets"] = {
+            terminal: None if net is None else renames.get(net, net)
+            for terminal, net in device["nets"].items()
+        }
+    report["netlist_normalized_sha256"] = normalized_netlist_sha256(
+        report["devices"], report["nets"]
+    )
 
 
 def _circuit_bounds(lines: Sequence[str], top: str) -> tuple[int, int]:
@@ -452,7 +455,7 @@ def merged_runset_extract(
         if "runset_node_renames" in report:
             corr["runset_node_renames"] = report.pop("runset_node_renames")
         runset_nets = [entry["name"] for entry in report["nets"]]
-        renames = None
+        renames = preferred_renames(corr["matched"], runset_nets)
         if options.declared_pins is not None:
             report["rename_declared_pins"] = curated["rename_declared_pins"]
             renames = bind_declared_ports(
@@ -463,6 +466,8 @@ def merged_runset_extract(
                 report,
                 runset_nets,
             )
+        else:
+            _adopt_written_names(report, renames)
         corr["attached_card_count"] = merge_parasitics(
             str(staged),
             top=str(report["top"]),

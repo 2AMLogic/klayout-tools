@@ -38,7 +38,7 @@ from helpers.parasitics_file_fixtures import (
 from klayout_tools.cli import main
 from klayout_tools.pex import PexError, run_pex
 from klayout_tools.pex_dry_run import run_pex_dry_run
-from klayout_tools.pex_runset import PexRunset
+from klayout_tools.pex_runset import PexExtractOptions, PexRunset, run_extract_leg
 from test_extract import _write_gds
 from test_extract_runset import fake_klayout as fake_klayout
 
@@ -253,6 +253,35 @@ def test_merged_route_with_a_file_and_no_deck(tmp_path, fake_klayout, wiring_run
     assert [c["curated"] for c in correspondence["unmatched_curated_clusters"]] == [
         "\\$3"
     ]
+
+
+def test_file_backed_merged_report_uses_written_node_names(
+    tmp_path, fake_klayout, wiring_runset
+):
+    gds = _write_gds(make_nmos_layout(), tmp_path / "nmos.gds")
+    deck_file = tmp_path / "pdk.lvs"
+    deck_file.write_text("# runset\n")
+    coefficient_file = write_file(tmp_path, devices_document())
+    netlist = tmp_path / "out.spice"
+
+    report = run_extract_leg(
+        gds,
+        None,
+        runset=PexRunset(deck_file=str(deck_file)),
+        output=str(netlist),
+        options=PexExtractOptions(parasitics_file=str(coefficient_file)),
+    )
+
+    matches = report["net_correspondence"]["matched"]
+    assert all(match["runset"].startswith("\\$") for match in matches)
+    assert {"D", "S"} <= {net["name"] for net in report["nets"]}
+    (device,) = report["devices"]
+    assert {device["nets"]["s"], device["nets"]["d"]} == {"D", "S"}
+    text = netlist.read_text()
+    card = next(
+        line for line in text.splitlines() if line.startswith("X" + device["name"])
+    )
+    assert set(device["nets"].values()) <= set(card.split())
 
 
 def test_merged_route_refuses_the_critical_nets_the_sidewall_needs(tmp_path):
