@@ -98,10 +98,10 @@ def _write_report(
         validate_report_path(resolved)
         if outdir is not None:
             os.makedirs(outdir, exist_ok=True)
-        if path.endswith(".gz") == resolved.endswith(".gz"):
-            write_json_file(report, resolved)
-        else:
-            write_json_file(report, resolved, gzip_output=path.endswith(".gz"))
+        # Compression follows the name the caller passed, so an alias whose
+        # target differs in ".gz" is written through that name.
+        same = path.endswith(".gz") == resolved.endswith(".gz")
+        write_json_file(report, resolved if same else path)
 
 
 def _write_report_out(

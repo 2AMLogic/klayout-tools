@@ -139,6 +139,22 @@ def test_unsplit_refusal_accepts_an_unrelated_shard_map_basename(
     assert json.loads(document)["error"]["code"] == "batch_no_capacity"
 
 
+def test_a_plain_alias_of_a_gz_target_is_saved_uncompressed(
+    tmp_path, monkeypatch, capsys
+):
+    """Compression follows the name passed, and the alias stays a link."""
+    argv = _deck_refusal(tmp_path, monkeypatch)
+    target = tmp_path / "evidence.json.gz"
+    report_out = tmp_path / "report.json"
+    report_out.symlink_to(target)
+
+    assert (
+        main([*argv, "-o", str(tmp_path / "out"), "--report-out", str(report_out)]) == 1
+    )
+    assert target.read_text() == _document(capsys)
+    assert report_out.is_symlink()
+
+
 @pytest.mark.usefixtures("_no_host_fleet_config")
 def test_split_submit_unknown_launch_replaces_stale_report(
     tmp_path, monkeypatch, capsys
