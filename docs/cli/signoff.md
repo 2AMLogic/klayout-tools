@@ -1564,7 +1564,7 @@ envelope's own verdict produces):
 | Key | Carried on | Value |
 | --- | ---------- | ----- |
 | `detail.nothing_checked_reasons` | `nothing_checked` only | The envelope's own stable reason codes, e.g. `["no_delta_rows"]` — the same list the `checks[]` path reports, through the same accessor, so an unrecognised code from a newer producer survives here too |
-| `detail.cited_evidence` | `nothing_checked`, **`check_failed`**, `partial_coverage`, `undersized_sample` (its `insufficient_evidence` status route only), `runset_unrecognised_device`, `runset_inductor_terminal_order`, and the input-freshness refusal of an `sta` or `functional-verification` citation (`stale_evidence`, or `unverifiable_provenance` for a named request; issue #10460) | The block a `"met"` citation would have carried: `file`/`command`, `kind`, `check_status` (the envelope's own token), `content_hash`, `input_verified`, `exit_status`, plus the same per-kind passthroughs — a `drc` report's `coverage`, a `pex` report's `body_bias` (issue #1983) |
+| `detail.cited_evidence` | `nothing_checked`, **`check_failed`**, `partial_coverage`, `undersized_sample` (its `insufficient_evidence` status route only), `runset_unrecognised_device`, `runset_inductor_terminal_order`, `runset_label_scoped` (a report that did not pass), and the input-freshness refusal of an `sta` or `functional-verification` citation (`stale_evidence`, or `unverifiable_provenance` for a named request; issue #10460) | The block a `"met"` citation would have carried: `file`/`command`, `kind`, `check_status` (the envelope's own token), `content_hash`, `input_verified`, `exit_status`, plus the same per-kind passthroughs — a `drc` report's `coverage`, a `pex` report's `body_bias` (issue #1983) |
 
 `cited_evidence` is present on **either** route into `nothing_checked` and on
 a failing or partial run, and neither key is consulted by any grading rule.
@@ -5476,6 +5476,7 @@ produced the same red.
 | `unmet_reason_counts` (issue #5903) | No — neither verdict nor `doc_drift` | A pure function of `items[]`' `status`/`reason`, which stay compared, so it cannot hide a change; excluding it keeps a report committed before the field existed from reading `drifted` on an upgrade alone. |
 | `deck_drift` on citations and their compound parts (issues #9550 and #9650) | No — neither verdict nor `doc_drift` | A report-only comparison against the running install's deck. Read it in the embedded `fresh` report or run the cited verb's `--check` to gate on the deck hash. |
 | `items[].citation.reference_drift`, `items[].citations[].reference_drift`, `items[].citation.parts[].reference_drift`, `items[].detail.cited_evidence.reference_drift` (issue #9684) | No — neither verdict nor `doc_drift` | The disclosure of an `lvs` reference against the tree, so a record committed before the field existed still verifies. A reference that moved since flips the item to `unmet`/`stale_evidence`, which stays compared. |
+| `items[].detail.sta_timing_failed` (issue #10448) | Only when the committed row carries it | A row rendered before the key existed has nothing to compare, so the key alone is neither drift nor `doc_drift`. A committed listing is compared like any other field. |
 | `items[].id` / `status` / `reason` / `citation` / `tier` / `partition` | **Yes** | The verdict itself. |
 | `t1_item_count`, `build_t1_item_count`, `t1_met_count` | **Yes** | A checklist that *gained, lost or renumbered* an item — as opposed to being reworded — moves these. That is a real change to the yardstick and still fails. |
 
@@ -6283,6 +6284,49 @@ the run reported must satisfy both of:
 
 An empty `corners` list never passes — a characterization of zero corners
 proves nothing.
+
+**A failed row names its failing corners (issue #10448).** A `check_failed`
+row over a `sta` citation carries `detail.sta_timing_failed`: every corner
+that failed the two conditions above, in envelope order, with the values
+compared:
+
+```json
+"sta_timing_failed": [
+  {"corner": "ss_100C_1v60", "timing_status": "constrained",
+   "worst_slack_ns": -0.12, "worst_hold_slack_ns": 0.02011,
+   "failed": ["setup"]}
+]
+```
+
+- `failed` holds `"setup"`, `"hold"` or both. A corner that is not
+  `"constrained"` is `["timing_status"]` alone, because its slacks are not read.
+- A flat (single-corner) envelope yields one entry, `corner: null` with
+  `single_corner: true`.
+- When `detail.failed_citations` lists more than one member, the key covers
+  every failed `sta` member in member order, and each entry also carries
+  `citation`.
+- The key is absent on a passing citation and under any other `reason`. It is
+  also absent when no corner failed these conditions, as on a row refused only
+  for a non-`ok` `status`, an empty `corners` list or an opt-in below.
+
+`--format text` prints one `timing failed:` line per entry under the row's
+`reason:`: the corner, the parts it failed, the three values as JSON, and the
+`[citation]` when the entry carries one:
+
+```text
+        reason: check_failed
+        timing failed: ss_100C_1v60 (setup): worst_slack_ns=-0.12, worst_hold_slack_ns=0.02011, timing_status="constrained"
+```
+
+The corner name comes from the cited report and the citation from the
+manifest, so a control character in either prints as its escape (`\x1b`,
+`\n`) and each entry stays on one line. A `null` or empty name prints as
+`(unnamed corner)`, or `(single corner)` for a flat envelope. A name that is
+not a string prints as its JSON.
+
+The key is additive, so `schema_version` is unchanged. Under
+`--check` a report committed without it still reads `match`
+([exclusions](#verifying-a-committed-report---check-issue-2249)).
 
 **The envelope's own `status` is graded (issue #7711).** `klt sta` always
 emits `status: "ok"` and a failed run never emits the envelope
@@ -9051,6 +9095,7 @@ actually ran and failed):
 | `"runset_hash_mismatch"`  | no  | **Items 4 and 11** (issue #2870). A `klayout-runset` report whose runset file (`deck_file`) no longer hashes to the recorded `provenance.runset.content_hash`: the runset changed since the run. Re-run `klt lvs`. |
 | `"runset_unrecognised_device"` | no | **Item 4 and item 11's LVS half** (issues #2870, #6902). A `klayout-runset` report read `status: "match"` but cannot prove every device was recognised: `device_census` per-class layout/reference counts differ (compared case-insensitively — SPICE names are case-insensitive and the sides arrive in different case), a census is malformed (each class needs a non-negative integer count), or the report carries no `device_census.reference_source` evidence (a pre-#6902 report fails closed — re-run `klt lvs` with a klt that emits it), or a source class has too few converted devices even when all class totals add up. The pinned SKY130 reader renames `sky130_fd_pr__special_nfet_01v8` subcircuit calls when `convert_subckts=true`. The grader credits only calls counted in `reference_source_subcircuits`. `coverage.declared_not_recognized` is disclosure only — a PDK runset declares classes no real block instantiates. `detail.runset_device_gaps` names each gap. |
 | `"runset_inductor_terminal_order"` | no | **Item 4 and item 11's LVS half** (issue #6903). The cited `klayout-runset` report failed while carrying the `topology.known_limitation` entry naming the pinned IHP sg13g2 runset's mirrored-`inductor2` terminal-order limitation (`details.limitation: "mirrored-inductor2-terminal-order"`): the runset orders an inductor2's two winding terminals by port-polygon x position and compares the order, so a mirrored spiral extracts terminal-reversed however it is wired, and its `LA`/`LB` port texts (which the runset uses as net names) surface the reversal as `port.name_mismatch` strict-port findings. The report's `status` stays exactly what the runset reported (the entry is a warning; the error beside it is what failed) — this reason *names* the known defect instead of rendering a bare `check_failed` (item 11: instead of `lvs_did_not_pass`/`check_failed`, with `detail.inductor_terminal_order` carrying the three net names). Never `met`: whether a report produced through a normalisation step may grade items 4/11 is the operator decision routed in #6914. |
+| `"runset_label_scoped"` | no | **Item 4 and item 11's LVS half** (issue #10608). The cited `klayout-runset` report was compared under `layout.label_scope`: the runset read a copy of the stream with sub-cell text erased, not the stream itself. The operator ruling on #6914 keeps a modified comparison diagnostic, so the report never reaches `met`, whatever its `status`, and the reason is checked before the runset pin. For a report that passed, item 11's `detail.label_scope` records the scope. Cite a report from a run without the field. An inline-extraction report (`"engine": "klayout"` or `"netgen"`) that echoes `label_scope` is graded as before. See [`lvs.md`](lvs.md#top-cell-label-scope-under-a-runset-layoutlabel_scope-issue-10608). |
 | `"power_port_unproven"`   | no  | **Item 11 only** (issue #2839, provisional). The port-accessibility half is in force (manifest `power_ports.required`, or port evidence cited) but no `klt socket-check` envelope carrying `power_ports` facts is cited — none at all, or one produced before #2839. See "Item 11 port accessibility" above. |
 | `"no_edge_power_port"`    | no  | **Item 11 only** (issue #2839). A declared supply has no port: no `POWER`/`GROUND` socket pin of that name, its label not where the descriptor says, or no drawn conductor under it. |
 | `"power_port_interior_only"` | no | **Item 11 only** (issue #2839). The supply has drawn port(s), but none lies within the policy's edge band of a counted outline edge with a clear approach channel. |

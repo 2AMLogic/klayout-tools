@@ -45,6 +45,7 @@ from typing import Any
 
 from ._layout import clip_box as _clip_box
 from ._layout import load_layout, select_top_cells
+from .build_identity import require_supported_klayout
 from .components_errors import ComponentsError
 from .components_graph import components_for_cell
 from .components_probe import probe_entry, validate_probes
@@ -186,14 +187,17 @@ def run_components_report(
     Raises :class:`ComponentsError` if the file is missing/unreadable, the
     conductor/via/label-layer specs are malformed or reference an unknown
     conductor name, a named ``top`` cell is absent from the stream, a probe
-    spec is malformed or names a conductor that was not declared, or
-    ``probes`` is given with more than one top cell in scope.
+    spec is malformed or names a conductor that was not declared,
+    ``probes`` is given with more than one top cell in scope, or the imported
+    ``klayout`` module is below the supported floor (issue #10842: the
+    per-net geometry every component is described through is 0.30 API).
     """
     conductor_specs = validate_conductors(conductors)
     via_specs = validate_vias(vias or [], conductor_specs)
     label_specs = validate_label_layers(label_layers or [], conductor_specs)
     probe_specs = validate_probes(probes or [], conductor_specs, ComponentsError)
 
+    require_supported_klayout(ComponentsError)
     layout = load_layout(layout_path, ComponentsError)
 
     # Imported lazily (after load_layout, which already paid this cost),

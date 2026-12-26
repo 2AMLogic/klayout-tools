@@ -38,6 +38,7 @@ CASES = {
         [{"input_delays": {"data": {"min_ns": 0.1, "clock": "missing"}}}, "clk"],
     ),
     "_sta_multicycle": ("validate_multicycle_paths", [{"multicycle_paths": False}]),
+    "_sta_path_selectors": None,
     "_sta_period_maps": ("validate_period", [0, "clock"]),
     "_sta_request_diag": (
         "validate_name_list",
@@ -67,6 +68,10 @@ CASES = {
         [{"report_reg_to_reg": "yes"}],
     ),
     "post_route_sta_register_nets": None,
+    "post_route_sta_selected_paths": (
+        "validate_report_paths",
+        [{"report_paths": False}],
+    ),
     "post_route_sta_stages": None,
     "post_route_sta_violating_endpoints": (
         "_validate_max_violating_endpoints",

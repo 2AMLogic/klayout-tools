@@ -236,6 +236,7 @@ def _print_slack_fields(fields: dict, *, indent: str) -> None:
         for side in ("setup", "hold"):
             _print_path_record(f"{indent}port_paths[{port}].{side}", entry[side])
     _print_instance_paths(fields, indent=indent)
+    _print_selected_paths(fields, indent=indent)
     _print_reg_to_reg(fields.get("reg_to_reg"), indent=indent)
     print(f"{indent}clock_skew_ns: {fields['clock_skew_ns']}")
     _print_clock_propagation(fields.get("clock_propagation"), indent=indent)
@@ -285,6 +286,21 @@ def _print_instance_paths(fields: dict, *, indent: str) -> None:
                     f"{indent}instance_paths[{instance}].{group}.{side}",
                     sides[group][side],
                 )
+
+
+def _print_selected_paths(fields: dict, *, indent: str) -> None:
+    """Issue #10679: per `constraints.report_paths` entry, the selection as
+    requested and its two records, rendered like the records above."""
+    for entry in fields.get("selected_paths") or ():
+        label = f"{indent}selected_paths[{entry['index']}]"
+        selection = " ".join(
+            f"{key}={value}"
+            for key, value in entry.items()
+            if key not in ("index", "setup", "hold") and value is not None
+        )
+        print(f"{label}: {selection}")
+        for side in ("setup", "hold"):
+            _print_path_record(f"{label}.{side}", entry[side])
 
 
 def _print_reg_to_reg(block: dict | None, *, indent: str) -> None:

@@ -163,6 +163,7 @@ proc get_clocks {name} {return $name}
 proc get_pins {args} {return {}}
 proc find_timing_paths {args} {return {}}
 proc set_propagated_clock {args} {}
+namespace eval utl {proc metric_integer {args} {}}
 """
     script = tmp_path / "cts.tcl"
     constraints = {
