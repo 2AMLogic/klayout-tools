@@ -196,6 +196,7 @@ klt clip design.gds --cell SUBCELL -o subcell.gds  # write a bbox region or name
 klt cut design.gds -o cut.gds --remove-layer 68/20 --remove-box 10,0,11,5  # copy of a stream with selected shapes removed (a negative control)
 klt rescale design_0p0005.gds --dbu 0.001 -o design.gds  # copy of a stream at a coarser database unit, exactly (refuses a rescale that would round)
 klt inspect macro.gds --cell MACRO --flattened --layer 68/20 --shapes  # list a stream's shapes, labels and instances record by record, with transforms
+klt polygons design.gds --layer 68/20 --layer 68/44  # merged polygons of a layer as hull-plus-hole vertex lists, JSON out (the geometry behind klt stats merged_area_um2)
 klt stats design.gds --per-layer         # densities, bbox, polygon counts
 klt economy design.gds                   # utilization, whitespace map, bbox tightness, area-budget check
 klt pdk find --pdk sky130A               # locate an installed PDK, JSON out

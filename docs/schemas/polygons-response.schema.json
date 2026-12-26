@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://2amlogic.com/klayout-tools/schemas/polygons-response.schema.json",
+  "title": "klt polygons --format json success response, version 1",
+  "description": "Success payload of `klt polygons`: the flattened, boolean-merged polygons of each reported (layer, datatype) under the top cell, each polygon a hull plus holes in micrometres. A loop is a vertex list without a repeated closing vertex; hulls run clockwise and holes counter-clockwise. See docs/cli/polygons.md.",
+  "type": "object",
+  "required": ["schema_version", "file", "dbu_um", "top_cell", "region_um", "max_polygons", "max_vertices", "truncated", "layers"],
+  "properties": {
+    "schema_version": {"type": "integer", "const": 1},
+    "file": {"type": "string"},
+    "dbu_um": {"type": "number"},
+    "top_cell": {"type": "string"},
+    "region_um": {
+      "description": "The --region [left, bottom, right, top] in micrometres as given, or null without one.",
+      "oneOf": [
+        {"type": "null"},
+        {"$ref": "#/$defs/window"}
+      ]
+    },
+    "max_polygons": {
+      "description": "The --max-polygons cap in effect per layer (0 = none).",
+      "type": "integer",
+      "minimum": 0
+    },
+    "max_vertices": {
+      "description": "The --max-vertices cap in effect per polygon (0 = none).",
+      "type": "integer",
+      "minimum": 0
+    },
+    "truncated": {
+      "description": "true when any layer's polygons[] holds fewer polygons than its polygon_count.",
+      "type": "boolean"
+    },
+    "layers": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/layer"}
+    }
+  },
+  "additionalProperties": true,
+  "$defs": {
+    "window": {
+      "type": "array",
+      "items": {"type": "number"},
+      "minItems": 4,
+      "maxItems": 4
+    },
+    "point": {
+      "type": "array",
+      "items": {"type": "number"},
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "loop": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/point"},
+      "minItems": 3
+    },
+    "polygon": {
+      "type": "object",
+      "required": ["hull_um", "holes_um"],
+      "properties": {
+        "hull_um": {"$ref": "#/$defs/loop"},
+        "holes_um": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/loop"}
+        }
+      },
+      "additionalProperties": true
+    },
+    "layer": {
+      "type": "object",
+      "required": ["layer", "datatype", "merged_area_um2", "polygon_count", "vertex_count", "polygons"],
+      "properties": {
+        "layer": {"type": "integer"},
+        "datatype": {"type": "integer"},
+        "merged_area_um2": {
+          "description": "Area of the merged geometry, hulls minus holes, before any cap; equals klt stats' per-layer merged_area_um2 without --region.",
+          "type": "number"
+        },
+        "polygon_count": {
+          "description": "Merged polygons on the layer, before any cap.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "vertex_count": {
+          "description": "Vertices across every merged polygon, hulls plus holes, before any cap.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "polygons": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/polygon"}
+        }
+      },
+      "additionalProperties": true
+    }
+  }
+}

@@ -231,7 +231,9 @@ All zero if the layout has no cells.
   `total.merged_area_um2` sums the per-layer merged areas (no cross-layer
   union), so `total` equals the sum of `layers[]`. For non-overlapping
   geometry — including N-copy `CellInstArray` placements — raw and merged
-  agree. Only boxes, polygons and paths contribute; texts are ignored.
+  agree. Only boxes, polygons and paths contribute; texts are ignored. The
+  polygons behind `merged_area_um2`, as vertex lists, are
+  [`klt polygons`](polygons.md).
 - **`polygon_count` counts area-bearing shapes only** — boxes, polygons, and
   paths. Text labels (and other non-area shape kinds) are excluded, since
   they carry no drawn area or meaningful vertex count.

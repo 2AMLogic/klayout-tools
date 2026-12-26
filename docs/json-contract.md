@@ -4300,15 +4300,16 @@ violation (issue #2029).
 
 A verb's success payload may ship a machine-readable JSON Schema (Draft
 2020-12) alongside its prose in `docs/cli/<verb>.md`. Today `klt layers`,
-`klt cells`, `klt stats`, `klt drc` and `klt lvs` have one:
+`klt cells`, `klt stats`, `klt drc`, `klt lvs` and `klt polygons` have one:
 [`layers-response`](schemas/layers-response.schema.json),
 [`cells-response`](schemas/cells-response.schema.json),
 [`stats-response`](schemas/stats-response.schema.json),
 [`drc-response`](schemas/drc-response.schema.json) (verdict reports from both
 engines plus the non-verdict `--list-rules` and `--list-rule-categories`
 listings; its `coverage` block
-`$ref`s [`coverage.schema.json`](schemas/coverage.schema.json)) and
-[`lvs-response`](schemas/lvs-response.schema.json).
+`$ref`s [`coverage.schema.json`](schemas/coverage.schema.json)),
+[`lvs-response`](schemas/lvs-response.schema.json) and
+[`polygons-response`](schemas/polygons-response.schema.json).
 
 - **Naming.** `docs/schemas/<verb>-response.schema.json`, one file per verb.
 - **Required means always present.** Every field the verb always emits is in
@@ -4856,6 +4857,36 @@ every key it does not know as ignorable. No existing command's
 `Warning:` lines for the stream to stderr, as `klt lvs` does for a netlist, so
 its stdout is one JSON document whatever the stream. See
 [`cli/inspect.md`](cli/inspect.md).
+
+### `klt polygons` (issue #11108)
+
+`klt polygons` is a new read-only verb that returns the flattened,
+boolean-merged polygons of a layout's layers — the geometry `klt stats`
+measures for `merged_area_um2` — in the shared envelope at `schema_version:
+1`. Its contract is additive-only and follows the rules above:
+
+- `layers[]` holds one entry per reported `(layer, datatype)`, sorted, each
+  with `merged_area_um2`, `polygon_count` and `vertex_count` — always the
+  full figures — and `polygons[]`, each entry `{hull_um, holes_um}` as
+  micrometre vertex lists. Without `--layer` only layers with merged
+  geometry are listed; an explicitly requested layer with none is present
+  with an empty `polygons`.
+- A hull runs clockwise and each hole counter-clockwise; every loop starts at
+  its lexicographically smallest vertex, and layers, polygons and holes are
+  sorted, so output is deterministic and identical for a GDSII and an OASIS
+  copy of one layout.
+- `--region` clips the geometry to a window (`region_um` echoes it as given,
+  `null` without one); `merged_area_um2` is then the clipped area.
+- `--max-polygons` and `--max-vertices` bound `polygons[]` only; the caps in
+  effect are echoed as `max_polygons`/`max_vertices` (`0` = none) and
+  `truncated` is `true` exactly when a layer's `polygons` is shorter than its
+  `polygon_count`. A left-out polygon is omitted whole, never cut.
+
+A consumer must treat the arrays as sorted and every key it does not know as
+ignorable. No existing command's `schema_version` moves; `klt stats`'
+`merged_area_um2` is unchanged and is the same region this verb reports the
+polygons of. Like `klt inspect`, the verb forwards the KLayout reader's own
+`Warning:` lines to stderr. See [`cli/polygons.md`](cli/polygons.md).
 
 ### `klt cut` (issue #9567)
 

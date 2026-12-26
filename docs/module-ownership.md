@@ -214,11 +214,13 @@ Both fit the single-implementation-module pattern (see "Single-File Verbs" below
 
 The following verbs have all their implementation in a single module (`src/klayout_tools/<verb>.py`) with a corresponding CLI module (`src/klayout_tools/cli/<verb>_cmd.py`):
 
-arith_gen, cells, clip, components, cut, design_centering, draw, drc, economy, env_provenance, equiv, erc, eval, interface_check, kb, layers, layout_metrics, lef_abstract, mom, pex, power, power_intent, precheck, render, report, reset_coverage, rescale, ring_check, seam_check, socket_check, stats, tap_distance, techmap, version, wave, yield_campaign, yield_sensitivity
+arith_gen, cells, clip, components, cut, design_centering, draw, drc, economy, env_provenance, equiv, erc, eval, interface_check, kb, layers, layout_metrics, lef_abstract, mom, pex, polygons, power, power_intent, precheck, render, report, reset_coverage, rescale, ring_check, seam_check, socket_check, stats, tap_distance, techmap, version, wave, yield_campaign, yield_sensitivity
 
 These verbs follow the simpler pattern: a single implementation module (e.g., `extract.py`) paired with a CLI command module (e.g., `cli/extract_cmd.py`). Some register their arguments from `cli/parsers/<verb>.py` instead of `cli/parser.py` (`components`, `cut`, `rescale`).
 
 **Naming trap**: `klt inspect` follows the same pair, but its core module is `stream_inspect.py`, not `inspect.py` — a top-level `inspect.py` in the package would be able to shadow the standard library's `inspect` module. Its CLI pair is `cli/inspect_cmd.py`, registered from `cli/parsers/inspect.py`.
+
+`klt polygons` (issue #11108) follows the pair with its argument parser in `cli/parsers/polygons.py`. Its merge rule is not its own: `_merged_region.merged_region()` is the one flattened-and-merged region both `klt stats` (for `merged_area_um2`) and `klt polygons` (for the vertex lists) read, so the number and the polygons behind it cannot drift apart.
 
 **Naming trap**: `version` is an exception to the `<verb>.py` naming pattern above — there is no `src/klayout_tools/version.py`. `klt version`'s core module is `build_identity.py` (`cli/version_cmd.py` imports `version_report` from `..build_identity`).
 
