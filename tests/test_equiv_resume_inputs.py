@@ -27,6 +27,7 @@ Two tiers, mirroring ``tests/test_equiv_resume.py``:
 
 from __future__ import annotations
 
+import gzip
 import json
 import shutil
 from pathlib import Path
@@ -145,12 +146,33 @@ def _stage_include_pair(tmp_path: Path) -> str:
     return _request(tmp_path, ["gold.v"], ["gate.v"])
 
 
-def _stage_readmem_pair(tmp_path: Path) -> str:
-    _write(tmp_path / "gold.v", _READMEM_SOURCE)
-    _write(tmp_path / "gate.v", _READMEM_SOURCE.replace("gold.mem", "gate.mem"))
+def _stage_gzipped_include_pair(tmp_path: Path) -> str:
+    _stage_include_pair(tmp_path)
+    for side in ("gold", "gate"):
+        source = tmp_path / f"{side}.v"
+        (tmp_path / f"{side}.v.gz").write_bytes(gzip.compress(source.read_bytes()))
+        source.unlink()
+    return _request(tmp_path, ["gold.v.gz"], ["gate.v.gz"])
+
+
+def _stage_readmem_pair(tmp_path: Path, source: str = _READMEM_SOURCE) -> str:
+    _write(tmp_path / "gold.v", source)
+    _write(tmp_path / "gate.v", source.replace("gold.mem", "gate.mem"))
     _write(tmp_path / "gold.mem", _MEMORY)
     _write(tmp_path / "gate.mem", _MEMORY)
     return _request(tmp_path, ["gold.v"], ["gate.v"])
+
+
+def _stage_macro_readmem_pair(tmp_path: Path) -> str:
+    source = "`define READ(fmt) $read``fmt\n" + _READMEM_SOURCE.replace(
+        "$readmemb", "`READ(memb)"
+    )
+    return _stage_readmem_pair(tmp_path, source)
+
+
+def _stage_joined_readmem_pair(tmp_path: Path) -> str:
+    source = "`define TAIL memb\n" + _READMEM_SOURCE.replace("$readmemb", "$read`TAIL")
+    return _stage_readmem_pair(tmp_path, source)
 
 
 def _stage_ordered_pair(tmp_path: Path) -> str:
@@ -220,8 +242,7 @@ def test_fingerprint_takes_source_digests_in_request_order(tmp_path, side):
 
 
 def test_fingerprint_takes_the_yosys_version(tmp_path):
-    """The record's proof was produced by one Yosys build; another may
-    decide the pair differently, so its record is not this run's."""
+    """The reported version token (including an unavailable token) is hashed."""
     sources = {"gold": [_write(tmp_path / "g.v", _PLAIN_SOURCE)], "gate": []}
     sources["gate"] = sources["gold"]
 
@@ -242,6 +263,9 @@ def test_fingerprint_takes_the_yosys_version(tmp_path):
         ('  initial $readmemb("gold.mem", mem);\n', "$readmemb"),
         ('initial $readmemh({P, "x.hex"}, mem);\n', "$readmemh"),
         ("// $readmemb is not used here\n", "$readmemb"),
+        ("`define TASK readmemb\ninitial $`TASK(file, mem);\n", "macro"),
+        ("initial $read\\\nmemh(file, mem);\n", "line continuation"),
+        ("`define ID(x) x\n", "macro"),
     ],
 )
 def test_resume_refusal_names_the_construct_and_its_file(tmp_path, text, token):
@@ -286,9 +310,10 @@ def test_resume_refusal_covers_either_sides_sources_and_blackboxes(
 def test_resume_refusal_is_silent_without_those_constructs(tmp_path):
     """Other directives read no file: a source using `` `define `` and
     `` `ifndef `` does not refuse the resume."""
+    sides = _sides(tmp_path)
     _write(tmp_path / "gold.v", _ORDER_SECOND)
 
-    assert equiv_stage.stage_resume_refusal(_sides(tmp_path)) is None
+    assert equiv_stage.stage_resume_refusal(sides) is None
 
 
 def test_resume_refusal_covers_a_source_it_cannot_read(tmp_path):
@@ -298,6 +323,27 @@ def test_resume_refusal_covers_a_source_it_cannot_read(tmp_path):
     (tmp_path / "gate.v").unlink()
 
     assert equiv_stage.stage_resume_refusal(sides) is not None
+
+
+def test_truncated_gzip_blackbox_is_unreadable_even_without_gz_suffix(tmp_path):
+    sides = _sides(tmp_path)
+    stub = tmp_path / "blackbox.v"
+    stub.write_bytes(gzip.compress(_PLAIN_SOURCE.encode())[:-8])
+    sides["gate"]["blackbox_verilog"] = [str(stub)]
+
+    reason = equiv_stage.stage_resume_refusal(sides)
+    assert reason is not None
+    assert f"gate blackbox file '{stub}' could not be read" in reason
+
+
+def test_conditional_definition_cannot_certify_a_command_line_macro(tmp_path):
+    sides = _sides(tmp_path)
+    sides["gold"]["defines"] = {"C": "1+2"}
+    _write(tmp_path / "gold.v", _ORDER_SECOND)
+
+    reason = equiv_stage.stage_resume_refusal(sides)
+    assert reason is not None
+    assert "macro syntax (`C)" in reason
 
 
 def test_loader_discards_a_valid_record_once_the_request_refuses_resume(tmp_path):
@@ -367,10 +413,20 @@ def test_resume_checks_source_dependencies_before_the_record_blacklist(
     ("stage", "change", "named"),
     [
         (_stage_include_pair, _edit_included_header, "`include"),
+        (_stage_gzipped_include_pair, _edit_included_header, "`include"),
         (_stage_readmem_pair, _edit_memory_file, "$readmemb"),
+        (_stage_macro_readmem_pair, _edit_memory_file, "macro token pasting"),
+        (_stage_joined_readmem_pair, _edit_memory_file, "macro"),
         (_stage_ordered_pair, _reorder_sources, "fingerprint"),
     ],
-    ids=["included-file-edited", "memory-file-edited", "sources-reordered"],
+    ids=[
+        "included-file-edited",
+        "gzip-included-file-edited",
+        "memory-file-edited",
+        "macro-memory-file-edited",
+        "joined-memory-file-edited",
+        "sources-reordered",
+    ],
 )
 def test_resume_discards_record_after_a_change_the_fingerprint_missed(
     tmp_path, stage, change, named
@@ -401,11 +457,19 @@ def test_resume_discards_record_after_a_change_the_fingerprint_missed(
 
 
 @pytest.mark.skipif(not HAVE_YOSYS, reason="yosys is not installed on this machine")
-def test_unchanged_request_with_none_of_those_constructs_still_resumes(tmp_path):
+@pytest.mark.parametrize("compressed", [False, True], ids=["plain", "gzip"])
+def test_unchanged_request_with_none_of_those_constructs_still_resumes(
+    tmp_path, compressed
+):
     """The control: the same sources, nothing changed, ``--resume`` adopts
     the record and adds no diagnostic. The sources here use `` `define ``/
     `` `ifndef ``, which read no file, so nothing refuses."""
     request_path = _stage_ordered_pair(tmp_path)
+    if compressed:
+        source = tmp_path / "a.v"
+        (tmp_path / "a.v.gz").write_bytes(gzip.compress(source.read_bytes()))
+        source.unlink()
+        request_path = _request(tmp_path, ["a.v.gz", "b.v"], ["gate.v"])
 
     control = run_equiv(request_path)
     resumed = run_equiv(request_path, resume=True)

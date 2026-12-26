@@ -537,7 +537,7 @@ before `equiv_make` runs.
 | Field | Type | Description |
 | --- | --- | --- |
 | `schema_version` | integer | Per-command version, per `docs/json-contract.md`. |
-| `engine` / `engine_version` | string | Echo of the request's engine, plus the resolved Yosys build string (`<yosys_binary> -V`). `engine_version` is `null` if unresolvable. |
+| `engine` / `engine_version` | string / string or null | The request's engine and the first token after `Yosys` in `<yosys_binary> -V` output, for example `0.67+post`. An unavailable version is `null`. |
 | `yosys_binary` | string | Issue #2423. The absolute path of the `yosys` executable that produced this verdict, as resolved from `request.yosys_binary` / `$KLT_YOSYS_BINARY` / `yosys` on `$PATH` — see "Engine" above. Always present (both engines always invoke Yosys). A host-local path, so it is excluded from `klt equiv --check --rerun`'s drift diff — see "`--check` / `--rerun`" below. |
 | `sim_backend` | string | Echo of the effective counterexample-replay backend (`"iverilog"`, `"verilator"`, or `"both"`) — the request field, or `--sim-backend`, or the `"iverilog"` default. Always present; which backend actually produced a replay is never left implicit. See "Replay backend" above. |
 | `status` | string | `"equivalent"`, `"counterexample"` (proven non-equivalent **and** independently reproduced by simulation), or `"inconclusive"` (solver/process timeout, a solver-reported counterexample that simulation did *not* reproduce, or — under `sim_backend: "both"` — a disagreement between the two replay backends; **never** `"equivalent"`). See "Timeout and the inconclusive verdict" below, "Backend agreement policy" above, and "Counterexample shape" for the simulation-confirmation downgrade. |
@@ -728,27 +728,26 @@ host, retrieving the envelope, and the checkpoint-push convention — is in
   run commits `.klt/equiv/stage1.commit.json` **atomically** (temp file +
   `os.replace`, the same never-partially-written discipline `klt sim`'s
   checkpoint uses). The record carries:
-  - `fingerprint` — SHA-256 over everything that determines what the
-    stages compute: the gold/gate source **content hashes** (path-independent,
+  - `fingerprint` — SHA-256 over the gold/gate source **content hashes**
+    in each side's request order (path-independent,
     so a moved checkout — or an artifact set pulled back from a remote
     host — is still resumable), tops, liberty (each side's effective file,
     whichever way the request named it — issue #10194), each side's
     `parameters` and `defines` when the request sets them (issues #3466
     and #10879: they change what elaborates, as the sources do), `port_map`,
-    `engine`, `induction_depth`, `sim_backend`, `timeout_s`.
+    `engine`, `engine_version`, `induction_depth`, `sim_backend`, and `timeout_s`.
+    Source order matters because a later file sees an earlier file's
+    `` `define ``. A change in the reported Yosys version token also
+    invalidates the record. Builds with different Git revisions can report
+    the same token, and two unavailable versions both hash as `null`.
+    Records committed before #10903 are discarded once because the
+    fingerprint format changed.
   - `classification` — `"all_proven"` or `"unproven_cells"`.
   - `blacklist` / `refinements` — the cut-point refinement loop's exact
     outcome (issue #1353), so a resumed run reconstructs the
     `equiv_cutpoint_refinement` diagnostic byte-identically.
   - `partial` — `false` on a commit; `true` on the marker a timed-out or
     failed stage attempt leaves (see below).
-  - Two more inputs are part of `fingerprint` since issue #10903. Each
-    side's source digests are taken in the order the request lists the
-    files, not sorted: `read_verilog` reads them in that order, and a later
-    file sees an earlier file's `` `define ``. And the Yosys `engine_version`
-    is hashed too, since another build may decide the pair differently. A
-    record committed before #10903 is discarded once, because the
-    fingerprint's shape changed; that only costs a re-run.
 - `klt equiv <request> --resume` then re-enters from that record instead
   of restarting: an **`all_proven`** record produces the final
   `"equivalent"` envelope **without re-running Yosys at all**; an
@@ -767,20 +766,19 @@ host, retrieving the envelope, and the checkpoint-push convention — is in
   `resume_stage_record_discarded` entry naming the reason, and `resume.
   resumed_stage` stays `0`.
 
-**What the fingerprint cannot see** (issue #10903). Yosys also reads two
-kinds of file a request never names: one a source pulls in with
-`` `include ``, and one a source loads with `$readmemb`/`$readmemh`. No
-content hash of the request's own files covers an edit to either, so for
-such a request a matching fingerprint cannot vouch for a record.
-`--resume` therefore never adopts a stage-1 record when a Verilog file on
-either side — a `sources` entry or a `blackbox_verilog` file — contains
-`` `include `` or `$readmem`. Stage 1 re-runs and `resume.resumed_stage` is
-`0`; when a record was there to discard, `diagnostics` carries
-`resume_stage_record_discarded` naming the side, the file and the
-construct. The match is on the raw text, so a mention in a comment counts
-too, and only costs a re-run. Liberty files (`liberty`, `liberty_fallback`,
-`blackbox_liberty`) load no other file, and a request with none of these
-constructs resumes as before.
+**Verilog file dependencies** (issue #10903). The fingerprint covers the
+files the request names. An edit to an included header or a memory file can
+change the verdict while leaving that fingerprint unchanged. On `--resume`,
+`klt` scans both sides' `sources` and `blackbox_verilog` files, decompressing
+gzip input first. A literal `` `include ``, `$readmemb`, or `$readmemh`
+discards the record, even when mentioned in a comment.
+
+Conditional compilation and standalone uses of simple object-like defines
+(for example, `` `define WIDTH 8 ``) can still resume. Stage 1 re-runs when
+the scan encounters preprocessing it cannot interpret, including function-like
+macros, token pasting, or line continuations. An unreadable source also
+requires a fresh proof. In each case `resume.resumed_stage` stays `0`, and
+the `resume_stage_record_discarded` warning names the side, file, and reason.
 
 **Partial artifacts can never satisfy a verdict check** (issue #2280's
 negative-control criterion, enforced structurally in `equiv.py` and pinned
@@ -828,10 +826,8 @@ byte-identical to an uninterrupted run's except in:
 - the `resume` block itself — present only under `--resume`;
 - when the resume happens on a different host: `provenance.klt_version`
   (install identity, a field `--check`/`--rerun` already excludes as
-  volatile). A different Yosys build is not an exception: its version
-  changes the fingerprint, so the record is discarded and stage 1 re-runs
-  (issue #10903). An adopted record was committed under the
-  `engine_version` this run reports.
+  volatile). An adopted record has the same `engine_version` value as this
+  run, including when both version probes returned `null`.
 
 Nothing else may drift. `tests/test_equiv_resume.py::
 test_killed_run_resumes_from_committed_stage_artifacts` (with its
@@ -913,7 +909,7 @@ reproduce *from this request*".
   diffs verdict-bearing fields against the committed report, excluding
   the shared volatile identity set (`provenance.klt_version`,
   `provenance.klayout_version`, `provenance.pdk.version`, and the Yosys
-  `engine_version` build string), this verb's own host-local binary paths
+  `engine_version` token), this verb's own host-local binary paths
   (issue #2423 — `yosys_binary` and
   `counterexample.simulation.iverilog_binary`/`vvp_binary`: a second host
   resolving the identical tool at a different path is not a change in what

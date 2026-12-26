@@ -21,6 +21,7 @@ from typing import Any
 from ._jsonnum import is_int
 from ._provenance import content_hash
 from .equiv_errors import EquivError
+from .equiv_resume_inputs import stage_resume_refusal
 from .equiv_seq_trace import _parse_module_ports
 
 #: ``equiv_status``'s own exact success line (verified live against the
@@ -35,13 +36,6 @@ EQUIV_ALL_PROVEN_RE = re.compile(r"Equivalence successfully proven!")
 #: signals the unproven `$equiv` cell pairs (see
 #: `_parse_unproven_equiv_signals`).
 UNPROVEN_EQUIV_RE = re.compile(r"^\s*Unproven \$equiv \S+: (.+)$", re.MULTILINE)
-
-#: Verilog that makes Yosys read a file the request never names (issue
-#: #10903): an `` `include `` directive, or a ``$readmemb``/``$readmemh``
-#: memory load. Matched on raw bytes, deliberately without regard for
-#: comments or string literals -- a false hit only costs a re-run, while a
-#: missed one would hand a stale verdict to `--resume`.
-_UNFINGERPRINTED_READ_RE = re.compile(rb"`\s*include|(\$readmem\w*)")
 
 #: The two classified outcomes stage 1 can commit. Anything else (a process
 #: timeout, a Yosys error, zero `$equiv` cells) is either an error the run
@@ -93,9 +87,8 @@ def stage_fingerprint(
     (issue #10903). ``combined_content_hash`` sorts them, which is right
     for report provenance and wrong here: ``read_verilog`` reads the files
     in the order listed, and a `` `define `` in one reaches those read
-    after it. The Yosys ``engine_version`` is fingerprinted too -- another
-    build may decide the pair differently, and a discarded record only
-    costs a re-run.
+    after it. The fingerprint also includes the reported Yosys version
+    token (or None if unavailable). Builds can share a version token.
 
     What no fingerprint can cover: a file a source reads through `` `include ``
     or ``$readmemb``/``$readmemh``, which the request never names. For such
@@ -143,61 +136,6 @@ def stage_fingerprint(
                 payload[label][f"{key}_sha256"] = [content_hash(f) for f in files]
     blob = json.dumps(payload, sort_keys=True).encode("utf-8")
     return hashlib.sha256(blob).hexdigest()
-
-
-def _unfingerprinted_read(path: str) -> str | None:
-    """The first `` `include `` or ``$readmem…`` token in the Verilog file at
-    ``path``, or ``None`` when the file has neither; raises ``OSError``
-    when it cannot be read. Read line by line, so a large netlist is never
-    held in memory (issue #10903)."""
-    with open(path, "rb") as handle:
-        for line in handle:
-            match = _UNFINGERPRINTED_READ_RE.search(line)
-            if match:
-                return match[1].decode("ascii", "replace") if match[1] else "`include"
-    return None
-
-
-def stage_resume_refusal(sides: dict[str, dict[str, Any]]) -> str | None:
-    """Why no committed stage-1 record may be adopted for this request
-    (issue #10903), or ``None`` when the fingerprint covers everything
-    Yosys reads.
-
-    ``sides`` is ``{label: resolved side}`` (``gold``/``gate``). Each side's
-    ``sources`` and its declared ``blackbox_verilog`` files are what
-    ``read_verilog`` reads, so those are checked; a liberty file has no
-    construct that loads another file. A source using `` `include `` or
-    ``$readmemb``/``$readmemh`` makes Yosys read a file the request never
-    names: no content hash of the request's own files sees an edit to it,
-    so a matching fingerprint cannot vouch for the record and the resume is
-    refused -- stage 1 re-runs, at the cost of one proof, where adopting
-    could return a stale verdict.
-
-    Deliberately conservative: the match is on raw text, so a construct in
-    a comment or a string refuses too, and a file that cannot be read is
-    refused rather than assumed clean.
-    """
-    for label, side in sides.items():
-        declared = [(path, "source") for path in side["sources"]]
-        declared += [
-            (path, "blackbox file") for path in side.get("blackbox_verilog", ())
-        ]
-        for path, kind in declared:
-            try:
-                token = _unfingerprinted_read(path)
-            except OSError:
-                return (
-                    f"{label} {kind} '{path}' could not be read to check it for "
-                    "`include`/`$readmem`, so the record cannot be shown to still apply"
-                )
-            if token:
-                return (
-                    f"{label} {kind} '{path}' reads a file the stage fingerprint "
-                    f"does not cover ({token}); an edit to that file leaves the "
-                    "fingerprint unchanged, so the record cannot be shown to "
-                    "still apply"
-                )
-    return None
 
 
 def write_stage_record(path: str, record: dict[str, Any]) -> None:
