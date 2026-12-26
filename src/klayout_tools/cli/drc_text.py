@@ -66,9 +66,18 @@ def _print_coverage_gaps(coverage: dict) -> None:
     # checks, so each deck-declared note states that family in words. A family
     # without a published id (issue #10385) is named by its note alone.
     for note in coverage.get("unmodeled_notes") or []:
-        rules = ", ".join(note["rules"])
-        ids = f"rules: {rules}" if rules else "no rule id is published"
+        listed = ", ".join(note["rules"])
+        ids = f"rules: {listed}" if listed else "no rule id is published"
         print(f"warning: {note['description']} ({ids}; see coverage.unmodeled_notes)")
+    unbound = coverage.get("unbound_variant_rules") or []
+    for description in dict.fromkeys(record["description"] for record in unbound):
+        rules = [
+            record["rule"] for record in unbound if record["description"] == description
+        ]
+        print(
+            f"warning: {description} "
+            f"(rules: {', '.join(rules)}; see coverage.unbound_variant_rules)"
+        )
 
 
 def _print_coverage_assertion(assertion: dict | None) -> None:

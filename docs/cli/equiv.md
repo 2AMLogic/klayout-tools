@@ -590,6 +590,13 @@ are now recognised, never blacklisted, and reported by their plain
 `counterexample.diverging_outputs` and in each cycle's `inputs` /
 `gold_outputs` / `gate_outputs` keys.
 
+It also includes `signed` ports, which Yosys declares as
+`output signed [7:0] o;`. Before issue #10963 the port-list parser did not
+read that word, with the same result: two designs differing on a `signed`
+output could be reported `"equivalent"`. A port named in the module header
+whose declaration the parser cannot read is now an error (exit `1`), never
+silently left out.
+
 #### Register-transition check (issue #8185)
 
 Present on every run that reached the check (see "Engine", the
@@ -692,8 +699,10 @@ host, retrieving the envelope, and the checkpoint-push convention — is in
     stages compute: the gold/gate source **content hashes** (path-independent,
     so a moved checkout — or an artifact set pulled back from a remote
     host — is still resumable), tops, liberty (each side's effective file,
-    whichever way the request named it — issue #10194), `port_map`, `engine`,
-    `induction_depth`, `sim_backend`, `timeout_s`.
+    whichever way the request named it — issue #10194), each side's
+    `parameters` and `defines` when the request sets them (issues #3466
+    and #10879: they change what elaborates, as the sources do), `port_map`,
+    `engine`, `induction_depth`, `sim_backend`, `timeout_s`.
   - `classification` — `"all_proven"` or `"unproven_cells"`.
   - `blacklist` / `refinements` — the cut-point refinement loop's exact
     outcome (issue #1353), so a resumed run reconstructs the

@@ -56,7 +56,7 @@ klt tap-distance <file> --subject <expr> --taps <expr> --max-distance-um <um>
 | Code | Meaning |
 | ---- | ------- |
 | `0` | `status: "pass"` -- every subject point is within the bound. |
-| `1` | Failed to run (bad file, malformed expression/spec, unknown `--top`). Error envelope on stderr. |
+| `1` | Failed to run (bad file, malformed expression/spec, unknown `--top`, or an imported `klayout` module below the supported floor when `--tap-net` and `--net-spec` select taps by net, issue #10842 -- a geometry-only run is unaffected). Error envelope on stderr. See [Engine version compatibility](../design/klayout-engine-version-pin.md#engine-version-compatibility). |
 | `3` | `status: "fail"` -- some subject area is too far from every tap (or an island has no tap). |
 | `4` | `status: "unsupported"` -- the rule could not be evaluated; **never a pass**. |
 

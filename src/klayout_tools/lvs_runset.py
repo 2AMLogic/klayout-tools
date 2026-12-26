@@ -2,15 +2,13 @@
 KLayout LVS runset in batch and take the verdict from its ``.lvsdb``.
 
 The standalone application reads the supplied layout and schematic with the
-PDK's device definitions. GF180 requests with ``layout.abstract_cells`` pass
-temporary boundary stubs to the same runset (opt-in name binding behind a
-wrapper: ``lvs_runset_name_binding``). See ``docs/cli/lvs.md``.
+PDK's device definitions. ``layout.abstract_cells`` and ``layout.label_scope``
+hand the same runset a temporary stream. See ``docs/cli/lvs.md``.
 
-A readable cross-reference database supplies the comparison even when the
-driver exits nonzero. A nonzero exit without a usable database raises
-``LvsError``; the process exit is recorded in ``provenance.runset``.
-Coverage records declared and recognized device classes on both sides.
-An empty compare is inconclusive (exit 4, ``coverage.nothing_checked``).
+A readable cross-reference database supplies the comparison even when the driver exits
+nonzero; without one, a nonzero exit raises ``LvsError``. ``provenance.runset`` records
+the exit. Coverage records declared and recognized device classes on both sides. An
+empty compare is inconclusive (exit 4, ``coverage.nothing_checked``).
 """
 
 from __future__ import annotations
@@ -19,6 +17,7 @@ import os
 import re
 import shutil
 import tempfile
+from collections import Counter
 from typing import Any
 
 from . import runset_launch
@@ -35,6 +34,7 @@ from .lvs_runset_findings import (
     _net_correspondence,
     _pair_counts,
 )
+from .lvs_runset_label_scope import prepare_label_scope
 from .lvs_runset_name_binding import (
     NAME_BINDING_OPTION,
     name_binding_findings,
@@ -106,7 +106,6 @@ def _parse_deck_vars(raw_vars: Any) -> dict[str, str]:
 
 
 def _parse_options(raw: Any, layout: dict[str, Any]) -> dict[str, Any]:
-
     options = raw or {}
     if not isinstance(options, dict):
         raise LvsError("request.options must be a JSON object")
@@ -383,8 +382,9 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
         pin_reference_path = (
             ref_sp if deck_vars.get("top_lvl_pins", "").lower() == "true" else None
         )
+        scope = prepare_label_scope(layout, request["layout"], deck_file, work_dir)
         effective_layout, ref_sp, abstract_echo = prepare_abstract_inputs(
-            layout,
+            scope.layout,
             ref_sp,
             top,
             layout_str_list(request["layout"], "abstract_cells"),
@@ -424,7 +424,10 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
             raise LvsError(
                 runset_launch.nonzero_exit_message(binary, completed)
             ) from exc
-        augment_verdict(verdict, lvsdb_path, layout, deck_file, top or verdict["top"])
+        shown_top = top or verdict["top"]
+        augment_verdict(
+            verdict, lvsdb_path, scope.layout, deck_file, shown_top, scope.texts
+        )
         _attach_reference_source(verdict, ref_sp, deck_file, deck_vars)
         record = read_name_binding(script, deck_file)
         unresolved = (
@@ -442,8 +445,7 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
 
-    # Issue #9316: the source-card disclosures ride the report, never the
-    # status decision -- a warning per removed card, nothing more.
+    # Issue #9316: source-card disclosures are warnings, never the status decision.
     mismatches = (
         verdict["mismatches"]
         + unresolved
@@ -451,14 +453,10 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
     )
     if unresolved:
         verdict["status"] = STATUS_MISMATCH
-    category_counts: dict[str, int] = {}
-    category_error_counts: dict[str, int] = {}
-    for m in mismatches:
-        category_counts[m["category"]] = category_counts.get(m["category"], 0) + 1
-        if m["severity"] == "error":
-            category_error_counts[m["category"]] = (
-                category_error_counts.get(m["category"], 0) + 1
-            )
+    category_counts = Counter(m["category"] for m in mismatches)
+    category_error_counts = Counter(
+        m["category"] for m in mismatches if m["severity"] == "error"
+    )
 
     application_version = runset_launch.application_version(binary)
     provenance = runset_launch.runset_provenance(layout, application_version)
@@ -486,13 +484,14 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
         "schema_version": SCHEMA_VERSION,
         "engine": RUNSET_ENGINE,
         **abstract_echo,
+        **scope.echo,
         **reference_conversion_echo(
             request["reference"], passthrough, source_cards.policy, deck_file, net_ties
         ),
         **net_ties.echo,
         "layout": repo_relative_path(layout, repo_root=checkout_root_for(layout)),
         "reference": request["reference"]["netlist"],
-        "top": top or verdict["top"],
+        "top": shown_top,
         "reference_top": source_top or verdict["reference_top"],
         "deck_file": deck_file_echo,
         "deck_vars": deck_vars,
@@ -510,7 +509,7 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
         "category_counts": dict(sorted(category_counts.items())),
         "category_error_counts": dict(sorted(category_error_counts.items())),
         "counts": verdict["counts"],
-        "warnings": verdict.get("warnings", []),
+        "warnings": scope.warnings + verdict.get("warnings", []),
         "device_classes": verdict["coverage"]["declared_device_classes"]["layout"],
         "environment": runset_environment(
             binary, runset_block, layout, reference, request["reference"]
@@ -518,4 +517,5 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
         "provenance": provenance,
         "mismatches": mismatches,
         "net_correspondence": verdict["net_correspondence"],
+        "device_correspondence": None,
     }

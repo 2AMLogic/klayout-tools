@@ -51,6 +51,7 @@ from typing import Any
 from ._layout import bbox_um_dict, clip_box, load_layout, region, resolve_top_cell
 from ._paths import load_request_json, parse_layer_datatype
 from ._provenance import sha256_file
+from .build_identity import require_supported_klayout
 
 #: Stable rule ids -- never renumbered/repurposed once shipped.
 RULE_TOO_FAR = "tap_distance.too_far"
@@ -70,11 +71,11 @@ _LAYER_TOKEN = re.compile(r"\s*(\d+)\s*/\s*(\d+)\s*")
 
 
 class TapDistanceError(Exception):
-    """Raised when the check cannot even be attempted: a missing/unreadable
-    layout, a malformed layer expression, option or net spec, or an unknown
-    ``top`` cell. The CLI turns this into exit code 1. Distinct from the
-    ``"unsupported"`` status, which is a documented *verdict* about a rule
-    that parsed fine but could not be evaluated."""
+    """Raised when the check cannot be attempted: a missing/unreadable layout, a
+    malformed layer expression, option or net spec, an unknown ``top`` cell, or a
+    ``klayout`` module below the supported floor. Exit 1 at the CLI, unlike the
+    ``"unsupported"`` status: a *verdict* on a rule that parsed but could not be
+    evaluated."""
 
 
 def parse_layer_expr(raw: str, flag: str) -> list[tuple[str, tuple[int, int]]]:
@@ -218,6 +219,7 @@ def _tied_taps(
 
     from .erc import match_net_clusters, register_label_layer
 
+    require_supported_klayout(TapDistanceError)
     l2n = kdb.LayoutToNetlist(top_cell.name, layout.dbu)
     regions: dict[str, Any] = {}
     for entry in spec["stackup"]:
@@ -503,24 +505,22 @@ def run_tap_distance(
     region_um: tuple[float, float, float, float] | None = None,
     top: str | None = None,
 ) -> dict[str, Any]:
-    """Assert every point of ``subject`` is within ``max_distance_um``
-    (Euclidean) of a qualifying tap. The one bound applies to all of the
-    subject: only the layers the expressions name are read, so no marker
-    (e.g. sky130's ``areaid.ld`` waiver, 81/14) changes it (issue #10385).
+    """Assert every point of ``subject`` is within ``max_distance_um`` (Euclidean) of a
+    qualifying tap. The one bound applies to all of the subject: only the layers the
+    expressions name are read, so no marker (e.g. sky130's ``areaid.ld`` waiver, 81/14)
+    changes it (issue #10385).
 
     ``subject`` / ``taps`` / ``island`` are layer expressions (see
-    :func:`parse_layer_expr`). ``island``, when given, partitions the check:
-    each merged polygon of that region is an island, the subject is
-    restricted to it, and only taps that touch or overlap the island count
-    for it (taps are not clipped, so a tap straddling an island edge counts
-    for each island it touches). Subject outside every island is not
-    checked. ``tap_nets`` restricts taps to those wired to one of the named
-    nets through ``net_spec`` (``{"stackup", "vias", "tap_connect_to"}``); a
-    net filter without a ``net_spec`` is ``"unsupported"``. ``region_um`` is
-    an optional micrometre clip window on the subject. Status is ``"pass"``,
-    ``"fail"`` or ``"unsupported"`` (not evaluable: empty or absent layer,
-    unknown net, no extraction; never a pass). See docs/cli/tap-distance.md.
-    """
+    :func:`parse_layer_expr`). ``island``, when given, partitions the check: each merged
+    polygon of that region is an island, the subject is restricted to it, and only taps
+    that touch or overlap the island count for it (taps are not clipped, so a tap
+    straddling an island edge counts for each island it touches). Subject outside every
+    island is not checked. ``tap_nets`` restricts taps to those wired to one of the
+    named nets through ``net_spec`` (``{"stackup", "vias", "tap_connect_to"}``); a net
+    filter without a ``net_spec`` is ``"unsupported"``. ``region_um`` is an optional
+    micrometre clip window on the subject. Status is ``"pass"``, ``"fail"`` or
+    ``"unsupported"`` (not evaluable: empty or absent layer, unknown net, no
+    extraction; never a pass). See docs/cli/tap-distance.md."""
     if not isinstance(max_distance_um, (int, float)) or max_distance_um <= 0:
         raise TapDistanceError("--max-distance-um must be a positive number")
     terms = {
