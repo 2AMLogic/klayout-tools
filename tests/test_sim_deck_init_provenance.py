@@ -46,6 +46,9 @@ pytestmark = pytest.mark.usefixtures("_no_host_fleet_config")
 @pytest.fixture(autouse=True)
 def _unwarned():
     gap._WARNED.clear()
+    gap._client_version.cache_clear()
+    yield
+    gap._client_version.cache_clear()
 
 
 class _RunnerFleet(_FakeFleet):
@@ -137,6 +140,10 @@ class TestTheGap:
     def test_unreadable_is_unknown(self, version):
         assert gap.unrecorded(version) is None
 
+    def test_an_unreadable_floor_fails_loudly(self):
+        with pytest.raises(ValueError, match="not a release version"):
+            gap._floor_key("dirty")
+
     def test_bounds_come_from_the_two_floors(self):
         row = gap.FEATURE
         assert sb.REQUEST_FEATURE_MIN_RUNNER_VERSION[row] == "0.10.0"
@@ -161,6 +168,51 @@ class TestTheGap:
         assert gap.declared({**request, "options": {}}) is False
         assert gap.declared({k: v for k, v in request.items() if k != "decks"}) is False
         assert gap.declared(None) is False
+
+
+class TestClientVersionProbe:
+    """The probe shells out to git and sits on the submit path, between a
+    launch and its first poll among other places."""
+
+    _DECK = {
+        "decks": [{"id": "u"}],
+        "options": {"ngspice_init": ["set ngbehavior=hsa"]},
+    }
+
+    def _count(self, monkeypatch) -> list[str]:
+        probes: list[str] = []
+
+        def probe() -> str:
+            probes.append(_CLIENT)
+            return _CLIENT
+
+        monkeypatch.setattr(sb._provenance, "klt_version", probe)
+        return probes
+
+    @pytest.mark.parametrize(
+        ("options", "images"),
+        [
+            ({}, [{"klt_version": "0.10.0"}]),
+            ({"ngspice_init": []}, [{"klt_version": "0.10.0"}]),
+            (_DECK["options"], None),
+            (_DECK["options"], []),
+            (_DECK["options"], [{"klt_version": "0.10.8"}]),
+            (_DECK["options"], [{"klt_version": None}]),
+            (_DECK["options"], [{}]),
+        ],
+    )
+    def test_no_finding_never_probes(self, monkeypatch, options, images):
+        probes = self._count(monkeypatch)
+        request = {**self._DECK, "options": options}
+        assert gap.assess(request, images) is None
+        assert probes == []
+
+    def test_findings_share_one_probe(self, monkeypatch):
+        probes = self._count(monkeypatch)
+        images = [{"klt_version": "0.10.0"}]
+        findings = [gap.assess(self._DECK, images) for _ in range(4)]
+        assert {f["client_klt_version"] for f in findings} == {_CLIENT}
+        assert probes == [_CLIENT]
 
 
 class TestPrelaunch:
@@ -361,7 +413,7 @@ class TestCollected:
             {"decks": [{"id": "u"}], "options": {}},
             {**deck, "options": {"ngspice_init": []}},
         )
-        manifest = gap.assess(deck, [{"klt_version": "0.10.0"}], _CLIENT)
+        manifest = gap.assess(deck, [{"klt_version": "0.10.0"}])
         for request in quiet:
             assert gap.collected(request, remote, manifest) is None
         report = {"units": [], "environment": {"remote": dict(remote)}}

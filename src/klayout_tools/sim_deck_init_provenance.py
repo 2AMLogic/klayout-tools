@@ -38,6 +38,7 @@ it: the client never fills it in.
 
 from __future__ import annotations
 
+import functools
 import threading
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
@@ -64,7 +65,8 @@ RECORDING_MIN_RUNNER_VERSION = "0.10.8"
 
 def _floor_key(version: str) -> int:
     key = _release_key(version)
-    assert key is not None, version
+    if key is None:
+        raise ValueError(f"not a release version: {version!r}")
     return key
 
 
@@ -72,7 +74,17 @@ _APPLY_KEY = _feature_release_key(FEATURE)
 _RECORD_KEY = _floor_key(RECORDING_MIN_RUNNER_VERSION)
 #: The pre-launch warning is printed once per process, so a split list's
 #: per-slice configuration does not repeat it (as #5010's serial bound does).
+#: Never reset: a test asserting the line clears it first.
 _WARNED = threading.Event()
+
+
+@functools.cache
+def _client_version() -> str:
+    """The submitting client's build string, probed once per process. The
+    probe shells out to git on a source checkout, and a submit asks again
+    between a job's launch and its first poll, where the added latency counts
+    against a ``--batch-set`` member's launch budget."""
+    return _provenance.klt_version()
 
 
 def declared(request: dict[str, Any] | None) -> bool:
@@ -130,9 +142,7 @@ def _diagnostic(
 
 
 def assess(
-    request: dict[str, Any] | None,
-    images: list[dict[str, Any]] | None,
-    client: str | None,
+    request: dict[str, Any] | None, images: list[dict[str, Any]] | None
 ) -> dict[str, Any] | None:
     """The pre-launch ``manifest`` diagnostic: ``request`` declares deck-list
     init lines and every published image is *known* to apply them without
@@ -141,13 +151,14 @@ def assess(
     ``warn``. ``None`` with no images (the runner check did not run, or the
     pointer was unreadable), or when any image records, predates the
     application floor or cannot be read; the collected report then judges
-    the instance that ran."""
+    the instance that ran. The client version is probed only for a finding
+    (:func:`_client_version`)."""
     if not declared(request) or not images:
         return None
-    if any(unrecorded(image["klt_version"]) is not True for image in images):
+    if any(unrecorded(image.get("klt_version")) is not True for image in images):
         return None
     versions = sorted({str(image["klt_version"]) for image in images})
-    diagnostic = _diagnostic(", ".join(versions), client, "manifest")
+    diagnostic = _diagnostic(", ".join(versions), _client_version(), "manifest")
     if not _WARNED.is_set():
         _WARNED.set()
         _warn.warn(f"klt sim: warning: {diagnostic['message']}")
@@ -158,9 +169,8 @@ def from_config(
     request: dict[str, Any] | None, config: BatchConfig
 ) -> dict[str, Any] | None:
     """:func:`assess` over the images a resolved batch configuration saw
-    (:attr:`BatchConfig.runner_images`, set only when the runner check ran),
-    against the submitting client's version."""
-    return assess(request, config.runner_images, _provenance.klt_version())
+    (:attr:`BatchConfig.runner_images`, set only when the runner check ran)."""
+    return assess(request, config.runner_images)
 
 
 def collected(
