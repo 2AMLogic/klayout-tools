@@ -64,7 +64,7 @@ def _write_sequential_stage2_script(
     """
     lines: list[str] = []
     for label, side in (("gold", gold), ("gate", gate)):
-        lines += _side_prep_lines(label, side, port_map, extra_opt=True)
+        lines += _side_prep_lines(label, side, port_map, sequential_script=script_path)
 
     lines.append(f"design -copy-from gold_design -as gold {gold['top']}")
     lines.append(f"design -copy-from gate_design -as gate {gate['top']}")

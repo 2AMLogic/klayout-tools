@@ -17,6 +17,9 @@
   direction or elaborated width mismatch, a differing elaborated parameter
   value, an input open on one side only, an instance port wider than its
   declaration, an `inout` port and the `"yosys"` engine are each refused (exit `1`) naming `request.opaque_cut`.
+  Every proof stage uses the same flattened design with the selected pins
+  checked after optimization. A retained non-blackbox child or a parameter
+  whose type or value cannot be established also prevents the proof.
   Other opaque instances keep the `"inconclusive"` result. Cheap `--check`
   reports a changed selection as `drifted`, and the `--resume` fingerprint
   includes it. For a `klt synthesize` netlist, run `klt equiv` on the request

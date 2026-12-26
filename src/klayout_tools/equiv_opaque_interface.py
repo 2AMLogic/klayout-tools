@@ -8,12 +8,12 @@ parameter or port that follows an override, and a pin left open are all
 invisible in the declaration. Equality that cannot be established is refused.
 
 :func:`read_side` reads one side from the planning pass's design dumps (JSON
-for structure; RTLIL for parameters, since it keeps a value's width and
-signedness). :func:`read_elaboration` replaces the declared ports and
+for structure and RTLIL for parameter values). The elaborated parameter wires
+supply signedness. :func:`read_elaboration` replaces the declared ports and
 parameters with those of the module derived from the instance's own parameter
 values. :func:`matching_interface` compares the two sides.
 
-This module is a leaf of the ``equiv`` group; ``equiv_opaque`` runs Yosys.
+The Yosys runs themselves are handled by ``equiv_opaque``.
 """
 
 from __future__ import annotations
@@ -24,8 +24,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from .equiv_errors import EquivError
-
-CUT_FIELD = "request.opaque_cut"
+from .equiv_opaque_parameters import CUT_FIELD, rtlil_parameters
 
 #: The one-cell module the planning pass derives the macro under.
 PROBE_MODULE = "__klt_opaque_probe"
@@ -33,9 +32,6 @@ PROBE_MODULE = "__klt_opaque_probe"
 #: Ports the cut can turn into module ports; an ``inout`` has no shared-free
 #: or compared counterpart and is refused.
 _SUPPORTED_DIRECTIONS = ("input", "output")
-
-#: A parameter line of an RTLIL dump: flags, name, value.
-_RTLIL_PARAMETER_RE = re.compile(r"\s*parameter ((?:signed |real )?)(\S+) (.*)")
 
 #: A sized RTLIL constant, printed Verilog-style in a diagnostic.
 _SIZED_RE = re.compile(r"(\d+'s?)([01xz]+)")
@@ -56,8 +52,9 @@ class Interface:
     #: ``{port: per-bit "driven" / "x" / "open"}``, over the declared width.
     pins: dict[str, tuple[str, ...]]
     #: The instance's RTLIL cell (header and parameter lines) when it sets
-    #: parameters and so must be elaborated separately, else empty.
+    #: or declares parameters and needs a type-preserving probe, else empty.
     probe: tuple[str, ...]
+    signed: frozenset[str] = frozenset()
 
 
 def probe_source(cell: tuple[str, ...]) -> str:
@@ -81,7 +78,7 @@ def read_side(
     top_module: Any = modules.get(top)
     cells = top_module.get("cells") if isinstance(top_module, dict) else None
     cell = cells.get(instance) if isinstance(cells, dict) else None
-    if not isinstance(cell, dict):
+    if not isinstance(cells, dict) or not isinstance(cell, dict):
         raise EquivError(
             f"{CUT_FIELD} '{instance}': no instance named '{instance}' in "
             f"{label} top '{top}' after flattening"
@@ -97,18 +94,33 @@ def read_side(
             "of a module declared opaque (blackbox_verilog, blackbox_liberty "
             "or an empty stub)"
         )
+    for name, other in cells.items():
+        kind = other["type"]
+        if kind in modules and _blackbox_ports(modules, kind) is None:
+            raise EquivError(
+                f"{CUT_FIELD} '{instance}': {label} still instantiates '{name}' "
+                f"('{kind}') after flattening. The proof requires a flattened top"
+            )
+    for name in ports:
+        if f"{instance}.{name}" in top_module.get("netnames", {}):
+            raise EquivError(
+                f"{CUT_FIELD} '{instance}': {label} already has a wire named "
+                f"'{instance}.{name}'"
+            )
     declared = {name: len(port["bits"]) for name, port in ports.items()}
     connections = cell.get("connections", {})
     _refuse_wider(instance, label, module, declared, _widths(connections))
     rtlil = _load_text(rtlil_path, label)
     block = _rtlil_cell(_rtlil_module(rtlil, top), instance)
+    parameters = rtlil_parameters(_rtlil_module(rtlil, module), 2)
+    rtlil_parameters(block, 4)  # Refuse real overrides before RTLIL rounds them.
     return Interface(
         module=module,
         declared=declared,
         ports=_port_shapes(ports),
-        parameters=_rtlil_parameters(_rtlil_module(rtlil, module), 2),
+        parameters=parameters,
         pins=_pin_states(top_module, connections, declared),
-        probe=block if len(block) > 1 else (),
+        probe=block if len(block) > 1 or parameters else (),
     )
 
 
@@ -116,9 +128,7 @@ def read_elaboration(
     side: Interface, json_path: str, rtlil_path: str, instance: str, label: str
 ) -> Interface:
     """``side`` with the ports and parameters of the module the probe derived
-    from the instance's parameter values. A macro Yosys cannot derive (a
-    liberty one) stays as declared, and the values the instance sets are
-    compared as written."""
+    from the instance's parameter values. Every override must be resolved."""
     modules = _load_modules(json_path, label)
     cell = get_cell(modules, PROBE_MODULE, instance)
     module = str(cell.get("type"))
@@ -133,11 +143,26 @@ def read_elaboration(
     _refuse_wider(instance, label, side.module, side.declared, widths)
     rtlil = _load_text(rtlil_path, label)
     remaining = _rtlil_cell(_rtlil_module(rtlil, PROBE_MODULE), instance)
-    parameters = {
-        **_rtlil_parameters(_rtlil_module(rtlil, module), 2),
-        **_rtlil_parameters(remaining, 4),
-    }
-    return replace(side, ports=shapes, parameters=parameters)
+    parameters = rtlil_parameters(_rtlil_module(rtlil, module), 2)
+    # RTLIL prints positive 32-bit signed and unsigned module parameters as
+    # the same decimal. -pwires retains the elaborated sign on the wire.
+    if parameters.keys() != side.parameters.keys() or len(remaining) > 1:
+        raise EquivError(
+            f"{CUT_FIELD} '{instance}': {label} could not resolve every parameter "
+            f"of '{side.module}'"
+        )
+    signed = set()
+    nets = modules[module]["netnames"]
+    for name in parameters:
+        net = nets.get(name, {})
+        if not net.get("attributes", {}).get("parameter"):
+            raise EquivError(
+                f"{CUT_FIELD} '{instance}': cannot establish the type of "
+                f"parameter '{name}' on {label}"
+            )
+        if net.get("signed"):
+            signed.add(name)
+    return replace(side, ports=shapes, parameters=parameters, signed=frozenset(signed))
 
 
 def get_cell(modules: dict[str, Any], module: str, instance: str) -> dict[str, Any]:
@@ -176,6 +201,11 @@ def matching_interface(
                     "output ports only"
                 )
     _match_ports(instance, gold.ports, gate.ports)
+    if gold.declared != gate.declared:
+        raise EquivError(
+            f"{CUT_FIELD} '{instance}': the default widths exposed on gold "
+            "and gate differ"
+        )
     _match_parameters(instance, gold, gate)
     _match_pins(instance, gold, gate)
     return gold.ports
@@ -210,6 +240,11 @@ def _match_parameters(instance: str, gold: Interface, gate: Interface) -> None:
                 "same macro on both sides. Values are compared as elaborated, "
                 "with their width and signedness (a macro can observe both): "
                 "write an override the same way on both sides"
+            )
+        if (name in gold.signed) != (name in gate.signed):
+            raise EquivError(
+                f"{CUT_FIELD} '{instance}': parameter '{name}' of '{gold.module}' "
+                "differs in signedness"
             )
 
 
@@ -416,15 +451,19 @@ def _rtlil_cell(module: list[str], instance: str) -> tuple[str, ...]:
     return tuple(block)
 
 
-def _rtlil_parameters(
-    lines: list[str] | tuple[str, ...], indent: int
-) -> dict[str, str]:
-    """``{name: flags + value}`` of the ``parameter`` lines indented by
-    ``indent``: 2 for a module's own, 4 for a cell's."""
-    parameters: dict[str, str] = {}
-    for line in lines:
-        match = _RTLIL_PARAMETER_RE.fullmatch(line)
-        if match and len(line) - len(line.lstrip()) == indent:
-            flags, name, value = match.groups()
-            parameters[name.removeprefix("\\")] = flags + value
-    return parameters
+def verify_cut_ports(
+    path: str, top: str, instance: str, label: str, iface: Interface
+) -> None:
+    """Check every proof port on the optimized design that will be stashed."""
+    module = _load_modules(path, label).get(top, {})
+    if instance in module.get("cells", {}):
+        raise EquivError(f"{CUT_FIELD} '{instance}': the cell remains on {label}")
+    exposed = _port_shapes(module.get("ports", {}))
+    for name, (direction, _) in iface.ports.items():
+        pin = f"{instance}.{name}"
+        expected = ("output" if direction == "input" else "input", iface.declared[name])
+        if exposed.get(pin) != expected:
+            raise EquivError(
+                f"{CUT_FIELD} '{instance}': {label} lacks the expected "
+                f"{expected[1]}-bit {expected[0]} '{pin}' after the cut"
+            )

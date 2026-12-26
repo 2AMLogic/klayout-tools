@@ -123,7 +123,8 @@ def stage_fingerprint(
         # Issue #10869: the cut changes what every stage computes, so a record
         # made without (or with another) selection must not resume.
         if side.get("opaque_cut"):
-            payload[label]["opaque_cut"] = side["opaque_cut"]["instance"]
+            # Earlier cuts could lose pins before memory optimization finished.
+            payload[label]["validated_opaque_cut"] = side["opaque_cut"]["instance"]
     blob = json.dumps(payload, sort_keys=True).encode("utf-8")
     return hashlib.sha256(blob).hexdigest()
 

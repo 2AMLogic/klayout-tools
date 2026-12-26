@@ -113,14 +113,14 @@ def _stage1_script(tmp_path: Path) -> Path:
 # --- script and fingerprint plumbing (no Yosys) --------------------------------
 
 
-def test_side_script_cuts_the_named_instance_right_after_flatten():
+def test_proof_stashes_the_validated_cut_design():
     side = {"top": "t", "sources": ["/a.v"], "liberty": None, "opaque_cut": _CUT_ECHO}
-    lines = _side_prep_lines("gate", side, {}, extra_opt=True)
-    assert lines[lines.index("opt_clean") + 1 : lines.index("opt -noff")] == [
-        "flatten",
-        "opt_clean",
-        "expose -evert c:u_sram",
+    assert _side_prep_lines("gate", side, {}, sequential_script="/run/stage1.ys") == [
+        "read_rtlil /run/equiv_opaque_cut_ready_gate.il",
+        "design -stash gate_design",
     ]
+    with pytest.raises(equiv.EquivError, match="needs a prepared sequential proof"):
+        _side_prep_lines("gate", side, {})
 
 
 def test_stage_fingerprint_follows_only_the_selection(tmp_path):

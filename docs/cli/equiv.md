@@ -1011,7 +1011,7 @@ alike.
 
 **What is checked first.** The selection is validated before any proof is
 built: each side is elaborated the way the proof will elaborate it, and the
-instance is read out of the result. An instance that sets parameters is then
+instance is read out of the result. A macro with parameters is then
 elaborated once more on its own, so the sides are compared on what the macro
 *becomes* -- dependent parameter defaults and parameterized port widths
 included -- not on its default declaration. Each of the following is an application
@@ -1033,7 +1033,13 @@ constructed, so none of them can end `"equivalent"`:
   WIDTH`). A macro can observe a value's width and signedness, so both are
   compared: `.MODE(1'b1)` differs from `.MODE(8'b1)` on an untyped parameter,
   and `-1` from `32'hffffffff`. Writing a default out is no difference when it
-  elaborates to the same value;
+  elaborates to the same value and type. The cut accepts untyped values,
+  `integer`, and integral parameters with a literal `[N:0]` range. Other
+  declarations, including real values, two-state types, and implicit-width
+  sign qualifiers, can lose type or value information in the planning dumps;
+- a non-blackbox child remains under the top after flattening (for example,
+  because of `keep_hierarchy`), or a generated port would reuse an existing wire;
+- the two default port widths would expose different numbers of bits;
 - an input bit is open (unconnected, `z`, or on a net nothing drives) or `x`
   on one side and not the same on the other. The cut would tie it to a
   constant before the solver sees it, hiding the difference. A pin left open
@@ -1054,8 +1060,11 @@ dot, a non-string) is rejected the same way, as is `opaque_cut` on the
 The planning pass keeps its own script, log and one design dump per side
 (`equiv_opaque_cut.ys`, `equiv_opaque_cut.log`,
 `equiv_opaque_cut_gold.json` / `.il` and `equiv_opaque_cut_gate.json` / `.il`,
-plus `equiv_opaque_cut_probe*` when an instance sets parameters) under
-`.klt/equiv/`, like every other artifact of a run.
+and `equiv_opaque_cut_probe*` for parameterized instances) under `.klt/equiv/`.
+The planner exposes the selected cell before memory mapping and checks each
+generated port's direction and width after optimization. Stage 1, stage 2
+and the transition check all read the checked `equiv_opaque_cut_ready_{gold,gate}.il`
+designs. An older resume record made before this check is rerun for a cut.
 
 **Engines, and other macros.** Only `"yosys-sequential"` supports the cut. It
 proves combinational logic too, so a combinational design with a macro uses

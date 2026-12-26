@@ -233,3 +233,104 @@ def test_a_parameter_dump_that_cannot_be_read_is_refused(tmp_path, rtlil, messag
 
     with pytest.raises(equiv.EquivError, match=message):
         read_side(plan, dump, "seq", "u_sram", "gold")
+
+
+@needs_yosys
+@pytest.mark.parametrize("defaults", [False, True], ids=["override", "default"])
+@pytest.mark.parametrize("real", [False, True], ids=["positive-signedness", "real"])
+def test_parameter_types_survive_macro_derivation(tmp_path, defaults, real):
+    left, right = ("0.25", "0.26") if real else ("1", "32'd1")
+    decl = "parameter real MODE" if real else "parameter MODE"
+    stub = _DEPENDENT.replace("parameter MODE = WIDTH", decl + " = VALUE")
+    if defaults:
+        request = _overridden(
+            tmp_path,
+            "",
+            "",
+            stub=stub.replace("VALUE", left),
+            gate_stub=stub.replace("VALUE", right),
+        )
+    else:
+        request = _overridden(
+            tmp_path,
+            f"#(.MODE({left}))",
+            f"#(.MODE({right}))",
+            stub=stub.replace("VALUE", "0"),
+        )
+    _assert_refused(tmp_path, request, r"request\.opaque_cut.*parameter 'MODE'")
+
+
+@needs_yosys
+def test_implicit_width_explicit_sign_is_not_lost(tmp_path):
+    # With no packed range Yosys copies the RHS signedness to the parameter
+    # wire, even for a declaration that explicitly sets its own signedness.
+    plain = _DEPENDENT.replace("MODE = WIDTH", "MODE = 32'd1")
+    signed = plain.replace("parameter MODE", "parameter signed MODE")
+    request = _overridden(tmp_path, "", "", stub=signed, gate_stub=plain)
+    _assert_refused(tmp_path, request, r"request\.opaque_cut.*parameter 'MODE'")
+
+
+@needs_yosys
+@pytest.mark.parametrize("damage", ["missing", "width", "direction", "retained-cell"])
+def test_an_unverified_proof_snapshot_is_refused(tmp_path, monkeypatch, damage):
+    run_plan = equiv_opaque._run_plan
+
+    def run_with_damaged_export(lines, name, output_dir, timeout_s, binary):
+        elapsed = run_plan(lines, name, output_dir, timeout_s, binary)
+        if name == equiv_opaque.OPAQUE_CUT_READY:
+            path = Path(output_dir) / f"{name}_gate.json"
+            document = json.loads(path.read_text(encoding="utf-8"))
+            top = document["modules"]["seq"]
+            ports = top["ports"]
+            if damage == "missing":
+                del ports["u_sram.Q"]
+            elif damage == "width":
+                ports["u_sram.Q"]["bits"].pop()
+            elif damage == "direction":
+                ports["u_sram.Q"]["direction"] = "output"
+            else:
+                top["cells"]["u_sram"] = {}
+            _write(path, json.dumps(document))
+        return elapsed
+
+    monkeypatch.setattr(equiv_opaque, "_run_plan", run_with_damaged_export)
+    _assert_refused(
+        tmp_path,
+        _request(tmp_path, opaque_cut="u_sram"),
+        r"request\.opaque_cut 'u_sram'.*gate",
+    )
+
+
+@needs_yosys
+def test_parameter_bounds_lost_by_parameter_wires_are_refused(tmp_path):
+    descending = _DEPENDENT.replace(
+        "parameter MODE = WIDTH", "parameter [7:0] MODE = 128"
+    )
+    ascending = descending.replace("[7:0] MODE", "[0:7] MODE")
+    request = _overridden(tmp_path, "", "", stub=descending, gate_stub=ascending)
+    _assert_refused(tmp_path, request, r"request\.opaque_cut.*parameter 'MODE'")
+
+
+@needs_yosys
+def test_packed_parameters_and_comma_declarations_keep_their_values(tmp_path):
+    stub = _DEPENDENT.replace(
+        "parameter WIDTH = 4, parameter MODE = WIDTH",
+        "parameter integer WIDTH = 4, "
+        "parameter signed [7:0] MODE = (1 << 2), EXTRA = MODE",
+    )
+    request = _overridden(tmp_path, "", "#(.EXTRA(4))", stub=stub)
+    assert equiv.run_equiv(request)["status"] == "equivalent"
+
+
+@needs_yosys
+def test_two_state_parameter_is_not_matched_to_a_four_state_value(tmp_path):
+    request = _request(tmp_path, opaque_cut="u_sram")
+    document = json.loads(Path(request).read_text(encoding="utf-8"))
+    for label, kind in (("gold", "bit"), ("gate", "logic")):
+        stub = _DEPENDENT.replace(
+            "parameter MODE = WIDTH", f"parameter {kind} [3:0] MODE = 4'bxxxx"
+        )
+        _write(tmp_path / f"{label}.sv", stub + _SEQ)
+        document[label] = {"sources": [f"{label}.sv"], "top": "seq"}
+    _write(Path(request), json.dumps(document))
+    _assert_refused(tmp_path, request, r"request\.opaque_cut.*parameter 'MODE'")

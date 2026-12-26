@@ -238,3 +238,93 @@ def test_a_synthesize_netlist_proves_around_its_macro(
         "ports": {k: v for k, v in _CUT_PORTS.items() if k != "clk"},
     }
     assert report["gold"]["opaque_cut"] == report["gate"]["opaque_cut"] == expected
+
+
+@needs_yosys
+def test_macro_input_survives_constant_rom_folding(tmp_path):
+    rtl = """\
+module seq(input clk, input [3:0] d, output reg [3:0] y);
+  wire [3:0] q;
+  sram_256x32 u_sram(.A(d), .clk(clk), .Q(q));
+  reg [3:0] rom [0:0];
+  initial rom[0] = 7;
+  always @(posedge clk) y <= rom[q];
+endmodule
+"""
+    report = equiv.run_equiv(
+        _request(
+            tmp_path,
+            rtl=rtl,
+            gate_rtl=rtl.replace(".A(d)", ".A(~d)"),
+            opaque_cut="u_sram",
+        )
+    )
+    assert report["status"] == "counterexample"
+    assert "u_sram.A" in report["counterexample"]["diverging_outputs"]
+
+
+@needs_yosys
+def test_same_named_cell_in_retained_hierarchy_is_refused(tmp_path):
+    rtl = """\
+(* keep_hierarchy *)
+module sub(input clk, input [3:0] d, output [3:0] q);
+  sram_256x32 u_sram(.A(d), .clk(clk), .Q(q));
+endmodule
+module seq(input clk, input [3:0] d, output [3:0] y);
+  wire [3:0] q1, q2;
+  sram_256x32 u_sram(.A(d), .clk(clk), .Q(q1));
+  sub u_sub(.clk(clk), .d(d), .q(q2));
+  assign y = q1 ^ q2;
+endmodule
+"""
+    request = _request(
+        tmp_path,
+        rtl=rtl,
+        gate_rtl=rtl.replace(".A(d)", ".A(~d)", 1),
+        opaque_cut="u_sram",
+    )
+    with pytest.raises(
+        equiv.EquivError, match=r"request\.opaque_cut.*u_sub.*sub.*flatten"
+    ):
+        equiv.run_equiv(request)
+
+
+@needs_yosys
+def test_resume_rejects_an_old_unverified_cut_then_reuses_the_checked_one(tmp_path):
+    request = _request(tmp_path, opaque_cut="u_sram")
+    report = equiv.run_equiv(request, resume=True)
+    path = Path(report["resume"]["record_path"])
+    record = json.loads(path.read_text(encoding="utf-8"))
+    # Generated for these exact sources/options by the pre-validation fingerprinter.
+    record["fingerprint"] = (
+        "8a29a7a4a21d43af0212c8f3eb79e2489c4d7cd248517a654097927dc6178004"
+    )
+    _write(path, json.dumps(record))
+
+    rebuilt = equiv.run_equiv(request, resume=True)
+    assert rebuilt["resume"]["resumed_stage"] == 0
+    assert "resume_stage_record_discarded" in [
+        d["code"] for d in rebuilt["diagnostics"]
+    ]
+    assert equiv.run_equiv(request, resume=True)["resume"]["resumed_stage"] == 1
+
+
+@needs_yosys
+def test_nested_flattened_cut_pins_are_compared(tmp_path):
+    rtl = """\
+module sub(input clk, input [3:0] d, output [3:0] q);
+  sram_256x32 u_sram(.A(d), .clk(clk), .Q(q));
+endmodule
+module seq(input clk, input [3:0] d, output [3:0] y);
+  sub u_sub(.clk(clk), .d(d), .q(y));
+endmodule
+"""
+    request = _request(
+        tmp_path,
+        rtl=rtl,
+        gate_rtl=rtl.replace(".A(d)", ".A(~d)"),
+        opaque_cut="u_sub.u_sram",
+    )
+    report = equiv.run_equiv(request)
+    assert report["status"] == "counterexample"
+    assert "u_sub.u_sram.A" in report["counterexample"]["diverging_outputs"]

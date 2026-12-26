@@ -10,10 +10,9 @@ opaque cell, never an ``EquivError`` and never ``"equivalent"``.
 
 The opt-in named cut (issue #10869) is the way past that stop for one
 instance: ``request.opaque_cut`` names it, :func:`plan_opaque_cut` validates
-the match on both sides *before* any proof is built, and every proof script
-then replaces the instance with module ports (``expose -evert``, see
-:func:`klayout_tools.equiv_yosys._side_prep_lines`). ``equiv_make`` feeds each
-macro output from one shared unconstrained input and compares every macro
+the match on both sides, replaces the instance with module ports, and checks
+those ports on the prepared designs shared by all proof stages.
+``equiv_make`` feeds each macro output from a shared input and compares every macro
 input bit with the design's own outputs, so the verdict is relative to the
 assumption that both sides instantiate the same macro.
 """
@@ -29,15 +28,22 @@ from ._report_verify import get_path
 from ._yosys_error_messages import yosys_error_message
 from .equiv_errors import EquivError
 from .equiv_opaque_interface import (
-    CUT_FIELD,
     PROBE_MODULE,
     Interface,
     matching_interface,
     probe_source,
     read_elaboration,
     read_side,
+    verify_cut_ports,
 )
-from .equiv_yosys import _run_yosys_subprocess, _side_prep_lines, _write_yosys_log
+from .equiv_opaque_parameters import CUT_FIELD, check_parameter_declarations
+from .equiv_yosys import (
+    OPAQUE_CUT_READY,
+    _port_rename_lines,
+    _run_yosys_subprocess,
+    _side_read_lines,
+    _write_yosys_log,
+)
 
 #: Yosys's refusal to model a cell: ``<name>`` is the (miter-prefixed)
 #: instance, ``<type>`` the module it instantiates.
@@ -171,26 +177,11 @@ def plan_opaque_cut(
     """Validate ``request.opaque_cut`` against both elaborated sides and arm
     the cut, before any proof is constructed (issue #10869).
 
-    Without ``opaque_cut`` this does nothing and returns ``0.0``. With it, one
-    Yosys run elaborates each side exactly as the proof scripts will (minus
-    the cut itself) and dumps its design; the named instance is then looked up
-    on both sides. A second run (:func:`_run_probe`) derives the macro of a
-    side whose instance sets parameters. The two sides are compared as
-    elaborated -- module, port names, directions, widths, parameter values and
-    open input pins (:func:`~klayout_tools.equiv_opaque_interface.matching_interface`)
-    -- and no instance port may be wider than the cut would expose. Any such
-    finding is an :class:`EquivError` naming ``request.opaque_cut``: a
-    request-shape problem, like a missing ``blackbox_verilog`` file, not a
-    proof outcome -- so nothing is constructed and ``"equivalent"`` is
-    unreachable for it. Only the ``"yosys-sequential"`` engine builds its
-    proof from the cut design; any other engine is refused the same way.
-
-    On success both resolved sides gain ``opaque_cut`` (the plan:
-    instance, module, ports and the ``assumes_same_macro`` assumption),
-    which is what the report echoes, what ``stage_fingerprint`` keys the
-    resume on, and what ``_side_prep_lines`` reads to emit the cut. Returns
-    the planning pass's own elapsed seconds, which the caller adds to the
-    envelope's ``elapsed_s``; both its runs share one ``timeout_s`` budget.
+    Read the selected cell from each flattened design before memory mapping or
+    cleanup. Derive a parameterized macro separately to check its effective
+    interface. Evert exactly that cell in each validated snapshot, then check
+    the exported proof ports after optimization. Every proof stage consumes
+    the resulting RTLIL. Return the Yosys time charged to the planning budget.
     """
     instance = request_doc.get("opaque_cut")
     if instance is None:
@@ -212,11 +203,15 @@ def plan_opaque_cut(
     paths = {label: _dump_paths(output_dir, _PLAN_NAME, label) for label in sides}
     lines: list[str] = []
     for label, side in sides.items():
-        # `_side_prep_lines` ends in `design -stash <label>_design`; the plan
-        # has nothing to stash, and the dumps must be written before the stash
-        # because a stash drops the blackbox modules whose ports they carry.
-        prep = _side_prep_lines(label, side, port_map or {})
-        lines += [*prep[:-1], *_dump_lines(paths[label]), "design -reset"]
+        lines += [
+            *_side_read_lines(side),
+            f"hierarchy -check -top {side['top']}",
+            "proc",
+            "flatten",
+            *_port_rename_lines(label, side["top"], port_map or {}),
+            *_dump_lines(paths[label]),
+            "design -reset",
+        ]
     elapsed = _run_plan(lines, _PLAN_NAME, output_dir, timeout_s, yosys_binary)
     interfaces = {
         label: read_side(*paths[label], side["top"], instance, label)
@@ -228,9 +223,8 @@ def plan_opaque_cut(
         elapsed += _run_probe(
             {label: sides[label] for label in probed},
             {label: interfaces[label] for label in probed},
-            port_map or {},
             output_dir,
-            max(timeout_s - elapsed, 1.0),
+            timeout_s - elapsed,
             yosys_binary,
         )
         for label in probed:
@@ -240,6 +234,28 @@ def plan_opaque_cut(
             )
 
     ports = matching_interface(instance, interfaces)
+    # Transform the exact snapshots just validated. All three proof stages
+    # consume the resulting RTLIL, including when stage 1 retries refinement.
+    lines = []
+    for label, side in sides.items():
+        lines += [
+            f"read_rtlil {paths[label][1]}",
+            f"select -module {side['top']}",
+            f"select -assert-count 1 c:{instance}",
+            f"expose -evert c:{instance}",
+            "select -clear",
+            "memory_map",
+            "opt_clean",
+            "opt -noff",
+            *_dump_lines(_dump_paths(output_dir, OPAQUE_CUT_READY, label)),
+            "design -reset",
+        ]
+    elapsed += _run_plan(
+        lines, OPAQUE_CUT_READY, output_dir, timeout_s - elapsed, yosys_binary
+    )
+    for label, side in sides.items():
+        ready_json, _ = _dump_paths(output_dir, OPAQUE_CUT_READY, label)
+        verify_cut_ports(ready_json, side["top"], instance, label, interfaces[label])
     plan = {
         "instance": instance,
         "module": interfaces["gold"].module,
@@ -268,7 +284,6 @@ def _dump_paths(output_dir: str, name: str, label: str) -> tuple[str, str]:
 def _run_probe(
     sides: dict[str, Any],
     interfaces: dict[str, Interface],
-    port_map: dict[str, str],
     output_dir: str,
     timeout_s: float,
     yosys_binary: str,
@@ -280,27 +295,41 @@ def _run_probe(
     that cell. Returns the run's elapsed seconds.
     """
     lines: list[str] = []
+    declaration_logs: dict[str, list[str]] = {}
     for label, side in sides.items():
         source = os.path.join(output_dir, f"{_PROBE_NAME}_{label}_cell.il")
         _write_script(source, probe_source(interfaces[label].probe))
-        prep = _side_prep_lines(label, side, port_map)
-        stop = next(i for i, x in enumerate(prep) if x.startswith("hierarchy "))
-        lines += [_deferred(line) for line in prep[:stop]]
+        logs: list[str] = []
+        declaration_logs[label] = logs
+        for line in _side_read_lines(side):
+            if line.startswith("read_verilog "):
+                path = os.path.join(
+                    output_dir, f"{_PROBE_NAME}_{label}_{len(logs)}.log"
+                )
+                logs.append(path)
+                lines.append(f"tee -q -o {path} {_deferred(line)}")
+            else:
+                lines.append(line)
         lines += [
             f"read_rtlil {source}",
             f"hierarchy -top {PROBE_MODULE}",
             *_dump_lines(_dump_paths(output_dir, _PROBE_NAME, label)),
             "design -reset",
         ]
-    return _run_plan(lines, _PROBE_NAME, output_dir, timeout_s, yosys_binary)
+    elapsed = _run_plan(lines, _PROBE_NAME, output_dir, timeout_s, yosys_binary)
+    for label, interface in interfaces.items():
+        if interface.parameters:
+            check_parameter_declarations(
+                declaration_logs[label], interface.module, interface.parameters
+            )
+    return elapsed
 
 
 def _deferred(line: str) -> str:
-    """``line`` with ``read_verilog`` made to defer elaboration."""
+    """Defer elaboration, keeping the parameter wires and preprocessed declarations."""
     command, _, rest = line.partition(" ")
-    if command != "read_verilog" or "-defer" in rest.split():
-        return line
-    return f"{command} -defer {rest}"
+    defer = "" if "-defer" in rest.split() else "-defer "
+    return f"{command} -pwires -ppdump {defer}{rest}"
 
 
 def _write_script(path: str, text: str) -> None:
@@ -319,6 +348,8 @@ def _run_plan(
     yosys_binary: str,
 ) -> float:
     """Run one planning script and log it; returns its elapsed seconds."""
+    if timeout_s <= 0:
+        raise EquivError(f"{CUT_FIELD}: planning exhausted its timeout before {name}")
     script_path = os.path.join(output_dir, f"{name}.ys")
     _write_script(script_path, "\n".join(lines) + "\n")
     run = _run_yosys_subprocess(script_path, timeout_s, yosys_binary)
