@@ -3198,9 +3198,11 @@ leaves open, since it names only the one unsatisfied pair.
 name.** The extractor's display name of a net comma-joins its labels and is
 `$N` for a net with none, so one label reading `A,B` puts neither `A` nor `B`
 on an island, and a declared `$1` matches only a label reading `$1`.
-`nets[].matched_islands` and the `erc_findings` rules split the display name
-instead, so for a name containing a comma, or spelled `$N`, they can disagree
-with this list. For any other name they match the same islands.
+`nets[].matched_islands` and the connectivity checks in `erc_findings` split
+the display name at commas. A single label reading `A,B` can count toward
+`A` and `B` while the declared name `A,B` has no match. An unlabelled island
+can also count toward a declared net when its generated name, such as `$1`,
+matches the declaration.
 
 **The count is over labelled islands**, as
 `nets[].matched_islands` is, and under its bound (see
@@ -3216,13 +3218,14 @@ substrate, two in metal".
 This is **reporting only**: no finding, `erc_status`, `status`,
 `erc_coverage` or exit code reads it. `--format text` prints one line per
 group after the `declared nets` block, plus the members on each island
-whenever the group is not one island carrying every member:
+whenever the group is not one island carrying every member. Both lists use
+JSON arrays of quoted names, so `["A,B"]` and `["A", "B"]` read distinctly.
 
 ```
 same_net_groups: 1
-  VSS,A,B: island_count=2
-    island 1: VSS,A
-    island 2: VSS,B
+  ["VSS", "A", "B"]: island_count=2
+    island 1: ["VSS", "A"]
+    island 2: ["VSS", "B"]
 ```
 
 Additive: no `schema_version` bump.

@@ -309,9 +309,46 @@ def test_text_names_each_groups_island_count(tmp_path, capsys):
     none = capsys.readouterr().out
 
     assert (
-        "same_net_groups: 1\n  VSS,A,B: island_count=2\n"
-        "    island 1: A,B\n    island 2: VSS\n"
+        'same_net_groups: 1\n  ["VSS", "A", "B"]: island_count=2\n'
+        '    island 1: ["A", "B"]\n    island 2: ["VSS"]\n'
     ) in split
-    assert "same_net_groups: 1\n  VSS,VSS_SUB: island_count=1\n" in drawn
+    assert 'same_net_groups: 1\n  ["VSS", "VSS_SUB"]: island_count=1\n' in drawn
     assert "island 1:" not in drawn
     assert "same_net_groups" not in none
+
+
+@pytest.mark.parametrize(
+    ("bars", "island_lines"),
+    [
+        ([(10, 13, ["A,B"])], ['    island 1: ["A,B"]']),
+        ([(10, 13, ["A", "B"])], ['    island 1: ["A", "B"]']),
+        (
+            [(10, 13, ["A,B"]), (15, 18, ["A", "B"])],
+            ['    island 1: ["A", "B"]', '    island 2: ["A,B"]'],
+        ),
+    ],
+    ids=["one-comma-label", "two-labels", "both-islands"],
+)
+def test_text_distinguishes_comma_labels_from_separate_labels(
+    tmp_path, capsys, bars, island_lines
+):
+    _same_net_as_report(
+        tmp_path,
+        "comma",
+        nets=[
+            {"name": "A", "kind": "supply"},
+            {"name": "B", "kind": "supply", "same_net_as": "A"},
+            {"name": "A,B", "kind": "supply", "same_net_as": "A"},
+        ],
+        bars=bars,
+    )
+
+    main(["erc", str(tmp_path / "comma.gds"), str(tmp_path / "comma.erc.json")])
+    output = capsys.readouterr().out
+
+    expected = [
+        "same_net_groups: 1",
+        f'  ["A", "B", "A,B"]: island_count={len(island_lines)}',
+        *island_lines,
+    ]
+    assert "\n".join(expected) + "\n" in output

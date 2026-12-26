@@ -285,11 +285,11 @@ def _print_same_net_groups(report: dict) -> None:
         return
     print(f"same_net_groups: {len(groups)}")
     for group in groups:
-        members = ",".join(map(escaped, group["members"]))
+        members = json.dumps(group["members"])
         print(f"  {members}: island_count={group['island_count']}")
         if group["islands"] != [group["members"]]:
             for i, island in enumerate(group["islands"]):
-                print(f"    island {i + 1}: {','.join(map(escaped, island))}")
+                print(f"    island {i + 1}: {json.dumps(island)}")
 
 
 def _print_skipped_coverage(report: dict) -> None:
