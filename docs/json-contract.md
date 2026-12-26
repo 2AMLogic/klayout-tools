@@ -4625,6 +4625,17 @@ internal to the reduction. The flag adds the following fields.
   The net's ground capacitance splits equally across its emitted nodes (the
   documented first-increment rule; per-node capacitance from the graph itself
   is the roadmap's open question).
+- `network.pin_labels` (issue #10720, additive): present only on a pin net
+  with two or more labels that may name a pin. `{labels, separate_pins,
+  reason, pins}`. `separate_pins` is `true` when the netlist has one
+  `.SUBCKT` pin per label position; `pins[]` then lists them, the pin that
+  replaced the joined one first, as `{pin, labels, graph_terminal}`. When it
+  is `false`, `pins` is `[]`, the labels share one pin, and `reason` says why:
+  `repeated_label`, `coincident_labels`, `unplaced_label`,
+  `equal_span_label`, `name_unavailable`, `subcircuit_pins` or a
+  `fallback_reason` value.
+  `parasitics.nets[].net` keeps the joined name; `hub_net` and `spice_name`
+  name the first pin.
 - `parasitics.nets[].resistance_graph.legacy_star_comparison`, echoed verbatim
   into `extraction.resistance_graph.nets[].legacy_star_comparison`, compares
   the whole-net series sum (`legacy_resistance_ohm`) with the largest graph

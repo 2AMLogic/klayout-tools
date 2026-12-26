@@ -10204,6 +10204,15 @@ Two cases are resolved before the reduction (issue #10576):
 Conflicting owners, an unmatched face, a tied placement or a placement
 beyond the graph's span keep the star with `terminal_mismatch`.
 
+A pin net with several labels gets a second graph with one port per label
+position (issue #10720). When it maps and reduces, it becomes the net's
+`resistance_graph` and each position is written as its own `.SUBCKT` pin.
+Otherwise the net keeps its ordinary graph and joined pin. `nets[]` and
+`pin_count` still count the net once, under its joined name. See
+[pex.md](pex.md) for the pin list, the `network.pin_labels` report and the
+refusal reasons. `klt extract --parasitics` itself always writes the joined
+pin.
+
 **Capacitor plates (issue #10577).** A MiM capacitor plate is a card
 terminal the graph otherwise gives no port, which sent its whole net back to
 the star. A plate now attaches where its own extracted geometry meets a
