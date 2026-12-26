@@ -243,9 +243,12 @@ def load_parasitics_file(
     if layers is not None:
         extraction_deck = layer_deck(layers)
         require_devices(parasitics, extraction_deck)
+    digest = sha256_file(path)
+    if digest is None:  # removed since it was read
+        raise ParasiticsFileError(f"file not found: {path}")
     return ParasiticsFile(
         path=os.path.abspath(path),
-        sha256=sha256_file(path) or "",
+        sha256=digest,
         parasitics=parasitics,
         extraction_deck=extraction_deck,
     )

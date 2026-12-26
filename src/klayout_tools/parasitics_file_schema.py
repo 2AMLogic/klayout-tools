@@ -49,6 +49,8 @@ FILE_DECK_OPTIONS = ("parasitic_corner",)
 #: stream can carry a negative layer number, so the pair always reads as an
 #: empty region (``_layout.region`` returns one for a layer absent from the
 #: stream). A name-only layer is ``(-1, -1)`` in KLayout, never this pair.
+#: A file cannot name it either: ``parse_layer_datatype_strict`` accepts only
+#: unsigned digits.
 UNBOUND_LAYER = (-1, 0)
 
 _ROOT = "the file"
@@ -323,12 +325,13 @@ def _label_layers(block: Mapping[str, Any]) -> ExtractionDeck:
         _layer(f"layers.metals[{index}]", entry)
         for index, entry in enumerate(_nonempty_array("layers.metals", block["metals"]))
     )
+    # No ``null`` here: ``vias`` is positional (``vias[i]`` joins ``metals[i]``
+    # to ``metals[i + 1]``), so dropping an entry would renumber those above.
     vias = tuple(
         _layer(f"layers.cuts[{index}]", entry)
         for index, entry in enumerate(
             _array("layers.cuts", block["cuts"], len(metals) - 1)
         )
-        if entry is not None
     )
     return ExtractionDeck(
         active=UNBOUND_LAYER,

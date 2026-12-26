@@ -121,6 +121,16 @@ def test_sky130_tables_round_trip_through_the_file(tmp_path):
             lambda d: d["layers"].update(cuts=["104/0", "x", "y"]),
             "layers.cuts must have 2 entries (got 3)",
         ),
+        # ``vias`` is positional: a dropped entry would move the vias above it
+        # down a level, so a hole is refused rather than skipped.
+        (
+            lambda d: d["layers"].update(cuts=[None, "105/0"]),
+            "layers.cuts[0] must be a '<layer>/<datatype>' string (got None)",
+        ),
+        (
+            lambda d: d["layers"].update(cuts=["104/0", None]),
+            "layers.cuts[1] must be a '<layer>/<datatype>' string (got None)",
+        ),
         (
             lambda d: d["layers"].update(metals=[]),
             "layers.metals must be a non-empty array",
@@ -159,6 +169,12 @@ def test_misuses_are_errors_naming_the_key(tmp_path, mutate, message):
     doc = document()
     mutate(doc)
     assert message in error(tmp_path, doc, deck=None)
+
+
+def test_a_file_that_vanishes_before_hashing_is_an_error(tmp_path, monkeypatch):
+    """No report may carry an empty digest for ``--check`` to compare."""
+    monkeypatch.setattr("klayout_tools.parasitics_file.sha256_file", lambda _: None)
+    assert "file not found" in error(tmp_path, document(), deck=None)
 
 
 def test_layers_with_a_deck_is_refused(tmp_path):
