@@ -20,10 +20,11 @@ Since issue #5593 a third sits beside the second when a worker-observed
 stamp exists to compare it with:
 
 - ``environment.pdk_revision_comparison`` -- the advisory result of
-  comparing the asserted value with each worker's stamp (match by sha256 or
-  ``SOURCES`` revision token; mismatch otherwise; ``not_comparable`` when no
-  readable stamp). It never changes the run's outcome -- enforcement of a
-  pin is #3462's, not this field's.
+  comparing the asserted value with each worker's stamp (match by sha256, by
+  ``SOURCES`` revision token or by the ``open_pdks <token>`` line carrying
+  it; mismatch otherwise; ``not_comparable`` when no readable stamp). It
+  never changes the run's outcome -- enforcement of a pin is #3462's, not
+  this field's.
 """
 
 from __future__ import annotations
@@ -134,6 +135,23 @@ def pdk_revision_environment(request: dict[str, Any]) -> dict[str, Any]:
     return {"pdk_revision_asserted": {"value": asserted, "scope": "caller-asserted"}}
 
 
+def _is_sources_revision_line(value: str, token: str) -> bool:
+    """Whether a stripped asserted ``options.pdk_revision`` is the ``SOURCES``
+    revision line, ``open_pdks <token>``, naming ``token`` (issue #10978).
+
+    The line is the form a caller copies from the PDK's ``SOURCES`` file, and
+    names the same revision as the bare token. Compared ignoring case
+    throughout, like the token itself (issue #6362), and whatever spaces or
+    tabs separate the two. The line has to be the *whole* value:
+    :func:`klayout_tools.pdk_store.sources_revision_token` reads the first
+    such line anywhere in a stamp text, so it is applied to one line only --
+    a multi-line ``SOURCES`` text, or other text beside the line, does not
+    name a revision.
+    """
+    lines = value.lower().splitlines()
+    return len(lines) == 1 and sources_revision_token(lines[0]) == token.lower()
+
+
 def _revision_comparison_one(
     asserted: str, worker_environment: Any
 ) -> dict[str, Any] | None:
@@ -167,7 +185,8 @@ def _revision_comparison_one(
         return {**not_comparable, "worker_stamp": stamp}
     value = asserted.strip()
     if value.lower() == sha.lower() or (
-        token is not None and value.lower() == token.lower()
+        token is not None
+        and (value.lower() == token.lower() or _is_sources_revision_line(value, token))
     ):
         return {"status": "match", "worker_stamp": stamp}
     warning = (
@@ -233,8 +252,11 @@ def pdk_revision_comparison_environment(
     (local backends, the ``remote`` backend's missing capture) adds no field.
     The asserted value matches the worker's ``stamp_sha256`` or the
     ``SOURCES`` revision token, each ignoring case (issue #6362) but
-    otherwise exact -- an abbreviated revision is not a match; anything else
-    with a readable stamp is a ``mismatch`` carrying the observed stamp.
+    otherwise exact -- an abbreviated revision is not a match -- or the
+    ``open_pdks <token>`` revision line carrying that token, as a caller
+    copies it from ``SOURCES`` (issue #10978; the line on its own, nothing
+    beside it); anything else with a readable stamp is a ``mismatch``
+    carrying the observed stamp.
     """
     if not isinstance(remote_environment, dict):
         return {}

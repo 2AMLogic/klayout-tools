@@ -34,6 +34,7 @@ recovery. Nonprivate escape flags and `LOOM_CODEX_NO_EXEC` previews are unchange
 - [Private context and control boundary](#private-context-and-control-boundary)
 - [Mutable-role admission (issue #8787)](#mutable-role-admission-issue-8787)
 - [Durable state and recovery](#durable-state-and-recovery)
+- [Standing authorizations in a seat (#17695)](#standing-authorizations-in-a-seat-17695)
 - [Rebinding a registration after a repository transfer](#rebinding-a-registration-after-a-repository-transfer)
 - [Credential-free integration evidence](#credential-free-integration-evidence)
 <!-- toc:end -->
@@ -59,7 +60,10 @@ never written into exports.
 
 Private v1 refuses the SSH/host/Docker `run-job` executor. Run supported builds
 directly inside the clone. No host repository, Docker socket or daemon-control
-socket is mounted. Host executor and control-routing environment variables are
+socket is mounted. A protected merge needs that daemon socket to register its
+revert watch, so its Champion step is placed on a host checkout instead
+([`host_checkout_required`](daemon-reference.md#main-branch-ci-watch-for-protected-merges-16710));
+ordinary merges still run here. Host executor and control-routing environment variables are
 not forwarded. Host worktree reapers skip issues with private ownership records;
 a same-named host worktree is never evidence of private job ownership.
 
@@ -98,6 +102,20 @@ containment could satisfy is admitted in two steps, inside one decision:
    subsequently passes over releases that selection (and its lease) before the
    walk continues, and a contained admission that reaches the launch site
    **without** its selection is refused rather than re-prepared.
+
+A draw tries each eligible seat at most once and takes the first that prepares.
+It stops early only when **three** seats have failed to read the repository (a
+failed clone or fetch, or a relay refusal of either), since the rest read the
+same repository; the refusal then says `stopped: 3 seats could not read the
+repository, others untried` instead of a pool size. Busy seats and failures of a
+seat's own (dirty clone, no space, stale lease, unproven containment) never stop
+it (#17684). Each failed preparation is one INFO line in the daemon log, with
+the whole reason, and so is a successful one that took 10 s or longer:
+
+```
+Codex seat agent-4: preparing https://github.com/owner/repo failed after 22.6s: private workspace preparation refused: workspace Git fetch failed (exit status: 128); work is retained for recovery
+Codex seat agent-7: preparing https://github.com/owner/repo took 14.2s
+```
 
 An explicit operator pin still disables fall-through: containment may satisfy
 the pinned runtime's own requirement, but a refusal never reroutes the launch to
@@ -401,8 +419,13 @@ Two paths reclaim inside a seat volume, with different rules (#14483 vs
   `preserved.private_workspace` wording for what it now handles. It is
   scheduled from the eager-reclaim pass below the free-space floor and, since
   #15968, from the scheduled reaper's tick above it as well — at most one
-  walk per host per `scratchReclaim.minIntervalSecs` from both paths
-  together, under the same `scratchReclaim.enabled` gate. The walk's
+  walk in flight per host from both paths together, under the same
+  `scratchReclaim.enabled` gate. A walk is disk-heavy (Git's status over
+  every linked checkout of every seat volume, 351–1,178 s on a 14-seat crew
+  host), so since #17497 the eager pass waits for
+  `scratchReclaim.minIntervalSecs` (30 min) where the reaper's routine tick
+  waits for `scratchReclaim.seatWalkIntervalSecs` (6 h); a walk either path
+  started resets both. The walk's
   completion line names each skipped seat's class
   (`agent-1=1.4s:skip(image)`, never a bare `:skip`): `busy`, `stopped` and
   `not-idle` are the pass working as designed and stay at `debug`; any other
@@ -552,6 +575,47 @@ name shape), so a pre-existing resident is never drained. On the volume the
 worker touches nothing but its own scratch directory (above): volume-side
 scratch stays with the age-gated seat pass, and the shapes never match the
 long-lived caches, which live on the cache volume.
+
+## Standing authorizations in a seat (#17695)
+
+A seat mounts neither the machine defaults file nor the host checkout with
+`.loom-local/fleet-repo.json`, so its own config tiers cannot say which
+`champion.standingAuthorizations` are in force: they answer with the set the
+repository commits, which the fleet tier may have replaced. The host resolves
+the set for the workspace the job was dispatched from and passes that one value
+on the job's exec, as `LOOM_DISPATCHED_STANDING_AUTHORIZATIONS` (compact JSON;
+`[]` when the key is unset). Argv carries the bare name. Nothing else of the
+host's config crosses, and a value supplied by the caller is dropped.
+
+In a seat, `loom-daemon config get champion.standingAuthorizations` answers from
+that value alone, so its value and `--digest` equal the host's:
+
+| `tier` | Meaning |
+|---|---|
+| `dispatcher` | The host's set. Holds only inside the clone the job was dispatched for. |
+| `unresolved` | The host did not pass a usable set. `value` is null, `reason` says why, and `--digest` prints nothing and fails. |
+
+An unresolved set is neither empty nor the committed one. No class waives a
+criterion in that run, the output says why, and a hold carries
+`<!-- champion:standing-auth state=unresolved -->` in place of an `auth=`
+digest. The daemon reads that marker as a digest that matches nothing, so the
+hold is re-read on the re-evaluation ladder, and at once when the policy
+changes, until a run that knows the set records its digest.
+
+The host daemon, the seat image and the installed prompts can differ in age:
+
+| Host | Image | What happens |
+|---|---|---|
+| new | new | The seat uses the host's set. Prompts older than #17695 do too. |
+| new | old | The image would answer from the clone, so Champion is not started on the seat (`seat image too old for Champion`) and the draw moves on. Other roles still run there. A stock seat is rolled to the daemon's release once idle; a configured override image has to be rebuilt. |
+| old | new | Nothing is passed, so the set is unresolved. Older prompts read the null value as no classes and record no digest and no marker; such a hold is re-read on a push, a newer trusted comment or review, or `loom:auto-merge-ok`. |
+| old | old | A current prompt treats the image's answer as unresolved. An older prompt still reads the committed set: update the host. |
+
+A host that cannot read or parse one of its own config tiers passes nothing and
+says so at the start of the session's log. A hand-run `session-exec host` into a
+seat, outside a job, is passed nothing either.
+
+Other config keys read inside a seat still come from the clone's own tiers.
 
 ## Rebinding a registration after a repository transfer
 

@@ -146,6 +146,21 @@ else
     fail "(#7761) --dry-run called the checker with --fix: $(cat "$GUARD_STUB_LOG")"
 fi
 
+echo "Test group 5: guard-hook install check -- a problem reported with exit 0 is shown (#17668)"
+REPO="$(make_fixture)"
+add_guardcheck_stub "$REPO"
+sed -i.bak '2i\
+echo "  LINK ONLY stub problem" >\&2
+' "$REPO/defaults/scripts/check-guards-installed.sh"
+GUARD_STUB_LOG="$WORKDIR/guard5.log"; : > "$GUARD_STUB_LOG"
+RC=0
+ERR="$(cd "$REPO" && GUARD_STUB_LOG="$GUARD_STUB_LOG" LOOM_TEST_GUARD_RC=0 bash "$SCRIPT" --quiet 2>&1 >/dev/null)" || RC=$?
+if [[ $RC -eq 0 ]] && grep -q "LINK ONLY stub problem" <<<"$ERR"; then
+    pass "(#17668) the checker's problem reaches stderr under --quiet, and the resync still exits 0"
+else
+    fail "(#17668) the checker's exit-0 problem was swallowed (rc=$RC); err=$ERR"
+fi
+
 # --- summary -----------------------------------------------------------------
 echo ""
 echo "========================================"

@@ -65,6 +65,9 @@ _BOUNDARY_CHECKS = _GRID_CHECKS | {"angle", "edge_orientation"}
 # distance primitive.
 _COMP_COVERAGE_CHECKS = {"comp_coverage"}
 _TAP_DISTANCE_CHECKS = {"tap_distance"}
+# Two-mask checks (issue #10984), run by `drc_two_mask.run_mask_rule`: they
+# resolve their own layers, and `threshold_dbu` is a spacing in all three.
+_MASK_CHECKS = {"same_mask_space", "diff_mask_space", "mask_split"}
 
 # Check kinds that do not read ``DrcRule.threshold_dbu`` as a distance:
 # ``--list-rules`` reports ``threshold_um: null`` for these rather than the

@@ -196,14 +196,14 @@ _stacked_child_in_flight() {
     local child_pr="$1" child_branch="$2" labels=""
     if [[ "$child_branch" =~ ^feature/issue-([0-9]+)$ ]]; then
         labels="$(gh api "repos/$REPO_NWO/issues/${BASH_REMATCH[1]}" 2>/dev/null | jq -r '.labels[]?.name' 2>/dev/null || true)"
-        if printf '%s\n' "$labels" | grep -qx 'loom:building'; then
+        if grep -qx 'loom:building' <<< "$labels"; then
             echo "issue #${BASH_REMATCH[1]} is loom:building"; return 0
         fi
     fi
     labels="$(gh api "repos/$REPO_NWO/issues/$child_pr" 2>/dev/null | jq -r '.labels[]?.name' 2>/dev/null || true)"
     local claim
     for claim in loom:treating loom:reviewing; do
-        if printf '%s\n' "$labels" | grep -qx "$claim"; then
+        if grep -qx "$claim" <<< "$labels"; then
             echo "PR #$child_pr carries $claim"; return 0
         fi
     done
@@ -263,14 +263,15 @@ _merge_one_stacked_child() {
 
     info "Child PR #$child_pr ($child_branch) is stale relative to '$parent_branch' — merging origin/$parent_branch"
     if ! git -C "$checkout" merge --no-edit -m "Merge origin/$parent_branch into $child_branch (de-stack, #9808)" "origin/$parent_branch" >/dev/null 2>&1; then
-        local files marker comment
+        local files marker comment comments
         files="$(git -C "$checkout" diff --name-only --diff-filter=U 2>/dev/null || true)"
         git -C "$checkout" merge --abort >/dev/null 2>&1 || true
         _destack_cleanup_checkout "$checkout"
         parent_tip="$(git rev-parse "origin/$parent_branch" 2>/dev/null || echo unknown)"
         marker="<!-- loom:destack-conflict parent=$parent_tip -->"
         warn "Merging origin/$parent_branch into '$child_branch' conflicts — nothing pushed, handing off on PR #$child_pr"
-        if gh pr view "$child_pr" --repo "$REPO_NWO" --json comments --jq '.comments[].body' 2>/dev/null | grep -qF -- "$marker"; then
+        if comments="$(gh pr view "$child_pr" --repo "$REPO_NWO" --json comments --jq '.comments[].body' 2>/dev/null)" \
+            && grep -qF -- "$marker" <<< "$comments"; then
             info "PR #$child_pr already carries the conflict comment for parent tip $parent_tip — not re-posting"
             return 0
         fi
@@ -394,7 +395,7 @@ _process_one_stacked_child() {
         local issue_json issue_labels
         issue_json="$(gh api "repos/$REPO_NWO/issues/$child_issue" 2>/dev/null || echo '{}')"
         issue_labels="$(echo "$issue_json" | jq -r '.labels[]?.name' 2>/dev/null || true)"
-        if printf '%s\n' "$issue_labels" | grep -qx 'loom:building'; then
+        if grep -qx 'loom:building' <<< "$issue_labels"; then
             building="true"
         fi
     fi

@@ -63,6 +63,7 @@ from .lvs_mismatch_tolerance import (  # noqa: F401  (re-exported)
 from .lvs_net_correspondence import _build_net_correspondence  # noqa: F401
 from .lvs_net_identity import (
     NetIdRegistry,
+    distinct_net_events,
     name_key,
     new_registry,
     pair,
@@ -138,6 +139,7 @@ def _make_compare_logger(
             super().__init__()
             self.net_mismatches: list[tuple[Any, Any]] = []
             self.device_mismatches: list[tuple[Any, Any]] = []
+            self.device_matches: list[tuple[Any, Any]] = []
             self.param_mismatches: list[tuple[Any, Any]] = []
             self.class_mismatches: list[tuple[Any, Any]] = []
             self.pin_mismatches: list[tuple[Any, Any]] = []
@@ -185,7 +187,6 @@ def _make_compare_logger(
             #: Parallel to ``device_mismatches``: the scope each was seen in.
             self.device_mismatch_scopes: list[int] = []
             self.matched_nets = 0
-            self.matched_devices = 0
             self.matched_pins = 0
             #: The ``scope`` value in effect while the top circuit pair is
             #: being compared, or ``None`` if that pair was never handed to
@@ -237,10 +238,10 @@ def _make_compare_logger(
             self.net_mismatch_keys.append((self._net_key(a), self._net_key(b)))
 
         def match_devices(self, a: Any, b: Any) -> None:
-            self.matched_devices += 1
+            self.device_matches.append((a, b))
 
         def match_devices_with_different_parameters(self, a: Any, b: Any) -> None:
-            # Not counted in `matched_devices` -- see counts.devices.matched's
+            # Not in `device_matches` -- see counts.devices.matched's
             # "strictly successful matches only" semantics in run_lvs.
             self.param_mismatches.append((a, b))
 
@@ -760,6 +761,7 @@ def _build_mismatches(
     combine_lineage: Any = None,
     equivalent_classes: AbstractSet[tuple[str, str]] | None = None,
     layout_net_locations: LayoutNetLocations | None = None,
+    flattened: bool = False,
 ) -> list[dict[str, Any]]:
     from .lvs import _name_or_none, _subcircuit_parent_name, _subcircuit_ref_name
     from .lvs_combine_evidence import combine_evidence
@@ -800,8 +802,7 @@ def _build_mismatches(
     mismatches.extend(dangling.entries)
 
     # Issue #5833: the compare logger's stable net-id registry, for the
-    # net dicts built below (None for the fake-logger classification
-    # stand-ins, whose net dicts then carry null ids).
+    # net dicts below (None for fake loggers, whose net dicts carry null ids).
     net_ids = getattr(logger, "net_ids", None)
 
     # Issue #1622 deliberately does NOT filter the `circuit_mismatches`/
@@ -840,6 +841,8 @@ def _build_mismatches(
     unmerged = _group_unmerged_fingers(
         [(a, b) for a, b in logger.device_mismatches if a is None or b is None],
         list(logger.param_mismatches),
+        flattened=flattened,
+        combine_lineage=combine_lineage,
     )
     mismatches.extend(unmerged.entries)
 
@@ -1729,15 +1732,10 @@ def _classify_net_mismatch_pool(
 
     Issue #9502: the ``net.merged``/``net.split`` entries leave with
     ``layout_locations`` when ``layout_net_locations`` can read shapes back
-    -- for a split its own leftover layout net first, then the fragments the
-    comparer paired; for a merge the layout net that absorbed the leftover
-    reference nets. Nothing is attached (the key stays absent) when no net
-    of the pool could be located.
-
-    Issue #9810: every layout net a pool's ``net`` object names -- the
-    unmatched and split ones, and both-sided ``topology`` conflicts -- also
-    carries its own ``layout_anchor`` (a lookup on the same handle, so a net
-    named by both a ``layout_locations`` item and an anchor is scanned once).
+    (nothing is attached when no net of the pool could be located). Issue
+    #9810: every layout net a pool's ``net`` object names also carries its
+    own ``layout_anchor``. Issue #10817: both categories classify unmatched
+    objects, once per distinct net (``lvs_net_identity.distinct_net_events``).
     """
 
     one_sided_layout = [
@@ -1756,13 +1754,14 @@ def _classify_net_mismatch_pool(
     entries: list[dict[str, Any]] = []
 
     if one_sided_layout and both_sided_renamed:
-        for a, key in one_sided_layout:
+        for a, key in distinct_net_events(one_sided_layout):
             entries.append(
                 with_layout_locations(
                     _mismatch(
                         CATEGORY_NET_SPLIT,
                         "error",
-                        "a reference net's role is divided across multiple layout nets",
+                        "unmatched layout net beside a renamed net pairing: "
+                        "classified net.split, not proof that a net was split",
                         "layout",
                         net=pair(net_ids, a, None, key, layout_net_locations),
                     ),
@@ -1786,13 +1785,14 @@ def _classify_net_mismatch_pool(
             )
 
     if one_sided_reference and both_sided_renamed:
-        for b, key in one_sided_reference:
+        for b, key in distinct_net_events(one_sided_reference):
             entries.append(
                 with_layout_locations(
                     _mismatch(
                         CATEGORY_NET_MERGED,
                         "error",
-                        "multiple reference nets were collapsed into one layout net",
+                        "unmatched reference net beside a renamed net pairing: "
+                        "classified net.merged, not proof that nets were merged",
                         "reference",
                         net=pair(net_ids, None, b, key),
                     ),

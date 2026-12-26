@@ -364,9 +364,11 @@ from .extract_pdk_resolve import resolve_pdk_and_model_bindings
 from .extract_pin_clusters import _promoted_pin_nets_by_cluster
 from .extract_pin_source import (
     declared_pin_hits,
+    declared_pin_short_finding,
     duplicate_pin_warnings,
     note_selected_label,
 )
+from .extract_pin_split import pin_label_scope, retie_split_pins
 from .extract_preflight import preflight_layout, require_declared_set_for_rename
 
 # `--probe` evaluation (issues #2986, #10207) lives in its own module: the
@@ -1270,7 +1272,8 @@ def run_extract(
     ``emit_selected_resistance`` (#4037), each graph-sourced net uses its
     ``selected_resistance_ohm`` as its lumped R. With ``emit_resistance_network``
     (``klt pex --resistance-network``, #6899), solved nets with at least three
-    terminals use a Kron-reduced network in place of the star. Both require
+    terminals use a Kron-reduced network in place of the star. Labels at
+    different positions on such a net become separate pins (#10720). Both require
     ``resistance_graph=True``. The latter is incompatible with ``spef_output``.
     Both default to false and preserve the legacy netlist when disabled.
 
@@ -2304,6 +2307,7 @@ def run_extract(
         resistance_graph=resistance_graph,
         resistance_graph_r_cut_ohm=resistance_graph_r_cut_ohm,
         resistance_graph_caps=resistance_graph_caps,
+        emit_resistance_network=emit_resistance_network,
         def_pins=def_pins,
         pin_source_cells=pin_source_cells,
         # Issue #2854: rename each surviving promoted pin net to its
@@ -2460,6 +2464,7 @@ def run_extract(
         variants=variants,
         warnings=warnings,
     )
+    retie_split_pins(parasitic_nets, pin_renames, warnings)
     # Additive field (issue #10570): the non-adjacent metal overlaps no
     # coupling element covers, attached after the block the same way
     # `attach_delays` does.
@@ -2913,10 +2918,11 @@ def _netlist_sha256_check(
     """Compare the raw SPICE bytes, or explain why the comparison was skipped."""
     expected = committed.get("netlist_sha256")
     if expected is None:
+        tail = f"; no recorded digest to compare {override} against" if override else ""
         reason = (
-            "no netlist was written (--no-netlist)"
+            f"no netlist was written (--no-netlist){tail}"
             if "netlist_path" in committed and committed["netlist_path"] is None
-            else "report records no netlist_sha256"
+            else f"report records no netlist_sha256{tail}"
         )
     else:
         path = resolve_committed_path(
@@ -2934,11 +2940,8 @@ def _netlist_sha256_check(
                 if path
                 else "no resolvable netlist_path; supply --netlist FILE"
             )
-    return {
-        **hash_check("netlist_sha256", expected, None),
-        "status": "not_checked",
-        "reason": reason,
-    }
+    row = hash_check("netlist_sha256", expected, None)
+    return {**row, "status": "not_checked", "reason": reason}
 
 
 def check_extract_report(
@@ -2946,11 +2949,10 @@ def check_extract_report(
 ) -> dict[str, Any]:
     """Verify layout, deck (or runset), and raw netlist hashes without extraction.
 
-    Explicit paths take precedence over the committed paths. Repo-scoped paths
-    resolve from the report's checkout and legacy strings from the current directory.
-    A netlist without a recorded digest is disclosed and leaves the input verdict
-    intact. An unavailable file with a recorded digest yields ``unverifiable``
-    unless another check establishes drift. See ``docs/cli/extract.md``.
+    Explicit paths win; see :func:`resolve_committed_path` and ``docs/cli/extract.md``.
+    A netlist without a recorded digest is disclosed and leaves the verdict intact,
+    unless ``netlist_path`` named a file: nothing was compared, so that is
+    ``unverifiable`` (exit 4) unless a check drifts, as for an unavailable file.
     """
     committed = _load_committed_report(report_path, ExtractError)
     checks = [
@@ -2970,11 +2972,18 @@ def check_extract_report(
         ),
         _netlist_sha256_check(committed, report_path, netlist_path),
     ]
-    return build_input_check_result(report_path=report_path, checks=checks)
+    unverifiable = netlist_path is not None and committed.get("netlist_sha256") is None
+    return build_input_check_result(
+        report_path=report_path, checks=checks, unverifiable=unverifiable
+    )
 
 
 def rerun_extract_report(
-    report_path: str, *, input_path: str | None = None
+    report_path: str,
+    *,
+    input_path: str | None = None,
+    pdk_variant: str | None = None,
+    pdk_root: str | None = None,
 ) -> dict[str, Any]:
     """``klt extract --check <report> --rerun`` (full mode, issue #1149):
     verify a previously committed ``klt extract --format json`` report at
@@ -2996,27 +3005,28 @@ def rerun_extract_report(
     by an earlier build of this unreleased feature or hand-edited, replays
     its ``declared`` union as ``--pins`` alone) -- when the committed report
     carries a ``pin_renames`` block, plus ``--omit-dead-metal`` (issue #5545,
-    from its own ``dead_metal_omitted`` echo) -- writing the fresh netlist
-    to a private temp directory deleted afterward
+    from its own ``dead_metal_omitted`` echo), and so is the PDK selection
+    (issue #10892): ``pdk_variant``/``pdk_root`` when this call passes them,
+    else the variant recorded in ``provenance.pdk.name`` (a report recording
+    none reruns with none, ``$PDK`` notwithstanding), plus the
+    ``device_models`` echo (``--device-model`` binds only under a PDK). The
+    fresh netlist is written to a private temp directory deleted afterward
     (issue #3061: the committed ``netlist_path`` file is never modified;
     ``netlist_sha256`` is still computed, and ``fresh.netlist_path`` reports
     the committed path so that field is not an incidental path difference).
     The top-level ``declared_pins``/``def_pins`` echoes (issue #3061) replay
     ``--pins``/``--def-pins`` independent of ``--rename-declared-pins``, and
     win over the ``pin_renames`` echoes, which stay the fallback for an older
-    report. **Known limitation**, mirroring ``klt lvs
-    --check``'s ``rerun_lvs_report()`` (``lvs.py``): every *other* optional
-    ``klt extract`` flag (``--parasitics``, ``--mom-net``, ``--spef``,
-    ``--critical-net``, ``--distributed-rc``, ``--def-net-names``,
-    ``--def-net-connections``, ``--net-names-from-lvs``, ``--mom-rlc-*``,
-    ``--top-cell-pins``,
-    ``--defer-resistor-fixed-offset``, ``--abstract-cells``,
-    ``--abstract-cell-lef``, ``--matched-group``, ``--subcircuit``/
-    ``--subcircuit-output``, ``--pdk``/``--pdk-root``)
-    is never echoed anywhere in the response, so none of them can be
-    reconstructed here -- a committed report produced with any of those will
-    legitimately (and unhelpfully) show drift in the corresponding
-    fields/blocks under ``--rerun``. Use ``--check`` (cheap mode) instead
+    report. **Known limitation**, mirroring ``klt lvs --check``'s
+    ``rerun_lvs_report()`` (``lvs.py``): every *other* optional ``klt extract``
+    flag (``--parasitics``, ``--mom-net``, ``--spef``, ``--critical-net``,
+    ``--distributed-rc``, ``--def-net-names``, ``--def-net-connections``,
+    ``--net-names-from-lvs``, ``--mom-rlc-*``, ``--top-cell-pins``,
+    ``--defer-resistor-fixed-offset``, ``--abstract-cells``, ``--abstract-cell-lef``,
+    ``--matched-group``, ``--subcircuit``/``--subcircuit-output``) is never echoed
+    in the response, so none of them can be reconstructed here -- a committed report
+    with any of those will legitimately (and unhelpfully) show drift in the
+    corresponding fields/blocks under ``--rerun``. Use ``--check`` (cheap mode) instead
     when any of these apply.
 
     Diffs the fresh report against the committed one via
@@ -3088,23 +3098,10 @@ def rerun_extract_report(
     # -- the drift this mode exists to surface.
     label_layers = _label_layers_from_report(committed)
 
-    # Issue #2854: replay the declared-pin rename, and the declared sets it
-    # resolved against. `--pins`/`--def-pins` themselves are not echoed
-    # anywhere -- but the `pin_renames` block (always emitted when the flag
-    # was on) is: it echoes each original argument separately
-    # (`declared_pins`/`def_pins`, `null` for "flag not given" versus a
-    # list -- `[]` included -- for "flag given"), so the rerun reconstructs
-    # both demotion passes exactly. The two sets are *not* interchangeable:
-    # the original run applies `declared_pins`'s filter and then
-    # `def_pins`'s own, which can only further restrict the survivors (and
-    # alone runs the `def_pin_promotion` report), so replaying their union
-    # as `--pins` alone would re-promote nets the original demoted and skip
-    # the DEF report (PR #3224 review). The union itself stays in the block
-    # as `declared` -- the rename pass's own matching set, and the fallback
-    # a block without the separate echoes replays. A report without the
-    # block -- or one whose echoes lost their shape -- replays without the
-    # flag and legitimately drifts on the pin fields, the same documented
-    # limitation every other unechoed flag has.
+    # Issue #2854: replay `--rename-declared-pins` with the separate `--pins`/
+    # `--def-pins` sets its `pin_renames` echoes record -- never their union as
+    # `--pins` alone, which would re-promote nets `--def-pins` demoted and skip
+    # the DEF report (PR #3224 review; the docstring above has the rest).
     rename_declared_pins, rerun_declared_pins, rerun_def_pins = (
         extract_rerun_replay._replay_pin_renames_echo(committed)
     )
@@ -3116,6 +3113,11 @@ def rerun_extract_report(
     top_echo = extract_rerun_replay._replay_top_level_pin_echo(committed)
     if top_echo is not None:
         rerun_declared_pins, rerun_def_pins = top_echo
+
+    # Issue #10892: explicit `--pdk`/`--pdk-root` first, else the recorded variant.
+    pdk_variant, pdk_root = extract_rerun_replay._rerun_pdk_selection(
+        committed, pdk_variant, pdk_root
+    )
 
     # Issue #3061: the rerun never writes over the committed netlist. A report
     # recorded by `--no-netlist` (issue #2850) has a null path: replay it as
@@ -3150,6 +3152,9 @@ def rerun_extract_report(
             omit_dead_metal=bool(committed.get("dead_metal_omitted")),
             safe_spice_names=extract_rerun_replay._replay_safe_spice_names(committed),
             label_scope=committed.get("label_scope"),  # issue #9298
+            pdk_variant=pdk_variant,
+            pdk_root=pdk_root,
+            device_models=extract_rerun_replay._replay_device_models(committed),
         )
     finally:
         if scratch_dir is not None:
@@ -3184,6 +3189,7 @@ def extract_netlist_from_layout(
     resistance_graph: bool = False,
     resistance_graph_r_cut_ohm: float | None = None,
     resistance_graph_caps: Mapping[str, int] | None = None,
+    emit_resistance_network: bool = False,
     def_pins: frozenset[str] | None = None,
     pin_source_cells: frozenset[str] | None = None,
     rename_declared_pins: bool = False,
@@ -3604,6 +3610,7 @@ def extract_netlist_from_layout(
         resistance_graph=resistance_graph,
         resistance_graph_r_cut_ohm=resistance_graph_r_cut_ohm,
         resistance_graph_caps=resistance_graph_caps,
+        emit_resistance_network=emit_resistance_network,
         def_pins=def_pins,
         pin_source_cells=pin_source_cells,
         rename_declared_pins=rename_declared_pins,
@@ -3726,44 +3733,6 @@ def _default_subcircuit_output_path(netlist_path: str, cell_name: str) -> str:
     return f"{stem}.{cell_name}{ext or '.spice'}"
 
 
-def _declared_pin_short_finding(
-    before: str, hit: list[str], *, tied: bool = False
-) -> dict[str, Any]:
-    """The ``error``-severity ``declared_pin_short`` finding (issue #2854):
-    one promoted pin net carrying 2+ declared pin names -- a short between
-    interface pins, reported and never repaired (``tied``: issue #4383, the
-    caller opted into ``--tie-declared-pins`` -- aliased with a zero-ohm tie
-    and downgraded to a ``warning``)."""
-    if tied:
-        return {
-            "severity": "warning",
-            "code": "declared_pin_short",
-            "net": before,
-            "declared_pins": hit,
-            "message": (
-                f"promoted pin net '{before}' carries 2+ declared pin names "
-                f"({', '.join(hit)}) -- tied (--tie-declared-pins): the "
-                f"extracted `.SUBCKT` lists each as a port joined to "
-                f"'{hit[0]}' by a zero-ohm resistor; the layout still shorts "
-                "these interface pins -- issue #4383"
-            ),
-        }
-    message = (
-        f"promoted pin net '{before}' carries 2+ declared pin names "
-        f"({', '.join(hit)}) -- not renamed (--rename-declared-pins reports "
-        "this, never repairs it): one conductor carrying two declared "
-        "interface pins is a short between interface pins, a layout defect "
-        "rather than a naming artifact -- issue #2854"
-    )
-    return {
-        "severity": "error",
-        "code": "declared_pin_short",
-        "net": before,
-        "declared_pins": hit,
-        "message": message,
-    }
-
-
 def _declared_pin_rename_collision_finding(before: str, target: str) -> dict[str, Any]:
     """The ``warning``-severity ``declared_pin_rename_collision`` finding
     (issue #2854): a rename whose target name another net in the same
@@ -3823,7 +3792,7 @@ def _handle_multi_hit_pin_net(
     (issue #4383) with the first name free -- rename it to the first name and
     record the tie. See :func:`_rename_declared_pin_nets`."""
     if tie and hit[0] not in taken - {net.expanded_name()}:
-        short = _declared_pin_short_finding(before, hit, tied=True)
+        short = declared_pin_short_finding(before, hit, tied=True)
         findings.append(short)
         prose.append(short["message"])
         taken.discard(net.expanded_name())
@@ -3833,7 +3802,7 @@ def _handle_multi_hit_pin_net(
             circuit.rename_pin(pin_id, hit[0])
         ties.append({"net": before, "pin": hit[0], "tied_pins": hit[1:]})
         return
-    short = _declared_pin_short_finding(before, hit)
+    short = declared_pin_short_finding(before, hit)
     findings.append(short)
     # Mirrored with the `ERROR:` prefix, the same way
     # `def_pin_promotion`'s error-severity findings are, so a caller
@@ -3878,7 +3847,7 @@ def _rename_declared_pin_nets(
       two declared interface pins is a short between interface pins, a
       layout defect, not a naming artifact. The net keeps its joined name
       and an ``error``-severity finding is emitted
-      (:func:`_declared_pin_short_finding`);
+      (:func:`~klayout_tools.extract_pin_source.declared_pin_short_finding`);
     - a rename whose target name another net in the same circuit already
       carries: skipped and reported
       (:func:`_declared_pin_rename_collision_finding`) -- silently
@@ -4991,6 +4960,7 @@ def _extract_netlist(
     resistance_graph: bool = False,
     resistance_graph_r_cut_ohm: float | None = None,
     resistance_graph_caps: Mapping[str, int] | None = None,
+    emit_resistance_network: bool = False,
     def_pins: frozenset[str] | None = None,
     pin_source_cells: frozenset[str] | None = None,
     rename_declared_pins: bool = False,
@@ -7204,6 +7174,18 @@ def _extract_netlist(
                 resistance_graph=resistance_graph,
                 resistance_graph_r_cut_ohm=resistance_graph_r_cut_ohm,
                 resistance_graph_caps=resistance_graph_caps,
+                # Issue #10720: after every pin promotion and rename above.
+                pin_labels=pin_label_scope(
+                    emit_resistance_network,
+                    circuit,
+                    deck,
+                    top_cell,
+                    top_cell_pins_only=top_cell_pins_only,
+                    declared_pins=declared_pins,
+                    def_pins=def_pins,
+                    selected_by_cluster=selected_by_cluster,
+                    pin_renames=pin_renames,
+                ),
                 # Per-fragment square counting (issue #2359): `via_index` lets
                 # the parasitics pass read each net's own via landings back
                 # through `polygons_of_net`, so it can tell where current enters
