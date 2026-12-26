@@ -32,10 +32,11 @@ matching the descriptor's own coordinate convention (see
 descriptor in um should never need to know the checked layout's dbu to read
 a violation.
 
-Module layout (issue #8584). This module owns the layout checks and their
-orchestration; the rest of the ``socket_check`` verb group is split into
-acyclic siblings, all re-exported here so ``klayout_tools.socket_check``
-stays the one import surface for consumers:
+Module layout (issue #8584). This module owns the orchestration and the
+``outline``/``reserved_layers`` checks; the rest of the ``socket_check``
+verb group is split into acyclic siblings, and every public name among them is
+re-exported here so ``klayout_tools.socket_check`` stays the one import
+surface for consumers:
 
 - :mod:`klayout_tools.socket_pin_match` -- the leaf: pin-label matching and
   the supply-name heuristic :func:`classify_pin_by_name`.
@@ -43,6 +44,7 @@ stays the one import surface for consumers:
   no ``klayout.db``).
 - :mod:`klayout_tools.socket_power_ports` -- power-port measurement and
   grading.
+- :mod:`klayout_tools.socket_pins_check` -- the ``pins`` check.
 """
 
 from __future__ import annotations
@@ -67,16 +69,13 @@ from .socket_descriptor import (
 from .socket_pin_match import (
     GROUND_NAME_TOKENS,
     POWER_NAME_TOKENS,
-    _conductor_violation,
-    _pin_violation,
     classify_pin_by_name,
 )
+from .socket_pins_check import _check_pins
 from .socket_power_ports import (
     DEFAULT_POWER_PORT_EDGE_BAND_UM,
     POWER_PORT_REASONS,
     SUPPLY_PIN_USES,
-    _conductor_layers,
-    _merged_region,
     _power_ports,
     assess_power_port,
     grade_power_ports,
@@ -341,65 +340,6 @@ def _texts_by_name(
     for entry in _collect_texts(layout, top_cells):
         texts_by_name.setdefault(entry["text"], []).append(entry)
     return texts_by_name
-
-
-def _conductor_contains(
-    layout: Any,
-    top_cells: list[Any],
-    pin: dict[str, Any],
-    point: Any,
-    region_cache: dict[tuple[int, int], Any],
-) -> bool:
-    """Whether a drawn polygon on one of ``pin``'s conductor layers contains
-    ``point`` -- the polygon itself, edges inclusive, as ``klt lef-abstract``
-    tests a pin's position (``_match_drawn_boxes``). A ``conductor_only``
-    entry therefore passes the ``pins`` check exactly where that verb draws
-    its ``PORT`` (issue #10916).
-
-    The probe only narrows the candidates: alone it also hits a conductor
-    one database unit short of the point, as ``_find_port`` wants and this
-    check must not."""
-    import klayout.db as kdb
-
-    probe = kdb.Region(kdb.Box(point.x - 1, point.y - 1, point.x + 1, point.y + 1))
-    for layer in _conductor_layers(layout, pin):
-        merged = _merged_region(layout, top_cells, layer, region_cache)
-        if any(polygon.inside(point) for polygon in merged.interacting(probe).each()):
-            return True
-    return False
-
-
-def _check_pins(
-    layout: Any,
-    top_cells: list[Any],
-    pins: list[dict[str, Any]],
-    texts_by_name: dict[str, list[dict[str, Any]]],
-    region_cache: dict[tuple[int, int], Any],
-) -> dict[str, Any]:
-    """The ``pins`` check. ``texts_by_name`` is the layout's text index and
-    ``region_cache`` the merged conductor layers, each built once per run by
-    :func:`run_socket_check` and shared with the ``power_ports`` facts
-    (issues #8584, #10916)."""
-    import klayout.db as kdb
-
-    if not pins:
-        return _skipped("pins", "socket descriptor declares no pins")
-
-    dbu_um = layout.dbu
-    violations: list[dict[str, Any]] = []
-    for pin in pins:
-        if pin["conductor_only"]:
-            point = kdb.Point(round(pin["x"] / dbu_um), round(pin["y"] / dbu_um))
-            violation = _conductor_violation(
-                pin, _conductor_contains(layout, top_cells, pin, point, region_cache)
-            )
-        else:
-            violation = _pin_violation(pin, texts_by_name, dbu_um)
-        if violation is not None:
-            violations.append(violation)
-
-    violations.sort(key=lambda v: v["pin"])
-    return _finish("pins", violations)
 
 
 # --------------------------------------------------------------------------- #

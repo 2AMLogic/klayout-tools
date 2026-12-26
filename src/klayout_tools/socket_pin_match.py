@@ -31,7 +31,7 @@ One kind of entry has no label to match: ``conductor_only`` (issue #10916)
 marks a second landing of a published pin, drawn conductor that ``klt
 lef-abstract`` emits as a further ``PORT``. :func:`_conductor_violation`
 writes its violation; the layout test itself is
-``socket_check._conductor_contains``.
+``socket_pins_check._conductor_contains``.
 """
 
 from __future__ import annotations
@@ -103,8 +103,8 @@ def _pin_violation(
 ) -> dict[str, Any] | None:
     """The ``pins`` check's violation for one declared pin, or ``None`` when
     its label is present on its declared layer within tolerance. Shared by
-    ``socket_check``'s ``_check_pins`` and the ``power_ports`` facts (issue
-    #2839), so the two never disagree about whether a pin's label was
+    ``socket_pins_check``'s ``_check_pins`` and the ``power_ports`` facts
+    (issue #2839), so the two never disagree about whether a pin's label was
     found."""
     matches = texts_by_name.get(pin["label"] or pin["name"], [])
     if not matches:
