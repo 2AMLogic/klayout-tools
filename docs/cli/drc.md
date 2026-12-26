@@ -1011,7 +1011,10 @@ deck script itself errored out before reaching its own `report(...)` call,
 so a missing report file is its own failure (mirroring `_run_netgen_lvs`'s
 "no log file at all" check in `lvs.py`). A timeout (`--timeout-s`, default
 `300`) or a malformed/unparseable report both raise a clean error rather
-than guessing.
+than guessing. A klayout that died by signal before writing the report is
+that failure with its own code, `klayout_crashed` (issue #11340) — see
+[Engine crash: `klayout_crashed` and the deck's thread
+count](#engine-crash-klayout_crashed-and-the-decks-thread-count).
 
 **A partially-executed deck is never reported as clean (issue #1941).** The
 report file's *presence* is not a completion signal either: a PDK-native
@@ -1509,7 +1512,11 @@ the first `=` splits (issue #6738 -- the same parser `klt lvs` and `klt
 extract` use). `--deck-var` is a klayout-engine-only
 flag — passing it alongside `--engine curated` (the default) is silently
 ignored, not rejected, the same treatment `--deck-file`/`--timeout-s`
-already get for that engine mismatch.
+already get for that engine mismatch. A `--deck-var` reaches only a global
+the deck reads: the DRC thread count is the deck's to set, and the installed
+sky130A and gf180mcu decks name it differently or not at all — see
+[Engine crash: `klayout_crashed` and the deck's thread
+count](#engine-crash-klayout_crashed-and-the-decks-thread-count).
 
 **Comparing `sky130A_mr.drc` with the curated sky130 deck (issue #4472).**
 `sky130A_mr.drc` defaults `beol`, `feol` and `offgrid` to `false`, so a bare
@@ -7135,16 +7142,73 @@ carries `error.code` (exit stays `1`, so no contract break):
 | `klayout_version_too_old` | the detected version is below `--min-klayout-version` |
 | `negative_control_failed` | see "Negative control" |
 | `klayout_deck_aborted` | The native deck aborted part-way (issue #5091). For a sequential run, `error.abort` names the last started `deck` and its `deck_file` when logged. For a parallel run, `decks` lists explicitly failed workers and `deck` names a sole failure. The Ruby `message`, offending `symbol` and `location` are included when available. When the GF180 3LM `mslot1` deck aborts on `metal4_drawn`, `error.abort.hint` points to the [deck selectors and their coverage](#gf180-3lm-deck-selection). `error.decks_executed` lists observed starts. |
+| `klayout_crashed` | KLayout died by signal before writing a report file (issue #11340): a negative exit status, or klayout's own `Signal number: N` line. `error.message` names the signal, keeps klayout's output and says a rerun may succeed and that a lower deck thread count is worth trying. See [Engine crash: `klayout_crashed` and the deck's thread count](#engine-crash-klayout_crashed-and-the-decks-thread-count). |
 
-Any other failure carries no code. Exit `1` is deliberate: an exit-0 "could
-not run" is what a CI script could mistake for clean.
+Any other failure carries no code — a report that is missing without a
+signal, a timeout, an unparseable report. Exit `1` is deliberate: an exit-0
+"could not run" is what a CI script could mistake for clean.
 
 The same codes reach the envelope when the failure is raised by a
 `--check --rerun` replay (issue #8220): a rerun re-runs the deck, so any
 coded failure a fresh run can raise — a recorded negative control that no
-longer flags, say — surfaces with the same `error.code` and the same exit
-`1`, and an uncoded one (a missing report, an unresolvable deck) still
-carries no `code` key.
+longer flags, a crash, say — surfaces with the same `error.code` and the
+same exit `1`, and an uncoded one (a missing report without a signal, an
+unresolvable deck) still carries no `code` key.
+
+#### Engine crash: `klayout_crashed` and the deck's thread count
+
+**A klayout that dies by signal before writing a report is its own coded
+failure (issue #11340).** Two forms count: POSIX reports death by signal as
+a negative exit status (`-11`), and klayout's own crash handler instead
+prints `ERROR: Signal number: 11` with a backtrace and exits `0`. With no
+report file either way, `klt drc --engine klayout` exits `1` with
+`error.code` `klayout_crashed`; `error.message` names the signal (`klayout
+crashed (SIGSEGV) before producing a report file`) and quotes klayout's
+output, so the backtrace stays available. The code is what a script branches
+on: before it, an engine crash was an uncoded error a caller could not tell
+from a deck that failed before its own `report(...)` without parsing prose.
+A missing report with no signal keeps that uncoded error and gets neither
+the code nor the guidance below.
+
+The message says what is worth trying, and no more than that:
+
+- **A rerun.** The crash can be intermittent: the run behind #11340 failed
+  under host load and the identical invocation succeeded on an immediate
+  retry, as it had on an unloaded host before. `klt drc` has no automatic
+  retry, and `--repeat N` is not one — any run that raises fails the whole
+  invocation — so a caller that wants the loop keys on the code.
+- **A lower thread count for the deck.** That run's backtrace ended in a
+  worker thread of a deep-mode boolean operation, which is why the thread
+  count is a lever worth trying. That is an inference from the backtrace,
+  not a confirmed cause: klt does not diagnose the crash.
+
+The thread count is the deck script's to set, through KLayout's DRC
+`threads(n)`, so the lever reaches a run only as a `--deck-var` the deck
+actually reads — and the global's name belongs to the deck. In the pinned
+installs checked for #11340 (open_pdks `f6eeac7`):
+
+| Deck | How it sets the thread count | A `--deck-var` that reaches it |
+| ---- | ---------------------------- | ------------------------------ |
+| sky130A `sky130A_mr.drc` | `$thr ? threads($thr) : threads(4)` | `--deck-var thr=1` |
+| sky130A `sky130A.lydrc` | `threads(4)`, hardcoded; reads no global | none — the count changes only in an edited copy of the deck |
+| gf180mcu `gf180mcu.drc` | `threads(opts.threads)`, default `max` | `--deck-var threads=1` |
+
+So `--deck-var threads=1` is **not** a universal fallback: it reaches the
+gf180mcu deck and is ignored by both sky130A decks, the default one because
+it reads no global at all. `klt pdk decks` lists the `-rd` globals each
+installed deck's scripts mention — a static scan and a heuristic, not a Ruby
+parser — which is how to find the name. klt records the `--deck-var` set as
+`provenance.deck.options` and does not check that the deck read a given one,
+so it never claims the count changed; the deck's own output, and whether the
+crash repeats, are the evidence.
+
+What the code does **not** cover: a crash that does leave a report file
+behind is judged by the deck-abort rule above (`klayout_deck_aborted`, or a
+tolerated partial report under `--allow-deck-errors`) — klayout's signal is
+then in its quoted output, not in `error.code`. Under `--engine both` a
+native-side crash is reported as `comparison.state` `engine_failed` with the
+same message, like every other native error. `--list-rule-categories` and a
+`--negative-control` fixture run keep the code on their own error envelopes.
 
 #### Deck tree identity
 

@@ -128,6 +128,29 @@ def launch_klayout_deck(
         ) from exc
 
 
+#: KLayout died by a signal before writing a report (issue #11340): a crash
+#: in the klayout application, not a deck-script error, and the one
+#: ``--engine klayout`` failure a caller may reasonably rerun unchanged.
+CODE_KLAYOUT_CRASHED = "klayout_crashed"
+
+#: Appended to every crash message (issue #11340). The report's backtrace sat
+#: in a worker thread of a deep-mode boolean operation and the identical
+#: invocation succeeded on a retry, so a rerun and a lower deck thread count
+#: are each worth trying. Both stay hedged: the race is an inference from that
+#: backtrace, not a diagnosis, and the thread-count global belongs to the deck
+#: (``$thr`` in ``sky130A_mr.drc``, ``threads`` in gf180mcu's, hardcoded
+#: ``threads(4)`` in ``sky130A.lydrc``), so klt names neither the variable
+#: nor a cause, and never claims a value took effect.
+_KLAYOUT_CRASH_HINT = (
+    "Such a crash can be intermittent, so the same invocation may succeed "
+    "on a rerun. If it repeats, one lever to try is a lower thread count "
+    "for the deck's DRC operations, passed with --deck-var under the deck's "
+    "own global name. That name is the deck's to choose -- some decks "
+    "hardcode the count -- so klt names neither the variable nor a "
+    "confirmed cause, and does not confirm that a value took effect (see "
+    "docs/cli/drc.md, 'Machine-readable failure codes')."
+)
+
 _SIGNAL_NUMBER_RE = re.compile(r"Signal number:\s*(\d+)")
 
 
@@ -180,6 +203,11 @@ def _check_klayout_run(
 
     ``deck_errored`` is true only when the run failed but ``allow_deck_errors``
     let the partial report through.
+
+    A klayout that died by signal with no report at all is coded
+    :data:`CODE_KLAYOUT_CRASHED` (issue #11340); every other raised error,
+    including a crash that did leave a report file behind, keeps the
+    deck-abort judgement below.
     """
     if not os.path.isfile(report_path):
         # klayout -b -r can exit 0 even when the deck script errored out
@@ -193,10 +221,13 @@ def _check_klayout_run(
         crash = _klayout_crash_signal(completed.returncode, output)
         if crash is not None:
             # A crash (#3811) is a klayout/deck bug, not a deck script
-            # error: name it so it is not mistaken for a mistyped deck.
+            # error: name it so it is not mistaken for a mistyped deck, and
+            # code it (#11340) so a caller can tell it from a deck error, a
+            # timeout or bad input without parsing the message.
             raise DrcError(
                 f"klayout crashed ({crash}) before producing a report "
-                f"file. klayout's own output:\n{output}"
+                f"file. {_KLAYOUT_CRASH_HINT} klayout's own output:\n{output}",
+                code=CODE_KLAYOUT_CRASHED,
             )
         raise DrcError(
             "klayout did not produce a report file -- the deck script "
