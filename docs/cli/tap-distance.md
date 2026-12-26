@@ -29,10 +29,10 @@ klt tap-distance <file> --subject <expr> --taps <expr> --max-distance-um <um>
   left to right (`65/20 & 125/44`). Hierarchy is flattened.
 - `--max-distance-um` -- the allowed Euclidean subject-to-tap distance.
   **One limit covers the subject remaining after any `--region` and `--island`
-  filters.** No marker layer overrides it automatically. The verb reads only
-  the layers named by the expressions and `--net-spec`. A drawn waiver marker
-  such as sky130's `areaid.ld` (81/14) affects the geometry only when an
-  expression names it. See
+  filters.** No marker layer overrides it automatically. A layer expression can
+  use a marker such as sky130's `areaid.ld` (81/14) to select geometry.
+  A `--net-spec` that uses the marker as a via can also change which taps
+  connect to a requested `--tap-net`. See
   [One bound, whatever the stream marks](#one-bound-whatever-the-stream-marks).
 - `--island` -- optional partition region (e.g. a well layer). Each merged
   polygon is an island: the subject is restricted to it and only taps that
@@ -122,7 +122,7 @@ A PDK may select a tap-distance limit with a marker layer. sky130's published
 layer table documents a 6 um tap-to-diffusion rule that "will not be checked"
 inside `areaid.ld` (81/14); the PDK's Magic tech file checks 15 um instead.
 This verb uses the caller's limit for every point in scope, including points
-inside `areaid.ld`. For example, with no region or island filter and no
+inside `areaid.ld`. For example, with no region, island or net filter and no
 expression naming the marker, a diffusion 8 to 9 um from the supplied tap
 fails at `--max-distance-um 6` and passes at `15`. Drawing 81/14 over it
 changes neither result nor any measured distance.

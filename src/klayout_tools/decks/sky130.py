@@ -528,9 +528,8 @@ DECK: list[DrcRule] = [
         check="space",
         threshold_dbu=210,  # 0.21 um
         # sky130A_mr.drc rule "poly.2": poly.not(areaid_ce).space(0.21,
-        # euclidian) -> "poly.2 : min. poly spacing : 0.21um". The deck is
-        # areaid-marker-blind (MARKER_BLIND_LAYERS), so the 0.21 um general
-        # value is applied everywhere, including inside areaid:core where the
+        # euclidian) -> "poly.2 : min. poly spacing : 0.21um". This spacing
+        # check applies the 0.21 um general value inside areaid:core, where the
         # runset relaxes it to poly.3's 0.16 um (listed in UNMODELED_RULES).
         scope="poly",  # sky130.lydrc "poly.*" rule-id family (#566)
         provenance=_sky130_provenance(_MR_DRC_PATH, "poly.2"),
@@ -1826,14 +1825,13 @@ LAYER_NAMES: dict[tuple[int, int], str] = {
 # 0.15um column here, which is why registering this marker still produces
 # `klt drc`'s `voltage_domain_warnings` diagnostic (issue #552) even though
 # the *extraction*-side binding gap is now closed.
-#: Process area-marker layers (``areaid.*``) whose rule-switching this deck
-#: does not model (issue #3815): the deck evaluates every rule uniformly, so
-#: ``areaid.ce`` (81/2), which the foundry runsets use to narrow or relax
-#: rules, and the five latch-up / ESD markers of :mod:`.sky130_tap` (issue
-#: #10385) change nothing here. ``klt drc`` lists those in the stream as
-#: ``coverage.marker_blind_layers_in_stream`` and ``klt deck rules`` as
-#: ``marker_blind_layers``, so identical results with and without the marker
-#: are not misread as marker-aware behaviour.
+#: Area markers whose foundry rules have incomplete coverage (issues #3815, #10385).
+#: The five latch-up / ESD markers in :mod:`.sky130_tap` affect no curated rule.
+#: The core marker ``areaid.ce`` (81/2) does affect ``mcon.width.1``, which checks
+#: ordinary non-ring mcon outside the core. Other core rules, such as the relaxed
+#: poly spacing, are unmodeled. ``klt deck rules`` lists these layers in
+#: ``marker_blind_layers``. DRC lists the subset present in the selected layout
+#: in ``coverage.marker_blind_layers_in_stream``.
 MARKER_BLIND_LAYERS: tuple[tuple[int, int], ...] = ((81, 2), *LATCHUP_MARKER_NAMES)
 
 UNMODELED_VOLTAGE_MARKERS: dict[tuple[int, int], str] = {

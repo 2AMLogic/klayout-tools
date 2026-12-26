@@ -121,6 +121,41 @@ def test_drc_reports_the_markers_in_the_stream_and_the_same_verdict(tmp_path):
     assert marked["coverage"]["rules_checked"] == plain["coverage"]["rules_checked"]
 
 
+def test_core_marker_is_disclosed_and_excludes_mcon_from_the_size_check(tmp_path):
+    enclosure = kdb.Box(-500, -500, 620, 620)
+    contact = [
+        ((67, 44), kdb.Box(0, 0, 120, 120)),  # undersized mcon
+        ((67, 20), enclosure),  # li1
+        ((68, 20), enclosure),  # met1
+    ]
+    plain = run_drc(_write(tmp_path / "plain.gds", contact), "sky130")
+    core = run_drc(
+        _write(tmp_path / "core.gds", [*contact, ((81, 2), enclosure)]), "sky130"
+    )
+
+    assert plain["coverage"]["marker_blind_layers_in_stream"] == []
+    assert plain["rule_counts"] == {"mcon.width.1": 2}
+    assert core["coverage"]["marker_blind_layers_in_stream"] == ["81/2"]
+    assert "81/2" in core["coverage"]["layers_checked"]
+    assert core["status"] == "clean"
+
+
+def test_empty_oasis_marker_is_reported_as_present(tmp_path, capsys):
+    layout = kdb.Layout()
+    top = layout.create_cell("TOP")
+    top.shapes(layout.layer(*DIFF)).insert(kdb.Box(0, 0, 1000, 1000))
+    layout.layer(kdb.LayerInfo(81, 14, "areaid.ld"))
+    path = str(tmp_path / "empty-marker.oas")
+    layout.write(path)
+
+    layers = _json(capsys, ["layers", path, "--deck", "sky130", "--format", "json"])
+    (marker,) = [r for r in layers["layers"] if (r["layer"], r["datatype"]) == (81, 14)]
+    assert marker["shapes"] == 0
+    assert run_drc(path, "sky130")["coverage"]["marker_blind_layers_in_stream"] == [
+        "81/14"
+    ]
+
+
 def test_the_deck_has_no_tap_distance_guard_ring_or_esd_rule():
     """The recorded gaps stay true: adding such a rule fails here, so the
     notes that say none exists are revisited with it."""
@@ -194,10 +229,11 @@ def test_hvntm7_is_published_but_unchecked(capsys):
     assert "W10 defines ESD_nwell_tap within areaid.ed" in description
     assert "n+ tap coincident with its n-well" in description
     assert "n+ diffusion abutting both along every edge" in description
-    assert "W11 requires at least 0.000 um of hvntm enclosure" in description
-    assert "inside hvi" in description
-    assert "coincident edges pass" in description
-    assert "fails if any part of the tap protrudes outside hvntm" in description
+    assert "use code P" in description
+    assert "inside hvi in the periphery outside areaid.ce (81/2)" in description
+    assert "at least 0.000 um of hvntm enclosure" in description
+    assert "Coincident edges pass" in description
+    assert "any part of the tap protruding outside hvntm fails" in description
 
 
 def test_drc_json_carries_the_notes_whatever_the_stream_draws(tmp_path):

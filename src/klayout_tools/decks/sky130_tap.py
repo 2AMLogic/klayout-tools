@@ -43,7 +43,7 @@ from . import DerivedLayer, DrcRule, RuleProvenance
 # The open runsets `sky130A_mr.drc` and `sky130A.lydrc` of the same install
 # declare the five marker layers below and read none of them in a rule, and
 # contain no latch-up or ESD rule. The published W11 table separately gives
-# the ESD tap enclosure rule hvntm.7 (periphery.csv line 1356).
+# the ESD tap enclosure rule hvntm.7 (periphery.csv line 1356, use P at line 62).
 
 #: The latch-up and ESD area markers, named as the published layer table
 #: (`table-c4b-layer-description.csv`) names them, so `klt layers --deck
@@ -168,10 +168,10 @@ LATCHUP_NOTES: tuple[dict[str, Any], ...] = (
         "description": (
             "The curated sky130 deck does not check hvntm.7. W10 defines "
             "ESD_nwell_tap within areaid.ed as an n+ tap coincident with its n-well, "
-            "with n+ diffusion abutting both along every edge. W11 requires "
-            "at least 0.000 um of hvntm enclosure of that tap inside hvi: "
-            "coincident edges pass, and the rule fails if any part of the "
-            "tap protrudes outside hvntm."
+            "with n+ diffusion abutting both along every edge. W11 (use code P) "
+            "requires at least 0.000 um of hvntm enclosure of that tap only "
+            "inside hvi in the periphery outside areaid.ce (81/2). Coincident "
+            "edges pass there, and any part of the tap protruding outside hvntm fails."
         ),
     },
 )

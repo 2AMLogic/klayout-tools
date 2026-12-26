@@ -656,7 +656,7 @@
         "rules": [
           "hvntm.7"
         ],
-        "description": "The curated sky130 deck does not check hvntm.7. W10 defines ESD_nwell_tap within areaid.ed as an n+ tap coincident with its n-well, with n+ diffusion abutting both along every edge. W11 requires at least 0.000 um of hvntm enclosure of that tap inside hvi: coincident edges pass, and the rule fails if any part of the tap protrudes outside hvntm."
+        "description": "The curated sky130 deck does not check hvntm.7. W10 defines ESD_nwell_tap within areaid.ed as an n+ tap coincident with its n-well, with n+ diffusion abutting both along every edge. W11 (use code P) requires at least 0.000 um of hvntm enclosure of that tap only inside hvi in the periphery outside areaid.ce (81/2). Coincident edges pass there, and any part of the tap protruding outside hvntm fails."
       }
     ],
     "schema_version": 1,

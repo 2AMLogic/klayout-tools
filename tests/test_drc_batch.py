@@ -54,7 +54,7 @@ CORPUS = (
 #: disclosures and five area markers joined the deck, and on issue #10417
 #: when the edge-direction disclosures extended to poly and met1 to met5.
 SKY130_DECK_HASH = (
-    "sha256:bd2ea83ee616c61f3afbfa774adc65aa10343b39c75a7056c75e55c6b621cedb"
+    "sha256:d6c7c6ede1bea9e2884a79f5dcd428264b046c3358b1a6400430d78e716593ab"
 )
 WRONG_HASH = "sha256:" + "0" * 64
 

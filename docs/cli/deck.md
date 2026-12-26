@@ -482,14 +482,14 @@ uses `sha256:...` for this build's deck hash.
   `null` when the deck publishes none (the `layers` entry is then the raw
   `"<layer>/<datatype>"` string). Additive: `layers` is unchanged, so no
   `schema_version` bump.
-- `marker_blind_layers` (top-level) — `["<layer>/<datatype>", ...]` area-marker
-  layers (sky130: `81/2`, `areaid.ce`, and the latch-up / ESD markers `81/6`,
-  `81/7`, `81/8`, `81/14`, `81/19`, issue #10385) the deck accepts but does
-  **not** model rule-switching for (issue #3815), so a result identical with
-  and without the marker is not mistaken for marker-aware behaviour. Deck-static (not narrowed
-  by `--rule`); `[]` for a deck that declares none. `klt drc` reports the subset
-  present in a stream as `coverage.marker_blind_layers_in_stream`. Additive: no
-  `schema_version` bump.
+- `marker_blind_layers` (top-level) lists area-marker pairs with incomplete
+  rule coverage. In sky130, the five latch-up and ESD markers (`81/6`, `81/7`,
+  `81/8`, `81/14`, `81/19`) affect no curated rule. The core marker
+  `areaid.ce` (`81/2`) limits the ordinary mcon size check (`mcon.width.1`)
+  to contacts outside the core. Other core-specific rules remain unmodeled.
+  The list covers the whole deck even with `--rule` and is empty for a deck
+  that declares none. `klt drc` reports the pairs present in scope in
+  `coverage.marker_blind_layers_in_stream` (issues #3815, #10385).
 - `layer_table` (top-level) — every `{"name", "layer", "datatype"}` the deck
   names, sorted by `(layer, datatype)`; pinned by the report's `content_hash`.
   sky130 names its latch-up / ESD area markers as the published layer table

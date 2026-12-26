@@ -389,7 +389,7 @@ def test_max_distance_applies_inside_a_drawn_waiver_marker(tmp_path, capsys, mar
         assert 9.0 <= measurement["measured_max_distance_um"] < 9.1
 
 
-def test_marker_changes_nothing_unless_an_expression_names_it(tmp_path):
+def test_subject_expression_selects_marker_geometry_without_a_net_filter(tmp_path):
     plain = run_tap_distance(
         _waiver_fixture(tmp_path, marker=False), "65/20", "65/44", 6
     )

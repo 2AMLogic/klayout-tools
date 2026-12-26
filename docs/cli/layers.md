@@ -37,8 +37,9 @@ klt layers <file> [--top <cell>] [--flattened] [--include-text] [--deck <name>] 
   `name: null`. Purely additive — `schema_version` stays `1`. The `sky130`
   table names the latch-up / ESD area markers (`areaid.sf` 81/6, `areaid.sl`
   81/7, `areaid.sr` 81/8, `areaid.ld` 81/14, `areaid.ed` 81/19; issue #10385),
-  so the report shows whether a stream carries one. A name there says only
-  that the layer is drawn: `klt drc --deck sky130` reads none of them. Cannot
+  so the report shows which layers are present. An OASIS file can declare
+  a layer with `shapes: 0`. Check the shape count and geometry to locate a
+  drawn marker. No curated sky130 DRC rule reads these five layers. Cannot
   be combined with `--lyp`.
 - `--lyp` — opt-in. A path to a KLayout layer-properties file (`.lyp`, the
   kind of palette `klt render --lyp` draws with). Its entries fill each
