@@ -405,6 +405,7 @@ def collect(
     outdir: str,
     timestamps: ClientTimestamps | None = None,
     prelaunch: dict[str, Any] | None = None,
+    prelaunch_init: dict[str, Any] | None = None,
     read_report: Callable[[str], dict[str, Any]] = read_deck_report,
     policy: dict[str, Any] | None = None,
     capacity_wait: CapacityWaitObserved | None = None,
@@ -414,9 +415,9 @@ def collect(
     Failed or timed-out jobs return a recovered or synthesized report; one
     the client stopped polling returns the unrun report every unit of
     the job's state -- with the partial streams of a Spot-reclaimed one
-    (:func:`unpolled_report`). Submits pass a pre-launch feature diagnostic.
-    Single-job attaches supply a reader that checks deck IDs before
-    installing artifacts.
+    (:func:`unpolled_report`). Submits pass their pre-launch diagnostics
+    (``prelaunch``; ``prelaunch_init``, issue #11353); single-job attaches
+    supply a reader that checks deck IDs before installing artifacts.
 
     ``policy`` is the submitter's request: its ``options.require_pdk_match``
     (with ``models.pdk_expect``) grades every collected report (issue #9399)
@@ -492,7 +493,7 @@ def collect(
     timestamps.add_to(report)
     report["outdir"] = os.path.abspath(outdir)
     sim_decks_pool.annotate_pool(report, worker_request)
-    sim_decks_pool.hoist_batch_diagnostics(report, prelaunch)
+    sim_decks_pool.hoist_batch_diagnostics(report, prelaunch, prelaunch_init, grading)
     if shard_map is None:
         _annotate_capacity(report)
     return report

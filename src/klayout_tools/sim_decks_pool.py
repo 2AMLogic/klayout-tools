@@ -30,6 +30,7 @@ from __future__ import annotations
 from typing import Any
 
 from . import _warn
+from . import sim_deck_init_provenance as deck_init_gap
 from ._jsonnum import is_int
 from .sim_batch_features import pop_remote_diagnostics
 
@@ -106,7 +107,10 @@ def split_pool_diagnostic(reports: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def hoist_batch_diagnostics(
-    report: dict[str, Any], prelaunch_diagnostic: dict[str, Any] | None = None
+    report: dict[str, Any],
+    prelaunch_diagnostic: dict[str, Any] | None = None,
+    prelaunch_init: dict[str, Any] | None = None,
+    request: dict[str, Any] | None = None,
 ) -> None:
     """Lift the batch runner's request-feature diagnostics out of a collected
     deck report's ``environment.remote`` into a top-level ``diagnostics[]``,
@@ -115,11 +119,16 @@ def hoist_batch_diagnostics(
     identity predates a request feature, and ``prelaunch_diagnostic`` -- a
     submit path's config's pre-launch ``warn`` result; ``--attach`` has none
     -- which replaces it, as ``sim_batch._feature_diagnostic_field`` does for
-    corners. Additive: ``diagnostics`` appears only when an entry was
-    lifted."""
+    corners. The deck-list init-recording gap (issue #11353) is judged here,
+    from the collected block: :func:`klayout_tools.sim_deck_init_provenance
+    .collected` over the job's ``request`` -- the staged layout the collector
+    grades -- and the submit's manifest finding ``prelaunch_init``. Additive:
+    ``diagnostics`` appears only when an entry was lifted."""
     remote = report.setdefault("environment", {}).setdefault("remote", {})
     if prelaunch_diagnostic is not None:
         remote["request_feature_diagnostic"] = prelaunch_diagnostic
     diagnostics = pop_remote_diagnostics(remote)
+    if diagnostic := deck_init_gap.collected(request, remote, prelaunch_init):
+        diagnostics.append(diagnostic)
     if diagnostics:
         report["diagnostics"] = diagnostics

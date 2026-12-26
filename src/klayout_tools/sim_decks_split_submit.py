@@ -472,4 +472,4 @@ def _receipt(
         "request_sha256": sim_batch_shards.request_sha256(request),
         "unit_count": unit_start,
         "job_ceiling": largest.ceiling,
-    } | sim_batch_plan.prelaunch_diagnostics_field(config0)
+    } | sim_batch_plan.prelaunch_diagnostics_field(config0, request)

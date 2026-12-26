@@ -455,8 +455,8 @@ def test_blocking_deck_run_keeps_later_diagnostic_beside_capacity_warning(
         observed = SPOTTED if _staged_ids(spec) == ["d1"] else ON_DEMAND_RUN
         fleet.statuses[job_id] = {"state": "done", "exit_code": "0", **observed}
 
-    def hoist_with_predated(report, prelaunch):
-        hoist(report, prelaunch)
+    def hoist_with_predated(report, prelaunch, *args, **kwargs):
+        hoist(report, prelaunch, *args, **kwargs)
         if report["units"][0]["id"] == "d2":
             report.setdefault("diagnostics", []).append(predated)
 
