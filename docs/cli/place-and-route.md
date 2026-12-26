@@ -5070,11 +5070,21 @@ the response, rule for rule:
 
 Every `V1.M1.EN.1` marker is again an 18 × 18 nm box on a placed
 `VIA_VIA12` cut, and `tip_check` attributes 3 of the 23 tip hits to `VIA_*`
-landing pads (`via_pad_violations` 3, `router_fill_violations` 0). Which
-guard left each of the 16 landings short is again not known:
-`m1_v1_enclosures_remaining` counts every refused landing, not only those
-the local M1 spacing check refused, and the response does not report that
-subset. No `route_pin_access` value
+landing pads (`via_pad_violations` 3, `router_fill_violations` 0).
+
+`m1_v1_enclosures_remaining` alone does not say which guard refused a
+landing: it counts every refused landing, not only those the local M1
+spacing check refused, and the response does not report that subset. For
+these 16, the reporter replayed the guard on the same routed block
+([follow-up on #11080](https://github.com/2AMLogic/klayout-tools/issues/11080#issuecomment-8043249858),
+not re-run here) and found all of them refused by spacing. Each had an
+enclosure addition that passed the other guards and added no spacing pair,
+but a tip marker already in the stream sat in the guard's 75 nm window, with
+no edge the wire-tip pass could retract.
+[#11085](https://github.com/2AMLogic/klayout-tools/issues/11085) has the
+cut-by-cut results and tracks that guard behaviour.
+
+No `route_pin_access` value
 ([#10349](#detailed-route-pin-access-controls-route_pin_access-issue-10349))
 has been measured to prevent either family. Those controls act at route time
 only, and `--from-def` runs no OpenROAD, so they cannot change what a
