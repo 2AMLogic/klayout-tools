@@ -186,15 +186,21 @@ def _read_receipt(artifacts_dir: str) -> dict[str, Any] | None:
     return _read_receipt_file(os.path.join(artifacts_dir, BATCH_RECEIPT_FILENAME))
 
 
-def _read_receipt_file(path: str) -> dict[str, Any] | None:
-    """The local submit receipt, or ``None`` when there is none, it cannot be
-    read or parsed, or it is not a JSON object."""
+def _read_receipt_file(path: str, *, for_resume: bool = False) -> dict[str, Any] | None:
+    """Paid resume requires a readable receipt when the file is present."""
     try:
         with open(path, encoding="utf-8") as handle:
             receipt = json.load(handle)
-    except (OSError, ValueError):
+        if not isinstance(receipt, dict):
+            raise ValueError("expected a JSON object")
+    except (OSError, ValueError) as exc:
+        if for_resume and not isinstance(exc, FileNotFoundError):
+            raise SimError(
+                f"--resume: cannot read batch receipt {path}: {exc}",
+                code="batch_receipt_unreadable",
+            ) from exc
         return None
-    return receipt if isinstance(receipt, dict) else None
+    return receipt
 
 
 def receipt_records_failure(path: str, job_id: str) -> bool:
@@ -437,7 +443,9 @@ def resumable_job(
 
     if not resume or capacity_retry_report() is not None:
         return None
-    receipt = _read_receipt(artifacts_dir)
+    receipt = _read_receipt_file(
+        os.path.join(artifacts_dir, BATCH_RECEIPT_FILENAME), for_resume=True
+    )
     if receipt is None:
         return None
     job_id = receipt.get("job_id")

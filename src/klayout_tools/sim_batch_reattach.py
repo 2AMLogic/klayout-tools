@@ -18,6 +18,7 @@ from .sim_batch_contract import (
     BatchError,
     BatchJobInterrupted,
 )
+from .sim_batch_failure import BATCH_REPORT_INVALID_CODE
 from .sim_batch_runner_version import newly_launched_version_refusal
 from .sim_batch_transport import BATCH_OUTPUTS_MISSING_CODE
 from .sim_errors import SimError
@@ -231,9 +232,13 @@ def _try_reattach_job(
     try:
         result = attach()
     except BatchError as exc:
-        # Only confirmed absence authorizes replacement after an exception.
-        if exc.code not in (BATCH_UNKNOWN_JOB_CODE, BATCH_OUTPUTS_MISSING_CODE):
+        if exc.code not in (
+            BATCH_UNKNOWN_JOB_CODE,
+            BATCH_OUTPUTS_MISSING_CODE,
+            BATCH_REPORT_INVALID_CODE,
+        ):
             raise
+        sim_batch_observer.report_replaced_job(job_id)
         print_diagnostic(
             f"klt sim: notice: cannot re-attach batch job {job_id} ({exc.detail}); "
             f"submitting {resubmit_what} again"

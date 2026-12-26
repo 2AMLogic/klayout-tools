@@ -2857,7 +2857,9 @@ records when its `units_request_sha256`, `unit_count`, and (when recorded)
 `netlist_sha256` and `netlist_closure` match the run about to be
 dispatched ([#5350](https://github.com/2AMLogic/klayout-tools/issues/5350),
 [#8400](https://github.com/2AMLogic/klayout-tools/issues/8400));
-any mismatch, or no receipt, submits afresh. An edit to a job-grouping field
+any mismatch, or no receipt, submits afresh. If the receipt exists but cannot
+be read or parsed, the command stops with `batch_receipt_unreadable` and
+names the file. An edit to a job-grouping field
 is therefore no mismatch. A receipt without `units_request_sha256` is compared
 by its `request_sha256`. Raising `remote.hosts` from one host, explicit or
 implicit, still matches when the original batch settings are retained. When
@@ -2870,15 +2872,18 @@ the unit count alone cannot distinguish two same-sized slices
 #7228). A receipt written before that field carries no `units_sha256`: a
 whole-grid `--resume` of it still re-attaches, but a partial one is not
 re-attached -- the run submits afresh, a billable new job rather than a
-re-attach. A recorded job that has no usable
-result -- outputs gone, a terminally `failed` job, or one still `interrupted`
-after Spot reclaimed it -- is **submitted again under a new job id**, and the
+re-attach. A recorded job with missing or invalid output, a terminal
+`failed` status, or a status still confirmed as `interrupted` after the
+grace period is **submitted again under a new job id**, and the
 fresh launch rewrites `batch-receipt.json` with it
 ([#5459](https://github.com/2AMLogic/klayout-tools/issues/5459)). Because the
 prior run already waited out `batch.interrupted_grace_s`, the re-attach reports
 a still-`interrupted` job after about one poll instead of burning another full
 window; `batch.interrupted_grace_s: 0` (grace disabled) keeps its unbounded
-wait. At most one resubmit per invocation: if the fresh job is itself reclaimed
+wait. A replacement requires a readable `interrupted` status after the grace
+has elapsed. A failed download that leaves the report's availability uncertain
+preserves the job for the next resume. At most one resubmit per invocation. If
+the fresh job is itself reclaimed
 past the (full) grace, the run ends with `batch_job_interrupted` naming the
 *new* job id. As with a shard, resubmitting an interrupted job risks billing it
 twice should the fleet's `reconcile` later re-launch the old one; the exposure
@@ -2943,14 +2948,16 @@ the old value. In that case the client checks the job's status. A terminal
 status allows a fresh shard dispatch. A live or unreadable status stops the
 resume with `resume_fingerprint_mismatch` and the recorded job ID.
 
-When the receipt's job is followed, its launch timestamp counts toward
-`environment.remote.run.first_launch` even after a grouping edit.
+The selected receipt's launch counts toward
+`environment.remote.run.observed_launched_jobs` and `first_launch`, including
+when the original job is replaced by shards or the request's grouping changed.
 `environment.remote.fleet[]` holds that one job with
 `resumed: true`, `job_ceiling` still describes the plan assessed for the
 requested host count, and no shard map is written, so every further `--resume`
 follows the same job. Only a job that cannot be followed -- never submitted,
-outputs gone, terminally `failed`, killed at the fleet's job ceiling with no
-unit recovered, or still `interrupted` past its grace -- hands the units to the
+outputs missing or invalid, terminally `failed`, killed at the fleet's job
+ceiling with no unit recovered, or confirmed `interrupted` past its grace --
+hands the units to the
 shard dispatch, which submits each exactly once under the new host count and
 writes its map; from then on the map is what `--resume` follows. When some
 units of a job killed at the ceiling were recovered, they are reported, and the

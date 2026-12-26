@@ -131,6 +131,7 @@ from .sim_batch_failure import (
     classify_collected_report,
     read_stderr_envelope,
 )
+from .sim_batch_failure import read_collected_report as read_collected_report
 from .sim_batch_features import (
     annotate_gap,
     annotate_unrecovered_failure,
@@ -1400,7 +1401,7 @@ def poll_status(
     a job continuously ``interrupted`` for longer than
     ``config.interrupted_grace_s`` (``0`` = unbounded) raises
     :class:`BatchJobInterrupted`; returning to ``running`` resets that clock,
-    and an unreadable ``status.json`` neither starts nor resets it.
+    and only a readable ``interrupted`` observation can confirm its expiry.
 
     Unless ``progress=False``, progress goes to stderr (:func:`_progress`): a
     line on every state change and one per :data:`_POLL_PROGRESS_EVERY` polls
@@ -1478,12 +1479,12 @@ def poll_status(
             ):
                 reported_state = last_state
                 _progress(_format_progress(job_id, status, last_state, now - started))
+            _check_interrupted_grace(config, job_id, interrupted_since, now)
         elif progress and polls % _POLL_PROGRESS_EVERY == 0:
             _progress(
                 f"klt: batch job {job_id} no readable status.json "
                 f"elapsed={now - started:.0f}s"
             )
-        _check_interrupted_grace(config, job_id, interrupted_since, now)
         elapsed = now - started
         _check_never_started(config, job_id, last_state, elapsed)
         if elapsed >= config.poll_timeout_s:
@@ -1534,30 +1535,6 @@ def collect_outputs(
         redact=config.bucket,
     )
     return local_dir
-
-
-def read_collected_report(local_dir: str) -> dict[str, Any]:
-    """Read the `klt sim` JSON report the job command redirected to
-    ``$EDA_OUTPUT_DIR/report.json`` out of the collected tree."""
-    path = os.path.join(local_dir, BATCH_REPORT_FILENAME)
-    try:
-        with open(path, encoding="utf-8") as handle:
-            report = json.load(handle)
-    except OSError as exc:
-        raise BatchError(
-            f"collected outputs hold no {BATCH_REPORT_FILENAME} "
-            f"({path}) -- the job command never wrote its report",
-            code=sim_batch_transport.BATCH_OUTPUTS_MISSING_CODE
-            if isinstance(exc, FileNotFoundError)
-            else None,
-        ) from exc
-    except ValueError as exc:
-        raise BatchError(
-            f"collected {BATCH_REPORT_FILENAME} is not valid JSON: {exc}"
-        ) from exc
-    if not isinstance(report, dict):
-        raise BatchError(f"collected {BATCH_REPORT_FILENAME} is not a JSON object")
-    return report
 
 
 # --------------------------------------------------------------------------- #
@@ -3514,7 +3491,7 @@ def _run_batch_fleet(
             timeout_s=timeout_s,
             for_launch=not attach_only,
         )
-    followed = sim_batch_resume_receipt.follow_receipt_job(
+    followed, replaced_launch = sim_batch_resume_receipt.follow_receipt_job(
         artifacts_dir=artifacts_dir,
         request=request,
         corner_points=corner_points,
@@ -3600,7 +3577,11 @@ def _run_batch_fleet(
             environment = sim_batch_shards.with_unfinished(
                 environment, fleet.unfinished, manifest
             )
-        return corners, engine_version, environment
+        return (
+            corners,
+            engine_version,
+            sim_batch_resume_receipt.with_replaced_launch(environment, replaced_launch),
+        )
     finally:
         if in_main:
             _signal_handlers_restore(prev_handlers)

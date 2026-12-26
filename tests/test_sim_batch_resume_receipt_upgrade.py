@@ -66,6 +66,169 @@ def test_inconclusive_reattach_preserves_the_job(
     assert len(_launches(fixture.runner)) == 1
 
 
+def test_interrupted_grace_requires_a_fresh_status(tmp_path, monkeypatch):
+    fixture = _receipt_fleet_fixture(tmp_path, monkeypatch)
+    job = _abandoned_first_run(fixture)
+    receipt = fixture.artifacts / sb.BATCH_RECEIPT_FILENAME
+    original = receipt.read_bytes()
+    transport = sb._run_subprocess
+    reads = 0
+
+    def interrupted_then_unreadable(argv, timeout_s):
+        nonlocal reads
+        if " ".join(argv).endswith(f"/{job}/status.json -"):
+            reads += 1
+            if reads == 1:
+                return fake_completed('{"state": "interrupted"}')
+            return fake_completed("", 255, "An error occurred (SlowDown)")
+        return transport(argv, timeout_s)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sb, "_RESUME_INTERRUPTED_GRACE_S", 0.005)
+        patch.setattr(sb, "_run_subprocess", interrupted_then_unreadable)
+        report = fixture.run(resume=True, hosts=2)
+    assert reads > 1
+    assert _codes(report["corners"]) == {"batch_poll_timeout"}
+    assert [argv[3] for argv in _launches(fixture.runner)] == [job]
+    assert set(fixture.uploads) == {job}
+    assert receipt.read_bytes() == original
+    assert not (fixture.artifacts / sb.BATCH_SHARDS_FILENAME).exists()
+
+    fixture.states[job] = "done"
+    report = fixture.run(resume=True, hosts=2)
+    assert all(c["status"] == "pass" for c in report["corners"])
+    assert len(_launches(fixture.runner)) == 1
+
+
+@pytest.mark.parametrize("contents", [None, "{", "[]"], ids=["denied", "json", "shape"])
+def test_unreadable_receipt_blocks_replacement(tmp_path, monkeypatch, contents):
+    fixture = _receipt_fleet_fixture(tmp_path, monkeypatch)
+    job = _abandoned_first_run(fixture)
+    receipt = fixture.artifacts / sb.BATCH_RECEIPT_FILENAME
+    original = receipt.read_bytes()
+    real_open = open
+
+    def deny_receipt(path, *args, **kwargs):
+        if path == str(receipt):
+            raise PermissionError("permission denied")
+        return real_open(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        if contents is None:
+            patch.setattr("builtins.open", deny_receipt)
+        else:
+            receipt.write_text(contents)
+        with pytest.raises(sim.SimError, match=sb.BATCH_RECEIPT_FILENAME) as error:
+            fixture.run(resume=True, hosts=2)
+    assert str(receipt) in str(error.value)
+    assert set(fixture.uploads) == {job}
+    assert [argv[3] for argv in _launches(fixture.runner)] == [job]
+    assert not (fixture.artifacts / sb.BATCH_SHARDS_FILENAME).exists()
+
+    receipt.write_bytes(original)
+    fixture.states[job] = "done"
+    report = fixture.run(resume=True, hosts=2)
+    assert all(c["status"] == "pass" for c in report["corners"])
+    assert len(_launches(fixture.runner)) == 1
+
+
+def test_missing_log_does_not_confirm_a_throttled_report_is_gone(tmp_path, monkeypatch):
+    fixture = _receipt_fleet_fixture(tmp_path, monkeypatch)
+    job = _abandoned_first_run(fixture)
+    fixture.states[job] = fixture.fleet.default_state = "done"
+    receipt = fixture.artifacts / sb.BATCH_RECEIPT_FILENAME
+    original = receipt.read_bytes()
+    source = f"s3://fake/jobs/{job}/outputs"
+    fixture.runner.queue(
+        f"/{job}/outputs/",
+        fake_completed(
+            "",
+            1,
+            f"download failed: {source}/report.json to ../../report.json "
+            "An error occurred (SlowDown) when calling the GetObject operation\n"
+            f"download failed: {source}/worker.log to ../../worker.log "
+            "An error occurred (NoSuchKey) when calling the GetObject operation",
+        ),
+    )
+
+    with pytest.raises(sim.SimError, match=f"{job}.*SlowDown"):
+        fixture.run(resume=True, hosts=2)
+    assert set(fixture.uploads) == {job}
+    assert [argv[3] for argv in _launches(fixture.runner)] == [job]
+    assert receipt.read_bytes() == original
+    assert not (fixture.artifacts / sb.BATCH_SHARDS_FILENAME).exists()
+
+    report = fixture.run(resume=True, hosts=2)
+    assert all(c["status"] == "pass" for c in report["corners"])
+    assert len(_launches(fixture.runner)) == 1
+
+
+@pytest.mark.parametrize(
+    ("contents", "detail"),
+    [
+        (None, "NoSuchKey"),
+        ('{"corners":', "not valid JSON"),
+        ("[]", "not a JSON object"),
+    ],
+    ids=["missing-object", "truncated", "shape"],
+)
+def test_resume_replaces_an_unusable_terminal_report_once(
+    tmp_path, monkeypatch, capsys, contents, detail
+):
+    fixture = _receipt_fleet_fixture(tmp_path, monkeypatch)
+    job = _abandoned_first_run(fixture)
+    fixture.states[job] = fixture.fleet.default_state = "done"
+    if contents is None:
+        fixture.runner.queue(
+            f"/{job}/outputs/",
+            fake_completed(
+                "",
+                1,
+                f"download failed: s3://fake/jobs/{job}/outputs/report.json "
+                "to report.json "
+                "An error occurred (NoSuchKey) when calling the GetObject operation",
+            ),
+        )
+    else:
+        fixture.runner.outputs_by_job[job] = {"report.json": contents}
+
+    for attempt in range(2):
+        report = fixture.run(resume=True, hosts=2)
+        assert all(c["status"] == "pass" for c in report["corners"])
+        launches = [argv[3] for argv in _launches(fixture.runner)]
+        assert len(launches) == len(set(launches)) == 3
+        assert sorted(
+            unit for j in launches[1:] for unit in fixture.uploads[j]
+        ) == sorted(fixture.ids)
+        assert "_replaced_receipt_launch" not in report["environment"]["remote"]
+        if attempt == 0:
+            (notice,) = (
+                line
+                for line in capsys.readouterr().err.splitlines()
+                if "cannot re-attach batch job" in line
+            )
+            assert job in notice and detail in notice
+            assert "submitting the request again" in notice and "--attach" not in notice
+
+
+def test_local_report_read_error_preserves_the_job(tmp_path, monkeypatch):
+    fixture = _receipt_fleet_fixture(tmp_path, monkeypatch)
+    job = _abandoned_first_run(fixture)
+    fixture.states[job] = "done"
+    outputs = fixture.runner.outputs_by_job[job]
+    fixture.runner.outputs_by_job[job] = {"report.json/placeholder": ""}
+
+    with pytest.raises(sim.SimError, match="could not read collected report"):
+        fixture.run(resume=True, hosts=2)
+    assert set(fixture.uploads) == {job}
+    assert [argv[3] for argv in _launches(fixture.runner)] == [job]
+
+    fixture.runner.outputs_by_job[job] = outputs
+    report = fixture.run(resume=True, hosts=2)
+    assert all(c["status"] == "pass" for c in report["corners"])
+    assert len(_launches(fixture.runner)) == 1
+
+
 def _legacy_run(tmp_path, monkeypatch, *, old_hosts=None):
     fixture = _receipt_fleet_fixture(tmp_path, monkeypatch)
     submitted = _edited(fixture.request, {"batch": {"max_units_per_job": 4}})

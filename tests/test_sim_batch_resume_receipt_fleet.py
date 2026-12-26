@@ -223,6 +223,7 @@ def test_resume_with_more_hosts_shards_a_spent_recorded_job_once(
     two units -- without relaunching the spent job."""
     fixture = _receipt_fleet_fixture(tmp_path, monkeypatch)
     recorded = _abandoned_first_run(fixture)
+    receipt = json.loads((fixture.artifacts / sb.BATCH_RECEIPT_FILENAME).read_text())
     if spent == "gone":
         fixture.gone.add(recorded)
     else:
@@ -242,9 +243,12 @@ def test_resume_with_more_hosts_shards_a_spent_recorded_job_once(
     assert all(len(fixture.uploads[job]) == 2 for job in shard_jobs)
     assert [c["corner_id"] for c in sharded["corners"]] == fixture.ids
     assert all(c["status"] == "pass" for c in sharded["corners"])
-    fleet = sharded["environment"]["remote"]["fleet"]
+    remote = sharded["environment"]["remote"]
+    fleet = remote["fleet"]
     assert sorted(entry["job_id"] for entry in fleet) == sorted(shard_jobs)
     assert [entry["resumed"] for entry in fleet] == [False, False]
+    assert remote["run"]["observed_launched_jobs"] == 3
+    assert remote["run"]["first_launch"] == _utc(receipt["launched_at"])
     assert notice.format(job=recorded) in capsys.readouterr().err
 
 

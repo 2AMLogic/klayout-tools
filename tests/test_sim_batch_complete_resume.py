@@ -44,7 +44,6 @@ class _Fleet:
         self.transport = sb._run_subprocess
         self.uploads: list[list[tuple[int, int]]] = []
         self.lose: set[int] = set()
-        self.lost_jobs: set[str] = set()
         self.fail_status = False
         self.offline = False
         monkeypatch.setattr(sb, "_run_subprocess", self)
@@ -59,8 +58,6 @@ class _Fleet:
             self.uploads.append(
                 [(p.sample_index, p.mc_seed["rndseed"]) for p in points]
             )
-            if len(self.uploads) in self.lose:
-                self.lost_jobs.add(job)
             report = json.loads(_sim_report([p.corner_id for p in points]))
             for corner, point in zip(report["corners"], points, strict=True):
                 status = "fail" if self.fail_status else "pass"
@@ -74,11 +71,11 @@ class _Fleet:
                         dict(name="vout", value=1.0, margin=None, status=status)
                     ],
                 )
-            self.runner.outputs_by_job[job] = {"report.json": json.dumps(report)}
-        elif "cp" in argv and any(
-            job + "/outputs" in " ".join(argv) for job in self.lost_jobs
-        ):
-            return fake_completed("", returncode=1, stderr="NoSuchKey: lost outputs")
+            self.runner.outputs_by_job[job] = (
+                {}
+                if len(self.uploads) in self.lose
+                else {"report.json": json.dumps(report)}
+            )
         return self.transport(argv, timeout_s)
 
     def launches(self) -> int:

@@ -62,6 +62,17 @@ _JOB_GROUPING_FIELDS = (
     ("batch", "job_ceiling_check"),
 )
 
+# Private dispatch result field consumed by sim_batch_history before reporting.
+REPLACED_RECEIPT_LAUNCH = "_replaced_receipt_launch"
+
+
+def with_replaced_launch(
+    environment: dict[str, Any] | None, launch: tuple[str, object] | None
+) -> dict[str, Any] | None:
+    if launch is None:
+        return environment
+    return {**(environment or {}), REPLACED_RECEIPT_LAUNCH: launch}
+
 
 def _without_grouping(
     request: dict[str, Any], fields: Sequence[tuple[str, str]]
@@ -199,11 +210,10 @@ def follow_receipt_job(
     request_dir: str | None,
     resume: bool,
     attach_only: bool,
-) -> sim_batch._ShardResult | None:
-    """The recorded job's ``(corners, engine_version, environment)``, or
-    ``None`` when the shard dispatch owns the units.
+) -> tuple[sim_batch._ShardResult | None, tuple[str, object] | None]:
+    """Return the followed job's result or the launch evidence for its replacement.
 
-    ``None`` unless ``resume`` is set and ``attach_only`` is not (``--attach
+    Both are ``None`` unless ``resume`` is set and ``attach_only`` is not (``--attach
     <map>`` re-attaches through its map and dispatches nothing), no
     ``batch-shards.json`` is on disk (a retained map is the record the shard
     path already follows), and the receipt names a job covering exactly
@@ -218,9 +228,9 @@ def follow_receipt_job(
     including an unreadable launch outcome, surface as :class:`SimError`.
     """
     if not resume or attach_only:
-        return None
+        return None, None
     if os.path.isfile(os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)):
-        return None
+        return None, None
     snapshot = sim_batch_netlist.job_netlist(request, netlist_path, batch_netlist, None)
     resume_job = recorded_job(
         artifacts_dir,
@@ -232,7 +242,7 @@ def follow_receipt_job(
         sharded_resume=True,
     )
     if resume_job is None:
-        return None
+        return None, None
     print_diagnostic(
         f"klt sim: notice: --resume follows batch job {resume_job.job_id}, which "
         f"covers all {len(corner_points)} outstanding unit(s); no shard is "
@@ -256,18 +266,17 @@ def follow_receipt_job(
         )
     except BatchError as exc:
         raise SimError(f"batch job {resume_job.job_id}: {exc}", code=exc.code) from exc
-    if result is None:
-        return None
     # A launch recovered from a ``launching`` receipt is a fresh attempt
     # (#10567). Report its result, even at the ceiling, until the next resume.
-    if not (result[2] or {}).get("client_launched_at") and _killed_at_ceiling(
-        resume_job.job_id, result[0]
+    if result is None or (
+        not (result[2] or {}).get("client_launched_at")
+        and _killed_at_ceiling(resume_job.job_id, result[0])
     ):
-        return None
+        return None, (resume_job.job_id, resume_job.receipt.get("launched_at"))
     corners, engine_version, environment = sim_batch._require_shard_environment(
         sim_batch._mark_resumed(result, True)
     )
-    return (
+    followed = (
         corners,
         engine_version,
         {
@@ -275,3 +284,4 @@ def follow_receipt_job(
             **config.launch_environment(include_concurrency=True, shards=[environment]),
         },
     )
+    return followed, None

@@ -250,10 +250,13 @@ def finish(
     corners: list[dict[str, Any]],
     total: int,
 ) -> dict[str, Any] | None:
+    remote = environment or {}
+    replaced_launch = remote.pop(sim_batch_resume_receipt.REPLACED_RECEIPT_LAUNCH, None)
     if history is None:
         return environment
+    if replaced_launch is not None:
+        history.observe(*replaced_launch)
     history.observe_map(_map(history.root, history.fingerprint, history.request))
-    remote = environment or {}
     if history.declared_hosts == 1 and not history.jobs and "fleet" not in remote:
         # An opt-in split policy can still submit one ordinary, unsharded job.
         history.write(closed=True)

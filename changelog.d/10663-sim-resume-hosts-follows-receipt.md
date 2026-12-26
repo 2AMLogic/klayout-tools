@@ -23,6 +23,11 @@
   Older receipts retain their launch evidence when only the host setting
   changes. If a prior grouping value cannot be recovered, matching units and
   deck block a replacement until the recorded job reaches a terminal state.
+  An unreadable local receipt or an inconclusive output transfer stops
+  dispatch. Replacing a Spot-interrupted job requires a fresh readable status
+  after its grace period. A confirmed missing or invalid terminal report can
+  be replaced. The run summary counts the original launch even when its
+  units are dispatched again as shards.
   Only a job that cannot be
   followed (never submitted, outputs gone, terminally `failed`, killed at the
   fleet's job ceiling with no unit recovered, or still `interrupted` past its

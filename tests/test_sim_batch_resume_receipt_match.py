@@ -81,8 +81,9 @@ def _spy_receipt_reads(monkeypatch):
 )
 def test_a_fresh_run_and_an_attach_never_read_the_receipt(tmp_path, monkeypatch, guard):
     reads = _spy_receipt_reads(monkeypatch)
+    kwargs = _matching_receipt(tmp_path) | guard
 
-    assert follow_receipt_job(**{**_matching_receipt(tmp_path), **guard}) is None
+    assert follow_receipt_job(**kwargs) == (None, None)
     assert reads == []
 
 
@@ -93,14 +94,13 @@ def test_a_retained_shard_map_is_consulted_before_the_receipt(tmp_path, monkeypa
     kwargs = _matching_receipt(tmp_path)
     (tmp_path / "artifacts" / sb.BATCH_SHARDS_FILENAME).write_text("{}")
 
-    assert follow_receipt_job(**kwargs) is None
+    assert follow_receipt_job(**kwargs) == (None, None)
     assert reads == []
 
 
 @pytest.fixture
 def no_attach(monkeypatch):
-    """Fail on any attach: with no fleet behind it, one that was wrongly
-    tried would end in the same ``None`` as a receipt that is not followed."""
+    """Fail when a mismatched receipt reaches attachment."""
     monkeypatch.setattr(
         sb, "_run_batch_job", lambda **kwargs: pytest.fail("attached to the job")
     )
@@ -114,7 +114,7 @@ def test_another_requests_receipt_is_not_followed(tmp_path):
     document["units_request_sha256"] = "0" * 64
     receipt.write_text(json.dumps(document))
 
-    assert follow_receipt_job(**kwargs) is None
+    assert follow_receipt_job(**kwargs) == (None, None)
 
 
 @pytest.mark.usefixtures("no_attach")
@@ -127,7 +127,7 @@ def test_a_receipt_without_a_units_digest_is_not_followed(tmp_path):
     del document["units_sha256"]
     receipt.write_text(json.dumps(document))
 
-    assert follow_receipt_job(**kwargs) is None
+    assert follow_receipt_job(**kwargs) == (None, None)
 
 
 def test_the_followed_job_gets_the_short_grace_and_the_closure_note(
@@ -146,8 +146,10 @@ def test_the_followed_job_gets_the_short_grace_and_the_closure_note(
     kwargs = _matching_receipt(tmp_path)
     assert kwargs["config"].interrupted_grace_s > sb._RESUME_INTERRUPTED_GRACE_S
 
-    _, _, environment = follow_receipt_job(**kwargs)
+    result, replaced = follow_receipt_job(**kwargs)
 
+    assert replaced is None and result is not None
+    _, _, environment = result
     assert seen == [(sb._RESUME_INTERRUPTED_GRACE_S, True)]
     assert environment["fleet"][0]["netlist_closure_verified_by"] == "receipt"
 
