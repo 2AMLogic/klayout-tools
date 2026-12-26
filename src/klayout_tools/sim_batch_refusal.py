@@ -135,12 +135,11 @@ def refusal_fields(exc: BaseException) -> dict[str, Any]:
 def sim_launch_error(
     exc: BaseException, request: str, attach_command: Callable[[str], str] | None = None
 ) -> tuple[str, dict[str, Any]]:
-    """The message and ``error`` fields a sim caller reports: a refusal's
-    evidence, or an unconfirmed launch's job id and recovery commands."""
+    """Return the recovery suffix and additional ``error`` fields for sim."""
     cause: BaseException | None = exc
     while isinstance(cause, (SimError, BatchError)) and cause.code == LAUNCH_UNKNOWN:
         if isinstance(cause, BatchLaunchUnknown):
-            message = f"{exc} {cause.sim_recovery(request, attach_command)}"
-            return message, {"job_id": cause.job_id}
+            recovery = cause.sim_recovery(request, attach_command)
+            return f" {recovery}", {"job_id": cause.job_id}
         cause = cause.__cause__
-    return str(exc), refusal_fields(exc)
+    return "", refusal_fields(exc)

@@ -406,6 +406,7 @@ def _launch(
             + f"\nShard map '{manifest.path}' retained. Re-run the same --submit-only "
             "to retry eligible shards, or use --attach with --collect-partial.",
             code=first_error.code or "batch_error",
+            carried=(manifest.path,),
         ) from first_error
 
 

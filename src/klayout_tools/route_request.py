@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ._c_stdout import require_distinct_output
 from ._jsonnum import is_finite_number
 from ._paths import resolve_relative
 from ._request_fields import check_known_fields
@@ -18,6 +19,13 @@ from .gen_compose_port_access import parse_layer_pair
 _KNOWN_FIELDS = ("layout", "pdk", "routing", "nets", "options")
 
 _OVERLAP_CHECKS = ("report",)
+
+#: ``klt route`` writes the routed layout to a new file (issue #10962); an
+#: output that names the input is refused before the layout is read.
+_OUTPUT_NAMES_INPUT = (
+    "request.options.output must differ from request.layout.gds_path: klt route "
+    "writes a copy, it never edits the input in place"
+)
 
 _LABEL_KEYS = ("label", "layers", "access")
 _POSITION_KEYS = ("x_um", "y_um", "layer")
@@ -223,6 +231,9 @@ def parse_request(request: Any, request_dir: str) -> dict[str, Any]:
     output = options.get("output")
     if output is not None and (not isinstance(output, str) or not output):
         raise RouteError("request.options.output must be a non-empty string")
+    output = None if output is None else resolve_relative(output, request_dir)
+    if output is not None:
+        require_distinct_output(gds_path, output, RouteError, _OUTPUT_NAMES_INPUT)
 
     return {
         "gds_path": gds_path,
@@ -231,5 +242,5 @@ def parse_request(request: Any, request_dir: str) -> dict[str, Any]:
         "layer_role": layer_role,
         "width_um": float(width_um),
         "nets": nets,
-        "output": None if output is None else resolve_relative(output, request_dir),
+        "output": output,
     }

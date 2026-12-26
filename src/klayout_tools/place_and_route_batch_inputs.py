@@ -6,6 +6,7 @@ import os
 from collections.abc import Callable
 from typing import Any
 
+from ._magic_input import refuse_magic_input
 from .place_and_route_batch_job import declared_input_fields
 from .place_and_route_request import PlaceAndRouteError, _resolve_netlist
 
@@ -56,6 +57,8 @@ def _stage_macro(raw: dict, resolved: dict, member: Callable[[str], str]) -> dic
     """Stage macro files while keeping placement settings and Liberty field names."""
     macro = {**raw, "lef": member(resolved["lef"])}
     if resolved["gds"] is not None:
+        # The worker merges this view, and its klt may predate the refusal.
+        refuse_magic_input(resolved["gds"], PlaceAndRouteError)
         macro["gds"] = member(resolved["gds"])
     if resolved["lib"] is not None:
         key = "liberty" if raw.get("liberty") is not None else "lib"

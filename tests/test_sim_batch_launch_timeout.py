@@ -263,16 +263,23 @@ def test_resume_keeps_submitted_shard_after_unconfirmed_launch(tmp_path, monkeyp
     assert not runner.argvs_matching("--apply")
 
 
+@pytest.mark.parametrize("split", [False, True], ids=["single", "split"])
 def test_recovery_commands_escape_control_characters_on_the_text_line(
-    tmp_path, monkeypatch, capsys
+    tmp_path, monkeypatch, capsys, split
 ):
     runner = _install_fake_batch_transport(monkeypatch, runner=_FakeRunner())
     runner.queue("--apply", timed_out())
     runner.queue("status.json", fake_completed(returncode=1))
     folder = tmp_path / "a\x1bb"
     folder.mkdir()
-    path = _write_request(folder, _request(folder, count=1))
-    assert main(["sim", str(path), "--format", "text"]) == 1
+    request = _request(folder, count=2 if split else 1, max_units_per_job=1)
+    path = _write_request(folder, request)
+    outdir = tmp_path / "out\nfolder"
+    args = ["sim", str(path), "-o", str(outdir), "--format", "text"]
+    if split:
+        args.append("--submit-only")
+    assert main(args) == 1
     stderr = capsys.readouterr().err
     assert "--job-status" in stderr and "a\\x1bb" in stderr
+    assert "out\\nfolder" in stderr and "out\nfolder" not in stderr
     assert "\x1b" not in stderr

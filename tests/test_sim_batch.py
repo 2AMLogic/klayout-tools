@@ -2835,24 +2835,24 @@ def test_receipt_is_written_before_the_first_poll_and_records_terminal_state(
     assert not list(receipt_path.parent.glob("*.tmp.*"))
 
 
-def test_receipt_is_not_written_when_launch_fails(tmp_path, monkeypatch):
+def test_no_receipt_is_left_when_the_launch_is_refused(tmp_path, monkeypatch):
     runner = _FakeRunner()
-    runner.queue("launch", fake_completed("", returncode=1, stderr="boom"))
+    runner.queue("launch", fake_completed("", returncode=75, stderr="full"))
     _install_fake_batch_transport(monkeypatch, runner=runner)
     with pytest.raises(sb.BatchError):
         sb._run_batch_job(**_receipt_job_kwargs(tmp_path, runner))
     assert not (tmp_path / "artifacts" / sb.BATCH_RECEIPT_FILENAME).exists()
 
 
-def test_unwritable_receipt_warns_and_does_not_fail_the_sweep(
+def test_unwritable_shard_receipt_warns_and_does_not_fail_the_sweep(
     tmp_path, monkeypatch, capsys
 ):
     runner = _FakeRunner()
     runner.default = fake_completed(_status("failed", exit_code="1"))
     _install_fake_batch_transport(monkeypatch, runner=runner)
-    blocker = tmp_path / "artifacts"
-    blocker.write_text("not a directory")
-    corners, _, _ = sb._run_batch_job(**_receipt_job_kwargs(tmp_path, runner))
+    (tmp_path / "artifacts").write_text("not a directory")
+    kwargs = _receipt_job_kwargs(tmp_path, runner, receipt_name="batch-receipt-1.json")
+    corners, _, _ = sb._run_batch_job(**kwargs)
     assert corners[0]["status"] == "error"
     assert "could not write batch receipt" in capsys.readouterr().err
 

@@ -148,7 +148,8 @@ def raised_fields(
     """Record an attempt failure, including any jobs still needing recovery."""
     if isinstance(exc, (SimError, OutputLockError)):
         code = exc.code
-        message, details = sim_launch_error(exc, request_path)
+        recovery, details = sim_launch_error(exc, request_path)
+        message = f"{exc}{recovery}"
     else:
         code, message, details = None, f"{type(exc).__name__}: {exc}", {}
     fields: dict[str, Any] = {
@@ -203,6 +204,12 @@ def _escaped(value: object) -> str:
     from .cli._stdout_encoding import escaped
 
     return escaped(value)
+
+
+def _ids(job_ids: list[str]) -> str:
+    """Job ids as a notice lists them, each fitted as :func:`_escaped` does
+    (issue #10770): they are the fleet's strings, not ``klt``'s own."""
+    return _escaped(", ".join(job_ids))
 
 
 def announce_resume(path: str, used: int, limit: int, backoff_s: float) -> None:
@@ -406,7 +413,7 @@ def _without_withdrawal(
     print_diagnostic(
         f"klt sim: notice: {_escaped(path)}: the fleet's provisioner does not support "
         f"cancel-queued (2AMLogic/klayout-tools#10053); {action} "
-        f"{', '.join(left)}; cancel a job that stays queued with "
+        f"{_ids(left)}; cancel a job that stays queued with "
         "klt sim --cancel <job id>"
     )
     if not refused:
@@ -430,12 +437,12 @@ def _announce_capacity_retry(
     the jobs cancelled first and the backoff before the fresh submit."""
     if job_ids and budget_s is not None:
         reason = (
-            f"batch job {', '.join(job_ids)} did not launch within "
+            f"batch job {_ids(job_ids)} did not launch within "
             f"{budget_s:g}s (still pending)"
         )
     else:
         reason = f"launch refused ({code})"
-    cancel = f"cancelled {', '.join(job_ids)} and " if job_ids else ""
+    cancel = f"cancelled {_ids(job_ids)} and " if job_ids else ""
     print_diagnostic(
         f"klt sim: {_escaped(path)}: {reason}; {cancel}re-submitting the member "
         f"(retry {used} of {limit}) in {backoff_s:g}s"
