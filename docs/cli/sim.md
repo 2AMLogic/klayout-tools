@@ -2659,6 +2659,29 @@ made. Things worth knowing:
   before any record is opened), and 2am's own Spot-interruption `reconcile`
   already re-launches under an existing job id. The uploaded `job.json` and
   `inputs/` are reused, never re-uploaded.
+- **Launches run one at a time after a shared vCPU budget refusal**
+  ([#11274](https://github.com/2AMLogic/klayout-tools/issues/11274)). Every
+  paid `launch` takes a reservation of the fleet's largest configured instance
+  type before the provisioner reads the inventory, and every other launch
+  counts that hold while it decides. So the members of a `--batch-set`, or
+  the shards of one request, each waiting out a refusal on its own thread,
+  can refuse one another while vCPU sits unused. Once any launch in one `klt`
+  process is refused with `limit: shared_vcpu_budget`, the later
+  `launch --apply` calls of that process run **one at a time** until one
+  succeeds: that opens the gate again, and launches run concurrently as
+  before. Any other refusal (`spot_pools`, `instance_cap`,
+  `profile_vcpu_slice`, `unidentified`) and any other failure leaves the gate
+  as it was. The gate is held around the launch command only, never around a
+  backoff sleep or a status poll, so a queued launch holds no reservation.
+  While it waits the job is still a pending launch: no `launching` phase is
+  reported for it, and every second it is admitted again, so a member the set
+  closed (`not_launched`) or a client that was interrupted leaves the queue
+  without launching. A launch command that fails, times out or is interrupted
+  releases the gate. Every job still gets its launch attempts, with the same
+  refusal codes and `capacity_wait` fields. The gate is **per process**: it
+  orders one client's own launches and does not order launches across `klt`
+  processes or hosts, which is the fleet's own admission. While the gate is
+  closed, a hung launch command delays the others for up to its own timeout.
 - **The budget is per `launch` call for a single job, and per shard or per
   run for a sharded one** ([#4018](https://github.com/2AMLogic/klayout-tools/issues/4018),
   [#8558](https://github.com/2AMLogic/klayout-tools/issues/8558)). Which one
@@ -2985,7 +3008,12 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   free. The bound is a client-side politeness knob, not the fleet's cap.
 - **Capacity refusals.** Each request runs the ordinary batch path, so
   in-request waiting is `batch.capacity_wait_s` (above) via
-  `sim_batch.launch_job`. A refusal that still reaches the set carries its
+  `sim_batch.launch_job`. The members' paid launches share one launch gate
+  per process: after any of them is refused with `limit: shared_vcpu_budget`
+  they run one at a time until one succeeds, and a member still queued there
+  when the set ends it never launches (see "Capacity refusal and
+  `batch_no_capacity`", [#11274](https://github.com/2AMLogic/klayout-tools/issues/11274)).
+  A refusal that still reaches the set carries its
   `error.code` (`batch_no_capacity` / `batch_concurrency_cap`) and appears in
   `refused_codes`. `--capacity-retries N` (default `0`, off -- the set's own
   re-submit; a sharded member's in-request retry is on by default, next
