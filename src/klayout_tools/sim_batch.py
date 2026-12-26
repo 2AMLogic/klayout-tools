@@ -2789,13 +2789,14 @@ def _poll_and_collect(
             collect_outputs(config, job_id, collected, runner=runner)
         environment["client_collected_at"] = now()
         report = read_collected_report(collected)
+        # These diagnoses outrank the shape check: they never permit replacement.
+        check_runner_option_echoes(request, report)
+        environment.update(check_collected_netlist(job_id, report, expected_inputs))
         if corner_points and classify_collected_report(report)[0] == "unusable":
             raise BatchError(
                 f"collected {BATCH_REPORT_FILENAME} has an unrecognized shape",
                 code=BATCH_REPORT_INVALID_CODE,
             )
-        check_runner_option_echoes(request, report)
-        environment.update(check_collected_netlist(job_id, report, expected_inputs))
         identity = _read_job_identity(collected, request, report=report)
         environment = {**environment, **identity}
         corners = report.get("corners") or []

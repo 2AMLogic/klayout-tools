@@ -2876,7 +2876,9 @@ re-attach. A recorded job with missing or invalid output, a terminal
 `failed` status, or a status still confirmed as `interrupted` after the
 grace period is **submitted again under a new job id**, and the
 fresh launch rewrites `batch-receipt.json` with it
-([#5459](https://github.com/2AMLogic/klayout-tools/issues/5459)). Because the
+([#5459](https://github.com/2AMLogic/klayout-tools/issues/5459)). A report that
+fails the runner option-echo or staged-netlist check is not replaced, whatever
+its shape: the command stops with that check's diagnosis. Because the
 prior run already waited out `batch.interrupted_grace_s`, the re-attach reports
 a still-`interrupted` job after about one poll instead of burning another full
 window; `batch.interrupted_grace_s: 0` (grace disabled) keeps its unbounded

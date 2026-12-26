@@ -26,7 +26,11 @@
   An unreadable local receipt or an inconclusive output transfer stops
   dispatch. Replacing a Spot-interrupted job requires a fresh readable status
   after its grace period. A confirmed missing or invalid terminal report can
-  be replaced. The run summary counts the original launch even when its
+  be replaced, but a report that fails the runner option-echo or
+  staged-netlist check keeps that diagnosis and is not. New `error.code`
+  values: `batch_receipt_unreadable`, `batch_report_invalid` and
+  `batch_outputs_missing` (the last names a previously codeless error). The
+  run summary counts the original launch even when its
   units are dispatched again as shards.
   Only a job that cannot be
   followed (never submitted, outputs gone, terminally `failed`, killed at the

@@ -176,6 +176,34 @@ def test_ambiguous_download_failure_preserves_a_terminal_job(
 
 
 @pytest.mark.parametrize(
+    ("report", "options", "detail"),
+    [
+        ({}, {"ngspice_options": {"gminsteps": 0}}, "ngspice_options.gminsteps"),
+        ({"environment": {"netlist_sha256": "0" * 64}}, {}, "netlist sha256"),
+    ],
+    ids=["stale-runner-echo", "netlist-mismatch"],
+)
+def test_runner_diagnosis_outranks_report_shape_and_blocks_replacement(
+    tmp_path, monkeypatch, report, options, detail
+):
+    fixture = _receipt_fleet_fixture(tmp_path, monkeypatch)
+    fixture.request.setdefault("options", {}).update(options)
+    fixture.rewrite(fixture.request)
+    job = _abandoned_first_run(fixture)
+    fixture.states[job] = fixture.fleet.default_state = "done"
+    receipt = fixture.artifacts / sb.BATCH_RECEIPT_FILENAME
+    original = receipt.read_bytes()
+    fixture.runner.outputs_by_job[job] = {"report.json": json.dumps(report)}
+
+    with pytest.raises(sim.SimError, match=detail):
+        fixture.run(resume=True, hosts=2)
+    assert set(fixture.uploads) == {job}
+    assert [argv[3] for argv in _launches(fixture.runner)] == [job]
+    assert receipt.read_bytes() == original
+    assert not (fixture.artifacts / sb.BATCH_SHARDS_FILENAME).exists()
+
+
+@pytest.mark.parametrize(
     ("contents", "detail"),
     [
         (None, "NoSuchKey"),
