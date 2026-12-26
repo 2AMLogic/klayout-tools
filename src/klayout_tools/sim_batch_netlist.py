@@ -119,8 +119,11 @@ def resume_blockers(
     details = unverifiable_closure_details(recorded)
     if not details or visible(recorded) != visible(supplied):
         return None
-    observer = sim_batch_observer.current_job_observer()
-    return () if observer and observer.same_run_retry else tuple(details)
+    return (
+        ()
+        if sim_batch_observer.owns_retry_job(receipt.get("job_id"))
+        else tuple(details)
+    )
 
 
 def capture_digests(

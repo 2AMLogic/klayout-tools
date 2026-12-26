@@ -164,8 +164,12 @@ def _run_one(
     retry_checkpoint = (
         RetryCheckpoint() if capacity_retries or retry_interrupted else None
     )
-    # Inventory probes can update a resume record after run_sim returns.
-    member_run = partial(run_sim, _ownership=_ownership) if retry_inputs else run
+    # Keep the output lock through backoff and through the final report write.
+    member_run = (
+        partial(run_sim, _ownership=_ownership)
+        if run is run_sim and retry_checkpoint is not None
+        else run
+    )
     tracker = tracker if tracker is not None else _ShardTracker()
     entry: dict[str, Any] = {
         "index": index,
@@ -182,8 +186,10 @@ def _run_one(
     interrupted_retries = 0
     resuming = False
     record = _record_job(manifest, index)
+    submitted_jobs: set[str] = set()
 
     def _on_job(job_id: str) -> None:
+        submitted_jobs.add(job_id)
         record(job_id)
         tracker.on_job(job_id)
 
@@ -204,7 +210,7 @@ def _run_one(
             observer,
             retry_inputs=retry_inputs,
             retry_report=previous_report if retry_inputs else None,
-            same_run_retry=resuming,
+            retry_jobs=frozenset(submitted_jobs),
             retry_checkpoint=retry_checkpoint,
         )
         resume = resuming or observer.retry_report is not None

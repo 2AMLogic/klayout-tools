@@ -143,8 +143,8 @@ class JobObserver:
     was_listed: Callable[[BatchConfig, str], bool] | None = None
     #: Results from this member's previous attempt, available without re-reading S3.
     retry_report: dict[str, Any] | None = None
-    #: This attempt resumes the set's own interrupted one (``--retry-interrupted``).
-    same_run_retry: bool = False
+    #: Job IDs this member submitted in earlier attempts of this invocation.
+    retry_jobs: frozenset[str] = frozenset()
     retry_checkpoint: RetryCheckpoint | None = None
     retired_job: Callable[[str], bool] | None = None
     retry_inputs: RetryInputs | None = None
@@ -200,6 +200,16 @@ def admit_launch() -> None:
 def is_retired_job(job_id: str) -> bool:
     observer = current_job_observer()
     return bool(observer and observer.retired_job and observer.retired_job(job_id))
+
+
+def owns_retry_job(job_id: object) -> bool:
+    """Whether this member submitted the job before the current attempt."""
+    observer = current_job_observer()
+    return bool(
+        observer is not None
+        and isinstance(job_id, str)
+        and job_id in observer.retry_jobs
+    )
 
 
 def capacity_retry_report() -> dict[str, Any] | None:

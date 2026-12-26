@@ -1,17 +1,26 @@
 """Batch-set retries keep worker-read library results within one invocation (#10632)."""
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from pathlib import Path
 
 import pytest
 
-from helpers.subprocess_fakes import fake_completed, uploaded_request_of
+from helpers.subprocess_fakes import fake_completed, job_id_of, uploaded_request_of
+from klayout_tools import sim, sim_set
 from klayout_tools import sim_batch as sb
-from klayout_tools import sim_set
 from klayout_tools.cli import main, sim_cmd
-from test_sim_batch import _status
-from test_sim_batch_worker_library import WORKER, _fleet, _reused
+from klayout_tools.output_lock import OutputDirLockedError
+from klayout_tools.sim_batch_complete import COMPLETE_FILENAME
+from test_sim_batch import (
+    _batch_request,
+    _FakeRunner,
+    _install_fake_batch_transport,
+    _sim_report,
+    _status,
+)
+from test_sim_batch_worker_library import REFUSED, WORKER, _fleet, _reused, _write_deck
 
 pytestmark = pytest.mark.usefixtures("bare_name_ngspice_resolution")
 
@@ -95,3 +104,166 @@ def test_batch_set_retry_never_restores_an_earlier_invocations_checkpoint(
     assert {unit for shard in submitted for unit in shard} == (
         {c["corner_id"] for c in report["corners"]} if resume else set(old)
     )
+
+
+SUPPLIES = (1.6, 1.8, 2.0, 2.2)
+
+
+class _RetryFleet(_FakeRunner):
+    """The interrupted job stays interrupted. Only the retry measures 0.75 V."""
+
+    def __init__(self):
+        super().__init__()
+        self.default = fake_completed(_status("done"))
+        self.phase = "seed"
+        self.jobs = {}
+        self.states = {}
+
+    def __call__(self, argv, timeout_s):
+        if argv[-1] == "-" and argv[-2].endswith("/status.json"):
+            if state := self.states.get(job_id_of(argv[-2])):
+                self.calls.append(list(argv))
+                return fake_completed(state)
+        if captured := uploaded_request_of(argv):
+            self.register(*captured)
+        return super().__call__(argv, timeout_s)
+
+    def register(self, document, job):
+        self.jobs[job] = self.phase
+        points = document.get("_explicit_points")
+        ids = (
+            [p.corner_id for p in sim._corner_points_from_wire(points)]
+            if points
+            else [f"default/{voltage:.3f}V/27C" for voltage in SUPPLIES]
+        )
+        if self.phase == "seed" and ids[0] == "default/2.000V/27C":
+            self.states[job] = _status("failed", exit_code="1")
+        elif self.phase == "first_attempt":
+            self.states[job] = _status("interrupted")
+
+        report = json.loads(_sim_report(corner_ids=ids))
+        value = 0.75 if self.phase == "retry" else 0.50
+        result = "fail" if value > 0.6 else "pass"
+        if result == "fail":
+            report.update(status=result, passed=0, failed=len(ids))
+        for corner in report["corners"]:
+            corner["status"] = result
+            corner["measurements"] = [
+                {
+                    "name": "vout",
+                    "value": value,
+                    "unit": "V",
+                    "status": result,
+                    "margin": 0.6 - value,
+                }
+            ]
+        self.outputs_by_job[job] = {"report.json": json.dumps(report)}
+
+
+@pytest.fixture
+def retrying_member(tmp_path, monkeypatch, capsys):
+    models, _ = _write_deck(tmp_path, monkeypatch, WORKER[0])
+    request = _batch_request(
+        tmp_path,
+        models=models,
+        corners={"supply_v": {"vdd": list(SUPPLIES)}},
+        measurements=[
+            {"name": "vout", "expr": "v(out)", "unit": "V", "limits": {"max": 0.6}}
+        ],
+    )
+    request["batch"]["interrupted_grace_s"] = 0.001
+    path = tmp_path / "request.json"
+    path.write_text(json.dumps(request))
+    member = tmp_path / "set" / "request"
+    fleet = _install_fake_batch_transport(monkeypatch, runner=_RetryFleet())
+    monkeypatch.setattr(sb, "_RESUME_INTERRUPTED_GRACE_S", 0.001)
+
+    def invoke(*flags, during_backoff):
+        def backoff(_):
+            during_backoff()
+            fleet.phase = "retry"
+
+        monkeypatch.setattr(
+            sim_cmd, "run_sim_set", partial(sim_set.run_sim_set, sleep=backoff)
+        )
+        fleet.phase = "first_attempt"
+        code = main(
+            [
+                "sim",
+                "--batch-set",
+                str(path),
+                "--hosts",
+                "1",
+                "--format",
+                "json",
+                "-o",
+                str(member.parent),
+                "--retry-interrupted",
+                "1",
+                *flags,
+            ]
+        )
+        captured = capsys.readouterr()
+        (entry,) = json.loads(captured.out)["requests"]
+        assert entry["interrupted_retries"] == 1
+        return code, entry, captured.err
+
+    return path, member, fleet, invoke
+
+
+def test_one_host_retry_refuses_an_earlier_invocations_shard_map(retrying_member):
+    path, member, fleet, invoke = retrying_member
+    seed = sim.run_sim(str(path), artifacts_dir=str(member), hosts=2)
+    assert [c["status"] for c in seed["corners"][:2]] == ["pass"] * 2
+    shard_map = member / sb.BATCH_SHARDS_FILENAME
+    saved_map = shard_map.read_bytes()
+    seed_jobs = list(fleet.jobs)
+    fleet.calls.clear()
+
+    def check_map():
+        assert shard_map.read_bytes() == saved_map
+
+    _, entry, _ = invoke(during_backoff=check_map)
+
+    assert entry["error"] is not None, entry
+    assert entry["error"]["code"] == REFUSED
+    assert str(shard_map) in entry["error"]["message"]
+    assert shard_map.read_bytes() == saved_map
+    assert not any(fleet.argvs_matching(job) for job in seed_jobs)
+    assert "retry" not in fleet.jobs.values()
+
+
+@pytest.mark.parametrize(
+    "competing_hosts", [None, 1, 2], ids=["clean", "receipt", "completion"]
+)
+def test_one_host_retry_keeps_its_output_lock(retrying_member, competing_hosts):
+    path, member, fleet, invoke = retrying_member
+    denied = []
+
+    def try_competing_run():
+        if competing_hosts is None:
+            return
+        fleet.phase = "competing"
+        # The public entry point would write a competing receipt (one host)
+        # or completion record (two hosts) if the member dropped its lock.
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            future = executor.submit(
+                sim.run_sim, str(path), artifacts_dir=str(member), hosts=competing_hosts
+            )
+            try:
+                future.result(timeout=10)
+            except OutputDirLockedError as exc:
+                denied.append(exc.directory)
+
+    code, entry, stderr = invoke("--resume", during_backoff=try_competing_run)
+
+    assert code == 3, entry
+    report = json.loads(Path(entry["report"]).read_text())
+    assert [c["measurements"][0]["value"] for c in report["corners"]] == [0.75] * 4
+    (interrupted_job,) = (
+        job for job, owner in fleet.jobs.items() if owner == "first_attempt"
+    )
+    assert f"--resume re-attaching to batch job {interrupted_job}" in stderr
+    assert list(fleet.jobs.values()) == ["first_attempt", "retry"]
+    assert denied == ([str(member)] if competing_hosts is not None else [])
+    assert not (member / COMPLETE_FILENAME).exists()

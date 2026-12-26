@@ -36,16 +36,6 @@ def _worker_libraries(netlist: Any) -> tuple[str, ...]:
     return netlist.staged.worker_libraries
 
 
-def _libraries_blocking_job_reuse(netlist: Any) -> tuple[str, ...]:
-    """A set retry can collect the jobs its own previous attempt started."""
-    observer = sim_batch_observer.current_job_observer()
-    if observer is not None and (
-        observer.retry_report is not None or observer.same_run_retry
-    ):
-        return ()
-    return _worker_libraries(netlist)
-
-
 def _describe(libraries: tuple[str, ...]) -> str:
     return (
         "the netlist loads .lib file(s) the worker reads from its own PDK "
@@ -95,18 +85,25 @@ def refuse_retained_results(
     request: dict[str, Any],
 ) -> None:
     """Refuse ``--resume`` over a finished run's completion ``record`` or a
-    cut-off run's shard map, before any remote read. A map that cannot be read
-    or belongs to another request keeps its own refusal, and one that lists no
-    shards holds nothing to reuse."""
+    cut-off run's shard map, before any remote read. An automatic retry can
+    use a map when its jobs belong to this member. It cannot use a completion
+    record, since an attempt with outstanding units does not write one.
+    An unreadable or mismatched map keeps its own refusal."""
     from . import sim_batch, sim_batch_shards
 
-    libraries = _libraries_blocking_job_reuse(netlist)
+    libraries = _worker_libraries(netlist)
     if not libraries:
         return
     shard_map = os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
     if os.path.isfile(record):
         path, collect = record, ""
-    elif sim_batch_shards.load_resume_shard_map(shard_map, fingerprint, request):
+    elif (
+        loaded := sim_batch_shards.load_resume_shard_map(
+            shard_map, fingerprint, request
+        )
+    ) is not None and any(
+        not sim_batch_observer.owns_retry_job(row["job_id"]) for row in loaded[1]
+    ):
         path = shard_map
         collect = (
             f"; --attach {shard_map} --collect-partial still reports the jobs "
@@ -114,9 +111,16 @@ def refuse_retained_results(
         )
     else:
         return
+    observer = sim_batch_observer.current_job_observer()
+    remedy = (
+        "the retry could not establish that its batch-set member owns this state; "
+        "use a new output directory to run every unit again"
+        if observer is not None and observer.retry_jobs
+        else "delete it or drop --resume to run every unit again"
+    )
     raise SimError(
         f"--resume: cannot reuse the results in {path}: {_describe(libraries)}; "
-        f"delete it or drop --resume to run every unit again{collect}",
+        f"{remedy}{collect}",
         code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
     )
 
@@ -127,10 +131,12 @@ def may_reattach(checkpoint: Any, netlist: Any, artifacts_dir: str) -> bool:
 
     if checkpoint is None:
         return False
-    libraries = _libraries_blocking_job_reuse(netlist)
+    libraries = _worker_libraries(netlist)
     if not libraries:
         return True
     job_id = (sim_batch_receipt._read_receipt(artifacts_dir) or {}).get("job_id")
+    if sim_batch_observer.owns_retry_job(job_id):
+        return True
     if isinstance(job_id, str) and job_id:
         raise SimError(
             f"--resume: cannot reuse batch job {job_id}: {_describe(libraries)}; "

@@ -324,6 +324,16 @@ def reuse_or_harvest(
         # refuse a bad selection (issue #10198).
         _resolve_capacity(harvest_kwargs["request"].get("batch") or {})
     if backend == "batch" and attach_job_id is None and not dry_run:
+        path = record_path(artifacts_dir)
+        read_records = resume and checkpoint is not None and not submit_only
+        if read_records:
+            sim_batch_worker_library.refuse_retained_results(
+                batch_netlist,
+                path,
+                artifacts_dir,
+                checkpoint.fingerprint,
+                harvest_kwargs["request"],
+            )
         previous = sim_batch_observer.capacity_retry_report()
         if previous is not None and checkpoint is not None:
             # The previous attempt already collected these results under the
@@ -348,15 +358,7 @@ def reuse_or_harvest(
                 checkpoint, backend, units, version, harvested
             )
             return version, harvested, None
-        path = record_path(artifacts_dir)
-        if resume and checkpoint is not None and not submit_only:
-            sim_batch_worker_library.refuse_retained_results(
-                batch_netlist,
-                path,
-                artifacts_dir,
-                checkpoint.fingerprint,
-                harvest_kwargs["request"],
-            )
+        if read_records:
             loaded = load(path, checkpoint.fingerprint, corner_points, netlist_sha)
             if loaded is not None:
                 corners, engine_version, remote, history, libraries = loaded

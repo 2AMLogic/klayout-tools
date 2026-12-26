@@ -6890,7 +6890,9 @@ three gaps directly, as an extension of `local`/`local-parallel` (and any
   an unchanged submission. A library that ships with the job (a relative path)
   is hashed like any other file and resumes normally. The `--capacity-retries`
   and `--retry-interrupted` passes of one `--batch-set` invocation continue
-  their own run and keep the units it finished. The library named in
+  their own run and keep the units it finished. A retry refuses a retained
+  shard map or receipt that names jobs from another invocation. Use a new
+  output directory if earlier state blocks the retry. The library named in
   `models.lib` is not covered by this rule.
 
   Checkpoints and shard maps written before #8395 for decks with includes
