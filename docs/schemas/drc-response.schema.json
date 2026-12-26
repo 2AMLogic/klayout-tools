@@ -611,7 +611,18 @@
             "name": {"type": ["string", "null"]},
             "source": {"type": ["string", "null"]},
             "version": {"type": ["string", "null"]},
-            "ambiguous_sources": {"$ref": "#/$defs/strings"}
+            "ambiguous_sources": {"$ref": "#/$defs/strings"},
+            "install": {
+              "type": ["object", "null"],
+              "description": "Additive (issue #8007): what the nearest `.pdk-store.json` records about the install that supplied the tree, `{sha256, version, via, synced}` -- each the marker's own non-empty string, or `null` when the marker carries no usable one. `null` when there is no usable marker evidence (so an install without a marker reports its placing tool as unknown rather than implying one), and absent on a report committed before the field or whose `pdk` block was built without it. `sha256` and `version` identify the tree -- equal on every host that resolved the same install -- and `via` names what placed it; `synced` is host-local (issue #11286), so the object can differ across hosts at one pinned install. Path-free: only these four fields travel, never the marker's store key. `--check --rerun` and `klt evidence canonicalize --kind drc` exclude the whole object, so a replay on another host does not drift on it. The raw report shape is unchanged: the object is still emitted as before.",
+              "properties": {
+                "sha256": {"type": ["string", "null"], "description": "The recorded bundle digest (exactly 64 hex digits, case preserved), or `null` when the marker carries no usable one."},
+                "version": {"type": ["string", "null"], "description": "The marker's own version string, or `null`. `provenance.pdk.version` is unchanged by it."},
+                "via": {"type": ["string", "null"], "description": "What placed the tree, as the marker names it (e.g. `artifact-broker`), or `null`."},
+                "synced": {"type": ["string", "null"], "description": "The local PDK store's own sync or install timestamp, the marker's own string, or `null` when the marker carries none. Host-local (issue #11286): it records when *this* host received the tree, not which tree ran, so two hosts that resolved the same pinned install (`sha256`, `version`, `via`) with the same KLayout binary write reports that differ in this one value alone, and the difference never stabilises on a given host pair. It is not evidence about the run: `version` and `sha256` already pin the tree the deck ran against. Compare regenerated reports through the canonical view (`klt evidence canonicalize --kind drc REPORT`), never byte-for-byte; `klt drc --check REPORT --rerun` already excludes the whole `install` object."}
+              },
+              "additionalProperties": true
+            }
           },
           "additionalProperties": true
         },
