@@ -115,7 +115,7 @@ module's version before it runs, and a below-floor version is an application
 error (exit 1):
 
 ```text
-klt lvs: the imported klayout module is version 0.28.17-1, but klayout-tools requires klayout>=0.30: this module predates API that `klt extract`, `klt lvs` and `klt pex` are built on. Install a supported module, e.g. pip install 'klayout>=0.30' (an install that holds klayout back with --no-deps is unsupported) -- see docs/design/klayout-engine-version-pin.md, 'Engine version compatibility'
+klt lvs: the imported klayout module is version 0.28.17-1, but klayout-tools requires klayout>=0.30: this module predates API that this command is built on. Install a supported module, e.g. pip install 'klayout>=0.30' (an install that holds klayout back with --no-deps is unsupported) -- see docs/design/klayout-engine-version-pin.md, 'Engine version compatibility'
 ```
 
 Under `--format json` the same message is the `error.message` of the
@@ -335,6 +335,7 @@ Request fields (in addition to `layout.file` [+ `layout.top`] and
 |---|---|
 | `deck_file` | Required. Path to the runset script (resolved like other request paths). Echoed as given (issue #5795); a relative `--deck-file` keeps the caller's string in both `deck_file` echoes. An absolute deck inside a PDK install is echoed as the `"$PDK_ROOT/<relative>"` token in both echoes (issue #8493; see "klayout-runset"). |
 | `deck_vars` | Optional `{name: value}` appended as `-rd name=value`. `input`, `schematic`, `report`, `top`, `topcell` are set by the engine and may not be overridden. |
+| `layout.label_scope` | Optional, issue #10608. `"top"` hands the runset a copy of the stream without the sub-cell text that only names nets. The report is diagnostic. See [Top-cell label scope under a runset](#top-cell-label-scope-under-a-runset-layoutlabel_scope-issue-10608). |
 | `options.runset_timeout_s` | Wall-clock budget (default 600). |
 | `options.klayout_binary` | Binary override; else `$KLT_KLAYOUT_BINARY`, else `klayout` on `PATH`. A missing binary is an actionable error (exit 1); the default engine stays pip-only. |
 | `options.abstract_cell_name_binding` | Opt-in, issue #8560. `true` runs the foundry runset behind klt's name-binding wrapper for `layout.abstract_cells` (below). Must be `true` or `false`, and requires a non-empty `layout.abstract_cells`. Default `false`: the unmodified-runset verdict. Echoed in `options` and replayed by `--check --rerun`. |
@@ -923,7 +924,9 @@ Metal1.pin ('A', 'VDD', 'VSS', 'Y') -- for layer 8 it reads 8/25
 Metal1.text`). The entry is written from evidence, so it also says when the
 text layer is *not* the cause: a layout with no text at all, one whose
 labels already sit on the runset's own layers, or a deck declaring no
-`labels(...)` it could read each gets its own wording. The disclosure never
+`labels(...)` it could read each gets its own wording, and so does a top left
+without a label because `layout.label_scope` ignored the sub-cells' (issue
+#10608). The disclosure never
 grades: `status`, `mismatches[]`, `mismatch_count` and `category_counts`
 are exactly what they were, so a `--check --rerun` of a committed report
 does not read it as drift (`warnings` is excluded from that comparison for
@@ -1246,6 +1249,76 @@ The separate `--deck NAME` flag is unrelated to the runset: it is the
 command-line spelling of the request's `layout.deck` field (issue #5733,
 the inline-extraction deck convenience spelling) and never touches
 `deck_file`, `deck_vars` or `reference.deck`.
+
+#### Top-cell label scope under a runset (`layout.label_scope`, issue #10608)
+
+IHP's runset extracts the stream flat and attaches every text on its label
+layers to the conductor under it. An instanced sub-cell's port label therefore
+joins the name of the top-level net it lands on, and the runset's strict-port
+check fails that net even when every device, net and pin pairs: `Port mismatch
+'A,IN' vs. 'IN'`. `layout.label_scope: "top"` tells that leak apart from a port
+whose own label is missing or wrong:
+
+```json
+{
+  "engine": "klayout-runset",
+  "deck_file": "sg13g2.lvs",
+  "layout": { "file": "top.gds", "top": "TOP", "label_scope": "top" },
+  "reference": { "netlist": "top.cdl", "top": "TOP" }
+}
+```
+
+The runset reads a scratch copy of the stream in which the text of every cell
+below the top is erased on the scoped layers. The stream on disk is not
+modified, and `layout` and `provenance.input` still describe it. Shapes, and
+the text drawn directly in the top cell, are untouched.
+
+**Which layers are scoped** is read from the deck and its includes: a text
+layer the deck passes to `connect(...)` and uses for nothing else. A layer the
+deck also reads for something else keeps its sub-cell text, because devices can
+depend on it. The report names both sets.
+
+| Runset | Scoped | Kept |
+| --- | --- | --- |
+| IHP `sg13g2.lvs` | `nwell_text`, `metal1_text` to `metal5_text`, `topmetal1_text`, `topmetal2_text` | `ind_text` (27/25), `text_drw` (63/0) |
+| `gf180mcu.lvs` | `poly2_label`, `metal1_label` to `metal5_label`, `metaltop_label` | `comp_label` (22/10, names no net) |
+| `sky130.lvs` | the 14 connected `*_label` layers | `poly_model` (66/83, names no net) |
+
+- **A kept layer can still leak a name.** IHP's `ind_text` both names nets and
+  locates an `inductor2`'s ports. Without it no inductor is extracted, so an
+  inductor's `LA` and `LB` still join the top-level names under the scope, and
+  the strict-port check still fails those nets.
+- **The report is diagnostic.** A stream with text erased is a modified
+  comparison, which the ruling on #6914 keeps out of the T1 evidence. `klt
+  signoff` refuses the report for items 4 and 11 as `runset_label_scoped`
+  ([`signoff.md`](signoff.md)), including at `status: "match"`. Cite a run
+  without the field.
+- **Recorded and replayed.** The report echoes `label_scope: "top"`, and one
+  `warnings[]` entry names the scoped and kept layers, counts the sub-cell
+  texts ignored (one per placement) and says the comparison is diagnostic.
+  `--check --rerun` replays the scope.
+- **Refused rather than run unscoped** (exit 1, before the runset is launched):
+  any other value; a deck in which klt finds no layer to scope, or that
+  connects a `labels(...)` call whose layer is not written as two numbers;
+  `layout.abstract_cells` in the same request, which finds each abstracted
+  cell's ports by the pin text inside it; and a stream with several top cells
+  and no `layout.top`.
+- **In a deck run hierarchically** (`run_mode=deep`) the sub-cells' own circuits
+  lose their pin names too, since those come from the same text.
+
+Measured on the pinned IHP runset (v0.3.0, `5cccb161`, KLayout 0.30.12) with
+one `sg13g2_inv_1` under a top that labels the four nets `IN`, `OUT`, `VPWR`
+and `VGND`:
+
+| Case | `status` | Strict-port findings |
+| --- | --- | --- |
+| as drawn | `mismatch` | `A,IN` vs `IN`, `OUT,Y` vs `OUT`, `VDD,VPWR` vs `VPWR`, `VGND,VSS` vs `VGND` |
+| scoped | `match` | none |
+| scoped, top `OUT` label missing | `mismatch` | `$3` vs `OUT` |
+| scoped, two top labels wrong | `mismatch` | `IN2` vs `OUT`, `OUT` vs `IN` |
+
+Regression tests: `tests/test_lvs_runset_label_scope.py` (hermetic) and
+`tests/test_lvs_runset_label_scope_pdk.py` (PDK-gated).
 
 #### sky130 runset recipe: xschem-exported netlists
 
@@ -4534,7 +4607,11 @@ for tens of minutes with no output, which looks identical to a hang.
   stdout stays pure JSON. With `options.compare_timeout_s` set the lines come
   from the waiting parent process; without it they come from a helper thread
   and are best effort (they depend on the native compare releasing the
-  interpreter lock).
+  interpreter lock). A line is never waited for (issue #10747): while stderr
+  is a pipe that is full and not being read, or its reader has gone, the
+  heartbeat is skipped and the run ends with the report and exit code it has
+  when stderr is read, the deadline included. The lines resume once there is
+  room again.
 - **Run stages (issue #10074).** The work around the extraction runs long on
   a large gate-level block too, so `klt lvs --progress` names each phase on
   stderr as it starts and finishes, in the order the run executes them:
@@ -5333,7 +5410,7 @@ are unknown fields like any other.
 | `layout.deck_options` | object\<string, string\> | Optional `{"<key>": "<value>"}` pairs, the JSON-request-document counterpart of `klt extract --deck-option <key>=<value>` (issue #600/#595) — selects a caller-visible sheet-rho flavour of a shared-geometry resistor family (e.g. gf180mcu's `poly_res`, one of `1k`/`2k`/`3k`). Honored for both `layout` shapes wherever `layout.deck` is given — inline extraction (`layout.file`) and the pre-extracted `layout.netlist` shape (issue #585). Omitting it (or giving `{}`) resolves every deck exactly as before this field existed. An unrecognised key or value is an application error (exit 1), not a silent no-op or a silently-kept default; giving it without `layout.deck` is likewise an application error (there is no deck to apply it to). The fully resolved mapping — every option key the deck declares, including those it applied by default because `deck_options` did not name them (issue #2394) — is recorded under `provenance.deck.options`, alongside `provenance.deck.options_explicit`/`options_hash`; see "`layout` shapes" below and the `provenance` row further down. |
 | `layout.join_same_named_nets` | boolean | Optional, default `false`. With `layout.file` and `layout.deck`, `true` connects disjoint nets carrying the same label before inline extraction. See [Implicit connections by label](#implicit-connections-by-label). |
 | `layout.label_layers` | object\<string, [int, int] \| null\> | Optional, issue #2686. The request-document counterpart of `klt extract --label-layer <role>=<layer>/<datatype>` — the same `{"<role>": [layer, datatype] \| null}` shape as `klt extract`'s own `label_layers` request field (issue #2656). Re-points each named label role (`well`, `poly`, `metal<i>` — 0-based, index-aligned with the deck's metal stack) at the GDS purpose this layout actually wrote its net/pin name text on, *replacing* the deck's own pair for that role; `null` reads no label layer for that role. **Inline extraction only**: a non-empty value requires `layout.file` + `layout.deck` and is an application error (exit 1) on the pre-extracted `layout.netlist` shape, whose net names were fixed when it was extracted (unlike `layout.deck_options`, which that shape does honor). Omitting it, `null`, or `{}` extracts exactly as before this field existed. A value that is not an object, a role value that is neither `null` nor a `[layer, datatype]` pair of non-negative integers (no coercion — `true`, `8.0`, `"8/25"` are all rejected), and a role the deck has no slot for are all application errors. An applied override is echoed as the response's top-level `label_layers` field and replayed by `--check --rerun` — see "Reading names off a different label purpose" below. |
-| `layout.label_scope` | string | Optional, issue #9298. `"top"` names layout nets from the pin labels drawn **directly in the top cell** only. Inline extraction is flat, so by default a label inside an instanced sub-cell lands on whatever parent net touches it and joins its string onto the net's name — a buffer built from two labelled inverters promotes the net between the child pins as `A,Y`, and each child-labelled well as its own pin. Under `"top"` no sub-cell label reaches the connectivity graph, so the layout netlist is the one the same stream with the child text removed extracts: labelled source cells can be instanced as committed. Conductors, vias and devices are still extracted recursively and the layout is still inlined; `warnings[]` says so. **Inline extraction only**: a non-`"top"` value (any other string, number, boolean or object), the pre-extracted `layout.netlist` shape, and a layout without `deck` are application errors (exit 1). `null` or omitting it reads labels recursively, exactly as before the field existed. An applied scope is echoed as the response's top-level `label_scope` field and replayed by `--check --rerun` — see "Reading only the top cell's labels" below. The `klayout-runset` engine does not support it. |
+| `layout.label_scope` | string | Optional, issue #9298. `"top"` names layout nets from the pin labels drawn **directly in the top cell** only. Inline extraction is flat, so by default a label inside an instanced sub-cell lands on whatever parent net touches it and joins its string onto the net's name — a buffer built from two labelled inverters promotes the net between the child pins as `A,Y`, and each child-labelled well as its own pin. Under `"top"` no sub-cell label reaches the connectivity graph, so the layout netlist is the one the same stream with the child text removed extracts: labelled source cells can be instanced as committed. Conductors, vias and devices are still extracted recursively and the layout is still inlined; `warnings[]` says so. Needs `layout.file` + `layout.deck`, except on the `klayout-runset` engine, which takes it without a `deck` and applies it differently (see "Top-cell label scope under a runset"). A non-`"top"` value (any other string, number, boolean or object), the pre-extracted `layout.netlist` shape, and a layout without `deck` are application errors (exit 1). `null` or omitting it reads labels recursively, exactly as before the field existed. An applied scope is echoed as the response's top-level `label_scope` field and replayed by `--check --rerun` — see "Reading only the top cell's labels" below. |
 | `layout.rename_declared_pins` | boolean | Optional, issue #2854, default `false`. The request-document counterpart of `klt extract --rename-declared-pins`: renames each surviving promoted pin net whose comma-joined component labels contain **exactly one** `layout.declared_pins` name to that name, so the layout side's pin names are the canonical interface names — which is what lets `options.anchor_top_level_pins` pair a boundary pin with a same-named reference pin even when the boundary conductor carries extra drawn labels (a macro's internal node label plus the parent's boundary label, extracted as one joined `Y\|dout`-style name). A net matching 2+ declared names is reported as a `pin.declared_short` `mismatches[]` entry (a short between interface pins — reported, never repaired); a rename colliding with an existing net name is skipped and stays extract-report-only. **Inline extraction only** — like `top_cell_pins`/`declared_pins` it has no effect on a pre-extracted `layout.netlist`, whose pins are already fixed. A non-boolean value, and `true` without `layout.declared_pins` or `layout.def_pins`, are request errors (exit 1). `false` (the default) is byte-identical to before this field existed. An applied `true` is echoed as the response's top-level `rename_declared_pins` and replayed by `--check --rerun` (issue #8203). See `klt extract`'s "Renaming promoted pins to their declared name" section ([`docs/cli/extract.md`](extract.md)) for the full mechanism. |
 | `layout.form` | string | Optional, issue #8306. `"plain-element"` (default behaviour) or `"subckt-call"`; see "Conversion (opt-in): `layout.form`". `layout.netlist` only. Echoed as `layout_conversion` and replayed by `--check --rerun`. Also accepts `layout.device_map` with the same shape as `reference.device_map`. |
 | `layout.def_net_names` | boolean | Optional, issue #4347, default `false`. The request-document counterpart of `klt extract --def-net-names`: recovers the design's real net names from the DEF-merged GDS that `klt place-and-route` writes (property 1 on routed shapes). **Inline extraction only**: `true` on the pre-extracted `layout.netlist` shape, or a non-boolean, is a request error (exit 1). Echoed as the response's top-level `def_net_names` (only when `true`) and replayed by `--check --rerun`. `false` is byte-identical to before this field existed. |
@@ -5496,9 +5573,9 @@ extracts:
   top-level `label_scope` (`"top"`), and `--check --rerun` replays it, so a
   report whose pins depended on it reruns without drift. The field is omitted
   when no scope was applied, so existing reports are unchanged.
-- **Not on the `klayout-runset` engine.** The runset owns its extraction;
-  `layout.label_scope` is refused there like every other inline-extraction
-  field.
+- **On the `klayout-runset` engine** the runset owns its extraction, so the
+  same field stages a copy of the stream instead, and the report is diagnostic.
+  See [Top-cell label scope under a runset](#top-cell-label-scope-under-a-runset-layoutlabel_scope-issue-10608).
 
 ### Mixed-level LVS: a transistor-level region plus black-box cells (`layout.abstract_cells`, issue #2853)
 
@@ -5696,6 +5773,26 @@ devices and passes the stub calls through as ordinary subcircuit instances.
     { "layout": "VGND", "reference": "VGND", "pin": true },
     { "layout": "VPWR", "reference": "VPWR", "pin": true },
     { "layout": "Y", "reference": "Y", "pin": true }
+  ],
+  "device_correspondence": [
+    {
+      "reference": {
+        "circuit": "OTA_5T", "class": "NFET", "name": "1",
+        "members": [
+          { "name": "1", "class": "NFET",
+            "source": { "circuit": "OTA_5T", "device": "1", "instance": "M1" },
+            "placement": null }
+        ]
+      },
+      "layout": {
+        "circuit": "ota_5t", "class": "nfet", "name": "$3",
+        "members": [
+          { "name": "$3", "class": "nfet",
+            "source": { "circuit": "ota_5t", "device": "$3", "instance": null },
+            "placement": { "cell": "ota_5t", "instance_path": [], "x_um": 4.2, "y_um": 1.6 } }
+        ]
+      }
+    }
   ]
 }
 ```
@@ -5738,7 +5835,8 @@ section this engine buckets rather than fully structures:
       "subcircuit": null
     }
   ],
-  "net_correspondence": []
+  "net_correspondence": [],
+  "device_correspondence": null
 }
 ```
 
@@ -5751,7 +5849,7 @@ section this engine buckets rather than fully structures:
 | `layout` | object | The layout side this run read and hashed, as the committable `{"path", "scope"}` envelope (issue #2659, `schema_version` 2): `scope: "repo"` with a repo-relative POSIX `path` when it lives inside the request's repo, `{"path": null, "scope": "external"}` when it does not. Built from the *resolved* `layout.file`/`layout.netlist` — the file `provenance.input.content_hash` actually hashes — and so, since `schema_version` 2, no longer the request's own verbatim echo: that echo was anchored to whatever directory the producing run used, which made a committed envelope's `input_verified` re-derivable only there. `klt signoff --manifest`'s gate resolves `scope: "repo"` against the repo root of the *evidence file's* own location, so a committed `klt lvs` envelope now re-verifies from any clone. Same shape `klt sim`'s `netlist` and `klt pex`'s `layout` carry (issue #1261); see [`docs/json-contract.md`](../json-contract.md)'s "Path fields: envelope vs. plain string". |
 | `join_same_named_nets` | boolean | Present as `true` when inline extraction applied implicit name joining. The layout warning `layout.join_same_named_nets_applied` records that the comparison used this assumption. `--check --rerun` replays it. |
 | `label_layers` | object | Issue #2686. Present **only** when the request applied a non-empty `layout.label_layers` override (omitted otherwise, so every report from a request without it — and every report committed before the field existed — is unchanged): `{"<role>": [layer, datatype] \| null}`, sorted by role, `null` kept for a cleared role. Records which GDS purpose inline extraction read net/pin names from, which `provenance.deck` alone cannot say. `--check --rerun` replays it as `layout.label_layers`. |
-| `label_scope` | string | Issue #9298. Present **only** when inline extraction applied `layout.label_scope: "top"` (omitted otherwise, so every report from a request without it — and every report committed before the field existed — is unchanged): the applied scope, `"top"`. Records that layout nets were named from the labels drawn directly in the top cell only, with sub-cell labels ignored; `warnings[]` carries the matching "extraction is flat" disclosure. `--check --rerun` replays it as `layout.label_scope`. |
+| `label_scope` | string | Issue #9298. Present **only** when the run applied `layout.label_scope: "top"` (omitted otherwise, so every report from a request without it — and every report committed before the field existed — is unchanged): the applied scope, `"top"`. Records that layout nets were named from the labels drawn directly in the top cell only, with sub-cell labels ignored; `warnings[]` carries the matching "extraction is flat" disclosure. On a `klayout-runset` report (issue #10608) it records that the runset read a copy of the stream without the sub-cell text on the layers `warnings[]` names, which makes the report diagnostic: `klt signoff` refuses it for T1 items 4 and 11. `--check --rerun` replays it as `layout.label_scope`. |
 | `def_net_names` | boolean | Issue #4347. Present **only** when the request set `layout.def_net_names: true`. Replayed by `--check --rerun`. |
 | `def_pins` | string | Issue #4347. Present **only** when the request gave `layout.def_pins`; the DEF path as given. Replayed by `--check --rerun`. |
 | `abstract_cells` | array\<string\> | Issue #2853. Present **only** when the request gave a non-empty `layout.abstract_cells`, and omitted otherwise, so every other report is unchanged. The cell-name globs, as given. `--check --rerun` replays it. |
@@ -5793,6 +5891,7 @@ section this engine buckets rather than fully structures:
 | `provenance` | object | Shared reproducibility block (`klt_version`, `klayout_version`, `pdk`, `deck`, `input`) defined once in [`docs/json-contract.md`](../json-contract.md). `input` (issue #1969) is `{"content_hash": "sha256:<hex>", "role": ...}` for both engines, pinning the layout side of the compare. `role` (issue #2027) says *which kind* of artifact that hash covers, because this verb's two `request.layout` shapes pin different things: `"layout"` for the `layout.file` (inline-extraction) shape, whose hash is of the original GDS/OASIS stream — byte-identical to what `klt drc` hashes for the same file — and `"netlist"` for the pre-extracted `layout.netlist` shape, whose hash is of the supplied SPICE file. A consumer comparing `input.content_hash` across reports must compare only within one role; `klt signoff`'s `provenance_consistency` gate does, which is what stops a pre-extracted LVS report and a DRC report of the same design from being refused as if they described two layout revisions (see [`signoff.md`](signoff.md) and [`../json-contract.md`](../json-contract.md)). The hash itself pins the layout side of the compare — the same file `environment.layout_sha256` hashes, in the `sha256:`-prefixed form the shared block uses (`environment.layout_sha256` itself is unchanged, still a bare hex digest). It was `null` before #1969 on the reasoning that `environment.layout_sha256`/`reference_sha256` already covered it; `klt signoff --manifest`'s staleness gate reads `provenance.input.content_hash` generically and cannot see an LVS-only field, so every `content_hash`-pinned "LVS clean" citation graded `stale_evidence`. `pdk` (issue #1901) is `{"name": ..., "source": ..., "version": ...}` when `reference.form` is `"gate-level-verilog"` and `reference.pdk`/`reference.pdk_root` resolve a PDK (the same resolution the `"gate-level-verilog"` form already performs to read each standard cell's real pin order — see "Netlist form" above), else `null` — a plain SPICE-vs-SPICE (or `"subckt-call"`) reference genuinely resolves no PDK. An unresolvable `reference.pdk`/`reference.pdk_root` fails the run the same as any other application error (exit 1). `pin_order_sources` (issues #2693, #8306) is present **only** for `reference.form: "gate-level-verilog"` and is one `{"library": <name>\|null, "path": ..., "cells": <count>, "sha256": "<64 hex>"}` record per pin-order file actually read, in read order — `library` is `null` for a `reference.pin_order_files` entry, which belongs to no named library, and `sha256` pins the file's raw bytes for `klt lvs --check`. `path` is `"$PDK_ROOT/<relative>"` for a file under the resolved PDK root, `{"path": "<repo-relative>", "scope": "repo"}` for a `reference.pin_order_files` entry inside the request's checkout (issue #9778), and the absolute path otherwise. It exists because `pdk` alone cannot answer "where did this cell's pin order come from" once a macro-backed design resolves several libraries (the standard cells' aggregate file plus one file per instantiated macro); the key is omitted entirely for every other form, which reads no pin-order source at all. `deck` pins the layout-side extraction deck by name and `sha256:` content hash whenever a `layout.deck` is given (both the `layout.file` and the pre-extracted `layout.netlist` shapes), and is `null` only when no `layout.deck` was given (matching `device_classes`). `deck.released` (issue #1193) is a non-fatal tri-state signal for whether that content hash ships in any released `klayout-tools` version — `false` flags an unreleased/dev-edited deck, `null` when unresolvable (e.g. the generated deck history table is missing). `deck.options`/`deck.options_explicit`/`deck.options_hash` (issues #600, #2394) record the *fully resolved* deck-option set for this run — every key the deck declares, with the values it applied by default for the ones `layout.deck_options` did not pin, which of the values the caller pinned, and a digest over the resolved values — matching `klt extract`'s own `provenance.deck` shape exactly, and omitted together for a deck that declares no selectable option (e.g. sky130). `--rerun` replays only the caller-pinned keys, so a changed deck default surfaces as drift rather than being replayed over. `klayout_version` is populated the same way for both engines (it is this process's own `klayout` package build, used for netlist parsing/writing either way, not the comparator). The `klayout-runset` engine is the exception (issue #9670): its `klayout_version` is the standalone application's own `-v` that ran the runset, with the wheel in `klayout_module_version` -- see the `"klayout-runset"` engine section. `klayout_version_mismatch` (issue #1490, `true`\|`false`) flags whether that `klayout_version` differs from the version this `klayout-tools` build/commit was tested against (`klt version --format json`'s `klayout_version_expected`) — see [`../json-contract.md`](../json-contract.md)'s "Pinning the KLayout engine version". |
 | `mismatches` | array\<object\> | One entry per structured mismatch — see below. Empty on a clean match; always present. |
 | `net_correspondence` | array\<object\> | The layout↔reference net pairing `NetlistComparer` produced — see "`net_correspondence[]` entries" below. `len(net_correspondence) == counts.nets.matched` (the example above is illustrative, not exhaustive, for a 7-net compare). Always `[]` for `"engine": "netgen"` (see "Engine" -> `"netgen"` above). For `"engine": "klayout-runset"` it lists the nets the runset's compare paired successfully (issue #2870), which is what lets `klt signoff` use the report as the LVS half of T1 item 11. |
+| `device_correspondence` | array\<object\> \| `null` | The layout↔reference device pairing, each side with the input devices it stands for — see "`device_correspondence[]` entries" below (issue #10568). On the `"klayout"` engine `len(device_correspondence) == counts.devices.matched`, and `[]` means no device matched. Always `null` for `"engine": "netgen"` and `"engine": "klayout-runset"`, which do not record it. (The example above shows one row of five.) |
 
 ### `mismatches[]` entries
 
@@ -5830,6 +5929,114 @@ the same canonical-ordering guarantee `klt drc` makes about `violations`.
 the `error` and the zero-instance `warning` alike — name only their class, so
 on either side they come out in class-name order rather than in the
 comparer's own event order.
+
+### `device_correspondence[]` entries
+
+Which layout device, or group of devices, is `XM1`? Each row is one device
+pair the comparer matched (issue #10568). Both sides have the same shape: the
+device that was compared, and under `members[]` the devices of the *input* it
+stands for. Without a fold that is one member on each side.
+
+This is the `XM1` row of a `combine_devices: true` compare. The schematic card
+has `m=2` and the layout, here a `layout.netlist`, draws two fingers `M1` and
+`M1B`:
+
+```json
+{
+  "reference": {
+    "circuit": "INV", "class": "NFET", "name": "1_M0",
+    "members": [
+      { "name": "1_M0", "class": "NFET",
+        "source": { "circuit": "INV", "device": "1_M0", "instance": "XM1" },
+        "placement": null },
+      { "name": "1_M1", "class": "NFET",
+        "source": { "circuit": "INV", "device": "1_M1", "instance": "XM1" },
+        "placement": null }
+    ]
+  },
+  "layout": {
+    "circuit": "INV", "class": "NFET", "name": "1",
+    "members": [
+      { "name": "1", "class": "NFET",
+        "source": { "circuit": "INV", "device": "1", "instance": "M1" },
+        "placement": null },
+      { "name": "1B", "class": "NFET",
+        "source": { "circuit": "INV", "device": "1B", "instance": "M1B" },
+        "placement": null }
+    ]
+  }
+}
+```
+
+The row pairs the two groups. It does not say which finger is which `m=` copy:
+the compare never decides that.
+
+**To find a schematic instance**, look for the reference member whose
+`source.circuit` and `source.instance` are its `.subckt` and card name, both
+upper-cased:
+
+```python
+rows = [
+    row
+    for row in report["device_correspondence"] or []
+    if any(
+        m["source"]["circuit"] == "INV" and m["source"]["instance"] == "XM1"
+        for m in row["reference"]["members"] or []
+    )
+]
+```
+
+Expect more than one row when `options.flatten_reference` flattened several
+instances of the subcircuit (each copy is its own row, told apart by `name`),
+when `m=` copies were not combined, or when a parametrized subcircuit was read
+once per parameter set.
+
+Each side (`reference`, `layout`):
+
+| Field | Type | Description |
+| ----- | ---- | ----------- |
+| `circuit` | string | The compared circuit the device is in. After `options.flatten_layout` / `options.flatten_reference` that is the top circuit. KLayout reads a parametrized subcircuit as one circuit per parameter set, named like `LEAF(W=2U)`. |
+| `class` | string | The device class as compared. |
+| `name` | string | The compared device. For a fold it is the survivor, under the name it had before the fold. |
+| `members` | array\<object\> \| `null` | The input devices the compared one stands for, sorted by `name`. **`null` means the membership is unknown**, see below. Never empty. |
+
+Each member:
+
+| Field | Type | Description |
+| ----- | ---- | ----------- |
+| `name` | string | The device's name in the compared netlist before any fold. For a layout extracted from geometry it is `klt extract`'s `devices[].name`. It differs from `source.device` only when `options.flatten_*` put the instance path in front, e.g. `1.1B`. |
+| `class` | string | The device class as read or extracted; for an extracted layout, `klt extract`'s `devices[].class`. |
+| `source.circuit` | string | The `.subckt` that holds the card, or the extracted circuit. |
+| `source.device` | string | The device's name in that circuit. KLayout drops a SPICE card's element letter, so `M1` and `R1` are both `1` here. |
+| `source.instance` | string \| `null` | The card name in the netlist file, upper-cased: `XM1` for a `form: "subckt-call"` card, whatever the conversion renamed it to. `null` for an extracted device, which has no card, and when two source cards (say `M1` and `XM1`) were converted to one name, so that the card is not known. |
+| `placement` | object \| `null` | Where the device is drawn. **`null` for a device read from a netlist**: every reference member, and every layout member of a `layout.netlist` request. |
+| `placement.cell` | string | The leaf cell the device is drawn in. |
+| `placement.instance_path` | array\<object\> \| `null` | `klt extract`'s `devices[].instance_path`: the placements from the top cell down to `cell`, and `[]` for a device drawn directly in the top cell. `null` on a FinFET deck for a device in a child circuit: that extraction keeps the cell hierarchy, and the one device stands for every placement of its cell. |
+| `placement.x_um`, `placement.y_um` | number | The extracted device's position in micrometres, in top-cell coordinates. When `instance_path` is `null` they are in the cell's own coordinates. |
+
+**Joining to `klt extract`.** On a `layout.file` request, a member's `name`,
+`class` and `placement.instance_path` equal one `devices[]` entry of `klt
+extract` for the same layout, deck and extraction options. Extracted names are
+KLayout's per-extraction numbering, so they are not an identity across changed
+layouts. Names here are not backslash-escaped (`$3`), as in `devices[]`;
+`mismatches[].device` and `details.constituents` spell the same device `\$3`.
+
+**Unknown membership.** A fold's members are reported only when `klt lvs`
+could replay the fold and got KLayout's own result. Where it could not, every
+device of that circuit has `members: null`, even one that did not fold; the
+pair itself, and both `name`s, still hold. A circuit in which the fold removed
+no device keeps its members.
+
+**What is listed.** Only strictly matched pairs, whatever the report's
+`status`. A pair with a differing parameter or class is a `device.property` or
+`device.class` entry in `mismatches[]`, and a device without a counterpart is
+`device.unmatched`; neither has a row here.
+
+Rows are sorted by the reference device and then the layout device, each by
+`(circuit, name, class)`, so repeating a request gives identical output. The
+field is additive: `schema_version` is unchanged, a report made before it
+existed has no such key, and `klt lvs --check <report> --rerun` does not compare
+it for such a report.
 
 ### `net_correspondence[]` entries
 
@@ -5906,8 +6113,8 @@ get an entry — the comparer logged a real `match_nets`/`match_ambiguous_nets`
 event for it — it just names no net on one side. In practice this shows up
 as `reference: null` for a `reference.form: "gate-level-verilog"` run's
 layout-only supply pins; do not read a `null` counterpart as "no entry" or
-skip it when consuming this field. `device_correspondence` (the same idea
-for devices) is not yet implemented — track it separately if needed.
+skip it when consuming this field. The same pairing for devices is
+[`device_correspondence[]`](#device_correspondence-entries).
 
 Sorted by `(reference, layout)`, so repeated runs against the same inputs
 produce identical, diff-clean output — the same ordering guarantee
@@ -9607,7 +9814,8 @@ source the file did not carry.
 `layout.def_net_names`/`def_pins` **are** replayed (issue #4347) from the
 top-level `def_net_names`/`def_pins` echo, under the same rule.
 `layout.label_scope` **is** replayed too (issue #9298) from the report's
-top-level `label_scope` echo, under the same rule.
+top-level `label_scope` echo, under the same rule, on the `klayout-runset`
+engine as well (issue #10608).
 `layout.top_cell_pins`/`declared_pins`/`pin_source_cells`/`rename_declared_pins`
 **are** replayed too (issue #8203) from their own top-level echoes, under the
 same rule: a report whose pins depended on one of them no longer reports its

@@ -99,8 +99,9 @@ signal); nothing here changes a guard.
 - Bash write-confinement decisions live in `defaults/hooks/guard-destructive-generic.sh`
   in this repo (consumers receive it by resync). A canonical Repo Skills copy
   (`.claude/skills/repo/hooks/guard-destructive.sh`) takes over only if it passes
-  the dispatcher probes; this tree has none, so every measurement above is of the
-  vendored guard. Cases A-E and F1-F2 are therefore pinned here, and no separate
+  the dispatcher probes. This tree had none when the measurements above were
+  taken, so they are all of the vendored guard. It now links one, and keeps
+  running the vendored guard by setting `guards.genericGuard: "vendored"`. Cases A-E and F1-F2 are therefore pinned here, and no separate
   `rjwalters/repo` filing is required for them to have a named location.
 - Edit/Write decisions (F3-F5) are `guard-worktree-paths.sh`, Loom-owned.
 - Scan-tier safety of the masking copies the write-confinement reads is governed

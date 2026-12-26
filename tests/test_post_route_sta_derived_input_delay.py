@@ -1,14 +1,8 @@
-"""``after_port`` input delays for ``klt sta`` (issue #10952, #10956).
+"""Offline tests for ``klt sta`` deriving an input delay from an output's
+arrival after parasitic annotation (issues #10952 and #10956).
 
-A ``constraints.input_delays`` entry may derive its delay from an output
-port's data arrival instead of naming literal bounds:
-``{"<in>": {"after_port": "<out>", "delay_ns": n, "clock": "<optional>"}}``.
-Every corner's session measures the arrival at ``<out>`` once its parasitics
-are read and applies ``arrival + n`` as the input's ``-min``/``-max`` delay.
-
-Offline: entry validation, emitted Tcl and its place in the session, the
-stubbed multi-corner response, the in-session rejections, ``sdc_check`` and
-the text rendering. The real-engine checks live in
+Exercises request validation, Tcl session order, corner responses, engine
+errors, ``sdc_check`` and text output. See the real-engine checks in
 ``tests/test_post_route_sta_derived_input_delay_live.py``.
 """
 
@@ -25,6 +19,10 @@ from klayout_tools import post_route_sta_derived_input_delay as derived
 from klayout_tools._sta_multicycle import multicycle_session_lines
 from klayout_tools.cli import main
 from klayout_tools.post_route_sta import PostRouteStaError, run_sta
+from klayout_tools.post_route_sta_selected_paths import (
+    SELECTED_PATHS_BEGIN,
+    validate_report_paths,
+)
 from test_post_route_sta import (
     _MULTI_CORNER_METRICS,
     _STA_METRICS,
@@ -210,10 +208,21 @@ def test_output_delays_are_lifted_for_the_measurement_and_restored():
 
 
 def test_block_follows_read_spef_and_precedes_every_report():
-    text = _script(spef_path="top.spef", input_delays={"d_in": dict(_DERIVED)})
-    assert text.index("read_spef ") < text.index(derived.DERIVED_BEGIN)
-    assert text.index(derived.DERIVED_END) < text.index(
-        "report_worst_slack_metric -setup"
+    selected_paths = validate_report_paths(
+        {"report_paths": [{"from_port": "d_in", "to": "u_ff"}]}
+    )
+    text = _script(
+        spef_path="top.spef",
+        input_delays={"d_in": dict(_DERIVED)},
+        selected_paths=selected_paths,
+    )
+    assert (
+        text.index("set klt_spath_errors {}")
+        < text.index("read_spef ")
+        < text.index(derived.DERIVED_BEGIN)
+        < text.index(derived.DERIVED_END)
+        < text.index("report_worst_slack_metric -setup")
+        < text.index(SELECTED_PATHS_BEGIN)
     )
 
 
