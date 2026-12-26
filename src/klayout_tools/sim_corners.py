@@ -4,17 +4,19 @@ Moved verbatim out of ``sim.py`` (issue #5428) so that module stays under its
 per-file size ratchet. Holds the :class:`~.sim_corner_point.CornerPoint`
 <-> JSON wire round-trip used by issue #906's remote-fleet shard dispatch,
 the cross-product expansion that builds the corner matrix from a ``corners``
-request object, and ``.nodeset`` value normalisation (its only caller among
-the moved code is ``_corner_points_from_wire``).
+request object, and ``.nodeset`` rule validation and value normalisation
+(``_normalize_nodeset_values``'s only caller among the moved code is
+``_corner_points_from_wire``).
 
 This is the top of the corner-expansion stack: it draws on
-``sim_corner_point``, ``sim_corner_variants`` and ``sim_corner_axes``, and
-none of them draws on it.
+``sim_corner_point``, ``sim_corner_variants``, ``sim_corner_axes`` and
+``sim_corner_rules``, and none of them draws on it.
 """
 
 from __future__ import annotations
 
 import itertools
+import json
 import re
 from typing import Any
 
@@ -38,6 +40,7 @@ from .sim_corner_point import (
     _temperature_param_name,
     _validate_param_name,
 )
+from .sim_corner_rules import _validate_nodeset_match
 from .sim_corner_variants import _parse_variants
 from .sim_echo_messages import zipped_length_message
 from .sim_errors import SimError
@@ -356,3 +359,42 @@ def _normalize_nodeset_values(raw: Any, where: str) -> dict[str, float]:
             raise SimError(f"{where}.{node} must be a finite number of volts")
         values[lowered] = float(volts)
     return dict(sorted(values.items()))
+
+
+_NODESET_RULE_KEYS = ("match", "values")
+
+
+def validate_nodeset_rules(
+    value: Any, *, label: str = "options.nodeset"
+) -> list[dict[str, Any]]:
+    """Validate ``options.nodeset`` (issue #3036) into normalized rules
+    ``[{"match": {...}, "values": {node: volts}}]``; ``[]`` when omitted or
+    empty, so a legacy request is untouched.
+
+    Public (issue #11270) so another verb that forwards the option into its
+    own generated ``klt sim`` requests -- ``klt characterize`` -- refuses the
+    same values by the same rule, up front; ``sim`` binds it as
+    ``_validate_nodeset_rules``.
+    """
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise SimError(
+            f"{label} must be an array of {{match, values}} rules "
+            f"(got {json.dumps(value, default=repr)})"
+        )
+    rules: list[dict[str, Any]] = []
+    for index, rule in enumerate(value):
+        where = f"{label}[{index}]"
+        if not isinstance(rule, dict) or set(rule) != set(_NODESET_RULE_KEYS):
+            raise SimError(
+                f"{where} must be an object with exactly the keys "
+                f"{', '.join(_NODESET_RULE_KEYS)}"
+            )
+        rules.append(
+            {
+                "match": _validate_nodeset_match(rule["match"], f"{where}.match"),
+                "values": _normalize_nodeset_values(rule["values"], f"{where}.values"),
+            }
+        )
+    return rules

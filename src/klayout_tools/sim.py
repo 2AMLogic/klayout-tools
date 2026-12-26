@@ -265,7 +265,7 @@ from .sim_convergence_retry import (
 from .sim_corner_axes import CORNER_OPTION_NAMES as CORNER_OPTION_NAMES
 from .sim_corner_axes import NGSPICE_SOLVER_OPTIONS as NGSPICE_SOLVER_OPTIONS
 from .sim_corner_axes import _parse_process_entry as _parse_process_entry
-from .sim_corner_axes import _validate_ngspice_options
+from .sim_corner_axes import validate_ngspice_options as _validate_ngspice_options
 from .sim_corner_keys import unknown_key_warnings
 from .sim_corner_point import (
     CornerPoint,
@@ -283,10 +283,13 @@ from .sim_corner_rules import (  # noqa: F401 -- retain the runner's selector im
 from .sim_corner_variants import _parse_variants as _parse_variants
 from .sim_corners import (
     _corner_points_from_wire,
-    _normalize_nodeset_values,
     expand_corners,
 )
 from .sim_corners import _corner_points_to_wire as _corner_points_to_wire
+from .sim_corners import _normalize_nodeset_values as _normalize_nodeset_values
+from .sim_corners import (
+    validate_nodeset_rules as _validate_nodeset_rules,
+)
 from .sim_decks import run_deck_request
 from .sim_diagnostic_patterns import _BIN_RANGE_SUPERSEDERS, _DIAGNOSTIC_PATTERNS
 from .sim_echo_checks import (  # noqa: F401 -- codes stay public on ``sim``
@@ -3984,38 +3987,6 @@ def needs_models_lib(point: CornerPoint) -> bool:
 # --------------------------------------------------------------------------- #
 # Initial-guess hints: `options.nodeset` (issue #3036)
 # --------------------------------------------------------------------------- #
-
-_NODESET_RULE_KEYS = ("match", "values")
-
-
-def _validate_nodeset_rules(
-    value: Any, *, label: str = "options.nodeset"
-) -> list[dict[str, Any]]:
-    """Validate ``options.nodeset`` (issue #3036) into normalized rules
-    ``[{"match": {...}, "values": {node: volts}}]``; ``[]`` when omitted or
-    empty, so a legacy request is untouched."""
-    if value is None:
-        return []
-    if not isinstance(value, list):
-        raise SimError(
-            f"{label} must be an array of {{match, values}} rules "
-            f"(got {json.dumps(value, default=repr)})"
-        )
-    rules: list[dict[str, Any]] = []
-    for index, rule in enumerate(value):
-        where = f"{label}[{index}]"
-        if not isinstance(rule, dict) or set(rule) != set(_NODESET_RULE_KEYS):
-            raise SimError(
-                f"{where} must be an object with exactly the keys "
-                f"{', '.join(_NODESET_RULE_KEYS)}"
-            )
-        rules.append(
-            {
-                "match": _validate_nodeset_match(rule["match"], f"{where}.match"),
-                "values": _normalize_nodeset_values(rule["values"], f"{where}.values"),
-            }
-        )
-    return rules
 
 
 def _nodeset_cards(point: CornerPoint) -> list[str]:

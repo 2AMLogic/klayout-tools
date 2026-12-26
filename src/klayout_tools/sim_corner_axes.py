@@ -52,12 +52,17 @@ NGSPICE_SOLVER_OPTIONS = (
 _NGSPICE_OPTION_TOKEN = re.compile(r"[A-Za-z0-9_.+-]+")
 
 
-def _validate_ngspice_options(value: Any) -> dict[str, Any]:
+def validate_ngspice_options(value: Any) -> dict[str, Any]:
     """Validate ``options.ngspice_options`` (issue #3111).
 
     Returns the declared map unchanged (``{}`` when omitted or ``null``).
     Keys must come from :data:`NGSPICE_SOLVER_OPTIONS`; values must be a
     finite number, a bool or a bare-token string.
+
+    Public (issue #11270) so another verb that forwards the option into its
+    own generated ``klt sim`` requests -- ``klt characterize`` -- refuses the
+    same values by the same rule, up front; ``sim`` binds it as
+    ``_validate_ngspice_options``.
     """
     if value is None:
         return {}
