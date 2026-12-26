@@ -26,6 +26,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from . import sim_values_artifact
 from .sim_batch_contract import (
     BATCH_ARTIFACTS_DIRNAME,
     BATCH_NETLIST_FILENAME,
@@ -276,6 +277,7 @@ def install_batch_artifacts(
         installed = copy_collected_tree(source, artifacts_dir)
         root = recover_remote_root(corners, f"/{BATCH_ARTIFACTS_DIRNAME}/")
     note_unretained_logs(corners, installed, remote_root=root, job_id=job_id)
+    sim_values_artifact.retain_installed(corners, installed, remote_root=root)
     if root is not None:
         if client_netlist is not None:
             rewrite_job_input_includes(

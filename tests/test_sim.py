@@ -10734,7 +10734,7 @@ def test_examples_sim_remote_reference_reports_agree_across_backends():
 # --------------------------------------------------------------------------- #
 _DIAGNOSTIC_SOURCE_MODULES = (sim, sim_remote, sim_batch, sbh, expr_hint, sim_steps)
 _DIAGNOSTIC_SOURCE_MODULES += (smr, sim.sim_noise_mechanism, sim.sim_homotopy, smg)
-_DIAGNOSTIC_SOURCE_MODULES += (sim_batch.corner_recovery,)
+_DIAGNOSTIC_SOURCE_MODULES += (sim_batch.corner_recovery, sim.sim_values_artifact)
 _DIAGNOSTIC_SOURCE_MODULES += (xyce_log, sim.sim_waveform_artifact, echo_checks, sbf)
 _DIAGNOSTIC_SOURCE_MODULES += (sim.sim_batch_launch_fields, sim.sim_batch_reuse)
 
