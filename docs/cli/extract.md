@@ -825,7 +825,15 @@ additive fields for a runset that does not flatten (issue #6559):
 `instantiated_device_counts` (`{class: count}` — the devices instantiated from
 the selected circuit through every circuit it calls, once per call; equal to
 `device_counts` for a flat runset) and `extra_circuits` (`[circuit, …]` — the
-circuits written besides the selected one, `[]` when flat). `device_count`,
+circuits written besides the selected one, `[]` when flat). It also always
+carries `device_class_kinds` (issue #11088: `{class: kind}`, sorted by class —
+the KLayout device-class *type* each extracted class derives from, since a
+runset's class names are the PDK's own: `mos4`, `mos3`, `bjt4`, `bjt3`,
+`resistor_with_bulk`, `resistor`, `capacitor_with_bulk`, `capacitor`,
+`diode`, `inductor`, or `other` for a plain `DeviceClass`; a well tap such as
+IHP's `ntap1` is `resistor`, a junction diode `diode`). `klt pex` reads it to
+tell a tap from a diode when it assesses device-body bias under this engine.
+`device_count`,
 `device_counts`, `devices[]`, `nets[]` describe the **selected circuit alone**
 — `{}`/`0`/empty for a top whose devices all sit in called cells, which the
 `warnings[]` entry for a multi-circuit netlist states — and the "recognised no
@@ -1663,8 +1671,9 @@ every occurrence of that type):
    `abstracted_cells[].nwell_body_pins`). A pin resolved from a label on
    metal gets no line — even when the LEF also declares it on an n-well,
    the label wins and the cross-layer fallback applies — and a listed
-   master never vouches for another one. Substrate-layer
-   ports (`pwell`/`psub`/`subs`) are unchanged: see "LEF merge" below.
+   master never vouches for another one. A substrate-layer `PORT`
+   (`pwell`/`psub`/`subs`) is never probed, on either step: see
+   "Substrate-layer LEF pins" below.
 
    Passing `--pdk` matters for a **hard macro** here. Its ports sit on an
    upper metal, while a routed parent's power grid runs on a lower one
@@ -1726,14 +1735,29 @@ the labels did not supply is appended to the label-derived pin list (labels
 win on any name present in both; `abstracted_cells[].lef_path` names the LEF
 when at least one pin was merged, `resolution_source` stays
 `in_cell_labels`). This is how a std cell's `VNB` — drawn on a label layer
-the deck does not read — reaches the `.SUBCKT`. A merged pin on a
-`pwell`/`psub` LEF layer connects to the deck's substrate global net
-(`vsubs`) on every instance, without probing for a conductor at its access
-point (issue #4571: a routed signal over the LEF box centre cannot capture
-it), and the warning above is not emitted for that cell. No new flag or JSON field.
+the deck does not read — reaches the `.SUBCKT`.
+
+**Substrate-layer LEF pins (issues #3749, #4571, #10972).** A LEF pin whose
+every `PORT` box is on a substrate layer (`pwell`/`psub`/`subs`) is the
+cell's substrate body, whatever the cell draws: a logic cell's untapped NMOS
+body, a fill cell with no device at all, an antenna diode whose box sits over
+its own signal pad, or a cell with a substrate tie of its own. It connects to
+the deck's substrate global net (`vsubs`) on every instance, without probing
+for a conductor at its access point. This holds whether the pin was merged
+into the cell's labels (step 1) or is one of the LEF's pins on a cell that
+draws no label (step 2, `resolution_source` `lef_abstract`). Probing is the
+wrong operation for these pins: a probe lands on whatever conductor crosses
+the box centre inside the cell — the fill cell's own ground rail, the diode's
+own `DIODE` pad — which leaves one pin name on several nets and fails `klt
+lvs` `power_connectivity` with `power.inconsistent_pin_net` on that pin. A
+label of the cell's own that names the pin wins over the LEF as above, and a
+pin that also declares a routing box is an ordinary probed pin. No new flag or
+JSON field: `abstracted_cells[].pin_count` is unchanged, and a pin that used
+to reach a rail or a signal now reaches `vsubs`. The global-net-only warning
+above is not emitted for a cell that carries such a pin.
 
 **Isolated substrate global (issue #5632).** If the extracted netlist connects
-the substrate global only to LEF-merged substrate pins, `warnings[]` identifies
+the substrate global only to substrate-layer LEF pins, `warnings[]` identifies
 the net and counts the affected instances and cell types. This can happen
 when a physical tap is abstracted and its LEF has only rail pins. The same
 warning can arise on a layout with no tap. If you have verified the physical

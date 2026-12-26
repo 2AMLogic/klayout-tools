@@ -184,6 +184,51 @@ def _read_runset_netlist(lvsdb_path: str) -> tuple[Any, Any]:
     return owner, netlist
 
 
+_DEVICE_CLASS_KINDS = (
+    ("DeviceClassMOS4Transistor", "mos4"),
+    ("DeviceClassBJT4Transistor", "bjt4"),
+    ("DeviceClassResistorWithBulk", "resistor_with_bulk"),
+    ("DeviceClassCapacitorWithBulk", "capacitor_with_bulk"),
+    ("DeviceClassMOS3Transistor", "mos3"),
+    ("DeviceClassBJT3Transistor", "bjt3"),
+    ("DeviceClassResistor", "resistor"),
+    ("DeviceClassCapacitor", "capacitor"),
+    ("DeviceClassDiode", "diode"),
+    ("DeviceClassInductor", "inductor"),
+)
+
+
+def _device_class_kinds(netlist: Any) -> dict[str, str]:
+    """``{class name: kind}`` for every device class the runset extracted.
+
+    The runset's class names are the PDK's own, so only KLayout's device-class
+    *type* says what a device is. It survives the ``.lvsdb`` round trip
+    (``class(ntap1 RES ...)``), which is what lets a reader of the report tell
+    a well tap from a junction diode without a per-PDK table: IHP's
+    ``CustomTap`` derives from ``DeviceClassResistor``, its ``EnDiode`` from
+    ``DeviceClassDiode``. ``klt pex`` follows a body net through the
+    resistor-class ones when it assesses device-body bias
+    (:mod:`klayout_tools.pex_body_bias`).
+
+    :data:`_DEVICE_CLASS_KINDS` is ordered most specific first: KLayout types
+    the bulk variants as subclasses of the plain ones (a
+    ``DeviceClassResistorWithBulk`` *is* a ``DeviceClassResistor``), so the
+    bulk or four-terminal kind has to be asked before its parent. A class
+    matching none of them is a plain ``DeviceClass`` and reports ``"other"``."""
+    import klayout.db as kdb
+
+    kinds: dict[str, str] = {}
+    for device_class in netlist.each_device_class():
+        kind = "other"
+        for attribute, candidate in _DEVICE_CLASS_KINDS:
+            base = getattr(kdb, attribute, None)
+            if base is not None and isinstance(device_class, base):
+                kind = candidate
+                break
+        kinds[device_class.name] = kind
+    return dict(sorted(kinds.items()))
+
+
 def _select_circuit(netlist: Any, top: str) -> Any:
     """The circuit the netlist was extracted for: ``top`` by name, else the
     netlist's sole top circuit."""
@@ -296,6 +341,7 @@ def run_extract_klayout_runset(
             extra_circuits = sorted(
                 c.name for c in netlist.each_circuit() if c.name != circuit_name
             )
+            kinds = _device_class_kinds(netlist)
 
         # Checked before anything is written: an unknown `--device-param`
         # parameter is an error, never a device silently left at its default.
@@ -393,6 +439,7 @@ def run_extract_klayout_runset(
         "pin_count": sum(1 for net in nets if net["pin"]),
         "device_counts": dict(sorted(device_counts.items())),
         "device_classes": sorted(device_counts),
+        "device_class_kinds": kinds,
         "devices": devices,
         "nets": nets,
         **({"runset_node_renames": aliases} if aliases else {}),

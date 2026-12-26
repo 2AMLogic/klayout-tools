@@ -38,7 +38,9 @@ def test_not_assessed_body_bias_states_what_it_is_and_prints_no_count():
             "unbiased_nets": None,
         }
     )
-    assert line.startswith("not_assessed (no body-bias check ran for this leg")
+    assert line.startswith(
+        "not_assessed (device-body bias was not decided for this leg"
+    )
     assert "device(s)" not in line
     assert "0 " not in line
     # The floating-body gloss and its pointer are the *measured* case's.
