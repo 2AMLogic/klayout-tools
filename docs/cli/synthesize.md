@@ -358,7 +358,9 @@ tracked `outputs.dir` chosen from an ignored request directory still reports
 `macros[]` entry whose file git ignores reports `external` even from a
 tracked request directory — both rules in
 [`docs/json-contract.md`](../json-contract.md#path-fields-envelope-vs-plain-string-issue-2073).
-In the third case the `run_id` advice below applies unchanged.
+In the third case the `run_id` advice below applies unchanged, and `klt`
+prints one `klt: warning:` line on stderr naming the ignored directory
+(#10993).
 
 To find the artifacts when paths are redacted, use the response's `run_id`:
 they are in `<request dir>/.klt/synthesize/<run_id>/`, where `<request dir>`
@@ -414,6 +416,7 @@ and `run_id` still identifies the retained directory next to that request.
 | `<top>_synth.v` | The mapped gate-level netlist (`netlist_path`). |
 | `<top>_latch_map.v` | The generated `techmap` rule file for `request.latch_map` (`latch_map.techmap_path`) — present only when the request sets `latch_map`. Commit-safe. |
 | `<top>_stats.json` | The captured `stat -liberty … -json` output this command parses for `instance_count`/`area_um2`. |
+| `<top>_pre_map_stats.json` | The `stat -json` taken just before `dfflibmap`, after `synth` and the `latch_map` `techmap` — where every inferred latch is still a `$_DLATCH_*_` primitive unless `latch_map` already mapped it. The file `structural.latches` is read from (issue #10775). |
 | `<top>_abc.constr` | The generated two-line ABC constraint file (`set_driving_cell` / `set_load`) — present only for a `cell_library` with a constraint-table entry (see below). |
 | `synth_<top>.run.log` | Captured stdout and stderr for the executed script, retained on success, nonzero exit, and timeout. Named `synth_<top>.log` when no rehydrated script is needed; trial/probe/baseline scripts have their own sibling logs. Abrupt process interruption preserves files already written. |
 | `<top>_abc.log` | The captured `abc` pass output, including ABC's own `stime -p` summary line this command parses into `timing` — same file, same `tee -q -o` discipline as the stats capture. |
@@ -1992,7 +1995,7 @@ see [Generic ABC timeout and pre-ABC checkpoint](#generic-abc-timeout-and-pre-ab
 | `sta` | object \| null | `klt-statime-native`'s gate-level critical-path report over the whole mapped netlist: `{source, input_transition_ns, output_load_pf, top, num_cells, num_nets, worst_path, worst_reg_to_reg_path}`. `source` is `"klt_statime_native"`; `input_transition_ns`/`output_load_pf` echo the uniform boundary condition this run used. `worst_path` is the globally worst path — `{startpoint, startpoint_kind, endpoint, endpoint_kind, delay_ns, hops}`, where `hops` is the per-cell breakdown (`{point, cell, edge, arrival_ns, slew_ns}`) — and `worst_reg_to_reg_path` is the same shape for the worst *pure* register-to-register path (`null` for a purely combinational design). For a multi-module design the analysis runs over a flattened temp copy of the netlist (hops carry flattened instance names). `null` when the optional `klt_statime_native` extension is not installed or the engine could not analyze this netlist/liberty pair — `sta_unavailable_reason` below says which. **A path delay, never slack, and never signoff STA** — no SDC/`create_clock`, still wire-free; see "`sta`" above. **`worst_reg_to_reg_path.delay_ns` models the launching register's clk-to-Q but excludes setup/hold**, which are parsed and then dropped from delay propagation; see "Registers, clk-to-Q, and setup/hold" above. Additive as of issue #925 — `timing` is unaffected. |
 | `sta_unavailable_reason` | string \| null | **Always present** (issue #2628) — why `sta` is `null`, so "STA unavailable here" and "STA not applicable to this netlist" are not the same value. `null` **exactly when** `sta` is non-`null`; a non-`null` string exactly when `sta` is `null`. Two cases are distinguished: the optional `klt_statime_native` extension is not installed (the reason names the install path — `uv sync --group statime`; a caller can act on this one and retry), or the engine ran and raised `StaError` while analyzing this netlist/liberty pair (the reason carries `StaError`'s own message, e.g. a mapped cell type with no liberty entry). A multi-module (hierarchical) netlist is flattened into a throwaway copy for the `sta` stage only — the committed `netlist_path` stays hierarchical — and if that flatten fails the reason says the netlist is hierarchical and points to `klt sta` with a `verilog` request. **Free text for humans, not a fixed vocabulary** — match on `sta`'s own `null`-ness for control flow, matching the `unavailable_reason` precedent in `klt place-and-route`'s `power.placed` block. Additive field, no `schema_version` bump. |
 | `constrained_timing` | object, optional | Standalone Verilog-mode timing on the mapped netlist when multicycle paths are requested. Includes per-entry endpoint counts and setup/hold measurements. |
-| `structural` | object | **Always present** (issue #1588) — a pass/fail verdict over the three unambiguously-wrong synchronous-design conditions Yosys's own `synth`/`stat` already know about: `{latches, expected_latches, unexpected_latches, comb_loops, multi_driven, has_critical}`. `latches` is the total instance count of every `stat -json` cell type whose name contains `"dlatch"` (case-insensitive) — `dfflibmap` maps only flip-flops, so an inferred latch survives, unmapped, as a bare gate-level primitive (`$_DLATCH_P_` and siblings). `expected_latches` echoes the request's `structural.expected_latches` (default `0`); `unexpected_latches` is `max(0, latches - expected_latches)`. `comb_loops`/`multi_driven` count the **distinct** `Warning: found logic loop` / `Warning: multiple conflicting drivers` lines `synth -top <top>`'s own internal `check` sub-stages print. `has_critical` is `true` iff `comb_loops > 0 \|\| multi_driven > 0 \|\| unexpected_latches > 0` — see "`structural`" below and "Exit codes". |
+| `structural` | object | **Always present** (issue #1588) — a pass/fail verdict over the three unambiguously-wrong synchronous-design conditions Yosys's own `synth`/`stat` already know about: `{latches, expected_latches, unexpected_latches, comb_loops, multi_driven, has_critical}`. `latches` is the total instance count of every Yosys-internal latch primitive (`$_DLATCH_P_` and siblings) in the `stat -json` taken just before `dfflibmap` — after `request.latch_map`, so a latch it mapped is exempt, and before Yosys 0.69+ can map the rest onto cells with no `dlatch` in their names (issue #10775). `expected_latches` echoes the request's `structural.expected_latches` (default `0`); `unexpected_latches` is `max(0, latches - expected_latches)`. `comb_loops`/`multi_driven` count the **distinct** `Warning: found logic loop` / `Warning: multiple conflicting drivers` lines `synth -top <top>`'s own internal `check` sub-stages print. `has_critical` is `true` iff `comb_loops > 0 \|\| multi_driven > 0 \|\| unexpected_latches > 0` — see "`structural`" below and "Exit codes". |
 | `cell_exclusions` | object | **Always present** (issue #2382) — the standard-cell exclusion this run actually applied, and how it was arrived at: `{mode, requested, library_defaults, effective, validated, engine_supports_dont_use}`. `mode` is the resolved `constraints.dont_use_mode` (`"additive"` by default); `requested` is the request's own `constraints.dont_use`, normalized and deduplicated; `library_defaults` is the built-in per-library table's entry for the resolved `pdk.cell_library` (always reported, even when `mode` suppressed it, so a report says what was *not* excluded too); **`effective` is exactly the `-dont_use` glob list handed to ABC**, deduplicated and order-preserved. `validated` is `true` when every `requested` pattern was matched against the resolved liberty's cell names, or `null` when there was nothing to check or that cell list could not be established. `engine_supports_dont_use` is the `yosys -p 'help abc'` probe result, or `null` when there was nothing to exclude and no probe was made — `false` with a non-empty `requested` and an empty `effective` is the "older Yosys build dropped it" case, also surfaced as a `dont_use_unsupported` warning. Additive field, no `schema_version` bump. See "Request-level cell exclusion" above. |
 | `abc_constr` | object | **Always present** (issue #4662) — where the `abc -constr` inputs came from: `{source, driving_cell, load_ff}`. `source` is `"request"` (`constraints.abc_constr`), `"builtin"` (the per-library table), or `null` (no `-constr` passed; `driving_cell`/`load_ff` are then `null` and the `unsupported_cell_library` warning names the skipped capability). Additive field, no `schema_version` bump. |
 | `warnings` | object | **Always present** (issue #1588) — a bounded, deterministic summary of every `Warning: ` line in the captured Yosys run log plus missing-library-capability warnings, never the raw log itself: `{total, by_category, representatives}`. `total` counts engine warning lines plus capability warnings (Yosys can reprint an unresolved problem's identical warning text at more than one of `synth`'s internal `check` calls, so this is "how noisy was this run", not a distinct-problem count — see `structural`'s own dedup discipline above for that). `by_category` is `{category: count}`, keys sorted for determinism, grouped into a small taxonomy (`latch_inferred`, `logic_loop`, `multiple_drivers`, `undriven_wire`, `other`, `unsupported_cell_library`, `dont_use_unsupported`, `netlist_x_constants`, `netlist_behavioural_latch`). `representatives` is `[{category, count, text}]`, one entry per category (the first message text seen), sorted by category and capped at 10 entries. An `unsupported_cell_library` entry whose missing capability is the tie-cell mapping also names the `cell_library` keys that do have one, closest first (issue #5074), and a `netlist_x_constants` entry's advice names that missing mapping as the cause instead of blaming the RTL — message text only, category names unchanged. |
@@ -2015,22 +2018,25 @@ see [Generic ABC timeout and pre-ABC checkpoint](#generic-abc-timeout-and-pre-ab
 [Issue #1588](https://github.com/2AMLogic/klayout-tools/issues/1588) adds an
 **always-present** verdict over three synchronous-design conditions Yosys's
 own `synth`/`stat` already surface, from the same run this command already
-performs — no extra Yosys invocation, no change to the default synthesis
+performs — no extra Yosys invocation; one added `stat -json` line in the same
 script:
 
 - **Inferred latches** — a missing `else`/default branch in a combinational
-  `always` block. `stat -json`'s `num_cells_by_type` (already parsed for
-  `instance_count`/`instance_counts_by_type`) is scanned for any cell-type
-  name containing `"dlatch"` (case-insensitive): `dfflibmap` maps only
-  flip-flops (verified against `yosys -p 'help dfflibmap'`), never latches,
-  so an inferred latch survives, unmapped, all the way to this command's own
-  final `stat`/`write_verilog` step as a bare gate-level primitive
-  (`$_DLATCH_P_` and siblings). `structural.expected_latches`
+  `always` block. A second `stat -json` (`<top>_pre_map_stats.json`) is taken
+  immediately before `dfflibmap`, after `synth` and the `latch_map` `techmap`,
+  and its `num_cells_by_type` is scanned for Yosys's internal latch
+  primitives (`$_DLATCH_P_` and siblings: a `$`-prefixed cell type containing
+  `"dlatch"`, case-insensitive). At that point every latch the design infers
+  is still such a primitive unless `request.latch_map` already mapped it (see
+  "`latch_map`" below), so a mapped latch is no longer counted here. The
+  count is the same on every supported Yosys: the final `stat` cannot supply
+  it, because from Yosys 0.69 `dfflibmap` maps or rewrites an unmapped latch
+  itself (see "Automatic latch mapping" below) and no `dlatch`-named cell
+  survives (issue #10775). `structural.expected_latches`
   (`request.structural.expected_latches`, default `0`) is subtracted, floored
   at `0`, to produce `structural.unexpected_latches` — a design that
   deliberately infers `N` latches sets `expected_latches: N` so they do not
   trip `has_critical`.
-  A latch mapped onto a library cell by `request.latch_map` (see "`latch_map`" below) is no longer counted here.
 - **Combinational loops** and **multiply-driven nets** — parsed from the
   captured Yosys run log. `synth -top <top>`'s own internal `check`
   sub-stages (`yosys -p 'help synth'`'s documented `coarse`/`check` stages)
@@ -2090,19 +2096,23 @@ the copies; that is out of scope here.
 ## `latch_map`: map inferred latches onto a library cell
 
 [Issue #4458](https://github.com/2AMLogic/klayout-tools/issues/4458).
-`dfflibmap` maps flip-flops only, so an inferred latch survives as an internal
-`$_DLATCH_P_`/`$_DLATCH_N_` primitive that place-and-route cannot place, and
+Left alone, an inferred latch either survives as an internal
+`$_DLATCH_P_`/`$_DLATCH_N_` primitive that place-and-route cannot place
+(Yosys before 0.69), or is mapped by `dfflibmap` to whichever library latch it
+ranks first (Yosys 0.69 and later — see "Automatic latch mapping" below), and
 `structural.expected_latches` merely silences the verdict. `latch_map` names
 the library latch to use instead. It works on unmodified RTL, so a vendored
 core's behavioural latch-plus-AND clock gate needs no ICG substitution: the
 latch maps to a library latch and the AND maps through `abc`.
 
-The run writes `<top>_latch_map.v`, a `techmap` rule file, and inserts one
-line into the script between `synth` and `dfflibmap`:
+The run writes `<top>_latch_map.v`, a `techmap` rule file, and adds one line
+of its own to the script between `synth` and `dfflibmap`, ahead of the `stat`
+the latch count is read from:
 
 ```
 synth -top clk_gate
 techmap -map clk_gate_latch_map.v
+tee -q -o clk_gate_pre_map_stats.json stat -json -top clk_gate
 dfflibmap -liberty ...
 ```
 
@@ -2123,6 +2133,32 @@ The result has `sky130_fd_sc_hd__dlxtn_1` ×1 in `instance_counts_by_type`, no
 `dlatch`-named cell type, `structural.latches == 0`, and exit `0` without
 `expected_latches`. A design using both polarities sets both keys; a latch of a
 polarity you did not map still counts in `structural.latches`.
+
+**Automatic latch mapping on Yosys 0.69 and later**
+([issue #10775](https://github.com/2AMLogic/klayout-tools/issues/10775)). From
+Yosys 0.69, `dfflibmap` maps latches as well as flip-flops, so a latch no
+`latch_map` entry covers does not stay a `$_DLATCH_*_` primitive. What
+replaces it is Yosys's decision, not this command's:
+
+| Resolved liberty | What `dfflibmap` does with an uncovered `$_DLATCH_P_` |
+| --- | --- |
+| Has a transparent-high latch cell | Maps it to the smallest-area one. In `sky130_fd_sc_hd` that is `sky130_fd_sc_hd__lpflow_inputisolatch_1` (13.76 µm²); a `$_DLATCH_N_` becomes `sky130_fd_sc_hd__dlxtn_1` (15.01 µm²). |
+| Has no latch cell, but a flop with async set and reset | Rewrites the latch into set/reset logic around that flop. |
+| Has neither | Fails with `cannot be legalized: D latches are not supported`, so the run exits `1` with the engine's error. |
+
+The `sky130_fd_sc_hd` positive-latch choice is a power-isolation latch whose
+enable pin is `SLEEP_B`, not the general-purpose `dlxtp_1` (15.01 µm²): the
+latch's enable net is wired to `SLEEP_B`. `dont_use` exclusions do not reach
+`dfflibmap` (they are passed to `abc`), so they cannot rule that cell out. To
+choose the cell, name it in `latch_map`.
+
+The verdict does not depend on it. `structural.latches` is counted before
+`dfflibmap`, so on any run that completes an uncovered latch still counts,
+still sets `has_critical` unless `expected_latches` covers it, and still
+exits `3` when unexpected — on every supported Yosys. Only the netlist
+differs: on Yosys 0.69+ it carries a library latch cell where an older Yosys
+leaves the primitive, so no `netlist_behavioural_latch` warning is raised for
+it and place-and-route is not blocked.
 
 **The entry is a 1:1 pin substitution, inverting the enable only on request**
 ([issue #9215](https://github.com/2AMLogic/klayout-tools/issues/9215)). The
@@ -2225,8 +2261,9 @@ name any output pin, so a latch with complementary outputs takes either.
 latches only (`latq_*`, `latrnq_*`, `latrsnq_*`, `latsnq_*`: `enable : "E"`),
 so an active-low latch — the usual behavioural integrated-clock-gate shape —
 has no 1:1 `latch_map.negative` target there: every latch cell in that library
-is refused under `negative`, and the latch left unmapped adds the
-`netlist_behavioural_latch` warning. Name one under `negative` with
+is refused under `negative`, and the latch left uncovered still counts in
+`structural.latches` — on Yosys before 0.69 it also stays a primitive and
+adds the `netlist_behavioural_latch` warning. Name one under `negative` with
 `invert_enable: true` instead (issue #9411), which inserts the enable inverter
 described above; the alternatives are a cell library that has the other
 polarity, or RTL edited so the latch has the polarity the library does:
@@ -2575,9 +2612,9 @@ A `netlist_behavioural_latch` warning (issue #5792) is added when the
 written netlist carries a behavioural Verilog statement — a `reg`
 declaration or an `always` block — instead of gate-level cell instances.
 That is the shape `write_verilog` renders when an inferred latch survived
-synthesis unmapped and the resolved library has no latch cell to map it
-onto: `dfflibmap` maps flip-flops only, and `latch_map` has no target to
-give it. It is found by the same pattern `klt place-and-route`'s netlist
+synthesis unmapped: Yosys before 0.69 leaves every uncovered latch this way,
+and from 0.69 an uncovered latch becomes a library cell instead (see
+"Automatic latch mapping"). It is found by the same pattern `klt place-and-route`'s netlist
 pre-flight uses, names the count, the first five line numbers and the first
 offending line, and means P&R will refuse the netlist with its own named
 error (not a raw `STA-0171`); re-running `klt synthesize` with the same

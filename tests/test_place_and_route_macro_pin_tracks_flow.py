@@ -196,6 +196,10 @@ def test_a_floorplan_only_run_reports_the_pins_and_the_opt_in_fails(
         macros=[{"instance": "u0", "lef": "blk.lef", "x_um": 1.075, "y_um": 1.045}],
         target_stage="floorplan",
     )
+    # Both the preflight and the floorplan probe can warn in the same run.
+    monkeypatch.setattr(
+        place_and_route, "preflight_tap_gap", lambda *args: ["tap-gap warning"]
+    )
     _stub_openroad_success(monkeypatch)
     inner = place_and_route.subprocess.run
     scripts = {}
@@ -217,7 +221,8 @@ def test_a_floorplan_only_run_reports_the_pins_and_the_opt_in_fails(
         ["C"],
         [1.075, 1.02],
     )
-    assert _WARNING in report["warnings"]
+    assert report["warnings"].count("tap-gap warning") == 1
+    assert report["warnings"].count(_WARNING) == 1
     floorplan = scripts["floorplan"]
     checkpoint = next(i for i, line in enumerate(floorplan) if "write_db " in line)
     assert floorplan.index("  klt_pin_track_terms [list u0]") > checkpoint
