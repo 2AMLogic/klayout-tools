@@ -14,5 +14,7 @@
   transitions are not part of the block, and `--format text` does not render
   it. `--check --rerun` compares the field like any other, so a report
   committed before it existed reads `drifted` until regenerated; the cheap
-  `--check` is unchanged. See `docs/cli/sta.md`, "Applied I/O constraints
-  echo".
+  `--check` is unchanged. `--rerun` now leaves out the run-log record only
+  where it sits (`engine_log` at the report root and in each `corners[]`
+  entry), so a port named `engine_log` is compared like any other. See
+  `docs/cli/sta.md`, "Applied I/O constraints echo".
