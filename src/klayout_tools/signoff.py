@@ -65,6 +65,7 @@ from .design_evidence_tiers import (
 )
 from .env_provenance import find_repo_root
 from .metrics import get_metric, is_registered
+from .pex_report_check import pex_schematic_inputs as _pex_schematic_inputs
 from .signoff_artifact import _INPUT_ARTIFACT_FIELDS as _INPUT_ARTIFACT_FIELDS
 from .signoff_artifact import artifact_resolution as artifact_resolution
 from .signoff_artifact import (
@@ -285,7 +286,6 @@ from .signoff_pex_disclosure import (
     _pex_body_bias_disclosure,
     _pex_digital_in_place_disclosure,
     _pex_engine_disclosure,
-    _pex_schematic_inputs,
     digital_in_place_refusal,
     pex_leg_refusal,
 )

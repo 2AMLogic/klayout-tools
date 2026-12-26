@@ -9,6 +9,7 @@ Phase 1a of [Epic #709](https://github.com/2AMLogic/klayout-tools/issues/709)
 
 ```
 klt pex <layout> <testbench>... --deck sky130|gf180mcu|sg13g2 [-o|--output <netlist.spice>] [--top <cell>]... [--pdk <variant>] [--pdk-root <root>] [--outdir <dir>] [--backend <backend>] [--max-units-per-job <n>] [--max-concurrent-jobs <n>] [--hosts <n>] [--resume] [--wait-for-capacity <seconds>] [--submit-only | --attach <pex-submit.json>] [--envelope-out <envelope.json>] [--deck-option <key>=<value>]... [--pins <a,b,...>] [--rename-declared-pins] [--tie-declared-pins] [--top-cell-pins] [--def-pins <routed.def>] [--pin-source-cells <cell>[,<cell>...]] [--label-layer <role>=<layer>/<datatype>]... [--device-model <class>=<subckt>]... [--tie-net <extracted-net>=<schematic-net>]... [--critical-net <net>]... [--critical-net-pattern <glob>]... [--critical-net-all] [--critical-net-exclude <glob>]... [--distributed-rc] [--resistance-graph [--resistance-graph-r-cut <ohms>] [--resistance-network] [--resistance-graph-max-terminals <n>] [--resistance-graph-max-cells <n>] [--resistance-graph-max-nodes <n>] [--resistance-graph-max-edges <n>]] [--parasitic-variant <variant>]... [--substrate-tie-ohms <ohms>] [--mom-rlc-net <net>] [--mom-rlc-resistance-ohm <r>] [--mom-rlc-capacitance-ff <c>] [--mom-rlc-inductance-nh <l>] [--flatten-schematic] [--device-equivalence <model>:<expr>]... [--device-only-leg] [--extract-only] [--dry-run] [--format text|json]
+klt pex --check <report.json> [--format text|json]
 klt pex <layout> --deck <deck> --measure-command <command> --reference-netlist <schematic.spice> [--measure-timeout-s <seconds>] [<every flag above>]
 klt pex <layout> --deck <deck> --extract-only [--reference-netlist <schematic.spice>] [<every flag above>]
 klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs> [--deck-var <name>=<value>]... [--device-param <class>:<param>=<name>[:<suffix>]]... [--runset-timeout <seconds>] [--device-model <class>=<subckt>]... [--measure-command ... | --extract-only] [--flatten-schematic] [--reference-netlist <schematic.spice>] [--device-equivalence <model>:<expr>]...
@@ -645,6 +646,15 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
   written (`--dry-run` is never recorded in a manifest and never taken from
   one; see "Bare `--attach`" above). See "Validating an invocation
   without running it (`--dry-run`)" below.
+- `--check <report.json>` — **re-verify a finished report's recorded inputs
+  without running anything** (issue #10806): re-hash the layout, each
+  testbench's request, netlist and schematic netlist, and the reference
+  netlist against the working tree and compare each with the digest the
+  report recorded (no engine, PDK or network). Takes the report as its own
+  argument: no `<layout>`, `<testbench>` or `--deck`. Exits `0` match, `3`
+  drifted, `1` unreadable report, and writes nothing. The `klt pex`
+  counterpart of [`sim.md`](sim.md)'s `klt sim --check` (issue #5821). See
+  "Re-verifying a committed report (`--check`)" below.
 - `--format` — `text` (default, a human-readable pass/fail summary) or
   `json` (this command's own JSON envelope, see below).
 
@@ -3197,6 +3207,200 @@ the planned legs and the per-leg unit count), then one `  not checked: <code>`
 line per entry. As everywhere else, the text form is a courtesy; the JSON is
 the contract.
 
+## Re-verifying a committed report (`--check`)
+
+A `klt pex` report is committed as evidence, and evidence goes stale: the
+layout is re-routed, a testbench request is edited, and the committed
+`delta[]` rows never move. The report already records what it was computed
+from -- the layout hash and the schematic-side content identities of issue
+#2875 -- but nothing re-read them: the digests were write-only here, and the
+only reader sat inside `klt signoff`'s item-7 citation grading. `klt pex
+--check` (issue #10806) is the reader half, and the `klt pex` counterpart of
+[`sim.md`](sim.md)'s `klt sim --check` (issue #5821):
+
+```console
+$ klt pex --check evidence/pex.json
+report: evidence/pex.json
+status: match
+  [OK] provenance.input.content_hash
+  [OK] testbenches[0].request
+  [OK] testbenches[0].netlist
+  [OK] testbenches[0].schematic_netlist
+  [OK] reference_netlist
+  not checked: nested_includes
+  not checked: deck
+  not checked: def_pins
+  not checked: extracted_netlist
+  not checked: request_files
+```
+
+**No engine, PDK or network** -- only hashing over files the report already
+names. `<report.json>` is the check's own argument: no `<layout>`,
+`<testbench>` or `--deck` is needed or read, and nothing is written (no
+netlist at `-o`, no `--outdir` tree, no output-directory lock; `--envelope-out`
+is refused rather than left unwritten). A `.json.gz` report is read
+gzip-transparent.
+
+### What is compared
+
+One `checks[]` row per recorded identity, in this order, each the recorded
+`sha256:` digest against the file re-hashed now:
+
+| `checks[].field` | Recorded under | File |
+| --- | --- | --- |
+| `provenance.input.content_hash` | the extraction's own input hash | `layout` |
+| `testbenches[i].request` | `request_sha256` | `testbenches[i].request` -- the request JSON |
+| `testbenches[i].netlist` | `netlist_sha256` | `testbenches[i].netlist` -- the simulation body |
+| `testbenches[i].schematic_netlist` | `schematic_netlist_sha256` | `testbenches[i].schematic_netlist` -- the DUT, the original file (also under `--flatten-schematic`) |
+| `reference_netlist` | `reference_netlist_sha256` | `reference_netlist` |
+
+The netlist side is the same enumeration `klt signoff` item 7 re-hashes
+(`pex_inputs` on a `met` citation), so the two never disagree about which
+inputs a report names. Each path resolves the way every `--check` reads a
+committed echo: a `{path, scope: "repo"}` field against the checkout
+containing **the report** (evidence committed beside its inputs verifies
+from any clone), a bare path string (a report from before issue #1261) from
+the working directory.
+
+### Never a silent pass
+
+`status` is `match` -- exit `0` -- only when **every** row matches. A row is
+a non-match when:
+
+- **the file hashes differently now.** `actual` is the new digest, and the
+  row's `field` names the input (`testbenches[0].request`), so an edited
+  layout, request, body or DUT is drift with the input named;
+- **the input cannot be located.** A deleted file is `actual: null` with an
+  `input_not_found` block naming where it was looked for (and the file
+  itself, when it still sits beside the report). A path the run redacted as
+  `{path: null, scope: "external"}`, or recorded as `absent`, keeps its
+  digest but names nothing to re-hash: that row is a non-match whose `error`
+  says so. Nothing is accepted on a name or a claim;
+- **the file is there but cannot be read** (no read permission, say). The row
+  is `actual: null` and its `error` carries the operating system's message;
+- **`testbenches` cannot be read.** Only an `--extract-only` or
+  `--measure-command` report may have no testbench. In any other mode, a
+  missing or unknown one included, an absent or empty list is a non-matching
+  row with `field: "testbenches"`. In every mode, a value that is not a list
+  is that same row, and an entry that is not an object is
+  `testbenches[i]`;
+- **`testbenches` has lost an entry.** `delta[].testbench` names the
+  testbenches the run compared, so in every mode, rows naming more distinct
+  testbenches than the list holds add that same non-matching `testbenches`
+  row. The count is a lower bound: a removed entry that no `delta[]` row
+  names, or one whose request shares a file stem with another's, leaves no
+  trace;
+- **the report records no digest for an input its mode should carry.** A
+  report with no `provenance.input.content_hash`, or a pre-#2875 envelope
+  with no `*_sha256`, is `drifted` with `expected: null` on each owed row and
+  an `error` saying what is missing -- "nothing recorded" is "cannot confirm
+  this reproduces", never "assume it does". Which inputs are owed is read
+  from the report itself: every `testbenches[]` entry owes all three, and
+  `reference_netlist` is owed unless the run had none.
+
+An *input* digest the report does record (the rows of the table above) is
+always compared, whatever its mode. Digests of the run's own output netlists
+(`extraction.netlist_sha256`, `device_only_netlist_sha256`,
+`schematic_flatten.netlist_sha256`) are not compared; `not_checked` names
+those files.
+
+### `--extract-only` and `--measure-command` reports
+
+Both record `testbenches: []`, so both are checked on the identities they do
+record:
+
+- an `--extract-only` run given no `--reference-netlist` records
+  `reference_netlist` as `{path: null, scope: "absent"}` with a `null`
+  digest -- legitimately, since nothing was compared -- so only the layout is
+  checked, and an unchanged layout is a `match`. Given one, the reference is
+  an input like any other and is checked;
+- a `--measure-command` run must be given `--reference-netlist`, so a `null`
+  or absent `reference_netlist_sha256` there is a non-match.
+
+### What a `match` does not cover: `not_checked[]`
+
+`match` means every input digest the report recorded still re-hashes. It is not
+a statement that the run would reproduce. The payload's additive `not_checked`
+list names what was not compared, as fixed codes:
+
+| Code | When | Why |
+| --- | --- | --- |
+| `nested_includes` | always | A file reached only through a netlist's own `.include`/`.inc`/`.lib` lines -- a model file the DUT includes, a corner library the body `.lib`s -- is **not recorded** by `klt pex`, and so is not checked: editing one leaves `status: match`. `klt sim` records its whole include closure for exactly this reason; `klt pex` hashes the three files per testbench above and no deeper. |
+| `deck` | always | `provenance.deck` (and `provenance.runset`) pin the extraction method. They are properties of the installed `klt` and PDK rather than working-tree inputs, and are not re-hashed here -- unlike `klt extract --check`, which does compare its deck ([`extract.md`](extract.md)). A `--deck-file` runset is not re-hashed either, even one kept in the working tree. |
+| `def_pins` | always | The `--def-pins` file decides which pins the extracted netlist declares. The report echoes the names derived from it (`extraction.def_pins`) but records neither the file nor its digest, so an edit to it leaves `status: match`. |
+| `extracted_netlist` | always | The netlist the report names in `netlist` is the run's output, not one of its inputs, and is not re-hashed, although `extraction.netlist_sha256` records its digest; nor are the per-top netlists under `tops[]`. Editing, replacing or deleting it leaves `status: match`. |
+| `request_files` | `measurement.mode` is neither `"command"` nor `"extract-only"` | The request JSON is hashed, and so is the body its `netlist` names, but no other file the request names is recorded -- the model library of `models.lib`, `models.param_file` or an `options.osdi_preload` library, for example. |
+| `device_only_netlist` | the report names a `device_only_netlist` (`--device-only-leg`) | The parasitic-free netlist is an output of the run; neither it nor `device_only_netlist_sha256` is compared. |
+| `flattened_schematic` | the report records a `schematic_flatten` (`--flatten-schematic`) | The flattened DUT is an output of the run; neither `schematic_flatten.netlist` nor its `netlist_sha256` is compared. The original DUT it was made from is checked. |
+| `measure_command` | `measurement.mode` is `"command"` | The command is echoed in `measurement.command` and never hashed or run. Its *inputs* (the layout and the reference netlist) are checked; the command's own code, and anything it reads beyond those two files, is not. |
+
+The list covers files. The installed `klt`, KLayout and simulator versions
+are not compared either: `match` does not say that the tools installed now
+would reproduce the report's numbers.
+
+`--format text` prints one `  not checked: <code>` line per entry.
+
+### The payload
+
+```json
+{
+  "schema_version": 1,
+  "mode": "check",
+  "report": "evidence/pex.json",
+  "status": "match",
+  "checks": [
+    {
+      "field": "provenance.input.content_hash",
+      "expected": "sha256:<hex, as the report recorded it>",
+      "actual": "sha256:<hex, re-hashed now>",
+      "match": true
+    },
+    { "field": "testbenches[0].request", "...": "..." },
+    { "field": "testbenches[0].netlist", "...": "..." },
+    { "field": "testbenches[0].schematic_netlist", "...": "..." },
+    { "field": "reference_netlist", "...": "..." }
+  ],
+  "not_checked": ["nested_includes", "deck", "def_pins", "extracted_netlist", "request_files"]
+}
+```
+
+The shared `--check` payload ([`drc.md`](drc.md), [`lvs.md`](lvs.md),
+[`extract.md`](extract.md), [`sim.md`](sim.md)): `schema_version` `1`,
+`mode: "check"`, `report` as given, `status` `match` or `drifted`, and
+`checks[]` -- the layout row first, then `testbenches[]` in order, then
+`reference_netlist`. `not_checked` is additive to that shape and belongs to
+this verb alone. A non-matching row carries the same
+`expected`/`actual`/`match` triple plus, where they apply, the shared
+`input_not_found` diagnostic (`path`, `resolved`, `hint`) and an `error`
+string for a digest that cannot be confirmed: the file cannot be read, or the
+report names no file, records no digest or has no readable `testbenches`.
+`--format text` prints each as `error: <field>: <message>`.
+
+### Exit codes
+
+`0` is `status: "match"` and `3` is `status: "drifted"` -- the same two codes
+a run's `pass`/`fail` use, read under the `--check` vocabulary. `1` is a
+report that cannot be read (missing, a directory, or not a JSON object) and
+rides the normal error envelope; `4` never occurs. Giving `<layout>`,
+`<testbench>`, `-o`, `--envelope-out`, `--attach`, `--submit-only`, `--resume`
+or `--dry-run` alongside `--check` is a usage error (`2`) naming the flag.
+
+### As an item-8 `envelope_checks` command
+
+`klt signoff --attest 8` requires a freshness command per cited envelope,
+and recognition alone is not one: for a cited `klt pex` report, this is it.
+
+```json
+"envelope_checks": {
+  "evidence/pex-gain.json": {"argv": ["klt", "pex", "--check", "evidence/pex-gain.json"]},
+  "evidence/sim-gain.json": {"argv": ["klt", "sim", "--check", "evidence/sim-gain.json"]}
+}
+```
+
+An input `--check` cannot locate is `drifted` (exit `3`), never a pass: a
+freshness command must fail closed, so a redacted or missing input never
+reads as fresh.
+
 ## JSON schema (the contract)
 
 **JSON is the API.** Human-readable text output is a courtesy; the schema
@@ -3224,7 +3428,9 @@ Digests stay present when the matching path is redacted as `scope:
 extracted side ran (diagnostic/partial runs included). Paths resolve as
 before (request-dir-relative body, body-dir-relative DUT include). Legacy
 envelopes lack these fields and remain readable; `klt signoff` item 7
-verifies them when present ([`signoff.md`](signoff.md)).
+verifies them when present ([`signoff.md`](signoff.md)), and `klt pex
+--check <report>` re-hashes every one of them, naming the field that moved
+(see "Re-verifying a committed report (`--check`)").
 
 **Per-side execution evidence (issue #2872 / #2876, additive; `schema_version`
 stays `2`).** `delta[]` keeps only values, so a row with `null` on both sides
@@ -3612,6 +3818,11 @@ shortcut derived from the payload's own `status` field, which is
 authoritative. See [`docs/json-contract.md`](../json-contract.md#exit-codes)'s
 "Exit codes" section.
 
+Under `--check` the table does not apply: no run happened. `0` is
+`status: "match"`, `3` is `status: "drifted"` (an edited, unlocatable or
+unrecorded input), `1` a report that cannot be read, and `2` a run argument
+given alongside `--check`. See "Re-verifying a committed report (`--check`)".
+
 ## Relationship to `klt signoff`'s post-layout item
 
 `klt signoff`'s tier-verdict mode (`--manifest`, Epic #706) grades T1 item 7
@@ -3642,6 +3853,17 @@ Every testbench of such a run is a transient one (issue #10445), so a mixed
 suite is a declared run over its transient benches beside an ordinary run
 for the rest, cited together with the opt-in on the declared report alone.
 See [`signoff.md`](signoff.md#item-7-a-coupled-run-grades-the-digital-in-place-claim-issue-10244).
+
+**An item-8 `envelope_checks` command has a `klt pex` form** (issue #10806).
+`klt signoff --attest 8` refuses an inventory until every cited envelope
+names a command that fails when it is stale. For a `klt pex` report that
+command is `klt pex --check <report>` (see "Re-verifying a committed report
+(`--check`)" above), as `klt sim --check` is for a simulation report. Item 7
+and `--check` read a report's schematic-side digests through one enumeration,
+so they cannot disagree about which inputs a report names. Where an input
+cannot be located, `--check` reports `drifted` and exits `3`: a freshness
+command must fail closed, so a redacted or missing input never reads as
+fresh.
 
 ## Relationship to Epic #709's later phases
 
