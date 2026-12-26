@@ -138,7 +138,7 @@ klt tap-distance chip.gds --subject '65/20 & 81/14' --taps 65/44 --max-distance-
 In those two runs the marker **is** read: it selects the geometry each run
 measures, so it can change the result. Each report still carries
 `max_distance_scope: "all_subject_geometry"`, because each limit covers all of
-the geometry its own `--subject` selected.
+the subject its own run measures, after any `--region` and `--island` filters.
 
 A subject expression that selects no geometry reports `unsupported`
 (`subject_empty`, exit `4`), not a pass. Those two runs measure what they are
