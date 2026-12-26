@@ -21,7 +21,7 @@ from .sim_corner_point import (
     _validate_param_name,
     _validate_param_scalar,
 )
-from .sim_errors import SimError
+from .sim_errors import SimError, refuse_non_finite
 
 #: ``options.ngspice_options`` (issue #3111): the solver/convergence
 #: ``.options`` names a request may set (``chgtol``/``trtol``, issue #7007,
@@ -393,6 +393,7 @@ def _parse_corner_unit(record: Any, where: str) -> CornerPoint:
     temperature_c = record.get("temperature_c", 27)
     if not is_number(temperature_c):
         raise SimError(f"{where}.temperature_c must be a number")
+    refuse_non_finite(temperature_c, f"{where}.temperature_c")  # issue #10405
     supply_v = _parse_unit_supply_v(record.get("supply_v") or {}, where)
     params = _normalize_numeric_row(
         record.get("params", {}),
@@ -420,6 +421,7 @@ def _parse_unit_supply_v(supply_v: Any, where: str) -> dict[str, Any]:
                 f"{where}.supply_v.{rail} must be a scalar number "
                 "(arrays are only valid in the crossed corners.supply_v form)"
             )
+        refuse_non_finite(value, f"{where}.supply_v.{rail}")  # issue #10405
     return dict(supply_v)
 
 

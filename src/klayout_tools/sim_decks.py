@@ -98,7 +98,7 @@ from . import (
     sim_staging,
     sim_xspice_bridge,
 )
-from ._jsonnum import is_int, is_number
+from ._jsonnum import is_int
 from .remote_launcher import RemoteLauncher
 from .sim_decks_closure import (
     _classify_include_target,
@@ -112,7 +112,7 @@ from .sim_decks_record import (
     UNIT_RECORD_FILENAME,
 )
 from .sim_decks_record import UNIT_RECORD_VERSION as UNIT_RECORD_VERSION
-from .sim_errors import SimError, ensure_outdir, request_options
+from .sim_errors import SimError, ensure_outdir, positive_seconds, request_options
 from .sim_remote_common import (
     build_remote_environment,
     build_remote_launcher,
@@ -218,12 +218,6 @@ def _resolve_local_path(ref: str, *, request_dir: str, where: str) -> str:
     return path
 
 
-def _validated_timeout(value: Any, where: str) -> float:
-    if not is_number(value) or value <= 0:
-        raise _deck_error(f"{where} must be a positive number of seconds")
-    return float(value)
-
-
 def _deck_error(message: str):
     return SimError(message)
 
@@ -280,7 +274,7 @@ def plan_deck_units(
     options = request_options(request)  # issue #7720
     default_timeout = DEFAULT_TIMEOUT_S
     if options.get("timeout_s") is not None:
-        default_timeout = _validated_timeout(
+        default_timeout = positive_seconds(
             options.get("timeout_s"), "request.options.timeout_s"
         )
     # Issue #5738: the deck path honours options.ngspice_init exactly as the
@@ -346,7 +340,7 @@ def _plan_one_unit(
     form-specific file planning."""
     timeout_s = entry.get("timeout_s")
     if timeout_s is not None:
-        timeout_s = _validated_timeout(timeout_s, f"{where}.timeout_s")
+        timeout_s = positive_seconds(timeout_s, f"{where}.timeout_s")
     else:
         timeout_s = default_timeout
     if _is_worker_form(entry.get("deck")):

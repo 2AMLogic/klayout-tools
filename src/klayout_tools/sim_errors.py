@@ -13,6 +13,10 @@ from contextvars import ContextVar
 from typing import Any, NoReturn
 
 from ._broken_pipe import print_best_effort
+from ._jsonnum import is_finite_number, is_number
+
+#: Per-corner wall-clock budget when the request omits ``options.timeout_s``.
+DEFAULT_TIMEOUT_S = 120
 
 #: The strings of the requests read since :func:`keeping_request_strings`
 #: began, or ``None`` when nothing asks for them.
@@ -129,6 +133,92 @@ def request_options(request: dict) -> dict:
         kind = type(options).__name__
         raise SimError(f"request.options must be an object (got {kind})")
     return options
+
+
+def refuse_non_finite(value: Any, field: str) -> None:
+    """Raise :class:`SimError` naming ``field`` when ``value`` is a number
+    that is not finite (issue #10405).
+
+    Python's ``json`` loader takes the ``NaN``, ``Infinity`` and ``-Infinity``
+    literals bare, and they pass :func:`~klayout_tools._jsonnum.is_number`.
+    Every comparison against ``nan`` is false, so a range rule written as
+    ``value <= 0`` let it through; the report then echoed the bare token,
+    which a strict JSON parser rejects, and a ``nan`` timeout left as an
+    uncaught ``ValueError``. An integer too large for a ``float`` is refused
+    with them, since it would otherwise escape later as an ``OverflowError``.
+
+    Callers keep their own type and range checks. Use
+    :func:`~klayout_tools._jsonnum.require_finite_number` for fields that
+    require a number and consume it as a float.
+    """
+    if is_number(value) and not is_finite_number(value):
+        raise SimError(f"{field} must be finite (got {value!r})")
+
+
+#: The ``request.remote`` fields that take a number: the hourly cost ceiling
+#: and the two SSH timeouts. ``remote.hosts`` is an integer with its own rule.
+REMOTE_NUMBER_FIELDS = ("max_hourly_cost_usd", "ssh_ready_timeout_s", "ssh_timeout_s")
+
+
+def refuse_non_finite_remote(request: dict) -> None:
+    """:func:`refuse_non_finite` for each number of the request's ``remote``
+    block, whichever backend runs the request.
+
+    A ``nan`` ``remote.max_hourly_cost_usd`` compares false against every
+    estimate, so the launch-time cost check never refused an instance, and a
+    ``nan`` ``remote.ssh_ready_timeout_s`` gave the SSH-readiness wait a
+    deadline it never reached. A ``remote`` that is not an object is left to
+    the rules that read it.
+    """
+    remote = request.get("remote")
+    if isinstance(remote, dict):
+        for key in REMOTE_NUMBER_FIELDS:
+            refuse_non_finite(remote.get(key), f"remote.{key}")
+
+
+def refuse_non_finite_command_timeouts(request: dict) -> None:
+    """:func:`refuse_non_finite` for a command-list request's two timeouts,
+    for the ``--batch-set`` preflight, which does not plan the units whose
+    planner checks them. Any other shape is left to the planner's rules."""
+    refuse_non_finite(
+        request_options(request).get("timeout_s"), "request.options.timeout_s"
+    )
+    commands = request.get("commands")
+    if isinstance(commands, list):
+        for index, unit in enumerate(commands):
+            if isinstance(unit, dict):
+                field = f"request.commands[{index}].timeout_s"
+                refuse_non_finite(unit.get("timeout_s"), field)
+
+
+def lint_timeout_s(request: dict, op_lint: dict, default: float) -> Any:
+    """The operating-point lint's engine timeout: ``op_lint.timeout_s`` when
+    declared, else ``options.timeout_s``, else ``default``. The lint reads the
+    request on its own path, so the sweep's finite check does not reach it
+    (issue #10405); only the value that takes effect is judged."""
+    if "timeout_s" in op_lint:
+        value, field = op_lint["timeout_s"], "op_lint.timeout_s"
+    else:
+        options = request.get("options") or {}
+        value, field = options.get("timeout_s", default), "options.timeout_s"
+    refuse_non_finite(value, field)
+    return value
+
+
+def positive_seconds(value: Any, field: str, default: float | None = None) -> float:
+    """``value`` as a positive, finite number of seconds; ``default`` (when
+    one is given) for a ``None`` ``value``.
+
+    The one rule behind ``options.wall_clock_budget_s`` and the deck-list and
+    command-list timeouts, which each carried a copy of it that a ``nan`` or
+    ``inf`` passed (:func:`refuse_non_finite`).
+    """
+    if value is None and default is not None:
+        return float(default)
+    refuse_non_finite(value, field)
+    if not is_number(value) or value <= 0:
+        raise SimError(f"{field} must be a positive number of seconds")
+    return float(value)
 
 
 def _plain_directory(path: str) -> bool:
