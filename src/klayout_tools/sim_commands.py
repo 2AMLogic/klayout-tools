@@ -519,10 +519,10 @@ def _failed_units_report(
 
 
 def run_command_unit(unit: dict[str, Any], *, unit_dir: str) -> dict[str, Any]:
-    """Run one unit's steps in a fresh ``unit_dir``: stop at the first
-    non-zero step; each step is bounded by the unit's ``timeout_s``. Raises
-    ``SimError`` if the unit directory cannot be created."""
+    """Run one unit's steps in a fresh ``unit_dir``, stopping at the first non-zero
+    step (each bounded by ``timeout_s``); ``SimError`` if it cannot be created."""
     ensure_fresh_dir(unit_dir)
+    enable_error_report()
     for item in unit["inputs"]:
         dest = os.path.join(unit_dir, item["name"])
         ensure_outdir(os.path.dirname(dest))
@@ -572,7 +572,6 @@ def _run_local(
     units: list[dict[str, Any]], *, backend: str, outdir: str, max_workers: int
 ) -> dict[str, Any]:
     ensure_outdir(outdir)
-    enable_error_report()
 
     def run(unit: dict[str, Any]) -> dict[str, Any]:
         return run_command_unit(unit, unit_dir=os.path.join(outdir, unit["id"]))
@@ -580,6 +579,7 @@ def _run_local(
     if backend == "local" or max_workers <= 1 or len(units) <= 1:
         reports = [run(unit) for unit in units]
     else:
+        enable_error_report()  # pool threads do not carry the destination
         with ThreadPoolExecutor(max_workers=min(max_workers, len(units))) as pool:
             reports = list(pool.map(run, units))
     return _build_report(reports, backend=backend, outdir=outdir)

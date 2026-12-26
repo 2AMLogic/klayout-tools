@@ -781,6 +781,7 @@ def run_deck_unit(
 
     shutil.rmtree(unit_dir, ignore_errors=True)
     ensure_outdir(unit_dir)
+    enable_error_report()  # the first unit has started
     for relative in unit.get("outputs", ()):
         parent = os.path.dirname(os.path.join(unit_dir, relative))
         if parent:
@@ -790,10 +791,9 @@ def run_deck_unit(
     # Issue #5738: materialize the generated init in the unit's own
     # directory -- `_spawn_engine` runs with cwd=unit_dir, so ngspice reads
     # exactly this file before touching the deck. Only called with lines
-    # set: the directory was just recreated (no stale file can exist), and
-    # a caller-staged '.spiceinit' input -- the documented pre-#5738
-    # workaround -- is the one file klt leaves in place when it writes its
-    # own (issue #9908).
+    # set: the directory was just recreated (no stale file can exist), and a
+    # caller-staged '.spiceinit' input -- the documented pre-#5738 workaround --
+    # is the one file klt leaves in place when it writes its own (issue #9908).
     if ngspice_init:
         write_deck_spiceinit(unit_dir, ngspice_init)
 
@@ -1155,7 +1155,6 @@ def _run_decks_local(
     unit's fresh directory is its isolation, so pool width changes nothing about
     the evidence). :func:`run_deck_unit` materializes ``ngspice_init`` (#5738)."""
     ensure_outdir(outdir)
-    enable_error_report()
     results: list[dict[str, Any] | None] = [None] * len(units)
     if max_workers <= 1 or len(units) <= 1:
         for index, unit in enumerate(units):
@@ -1167,6 +1166,7 @@ def _run_decks_local(
                 ngspice_init=ngspice_init,
             )
     else:
+        enable_error_report()  # pool threads do not carry the destination
         with ThreadPoolExecutor(max_workers=min(max_workers, len(units))) as pool:
             futures = {
                 pool.submit(
