@@ -38,6 +38,8 @@ jobs:
     outputs:
       crate: ${{ steps.plan.outputs.crate }}
       version: ${{ steps.plan.outputs.version }}
+      bindings: ${{ steps.plan.outputs.bindings }}
+      maturin_args: ${{ steps.plan.outputs.maturin_args }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - id: plan
