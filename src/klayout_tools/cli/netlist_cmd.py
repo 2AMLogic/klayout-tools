@@ -13,8 +13,8 @@ Exit codes (see ``docs/cli/netlist.md`` for the full table):
         ``--backend batch`` every batch failure is also exit 1, never a
         local fallback (``klayout_tools.netlist_batch``)
     2 - usage error: argparse's own, as with every other ``klt`` subcommand,
-        or ``--ignore-comments`` without ``--check`` (the envelope, via
-        ``output.EXIT_USAGE_ERROR``)
+        ``--ignore-comments`` without ``--check``, or ``--subckt`` without
+        ``--block --check`` (the envelope, via ``output.EXIT_USAGE_ERROR``)
     3 - ``--check`` found the committed netlist drifted (or is absent)
 
 The 0/3 split under ``--check`` is deliberately the same one ``klt drc
@@ -33,6 +33,7 @@ from .. import _warn as _warn_deferral
 from ..netlist import NetlistError, run_netlist
 from ..netlist_batch import resolve_backend, run_netlist_batch
 from ..netlist_pdk import PDK_VARIANT_UNESTABLISHED_CODE
+from ._stdout_encoding import escaped, escaped_within
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success
 
 EXIT_OK = 0
@@ -59,6 +60,14 @@ def register(parser: argparse.ArgumentParser) -> None:
 
 
 def run(args: argparse.Namespace) -> int:
+    subckt = getattr(args, "subckt", None)
+    if subckt is not None and not (args.check and args.block):
+        return emit_error(
+            "netlist",
+            "--subckt requires --block --check",
+            args.format,
+            exit_code=EXIT_USAGE_ERROR,
+        )
     if getattr(args, "ignore_comments", False) and not args.check:
         return emit_error(
             "netlist",
@@ -77,23 +86,33 @@ def run(args: argparse.Namespace) -> int:
         no_header = bool(getattr(args, "no_provenance_header", False))
         output_dir = getattr(args, "output_dir", None)
         if backend == "batch":
-            if output_dir is not None:
-                raise NetlistError("--output-dir requires --backend local")
-            if erc:
-                raise NetlistError(
-                    "--erc is not supported with --backend batch; use --backend local"
-                )
-            if no_header:
-                raise NetlistError(
+            # The local-only options, in the order they are refused. Every
+            # message names the flag and the way out.
+            for active, message in (
+                (output_dir is not None, "--output-dir requires --backend local"),
+                (
+                    erc,
+                    "--erc is not supported with --backend batch; use --backend local",
+                ),
+                (
+                    no_header,
                     "--no-provenance-header is not supported with --backend "
-                    "batch; use --backend local"
-                )
-            if allow_expr:
-                raise NetlistError(
+                    "batch; use --backend local",
+                ),
+                (
+                    allow_expr,
                     "--allow-unevaluated-expr is not supported with "
                     "--backend batch (the runner applies the expr() gate "
-                    "itself); use --backend local"
-                )
+                    "itself); use --backend local",
+                ),
+                (
+                    subckt is not None,
+                    "--subckt is not supported with --backend batch; use "
+                    "--backend local",
+                ),
+            ):
+                if active:
+                    raise NetlistError(message)
             report = run_netlist_batch(
                 args.schematic,
                 args.output,
@@ -132,6 +151,7 @@ def run(args: argparse.Namespace) -> int:
                 relative_paths=args.relative_paths,
                 canonical_wrap=canonical_wrap,
                 provenance_header=not no_header,
+                subckt=subckt,
             )
     except NetlistError as exc:
         return emit_error(
@@ -180,7 +200,9 @@ def _print_check_hashes(report: dict) -> None:
     Under ``--check`` the netlist block describes the raw bytes just
     generated, which are never written and are not what the verdict compared
     (issue #5743): label it, and print the hashes that can be reconciled
-    instead.
+    instead. Under ``--subckt`` (issue #10851) ``compared`` is the normalized
+    selected definition rather than the normalized file, and ``committed``
+    still the whole ``-o`` file, so each label says which.
     """
     label = (
         "netlist (generated, not compared)" if report["mode"] == "check" else "netlist"
@@ -195,7 +217,34 @@ def _print_check_hashes(report: dict) -> None:
     drift = report.get("drift")
     if drift is not None:
         print(f"committed: {drift['committed_content_hash'] or '-'} (the -o file)")
-        print(f"compared: {drift['compared_content_hash'] or '-'} (normalized)")
+        selection = drift.get("selection")
+        scope = (
+            f" .subckt {escaped(selection['subckt'])} definition"
+            if selection is not None
+            else ""
+        )
+        print(f"compared: {drift['compared_content_hash'] or '-'} (normalized{scope})")
+
+
+def _print_selection(report: dict) -> None:
+    """The ``--subckt`` scope (issue #10851): which definition was compared
+    and, as important, that nothing else in the deck was."""
+    selection = (report.get("drift") or {}).get("selection")
+    if selection is None:
+        return
+    print(
+        f"selection: .subckt {escaped(selection['subckt'])} only -- committed "
+        f"{_selected_lines(selection['committed'], 'the -o file')}, regenerated "
+        f"{_selected_lines(selection['regenerated'], 'the regenerated export')}; "
+        "other blocks, deck-level cards and comments are not compared"
+    )
+
+
+def _selected_lines(side: dict, where: str) -> str:
+    if side["problem"] is not None:
+        return f"none ({side['problem']})"
+    first, last = side["lines"]
+    return f"lines {first}-{last} of {where}"
 
 
 def _print_text(report: dict) -> None:
@@ -217,6 +266,7 @@ def _print_text(report: dict) -> None:
     print(f"  flags: {' '.join(xschem['forced_flags'])} (always forced)")
     _print_remote(report)
     _print_check_hashes(report)
+    _print_selection(report)
 
     pdk_block = report.get("pdk")
     if pdk_block is not None:
@@ -245,7 +295,9 @@ def _print_text(report: dict) -> None:
         return
 
     if drift["reason"] is not None:
-        print(f"drift: {drift['reason']}")
+        # Under --subckt the reason quotes the caller's name.
+        name = drift.get("selection", {}).get("subckt", "")
+        print(f"drift: {escaped_within(drift['reason'], (name,))}")
     _print_port_order_drift(drift)
     for line in drift["diff"]:
         print(f"  {line}")
