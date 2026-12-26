@@ -2493,7 +2493,7 @@ def _prepare_sim_request(
     # Issue #10314: a model the resolved variant's LVS options exclude rides it
     # too -- unless the request selected that code, which fails right here.
     report_warnings += sim_pdk_option_check.preflight(
-        netlist_path, provenance_pdk, fail_on_diagnostic_codes
+        netlist_path, provenance_pdk, fail_on_diagnostic_codes, netlist_overrides_report
     )
     # Issue #3035: the same for a `corners.params` name no `.param` declares.
     _validate_param_targets(netlist_path, corner_points)

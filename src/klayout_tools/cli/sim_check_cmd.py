@@ -20,6 +20,7 @@ from ..sim_report_check import SimCheckUsageError, check_sim_report
 from . import sim_cmd, sim_regrade_cmd
 from ._stdout_encoding import escaped
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success, render_check_text
+from .sim_check_models_cmd import reject_stray_pdk
 
 EXIT_MATCH = 0
 EXIT_DRIFTED = 3
@@ -148,12 +149,16 @@ def run(args: argparse.Namespace) -> int:
 
 def _mode_misuse(args: argparse.Namespace) -> int | None:
     """The usage error of a flag that does not belong to the selected mode
-    (``None`` = the arguments are fine), in the order ``run`` reaches them."""
+    (``None`` = the arguments are fine), in the order ``run`` reaches them.
+
+    ``--regrade`` and ``--check`` dispatch without reaching the sweep's own
+    refusal of a stray ``--pdk`` (issue #10314), so it is applied here."""
+    check_models = getattr(args, "check_models", None)
     if getattr(args, "regrade", None) is not None:
-        return _regrade_misuse(args, args.check, getattr(args, "check_models", None))
+        return _regrade_misuse(args, args.check, check_models) or reject_stray_pdk(args)
     if args.check is None:
         return _no_check_misuse(args)
-    return _check_misuse(args, getattr(args, "check_models", None))
+    return _check_misuse(args, check_models) or reject_stray_pdk(args)
 
 
 def _emit_usage(message: str, args: argparse.Namespace) -> int:

@@ -24,8 +24,10 @@ in this package), scans the design's instance cards, and emits one
   asserts nothing -- the netlist-only entry point (:func:`check_netlist`)
   reports that case as ``not_checked`` instead of ``clean``.
 
-The scan is lexical, over the request's own ``netlist`` file: ``+``
-continuations folded, comments dropped, ``.control`` blocks and every
+The scan is lexical, over the request's own ``netlist`` file as it is
+simulated (a ``.subckt`` that ``netlist_overrides`` replaces is left out):
+``+`` continuations folded, comments dropped by ngspice's element-card rule
+(``;``, ``//``, `` $``), ``.control`` blocks and every
 dot-card (a ``.subckt`` or ``.model`` *declaration* is not an instantiation)
 skipped, and every card read with the shared tokenizer. Only the token at a
 card's model position is judged -- the last positional token of an ``X``
@@ -43,11 +45,13 @@ from collections.abc import Sequence
 from typing import Any
 
 from ._provenance import INPUT_ROLE_NETLIST, build_provenance
-from ._spice_text import circuit_lines, logical_lines
+from ._spice_text import circuit_lines
 from ._spice_tokens import split_card_assignments, split_spice_tokens
 from .env_provenance import find_checkout_root, repo_relative_path
 from .pdk_option_devices import STATUS_KNOWN, option_device_families
 from .sim_errors import SimError
+from .sim_mismatch_declarations import logical_lines_with_comments, split_eol_comment
+from .sim_subckt_override import find_blocks
 
 #: The report-level warning: the netlist instantiates a model the resolved
 #: variant's LVS option selection does not build. Selectable in
@@ -74,7 +78,7 @@ def instance_models(text: str) -> list[tuple[str, str]]:
     """``(instance name, model)`` for every instance card of ``text`` that
     names a model, in file order.
 
-    Lexical, through the shared SPICE handling: :func:`logical_lines` drops
+    Lexical, through the shared SPICE handling: :func:`_element_cards` drops
     comments and folds ``+`` continuations, :func:`circuit_lines` skips
     ``.control`` blocks, and a card whose first token does not start with a
     letter (every dot-card: ``.subckt``, ``.model``, ``.param``, ...) is not
@@ -84,7 +88,7 @@ def instance_models(text: str) -> list[tuple[str, str]]:
     the token before the tail (the last positional token of the card).
     """
     found: list[tuple[str, str]] = []
-    for card in circuit_lines(logical_lines(text)):
+    for card in circuit_lines(_element_cards(text)):
         tokens = split_spice_tokens(card)
         name = tokens[0]
         if not name[0].isalpha():
@@ -93,6 +97,18 @@ def instance_models(text: str) -> list[tuple[str, str]]:
         if model is not None:
             found.append((name, model))
     return found
+
+
+def _element_cards(text: str) -> list[str]:
+    """Folded, comment-free logical lines, as ngspice reads element cards."""
+    raw = text.split("\n")
+    return [
+        code
+        for first, _, code, *_ in logical_lines_with_comments(text)
+        # A line that is only a `;` comment ends the element above it, and
+        # ngspice discards the continuations that follow.
+        if split_eol_comment(raw[first])[0].strip()
+    ]
 
 
 def _positional(tokens: Sequence[str]) -> list[str]:
@@ -131,25 +147,43 @@ def _at(positional: list[str], index: int) -> str | None:
     return positional[index] if 0 <= index < len(positional) else None
 
 
-def _load_instances(netlist_path: str) -> list[tuple[str, str]]:
-    """The netlist's instance cards; raises naming a missing or non-UTF-8 file."""
+def _load_instances(
+    netlist_path: str, replaced: Sequence[str] = ()
+) -> list[tuple[str, str]]:
+    """The instance cards of the netlist, without the ``.subckt`` blocks named
+    in ``replaced``; raises naming a missing, unreadable or non-UTF-8 file."""
     if not os.path.isfile(netlist_path):
         raise SimError(f"netlist not found: {netlist_path}", carried=[netlist_path])
     try:
         with open(netlist_path, encoding="utf-8") as handle:
-            return instance_models(handle.read())
+            text = handle.read()
     except UnicodeDecodeError as exc:
         raise SimError(
             f"netlist is not UTF-8 text: {netlist_path}", carried=[netlist_path]
         ) from exc
+    except OSError as exc:
+        raise SimError(
+            f"netlist cannot be read: {netlist_path}: {exc.strerror}",
+            carried=[netlist_path],
+        ) from exc
+    for name in replaced:
+        lines = text.splitlines()
+        for first, last in reversed(find_blocks(text, name)):
+            del lines[first : last + 1]
+        text = "\n".join(lines)
+    return instance_models(text)
 
 
 def exclusion_diagnostics(
-    netlist_path: str, pdk: dict[str, Any] | None
+    netlist_path: str,
+    pdk: dict[str, Any] | None,
+    overrides: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """The ``model_option_excluded`` warnings for ``netlist_path`` against a
     resolved variant (a :func:`klayout_tools.pdk.find_pdk` payload), one per
-    excluded model the netlist instantiates, in netlist order.
+    excluded model the netlist instantiates, in netlist order. ``overrides``
+    is the run's ``netlist_overrides`` report, naming the ``.subckt`` blocks
+    removed before simulation.
 
     Advisory: ``[]`` when the variant's capability is unknown, when no
     variant resolved (``None``) or when the netlist cannot be read -- an
@@ -158,8 +192,9 @@ def exclusion_diagnostics(
     families = option_device_families(pdk)
     if families["status"] != STATUS_KNOWN:
         return []
+    replaced = [entry["name"] for entry in (overrides or {}).get("subckt", ())]
     try:
-        instances = _load_instances(netlist_path)
+        instances = _load_instances(netlist_path, replaced)
     except SimError:
         return []
     return diagnostics_for(instances, families)
@@ -239,6 +274,7 @@ def preflight(
     netlist_path: str,
     pdk: dict[str, Any] | None,
     fail_on_diagnostic: Sequence[str] = (),
+    overrides: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """The request-preparation form of the check: the warnings
     :func:`exclusion_diagnostics` finds, after applying the caller's
@@ -249,7 +285,7 @@ def preflight(
     that finding to be fatal, so it is refused before any engine runs or any
     batch job is submitted. A selected code with no finding is a no-op.
     """
-    diagnostics = exclusion_diagnostics(netlist_path, pdk)
+    diagnostics = exclusion_diagnostics(netlist_path, pdk, overrides)
     _promote(diagnostics, fail_on_diagnostic)
     return diagnostics
 
@@ -267,7 +303,8 @@ def check_netlist(
     variant's capability is known and nothing is excluded, and
     ``not_checked`` when it is unknown -- never ``clean`` on a variant whose
     runset cannot be read. A selected, emitted code raises like
-    :func:`preflight`; a missing or non-UTF-8 netlist raises naming it.
+    :func:`preflight`; a missing, unreadable or non-UTF-8 netlist raises
+    naming it.
     """
     families = option_device_families(pdk)
     instances = _load_instances(netlist_path)

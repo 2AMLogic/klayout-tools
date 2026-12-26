@@ -13,8 +13,8 @@ Two variant-owned artifacts are read, both statically -- as text, never
 imported, spawned or evaluated:
 
 * the **LVS runner** (``run_lvs.py`` beside the runset): its per-variant
-  ``-rd`` switch bindings select the option values (``switches["poly_res"] =
-  "1k"`` under ``if arguments["--variant"] == "D":``);
+  ``-rd`` switch bindings select the option values
+  (:mod:`klayout_tools.pdk_option_runner`);
 * the **LVS deck closure** (the ``<variant>.lvs`` runset and the files it
   includes): the option constants with their defaults (``POLY_RES =
   $poly_res || '1k'``) and the option-controlled extraction declarations
@@ -23,9 +23,11 @@ imported, spawned or evaluated:
 
 A model is **excluded** when the deck extracts it under some value of an
 option but not under the selected one. Everything else is left alone: a class
-the deck extracts unconditionally, a name the deck never declares, or an
-option whose selection cannot be read all stay unjudged -- the caller is told
-the capability is *unknown*, never that the netlist is compatible.
+the deck also extracts outside that option's branches (unconditionally, or
+under another option), a name the deck never declares, or an option whose
+selection cannot be read all stay unjudged -- the caller is told the
+capability is *unknown*, never that the netlist is compatible. Commented-out
+declarations declare nothing.
 
 Reading is best-effort, and what cannot be read is never guessed. A ``when``
 clause that is not a literal list, or a selection the deck does not list,
@@ -33,18 +35,23 @@ makes that option unknown. So does a runner that is present and may bind the
 option without a literal binding having been read for the variant: the runner
 overrides the deck's defaults, so a default is no evidence then. It stands
 only for a variant with no runner, or a runner that never names the option. A
-deck that cannot be read is treated as absent.
+deck that cannot be read is treated as absent. A variant nobody named --
+:func:`~klayout_tools.pdk.find_pdk` picking the first of several installed
+ones by sort order -- is evidence of nothing, so it is unknown too.
 """
 
 from __future__ import annotations
 
 import os
 import re
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any
 
+from .deck_global_defaults import _strip_ruby_comment
 from .drc_deck_includes import _deck_script_files
 from .pdk import _klayout_lvs_dir, lvs_deck_file, variant_dir_of
+from .pdk_option_runner import Runner, read_runner
 
 #: The runner a variant ships beside its LVS runset (gf180mcuD and sky130A
 #: both name it so); the only file whose switch bindings are read.
@@ -55,20 +62,12 @@ LVS_RUNNER_NAMES = ("run_lvs.py",)
 STATUS_KNOWN = "known"
 STATUS_UNKNOWN = "unknown"
 
-# `if <cond>:` / `elif <cond>:` -- a Python branch header of the runner.
-_RUNNER_BRANCH_RE = re.compile(r"^\s*(?:el)?if\s+(?P<cond>[^#]+?)\s*:\s*(?:#.*)?$")
-# The literal a runner condition compares against (`== "D"`).
-_RUNNER_LITERAL_RE = re.compile(r"""==\s*(['"])(?P<value>[^'"]*)\1""")
-# `switches["poly_res"] = "1k"` -- one `-rd` switch binding.
-_RUNNER_BINDING_RE = re.compile(
-    r"""^\s*[\w.\[\]'"]*?\[\s*(?P<key_quote>['"])(?P<key>[\w.-]+)(?P=key_quote)\s*\]"""
-    r"""\s*=\s*(?P<value_quote>['"])(?P<value>[^'"]*)(?P=value_quote)\s*(?:#.*)?$"""
-)
 # `POLY_RES = $poly_res || '1k'` -- a deck option constant and its default.
 _DECK_OPTION_RE = re.compile(
     r"""^\s*(?P<constant>[A-Z][A-Z0-9_]*)\s*=\s*\$(?P<key>\w+)"""
     r"""(?:\s*\|\|\s*(['"])(?P<default>[^'"]*)\3)?\s*(?:#.*)?$"""
 )
+_RUBY_BLOCK_COMMENT_RE = re.compile(r"^=begin\b.*?^=end\b[^\n]*", re.M | re.S)
 _CASE_RE = re.compile(r"^\s*case\s+(?P<subject>\$?[A-Za-z_]\w*)\s*(?:#.*)?$")
 # `when 'a', 'b'` -- a branch that is exactly a list of quoted literals.
 _WHEN_LIST_RE = re.compile(
@@ -127,6 +126,9 @@ def option_device_families(pdk: dict[str, Any] | None) -> dict[str, Any]:
         return _unknown("no_pdk", variant)
     klayout_dir = (pdk.get("assets") or {}).get("klayout")
     variant_dir = variant_dir_of(pdk) if klayout_dir else None
+    # Only set when neither the caller nor `$PDK` chose among several.
+    if pdk.get("alternative_variants"):
+        return _unknown("variant_not_selected", variant)
     if not klayout_dir or variant_dir is None:
         return _unknown("no_klayout_asset", variant)
 
@@ -139,7 +141,9 @@ def option_device_families(pdk: dict[str, Any] | None) -> dict[str, Any]:
     if deck_file is None:
         return _unknown("no_lvs_deck", variant, sources)
 
-    runner = _read_runner(runner_file, variant)
+    runner = (
+        Runner() if runner_file is None else read_runner(_read(runner_file), variant)
+    )
     families = _deck_families(_deck_script_files(deck_file), variant_dir)
     if not families:
         return _unknown("no_option_families", variant, sources)
@@ -226,84 +230,19 @@ def _indent(line: str) -> int:
     return len(line) - len(line.lstrip())
 
 
-def _variant_keys(variant: str) -> set[str]:
-    """The spellings a runner's ``--variant`` selector may use for ``variant``:
-    the name itself, and a trailing suite letter (``gf180mcuD`` -> ``d``)."""
-    keys = {variant.lower()}
-    if variant[-1].isalnum():
-        keys.add(variant[-1].lower())
-    return keys
-
-
-@dataclass
-class _Runner:
-    """What was read of the variant's LVS runner (empty when it ships none)."""
-
-    #: ``{switch key: literal value}`` bound where the variant is selected.
-    bindings: dict[str, str] = field(default_factory=dict)
-    #: The runner's text without its comment lines.
-    code: str = ""
-    #: The runner is not readable text, or it has a branch selecting the
-    #: variant from which not one literal binding was read.
-    opaque: bool = False
-
-    def hides(self, key: str) -> bool:
-        """Whether the runner may bind ``key`` in a form not read here, so
-        the deck's default is no evidence of what the variant selects."""
-        if key in self.bindings:
-            return False
-        return self.opaque or re.search(rf"\b{re.escape(key)}\b", self.code) is not None
-
-
-def _read_runner(runner_file: str | None, variant: str) -> _Runner:
-    """Read the ``-rd`` switch bindings the runner makes inside a branch whose
-    condition selects ``variant``; a later binding of the same key wins, as
-    the runner's own dict assignment would."""
-    if runner_file is None:
-        return _Runner()
-    text = _read(runner_file)
-    if text is None:
-        return _Runner(opaque=True)
-    lines = [line for line in text.splitlines() if not line.lstrip().startswith("#")]
-    keys = _variant_keys(variant)
-    bindings: dict[str, str] = {}
-    selected = False
-    for index, line in enumerate(lines):
-        branch = _RUNNER_BRANCH_RE.match(line)
-        if branch is None or not _selects_variant(branch["cond"], keys):
-            continue
-        selected = True
-        depth = _indent(line)
-        for body_line in lines[index + 1 :]:
-            if not body_line.strip():
-                continue
-            if _indent(body_line) <= depth:
-                break
-            binding = _RUNNER_BINDING_RE.match(body_line)
-            if binding is not None:
-                bindings[binding["key"]] = binding["value"]
-    return _Runner(bindings, "\n".join(lines), opaque=selected and not bindings)
-
-
-def _selects_variant(condition: str, keys: set[str]) -> bool:
-    """Whether a runner branch condition compares a ``variant``-named
-    expression against a literal that names this variant."""
-    if not re.search(r"variant", condition, re.IGNORECASE):
-        return False
-    literal = _RUNNER_LITERAL_RE.search(condition)
-    return literal is not None and literal["value"].lower() in keys
-
-
 @dataclass
 class _Family:
     """One deck option: the device classes its ``case`` branches build."""
 
     constant: str | None = None
     default: str | None = None
-    #: ``when`` value -> {model -> {rule deck that declares it}}.
-    values: dict[str, dict[str, set[str]]] = field(default_factory=dict)
+    #: ``when`` value -> {model -> {rule deck: its declarations there}}.
+    values: dict[str, dict[str, Counter[str]]] = field(default_factory=dict)
     #: The ``else`` branch's models, provided under every selection.
-    else_models: dict[str, set[str]] = field(default_factory=dict)
+    else_models: dict[str, Counter[str]] = field(default_factory=dict)
+    #: Lower-cased models the deck also declares outside this option's
+    #: literal branches, so no value of it is shown to be exclusive.
+    elsewhere: set[str] = field(default_factory=set)
     files: set[str] = field(default_factory=set)
     ambiguous: bool = False
 
@@ -313,7 +252,8 @@ def _deck_families(deck_files: list[str], variant_dir: str) -> dict[str, _Family
     whose branches build at least one device class."""
     families: dict[str, _Family] = {}
     decks = [
-        (_read(path) or "", _relative(path, variant_dir) or "") for path in deck_files
+        (_ruby_code(_read(path) or ""), _relative(path, variant_dir) or "")
+        for path in deck_files
     ]
     # A constant is bound where the driver declares it and switched on in a
     # `%include`d rule deck, so the bindings are closure-wide.
@@ -322,11 +262,36 @@ def _deck_families(deck_files: list[str], variant_dir: str) -> dict[str, _Family
         constants.update(_bind_constants(text, families))
     for text, deck_file in decks:
         _scan_cases(text, deck_file, families, constants)
-    return {
+    families = {
         key: family
         for key, family in families.items()
         if family.values or family.else_models
     }
+    _mark_shared_models(families, [text for text, _ in decks])
+    return families
+
+
+def _ruby_code(text: str) -> str:
+    """``text`` without its ``=begin``/``=end`` blocks and ``#`` comments."""
+    text = _RUBY_BLOCK_COMMENT_RE.sub("", text)
+    return "\n".join(_strip_ruby_comment(line) for line in text.splitlines())
+
+
+def _mark_shared_models(families: dict[str, _Family], texts: list[str]) -> None:
+    """Fill each family's ``elsewhere``: the models declared more often across
+    the closure than in its branches -- unconditionally, under another option,
+    or in a shape the branch reader does not attribute."""
+    declared = Counter(
+        match["model"].lower()
+        for text in texts
+        for match in _EXTRACT_MODEL_RE.finditer(text)
+    )
+    for family in families.values():
+        attributed: Counter[str] = Counter()
+        for branch in [*family.values.values(), family.else_models]:
+            for model, decks in branch.items():
+                attributed[model.lower()] += sum(decks.values())
+        family.elsewhere = set(declared - attributed)
 
 
 def _bind_constants(text: str, families: dict[str, _Family]) -> dict[str, str]:
@@ -358,15 +323,14 @@ def _scan_cases(
                 if key is not None
                 else None
             )
+        elif case is None:
             continue
-        if case is None:
-            continue
-        if not case.header(line):
-            if case.values is not None:
-                for match in _EXTRACT_MODEL_RE.finditer(line):
-                    case.record(match["model"], deck_file)
-            elif case.closed:
+        elif case.header(line):
+            if case.closed:
                 case = None
+        elif case.values is not None:
+            for match in _EXTRACT_MODEL_RE.finditer(line):
+                case.record(match["model"], deck_file)
 
 
 def _case_option(subject: str, constants: dict[str, str]) -> str | None:
@@ -417,16 +381,18 @@ class _Case:
 
     def record(self, model: str, deck_file: str) -> None:
         self.family.files.add(deck_file)
-        if self.values == [_ELSE]:
-            self.family.else_models.setdefault(model, set()).add(deck_file)
-            return
-        for value in self.values or ():
-            self.family.values.setdefault(value, {}).setdefault(model, set()).add(
-                deck_file
+        values = self.values or []
+        # One declaration under `when 'a', 'b'` is counted once, in `a`.
+        for index, value in enumerate(values):
+            branch = (
+                self.family.else_models
+                if values == [_ELSE]
+                else self.family.values.setdefault(value, {})
             )
+            branch.setdefault(model, Counter())[deck_file] += index == 0
 
 
-def _option_entry(key: str, family: _Family, runner: _Runner) -> dict[str, Any]:
+def _option_entry(key: str, family: _Family, runner: Runner) -> dict[str, Any]:
     entry: dict[str, Any] = {
         "option": key,
         "constant": family.constant,
@@ -460,6 +426,7 @@ def _option_entry(key: str, family: _Family, runner: _Runner) -> dict[str, Any]:
             value for value, models in family.values.items() if model in models
         )
         for model in sorted(every - provided, key=str.lower)
+        if model.lower() not in family.elsewhere
     }
     entry["status"] = STATUS_KNOWN
     return entry

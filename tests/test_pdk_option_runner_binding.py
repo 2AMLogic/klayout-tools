@@ -51,9 +51,6 @@ def _without(runner: str, word: str) -> str:
 
 #: Forms that bind ``poly_res=2k`` for variant D and are not read.
 _UNREADABLE = {
-    "split_across_lines": _runner_binding_d(
-        '        switches["poly_res"] = (\n            "2k"\n        )\n'
-    ),
     "through_a_variable": _runner_binding_d(
         '        pr = "2k"; switches["poly_res"] = pr\n'
     ),
@@ -91,6 +88,15 @@ def test_an_unread_binding_never_falls_back_to_the_deck_default(tmp_path, form):
     families = _families(tmp_path, runner=_UNREADABLE[form])
 
     _assert_unreadable(_option(families, "poly_res"))
+
+
+def test_a_literal_wrapped_across_lines_is_read_from_the_runner(tmp_path):
+    """The runner is parsed, so layout does not hide a literal binding."""
+    wrapped = '        switches["poly_res"] = (\n            "2k"\n        )\n'
+    families = _families(tmp_path, runner=_runner_binding_d(wrapped))
+
+    poly = _option(families, "poly_res")
+    assert (poly["selected"], poly["selected_from"]) == ("2k", "runner")
 
 
 def test_the_options_the_runner_does_bind_stay_known(tmp_path):

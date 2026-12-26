@@ -14620,13 +14620,17 @@ changes a corner's `status` or the exit code. A `--batch-set` member gets
 the same treatment in its own report.
 
 **Where the evidence comes from.** Two variant-owned artifacts are read,
-both statically, as text — never imported, executed or evaluated:
+both statically — parsed or matched, never imported, executed or evaluated:
 
 1. The **LVS runner** beside the runset (`run_lvs.py`): its per-variant `-rd`
    switch bindings select the option values
    (`switches["poly_res"] = "1k"` under `if arguments["--variant"] == "D":`;
-   a variant is matched by its name or its trailing suite letter). Only a
-   literal binding in such a branch is read. The deck's own default
+   a variant is matched by its name or its trailing suite letter). The runner
+   is parsed as a Python syntax tree. A literal binding counts when every
+   condition around it is decided by the variant; a write under any other
+   condition (a nested `if` on another argument, a loop, a `try`), or of a
+   computed value, leaves that option unread until a later unconditional
+   literal replaces it. The deck's own default
    (`POLY_RES = $poly_res || '1k'`) is the selection, reported through the
    deck file instead, only when the variant ships no runner or the runner
    never names the option outside a comment. Otherwise an option with no
@@ -14640,17 +14644,21 @@ both statically, as text — never imported, executed or evaluated:
    declarations map each option value to the device classes it builds.
 
 A model is excluded when the deck extracts it under some value of an option
-but not under the selected one. A class the deck extracts unconditionally
-(`rm1`), an `else` branch's classes, or a name the deck never declares (the
-SPICE library's own `cap_mim_1f0_m2m3_noshield` wrapper, say) is never
-excluded. Nothing is hardcoded per PDK: the installed gf180mcuD runset
+but not under the selected one. A class the deck also extracts outside that
+option's branches (unconditionally, like `rm1`, or under another option), an
+`else` branch's classes, or a name the deck never declares (the SPICE
+library's own `cap_mim_1f0_m2m3_noshield` wrapper, say) is never excluded.
+Commented-out declarations (`#`, `=begin`/`=end`) declare nothing. Nothing is hardcoded per PDK: the installed gf180mcuD runset
 yields the `poly_res` and `mim_cap` families (and `metal_top`'s terminal
 resistors), and a changed runner binding in the variant's own files changes
 which models warn.
 
 **When the check cannot know, it says nothing.** A request without a
 resolvable `models.pdk` (no variant, or one this host cannot resolve — the
-variant is never inferred from another installation), a variant without a
+variant is never inferred from another installation), a `models.pdk_root`
+holding several variants with neither `models.pdk` nor `$PDK` naming one
+(`variant_not_selected` — the first by sort order is no evidence), a variant
+without a
 readable LVS runset (sky130A declares no option-controlled families), a
 runner binding that cannot be read, a `when` clause that is not a literal
 list, or a selection the deck does not list leave the capability (or the one
@@ -14661,8 +14669,10 @@ reports the distinction.
 
 **Scope of the netlist scan.** Lexical, over the request's own `netlist`
 file with the shared SPICE handling: `+` continuations folded, comments
-dropped (a model named only in a `*` line or an inline `$`/`;` comment is
-not an instantiation), `.control` blocks and every dot-card skipped (a
+dropped (a model named only in a `*` line or an inline `;`/`//`/`$` comment
+is not an instantiation), a `.subckt` block that `netlist_overrides.subckt`
+replaces left out (the replacement file is an include, so it is not
+scanned), `.control` blocks and every dot-card skipped (a
 `.subckt` or `.model` *declaration* is not an instantiation), and instance
 names matched case-insensitively. Only the token at a card's model position
 is judged: the last positional token of an `X` call (after its nodes, before
@@ -14695,7 +14705,8 @@ klt sim --check-models <netlist.spice> --pdk <variant> [--pdk-root <dir>] [--fai
 The same check without a request document, an engine or a backend, so a
 schematic can be checked before any request is written. `--pdk` names the
 variant (it overrides `$PDK`; this is the only `klt sim` mode that takes
-`--pdk` — a sweep reads its variant from `models.pdk`) and `--pdk-root` pins
+`--pdk` — a sweep reads its variant from `models.pdk`, and `--check` and
+`--regrade` refuse the flag with exit `2`) and `--pdk-root` pins
 the install exactly as on the graded path. One of `--pdk` or `$PDK` must name
 the variant: with neither, the command is a usage error (exit `2`) rather
 than checking whichever installed variant sorts first. Nothing is simulated,
@@ -14732,7 +14743,7 @@ written or submitted.
 | Field | Meaning |
 | --- | --- |
 | `status` | `findings` — at least one `model_option_excluded` warning (exit `0`: it is a warning unless promoted). `clean` — the variant's capability is known and nothing excluded is instantiated (exit `0`). `not_checked` — the capability is unknown, so nothing was judged (exit `4`, the sweep's "incomplete" code); never a clean verdict on a variant whose runset cannot be read. |
-| `capability` | What the variant builds, as read: `status`/`reason` (`no_pdk`, `no_klayout_asset`, `no_lvs_deck`, `no_option_families`, `no_resolved_option`), the `sources` read, and one entry per option with its `selected` value and `selected_from` (`runner` or `deck_default`), the `values` the deck lists with the models each builds, the resulting `excluded` map (model → the value(s) that build it) and the `rule_decks` that declare them. An option whose own selection cannot be read has `status: "unknown"` with a `reason` (`runner_binding_unreadable`, `no_selection`, `selection_not_in_deck`, `branch_values_not_literal`) and excludes nothing. |
+| `capability` | What the variant builds, as read: `status`/`reason` (`no_pdk`, `variant_not_selected`, `no_klayout_asset`, `no_lvs_deck`, `no_option_families`, `no_resolved_option`), the `sources` read, and one entry per option with its `selected` value and `selected_from` (`runner` or `deck_default`), the `values` the deck lists with the models each builds, the resulting `excluded` map (model → the value(s) that build it) and the `rule_decks` that declare them. An option whose own selection cannot be read has `status: "unknown"` with a `reason` (`runner_binding_unreadable`, `no_selection`, `selection_not_in_deck`, `branch_values_not_literal`) and excludes nothing. |
 | `instance_count` | Instance cards that name a model position, as scanned. |
 | `diagnostics` | The same `model_option_excluded` records the sweep reports; `[]` when none. |
 | `provenance` | The shared block; `provenance.pdk` names the variant, its source and version, and `provenance.input` pins the netlist by hash. |
