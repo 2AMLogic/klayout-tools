@@ -193,3 +193,66 @@ def test_real_xschem_truncated_schematic_is_refused_and_an_empty_one_draws(
     assert main(["netlist", str(empty), "--render", str(image)]) == 0
 
     assert "A" not in _texts(image)
+
+
+def test_real_xschem_frames_annotations_outside_the_wires_and_symbols(
+    display_free, stock_library, capsys
+):
+    """xschem's own framing leaves standalone text out without an X server:
+    a note beside, above or far from the circuit must still be in the image."""
+    sheet = display_free / "noted.sch"
+    sheet.write_text(
+        (_FIXTURES / "shorted_pins.sch").read_text(encoding="utf-8")
+        + "T {REVISION_A} 80 60 0 0 0.3 0.3 {}\n"
+        + "T {FAR_TURNED} -600 -400 1 0 0.5 0.5 {}\n"
+        + "T {FAR_FLIPPED} 900 500 0 1 0.4 0.4 {}\n",
+        encoding="utf-8",
+    )
+    image = display_free / "noted.svg"
+
+    assert main(["netlist", str(sheet), "--render", str(image)]) == 0
+
+    texts = _texts(image)
+    for label in ("A", "B", "REVISION_A", "FAR_TURNED", "FAR_FLIPPED"):
+        assert label in texts
+    for element in ET.parse(image).getroot().iter(_SVG_NS + "text"):
+        x, y = element.get("transform").split("(")[1].split(")")[0].split(",")
+        assert 0 <= float(x) <= 1000 and 0 <= float(y) <= 700
+
+
+def test_real_xschem_failed_rcfile_keeps_the_last_good_image(
+    display_free, stock_library, capsys
+):
+    """xschem carries on past an rc file it cannot execute and exits 0."""
+    rcfile = display_free / "xschemrc"
+    rcfile.write_text(f"source {display_free / 'gone.tcl'}\n", encoding="utf-8")
+    image = display_free / "sheet.svg"
+    image.write_bytes(b"an image from an earlier run")
+    sheet = str(_FIXTURES / "shorted_pins.sch")
+
+    code = main(["netlist", sheet, "--render", str(image), "--rcfile", str(rcfile)])
+
+    assert code == 1
+    assert "gone.tcl" in capsys.readouterr().err
+    assert image.read_bytes() == b"an image from an earlier run"
+
+
+def test_real_xschem_reports_hidden_unresolved_instances_and_only_those(
+    display_free, stock_library, capsys
+):
+    """Both unresolved instances count, one of them showing no placeholder;
+    a pin label that spells the placeholder's words does not."""
+    sheet = display_free / "hidden.sch"
+    sheet.write_text(
+        (_FIXTURES / "shorted_pins.sch").read_text(encoding="utf-8")
+        + "C {badge.sym} 150 -100 0 0 {name=x1 hide=true}\n"
+        + "C {badge.sym} 150 -200 0 0 {name=x2}\n"
+        + 'C {devices/ipin.sym} 300 0 0 0 {name=p3 lab="n: ---MISSING SYMBOL---"}\n',
+        encoding="utf-8",
+    )
+    argv = ["netlist", str(sheet), "--render", str(display_free / "hidden.svg")]
+
+    assert main([*argv, "--format", "json"]) == 0
+
+    [warning] = json.loads(capsys.readouterr().out)["warnings"]
+    assert (warning["count"], warning["symbols"]) == (2, ["badge.sym"])

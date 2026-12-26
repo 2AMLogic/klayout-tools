@@ -10,12 +10,13 @@ same xschem, the same ``--rcfile`` passed through verbatim, the same
 library on the search path
 (:data:`klayout_tools.netlist_xschem.STOCK_LIBRARY_TCL`).
 
-**SVG is the format.** xschem draws it with ``--svg --plotfile`` and no X
+**SVG is the format.** xschem draws it with ``xschem print svg`` and no X
 server. Measured on 3.4.7 with ``DISPLAY``/``WAYLAND_DISPLAY`` unset: the SVG
-carries the wires, the symbol graphics and the pin and label texts, while a
-``--png`` request exits 0, writes nothing and says it needs X11. A
-destination that does not end in ``.svg`` is therefore refused before xschem
-runs: ``--svg --plotfile out.png`` writes SVG bytes under a ``.png`` name.
+carries the wires, the symbol graphics and the texts, while a PNG export
+writes nothing and says it needs X11. A destination that does not end in
+``.svg`` is therefore refused before xschem runs: asked for ``out.png``, the
+SVG export writes SVG bytes under a ``.png`` name. klt frames the plot itself
+(:mod:`klayout_tools.netlist_render_sheet`).
 
 **Success is a fresh, well-formed image, never the exit status or a file
 already at the destination.** As with the netlist, xschem's exit status is
@@ -24,7 +25,8 @@ writes an empty sheet. xschem draws into a private temp directory; the image
 is read, parsed as XML, and only then moved over ``PATH`` in one step, so a
 run that hangs, writes nothing or writes something broken leaves whatever was
 at ``PATH`` untouched and exits 1. So does a run in which xschem says it could
-not read part of a file: it exits 0 and draws what it did read.
+not read part of a file, or could not execute an rc file: it exits 0 and
+draws what it can.
 
 The run is bounded like a netlist:
 :func:`klayout_tools.netlist_xschem._launch_xschem` gives xschem its own
@@ -36,7 +38,8 @@ An instance whose symbol xschem cannot load is drawn as a
 ``---MISSING SYMBOL---`` box, exactly as the editor shows it. That is not a
 failed render -- the picture is the point -- but it is reported: a
 ``missing_symbols`` entry in ``warnings`` and on stderr, naming the symbols
-xschem said it could not find. ``klt netlist`` without ``--render`` still
+xschem could not resolve, whether or not the box shows. ``klt netlist``
+without ``--render`` still
 fails on the same schematic. See ``docs/cli/netlist.md``.
 """
 
@@ -55,9 +58,15 @@ from typing import Any
 
 from ._provenance import content_hash_bytes
 from .netlist import _pdk_consistency, _resolve_symbol_path
-from .netlist_diagnostics import _SYMBOL_LOOKUP_FAILURE_RE, diagnostics_block
+from .netlist_diagnostics import diagnostics_block
 from .netlist_export import NetlistError, _fresh_files, _validate_schematic
 from .netlist_pdk import _pdk_xschem_env, _with_writable_home
+from .netlist_render_sheet import (
+    RENDER_TCL,
+    read_unresolved,
+    require_rcfiles_loaded,
+    sheet_env,
+)
 from .netlist_xschem import (
     DEFAULT_TIMEOUT_S as DEFAULT_TIMEOUT_S,
 )
@@ -73,12 +82,11 @@ from .netlist_xschem import (
 
 #: The flags ``--render`` always passes, whatever the caller asks for:
 #: ``-x`` no X (the load-bearing one, as for a netlist), ``-q`` quit once the
-#: command line is processed, ``-r`` no readline, and ``--svg`` draw the
-#: sheet instead of netlisting it. Order is fixed so ``xschem.argv`` in the
-#: payload is stable and diffable.
-RENDER_XSCHEM_FLAGS = ("-x", "-q", "-r", "--svg")
+#: command line is processed, and ``-r`` no readline. Order is fixed so
+#: ``xschem.argv`` in the payload is stable and diffable.
+RENDER_XSCHEM_FLAGS = ("-x", "-q", "-r")
 
-#: The one image format: what ``--svg`` writes, and the only suffix
+#: The one image format: what the export writes, and the only suffix
 #: ``--render`` accepts.
 IMAGE_FORMAT = "svg"
 IMAGE_SUFFIX = ".svg"
@@ -89,11 +97,11 @@ IMAGE_SUFFIX = ".svg"
 #: behind -- or mistake one already there for its own output.
 IMAGE_NAME = "schematic" + IMAGE_SUFFIX
 
+#: Written beside the image, after it, by :data:`RENDER_TCL`.
+REPORT_NAME = "unresolved"
+
 #: ``warnings[].code`` of the missing-symbol report.
 MISSING_SYMBOLS_CODE = "missing_symbols"
-
-#: What xschem draws in place of an instance whose symbol it could not load.
-_MISSING_SYMBOL_MARKER = b"---MISSING SYMBOL---"
 
 #: The namespaced tag of an SVG document's root element.
 _SVG_ROOT_TAG = "{http://www.w3.org/2000/svg}svg"
@@ -121,7 +129,6 @@ def _build_render_argv(
     *,
     xschem_binary: str,
     schematic: str,
-    plotfile: str,
     rcfile: str | None,
 ) -> list[str]:
     """The complete xschem command line for one image.
@@ -136,7 +143,7 @@ def _build_render_argv(
     if rcfile is not None:
         argv.extend(["--rcfile", rcfile])
     argv.extend(["--tcl", STOCK_LIBRARY_TCL])
-    argv.extend(["--plotfile", plotfile, schematic])
+    argv.extend(["--command", RENDER_TCL, schematic])
     return argv
 
 
@@ -169,17 +176,19 @@ def _resolve_produced_image(
     stdout: str,
     stderr: str,
 ) -> str:
-    """The fresh image xschem drew, or an error saying there is none.
+    """The fresh image xschem drew, or an error saying there is none. The
+    report written after it must be there too: the drawing script finished.
 
     The exit status is deliberately not the verdict (see the module
     docstring); it is quoted only to describe the run that produced nothing.
     """
-    if IMAGE_NAME in _fresh_files(work_dir, started_at):
+    if {IMAGE_NAME, REPORT_NAME} <= set(_fresh_files(work_dir, started_at)):
         return os.path.join(work_dir, IMAGE_NAME)
     detail = (stdout or stderr or "").strip()
     raise NetlistError(
         "xschem produced no image: expected a fresh "
-        f"{IMAGE_NAME!r} in its output directory and found none. xschem's "
+        f"{IMAGE_NAME!r} and the drawing script's report in its output "
+        "directory, and did not find both. xschem's "
         "exit status is deliberately not used as the verdict here -- it is "
         f"not proof that the drawing happened -- so this means it did not. "
         f"xschem exited {exit_status}. Nothing was written to {output}: a "
@@ -238,36 +247,29 @@ def _pixels(value: str | None) -> int | None:
     return int(value) if value is not None and value.isdigit() else None
 
 
-def missing_symbols_warning(
-    data: bytes, stdout: str, stderr: str
-) -> dict[str, Any] | None:
-    """The ``missing_symbols`` entry when the image holds placeholder boxes.
+def missing_symbols_warning(unresolved: Sequence[str]) -> dict[str, Any] | None:
+    """The ``missing_symbols`` entry when xschem could not resolve a symbol.
 
-    The count is what the picture shows, one marker per instance. The names
-    come from xschem's own ``l_s_d(): Symbol not found:`` report, which is
-    read off both streams because it names the references to fix.
+    ``unresolved`` is xschem's own answer, one symbol reference per instance
+    (:func:`klayout_tools.netlist_render_sheet.read_unresolved`). The picture
+    is not the evidence: a hidden instance draws no placeholder text, and a
+    label may spell the placeholder's words.
     """
-    count = data.count(_MISSING_SYMBOL_MARKER)
+    count = len(unresolved)
     if not count:
         return None
-    names: list[str] = []
-    for stream in (stderr, stdout):
-        names += [
-            name.strip()
-            for name in _SYMBOL_LOOKUP_FAILURE_RE.findall(stream)
-            if name.strip()
-        ]
-    unique = list(dict.fromkeys(names))
+    unique = list(dict.fromkeys(name for name in unresolved if name.strip()))
     listed = f": {', '.join(unique)}" if unique else ""
     return {
         "code": MISSING_SYMBOLS_CODE,
         "count": count,
         "symbols": unique,
         "message": (
-            f"the image draws {count} instance(s) as '---MISSING SYMBOL---' "
-            f"boxes, one per symbol xschem could not load{listed}. The image "
-            "is otherwise complete; check --rcfile and --symbol-path. "
-            "`klt netlist` without --render fails on the same schematic."
+            f"xschem could not load the symbol of {count} instance(s){listed}. "
+            "Each is drawn as a '---MISSING SYMBOL---' box, unless it hides "
+            "its text. The image is otherwise complete; check --rcfile and "
+            "--symbol-path. `klt netlist` without --render fails on the same "
+            "schematic."
         ),
     }
 
@@ -282,14 +284,11 @@ def _publish(output: str, data: bytes) -> None:
     """
     from .cli.output import report_destination
 
-    target = Path(os.path.realpath(output))
     try:
+        Path(os.path.realpath(output)).parent.mkdir(parents=True, exist_ok=True)
         # The writer streams straight into a FIFO or device, which is not one
-        # step, so those are refused. Still a link after realpath: a loop.
-        if target.is_symlink() or target.exists() and not target.is_file():
-            raise NetlistError(f"cannot replace non-regular output: {output}")
-        target.parent.mkdir(parents=True, exist_ok=True)
-        with report_destination(output) as stream:
+        # step. It refuses them where it picks, so no later change can slip by.
+        with report_destination(output, regular_only=True) as stream:
             stream.write(data)
     except OSError as exc:
         raise NetlistError(f"could not write image to {output}: {exc}") from exc
@@ -346,8 +345,9 @@ def run_render(
     :class:`NetlistError` for every failure mode -- unreadable schematic, a
     destination that is not ``.svg``, missing/unlaunchable xschem, the
     timeout (after SIGTERM->SIGKILL escalation), no fresh image, an image
-    that is not well-formed, a file xschem could not read in full, or an
-    unwritable ``output`` -- and in each case writes nothing to ``output``.
+    that is not well-formed, a file xschem could not read in full, an rc file
+    it could not execute, or an unwritable ``output`` -- and in each case
+    writes nothing to ``output``.
     """
     _validate_render_inputs(schematic, output, timeout_s, rcfile)
     resolved_symbol_path = _resolve_symbol_path(symbol_path)
@@ -355,16 +355,18 @@ def run_render(
 
     work_dir = tempfile.mkdtemp(prefix="klt-netlist-render-")
     try:
-        plotfile = os.path.join(work_dir, IMAGE_NAME)
         argv = _build_render_argv(
-            xschem_binary=xschem_binary,
-            schematic=schematic,
-            plotfile=plotfile,
-            rcfile=rcfile,
+            xschem_binary=xschem_binary, schematic=schematic, rcfile=rcfile
+        )
+        report = os.path.join(work_dir, REPORT_NAME)
+        xschem_env, _ = _pdk_xschem_env(pdk_block, resolved_symbol_path)
+        child_env = sheet_env(
+            _with_writable_home(xschem_env, work_dir),
+            schematic,
+            os.path.join(work_dir, IMAGE_NAME),
+            report,
         )
         started_at = time.time()
-        xschem_env, _ = _pdk_xschem_env(pdk_block, resolved_symbol_path)
-        child_env = _with_writable_home(xschem_env, work_dir)
         exit_status, stdout, stderr, duration_s = _launch_xschem(
             argv,
             timeout_s,
@@ -373,6 +375,7 @@ def run_render(
                 argv, output, timeout_s, killed, out, err
             ),
         )
+        require_rcfiles_loaded(output, stdout, stderr)
         produced = _resolve_produced_image(
             work_dir,
             started_at,
@@ -388,7 +391,7 @@ def run_render(
         _publish(output, data)
 
         warnings: list[dict[str, Any]] = []
-        missing = missing_symbols_warning(data, stdout, stderr)
+        missing = missing_symbols_warning(read_unresolved(report))
         if missing is not None:
             warnings.append(missing)
         if pdk_block is not None and pdk_block["unestablished_warning"] is not None:

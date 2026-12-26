@@ -207,20 +207,25 @@ bits; a new one gets the caller's umask.
 
 **SVG is the format, and the only one.** The destination must end in `.svg`
 (case-insensitive) or the command exits `1` before xschem is launched. xschem
-draws an SVG with `--svg --plotfile` and no X server. Its PNG export needs
-X11 — measured on 3.4.7 with `DISPLAY` and `WAYLAND_DISPLAY` unset, a `--png`
-request exits `0`, writes nothing and says so — and `--svg` asked to write
-`out.png` writes SVG bytes under that name, which klt refuses to pass on.
-Rasterize the SVG elsewhere if a consumer needs pixels.
+draws an SVG with no X server, through a `--command` script klt supplies
+(`xschem print svg`). Its PNG export needs X11 — measured on 3.4.7 with
+`DISPLAY` and `WAYLAND_DISPLAY` unset, a PNG request writes nothing and says so
+— and the SVG export asked to write `out.png` writes SVG bytes under that name,
+which klt refuses to pass on. Rasterize the SVG elsewhere if a consumer needs
+pixels.
 
 **What is in the picture.** What xschem draws for the sheet: wires, each
 instance's symbol graphics, and the texts it shows for them — pin labels,
 `lab_pin` / `lab_wire` labels, instance names and values. A wire's own `lab=`
 attribute is not drawn as text by the plot export (measured on 3.4.7), so a
 net name reaches the picture through a `lab_wire` or `lab_pin` symbol, as in
-the editor. The canvas is xschem's own default (`1000x700` measured on
-3.4.7), reported as `image.width` / `image.height`; the drawing is vector, so
-it stays sharp at any zoom.
+the editor. The canvas is `1000x700`, reported as `image.width` /
+`image.height`; the drawing is vector, so it stays sharp at any zoom.
+
+**The whole sheet is framed.** Without an X server xschem's own framing covers
+wires, shapes and symbols but not the sheet's standalone texts (measured on
+3.4.7), so a note beside the circuit would be cut off. klt adds those texts to
+the framed area, using a generous estimate of their size, plus a margin.
 
 **Success is a fresh, well-formed image — never the exit status, and never a
 file already at the destination.** As for a netlist, xschem's exit status is
@@ -234,6 +239,12 @@ draws nothing or draws something broken exits `1`, puts nothing on stdout under 
 leaves whatever was already at the destination untouched: a file from an
 earlier run is never mistaken for this one's output, and no partial image is
 ever published.
+
+**An rc file xschem cannot execute is a failure.** xschem 3.4.7 reports
+`Tcl_AppInit() error: can not execute …`, carries on with whatever libraries it
+has left, and exits `0`, so it can draw stock symbols where the project's own
+were meant. The run exits `1`, quotes the report and leaves the destination
+untouched.
 
 **A file xschem could not read in full is a failure.** Given a truncated or
 damaged schematic or symbol, xschem 3.4.7 exits `0` and draws the records it
@@ -253,9 +264,12 @@ other value exits `1` before xschem is launched.
 **A symbol xschem cannot load is drawn as a box, and reported.** The instance
 appears as a `---MISSING SYMBOL---` placeholder, exactly as in the editor, so
 the picture is still published (`status: "rendered"`, exit `0`) — never
-silently: `warnings` carries a `missing_symbols` entry (`count` placeholders
-drawn, `symbols` the references xschem named), echoed to stderr. `klt
-netlist` without `--render` still fails on the same schematic (see
+silently: `warnings` carries a `missing_symbols` entry (`count` unresolved
+instances of the sheet, `symbols` their references), echoed to stderr. Both
+come from xschem's symbol lookup, not from the picture: an instance with
+`hide=true` counts although its box shows no text, and a label spelling the
+placeholder's words does not. `klt netlist` without `--render` still fails on
+the same schematic (see
 [An unresolved symbol is a failure](#an-unresolved-symbol-is-a-failure-not-a-netlist)).
 
 `--render` is local-only: `--backend batch`, or an exported
@@ -278,15 +292,15 @@ abridged here):
   "image": {
     "path": "shorted_pins.svg",
     "format": "svg",
-    "bytes": 4032,
-    "content_hash": "sha256:ee4a5751df9c21508bd54dc1bbc9db27179f9b1f15f1a21799c6493368c60bd8",
+    "bytes": 3986,
+    "content_hash": "sha256:bc63610e54e7a68959a09d9619e04de468cc78c4e0f6176060078fbf356c45d4",
     "width": 1000,
     "height": 700
   },
   "xschem": {
     "binary": "xschem",
     "version": "3.4.7",
-    "forced_flags": ["-x", "-q", "-r", "--svg"],
+    "forced_flags": ["-x", "-q", "-r"],
     "exit_status": 0,
     "exit_status_trusted": false
   }
@@ -300,7 +314,7 @@ abridged here):
 | `image.bytes` | integer | Size of the published image. |
 | `image.content_hash` | string | `sha256:<hex>` of the published image's bytes. |
 | `image.width`, `image.height` | integer \| null | The `<svg>` element's `width` / `height` when each is a plain pixel count; `null` otherwise. |
-| `xschem` | object | The same block as a netlist's, with `forced_flags` `["-x", "-q", "-r", "--svg"]` and the `--plotfile` command line in `argv`. |
+| `xschem` | object | The same block as a netlist's, with `forced_flags` `["-x", "-q", "-r"]` and the `--command` drawing script in `argv`. |
 | `pdk` | object | Only when a PDK resolved, as for a netlist. |
 | `warnings` | array\<object\> | Only when something was reported: `missing_symbols`, or `pdk_variant_unestablished`. Each entry carries a `message`. |
 
@@ -313,7 +327,9 @@ the private directory, a renderer that draws nothing, one that hangs after a
 partial write while ignoring SIGTERM, a destination holding known bytes, the
 usage errors) and by `tests/test_netlist_render_real_xschem.py` against real
 xschem with no display (both fixtures, and the project rc file given by a
-relative path to `--render` and to `-o` alike).
+relative path to `--render` and to `-o` alike; a text outside the circuit, an
+rc file that fails, and hidden unresolved instances). The framing of standalone
+texts is pinned by `tests/test_netlist_render_sheet.py`.
 
 ## Unevaluated `expr()` is a failure, not a netlist
 
@@ -1644,7 +1660,7 @@ $ klt netlist <sch> -o <spice> --block --format json \
 | Code | Meaning |
 | --- | --- |
 | `0` | The netlist was exported (`status: "generated"`), `--check` found the committed netlist still matches (`"match"`), or `--render` drew the image (`"rendered"`). |
-| `1` | Failed to run — unreadable schematic, missing `--rcfile`, xschem not found or unlaunchable, xschem hung (timeout, after SIGTERM→SIGKILL escalation), disk-undo failure, no fresh output file, or an unwritable `--output`. Under `--backend batch`, also every batch failure (see [Batch backend](#batch-backend)), with `error.code` set, and `--subckt` under `--backend batch`. Under `--render`: a destination that is not `.svg`, a `--timeout-s` that is not positive, finite and at most `2000000`, no fresh or no well-formed image, a schematic or symbol xschem could not read in full, an unwritable destination, or `--backend batch`. |
+| `1` | Failed to run — unreadable schematic, missing `--rcfile`, xschem not found or unlaunchable, xschem hung (timeout, after SIGTERM→SIGKILL escalation), disk-undo failure, no fresh output file, or an unwritable `--output`. Under `--backend batch`, also every batch failure (see [Batch backend](#batch-backend)), with `error.code` set, and `--subckt` under `--backend batch`. Under `--render`: a destination that is not `.svg`, a `--timeout-s` that is not positive, finite and at most `2000000`, no fresh or no well-formed image, a schematic or symbol xschem could not read in full, an rc file it could not execute, an unwritable destination, or `--backend batch`. |
 | `2` | Usage error (missing destination, bad `--format` value) — from argparse. `--ignore-comments` without `--check`, `--subckt` without `--block --check`, and a flag that shapes the export given with `--render`, are reported through the [error envelope](../json-contract.md#exit-codes) instead. |
 | `3` | `--check` found the committed netlist drifted (or is absent). |
 

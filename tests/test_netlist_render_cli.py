@@ -74,32 +74,51 @@ def test_a_missing_symbol_is_reported_as_a_warning_not_a_failure(
 
 
 def test_a_missing_symbol_report_without_a_name_still_counts():
-    warning = missing_symbols_warning(
-        b"<text>---MISSING SYMBOL---</text>", "", "xschem printed no name"
-    )
+    warning = missing_symbols_warning([""])
 
     assert warning is not None
     assert warning["count"] == 1
     assert warning["symbols"] == []
-    assert "one per symbol" in warning["message"]
+    assert "of 1 instance(s)." in warning["message"]
 
 
-def test_a_named_report_is_read_from_either_stream_and_deduplicated():
-    warning = missing_symbols_warning(
-        b"---MISSING SYMBOL----------MISSING SYMBOL---",
-        "l_s_d(): Symbol not found: a.sym",
-        "l_s_d(): Symbol not found: b.sym\nl_s_d(): Symbol not found: a.sym",
-    )
+def test_the_count_is_of_instances_and_the_names_are_deduplicated():
+    warning = missing_symbols_warning(["b.sym", "a.sym", "b.sym"])
 
     assert warning is not None
-    assert warning["count"] == 2
+    assert warning["count"] == 3
     assert warning["symbols"] == ["b.sym", "a.sym"]
 
 
-def test_no_placeholder_boxes_means_no_warning():
-    assert (
-        missing_symbols_warning(_SVG_BYTES, "", "l_s_d(): Symbol not found: x") is None
+def test_no_unresolved_instance_means_no_warning():
+    assert missing_symbols_warning([]) is None
+
+
+@pytest.mark.parametrize(
+    ("label", "unresolved", "count"),
+    [("---MISSING SYMBOL---", "", 0), ("A", "hidden.sym\\0", 1)],
+    ids=["a-label-with-the-words", "a-hidden-placeholder"],
+)
+def test_the_warning_follows_symbol_resolution_not_the_drawn_text(
+    tmp_path, argv_log, label, unresolved, count
+):
+    """A label may spell the placeholder's words, and a hidden instance draws
+    no placeholder: only xschem's own resolution says which is missing."""
+    schematic = _write_schematic(tmp_path)
+    binary = _write_stub(
+        tmp_path,
+        _STUB_PREAMBLE
+        + f"""
+printf '{unresolved}' > "$KLT_RENDER_REPORT"
+printf '%s' '<svg xmlns="http://www.w3.org/2000/svg"><text>{label}</text></svg>' \\
+  > "$plotfile"
+exit 0
+""",
     )
+
+    report = run_render(schematic, str(tmp_path / "b.svg"), xschem_binary=binary)
+
+    assert sum(w["count"] for w in report.get("warnings", [])) == count
 
 
 # --------------------------------------------------------------------------- #

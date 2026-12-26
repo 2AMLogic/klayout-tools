@@ -14,6 +14,7 @@ import os
 import pytest
 
 from klayout_tools.cli import main
+from klayout_tools.cli.output import report_destination
 from klayout_tools.netlist import NetlistError
 from klayout_tools.netlist_render import run_render
 from test_netlist import (  # noqa: F401  (fixtures and helpers from the sibling module)
@@ -214,3 +215,60 @@ def test_a_helper_that_outlives_the_renderer_is_killed(tmp_path, argv_log, monke
     assert image.read_bytes() == KNOWN_BYTES
     _assert_gone(renderer, "renderer")
     _assert_gone(helper, "helper")
+
+
+#: Draws a sheet after failing to execute the project's rc file, with the
+#: report xschem 3.4.7 prints before carrying on.
+_STUB_DRAWS_WITHOUT_ITS_RCFILE = (
+    _STUB_PREAMBLE
+    + """
+printf '%s\\n' 'Tcl_AppInit() error: can not execute project/xschemrc, please fix:' \\
+  'couldn'\\''t read file "lib.tcl": no such file or directory' 'Line No: 1' >&2
+"""
+    + _DRAW_NONZERO_EXIT
+)
+
+#: Draws a sheet but never writes the report: the drawing script stopped.
+_STUB_DRAWS_WITHOUT_A_REPORT = (
+    _STUB_PREAMBLE
+    + """
+rm "$KLT_RENDER_REPORT"
+"""
+    + _DRAW_NONZERO_EXIT
+)
+
+
+@pytest.mark.parametrize(
+    ("stub", "message"),
+    [
+        (_STUB_DRAWS_WITHOUT_ITS_RCFILE, "could not execute an rc file"),
+        (_STUB_DRAWS_WITHOUT_A_REPORT, "produced no image"),
+    ],
+    ids=["failed-rcfile", "unfinished-script"],
+)
+def test_a_drawing_from_a_broken_run_keeps_the_good_image(
+    tmp_path, argv_log, stub, message
+):
+    schematic = _write_schematic(tmp_path)
+    binary = _write_stub(tmp_path, stub)
+    image = _destination(tmp_path)
+
+    with pytest.raises(NetlistError, match=message) as excinfo:
+        run_render(schematic, str(image), xschem_binary=binary)
+
+    assert image.read_bytes() == KNOWN_BYTES
+    if stub is _STUB_DRAWS_WITHOUT_ITS_RCFILE:
+        assert "lib.tcl" in str(excinfo.value)
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
+def test_the_writer_itself_refuses_a_pipe_when_asked_for_a_regular_file(tmp_path):
+    """The refusal sits where the writer chooses between atomic replacement
+    and streaming, so a destination that turns into a pipe after any earlier
+    look cannot block the render."""
+    pipe = tmp_path / "pipe.svg"
+    os.mkfifo(pipe)
+
+    with pytest.raises(OSError, match="cannot replace non-regular output"):
+        with report_destination(str(pipe), regular_only=True):
+            pytest.fail("the writer opened the pipe")

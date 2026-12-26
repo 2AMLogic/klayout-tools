@@ -6,7 +6,7 @@ passed through verbatim, a private temp directory, and a wall-clock bound
 that escalates SIGTERM to SIGKILL across the renderer's whole process group.
 
 The stubs here extend ``test_netlist.py``'s stub-xschem contract (see its
-module docstring) to find the ``--plotfile`` they were asked to draw. Each
+module docstring) to draw where the render's environment names. Each
 reproduces one way a render can go wrong, which are the ways the export's
 stubs already cover for a netlist: drawing nothing (measured on xschem 3.4.7
 for ``--png`` with no X server: exit 0, no file), drawing something that is
@@ -31,6 +31,7 @@ import pytest
 from klayout_tools.cli import main
 from klayout_tools.netlist import NetlistError
 from klayout_tools.netlist_render import RENDER_XSCHEM_FLAGS, run_render
+from klayout_tools.netlist_render_sheet import RENDER_TCL
 from klayout_tools.netlist_xschem import SIGTERM_GRACE_S, STOCK_LIBRARY_TCL
 from test_netlist import (  # noqa: F401  (fixtures and helpers from the sibling module)
     _STUB_VERSION_ANSWER,
@@ -56,17 +57,14 @@ _SVG = (
     "</svg>\n"
 )
 
-#: Shared prologue: answer ``--version`` silently, record the full argv, and
-#: find where the image is meant to go from the invocation itself.
+#: Shared prologue: answer ``--version`` silently, record the full argv, take
+#: the image path from the environment the drawing script reads, and report no
+#: unresolved instance.
 _STUB_PREAMBLE = (
     _STUB_VERSION_ANSWER
     + r"""printf '%s\n' "$@" > "$ARGV_LOG"
-plotfile=""
-prev=""
-for arg in "$@"; do
-  if [ "$prev" = "--plotfile" ]; then plotfile="$arg"; fi
-  prev="$arg"
-done
+plotfile="$KLT_RENDER_PLOTFILE"
+: > "$KLT_RENDER_REPORT"
 """
 )
 
@@ -122,15 +120,15 @@ exit 0
 """
 )
 
-#: Draws an instance as a placeholder box, as the editor does, and prints
-#: xschem's own report of the symbol it could not load.
+#: Draws two instances as placeholder boxes, as the editor does, and reports
+#: them unresolved, as the drawing script does.
 _STUB_DRAWS_MISSING_SYMBOL = (
     _STUB_PREAMBLE
     + """
 printf '%s\\n' '<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="700">' \\
   '<text fill="#cccccc">---MISSING SYMBOL---</text>' \\
   '<text fill="#cccccc">---MISSING SYMBOL---</text></svg>' > "$plotfile"
-echo "l_s_d(): Symbol not found: badge.sym" >&2
+printf 'badge.sym\\0badge.sym\\0' > "$KLT_RENDER_REPORT"
 echo "l_s_d(): Symbol not found: badge.sym" >&2
 exit 0
 """
@@ -204,23 +202,30 @@ def _assert_gone(pid_file: Path, what: str) -> None:
 
 
 def test_render_flags_are_always_passed_and_the_image_is_drawn_in_private(
-    tmp_path, argv_log
+    tmp_path, argv_log, monkeypatch
 ):
     """``-x`` cannot be dropped by a copy-paste here any more than for a
     netlist, and xschem never draws where the caller can read it: the image
     reaches ``--render``'s path only after klt has judged it."""
+    plotfile_log = tmp_path / "plotfile.log"
+    monkeypatch.setenv("PLOTFILE_LOG", str(plotfile_log))
     schematic = _write_schematic(tmp_path)
-    binary = _write_stub(tmp_path, _STUB_DRAWS_NONZERO_EXIT)
+    binary = _write_stub(
+        tmp_path,
+        _STUB_PREAMBLE
+        + 'printf \'%s\' "$plotfile" > "$PLOTFILE_LOG"\n'
+        + _DRAW_NONZERO_EXIT,
+    )
     image = _destination(tmp_path)
 
     report = run_render(schematic, str(image), xschem_binary=binary)
 
     argv = _recorded_argv(argv_log)
     # The stub records its arguments, not ``argv[0]``.
-    assert argv[:4] == list(RENDER_XSCHEM_FLAGS)
-    assert argv[4:6] == ["--tcl", STOCK_LIBRARY_TCL]
-    plotfile = argv[argv.index("--plotfile") + 1]
-    assert argv[-1] == schematic
+    assert argv[:3] == list(RENDER_XSCHEM_FLAGS)
+    assert argv[3:5] == ["--tcl", STOCK_LIBRARY_TCL]
+    assert argv[5:] == ["--command", RENDER_TCL, schematic]
+    plotfile = plotfile_log.read_text(encoding="utf-8")
     assert report["xschem"]["argv"] == [binary, *argv]
     assert not os.path.exists(os.path.dirname(plotfile))
     assert os.path.abspath(plotfile) != str(image)
@@ -230,6 +235,7 @@ def test_render_flags_are_always_passed_and_the_image_is_drawn_in_private(
         "argv.log",
         "block.sch",
         "block.svg",
+        "plotfile.log",
         "xschem",
     ]
 
@@ -414,7 +420,7 @@ def test_a_symlink_loop_destination_is_refused_and_kept(tmp_path, argv_log):
     first.symlink_to(second)
     second.symlink_to(first)
 
-    with pytest.raises(NetlistError, match="cannot replace non-regular output"):
+    with pytest.raises(NetlistError, match="could not write image"):
         run_render(schematic, str(first), xschem_binary=binary)
 
     assert first.is_symlink()
