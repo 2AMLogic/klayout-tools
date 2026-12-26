@@ -384,6 +384,21 @@ def test_check_and_rerun_detect_a_changed_verilog_file(tmp_path, monkeypatch):
         assert "reference_verilog" in json.dumps(result)
 
 
+def test_rerun_resolves_composite_inputs_after_moving_checkout(tmp_path, monkeypatch):
+    checkout = tmp_path / "original"
+    request = _committed(checkout)
+    request["portable_paths"] = True
+    report = run_lvs(_save(checkout, request))
+    conversion = report["reference_conversion"]
+    assert conversion["gate_level_verilog"] == [{"path": "buf2.v", "scope": "repo"}]
+    assert conversion["pin_order_files"] == [{"path": "mylib.spice", "scope": "repo"}]
+    (checkout / "report.json").write_text(json.dumps(report))
+
+    moved = checkout.rename(tmp_path / "moved")
+    monkeypatch.chdir(tmp_path)
+    assert rerun_lvs_report(str(moved / "report.json"))["status"] == "match"
+
+
 def _cli(capsys, *extra: str) -> tuple[int, dict]:
     rc = main(["lvs", "request.json", "--format", "json", *extra])
     captured = capsys.readouterr()
