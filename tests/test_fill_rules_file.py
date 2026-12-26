@@ -11,7 +11,7 @@ import re
 
 import pytest
 
-from helpers.fill_rules_fixture import FIN, entry, rules, run, write
+from helpers.fill_rules_fixture import FIN, entry, gate_entry, rules, run, write
 from klayout_tools.cli import main
 from klayout_tools.fill import FillError
 from klayout_tools.fill_rules_file import load_fill_rules
@@ -81,6 +81,66 @@ _BAD_ENTRIES = [
 def test_a_malformed_file_is_refused(tmp_path, text, message):
     with pytest.raises(FillError, match=re.escape(message)):
         load_fill_rules(rules(tmp_path, text=text))
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "message"),
+    [
+        (
+            {},
+            {"fill_layer": [10, 4]},
+            "--rules names fill layer 10/4 twice (layers[0] and layers[1])",
+        ),
+        (
+            {"fill_layer": [20, 0]},
+            {},
+            "layers[1]: layer 20/0 is the fill_layer of layers[0]",
+        ),
+        (
+            {},
+            {"fill_layer": [10, 0]},
+            "layers[0]: layer 10/0 is the fill_layer of layers[1]",
+        ),
+        (
+            {},
+            {"exclude_layers": [[90, 5], [10, 4]]},
+            "layers[1]: exclude_layers[1] 10/4 is the fill_layer of layers[0]",
+        ),
+        (
+            {"exclude_layers": [[20, 4]]},
+            {},
+            "layers[0]: exclude_layers[0] 20/4 is the fill_layer of layers[1]",
+        ),
+    ],
+)
+def test_an_entry_may_not_name_another_entrys_fill_layer(
+    tmp_path, first, second, message
+):
+    """Entries are filled independently, so a shared fill layer would pass a
+    maximum without a miss. Refused before anything is written."""
+    src = write(tmp_path / "in.gds")
+    path = rules(
+        tmp_path,
+        entry(max_density=0.3, **first),
+        gate_entry(max_density=0.3) | second,
+    )
+    out = tmp_path / "out.gds"
+
+    with pytest.raises(FillError, match=re.escape(message)):
+        run(src, path, out)
+    assert not out.exists()
+
+
+def test_an_entry_may_name_its_own_fill_layer(tmp_path):
+    """Fill on the drawing layer itself, or a keep-out of the entry's own fill,
+    involves no other entry's fill."""
+    path = rules(
+        tmp_path,
+        entry(fill_layer=[10, 0]),
+        gate_entry(exclude_layers=[[20, 4]]),
+    )
+
+    assert [r.fill_layer for r in load_fill_rules(path)] == [(10, 0), (20, 4)]
 
 
 @pytest.mark.parametrize(("key", "value", "message"), _BAD_ENTRIES)

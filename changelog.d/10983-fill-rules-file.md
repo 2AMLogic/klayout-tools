@@ -11,6 +11,8 @@
   never exceeded by added fill; a window already above it from drawn
   geometry, or one that cannot reach the minimum, is reported in the layer's
   new `misses` list with its window and the limit missed. A malformed or
-  incomplete file exits `1` with the error envelope and names the entry.
+  incomplete file exits `1` with the error envelope and names the entry or
+  layer at fault; so does a file in which one entry names another's fill
+  layer, since the entries are filled independently.
   Built-in runs keep their geometry, selection and JSON fields. No process
   data was added.

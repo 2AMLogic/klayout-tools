@@ -107,6 +107,11 @@ given. A small file:
   Each pitch must be at least the rectangle plus its gap on that axis. Without
   a grid the lattice starts at the boundary's lower-left corner, as the
   built-in fill's does.
+- An entry's `fill_layer` is that entry's alone: no other entry may name it,
+  as its `fill_layer`, its `layer` or in its `exclude_layers`. Each entry is
+  filled from the input layout, so it would not see the fill the other one
+  adds, and could pass a maximum or enter that fill. An entry may name its own
+  `fill_layer` (fill on the drawing layer itself).
 - `--exclude` boxes and `--top` apply as above. `--layers` is optional here:
   it narrows the run to those drawing layers of the file, and a layer the
   file does not map exits `1`.
@@ -175,8 +180,10 @@ Exit `1` with the shared error envelope on stderr, nothing written:
 - a malformed or incomplete rules file: missing or unreadable, not JSON, not
   an object, an unknown key, a missing `spacing_um` or `fill_size_um`, a pair
   of the wrong shape, a pitch too small for its rectangle, a density outside
-  `(0, 1]`, a minimum above the maximum, or a drawing layer named twice. The
-  message names the entry: `--rules layers[0]: missing fill_size_um`.
+  `(0, 1]`, a minimum above the maximum, a drawing layer named twice, or an
+  entry's `fill_layer` named by another entry. This is checked over the whole
+  file, even when `--layers` narrows the run. The message names the entry or
+  the layer: `--rules layers[0]: missing fill_size_um`.
 - `--pdk`, `--spacing`, `--fill-size`, `--fill-gap` or `--target-density`
   with `--rules`; or neither `--pdk` nor `--rules`.
 - a `--layers` entry the rules file does not map.

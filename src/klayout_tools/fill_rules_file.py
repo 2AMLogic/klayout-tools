@@ -35,6 +35,10 @@ Per entry (``docs/cli/fill.md`` is the reference):
 - ``min_density`` / ``max_density`` -- optional density targets per window,
   in ``(0, 1]``, with the minimum not above the maximum.
 
+Across entries, a drawing layer is named once, and an entry's ``fill_layer``
+is that entry's alone: no other entry may name it as its ``fill_layer``,
+``layer`` or keep-out layer.
+
 Every other key, a missing required one, or a value of the wrong shape is
 refused. ``fill_rules.py`` applies the rules; this module only reads them.
 """
@@ -113,7 +117,33 @@ def parse_fill_rules(data: Any) -> list[FillRule]:
         if rule.layer in seen:
             raise FillError(f"--rules names drawing layer {rule.name} twice")
         seen.add(rule.layer)
+    _check_fill_layers(rules)
     return rules
+
+
+def _check_fill_layers(rules: list[FillRule]) -> None:
+    """No entry names another entry's fill layer, in any role. Each entry is
+    filled from the input layout alone, so it would not see the fill the other
+    one adds: it could pass a maximum, or enter that fill."""
+    writers: dict[tuple[int, int], int] = {}
+    for index, rule in enumerate(rules):
+        first = writers.setdefault(rule.fill_layer, index)
+        if first != index:
+            layer, datatype = rule.fill_layer
+            raise FillError(
+                f"--rules names fill layer {layer}/{datatype} twice "
+                f"(layers[{first}] and layers[{index}])"
+            )
+    for index, rule in enumerate(rules):
+        read = [("layer", rule.layer)]
+        read += [(f"exclude_layers[{i}]", m) for i, m in enumerate(rule.exclude_layers)]
+        for key, (layer, datatype) in read:
+            writer = writers.get((layer, datatype), index)
+            if writer != index:
+                raise FillError(
+                    f"--rules layers[{index}]: {key} {layer}/{datatype} is the "
+                    f"fill_layer of layers[{writer}]"
+                )
 
 
 def _kind(value: Any) -> str:

@@ -179,7 +179,11 @@ class _Tiling:
 
     def overlapped(self, tile: Any) -> list[tuple[int, float]]:
         """(window index, the tile's area inside it) for every window the tile
-        lies in: one entry per window for a tile that crosses an edge."""
+        lies in: one entry per window for a tile that crosses an edge.
+
+        The index arithmetic relies on ``fill._windows`` listing its windows
+        row by row from the lower left. A tile lies inside the boundary, so
+        intersecting it with the unclipped window square is enough."""
         origin_x, origin_y = self.origin
         step = self.window_dbu
         out: list[tuple[int, float]] = []
