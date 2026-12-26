@@ -441,7 +441,7 @@ also the order a `--rules` subset executes in.
 | `nominal_dbu_um` | The deck's nominal database unit in um; `threshold_dbu = threshold_um / nominal_dbu_um`. |
 | `rule_count` | Total registered rules in the deck. |
 | `groups.check` / `groups.scope` | Rule counts per check kind and per non-empty `scope` (the existing `DrcRule.scope` metadata `coverage.deck_scope` is built from), sorted by key. |
-| `rules[]` | One entry per registered rule: `id`, `description`, `check`, `layer` (`"<layer>/<datatype>"`), `layer_name`, `other_layer`/`other_layer_name` (two-layer checks), `derived_layer` (`{mode, base, intersect_with, sized_by_um}` or `null`), `edge_band` (`{context_layers, exclude_layers, band_width_um, inner_threshold_um}`, plus `strict_layers` and `mask_layers` when the spec declares any; present only on a rule that declares `DrcRule.band_spec` — gf180mcu's `nplus.enclosing.comp.1` and `pplus.space.ncomp.1`, whose `threshold_um` is the band's limit and whose interior allows `inner_threshold_um`; see "Well-band split of `nplus.enclosing.comp.1`" and "Butted-diffusion exclusions" in the gf180mcu section below), `butted_edges` (`{side, mask_layers, mask_intersect, metrics}`, present only on a rule that declares `DrcRule.butted_spec` — gf180mcu's `nplus.enclosing.comp.1` and `pplus.enclosing.comp.far.1`), `via_side_overlap` (`{trigger_um}`, present only on a rule that declares `DrcRule.via_side_overlap_spec` — gf180mcu's eight `*.via_side_overlap.*` rules, whose `threshold_um` is the adjacent-side minimum; see `"via_side_overlap"` below), `operand` (`{clip, select, edge_length_um}`, present only on a rule that declares `DrcRule.region_spec` as an `OperandSpec` — sky130's five clipped-operand resistor rules of issue #11358, `select`/`edge_length_um` only when set; see `"operand_enclosed"` below), `scope` (`null` when unset), `threshold_um` / `threshold_max_um` (the rule's distance threshold and optional upper bound in um; `null` for check kinds without a single distance threshold — `area`, `density`, `antenna`, `ongrid`, `angle`, `edge_straddle`, `comp_coverage`, `tap_distance` — and `threshold_max_um` is `null` unless the rule has an upper bound). Pin a threshold to a deck via `provenance.deck.content_hash`. |
+| `rules[]` | One entry per registered rule: `id`, `description`, `check`, `layer` (`"<layer>/<datatype>"`), `layer_name`, `other_layer`/`other_layer_name` (two-layer checks), `derived_layer` (`{mode, base, intersect_with, sized_by_um}` or `null`), `edge_band` (`{context_layers, exclude_layers, band_width_um, inner_threshold_um}`, plus `strict_layers` and `mask_layers` when the spec declares any; present only on a rule that declares `DrcRule.band_spec` — gf180mcu's `nplus.enclosing.comp.1` and `pplus.space.ncomp.1`, whose `threshold_um` is the band's limit and whose interior allows `inner_threshold_um`; see "Well-band split of `nplus.enclosing.comp.1`" and "Butted-diffusion exclusions" in the gf180mcu section below), `butted_edges` (`{side, mask_layers, mask_intersect, metrics}`, present only on a rule that declares `DrcRule.butted_spec` — gf180mcu's `nplus.enclosing.comp.1` and `pplus.enclosing.comp.far.1`), `via_side_overlap` (`{trigger_um}`, present only on a rule that declares `DrcRule.via_side_overlap_spec` — gf180mcu's eight `*.via_side_overlap.*` rules, whose `threshold_um` is the adjacent-side minimum; see `"via_side_overlap"` below), `operand` (`{clip, select, edge_length_um, slot_length_um}`, present only on a rule that declares `DrcRule.region_spec` as an `OperandSpec` — sky130's five clipped-operand resistor rules of issue #11358, `select`/`edge_length_um`/`slot_length_um` only when set; see `"operand_enclosed"` below), `scope` (`null` when unset), `threshold_um` / `threshold_max_um` (the rule's distance threshold and optional upper bound in um; `null` for check kinds without a single distance threshold — `area`, `density`, `antenna`, `ongrid`, `angle`, `edge_straddle`, `comp_coverage`, `tap_distance` — and `threshold_max_um` is `null` unless the rule has an upper bound). Pin a threshold to a deck via `provenance.deck.content_hash`. |
 | `provenance` | The shared block, pinning the deck's content hash; no `input`, since no layout was read. |
 
 A listing **is not a DRC verdict**: it carries no `status`, `violations` or
@@ -2686,10 +2686,10 @@ no per-net isolation) than it actually has.
 
 Four checks over an *operand* that is a boolean clip of two or three drawn
 layers, declared with `DrcRule(region_spec=OperandSpec(clip=...,
-select=..., edge_length_um=...))` on `check="operand_enclosed"`,
-`"edge_length_space"` or `"operand_separation"`; `"edge_straddle"` takes no
-spec. sky130's precision-poly-resistor rules are the first users (see "Poly
-resistor checks" above). Each reports through the ordinary `violations[]`
+select=..., edge_length_um=..., slot_length_um=...))` on
+`check="operand_enclosed"`, `"edge_length_space"` or `"operand_separation"`;
+`"edge_straddle"` takes no spec. sky130's precision-poly-resistor rules are
+the first users (see "Poly resistor checks" above). Each reports through the ordinary `violations[]`
 shape — edge pairs with a `polygon` hull, escapes as whole polygons — with
 `check` set to the kind and `threshold_dbu` rescaled to the stream's dbu like
 every other distance.
@@ -2716,7 +2716,11 @@ every other distance.
 - **`"operand_separation"`**: the operand keeps `threshold_dbu` from
   `other_layer` minus the operand, or from its other polygons when
   `other_layer` is unset. With `edge_length_um` set, a pair whose two complete
-  operand edges both have that length is left to `"edge_length_space"`.
+  operand edges both have that length is left to `"edge_length_space"`. With
+  `slot_length_um` set (this kind only), the slots are the operand polygons
+  with an edge of that length: without `other_layer` only slots are spaced
+  from each other (no slot: `inapplicable_empty_checked_region`); with it,
+  each slot is also spaced from the operand's non-slot polygons.
 
 ### `"comp_coverage"` check kind (issue #3587)
 
@@ -3315,21 +3319,27 @@ three layers (an `OperandSpec`, see the check kinds below):
   which would leave `rpm.4` asking `psdm` to enclose part of itself and a
   resistor drawn without `psdm` with nothing to check; the deck measures the
   legacy clip and reports a missing `psdm` or `npc` as the escape it is
-  (`source_operand`). A head only partly under `rpm` is measured under `rpm`
-  only.
+  (`source_operand`). The approximation cuts both ways: where `poly_rs` or
+  `rpm` covers only part of a resistor, the rest of the published
+  `prec_resistor` is **not** measured, so a clean report does not establish
+  published `rpm.4`/`rpm.5` there.
 - `rpm.8` (`rpm.straddle.poly.1`) is `rpm.and(poly).edges.not(poly.edges)`:
   each edge of the clip that is not a drawn `poly` edge is where `poly`
   crosses the `rpm` boundary. Interior, flush and disjoint `poly` are clean.
 - `licon.2b` (`licon.slot_edge.space.1`, 0.35 µm) spaces the 0.19 µm edges of
   the resistor licon `licon & poly.interacting(poly_rs) & rpm` (the legacy
   predicate; `sky130A_mr.drc`'s `prec_resistor` adds `urpm` and `psdm` to
-  its own exemption operand, these lines do not). `licon.2c`
+  its own exemption operand, these lines do not). A **slot** is a resistor
+  licon with a 2.0 µm edge (the legacy selector; an off-width slot is still
+  spaced, its width being `licon.1b`'s). `licon.2c`
   (`licon.slot.separation.1`, 0.51 µm) spaces two slots on every edge pair
   but the two 0.19 µm edges `licon.2b` allows, which is the published rule
   ("except for rule licon.2b") rather than the legacy line, that carries no
-  such exemption (`published_semantics`). `licon.2d`
-  (`licon.slot.separation.licon.1`, 0.51 µm) spaces a slot from every other
-  licon.
+  such exemption and also spaces slots from squares. `licon.2d`
+  (`licon.slot.separation.licon.1`, 0.51 µm) is the legacy line (resistor
+  licon against every licon outside it) plus the published slot-to-square
+  pairs inside the marked `poly`. Both splits are declared
+  `published_semantics`.
 
 NOT ENFORCED, from the same two source tables:
 

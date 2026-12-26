@@ -414,6 +414,11 @@ _BAD_RULES = {
     ),
     "enclosed_no_other": dict(check="operand_enclosed", region_spec=_CLIP),
     "spec_on_other_check": dict(check="space", region_spec=_CLIP),
+    "slot_length_on_other_kind": dict(
+        check="operand_enclosed",
+        other_layer=TAG,
+        region_spec=OperandSpec(clip=(CUT,), slot_length_um=2.0),
+    ),
     "derived_layer": dict(
         check="operand_enclosed",
         other_layer=TAG,
@@ -436,6 +441,8 @@ def test_invalid_spec_values_are_rejected():
         OperandSpec(clip=())
     with pytest.raises(ValueError, match="edge_length_um"):
         OperandSpec(clip=(CUT,), edge_length_um=0)
+    with pytest.raises(ValueError, match="slot_length_um"):
+        OperandSpec(clip=(CUT,), slot_length_um=0)
 
 
 def test_violations_match_the_response_schema(monkeypatch, tmp_path):

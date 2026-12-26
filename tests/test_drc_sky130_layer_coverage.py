@@ -99,6 +99,10 @@ def test_run_drc_coverage_fully_covered_stream(tmp_path):
     # both, so add one ordinary cut per layer clear of every exemption layer.
     for cut_layer in ((66, 44), (67, 44)):
         top.shapes(layout.layer(*cut_layer)).insert(kdb.Box(1000, 1000, 1010, 1010))
+    # licon.2c (#11358) spaces resistor slots from each other, so it needs one:
+    # a 0.19 x 2.0 um licon on poly under rpm.
+    for slot_layer in ((66, 44), (66, 20), (86, 20)):
+        top.shapes(layout.layer(*slot_layer)).insert(kdb.Box(0, 0, 190, 2000))
     path = tmp_path / "fully_covered.gds"
     layout.write(str(path))
 

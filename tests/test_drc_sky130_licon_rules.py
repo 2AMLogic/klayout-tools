@@ -28,12 +28,14 @@ from helpers.sky130_resistor_fixtures import (
     slot,
     square,
 )
+from klayout_tools.drc import list_deck_rules
 
 pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
 # licon.2b: <resistor licon>.edges.with_length(0.19).space(0.35, euclidian)
 # licon.2c: published, two slotted_licon 0.51 um except across two 0.19um edges
-# licon.2d: <resistor licon>.separation(licon.not(<resistor licon>), 0.51)
+# licon.2d: <resistor licon>.separation(licon.not(<resistor licon>), 0.51), and
+#           published, a slot 0.51 um from a square licon inside the body too
 
 
 @pytest.mark.parametrize(
@@ -146,6 +148,61 @@ def test_slot_keeps_051um_from_an_ordinary_licon(tmp_path, gap):
         OTHER_LICON_RULE: ("checked", 1 if gap == 505 else 0),
         SLOT_RULE: ("checked", 0),
     }
+
+
+def test_squares_in_the_marked_body_are_no_slots(tmp_path):
+    """Two 0.17 um licons 0.4um apart under ``rpm``: neither is a
+    ``slotted_licon``, so licon.2c has no operand and licon.2d no finding."""
+    boxes = resistor([square(0, 0), square(570, 0)])
+    rules = [OTHER_LICON_RULE, SLOT_RULE]
+
+    assert outcomes(tmp_path, "licon2_squares", boxes, rules) == {
+        OTHER_LICON_RULE: ("checked", 0),
+        SLOT_RULE: INAPPLICABLE,
+    }
+    full_deck = run_boxes(tmp_path, "licon2_squares_all", boxes)["rule_counts"]
+    assert not [rule for rule in full_deck if rule.startswith("licon.slot")]
+
+
+@pytest.mark.parametrize("gap", [505, 510])
+def test_slot_keeps_051um_from_a_square_licon_in_the_marked_body(tmp_path, gap):
+    """The published slot-to-square rule inside the marker, where the square
+    is itself a resistor licon: licon.2d, not the slot-to-slot licon.2c."""
+    boxes = resistor([slot(0, 0), square(190 + gap, 500)])
+    rules = [OTHER_LICON_RULE, SLOT_RULE]
+
+    assert outcomes(tmp_path, f"licon2d_inside_{gap}", boxes, rules) == {
+        OTHER_LICON_RULE: ("checked", 1 if gap == 505 else 0),
+        SLOT_RULE: ("checked", 0),
+    }
+
+
+@pytest.mark.parametrize("gap", [480, 540])
+@pytest.mark.parametrize("dbu", [0.001, 0.06], ids=["1nm", "60nm"])
+def test_a_half_unit_limit_rounds_up(tmp_path, dbu, gap):
+    """0.51um is 8.5 units of a 60 nm database unit: KLayout DRC measures 9,
+    so a 480 nm (8 unit) gap still fails and 540 nm passes."""
+    cuts = [(LICON, kdb.Box(x, 0, x + 180, 180)) for x in (0, 180 + gap)]
+    boxes = [
+        (POLY, kdb.Box(-300, -300, 1200, 480)),
+        (POLY_RS, kdb.Box(-300, -300, 420, 480)),
+        (RPM, kdb.Box(-480, -480, 420, 660)),  # the first licon only
+        *cuts,
+    ]
+    report = run_boxes(
+        tmp_path, "licon2d_dbu", boxes, dbu=dbu, rules=[OTHER_LICON_RULE]
+    )
+
+    assert report["coverage"]["rules_checked"] == [OTHER_LICON_RULE]
+    assert report["rule_counts"] == ({OTHER_LICON_RULE: 1} if gap == 480 else {})
+
+
+def test_list_rules_names_the_slot_length():
+    by_id = {r["id"]: r.get("operand", {}) for r in list_deck_rules("sky130")["rules"]}
+
+    assert by_id[SLOT_RULE]["slot_length_um"] == 2.0
+    assert by_id[OTHER_LICON_RULE]["slot_length_um"] == 2.0
+    assert "slot_length_um" not in by_id[SHORT_EDGE_RULE]
 
 
 def test_a_second_slot_is_not_the_other_licon(tmp_path):

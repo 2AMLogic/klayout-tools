@@ -24,12 +24,15 @@ do (:mod:`klayout_tools.drc_two_mask`):
 - ``"operand_separation"`` -- the operand keeps ``threshold_dbu`` from
   ``other_layer`` minus the operand, or from its other polygons when
   ``other_layer`` is unset. With ``edge_length_um`` set, a pair whose two
-  edges both have that length is left to ``"edge_length_space"``.
+  edges both have that length is left to ``"edge_length_space"``. With
+  ``slot_length_um`` set, the operand's slots are its polygons with an edge of
+  that length: without ``other_layer`` only the slots are spaced from each
+  other, and with it each slot is also spaced from the operand's non-slots.
 
 Every layer the operand reads must be present for the rule to run; absent
 input layers are recorded like any other rule's skip. An operand empty in
 every selected top cell is inapplicable. Distances rescale
-with the layout's database unit exactly as ``drc._run_check``'s do.
+with the layout's database unit, a half unit rounding up as in KLayout DRC.
 
 Split out of :mod:`klayout_tools.drc` to respect its per-file size ratchet,
 and following :mod:`klayout_tools.drc_via_side_overlap` (#10348) in keeping
@@ -82,8 +85,10 @@ class OperandSpec:
     ``select[0]`` that touch ``select[1]``.
 
     ``edge_length_um`` is the edge length ``"edge_length_space"`` selects
-    and the one ``"operand_separation"`` exempts; a real micrometre
-    distance, rescaled against the layout's own database unit. An invalid
+    and the one ``"operand_separation"`` exempts. ``slot_length_um`` is the
+    edge length that marks a polygon of the operand as a slot for
+    ``"operand_separation"``. Both are real micrometre distances, rescaled
+    against the layout's own database unit. An invalid
     descriptor raises :class:`ValueError` at construction; how it combines
     with its rule is :func:`validate_operand_rule`'s to check.
     """
@@ -91,12 +96,15 @@ class OperandSpec:
     clip: tuple[tuple[int, int], ...]
     select: tuple[tuple[int, int], tuple[int, int]] | None = None
     edge_length_um: float | None = None
+    slot_length_um: float | None = None
 
     def __post_init__(self) -> None:
         if not self.clip:
             raise ValueError("clip must name at least one layer")
         if self.edge_length_um is not None and self.edge_length_um <= 0:
             raise ValueError("edge_length_um must be positive")
+        if self.slot_length_um is not None and self.slot_length_um <= 0:
+            raise ValueError("slot_length_um must be positive")
 
     def layers(self) -> tuple[tuple[int, int], ...]:
         """Every layer this spec reads, in declaration order."""
@@ -162,6 +170,8 @@ def validate_operand_rule(rule: Any) -> None:
         _reject(rule, "requires an OperandSpec region_spec")
     if not wants_spec and spec is not None:
         _reject(rule, "takes no OperandSpec region_spec")
+    if getattr(spec, "slot_length_um", None) and rule.check != OPERAND_SEPARATION:
+        _reject(rule, "takes no slot_length_um")
     for name in needs:
         missing = getattr(rule, name, None) is None and (
             name != "edge_length_um" or getattr(spec, "edge_length_um", None) is None
@@ -182,6 +192,8 @@ def operand_fields(rule: Any, nominal_dbu_um: float) -> dict[str, Any]:
         operand["select"] = [list(layer) for layer in spec.select]
     if spec.edge_length_um is not None:
         operand["edge_length_um"] = spec.edge_length_um
+    if spec.slot_length_um is not None:
+        operand["slot_length_um"] = spec.slot_length_um
     return {"operand": operand}
 
 
@@ -239,10 +251,31 @@ def _localized_pair_keys(sources: Any, distance: int):
             yield frozenset((pair.first, pair.second))
 
 
-def _separation_pairs(operand: Any, other: Any, distance: int, length: int | None):
+def _slots(region: Any, slot_length: int) -> Any:
+    """The polygons of ``region`` with an edge of exactly ``slot_length``."""
+    return region.interacting(region.edges().with_length(slot_length, False))
+
+
+def _separation_inputs(operand: Any, other: Any, slot_length: int | None):
+    """Yield the ``(region, neighbor)`` pairs ``"operand_separation"``
+    measures; a region that is its own neighbor is spaced polygon to polygon.
+
+    With ``other`` set, a slot length adds the operand's slots against its
+    non-slots. The two yields never share a pair of shapes: the first leaves
+    the operand, the second stays inside it.
+    """
+    if other is None:
+        yield operand, operand
+        return
+    yield operand, other - operand
+    if slot_length is not None:
+        slots = _slots(operand, slot_length)
+        yield slots, operand - slots
+
+
+def _separation_pairs(operand: Any, neighbor: Any, distance: int, length: int | None):
     """Keep the region check's shielded, localized markers, except those made
     by two full edges of the exempt length."""
-    neighbor = operand if other is None else other - operand
     pairs = operand.separation_check(neighbor, distance)
     if length is None or pairs.is_empty():
         yield from pairs.each()
@@ -269,7 +302,14 @@ def _separation_pairs(operand: Any, other: Any, distance: int, length: int | Non
     )
 
 
-def _findings(rule: Any, operand: Any, other: Any, distance: int, length: int | None):
+def _findings(
+    rule: Any,
+    operand: Any,
+    other: Any,
+    distance: int,
+    length: int | None,
+    slot_length: int | None,
+):
     """Yield edge-pair markers and, for enclosure, each uncovered polygon."""
     import klayout.db as kdb
 
@@ -283,7 +323,11 @@ def _findings(rule: Any, operand: Any, other: Any, distance: int, length: int | 
     elif rule.check == EDGE_LENGTH_SPACE:
         pairs = operand.edges().with_length(length, False).space_check(distance).each()
     else:
-        pairs = _separation_pairs(operand, other, distance, length)
+        pairs = (
+            pair
+            for region, neighbor in _separation_inputs(operand, other, slot_length)
+            for pair in _separation_pairs(region, neighbor, distance, length)
+        )
     for pair in pairs:
         yield pair.bbox(), _edge_pair_hull_points(pair)
     if rule.check == OPERAND_ENCLOSED:
@@ -304,20 +348,25 @@ def run_operand_rule(rule: Any, setup: Any, state: Any, record: Any) -> None:
         state.rules_skipped.append(rule.id)
         return
     spec = spec_of(rule)
-    length = (
-        _foundry_dbu(spec.edge_length_um, layout.dbu)
-        if spec is not None and spec.edge_length_um is not None
-        else None
+    length, slot_length = (
+        None if um is None else _foundry_dbu(um, layout.dbu)
+        for um in (
+            getattr(spec, "edge_length_um", None),
+            getattr(spec, "slot_length_um", None),
+        )
     )
-    distance = round(rule.threshold_dbu * setup.dbu_scale)
+    distance = _foundry_dbu(rule.threshold_dbu * setup.nominal_dbu_um, layout.dbu)
     label = setup.layer_names.get(rule.layer, f"{rule.layer[0]}/{rule.layer[1]}")
     any_checked = False
     for cell in setup.top_cells:
         operand, other = _checked_regions(cell, layout, rule)
+        if slot_length is not None and other is None:
+            operand = _slots(operand, slot_length)  # slot to slot only
         if operand.is_empty():
             continue
         any_checked = True
-        for bbox, points in _findings(rule, operand, other, distance, length):
+        found = _findings(rule, operand, other, distance, length, slot_length)
+        for bbox, points in found:
             record(state, rule, label, cell, bbox, points)
     if any_checked:
         state.rules_checked.append(rule.id)

@@ -260,8 +260,44 @@ def test_approximations_are_declared_for_the_checked_rules(tmp_path):
     body = declared(_MARKED)
     assert body[PSDM_RULE] == body[NPC_RULE] == "source_operand"
     slots = declared(resistor([slot(0, 0)]))
-    assert slots[SLOT_RULE] == "published_semantics"
-    assert {SHORT_EDGE_RULE, OTHER_LICON_RULE}.isdisjoint(slots)
+    assert slots[SLOT_RULE] == slots[OTHER_LICON_RULE] == "published_semantics"
+    assert SHORT_EDGE_RULE not in slots
+
+
+@pytest.mark.parametrize("dbu", [0.001, 0.038], ids=["1nm", "38nm"])
+def test_a_half_unit_enclosure_rounds_up(tmp_path, dbu):
+    """0.095um is 2.5 units of a 38 nm database unit: KLayout DRC measures 3,
+    so ``npc`` 76 nm (2 units) around the body still fails rpm.5."""
+    body = kdb.Box(0, 0, 988, 988)
+    boxes = [
+        (POLY, body),
+        (POLY_RS, body),
+        (RPM, body.enlarged(190, 190)),
+        (NPC, body.enlarged(76, 76)),
+    ]
+    report = run_boxes(tmp_path, "rpm5_dbu", boxes, dbu=dbu, rules=[NPC_RULE])
+
+    assert report["rule_counts"] == {NPC_RULE: 4}
+
+
+def test_a_partly_tagged_body_is_clean_and_says_what_was_not_measured(tmp_path):
+    """``poly_rs`` over the left half: the published ``prec_resistor`` is the
+    whole 4 x 2 um poly, of which ``npc`` covers only the tagged half. The
+    legacy clip is clean, and the report says it can hide that failure."""
+    body, half = kdb.Box(0, 0, 4000, 2000), kdb.Box(0, 0, 2000, 2000)
+    boxes = [
+        (POLY, body),
+        (POLY_RS, half),
+        (RPM, body.enlarged(200, 200)),
+        (PSDM, body.enlarged(110, 110)),
+        (NPC, half.enlarged(95, 95)),
+    ]
+
+    report = run_boxes(tmp_path, "rpm5_partial_tag", boxes, rules=[NPC_RULE])
+
+    assert report["rule_counts"] == {}
+    (note,) = report["coverage"]["approximated_rules"]
+    assert "can hide a published enclosure failure" in note["description"]
 
 
 def test_transcribed_rules_leave_the_unmodeled_list():

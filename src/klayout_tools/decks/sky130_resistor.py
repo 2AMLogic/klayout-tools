@@ -31,18 +31,23 @@ three layers, through the ``region_spec`` check kinds of
   that is not an edge of the drawn ``poly`` is where ``poly`` crosses the
   ``rpm`` boundary. ``poly`` inside ``rpm``, flush with it, or disjoint from
   it leaves no such edge.
-- ``licon.2b`` / ``licon.2d`` take the legacy resistor licon,
-  ``licon & poly.interacting(poly_rs) & rpm``: its 0.19um edges keep 0.35um
-  from each other, and it keeps 0.51um from every other licon. The legacy
-  ``licon.2c`` separates ``licon.interacting(<2.0um slot edges>)`` -- which
-  is every slot, each touching its own long edges -- from the resistor licon
-  with no exemption for the pair of 0.19um edges, where the published rule
-  is "min spacing between two slotted_licon, except for rule licon.2b";
-  this deck enforces the published text (0.51um between slots on every edge
-  pair but the two 0.19um edges ``licon.2b`` allows at 0.35um), declared
-  ``published_semantics``. ``sky130A_mr.drc``'s ``prec_resistor``
-  (line 748) adds ``urpm`` and ``psdm`` to the exemption operand; the
-  ``licon.2*`` lines do not, and neither does this deck.
+- ``licon.2b`` / ``.2c`` / ``.2d`` take the legacy resistor licon,
+  ``licon & poly.interacting(poly_rs) & rpm``. Its slots are the contacts
+  with a 2.0um edge, the legacy slot selector
+  (``licon.interacting(<2.0um edges>)``); the 0.19um width of the published
+  ``slotted_licon`` is ``licon.1b``'s to check, so an off-width slot is
+  still spaced. The 0.19um edges keep 0.35um from each other (``licon.2b``).
+  The legacy ``licon.2c`` separates the slots from every resistor licon,
+  squares included, with no exemption for the pair of 0.19um edges; the
+  published rules are "min spacing between two slotted_licon, except for
+  rule licon.2b" (``.2c``) and "between a slotted_licon and 0.17um square
+  licon" (``.2d``). This deck follows the published split, declared
+  ``published_semantics``: ``.2c`` spaces slot from slot (0.51um on every
+  edge pair but the two 0.19um edges), and ``.2d`` is the legacy line plus
+  the slot-to-non-slot pairs inside the marked poly. ``sky130A_mr.drc``'s
+  ``prec_resistor`` (line 748) adds ``urpm`` and ``psdm`` to the exemption
+  operand; the ``licon.2*`` lines do not, and neither does this deck.
+
 Not transcribed, and staying in ``UNMODELED_RULES``: the ``urpm`` forms of
 ``rpm.3`` / ``rpm.7`` (no published rule or runset id names them: the
 published table scopes both to ``rpm``, and ``sky130A_mr.drc`` line 748 only
@@ -105,14 +110,26 @@ _LYDRC = "sky130/klayout/sky130.lydrc"
 #: ``sky130A.lydrc`` lines 310-311 measure for ``rpm.4`` / ``rpm.5``.
 _MARKED_BODY = OperandSpec(clip=(POLY, POLY_RS, RPM))
 
-#: ``licon & poly.interacting(poly_rs) & rpm``: a precision-resistor slot,
-#: the operand of lines 364-366 (``licon.2b`` / ``.2c`` / ``.2d``).
-_RESISTOR_LICON = OperandSpec(clip=(LICON, POLY, RPM), select=(POLY, POLY_RS))
+#: ``licon & poly.interacting(poly_rs) & rpm``: a precision-resistor licon,
+#: the operand of lines 364-366 (``licon.2b`` / ``.2c`` / ``.2d``). A slot
+#: is one with a 2.0um edge (``licon.1c``), which ``licon.2d`` also spaces
+#: from the resistor licon that are no slot.
+_RESISTOR_LICON = OperandSpec(
+    clip=(LICON, POLY, RPM), select=(POLY, POLY_RS), slot_length_um=2.0
+)
 
-#: The same slot with its short edge (``licon.1b``: 0.19um) named, for the
-#: two rules that select or exempt that edge (``licon.2b`` / ``licon.2c``).
-_RESISTOR_SLOT = OperandSpec(
+#: The same licon with the slot's short edge (``licon.1b``: 0.19um) named,
+#: which ``licon.2b`` selects.
+_RESISTOR_SHORT_EDGE = OperandSpec(
     clip=(LICON, POLY, RPM), select=(POLY, POLY_RS), edge_length_um=0.19
+)
+
+#: The slots alone, less their pairs of 0.19um edges (``licon.2c``).
+_RESISTOR_SLOT = OperandSpec(
+    clip=(LICON, POLY, RPM),
+    select=(POLY, POLY_RS),
+    edge_length_um=0.19,
+    slot_length_um=2.0,
 )
 
 
@@ -197,10 +214,12 @@ def marked_body_rules(
     source_operand = {
         "class": "source_operand",
         "description": (
-            "the published prec_resistor also intersects psdm (and selects "
-            "whole poly polygons overlapping poly.rs); this deck measures the "
-            "legacy clip poly & poly_rs & rpm, so a resistor drawn without "
-            "psdm or npc is reported rather than outside the operand (strict)"
+            "the published prec_resistor also intersects psdm and selects "
+            "whole poly polygons overlapping poly.rs; this deck measures the "
+            "legacy clip poly & poly_rs & rpm. Stricter: a resistor drawn "
+            "without psdm or npc is reported. Looser: where poly_rs or rpm "
+            "covers only part of a resistor, the rest is not measured, so a "
+            "clean report can hide a published enclosure failure there"
         ),
     }
     enclosed = [
@@ -260,7 +279,7 @@ def slot_rules(provenance: Callable[[str, str], RuleProvenance]) -> list[DrcRule
         layer=LICON,
         check=EDGE_LENGTH_SPACE,
         threshold_dbu=350,  # 0.35 um
-        region_spec=_RESISTOR_SLOT,
+        region_spec=_RESISTOR_SHORT_EDGE,
         # sky130A.lydrc rule "licon.2b":
         #   licon.and(poly.interacting(poly_rs).and(rpm)).edges
         #     .with_length(0.19).space(0.35, euclidian)
@@ -283,17 +302,18 @@ def slot_rules(provenance: Callable[[str, str], RuleProvenance]) -> list[DrcRule
         #     .separation(<resistor licon>, 0.51, euclidian)
         # -> "licon.2c : min. licon 2.0um edge on resistor spacing : 0.51um"
         # Published: "Min spacing between two slotted_licon (except for rule
-        # licon.2b), 0.510um". No other_layer: the operand against itself,
+        # licon.2b), 0.510um". No other_layer: the slots against each other,
         # less the pairs of two 0.19um edges licon.2b allows.
         approximations=[
             {
                 "class": "published_semantics",
                 "description": (
-                    "the legacy line separates every slot from the resistor "
+                    "the legacy line separates every slot from every resistor "
                     "licon with no exemption for the pair of 0.19um edges; "
                     "this deck enforces the published text, 0.51um between two "
-                    "slots on every edge pair but the two 0.19um edges "
-                    "licon.2b allows at 0.35um"
+                    "slots (resistor licon with a 2.0um edge) on every edge "
+                    "pair but the two 0.19um edges licon.2b allows at 0.35um; "
+                    "the legacy slot-to-square pairs are licon.2d's"
                 ),
             }
         ],
@@ -313,6 +333,21 @@ def slot_rules(provenance: Callable[[str, str], RuleProvenance]) -> list[DrcRule
         # sky130A.lydrc rule "licon.2d":
         #   <resistor licon>.separation(licon.not(<resistor licon>), 0.51)
         # -> "licon.2d : min. licon on resistor spacing other licon : 0.51um"
+        # Published: "Min spacing between a slotted_licon and 0.17um square
+        # licon", wherever the square is: the spec's slot length adds the
+        # squares inside the marked poly, which the legacy line leaves to
+        # licon.2c.
+        approximations=[
+            {
+                "class": "published_semantics",
+                "description": (
+                    "beside the legacy line (resistor licon against every "
+                    "licon outside it), a slot is spaced from a non-slot "
+                    "resistor licon, as the published slot-to-square rule "
+                    "asks and the legacy deck reports under licon.2c"
+                ),
+            }
+        ],
         scope="licon",  # sky130.lydrc "licon.*" rule-id family (#566)
         provenance=provenance(_LYDRC, "licon.2d"),
     )
