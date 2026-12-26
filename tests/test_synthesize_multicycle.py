@@ -1,5 +1,6 @@
 """Mapped-netlist multicycle analysis through synthesis and standalone STA."""
 
+import hashlib
 import json
 import os
 import shutil
@@ -89,6 +90,9 @@ def test_synthesize_mapped_sta_preserves_literal_macro_paths(
         {
             "cell": "sram_8x8",
             "lef": str(files["lef"]),
+            # `klt sta` alone pins the declared LEF by digest (issue #11038).
+            "lef_content_hash": "sha256:"
+            + hashlib.sha256(files["lef"].read_bytes()).hexdigest(),
             "gds": str(files["gds"]),
             "verilog_blackbox": str(files["bb"]),
             "lib": {_CORNER_TT: str(files[f"lib:{_CORNER_TT}"])},

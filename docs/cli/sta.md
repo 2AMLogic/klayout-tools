@@ -221,6 +221,7 @@ primary clock’s ideal slew during analysis.
     "count": 0, "by_code": { "STA-1253": 0, "STA-1311": 0 },
     "sample": [], "sample_limit": 5, "truncated": false
   },
+  "macro_liberties": [],
   "fmax_mhz": 512.3456,
   "setup_violation_count": 3,
   "hold_violation_count": 0,
@@ -340,7 +341,8 @@ bump. Reports without the field still verify, and `--check` treats
 | `clock_propagation` | object \| null | Additive field (issue #2739). `null` unless the request asked for propagated-clock timing. On a `corners` response the field is not hoisted — one block per `corners[]` entry instead (the latencies it reports *do* vary per corner). `clock_sinks`, `max_network_latency_ns` and `clock_sinks_sample` describe the **primary clock**, which `clock` names (issue #10480); `by_clock` carries the same three fields for every port clock of the request, keyed by the names in `clock_targets.clocks[].port` (one entry for the `clock_port` shorthand). Generated and virtual clocks are not listed. See "Propagated-clock timing" below for the field shapes. |
 | `spef_path` | object \| null | `{path, scope}` identity of the caller-supplied SPEF (issue #2879; a plain absolute string in schema 1); `null` unless a string `request.spef` was given (never given together with `request.verilog`); also `null` in map form, where each `corners[]` entry carries its own. |
 | `spef_content_hash` | string | SHA-256 of the input SPEF bytes, prefixed with `sha256:`. A scalar SPEF has one top-level digest, including when several Liberty corners share it. A map puts the corresponding digest in each `corners[]` entry. Runs without a SPEF omit the field. STA resolves SPEF symlinks before hashing and rejects a run if the bytes of a resolved file change during analysis (the digest is re-checked at engine exit); a metadata-only change that leaves the bytes identical, such as `touch`, `chmod` or a byte-identical rewrite, does not fail the run. |
-| `macros` | array\<object\> | **Always present** (issue #2635). Echo of `request.macros`, resolved to absolute paths (`cell`, `lef`, `lib` per corner, `gds`, `verilog_blackbox`) — the same shape `klt synthesize`'s own `macros` response field carries. `[]` when the request declared none. On a `pdk.corners` (list) response this is hoisted to the top level like every other field that cannot vary per corner — see "Multi-corner characterization" below. |
+| `macros` | array\<object\> | **Always present** (issue #2635). Echo of `request.macros`, resolved to absolute paths (`cell`, `lef`, `lib` per corner, `gds`, `verilog_blackbox`) — the same shape `klt synthesize`'s own `macros` response field carries, plus (issue #11038, this command only) `lef_content_hash`: the `sha256:`-prefixed digest of the file `lef` names — the request's own LEF, also when a derived LEF was bound to the netlist cell name — or `null` when `lef` is `null` (an untimed black box). `[]` when the request declared none. On a `pdk.corners` (list) response this is hoisted to the top level like every other field that cannot vary per corner — see "Multi-corner characterization" below. |
+| `macro_liberties` | array\<object\> | Additive field (issue #11038), always present on the single-corner response and on every `corners[]` entry (not hoisted — which liberty a corner reads varies per corner). One record per `macros[]` entry whose liberty this corner's session `read_liberty`'d, in request order: `{cell, lib_key, path, content_hash}`. `lib_key` is the `macros[].lib` entry the liberty came through — this corner's own name, or `default` when the map has no entry for the corner; `path` is that file's `{path, scope}` envelope; `content_hash` is the `sha256:`-prefixed digest of the bytes the session read. `[]` when the corner read none (no macros, a macro with no `lib`, or black boxes only). See "Macro input digests" below. |
 | `worst_slack_ns` / `total_negative_slack_ns` | number \| null | Setup WNS/TNS from `report_worst_slack_metric -setup`/`report_tns_metric -setup`. Negative values are expected, not an error. A design with **no constrained path at all** reports OpenSTA's own unconstrained sentinel (`1e+39`/`0`) here rather than a real number — check `timing_status` below before treating this as a measurement. |
 | `worst_hold_slack_ns` / `total_negative_hold_slack_ns` | number \| null | Hold WNS/TNS from `report_worst_slack_metric -hold`/`report_tns_metric -hold` — the same field name/pairing convention `klt place-and-route`'s own `worst_hold_slack_ns` uses, so a caller correlating the two commands' output does not hit a naming mismatch on the one field they share. A hold-clean design still reports a real (positive) margin here, not `null` — `null` only when OpenSTA has no hold path to measure at all (e.g. a purely combinational design with no register-to-register path). `klt signoff` accepts `null` as unmeasured by default; its opt-in `require_measured_hold_slack` evidence key grades a cited envelope `unmet` on it ([`signoff.md`](signoff.md)). |
 | `timing_status` | string \| null | Additive field (issue #1865). `"constrained"` \| `"unconstrained"` \| `null` — whether the four slack fields above are measurements at all, or OpenSTA's unconstrained-design sentinel (`1e+39`) restated. `"unconstrained"` whenever either setup or hold WNS carries the sentinel; `null` when the run reported no slack metric at all. **Require `timing_status == "constrained"` before reading any slack number**: `1e+39` is a positive value, so a `worst_slack_ns >= 0` gate otherwise reports "timing closed" on a design that was never timed. The slack fields themselves are unchanged and still report exactly what OpenSTA reported — this field is additive and retypes nothing. Computed identically to `klt place-and-route`'s field of the same name, so the two commands' responses can be correlated directly. See "I/O timing constraints" below. |
@@ -496,6 +498,8 @@ supplied Liberty must declare the cell under its netlist name.
 `provenance.derived_macro_lefs[]` records `lef_master`, `cell`, the `filename`
 in the STA run directory, and a `sha256:`-prefixed `content_hash`. Its
 `{path, scope}` locates the file relative to the request’s repository.
+`macros[].lef_content_hash` pins the source LEF's own bytes — see
+[Macro input digests](#macro-input-digests-issue-11038) below.
 
 Each entry's optional `lib` (alias `liberty`) — a per-corner liberty map,
 exactly as `klt synthesize` takes it — is `read_liberty`'d alongside the
@@ -509,6 +513,62 @@ analysed** (and no `"default"` key) is a request error naming the macro,
 the corner, and the keys that are available — never a silent fallback to
 another corner's timing, which matters most in a `pdk.corners` sweep, where
 one corner's macro liberty is the wrong answer for the next.
+
+### Macro input digests (issue #11038)
+
+`provenance.deck.content_hash` pins the standard-cell liberty and
+`provenance.input.content_hash` the layout, but the paths above say nothing
+about which macro bytes a run read. A flow that edits its copy of a macro
+liberty before timing — to add an assumed pin capacitance, say — produced
+reports that were identical in provenance for different timing models. Two
+additive fields now pin the macro views by content:
+
+```json
+"macros": [
+  {
+    "cell": "sram_8x8",
+    "lef": "/abs/pdk/sky130A/libs.ref/sky130_sram_macros/lef/sram_8x8.lef",
+    "lib": { "tt_025C_1v80": "/abs/pdk/sky130A/libs.ref/sky130_sram_macros/lib/sram_8x8_tt_025C_1v80.lib" },
+    "gds": null,
+    "verilog_blackbox": null,
+    "lef_content_hash": "sha256:<hex>"
+  }
+],
+"macro_liberties": [
+  {
+    "cell": "sram_8x8",
+    "lib_key": "tt_025C_1v80",
+    "path": { "path": null, "scope": "external" },
+    "content_hash": "sha256:<hex>"
+  }
+]
+```
+
+- `macros[].lef_content_hash` is the digest of the file `macros[].lef` names
+  — the request's own LEF, also when a derived LEF was bound to another
+  netlist cell name (whose own digest stays in
+  `provenance.derived_macro_lefs[].content_hash`). It is `null` for an
+  untimed black box, which declares no LEF; the stub LEF written for one is
+  not an input and gets no digest.
+- `macro_liberties` names, per analyzed corner, every macro liberty that
+  corner's session actually read. `lib_key` is the `macros[].lib` entry the
+  liberty came through: the corner's own name, or `default` where the map
+  has none — so a report shows that a corner was timed against a
+  corner-independent liberty rather than one characterized for it. A `lib`
+  entry for a corner the request does not analyze is not read, so it is not
+  listed. A macro with no `lib` adds no record; its instance is timed as an
+  untimed blackbox, as before. `path` locates the file the way `def_path`
+  does; `content_hash` names the bytes, and is authoritative over `path`.
+
+Each digest is taken before the first session reads the file and re-checked
+when the last session exits, so a report cannot carry a digest for bytes the
+engine did not read: a macro LEF or liberty whose bytes change during the
+run fails the run (`macro input 'request.macros[0].lib[...]'
+changed during STA`, exit `1`) instead. As for the SPEF, a metadata-only
+change that leaves the bytes identical (`touch`, `chmod`, a byte-identical
+rewrite) does not fail the run. Under [`--check` / `--rerun`](#--check----rerun-issue-5841)
+the two fields are compared by `--rerun` like any other; the cheap check
+does not re-hash macro files.
 
 ### Untimed black boxes: a macro with no LEF (issue #5707)
 
@@ -1147,6 +1207,7 @@ closes that gap natively:
       "timing_status": "constrained",
       "constraint_completeness": { "status": "complete", "...": "..." },
       "liberty_warnings": { "count": 0, "...": "..." },
+      "macro_liberties": [],
       "fmax_mhz": 401.552,
       "setup_violation_count": 5,
       "hold_violation_count": 0,
@@ -1168,10 +1229,11 @@ closes that gap natively:
 this whole feature exists to let a caller trust). They are never repeated
 inside a `corners[]` entry. The fields that *do* vary per corner — the
 resolved liberty deck, (issue #2739) the propagated-clock evidence,
-(issue #2780) the constraint-completeness block and (issue #7411) the
-liberty-warnings block — move into each `corners[]` entry's own
-`deck`/`clock_propagation`/`constraint_completeness`/`liberty_warnings`
-fields,
+(issue #2780) the constraint-completeness block, (issue #7411) the
+liberty-warnings block and (issue #11038) the macro liberties the corner's
+session read — move into each `corners[]` entry's own
+`deck`/`clock_propagation`/`constraint_completeness`/`liberty_warnings`/
+`macro_liberties` fields,
 alongside that corner's own
 `worst_slack_ns`/`total_negative_slack_ns`/`worst_hold_slack_ns`/
 `total_negative_hold_slack_ns`/`timing_status`/`fmax_mhz`/
@@ -3546,9 +3608,20 @@ klt sta flows/gcd/sta.json --check flows/gcd/sta.report.json --rerun   # full
     any other file, from a temporary directory that is removed afterwards.
     An object that cannot be fetched and verified is an error (exit 1), not
     drift. See [Inputs from the artifact store](#inputs-from-the-artifact-store-artifact-uris-issue-10185).
+  - **Macro files are not re-hashed (issue #11038).** `macros[].lef_content_hash`
+    and `macro_liberties[].content_hash` are report evidence only: the cheap
+    check re-hashes the geometry, the standard-cell liberty and the SPEF,
+    never a macro LEF or liberty, so a report still reads `match` after a
+    macro liberty was edited. `--rerun` sees the edit.
 - **`--rerun` (full mode, requires `--check`).** Re-runs the analysis and diffs
   the fresh report against the committed one, reporting every changed field
-  under `drift`. Excluded from the diff: `provenance.klt_version` /
+  under `drift`. The macro digests (issue #11038) are compared like any
+  other field: an edited macro liberty is drift at
+  `macro_liberties[<i>].content_hash` — at `corners[<n>].macro_liberties[<i>].content_hash`
+  in every corner entry that read it — and an edited macro LEF at
+  `macros[<i>].lef_content_hash`. A report committed before those fields
+  existed reads `drifted` until it is regenerated, since the fresh report
+  carries keys the committed one lacks. Excluded from the diff: `provenance.klt_version` /
   `klt_git_commit` / `klt_reinstall_spec` / `klayout_version` /
   `pdk.version` / `pdk.commit` and `engine_version` (tool churn, not evidence
   drift), the run-scoped `engine_log` object (a fresh `invocation_id` and the
