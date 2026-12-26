@@ -14,6 +14,7 @@ from klayout_tools import output_lock
 from klayout_tools.cli import main, sim_report_out
 from klayout_tools.sim_batch_contract import BatchError
 from klayout_tools.sim_errors import SimError
+from klayout_tools.sim_report_destination import enable_error_report
 from test_output_lock import _assert_locked_envelope, _sim_request, _snapshot
 from test_output_lock import _lock_registry as _lock_registry
 from test_output_lock import holder_factory as holder_factory
@@ -25,13 +26,15 @@ from test_sim_decks_batch_split import _request
 from test_sim_report_out import _run
 
 
-def _refuse(monkeypatch, exc):
+def _refuse(monkeypatch, exc, *, ready=True):
     """A sweep that takes its output directory, then raises before producing
     a report."""
 
     def run(*args, _ownership, **kwargs):
         root = kwargs["artifacts_dir"] or "owned"
         _ownership.enter_context(output_lock.hold_output_dir(root))
+        if ready:
+            enable_error_report()
         raise exc
 
     monkeypatch.setattr("klayout_tools.cli.sim_cmd.run_sim", run)
@@ -162,16 +165,13 @@ def test_a_failed_save_leaves_the_previous_report_and_says_so(
 
 
 @pytest.mark.parametrize("fmt", ["json", "text"])
-def test_an_error_that_is_not_a_refused_launch_writes_no_report(
-    tmp_path, capsys, monkeypatch, fmt
-):
-    """An error ``klt`` raises itself, not the batch backend, overwrites
-    nothing, the run holding its output directory included."""
+def test_a_preflight_error_writes_no_report(tmp_path, capsys, monkeypatch, fmt):
+    """Owning the directory does not make a preflight error eligible."""
     outdir = tmp_path / "run"
     outdir.mkdir()
     (outdir / "report.json").write_text("previous report")
     (outdir / "summary.json").write_text("previous summary")
-    _refuse(monkeypatch, SimError("netlist 'tb.spice' not found"))
+    _refuse(monkeypatch, SimError("netlist 'tb.spice' not found"), ready=False)
     code, out = _run(
         tmp_path,
         capsys,
@@ -189,9 +189,7 @@ def test_an_error_that_is_not_a_refused_launch_writes_no_report(
     assert (outdir / "summary.json").read_text() == "previous summary"
 
 
-def test_a_run_refused_before_it_owns_a_destination_writes_no_report(
-    tmp_path, capsys, monkeypatch
-):
+def test_an_error_before_preflight_writes_no_report(tmp_path, capsys, monkeypatch):
     def run(*args, **kwargs):
         raise _no_capacity("no capacity")
 
@@ -200,22 +198,6 @@ def test_a_run_refused_before_it_owns_a_destination_writes_no_report(
     code, _out = _run(tmp_path, capsys, "-o", str(outdir))
     assert code == 1
     assert not outdir.exists()
-
-
-@pytest.mark.parametrize("destination", ["out/batch-shards.json", "map.json"])
-def test_an_error_envelope_never_replaces_a_shard_map(
-    tmp_path, capsys, monkeypatch, destination
-):
-    """``--attach`` needs the map: neither the file of that name nor the one
-    ``--attach`` was given is overwritten."""
-    path = tmp_path / destination
-    path.parent.mkdir(exist_ok=True)
-    path.write_text("the shard map")
-    _refuse(monkeypatch, _no_capacity("no capacity"))
-    attach = ["--attach", str(path)] if destination == "map.json" else []
-    code, _out = _run(tmp_path, capsys, "--report-out", str(path), *attach)
-    assert code == 1
-    assert path.read_text() == "the shard map"
 
 
 _TERMINAL_LAUNCHES = {

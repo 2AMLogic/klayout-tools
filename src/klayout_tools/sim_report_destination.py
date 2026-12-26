@@ -1,0 +1,93 @@
+"""Report destination state scoped to one single-request CLI invocation.
+
+The execution paths reserve their recovery files before touching them and
+enable error reports at the boundary between preflight and execution.
+Library calls and batch-set members have no single-request destination.
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+
+from .output_lock import canonical_dir
+from .sim_errors import SimError
+
+
+@dataclass
+class _ReportDestination:
+    path: str
+    ready: bool = False
+    recovery_files: list[str] = field(default_factory=list)
+
+    def validate(self, resolved: str) -> None:
+        for path in self.recovery_files:
+            if resolved == canonical_dir(path):
+                raise SimError(
+                    f"report destination {self.path!r} conflicts with "
+                    f"simulation recovery file {path!r}; choose another report path",
+                    code="sim_report_out_collision",
+                    carried=(self.path, path),
+                )
+
+
+_destination: ContextVar[_ReportDestination | None] = ContextVar(
+    "sim_report_destination", default=None
+)
+
+
+@contextmanager
+def track_report_destination(path: str | None) -> Iterator[None]:
+    token = _destination.set(_ReportDestination(path) if path else None)
+    try:
+        yield
+    finally:
+        _destination.reset(token)
+
+
+def protect_recovery_files(*paths: str) -> None:
+    """Reserve the paths this run creates or consumes before doing any work."""
+    if (destination := _destination.get()) is not None:
+        destination.recovery_files.extend(paths)
+        destination.validate(canonical_dir(destination.path))
+
+
+def protect_corner_recovery(
+    artifacts_dir: str,
+    checkpoint_path: str,
+    backend: str,
+    resume: bool | None,
+    dry_run: bool,
+    attach_job_id: str | None,
+) -> None:
+    if dry_run or _destination.get() is None:
+        return
+    if resume:
+        protect_recovery_files(checkpoint_path)
+    if backend == "batch":
+        from . import sim_batch_complete, sim_batch_history
+
+        names = (*sim_batch_complete._RETAINED_BATCH_FILES, sim_batch_history._FILENAME)
+        protect_recovery_files(*(os.path.join(artifacts_dir, name) for name in names))
+        if attach_job_id and attach_job_id.endswith(".json"):
+            protect_recovery_files(attach_job_id)
+
+
+def enable_error_report() -> None:
+    """The run has passed preflight and can publish a terminal error."""
+    if (destination := _destination.get()) is not None:
+        destination.ready = True
+
+
+def error_report_enabled() -> bool:
+    destination = _destination.get()
+    return destination is not None and destination.ready
+
+
+def validate_report_path(resolved: str) -> None:
+    """Check the locked destination again in case an alias changed during the run."""
+    if (destination := _destination.get()) is not None:
+        destination.validate(resolved)

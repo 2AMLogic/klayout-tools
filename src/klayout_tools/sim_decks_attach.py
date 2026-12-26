@@ -36,6 +36,7 @@ from .sim_batch_cancel import terminal_or_cancelled
 from .sim_decks_batch import ClientTimestamps
 from .sim_decks_shard_map import DeckShardManifest
 from .sim_errors import SimError
+from .sim_report_destination import enable_error_report
 
 ATTACH_MISMATCH_CODE = "attach_request_mismatch"
 
@@ -138,6 +139,7 @@ def attach_single_job(
             )
         submitted = sim_batch._submitted_job_config(config, job_id)
         refuse_mismatched_job(submitted, job_id, expected)
+        enable_error_report()
         return sim_decks_collect.collect(
             submitted,
             job_id,

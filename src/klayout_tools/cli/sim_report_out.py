@@ -4,40 +4,26 @@ Split out of ``cli/sim_cmd.py`` to keep the verb module under its per-file
 size ceiling (the same move issue #4746 made with ``sim_slug.py``). The
 implicit path resolves to the same per-request filename the ``--batch-set``
 members write (``sim_set.REPORT_FILENAME``), so a completed single-request
-run never exits 0 having put its evidence only on stdout. A run the batch
-backend ends in an error saves the error envelope to the same destinations
-(issue #11288), so that run leaves the same evidence as a completed one.
+run never exits 0 having put its evidence only on stdout. Once a run passes
+preflight, a terminal error uses the same destinations (issue #11288).
 """
 
 from __future__ import annotations
 
 import argparse
-import contextlib
 import os
-from typing import Any, TypeVar
+from contextlib import AbstractContextManager, nullcontext
+from typing import Any
 
-from ..output_lock import OutputLockError
-from ..sim_batch import BATCH_SHARDS_FILENAME
-from ..sim_batch_contract import BatchError
+from ..output_lock import OutputLockError, hold_output_dir
 from ..sim_errors import SimError
+from ..sim_report_destination import (
+    error_report_enabled,
+    track_report_destination,
+    validate_report_path,
+)
 from .output import emit_error, write_json_file
 from .sim_error import sim_error_envelope
-
-_T = TypeVar("_T")
-
-
-class RunOwnership(contextlib.ExitStack):
-    """The output-directory locks of one CLI run, held by the CLI so they
-    outlast ``run_sim`` and cover the report write (issue #11288). ``owned``
-    is set once the run holds one: from then on it has a report destination
-    of its own."""
-
-    owned = False
-
-    def enter_context(self, cm: contextlib.AbstractContextManager[_T]) -> _T:
-        entered = super().enter_context(cm)
-        self.owned = True
-        return entered
 
 
 def _implicit_report_out(report: dict, args: argparse.Namespace) -> str | None:
@@ -93,13 +79,25 @@ def _report_target(
     return report_out, None
 
 
-def _write_report(report: dict, target: tuple[str, str | None]) -> None:
-    """Write ``report`` to a :func:`_report_target` destination; raises
-    :class:`OSError` when it cannot be written."""
+def _track_error_report(args: argparse.Namespace) -> AbstractContextManager[None]:
+    target = _report_target({}, args, implicit_outdir=True)
+    return track_report_destination(target[0] if target else None)
+
+
+def _write_report(
+    report: dict, target: tuple[str, str | None], *, lock: bool = True
+) -> None:
     path, outdir = target
-    if outdir is not None:
-        os.makedirs(outdir, exist_ok=True)
-    write_json_file(report, path)
+    # Take the file as the lock leaf. This excludes owners of its ancestors
+    # without contending with our own artifact root when it is a sibling.
+    with hold_output_dir(path) if lock else nullcontext(path) as resolved:
+        validate_report_path(resolved)
+        if outdir is not None:
+            os.makedirs(outdir, exist_ok=True)
+        if path.endswith(".gz") == resolved.endswith(".gz"):
+            write_json_file(report, resolved)
+        else:
+            write_json_file(report, resolved, gzip_output=path.endswith(".gz"))
 
 
 def _write_report_out(
@@ -132,64 +130,34 @@ def _write_report_out(
     if target is None:
         return None
     try:
-        _write_report(report, target)
-    except OSError as exc:
+        _write_report(report, target, lock=implicit_outdir)
+    except (OSError, OutputLockError, SimError) as exc:
         report_out = target[0]
         return emit_error(
             "sim",
             f"could not write report to '{report_out}': {exc}",
             args.format,
+            code=getattr(exc, "code", None),
             carried=(report_out, str(exc)),
         )
     return None
 
 
-def _backend_ended_run(exc: BaseException) -> bool:
-    """True when the batch backend ended the run: a :class:`BatchError` is
-    ``exc`` or a cause of it. An error ``klt`` raises itself -- a bad request,
-    a destination conflict, a lock -- has none."""
-    cause: BaseException | None = exc
-    while cause is not None and not isinstance(cause, BatchError):
-        cause = cause.__cause__
-    return cause is not None
-
-
-def _is_shard_map(path: str, args: argparse.Namespace) -> bool:
-    """True when ``path`` is a shard map, which an error must not replace:
-    ``--attach`` needs it to collect the jobs already launched."""
-    real = os.path.realpath(path)
-    attached = getattr(args, "attach_job_id", None)
-    return os.path.basename(real) == BATCH_SHARDS_FILENAME or (
-        attached is not None and real == os.path.realpath(attached)
-    )
-
-
 def _save_error_report(
     exc: SimError | OutputLockError,
     args: argparse.Namespace,
-    ownership: RunOwnership,
     *,
     details: dict[str, Any],
 ) -> tuple[str, str] | None:
-    """Issue #11288: save the error envelope of a run the batch backend ended
-    where a completed run's report goes -- ``--report-out`` alone,
-    ``<outdir>/report.json`` for ``-o`` alone, the directory created as on the
-    completed path, nothing with neither.
-
-    Nothing is written unless the run holds its output directory: one refused
-    before that, or refused the lock, has no destination of its own. Returns
-    ``(path, reason)`` when the write fails, for the caller to report beside
-    the run's error; the write is the completed run's, so whatever was at the
-    path is left as it was.
-    """
-    if not (ownership.owned and _backend_ended_run(exc)):
+    """Save an eligible error and return the destination and reason on write failure."""
+    if isinstance(exc, OutputLockError) or not error_report_enabled():
         return None
     envelope = sim_error_envelope(exc, details=details)
     target = _report_target(envelope, args, implicit_outdir=True)
-    if target is None or _is_shard_map(target[0], args):
+    if target is None:
         return None
     try:
         _write_report(envelope, target)
-    except OSError as write_error:
+    except (OSError, OutputLockError, SimError) as write_error:
         return target[0], str(write_error)
     return None

@@ -119,6 +119,7 @@ from .sim_remote_common import (
     require_remote_config,
     wait_for_remote_ssh,
 )
+from .sim_report_destination import enable_error_report, protect_recovery_files
 from .sim_spiceinit import (
     add_deck_init_hints,
     validate_ngspice_init,
@@ -1287,14 +1288,13 @@ def _run_decks_remote(
         success_exit_codes=_REMOTE_DECK_SUCCESS_EXIT_CODES,
         artifacts_relative_dir=remote_transport.DEFAULT_ARTIFACTS_RELATIVE_DIR,
     )
-    # The worker writes every unit under its default artifacts directory (`.klt/sim`
-    # beside the pushed request), which `artifacts_relative_dir` above collects --
-    # streams are the result, so there is no keep_artifacts switch on this path.
+    # Collect the worker's unit streams from its default artifacts directory.
     ssh_timeout_s = remote_spec.get(
         "ssh_timeout_s",
         sum(unit["timeout_s"] for unit in units) + 120.0,
     )
     started = time.monotonic()
+    enable_error_report()
     try:
         with launcher:
             info = launcher.provision()
@@ -1712,19 +1712,17 @@ def run_deck_request(
     The dispatcher folds ``--wait-for-capacity`` into ``batch.capacity_wait_s``
     (#3564); ``capacity_wait_flag`` preserves its flag provenance (#9944).
 
-    Every unit writes its streams and declared outputs under ``artifacts_dir``,
-    which defaults to ``.klt/sim/`` next to the request file. A run on
-    ``local``/``local-parallel`` pins ngspice's thread count and records its
-    launch configuration (:mod:`sim_decks_launch`, issue #9908).
+    Units write streams and declared outputs under ``artifacts_dir``, defaulting
+    to ``.klt/sim/`` next to the request. Local runs pin ngspice's thread count
+    and record launch configuration (:mod:`sim_decks_launch`, issue #9908).
 
     ``resume`` (``local``/``local-parallel``/``batch``; issue #3957) skips
     every unit whose ``<outdir>/<id>/unit.json`` completion record matches
     the unit's current key and still verifies on disk, and reports it with
     ``resumed: true``; the rest run as usual.
 
-    Batch ``submit_only`` returns a receipt for later ``attach_job_id``
-    collection (#3958, #9978). ``report_out`` is the caller's receipt path,
-    checked against the actual map by :mod:`sim_decks_split_submit`.
+    Batch ``submit_only`` returns a receipt for later ``attach_job_id`` collection
+    (#3958, #9978). Split submit checks ``report_out`` against the shard map.
     """
     from . import sim_decks_resume
     from .sim import _resolve_ngspice_binary, apply_engine_host
@@ -1743,7 +1741,6 @@ def run_deck_request(
     max_workers = options.get("max_workers")
     if max_workers is not None and (not is_int(max_workers) or max_workers < 1):
         raise SimError("options.max_workers must be a positive integer")
-    # Issue #8373: refused before any upload or launch, on every backend.
     sim_memory_cap.validate_mem_per_worker_mb(options.get("mem_per_worker_mb"))
     units = plan_deck_units(
         request,
@@ -1751,9 +1748,7 @@ def run_deck_request(
         allow_worker_form=backend not in ("remote", "batch"),
     )
     ngspice_binary = _resolve_ngspice_binary(options, request_dir)
-    # Issue #5738: plan_deck_units already rejected a malformed value; this
-    # re-read of the (now known-good) option is what threads the lines into
-    # the local runner, so each unit's directory gets its .spiceinit.
+    # Pass the prevalidated .spiceinit lines through to the local runner (#5738).
     ngspice_init_lines = validate_ngspice_init(options.get("ngspice_init"))
     outdir = resolve_deck_outdir(artifacts_dir, request_dir)
 
@@ -1762,6 +1757,12 @@ def run_deck_request(
             request, units, request_dir=request_dir, backend=backend
         )
 
+    protect_recovery_files(
+        *(
+            os.path.join(outdir, unit["id"], sim_decks_record.UNIT_RECORD_FILENAME)
+            for unit in units
+        )
+    )
     resumed = sim_decks_resume.resolve_resumed(
         request,
         units,
@@ -1794,9 +1795,8 @@ def run_deck_request(
 
         return add_deck_init_hints(report, ngspice_init_lines)
 
-    # Issue #8373: the memory cap, applied where the deck pool is built.
     workers, pool_env = sim_memory_cap.resolve_deck_pool(backend, max_workers, options)
-    launch = sim_decks_launch.resolve(  # issue #9908: pinned where the units run
+    launch = sim_decks_launch.resolve(
         options.get("threads_per_worker"), workers, len(pending), ngspice_init_lines
     )
     report = _run_decks_local(

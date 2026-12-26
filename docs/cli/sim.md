@@ -25,17 +25,17 @@ this document (and the code) win.
   to stdout. Without `--report-out`, a completed single-request run
   ([#5776](https://github.com/2AMLogic/klayout-tools/issues/5776)) also
   writes the report envelope to `<outdir>/report.json` — the directory is
-  created if missing, `--dry-run`/`--submit-only` write nothing, and a write
-  failure exits 1 with the error envelope — so a finished run's evidence is
-  on disk even when the caller forgot `--report-out`. `--report-out <path>`
+  created if missing, and a write failure exits 1 with the error envelope. A
+  finished run's evidence is on disk even when the caller forgot `--report-out`. `--report-out <path>`
   remains the way to choose another path (`.gz` included) and wins outright
   when both are given; a path directly inside `<outdir>` gets the directory
   created the same way
   ([#8908](https://github.com/2AMLogic/klayout-tools/issues/8908)). A run
-  the batch backend ends in an error saves the error envelope to the same
-  destinations
+  that ends in a terminal error after preflight saves the error envelope to
+  the same destinations
   ([#11288](https://github.com/2AMLogic/klayout-tools/issues/11288)); see
-  `--report-out` below.
+  `--report-out` below. Use an explicit `--report-out` to save a successful
+  dry-run plan or submission receipt.
 - `--backend` — execution backend for the corner matrix, overriding the
   request's own `backend` field when given. See "Execution backends" below.
 - `--max-workers` — worker-pool size for the `local-parallel` backend,
@@ -218,19 +218,20 @@ this document (and the code) win.
   behind a write error. Any other parent directory must already exist. The
   report is staged as a sibling temporary file and renamed into
   place, so the path's parent directory must be writable; a failed write
-  preserves the previous file. A run the batch backend ends in an error
-  ([#11288](https://github.com/2AMLogic/klayout-tools/issues/11288)) — a
-  refused or unconfirmed launch, an exhausted launch ceiling, a failed
-  upload or collection — saves its error envelope to the same destinations
-  under the same rule. The file is byte-identical to the JSON document on
-  stderr, so a `batch_no_capacity` refusal leaves its `code`, `limit` and
-  `pool_error_counts` on disk; exit 1 is unchanged. The run holds its
-  output-directory lock until the file is written. A destination that cannot
-  be written keeps what was there, and `error.message` then ends in `could
-  not write report to '<path>': <reason>`, with `code` and the other fields
-  as they were. No envelope is saved for an error `klt` raises itself (a bad
-  request, a `--report-out` aimed at the shard map, an outdir another run
-  owns), for a `local` or `remote` backend error, or over a shard map.
+  preserves the previous file. A run that ends in a terminal error after
+  preflight saves the full error envelope to the same destination
+  ([#11288](https://github.com/2AMLogic/klayout-tools/issues/11288)). In JSON
+  mode, the saved bytes match the document on stderr, including its trailing
+  newline. For example, a `batch_no_capacity` refusal records its `code`,
+  `limit` and `pool_error_counts`. A terminal error still exits 1.
+  Request validation, destination conflicts and lock refusals during setup
+  leave existing reports intact. Choose a destination distinct from the
+  run's recovery files, such as its batch receipt or shard map. A collision
+  with these files reports `sim_report_out_collision` (split deck submit
+  uses `batch_shard_manifest_report_out` for its shard map). The CLI
+  holds the run's output locks through publication and also locks the
+  resolved report destination. If it cannot write the error envelope, the
+  original diagnostic also names the destination and the write failure.
 - `--portable-paths` — keep the submitting machine's engine path out of the
   report
   ([#10937](https://github.com/2AMLogic/klayout-tools/issues/10937)). On
