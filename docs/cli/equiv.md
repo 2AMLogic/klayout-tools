@@ -590,6 +590,13 @@ are now recognised, never blacklisted, and reported by their plain
 `counterexample.diverging_outputs` and in each cycle's `inputs` /
 `gold_outputs` / `gate_outputs` keys.
 
+It also includes `signed` ports, which Yosys declares as
+`output signed [7:0] o;`. Before issue #10963 the port-list parser did not
+read that word, with the same result: two designs differing on a `signed`
+output could be reported `"equivalent"`. A port named in the module header
+whose declaration the parser cannot read is now an error (exit `1`), never
+silently left out.
+
 #### Register-transition check (issue #8185)
 
 Present on every run that reached the check (see "Engine", the
@@ -692,8 +699,10 @@ host, retrieving the envelope, and the checkpoint-push convention — is in
     stages compute: the gold/gate source **content hashes** (path-independent,
     so a moved checkout — or an artifact set pulled back from a remote
     host — is still resumable), tops, liberty (each side's effective file,
-    whichever way the request named it — issue #10194), `port_map`, `engine`,
-    `induction_depth`, `sim_backend`, `timeout_s`.
+    whichever way the request named it — issue #10194), each side's
+    `parameters` and `defines` when the request sets them (issues #3466
+    and #10879: they change what elaborates, as the sources do), `port_map`,
+    `engine`, `induction_depth`, `sim_backend`, `timeout_s`.
   - `classification` — `"all_proven"` or `"unproven_cells"`.
   - `blacklist` / `refinements` — the cut-point refinement loop's exact
     outcome (issue #1353), so a resumed run reconstructs the
@@ -733,6 +742,23 @@ by `tests/test_equiv_resume.py`):
   past, never trusted. (An `unproven_cells` record additionally requires
   the committed `equiv_seq_netlist.v` — stage 2's input — to still be on
   disk.)
+- **A record whose `blacklist` names a top-level port is never adopted**
+  (issue #10975). The refinement loop never drops a port, so such a record
+  was committed by a build whose port parser could not read that port's
+  declaration (`signed` ports, before issue #10963), and the
+  `all_proven` classification beside it is the false `"equivalent"` that
+  fix corrected. A fingerprint cannot show this, because the request never
+  changed — only the parser did — so the loader checks the record against
+  the netlist committed beside it. Whenever `blacklist` is not empty it
+  parses the committed `equiv_seq_netlist.v`'s `gold` ports with the
+  *current* parser and discards the record when a blacklisted name is one
+  of them, or when the ports cannot be established at all: the netlist is
+  missing or unreadable, the port parser fails, or no ports are found for
+  `gold`. The discard reason is reported in the
+  `resume_stage_record_discarded` warning like any other, stage 1 re-runs,
+  and its own commit replaces the record. A `blacklist` of internal wires
+  only, or an empty one, is adopted as before. Pinned by
+  `tests/test_equiv_resume_blacklist.py`.
 - **An envelope is never partial.** A run that dies mid-way emits no JSON
   at all; what it left behind says `partial` on itself. A committed
   `--format json` envelope exists only for a run that reached a verdict.

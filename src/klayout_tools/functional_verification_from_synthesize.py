@@ -59,13 +59,17 @@ def _resolve_sources(
             "request.sources entries must be non-empty strings"
         )
 
-    return resolve_readable_files(
-        sources,
-        request_dir,
-        FunctionalVerificationError,
-        field="request.sources entry",
-        noun="RTL source",
-    )
+    try:
+        return resolve_readable_files(
+            sources,
+            request_dir,
+            FunctionalVerificationError,
+            field="request.sources entry",
+            noun="RTL source",
+        )
+    except FunctionalVerificationError as exc:
+        exc.carried = tuple(sources)
+        raise
 
 
 def has_from_synthesize(options: Any) -> bool:

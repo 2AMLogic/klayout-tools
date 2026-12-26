@@ -24,7 +24,58 @@ from ._broken_pipe import print_diagnostic
 from .sim_errors import SimError
 
 if TYPE_CHECKING:
+    from .sim_batch import BatchConfig
     from .sim_batch_shards import ShardFingerprint
+
+
+def pdk_requirement_field(request: dict[str, Any] | None) -> dict[str, Any]:
+    """The map field recording the host's own PDK stamp as keyed into a run's
+    fingerprint (issue #10900): it lets a later ``--attach`` tell a stamp that
+    changed on the host from a changed request. Empty unless the requirement
+    is read from the host (a gated run without a ``models.pdk_expect`` pin): a
+    recorded pin reads just like a host stamp, so an attach could not tell
+    that the pin was dropped. Empty too with no request at hand (an attach,
+    which keeps what the map recorded)."""
+    if request is None or not sim_batch_pdk.requirement_read_from_host(request):
+        return {}
+    return {"pdk_requirement": sim_batch_pdk.checkpoint_requirement(request)}
+
+
+def open_manifest(
+    artifacts_dir: str,
+    shard_fingerprint: str | None,
+    hosts: int,
+    *,
+    resume: bool,
+    config: BatchConfig,
+    request: dict[str, Any] | None = None,
+    request_identity: dict[str, Any] | None = None,
+    submit_only: bool = False,
+    attach: bool = False,
+) -> sim_batch._ShardManifest | None:
+    """Open the run's shard map, recording where the jobs live (issue #3896)
+    and -- given the ``request`` of a gated, unpinned run -- the PDK
+    requirement its fingerprint was keyed with (issue #10900); ``None`` when
+    the run has no fingerprint to key it by. ``request_identity`` is recorded
+    by a sharded ``--submit-only`` only (issue #4620). ``attach`` words a
+    refusal for ``--attach <shard map>``."""
+    if shard_fingerprint is None:
+        return None
+    return sim_batch._ShardManifest.open(
+        artifacts_dir,
+        shard_fingerprint,
+        hosts,
+        resume=resume,
+        submit_only=submit_only,
+        attach=attach,
+        location={
+            "jobs_prefix": getattr(config, "jobs_prefix", None),
+            "region": getattr(config, "region", None),
+            "profile": getattr(config, "profile", None),
+            **(request_identity or {}),
+            **pdk_requirement_field(request),
+        },
+    )
 
 
 def _requirement_key(value: Any) -> str | None:

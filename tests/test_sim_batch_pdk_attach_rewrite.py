@@ -150,13 +150,21 @@ def test_an_edited_requirement_is_refused_for_a_blocking_runs_map(
     assert len(runner.calls) == calls
 
 
-def test_a_blocking_runs_map_tolerates_a_corrected_host_stamp(tmp_path, monkeypatch):
+def test_only_attach_tolerates_a_corrected_host_stamp_on_a_blocking_map(
+    tmp_path, monkeypatch
+):
     _host(monkeypatch, tmp_path, _OTHER_TREE)
     runner = _fake_fleet(monkeypatch, tmp_path, worker_stamp=_WORKER_SHA)
     path = _request(tmp_path)
     manifest = _blocking_map(monkeypatch, tmp_path, path)
+    original = Path(manifest).read_bytes()
     launches = _launches(runner)
     _rewrite_sources(tmp_path, _MATCHING_TREE)
 
+    with pytest.raises(sim.SimError, match="shard map") as err:
+        sim.run_sim(path, resume=True, artifacts_dir=str(tmp_path / "art"))
+
+    assert err.value.code == "resume_fingerprint_mismatch"
+    assert Path(manifest).read_bytes() == original
     assert _statuses(_attach(tmp_path, path, manifest)) == ["pass", "pass"]
     assert _launches(runner) == launches
