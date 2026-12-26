@@ -235,6 +235,11 @@ def run_batch(
             "request.outputs.dir is not supported with the batch backend "
             "(the fleet copies artifacts back into .klt/place-and-route/)"
         )
+    if "utilization_search" in request:
+        raise PlaceAndRouteError(
+            "request.utilization_search is not supported with the batch backend "
+            "(its trials run serially on this host)"
+        )
     if resume:
         raise PlaceAndRouteError(
             "--resume is not supported with the batch backend (the fleet job "

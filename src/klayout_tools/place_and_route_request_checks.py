@@ -96,6 +96,8 @@ _ALLOWED_REQUEST_KEYS = (
     "batch",
     "outputs",
     "instance_groups",
+    # Issue #11291: the opt-in density-frontier search.
+    "utilization_search",
 )
 
 

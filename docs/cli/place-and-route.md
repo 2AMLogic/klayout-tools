@@ -4222,6 +4222,7 @@ live re-measurement above.
 | `pins` (response) | array\<object\> \| null | Additive field (issue #3885). Final placement of every top-level pin, read from the DEF this run wrote: `name`, `edge` (nearest die edge), `x_um`, `y_um`, `layer`. Present for every run that reaches `place` (constrained or not); `null` at `target_stage: "floorplan"`. Lets a caller verify abutment from the envelope without parsing the DEF. |
 | `pin_abutment` (response) | array\<object\> \| null | Additive field (issue #4156). Facing-pin abutment check over `pins[]`; see "Pin placement". `[]` without opposite-edge `io.pin_constraints` entries; `null` at `target_stage: "floorplan"`. |
 | `instance_groups` | array\<object\> \| omitted | Additive field (issue #4344). Names sets of instances whose final proximity the response reports. Each entry: `name` (unique non-empty string), `instances` (non-empty array of instance names or globs; `[`/`]` are literal), `max_extent_um` (optional number `> 0`), `region_um` (optional `[x0, y0, x1, y1]`, finite, `x0 < x1`, `y0 < y1`), `order` (optional `{axis: "x"\|"y", pitch_um?: number > 0, fixed_origin_um?: [x, y]}`; requires exact instance names, no globs, listed in the expected order). Groups measure final placement by default. Supplying `fixed_origin_um` and `pitch_um` fixes the listed standard cells before global placement. See [Fixed instance groups](#fixed-instance-groups). Set `enforce_region: true` with `region_um` and exact instance names to apply an OpenROAD placement fence. Globs match the instance names in the written DEF, which are the post-synthesis (yosys/ABC-renamed, flattened) names visible in `verilog_path`. Omitted or `[]`, the request and response are unchanged apart from `instance_groups: []`. |
+| `utilization_search` | object \| omitted | Additive field (issue #11291). Opt-in density-frontier search: inclusive requested-utilization bounds (`min_pct`/`max_pct`, `0 < min <= max <= 100`), a `step_pct > 0`, an optional `tolerance_pct <= step_pct` cliff refinement, optional positive `aspect_ratios`, an optional `max_trials` budget and configurable route-DRC / overflow / setup / hold / max-transition / max-capacitance gate limits (defaults: zero violations and overflow, `0` ns slack). Each grid point runs the whole flow into its own `trials/<name>/` directory; the report lists every trial, each aspect ratio's highest observed passing utilization and the winner (smallest measured core area), whose DEF, GDS and Verilog are published under the stage root. Requires `floorplan.method: "utilization"` and `target_stage: "route"`; exclusive with `pdk.rebuild_corners`; not supported with `--backend batch`, `--resume` or `--rerun`. Malformed values are a `PlaceAndRouteError` before OpenROAD starts. See [Density-frontier search](#density-frontier-search-utilization_search-issue-11291) below. |
 | `instance_groups` (response) | array\<object\> \| null | Additive field (issue #4344). One entry per request group, read from the DEF `COMPONENTS` section: `name`, `matched` (instances matching any glob), `bbox` (`x_min_um`/`x_max_um`/`y_min_um`/`y_max_um` over the matched instances' placed **origins** (COMPONENTS carries no master size, so this is not a cell-extent box); `null` when nothing matched, never a fabricated box), `max_extent_um` (echo, or `null`), `within_extent` (`max(x-span, y-span) <= max_extent_um`; `null` without a bound or without a `bbox`). With `region_um`: echo plus `within_region` (every placed origin inside the closed rectangle; for measurement-only groups, `null` if no member is placed, any matched member is unplaced, or a listed instance pattern matches nothing; with `enforce_region: true`, every requested member must match and satisfy `within_region: true` or the run fails). With `order`: `order` block `{axis, members, ordered, pitch_um_measured, pitch_ok}` where `ordered` is strictly monotonic along the axis (either direction), `pitch_um_measured` the successive deltas and `pitch_ok` whether each `abs(delta)` matches `pitch_um` within 0.01 um; `ordered`/`pitch_ok` are `null` (and the deltas `[]`) when a member is unplaced. All additive. An infeasible fixed placement fails the place stage. Measurement-only checks never fail the run on a violated extent, region or order (assert on them from the envelope); `enforce_region: true` groups fail the run (`PlaceAndRouteError`, exit 1) when fence installation, placement, or final-DEF verification (`within_region: true` with every unique requested member matched) is not satisfied (issue #7034). `[]` when no groups were requested; `null` at `target_stage: "floorplan"`. |
 | `macros` | array\<object\> \| omitted | Hard-macro instances to fix at a caller-given location — see "Hard-macro placement" above. `[]`/omitted when the design has none. |
 | `power` | object \| omitted | Power delivery (tapcell/PDN/fillers) — see "Power delivery" below. Omitted (the default) preserves prior behavior exactly for this full PDN: no tapcells/fillers. `sky130_fd_sc_hd` runs still emit a small, separate row-rail obstruction regardless (issue #1442) — see "Row-rail fallback" below. |
@@ -4315,7 +4316,7 @@ default. Recognised keys: `schema`, `engine`, `netlist`, `hdl_toplevel`, `pdk`,
 `floorplan`, `io`, `macros`, `power`, `constraints`, `seed`, `target_stage`,
 `route_critical_nets_percentage`, `placement_density`, `route_congestion_iterations`, `route_allow_congestion`, `route_layer_adjustments`, `route_clock_layers`, `route_pin_access`, `max_antenna_repair_iterations`, `library`,
 `post_route_spef`, `post_route_sdf`, `post_route_sdf_time_unit`, `portable_paths`, `output_dbu_um`, `backend`, `batch`, `outputs`,
-`instance_groups`; the `_comment` annotation is also accepted (its contents are never read). The same
+`instance_groups`, `utilization_search`; the `_comment` annotation is also accepted (its contents are never read). The same
 check applies to `--check` and `pdk.rebuild_corners`. Nested objects (`pdk`,
 `floorplan`, …) are not yet checked for unknown keys.
 
@@ -6868,6 +6869,192 @@ rejects, an unresolvable fleet config, input outside the tree) is a normal
 error envelope (exit `1`, `error.code` when set) before any job is submitted.
 OpenROAD is never started on this host on the batch path.
 
+## Density-frontier search (`utilization_search`, issue #11291)
+
+A utilization-floorplanned request names one `floorplan.utilization_pct`.
+Finding the smallest core that still routes and closes timing then means
+running the flow at several densities and comparing the reports by hand.
+`request.utilization_search` makes that one declarative run over the same
+flow — the netlist, PDK, constraints, seed and every other setting are held
+fixed; only the floorplan's requested utilization (and, optionally, aspect
+ratio) varies per trial.
+
+```json
+"utilization_search": {
+  "min_pct": 35,
+  "max_pct": 85,
+  "step_pct": 2,
+  "tolerance_pct": 0.5,
+  "aspect_ratios": [1.0, 2.0],
+  "max_trials": 30,
+  "gates": {"max_route_drc_violations": 0, "max_global_route_overflow": 0,
+            "min_setup_slack_ns": 0, "min_hold_slack_ns": 0,
+            "max_transition_violations": 0, "max_capacitance_violations": 0}
+}
+```
+
+Invoke it exactly as a single run: `klt place-and-route search_request.json
+--format json`. There is no flag; the key opts the request in, and a request
+without it follows the single-run contract byte for byte.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `utilization_search` | object \| omitted | Additive field (issue #11291). Requires `floorplan.method: "utilization"` and `target_stage: "route"` (a candidate must complete detailed route and the corner sweep to pass). Mutually exclusive with `pdk.rebuild_corners`. Not supported with `--backend batch`, `--resume` or `--check --rerun` (each trial re-runs in full). Unknown keys, and every malformed value below, are a `PlaceAndRouteError` before any OpenROAD process starts. |
+| `min_pct` / `max_pct` | number | Inclusive bounds on the **requested** utilization, `0 < min_pct <= max_pct <= 100`. Finite numbers; NaN/infinity, booleans and non-numbers are rejected. |
+| `step_pct` | number | Grid step in percentage points, `> 0`. Required. |
+| `tolerance_pct` | number \| omitted | Cliff-refinement resolution in percentage points, `0 < tolerance_pct <= step_pct`. Default: `step_pct`, i.e. the grid alone. |
+| `aspect_ratios` | array\<number\> \| omitted | Positive aspect ratios to search, in request order; duplicates are rejected. Default: the floorplan's own `aspect_ratio` (OpenROAD's default `1.0` when that is omitted). |
+| `max_trials` | integer \| omitted | Budget of evaluated trials across the whole search, `>= 1`. Default: unbounded (the grid is the bound). |
+| `gates` | object \| omitted | Gate limits; every key is optional with the default shown. Violation and overflow limits are `>= 0`; slack minima may be negative (a relaxed margin). Each gate is always required — a limit is the only way to relax one. |
+
+### What is searched, and what stops it
+
+For each aspect ratio the grid is `min_pct, min_pct + step_pct, …, max_pct`
+(`max_pct` itself is always a point when the span is not a whole number of
+steps), scanned **ascending and in full**. A soft failure — a route that
+fails, a gate a report does not meet — never stops the scan, so a failed
+point followed by a nearby passing one is recovered rather than ending the
+search; the frontier is the highest passing point actually *observed*.
+Trials run in that order on this host, serially, one full flow each.
+
+Two things end an aspect ratio's scan early; every grid point not run is
+still reported, as `outcome: "skipped"` with its reason:
+
+- **Hard stage failure** (`skip_reason: "hard_stage_failure"`): the trial
+  raised before its `floorplan` or `place` ODB checkpoint existed — the
+  floorplan/PDN fit or placement overflow evidence. A denser core is strictly
+  smaller, so the same failure recurs at every denser point; nothing denser
+  is launched. A failure at `cts`, `route` or after the route is **not** a
+  cutoff: it is one failed trial and the scan continues.
+- **Budget** (`skip_reason: "budget_exhausted"`): `max_trials` evaluated
+  trials have run, across all aspect ratios.
+
+When `tolerance_pct < step_pct`, a passing grid point with an *evaluated*
+failing one directly above it is refined by bisection inside that one-step
+cliff until the bracket is within `tolerance_pct` or the budget runs out. A
+passing probe becomes the new lower end, a failing one the new upper end;
+every probe is a recorded trial. The set searched is therefore exactly the
+grid points (plus those probes), never anything inferred: a point that was
+skipped, or a cliff that was never bracketed, is reported as such.
+
+### Gates and the pass rule
+
+A trial **passes** only when all of the following hold, evaluated in this
+order (`failed_gates[0]` is the "first failed gate"):
+
+| Gate | Reads | Passes when |
+| --- | --- | --- |
+| `route_completed` | the trial's report | it reached `stage_reached: "route"` with `status: "ok"` (no raised error, no confirmed open). |
+| `timing_constrained` | `timing_status` | `"constrained"`. An unconstrained design — no clock, or OpenSTA's `1e39` sentinel — never qualifies, however large its slack reads. |
+| `route_drc` | `route_drc_violation_count` | `<= max_route_drc_violations` (default `0`). This is the **router's own detailed-route DRC report**, not a standalone layout DRC deck run on the GDS (`klt drc`). |
+| `global_route_overflow` | `congestion.global_route.total_overflow` | `<= max_global_route_overflow` (default `0`). |
+| `setup_slack` | `worst_setup_slack_ns` | `>= min_setup_slack_ns` (default `0`) — the corner-swept aggregate. |
+| `hold_slack` | `worst_hold_slack_ns` | `>= min_hold_slack_ns` (default `0`). |
+| `max_transition` | `max_transition_violation_count` | `<= max_transition_violations` (default `0`). |
+| `max_capacitance` | `max_capacitance_violation_count` | `<= max_capacitance_violations` (default `0`). |
+
+**A missing measurement cannot pass.** Any gate whose report field is `null`
+fails and is named in `unavailable_measurements` — e.g. a request with
+`pdk.sweep_corners: []` reports no corner-swept slack and so never passes the
+slack gates. Requested and realized utilization are kept apart: a trial
+carries `requested_utilization_pct` (what the floorplan was asked for) and
+`utilization_pct` (what the run measured after placement and repair).
+
+### The report
+
+The report is a different shape from a single run's; `schema_version` stays
+`1` (the field and the report it selects are additive). With a winner, every
+field of the single-run report (see "Response") is carried at top level for
+the **winner** — `def_path`/`gds_path`/`verilog_path`, `layer_map`,
+`provenance`, `warnings`, the metrics — so `klt extract`, `klt lvs` and
+`klt signoff` chain on it unchanged.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `status` | `"ok"` \| `"failed"` | `"ok"` iff a winner exists. Exit code `0`/`1` follows it. |
+| `stage_reached` | `"route"` \| `null` | The winner's, or `null` without one. |
+| `def_path` / `gds_path` / `verilog_path` | string \| null | The winner's routed DEF, merged GDS and as-built Verilog, **published under the stage root** (`outputs.dir` or `.klt/place-and-route/`). `null` without a winner. |
+| `utilization_search` | object | The search block below. |
+| `utilization_search.min_pct` / `.max_pct` / `.step_pct` / `.tolerance_pct` / `.aspect_ratios` / `.max_trials` / `.gates` | | The resolved request (defaults filled in). |
+| `utilization_search.grid` | array\<number\> | The grid searched per aspect ratio. |
+| `utilization_search.trial_count` / `.evaluated_trial_count` / `.skipped_trial_count` | integer | |
+| `utilization_search.outcome` | `"winner"` \| `"no_winner"` | |
+| `utilization_search.trials[]` | array\<object\> | **Every** trial in stable order: aspect ratio in request order, then ascending requested utilization (a refinement probe sits among its grid points). |
+| `trials[].index` / `.trial` | integer / string | Position in the report and the stable directory name `ar<aspect index>_u<utilization>`. |
+| `trials[].aspect_index` / `.aspect_ratio` | integer / number | |
+| `trials[].requested_utilization_pct` | number | What was asked of the floorplan. |
+| `trials[].utilization_pct` / `.core_area_um2` / `.die_area_um2` / `.wirelength_um` | number \| null | Measured; `null` when the trial produced no report. |
+| `trials[].worst_setup_slack_ns` / `.worst_hold_slack_ns` | number \| null | Corner-swept aggregates. |
+| `trials[].route_drc_violation_count` / `.global_route_overflow` | integer \| null | Router DRC count and `congestion.global_route.total_overflow`. |
+| `trials[].max_transition_violation_count` / `.max_capacitance_violation_count` | integer \| null | |
+| `trials[].timing_status` | string \| null | |
+| `trials[].verdict` | `"pass"` \| `"fail"` \| null | `null` for a skipped trial. |
+| `trials[].failed_gates` | array\<string\> \| null | In the gate order above. |
+| `trials[].unavailable_measurements` | array\<string\> \| null | Report fields a failed gate needed and did not find. |
+| `trials[].failure_reason` / `.error_code` | string \| null | The `PlaceAndRouteError` a trial raised, and its code. |
+| `trials[].failed_stage` | string \| null | For a raised trial: the first stage whose ODB checkpoint is missing (`floorplan`/`place`/`cts`/`route`), or `post_route`. |
+| `trials[].hard_stage_failure` | boolean | Whether that failure ended the scan (`floorplan` or `place`). |
+| `trials[].outcome` | `"evaluated"` \| `"skipped"` | |
+| `trials[].skip_reason` | `"hard_stage_failure"` \| `"budget_exhausted"` \| null | |
+| `trials[].output_dir` | string \| null | The trial's own directory; `null` when skipped. |
+| `utilization_search.frontiers[]` | array\<object\> | One entry per aspect ratio, in request order. |
+| `frontiers[].frontier` | object \| null | The highest observed passing trial: `trial`, `requested_utilization_pct`, and `at_bound` (`true` when it is `max_pct` — nothing denser was searched). `null` when nothing passed. |
+| `frontiers[].passing_trial_count` / `.evaluated_trial_count` / `.skipped_trial_count` | integer | |
+| `frontiers[].stopped` | object | `reason` (`grid_exhausted` / `hard_stage_failure` / `budget_exhausted`), `at_trial` (the failing or first skipped trial, or `null`) and `failed_stage`. |
+| `utilization_search.winner` | object \| null | The overall winner, or `null`. |
+| `winner.trial` / `.aspect_index` / `.aspect_ratio` / `.requested_utilization_pct` | | |
+| `winner.at_bound` | boolean | The winner sits at `max_pct` for its aspect ratio. |
+| `winner.trial_output_dir` | string | Where the winner's full trial artifacts remain. |
+| `winner.next_denser_grid_point` | object | The grid point one step denser than the winner: `requested_utilization_pct`, `status` (`"evaluated"` / `"skipped"` / `"not_evaluated"` / `"out_of_bounds"`), `first_failed_gate` (gate order; only for an evaluated failure) and `skip_reason`. |
+| `utilization_search.report_dir` / `.report_path` | string | The stage root and the `density_search.json` written under it — a copy of this response. |
+| `engine_version` | string \| null | As for `pdk.rebuild_corners`: the one build every evaluated trial resolved, else `null` with a `warnings` entry. |
+
+**Winner selection.** The passing trial with the smallest **measured** core
+area, then the smallest measured die area, then the lowest requested
+utilization (the more conservative of two equal-area points), then the
+earliest aspect ratio in request order — a total, stable order. The per
+aspect ratio frontier is by requested utilization instead: the search's
+"density" answer, kept apart from the area answer.
+
+**Publication.** Each trial's artifacts are isolated under
+`<stage root>/trials/<trial>/`; the winner's `def_path`, `gds_path` and
+`verilog_path` are copied to the stage root beside `density_search.json`.
+With **no winner**, `status` is `"failed"`, the exit code is `1`, the report
+is still written and emitted (with `outcome: "no_winner"`, every trial and a
+`warnings` entry), and **no candidate artifact is published** — `def_path`,
+`gds_path` and `verilog_path` are `null`.
+
+A request-level error fails the whole request before any trial, with the
+message the single-run path gives and nothing written. `--check <report>` on
+a search request verifies the winner's recorded netlist and liberty digests
+(`provenance`); without a winner there is no `provenance` and the check
+reports `drifted`.
+
+### Reading an example
+
+```console
+$ klt place-and-route search_request.json --format text
+…
+utilization_search: 35..85% step 2 (tolerance 2), aspect ratios 1
+trials: 26 evaluated, 0 skipped
+
+trials:
+  [0] ar=1 35%: pass, utilization_pct=36.2424, core_area_um2=8637.44, …
+  …
+frontiers:
+  ar=1: passing through 85% (at the max_pct bound); stopped: grid_exhausted
+
+winner: ar0_u85 (aspect ratio 1, requested 85%, realized 88.5167%)
+  next denser grid point: out_of_bounds
+core_area_um2: 3661.01
+…
+```
+
+A cliff instead reads `passing through 58%`, `next denser grid point:
+evaluated at 60%, first failed gate: global_route_overflow`; a cutoff reads
+`stopped: hard_stage_failure at ar0_74 (place stage)` with the denser trials
+`skipped (hard_stage_failure)`.
+
 ## Partial completion (`target_stage`)
 
 A request with `target_stage: "place"` asks only for floorplan through
@@ -7114,7 +7301,7 @@ possible here. Full policy, library exceptions and platform scope:
 | Code | Meaning |
 | --- | --- |
 | `0` | Place-and-route reached the requested `target_stage` with no wholly unrouted signal nets or confirmed splits on wired nets. |
-| `1` | A wholly unrouted signal net or a confirmed split on a wired net (full report emitted), or failed to run — bad request, unresolvable netlist/PDK/LEF, a floorplan spec with more than one method set, an OpenROAD engine error that stops the run before reaching the requested `target_stage`, or a [failure in a step after the route stage](#failures-after-the-route-stage-issue-9493). For a `pdk.rebuild_corners` request, also any corner's unit failing (the aggregated report is still emitted). |
+| `1` | A wholly unrouted signal net or a confirmed split on a wired net (full report emitted), or failed to run — bad request, unresolvable netlist/PDK/LEF, a floorplan spec with more than one method set, an OpenROAD engine error that stops the run before reaching the requested `target_stage`, or a [failure in a step after the route stage](#failures-after-the-route-stage-issue-9493). For a `pdk.rebuild_corners` request, also any corner's unit failing (the aggregated report is still emitted). For a [`utilization_search`](#density-frontier-search-utilization_search-issue-11291) request, no candidate passing every gate (the search report is still emitted, with `outcome: "no_winner"`). |
 | `2` | Usage error (missing argument, bad `--format` value) — from argparse. |
 | `3` | `--check` only: the committed report no longer reproduces (`status: "drifted"`). |
 
