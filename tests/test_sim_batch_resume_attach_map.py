@@ -122,7 +122,7 @@ def _fleet(tmp_path, monkeypatch):
     world.map_path = artifacts / sb.BATCH_SHARDS_FILENAME
     world.read_map = lambda: json.loads(world.map_path.read_text())
     world.run = lambda **kw: sim.run_sim(
-        str(path), artifacts_dir=str(artifacts), hosts=HOSTS, **kw
+        str(path), artifacts_dir=str(artifacts), **{"hosts": HOSTS, **kw}
     )
     world.holder_jobs = lambda ids: {world.holder[unit] for unit in ids}
     return world
@@ -143,6 +143,37 @@ def _resumed_with_unfinished(tmp_path, monkeypatch, failing_shards):
     assert _unfinished(resumed) == world.unfinished
     world.failing = set()
     return world
+
+
+@PATTERNS
+def test_submit_receipt_identifies_the_original_units_of_each_resumed_job(
+    tmp_path, monkeypatch, failing_shards
+):
+    world = _resumed_with_unfinished(tmp_path, monkeypatch, failing_shards)
+    before = {row["job_id"]: row["units"] for row in world.read_map()["shards"]}
+    launches = len(_launches(world.runner))
+    receipt = world.run(submit_only=True)
+    assert {row["job_id"] for row in receipt["shards"]} == set(before)
+    for row in receipt["shards"]:
+        start = row["unit_start"]
+        assert UNIT_IDS[start : start + row["unit_count"]] == before[row["job_id"]]
+    assert len(_launches(world.runner)) == launches
+
+
+def test_submit_refuses_a_resumed_job_that_spans_disjoint_ranges(tmp_path, monkeypatch):
+    world = _fleet(tmp_path, monkeypatch)
+    world.failing = _shard_units(1, 3, 5)
+    assert _unfinished(world.run()) == world.failing
+    world.run(resume=True, hosts=2)
+    rows = world.read_map()["shards"]
+    assert rows[0]["units"] == [UNIT_IDS[i] for i in (2, 3, 6)]
+    before, calls = world.map_path.read_bytes(), len(world.runner.calls)
+
+    with pytest.raises(sim.SimError, match="not a contiguous slice") as err:
+        world.run(submit_only=True)
+    assert err.value.code == "submit_only_unsupported"
+    assert world.map_path.read_bytes() == before
+    assert all("get-object" in argv for argv in world.runner.calls[calls:])
 
 
 @PATTERNS

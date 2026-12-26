@@ -242,38 +242,45 @@ def refuse_capped_submit(shard_count: int, cap: int | None, subject: str) -> Non
     )
 
 
-def open_submit_manifest(
-    artifacts_dir: str | None,
-    shard_fingerprint: ShardFingerprint | None,
-    config: sim_batch.BatchConfig,
-    request: dict[str, Any],
-    *,
-    hosts: int | None = None,
-) -> sim_batch._ShardManifest | None:
-    """Read a retry's plan before dispatch, or prepare a fresh map for ``hosts``."""
-    if hosts is None and (
-        artifacts_dir is None
-        or not os.path.isfile(
-            os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
-        )
-    ):
-        return None
-    fingerprint = resolve_fingerprint(shard_fingerprint)
-    if artifacts_dir is None or fingerprint is None:
+def read_shard_manifest(
+    path: str, fingerprint: str, submit_request: dict[str, Any] | None
+) -> tuple[dict[str, Any], int, dict[str, dict[str, Any]]]:
+    """Read active dispatch slots and validate identity before reusing any job."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+        stored_hosts = int(data["hosts"])
+        entries = sim_batch_shard_map.active_entries(data, stored_hosts)
+        shards = {str(int(entry["index"])): entry for entry in entries}
+        if len(shards) != len(entries):
+            raise ValueError("duplicate shard index")
+        if len({entry["job_id"] for entry in entries}) != len(entries):
+            raise ValueError("duplicate shard job id")
+        stored_fingerprint = data["fingerprint"]
+        if data.get("schema_version") != 1:
+            raise ValueError("unsupported schema_version")
+        for entry in shards.values():
+            str(entry["job_id"])
+            str(entry["units_sha256"])
+    except (OSError, ValueError, KeyError, TypeError) as exc:
         raise SimError(
-            "--submit-only on a sharded request needs an artifacts dir and a "
-            "request fingerprint to write the shard map",
-            code=SUBMIT_ONLY_UNSUPPORTED_CODE,
-        )
-    return sim_batch._open_shard_manifest(
-        artifacts_dir,
-        fingerprint,
-        hosts or 1,
-        resume=True,
-        config=config,
-        request_identity=shard_map_request_fields(request),
-        submit_only=True,
-    )
+            f"--resume: shard map {path} is unreadable ({exc}); delete it "
+            "or drop --resume (resuming would otherwise re-submit shards "
+            "that may already have finished)",
+            code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
+        ) from exc
+    # Issue #4821: ``hosts`` is not identity; resume re-splits remaining units.
+    if stored_fingerprint != fingerprint:
+        raise mismatch_error(path, data, fingerprint, submit_request is not None)
+    if submit_request is not None:
+        mismatch = shard_map_mismatch(data, submit_request)
+        if mismatch is not None:
+            raise SimError(
+                f"--submit-only: shard map {path} belongs to a different request "
+                f"({mismatch}); use a distinct -o directory for this request",
+                code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
+            )
+    return data, stored_hosts, shards
 
 
 def check_shard_map_filename(manifest_path: str) -> None:

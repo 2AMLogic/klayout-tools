@@ -2026,8 +2026,13 @@ deck list's is ([#11253](https://github.com/2AMLogic/klayout-tools/issues/11253)
 The message names the shard count and the cap: raise the cap to at least the
 shard count, unset it, or run without `--submit-only`. A retry uses the full
 shard count from the recorded plan, even if the current fleet ceiling would
-choose a different split. A refusal leaves the map untouched. Raising or
-unsetting the cap lets the retry reuse the recorded job IDs.
+choose a different split. Raising or unsetting the cap lets the retry reuse
+the recorded job IDs when their layout still satisfies the split policy.
+On a partial map from an older writer, the retry fills missing slots only
+when every recorded job matches its slice of the original balanced split.
+On a resumed map, each receipt range refers to the original request order.
+If a single job spans disjoint ranges, use `--attach` on the map or
+`--resume`. A submit-only refusal leaves the map untouched.
 `--attach <manifest_path>` ignores the cap.
 
 `klt sim request.json --backend batch --attach <manifest_path>` waits for all

@@ -31,7 +31,7 @@ import subprocess
 from datetime import datetime, timezone
 from typing import Any
 
-from . import remote_transport, sim_batch, sim_batch_receipt, sim_batch_shard_map
+from . import remote_transport, sim_batch, sim_batch_receipt
 from .sim_batch import (
     BATCH_RECEIPT_FILENAME,
     BATCH_TERMINAL_STATES,
@@ -58,7 +58,6 @@ from .sim_batch_shards import (  # noqa: F401
     SUBMIT_ONLY_UNSUPPORTED_CODE,
     ShardFingerprint,
     corner_request_sha256,
-    open_submit_manifest,
     refuse_capped_submit,
     request_sha256,
     resolve_fingerprint,
@@ -66,6 +65,11 @@ from .sim_batch_shards import (  # noqa: F401
     shard_scoped_points,
 )
 from .sim_batch_stale import stale_fields
+from .sim_batch_submit_plan import (
+    open_submit_manifest,
+    receipt_unit_starts,
+    recorded_submit_shards,
+)
 from .sim_batch_transport import CREDENTIAL_RETRY_DELAYS, run_aws
 from .sim_batch_unstarted import unstarted_fields
 from .sim_errors import SimError
@@ -148,14 +152,11 @@ def submit_only(
     )
     manifest = open_submit_manifest(artifacts_dir, shard_fingerprint, config, request)
     shards: list[list[Any]] = []
-    if manifest is not None and manifest.prior:
-        shards = sim_batch_shard_map.recorded_shards(
-            manifest.prior, corner_points, manifest.hosts
+    if manifest is not None:
+        shards = recorded_submit_shards(
+            manifest, corner_points, config.max_concurrent_jobs
         )
-        hosts = sum(bool(points) for points in shards)
-        refuse_capped_submit(
-            max(len(manifest.prior), hosts), config.max_concurrent_jobs, "a request"
-        )
+        hosts = manifest.hosts
     job_ceiling, hosts = plan_batch_job(
         config,
         unit_count=len(corner_points),
@@ -165,24 +166,19 @@ def submit_only(
         request=request,
         recorded_shard_size=max(map(len, shards), default=None),
     )
-    if shards or hosts > 1:
-        if not shards:
-            shards = sim_batch._shard_corner_points(corner_points, hosts)
-            refuse_capped_submit(
-                sum(bool(points) for points in shards),
-                config.max_concurrent_jobs,
-                "a request",
-            )
-        if manifest is None:
-            manifest = open_submit_manifest(
-                artifacts_dir, shard_fingerprint, config, request, hosts=hosts
-            )
+    if manifest is None and hosts > 1:
+        refuse_capped_submit(hosts, config.max_concurrent_jobs, "a request")
+        shards = sim_batch._shard_corner_points(corner_points, hosts)
+        manifest = open_submit_manifest(
+            artifacts_dir, shard_fingerprint, config, request, hosts=hosts
+        )
         assert manifest is not None
-        manifest.hosts = len(shards)
+    if manifest is not None:
         return _submit_sharded(
             request=request,
             config=config,
             shards=shards,
+            unit_starts=receipt_unit_starts(corner_points, shards),
             netlist_path=netlist_path,
             timeout_s=timeout_s,
             keep_artifacts=keep_artifacts,
@@ -243,6 +239,7 @@ def _submit_sharded(
     request: dict[str, Any],
     config: BatchConfig,
     shards: list[list[Any]],
+    unit_starts: list[int],
     netlist_path: str,
     timeout_s: float,
     keep_artifacts: bool,
@@ -259,6 +256,7 @@ def _submit_sharded(
             config=config,
             request=request,
             shards=shards,
+            unit_starts=unit_starts,
             netlist_path=netlist_path,
             timeout_s=timeout_s,
             keep_artifacts=keep_artifacts,
@@ -280,7 +278,8 @@ def _submit_sharded(
         "region": config.region,
         "jobs_prefix": config.jobs_prefix,
         "launched_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "request_sha256": corner_request_sha256(request),
+        "request_sha256": manifest._location.get("request_sha256")
+        or corner_request_sha256(request),
         "unit_count": job_ceiling["unit_count"],
         "job_ceiling": job_ceiling,
     } | prelaunch_diagnostics_field(config)

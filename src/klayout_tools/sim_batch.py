@@ -987,7 +987,11 @@ def refuse_hosts_over_units(hosts: int, unit_count: int) -> None:
 
 
 def _plan_job_split(
-    assessment: dict[str, Any], config: BatchConfig, hosts: int = 1
+    assessment: dict[str, Any],
+    config: BatchConfig,
+    hosts: int = 1,
+    *,
+    recorded_shard_size: int | None = None,
 ) -> int:
     """The effective ``remote.hosts`` for an opted-in split (issue #3446).
 
@@ -998,7 +1002,7 @@ def _plan_job_split(
     :data:`BATCH_JOB_CEILING_CODE` when even one unit exceeds the ceiling
     (no split can help; lower ``options.timeout_s``). An explicit cap whose
     shards exceed the (serial upper-bound) ceiling is honored with a stderr
-    warning (issue #4982).
+    warning (issue #4982). A recorded layout must already fit that cap.
     """
     units = assessment["unit_count"]
     per_job = assessment["max_units_per_job"]
@@ -1011,8 +1015,18 @@ def _plan_job_split(
             code=BATCH_JOB_CEILING_CODE,
         )
     cap = requested if requested is not None else per_job
-    hosts = max(hosts, math.ceil(units / cap))
-    largest = math.ceil(units / hosts)
+    if recorded_shard_size is None:
+        hosts = max(hosts, math.ceil(units / cap))
+        largest = math.ceil(units / hosts)
+    else:
+        largest = recorded_shard_size
+        if largest > cap:
+            raise SimError(
+                f"--submit-only: the recorded plan has a shard of {largest} units, "
+                f"but the current split policy allows at most {cap} per job; "
+                "use --attach to collect the recorded jobs or --resume to re-plan",
+                code=BATCH_JOB_CEILING_CODE,
+            )
     if largest > per_job:
         # An explicit cap is the caller's call; the bound is serial (#4982).
         warn_over_serial_bound_once(requested, largest, per_job, assessment)
@@ -2290,7 +2304,7 @@ class _ShardManifest:
         *,
         resume: bool,
         location: dict[str, Any] | None = None,
-        submit_only: bool = False,
+        submit_request: dict[str, Any] | None = None,
     ) -> _ShardManifest:
         """Open the manifest for this run. Without ``resume`` any existing
         file is ignored (and overwritten by the first write). With ``resume``
@@ -2300,43 +2314,24 @@ class _ShardManifest:
         count is not compared, issue #4821: resume re-splits under the new
         count). The recorded request identity is kept through this run's
         rewrites (issue #9983)."""
-        from . import sim_batch_shard_map
+        from . import sim_batch_shard_map, sim_batch_shards
 
         path = os.path.join(artifacts_dir, BATCH_SHARDS_FILENAME)
         if not resume or not os.path.isfile(path):
+            if submit_request is not None:
+                location = (location or {}) | sim_batch_shards.shard_map_request_fields(
+                    submit_request
+                )
             return cls(path, fingerprint, hosts, location=location)
-        try:
-            with open(path, encoding="utf-8") as handle:
-                data = json.load(handle)
-            stored_hosts = int(data["hosts"])
-            shards = {
-                str(entry["index"]): entry
-                for entry in sim_batch_shard_map.active_entries(data, stored_hosts)
-            }
-            stored_fingerprint = data["fingerprint"]
-            if data.get("schema_version") != 1:
-                raise ValueError("unsupported schema_version")
-            for entry in shards.values():
-                str(entry["job_id"])
-                str(entry["units_sha256"])
-        except (OSError, ValueError, KeyError, TypeError) as exc:
-            raise SimError(
-                f"--resume: shard map {path} is unreadable ({exc}); delete it "
-                "or drop --resume (resuming would otherwise re-submit shards "
-                "that may already have finished)",
-                code=BATCH_SHARD_MANIFEST_CODE,
-            ) from exc
-        # Issue #4821: ``hosts`` is not identity; resume re-splits remaining units.
-        if stored_fingerprint != fingerprint:
-            from . import sim_batch_shards
-
-            raise sim_batch_shards.mismatch_error(path, data, fingerprint, submit_only)
+        data, stored_hosts, shards = sim_batch_shards.read_shard_manifest(
+            path, fingerprint, submit_request
+        )
         location = sim_batch_shard_map.retained_identity(data, location)
         probed = data.get(sim_batch_shard_map.PROBED_KEY)
         return cls(
             path,
             fingerprint,
-            stored_hosts if submit_only and shards else hosts,
+            stored_hosts if submit_request is not None else hosts,
             prior=shards,
             location=location,
             probed=probed,
@@ -2857,16 +2852,24 @@ def _poll_and_collect(
 
 
 def _apply_job_split(
-    job_ceiling: dict[str, Any], config: BatchConfig, hosts: int = 1
+    job_ceiling: dict[str, Any],
+    config: BatchConfig,
+    hosts: int = 1,
+    *,
+    recorded_shard_size: int | None = None,
 ) -> tuple[dict[str, Any], int]:
     """Apply the split and ceiling policy and return the assessed job count."""
     if config.job_ceiling_check == "split" or config.max_units_per_job is not None:
-        hosts = _plan_job_split(job_ceiling, config, hosts)
+        hosts = _plan_job_split(
+            job_ceiling, config, hosts, recorded_shard_size=recorded_shard_size
+        )
         if hosts > 1:
+            largest = recorded_shard_size or math.ceil(
+                job_ceiling["unit_count"] / hosts
+            )
             print_diagnostic(
                 f"klt sim: notice: splitting {job_ceiling['unit_count']} units "
-                f"into {hosts} batch jobs of at most "
-                f"{math.ceil(job_ceiling['unit_count'] / hosts)} units "
+                f"into {hosts} batch jobs of at most {largest} units "
                 "each (request.batch.job_ceiling_check / max_units_per_job)"
             )
     else:
@@ -3072,8 +3075,7 @@ def _open_shard_manifest(
     *,
     resume: bool,
     config: BatchConfig,
-    request_identity: dict[str, Any] | None = None,
-    submit_only: bool = False,
+    submit_request: dict[str, Any] | None = None,
 ) -> _ShardManifest | None:
     """Open the run's shard map, recording where the jobs live (issue #3896);
     ``None`` when the request has no fingerprint to key it by."""
@@ -3084,13 +3086,11 @@ def _open_shard_manifest(
         shard_fingerprint,
         hosts,
         resume=resume,
-        submit_only=submit_only,
+        submit_request=submit_request,
         location={
             "jobs_prefix": getattr(config, "jobs_prefix", None),
             "region": getattr(config, "region", None),
             "profile": getattr(config, "profile", None),
-            # Only a sharded --submit-only records it (issue #4620).
-            **(request_identity or {}),
         },
     )
 
@@ -3627,6 +3627,7 @@ def _submit_batch_shards(
     config: BatchConfig,
     request: dict[str, Any],
     shards: list[list[CornerPoint]],
+    unit_starts: list[int],
     netlist_path: str,
     timeout_s: float,
     keep_artifacts: bool,
@@ -3648,11 +3649,8 @@ def _submit_batch_shards(
     staged = fleet_netlist(request, netlist_path, request_dir, batch_netlist)
     _prerecord_shards(manifest, shards)
     identities: list[dict[str, Any]] = []
-    unit_start = 0
     with sim_batch_transport.scope_sharded_metadata_env():
         for index, points in enumerate(shards):
-            if not points:
-                continue
             job_id = manifest.planned_job_id(index)
             if job_id is not None:
                 state = "pending"
@@ -3699,11 +3697,10 @@ def _submit_batch_shards(
                     "index": index,
                     "job_id": job_id,
                     "job_uri": job_uri(config, job_id),
-                    "unit_start": unit_start,
+                    "unit_start": unit_starts[index],
                     "unit_count": len(points),
                 }
             )
-            unit_start += len(points)
     return identities, manifest.path
 
 

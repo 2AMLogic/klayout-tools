@@ -11,6 +11,7 @@ import pytest
 
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_async as sba
+from klayout_tools import sim_batch_shard_map as sbm
 from klayout_tools import sim_batch_shards as sbs
 from klayout_tools.cli import main
 from klayout_tools.sim import SimError
@@ -27,7 +28,7 @@ from test_sim_batch import (
     _split_runner,
     _write_body,
 )
-from test_sim_batch_async import _attach_shards
+from test_sim_batch_async import _attach_shards, _launch_dies_on
 
 #: How a 10-unit corner request splits -- ``batch`` fields, the ``submit_only``
 #: arguments, and the shards each makes -- for ``batch.max_units_per_job``,
@@ -285,6 +286,119 @@ def test_cli_retry_uses_the_recorded_plan_after_the_ceiling_changes(
     assert all("get-object" in argv for argv in runner.calls[calls:])
 
 
+def test_cli_retry_of_partial_map_uses_all_recorded_hosts(tmp_path, _fleet, capsys):
+    runner, _ = _fleet
+    _, cli = _cli_request(tmp_path)
+    submit = [*cli, "--submit-only", "--hosts", "4"]
+    assert main(submit) == 0
+    path = Path(json.loads(capsys.readouterr().out)["manifest_path"])
+    document = json.loads(path.read_text())
+    # Older writers published pending entries one at a time, before upload.
+    first = document["shards"][0]
+    document["shards"] = [sbm.pending_entry(0, first["job_id"], first["units_sha256"])]
+    path.write_text(json.dumps(document))
+    before, calls = path.read_bytes(), len(runner.calls)
+
+    assert main([*submit, "--max-concurrent-jobs", "2"]) == 1
+    error = _cli_error(capsys)
+    assert error["code"] == sbs.SUBMIT_ONLY_CONCURRENCY_CAP_CODE
+    assert "4 batch jobs" in error["message"]
+    assert path.read_bytes() == before
+    assert all("get-object" in argv for argv in runner.calls[calls:])
+
+    assert main([*submit, "--max-concurrent-jobs", "4"]) == 0
+    shards = json.loads(capsys.readouterr().out)["shards"]
+    assert shards[0]["job_id"] == first["job_id"]
+    assert [(s["unit_start"], s["unit_count"]) for s in shards] == [
+        (i, 1) for i in range(4)
+    ]
+    assert json.loads(path.read_text())["hosts"] == 4
+
+
+def test_retry_refuses_a_partial_map_that_disagrees_with_the_partition(
+    tmp_path, _fleet
+):
+    runner, _ = _fleet
+    path = Path(_submit(tmp_path, hosts=3)["manifest_path"])
+    document = json.loads(path.read_text())
+    row = document["shards"][1]
+    row["index"] = 0
+    document["shards"] = [row]
+    path.write_text(json.dumps(document))
+    before, calls = path.read_bytes(), len(runner.calls)
+
+    with pytest.raises(SimError, match="cannot recover the 3 recorded shards") as err:
+        _submit(tmp_path, hosts=3, flag=3)
+    assert err.value.code == sb.BATCH_SHARD_MANIFEST_CODE
+    assert path.read_bytes() == before
+    assert len(runner.calls) == calls
+
+
+@pytest.mark.parametrize("field", ["index", "job_id"])
+def test_retry_refuses_ambiguous_shard_rows(tmp_path, _fleet, field):
+    runner, _ = _fleet
+    path = Path(_submit(tmp_path, hosts=3)["manifest_path"])
+    document = json.loads(path.read_text())
+    document["shards"][1][field] = document["shards"][0][field]
+    path.write_text(json.dumps(document))
+    before, calls = path.read_bytes(), len(runner.calls)
+    with pytest.raises(SimError, match="duplicate shard") as err:
+        _submit(tmp_path, hosts=3)
+    assert err.value.code == sb.BATCH_SHARD_MANIFEST_CODE
+    assert path.read_bytes() == before
+    assert len(runner.calls) == calls
+
+
+@pytest.mark.parametrize(
+    "ceiling", ["240", "200"], ids=["needs-resplit", "no-unit-fits"]
+)
+def test_cli_retry_checks_the_ceiling_before_launching_a_submitted_shard(
+    tmp_path, _fleet, capsys, monkeypatch, ceiling
+):
+    runner, _ = _fleet
+    _, cli = _cli_request(tmp_path, split=True)
+    submit = [*cli, "--submit-only"]
+    monkeypatch.setenv(sb.MAX_JOB_SECONDS_ENV, "360")
+    with monkeypatch.context() as interrupted:
+        _launch_dies_on(interrupted, nth=2)
+        assert main(submit) == 1
+    capsys.readouterr()
+    path = tmp_path / "out" / sb.BATCH_SHARDS_FILENAME
+    assert [s["state"] for s in json.loads(path.read_text())["shards"]] == [
+        "launched",
+        "submitted",
+    ]
+    before, calls = path.read_bytes(), len(runner.calls)
+
+    monkeypatch.setenv(sb.MAX_JOB_SECONDS_ENV, ceiling)
+    assert main(submit) == 1
+    assert _cli_error(capsys)["code"] == sb.BATCH_JOB_CEILING_CODE
+    assert path.read_bytes() == before
+    assert all("get-object" in argv for argv in runner.calls[calls:])
+
+
+def test_cli_retry_rejects_a_changed_worker_setting(
+    tmp_path, _fleet, capsys, monkeypatch
+):
+    runner, _ = _fleet
+    request, cli = _cli_request(tmp_path, split=True)
+    submit = [*cli, "--submit-only"]
+    monkeypatch.setenv(sb.MAX_JOB_SECONDS_ENV, "240")
+    assert main(submit) == 0
+    path = Path(json.loads(capsys.readouterr().out)["manifest_path"])
+    before, calls = path.read_bytes(), len(runner.calls)
+
+    request["options"]["ngspice_init"] = ["set wnflag=1"]
+    Path(cli[1]).write_text(json.dumps(request))
+    monkeypatch.setenv(sb.MAX_JOB_SECONDS_ENV, "600")
+    assert main(submit) == 1
+    error = _cli_error(capsys)
+    assert error["code"] == sb.BATCH_SHARD_MANIFEST_CODE
+    assert "options.ngspice_init" in error["message"]
+    assert path.read_bytes() == before
+    assert all("get-object" in argv for argv in runner.calls[calls:])
+
+
 @pytest.mark.parametrize("legacy", [False, True], ids=["new-map", "legacy-empty-batch"])
 def test_cli_attach_ignores_a_submit_cap_on_a_request_without_batch(
     tmp_path, _fleet, capsys, monkeypatch, legacy
@@ -309,6 +423,11 @@ def test_cli_attach_ignores_a_submit_cap_on_a_request_without_batch(
         assert manifest["request_sha256"] == sbs.legacy_request_sha256(request)
         assert manifest["request_sha256"] == submitted["request_sha256"]
 
+    assert main([*cli, "--submit-only"]) == 0
+    retry = json.loads(capsys.readouterr().out)
+    assert retry["shards"] == submitted["shards"]
+    assert retry["request_sha256"] == manifest["request_sha256"]
+    assert json.loads(path.read_text())["request_sha256"] == manifest["request_sha256"]
     assert main([*cli, "--attach", str(path)]) == 0
     report = json.loads(capsys.readouterr().out)
     assert [c["corner_id"] for c in report["corners"]] == [

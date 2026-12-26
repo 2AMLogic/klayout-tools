@@ -57,7 +57,7 @@ def test_submit_only_refusal_names_only_the_fingerprint(tmp_path):
     path = _write_map(tmp_path, "fp-old", hosts=2)
     with pytest.raises(sim.SimError) as err:
         sb._ShardManifest.open(
-            str(tmp_path), "fp-new", hosts=2, resume=True, submit_only=True
+            str(tmp_path), "fp-new", hosts=2, resume=True, submit_request={}
         )
     message = str(err.value)
     assert err.value.code == sb.BATCH_SHARD_MANIFEST_CODE
