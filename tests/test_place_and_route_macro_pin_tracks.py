@@ -306,6 +306,20 @@ def test_pins_on_different_layers_take_an_offset_on_both_axes():
     assert nearest_on_track_offset(pins, tracks, radius=5000, grid=5) == (-35, -25)
 
 
+@pytest.mark.parametrize(
+    "tracks, expected",
+    [
+        (only(y=[(3, 1, 10)]), None),
+        (only(y=[(-2, 1, 10)]), None),
+        (only(y=[(3, 2, 7)]), (0, 10)),
+        (only(x=[(-10, 2, 21)]), (-10, 0)),
+    ],
+)
+def test_nearest_offset_with_narrow_pin_and_coarse_grid(tracks, expected):
+    pins = {"A": [figure("met3", 0, 0, 1, 1)]}
+    assert nearest_on_track_offset(pins, tracks, radius=10, grid=5) == expected
+
+
 def test_no_offset_in_the_window_is_none():
     far = {"A": [figure("met4", 50000, 50000, 50380, 50380)]}
     assert nearest_on_track_offset(far, TRACKS, radius=5000, grid=5) is None

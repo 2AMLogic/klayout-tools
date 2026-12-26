@@ -268,12 +268,11 @@ def _nearest(spans: Sequence[Span], grid: int) -> int | None:
     """The multiple of ``grid`` nearest zero among a span's points."""
     best: int | None = None
     for lo, hi in spans:
-        if lo > 0:
-            value = _first_multiple(lo, grid)
-        elif hi < 0:
-            value = hi // grid * grid
-        else:
-            value = 0
+        first = _first_multiple(lo, grid)
+        last = hi // grid * grid
+        if first > last:
+            continue
+        value = max(first, min(0, last))
         if best is None or (abs(value), value) < (abs(best), best):
             best = value
     return best
@@ -324,7 +323,7 @@ def nearest_on_track_offset(
         candidates |= _endpoints(spans, grid)
     best: tuple[int, int] | None = None
     for dx in sorted(candidates, key=abs):
-        if best is not None and dx * dx >= _key(best)[0]:
+        if best is not None and dx * dx > _key(best)[0]:
             break
         common = window
         for x_spans, y_spans in zip(across, along, strict=True):
