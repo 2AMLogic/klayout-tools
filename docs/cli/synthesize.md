@@ -508,8 +508,10 @@ In an automatic adder sweep, each trial has its own ABC budget. A timed-out
 trial is disqualified and the remaining candidates can still complete.
 
 Cheap `--check` returns `drifted` (exit 3). Its `netlist_sha256` check
-has `match: false` because the report has no mapped netlist hash. A full `--rerun`
-compares the outcome, reason, stage and cell counts across run directories.
+has `match: false` because the report has no mapped netlist hash — a missing
+baseline, not the `unverifiable` (exit 4) a recorded hash gets when its
+netlist cannot be read. A full `--rerun` compares the outcome, reason, stage
+and cell counts across run directories.
 The budget and output paths are bookkeeping. Host load can let an identical
 request finish mapping on a later run, which produces genuine outcome drift.
 
@@ -2927,16 +2929,34 @@ with the report's recorded top-level `netlist_sha256`, so a hand-edited or
 stale-after-resynthesis netlist reports `drifted` with no Yosys and no extra
 tooling. The file is `--netlist FILE` when given (it always wins); otherwise
 the report's own `netlist_path`, resolved from this checkout when it is
-`scope: "repo"`. A netlist that cannot be located (`external`/`absent` path,
-missing file) or a report with no recorded `netlist_sha256` renders
-`match: false` (`actual: null` for the former) — never silently skipped. This
-proves the committed bytes are the ones the report recorded; it does **not**
-prove those bytes are what Yosys would produce from the sources today — that
-is `--rerun`.
+`scope: "repo"`. This proves the committed bytes are the ones the report
+recorded; it does **not** prove those bytes are what Yosys would produce from
+the sources today — that is `--rerun`.
 
-`status` is `"match"` only when every `checks[]` entry matches. A recorded
-hash that is itself `null` (a report predating the field) always renders
-`match: false` — a missing baseline is never a pass.
+The netlist is run output, so a fresh clone that holds the committed report
+has none (issue #10946). When the report records a `netlist_sha256` and the
+file cannot be read here — missing, `external`/`absent`, or a `--netlist`
+naming no file — that `checks[]` entry is neither a match nor drift. It
+carries `actual: null`, `match: false`, `status: "unverifiable"` and a
+`reason` naming the file that was looked for, or the path that cannot be
+resolved, and how to supply it. `--format text` marks the row
+`[UNVERIFIABLE]` and prints the reason. Unless another check drifted,
+`status` is then `"unverifiable"` and the exit code is `4`. Nothing moved, so
+this is not `drifted`; the bytes were not compared, so it is not `match`
+either. A gate on a fresh clone that accepts an absent netlist accepts exit
+`4`; exit `0` always means the netlist's bytes were re-hashed. Supply them
+with a plain `klt synthesize` run or `--netlist FILE`. `--rerun` does not
+supply them: it synthesizes into a scratch directory and leaves nothing at
+`netlist_path`.
+
+`status` is `"match"` only when every `checks[]` entry matches, and
+`"drifted"` as soon as one that could be compared does not — drift wins over
+an entry that could not be compared. A recorded hash that is itself `null`
+always renders `match: false` — a missing baseline is never a pass — and so
+`drifted`: a report with no recorded `netlist_sha256` (one predating the
+field, or an `abc_timeout` partial) keeps exit `3`. There is nothing to
+compare in that case, which differs from a recorded digest whose file cannot
+be read.
 
 #### `--skip-deck`: PDK-less cheap mode (issue #4315)
 
@@ -2951,9 +2971,10 @@ and the response gains an additive `skipped` list naming it:
 ```
 
 `status` is computed over the checks that ran (RTL sources, `parameters`,
-`defines`, `netlist_sha256`). Without the flag the payload is unchanged and has
-no `skipped` key. In `--format text` each skipped check prints as
-`[SKIPPED] <field>: <reason>`.
+`defines`, `netlist_sha256`). An absent netlist is `unverifiable` (exit 4)
+here as well, exactly as without the flag, and `skipped` is still reported.
+Without the flag the payload is unchanged and has no `skipped` key. In
+`--format text` each skipped check prints as `[SKIPPED] <field>: <reason>`.
 
 A `--skip-deck` `match` proves the committed report still corresponds to these
 RTL bytes, parameters and defines, and that the committed netlist is the one the
@@ -3015,6 +3036,13 @@ scratch directory, leaving the committed artifacts untouched.
 unparseable report or an unresolvable request. `--rerun` without `--check` is
 a clean exit `1`, not a usage error.
 
+Cheap mode alone also exits `4`, when `status` is `"unverifiable"`: the
+report records a `netlist_sha256`, its netlist cannot be read here, and no
+check drifted (issue #10946). Before, that case read `"drifted"` and exited
+`3`. Drift still takes precedence — `3`, with the unverifiable row listed
+beside the drifted one — and `--rerun` never reports `"unverifiable"`, since
+it re-synthesizes instead of reading the committed netlist.
+
 ## Exit codes
 
 | Code | Meaning |
@@ -3023,7 +3051,7 @@ a clean exit `1`, not a usage error.
 | `1` | Failed to run — bad request, unreadable RTL source, elaboration/hierarchy error, unresolvable `pdk.cell_library`/`corner` (no matching liberty via `find_pdk()`), a Yosys/ABC engine error — or, with `--verify-equivalence`, a non-equivalent (`"counterexample"`) or inconclusive (timeout) `klt equiv` verdict against the produced netlist — or, with `--restructure-timing`, a missing `constraints.clock_period_ns`/`sta` stage, or a non-equivalent verdict against a netlist it actually resized. |
 | `2` | Usage error (missing argument, bad `--format` value) — from argparse. |
 | `3` | Synthesis succeeded (netlist written, `status` stays `"ok"`), but `structural.has_critical` is `true` — an inferred latch beyond `structural.expected_latches`, a combinational loop, and/or a multiply-driven net (issue #1588). Follows `klt drc`'s own convention of a nonzero exit on findings from an otherwise successful run — `status`/exit `0`/`1`/`2` are unaffected. |
-| `4` | Generic ABC exceeded `synthesis.abc_timeout_s`. The report carries the pre-ABC checkpoint and `status: "inconclusive"`. |
+| `4` | Generic ABC exceeded `synthesis.abc_timeout_s`. The report carries the pre-ABC checkpoint and `status: "inconclusive"`. Under `--check` without `--rerun`: the report records a `netlist_sha256` whose netlist is not on disk, and no check drifted (`status: "unverifiable"`, issue #10946). |
 
 `instance_count`/`area_um2` are still not a pass/fail gate themselves — a
 caller wanting a threshold on them composes this contract into `klt eval`'s

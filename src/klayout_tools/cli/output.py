@@ -417,13 +417,16 @@ def render_check_text(result: dict) -> None:
     Shared across the ``klt`` verbs that verify a stored report (issue #4139);
     the ``input_not_found`` and ``advisories`` branches only fire when those
     keys are present, so verbs without them print the plain hash-check list.
+    A row's ``reason`` also prints for an ``unverifiable`` row (issue #10946).
     """
     print(f"report: {escaped(result['report'])}")
     print(f"status: {escaped(result['status'])}")
     for check in result["checks"]:
         mark = _hash_check_label(check)
         print(f"  [{mark}] {escaped(check['field'])}")
-        if check.get("status") == "not_checked":
+        if check.get("status") == "not_checked" or (
+            check.get("status") == "unverifiable" and check.get("reason")
+        ):
             print(f"      reason:   {escaped(check['reason'])}")
         if not check["match"]:
             _print_failed_check(check)

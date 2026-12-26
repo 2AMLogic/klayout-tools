@@ -312,6 +312,10 @@ def add_synthesize_parser(
         inputs="RTL sources and standard-cell liberty",
         engine="Yosys",
         docs="docs/cli/synthesize.md",
+        check_extra=(
+            ", or 4 if the recorded netlist is not on disk in cheap mode and "
+            "nothing drifted (status: unverifiable)"
+        ),
     )
     synthesize_parser.add_argument(
         "--netlist",
@@ -321,7 +325,9 @@ def add_synthesize_parser(
             "with --check (cheap mode): the committed gate-level netlist to "
             "re-hash against the report's recorded `netlist_sha256`. Always "
             "wins over the report's own `netlist_path`; without it that path "
-            "is used when it is repo-scoped. See docs/cli/synthesize.md."
+            "is used when it is repo-scoped. A netlist that is not on disk "
+            "here makes the check unverifiable (exit 4), never silently "
+            "skipped. See docs/cli/synthesize.md."
         ),
     )
     synthesize_parser.add_argument(
