@@ -193,6 +193,7 @@
       "modules": [
         "klayout_tools.cli._drc_batch_cmd",
         "klayout_tools.cli._drc_check",
+        "klayout_tools.cli._drc_deck_output",
         "klayout_tools.cli._drc_list_categories",
         "klayout_tools.cli._drc_native",
         "klayout_tools.cli._drc_parser_args",
