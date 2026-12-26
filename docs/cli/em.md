@@ -161,7 +161,7 @@ the engine's `kind: "error"` report message is surfaced in the error text.
 | Code | Meaning |
 | --- | --- |
 | `0` | Solve completed; every declared check passed (or none declared). |
-| `1` | Application error, error envelope on stderr, no report. |
+| `1` | Application error, error envelope on stderr, no report. An imported `klayout` module below the supported floor is one for a layout request (issue #10842; a supplied mesh is unaffected). See [Engine version compatibility](../design/klayout-engine-version-pin.md#engine-version-compatibility). |
 | `2` | Usage error (argparse). |
 | `3` | Solve completed; at least one check failed. Report is on stdout. |
 

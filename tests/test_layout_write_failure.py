@@ -10,6 +10,9 @@ also the input, having destroyed the input.
 Successful writes are covered here for what staging the stream could change:
 the bytes, the format and compression the name selects, and the file a
 symlink or a home-relative path leads to.
+
+A write the operating system cuts short, which KLayout does not report, is
+`test_layout_write_truncated.py` (#10733).
 """
 
 from __future__ import annotations
@@ -17,17 +20,22 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import klayout.db as kdb
 import pytest
 
+from klayout_tools._c_stdout import stream_format
 from klayout_tools._layout import write_layout
 from klayout_tools.cli import main
 
 ODD_WIDTH = "Paths with odd width"
 #: One geometry each format's writer rejects after it has opened the file.
 FAILURES = [("out.oas", ODD_WIDTH), ("out.gds", "layer numbers")]
+#: What the writer says of a stream KLayout did not finish.
+INCOMPLETE = "could not write the complete stream"
 
 
 class _WriteError(Exception):
@@ -58,7 +66,7 @@ def _unwritable_layout(name: str) -> kdb.Layout:
 def _reference_bytes(layout: kdb.Layout, path: Path) -> bytes:
     """What KLayout writes for ``layout`` when given ``path`` directly."""
     options = kdb.SaveLayoutOptions()
-    options.set_format_from_filename(str(path))
+    stream_format(str(path), options)
     options.gds2_write_timestamps = False
     options.write_context_info = False
     path.parent.mkdir()
@@ -72,6 +80,31 @@ def _tree(root: Path) -> dict[str, bytes | None]:
         str(entry.relative_to(root)): entry.read_bytes() if entry.is_file() else None
         for entry in root.rglob("*")
     }
+
+
+def _no_cells() -> kdb.Layout:
+    return kdb.Layout()
+
+
+def _no_shapes() -> kdb.Layout:
+    return _layout(0)
+
+
+#: Layouts whose whole streams must be written as they are: a completeness
+#: check that refused one of them would refuse every write of its format.
+WHOLE_LAYOUTS = [_no_cells, _no_shapes, _layout]
+
+
+@contextmanager
+def _file_size_limit(limit: int) -> Iterator[None]:
+    """Keep every file the process writes at or below ``limit`` bytes."""
+    resource = pytest.importorskip("resource")
+    soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (limit, hard))
+    try:
+        yield
+    finally:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
 
 
 # --- The shared writer --------------------------------------------------------
@@ -93,14 +126,19 @@ def test_a_failed_write_changes_nothing(tmp_path, name, words, existing):
 
 
 @pytest.mark.parametrize("name", ["out.oas", "out.oas.gz", "out.gds", "out.gds.gz"])
+@pytest.mark.parametrize(
+    "new_layout", WHOLE_LAYOUTS, ids=["no cells", "no shapes", "one box"]
+)
 @pytest.mark.parametrize("existing", [False, True], ids=["new", "existing"])
-def test_a_successful_write_is_klayouts_own_stream(tmp_path, name, existing):
+def test_a_successful_write_is_klayouts_own_stream(
+    tmp_path, name, existing, new_layout
+):
     output = tmp_path / name
-    expected = _reference_bytes(_layout(), tmp_path / "reference" / name)
+    expected = _reference_bytes(new_layout(), tmp_path / "reference" / name)
     if existing:
         output.write_bytes(b"earlier output")
 
-    write_layout(_layout(), str(output), _WriteError)
+    write_layout(new_layout(), str(output), _WriteError)
 
     assert output.read_bytes() == expected
     assert sorted(os.listdir(tmp_path)) == [name, "reference"]
@@ -238,22 +276,18 @@ def test_an_io_error_klayout_does_not_raise_keeps_the_existing_file(tmp_path, na
     """KLayout swallows an ``EFBIG`` this close to the end and puts back the
     file it was overwriting. A staged stream has no earlier version to put
     back, so the writer has to notice, or it would install what is left."""
-    resource = pytest.importorskip("resource")
     output = tmp_path / name
     write_layout(_layout(4000), str(output), _WriteError)
     before = _tree(tmp_path)
-    # KLayout writes 16 KiB at a time. An error in the last, partial block goes
-    # unnoticed with or without staging, so the limit falls one block earlier.
+    # KLayout writes 16 KiB at a time and raises for a failed block, except
+    # for the one before the last: there it restores the file it was
+    # overwriting without a word, which here is the empty staged file.
     limit = output.stat().st_size - 16384
     assert limit > 0
-    soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
 
-    resource.setrlimit(resource.RLIMIT_FSIZE, (limit, hard))
-    try:
-        with pytest.raises(_WriteError, match="could not write output"):
+    with _file_size_limit(limit):
+        with pytest.raises(_WriteError, match="could not write the complete stream"):
             write_layout(_layout(4000), str(output), _WriteError)
-    finally:
-        resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
 
     assert _tree(tmp_path) == before
 
@@ -261,16 +295,11 @@ def test_an_io_error_klayout_does_not_raise_keeps_the_existing_file(tmp_path, na
 @pytest.mark.parametrize("name", ["out.oas", "out.gds"])
 def test_an_io_error_names_the_output_and_not_the_staged_file(tmp_path, name):
     """KLayout puts the path it was given into this message."""
-    resource = pytest.importorskip("resource")
     output = tmp_path / name
-    soft, hard = resource.getrlimit(resource.RLIMIT_FSIZE)
 
-    resource.setrlimit(resource.RLIMIT_FSIZE, (4096, hard))
-    try:
+    with _file_size_limit(4096):
         with pytest.raises(_WriteError) as excinfo:
             write_layout(_layout(4000), str(output), _WriteError)
-    finally:
-        resource.setrlimit(resource.RLIMIT_FSIZE, (soft, hard))
 
     assert f"Write error on file: {output} (errno=" in str(excinfo.value)
     assert _tree(tmp_path) == {}
@@ -362,20 +391,19 @@ def test_cli_standard_output_is_refused(tmp_path, monkeypatch, capfd, name):
 
 def test_cli_magic_output_keeps_every_cell_file(tmp_path, capfd):
     """KLayout writes one Magic file per cell and names the top cell after the
-    output, so the stream cannot be staged under another name."""
+    output, so the stream cannot be staged under another name. The input is
+    GDSII carrying the `lambda` the Magic writer needs: Magic input is
+    refused (issue #10749)."""
     layout = _layout()
     top, sub = layout.top_cell(), layout.create_cell("SUB")
     top.shapes(layout.layer(9, 0)).insert(kdb.Box(0, 0, 500, 500))  # `klt cut` drops it
     sub.shapes(layout.layer(1, 0)).insert(kdb.Box(0, 0, 1000, 1000))
     top.insert(kdb.CellInstArray(sub.cell_index(), kdb.Trans(5000, 0)))
-    options = kdb.SaveLayoutOptions()
-    options.format = "MAG"
-    options.mag_lambda = 0.1
-    options.mag_tech = "scmos"
-    source, output = tmp_path / "in" / "TOP.mag", tmp_path / "out" / "TOP.mag"
+    layout.add_meta_info(kdb.LayoutMetaInfo("lambda", "0.1", "", True))
+    source, output = tmp_path / "in" / "TOP.gds", tmp_path / "out" / "TOP.mag"
     source.parent.mkdir()
     output.parent.mkdir()
-    layout.write(str(source), options)
+    layout.write(str(source))
 
     assert main([*_cut(source, output), "--format", "json"]) == 0
 

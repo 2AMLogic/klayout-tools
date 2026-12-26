@@ -1676,9 +1676,9 @@ def _resolve_output_dir(request_dir: str, output_dir: str | None) -> str:
 def _resolve_engine(request_doc: dict[str, Any]) -> str:
     engine = request_doc.get("engine", DEFAULT_ENGINE)
     if engine not in SUPPORTED_ENGINES:
-        raise FunctionalVerificationError(
-            f"unsupported engine '{engine}' (supported: {', '.join(SUPPORTED_ENGINES)})"
-        )
+        supported = ", ".join(SUPPORTED_ENGINES)
+        message = f"unsupported engine '{engine}' (supported: {supported})"
+        raise FunctionalVerificationError(message, carried=(str(engine),))
     return engine
 
 

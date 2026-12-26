@@ -93,6 +93,7 @@ from .place_and_route_min_area_limits import (
     plain_layer_limits,
     unresolved_reason,
 )
+from .place_and_route_min_area_patches import AcceptedPatches
 
 #: How many ``unrepaired`` entries the report names individually before it
 #: stops listing them. The counts (``remaining``, and each rule's own
@@ -188,18 +189,20 @@ def _patch_is_safe(
     min_area_dbu2: int,
     min_space_dbu: int,
     die_box: Any | None,
+    accepted: AcceptedPatches | None = None,
 ) -> bool:
     """Whether ``patch`` may be drawn on ``layer_index``: inside the die,
-    clear of every other shape already on that layer by at least
-    ``min_space_dbu``, and producing -- together with ``polygon`` -- one
-    merged polygon of at least ``min_area_dbu2``.
+    clear of every other shape on that layer by at least ``min_space_dbu``,
+    and producing -- together with ``polygon`` -- one merged polygon of at
+    least ``min_area_dbu2``.
 
     Neighbour geometry is fetched with ``begin_shapes_rec_touching`` over a
     box bounded by the patch plus the spacing rule (the same cheap bounded
     region query ``_box_is_inside_drawn_geometry`` uses), so this stays a
-    local test rather than a full-layer flatten per violation -- and so it
-    automatically sees patches this pass drew for *earlier* violations,
-    which are already in ``top_cell``'s shapes by then.
+    local test rather than a full-layer flatten per violation. Patches this
+    pass accepted for *earlier* violations are not in the cell yet (see
+    :func:`_repair_one_layer`); ``accepted`` holds them, and they are checked
+    here the same way.
 
     The spacing test is deliberately conservative: *any* overlap with
     another polygon is rejected, even a same-net one that would merely have
@@ -231,6 +234,8 @@ def _patch_is_safe(
         grown = kdb.Region(patch.enlarged(clearance, clearance))
         if not (grown & neighbours).is_empty():
             return False
+    if accepted is not None and accepted.conflicts(patch):
+        return False
 
     merged = (kdb.Region(polygon) + kdb.Region(patch)).merged()
     return merged.count() == 1 and merged.area() >= min_area_dbu2
@@ -256,7 +261,13 @@ def _repair_one_layer(
 
     Patches are inserted into ``top_cell``'s own shapes (never into a placed
     cell: a standard-cell or via-cell definition is shared by every instance
-    of it, so a patch drawn there would appear at every other instance too).
+    of it, so a patch drawn there would appear at every other instance too),
+    and all of them together, once every candidate has been judged. On a cell
+    whose shapes came from a stream reader -- what the DEF->GDS merge hands
+    this pass -- the first layer query after an insert rebuilds the cell's
+    whole shape index, so inserting each patch as it was accepted cost
+    violations x shapes (issue #10927). Judging every candidate first makes
+    the pass one index rebuild per layer; the decisions are the same ones.
     """
     violations = (
         kdb.Region(top_cell.begin_shapes_rec(layer_index))
@@ -267,7 +278,7 @@ def _repair_one_layer(
     if not before:
         return 0, 0, []
 
-    patches_drawn = 0
+    accepted = AcceptedPatches(max(min_space_dbu, 0))
     for polygon in violations.each_merged():
         shortfall = min_area_dbu2 - int(polygon.area())
         for direction in _GROWTH_DIRECTIONS:
@@ -289,17 +300,21 @@ def _repair_one_layer(
                 min_area_dbu2=min_area_dbu2,
                 min_space_dbu=min_space_dbu,
                 die_box=die_box,
+                accepted=accepted,
             ):
-                top_cell.shapes(layer_index).insert(candidate)
-                patches_drawn += 1
+                accepted.add(candidate)
                 break
+
+    shapes = top_cell.shapes(layer_index)
+    for patch in accepted:
+        shapes.insert(patch)
 
     remaining = (
         kdb.Region(top_cell.begin_shapes_rec(layer_index))
         .merged()
         .with_area(min_area_dbu2, None, True)
     )
-    return before, patches_drawn, list(remaining.each_merged())
+    return before, len(accepted), list(remaining.each_merged())
 
 
 def _die_box(kdb: Any, die_area_um: tuple[float, float, float, float], dbu: float):

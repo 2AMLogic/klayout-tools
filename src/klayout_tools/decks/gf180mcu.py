@@ -393,9 +393,9 @@ are always the real, unmodified DRM values:
   tails even when the plates themselves clear 1.2um. Each plate-bearing
   polygon is also measured against its own virtual plate (#10759), which
   catches a lead returning beside its plate. This unshielded check uses
-  the whole polygon to avoid a synthetic seam at the sizing cutoff. It
-  drops zero-distance pairs at a continuous metal join, including the
-  angled joins reported by the PDK deck.
+  the whole polygon to avoid a synthetic seam at the sizing cutoff. A pair
+  touching at the join is reported when it spans a wedge beside the plate
+  (#10796); a right-angle join is never paired, to within a degree.
 
 ``MIMTM.1`` (``mim.space.1``) and ``MIMTM.2`` (minimum MiM bottom-plate
 overlap of ``Via4``, 0.4um, ``mim.enclosing.via4.1``) use a
@@ -517,7 +517,7 @@ from .gf180mcu_lvs_provenance import (
     _gf180mcu_lvs_provenance,
 )
 from .gf180mcu_metal import metal_rules
-from .gf180mcu_metaltop import deck_for_variant  # noqa: F401  (`decks.get_deck` hook, #10758)
+from .gf180mcu_metaltop import VARIANT_RULES, deck_for_variant  # noqa: F401  (`decks.get_deck` hooks, #10758)
 from .gf180mcu_parasitics import PARASITICS  # noqa: F401  (size-split re-export, #5742)
 from .gf180mcu_sab import sab_rules
 from .gf180mcu_unmodeled import UNMODELED_DUALGATE_RULES, UNMODELED_NATIVE_RULES
@@ -1190,8 +1190,8 @@ DECK: list[DrcRule] = [
         check="width",
         threshold_dbu=360,  # 0.36 um
         # DRM 7.15 MetalTop, rule "MT.1": "Width" -> 0.36 (standard/unstarred
-        # value of "0.36/0.44*"; 0.44 is the 9K/11K thickness option, applied
-        # to Metal5 by the 5LM rebind of #10758, `gf180mcu_metaltop`).
+        # value of "0.36/0.44*"; 0.44 is the 9K/11K thickness option, applied to
+        # the variant's top metal by the rebind of #10758/#10794).
         scope="7.15 MetalTop",  # DRM section this rule is transcribed from (#566)
         provenance=_gf180mcu_provenance("7.15 MetalTop", "MT.1"),
     ),
@@ -1202,7 +1202,7 @@ DECK: list[DrcRule] = [
         check="space",
         threshold_dbu=380,  # 0.38 um
         # DRM 7.15 MetalTop, rule "MT.2a": "Space" -> 0.38 (standard/unstarred
-        # value; rebound to Metal5 at 0.46 on a resolved 5LM variant, #10758).
+        # value; rebound to the variant's top metal at 0.46 on a resolved variant).
         scope="7.15 MetalTop",  # DRM section this rule is transcribed from (#566)
         provenance=_gf180mcu_provenance("7.15 MetalTop", "MT.2a"),
     ),
@@ -2310,9 +2310,9 @@ _EFUSE_UNMODELED_RULES: dict[str, str] = {
 #: (DRM sections 7.15, 7.16, 14.6.3; the PDK's native
 #: `metaltop_30k.rb`/`mslot.rb`/`density.rb` decks encode them). This deck
 #: models only standard-thickness MetalTop (`metaltop.width.1` = MT.1,
-#: `metaltop.space.1` = MT.2a) and, outside the 5LM rebind of #10758, selects
-#: no PDK variant, so a layout that is `klt drc --deck gf180mcu` clean can
-#: still fail these on a 30K variant such as `gf180mcuA`. `coverage.unmodeled_rules`
+#: `metaltop.space.1` = MT.2a) and, outside the top-metal rebind of #10758/#10794,
+#: selects no PDK variant, so a layout that is `klt drc --deck gf180mcu` clean
+#: can still fail these on a 30K variant such as `gf180mcuA`. `coverage.unmodeled_rules`
 #: (and `klt deck info`/`klt deck rules`) list them rather than let a clean
 #: verdict read as full coverage. Remove an id here when its rule is added.
 _MT_MSLOT_UNMODELED_RULES: tuple[str, ...] = (
