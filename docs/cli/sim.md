@@ -101,12 +101,12 @@ this document (and the code) win.
   are already terminal (`done`) are collected and their units reused, and
   only the unlaunched/failed ones are submitted again; a shard whose job is
   still running keeps its recorded job id and is polled
-  (see "Lost and interrupted shards are resumable too" below). A sharded run that
-  already finished is re-reported from its local completion record
-  (`batch-complete.json`) and submits nothing
-  ([#8379](https://github.com/2AMLogic/klayout-tools/issues/8379)). On a resume the
-  fleet size is capped at the number of outstanding units, so reusing units
-  never trips the "hosts exceeds the number of units" refusal (a fresh run
+  (see "Lost and interrupted shards are resumable too" below). A completed
+  sharded sweep, or an unsharded sweep finished across jobs with no corner
+  stopped by an execution limit, is re-reported from `batch-complete.json`
+  without submitting another job. On a resume the fleet size is capped at the
+  number of outstanding units, so reusing units never trips the "hosts exceeds
+  the number of units" refusal (a fresh run
   with `--hosts` above its unit count is still refused). See "Wall-clock
   budget, orphan safety, and resume" below.
 - `--attach JOB_ID` — re-attach to an already-submitted `batch` job (the id
@@ -1678,7 +1678,8 @@ shard map, its submit receipts and a `checkpoint.json` of the units it
 collected in `-o`, and the recovery command above continues it from there.
 The retained batch state outranks the checkpoint, so that resume stays on
 `batch` and submits only the units that never ran. A completed sharded run
-leaves `batch-complete.json`, which the next `--resume` re-reports without
+or an unsharded run finished across jobs with no corner stopped by an execution
+limit leaves `batch-complete.json`, which the next `--resume` re-reports without
 submitting anything. A fresh single-corner probe runs locally and writes
 a local checkpoint when resume is enabled. With `$KLT_SIM_BACKEND=remote`,
 even a fresh multi-unit `--resume` runs locally. Before this change the
@@ -3270,8 +3271,8 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   the same set with the same `-o`: a sharded request harvests finished jobs
   recorded in its `batch-shards.json`, reports their reused units in
   `environment.resume.resumed_corners`, and dispatches only the outstanding
-  units (`environment.remote.fleet[]` covers both phases). A member whose
-  sharded run already finished is re-reported from its `batch-complete.json`
+  units (`environment.remote.fleet[]` covers both phases). A finished member
+  with a completion record is re-reported from its `batch-complete.json`
   (below): same `status`, `resumed_corners` equal to its unit count, the
   `job_ids` of that finished run (kept with its record,
   [#9356](https://github.com/2AMLogic/klayout-tools/issues/9356)), nothing
@@ -4003,11 +4004,31 @@ refused for `hosts != 1`; re-attach a sharded run (`--hosts N` or a
 `--max-units-per-job` split) with its `batch-shards.json`, or recover it with
 `--resume`.
 
-**A finished sharded run keeps a completion record**
-([#8379](https://github.com/2AMLogic/klayout-tools/issues/8379)). Before the
-map of a sharded run that finished with no unrun corner is removed, the client
-atomically writes `<artifacts-dir>/batch-complete.json` (schema_version 1):
-the resume `fingerprint`, a `units_sha256` digest of every unit's identity
+**Completion records for multi-job sweeps**
+
+When every corner has a result, a sharded sweep replaces its shard map with
+`<artifacts-dir>/batch-complete.json`. An unsharded sweep also writes this
+record if a resume combined checkpointed corners with a later job. Its last
+receipt covers only the corners that job ran.
+
+An unsharded sweep leaves no record if an execution limit stopped a corner: its
+own `options.timeout_s` (`timeout`), a kill, often for memory (`engine_killed`),
+or the fail-fast probe (`timeout_budget_unreachable`). The client keeps the
+checkpoint and receipt instead. With the same request, `--resume` collects the
+last job again. Changing an option such as `options.timeout_s`,
+`options.max_workers` or `options.mem_per_worker_mb` reruns that job’s subset. A
+corner stopped this way in an earlier partial checkpoint joins the next job,
+because the checkpoint does not record the limits it ran under.
+
+A checkpoint from an earlier version that omits the request identity is
+reused, but leaves no completion record, so the next resume runs the sweep
+again. If a single job graded every corner and left a full checkpoint during
+cleanup, `--resume` uses the submit receipt to collect that job. A whole-job
+timeout still gives exit code 4 even if every corner passed.
+
+The client writes the record atomically (schema_version 1). It contains the
+resume `fingerprint`, a `request_sha256` of the request fields the corners
+depend on, a `units_sha256` digest of every unit's identity
 (corner id, Monte Carlo sample index and drawn seeds — checked on their own,
 so another seed is refused whichever of the two sees it first; the fingerprint
 carries drawn seeds only via
@@ -4015,12 +4036,22 @@ carries drawn seeds only via
 `engine_version`, `completed_at`, the final
 `corners[]` reports and -- since
 [#9356](https://github.com/2AMLogic/klayout-tools/issues/9356) -- the run's
-provenance: `remote` (the `environment.remote` it reported, so the shard
-jobs each unit came from) and `history` (its `batch-run-history.json`
-observations) -- and, since
+provenance: `remote` (the `environment.remote` it reported), `history`
+(its `batch-run-history.json` observations, if any) and, since
 [#10653](https://github.com/2AMLogic/klayout-tools/issues/10653),
 `worker_models_lib_sha256`, the model library each corner's worker reported
-([rule](#resume-models-lib-reuse)). A later `--resume` with the same `-o` reads it first,
+([rule](#resume-models-lib-reuse)). The `request_sha256`
+includes `options.ngspice_init`, which the fingerprint omits, and leaves out
+`backend`, `batch`, `remote` and options that only affect execution, such as
+`options.timeout_s` and `options.max_workers`. It is omitted when the reused
+corners cannot be tied to a request (only a `--submit-only` shard map names
+one), and a record without it is matched on the other fields. It leaves out
+`options.keep_artifacts` too, so turning that on after the record is written
+re-reports the sweep without new artifacts; drop `--resume` to produce them.
+Replay validates request fields such as `batch.image_profile` and
+`batch.poll_timeout_s` locally. Reusing a record never rewrites it.
+A later `--resume` with the same `-o`
+reads it first,
 before any remote probe: the whole report is rebuilt locally (same `status`
 and exit code, `environment.resume.resumed_corners` equal to the unit count)
 and nothing is submitted, so it does not depend
@@ -4040,11 +4071,14 @@ drop `--resume`. An include only the executing host holds (under
 `models.pdk_root`, recorded with `sha256: null`) cannot be verified here:
 the fresh run executes and writes its record, but that record is refused on
 reuse — the client cannot see an edit to a file it does not have.
-A `batch` run without `--resume` deletes it before
-dispatching; `--dry-run` and `--attach` leave it alone. The record is written
+A fresh `batch` run deletes the old record before dispatch. If deletion fails,
+the command reports the path and exits before submitting a job.
+`--dry-run` and `--attach` leave the record alone. The record is written
 before the map is removed, so a client killed in between leaves both and
-`--resume` uses the record; if the record cannot be written the map is kept
-for the harvest. A record written before #9356 (no `remote` / `history`) is
+`--resume` uses the record. If the write fails, a sharded run keeps its
+map for the harvest. An unsharded resume keeps its previous checkpoint and
+the last job's receipt so it can retry collection. A record written before
+#9356 (no `remote` / `history`) is
 reused as it was, with no provenance to carry: its rebuilt report has no
 `environment.remote` jobs, as before. Nothing else in the JSON report
 changes.
@@ -6834,10 +6868,14 @@ three gaps directly, as an extension of `local`/`local-parallel` (and any
   invocation of the **same** request — this is what makes a short budget an
   acceptable default rather than a reason to avoid one. "Same request" is
   enforced by a SHA-256 fingerprint over the netlist/model library content,
-  analysis, measurement cards, per-corner timeout, engine, and the exact
-  expanded corner-ID list; a checkpoint whose fingerprint no longer matches
+  analysis, measurement cards, engine, and the exact expanded corner-ID list;
+  a checkpoint whose fingerprint no longer matches
   (netlist edited, corner matrix changed) is treated as if it did not exist
-  — never silently reused against a since-modified request. For Monte Carlo
+  — never silently reused against a since-modified request. A `batch`
+  checkpoint also records the digest described under "Completion records for
+  multi-job sweeps". If a field outside the fingerprint that can change a
+  result differs, such as `options.ngspice_init`, `--resume` prints a notice
+  and runs every corner again. For Monte Carlo
   the fingerprint also covers each sample's drawn seeds
   ([#8390](https://github.com/2AMLogic/klayout-tools/issues/8390)). Changing
   `monte_carlo.seed` starts the local run fresh and makes a retained batch

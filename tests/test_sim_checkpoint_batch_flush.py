@@ -281,9 +281,10 @@ def test_run_sim_resume_harvest_writes_the_checkpoint_once_per_set(
     tmp_path, monkeypatch
 ):
     """The `--resume` harvest of a retained shard map goes through the same
-    helper: the harvested set is one flush and the dispatched set another,
-    however many units each holds (two harvested and two dispatched here, so
-    the per-corner path wrote four)."""
+    helper: the harvested set is one flush, however many units it holds (two
+    here, so the per-corner path wrote two). The dispatched set finishes the
+    sweep, so it is saved in the completion record and never flushed to a
+    checkpoint that the same run clears (issue #10546)."""
     _, run, _, artifacts = _harvest_run_fixture(
         tmp_path, monkeypatch, fail_second_shard=True, max_launch_attempts=2
     )
@@ -296,6 +297,8 @@ def test_run_sim_resume_harvest_writes_the_checkpoint_once_per_set(
     writes = _WriteCounter(monkeypatch, str(artifacts / "checkpoint.json"))
     second = run(resume=True)
 
-    assert writes.flushes == 2
+    assert writes.flushes == 1
     assert second["environment"]["resume"]["resumed_corners"] == 2
+    assert second["environment"]["resume"]["checkpoint_retained"] is False
+    assert len(_document(str(artifacts / "batch-complete.json"))["corners"]) == 4
     assert all(corner["status"] == "pass" for corner in second["corners"])
