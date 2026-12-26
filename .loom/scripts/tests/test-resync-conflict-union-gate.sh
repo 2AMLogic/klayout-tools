@@ -60,6 +60,20 @@
 #      (#16171: a run extracts a ~92 MB release tree and hands the dry-run a
 #      staging parent, and a shared worker's /tmp is never swept):
 #        every run, passed or aborted      -> that $TMPDIR is empty again
+#   6. runs every gate under a strict POSIX sed (#17800): GNU sed accepts BRE
+#      alternation (`\|`) that BSD sed -- the macOS userland -- matches
+#      literally, so the gate's `would \(update\|create\|...\)` expression
+#      passed every Linux PR CI run while the macOS daily leg read no file
+#      from it. Where the host sed is GNU's, a `sed --posix` wrapper goes
+#      first on PATH for each gate run; BSD sed has no `--posix` and needs
+#      none (it is the dialect that failed), so on macOS the gate runs under
+#      the host's sed as is. A GNU-only construct put back into the gate
+#      fails here on Linux too. With a stub dry-run printing each kind of
+#      difference line the real one never produced:
+#        update, create, remove, move, blocked, none on a PR path
+#                                          -> exit 0, each path reported
+#        would remove / would move / blocked on a PR path
+#                                          -> non-zero, naming each file
 #
 # THE SECOND FAILURE MODE (#16188), AND WHY THE GATE READS THE DRY-RUN BACK
 #
@@ -79,6 +93,26 @@
 # absent" check is therefore NOT what this suite pins; what it pins is that
 # the abort names the entries the dry-run's prune preview named, and that
 # applying that prune satisfies the gate.
+#
+# THE THIRD FAILURE MODE (#17800), AND WHY EVERY GATE RUNS UNDER A STRICT SED
+#
+# The gate read the dry-run's lines back with one sed expression,
+# `would \(update\|create\|remove\|move\)`. `\|` alternation inside a BRE is
+# a GNU extension: BSD sed takes it for a literal `|`, so on macOS that
+# expression matched no line and RS_DRIFT was always empty. It failed closed
+# -- a dry-run that exited 2 aborted as "named no file" -- so nothing
+# wrongly passed, but differences OFF the PR's paths blocked (#17732's exact
+# case) and real drift aborted without naming the file. Linux PR CI was
+# green throughout, because GNU sed accepts `\|`; only the macOS daily leg
+# saw it. The gate now carries one POSIX expression per kind of line, and
+# this suite runs every gate under a strict sed, so a GNU-only construct
+# fails the Linux leg as well: where the host sed is GNU's, a `sed --posix`
+# wrapper goes first on PATH for each gate run (--posix turns GNU sed's
+# extensions off); BSD sed has no `--posix` and needs none -- it IS the
+# dialect that failed -- so on macOS the gate runs under the host's sed as
+# is. The wrapper proves it is strict before any gate uses it: a `\|` it
+# still accepted would make this suite vouch for a dialect it is not
+# running.
 #
 # Usage: ./.loom/scripts/tests/test-resync-conflict-union-gate.sh
 
@@ -214,6 +248,11 @@ assert_not_contains "$GATE" 'tarball/v' "the gate pins: nor at a literal version
 assert_contains "$GATE" "printf '%s\\n' \"\$RS_OUT\"" "the gate prints the dry-run's lines back: its stdout is captured, so that is the operator's only copy"
 assert_not_contains "$GATE" ' --force' "the gate never applies a resync (--force would write)"
 assert_not_contains "$GATE" '"$(mktemp -d)' "every scratch directory the gate creates is named (RS_TMP), so each can be removed"
+# #17800: no BRE alternation in anything the gate runs. `\|` is a GNU
+# extension that BSD sed matches literally, so on macOS the one expression
+# that used it read no dry-run line at all; the strict-sed runs in section 2
+# are this pin's behavioural half.
+assert_not_contains "$(grep -v '^[[:space:]]*#' <<<"$GATE")" '\|' "the gate pins: no GNU-only BRE alternation, which BSD sed matches literally"
 
 echo "the generated skill twin"
 assert_eq "$GATE" "$(nth_gate "$DOCTOR_GATE_SKILL" 1)" "loom-doctor/references/doctor-resync-gate.md carries the same gate"
@@ -221,7 +260,8 @@ assert_eq 1 "$(grep -cF -- "$GATE_MARK" "$DOCTOR_GATE_SKILL")" "exactly once in 
 assert_eq 2 "$(grep -cF -- "$GATE_MARK" "$DOCTOR_SKILL")" "and loom-doctor/SKILL.md calls out both push paths"
 
 # =====================================================================
-# 2. The REAL gate, run with gh stubbed on a hermetic consumer repo
+# 2. The REAL gate, run with gh stubbed under a strict sed, on a hermetic
+#    consumer repo
 # =====================================================================
 echo "the gate, run"
 WORKDIR="$(mktemp -d "${TMPDIR:-/tmp}/test-resync-union.XXXXXX")"
@@ -375,17 +415,39 @@ STUB
 chmod +x "$STUB_BIN/gh" "$STUB_BIN/loom-daemon"
 export STUB_GH_LOG STUB_TARBALL STUB_TAGDIR STUB_BASE_NAME=main
 
-# gate <label> -- run the SHIPPED gate in the PR head with gh stubbed. Prints
-# its exit code; the gate's stdout/stderr land in gate-<label>.out/.err. The
-# run gets its own empty TMPDIR (tmp-<label>) for the gate's scratch, so what
-# it left behind there can be read afterwards with scratch_left (#16171).
+# The strict sed every gate run sees first on PATH (#17800, the header's third
+# failure mode). Where the host sed takes `--posix` (GNU's does), a wrapper
+# turns its extensions off for the gate and for everything the gate calls;
+# BSD sed has no such flag and needs none, being the strict dialect itself,
+# so there the host's sed runs as is. The wrapper proves it is strict before
+# any gate uses it. STRICT_SED names which is in force.
+STRICT_BIN="$WORKDIR/bin-strict"
+mkdir -p "$STRICT_BIN"
+STRICT_SED=host
+if "$(command -v sed)" --posix -e '' </dev/null >/dev/null 2>&1; then
+    printf '#!/usr/bin/env bash\nexec %q --posix "$@"\n' "$(command -v sed)" > "$STRICT_BIN/sed"
+    chmod +x "$STRICT_BIN/sed"
+    # GNU sed matches `a` with /x\|a/; strict, it takes \| for a literal |, so
+    # only the line `x|a` matches.
+    if [ "$(printf 'a\nx|a\n' | "$STRICT_BIN/sed" -n '/x\|a/p')" != 'x|a' ]; then
+        echo "FATAL: sed --posix here still accepts BRE alternation, so this suite cannot hold the gate to a strict sed" >&2; exit 1
+    fi
+    STRICT_SED=gnu-posix
+fi
+pass "every gate run sees a strict POSIX sed first on PATH ($STRICT_SED)"
+
+# gate <label> -- run the SHIPPED gate in the PR head with gh stubbed and the
+# strict sed (#17800) first on PATH. Prints its exit code; the gate's
+# stdout/stderr land in gate-<label>.out/.err. The run gets its own empty
+# TMPDIR (tmp-<label>) for the gate's scratch, so what it left behind there
+# can be read afterwards with scratch_left (#16171).
 # BASE_TIP is what doctor.md's push paths hand the gate (branch-update apply's
 # tip); the default is the consumer's main, and STUB_BASE_TIP overrides it --
 # empty leaves the gate to ask gh for the PR's base branch (#17732).
 gate() {
     : > "$STUB_GH_LOG"
     RUN_TMP="$WORKDIR/tmp-$1"; rm -rf "$RUN_TMP"; mkdir -p "$RUN_TMP"
-    ( cd "$PR" && export PATH="$STUB_BIN:$PATH" TMPDIR="$RUN_TMP" BASE_TIP="${STUB_BASE_TIP-main}" && N=9 && eval "$GATE" ) >"$WORKDIR/gate-$1.out" 2>"$WORKDIR/gate-$1.err"
+    ( cd "$PR" && export PATH="$STUB_BIN:$STRICT_BIN:$PATH" TMPDIR="$RUN_TMP" BASE_TIP="${STUB_BASE_TIP-main}" && N=9 && eval "$GATE" ) >"$WORKDIR/gate-$1.out" 2>"$WORKDIR/gate-$1.err"
     echo $?
 }
 out() { cat "$WORKDIR/gate-$1.out"; }
@@ -737,6 +799,57 @@ assert_eq 1 "$(gate silent-drift)" "a dry-run that exits 2 but names no file -> 
 assert_contains "$(err silent-drift)" "named no file" "and says so"
 assert_contains "$(err silent-drift)" "do not claim the conflict resolved" "and forbids the resolved claim"
 mv "$WORKDIR/keep-resync2.sh" "$PR/.loom/scripts/resync-installed.sh"
+chmod +x "$PR/.loom/scripts/resync-installed.sh"
+
+echo "every kind of difference line is read for its path (#17800)"
+# The gate's one sed reads five kinds of dry-run line, and the real dry-run
+# above produced would-update and would-create lines only. A stub dry-run
+# stands in and prints one of each kind, spelled as the dry-run spells them
+# -- two leading spaces, `blocked` padded to the same column, the path then a
+# parenthesised reason or an arrow (ASCII here: the gate never reads past the
+# path) -- beside its summary line, which names no file. First on paths this
+# PR does not change: each is reported, none blocks, and what comes back is
+# exactly one path per difference line. Under the strict sed (#17800) a GNU
+# alternation put back into the gate reads no `would` line, so the paths come
+# back short.
+cp "$PR/.loom/scripts/resync-installed.sh" "$WORKDIR/keep-resync3.sh"
+cat > "$PR/.loom/scripts/resync-installed.sh" <<'STUB'
+#!/usr/bin/env bash
+cat <<'LINES'
+  would update docs/report-only.md (differs from the release)
+  would create scripts/report-only.sh (absent)
+  would remove hooks/report-only.sh (retired from defaults/, #5981)
+  would move    roles/report-only.md -> .loom-project/roles/report-only.md
+  blocked   bin/report-only.sh (local fix would be lost, rerun with --force to override)
+  [resync] DRY RUN: 3 file(s) would be updated, 1 would be removed, 0 unchanged, 0 skipped, 1 blocked (needs --force, see above).
+LINES
+exit 2
+STUB
+chmod +x "$PR/.loom/scripts/resync-installed.sh"
+assert_eq 0 "$(gate kinds)" "would update, create, remove, move and blocked lines, none on a path this PR changes -> exit 0"
+RS_NOTICE="$(printf '%s\n' "$(out kinds)" | sed -n 's/^resync drift gate: passed.*reported and not blocked://p')"
+for p in .loom/docs/report-only.md .loom/scripts/report-only.sh .loom/hooks/report-only.sh .loom/roles/report-only.md .loom/bin/report-only.sh; do
+    assert_contains "$RS_NOTICE" "$p" "  and reports $p: the path its line named, in the tree's spelling"
+done
+assert_eq 5 "$(printf '%s\n' "$RS_NOTICE" | awk '{print NF}')" "  and nothing else: five difference lines, five paths (the summary line named none)"
+assert_not_contains "$(err kinds)" "Aborting" "  with nothing aborted"
+# The three kinds the real dry-run never produced, each on a path this PR
+# does change: each blocks, and the abort names every file.
+cat > "$PR/.loom/scripts/resync-installed.sh" <<'STUB'
+#!/usr/bin/env bash
+cat <<'LINES'
+  would remove docs/d.md (retired from defaults/, #5981)
+  would move    hooks/guard.sh -> .loom-project/hooks/guard.sh
+  blocked   scripts/tool.sh (local fix would be lost, rerun with --force to override)
+  [resync] DRY RUN: 0 file(s) would be updated, 1 would be removed, 0 unchanged, 0 skipped, 2 blocked (needs --force, see above).
+LINES
+exit 2
+STUB
+chmod +x "$PR/.loom/scripts/resync-installed.sh"
+assert_eq 1 "$(gate kinds-own)" "would remove, would move and blocked lines on paths this PR changes -> the gate aborts"
+assert_contains "$(err kinds-own)" "not release $SHA's: .loom/docs/d.md .loom/hooks/guard.sh .loom/scripts/tool.sh — the dry-run" "  and names each file, once: one per difference line"
+assert_contains "$(err kinds-own)" "do not claim the conflict resolved" "  and forbids the resolved claim"
+mv "$WORKDIR/keep-resync3.sh" "$PR/.loom/scripts/resync-installed.sh"
 chmod +x "$PR/.loom/scripts/resync-installed.sh"
 
 # =====================================================================

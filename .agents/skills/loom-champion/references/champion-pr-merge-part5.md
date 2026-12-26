@@ -136,8 +136,9 @@ else
   #     when (a)-(d) fired.
   HOLD_LABEL_NOW=$(jq -r '[.labels[].name] | any(. == "loom:blocked")' <<<"$PR_JSON")
   # A `loom:operator` removal after the capped-hold recommendation (#11905) clears
-  # the inbox item, never the hold: only earlier removals can be a release.
-  REC_AT=$(jq -r '[.comments[] | select(.body | startswith("<!-- champion:capped-hold-recommendation -->"))] | last | .createdAt // ""' <<<"$PR_JSON")
+  # the inbox item, never the hold: only earlier removals can be a release. The
+  # FIRST recommendation bounds them: a re-capped PR carries several (#17616).
+  REC_AT=$(jq -r '[.comments[] | select(.body | startswith("<!-- champion:capped-hold-recommendation -->"))] | first | .createdAt // ""' <<<"$PR_JSON")
   MANUAL_RELEASE_SINCE_HOLD=false; LABEL_REPAIR=false
   if [ "$HOLD_LABEL_NOW" = false ]; then
     if REMOVED_BY=$(gh api "repos/{owner}/{repo}/issues/$PR_NUMBER/events" --paginate --jq \

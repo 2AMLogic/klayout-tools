@@ -227,11 +227,10 @@ unlabeled-issue fallback.
 bounce routed them to you).
 
 **Workflow**:
-1. **Drain `loom:blocked-unnamed` every pass** (below), whether or not ordinary queues have work.
-2. Priority 0 (priority labels, red-main fixes, then Champion send-backs) first; then Priority 1; if no results, Priority 2
-3. Take the first result (queries return oldest first)
-4. Enhance and mark `loom:curated`
-5. **Nothing found and the drain yielded nothing?** Say so in the final output ("No curate-able issues found this tick") so fleet health can tell "ran, found nothing" from "died".
+1. Priority 0 (priority labels, red-main fixes, then Champion send-backs) first; then Priority 1; if no results, Priority 2
+2. Take the first result (queries return oldest first)
+3. Enhance and mark `loom:curated`
+4. **Nothing found?** Say so in the final output ("No curate-able issues found this tick") so fleet health can tell "ran, found nothing" from "died".
 
 ---
 

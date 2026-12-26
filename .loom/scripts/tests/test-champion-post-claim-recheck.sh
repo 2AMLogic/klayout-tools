@@ -112,7 +112,7 @@ run_case "frozen, proposal label still on" OPEN "loom:architect,loom:frozen,loom
 run_case "curated proposal awaiting a verdict" OPEN "loom:curated,loom:evaluating" keep
 run_case "architect proposal awaiting a verdict" OPEN "loom:architect,loom:evaluating,priority:p2" keep
 run_case "a lookalike label is not a verdict" OPEN "loom:hermit,loom:issue-template,loom:evaluating" keep
-run_case "a blocked/frozen lookalike is not a hold" OPEN "loom:hermit,loom:blocked-unnamed,loom:frozen-ish,loom:evaluating" keep
+run_case "a blocked/frozen lookalike is not a hold" OPEN "loom:hermit,loom:blocked-ish,loom:frozen-ish,loom:evaluating" keep
 
 VERDICT=$(awk '/^### Verdict-time recheck/,/^## Promotion Workflow/' "$PROMO_MD")
 if [[ "$VERDICT" == *'`loom:issue`, `loom:building`, `loom:operator`, `loom:blocked` or `loom:frozen`'* ]]; then

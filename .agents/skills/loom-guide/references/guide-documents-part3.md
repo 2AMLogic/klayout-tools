@@ -198,10 +198,11 @@ defined in Step 2 above — reused verbatim here, via
 `last_work_plan_write_epoch()` below, so the two "is this a docs-maintenance
 PR" checks can never diverge) **AND** whose changed-files list includes
 `WORK_PLAN.md`. `update_work_plan()` only writes a rewritten body once at
-least `LOOM_WORK_PLAN_DEBOUNCE_SECS` (default 3600 = 1h, spanning 2-4 Guide
-ticks at the documented 15-30 minute cadence) have elapsed since that write;
-otherwise it skips this tick's rewrite exactly as if `new_body` had matched
-`old_body`.
+least `LOOM_WORK_PLAN_DEBOUNCE_SECS` (default 86400 = 24h) have elapsed since
+that write, or when this tick has already written `WORK_LOG.md` in the docs
+worktree. In that second case a docs PR is being filed anyway, so including the
+plan costs no extra PR and keeps the two clocks aligned. Otherwise it
+skips this tick's rewrite exactly as if `new_body` had matched `old_body`.
 
 **#5929 BUG, DO NOT REINTRODUCE:** an earlier version of this anchor
 (`last_docs_pr_merged_epoch()`) looked at the merge time of ANY

@@ -245,6 +245,15 @@ for f in "$CMDS/judge-claim.md" "$SKILLS/loom-judge/references/judge-claim.md"; 
     expect "${f#"$REPO_ROOT/"}: UNREAD or unsupported eligibility probe is probe_failed" "$(<"$f")" "report \`failed\` / \`probe_failed\`"
 done
 before "minimal judge: verdict-proof check precedes PR lease claim" "$minimal_judge" "loom-daemon forge verdict-proof <PR> --protected-second-review" "loom-daemon lease pr claim <PR> --role judge"
+# #17837: a wait longer than a foreground Bash call gets backgrounded, and the
+# Stop guard's extra turn then replaces the reply carrying the outcome line.
+expect "minimal judge: CI is one foreground snapshot" "$minimal_judge" 'loom-daemon forge wait-checks <PR> --timeout 20 --settle-red'
+expect "minimal judge: pending CI hands back as ci_pending" "$minimal_judge" 'end `noop` / `ci_pending`'
+if grep -qF -- '--timeout 1800' <<< "$minimal_judge"; then
+    fail "minimal judge: told to wait on CI past a foreground Bash call"
+else
+    pass "minimal judge: no long CI wait"
+fi
 doc_text="$(<"$DOC")"
 expect "targeted-role-invocation doc: names --protected-second-review gate" "$doc_text" 'loom-daemon forge verdict-proof <N> --protected-second-review'
 expect "targeted-role-invocation doc: names awaiting-second-runtime branch" "$doc_text" "awaiting-second-runtime"

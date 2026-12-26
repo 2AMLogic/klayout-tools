@@ -330,6 +330,16 @@ assert_contains "$OUT" "MANUAL=true" "a human loom:blocked removal still release
 FIX_EVENTS=$(UNLABELED=loom:operator unlabeled_event "2026-10-10T03:00:00Z")
 OUT=$(run_precheck)
 assert_contains "$OUT" "MANUAL=true" "a loom:operator removal before the recommendation still releases"
+# #17616: a PR capped again carries a second recommendation. The inbox
+# clearing between the two is still not a release.
+REC2_COMMENT=$(jq -n '{author: {login: "loom-fleet-dispatch"}, body: "<!-- champion:capped-hold-recommendation -->\ncapped again", createdAt: "2026-10-10T18:00:00Z"}')
+FIX_COMMENTS="[$HOLD_COMMENT, $REC_COMMENT, $REC2_COMMENT]"
+FIX_EVENTS=$(UNLABELED=loom:operator unlabeled_event "2026-10-10T12:00:00Z")
+OUT=$(run_precheck)
+assert_contains "$OUT" "BLOCKED=true PRIOR=true MANUAL=false" "an inbox clearing between two recommendations is not release (e)"
+FIX_EVENTS=$(UNLABELED=loom:operator unlabeled_event "2026-10-10T03:00:00Z")
+OUT=$(run_precheck)
+assert_contains "$OUT" "MANUAL=true" "a loom:operator removal before the first recommendation still releases"
 FIX_COMMENTS="[$HOLD_COMMENT]"
 echo
 

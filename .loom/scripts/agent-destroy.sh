@@ -185,6 +185,16 @@ main() {
     local config_cleaned=false
     if repo_root=$(_find_repo_root 2>/dev/null); then
         local config_dir="$repo_root/.loom/claude-config/$name"
+        # Also delete the macOS keychain credential clone made for this dir
+        # (see claude_config.rs: suffix = first 8 hex of sha256(path)).
+        if command -v security >/dev/null 2>&1 && command -v shasum >/dev/null 2>&1; then
+            local clone_hash
+            clone_hash="$(printf '%s' "$config_dir" | shasum -a 256 | cut -c1-8)" || clone_hash=""
+            if [[ "$clone_hash" =~ ^[0-9a-f]{8}$ ]]; then
+                security delete-generic-password -a "${USER:-claude-code-user}" \
+                    -s "Claude Code-credentials-$clone_hash" >/dev/null 2>&1 || true
+            fi
+        fi
         if [[ -d "$config_dir" ]]; then
             rm -rf "$config_dir"
             config_cleaned=true

@@ -603,17 +603,21 @@ It is eligible only when **all** hold, each read live in this pass:
 
 - the PR title is `chore(loom): resync installed Loom to v<X.Y.Z>`, or, for the Repo Skills
   variant (#13435, operator ruling 2026-11-01), `Bump Repo Skills <from> -> <X.Y.Z>` /
-  `chore(repo-skills): ... v<X.Y.Z>`. The Repo Skills variant runs the same rule against
-  `rjwalters/repo`: install set `.claude/skills/repo/`, `.claude/commands/repo/`,
-  `.agents/skills/repo*`, `.claude/settings.json`, `.gitignore`, `CLAUDE.md`; metadata
+  `chore(repo-skills): ... v<X.Y.Z>`. The Repo Skills variant runs the same rule against the
+  canonical Repo Skills release source `2AMLogic/repo` (#17470). The proof source is fixed by
+  the PR's kind: nothing the PR itself carries — its title, its files, its install metadata —
+  can name another, and a rollout whose base still links the previous owner's name is read
+  from `2AMLogic/repo` alone, its tag and its file evidence alike. Its install set is
+  `.claude/skills/repo/`, `.claude/commands/repo/`, `.agents/skills/repo*`,
+  `.claude/settings.json`, `.gitignore`, `CLAUDE.md`; metadata
   `.claude/skills/repo/install-metadata.json` `version`; tag `refs/tags/v<X.Y.Z>` in
-  `rjwalters/repo`; kept-set files map through `install.sh`'s copy lines
+  `2AMLogic/repo`; kept-set files map through `install.sh`'s copy lines
   (`.claude/skills/repo/hooks/X` <- `hooks/repo/X`, `.claude/skills/repo/scripts/X` <-
   `scripts/repo/X`, `.claude/commands/repo/X` <- `commands/repo/X`) and, for the reference
   guides, the fenced lines after this list (#17467). A file the installer
   renders (a `{{PLACEHOLDER}}` substituted on copy) never byte-matches and holds.
   `.claude/settings.json` has no upstream counterpart, so a bump that changes it holds, which
-  keeps the rjwalters/repo#733 guard-wiring PRs held;
+  keeps the Repo Skills guard-wiring PRs held;
 - every changed file is under `.loom/`, `.claude/` or `.agents/skills/`, or is one of the two
   co-owned files a resync rewrites through a managed block, `.github/labels.yml` and `.gitignore`,
   which the next bullet proves on their diff instead (#16325). A merge-gate path (the
@@ -655,12 +659,3 @@ It is eligible only when **all** hold, each read live in this pass:
   `.claude/settings.json`, `.githooks/*` or `.loom/config.json`, has none and holds — and its
   head blob SHA equals that counterpart's blob SHA at the tag;
 - the PR head did not move while it was read.
-
-The Repo Skills reference guides (#17467) map through the same installer's own lines, which
-name no other `.agents/skills/repo*` destination:
-
-```text
-.claude/skills/repo/SKILL.md       <- skills/repo/SKILL.md
-.claude/skills/repo/references/X   <- skills/repo/references/X
-.agents/skills/repo/references/X   <- skills/repo/references/X
-```

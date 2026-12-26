@@ -819,10 +819,11 @@ sweep finishing to the next issue-sweep dispatch
 (`loom.dispatch.slot_turnaround` / `.samples`). The tick adds idle slots
 (`loom.dispatch.idle_slots`) and the slot-seconds left idle while ready work
 waited (`loom.dispatch.idle_slot_seconds`). Busy slots by role (#11847,
-`loom.dispatch.busy_slots{role}`) split the load: `role="sweep"` is the issue
-sweeps (so `busy_slots{role="sweep"} + idle_slots = max_concurrent`), and each
-role-runner role has its own series, with the role pool's ceiling and spare
-in `loom.dispatch.role_max_concurrent` and `loom.dispatch.role_idle_slots`.
+`loom.dispatch.busy_slots{role}`) split the load under one host budget
+(#17548): `role="sweep"` is the steps, and each role-runner role has its own
+series, so `Σ busy_slots + idle_slots = max_concurrent`. The budget itself is
+`loom.dispatch.role_max_concurrent`, and `loom.dispatch.role_idle_slots` is
+what a role run could take now, the steps' slots deducted.
 Forge label-stage dwell is not exported by the daemon (the sampler and
 `loom.forge.stage_dwell` / `loom.forge.stage_items` were deleted in #12316):
 dwell is a consumer's computation over the mirror's per-item label times.
@@ -1645,6 +1646,7 @@ Guards: `kind_producer.rs` fails when a kind loses its last producer; `kind_expo
 | `eta.stage_occupancy` | observability/stage_occupancy.rs | daemon | logs |  |
 | `eta.stage_entry` | observability/stage_entry_fact.rs | daemon | logs |  |
 | `step.stderr` | sweep_registry/step_spawn/failure_facts.rs | daemon | logs | Bounded (2,000 B), producer-redacted diagnostic stderr tail of a failed step, joined to its `loom.sweep` span (#16734). |
+| `loom.fleet.sync` | fleet_sync/telemetry.rs | daemon | logs | One per fleet-sync pass (#17854) on a host that reads a fleet store: `ok` / `error`, a closed-set reason, whether the store came from the cache, and the store commit read. A host with no `fleet.repo` runs no pass and emits none. |
 
 
 ## 4. The backend: deploy your own Cloudflare Worker

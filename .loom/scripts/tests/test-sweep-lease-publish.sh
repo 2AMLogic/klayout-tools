@@ -728,6 +728,78 @@ else
     echo "· skipped: (o) bash 3.2 unbound-variable regression check (no 3.x /bin/bash on this host)"
 fi
 
+# --- (r) the retained shell publisher with NO Loom binary at all (#17628) ----
+# Wherever the selected binary serves `lease publish` the script is a thin
+# exec stub over it; every case above runs the shell publisher through the
+# trust stub, which models an OLDER binary (one with the trust helper but not
+# the verb): its `lease publish --help` probe fails. These three run with no
+# binary anywhere, so nothing the fallback does can consult one: not the
+# capability probe, not `forge trusted-comments`, not `forge may-write`.
+#   (r0) the older binary with the trust helper, strict: own claim visible on
+#        re-read -> 0, identity line, 1 POST; a fresh peer -> 4, empty, 0 POSTs
+#   (r1) no binary, ordinary, write accepted      -> 0, identity line, 1 POST
+#   (r2) no binary, strict                        -> 2, empty,        0 POSTs
+#   (r3) no binary, ordinary, write rejected      -> 2, empty,        0 POSTs
+reset_state
+# The stub shows the posted comment on the next read once a race fixture exists.
+echo '[]' > "$STUB_DIR/race-inject.json"
+run_script publish 6320 --sweep-id sweep-run-A --require-ownership
+assert_eq "0" "$RC" "(r0) an older binary's trust helper, strict, own claim visible on re-read: exit 0 (stderr: $ERR)"
+assert_eq "$OPAQUE_HOST sweep-run-A" "$OUT" "(r0) stdout is the identity line"
+assert_eq "1" "$(post_count)" "(r0) exactly one POST"
+reset_state
+lease_json "peer-host" "sweep-peer-1" "$FRESH_ISO" > "$STUB_DIR/comments.json"
+run_script publish 6320 --sweep-id sweep-run-A --require-ownership
+assert_eq "4" "$RC" "(r0) an older binary's trust helper, strict, a fresh peer: exit 4"
+assert_eq "" "$OUT" "(r0) stdout is empty"
+assert_eq "0" "$(post_count)" "(r0) nothing is posted over the peer"
+
+# A PATH that holds neither Loom binary: the suite's own directory carries the
+# trust stub as `loom-daemon` (an OLDER binary, see (r0)), so only its `gh` is
+# linked in; and no build output anywhere the locator looks ($CARGO_TARGET_DIR,
+# a repo build, the machine install).
+clean_bin_path() {
+    local p out="" dirs=()
+    IFS=: read -ra dirs <<< "$PATH"
+    for p in "${dirs[@]}"; do
+        [[ -e "$p/loom-daemon" || -e "$p/loom-tools" ]] && continue
+        out="${out:+$out:}$p"
+    done
+    printf '%s' "$out"
+}
+run_without_binary() {
+    mkdir -p "$STUB_DIR/gh-only"
+    ln -sf "$STUB_DIR/gh" "$STUB_DIR/gh-only/gh"
+    OUT="$(env -u LOOM_DAEMON_BIN -u LOOM_DAEMON_SELF_BIN -u LOOM_MODE -u LOOM_PREFER_REPO_BUILD \
+        -u CARGO_TARGET_DIR LOOM_DAEMON_BIN_DIR=/nonexistent LOOM_TOOLS_BIN=/nonexistent/loom-tools \
+        PATH="$STUB_DIR/gh-only:$(clean_bin_path)" \
+        "$SCRIPT" "$@" 2> "$STUB_DIR/stderr.log")"
+    RC=$?
+    ERR="$(cat "$STUB_DIR/stderr.log" 2>/dev/null || true)"
+}
+
+reset_state
+run_without_binary publish 6320 --sweep-id sweep-run-A
+assert_eq "0" "$RC" "(r1) no binary, ordinary, write accepted: exit 0 (stderr: $ERR)"
+assert_eq "$OPAQUE_HOST sweep-run-A" "$OUT" "(r1) stdout is the identity line"
+assert_eq "1" "$(post_count)" "(r1) exactly one POST"
+assert_contains "$ERR" "publishing anyway" "(r1) an unauthenticated listing fails open for an ordinary caller"
+
+reset_state
+run_without_binary publish 6320 --sweep-id sweep-run-A --require-ownership
+assert_eq "2" "$RC" "(r2) no binary, strict: exit 2"
+assert_eq "" "$OUT" "(r2) stdout is empty (no identity is reported)"
+assert_eq "0" "$(post_count)" "(r2) nothing is posted"
+
+reset_state
+git -C "$STUB_DIR/checkout" remote add upstream https://github.com/acme/upstream.git
+run_without_binary publish 6320 --sweep-id sweep-run-A
+assert_eq "2" "$RC" "(r3) no binary, ordinary, write rejected: exit 2 (stderr: $ERR)"
+assert_eq "" "$OUT" "(r3) stdout is empty"
+assert_eq "0" "$(post_count)" "(r3) no POST was made"
+assert_contains "$ERR" "may-write refused the repo" "(r3) the single-origin write-scope fallback refuses a fork checkout"
+git -C "$STUB_DIR/checkout" remote remove upstream
+
 # --- Contract checks (mirrors test-sweep-lease-renew.sh) ------------------
 "$SCRIPT" --help > "$STUB_DIR/help.out" 2>&1
 HELP_RC=$?

@@ -220,7 +220,10 @@ and the exact `git -C <loom-clone> diff <base> <upstream> -- <path>` to review.
   non-`hooks/` file from an explicit `--clean`, it turns an implicit outcome
   into a declared one, it moves the file out of the "unmanaged, review me"
   section of the installer's output, and it protects the file from a legacy
-  over-broad `installed_files` manifest that wrongly claims Loom wrote it.
+  over-broad `installed_files` manifest that wrongly claims Loom wrote it. A
+  resync names such a pin as protecting a repo-owned file, never as a dead
+  pin: the resync only visits files the source ships, so the pin has nothing
+  to match on an ordinary run.
 - **A file Loom *does* ship**, customized in place (e.g. your own edit of
   `hooks/guard-destructive.sh`), cannot be protected from the installer by a
   pin — the reinstall re-copies the shipped version over it by design, and
