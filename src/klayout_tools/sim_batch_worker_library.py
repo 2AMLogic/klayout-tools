@@ -26,21 +26,24 @@ from typing import Any
 
 from . import _warn, sim_batch_observer, sim_batch_receipt
 from .sim_batch_netlist import BatchNetlist
+from .sim_checkpoint import _Checkpoint, restore_checkpoint
 from .sim_errors import SimError
 
 
-def unverifiable_libraries(netlist: Any) -> tuple[str, ...]:
-    """The ``.lib`` files that keep this invocation from reusing earlier
-    results. Empty for a local run, whose libraries this host reads, and for a
-    retry inside the invocation that produced the results."""
+def _worker_libraries(netlist: Any) -> tuple[str, ...]:
     if not isinstance(netlist, BatchNetlist) or netlist.staged is None:
         return ()  # an unresolved closure already matches no earlier run
+    return netlist.staged.worker_libraries
+
+
+def _libraries_blocking_job_reuse(netlist: Any) -> tuple[str, ...]:
+    """A set retry can collect the jobs its own previous attempt started."""
     observer = sim_batch_observer.current_job_observer()
     if observer is not None and (
         observer.retry_report is not None or observer.same_run_retry
     ):
         return ()
-    return netlist.staged.worker_libraries
+    return _worker_libraries(netlist)
 
 
 def _describe(libraries: tuple[str, ...]) -> str:
@@ -50,22 +53,38 @@ def _describe(libraries: tuple[str, ...]) -> str:
     )
 
 
-def set_aside_checkpoint(checkpoint: Any, netlist: Any) -> bool:
-    """Drop the corners ``checkpoint`` restored when a worker-resolved library
-    makes them unverifiable, and say so. The file is rewritten by the first
-    corner this run records."""
-    libraries = unverifiable_libraries(netlist)
-    if not libraries or not checkpoint.completed:
-        return False
-    _warn.warn(
-        f"klt sim: notice: --resume does not reuse {len(checkpoint.completed)} "
-        f"checkpointed corner(s): {_describe(libraries)}"
-    )
-    checkpoint.completed = {}
+def open_worker_checkpoint(
+    path: str, fingerprint: str, netlist: Any
+) -> _Checkpoint | None:
+    """For a worker-read library, only use a checkpoint held by this member.
+
+    An attempt without ``--resume`` or without completed corners can leave
+    an older checkpoint file untouched. Keep our checkpoint in memory across
+    attempts so a retry never treats that file as its own progress.
+    """
+    libraries = _worker_libraries(netlist)
+    if not libraries:
+        return None
+    observer = sim_batch_observer.current_job_observer()
+    retry = observer.retry_checkpoint if observer else None
+    if retry is not None and retry.saved is not None:
+        saved_path, checkpoint = retry.saved
+        if saved_path == path and checkpoint.fingerprint == fingerprint:
+            return checkpoint
+
+    completed, _, checkpoint = restore_checkpoint(path, fingerprint)
+    if completed:
+        _warn.warn(
+            f"klt sim: notice: --resume does not reuse {len(completed)} "
+            f"checkpointed corner(s): {_describe(libraries)}"
+        )
+    checkpoint.completed.clear()
     checkpoint.engine_version = None
     # A rerun corner must not inherit the models.lib hash of the run set aside.
-    checkpoint.worker_models_lib = {}
-    return True
+    checkpoint.worker_models_lib.clear()
+    if retry is not None:
+        retry.saved = path, checkpoint
+    return checkpoint
 
 
 def refuse_retained_results(
@@ -81,7 +100,7 @@ def refuse_retained_results(
     shards holds nothing to reuse."""
     from . import sim_batch, sim_batch_shards
 
-    libraries = unverifiable_libraries(netlist)
+    libraries = _libraries_blocking_job_reuse(netlist)
     if not libraries:
         return
     shard_map = os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
@@ -108,7 +127,7 @@ def may_reattach(checkpoint: Any, netlist: Any, artifacts_dir: str) -> bool:
 
     if checkpoint is None:
         return False
-    libraries = unverifiable_libraries(netlist)
+    libraries = _libraries_blocking_job_reuse(netlist)
     if not libraries:
         return True
     job_id = (sim_batch_receipt._read_receipt(artifacts_dir) or {}).get("job_id")

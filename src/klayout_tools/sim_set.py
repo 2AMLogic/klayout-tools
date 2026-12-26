@@ -42,7 +42,7 @@ from typing import Any
 
 from .output_lock import OutputLockError, owns_run
 from .sim import SimError, run_sim
-from .sim_batch_observer import RetryInputs, observe_batch_jobs
+from .sim_batch_observer import RetryCheckpoint, RetryInputs, observe_batch_jobs
 from .sim_batch_plan import preflight_batch_request
 from .sim_batch_worker_engine_build import portable_batch_report
 from .sim_set_dry_run import dry_run_report
@@ -161,6 +161,9 @@ def _run_one(
     _ownership: ExitStack,
 ) -> dict[str, Any]:
     retry_inputs = RetryInputs() if run is run_sim and capacity_retries else None
+    retry_checkpoint = (
+        RetryCheckpoint() if capacity_retries or retry_interrupted else None
+    )
     # Inventory probes can update a resume record after run_sim returns.
     member_run = partial(run_sim, _ownership=_ownership) if retry_inputs else run
     tracker = tracker if tracker is not None else _ShardTracker()
@@ -202,6 +205,7 @@ def _run_one(
             retry_inputs=retry_inputs,
             retry_report=previous_report if retry_inputs else None,
             same_run_retry=resuming,
+            retry_checkpoint=retry_checkpoint,
         )
         resume = resuming or observer.retry_report is not None
         with observe_batch_jobs(observer):

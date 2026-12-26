@@ -22,6 +22,7 @@ from .sim_errors import ShardDispatchClosed, SimError
 
 if TYPE_CHECKING:
     from .sim_batch import BatchConfig
+    from .sim_checkpoint import _Checkpoint
 
 #: What a fleet probe reports through ``on_state`` when the inventory lists an
 #: instance for the job (``sim_batch_cancel.withdrawal_state``). It is never a
@@ -94,6 +95,13 @@ class RetryInputs:
     identity: object = None
 
 
+@dataclass
+class RetryCheckpoint:
+    """Checkpoint opened by this batch-set member, shared across its attempts."""
+
+    saved: tuple[str, _Checkpoint] | None = None
+
+
 @dataclass(frozen=True)
 class JobObserver:
     """Who to tell, and what to call the request, when a batch job id exists.
@@ -137,6 +145,7 @@ class JobObserver:
     retry_report: dict[str, Any] | None = None
     #: This attempt resumes the set's own interrupted one (``--retry-interrupted``).
     same_run_retry: bool = False
+    retry_checkpoint: RetryCheckpoint | None = None
     retired_job: Callable[[str], bool] | None = None
     retry_inputs: RetryInputs | None = None
 

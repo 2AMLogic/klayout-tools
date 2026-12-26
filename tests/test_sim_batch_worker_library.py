@@ -398,7 +398,10 @@ def test_every_worker_resolved_library_is_recorded_once(tmp_path, monkeypatch):
 # --------------------------------------------------------------------------- #
 
 
-def test_retry_interrupted_keeps_the_units_its_own_run_finished(tmp_path, monkeypatch):
+@pytest.mark.parametrize("resume", [False, True])
+def test_retry_interrupted_keeps_the_units_its_own_run_finished(
+    tmp_path, monkeypatch, resume
+):
     runner, _, submitted, _, _ = _fleet(tmp_path, monkeypatch, WORKER[0], cut_off=True)
     path = tmp_path / "request.json"
     out = tmp_path / "set"
@@ -409,6 +412,9 @@ def test_retry_interrupted_keeps_the_units_its_own_run_finished(tmp_path, monkey
         report = real_run(*args, **kwargs)
         attempts.append(kwargs.get("resume"))
         if len(attempts) == 1:
+            if resume:
+                # Require checkpoint reuse without a shard map to harvest.
+                (Path(kwargs["artifacts_dir"]) / sb.BATCH_SHARDS_FILENAME).unlink()
             for corner in report["corners"]:
                 for diagnostic in corner["diagnostics"]:
                     diagnostic["code"] = sb.BATCH_JOB_INTERRUPTED_CODE
@@ -424,10 +430,10 @@ def test_retry_interrupted_keeps_the_units_its_own_run_finished(tmp_path, monkey
             **kwargs,
         )
 
-    entry = run_set(retry_interrupted=1)["requests"][0]
+    entry = run_set(retry_interrupted=1, resume=resume)["requests"][0]
 
     assert entry["error"] is None and entry["interrupted_retries"] == 1
-    assert attempts == [None, True]
+    assert attempts == [resume, True]
     report = json.loads(Path(entry["report"]).read_text())
     assert _finished(report) and _reused(report) == 2
 
@@ -443,9 +449,9 @@ def test_fresh_checkpoint_write_excludes_discarded_units(tmp_path, monkeypatch):
     path = tmp_path / "checkpoint.json"
     _, _, checkpoint = restore_checkpoint(str(path), "fingerprint")
     checkpoint.record("old", {"status": "pass"}, "46")
-    _, _, restored = restore_checkpoint(str(path), "fingerprint")
-
-    assert sim_batch_worker_library.set_aside_checkpoint(restored, netlist)
+    restored = sim_batch_worker_library.open_worker_checkpoint(
+        str(path), "fingerprint", netlist
+    )
     restored.record("fresh", {"status": "pass"}, None)
 
     saved = json.loads(path.read_text())
@@ -460,9 +466,9 @@ def test_a_set_aside_corner_keeps_no_library_hash(tmp_path, monkeypatch):
     path = tmp_path / "checkpoint.json"
     _, _, checkpoint = restore_checkpoint(str(path), "fingerprint")
     checkpoint.record_many([("unit", {"status": "pass"})], "46", {"unit": "a" * 64})
-    _, _, restored = restore_checkpoint(str(path), "fingerprint")
-
-    assert sim_batch_worker_library.set_aside_checkpoint(restored, netlist)
+    restored = sim_batch_worker_library.open_worker_checkpoint(
+        str(path), "fingerprint", netlist
+    )
     assert restored.worker_models_lib == {}
     restored.record("unit", {"status": "pass"}, None)
 

@@ -58,18 +58,25 @@ def open_resume_checkpoint(
     ``netlist`` snapshot loads a library only the worker reads (#10632)."""
     if not resume:
         return {}, None, None
+    key = fingerprint()
+    if worker_checkpoint := sim_batch_worker_library.open_worker_checkpoint(
+        checkpoint_path, key, netlist
+    ):
+        return (
+            dict(worker_checkpoint.completed),
+            worker_checkpoint.engine_version,
+            worker_checkpoint,
+        )
     identity = None
     if run.backend not in OFFHOST_BACKENDS and run.engine == "ngspice":
         identity = local_engine_identity(run.ngspice_binary)
     completed, engine_version, checkpoint = restore_checkpoint(
-        checkpoint_path, fingerprint(), engine_identity=identity
+        checkpoint_path, key, engine_identity=identity
     )
     if checkpoint.discarded_corners:
         _notice_discarded(
             checkpoint.discarded_corners, checkpoint.recorded_engine_identity, identity
         )
-    if sim_batch_worker_library.set_aside_checkpoint(checkpoint, netlist):
-        return {}, None, checkpoint
     return completed, engine_version, checkpoint
 
 
