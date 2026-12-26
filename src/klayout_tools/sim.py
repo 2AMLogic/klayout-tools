@@ -2439,6 +2439,9 @@ def _prepare_sim_request(
 
     # Issue #2995: per-instance mismatch gating. Validated before any probe or
     # backend dispatch; the gated netlist copy is what every backend runs (#10175).
+    library_context = sim_mismatch_declarations.gate_context(
+        models, request_dir, corner_points, _resolve_lib_ref
+    )
     dispatch_netlist_path, monte_carlo_info = _maybe_gate_instances(
         netlist_path,
         monte_carlo_spec,
@@ -2446,14 +2449,12 @@ def _prepare_sim_request(
         models.get("pdk"),
         backend=backend,
         explicit_points=explicit_points_wire is not None,
-        gate_context=sim_mismatch_declarations.gate_context(
-            models, request_dir, corner_points, _resolve_lib_ref
-        ),
+        gate_context=library_context,
         roots=sim_staging.host_resolved_roots(request),
         host_probe=backend_from_host_default and not resume and len(corner_points) == 1,
     )
 
-    # Issue #3919: `.subckt` override of the (possibly gated) include closure.
+    # Issue #3919: `.subckt` override of the include closure; #10631 checks the deck.
     dispatch_netlist_path, netlist_overrides_report = sim_subckt_override.maybe_apply(
         request,
         dispatch_netlist_path,
@@ -2466,6 +2467,7 @@ def _prepare_sim_request(
         explicit_points=explicit_points_wire is not None,
         repo_root=repo_root,
         pdk_root=(provenance_pdk or {}).get("root"),
+        library_context=library_context,
     )
 
     # Issue #2706: fail fast (before any probe or backend dispatch) when a
@@ -2492,9 +2494,7 @@ def _prepare_sim_request(
             backend=backend,
             explicit_points=explicit_points_wire is not None,
             measurements_spec=measurements_spec,
-            library_context=sim_mismatch_declarations.gate_context(
-                models, request_dir, corner_points, _resolve_lib_ref
-            ),
+            library_context=library_context,
             repo_root=repo_root,
         )
     )

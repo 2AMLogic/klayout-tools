@@ -918,6 +918,16 @@ is to add a direct method *inside* `ir_solver.py` behind the same interface,
 so `klt power` benefits too. A parallel solver in the extract module is not
 the remedy.
 
+**Update (issue #11174): the terminal matrix is factorised.** A measured
+layout did show CG too slow: `T - 1` injections each started again from zero.
+`klayout_tools.ir_factor.FactoredNetwork` now eliminates a net's nodes once
+and answers every injection by substitution. It sits beside `ir_solver` in
+the shared solver layer and reuses its validation and `0.0` ohm merging, so
+there is still one network model and no solver in the extract module. It is a
+separate entry point, not a change inside `solve_ir_drop`: `klt power` asks
+each network for one operating point, so it keeps CG and its results do not
+change. `effective_resistance`, a single pair, keeps CG too.
+
 **Terminal matrix: one reference terminal per connected component.** The
 `T x T` matrix is assembled per connected component, not from a single
 grounded terminal. A single global reference does not work.
