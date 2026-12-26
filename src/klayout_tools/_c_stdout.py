@@ -9,7 +9,8 @@ import shutil
 import sys
 import tempfile
 import threading
-from collections.abc import Iterator
+import zlib
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager, suppress
 from typing import Any
 
@@ -128,9 +129,109 @@ def _staging_directory(target: str, path: str) -> tempfile.TemporaryDirectory[st
         return tempfile.TemporaryDirectory(prefix="klt-write-")
 
 
+#: A BOUNDARY with five points, as KLayout writes a rectangle, through its
+#: ENDEL: the records a layout is mostly made of.
+_GDS2_RECTANGLE = re.compile(
+    rb"(?:\x00\x04\x08\x00\x00\x06\x0d\x02..\x00\x06\x0e\x02..\x00\x2c\x10\x03"
+    rb".{40}\x00\x04\x11\x00)+",
+    re.DOTALL,
+)
+
+#: The END record KLayout writes: the record type, strict mode's six table
+#: offsets (a flag byte and a position each) and a b-string with no
+#: characters, padded to 256 bytes in all, then no checksum.
+_OASIS_END = re.compile(rb"\x02(?:\x00|\x01[\x80-\xff]*[\x00-\x7f])*\x80+\x00\x00")
+
+#: Bytes read at once while a written stream is checked. A gzip stream comes
+#: out of these several times larger, so this bounds what the check holds.
+_CHUNK = 1 << 16
+
+
+def _gds2_is_complete(chunks: Iterable[bytes]) -> bool:
+    """Whether ``chunks`` hold whole GDS2 records, the last of them ENDLIB.
+
+    Coordinate bytes can spell the ENDLIB record, so where the last record
+    starts shows only in a walk of the record lengths from the first. A run of
+    rectangles is skipped in one step, which keeps the walk short.
+    """
+    skipped = 0  # body bytes still to pass over in the current record
+    header = b""  # the start of a record that a chunk ended inside
+    last = 0  # record type
+    for chunk in chunks:
+        chunk = header + chunk
+        i, end = 0, len(chunk)
+        while True:
+            if skipped:
+                take = min(skipped, end - i)
+                skipped -= take
+                i += take
+            if end - i < 4:
+                break
+            rectangles = _GDS2_RECTANGLE.match(chunk, i)
+            if rectangles:
+                i, last = rectangles.end(), 0x11
+                continue
+            length = chunk[i] << 8 | chunk[i + 1]
+            if length < 4:
+                return False
+            skipped, last, i = length - 4, chunk[i + 2], i + 4
+        header = chunk[i:]
+    return not header and not skipped and last == 0x04
+
+
+def _oasis_is_complete(chunks: Iterable[bytes]) -> bool:
+    """Whether ``chunks`` end with the 256-byte END record KLayout writes."""
+    tail = b""
+    for chunk in chunks:
+        tail = (tail + chunk)[-256:]
+    return len(tail) == 256 and _OASIS_END.fullmatch(tail) is not None
+
+
+def _any_stream(chunks: Iterable[bytes]) -> bool:
+    """The format has no completeness check; the chunks are still drained."""
+    for _ in chunks:
+        pass
+    return True
+
+
+#: What shows a stream of each format is whole, by KLayout's name for it.
+_STREAM_CHECKS = {"GDS2": _gds2_is_complete, "OASIS": _oasis_is_complete}
+
+
+def _stream_is_complete(path: str, stream_format: str) -> bool:
+    """Whether KLayout finished the ``stream_format`` stream at ``path``.
+
+    A write the operating system cuts short can end without KLayout reporting
+    it, and ``path`` then holds the start of the stream (issue #10733). A
+    GDS2 or OASIS stream is checked for its last record. A gzip stream is
+    decompressed to its end first, which verifies its checksum: KLayout
+    compresses more suffixes than ``.gz``, so it is recognised by its first
+    two bytes. Other formats have no check.
+    """
+    check = _STREAM_CHECKS.get(stream_format, _any_stream)
+    with open(path, "rb") as stream:
+        compressed = stream.read(2) == b"\x1f\x8b"
+        stream.seek(0)
+        file_chunks: Iterable[bytes] = iter(lambda: stream.read(_CHUNK), b"")
+        if not compressed:
+            return check(file_chunks)
+        decompressor = zlib.decompressobj(31)
+
+        def inflated() -> Iterator[bytes]:
+            for chunk in file_chunks:
+                yield decompressor.decompress(chunk)
+            yield decompressor.flush()
+
+        try:
+            complete = check(inflated())
+        except zlib.error:
+            return False
+    return complete and decompressor.eof
+
+
 def _write_replacing(layout: Any, path: str, options: Any) -> None:
     """``layout.write(path, options)``, except that ``path`` changes only once
-    KLayout has finished the stream (issue #10725).
+    KLayout has finished the stream, whole (issues #10725, #10733).
 
     KLayout opens the destination before it meets the geometry the format
     cannot store, so a write it abandons has already replaced the file. The
@@ -138,6 +239,9 @@ def _write_replacing(layout: Any, path: str, options: Any) -> None:
     place. The staged name keeps the requested extension, which selects the
     compression, and nothing else: KLayout misplaces its backup of a file
     whose name starts with "~".
+
+    KLayout reports no write the operating system cuts short either, so the
+    staged stream is checked for its last record before it is moved.
 
     Magic output, URLs and descriptors such as ``/dev/fd/3`` go straight to
     KLayout, so a failed write can still damage those.
@@ -164,11 +268,16 @@ def _write_replacing(layout: Any, path: str, options: Any) -> None:
         staged = os.path.join(staging, "stream" + os.path.splitext(path)[1])
         try:
             # KLayout does not raise every I/O error. After some it only puts
-            # back the file it was overwriting, so give it an empty one.
+            # back the file it was overwriting, so give it an empty one. After
+            # a write the operating system cuts short it says nothing, so the
+            # stream is read back for its last record (issue #10733).
             with open(staged, "wb"):
                 pass
             layout.write(staged, options)
-            if os.path.getsize(staged) == 0:
+            incomplete = os.path.getsize(staged) == 0 or not _stream_is_complete(
+                staged, stream_format(staged, options)
+            )
+            if incomplete:
                 raise OSError("KLayout could not write the complete stream")
             try:
                 os.replace(staged, target)
@@ -195,9 +304,12 @@ def write_stream(layout: Any, path: str, options: Any) -> None:
     leave a stream that cannot be read back or that reads back at a zero unit.
 
     A write that raises leaves an existing ``path`` as it was and a new one
-    absent (issue #10725). Magic (``.mag``) output is the exception among the
-    file formats: KLayout writes it in place, one file per cell, so a failure
-    can leave damaged or partial files. Standard output is refused.
+    absent (issue #10725), and so does a write the operating system cuts
+    short, which KLayout does not always report: that raises ``RuntimeError``
+    after the staged stream is found incomplete (issue #10733). Magic
+    (``.mag``) output is the exception among the file formats: KLayout writes
+    it in place, one file per cell, so a failure can leave damaged or partial
+    files. Standard output is refused.
     """
     # An explicit save unit replaces the layout's own in the stream.
     dbu_um = options.dbu or layout.dbu

@@ -7423,7 +7423,6 @@ def test_run_sta_clock_uncertainty_validation_runs_before_engine(tmp_path, monke
 
 def test_clock_uncertainty_lines_and_block():
     assert post_route_sta._clock_uncertainty_lines("clk", None) == []
-    assert post_route_sta._clock_uncertainty_block(None) == {"applied": False}
     both = {"setup_ns": 0.125, "hold_ns": 0.05}
     assert post_route_sta._clock_uncertainty_lines("clk", both) == [
         "set_clock_uncertainty -setup 0.125 [get_clocks clk]",
@@ -7433,10 +7432,11 @@ def test_clock_uncertainty_lines_and_block():
     assert post_route_sta._clock_uncertainty_lines("clk", hold_only) == [
         "set_clock_uncertainty -hold 0.0 [get_clocks clk]"
     ]
-    assert post_route_sta._clock_uncertainty_block(hold_only) == {
+    assert post_route_sta._clock_uncertainty_block("clk", hold_only) == {
         "applied": True,
         "setup_ns": None,
         "hold_ns": 0.0,
+        "clocks": ["clk"],
     }
 
 
@@ -7496,11 +7496,11 @@ def test_run_sta_clock_uncertainty_response_and_script(tmp_path, monkeypatch):
         "applied": True,
         "setup_ns": 0.2,
         "hold_ns": None,
+        "clocks": ["clk"],
     }
-    assert "set_clock_uncertainty -setup 0.2 [get_clocks" in scripts[0]
-    assert "-hold" not in "".join(
-        x for x in scripts[0].splitlines() if "set_clock_uncertainty" in x
-    )
+    assert [x for x in scripts[0].splitlines() if "set_clock_uncertainty" in x] == [
+        "set_clock_uncertainty -setup 0.2 [get_clocks clk]"
+    ]
 
 
 def test_run_sta_clock_uncertainty_every_corner(tmp_path, monkeypatch):

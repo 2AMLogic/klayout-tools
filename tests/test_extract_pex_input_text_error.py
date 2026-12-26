@@ -30,6 +30,12 @@ engine-free copy of it), the netlist a testbench request names (a name read
 from inside the request file, not the command line), the runset engine's
 layout read, and the ``parasitics_nets:`` row of ``klt extract --parasitics``.
 
+``--pdk`` / ``--pdk-root`` move the deck lookup ahead of the preflight, into
+the PDK resolution, which raised the deck and the PDK lookup errors without
+naming what their messages interpolate (issue #10852). Those name the deck,
+the variant, and the root as ``find_pdk`` shows it -- normalised, not as
+typed -- too.
+
 The layout is ``test_extract``'s synthetic sky130 inverter.
 """
 
@@ -39,22 +45,25 @@ import json
 import sys
 from collections.abc import Callable
 from pathlib import Path
-from typing import NamedTuple
 
 import pytest
 
+from helpers.extract_input_text_error import (
+    _HOSTILE,
+    _deck_error,
+    _extract_only,
+    _outdir,
+    _Row,
+)
 from klayout_tools.cli import main
-from klayout_tools.decks import UnknownExtractionDeckError, get_extraction_deck
 from test_extract import _make_inverter_layout, _write_gds
 from test_extract_output_path_text_error import _no_control_characters
+from test_extract_pex_pdk_input_text_error import PDK_ROWS
 
 pytestmark = pytest.mark.skipif(
     sys.platform == "win32", reason="a POSIX file name may hold ESC and newline"
 )
 
-#: A value holding an ANSI erase (C0 ESC), a carriage return, and a newline
-#: followed by what reads as a line of klt's own.
-_HOSTILE = "f\x1b[2K\r\nklt extract: ok forged"
 #: The same value as a text line shows it.
 _SHOWN = "f\\x1b[2K\\r\\nklt extract: ok forged"
 
@@ -69,31 +78,6 @@ def _klayout_read_error(path: str) -> str:
     except Exception as exc:
         return str(exc)
     raise AssertionError(f"{path} read as a layout")
-
-
-def _deck_error(name: str) -> str:
-    """The deck registry's own message for an unknown deck."""
-    with pytest.raises(UnknownExtractionDeckError) as raised:
-        get_extraction_deck(name)
-    return str(raised.value)
-
-
-class _Row(NamedTuple):
-    """One failing command: its argv, its message, and the optional ``code``
-    its envelope carries. The message names the given value; the text line
-    shows each control character of it as an escape."""
-
-    argv: list[str]
-    message: str
-    code: str | None = None
-
-
-def _outdir(tmp_path: Path) -> str:
-    return str(tmp_path / "artifacts")
-
-
-def _extract_only(argv: list[str], tmp_path: Path) -> list[str]:
-    return [*argv, "--extract-only", "--outdir", _outdir(tmp_path)]
 
 
 def _missing_layout(tmp_path: Path, gds: str, name: str) -> _Row:
@@ -296,6 +280,7 @@ def _pex_missing_manifest(tmp_path: Path, gds: str, name: str) -> _Row:
 
 #: Every failing command, by the name of the value it prints.
 _ROWS: dict[str, Callable[[Path, str, str], _Row]] = {
+    **PDK_ROWS,
     "extract-layout-missing": _missing_layout,
     "extract-layout-directory": _layout_directory,
     "extract-layout-unreadable": _unreadable_layout,
