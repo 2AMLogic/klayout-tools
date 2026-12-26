@@ -29,6 +29,11 @@ def test_batch_set_retry_never_restores_an_earlier_invocations_checkpoint(
     inner = sb._run_subprocess
     interrupted = set()
     phase = "seed"
+    interrupted_first_voltages = {
+        "seed": {2.0},
+        "first_attempt": {1.6, 2.0} if resume else {1.6},
+        "retry": set(),
+    }
 
     def transport(argv, timeout_s):
         if argv[-1] == "-" and argv[-2].endswith("/status.json"):
@@ -38,15 +43,14 @@ def test_batch_set_retry_never_restores_an_earlier_invocations_checkpoint(
         if captured := uploaded_request_of(argv):
             document, job = captured
             first = document["_explicit_points"][0]["supply_v"]["vdd"]
-            if (phase == "seed" and first == 2.0) or (
-                phase == "first_attempt" and (resume or first == 1.6)
-            ):
+            if first in interrupted_first_voltages[phase]:
                 interrupted.add(job)
             if phase != "seed":
                 report = json.loads(runner.outputs_by_job[job]["report.json"])
                 report.update(status="fail", passed=0, failed=len(report["corners"]))
-                for corner in report["corners"]:
-                    corner["status"] = "fail"
+                report["corners"] = [
+                    {**corner, "status": "fail"} for corner in report["corners"]
+                ]
                 runner.outputs_by_job[job]["report.json"] = json.dumps(report)
         return result
 
@@ -72,10 +76,9 @@ def test_batch_set_retry_never_restores_an_earlier_invocations_checkpoint(
 
     def retry(_):
         nonlocal phase
-        if phase == "first_attempt":
-            # Neither a non-resuming run nor a fully interrupted attempt has
-            # written a new checkpoint. The stale file is still on disk.
-            assert checkpoint.read_bytes() == saved
+        # Neither a non-resuming run nor a fully interrupted attempt has
+        # written a new checkpoint. The stale file is still on disk.
+        assert checkpoint.read_bytes() == saved
         phase = "retry"
         submitted.clear()
 
