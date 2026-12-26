@@ -7,6 +7,9 @@ a request the tool does not control. Printed raw, an escape code in a name
 drove the terminal and a line break in it added a row a reader takes for the
 set's own ``status:`` row. Every test here drives the CLI entry point and
 compares whole output, so a forged row cannot hide behind a substring match.
+The other strings a set's refusal and notices name -- a member's request
+values, its report paths, the fleet's job ids -- are covered by
+``tests/test_sim_set_text_escapes_values.py``.
 
 The set's transport is swapped for a scripted ``run``, as
 ``tests/test_sim_batch_set_forwarding.py`` does; a dry run and the preflight
@@ -18,6 +21,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from typing import Any
+
+import pytest
 
 from klayout_tools import sim, sim_set, sim_set_member
 from klayout_tools.cli import main, sim_cmd
@@ -290,9 +295,15 @@ def test_the_capacity_retry_notice_stays_one_line(tmp_path, monkeypatch, capsys)
     )
 
 
-def test_the_withdrawal_notice_stays_one_line(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize(
+    "job_id, shown_job", [("job-one", "job-one"), (f"job-{_PAYLOAD}", f"job-{_SHOWN}")]
+)
+def test_the_withdrawal_notice_stays_one_line(
+    tmp_path, monkeypatch, capsys, job_id, shown_job
+):
     """A provisioner without the queued-only withdrawal: the notice names the
-    member, then the re-submit is announced as above."""
+    member and the job left queued -- the fleet's string, fitted like the
+    member's -- then the re-submit is announced as above."""
     (named,) = _members(tmp_path, f"{_PAYLOAD}.json")
 
     def cancel(path: str, job_id: str) -> None:
@@ -302,21 +313,21 @@ def test_the_withdrawal_notice_stays_one_line(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(
         sim_set_member, "_withdrawal_probe", lambda *_: lambda _: "pending"
     )
-    _script(monkeypatch, run=_refused_once("job-one"), cancel=cancel)
+    _script(monkeypatch, run=_refused_once(job_id), cancel=cancel)
 
     code, _, err = _klt_sim(
         capsys, "--batch-set", named, "--capacity-retries", "1",
         "--outdir", str(tmp_path / "out"),
     )  # fmt: skip
 
-    shown = f"{tmp_path}/{_SHOWN}.json"
+    member = f"{tmp_path}/{_SHOWN}.json"
     assert code == 0
     assert err == _lines(
-        f"klt sim: notice: {shown}: the fleet's provisioner does not support "
+        f"klt sim: notice: {member}: the fleet's provisioner does not support "
         "cancel-queued (2AMLogic/klayout-tools#10053); re-submitting without "
-        "withdrawing job-one; cancel a job that stays queued with "
+        f"withdrawing {shown_job}; cancel a job that stays queued with "
         "klt sim --cancel <job id>",
-        f"klt sim: {shown}: launch refused (batch_no_capacity); "
+        f"klt sim: {member}: launch refused (batch_no_capacity); "
         "re-submitting the member (retry 1 of 1) in 5s",
     )
 

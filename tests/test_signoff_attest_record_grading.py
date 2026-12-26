@@ -38,6 +38,7 @@ from test_signoff_attest_record_format import (
     _lines,
     _records_path,
 )
+from test_signoff_manifest_glob import _commit, _hygiene_repo, _sources_repo
 
 
 def _graded(repo, envelope, item: int) -> dict:
@@ -78,6 +79,66 @@ def test_an_inventory_the_classic_path_accepts_is_met_under_records(
         member["path"]["path"] for member in binding["members"]
     }
     assert _check(item, inventory, envelope, capsys)[:1] == (0,)
+
+
+@pytest.mark.parametrize(
+    "item,new_path", [(1, "design/new.sch"), (10, "records/new.md")]
+)
+def test_records_grade_reexpands_the_inventory_glob(tmp_path, capsys, item, new_path):
+    repo, inventory = (
+        _sources_repo(tmp_path)
+        if item == 1
+        else _hygiene_repo(tmp_path, [{"glob": "records/*.md"}])
+    )
+    code, envelope = _attest(repo, item, inventory, capsys)
+    assert code == 0
+    _commit(repo, "attestation")
+    (repo / new_path).write_text("new file\n")
+
+    assert _verdict(_graded(repo, envelope, item)) == ("met", None)
+    assert _check(item, inventory, envelope, capsys)[0] == 0
+
+    assert _git(repo, "add", new_path).returncode == 0
+    row = _graded(repo, envelope, item)
+    assert _verdict(row) == ("unmet", "stale_evidence")
+    [member] = row["detail"]["artifact_binding"]["members"]
+    assert (member["path"], member["reason"]) == (new_path, "unattested_glob_match")
+    assert _check(item, inventory, envelope, capsys)[0] == 3
+
+
+def test_renaming_a_record_within_a_glob_reports_both_names(tmp_path, capsys):
+    repo, inventory = _hygiene_repo(tmp_path, [{"glob": "records/*.md"}])
+    code, envelope = _attest(repo, 10, inventory, capsys)
+    assert code == 0
+    _commit(repo, "attestation")
+    assert _git(repo, "mv", "records/a.md", "records/new.md").returncode == 0
+
+    row = _graded(repo, envelope, 10)
+    assert _verdict(row) == ("unmet", "stale_evidence")
+    missing, added = row["detail"]["artifact_binding"]["members"]
+    assert (missing["path"], missing["status"]) == ("records/a.md", "unverifiable")
+    assert (added["path"], added["reason"]) == (
+        "records/new.md",
+        "unattested_glob_match",
+    )
+
+
+def test_glob_match_requires_its_role_in_the_records_file(tmp_path, capsys):
+    repo, inventory = _hygiene_repo(tmp_path, [{"glob": "records/*.md"}])
+    code, envelope = _attest(repo, 10, inventory, capsys)
+    assert code == 0
+    lines = _lines(repo, 10)
+    lines[0]["role"] = "testbench_dependency"
+    rec.write_records(lines, str(_records_path(repo, 10)))
+    _commit(repo, "misclassified record")
+
+    row = _graded(repo, envelope, 10)
+    assert _verdict(row) == ("unmet", "stale_evidence")
+    [member] = row["detail"]["artifact_binding"]["members"]
+    assert (member["path"], member["reason"]) == (
+        lines[0]["path"],
+        "unattested_glob_match",
+    )
 
 
 _SOURCE = {1: "design/ota.sch", 9: "tb/ota_ac.spice", 10: "README.md"}

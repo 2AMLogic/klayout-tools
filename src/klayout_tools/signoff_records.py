@@ -45,7 +45,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from .env_provenance import find_repo_root
-from .signoff_attest_drift import check_identity
+from .signoff_attest_binding import CHECK_IDENTITY_KEYS, check_identity
 from .signoff_base import AttestationError
 from .signoff_git_source import git_scoped, member_label
 
@@ -60,17 +60,7 @@ _ATTEST_MODES = ("presence", "yaml")
 _HEX = re.compile(r"[0-9a-f]{64}")
 _COUNTS = re.compile(r": \d+/\d+ attestation checks")
 #: The identity keys a judgment check is keyed by, after its kind and role.
-_ID_KEYS = (
-    "path",
-    "target",
-    "name",
-    "testbench",
-    "row",
-    "corner",
-    "metric",
-    "tool",
-    "key",
-)
+_ID_KEYS = (*CHECK_IDENTITY_KEYS, "tool", "key")
 
 
 # --------------------------------------------------------------------------- #

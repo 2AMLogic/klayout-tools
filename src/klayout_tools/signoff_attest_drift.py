@@ -31,6 +31,8 @@ from typing import Any
 
 from . import signoff_attest_item9 as item9
 from ._report_verify import VOLATILE_PROVENANCE_PATHS, build_rerun_result
+from .signoff_attest_binding import CHECK_IDENTITY_KEYS as CHECK_IDENTITY_KEYS
+from .signoff_attest_binding import check_identity
 from .signoff_attest_shape import promote_committed_only_input_scalars, shape_mismatch
 
 #: Volatile envelope paths ``--check`` excludes from drift: the producing
@@ -52,26 +54,6 @@ SKIPPED_CHECK_KEYS = (
     *item9.DOCUMENTED_KEYS,
 )
 
-#: Keys beyond ``role`` (and the check's own ``check`` kind, which
-#: :func:`check_identity` emits first) that identify one
-#: ``attestation.checks[]`` entry, in the order a ``drift[].check`` object
-#: lists them: ``path`` for a ``present`` file check, ``target``/``name``/
-#: ``testbench`` for a ``command`` or ``recorded_hash`` check, ``row`` for an
-#: item-8 citation check, and ``corner`` + ``metric`` for an item-8 metric
-#: check (there is one check per corner x metric, so the corner alone would
-#: not name it). A check kind carrying none of them -- item 9's
-#: ``pdk``/``tools`` pins, a top-level ``cold_start`` covering every bench --
-#: is identified by its ``role`` plus its ``check`` kind alone.
-CHECK_IDENTITY_KEYS = (
-    "path",
-    "target",
-    "name",
-    "testbench",
-    "row",
-    "corner",
-    "metric",
-)
-
 #: A ``drift[].field`` pointer at (or into) one ``attestation.checks[]``
 #: entry, capturing its index. Deliberately not anchored at the end: the
 #: drifted leaf may sit further down the check
@@ -80,23 +62,6 @@ CHECK_IDENTITY_KEYS = (
 #: ``attestation.checks`` entry -- the length-mismatch branch of
 #: ``diff_verdict_fields`` -- names no single check and does not match.
 _CHECK_DRIFT_FIELD = re.compile(r"attestation\.checks\.(\d+)(?:\.|\Z)")
-
-
-def check_identity(check: Mapping[str, Any]) -> dict[str, Any]:
-    """The identity of one ``attestation.checks[]`` entry: its ``role``,
-    then the check's own kind -- its ``check`` value (``present``,
-    ``command``, ``stream_readable``, ...), when the check carries one --
-    followed by whichever of :data:`CHECK_IDENTITY_KEYS` the check carries,
-    in that order. The kind comes before the per-instance keys so checks of
-    one ``role`` that carry no other identity key (the three ``layout``
-    stream checks, item 8's ``report`` present check) still get pairwise
-    distinct identities, and so the ``--format text`` label reads
-    ``[role kind identity...]``."""
-    identity: dict[str, Any] = {"role": check["role"]}
-    if "check" in check:
-        identity["check"] = check["check"]
-    identity.update((key, check[key]) for key in CHECK_IDENTITY_KEYS if key in check)
-    return identity
 
 
 def annotate_check_drift(
@@ -252,11 +217,13 @@ def drift_result(
         if check["check"] == "pin" and check["role"] == "tool_version"
     }
     # Ledger-sourced results are marked in the envelope without making a
-    # ledger-backed run drift against a directly launched one (issue #8481).
+    # ledger-backed run drift against a directly launched one (issue #8481);
+    # likewise a resumed envelope's `carried` marks (issue #11132).
     exclude |= {
-        ("attestation", "checks", str(index), "ledger_sourced")
+        ("attestation", "checks", str(index), field)
         for index, check in enumerate(checks)
         if check["check"] == "command"
+        for field in ("ledger_sourced", "carried")
     }
     if _description_added_across_builds(committed, fresh):
         exclude |= {("attestation", "description")}

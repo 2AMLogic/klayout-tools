@@ -84,6 +84,7 @@ from .signoff_artifact import (
 # Item 5's spec-row coverage sources (issue #3778) and the manifest ratchet
 # requiring them machine-derived (#5462); out of file for its size ceiling.
 from .signoff_attest_canonical_yaml import rehash_checks as _rehash_yaml
+from .signoff_attest_glob import unattested_members as _unattested_globs
 
 # The shared envelope/grading vocabulary every `signoff_*` sibling needs
 # before this orchestrator can be imported (issue #7371) -- the same
@@ -160,6 +161,8 @@ from .signoff_details import (
     _DETAIL_BUILDERS,
     _citation_pointer,
     _drc_rule_selection_detail,
+    command_scorer_disclosure,
+    graded_command_scorer,
     synthesis_disclosure,
 )
 from .signoff_digital_in_place import digital_in_place_detail, digital_in_place_options
@@ -222,6 +225,7 @@ from .signoff_input_set import (
     fold_input_set,
     generic_input_set,
     member_identity,
+    unverified_members,
     verify_generic_input_set,
 )
 
@@ -328,10 +332,10 @@ from .signoff_runset import (
 from .signoff_sdf_delay import (
     SDF_DELAY_COMPLETE_OPTION,
     _is_post_layout_evidence,
-    _is_sdf_annotated,
-    _sdf_metadata,
     sdf_delay_refusal,
 )
+from .signoff_sdf_delay import _is_sdf_annotated as _is_sdf_annotated
+from .signoff_sdf_delay import _sdf_metadata as _sdf_metadata
 from .signoff_sim_closure import sim_closure_disclosure, with_sim_closure
 from .signoff_spec_row_table import build_spec_row_records
 from .signoff_sta_constraints import (
@@ -2467,24 +2471,10 @@ def _detail(kind: str, envelope: _EvidenceEnvelope) -> dict[str, Any]:
             "constraint_completeness_status": constraint_completeness_status(worst),
             **sta_check_disclosure(envelope),
         }
-    elif kind == "functional-verification":
-        sdf = _sdf_metadata(envelope)
-        detail = {
-            "hdl_toplevel": envelope.get("hdl_toplevel"),
-            "testbench": envelope.get("testbench"),
-            "test_count": envelope.get("test_count"),
-            "passed_count": envelope.get("passed_count"),
-            "failed_count": envelope.get("failed_count"),
-            "skipped_count": envelope.get("skipped_count"),
-            # Whether this regression ran against back-annotated SDF timing
-            # -- informational here, load-bearing for item 7 (see
-            # :func:`_is_post_layout_evidence`).
-            "sdf_annotated": _is_sdf_annotated(envelope),
-            "sdf_corner": sdf.get("corner"),
-        }
     elif kind in _DETAIL_BUILDERS:
-        # erc/place-and-route/socket-check/lef-abstract/synthesize: one builder each,
-        # looked up rather than branched on (issue #2839).
+        # erc/place-and-route/socket-check/lef-abstract/synthesize/
+        # functional-verification: one builder each, looked up rather than
+        # branched on (issues #2839, #10814).
         detail = _DETAIL_BUILDERS[kind](envelope)
     elif kind == "generic":
         detail = {
@@ -4387,11 +4377,16 @@ def _anchored_input_refusal(
     """The refusing reason when an anchored citation's input did not re-hash
     (stale, or unverifiable -- ``detail`` then names the artifact and why, issue
     #9471) or an attested ``present`` file drifted (issue #4197), else ``None``."""
-    if resolution.get("input_verified") is False:
+    verified = resolution.get("input_verified")
+    # With a verified inventory, a missing record member can also have a new
+    # name in the glob. Check the index before returning the per-line verdict.
+    if verified is True or "record_lines" in resolution:
+        refusal = _attested_checks_refusal(resolution, repo_root, detail)
+        if refusal is not None or verified is True:
+            return refusal
+    if verified is False:
         return _REASON_STALE_EVIDENCE
-    if resolution.get("input_verified") is not True:
-        return unverifiable_input_refusal(resolution, repo_root, detail)
-    return _attested_checks_refusal(resolution, repo_root, detail)
+    return unverifiable_input_refusal(resolution, repo_root, detail)
 
 
 def _attested_check_members(envelope: Mapping[str, Any]) -> list[tuple[Any, str]]:
@@ -4434,7 +4429,9 @@ def _attested_checks_refusal(
     entry (issue #5862). ``provenance.input`` pins only the inventory, so
     without this an edit to a listed file stays ``met`` until re-attested;
     drift is :data:`_REASON_STALE_EVIDENCE`, an unreadable file
-    :data:`_REASON_UNVERIFIABLE_PROVENANCE`, all-matching ``None``."""
+    :data:`_REASON_UNVERIFIABLE_PROVENANCE`, all-matching ``None``. A check
+    cannot show a file nobody recorded, so the inventory's globs are re-expanded
+    too (issue #10732, :func:`~.signoff_attest_glob.unattested_members`)."""
     members = _attested_check_members(resolution["envelope"])
     # A Git present check must identify the very revision bound by the manifest.
     # Each bound member was already read from that object database in this grade.
@@ -4459,19 +4456,14 @@ def _attested_checks_refusal(
         )
     )
     results.extend(_rehash_yaml(resolution, repo_root, _resolve_input_artifact_value))
-    bad = [
-        {
-            "path": member["path"]
-            if git_scoped(member["path"])
-            else member["path"]["path"],
-            "content_hash": member["content_hash"],
-            "status": member["status"],
-        }
-        for member in results
-        if member["status"] != "verified"
-    ]
+    results.extend(
+        _unattested_globs(resolution, repo_root, _resolve_input_artifact_value, detail)
+    )
+    bad = unverified_members(results)
     if not bad:
         return None
+    if "record_lines" in resolution:
+        bad = unverified_members(resolution["input_members"]) + bad
     if detail is not None:
         detail["artifact_binding"] = {"members": bad}
     if any(member["status"] == "stale" for member in bad):
@@ -4758,36 +4750,22 @@ def _fold_pex_schematic_inputs(
     return checked, None
 
 
-def _fold_kind_inputs(
-    check_kind: str,
-    envelope: dict[str, Any],
-    spec: dict[str, Any],
-    evidence_file: str | None,
-    actual_hash: Any,
-    input_verified: bool | None,
-    repo_root: str | Path | None = None,
-) -> tuple[list[dict[str, Any]] | None, list[dict[str, Any]] | None, bool | None]:
-    """Fold the kind-specific multi-input verifications into ``input_verified``.
-
-    Returns ``(pex_inputs, input_members, input_verified)``.
-
-    Issue #2875: a ``pex`` envelope also pins the schematic side of its
-    comparison, verified per role so a changed resolvable input can never keep
-    a fully verified citation. Issue #3044: a ``generic`` envelope may bind a
-    *set* of artifacts (``provenance.input.paths``) instead of one; its members
-    are verified the same way (issue #5945: or through a records file).
-    """
-    pex_inputs: list[dict[str, Any]] | None = None
-    input_members: list[dict[str, Any]] | None = None
-    if check_kind == "pex":
-        pex_inputs, input_verified = _fold_pex_schematic_inputs(
-            envelope, spec, evidence_file, input_verified, repo_root
+def _fold_kind_inputs(resolution: dict[str, Any], repo_root: str | Path | None) -> None:
+    """Fold a PEX schematic or generic member binding into the input verdict."""
+    if resolution["kind"] == "pex":
+        resolution["pex_inputs"], resolution["input_verified"] = (
+            _fold_pex_schematic_inputs(
+                resolution["envelope"],
+                resolution["spec"],
+                evidence_file_of(resolution),
+                resolution["input_verified"],
+                repo_root,
+            )
         )
-    elif check_kind == "generic":
-        input_members, input_verified = fold_input_set(
-            envelope, spec, evidence_file, actual_hash, input_verified, repo_root
+    elif resolution["kind"] == "generic":
+        resolution["input_members"], resolution["input_verified"] = fold_input_set(
+            resolution, repo_root
         )
-    return pex_inputs, input_members, input_verified
 
 
 def _resolve_evidence(
@@ -4949,11 +4927,7 @@ def _resolve_evidence(
         check_kind, spec, local_file, actual_hash, input_verified, provenance
     )
 
-    pex_inputs, input_members, input_verified = _fold_kind_inputs(
-        check_kind, envelope, spec, local_file, actual_hash, input_verified, repo_root
-    )
-
-    resolution = {
+    resolution: dict[str, Any] = {
         "spec": spec,
         "envelope": envelope,
         "kind": check_kind,
@@ -4966,9 +4940,10 @@ def _resolve_evidence(
         "yield_samples_source": yield_samples_source,
         "content_hash_basis": samples_basis or file_hash_basis,
         "input_verified": input_verified,
-        "pex_inputs": pex_inputs,
-        "input_members": input_members,
+        "pex_inputs": None,
+        "input_members": None,
     }
+    _fold_kind_inputs(resolution, repo_root)
     resolution = with_sim_closure(resolution, local_file, repo_root)  # issue #7860
     resolution = reference_drift.with_entry(resolution, repo_root)  # issue #9684
     resolution = with_fv_inputs(resolution, repo_root)  # issue #10460
@@ -4991,6 +4966,9 @@ def _citation(
     }
     citation.update(sta_citation_detail(resolution["kind"], resolution["envelope"]))
     citation.update(synthesis_disclosure(resolution["kind"], resolution["envelope"]))
+    citation.update(
+        command_scorer_disclosure(resolution["kind"], resolution["envelope"])
+    )
     citation.update(declared_hash_unbound_disclosure(resolution))
     citation.update(sim_closure_disclosure(resolution))
     # Issue #5815: the RFC 6901 `pointer` carried -- additive, never graded.
@@ -5481,6 +5459,7 @@ def _grade_multi_citation(
                 "reason": g[1],
                 **graded_input_provenance(g[2] or g[3].get("cited_evidence")),
                 **graded_entry_campaign(g[2]),
+                **graded_command_scorer(g[2] or g[3].get("cited_evidence")),
                 **(corner_box.member_disclosure(spec, g[0]) if corner_box else {}),
             }
             for spec, rows, g in graded

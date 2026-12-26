@@ -16,7 +16,11 @@ from typing import Any
 
 from ._digest import content_hash_bytes, sha256_file
 from .env_provenance import find_repo_root
-from .signoff_artifact import resolve_input_artifact_value
+from .signoff_artifact import (
+    evidence_dir_of,
+    evidence_file_of,
+    resolve_input_artifact_value,
+)
 from .signoff_attest_canonical_yaml import rehash_members
 from .signoff_base import AttestationError, input_set_digest
 from .signoff_git_source import GitPath, git_scoped, member_label
@@ -106,6 +110,25 @@ def _local_status(
     return status
 
 
+def unverified_members(results: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """The rows of a member re-hash that did not verify, in the shape
+    ``detail.artifact_binding.members`` lists them: a local member by its
+    repo-relative path string, a Git member by its binding, and -- for a row
+    that says why -- its ``reason`` (issue #10732)."""
+    return [
+        {
+            "path": member["path"]
+            if git_scoped(member["path"])
+            else member["path"]["path"],
+            "content_hash": member["content_hash"],
+            "status": member["status"],
+            **({"reason": member["reason"]} if "reason" in member else {}),
+        }
+        for member in results
+        if member["status"] != "verified"
+    ]
+
+
 def verify_generic_input_set(
     members: list[tuple[Any, str]],
     spec: Mapping[str, Any],
@@ -136,12 +159,7 @@ def verify_generic_input_set(
 
 
 def fold_input_set(
-    envelope: Mapping[str, Any],
-    spec: Mapping[str, Any],
-    evidence_file: str | None,
-    recorded_hash: Any,
-    input_verified: bool | None,
-    repo_root: str | Path | None = None,
+    resolution: dict[str, Any], repo_root: str | Path | None
 ) -> tuple[list[dict[str, Any]] | None, bool | None]:
     """Verify a generic envelope's ``provenance.input.paths`` (issue #3044)
     and fold it into ``input_verified``, replacing whatever the single-path
@@ -156,15 +174,17 @@ def fold_input_set(
     set is bound through its records file instead (issue #5945,
     :func:`fold_records`), which leaves both values alone when it declares
     neither."""
-    declared, parsed = generic_input_set(envelope)
+    declared, parsed = generic_input_set(resolution["envelope"])
     if not declared:
-        return fold_records(envelope, spec, evidence_file, input_verified, repo_root)
+        return fold_records(resolution, repo_root)
     if parsed is None:
         return None, None
-    members = verify_generic_input_set(parsed, spec, evidence_file, repo_root)
+    members = verify_generic_input_set(
+        parsed, resolution["spec"], evidence_file_of(resolution), repo_root
+    )
     combined = member_set_digest(parsed)
     statuses = {member["status"] for member in members}
-    if "stale" in statuses or recorded_hash != combined:
+    if "stale" in statuses or resolution["content_hash"] != combined:
         return members, False
     return members, True if statuses == {"verified"} else None
 
@@ -305,11 +325,7 @@ def _unverified(input_verified: bool | None) -> bool | None:
 
 
 def fold_records(
-    envelope: Mapping[str, Any],
-    spec: Mapping[str, Any],
-    evidence_file: str | None,
-    input_verified: bool | None,
-    repo_root: str | Path | None = None,
+    resolution: dict[str, Any], repo_root: str | Path | None
 ) -> tuple[list[dict[str, Any]] | None, bool | None]:
     """Grader side of record format (issue #5945): verify the records file a
     record-format envelope names and fold the per-line verdicts into
@@ -326,12 +342,13 @@ def fold_records(
     envelope states its own coverage: a records file that does not cover
     exactly ``attestation.covered`` is unverifiable, each disagreement named
     (:func:`_uncovered`)."""
+    envelope = resolution["envelope"]
+    input_verified = resolution["input_verified"]
     ref = records_binding(envelope)
     if ref is None:
         return None, input_verified
-    evidence_dir = (
-        os.path.dirname(os.path.abspath(evidence_file)) if evidence_file else None
-    )
+    spec = resolution["spec"]
+    evidence_dir = evidence_dir_of(resolution)
     lines = _read_records(ref, spec, evidence_dir, repo_root)
     if lines is None:
         named = ref.get("path") if isinstance(ref, Mapping) else None
@@ -341,9 +358,12 @@ def fold_records(
     gap = _uncovered(envelope, lines)
     if gap:
         return gap, _unverified(input_verified)
+    if input_verified is True:
+        # Re-expand only the pinned inventory, using roles from these same lines.
+        resolution["record_lines"] = lines
     raw, yaml_members, refused = _record_members(lines, envelope.get("t1_item"))
     results: list[dict[str, Any]] = [
-        *verify_generic_input_set(raw, spec, evidence_file, repo_root),
+        *verify_generic_input_set(raw, spec, evidence_file_of(resolution), repo_root),
         *rehash_members(
             yaml_members, spec, evidence_dir, repo_root, resolve_input_artifact_value
         ),
