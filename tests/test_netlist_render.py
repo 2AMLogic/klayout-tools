@@ -406,9 +406,10 @@ def test_a_hung_renderer_is_stopped_and_publishes_nothing(
     assert " ".join(RENDER_XSCHEM_FLAGS) in message
     assert "initialising GUI" in message
     assert f"No image was written to {image}" in message
-    # The bound plus the bounded cleanup (two SIGTERM/SIGKILL grace windows
-    # and a reaping window, doubled for a loaded host) -- never the hang.
-    assert elapsed < 0.5 + 4 * SIGTERM_GRACE_S
+    # The bound, plus the cleanup's three bounded waits (the SIGTERM grace,
+    # the SIGKILL grace and the final reaping), each allowed twice for a
+    # loaded host -- never the hang.
+    assert elapsed < 0.5 + 6 * SIGTERM_GRACE_S
     assert image.read_bytes() == KNOWN_BYTES
 
     _assert_gone(renderer, "renderer")

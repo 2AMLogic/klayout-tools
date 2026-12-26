@@ -293,12 +293,20 @@ def test_publish_replaces_the_destination_in_one_step(tmp_path):
     assert stat.S_IMODE(target.stat().st_mode) == 0o666 & ~umask
 
 
-def test_publish_refuses_a_directory_and_an_unwritable_parent(tmp_path):
+def test_publish_refuses_a_directory(tmp_path):
     (tmp_path / "dir.svg").mkdir()
 
     with pytest.raises(NetlistError, match="cannot replace non-regular output"):
         _publish(str(tmp_path / "dir.svg"), b"<svg/>")
 
+    assert os.listdir(tmp_path / "dir.svg") == []
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "geteuid") or os.geteuid() == 0,
+    reason="root ignores directory permissions",
+)
+def test_publish_reports_an_unwritable_parent_and_leaves_nothing_staged(tmp_path):
     locked = tmp_path / "locked"
     locked.mkdir()
     os.chmod(locked, 0o500)
@@ -307,7 +315,7 @@ def test_publish_refuses_a_directory_and_an_unwritable_parent(tmp_path):
             _publish(str(locked / "block.svg"), b"<svg/>")
     finally:
         os.chmod(locked, 0o700)
-    assert os.listdir(tmp_path / "locked") == []
+    assert os.listdir(locked) == []
 
 
 def test_symbol_path_and_pdk_reach_the_renderer_as_they_do_the_export(
