@@ -10,8 +10,8 @@
   there ends the compare. A match with anonymous nets renamed carries the new
   `severity: "warning"` entry; a real difference still reports `mismatch`.
   That compare is limited to `options.compare_timeout_s`, or by default to five
-  times the time already spent comparing (at least 30 s). If it runs out or
-  fails inside KLayout, the first result is reported with a
+  times the time already spent comparing (at least 30 s). If it runs out of time,
+  cannot start, or fails inside KLayout, the first result is reported with a
   `severity: "warning"` entry `compare.retry_inconclusive`, because that
   `mismatch` may come from the numbering alone. A compare with a time limit no
   longer keeps running in the background when `klt` is killed. The retry for

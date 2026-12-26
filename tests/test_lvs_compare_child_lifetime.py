@@ -14,6 +14,7 @@ import signal
 import subprocess
 import sys
 import time
+from contextlib import suppress
 
 import pytest
 
@@ -59,6 +60,43 @@ def test_killed_caller_leaves_no_process_behind(signum):
     finally:
         caller.kill()
     assert caller.returncode != 0
+
+
+def test_normal_exit_during_a_daemon_threads_compare_reaps_the_worker():
+    script = """
+import ctypes
+import os
+import sys
+import threading
+from klayout_tools.lvs_timeout import run_with_deadline
+
+def compare():
+    print(os.getpid(), flush=True)
+    ctypes.PyDLL(None).sleep(60)
+
+threading.Thread(target=run_with_deadline, args=(compare, 60, {}), daemon=True).start()
+sys.stdin.readline()
+"""
+    caller = subprocess.Popen(
+        [sys.executable, "-c", script],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        start_new_session=True,
+    )
+    try:
+        readable, _, _ = select.select([caller.stdout], [], [], 15)
+        assert readable
+        worker_pid = int(caller.stdout.readline())
+        # Let the main thread return normally while the native call holds the GIL.
+        _, stderr = caller.communicate(input=b"\n", timeout=5)
+        assert caller.returncode == 0, stderr
+        with pytest.raises(ProcessLookupError):
+            os.kill(worker_pid, 0)
+    finally:
+        with suppress(ProcessLookupError):
+            os.killpg(caller.pid, signal.SIGKILL)
+        caller.wait()
 
 
 def test_killed_caller_ends_compare_while_a_forked_sibling_holds_the_pipe():
@@ -115,6 +153,11 @@ def test_deadline_ends_the_compare_while_another_fork_holds_the_pipe(monkeypatch
     context = multiprocessing.get_context("fork")
     real_pipe = context.Pipe
     copies: list[int] = []
+    pids = context.Array("i", 2, lock=False)
+
+    def compare():
+        pids[:] = [os.getppid(), os.getpid()]
+        return _native_compare()
 
     def pipe(*args):
         ends = real_pipe(*args)
@@ -125,19 +168,30 @@ def test_deadline_ends_the_compare_while_another_fork_holds_the_pipe(monkeypatch
     started = time.monotonic()
     try:
         with pytest.raises(CompareTimeout):
-            run_with_deadline(_native_compare, 0.2, {})
+            run_with_deadline(compare, 1, {})
     finally:
         for copy in copies:
             os.close(copy)
 
     assert len(copies) == 1
     assert time.monotonic() - started < 4  # less than the grace before a kill
-    assert multiprocessing.active_children() == []
+    for pid in pids:
+        assert pid > 0
+        with pytest.raises(ProcessLookupError):
+            os.kill(pid, 0)
 
 
 def test_compare_process_that_dies_is_an_error():
     with pytest.raises(LvsError, match="exited without a result"):
         run_with_deadline(lambda: os._exit(1), 60, {})
+
+
+def test_compare_exception_reaches_the_caller():
+    def compare():
+        raise RuntimeError("native compare failed")
+
+    with pytest.raises(LvsError, match="RuntimeError: native compare failed"):
+        run_with_deadline(compare, 60, {})
 
 
 def test_daemonic_worker_gets_an_lvs_error(monkeypatch):

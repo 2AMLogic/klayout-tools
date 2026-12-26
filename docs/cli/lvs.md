@@ -8412,8 +8412,8 @@ compare therefore has a limit:
 - When the limit runs out, the first compare's `mismatch` and findings are
   reported with an added [`compare.retry_inconclusive`](#compareretry_inconclusive-the-second-compare-reached-no-verdict)
   warning. Such a `mismatch` may be caused by the numbering alone. The same
-  happens if the second compare fails inside KLayout, or if the platform has
-  no `fork` start method to enforce a limit with.
+  happens if KLayout fails during the retry or the host cannot start the
+  timed compare, for example because it has run out of file descriptors.
 - A second compare that finishes within the limit is run once more to collect
   its details, as with `compare_timeout_s`, so it adds at most about twice the
   limit.
@@ -8457,7 +8457,7 @@ alone**, so do not read it as a confirmed difference.
 | `reason` | Meaning | What to do |
 |----------|---------|------------|
 | `"time_limit"` | The second compare, or the `options.derive_net_anchors` refinement before it, ran out of time. | Set or raise `options.compare_timeout_s`. |
-| `"compare_failed"` | KLayout failed inside the second compare, or no time limit can be enforced here (no `fork`, or a daemonic `multiprocessing` worker). `description` has the error. | More time does not help. Run on a platform with `fork`, or give the nets real names. |
+| `"compare_failed"` | KLayout failed during the retry, or the host could not run the timed compare. `description` has the error. | For a startup error, check the host's file descriptor and process limits, `fork` support, and whether the caller is a daemonic `multiprocessing` worker. |
 
 The entry does not state the limit or the time spent, because both depend on
 the machine and `--check --rerun` would report them as drift. A

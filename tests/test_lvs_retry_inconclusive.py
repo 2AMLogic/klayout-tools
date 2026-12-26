@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import json
 import multiprocessing
+import os
+from pathlib import Path
 
 import pytest
 
@@ -17,6 +19,41 @@ from klayout_tools import lvs, lvs_anonymous_nets
 from klayout_tools.lvs_base import LvsError
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
+
+
+@pytest.mark.skipif(not Path("/proc/self/fd").is_dir(), reason="counts open Linux fds")
+@pytest.mark.parametrize("failure", ["pipe", "supervisor fork", "worker fork"])
+def test_retry_start_failure_preserves_findings_and_closes_fds(
+    failure, tmp_path, monkeypatch
+):
+    netlists = retry._flat(retry._LAYOUT_NUMBERS), retry._flat(retry._REFERENCE_NUMBERS)
+    first = retry._without_retry(monkeypatch, tmp_path, *netlists)
+
+    def unavailable(*args):
+        raise OSError("compare startup unavailable")
+
+    if failure == "pipe":
+        monkeypatch.setattr(multiprocessing.get_context("fork"), "Pipe", unavailable)
+    else:
+        caller_pid = os.getpid()
+        fork = os.fork
+
+        def fail_selected_fork():
+            if failure == "worker fork" and os.getpid() == caller_pid:
+                return fork()
+            unavailable()
+
+        monkeypatch.setattr(os, "fork", fail_selected_fork)
+    before = len(os.listdir("/proc/self/fd"))
+    report = retry._report(tmp_path, *netlists)
+    assert len(os.listdir("/proc/self/fd")) == before
+    assert report["status"] == "mismatch"
+    (entry,) = retry._entries(report, retry._INCONCLUSIVE)
+    assert entry["severity"] == "warning"
+    assert entry["details"] == {"reason": "compare_failed"}
+    assert "compare startup unavailable" in entry["description"]
+    assert [m for m in report["mismatches"] if m != entry] == first["mismatches"]
+    assert report["error_count"] == first["error_count"]
 
 
 def test_retry_that_fails_inside_klayout_keeps_the_first_result(
