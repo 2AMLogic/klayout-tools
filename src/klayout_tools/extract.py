@@ -167,6 +167,7 @@ from ._report_verify import (
 )
 from ._report_verify import load_committed_report as _load_committed_report
 from .build_identity import require_supported_klayout
+from .deck_module_replay import deck_drift_result, recorded_deck_pin, replay_deck_file
 from .decks import (
     DiodeDevice,
     ExtractionDeck,
@@ -179,6 +180,7 @@ from .decks import (
     get_parasitics_deck,
 )
 from .decks.parasitics import device_deck_options, resolve_parasitic_corner
+from .decks.user_deck import DeckChanged, DeckPin
 from .erc_islands import partition_region_by_islands, sorted_islands
 from .evidence_canonicalize import rerun_result_for
 
@@ -443,7 +445,7 @@ from .extract_top_cell_pins import _label_layer_strings as _label_layer_strings
 from .extract_top_cell_pins import _label_probe_targets as _label_probe_targets
 from .extract_top_cell_pins import _reconcile_below_top_pins
 from .extract_top_cell_pins import _reconcile_top_pins as _reconcile_top_pins
-from .extract_user_deck import rerun_deck_module, user_deck_run
+from .extract_user_deck import user_deck_run
 from .extract_validate import validate_run_extract_args
 
 # The SPEF-export subsystem lives in its own module (issue #1195). Two of its
@@ -734,6 +736,7 @@ def run_extract(
     klayout_binary: str | None = None,
     lvs_report: str | None = None,
     parasitics_delay: Sequence[str] | None = None,
+    _deck_pin: DeckPin | None = None,
 ) -> dict[str, Any]:
     """Extract a schematic-equivalent netlist from the layout at ``path``.
 
@@ -3065,9 +3068,7 @@ def rerun_extract_report(
         raise ExtractError(
             f"committed report has no 'deck' field to rerun: {report_path}"
         )
-    deck_file, not_run = rerun_deck_module(committed, report_path)
-    if not_run is not None:
-        return not_run
+    deck_file = replay_deck_file(committed, report_path, ExtractError)
 
     # Issue #2394: replay only the options the *caller* pinned. Since
     # `provenance.deck.options` became the fully *resolved* set (defaults
@@ -3126,6 +3127,7 @@ def rerun_extract_report(
                 else os.path.join(scratch_dir, "extracted.spice")
             ),
             deck_file=deck_file,
+            _deck_pin=recorded_deck_pin(committed) if deck_file else None,
             no_netlist=no_netlist,
             top=committed.get("top"),
             deck_options=deck_options,
@@ -3145,6 +3147,8 @@ def rerun_extract_report(
             pdk_root=pdk_root,
             device_models=extract_rerun_replay._replay_device_models(committed),
         )
+    except DeckChanged as exc:
+        return deck_drift_result(report_path, exc)
     finally:
         if scratch_dir is not None:
             shutil.rmtree(scratch_dir, ignore_errors=True)

@@ -22,12 +22,9 @@ build-time registries
 :func:`~klayout_tools.decks.known_extraction_deck_names` list, which
 describe what this install ships.
 
-**Loading a deck module runs its Python code.** There is no sandbox and no
-data format: the file is trusted the way the built-in decks are. That is why
-:func:`load_user_deck` hashes the file *before* importing it, and why every
-``--check`` path (:func:`user_deck_content_hash`) hashes without importing
--- a committed report is verified against bytes, never by executing them.
-``--check --rerun`` refuses to import an edited module for the same reason.
+Loading a deck module executes its Python code. :func:`open_user_deck` hashes
+and compiles the same source buffer. A replay verifies that buffer against
+its report before compilation. Cheap ``--check`` only hashes the file.
 
 A stem that is not a Python identifier, names a built-in deck or names a
 ``klayout_tools.decks`` sibling module is refused: it would shadow a deck
@@ -43,10 +40,14 @@ import keyword
 import os
 import sys
 from collections.abc import Iterator
+from contextvars import ContextVar
 from dataclasses import dataclass
-from types import ModuleType
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
+from .._digest import content_hash, content_hash_bytes
 from .extraction import ExtractionDeck
 
 #: The module-level name a deck file assigns its deck to -- the same name
@@ -81,6 +82,8 @@ def resolve_deck_file(path: str, base_dir: str | None = None) -> str:
     """``path`` with ``~`` and ``$VAR`` expanded and a relative value joined
     to ``base_dir`` (the current directory by default) -- the convention a
     ``--deck-file`` flag follows on both verbs."""
+    if not isinstance(path, (str, os.PathLike)):
+        raise UserDeckError("--deck-file must be a path string")
     expanded = os.path.expanduser(os.path.expandvars(path))
     if os.path.isabs(expanded):
         return expanded
@@ -97,7 +100,11 @@ def deck_name_for(path: str) -> str:
             f"--deck-file {path!r} is not a Python file: a deck module is a "
             ".py file that defines EXTRACTION_DECK"
         )
-    if not stem.isidentifier() or keyword.iskeyword(stem):
+    return _validated_name(stem, path)
+
+
+def _validated_name(stem: str, path: str) -> str:
+    if not isinstance(stem, str) or not stem.isidentifier() or keyword.iskeyword(stem):
         raise UserDeckError(
             f"--deck-file {path!r}: the file stem {stem!r} cannot name a "
             "deck -- a deck is named after its file, so the stem must be a "
@@ -117,30 +124,82 @@ def deck_name_for(path: str) -> str:
 def user_deck_content_hash(path: str | None) -> str | None:
     """The ``sha256:``-prefixed digest of the deck file at ``path`` (``None``
     when it cannot be read), for ``--check``. Never imports the file."""
-    from .._digest import content_hash
+    try:
+        return content_hash(path)
+    except OSError:
+        return None
 
-    return content_hash(path)
+
+@dataclass(frozen=True)
+class DeckPin:
+    """Identity recorded by the original run, including a symlink's logical name."""
+
+    name: str
+    content_hash: str | None
+
+
+class DeckChanged(Exception):
+    """The source read by the executor differs from the report's pin."""
+
+    def __init__(self, pin: DeckPin, actual: str):
+        super().__init__(pin, actual)  # The LVS worker transports this exception.
+        self.pin = pin
+        self.actual = actual
+
+
+@contextlib.contextmanager
+def open_user_deck(
+    path: str, *, base_dir: str | None = None, pin: DeckPin | None = None
+) -> Iterator[UserDeck]:
+    """Read, optionally verify, and execute one source buffer for this run."""
+    given = resolve_deck_file(path, base_dir)
+    if not os.path.isfile(given):
+        raise UserDeckError(f"--deck-file not found: {given}")
+    resolved = os.path.realpath(given)
+    name = deck_name_for(given) if pin is None else _validated_name(pin.name, resolved)
+    try:
+        source = Path(resolved).read_bytes()
+    except OSError as exc:
+        raise UserDeckError(
+            f"--deck-file {resolved!r} could not be read: {exc}"
+        ) from exc
+    digest = content_hash_bytes(source)
+    if pin is not None and pin.content_hash != digest:
+        raise DeckChanged(pin, digest)
+
+    # Dataclasses with string annotations consult sys.modules during import.
+    # Give even simultaneous loads of the same stem independent namespaces.
+    module_name = f"{_MODULE_PREFIX}{uuid4().hex}.{name}"
+    spec = importlib.util.spec_from_loader(
+        module_name, SourceFileLoader(module_name, resolved)
+    )
+    assert spec is not None  # A SourceFileLoader always supplies a spec.
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = module
+    try:
+        try:
+            code = compile(source, resolved, "exec", dont_inherit=True)
+            # The deck is executable Python. Execute exactly the bytes we hashed.
+            exec(code, module.__dict__)  # noqa: S102
+            value = getattr(module, DECK_ATTRIBUTE, None)
+        except (Exception, SystemExit) as exc:
+            raise UserDeckError(
+                f"--deck-file {resolved!r} could not be imported: "
+                f"{type(exc).__name__}: {exc}"
+            ) from exc
+        deck = _extraction_deck(value, resolved)
+        yield UserDeck(name, resolved, deck, digest.removeprefix("sha256:"))
+    finally:
+        sys.modules.pop(module_name, None)
 
 
 def load_user_deck(path: str, *, base_dir: str | None = None) -> UserDeck:
-    """Import the deck module at ``path`` and return it as a :class:`UserDeck`.
+    """Load a deck without registering it for extraction."""
+    with open_user_deck(path, base_dir=base_dir) as deck:
+        return deck
 
-    The file is resolved (:func:`resolve_deck_file`), named
-    (:func:`deck_name_for`), hashed and only then imported, so a file that
-    fails to import is never mistaken for one that ran. Raises
-    :class:`UserDeckError` for a missing file, a bad stem, any exception the
-    module raises, a module with no ``EXTRACTION_DECK``, or one whose
-    ``EXTRACTION_DECK`` is not an :class:`ExtractionDeck`.
-    """
-    resolved = resolve_deck_file(path, base_dir)
-    if not os.path.isfile(resolved):
-        raise UserDeckError(f"--deck-file not found: {resolved}")
-    name = deck_name_for(resolved)
-    from .._digest import sha256_file
 
-    digest = sha256_file(resolved)
-    module = _import_deck_module(resolved, name)
-    deck = getattr(module, DECK_ATTRIBUTE, None)
+def _extraction_deck(deck: object, resolved: str) -> ExtractionDeck:
     if deck is None:
         raise UserDeckError(
             f"--deck-file {resolved!r} defines no {DECK_ATTRIBUTE}: the "
@@ -153,76 +212,31 @@ def load_user_deck(path: str, *, base_dir: str | None = None) -> UserDeck:
             "ExtractionDeck or FinFETExtractionDeck instance "
             f"(got {type(deck).__name__})"
         )
-    return UserDeck(name=name, path=resolved, deck=deck, sha256=digest or "")
+    return deck
 
 
-def _import_deck_module(path: str, name: str) -> ModuleType:
-    """Execute the deck file under its own module name and return it.
-
-    The module stays registered in ``sys.modules`` under
-    ``klt_user_deck.<name>`` (a later load of the same stem replaces it) so
-    a dataclass the file defines can resolve its annotations. Bytecode is
-    not written beside the user's file.
-    """
-    spec = importlib.util.spec_from_file_location(f"{_MODULE_PREFIX}{name}", path)
-    if spec is None or spec.loader is None:
-        raise UserDeckError(
-            f"--deck-file {path!r} could not be read as a Python module"
-        )
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    write_bytecode = sys.dont_write_bytecode
-    sys.dont_write_bytecode = True
-    try:
-        spec.loader.exec_module(module)
-    except Exception as exc:
-        raise UserDeckError(
-            f"--deck-file {path!r} could not be imported: {type(exc).__name__}: {exc}"
-        ) from exc
-    finally:
-        sys.dont_write_bytecode = write_bytecode
-    return module
-
-
-_REGISTERED: dict[str, UserDeck] = {}
+_CURRENT_DECK: ContextVar[UserDeck | None] = ContextVar("user_deck", default=None)
 
 
 def registered_decks() -> dict[str, ExtractionDeck]:
-    """Every deck module registered for the current run, by name -- what
-    :func:`klayout_tools.decks.get_extraction_deck` resolves over the
-    built-in decks."""
-    return {name: deck.deck for name, deck in _REGISTERED.items()}
+    """The deck available to lookups within this invocation."""
+    deck = _CURRENT_DECK.get()
+    return {} if deck is None else {deck.name: deck.deck}
 
 
 def registered_deck(name: object) -> UserDeck | None:
-    """The :class:`UserDeck` registered under ``name`` for the current run,
-    or ``None`` when ``name`` is no deck module's stem."""
-    return _REGISTERED.get(name) if isinstance(name, str) else None
+    deck = _CURRENT_DECK.get()
+    return deck if deck is not None and deck.name == name else None
 
 
 @contextlib.contextmanager
-def registered_user_deck(deck: UserDeck) -> Iterator[UserDeck]:
-    """Register ``deck`` under its name for the duration of the ``with``
-    block, replacing any earlier registration of that name and removing it
-    again however the block exits."""
-    register_user_deck(deck)
+def registered_user_deck(deck: UserDeck | None) -> Iterator[None]:
+    """Bind this call's deck and restore the enclosing call on every exit."""
+    token = _CURRENT_DECK.set(deck)
     try:
-        yield deck
+        yield
     finally:
-        _REGISTERED.pop(deck.name, None)
-
-
-def register_user_deck(deck: UserDeck) -> None:
-    """Register ``deck`` under its name until
-    :func:`clear_registered_user_decks` runs -- the form for a caller whose
-    body cannot hold a ``with`` block (``klt lvs``, whose request names the
-    deck module only once the request document is loaded)."""
-    _REGISTERED[deck.name] = deck
-
-
-def clear_registered_user_decks() -> None:
-    """Drop every deck module registered for the current run."""
-    _REGISTERED.clear()
+        _CURRENT_DECK.reset(token)
 
 
 def resolved_deck_source(name: object) -> str | None:

@@ -1,36 +1,21 @@
-"""A user-supplied deck module in ``klt extract`` (issue #11060): the
-:func:`user_deck_run` wrapper that loads and registers one around
-:func:`klayout_tools.extract.run_extract`, and the ``--check --rerun`` gate
-that verifies a deck-module report's file by hashing it -- never by
-importing it.
-
-Split out of ``extract.py`` (file-size ratchet), which applies the wrapper
-and calls :func:`rerun_deck_module`; the cheap ``--check`` half lives in
-:mod:`klayout_tools.extract_runset_flags.provenance_hash_check`, the one
-engine-aware deck check. What a deck module *is* -- the file contract, the
-per-run registry, the import -- is :mod:`klayout_tools.decks.user_deck`.
+"""Load and scope a file deck around ``run_extract`` for fresh runs and replays.
+The cheap ``--check`` verifier lives in ``extract_runset_flags``.
 """
 
 from __future__ import annotations
 
 import functools
 import inspect
-import os
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from typing import Any
 
 from . import extract_runset
-from ._report_verify import get_path, resolve_committed_path
 from .decks.user_deck import (
     UserDeckError,
-    load_user_deck,
+    open_user_deck,
     registered_user_deck,
-    user_deck_content_hash,
 )
-from .evidence_canonicalize import rerun_not_run_result
 from .extract_base import ExtractError
-
-_DECK_HASH_FIELD = "provenance.deck.content_hash"
 
 
 def _argument(bound: inspect.BoundArguments, name: str) -> Any:
@@ -63,6 +48,7 @@ def user_deck_run(
     signature = inspect.signature(func)
 
     @functools.wraps(func)
+    @registered_user_deck(None)
     def wrapper(*args: Any, **kwargs: Any) -> dict[str, Any]:
         bound = signature.bind(*args, **kwargs)
         if extract_runset.is_user_deck_run(
@@ -81,51 +67,18 @@ def user_deck_run(
                     "supplies the deck (omit --deck)"
                 )
             try:
-                user_deck = load_user_deck(_argument(bound, "deck_file"))
+                with (
+                    open_user_deck(
+                        _argument(bound, "deck_file"),
+                        pin=bound.arguments.get("_deck_pin"),
+                    ) as deck,
+                    registered_user_deck(deck),
+                ):
+                    bound.arguments["deck_name"] = deck.name
+                    bound.arguments["deck_file"] = None
+                    return func(*bound.args, **bound.kwargs)
             except UserDeckError as exc:
                 raise ExtractError(str(exc)) from exc
-            bound.arguments["deck_name"] = user_deck.name
-            bound.arguments["deck_file"] = None
-            with registered_user_deck(user_deck):
-                return func(*bound.args, **bound.kwargs)
         return func(*args, **kwargs)
 
     return wrapper
-
-
-def rerun_deck_module(
-    committed: Mapping[str, Any], report_path: str
-) -> tuple[str | None, dict[str, Any] | None]:
-    """The deck module a committed report was made with, for
-    ``klt extract --check --rerun`` (issue #11060).
-
-    Returns ``(path, None)`` when the file still hashes to the recorded
-    ``provenance.deck.content_hash`` and may therefore be imported again;
-    ``(None, result)`` when it does not -- ``result`` is the drifted payload
-    to return *instead of re-running*, because importing an edited module
-    would execute code the report never vouched for; and ``(None, None)``
-    for a report made with a built-in deck (or by the runset engine, whose
-    ``deck_file`` is a runset). A deck module that cannot be located is the
-    same clean "not found" error a fresh run gives.
-    """
-    deck_file = committed.get("deck_file")
-    if deck_file is None or committed.get("engine") == extract_runset.RUNSET_ENGINE:
-        return None, None
-    resolved = resolve_committed_path(deck_file, report_path=report_path)
-    if resolved is None or not os.path.isfile(resolved):
-        raise ExtractError(f"--deck-file not found: {resolved or deck_file}")
-    recorded = get_path(committed, ("provenance", "deck", "content_hash"))
-    live = user_deck_content_hash(resolved)
-    if live == recorded:
-        return resolved, None
-    return None, rerun_not_run_result(
-        report_path,
-        field=_DECK_HASH_FIELD,
-        committed=recorded,
-        fresh=live,
-        reason=(
-            f"the deck module {deck_file} no longer hashes to the recorded "
-            f"{_DECK_HASH_FIELD}, so it was not imported and the extraction "
-            "was not re-run"
-        ),
-    )

@@ -1011,11 +1011,14 @@ loaded as a single file, not a package).
 
 **Loading a deck module runs its Python code.** There is no sandbox and no
 data format: the file is trusted the way the built-in decks are. `klt`
-hashes it before importing it, and every `--check` path compares that hash
-without importing — a committed report is verified against bytes, never by
-executing them.
+hashes and compiles the same source bytes. A replay verifies those bytes
+against the recorded digest before running the module. Cheap `--check`
+only reads the file.
 
-**Report.** `deck` is the stem. `provenance.deck.content_hash` is the
+**Report.** `deck` is the stem. For a symlink such as `current.py`,
+`deck` is `current` and `deck_file` records the resolved target with the
+usual path redaction. Replay uses the recorded target and deck name.
+`provenance.deck.content_hash` is the
 SHA-256 of the file as imported, `provenance.deck.released` is `false` (no
 release ships a user file), and `provenance.deck.options`/
 `options_explicit`/`options_hash` record the module's own deck options as

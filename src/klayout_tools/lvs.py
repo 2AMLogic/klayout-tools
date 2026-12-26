@@ -122,6 +122,8 @@ import json
 import os
 from collections.abc import Callable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
+from contextlib import ExitStack
+from functools import partial
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from ._c_stdout import read_netlist
@@ -138,11 +140,13 @@ from ._report_verify import (
 from ._report_verify import load_committed_report as _load_committed_report
 from ._report_verify_hints import input_hash_check
 from .build_identity import require_supported_klayout
+from .deck_module_replay import deck_drift_result, recorded_deck_pin
 from .decks import (
     InvalidDeckOptionError,
     UnknownExtractionDeckError,
     get_extraction_deck,
 )
+from .decks.user_deck import DeckChanged, DeckPin
 from .evidence_canonicalize import rerun_result_for
 from .extract import ExtractError, extract_netlist_from_layout
 from .extract_net_locations import LayoutNetLocations
@@ -241,7 +245,6 @@ from .lvs_deck_defaults import apply_deck_ignored_parameters  # noqa: F401
 from .lvs_deck_module import _DECK_FILE_GIVEN_KEY as _DECK_FILE_GIVEN_KEY
 from .lvs_deck_module import (
     deck_hash_check,
-    deck_module_rerun_gate,
     merge_deck_flags,
     merge_layout_deck,
     register_deck_module,
@@ -910,6 +913,7 @@ def run_lvs(
     progress: bool | str = False,
     omit_mismatches: bool = False,
     supervise: bool = False,
+    _deck_pin: DeckPin | None = None,
 ) -> dict[str, Any]:
     """Run the netlist compare declared by ``request``.
 
@@ -1235,6 +1239,8 @@ def run_lvs(
         )
     merge_deck_flags(loaded, engine, deck_file, deck_vars)
     merge_layout_deck(loaded, deck)
+    if _deck_pin is not None:
+        loaded["_deck_pin"] = _deck_pin
 
     if supervise and engine == "klayout":
         from .lvs_supervisor import supervised_report
@@ -1251,6 +1257,7 @@ def _run_loaded_lvs(
     request: dict[str, Any],
     request_dir: str,
     *,
+    deck_scope: ExitStack,
     progress: bool | str,
     omit_mismatches: bool,
     on_stage: Callable[[str], None] | None = None,
@@ -1270,8 +1277,8 @@ def _run_loaded_lvs(
     reference_spec = request["reference"]
     if not isinstance(reference_spec, dict):
         raise LvsError("request.reference must be a JSON object")
-    register_deck_module(request, layout_spec, engine, request_dir)
 
+    register_deck_module(deck_scope, request, layout_spec, engine, request_dir)
     require_supported_klayout(LvsError)
     if engine == RUNSET_ENGINE:
         return _run_runset_response(
@@ -1969,7 +1976,9 @@ _LVS_RERUN_EXCLUDE_PATHS: frozenset[tuple[str, ...]] = VOLATILE_PROVENANCE_PATHS
 }
 
 
-def _run_reconstructed_lvs(request: dict[str, Any]) -> dict[str, Any]:
+def _run_reconstructed_lvs(
+    request: dict[str, Any], *, deck_pin: DeckPin | None = None
+) -> dict[str, Any]:
     """:func:`run_lvs` on a :func:`_reconstruct_lvs_request` result, adding
     ``--rerun`` context to a reference-netlist parse failure (issue #2250).
 
@@ -1987,7 +1996,7 @@ def _run_reconstructed_lvs(request: dict[str, Any]) -> dict[str, Any]:
     engine, or any other reference error) propagates unchanged.
     """
     try:
-        return run_lvs(json.dumps(request), supervise=True)
+        return run_lvs(json.dumps(request), supervise=True, _deck_pin=deck_pin)
     except _ReferenceNetlistParseError as exc:
         raise LvsError(
             f"{exc}. Note: --rerun reconstructs the request from the committed "
@@ -2063,9 +2072,6 @@ def rerun_lvs_report(
             f"committed report has no 'layout'/'reference' field to rerun: "
             f"{report_path}"
         )
-    not_run = deck_module_rerun_gate(committed, report_path)
-    if not_run is not None:
-        return not_run
     request = (
         _reconstruct_runset_request(committed, layout, reference_path)
         if committed.get("engine") == RUNSET_ENGINE
@@ -2076,9 +2082,13 @@ def rerun_lvs_report(
             reference_path=reference_path,
         )
     )
-    fresh = rerun_with_conversion_paths(
-        request, committed, report_path, _run_reconstructed_lvs
-    )
+    run = _run_reconstructed_lvs
+    if "deck_file" in request and committed.get("engine") != RUNSET_ENGINE:
+        run = partial(_run_reconstructed_lvs, deck_pin=recorded_deck_pin(committed))
+    try:
+        fresh = rerun_with_conversion_paths(request, committed, report_path, run)
+    except DeckChanged as exc:
+        return deck_drift_result(report_path, exc)
     exclude = (
         passthrough_rerun_excludes(committed)
         | netlist_closures_rerun_excludes(committed)

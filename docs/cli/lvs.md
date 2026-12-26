@@ -188,6 +188,8 @@ runset engine refuses.
 - **Report:** `provenance.deck.name` is the stem, `content_hash` the
   SHA-256 of the file as imported, `released` is `false`, and the additive
   top-level `deck_file` is the committable `{path, scope}` of the module.
+  For a symlink the report keeps the link's stem and the resolved target's
+  path. The worker verifies and compiles the same source bytes on replay.
   `--check` re-hashes that file against `provenance.deck.content_hash`
   without importing it (an edited module is `drifted`, exit 3), and
   `--check --rerun` replays the module from `deck_file` only once it hashes
