@@ -2087,10 +2087,12 @@ or `--resume` bounds its no-`status.json` wait to 600 s,
 [#9100](https://github.com/2AMLogic/klayout-tools/issues/9100)).
 
 *Sibling requests need distinct `-o` directories.* A directory holds one
-`batch-shards.json`, so each sharded request needs its own `-o` directory. A
-second, different `--submit-only` request into an occupied directory is
-refused (`resume_fingerprint_mismatch`, the first map is left untouched);
-give it a distinct `-o`, or finish or attach the first request first.
+`batch-shards.json`, so each sharded request needs its own `-o` directory.
+Changing the contents of a deck, a declared input or a staged include counts
+as a different request, even if the request JSON and file paths stay the same.
+`--submit-only` refuses the different request with `resume_fingerprint_mismatch`
+and leaves the first map untouched. Use a distinct `-o` even after collecting
+the first run with `--attach`.
 
 *Attaching one shard.* `--attach <shard job_id>` with the same request and
 `-o` dir collects only that shard (found via the `batch-shards.json` there)
@@ -2172,14 +2174,17 @@ to collect finished jobs. A later plain attach collects the whole list.
 
 The cap preflight uses the full recorded shard count on retry. After it
 passes, the profile's capacity determines which eligible jobs launch.
-A different request or split override in the same output directory raises
-`resume_fingerprint_mismatch` before dispatch. Use a separate `-o` for
-each request. Before dispatching any shard, the retry checks the recorded job
-location and verifies private copies of every missing upload against the map.
-It uploads those copies even if the source files change afterward. Older maps
-can reuse uploaded jobs when the request pins the bucket or a recorded job
-confirms the location. An older map needs input digests to authorize a fresh
-upload. [Issue #9979](https://github.com/2AMLogic/klayout-tools/issues/9979).
+Before dispatch, the retry checks the recorded job location and compares
+each shard's staged files against its `inputs_sha256` in the map, including
+shards already launched or collected. A changed deck, input or staged include
+counts as a different request, just like a changed split override. If the
+request differs or any shard lacks an input digest (as in a blocking split
+run), the retry stops with `resume_fingerprint_mismatch`. Use a distinct `-o`
+for a new submission. For missing uploads the client sends the verified
+copies even if the source files change afterward. If an older map lacks the
+bucket digest, the request must pin the bucket or a recorded job must confirm
+the location ([#9979](https://github.com/2AMLogic/klayout-tools/issues/9979),
+[#11104](https://github.com/2AMLogic/klayout-tools/issues/11104)).
 
 Collection needs a directory named for each
 deck ID. If the shard map, the submitted receipt, or the implicit attach report

@@ -309,6 +309,25 @@ def _submit_args(path: str, cap: str, *rest: str) -> list[str]:
     ]
 
 
+@pytest.mark.parametrize("collect", [False, True])
+def test_submit_refuses_an_edited_deck(tmp_path, monkeypatch, capsys, collect):
+    _, calls = _install(monkeypatch)
+    request = _request(tmp_path)
+    path = Path(_submit(tmp_path, request)["manifest_path"])
+    if collect:
+        _attach(tmp_path, request, path, max_units_per_job=2)
+    before = path.read_bytes()
+    (tmp_path / request["decks"][0]["deck"]).write_text("* revised deck\n.end\n")
+    calls.clear()
+    capsys.readouterr()
+    args = _submit_args(str(tmp_path / "request.json"), "2", "-o", str(path.parent))
+    assert main(args) == 1
+    error = json.loads(capsys.readouterr().err)["error"]
+    assert error["code"] == sb.BATCH_SHARD_MANIFEST_CODE
+    assert str(path) in error["message"] and "distinct -o" in error["message"]
+    assert calls == [] and path.read_bytes() == before
+
+
 def test_a_report_out_that_is_the_map_is_refused_before_any_upload(
     tmp_path, monkeypatch, capsys
 ):
