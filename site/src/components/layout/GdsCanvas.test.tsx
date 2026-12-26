@@ -15,7 +15,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import GdsCanvas, { drawLayout } from "./GdsCanvas";
+import GdsCanvas, { drawLayout, legibleLabelFill } from "./GdsCanvas";
 import { buildTwoLevelFixture } from "@/lib/gds/gdsFixture";
 import { fitView, flattenGds, parseGds, resolveLayerStyle } from "@/lib/gds";
 
@@ -41,6 +41,7 @@ function recordingContext(): RecordingContext {
     closePath: record("closePath"),
     fill: record("fill"),
     stroke: record("stroke"),
+    strokeText: record("strokeText"),
     fillText: record("fillText"),
     measureText: () => ({ width: 10 }),
     globalAlpha: 1,
@@ -123,6 +124,43 @@ describe("drawLayout", () => {
     // 8 flattened squares -> 8 moveTo for the polygon layer, plus one per path.
     expect(calls.filter((call) => call.op === "closePath")).toHaveLength(8);
     expect(calls.filter((call) => call.op === "stroke").length).toBeGreaterThanOrEqual(8);
+  });
+
+  it("strokes GDS text labels with a #0b0e13 halo before filling with a legible dark-canvas color", () => {
+    const { ctx, calls } = recordingContext();
+    const base = fixtureLayout();
+    const layoutWithText = {
+      ...base,
+      layers: base.layers.map((layer, idx) =>
+        idx === 0 ? { ...layer, texts: [{ text: "TAIL_A", x: 100, y: 200 }] } : layer,
+      ),
+    };
+    const key = layoutWithText.layers[0].key;
+    const styles = new Map([
+      [key, { fill: "#601818", frame: "#601818", name: "li1.label", fromPdk: true }],
+    ]);
+
+    expect(legibleLabelFill("#601818")).toBe("#c6cdd6");
+    expect(legibleLabelFill("#eddd07")).toBe("#eddd07");
+
+    drawLayout(
+      ctx,
+      layoutWithText,
+      { scale: 0.05, tx: 10, ty: 400 },
+      new Set([key]),
+      styles,
+      800,
+      600,
+      1,
+    );
+
+    const strokeIdx = calls.findIndex((c) => c.op === "strokeText" && c.args[0] === "TAIL_A");
+    const fillIdx = calls.findIndex((c) => c.op === "fillText" && c.args[0] === "TAIL_A");
+    expect(strokeIdx).toBeGreaterThanOrEqual(0);
+    expect(fillIdx).toBeGreaterThan(strokeIdx);
+    expect(ctx.strokeStyle).toBe("#0b0e13");
+    expect(ctx.lineWidth).toBe(3);
+    expect(ctx.fillStyle).toBe("#c6cdd6");
   });
 });
 

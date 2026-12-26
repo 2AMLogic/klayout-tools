@@ -249,7 +249,10 @@ written to every block.
    nothing about the internals of those cells. `klt signoff` grades this from
    a `foundry_cell_exceptions` list on the item 3 evidence entry
    (`docs/cli/signoff.md` → "Foundry-cell DRC exceptions") and lists each
-   applied exception in item 3's citation. A report capped by
+   applied exception in item 3's citation. A stock cell the block places
+   more than once is one exception that also names that placement count
+   (`instances`); the counts it names are the cell's own, checked alone, and
+   the block's counts must be that multiple of them. A report capped by
    `--max-violations` (`violations_truncated: true`) cannot carry the
    exception: only its first N violations are serialized, so the dropped
    ones cannot be checked against the excepted cells, and the item stays
