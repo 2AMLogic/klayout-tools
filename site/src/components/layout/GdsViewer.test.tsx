@@ -97,7 +97,7 @@ describe("GdsViewer", () => {
       <GdsViewer isOpen={true} onClose={onClose} fileUrl="/blocks/x/x.gds" displayName="x" />,
     );
 
-    fireEvent.click(screen.getByText("x — GDS viewer"));
+    fireEvent.click(screen.getByText("x · GDS viewer"));
     expect(onClose).not.toHaveBeenCalled();
 
     fireEvent.click(await screen.findByTestId("gds-canvas-layers"));
