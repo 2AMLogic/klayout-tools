@@ -36,3 +36,5 @@ code copied):
 
 This file restates the `native/wave/ (klt-wave-native)` section of the
 2AMLogic/klayout-tools repository-root NOTICE for the distributed wheel.
+The upstream FST license texts accompany this notice in LICENSE-fst-reader
+and LICENSE-fst-writer.

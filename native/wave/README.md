@@ -25,10 +25,10 @@ cd native/wave && cargo build --release
 
 ## Licensing
 
-This crate's own code is MIT (`LICENSE`). It incorporates portions ported
-from Apache-2.0 `boldaxolotl/booley`; `NOTICE` carries the attribution and
-`LICENSE-APACHE` the license text. All three ship inside the wheel and the
-sdist.
+This crate's own code is MIT (`LICENSE`). `NOTICE` and `LICENSE-APACHE`
+cover the portions ported from `boldaxolotl/booley`. The wheel and sdist
+also include the full BSD-3-Clause texts from the linked FST crates in
+`LICENSE-fst-reader` and `LICENSE-fst-writer`.
 
 ## Testing
 

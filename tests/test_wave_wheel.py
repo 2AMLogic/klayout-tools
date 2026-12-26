@@ -5,8 +5,7 @@ the packaging facts that keep the wheel, the crate and the
 
 `native/wave/` is a standalone binary crate packaged with maturin
 `bindings = "bin"`: its wheel has no module to import and simply installs
-the `klt-wave` executable into the environment's scripts directory. Two
-tiers, no binary needed:
+the `klt-wave` executable into the environment's scripts directory.
 
 - **Lookup order**: `wave.py::_binary_path()` prefers a checkout cargo
   build, then falls back to the installed wheel's executable (resolved
@@ -15,19 +14,20 @@ tiers, no binary needed:
   `PATH`), and with neither raises a `WaveError` naming both remedies.
 - **Packaging**: `native/wave/pyproject.toml` is a bin wheel named and
   versioned like the crate, the `wave` extra's pin tracks that version, and
-  the license files the wheel ships (`LICENSE`, `LICENSE-APACHE`, `NOTICE`)
-  restate the repository's own -- the crate ports Apache-2.0 code, so the
-  distributed wheel must carry the attribution and the license text.
+  the wheel carries the repository's license and attribution along with
+  the upstream license texts for the FST reader and writer.
 """
 
 from __future__ import annotations
 
+import hashlib
+import importlib.metadata
 import re
 from pathlib import Path
 
 import pytest
 
-from klayout_tools import _native, wave
+from klayout_tools import wave
 from klayout_tools.wave import WaveError
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -55,27 +55,6 @@ def test_binary_path_error_names_the_wave_extra_and_the_wheel(monkeypatch):
     assert "`cargo build --release` inside native/wave/" in message
 
 
-def test_binary_path_prefers_a_checkout_cargo_build(monkeypatch):
-    """Lookup order (issue #11114): a checkout cargo build wins over the
-    installed wheel, so a developer's own build is the one that runs."""
-    calls = []
-    monkeypatch.setattr(
-        wave,
-        "find_cargo_binary",
-        lambda crate_dir, name: (
-            calls.append((crate_dir, name))
-            or "/src/native/wave/target/release/klt-wave"
-        ),
-    )
-    monkeypatch.setattr(
-        wave,
-        "find_installed_binary",
-        lambda *_args: pytest.fail("the installed wheel must not be consulted"),
-    )
-    assert wave._binary_path() == "/src/native/wave/target/release/klt-wave"
-    assert calls == [(wave._WAVE_CRATE_DIR, "klt-wave")]
-
-
 def test_binary_path_falls_back_to_the_wheel_binary(monkeypatch):
     """No checkout build -> the `klt-wave-native` wheel's executable, asked
     for by its distribution name and the crate's own `[[bin]]` name."""
@@ -90,38 +69,37 @@ def test_binary_path_falls_back_to_the_wheel_binary(monkeypatch):
     assert calls == [("klt-wave-native", "klt-wave")]
 
 
-def test_binary_path_falls_back_to_the_wheel_binary_for_real(monkeypatch, tmp_path):
-    """The real lookup functions end to end (issue #11114's "find the
-    installed binary when there is no checkout build"): no crate directory
-    at all, a `klt-wave-native` distribution installed the way `uv` records
-    it (RECORD rewritten to `../../../bin/klt-wave`), and that executable
-    present in the venv's scripts directory -- the state a `pip`/`uvx`
-    install of `klayout-tools[wave]` is in."""
-    monkeypatch.setattr(wave, "_WAVE_CRATE_DIR", str(tmp_path / "no-such-crate"))
-    # A `CARGO_TARGET_DIR` set for the session would still expose a cargo build.
-    monkeypatch.delenv("CARGO_TARGET_DIR", raising=False)
-    site_packages = tmp_path / "venv" / "lib" / "python3.12" / "site-packages"
+@pytest.mark.parametrize("has_manifest", [False, True], ids=["installed", "checkout"])
+def test_binary_path_with_redirected_target_and_wheel(
+    monkeypatch, tmp_path, has_manifest
+):
+    """Only a wrapper running from a checkout may use CARGO_TARGET_DIR."""
+    crate = tmp_path / "native" / "wave"
+    crate.mkdir(parents=True)
+    if has_manifest:
+        (crate / "Cargo.toml").touch()
+    monkeypatch.setattr(wave, "_WAVE_CRATE_DIR", str(crate))
 
-    class _Dist:
-        files = ["../../../bin/klt-wave", "klt_wave_native-0.1.0.dist-info/METADATA"]
+    target = tmp_path / "shared-target"
+    cargo_binary = target / "debug" / "klt-wave"
+    cargo_binary.parent.mkdir(parents=True)
+    cargo_binary.touch()
+    monkeypatch.setenv("CARGO_TARGET_DIR", str(target))
 
-        def locate_file(self, path):
-            return site_packages / str(path)
-
-    monkeypatch.setattr(
-        _native.importlib.metadata, "distribution", lambda _name: _Dist()
+    venv = tmp_path / "venv"
+    site_packages = venv / "lib" / "python3.12" / "site-packages"
+    dist_info = site_packages / "klt_wave_native-0.1.0.dist-info"
+    dist_info.mkdir(parents=True)
+    (dist_info / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: klt-wave-native\nVersion: 0.1.0\n"
     )
-    monkeypatch.setattr(
-        _native.sysconfig,
-        "get_path",
-        lambda *_a, **_k: pytest.fail(
-            "the recorded location should have been enough, no scripts-dir scan"
-        ),
-    )
-    executable = tmp_path / "venv" / "bin" / "klt-wave"
-    executable.parent.mkdir(parents=True)
-    executable.write_text("#!/bin/sh\n", encoding="utf-8")
-    assert wave._binary_path() == str(executable)
+    (dist_info / "RECORD").write_text("../../../bin/klt-wave,,\n")
+    monkeypatch.syspath_prepend(str(site_packages))
+    wheel_binary = venv / "bin" / "klt-wave"
+    wheel_binary.parent.mkdir()
+    wheel_binary.touch()
+
+    assert wave._binary_path() == str(cargo_binary if has_manifest else wheel_binary)
 
 
 # ---------------------------------------------------------------------------
@@ -185,6 +163,30 @@ def test_wave_wheel_ships_the_apache_license_text():
     ) in apache
     assert "   APPENDIX: How to apply the Apache License to your work.\n" in apache
     assert apache.rstrip().endswith("limitations under the License.")
+
+
+@pytest.mark.parametrize(
+    ("filename", "upstream_sha256"),
+    [
+        (
+            "LICENSE-fst-reader",
+            "c34cebd3f2d9a3a6aa405584dca875f0ef521bb1513cd9feb2bef1edf126713d",
+        ),
+        (
+            "LICENSE-fst-writer",
+            "838f73831b25e903b178538f8ec9bae583e448d0b89603ec50f3e84480501be4",
+        ),
+    ],
+)
+def test_installed_wheel_contains_fst_license(filename, upstream_sha256):
+    """Match LICENSE from the locked fst-reader 0.17.1 and fst-writer 0.3.2."""
+    try:
+        dist = importlib.metadata.distribution("klt-wave-native")
+    except importlib.metadata.PackageNotFoundError:
+        pytest.skip("klt-wave-native wheel is not installed")
+    license_text = dist.read_text(f"licenses/{filename}")
+    assert license_text is not None, f"wheel is missing {filename}"
+    assert hashlib.sha256(license_text.encode("utf-8")).hexdigest() == upstream_sha256
 
 
 def test_wave_wheel_notice_restates_the_root_notice_attribution():

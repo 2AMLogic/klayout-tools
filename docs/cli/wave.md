@@ -45,12 +45,20 @@ engine. Like `klt lvs`/`klt sim`/`klt techmap`, both subcommands take a
 test` binary crate — no `pyo3` extension module, the same
 "deliberately a plain binary crate" shape [`klt techmap`](techmap.md) uses
 — and it ships prebuilt (issue #11114). There are two ways to get the
-binary, and `klt wave` looks for them in this order:
+binary. The lookup order depends on where the Python package is installed.
 
-1. **The `wave` extra (no Rust toolchain needed).** The crate is packaged
-   with maturin `bindings = "bin"` and published to PyPI as
-   `klt-wave-native`; the wheel simply installs the `klt-wave` executable
-   into the environment's scripts directory:
+1. **A checkout Cargo build.** When the Python package runs from a source
+   checkout containing `native/wave/Cargo.toml`, it looks for a Cargo build
+   first, including in a redirected `CARGO_TARGET_DIR`.
+
+   ```sh
+   cd native/wave && cargo build --release
+   ```
+
+2. **The `wave` extra (no Rust toolchain needed).** An installed Python
+   package uses the wheel. A checkout also uses it when no Cargo build is
+   available. The `klt-wave-native` wheel installs the `klt-wave`
+   executable into the environment's scripts directory.
 
    ```sh
    pip install 'klayout-tools[wave]'                        # installed tool
@@ -62,15 +70,8 @@ binary, and `klt wave` looks for them in this order:
    so use a checkout and build from source. The base `klayout-tools`
    install never pulls this in, so a plain `pip install klayout-tools`
    stays pure-Python.
-2. **A checkout `cargo build`.** From a `klayout-tools` source checkout:
-
-   ```sh
-   cd native/wave && cargo build --release
-   ```
-
-   A checkout build always wins over the installed wheel, so a developer's
-   own build is the one that runs. (`uv sync --extra wave` in a checkout
-   builds the same wheel from source instead.)
+   In a checkout, `uv sync --extra wave` builds and installs the wheel
+   from source.
 
 With neither — no built binary and no `klt-wave-native` wheel — `klt wave
 build`/`klt wave query` fail with a clear, actionable message naming both

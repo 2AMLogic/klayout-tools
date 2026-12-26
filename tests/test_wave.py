@@ -400,7 +400,9 @@ def test_installed_wheel_build_then_query_modexp_canary(tmp_path, monkeypatch):
     must run through the executable the `klt-wave-native` wheel installed --
     the real `_binary_path()` fallback, not a monkeypatched path, and with
     no `cargo` involved."""
-    monkeypatch.setattr(wave, "find_cargo_binary", lambda *_args: None)
+    # Pytest imports the checkout's wrapper. Give it the missing crate
+    # directory it would see inside site-packages so it resolves the wheel.
+    monkeypatch.setattr(wave, "_WAVE_CRATE_DIR", str(tmp_path / "native" / "wave"))
 
     binary = wave._binary_path()
 

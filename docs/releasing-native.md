@@ -19,10 +19,10 @@ installed distribution, not `PATH`). Other platforms fall back to the
 from-source build (`docs/cli/yield.md#building-the-native-extension`,
 `docs/cli/wave.md#building-the-native-binary`).
 
-The `wave` wheel and its sdist carry `LICENSE` (MIT), `LICENSE-APACHE` and
-`NOTICE` from `native/wave/` (maturin includes those file names
-automatically), because the crate ports Apache-2.0 code; keep the three in
-step with the repository-root `LICENSE` and `NOTICE`.
+The `wave` wheel and sdist carry the project `LICENSE` (MIT), `NOTICE`
+and `LICENSE-APACHE` for the ported code, and the full upstream notices in
+`LICENSE-fst-reader` and `LICENSE-fst-writer`. When updating either FST
+dependency, check its `LICENSE` against the copy in `native/wave/`.
 
 ## One-time operator setup (not automatable by an agent)
 
@@ -52,9 +52,9 @@ native publication; otherwise `pip install 'klayout-tools[<extra>]'` fails with
    built wheel into a clean venv next to klayout-tools and runs
    `tests/test_<crate>*.py` against it (skips count as failure), then
    publishes with trusted publishing. For a `pyo3` crate the tests import the
-   installed extension module; for `wave` they select the tests whose name
-   contains `installed_wheel`, which run a real `klt wave build` + `query`
-   through the wheel's `klt-wave` executable with no `cargo build` involved.
+   installed extension module. For `wave`, the `installed_wheel` tests check
+   both packaged FST licenses against their upstream digests and run
+   `klt wave build` and `query` through the wheel's executable.
    The tag must not start with `v`, so it never fires `publish.yml`.
 4. Then follow `RELEASING.md` for the klayout-tools `v*` tag.
 

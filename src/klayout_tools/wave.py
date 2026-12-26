@@ -113,14 +113,9 @@ class WaveError(Exception):
 
 
 def _binary_path() -> str:
-    """The `klt-wave` binary to run: a checkout cargo build first -- release
-    preferred over debug, in every target directory cargo may have built
-    into (``_native.find_cargo_binary``, issue #3189), mirroring
-    `techmap.py::_binary_path()`'s exact convention (itself matching
-    `tests/corpus/techmap/compare.py`'s `_ensure_binary`) -- then, when
-    there is none (a `pip`/`uvx` install has no `native/wave/` directory
-    at all), the executable the `klt-wave-native` wheel installed
-    (``_native.find_installed_binary``, issue #11114).
+    """Prefer a Cargo build when this Python package belongs to a source
+    checkout. An installed package resolves the binary from its native
+    wheel even if the caller set ``CARGO_TARGET_DIR`` for another project.
 
     Raises :class:`WaveError` with a clear, actionable message naming both
     remedies if neither exists -- this module never silently shells out to
@@ -128,9 +123,10 @@ def _binary_path() -> str:
     spike a caller of `run_wave_build`/`run_wave_query` would not expect);
     building is a deliberate, explicit step.
     """
-    found = find_cargo_binary(_WAVE_CRATE_DIR, _BIN_NAME)
-    if found is not None:
-        return found
+    if os.path.isfile(os.path.join(_WAVE_CRATE_DIR, "Cargo.toml")):
+        found = find_cargo_binary(_WAVE_CRATE_DIR, _BIN_NAME)
+        if found is not None:
+            return found
     found = find_installed_binary(_NATIVE_DIST, _BIN_NAME)
     if found is not None:
         return found

@@ -196,9 +196,8 @@ jobs:
           . .wheel-venv/bin/activate
           if [ "$BINDINGS" = "bin" ]; then
             # A `bindings = "bin"` wheel has no module to import: it installs
-            # the crate's executable into the venv's scripts directory. Only
-            # the tests that run that executable are selected, so a checkout
-            # `cargo build` can never stand in for the wheel's binary.
+            # the crate's executable into the venv's scripts directory.
+            # The selected tests run it and verify the bundled notices.
             exe="$(command -v "klt-${CRATE}")"
             case "$exe" in
               "$PWD"/.wheel-venv/*) ;;
