@@ -53,10 +53,7 @@ from ._paths import load_request_arg as _shared_load_request_arg
 from ._paths import load_request_json
 from ._paths import validate_request_shape as _shared_validate_request_shape
 from ._provenance import build_provenance, content_hash
-from ._report_verify import (
-    build_check_result,
-    resolve_committed_path,
-)
+from ._report_verify import build_check_result
 from ._report_verify import load_committed_report as _load_committed_report
 from .coverage import (
     REASON_ALL_RULES_SKIPPED,
@@ -2507,7 +2504,9 @@ def rerun_drc_report(
     other difference, violations and the input content hash ``--check`` verifies.
 
     Raises :class:`DrcError` for a missing/unparseable committed report, a
-    report missing ``file``/``deck`` to rerun, or any error the rerun itself
+    report missing ``file``/``deck`` to rerun, a ``scope: "repo"`` ``file``
+    whose report sits outside every checkout (issue #11361: named as an
+    unresolvable input, never a missing field), or any error the rerun itself
     raises (bad file, unknown deck, engine error) -- never a traceback.
 
     Explicit ``--pdk`` and ``--pdk-root`` flags select the fresh run's PDK;
@@ -2526,6 +2525,7 @@ def rerun_drc_report(
         _rerun_pdk_selection,
         recorded_native_deck_vars,
         recorded_waivers_file,
+        rerun_input_path,
         rerun_result,
         shared_rerun_kwargs,
     )
@@ -2537,11 +2537,7 @@ def rerun_drc_report(
             f"{report_path} is an --engine both (crosscheck) report "
             "(use --check without --rerun)"
         )
-    file_path = resolve_committed_path(
-        committed.get("file"), report_path=report_path, override=input_path
-    )
-    if not file_path:
-        raise DrcError(f"committed report has no 'file' field to rerun: {report_path}")
+    file_path = rerun_input_path(committed, report_path, input_path)
     deck = committed.get("deck")
     if not deck:
         raise DrcError(f"committed report has no 'deck' field to rerun: {report_path}")
