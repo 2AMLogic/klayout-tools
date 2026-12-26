@@ -1536,6 +1536,7 @@
         "klayout_tools.sim_batch_refusal",
         "klayout_tools.sim_ac_waveform",
         "klayout_tools.sim_batch_complete",
+        "klayout_tools.sim_batch_complete_identity",
         "klayout_tools.sim_batch_history",
         "klayout_tools.sim_batch_resume",
         "klayout_tools.sim_batch_resume_map",
