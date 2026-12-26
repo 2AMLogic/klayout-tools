@@ -334,26 +334,22 @@ def _compare_sdc_delays(commands, cmd, scalar, per_port, clock_port, clock_ports
     return seen
 
 
-def _left_out(commands, cmd, per_port, clock_ports, covered, out):
-    """A bound an all-ports SDC line delays while the session sets none:
-    every bound of a secondary clock port without an entry (issue #10687;
-    ``clock_ports`` names the primary first), or a bound the port's entry
-    omits (issue #10863). Each is reported per line that sets the bound,
-    unless the SDC names the port for that bound too."""
+def _report_omitted_delay_bounds(commands, cmd, per_port, clock_ports, covered, out):
+    """Report all-ports bounds missing from the session and any explicit port line."""
     entries = per_port or {}
-    ports = [p for p in clock_ports[1:] if p not in entries]
-    left_out = [
+    secondary = [(port, {}) for port in clock_ports[1:] if port not in entries]
+    omitted = [
         (port, side)
-        for port in [*ports, *sorted(entries)]
+        for port, entry in [*secondary, *sorted(entries.items())]
         for side in ("min", "max")
-        if port not in entries or entry_bound(entries[port], side) is None
+        if (port, side) not in covered and entry_bound(entry, side) is None
     ]
     out.extend(
         _mismatch(cmd, port, c["value"], None, bound=side, line=c["line"])
         for c in commands
         if c["cmd"] == cmd and c["subject"] is None
-        for port, side in left_out
-        if side in c["sides"] and (port, side) not in covered
+        for port, side in omitted
+        if side in c["sides"]
     )
 
 
@@ -362,11 +358,10 @@ def _compare_delays(commands, cmd, scalar, per_port, clock_port, out, clock_port
         commands, cmd, scalar, per_port, clock_port, clock_ports, out
     )
     covered = {(subject, side) for subject, side, _clock in seen}
-    _left_out(commands, cmd, per_port, clock_ports, covered, out)
+    _report_omitted_delay_bounds(commands, cmd, per_port, clock_ports, covered, out)
     for side in ("min", "max"):
-        if scalar is not None and (None, side, clock_port) not in seen:
-            if (None, side) not in covered:
-                out.append(_mismatch(cmd, "*", None, scalar, bound=side))
+        if scalar is not None and (None, side) not in covered:
+            out.append(_mismatch(cmd, "*", None, scalar, bound=side))
     for port, entry in sorted((per_port or {}).items()):
         expected_clock = entry_clock(entry, clock_port)
         for side in ("min", "max"):

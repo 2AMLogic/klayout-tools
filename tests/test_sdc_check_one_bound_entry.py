@@ -113,3 +113,28 @@ def test_explicit_line_for_the_omitted_bound_is_reported_once(
     assert out["mismatches"] == [
         _left_out(command, port, "min", 0.3, 2 if explicit_first else 3)
     ]
+
+
+def test_all_inputs_reports_omitted_bounds_per_line_with_mixed_entries(tmp_path):
+    clocks = [*TWO_CLOCKS, {"port": "clk_c", "period_ns": 2.0}]
+    command = "set_input_delay"
+    out = _drift(
+        tmp_path,
+        _DIRECTIONS[0],
+        [
+            f"{command} 0.5 -clock clk_a [all_inputs]",
+            f"{command} 0.3 -clock clk_a -max [get_ports d0]",
+            f"{command} 0.5 -clock clk_a -max [all_inputs]",
+        ],
+        clocks,
+        input_delays={"d0": {"min_ns": 0.5}, "clk_c": {"min_ns": 0.5}},
+    )
+    assert out["status"] == "drift"
+    assert out["mismatches"] == [
+        _left_out(command, "d0", "max", 0.3, 5),
+        _left_out(command, "clk_b", "min", 0.5, 4),
+        _left_out(command, "clk_b", "max", 0.5, 4),
+        _left_out(command, "clk_c", "max", 0.5, 4),
+        _left_out(command, "clk_b", "max", 0.5, 6),
+        _left_out(command, "clk_c", "max", 0.5, 6),
+    ]
