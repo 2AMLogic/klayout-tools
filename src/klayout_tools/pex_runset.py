@@ -42,6 +42,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .extract import run_extract
+from .extract_netselect import SelectorWarning
 from .extract_runset_flags import (
     RUNSET_ENGINE,
     parse_deck_vars,
@@ -222,11 +223,6 @@ def critical_net_warnings(extract_report: Mapping[str, Any]) -> list[str]:
     return list(extract_report.get(CRITICAL_NET_WARNINGS) or ())
 
 
-#: Every warning the curated leg emits about a ``--critical-net*`` selection
-#: names the flag.
-_CRITICAL_NET_FLAG = "--critical-net"
-
-
 def carry_critical_net_selectors(
     report: dict[str, Any],
     parasitics: Mapping[str, Any],
@@ -247,7 +243,7 @@ def carry_critical_net_selectors(
         return
     report["parasitics"]["critical_nets"] = parasitics.get("critical_nets") or []
     report["parasitics"]["lateral_coupling"] = parasitics["lateral_coupling"]
-    selected = [w for w in curated_warnings if _CRITICAL_NET_FLAG in w]
+    selected = [str(w) for w in curated_warnings if isinstance(w, SelectorWarning)]
     report["warnings"].extend(selected)
     report[CRITICAL_NET_WARNINGS] = selected
 

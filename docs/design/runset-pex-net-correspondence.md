@@ -179,7 +179,9 @@ citation identifies an unmatched substrate return when one was used.
   `--probe`, and the correspondence's own probes are not caller inputs.
 - Added cards get instance names unique in SPICE's case-insensitive
   namespace (a `_<n>` suffix on a repeat), because joining two node names
-  with `_` can spell the same name for two different pairs.
+  with `_` can spell the same name for two different pairs. The names are
+  compared with the other cards of the selected subcircuit only, apart from
+  node names, so a net labelled like a card does not rename that card.
 - `klt extract` itself still extracts devices-and-connectivity only under
   the runset engine; the merged leg is a `klt pex` concern (the leg `klt
   pex` re-simulates), and `klt extract --engine klayout-runset --deck`

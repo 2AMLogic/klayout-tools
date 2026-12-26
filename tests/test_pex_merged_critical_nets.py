@@ -12,6 +12,7 @@ couples; ``FAR`` sits 0.50 um from ``VIC`` and does not. Other wire sets are
 
 from __future__ import annotations
 
+import json
 import subprocess
 
 import klayout.db as kdb
@@ -313,3 +314,48 @@ def test_literal_prefix_names_a_net_spelled_like_a_probe_selector(
     assert report["parasitics"]["critical_nets"] == ["probe:clk"]
     assert len(_plcc(text)) == 1
     assert report["net_correspondence"]["omitted_couplings"] == []
+
+
+def test_node_spelled_like_a_card_does_not_rename_that_card(tmp_path, wire_runset):
+    """Node and instance names are separate SPICE namespaces. A testbench
+    addresses a card by name, so a net label must not move it."""
+    wires = (("A", 0), ("RA_plr", 2220))
+    _, text = _merged_wires(tmp_path, "namespaces", wires=wires)
+
+    cards = [line.split() for line in text.splitlines()]
+    assert [c[1:3] for c in cards if c[:1] == ["RA_plr"]] == [["A", "A__kltph"]]
+    assert not any(c[0].startswith("RA_plr_") for c in cards if c)
+
+
+@pytest.mark.parametrize(
+    ("deck", "pins", "selector", "expected"),
+    [
+        ("sg13g2", ["--pins", "VIC"], "VIC", []),
+        ("sg13g2", ["--pins", "VIC"], "NOPE", ["name(s) 'NOPE' match no net"]),
+        # This deck reads `.pin` labels, so the `.text` ones name nothing.
+        (
+            "sg13cmos5l",
+            [],
+            "VIC",
+            ["name(s) 'VIC' match no net", "curates no lateral (same-layer) coupling"],
+        ),
+    ],
+)
+def test_only_the_selections_own_warnings_reach_the_envelope(
+    tmp_path, wire_runset, capsys, deck, pins, selector, expected
+):
+    """Another diagnostic quoting a layout label that spells the flag is not
+    a selector warning."""
+    wires = (("VIC", 0), ("aux--critical-net", 2220))
+    gds, deck_file = _inputs(tmp_path, "source", wires)
+    engine = ["--engine", "klayout-runset", "--deck-file", deck_file, "--deck", deck]
+    selection = [*pins, "--critical-net", selector]
+    code = main(["pex", gds, *engine, *selection, "--extract-only", "--format", "json"])
+
+    captured = capsys.readouterr()
+    assert code == 4, captured.err  # extract-only: ran, graded nothing
+    warnings = json.loads(captured.out).get("warnings", [])
+    assert not any("kept 1 net(s) internal" in w for w in warnings)
+    selected = [w for w in warnings if "--critical-net" in w]
+    assert len(selected) == len(expected)
+    assert all(fragment in w for fragment, w in zip(expected, selected, strict=True))
