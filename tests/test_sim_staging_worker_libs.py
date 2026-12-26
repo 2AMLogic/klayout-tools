@@ -21,6 +21,7 @@ from test_sim_batch_worker_library import (
     _finished,
     _fleet,
     _refused_resume,
+    _reused,
     _write_deck,
 )
 
@@ -107,6 +108,102 @@ def test_incomplete_library_expansion_is_unverifiable():
     assert unverified_libraries("top", files, include_limit=100) == (
         "a (cannot verify section 'tt')",
     )
+
+
+@pytest.mark.parametrize(
+    ("lines", "expected"),
+    [
+        ([".incl\n"], ("top (cannot parse include '.incl')",)),
+        ([".lib\n"], ("top (cannot parse library '.lib')",)),
+        ([".lib worker.lib\n"], ("worker.lib",)),
+        (['.lib " local.lib" tt\n'], (" local.lib",)),
+        (['.lib "dir/../local.lib" tt\n'], ("dir/../local.lib",)),
+        (['.incfoo "././local.lib"\n'], ()),
+    ],
+)
+def test_scan_only_verifies_targets_proven_to_be_in_the_upload(lines, expected):
+    files = {"top": lines, "local.lib": [".param rload=1k\n"]}
+    assert unverified_libraries("top", files, include_limit=100) == expected
+
+
+def test_unterminated_library_continuation_is_unverifiable():
+    files = {"top": [".lib a tt"], "a": [".lib tt", ".lib " + "\\\\"]}
+    assert unverified_libraries("top", files, include_limit=100) == (
+        "a (unterminated library continuation)",
+    )
+
+
+def test_ngspice_init_can_select_inline_libraries():
+    files = {"top": [".lib local.lib tt"], "local.lib": [".param rload=1k"]}
+    in_compat_mode = unverified_libraries(
+        "top", files, include_limit=100, ngspice_init=("set ngbehavior=ps",)
+    )
+    assert in_compat_mode == ()
+    assert unverified_libraries(
+        "top", files, include_limit=100, ngspice_init=("* set ngbehavior=ps",)
+    ) == ("local.lib (cannot verify section 'tt')",)
+
+
+def _write_worker_dependency_deck(root, form):
+    pdk = root / "worker-pdk"
+    library = pdk / "x.lib"
+    target = library
+    request_path = root / "request.json"
+    request = json.loads(request_path.read_text())
+    request["models"]["pdk_root"] = str(pdk)
+    if form == "incl":
+        target = pdk / "group.inc"
+        card = f'.incl "{target}"'
+    elif form in {"ps", "lt"}:
+        request["options"] = {"ngspice_init": [f"set ngbehavior = '{form}'"]}
+        section = " tt" if form == "lt" else ""
+        card = f'.lib "{library}"{section}'
+    else:
+        continuation = "\\\\"
+        (root / "local.lib").write_text(
+            f"* library\n.lib tt\n* comment {continuation}\n"
+            f'.lib {continuation}\n"{library}" tt\n.endl tt\n'
+        )
+        card = ".lib local.lib tt"
+    request_path.write_text(json.dumps(request))
+    (root / "body.spice").write_text(CIRCUIT + card + "\n")
+    return str(target)
+
+
+@pytest.mark.parametrize("form", ["incl", "ps", "lt", "backslash"])
+@pytest.mark.parametrize(
+    ("hosts", "cut_off"),
+    [(1, False), (2, False), (2, True)],
+    ids=["receipt", "completed", "interrupted"],
+)
+def test_unshipped_dependencies_refuse_automatic_reuse(
+    tmp_path, monkeypatch, form, hosts, cut_off
+):
+    runner, run, submitted, _, _ = _fleet(
+        tmp_path, monkeypatch, "no_library", hosts=hosts, cut_off=cut_off
+    )
+    target = _write_worker_dependency_deck(tmp_path, form)
+    corners = run()["corners"]
+    assert sum(corner["status"] == "pass" for corner in corners) == (
+        2 if cut_off else 4
+    )
+    assert target in _refused_resume(run, runner, submitted)
+
+
+def test_relative_alias_of_shipped_library_resumes_finished_run(tmp_path, monkeypatch):
+    runner, run, submitted, _, _ = _fleet(tmp_path, monkeypatch, "no_library")
+    (tmp_path / "body.spice").write_text(
+        CIRCUIT + '.lib local.lib ss\n.lib "./local.lib" tt // load\n'
+    )
+    (tmp_path / "local.lib").write_text(
+        "* library\n.lib ss\n.param slow=1\n.endl ss\n"
+        ".lib tt\n.param rload=1k\n.endl tt\n"
+    )
+    assert _finished(run())
+    submitted.clear()
+    runner.calls.clear()
+    assert _reused(run(resume=True)) == 4
+    assert submitted == [] and runner.calls == []
 
 
 def _upgrade_request(root):

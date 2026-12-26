@@ -6888,9 +6888,11 @@ three gaps directly, as an extension of `local`/`local-parallel` (and any
   another `$VAR`. This host cannot see whether that file changed since the
   earlier run, for example with a new runner image. The rule is the same when
   the `.lib` is in an included file or in a selected section of a shipped
-  library. The client checks the staged files, including `.library` cards
-  and continued lines. If it cannot verify a selected section or expand its
-  includes, it also treats those results as unverifiable.
+  library. The client checks the staged files, including `.library` cards,
+  continued lines, and `.lib` files read as includes in ngspice compatibility
+  modes. An include such as `.incl` can itself load a library. If the client
+  cannot expand an include or verify a selected section, it treats the results
+  as unverifiable.
   For such a deck `--resume`:
 
   - refuses a retained `batch-shards.json` or `batch-complete.json` with
