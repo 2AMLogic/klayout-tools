@@ -104,7 +104,13 @@ def read(path, **overrides):
         ("Mn Z A Vn Nb nfet W=0.4n L=1u", "invalid_dimension"),
         ("Mn Z A Vn Nb nfet W={width} L=1u", "invalid_dimension"),
         ("Mn Z A Vn Nb nfet W=1u L=1u nf=2", "unsupported_device"),
+        ("Mn Z A Vn Nb nfet W=1u L=1u m=2000m", "unsupported_device"),
+        (
+            "Mn Z A Vn Nb nfet W=1u L=1u mult=1000.000000000000000000000000001m",
+            "unsupported_device",
+        ),
         ("Mn Z A Vn Nb nfet W=1u L=1u m={count}", "unsupported_device"),
+        ("Mn Z A Vn Nb nfet W=1u L=1u m=1e999999999999999999999", "unsupported_device"),
         ("Mn Z A Vn Nb nfet W=1e305 L=1u", "invalid_dimension"),
     ],
 )
@@ -113,6 +119,14 @@ def test_rejects_device(tmp_path, n, code):
         read(example(tmp_path, n=n))
     assert exc.value.code == code
     assert "MN" in str(exc.value).upper()
+
+
+@pytest.mark.parametrize("key", ["m", "nf", "mult"])
+def test_unit_multiplicity_with_spice_suffix(tmp_path, key):
+    path = example(tmp_path)
+    expected = read(path)
+    path.write_text(path.read_text().replace("nfet W=1u", f"nfet {key}=1000m W=1u"))
+    assert read(path) == expected
 
 
 @pytest.mark.parametrize(
@@ -203,6 +217,7 @@ def test_invalid_options(tmp_path, options, code):
         (".subckt pair Z", "invalid_subcircuit"),
         (".subckt pair\n.ends\n.subckt PAIR\n.ends", "invalid_subcircuit"),
         (".option scale=1u\n.subckt pair\n.ends", "unsupported_connectivity"),
+        (".subckt pair\n.ends\n.end\n.option scale=2", "unsupported_connectivity"),
         (
             ".subckt child\n.ends\n.subckt pair\nX1 A B C D child\n.ends",
             "unsupported_device",
@@ -220,3 +235,20 @@ def test_source_scope(tmp_path, source, code):
     with pytest.raises(RowError) as exc:
         read(path)
     assert exc.value.code == code
+
+
+@pytest.mark.parametrize("directive", [".option scale=2", ".global mid"])
+def test_rejects_directive_in_unselected_subcircuit(tmp_path, directive):
+    path = tmp_path / "row.spice"
+    pair = (FIXTURES / "gf180mcu.spice").read_text()
+    spare = ".subckt spare A\nR1 A 0 1k\n.ends spare\n"
+    path.write_text(pair)
+    expected = read(path)
+    path.write_text(spare + pair)
+    assert read(path) == expected
+
+    path.write_text(spare.replace(".ends spare", f"{directive}\n.ends spare") + pair)
+    with pytest.raises(RowError) as exc:
+        read(path)
+    assert exc.value.code == "unsupported_connectivity"
+    assert directive in str(exc.value)

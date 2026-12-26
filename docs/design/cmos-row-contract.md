@@ -60,12 +60,15 @@ primitives, with positional terminals in **D G S B** order. Plain `M` cards
 also accept the explicit classes `nfet`, `pfet`, `nmos` and `pmos`. The PDK
 model table supplies polarity, including its curated aliases and flavours.
 
-This is a literal cell interface. Hierarchy, includes, model declarations,
-parameter expressions, scale directives and implicit bodies are outside its
-grammar. Each card describes one device. The optional instance parameters
-`nf`, `m` and `mult` accept unit multiplicity. Source-level validation catches
-omitted sizes and unsupported cards before a parser can supply a default or
-omit an instance from its device list.
+This is a literal cell interface. The file accepts only the structural
+directives above. Other directives, including `.global` and `.option scale`,
+are errors anywhere in the file because they can affect the selected cell.
+Only the selected cell's device cards are normalized. Its devices require
+explicit bodies and literal parameters, and each card describes one device.
+The optional instance parameters `nf`, `m` and `mult` accept SPICE literals
+that equal exactly one after suffix scaling, such as `m=1000m`. Source-level
+validation catches omitted sizes and unsupported cards before a parser can
+supply a default or omit an instance from its device list.
 
 Numeric SPICE suffixes and scientific notation give sizes in metres
 (`0.65u`, `650n` and `6.5e-7` denote the same width). A bare decimal on an

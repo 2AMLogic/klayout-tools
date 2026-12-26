@@ -91,7 +91,8 @@ def _select_cell(path: Path, top: str) -> tuple[list[str], list[str], set[str]]:
     # subcircuit instances. Keep the original card IDs and port declaration.
     cells: dict[str, tuple[list[str], list[str]]] = {}
     active = ""
-    for line in logical_lines(path.read_text(encoding="utf-8")):
+    cards = logical_lines(path.read_text(encoding="utf-8"))
+    for index, line in enumerate(cards):
         words = line.split()
         card = words[0].lower()
         if card == ".subckt":
@@ -105,14 +106,13 @@ def _select_cell(path: Path, top: str) -> tuple[list[str], list[str], set[str]]:
             if not active or [w.upper() for w in words[1:]] not in ([], [active]):
                 raise RowError("invalid_subcircuit", f"Unexpected {line}")
             active = ""
-        elif active:
-            cells[active][1].append(line)
-        elif card == ".end":
+        elif line.lower() == ".end" and not active and index == len(cards) - 1:
             break
+        elif not active or card.startswith("."):
+            # Directives such as .global and .option scale can affect other cells.
+            raise RowError("unsupported_connectivity", f"Unsupported card: {line}")
         else:
-            raise RowError(
-                "unsupported_connectivity", f"Unsupported top-level card: {line}"
-            )
+            cells[active][1].append(line)
     if active or top.upper() not in cells:
         raise RowError(
             "invalid_subcircuit", f"Missing or unterminated subcircuit for {top!r}"
@@ -165,6 +165,18 @@ def _mos_class(
     return device_class
 
 
+def _is_unit_count(raw: str) -> bool:
+    match = NUMBER_RE.fullmatch(raw)
+    if match is None:
+        return False
+    mantissa, suffix = match.groups()
+    try:
+        # Compare against the exact reciprocal so a near-unit value stays distinct.
+        return Decimal(mantissa) == 1 / Fraction(str(suffix_scale(suffix)))
+    except InvalidOperation:
+        return False
+
+
 def _device(
     line: str,
     models: dict[str, str],
@@ -177,8 +189,7 @@ def _device(
     device_id = name.upper()
     kind = device_id[0]
     if kind not in ("M", "X"):
-        code = "unsupported_connectivity" if kind == "." else "unsupported_device"
-        raise RowError(code, f"Unsupported row card {name}")
+        raise RowError("unsupported_device", f"Unsupported row card {name}")
     positional, params = split_params(args)
     model = positional[-1].lower() if positional else ""
     device_class = _mos_class(kind, name, model, models, cells)
@@ -191,11 +202,7 @@ def _device(
 
     for key in sorted(params.keys() - {"w", "l"}):
         value = params[key]
-        try:
-            unit_count = key in ("nf", "m", "mult") and Decimal(value) == 1
-        except InvalidOperation:
-            unit_count = False
-        if not unit_count:
+        if key not in ("nf", "m", "mult") or not _is_unit_count(value):
             raise RowError(
                 "unsupported_device", f"{name}: unsupported parameter {key}={value}"
             )
