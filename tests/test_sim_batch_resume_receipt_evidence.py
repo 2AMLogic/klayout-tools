@@ -167,18 +167,44 @@ _ERROR_ENVELOPE = json.dumps(
 )
 
 
-@pytest.mark.parametrize("kind", ["incomplete", "error-envelope"])
+def test_plain_resume_keeps_worker_ids_from_a_complete_report(tmp_path, monkeypatch):
+    fixture = _receipt_fleet_fixture(tmp_path, monkeypatch)
+    job = _abandoned_first_run(fixture)
+    fixture.states[job] = "done"
+    report = json.loads(_sim_report(corner_ids=fixture.ids))
+    for row, temp in zip(report["corners"], [-40, 0, 27, 125], strict=True):
+        row.update(corner_id=f"worker-{temp}", process=None, temperature_c=temp)
+    fixture.runner.outputs_by_job[job] = {"report.json": json.dumps(report)}
+
+    for _ in range(2):
+        resumed = fixture.run(resume=True)
+        assert len(_launches(fixture.runner)) == 1
+        assert resumed["environment"]["remote"]["job_id"] == job
+        assert [row["corner_id"] for row in resumed["corners"]] == [
+            row["corner_id"] for row in report["corners"]
+        ]
+
+
+@pytest.mark.parametrize(
+    ("kind", "reason"),
+    [
+        ("incomplete", "no result for 2 of 4"),
+        ("disjoint", "no result for 4 of 4"),
+        ("error-envelope", "worker failed"),
+    ],
+)
 def test_a_done_job_without_every_corner_is_submitted_once(
-    tmp_path, monkeypatch, capsys, kind
+    tmp_path, monkeypatch, capsys, kind, reason
 ):
     fixture = _receipt_fleet_fixture(tmp_path, monkeypatch)
     job = _abandoned_first_run(fixture)
     fixture.states[job] = fixture.fleet.default_state = "done"
-    report = (
-        _sim_report(corner_ids=tuple(fixture.ids[:2]))
-        if kind == "incomplete"
-        else _ERROR_ENVELOPE
-    )
+    reports = {
+        "incomplete": _sim_report(corner_ids=tuple(fixture.ids[:2])),
+        "disjoint": _sim_report(corner_ids=("old-a", "old-b", "old-c", "old-d")),
+        "error-envelope": _ERROR_ENVELOPE,
+    }
+    report = reports[kind]
     fixture.runner.outputs_by_job[job] = {"report.json": report}
     capsys.readouterr()
 
@@ -188,7 +214,6 @@ def test_a_done_job_without_every_corner_is_submitted_once(
         assert all(c["status"] == "pass" for c in resumed["corners"])
         assert len(_launches(fixture.runner)) == 3
 
-    reason = "no result for 2 of 4" if kind == "incomplete" else "worker failed"
     assert reason in capsys.readouterr().err
 
 

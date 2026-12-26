@@ -461,6 +461,7 @@ def reassemble_corners(
     points: Sequence[Any],
     fresh: list[dict[str, Any]],
     completed: dict[str, dict[str, Any]],
+    remote_environment: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """On resume, merge fresh and checkpointed reports in request order.
 
@@ -471,4 +472,16 @@ def reassemble_corners(
     if not resume:
         return fresh
     by_id = {**completed, **{corner["corner_id"]: corner for corner in fresh}}
+    # With a complete report under distinct older worker IDs there are no
+    # checkpoint rows to merge. Keep the worker's labels and reported order.
+    remote = remote_environment or {}
+    if (
+        remote.get("provider") == "aws-batch-fleet"
+        and remote.get("job_id")
+        and remote.get("state") == "done"
+        and not completed
+        and len(by_id) == len(fresh) == len(points)
+        and by_id.keys().isdisjoint(point.corner_id for point in points)
+    ):
+        return fresh
     return [by_id[point.corner_id] for point in points]

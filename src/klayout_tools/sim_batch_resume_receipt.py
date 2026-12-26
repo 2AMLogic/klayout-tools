@@ -276,7 +276,7 @@ def follow_receipt_job(
         )
     try:
         with sim_batch_corner_recovery.following(
-            resume_job.job_id, resume_job.receipt
+            resume_job.job_id, resume_job.receipt, require_corner_ids=True
         ) as followed_job:
             result = sim_batch_reattach._resume_one_job(
                 config=config,

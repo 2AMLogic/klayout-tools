@@ -57,20 +57,28 @@ class Followed:
     #: The ``request_sha256`` the job was submitted under. The resume may have
     #: regrouped the request since; the worker's records still carry this one.
     submitted_sha256: str | None
+    #: A shard or partial dispatch must join these rows to units by ID.
+    require_corner_ids: bool
     #: Why completed units may exist that this run could not read or install.
     collection_error: str | None = None
 
 
+# Collection runs synchronously. A future thread-pool handoff for this job
+# must propagate its context; fresh capacity-retry shards have their own jobs.
 _FOLLOWED: contextvars.ContextVar[Followed | None] = contextvars.ContextVar(
     "klt_followed_batch_job", default=None
 )
 
 
 @contextlib.contextmanager
-def following(job_id: str, receipt: dict[str, Any]) -> Iterator[Followed]:
+def following(
+    job_id: str, receipt: dict[str, Any], *, require_corner_ids: bool
+) -> Iterator[Followed]:
     """Collect ``job_id`` as the submission its ``receipt`` recorded."""
     digest = receipt.get("request_sha256")
-    followed = Followed(job_id, digest if isinstance(digest, str) else None)
+    followed = Followed(
+        job_id, digest if isinstance(digest, str) else None, require_corner_ids
+    )
     token = _FOLLOWED.set(followed)
     try:
         yield followed
@@ -392,6 +400,26 @@ def recovered_timeout(environment: dict[str, Any] | None) -> bool:
     )
 
 
+def _missing_corner_ids(
+    job_id: str, corners: list[dict[str, Any]], points: list[CornerPoint]
+) -> list[str]:
+    reported = {
+        cid for row in corners if isinstance(cid := row.get("corner_id"), str) and cid
+    }
+    missing = [p.corner_id for p in points if p.corner_id not in reported]
+    if len(missing) == len(points):
+        followed = _followed(job_id)
+        if followed is None:
+            return []
+        # A complete standalone job can return its worker's own ID spelling.
+        # Joining to shards or checkpointed rows needs each requested ID.
+        if not followed.require_corner_ids and len(reported) == len(corners) == len(
+            points
+        ):
+            return []
+    return missing
+
+
 def collected_failure(
     job_id: str,
     report: dict[str, Any],
@@ -403,8 +431,9 @@ def collected_failure(
 
     ``None`` when it can be used. A worker's klt error envelope becomes the
     requested corners' failed rows, keeping its diagnosis. A report covering
-    only some of the requested corner ids (for a followed receipt, lacking any
-    of them) raises ``batch_report_invalid``, as does any other shape."""
+    only some of the requested corner ids (or missing any ID needed for
+    shard or checkpoint reassembly) raises ``batch_report_invalid``, as does
+    an unrecognized report shape."""
     if not points:
         return None
     kind, error = classify_collected_report(report)
@@ -419,11 +448,8 @@ def collected_failure(
         )
     problem = "has an unrecognized shape"
     if kind == "report":
-        ids = [corner.get("corner_id") for corner in report["corners"]]
-        reported = {corner_id for corner_id in ids if isinstance(corner_id, str)}
-        missing = [p.corner_id for p in points if p.corner_id not in reported]
-        partial = len(missing) < len(points)
-        if not missing or not (partial or _followed(job_id)):
+        missing = _missing_corner_ids(job_id, report["corners"], points)
+        if not missing:
             return None
         problem = (
             f"has no result for {len(missing)} of {len(points)} requested "

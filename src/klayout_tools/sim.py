@@ -3251,7 +3251,7 @@ def _run_sim_corners(
     )
 
     corners = sim_batch_resume.reassemble_corners(
-        bool(resume), corner_points, corners_new, pre_completed
+        bool(resume), corner_points, corners_new, pre_completed, remote_environment
     )
     _attach_meas_lint(corners, analysis, per_corner_specs)
     engine_version = (

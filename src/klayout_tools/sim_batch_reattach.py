@@ -325,7 +325,11 @@ def _resume_or_submit_one_job(
     from .sim_batch import _run_batch_job, new_job_id
 
     if resume_job is not None:
-        with sim_batch_corner_recovery.following(resume_job.job_id, resume_job.receipt):
+        with sim_batch_corner_recovery.following(
+            resume_job.job_id,
+            resume_job.receipt,
+            require_corner_ids=job_kwargs.get("explicit_points") is not None,
+        ):
             result = _resume_one_job(
                 config=config,
                 resume_job=resume_job,

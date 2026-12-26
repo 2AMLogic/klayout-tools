@@ -2948,9 +2948,12 @@ A receipt written before #7208 records no unit identity. The shard path never
 reuses its result, and submits nothing while that job is running or its status
 cannot be read. A job killed at the ceiling keeps its completed units when the
 resume regroups them; if they cannot be downloaded or installed, the resume
-stops with that error and submits nothing. A report covering only some of the
-requested corners is `batch_report_invalid`; a worker error envelope becomes
-`batch_job_failed` corners carrying its message.
+stops with that error and submits nothing. A sharded or partial resume needs
+each requested corner ID to combine results. A missing ID in the followed
+job's report is `batch_report_invalid`. A plain resume of a complete single
+job can keep the worker's own corner IDs when an older worker used a different
+spelling for all of them. A worker error envelope becomes `batch_job_failed`
+corners carrying its message.
 
 An older receipt can match the ordered units and deck while leaving the original
 grouping uncertain. For example, lowering a cap in the request file overwrites
