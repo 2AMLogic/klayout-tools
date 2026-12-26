@@ -254,8 +254,6 @@ file a session read are pinned by digest: :mod:`~klayout_tools._sta_macro_inputs
 
 from __future__ import annotations
 
-import hashlib
-import json
 import os
 import re
 import subprocess  # noqa: F401 -- tests patch post_route_sta.subprocess.run
@@ -276,6 +274,7 @@ from . import post_route_sta_multicycle as _multicycle
 from . import post_route_sta_register_nets as _register_nets
 from . import post_route_sta_selected_paths as _selected
 from . import sdf_time_unit as _sdf_unit
+from ._digest import canonical_json_sha256
 from ._jsonnum import is_finite_number
 from ._openroad_engine import (
     OpenRoadResult,
@@ -809,11 +808,10 @@ def run_sta(
         _sta_spef_inputs.attach_hashes(response, spef_hashes)
         if constraints.boundary and "clock_driving_cell" in constraints.boundary:
             response["clock_driving_cell"] = constraints.boundary["clock_driving_cell"]
-        if multicycle:
-            canonical = json.dumps(request, sort_keys=True, separators=(",", ":"))
-            response["provenance"]["request_sha256"] = hashlib.sha256(
-                canonical.encode()
-            ).hexdigest()
+        # Issue #11143: on every report, so `--check` sees any request edit.
+        response.setdefault("provenance", {})["request_sha256"] = canonical_json_sha256(
+            request
+        )
         attach_sdc_drift(  # issue #5236: opt-in, informational only
             response,
             sdc_path,
