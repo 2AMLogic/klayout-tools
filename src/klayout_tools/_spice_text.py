@@ -248,6 +248,8 @@ def spice_lib_tokens(
         line = lines[row].rstrip("\r\n")
         # The shared comment rule is quote-blind, so quoted words are masked.
         masked = _LIB_QUOTED.sub(lambda word: "~" * len(word.group()), line)
+        if library:
+            masked = masked.partition("//")[0]
         line = line[: len(strip_spice_inline_comment(masked))]
         text = line.removeprefix("\ufeff") if row == index else line
         start = len(line) - len(text.lstrip())
@@ -256,7 +258,7 @@ def spice_lib_tokens(
             word = token.group()
             # A library reader strips these comments on each physical line;
             # keep a leading $VAR filename for the executing host to resolve.
-            if library and (word.startswith("//") or (tokens and word.startswith("$"))):
+            if library and tokens and word.startswith("$"):
                 break
             tokens.append((row, token))
     return tokens

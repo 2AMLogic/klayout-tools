@@ -1715,6 +1715,7 @@
         "klayout_tools.sim_staging_models",
         "klayout_tools.sim_staging_read",
         "klayout_tools.sim_staging_shadow",
+        "klayout_tools.sim_staging_worker_libs",
         "klayout_tools.sim_step_evidence",
         "klayout_tools.sim_step_grading",
         "klayout_tools.sim_step_resolution",

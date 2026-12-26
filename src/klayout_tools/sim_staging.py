@@ -210,9 +210,9 @@ class StagedNetlist:
     #: ``"env_var"`` or ``"pdk_root"`` (issue #2799).
     host_resolved_detail: tuple[tuple[str, str], ...] = ()
     host_resolved_includes: tuple[tuple[str, str], ...] = ()
-    worker_libraries: tuple[str, ...] = ()  # every `.lib` file the worker reads
     search_dirs: tuple[str, ...] = ()  # first appearance in the source walk
     targets: tuple[tuple[str, str], ...] = ()  # relative spelling, file found
+    worker_libraries: tuple[str, ...] = ()  # library dependencies unverified here
 
     @property
     def files(self) -> tuple[StagedFile, ...]:
@@ -382,7 +382,7 @@ def _stage_netlist_with(
         targets=tuple(stager.search.hits.items()),
         host_resolved=tuple(target for _, target, _ in directives),
         host_resolved_detail=tuple((name, why) for _, name, why in directives),
-        worker_libraries=tuple(dict.fromkeys(stager.worker_libraries)),
+        worker_libraries=stager.worker_libraries,
         host_resolved_includes=tuple(
             (target, reason) for kind, target, reason in directives if kind == "include"
         ),
@@ -764,7 +764,7 @@ class _Stager(_DirectiveRewriter):
         #: where a corner's model cards start resolving (issue #10324).
         self.inline_dirs: list[str] = []
         self.host_directives: list[tuple[str, str, str]] = []
-        self.worker_libraries: list[str] = []
+        self.worker_libraries: tuple[str, ...] = ()
         self.netlist_files = 0
         self.netlist_bytes = 0
         self.total_files = 0

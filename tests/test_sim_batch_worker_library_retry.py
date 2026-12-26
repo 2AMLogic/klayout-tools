@@ -321,6 +321,21 @@ def test_retry_interrupted_keeps_the_units_its_own_run_finished(
     assert entry["error"]["code"] == REFUSED and submitted == []
 
 
+def _assert_unpublished_shard_retry(entry, submitted, foreign_pending):
+    assert entry["interrupted_retries"] == 1
+    if foreign_pending:
+        assert entry["error"]["code"] == REFUSED
+        assert "owns this state" in entry["error"]["message"]
+        assert submitted == []
+        return
+    assert entry["error"] is None, entry
+    assert sorted(unit for shard in submitted for unit in shard) == [
+        "default/2.000V/27C",
+        "default/2.200V/27C",
+    ]
+    assert _finished(json.loads(Path(entry["report"]).read_text()))
+
+
 @pytest.mark.parametrize("foreign_pending", [False, True], ids=["own", "foreign"])
 def test_interruption_retry_checks_ownership_of_unpublished_shard(
     tmp_path, monkeypatch, foreign_pending
@@ -378,15 +393,4 @@ def test_interruption_retry_checks_ownership_of_unpublished_shard(
         [str(path)], outdir=str(out), hosts=4, retry_interrupted=1, sleep=backoff
     )["requests"][0]
 
-    assert entry["interrupted_retries"] == 1
-    if foreign_pending:
-        assert entry["error"]["code"] == REFUSED
-        assert "owns this state" in entry["error"]["message"]
-        assert submitted == []
-        return
-    assert entry["error"] is None, entry
-    assert sorted(unit for shard in submitted for unit in shard) == [
-        "default/2.000V/27C",
-        "default/2.200V/27C",
-    ]
-    assert _finished(json.loads(Path(entry["report"]).read_text()))
+    _assert_unpublished_shard_retry(entry, submitted, foreign_pending)

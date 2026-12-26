@@ -38,8 +38,8 @@ def _worker_libraries(netlist: Any) -> tuple[str, ...]:
 
 def _describe(libraries: tuple[str, ...]) -> str:
     return (
-        "the netlist loads .lib file(s) the worker reads from its own PDK "
-        f"({', '.join(libraries)}), and this host cannot tell whether they changed"
+        "this host cannot verify the netlist .lib dependencies used by the worker "
+        f"({', '.join(libraries)})"
     )
 
 

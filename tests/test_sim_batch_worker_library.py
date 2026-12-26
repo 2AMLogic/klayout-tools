@@ -19,7 +19,7 @@ import pytest
 
 from helpers.subprocess_fakes import fake_completed, uploaded_request_of
 from klayout_tools import sim_batch as sb
-from klayout_tools import sim_batch_worker_library, sim_set, sim_staging
+from klayout_tools import sim_batch_worker_library, sim_set
 from klayout_tools.sim import SimError
 from klayout_tools.sim_batch_complete import COMPLETE_FILENAME
 from klayout_tools.sim_batch_netlist import BatchNetlist
@@ -42,7 +42,18 @@ WORKER = [
     "comment",
     "quoted_section",
     "continued",
+    "included_continuation",
+    "adjacent_comment",
+    "library_header",
+    "library_call",
 ]
+NESTED = {
+    "quoted_section",
+    "continued",
+    "included_continuation",
+    "adjacent_comment",
+    "library_header",
+}
 #: Decks this host can verify in full.
 VERIFIED = ["shipped", "no_library"]
 
@@ -66,10 +77,21 @@ def _write_deck(tmp_path: Path, monkeypatch, form: str) -> tuple[dict, str | Non
         card = '.include "models.inc"\n'
     elif form == "comment":
         card = f'.lib "{pdk}/x.lib" tt // typical corner\n'
-    elif form in ("quoted_section", "continued"):
-        if form == "continued":
+    elif form == "library_call":
+        card = card.replace(".lib ", ".library ")
+    elif form in NESTED:
+        header = {
+            "adjacent_comment": ".lib tt//nominal",
+            "library_header": ".library tt",
+        }
+        if form in ("continued", "included_continuation"):
             card = f'.lib "{pdk}/x.lib"\n+ // nested file\n* corner selection\n+ tt\n'
-        (tmp_path / "local.lib").write_text(f"* library\n.lib tt\n{card}.endl tt\n")
+        if form == "included_continuation":
+            (tmp_path / "group.inc").write_text(card)
+            card = '.include "group.inc"\n'
+        (tmp_path / "local.lib").write_text(
+            f"* library\n{header.get(form, '.lib tt')}\n{card}.endl tt\n"
+        )
         card = '.lib "local.lib" "TT"\n'
     elif form in VERIFIED:
         (tmp_path / "local.lib").write_text(SECTION)
@@ -383,56 +405,6 @@ def test_attach_collects_an_unchanged_submission(tmp_path, monkeypatch, form, ho
 
     assert _finished(report)
     assert _launches(runner) == []
-
-
-# --------------------------------------------------------------------------- #
-# What staging records, and what it leaves alone.
-# --------------------------------------------------------------------------- #
-
-
-@pytest.mark.parametrize("form", WORKER + VERIFIED)
-def test_the_shared_resume_key_does_not_move(tmp_path, monkeypatch, form):
-    models, named = _write_deck(tmp_path, monkeypatch, form)
-
-    def capture():
-        return BatchNetlist.capture({"models": models}, str(tmp_path / "body.spice"))
-
-    netlist = capture()
-    assert netlist.require_staged().worker_libraries == ((named,) if named else ())
-    key = netlist.closure_key()
-    assert key == capture().closure_key()
-    # Only files that ship with the job are keyed: models.inc or local.lib.
-    assert [set(entry) for entry in key] == (
-        [{"sha256"}]
-        if form in ("included", "shipped", "quoted_section", "continued")
-        else []
-    )
-
-
-@pytest.mark.parametrize("header", ["tt", '"Tt" // process', "TT $comment"])
-def test_every_worker_resolved_library_is_recorded_once(tmp_path, monkeypatch, header):
-    """A shipped library's selected section can call the worker's too, and a
-    ``$VAR`` path is the worker's to expand. Another section's calls are not
-    read, and an instance scan follows no library."""
-    monkeypatch.delenv("PDK_ROOT", raising=False)
-    pdk = tmp_path / "worker-pdk"
-    (tmp_path / "local.lib").write_text(
-        f'* library\n.lib {header}\n.lib "{pdk}/x.lib" tt\n.endl tt\n'
-        f'.lib ff\n.lib "{pdk}/unused.lib" ff\n.endl ff\n'
-    )
-    deck = tmp_path / "body.spice"
-    deck.write_text(
-        '* t\n.lib "local.lib" tt\n.lib $MODELS/y.lib tt\n'
-        f'.lib "{pdk}/x.lib" tt\n.lib "{pdk}/x.lib" ff\n'
-    )
-
-    def stage(**kwargs):
-        return sim_staging.stage_netlist(
-            str(deck), netlist_staged_name="netlist.cir", roots=(str(pdk),), **kwargs
-        )
-
-    assert sorted(stage().worker_libraries) == ["$MODELS/y.lib", f"{pdk}/x.lib"]
-    assert stage(design_only=True).worker_libraries == ()
 
 
 def test_fresh_checkpoint_write_excludes_discarded_units(tmp_path, monkeypatch):

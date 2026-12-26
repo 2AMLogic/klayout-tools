@@ -11,9 +11,11 @@ from collections import deque
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
 
-from ._spice_text import spice_lib_section, spice_lib_tokens
+from ._spice_text import spice_lib_tokens
 from .sim_staging import (
     _LIB_RE,
+    MAX_STAGED_BYTES,
+    IncludeStagingError,
     StagedFile,
     _Pending,
     _read_source,
@@ -21,6 +23,7 @@ from .sim_staging import (
     _unquote,
 )
 from .sim_staging_directives import _MODE_BINARY, _MODE_LIBRARY
+from .sim_staging_worker_libs import unverified_libraries
 
 
 @dataclass
@@ -92,8 +95,6 @@ def _in_scope(entries: list[_Library], scope: str | None) -> Iterator[_Library]:
 def _netlist_lib_tokens(
     stager: _Stager, frame: _FileRead, index: int
 ) -> list[tuple[int, re.Match[str]]]:
-    if frame.item.mode == _MODE_LIBRARY:
-        return spice_lib_tokens(frame.lines, index, library=True)
     if stager.local_libraries:
         return spice_lib_tokens(frame.lines, index)
     tokens = spice_lib_tokens([frame.lines[index]], 0)
@@ -106,7 +107,7 @@ def _netlist_lib_tokens(
         )
     if not tokens:
         continued = spice_lib_tokens(frame.lines, index)
-        if len(continued) >= 2:
+        if len(continued) == 2:
             return continued
     return [(index, token) for _, token in tokens]
 
@@ -127,9 +128,8 @@ def _scan(
         if _LIB_RE.match(line.rstrip("\r\n")):
             tokens = _netlist_lib_tokens(stager, frame, index)
             if len(tokens) == 1:
-                scope = spice_lib_section(tokens[0][1].group())
-            elif len(tokens) >= 2:
-                # ngspice takes the filename and section and ignores the tail.
+                scope = tokens[0][1].group().lower()
+            elif len(tokens) == 2:
                 row, target = tokens[0]
                 deferred.append(
                     _Library(
@@ -138,8 +138,13 @@ def _scan(
                         scope,
                         target,
                         row,
-                        spice_lib_section(tokens[1][1].group()),
+                        tokens[1][1].group().lower(),
                     )
+                )
+            elif tokens and stager.local_libraries:
+                raise IncludeStagingError(
+                    f"netlist '{item.local_path}' line {index + 1}: "
+                    "unsupported .lib directive"
                 )
             continue
         if line.lstrip().lower().startswith(".endl"):
@@ -208,8 +213,6 @@ def _expand_libraries(
         target = _unquote(entry.target.group())
         path, worker_name = stager.netlist_library(target, item, entry.index + 1)
         if path is None:
-            if not stager.design_only:  # that scan follows no library
-                stager.worker_libraries.append(worker_name or target)
             if worker_name is not None:
                 entry.rewrite(stager, worker_name)
             continue
@@ -261,6 +264,14 @@ def read_files(stager: _Stager, item: _Pending, *, label: str) -> StagedFile:
     stager.inline_dirs = list(stager.search.dirs)
     _expand_libraries(stager, frames, deferred, includes)
 
+    if not (stager.design_only or stager.local_libraries):
+        # Inspect the bytes the worker will receive. Changing discovery order or
+        # rewrites here would invalidate receipts and shard maps from older clients.
+        stager.worker_libraries = unverified_libraries(
+            item.staged_name,
+            {frame.item.staged_name: frame.lines for frame in frames},
+            MAX_STAGED_BYTES,
+        )
     files = [frame.staged(stager.capture_bytes) for frame in frames]
     for frame, staged in zip(frames, files, strict=True):
         stager.read.append((frame.item.depth, len(stager.read), frame.item, staged))

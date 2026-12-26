@@ -1,0 +1,54 @@
+{
+  "fingerprint": "58a207b5767d2c0e170ea22fe54a0c2a5e29106da0bbb1d446da3fccb49c7b1a",
+  "hosts": 2,
+  "jobs_prefix": "jobs",
+  "profile": "batch-runner-submit",
+  "region": "us-east-1",
+  "request_sections": {
+    "analysis": "6bffc080ea95",
+    "backend": "65329cc8b768",
+    "batch.bucket": "1fac1c3d4dcc",
+    "batch.poll_interval_s": "8aed642bf511",
+    "batch.provision_script_path": "9e7236d69297",
+    "batch.region": "57fc10052754",
+    "corners": "16a7bb842bea",
+    "models": "7ebb419a8cf2",
+    "netlist": "4d30d0f47a3c"
+  },
+  "request_sha256": "2aa4209772a7a2474d6b0cc723e0ea839e94aaae44831a5a1b84c617809a21f3",
+  "schema_version": 1,
+  "shards": [
+    {
+      "collected_at": null,
+      "index": 0,
+      "interrupted_at": null,
+      "job_id": "library-job-0",
+      "launch_started_at": "2026-12-26T14:52:33.359518+00:00",
+      "launched_at": "2026-12-26T14:52:33.360570+00:00",
+      "state": "launched",
+      "submitted_at": "2026-12-26T14:52:33.358703+00:00",
+      "units": [
+        "default/1.600V/27C",
+        "default/1.800V/27C"
+      ],
+      "units_sha256": "4c176eb5e989cce4b2f315eb4fc7490e139d16597c6444857169a126630e7849",
+      "unstarted_waited_at": null
+    },
+    {
+      "collected_at": null,
+      "index": 1,
+      "interrupted_at": null,
+      "job_id": "library-job-1",
+      "launch_started_at": "2026-12-26T14:52:33.379040+00:00",
+      "launched_at": "2026-12-26T14:52:33.383068+00:00",
+      "state": "launched",
+      "submitted_at": "2026-12-26T14:52:33.377940+00:00",
+      "units": [
+        "default/2.000V/27C",
+        "default/2.200V/27C"
+      ],
+      "units_sha256": "c60da99933d71823015538c742515a6831e2afdcd44106b39e2a5b0902c2596e",
+      "unstarted_waited_at": null
+    }
+  ]
+}
