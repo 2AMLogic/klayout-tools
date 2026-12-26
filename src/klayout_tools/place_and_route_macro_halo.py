@@ -5,7 +5,8 @@ Both fields share one shape -- a bare number (uniform, um) or an object naming
 any subset of :data:`MACRO_HALO_SIDES` -- so one validator serves both; it
 lives here, error-class-injected like :mod:`.macros`, to keep
 :mod:`.place_and_route_request` from growing. :func:`_macro_footprint`, the
-placed rectangle those margins expand, lives here too.
+placed rectangle those margins expand, and :func:`macro_blockage_regions`,
+the ``create_blockage`` rectangle they produce, live here too.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ from __future__ import annotations
 from typing import Any
 
 from ._jsonnum import is_number
+from .place_and_route_base import PlaceAndRouteError
 
 MACRO_HALO_SIDES = ("left", "bottom", "right", "top")
 
@@ -120,3 +122,43 @@ def _macro_footprint(macro: dict[str, Any]) -> tuple[float, float, float, float]
         macro["x_um"] + width,
         macro["y_um"] + height,
     )
+
+
+def macro_blockage_regions(
+    macros: list[dict[str, Any]],
+) -> list[tuple[float, float, float, float]]:
+    """The ``create_blockage`` rectangle of every macro that declares a
+    ``halo`` or a ``keepout``, as ``(x1, y1, x2, y2)`` in microns: the
+    placed footprint grown by :func:`merge_macro_margins`, per side
+    ``max(halo, keepout)``. A macro that declares neither yields nothing.
+
+    One function draws these numbers into the floorplan Tcl
+    (:func:`klayout_tools.place_and_route_script._macro_blockage_lines`) and
+    hands them to the audit that counts the tap and end-cap cells inside the
+    blockage (issue #10925), so neither can drift from the other.
+
+    Raises :class:`PlaceAndRouteError` when a macro with a margin has no LEF
+    ``SIZE`` -- there is no footprint to grow, and silently skipping it would
+    honor the margin in the response and not in the run.
+    """
+    regions: list[tuple[float, float, float, float]] = []
+    for macro in macros:
+        margin = merge_macro_margins(macro["halo"], macro.get("keepout"))
+        if margin is None:
+            continue
+        if macro["width_um"] is None or macro["height_um"] is None:
+            raise PlaceAndRouteError(
+                f"request.macros[].halo/keepout for instance '{macro['instance']}' "
+                f"needs the macro's footprint, but its lef ({macro['lef']}) "
+                f"declares no SIZE for MACRO '{macro['cell_name']}'"
+            )
+        x1, y1, x2, y2 = _macro_footprint(macro)
+        regions.append(
+            (
+                x1 - margin["left"],
+                y1 - margin["bottom"],
+                x2 + margin["right"],
+                y2 + margin["top"],
+            )
+        )
+    return regions

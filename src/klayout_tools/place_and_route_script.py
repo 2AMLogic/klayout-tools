@@ -52,7 +52,7 @@ from .place_and_route_hints import global_route_lines as _global_route_lines
 from .place_and_route_hints import make_tracks_lines as _make_tracks_lines
 from .place_and_route_layers import _ROUTING_LAYER_RANGE, RouteLayerSettings
 from .place_and_route_macro_gaps import gap_probe_lines, pin_net_dump_lines
-from .place_and_route_macro_halo import _macro_footprint, merge_macro_margins
+from .place_and_route_macro_halo import macro_blockage_regions
 from .place_and_route_pdn_script import _pdn_connects_applied as _pdn_connects_applied
 from .place_and_route_pdn_script import _standard_cell_pdn_lines
 from .place_and_route_pin_access import PinAccessSettings
@@ -446,8 +446,10 @@ def _power_delivery_lines(
 
 def _macro_blockage_lines(macros: list[dict[str, Any]]) -> list[str]:
     """``create_blockage`` Tcl for every macro that declared a ``halo``
-    (issue #2635) -- one hard placement blockage per macro, covering its own
-    footprint expanded by the halo.
+    (issue #2635) or a ``keepout`` (issue #5313) -- one hard placement
+    blockage per macro: the rectangle ``macro_blockage_regions`` (in
+    :mod:`klayout_tools.place_and_route_macro_halo`) returns, its own
+    footprint expanded by the per-side ``max(halo, keepout)`` margin.
 
     This is the *placement* half of a macro halo, and the half that means
     what a caller means by the word: standard cells (and therefore the
@@ -463,27 +465,25 @@ def _macro_blockage_lines(macros: list[dict[str, Any]]) -> list[str]:
     fixed macro costs nothing and one rectangle is far easier to read in the
     generated Tcl than four.
 
+    **The blockage does not restrict** :func:`_tapcell_lines`' ``tapcell``
+    call (issue #10925), for ``halo`` exactly as for ``keepout``.
+    ``tapcell`` reads neither field: it cuts only the rows that meet the
+    macro, at OpenROAD's own distance or by ``library.tapcell.row_cut_halo``,
+    and fills every other row at its pitch straight through the blockage.
+    Tap cells along those rows, and the end caps at the cut row ends,
+    therefore land inside this rectangle: it is a keep-out for logic only,
+    and ``power.placed.tapcells_in_blockage`` counts what sits in it. The
+    row-cut halo is the control that empties the band, by cutting every row
+    in it -- a row cut, not a placement-only keep-out.
+
     Raises :class:`PlaceAndRouteError` when the macro's LEF declared no
     ``SIZE`` -- there is no footprint to expand, and silently skipping the
     blockage would honor the halo in the response and not in the run.
     """
-    lines: list[str] = []
-    for macro in macros:
-        margin = merge_macro_margins(macro["halo"], macro.get("keepout"))
-        if margin is None:
-            continue
-        if macro["width_um"] is None or macro["height_um"] is None:
-            raise PlaceAndRouteError(
-                f"request.macros[].halo/keepout for instance '{macro['instance']}' "
-                f"needs the macro's footprint, but its lef ({macro['lef']}) "
-                f"declares no SIZE for MACRO '{macro['cell_name']}'"
-            )
-        x1, y1, x2, y2 = _macro_footprint(macro)
-        lines.append(
-            f"create_blockage -region {{{x1 - margin['left']} {y1 - margin['bottom']} "
-            f"{x2 + margin['right']} {y2 + margin['top']}}}"
-        )
-    return lines
+    return [
+        f"create_blockage -region {{{x1} {y1} {x2} {y2}}}"
+        for x1, y1, x2, y2 in macro_blockage_regions(macros)
+    ]
 
 
 def _layer_number(layer: str) -> int | None:
