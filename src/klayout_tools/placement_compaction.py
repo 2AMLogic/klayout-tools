@@ -2,49 +2,28 @@
 
 :func:`solve_compaction` proposes smaller placements for a set of child
 footprints, from their current origins and a fixed set of explicit
-constraints. It is the geometry half of opt-in subcell compaction: it never
-routes, never writes a layout file, and never decides whether a candidate is
-legal -- the verified composition pass evaluates what it returns.
+constraints. It solves geometry in memory. The verified composition pass
+handles routing, layout writes, DRC and LVS for each candidate.
 
-Inputs follow the ``gen_compose`` convention: a footprint is an
-already-oriented local bbox (``gen_compose._orient_bbox_um``) and an origin
-is the translation added to it, never a lower-left corner. The layout-plan
-``rows[]`` contract is not re-parsed here; the caller maps it onto
-:data:`Alignment`, :data:`Abutment` and the two axis orderings.
+Inputs follow the ``gen_compose`` convention. A footprint is an oriented
+local bbox (``gen_compose._orient_bbox_um``), and an origin is the translation
+added to it. The caller maps layout-plan rows and abutments onto
+:class:`Alignment`, :class:`Abutment` and the two axis orderings.
 
-**How it solves.** For one axis, every constraint is a difference
-constraint ``pos[v] - pos[u] >= w`` over integer database units:
+Install the ``compaction`` extra for the integer optimizer. Each axis pass
+minimizes the distance between the enclosing bbox edges while holding the
+perpendicular coordinates fixed. Pins, exact offsets, alignments, obstacles
+and mirror centres constrain the same solve. Origins lie on both the DBU and
+manufacturing lattices. Abutments use the first grid displacement that
+preserves the physical gap on the declared side.
 
-* the fixed one-axis ordering: ``u`` before ``v``, with the two closer on the
-  perpendicular axis than their clearance floor, means ``v`` starts at least
-  the floor past ``u``;
-* that floor is the larger of the two footprints' declared clearances and at
-  least any :data:`ChannelFloor` for the pair;
-* an :data:`Abutment`, :data:`FixedOffset`, :data:`Alignment` or symmetry
-  pair is an equality (both directions);
-* a pinned footprint or an :data:`Obstacle` bounds a position from the frame.
+Pairs closer than their floor on one axis must separate in the declared order
+on the other. A declared abutment overrides foreign clearance. An explicit
+containment preserves the relative origins of an enclosing ring and its
+device. Channel demand remains a hard lower bound in either case.
 
-The longest path from the layout's lower-left anchor is the pointwise
-smallest feasible placement, hence the smallest span, for that constraint
-set. Which pairs interact depends on the perpendicular axis, so the solver
-alternates X and Y until a full round changes nothing, once from each
-starting axis, and keeps the best valid state of each run. Every pass is
-bounded, so the solver always terminates.
-
-Two footprints closer than their floor on one axis are separated on the other
-in the declared order; a pair separated on either axis is otherwise free to
-reorder. The anchor is the baseline's lower-left corner, so a candidate never
-extends beyond it. Origins land on ``grid_um`` (the deck's manufacturing
-grid): weights round away from the gap, so floors stay lower bounds and an
-exact abutment gap rounds up as ``layout_plan_execute`` does.
-
-**Symmetry.** A :data:`SymmetryGroup` shares one axis. Parallel to it the
-group is one rigid node whose pair separations shrink to the smallest value
-the ordering allows; perpendicular to it each pair is centre-aligned.
-
-A symmetry, abutted, fixed-offset or nested pair (one footprint entirely
-inside another, such as a ring around a device) keeps its exact relation and
-takes no floor between its two members.
+The solver alternates X and Y from both starting axes for at most
+``max_passes`` per run and keeps each run's smallest valid improvement.
 """
 
 from __future__ import annotations
@@ -53,8 +32,20 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
-from .placement_compaction_constraints import AXES, PlacementCandidate, build_problem
-from .placement_compaction_solver import candidate, run, span
+from ._jsonnum import is_int
+from .placement_compaction_constraints import (
+    AXES,
+    PlacementCandidate,
+    Pos,
+    build_problem,
+)
+from .placement_compaction_solver import (
+    candidate,
+    lattice_conflict,
+    run,
+    span,
+    violation,
+)
 
 COMPACTED = "compacted"
 NO_CANDIDATE = "no_candidate"
@@ -139,6 +130,14 @@ class FixedOffset:
 
 
 @dataclass(frozen=True)
+class Containment:
+    """Keep the enclosed footprint at its baseline offset inside the outer one."""
+
+    outer: str
+    inner: str
+
+
+@dataclass(frozen=True)
 class CompactionResult:
     """``status`` is ``compacted`` with at most one candidate per starting
     axis (smallest first, ties broken by width, height then origins), or
@@ -166,6 +165,7 @@ def solve_compaction(
     obstacles: Iterable[Any] = (),
     channel_floors: Iterable[Any] = (),
     fixed_offsets: Iterable[Any] = (),
+    containments: Iterable[Any] = (),
     pinned: frozenset[str] = frozenset(),
     max_passes: int = 8,
 ) -> CompactionResult:
@@ -184,11 +184,7 @@ def solve_compaction(
     when it satisfies every constraint and has a strictly smaller area than
     the baseline; otherwise ``status`` is ``no_candidate``.
     """
-    if (
-        isinstance(max_passes, bool)
-        or not isinstance(max_passes, int)
-        or max_passes < 1
-    ):
+    if not is_int(max_passes) or max_passes < 1:
         raise ValueError("max_passes must be a positive integer")
     p = build_problem(
         footprints,
@@ -206,14 +202,19 @@ def solve_compaction(
             "channel_floors": channel_floors,
             "fixed_offsets": fixed_offsets,
             "pinned": pinned,
+            "containments": containments,
         },
     )
     baseline = candidate(p, p.baseline, {n: dict(origins[n]) for n in p.ids})
-    if len(p.pins) == len(p.ids):
+    rigid = len(p.pins) == len(p.ids)
+    issue = violation(p, p.baseline) if rigid else lattice_conflict(p)
+    if issue:
+        return CompactionResult(NO_CANDIDATE, INFEASIBLE, issue, baseline, ())
+    if rigid:
         return CompactionResult(NO_CANDIDATE, RIGID, "", baseline, ())
     width, height = span(p, p.baseline)
     runs = [run(p, first, max_passes, width * height) for first in AXES]
-    found: list[dict[str, tuple[int, int]]] = []
+    found: list[Pos] = []
     ranked = sorted(
         ((r.key, r.pos) for r in runs if r.key is not None and r.pos is not None),
         key=lambda state: state[0],

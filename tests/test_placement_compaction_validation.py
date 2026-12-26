@@ -1,20 +1,21 @@
-"""Malformed input and the placement validator of the compaction solver (#11306).
+"""Input validation, incompatible geometry and optional-backend diagnostics."""
 
-``solve_compaction`` rejects a malformed request with a ``ValueError`` naming
-the offending field, and never returns a candidate that breaks a constraint:
-``violation`` is the check that gate relies on, exercised here directly on
-placements built to break one constraint each.
-"""
+import sys
 
 import pytest
 
 from klayout_tools.placement_compaction import solve_compaction
-from test_placement_compaction import DBU, SQUARES, _box, _origins
+from test_placement_compaction import DBU, SQUARES, _box, _origins, requires_optimizer
 
 
 @pytest.mark.parametrize(
     ("options", "message"),
     [
+        (
+            {"containments": [{"outer": "A", "inner": "Z"}]},
+            "two different existing footprints",
+        ),
+        ({"containments": [{"outer": "A", "inner": "B"}]}, "must be inside"),
         ({"dbu_um": 0}, "dbu_um must be > 0"),
         ({"dbu_um": float("inf")}, "must be a finite number"),
         ({"grid_um": -0.005}, "grid_um must be >= 0"),
@@ -25,6 +26,7 @@ from test_placement_compaction import DBU, SQUARES, _box, _origins
         ({"order_y": ["A", "A"]}, "order_y must list every footprint id exactly once"),
         ({"pinned": {"Z"}}, "pinned must be a set of existing footprint ids"),
         ({"pinned": "A"}, "pinned must be a set of existing footprint ids"),
+        ({"max_passes": True}, "max_passes must be a positive integer"),
         ({"max_passes": 0}, "max_passes must be a positive integer"),
         (
             {"abutments": [{"a": "A", "b": "A", "edge": "right", "gap_um": 0}]},
@@ -122,38 +124,21 @@ def test_malformed_footprints_and_origins_are_rejected(footprints, origins, mess
         solve_compaction(footprints, origins, dbu_um=DBU)
 
 
-def test_fixed_offset_inside_a_symmetry_group_must_match_the_group():
-    footprints = {"L": _box(10, 10), "R": _box(10, 10)}
-    request = {
-        "dbu_um": DBU,
-        "clearance_um": {"L": 1, "R": 1},
-        "symmetry": [{"axis": "vertical", "pairs": [{"a": "L", "b": "R"}]}],
-    }
-    # The pair closes to 11 um origin to origin (a 1 um gap), so that
-    # offset agrees with the group and the layout compacts; any other one
-    # contradicts it.
-    agreeing = solve_compaction(
-        footprints,
+@requires_optimizer
+@pytest.mark.parametrize("offset", [11, 12])
+def test_symmetry_pair_can_widen_to_honor_an_exact_offset(offset):
+    result = solve_compaction(
+        {"L": _box(10, 10), "R": _box(10, 10)},
         _origins(L=(0, 0), R=(30, 0)),
-        fixed_offsets=[{"a": "L", "b": "R", "dx_um": 11, "dy_um": 0}],
-        **request,
+        dbu_um=DBU,
+        clearance_um={"L": 1, "R": 1},
+        symmetry=[{"axis": "vertical", "pairs": [{"a": "L", "b": "R"}]}],
+        fixed_offsets=[{"a": "L", "b": "R", "dx_um": offset, "dy_um": 0}],
     )
-    assert [c.origins["R"] for c in agreeing.candidates] == [{"x": 11.0, "y": 0.0}]
-    contradicting = solve_compaction(
-        footprints,
-        _origins(L=(0, 0), R=(30, 0)),
-        fixed_offsets=[{"a": "L", "b": "R", "dx_um": 12, "dy_um": 0}],
-        **request,
-    )
-    assert (contradicting.status, contradicting.reason) == (
-        "no_candidate",
-        "infeasible",
-    )
-    assert (
-        contradicting.detail.count("fixed together but sit in one symmetry group") == 2
-    )
+    assert [c.origins["R"] for c in result.candidates] == [{"x": offset, "y": 0.0}]
 
 
+@requires_optimizer
 def test_two_centred_members_cannot_share_one_axis_at_the_same_height():
     footprints = {"C": _box(6, 10), "D": _box(6, 10)}
     result = solve_compaction(
@@ -164,4 +149,10 @@ def test_two_centred_members_cannot_share_one_axis_at_the_same_height():
     )
     # No pair to widen: two centred footprints at one height would overlap.
     assert (result.status, result.reason) == ("no_candidate", "infeasible")
-    assert result.detail.count("contradicts the x ordering") == 2
+    assert result.detail.count("'C' before 'D' on x") == 2
+
+
+def test_missing_optimizer_names_the_extra(monkeypatch):
+    monkeypatch.setitem(sys.modules, "z3", None)
+    with pytest.raises(RuntimeError, match=r"klayout-tools\[compaction\]"):
+        solve_compaction(SQUARES, _origins(A=(0, 0), B=(20, 0)), dbu_um=1)

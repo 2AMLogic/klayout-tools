@@ -10,11 +10,21 @@ import pytest
 from klayout_tools.placement_compaction import (
     INFEASIBLE,
     NO_CANDIDATE,
+    Containment,
     FixedOffset,
     SymmetryGroup,
     solve_compaction,
 )
-from test_placement_compaction import DBU, SQUARES, _box, _origins, _single
+from test_placement_compaction import (
+    DBU,
+    SQUARES,
+    _box,
+    _origins,
+    _single,
+    requires_optimizer,
+)
+
+pytestmark = requires_optimizer
 
 MIRROR = {"L": _box(10, 10), "R": _box(10, 10)}
 VERTICAL = SymmetryGroup("vertical", pairs=({"a": "L", "b": "R"},))
@@ -112,7 +122,7 @@ def test_horizontal_symmetry_group_compacts_upward():
     assert (candidate.width_um, candidate.height_um) == (10.0, 18.0)
 
 
-def test_symmetry_members_land_on_the_grid_away_from_the_axis():
+def test_symmetry_uses_the_smallest_on_grid_separation():
     result = solve_compaction(
         MIRROR,
         _origins(L=(0, 0), R=(30, 0)),
@@ -122,11 +132,11 @@ def test_symmetry_members_land_on_the_grid_away_from_the_axis():
         symmetry=[VERTICAL],
     )
     candidate = _single(result)
-    # Each member rounds away from the axis onto the 0.14 um grid, so the
-    # pair keeps a common axis and a 0.5 um gap, never less than the floor.
-    assert candidate.origins["R"] == {"x": 10.5, "y": 0.0}
+    # The first grid tick past 10.3 is 10.36. The mirror axis can lie
+    # between grid ticks. Only the origins have to land on the grid.
+    assert candidate.origins["R"] == {"x": 10.36, "y": 0.0}
     centres = _centers(MIRROR, candidate, "x")
-    assert centres["R"] - centres["L"] == 10.5 and centres["L"] == 5.0
+    assert centres["R"] - centres["L"] == pytest.approx(10.36) and centres["L"] == 5.0
 
 
 def test_pinned_symmetry_member_pins_the_shared_axis():
@@ -191,10 +201,9 @@ def test_obstacle_pushes_a_footprint_around_it():
         obstacles=[{"x0": 12, "y0": 0, "x1": 14, "y1": 10}],
     )
     candidate = _single(result)
-    # A stays left of the obstacle, B closes up against its right-hand
-    # clearance instead of against A.
-    assert candidate.origins == {"A": {"x": 0.0, "y": 0.0}, "B": {"x": 15.0, "y": 0.0}}
-    assert candidate.width_um == 25.0
+    # Both free edges close in, leaving one unit on each side of the obstacle.
+    assert candidate.origins == {"A": {"x": 1.0, "y": 0.0}, "B": {"x": 15.0, "y": 0.0}}
+    assert candidate.width_um == 24.0
 
 
 def test_obstacle_clearance_overrides_the_footprint_clearances():
@@ -206,7 +215,7 @@ def test_obstacle_clearance_overrides_the_footprint_clearances():
         obstacles=[{"x0": 14, "y0": 0, "x1": 15, "y1": 10, "clearance_um": 3}],
     )
     candidate = _single(result)
-    assert candidate.origins == {"A": {"x": 0.0, "y": 0.0}, "B": {"x": 18.0, "y": 0.0}}
+    assert candidate.origins == {"A": {"x": 1.0, "y": 0.0}, "B": {"x": 18.0, "y": 0.0}}
 
 
 def test_obstacle_away_on_the_perpendicular_axis_is_ignored():
@@ -264,6 +273,7 @@ def test_nested_footprint_moves_with_its_ring():
         footprints,
         _origins(ring=(0, 0), dev=(10, 10), x=(50, 10)),
         dbu_um=DBU,
+        containments=[Containment("ring", "dev")],
         clearance_um=dict.fromkeys(footprints, 2),
     )
     candidate = _single(result)

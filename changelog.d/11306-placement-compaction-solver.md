@@ -2,9 +2,11 @@
   of #11292). `klayout_tools.placement_compaction.solve_compaction` proposes
   smaller child origins from the current placement and explicit constraints:
   per-axis orderings, per-footprint clearances, routing-channel floors, exact
-  abutment, row or column alignment, symmetry groups, fixed offsets, pins and
-  obstacles, on the deck's manufacturing grid and in integer database units.
-  It alternates X and Y longest-path passes, returns only candidates that keep
+  abutment, row or column alignment, symmetry groups, fixed offsets, declared
+  containments, pins and obstacles, on the deck's manufacturing grid and in
+  integer database units.
+  The `compaction` extra provides the integer optimizer. Each X or Y pass
+  minimizes the enclosing span. The solver returns only candidates that keep
   every constraint and are smaller than the baseline, and reports an
   already-tight, rigid or infeasible placement as `no_candidate`. Geometry
   only: it neither routes nor writes a layout, and no `klt` verb calls it yet

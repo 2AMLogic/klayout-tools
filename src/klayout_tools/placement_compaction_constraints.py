@@ -1,11 +1,7 @@
-"""Parsed, integer-DBU form of a :mod:`klayout_tools.placement_compaction`
-request (issue #11306).
+"""Parse placement geometry and constraints in database units.
 
-:class:`CompactionProblem` is what the solver in
-:mod:`klayout_tools.placement_compaction_solver` reads: oriented local
-footprints, the current origins, and every constraint already converted to
-whole database units with :func:`build_problem`'s validation done. Split
-from the entry point to keep each module under the file-size ceiling.
+Footprint bounds round outward. Exact displacements and input origins retain
+fractional DBU until the solver checks the placement lattice.
 """
 
 from __future__ import annotations
@@ -30,7 +26,9 @@ _ALIGN_MODES = {
 _SYM_AXIS = {"vertical": "x", "horizontal": "y"}
 
 Pair = tuple[str, str]
-Pos = dict[str, tuple[int, int]]
+Coordinate = int | Fraction
+Point = tuple[Coordinate, Coordinate]
+Pos = dict[str, Point]
 
 
 class Infeasible(Exception):
@@ -52,9 +50,7 @@ class Symmetry:
 
     axis: str
     pairs: tuple[Pair, ...]
-    declared: frozenset[Pair]
     centered: tuple[str, ...]
-    members: frozenset[str]
 
 
 @dataclass(frozen=True)
@@ -71,9 +67,9 @@ class PlacementCandidate:
 class CompactionProblem:
     """Everything the solver needs, in database units.
 
-    ``floor`` is each pair's clearance floor; ``linked`` pairs keep an exact
-    relation and take no floor; ``equalities[axis]`` holds ``b - a == weight``
-    triples; ``anchor`` is the baseline's lower edge on each axis, on the grid.
+    Each entry in ``floor`` requires separation on at least one axis.
+    Only declared containments can omit that requirement. The lower edge
+    of the input layout bounds the search on each axis.
     """
 
     ids: tuple[str, ...]
@@ -84,23 +80,13 @@ class CompactionProblem:
     floor: dict[Pair, int]
     order: dict[str, tuple[str, ...]]
     rank: dict[str, dict[str, int]]
-    pins: dict[str, tuple[int, int]]
-    linked: frozenset[Pair]
-    equalities: dict[str, list[tuple[str, str, int]]]
+    pins: Pos
+    abutments: dict[str, list[tuple[str, str, int]]]
+    equalities: dict[str, list[tuple[str, str, Coordinate]]]
     groups: tuple[Symmetry, ...]
     obstacles: tuple[tuple[Box, int], ...]
     baseline: Pos
     anchor: dict[str, int]
-
-
-def cdiv(a: int, b: int) -> int:
-    return -((-a) // b)
-
-
-def snap_up(value: int, grid: int) -> int:
-    """``value`` rounded up to a multiple of ``grid``: the one rounding the
-    solver applies, so a floor or an exact gap never shrinks."""
-    return -((-value) // grid) * grid
 
 
 def key(a: str, b: str) -> Pair:
@@ -115,47 +101,39 @@ def high(box: Box, axis: str) -> int:
     return box[AXIS_INDEX[axis] + 2]
 
 
-def align_edge(box: Box, axis: str, mode: str) -> int:
-    """The box's ``mode`` coordinate on ``axis`` (a centre rounds up)."""
+def align_edge(box: Box, axis: str, mode: str) -> Coordinate:
+    """The exact edge or centre in DBU, including half-DBU centres."""
     if mode in ("left", "bottom"):
         return low(box, axis)
-    return (
-        cdiv(low(box, axis) + high(box, axis), 2)
-        if mode == "center"
-        else high(box, axis)
-    )
+    if mode == "center":
+        return Fraction(low(box, axis) + high(box, axis), 2)
+    return high(box, axis)
 
 
-def separation(a: tuple[int, int], b: tuple[int, int]) -> int:
+def separation(a: Point, b: Point) -> Coordinate:
     """Signed gap between two extents; negative means overlap."""
     return max(b[0] - a[1], a[0] - b[1])
 
 
-def extent(p: CompactionProblem, pos: Pos, name: str, axis: str) -> tuple[int, int]:
+def extent(p: CompactionProblem, pos: Pos, name: str, axis: str) -> Point:
     """The placed extent of ``name`` on ``axis``."""
     i = AXIS_INDEX[axis]
     return p.boxes[name][i] + pos[name][i], p.boxes[name][i + 2] + pos[name][i]
 
 
-def active(p: CompactionProblem, axis: str, pos: Pos, a: str, b: str) -> bool:
+def active(
+    p: CompactionProblem, axis: str, pos: Pos, a: str, b: str, floor: int
+) -> bool:
     """``a``/``b`` are closer than their floor on the axis across ``axis``,
     so the ordering on ``axis`` must separate them."""
     perp = PERPENDICULAR[axis]
-    return (
-        separation(extent(p, pos, a, perp), extent(p, pos, b, perp))
-        < p.floor[key(a, b)]
-    )
+    return separation(extent(p, pos, a, perp), extent(p, pos, b, perp)) < floor
 
 
 def _number(value: Any, where: str) -> Fraction:
     if not is_finite_number(value):
         raise ValueError(f"{where} must be a finite number, got {value!r}")
     return Fraction(str(value))
-
-
-def _dbu(value: Any, where: str, dbu: Fraction, mode: str = "ceil") -> int:
-    scaled = _number(value, where) / dbu
-    return round(scaled) if mode == "round" else ceil(scaled)
 
 
 def _length(value: Any, where: str, dbu: Fraction) -> int:
@@ -211,20 +189,20 @@ class _Builder:
         }
         if not isinstance(origins, dict) or set(origins) != self.known:
             raise ValueError("origins must hold exactly the footprint ids")
-        self.baseline = {n: self._origin(origins[n], n) for n in self.ids}
+        self.baseline: Pos = {n: self._origin(origins[n], n) for n in self.ids}
         self.clearance: dict[str, int] = {}
-        self.floor: dict[Pair, int] = {
-            key(a, b): 0 for n, a in enumerate(self.ids) for b in self.ids[n + 1 :]
+        self.channels: dict[Pair, int] = {}
+        self.equalities: dict[str, list[tuple[str, str, Coordinate]]] = {
+            ax: [] for ax in AXES
         }
-        self.equalities: dict[str, list[tuple[str, str, int]]] = {ax: [] for ax in AXES}
-        self.linked: set[Pair] = set()
+        self.abutments: dict[str, list[tuple[str, str, int]]] = {ax: [] for ax in AXES}
         self.groups: list[Symmetry] = []
 
-    def _origin(self, origin: Any, name: str) -> tuple[int, int]:
+    def _origin(self, origin: Any, name: str) -> Point:
         where = f"origins[{name!r}]"
         return (
-            _dbu(_field(origin, "x", where), f"{where}.x", self.dbu, "round"),
-            _dbu(_field(origin, "y", where), f"{where}.y", self.dbu, "round"),
+            _number(_field(origin, "x", where), f"{where}.x") / self.dbu,
+            _number(_field(origin, "y", where), f"{where}.y") / self.dbu,
         )
 
     def pair(self, entry: Any, where: str) -> Pair:
@@ -234,11 +212,6 @@ class _Builder:
         if a == b:
             raise ValueError(f"{where} must name two different footprints")
         return a, b
-
-    def equal(self, axis: str, a: str, b: str, weight: int, tie: bool = True) -> None:
-        self.equalities[axis].append((a, b, weight))
-        if tie:
-            self.linked.add(key(a, b))
 
 
 def _floors(b: _Builder, clearance_um: Any, channel_floors: Iterable[Any]) -> None:
@@ -255,9 +228,7 @@ def _floors(b: _Builder, clearance_um: Any, channel_floors: Iterable[Any]) -> No
         where = f"channel_floors[{n}]"
         width = _length(_field(entry, "width_um", where), f"{where}.width_um", b.dbu)
         pair = key(*b.pair(entry, where))
-        b.floor[pair] = max(b.floor[pair], width)
-    for pair in b.floor:
-        b.floor[pair] = max(b.floor[pair], b.clearance[pair[0]], b.clearance[pair[1]])
+        b.channels[pair] = max(b.channels.get(pair, 0), width)
 
 
 def _abutments(b: _Builder, entries: Iterable[Any]) -> None:
@@ -270,14 +241,8 @@ def _abutments(b: _Builder, entries: Iterable[Any]) -> None:
             raise ValueError(f"{where}.edge must be one of {', '.join(sorted(_EDGES))}")
         gap = _length(_field(entry, "gap_um", where), f"{where}.gap_um", b.dbu)
         axis = _EDGE_AXIS[edge]
-        if edge in ("right", "top"):
-            b.equal(
-                axis, a, other, high(b.boxes[a], axis) + gap - low(b.boxes[other], axis)
-            )
-        else:
-            b.equal(
-                axis, a, other, low(b.boxes[a], axis) - gap - high(b.boxes[other], axis)
-            )
+        before, after = (other, a) if edge in ("left", "bottom") else (a, other)
+        b.abutments[axis].append((before, after, gap))
 
 
 def _alignments(b: _Builder, entries: Iterable[Any]) -> None:
@@ -303,7 +268,7 @@ def _alignments(b: _Builder, entries: Iterable[Any]) -> None:
             weight = align_edge(b.boxes[members[0]], axis, mode) - align_edge(
                 b.boxes[member], axis, mode
             )
-            b.equal(axis, members[0], member, weight, tie=False)
+            b.equalities[axis].append((members[0], member, weight))
 
 
 def _fixed_offsets(b: _Builder, entries: Iterable[Any]) -> None:
@@ -311,17 +276,11 @@ def _fixed_offsets(b: _Builder, entries: Iterable[Any]) -> None:
         where = f"fixed_offsets[{n}]"
         a, other = b.pair(entry, where)
         for axis, name in (("x", "dx_um"), ("y", "dy_um")):
-            b.equal(
-                axis,
-                a,
-                other,
-                _dbu(_field(entry, name, where), f"{where}.{name}", b.dbu, "round"),
-            )
+            delta = _number(_field(entry, name, where), f"{where}.{name}") / b.dbu
+            b.equalities[axis].append((a, other, delta))
 
 
-def _symmetry(
-    b: _Builder, entry: Any, where: str, index: int, owner: dict[str, int]
-) -> Symmetry:
+def _symmetry(b: _Builder, entry: Any, where: str, seen: set[str]) -> Symmetry:
     axis = _field(entry, "axis", where)
     if axis not in _SYM_AXIS:
         raise ValueError(f"{where}.axis must be one of {', '.join(sorted(_SYM_AXIS))}")
@@ -332,35 +291,21 @@ def _symmetry(
     pairs = tuple(b.pair(pr, where) for pr in raw)
     centered = tuple(str(name) for name in centered)
     for name in [n for pr in pairs for n in pr] + list(centered):
-        if name not in b.known or owner.setdefault(name, index) != index:
+        if name not in b.known or name in seen:
             raise ValueError(
                 f"{where}: {name!r} is unknown or already in a symmetry group"
             )
-    return Symmetry(
-        _SYM_AXIS[axis],
-        pairs,
-        frozenset(key(*pr) for pr in pairs),
-        centered,
-        frozenset([n for pr in pairs for n in pr] + list(centered)),
-    )
+        seen.add(name)
+    ax = _SYM_AXIS[axis]
+    rank = {name: i for i, name in enumerate(_derived_order(b, ax))}
+    oriented = tuple((a, c) if rank[a] < rank[c] else (c, a) for a, c in pairs)
+    return Symmetry(ax, oriented, centered)
 
 
 def _symmetry_groups(b: _Builder, entries: Iterable[Any]) -> None:
-    """Each pair is centre-aligned across the group's axis; that equality
-    also ties the pair, so it takes no floor between its members."""
-    owner: dict[str, int] = {}
+    seen: set[str] = set()
     for n, entry in enumerate(entries):
-        group = _symmetry(b, entry, f"symmetry[{n}]", n, owner)
-        perp = PERPENDICULAR[group.axis]
-        for a, other in group.pairs:
-            b.equal(
-                perp,
-                a,
-                other,
-                align_edge(b.boxes[a], perp, "center")
-                - align_edge(b.boxes[other], perp, "center"),
-            )
-        b.groups.append(group)
+        b.groups.append(_symmetry(b, entry, f"symmetry[{n}]", seen))
 
 
 def _nested(b: _Builder, outer: str, inner: str) -> bool:
@@ -374,29 +319,47 @@ def _nested(b: _Builder, outer: str, inner: str) -> bool:
     )
 
 
-def _nesting(b: _Builder) -> None:
-    """A footprint entirely inside another -- a ring around a device -- is
-    fixed to it, or the floor would push the device out of the ring."""
-    for n, a in enumerate(b.ids):
-        for other in b.ids[n + 1 :]:
-            for outer, inner in ((a, other), (other, a)):
-                if _nested(b, outer, inner):
-                    for ax in AXES:
-                        b.equal(
-                            ax,
-                            outer,
-                            inner,
-                            b.baseline[inner][AXIS_INDEX[ax]]
-                            - b.baseline[outer][AXIS_INDEX[ax]],
-                        )
-                    break
+def _nesting(b: _Builder, entries: Iterable[Any]) -> set[Pair]:
+    """Preserve the baseline translation only for explicitly declared containment."""
+    nested = set()
+    for n, entry in enumerate(entries):
+        where = f"containments[{n}]"
+        outer, inner = (_field(entry, field, where) for field in ("outer", "inner"))
+        if outer not in b.known or inner not in b.known or outer == inner:
+            raise ValueError(f"{where} must name two different existing footprints")
+        if not _nested(b, outer, inner):
+            raise ValueError(
+                f"{where}: {inner!r} must be inside {outer!r} in the baseline"
+            )
+        nested.add(key(outer, inner))
+        for i, ax in enumerate(AXES):
+            delta = b.baseline[inner][i] - b.baseline[outer][i]
+            b.equalities[ax].append((outer, inner, delta))
+    return nested
+
+
+def _pair_floors(b: _Builder, nested: set[Pair]) -> dict[Pair, int]:
+    """Abutments can override foreign clearance. Channel demand always applies."""
+    abutted = {key(a, c) for items in b.abutments.values() for a, c, _ in items}
+    floors = {}
+    for i, a in enumerate(b.ids):
+        for other in b.ids[i + 1 :]:
+            pair = key(a, other)
+            channel = b.channels.get(pair, 0)
+            if pair in nested and not channel:
+                continue
+            clearance = (
+                0 if pair in abutted else max(b.clearance[a], b.clearance[other])
+            )
+            floors[pair] = max(clearance, channel)
+    return floors
 
 
 def _derived_order(b: _Builder, axis: str) -> tuple[str, ...]:
     """The order read off the current placement: lower edge, then the edge
     across the axis, then the id."""
 
-    def sort_key(name: str) -> tuple[int, int, str]:
+    def sort_key(name: str) -> tuple[Coordinate, Coordinate, str]:
         i, j = AXIS_INDEX[axis], AXIS_INDEX[PERPENDICULAR[axis]]
         return (
             b.boxes[name][i] + b.baseline[name][i],
@@ -411,12 +374,13 @@ def _order(given: Any, b: _Builder, axis: str) -> tuple[str, ...]:
     if given is None:
         return _derived_order(b, axis)
     try:
-        valid = not isinstance(given, str) and sorted(given) == sorted(b.ids)
+        order = tuple(given)
+        valid = not isinstance(given, str) and sorted(order) == sorted(b.ids)
     except TypeError:
         valid = False
     if not valid:
         raise ValueError(f"order_{axis} must list every footprint id exactly once")
-    return tuple(given)
+    return order
 
 
 def _obstacles(entries: Iterable[Any], dbu: Fraction) -> tuple[tuple[Box, int], ...]:
@@ -448,8 +412,12 @@ def build_problem(
     _alignments(b, options["alignments"])
     _fixed_offsets(b, options["fixed_offsets"])
     _symmetry_groups(b, options["symmetry"])
-    _nesting(b)
-    grid = max(1, _length(options["grid_um"], "grid_um", dbu))
+    nested = _nesting(b, options["containments"])
+    ratio = _number(options["grid_um"], "grid_um") / dbu
+    if ratio < 0:
+        raise ValueError("grid_um must be >= 0")
+    # If grid / DBU = m/n in lowest terms, m DBU is the first common tick.
+    grid = max(1, ratio.numerator)
     order = {axis: _order(options[f"order_{axis}"], b, axis) for axis in AXES}
     pinned = options["pinned"]
     if (
@@ -464,21 +432,22 @@ def build_problem(
         dbu,
         grid,
         b.clearance,
-        b.floor,
+        _pair_floors(b, nested),
         order,
         {axis: {name: n for n, name in enumerate(seq)} for axis, seq in order.items()},
         {name: b.baseline[name] for name in pinned},
-        frozenset(b.linked),
+        b.abutments,
         b.equalities,
         tuple(b.groups),
         _obstacles(options["obstacles"], dbu),
         b.baseline,
         {
-            axis: min(
-                low(b.boxes[n], axis) + b.baseline[n][AXIS_INDEX[axis]] for n in b.ids
+            axis: ceil(
+                min(
+                    low(b.boxes[n], axis) + b.baseline[n][AXIS_INDEX[axis]]
+                    for n in b.ids
+                )
             )
-            // grid
-            * grid
             for axis in AXES
         },
     )

@@ -10,6 +10,7 @@ placement validator.
 """
 
 import ast
+from importlib.util import find_spec
 from pathlib import Path
 
 import pytest
@@ -25,6 +26,11 @@ from klayout_tools.placement_compaction import (
     ChannelFloor,
     solve_compaction,
 )
+
+requires_optimizer = pytest.mark.skipif(
+    find_spec("z3") is None, reason="placement optimizer needs the compaction extra"
+)
+pytestmark = requires_optimizer
 
 DBU = 0.001
 _EDGES, _AXES = ("x0", "y0", "x1", "y1"), ("x", "y", "x", "y")
