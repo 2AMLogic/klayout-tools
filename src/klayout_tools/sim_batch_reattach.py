@@ -26,6 +26,7 @@ from .sim_batch_transport import (
     BATCH_RESERVATION_UNCONFIRMED_CODE,
 )
 from .sim_errors import SimError
+from .sim_netlist_scope import UNVERIFIED_CLOSURE
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from . import remote_transport
@@ -407,11 +408,14 @@ def attach_recorded_job(
     request against the local submit receipt -- its request digest, top-deck
     digest and, since issue #8400, include-closure key, each before any poll,
     collection or launch -- then collect the job without submitting it.
+    A closure that only the nonces of worker-read includes keep from the
+    receipt's is collected too, and the report names those entries as
+    unverified (issue #11346).
     ``BatchError`` becomes the ``SimError`` every backend entry point raises.
     """
     from .sim_batch import _run_batch_job
 
-    receipt_verified = sim_batch_receipt.check_attach_receipt(
+    checked = sim_batch_receipt.check_attach_receipt(
         artifacts_dir,
         job_id,
         request,
@@ -436,6 +440,8 @@ def attach_recorded_job(
         )
     except BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
-    if receipt_verified:
+    if checked.closure_verified:
         sim_batch_receipt.note_closure_verification(environment, "receipt")
+    elif checked.unverified and environment is not None:
+        environment[UNVERIFIED_CLOSURE] = list(checked.unverified)
     return corners, engine_version, environment
