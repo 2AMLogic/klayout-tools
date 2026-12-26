@@ -2158,7 +2158,10 @@ latency as under a propagated one, with or without a SPEF.
     an output.
   - A combinational path runs from any derived input to the referenced
     output: the loop itself, or a chain through another entry, whose arrival
-    would then depend on a delay not applied yet.
+    would then depend on a delay not applied yet. This is read from the
+    netlist, so `false_path_from` / `false_path_edges` on the input do not
+    allow it: a false path removes the loop from timing, not from the circuit.
+    A register or latch ends the path.
   - No timed path reaches the output, on either side (an undriven output).
   - A path to the output is launched by any clock other than the entry's,
     whether or not it sets the latest or earliest arrival and whether the two

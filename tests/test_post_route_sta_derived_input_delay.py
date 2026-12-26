@@ -160,6 +160,9 @@ def test_lines_carry_each_entry_as_data():
     assert text.count(f'puts "{derived.DERIVED_END}"') == 2
     assert "exit 3" in text
     assert "dict get $klt_ports_by_name" in text and "get_ports" not in text
+    # Neither a false path nor a clock named ``unclocked`` can mislead these.
+    assert "get_fanin -to $klt_derived_after($klt_port) -flat -startpoints_only" in text
+    assert "get_property $klt_pe startpoint_clock" in text
 
 
 def _script(**session) -> str:
@@ -378,8 +381,8 @@ def test_response_without_after_port_is_unchanged(tmp_path, monkeypatch, input_d
             "its min path is launched by clock 'clk2', not by the entry's clock 'clk'",
         ),
         (
-            "DERIVEDERR\td_in\to\tlaunch_clock\tmax\tunreadable\tclk",
-            "the launch clock of its max path could not be read",
+            "DERIVEDERR\td_in\to\tlaunch_clock\tmax\tunclocked\tclk",
+            "its max path is launched by clock 'unclocked', not by the entry's",
         ),
         (
             "DERIVEDERR\td_in\to\tconstrained\tmin",

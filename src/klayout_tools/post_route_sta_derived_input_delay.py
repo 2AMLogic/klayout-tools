@@ -30,7 +30,7 @@ of the first report. An end that is still constrained is refused.
 What cannot be timed is refused inside the session, naming the entry, and the
 session exits before any timing is reported: an ``after_port`` that is
 missing or not an output; a combinational path from any derived input to the
-referenced output (the loop itself, or a chain through another entry); no
+referenced output (the loop itself or a chain, even one a false path cuts); no
 timed path reaching the output; a path to it launched by any clock other than
 the entry's, or an extreme arrival launched by none. Every other entry prints
 its applied values as a ``DERIVED`` row, which becomes one
@@ -54,9 +54,13 @@ Engine facts this relies on, each measured on OpenROAD 26Q3-1510 (sky130A):
 - ``data_arrival_time`` is in SI seconds while ``set_input_delay`` reads the
   ``ns`` of the session's ``set_cmd_units``: the same ``1e9`` the multicycle
   measurement applies to a slack.
-- ``[$pe path] tag`` is a debug string whose fourth word names the launch
-  clock of that path end, or says ``unclocked``; a ``PathEnd`` otherwise
-  exposes only its capture clock.
+- ``find_timing_paths`` returns nothing for a path a false path cuts, so the
+  loop check reads the netlist instead: ``get_fanin -to <port> -flat
+  -startpoints_only`` ignores timing exceptions, stops at register clock and
+  latch gate pins, and lists the top-level ports that reach ``<port>``
+  combinationally.
+- ``get_property <path end> startpoint_clock`` is the launch clock object, or
+  the string ``NULL`` for a path launched by no clock.
 - ``get_property`` on a port's pin object taken from ``[$path pins]`` crashes
   the engine, so every port here comes from ``$klt_ports_by_name``, the
   exact-name dictionary the port check builds ahead of the I/O delays.
@@ -113,17 +117,23 @@ _BLOCK = (
     "foreach klt_row $klt_derived {",
     "    lassign $klt_row klt_port klt_after",
     "    if {![info exists klt_derived_after($klt_port)]} { continue }",
+    "    set klt_cone {}",
+    "    if {[catch {",
+    "        foreach klt_pin [get_fanin -to $klt_derived_after($klt_port) "
+    "-flat -startpoints_only] {",
+    "            if {[$klt_pin is_top_level_port]} {",
+    "                lappend klt_cone [get_full_name $klt_pin]",
+    "            }",
+    "        }",
+    "    } klt_msg]} {",
+    "        lappend klt_derived_errors "
+    f"[list $klt_port $klt_after path_query {_FLATTEN}]",
+    "        set klt_derived_failed($klt_port) 1",
+    "        continue",
+    "    }",
     "    foreach klt_src_row $klt_derived {",
     "        lassign $klt_src_row klt_src",
-    "        if {[catch {",
-    "            set klt_feed [llength [find_timing_paths "
-    "-from [dict get $klt_ports_by_name $klt_src] "
-    f"-to $klt_derived_after($klt_port) -unconstrained {_QUERY}]]",
-    "        } klt_msg]} {",
-    "            lappend klt_derived_errors "
-    f"[list $klt_port $klt_after path_query {_FLATTEN}]",
-    "            set klt_derived_failed($klt_port) 1",
-    "        } elseif {$klt_feed > 0} {",
+    "        if {[lsearch -exact $klt_cone $klt_src] >= 0} {",
     "            lappend klt_derived_errors "
     "[list $klt_port $klt_after combinational_from $klt_src]",
     "            set klt_derived_failed($klt_port) 1",
@@ -148,11 +158,12 @@ _BLOCK = (
     '|| ($klt_side eq "min" && $klt_arrival < $klt_extreme)} {',
     "                    set klt_extreme $klt_arrival",
     "                }",
-    "                set klt_tag [split [[$klt_pe path] tag]]",
-    "                set klt_launch [expr {[llength $klt_tag] > 3 "
-    '? [lindex $klt_tag 3] : "unreadable"}]',
-    '                if {$klt_launch eq "unclocked"} { set klt_launch "" }',
-    "                lappend klt_launches $klt_launch",
+    "                set klt_start [get_property $klt_pe startpoint_clock]",
+    '                if {$klt_start eq "NULL"} {',
+    '                    lappend klt_launches ""',
+    "                } else {",
+    "                    lappend klt_launches [get_full_name $klt_start]",
+    "                }",
     "            }",
     "            foreach klt_clock [all_clocks] {",
     "                set klt_name [get_full_name $klt_clock]",
@@ -374,8 +385,6 @@ def _problem(row: list[str]) -> str:
     if problem == "path_query":
         return f"{where}: the engine could not search its paths: {' '.join(detail)}"
     side, launch, want = detail
-    if launch == "unreadable":
-        return f"{where}: the launch clock of its {side} path could not be read"
     if not launch:
         return (
             f"{where}: its {side} path is launched with no clock, "

@@ -418,3 +418,62 @@ def test_live_engine_derived_delay_counts_a_late_clock_edge_once(tmp_path):
     probe = _probe(script, "addr", "cap/D", "rd")
     assert probe[("min", "out")] > 5.0
     _assert_latency_counted_once(record, probe, rise_ns=5.0)
+
+
+#: ``_BUFFERED`` with ``rd`` also gated into its own ``addr``.
+_GATED_LOOP = _BUFFERED.replace(
+    "sky130_fd_sc_hd__inv_1 u_o (.A(q), .Y(addr));",
+    "sky130_fd_sc_hd__or2_1 u_o (.A(q), .B(rd), .X(addr));",
+)
+_CUTS = {
+    "uncut": {},
+    "false_path_from": {"false_path_from": ["rd"]},
+    "false_path_edges": {
+        "false_path_edges": [{"port": "rd", "edge": edge} for edge in ("rise", "fall")]
+    },
+}
+
+
+@_LIVE_ONLY
+@pytest.mark.parametrize("cut", list(_CUTS.values()), ids=list(_CUTS))
+def test_live_engine_derived_delay_loop_is_refused_under_a_false_path(tmp_path, cut):
+    """A false path removes the loop from timing, not from the circuit."""
+    constraints = {
+        "clock_port": "clk",
+        "clock_period_ns": 10.0,
+        "input_delays": {"rd": dict(_AFTER_ADDR)},
+        **cut,
+    }
+    with pytest.raises(PostRouteStaError) as exc:
+        _run_verilog(tmp_path, "loop", _GATED_LOOP, constraints)
+    assert "a combinational path runs from input port 'rd'" in str(exc.value)
+    registered = _run_verilog(tmp_path, "registered", _BUFFERED, constraints)
+    (record,) = registered["derived_input_delays"]
+    assert record["max_ns"] > record["delay_ns"]
+
+
+@_LIVE_ONLY
+def test_live_engine_derived_delay_accepts_a_clock_named_unclocked(tmp_path):
+    """The launch clock is read as a clock object, so its name is free; a
+    path launched by no clock at all is still refused."""
+    verilog = _BUFFERED.replace("wire clk,", "wire unclocked,").replace(
+        ".A(clk)", ".A(unclocked)"
+    )
+    constraints = {
+        "clock_port": "unclocked",
+        "clock_period_ns": 10.0,
+        "input_delays": {"rd": dict(_AFTER_ADDR)},
+    }
+    assert "wire unclocked," in verilog and "(clk)" not in verilog
+    report = _run_verilog(tmp_path, "named", verilog, constraints)
+    (record,) = report["derived_input_delays"]
+    assert record["clock"] == "unclocked"
+    assert record["max_ns"] > record["delay_ns"]
+    bare = verilog.replace(".A(q), .Y(addr)", ".A(d_in), .Y(addr)")
+    with pytest.raises(PostRouteStaError) as exc:
+        _run_verilog(tmp_path, "bare", bare, constraints)
+    for side in ("max", "min"):
+        assert (
+            f"its {side} path is launched with no clock, "
+            "not by the entry's clock 'unclocked'"
+        ) in str(exc.value)
