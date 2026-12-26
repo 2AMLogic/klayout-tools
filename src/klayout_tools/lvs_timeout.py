@@ -14,7 +14,9 @@ contract):
   compare phase runs. It is the one periodic line for that stretch: the
   ``compare`` stage a ``klt lvs`` run has open around it
   (:mod:`klayout_tools.lvs_progress`, issue #10074) keeps its own heartbeat
-  quiet meanwhile.
+  quiet meanwhile. A line nobody can read right now is dropped, never
+  waited for: one that a full stderr pipe cannot take is skipped, and one
+  whose reader has gone is discarded (issue #10747).
 
 The budget is one per compare pass and covers the pass's
 ``options.derive_net_anchors`` refinement too: that runs in-process before
@@ -35,13 +37,14 @@ import contextlib
 import multiprocessing
 import os
 import signal
+import sys
 import threading
 import time
 from collections.abc import Callable, Mapping
 from multiprocessing.connection import wait as wait_any
 from typing import Any
 
-from ._broken_pipe import print_diagnostic
+from ._broken_pipe import accepts_line, print_best_effort
 from ._jsonnum import is_finite_number
 from .extract_progress import heartbeat_paused
 from .lvs_base import LvsError
@@ -159,10 +162,11 @@ def _describe(context: Mapping[str, Any]) -> str:
 
 
 def _beat(started: float, context: Mapping[str, Any]) -> None:
-    print_diagnostic(
-        f"klt lvs: comparing netlists, {time.monotonic() - started:.0f}s elapsed "
-        f"({_describe(context)})"
-    )
+    if accepts_line(sys.stderr):
+        print_best_effort(
+            f"klt lvs: comparing netlists, {time.monotonic() - started:.0f}s elapsed "
+            f"({_describe(context)})"
+        )
 
 
 class heartbeat:

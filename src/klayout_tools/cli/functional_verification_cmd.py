@@ -39,7 +39,9 @@ reuses this exact 0/1/2/3 trichotomy: exit 3 means "ran fine, found
 """
 
 import argparse
+import re
 
+from .._text import inline_excerpt
 from ..env_provenance import render_path_field
 from ..functional_verification import (
     FunctionalVerificationError,
@@ -96,6 +98,7 @@ def run(args: argparse.Namespace) -> int:
             args.format,
             code=getattr(exc, "code", None),
             details=getattr(exc, "details", None),
+            carried=_carried(args, exc),
         )
 
     emit_success(report, args.format, _print_text)
@@ -114,6 +117,29 @@ def run(args: argparse.Namespace) -> int:
     return EXIT_TESTS_FAILED if report["status"] == "fail" else EXIT_PASS
 
 
+def _carried(
+    args: argparse.Namespace, exc: FunctionalVerificationError
+) -> tuple[str, ...]:
+    """The caller's strings an error message may name, for the ``--format
+    text`` line to show each of their control characters as an escape
+    (issue #10824): the ``request`` and ``--check`` paths as the CLI was
+    given them, and the request-file values the error carries. A request
+    path is carried as the excerpt a missing-request message quotes it
+    through as well, since a path longer than that excerpt is not in the
+    message whole. The JSON envelope keeps the message as composed."""
+    request = getattr(args, "request", None)
+    return tuple(
+        value
+        for value in (
+            *getattr(exc, "carried", ()),
+            request,
+            inline_excerpt(request) if request else None,
+            getattr(args, "check", None),
+        )
+        if value
+    )
+
+
 def _print_initial_state(initial_state: dict | None) -> None:
     """One line, only when `options.initial_state` was requested (issue #2998)."""
     if initial_state is None:
@@ -122,7 +148,7 @@ def _print_initial_state(initial_state: dict | None) -> None:
     print(
         f"initial_state: {initial_state['mode']}  seeds: {seeds}  "
         f"state_elements: {initial_state['state_elements']}  "
-        f"clock: {initial_state['clock']}"
+        f"clock: {escaped(initial_state['clock'])}"
     )
 
 
@@ -141,23 +167,36 @@ def _print_log_lines(report: dict) -> None:
     status = report["status"]
     if test_log is None:
         return
-    print(f"test_log: {test_log}")
+    print(f"test_log: {escaped(test_log)}")
     if status == "fail":
-        print(f"test_log tail: {_log_tail(test_log, lines=40)}")
+        print(f"test_log tail: {escaped(_log_tail(test_log, lines=40))}")
 
 
 def _print_results_xml(report: dict) -> None:
     # Null on the Verilog-bench path (issue #4083): no cocotb run, no XML.
     results_xml = _local_path(report, "results_xml")
     if results_xml is not None:
-        print(f"results_xml: {results_xml}")
+        print(f"results_xml: {escaped(results_xml)}")
+
+
+def _print_failure(test: dict) -> None:
+    """A failed test's ``error_type`` and ``error_message`` under its row.
+    The message keeps its own line breaks: each line after the first starts
+    a line indented past the ``error_type:`` row, so a long one stays
+    readable. A CRLF is one break, where a lone CR shows as ``\\r``, and the
+    message's trailing whitespace is trimmed (issue #10824)."""
+    error_type = test.get("error_type") or "failure"
+    first, *further = re.split(r"\r\n|\n", (test.get("error_message") or "").rstrip())
+    print(f"    {escaped(error_type)}: {escaped(first)}".rstrip())
+    for line in further:
+        print(f"      {escaped(line)}".rstrip())
 
 
 def _print_text(report: dict) -> None:
     environment = report["environment"]
     engine_version = environment.get("engine_version") or ""
-    print(f"engine: {report['engine']} {engine_version}".rstrip())
-    print(f"hdl_toplevel: {report['hdl_toplevel']}")
+    print(f"engine: {report['engine']} {escaped(engine_version)}".rstrip())
+    print(f"hdl_toplevel: {escaped(report['hdl_toplevel'])}")
     print(f"testbench: {escaped(report['testbench'])}")
     print(f"status: {report['status']}")
     print(
@@ -171,9 +210,7 @@ def _print_text(report: dict) -> None:
         sim_time_text = "" if sim_time is None else f"  {sim_time:.1f} ns"
         print(f"[{test['status']}] {escaped(test['name'])}{sim_time_text}")
         if test["status"] == "failed":
-            error_type = test.get("error_type") or "failure"
-            message = test.get("error_message") or ""
-            print(f"    {error_type}: {message}".rstrip())
+            _print_failure(test)
 
     coverage = report["coverage"]
     if coverage is not None:
@@ -183,14 +220,17 @@ def _print_text(report: dict) -> None:
             value = coverage.get(key)
             print(f"  {key}: {'n/a' if value is None else value}")
         info_path = getattr(report, "local_paths", {}).get("coverage_info_path")
-        print(f"  info_path: {info_path or render_path_field(coverage['info_path'])}")
+        print(
+            "  info_path: "
+            f"{escaped(info_path or render_path_field(coverage['info_path']))}"
+        )
 
     # wave build consumes the path and format. The size describes the response.
     trace = report.get("trace")
     if trace is not None:
         print()
         print(
-            f"trace: {trace['path']}  format: {trace['format']}  "
+            f"trace: {escaped(trace['path'])}  format: {trace['format']}  "
             f"size_bytes: {trace['size_bytes']}"
         )
 
@@ -218,7 +258,8 @@ def _print_text(report: dict) -> None:
         # absolute path comes from the run's own `local_paths` side-channel,
         # like `test_log`/`results_xml` above.
         print(
-            f"sdf: {_local_path(report, 'sdf')}  corner: {sdf['corner']}{entries_note}"
+            f"sdf: {escaped(_local_path(report, 'sdf'))}  "
+            f"corner: {escaped(sdf['corner'])}{entries_note}"
         )
         # Printed only when a benign diagnostic class was dropped (issue
         # #1102): `annotated: true` alone cannot distinguish "every check in
@@ -254,10 +295,11 @@ def _print_text(report: dict) -> None:
         for entry in mutation_testing["results"]:
             detail = ""
             if entry["status"] == "rejected":
-                detail = f"  ({entry['reason']})"
+                detail = f"  ({escaped(entry['reason'])})"
             elif entry.get("first_killing_test"):
                 detail = f"  (killed by {escaped(entry['first_killing_test'])})"
             print(
-                f"  [{entry['status']}] #{entry['index']} {entry['category']} "
-                f"{entry['file']}:{entry['line']}{detail}"
+                f"  [{entry['status']}] #{entry['index']} "
+                f"{escaped(entry['category'])} {escaped(entry['file'])}:"
+                f"{entry['line']}{detail}"
             )
