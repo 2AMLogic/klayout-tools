@@ -13,7 +13,7 @@ The fixture is the issue's synthetic reproducer: the public library's own
 M1 outlines for the four pins the markers sit on, in nm (traced from
 ``The-OpenROAD-Project/asap7sc7p5t_28`` at ``97f13d43``; the library itself
 is not vendored), and the tech LEF's ``VIA12`` at the issue's landings, so
-its three marker shapes come out at the boxes the issue lists. Split out of
+its three marker shapes match in cell-local coordinates. Split out of
 ``tests/test_place_and_route_via_tip.py`` to keep that module under the
 per-file size ratchet.
 """
@@ -240,19 +240,14 @@ def test_the_overhang_leaves_the_three_marker_shapes(turn):
 
 
 @_ORIENTATIONS
-def test_no_merge_repair_reaches_the_class(turn):
-    """The remainder this class is: ``trim_via_pads`` edits nothing, every
-    repair and trim counter stays 0, and ``tip_check`` reports the same
-    markers with the same flags afterwards.
-
-    The pad is at its cut's enclosure on every side, so there is nothing to
-    shrink; the pad-free pair has no pad edge for a landing repair to act
-    on; and in the pad-touching pairs the pad's side is partly merged into
-    its own pin, so it is not a complete landing side, and the neighbour is
-    library metal the repairs never extend.
-    """
+def test_enclosure_repairs_preserve_the_pin_flange_markers(turn):
+    """The #11085 fallback adds 2 nm of M1 at each short input landing.
+    The flange and facing edges still give the same tip pairs and pad flags."""
     layout, top, via = _block(_LANDED, turn=turn)
-    before = {gds: _region(layout, top, gds) for gds in _VIA12}
+    expected_metal = {gds: _region(layout, top, gds) for gds in _VIA12}
+    # Missing right enclosures of the B and A2 cuts, in cell-local nm.
+    expected_metal[M1].insert(_box(153, 81, 155, 99).transformed(_slot(2, turn)))
+    expected_metal[M1].insert(_box(45, 81, 47, 99).transformed(_slot(3, turn)))
     master = {gds: _region(layout, via, gds) for gds in _VIA12}
     assert _markers(_check(layout, top)) == _expected(turn)
 
@@ -264,12 +259,13 @@ def test_no_merge_repair_reaches_the_class(turn):
         "m1_landing_pairs_extended",
         "m1_landing_pad_wire_pairs_extended",
         "m1_landing_wire_tips_retracted",
-        "m1_v1_enclosures_repaired",
     ):
         assert report[key] == 0, key
     assert report["status"] == "clean"
+    assert report["m1_v1_enclosures_repaired"] == 2
+    assert report["m1_v1_enclosures_remaining"] == 0
     for gds in _VIA12:
-        assert (_region(layout, top, gds) ^ before[gds]).is_empty()
+        assert (_region(layout, top, gds) ^ expected_metal[gds]).is_empty()
         assert (_region(layout, via, gds) ^ master[gds]).is_empty()
     assert _markers(report["tip_check"]) == _expected(turn)
 
@@ -323,12 +319,7 @@ def _deck_markers(layout, path):
 def test_the_deck_reports_the_markers_before_and_after_the_merge_repairs(
     tmp_path, turn
 ):
-    """The remainder is deck-equivalent: ``klt drc``'s ASAP7 deck reports
-    exactly ``tip_check``'s markers, before ``trim_via_pads`` and after, and
-    nothing else but the ``V1.M1.EN.1`` of the two landings with no library
-    metal behind their cut -- the enclosure class of #10349, which
-    ``m1_v1_enclosures_remaining`` counts, not this one. The pins alone it
-    reports clean."""
+    """The deck drops both V1 enclosure markers and keeps the four tip boxes."""
     path = tmp_path / "pin_flange.gds"
     layout, top, _ = _block([(master, ()) for master, _ in _LANDED], turn=turn)
     assert _deck_markers(layout, path) == ([], [])
@@ -337,6 +328,5 @@ def test_the_deck_reports_the_markers_before_and_after_the_merge_repairs(
     before = _deck_markers(layout, path)
     assert before[0] == [(rule, box) for rule, box, _ in _expected(turn)]
     assert before[1] == ["V1.M1.EN.1"] * 2
-    report = _repair(layout, top)
-    assert report["m1_v1_enclosures_remaining"] == 2
-    assert _deck_markers(layout, path) == before
+    _repair(layout, top)
+    assert _deck_markers(layout, path) == (before[0], [])

@@ -4630,11 +4630,10 @@ measures the placed neighbourhood (adjacent cells, followpin rails) at the
 same spacing and is left with violations no access point can remove. No value
 of the five controls was shown to remove that block's 266 residuals, and none
 was evaluated against it for this change. Deck-aware access-point selection
-and targeted rerouting remain future work. The same cut-flush landing has a
-second cost that no merge repair reaches either: beside a flange or under an
-arm of its own pin, the pad's overhang cuts a library edge to a tip edge or
-faces the pin itself, and the deck reports `M1.S.2`/`M1.S.4` between two
-library pins -- the pin-flange tip class in
+and targeted rerouting remain future work. A cut-flush landing can also
+shorten a library flange edge beside a neighbouring pin, or leave its pad
+facing an arm of its own pin. The resulting `M1.S.2`/`M1.S.4` markers can
+survive even when the enclosure is repaired. See the pin-flange tip class in
 [ASAP7: deck violations that remain after a successful route](#asap7-deck-violations-that-remain-after-a-successful-route-issue-9122).
 
 **Verification of the spellings** (OpenROAD `26Q3-1510-g6cb3f2b704`, the
@@ -5095,6 +5094,98 @@ has been measured to prevent either family. Those controls act at route time
 only, and `--from-def` runs no OpenROAD, so they cannot change what a
 re-merge reports.
 
+**A landing pad's overhang on a library pin: the pin-flange tip class (issue
+[#11090](https://github.com/2AMLogic/klayout-tools/issues/11090)), an accepted
+remainder.** The reporter of the second data point read its 23 tip markers
+one by one in the merged GDS. Each lies inside one library cell instance,
+with a placed `VIA_VIA12` within 60 nm, and none has a merge-time repair. The
+class is recorded here as a remainder of the routed stream: `tip_check`
+reports it, `via_pad_trim` leaves it, and the place to prevent it is the
+router's choice of landing.
+
+*How the landing gets there.* An 18 nm cell pin bar has an edge, not its
+centre, on an M1 track (site 54, M1 pitch 36). Pin access centres the V1 cut
+on the track, and the tech LEF's `VIA12` M1 pad (18 × 22 nm) is as wide as
+the cut across the bar, so it reaches 9 nm past it. On the public
+`NAND2xp33`, `NOR2xp33` and `AOI21xp33` that overhang lands in one of two
+ways (the reporter's reading, cell coordinates of the upright row; all
+figures ASAP7):
+
+| Markers | Cell, rule, marker box | The two facing edges |
+| ---: | --- | --- |
+| 20 | `NAND2xp33`, `M1.S.2`, 1 × 18 nm, touches no pad | the output pin's flange edge, which the overhang cuts from 37 nm to 28 nm, 18 nm from the input pin's 37 nm bottom edge (25 nm required) |
+| 2 | `NAND2xp33`, `NOR2xp33`, `M1.S.4`, 27 × 2 nm, pad-touching | the output landing pad's 20 nm overhang edge and the 16 nm stub of the input pin's edge below its own landing pad, 27 nm apart (31 nm required) |
+| 1 | `AOI21xp33`, `M1.S.2`, 9 × 24 nm, pad-touching | the A2 landing pad's overhang edge and the underside of the same pin's arm, 24 nm apart (25 nm required) |
+
+In the library the first row's two edges are 37 nm side edges 18 nm apart, a
+legal `M1.S.1`; the landing is what turns the flange edge into a tip edge.
+`NOR2xp33` draws a longer flange below its output bar, 77 nm after the cut,
+so it shows only the second marker.
+
+*Why the tip markers survive the merge.* The 18 × 22 nm M1 pad around the
+18 × 18 nm cut leaves at most 2 nm per side, so the shrink pass has no
+excess pad to remove. For `M1.S.2` and `M1.S.4`, the landing repair
+requires a complete side of a placed pad, as drawn in its `VIA_*` master.
+The pad-free pair consists of two library edges. In each pad-touching
+pair, the pad has merged into its pin and only part of its side faces the
+other edge. All three shapes also lack the top-level wire end that the
+wire-tip pass could retract. The enclosure fallback can still extend M1
+beside a cut where the addition preserves those edge pairs.
+
+*Why not a repair that moves or adds metal.* One M2 track further along the
+bar the output landing leaves the flange edge whole and reports nothing; but
+on the track where the input pin is landed the two overhangs face each other
+18 nm apart, a new `M1.S.4` pair (18 × 22 nm). Moving a landing is a new
+route for its net's M2 wire, chosen against the neighbour's landing: a
+router's decision, not an edit a merge that reads a committed DEF can make.
+Lengthening the flange would require extending the library conductor
+towards other pins and cuts inside a placed cell. Adding the cut's missing
+enclosure leaves that flange edge in place.
+
+*Why not a route-time rule.* Keeping a landing off the track beside a flange
+edge, and off a track that faces a neighbour's overhang, is where the fix
+belongs. `detailed_route` takes only the five
+[pin-access controls](#detailed-route-pin-access-controls-route_pin_access-issue-10349),
+none of which judges an access point by the deck's length-conditioned rules,
+and TritonRoute's rule set does not carry them (#4495). Deck-aware
+access-point selection remains future work; until it exists, expect this
+class in a routed ASAP7 block and read it from `tip_check`.
+
+*Reading the markers.* The reporter's block had `via_pad_violations` 3
+across 23 markers. On the other 20, `via_pad: false` means that neither
+reported edge touches the M* pad of a `VIA_*` cell, although the landing
+shortened the flange. Routed wire tips (#6992) and router-fill pairs can
+also read `via_pad: false`. To identify the flange case, inspect merged M1
+under `box_um`. In the reported examples the gap lies between two library
+conductors. A `VIA_VIA12` within 60 nm lands on one of them, and its pad
+shortens the flange edge that faces the other conductor.
+
+*The fixture.* `tests/test_place_and_route_via_tip_pin_flange.py` carries
+the public library's own M1 outlines for the four pins the markers sit on
+-- `NAND2xp33`'s and `NOR2xp33`'s output pin, the input pin and
+`AOI21xp33`'s A2 pin, in nm, traced at the library's commit `97f13d43`; the
+library itself is not vendored -- and places the tech LEF's `VIA12` at the
+issue's landings, as top-level instances. The pins alone report clean. With
+the landings, `tip_check` reports the three marker shapes in the table,
+in both upright and flipped rows. Two of the three `M1.S.2` pairs are
+pad-free. The remaining `M1.S.2` pair and the one `M1.S.4` pair touch pads.
+
+The packaged deck (`82a03bff…`, KLayout 0.30.12) gives the following
+counts before and after `trim_via_pads`. The second row uses all six
+variants from #11090 with the public cells and top-level via instances.
+
+| Geometry | `M1.S.2` before → after | `M1.S.4` before → after | `V1.M1.EN.1` before → after |
+| --- | ---: | ---: | ---: |
+| Pin-outline fixture (each orientation) | 3 → 3 | 1 → 1 | 2 → 0 |
+| Six public-cell variants | 4 → 4 | 3 → 3 | 4 → 0 |
+
+The #11085 enclosure fallback adds 2 nm of M1 beside the B and A2 cuts in
+the fixture. The two additions clear both enclosure markers. All four tip
+boxes and their `via_pad` flags survive, and the deck reports no other rule.
+The six-variant stream likewise keeps its seven tip boxes, four pad-touching
+and three pad-free. The pad-shrink, landing-pair extension and wire-tip
+retraction counters are zero on both geometries.
+
 **Why a refused edit remains.** Both enclosure counters cover only eligible
 placements: top-level instances of a `VIA_*` master whose one rectangular V1
 cut is enclosed by one rectangular M1 pad. For each one
@@ -5211,98 +5302,6 @@ against its pin bar is one documented source of such placements (#10349); see
 The 153 tip hits carry no refusal count at all; see
 below.
 
-**A landing pad's overhang on a library pin: the pin-flange tip class (issue
-[#11090](https://github.com/2AMLogic/klayout-tools/issues/11090)), an accepted
-remainder.** The reporter of the second data point read its 23 tip markers
-one by one in the merged GDS. Each lies inside one library cell instance,
-with a placed `VIA_VIA12` within 60 nm, and none has a merge-time repair. The
-class is recorded here as a remainder of the routed stream: `tip_check`
-reports it, `via_pad_trim` leaves it, and the place to prevent it is the
-router's choice of landing.
-
-*How the landing gets there.* An 18 nm cell pin bar has an edge, not its
-centre, on an M1 track (site 54, M1 pitch 36). Pin access centres the V1 cut
-on the track, and the tech LEF's `VIA12` M1 pad (18 × 22 nm) is as wide as
-the cut across the bar, so it reaches 9 nm past it. On the public
-`NAND2xp33`, `NOR2xp33` and `AOI21xp33` that overhang lands in one of two
-ways (the reporter's reading, cell coordinates of the upright row; all
-figures ASAP7):
-
-| Markers | Cell, rule, marker box | The two facing edges |
-| ---: | --- | --- |
-| 20 | `NAND2xp33`, `M1.S.2`, 1 × 18 nm, touches no pad | the output pin's flange edge, which the overhang cuts from 37 nm to 28 nm, 18 nm from the input pin's 37 nm bottom edge (25 nm required) |
-| 2 | `NAND2xp33`, `NOR2xp33`, `M1.S.4`, 27 × 2 nm, pad-touching | the output landing pad's 20 nm overhang edge and the 16 nm stub of the input pin's edge below its own landing pad, 27 nm apart (31 nm required) |
-| 1 | `AOI21xp33`, `M1.S.2`, 9 × 24 nm, pad-touching | the A2 landing pad's overhang edge and the underside of the same pin's arm, 24 nm apart (25 nm required) |
-
-In the library the first row's two edges are 37 nm side edges 18 nm apart, a
-legal `M1.S.1`; the landing is what turns the flange edge into a tip edge.
-`NOR2xp33` draws a longer flange below its output bar, 77 nm after the cut,
-so it shows only the second marker.
-
-*Why the merge repairs do not reach it.* The pad is at its cut's enclosure
-on every side (0 nm along the bar, 2 nm across), so the shrink has nothing to
-remove (`pads_shrunk` 0). The landing repair acts only where one edge of the
-pair is a complete side of a placed pad, exactly as drawn in its `VIA_*`
-master, and the wire-tip pass only on a landing facing the short end of a
-top-level wire. The pad-free markers have no pad edge at all: both edges are
-library metal of two nets. In the pad-touching ones the pad's side is partly
-merged into its own pin -- the flange, the bar -- so it is no longer a
-complete landing side, and the edge it faces is library metal too, which no
-repair extends.
-
-*Why not a repair that moves or adds metal.* One M2 track further along the
-bar the output landing leaves the flange edge whole and reports nothing; but
-on the track where the input pin is landed the two overhangs face each other
-18 nm apart, a new `M1.S.4` pair (18 × 22 nm). Moving a landing is a new
-route for its net's M2 wire, chosen against the neighbour's landing: a
-router's decision, not an edit a merge that reads a committed DEF can make.
-Lengthening a library pin's edge instead would draw M1 inside a placed cell,
-among its cuts and other nets' pins, which no repair does.
-
-*Why not a route-time rule.* Keeping a landing off the track beside a flange
-edge, and off a track that faces a neighbour's overhang, is where the fix
-belongs. `detailed_route` takes only the five
-[pin-access controls](#detailed-route-pin-access-controls-route_pin_access-issue-10349),
-none of which judges an access point by the deck's length-conditioned rules,
-and TritonRoute's rule set does not carry them (#4495). Deck-aware
-access-point selection remains future work; until it exists, expect this
-class in a routed ASAP7 block and read it from `tip_check`.
-
-*Reading the markers.* The pad-free markers are the ones to know: the
-reporter's block had `via_pad_violations` 3 against 23 markers. A marker's
-`via_pad` flag says only that its edge pair does not interact with the M*
-pad of a `VIA_*` cell (`_check_layer` in `place_and_route_via_tip.py`), and
-the 20 pad-free markers' pairs do not, although a placed landing caused
-them. Routed wire tips (#6992) and router-fill pairs read `via_pad: false`
-as well, so the flag alone does not identify the class. To confirm a
-`via_pad: false` marker as this class, look at the merged M1 under its
-`box_um`: the box is the gap between two library conductors, a `VIA_VIA12`
-is placed within 60 nm, and one conductor is the pin it lands on. A
-pad-free marker with a routed wire in the pair is a wire tip, not this
-class.
-
-*The fixture.* `tests/test_place_and_route_via_tip_pin_flange.py` carries
-the public library's own M1 outlines for the four pins the markers sit on
--- `NAND2xp33`'s and `NOR2xp33`'s output pin, the input pin and
-`AOI21xp33`'s A2 pin, in nm, traced at the library's commit `97f13d43`; the
-library itself is not vendored -- and places the tech LEF's `VIA12` at the
-issue's landings, as top-level instances. The pins alone report clean. With
-the landings `tip_check` reports the three marker shapes at the issue's
-boxes: `M1.S.2` 3 (two pad-free, one pad-touching) and `M1.S.4` 1,
-`via_pad_violations` 2, in an upright and a flipped row. Run through `trim_via_pads`, `pads_shrunk`,
-`m1_landing_pairs_extended`, `m1_landing_pad_wire_pairs_extended`,
-`m1_landing_wire_tips_retracted` and `m1_v1_enclosures_repaired` all read
-0, M1, V1 and M2 are unchanged and the markers stay. The packaged deck
-(`82a03bff…`, KLayout 0.30.12) reports exactly those four markers before
-and after, and nothing else but the `V1.M1.EN.1` of the two landings with
-no library metal behind their cut: the enclosure class of #10349, counted
-by `m1_v1_enclosures_remaining` (2) and not part of this class. The issue's
-own reproducer, re-run on the public library with this build, reads the
-same: the deck reports `M1.S.2` 4, `M1.S.4` 3 and `V1.M1.EN.1` 4 on the
-landed stream before and after `trim_via_pads`, every repair counter is 0,
-and `tip_check` keeps its 7 markers with `via_pad_violations` 4, the three
-1 × 18 nm ones `via_pad: false`.
-
 **Read the three levels separately.** `m1_v1_enclosures_remaining` counts
 eligible single-cut placements still short of the enclosure after repair; it
 is the only one of the three that tracks refused edits.
@@ -5314,10 +5313,9 @@ the landings whose tip carried a connection and stayed as it was. A tip hit
 can have no eligible repair at all. The public wire-only fixture
 (`test_pad_free_wire_tips_stay_reported`, run through `trim_via_pads`) keeps
 its one `M1.S.4` hit with `via_pads` 0 and `m1_landing_pairs_extended` 0,
-because no placed `VIA_*` landing sits on it. The reverse also holds: the
-pin-flange tip class above keeps 20 of its 23 markers with `via_pads` 0
-although a placed landing caused them, so a pad-free hit is not necessarily
-a wire tip. The repair loop considers only
+because no placed `VIA_*` landing sits on it. In the pin-flange case above,
+20 of the 23 reported markers read `via_pad: false` even though a placed
+landing caused them. The repair loop considers only
 `M1.S.2`, `M1.S.4` and `M1.S.5`, so the reported 47 `M1.S.3` hits are not
 rejected edit attempts either. For tips, report how many hits remain
 (`violations`) and how many touch pads (`via_pads`, the per-rule subset that

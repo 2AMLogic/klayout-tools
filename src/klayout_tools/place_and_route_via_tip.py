@@ -55,14 +55,12 @@ geometry, the router's patch metal, or the design's own routing, with the
 totals ``via_pad_violations`` and ``router_fill_violations`` alongside
 ``violations``.
 
-``via_pad`` is a fact about the pair, not its cause (issue #11090). It reads
-``False`` for every pair with no pad edge in it, including one a placed
-landing caused: where a landing pad's overhang cuts its own pin's flange
-edge to a tip edge, the pair is two library edges and reads ``False`` with
-the landing within 60 nm. Wire, library and router-fill pairs all read
-``False``, so the flag alone does not say which class a pad-free marker is;
-the ``place-and-route`` guide's residual section tells the pin-flange tip
-class from a wire tip.
+``via_pad`` reports whether the pair interacts with a placed pad (issue
+#11090). A landing can shorten its pin's flange edge into a tip whose
+reported gap to a neighbouring pin lies entirely between library edges.
+That marker reads ``False`` even though the landing caused it. Wire tips and
+router-fill pairs can also read ``False``. The ``place-and-route`` guide's
+residual section shows how to distinguish them in the merged geometry.
 
 Each rule entry also carries ``markers`` (issue #7405): one marker per hit,
 sorted by box and capped at :data:`_MARKERS_PER_RULE` per rule, so a
