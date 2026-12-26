@@ -24,6 +24,7 @@ import hashlib
 import os
 import re
 import tempfile
+from pathlib import Path
 from typing import Any
 
 from ._report_verify import get_path
@@ -39,7 +40,14 @@ from .equiv_opaque_interface import (
     top_ports,
     verify_cut_ports,
 )
-from .equiv_opaque_parameters import CUT_FIELD, check_parameter_declarations
+from .equiv_opaque_parameters import CUT_FIELD
+from .equiv_opaque_sources import (
+    PlanningInputs,
+    capture_declarations,
+    check_declarations,
+    frontend_error,
+    probe_reads,
+)
 from .equiv_yosys import (
     OPAQUE_CUT_READY,
     _port_rename_lines,
@@ -247,35 +255,52 @@ def _plan_in(
         label: os.path.join(work_dir, f"{_PLAN_NAME}_{label}_original.json")
         for label in sides
     }
+    revision = PlanningInputs(sides, work_dir)
+    logs: dict[str, list[Path]] = {}
     lines: list[str] = []
     for label, side in sides.items():
+        reads, logs[label] = capture_declarations(
+            _side_read_lines(side), work_dir, label
+        )
+        lines += reads
         lines += [
-            *_side_read_lines(side),
             f"hierarchy -check -top {side['top']}",
             "proc",
             "flatten",
+            "memory_collect",  # Join read ports, write ports and initial contents.
             f"write_json {originals[label]}",
             *_port_rename_lines(label, side["top"], port_map),
             *_dump_lines(paths[label]),
             "design -reset",
         ]
     elapsed = _run_plan(lines, _PLAN_NAME, work_dir, timeout_s, yosys_binary)
+    # A header or data file which only the frontend can discover had no
+    # before-read identity. Repeat the read under its newly recorded identity.
+    if revision.discover(_PLAN_NAME):
+        elapsed += _run_plan(
+            lines, _PLAN_NAME, work_dir, timeout_s - elapsed, yosys_binary
+        )
+        revision.verify(_PLAN_NAME)
     if port_map:
         _check_port_map(port_map, originals, sides)
     interfaces = {
-        label: read_side(*paths[label], side["top"], instance, label)
+        label: _read_interface(paths[label], side["top"], instance, label, logs[label])
         for label, side in sides.items()
     }
 
     probed = [label for label in sides if interfaces[label].probe]
     if probed:
         elapsed += _run_probe(
-            {label: sides[label] for label in probed},
+            {
+                label: probe_reads(_side_read_lines(sides[label]), logs[label])
+                for label in probed
+            },
             {label: interfaces[label] for label in probed},
             work_dir,
             timeout_s - elapsed,
             yosys_binary,
         )
+        revision.verify(_PROBE_NAME)
         for label in probed:
             dumps = _dump_paths(work_dir, _PROBE_NAME, label)
             interfaces[label] = read_elaboration(
@@ -386,55 +411,46 @@ def _dump_paths(output_dir: str, name: str, label: str) -> tuple[str, str]:
     return f"{stem}.json", f"{stem}.il"
 
 
+def _read_interface(
+    paths: tuple[str, str], top: str, instance: str, label: str, logs: list[Path]
+) -> Interface:
+    interface = read_side(*paths, top, instance, label)
+    if interface.from_verilog:
+        check_declarations(
+            logs,
+            interface.module,
+            set(interface.ports),
+            interface.parameters,
+            freeze=bool(interface.probe),
+        )
+    elif interface.probe:
+        raise EquivError(
+            f"{CUT_FIELD}: cannot validate parameters of Liberty cell "
+            f"'{interface.module}'"
+        )
+    return interface
+
+
 def _run_probe(
-    sides: dict[str, Any],
+    reads: dict[str, list[str]],
     interfaces: dict[str, Interface],
     output_dir: str,
     timeout_s: float,
     yosys_binary: str,
 ) -> float:
-    """Derive each side's macro from its instance's own parameter values.
-
-    ``hierarchy`` leaves a blackbox instance's parameters unapplied, so each
-    side reads its declarations again, deferred, next to a module holding only
-    that cell. Returns the run's elapsed seconds.
-    """
+    """Derive each macro from the captured Verilog and its cell's overrides."""
     lines: list[str] = []
-    declaration_logs: dict[str, list[str]] = {}
-    for label, side in sides.items():
+    for label, interface in interfaces.items():
         source = os.path.join(output_dir, f"{_PROBE_NAME}_{label}_cell.il")
-        _write_script(source, probe_source(interfaces[label].probe))
-        logs: list[str] = []
-        declaration_logs[label] = logs
-        for line in _side_read_lines(side):
-            if line.startswith("read_verilog "):
-                path = os.path.join(
-                    output_dir, f"{_PROBE_NAME}_{label}_{len(logs)}.log"
-                )
-                logs.append(path)
-                lines.append(f"tee -q -o {path} {_deferred(line)}")
-            else:
-                lines.append(line)
+        _write_script(source, probe_source(interface.probe))
         lines += [
+            *reads[label],
             f"read_rtlil {source}",
             f"hierarchy -top {PROBE_MODULE}",
             *_dump_lines(_dump_paths(output_dir, _PROBE_NAME, label)),
             "design -reset",
         ]
-    elapsed = _run_plan(lines, _PROBE_NAME, output_dir, timeout_s, yosys_binary)
-    for label, interface in interfaces.items():
-        if interface.parameters:
-            check_parameter_declarations(
-                declaration_logs[label], interface.module, interface.parameters
-            )
-    return elapsed
-
-
-def _deferred(line: str) -> str:
-    """Defer elaboration, keeping the parameter wires and preprocessed declarations."""
-    command, _, rest = line.partition(" ")
-    defer = "" if "-defer" in rest.split() else "-defer "
-    return f"{command} -pwires -ppdump {defer}{rest}"
+    return _run_plan(lines, _PROBE_NAME, output_dir, timeout_s, yosys_binary)
 
 
 def _write_script(path: str, text: str) -> None:
@@ -457,7 +473,11 @@ def _run_plan(
         raise EquivError(f"{CUT_FIELD}: planning exhausted its timeout before {name}")
     script_path = os.path.join(output_dir, f"{name}.ys")
     _write_script(script_path, "\n".join(lines) + "\n")
-    run = _run_yosys_subprocess(script_path, timeout_s, yosys_binary)
+    deps = f"{script_path}.d" if name in (_PLAN_NAME, _PROBE_NAME) else None
+    if deps:
+        # A verified reread must produce its own dependency evidence.
+        _write_script(deps, "")
+    run = _run_yosys_subprocess(script_path, timeout_s, yosys_binary, deps)
     _write_yosys_log(os.path.join(output_dir, f"{name}.log"), run)
     if run.timed_out:
         raise EquivError(
@@ -466,5 +486,6 @@ def _run_plan(
             "validated, so no proof was constructed"
         )
     if run.returncode != 0:
-        raise EquivError(yosys_error_message(run.stdout, run.stderr, run.returncode))
+        stderr = run.stderr or frontend_error(output_dir)
+        raise EquivError(yosys_error_message(run.stdout, stderr, run.returncode))
     return run.elapsed_s

@@ -39,7 +39,9 @@ def pin_states(
     cells = [_cell_bits(cell) for cell in top_module.get("cells", {}).values()]
     driven = {bit for _, _, outputs in cells for bit in outputs}
     floating = _floating_bits(
-        [cell for cell in cells if cell[0] not in opaque], driven | inputs
+        [cell for cell in cells if cell[0] not in opaque],
+        driven | inputs,
+        _initially_floating(top_module),
     )
 
     def state(bit: Any) -> str:
@@ -68,11 +70,39 @@ def _cell_bits(cell: dict[str, Any]) -> tuple[str, list[Any], list[Any]]:
             read += bits
         else:
             written += [bit for bit in bits if isinstance(bit, int)]
-    return str(cell.get("type")), read, written
+    kind = str(cell.get("type"))
+    # memory_collect joins reads and writes in one cell. Initial contents
+    # and clocked read/reset values also feed its outputs, as do the reset
+    # values on flops when the frontend expands a memory into registers.
+    stored = (
+        "INIT",
+        "RD_INIT_VALUE",
+        "RD_ARST_VALUE",
+        "RD_SRST_VALUE",
+        "ARST_VALUE",
+        "SRST_VALUE",
+    )
+    if any("z" in cell.get("parameters", {}).get(key, "") for key in stored):
+        read.append("z")
+    return kind, read, written
+
+
+def _initially_floating(module: dict[str, Any]) -> set[Any]:
+    """Yosys puts a register's initial value on its Q net, MSB first."""
+    return {
+        bit
+        for net in module.get("netnames", {}).values()
+        for bit, value in zip(
+            net["bits"],
+            reversed(net.get("attributes", {}).get("init", "")),
+            strict=False,
+        )
+        if value == "z"
+    }
 
 
 def _floating_bits(
-    cells: list[tuple[str, list[Any], list[Any]]], sourced: set[Any]
+    cells: list[tuple[str, list[Any], list[Any]]], sourced: set[Any], floating: set[Any]
 ) -> set[Any]:
     """The bits driven by logic that may float: every output of a tristate
     buffer, of a cell reading ``z`` or a net nothing sources, and of any cell
@@ -81,12 +111,14 @@ def _floating_bits(
     pending: list[int] = []
     for index, (kind, read, _) in enumerate(cells):
         if kind in _TRISTATE_CELLS or any(
-            bit == "z" or (isinstance(bit, int) and bit not in sourced) for bit in read
+            bit == "z"
+            or bit in floating
+            or (isinstance(bit, int) and bit not in sourced)
+            for bit in read
         ):
             pending.append(index)
         for bit in read:
             readers.setdefault(bit, []).append(index)
-    floating: set[Any] = set()
     while pending:
         for bit in cells[pending.pop()][2]:
             if bit not in floating:

@@ -1044,10 +1044,15 @@ constructed, so none of them can end `"equivalent"`:
 - the two default port widths would expose different numbers of bits;
 - a port of equal width numbers its bits differently (`[3:0]` against
   `[0:3]` or `[4:1]`). Pins are paired by position, but a macro names them by
-  index;
+  index. A Verilog macro port must be a scalar or declare one packed
+  range directly. For a multidimensional port such as `[1:0][1:0] A`, or a
+  port declared through a typedef, the flattened bit count omits information
+  needed to pair the physical pins. The planner rejects those layouts;
 - an input bit is fed, on either side, by logic that can float: a tristate
   buffer, a `z` arm (`sel ? d : 4'bz`) or an undriven net anywhere behind the
-  pin, up to another opaque instance. The two-state proof cannot tell when
+  pin, up to another opaque instance. This includes a memory that starts
+  with a high-impedance word or can receive one on a write. The two-state
+  proof cannot tell when
   such a pin is driven, so this holds even when both sides are written alike;
 - `port_map` names something that is not a top-level port. Without a cut
   `port_map` can rename any object; with one, renaming an instance could
@@ -1070,7 +1075,12 @@ dot, a non-string, `null`) is rejected the same way, as is `opaque_cut` on the
 `"yosys"` engine.
 
 The planner exposes the selected cell before memory mapping and checks each
-generated port's direction and width after optimization. Its scripts, logs
+generated port's direction and width after optimization. A parameter probe
+uses the preprocessed Verilog from the same read that built the flattened
+design, including the expanded headers. If Yosys discovers additional inputs
+such as nested headers or memory images, the planner records their file
+identities and repeats that read within the planning timeout. A changed input
+during validation stops the run with exit `1`. Its scripts, logs
 and design dumps are written to a temporary directory under `.klt/equiv/`
 that is private to the run and removed afterwards. What stays is the checked
 design of each side, `equiv_opaque_cut_ready_{gold,gate}_<digest>.il`, which

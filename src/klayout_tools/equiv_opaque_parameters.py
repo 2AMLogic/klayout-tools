@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
-from pathlib import Path
 
 from .equiv_errors import EquivError
 
@@ -14,9 +13,6 @@ _PARAMETER = re.compile(r"parameter (?:(signed|real) )?(\S+)(?: (.+))?")
 # Isolate preprocessed HDL tokens. Quoted strings, comments and escaped
 # identifiers can all contain text that looks like a keyword or declaration.
 _TOKEN = re.compile(r'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|\\\S+|[\w$]+|[^\s]', re.S)
-_PP_DUMP = re.compile(
-    r"^-- Verilog code after preprocessor --\n(.*?)^-- END OF DUMP --$", re.M | re.S
-)
 
 
 def rtlil_parameters(lines: list[str] | tuple[str, ...], indent: int) -> dict[str, str]:
@@ -42,27 +38,24 @@ def rtlil_parameters(lines: list[str] | tuple[str, ...], indent: int) -> dict[st
     return values
 
 
-def _module_tokens(dump: str, module: str) -> Iterator[list[str]]:
+def _module_tokens(source: str, module: str) -> Iterator[list[str]]:
     """Yield token lists only for definitions of the selected macro."""
-    for source in _PP_DUMP.finditer(dump):
-        # Includes can insert source-location directives between any two tokens.
-        code = re.sub(r"(?m)^[ \t]*`(?:file_push|file_pop|line)\b[^\n]*", "", source[1])
-        tokens = (
-            m[0] for m in _TOKEN.finditer(code) if not m[0].startswith(("//", "/*"))
-        )
-        for token in tokens:
-            if token != "module":
-                continue
+    # Includes can insert source-location directives between any two tokens.
+    code = re.sub(r"(?m)^[ \t]*`(?:file_push|file_pop|line)\b[^\n]*", "", source)
+    tokens = (m[0] for m in _TOKEN.finditer(code) if not m[0].startswith(("//", "/*")))
+    for token in tokens:
+        if token != "module":
+            continue
+        name = next(tokens, "")
+        if name in ("automatic", "static"):
             name = next(tokens, "")
-            if name in ("automatic", "static"):
-                name = next(tokens, "")
-            if name.removeprefix("\\") == module:
-                body: list[str] = []
-                for word in tokens:
-                    if word == "endmodule":
-                        yield body
-                        break
-                    body.append(word)
+        if name.removeprefix("\\") == module:
+            body: list[str] = []
+            for word in tokens:
+                if word == "endmodule":
+                    yield body
+                    break
+                body.append(word)
 
 
 def _declarators(body: list[str], start: int) -> Iterator[list[str]]:
@@ -135,22 +128,12 @@ def _packed_type(kind: list[str]) -> bool:
 
 
 def check_parameter_declarations(
-    paths: list[str], module: str, names: dict[str, str]
+    source: str, module: str, names: dict[str, str]
 ) -> None:
-    """Establish that Yosys can represent each preprocessed parameter type."""
+    """Establish parameter types from the compilation unit Yosys consumed."""
     found = False
-    for path in paths:
-        try:
-            dump = Path(path).read_text(encoding="utf-8")
-        except (ValueError, OSError) as exc:
-            raise EquivError(
-                f"{CUT_FIELD}: cannot read parameter declarations: {exc}"
-            ) from exc
-        for body in _module_tokens(dump, module):
-            found = True
-            _check_types(body, module, names)
+    for body in _module_tokens(source, module):
+        _check_types(body, module, names)
+        found = True
     if not found:
-        raise EquivError(
-            f"{CUT_FIELD}: cannot establish the parameter declaration types "
-            f"of '{module}'"
-        )
+        raise EquivError(f"{CUT_FIELD}: cannot establish parameter types of '{module}'")

@@ -476,7 +476,10 @@ def test_plan_pass_failures_are_request_errors(tmp_path, monkeypatch):
     outcomes = [
         (_YosysRunResult(True, None, "", "", 1.5), "did not complete within 60"),
         (_YosysRunResult(False, 1, "", "ERROR: boom", 0.1), "boom"),
-        (_YosysRunResult(False, 0, "", "", 0.1), "no readable design JSON"),
+        (
+            _YosysRunResult(False, 0, "", "", 0.1),
+            "malformed Yosys input dependencies",
+        ),
     ]
     for run, message in outcomes:
         monkeypatch.setattr(equiv_opaque, "_run_yosys_subprocess", lambda *a, r=run: r)

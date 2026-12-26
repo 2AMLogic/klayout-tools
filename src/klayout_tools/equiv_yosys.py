@@ -111,7 +111,7 @@ class _YosysRunResult:
 
 
 def _run_yosys_subprocess(
-    script_path: str, timeout_s: float, binary: str = "yosys"
+    script_path: str, timeout_s: float, binary: str = "yosys", deps: str | None = None
 ) -> _YosysRunResult:
     """Run ``<binary> -s <script_path>``, bounded by ``timeout_s`` -- the
     one Yosys launcher behind every stage of both engines. ``binary``
@@ -125,7 +125,7 @@ def _run_yosys_subprocess(
     returncode: int | None = None
     try:
         completed = run_in_group(
-            [binary, "-s", script_path],
+            [binary, "-s", script_path] + (["-E", deps] if deps else []),
             capture_output=True,
             text=True,
             timeout=timeout_s,

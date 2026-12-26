@@ -21,7 +21,11 @@
   `null`, an `inout` port and the `"yosys"` engine are each refused (exit `1`)
   naming `request.opaque_cut`.
   Every proof stage uses the same flattened design with the selected pins
-  checked after optimization. A retained non-blackbox child or a parameter
+  checked after optimization. The check follows memory initializers and
+  writes that can leave an input floating. Verilog macro ports must use a scalar
+  or a directly declared single packed range. Parameter validation uses the
+  Verilog captured during planning, including transitive headers.
+  A retained non-blackbox child or a parameter
   whose type or value cannot be established also prevents the proof.
   Other opaque instances keep the `"inconclusive"` result. Cheap `--check`
   reports a changed selection as `drifted`, and the `--resume` fingerprint

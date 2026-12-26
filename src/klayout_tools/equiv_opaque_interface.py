@@ -26,6 +26,7 @@ from typing import Any
 from .equiv_errors import EquivError
 from .equiv_opaque_parameters import CUT_FIELD, rtlil_parameters
 from .equiv_opaque_pins import match_pins, pin_states
+from .equiv_opaque_sources import VERILOG_ATTRIBUTE
 
 #: The one-cell module the planning pass derives the macro under.
 PROBE_MODULE = "__klt_opaque_probe"
@@ -55,6 +56,7 @@ class Interface:
     #: The instance's RTLIL cell (header and parameter lines) when it sets
     #: or declares parameters and needs a type-preserving probe, else empty.
     probe: tuple[str, ...]
+    from_verilog: bool = False
     signed: frozenset[str] = frozenset()
     #: ``{port: (start offset, ascending)}`` of the default declaration, and
     #: at the instance's parameter values.
@@ -131,6 +133,7 @@ def read_side(
             frozenset(n for n in modules if _blackbox_ports(modules, n) is not None),
         ),
         probe=block if len(block) > 1 or parameters else (),
+        from_verilog=VERILOG_ATTRIBUTE in modules[module]["attributes"],
         declared_indices=_port_indices(ports),
         indices=_port_indices(ports),
     )

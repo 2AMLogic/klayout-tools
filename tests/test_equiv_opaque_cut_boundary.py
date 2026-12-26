@@ -203,3 +203,166 @@ def test_an_explicit_null_selection_is_rejected_and_reads_as_drift(tmp_path):
     assert equiv.check_equiv_report(report, request)["status"] == "drifted"
     with pytest.raises(equiv.EquivError, match="request.opaque_cut must be"):
         equiv.run_equiv(request)
+
+
+@needs_yosys
+@pytest.mark.parametrize("write", [False, True], ids=["initializer", "clocked-write"])
+@pytest.mark.parametrize("registers", [False, True], ids=["memory", "registers"])
+def test_a_memory_cannot_hide_a_floating_macro_input(tmp_path, write, registers):
+    contents = "initial begin lut[0] = VALUE; lut[1] = 4'ha; end"
+    if write:
+        contents = "always @(posedge clk) if (d[1]) lut[d[2]] <= VALUE;"
+    elif registers:
+        contents += " always @(posedge clk) if (d[1]) lut[d[2]] <= d;"
+    attr = "(* mem2reg *) " if registers else ""
+    rtl = _SEQ.replace(
+        "wire [3:0] q;", f"wire [3:0] q; {attr}reg [3:0] lut[0:1]; {contents}"
+    )
+    rtl = rtl.replace(".A(r)", ".A(lut[d[0]])")
+    gate = rtl.replace("VALUE", "4'b0000")
+    request = _request(
+        tmp_path,
+        rtl=rtl.replace("VALUE", "4'bzzzz"),
+        gate_rtl=gate,
+        opaque_cut="u_sram",
+    )
+    _assert_refused(tmp_path, request, "input 'A' bit 0 is fed on gold through")
+
+    control = _request(tmp_path, rtl=gate, opaque_cut="u_sram")
+    assert equiv.run_equiv(control)["status"] == "equivalent"
+
+
+@needs_yosys
+@pytest.mark.parametrize("port", ["A", "Q"])
+@pytest.mark.parametrize("typedef", [False, True], ids=["packed", "typedef"])
+def test_multidimensional_macro_pins_are_refused(tmp_path, port, typedef):
+    request = _request(tmp_path, opaque_cut="u_sram")
+    document = json.loads(Path(request).read_text())
+    for label, layout in (("gold", "[1:0][1:0]"), ("gate", "[0:1][1:0]")):
+        source = (tmp_path / f"{label}_bb.v").read_text()
+        if typedef:
+            source = f"typedef logic {layout} pins_t;\n" + source.replace(
+                f"wire [3:0] {port}", f"pins_t {port}"
+            )
+        else:
+            source = source.replace(f"[3:0] {port}", f"{layout} {port}")
+        _write(tmp_path / f"{label}.sv", source + _SEQ)
+        document[label] = {"top": "seq", "sources": [f"{label}.sv"]}
+    _write(Path(request), json.dumps(document))
+    _assert_refused(tmp_path, request, f"port '{port}'.*layout")
+
+
+@needs_yosys
+@pytest.mark.parametrize(
+    "restore", [False, True], ids=["replaced", "temporarily-retargeted"]
+)
+def test_parameter_probe_uses_the_header_revision_that_built_the_cut(
+    tmp_path, monkeypatch, restore
+):
+    request = _request(tmp_path, opaque_cut="u_sram")
+    document = json.loads(Path(request).read_text())
+    header = tmp_path / "revision.vh"
+    if restore:
+        initial = tmp_path / "initial.vh"
+        _write(initial, "`define REV 0\n")
+        header.symlink_to(initial)
+    else:
+        _write(header, "`define REV 0\n")
+    _write(tmp_path / "params.vh", '`include "revision.vh"\n')
+    for label, rhs in (("gold", "`REV"), ("gate", "1")):
+        stub = (
+            (tmp_path / f"{label}_bb.v")
+            .read_text()
+            .replace(
+                "module sram_256x32 (",
+                f"module sram_256x32 #(parameter MODE = {rhs}) (",
+            )
+        )
+        assert "parameter MODE" in stub
+        rtl = _SEQ if label == "gate" else _SEQ.replace(".A(r)", ".A(`REV ? ~r : r)")
+        _write(tmp_path / f"{label}.v", '`include "params.vh"\n' + stub + rtl)
+        document[label].pop("blackbox_verilog")
+    _write(Path(request), json.dumps(document))
+    run_plan = equiv_opaque._run_plan
+
+    def edit_before_probe(lines, name, output_dir, timeout_s, binary):
+        if name != equiv_opaque._PROBE_NAME:
+            return run_plan(lines, name, output_dir, timeout_s, binary)
+        try:
+            replacement = tmp_path / "next.vh"
+            _write(replacement, "`define REV 1\n")
+            replacement.replace(header)
+            return run_plan(lines, name, output_dir, timeout_s, binary)
+        finally:
+            if restore:
+                # A post-probe stat sees the original inode again. The probe
+                # must still have derived MODE from the captured compilation unit.
+                link = tmp_path / "restored-link"
+                link.symlink_to(initial)
+                link.replace(header)
+
+    _assert_refused(tmp_path, request, "parameter 'MODE'.*0 on gold but 1 on gate")
+    monkeypatch.setattr(equiv_opaque, "_run_plan", edit_before_probe)
+    expected = (
+        "parameter 'MODE'.*0 on gold but 1 on gate"
+        if restore
+        else "revision.vh.*changed during planning"
+    )
+    _assert_refused(tmp_path, request, expected)
+    monkeypatch.setattr(equiv_opaque, "_run_plan", run_plan)
+    _write(header, "`define REV 1\n")
+    assert equiv.run_equiv(request)["status"] == "counterexample"
+
+
+@needs_yosys
+def test_a_liberty_macro_uses_its_liberty_port_declarations(tmp_path):
+    from test_equiv_declared_modules import _MINI_LIBERTY
+
+    rtl = """module seq(input clk, input d, output y);
+      mini__and2 u_cell(.A(clk), .B(d), .X(y)); endmodule"""
+    request = _request(tmp_path, rtl=rtl, opaque_cut="u_cell")
+    doc = json.loads(Path(request).read_text())
+    _write(tmp_path / "cells.lib", _MINI_LIBERTY)
+    for label in ("gold", "gate"):
+        del doc[label]["blackbox_verilog"]
+        doc[label]["blackbox_liberty"] = ["cells.lib"]
+    _write(Path(request), json.dumps(doc))
+    assert equiv.run_equiv(request)["status"] == "equivalent"
+
+
+@needs_yosys
+def test_a_syntax_error_in_a_cut_source_retains_the_frontend_error(tmp_path):
+    request = _request(tmp_path, rtl="module seq(;", opaque_cut="u_sram")
+    _assert_refused(tmp_path, request, r"gold\.v:1: ERROR: syntax error")
+
+
+@needs_yosys
+@pytest.mark.parametrize("artifact", ["source", "ports", "dependencies"])
+def test_incomplete_frontend_evidence_stops_the_cut(tmp_path, monkeypatch, artifact):
+    run_plan = equiv_opaque._run_plan
+
+    def incomplete(lines, name, output_dir, timeout_s, binary):
+        elapsed = run_plan(lines, name, output_dir, timeout_s, binary)
+        if name == equiv_opaque._PLAN_NAME:
+            work = Path(output_dir)
+            if artifact == "dependencies":
+                _write(work / f"{name}.ys.d", "incomplete\n")
+            else:
+                stub = work / "gold_1.frontend.log"
+                dump = stub.read_text()
+                if artifact == "source":
+                    dump = dump.replace("-- END OF DUMP --", "")
+                else:
+                    dump = dump.replace("str='\\A' input", "str='\\missing' input")
+                _write(stub, dump)
+        return elapsed
+
+    monkeypatch.setattr(equiv_opaque, "_run_plan", incomplete)
+    messages = {
+        "source": "cannot isolate the preprocessed source",
+        "ports": "cannot establish port 'A' layout",
+        "dependencies": "malformed Yosys input dependencies",
+    }
+    _assert_refused(
+        tmp_path, _request(tmp_path, opaque_cut="u_sram"), messages[artifact]
+    )
