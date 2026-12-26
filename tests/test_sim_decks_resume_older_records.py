@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from helpers.subprocess_fakes import fake_completed
-from klayout_tools import sim
+from klayout_tools import sim, sim_decks, sim_decks_inputs
 from klayout_tools import sim_batch as sb
 from test_sim_decks import write_request
 from test_sim_decks_resume_running_job import (
@@ -41,6 +41,21 @@ def _drop_digests(path: Path) -> None:
             for entry in (document, *document.get("shards", ())):
                 entry.pop("deck_inputs", None)
             record.write_text(json.dumps(document))
+
+
+def test_batch_digest_ignores_the_clients_copy_of_a_worker_file(tmp_path, monkeypatch):
+    path = _request(tmp_path)
+    monkeypatch.setenv("PDK_ROOT", str(tmp_path))
+    model = tmp_path / "x.lib"
+    model.write_text(".lib tt\n.endl tt\n")
+    (tmp_path / "d0.spice").write_text("* d0\n.lib $PDK_ROOT/x.lib tt\n")
+    units = sim_decks.plan_deck_units(
+        json.loads(path.read_text()), request_dir=str(tmp_path)
+    )
+    assert units[0]["host_resolved_paths"] == [str(model)]
+    submitted = sim_decks_inputs.input_digests(units, str(tmp_path))
+    model.write_text(".lib tt\n* changed\n.endl tt\n")
+    assert sim_decks_inputs.input_digests(units, str(tmp_path)) == submitted
 
 
 @pytest.mark.parametrize("submit_only", [False, True], ids=["waited", "submit-only"])

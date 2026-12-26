@@ -7,7 +7,7 @@ its job runs: a split run in its shard map, a single job in the
 ``batch-receipt.json`` that ``--submit-only`` already wrote
 (:class:`JobReceipt`). The record holds a digest of every deck's inputs, the
 same key that decides whether a finished deck is skipped
-(:func:`sim_decks._unit_input_key`), so an edited deck never picks up the
+(:func:`sim_decks_record.unit_input_key`), so an edited deck never picks up the
 result of the old one. A record without digests gets them from the inputs
 the job uploaded (:mod:`sim_decks_inputs`).
 

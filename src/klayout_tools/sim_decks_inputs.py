@@ -15,7 +15,7 @@ import os
 import tempfile
 from typing import Any
 
-from . import remote_transport, sim_batch, sim_batch_shards, sim_decks
+from . import remote_transport, sim_batch, sim_batch_shards, sim_decks, sim_decks_record
 from ._broken_pipe import print_diagnostic
 from .sim_errors import SimError
 
@@ -28,7 +28,9 @@ def input_digests(units: list[dict[str, Any]], request_dir: str) -> dict[str, st
     back from the request a job uploaded, so it is always hashed as a float."""
     digests = {}
     for unit in units:
-        key = sim_decks._unit_input_key(unit, staging_root=request_dir)
+        key = sim_decks_record.unit_input_key(
+            unit, staging_root=request_dir, hash_host_resolved=False
+        )
         key["timeout_s"] = float(key["timeout_s"])
         digests[unit["id"]] = sim_batch_shards._canonical_sha256(key)
     return digests
