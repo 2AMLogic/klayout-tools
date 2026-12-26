@@ -31,9 +31,9 @@
 //! close-plate fixtures *away* from FastCap (they are the same discretised
 //! problem only in the refinement limit), while the collocation integral
 //! reproduces FastCap's own near-field kernel. The diagonal (self) entry
-//! stays on the closed form (`self_term_ln1p_sqrt2`): the self integral is
-//! genuinely singular, and a quadrature cannot integrate its own
-//! collocation point.
+//! stays on the closed form (`rectangle::kernel_average` over the panel's
+//! own rectangle): the self integral is genuinely singular, and a
+//! quadrature cannot integrate its own collocation point.
 //!
 //! ## The solve step: preconditioned Conjugate Gradient, not a direct LU
 //! (#799)
@@ -71,6 +71,7 @@
 //! a fill-in-based preconditioner (e.g. incomplete Cholesky on this fully
 //! dense matrix) would add.
 
+mod rectangle;
 pub(crate) mod shunt;
 
 use nalgebra::{DMatrix, DVector};
@@ -96,18 +97,6 @@ const ITERATIVE_MAX_ITER: usize = 8000;
 
 /// Vacuum permittivity, F/m (CODATA 2018 value).
 pub(crate) const EPS0_SI: f64 = 8.854_187_812_8e-12;
-
-/// Self-potential-coefficient constant for a square panel of side `s`:
-/// the potential at the center of a uniformly charged square lamina of side
-/// `s` and unit surface charge density, divided by `4 pi eps` -- a standard
-/// closed-form BEM self-term (see e.g. Nabors & White 1991, or any
-/// constant-panel BEM reference): `ln(1 + sqrt(2)) / (pi * eps * s)`.
-/// Non-square (rectangular) panels use the equivalent-area square
-/// approximation (`s = sqrt(area)`) -- standard practice in simple
-/// point-collocation BEM codes.
-fn self_term_ln1p_sqrt2() -> f64 {
-    (1.0 + std::f64::consts::SQRT_2).ln()
-}
 
 /// How near is "near field": an off-diagonal pair uses the quadrature
 /// panel-to-panel integral when its centroid separation is below this
@@ -329,12 +318,12 @@ fn build_potential_matrix_with_kernel(
     near_field_multiple: Option<f64>,
 ) -> DMatrix<f64> {
     let n = panels.len();
-    let ln1p_sqrt2 = self_term_ln1p_sqrt2();
     let greens = 1.0 / (4.0 * std::f64::consts::PI * eps);
 
     let mut p = DMatrix::<f64>::zeros(n, n);
     for i in 0..n {
-        p[(i, i)] = ln1p_sqrt2 / (std::f64::consts::PI * eps * panels[i].area_um2.sqrt());
+        let (a, b) = rectangle::half_sides(&panels[i]);
+        p[(i, i)] = greens * rectangle::kernel_average(a, b, 0.0);
         for j in (i + 1)..n {
             let r = match near_field_multiple {
                 Some(multiple)
@@ -440,7 +429,7 @@ fn pcg_solve(
 
     // Jacobi preconditioner: M^-1 = diag(1 / P_ii). Every diagonal entry is
     // strictly positive (it is the panel self-term, see
-    // `self_term_ln1p_sqrt2`), so no zero-guard is needed here.
+    // `rectangle::kernel_average`), so no zero-guard is needed here.
     let inv_diag: DVector<f64> = DVector::from_iterator(n, (0..n).map(|i| 1.0 / p[(i, i)]));
 
     let mut x = DMatrix::<f64>::zeros(n, k);
@@ -666,6 +655,7 @@ pub fn discretisation_warnings(panels: &[Panel], names: &[String]) -> Vec<String
 mod tests {
     mod cutoff;
     mod layered_limit;
+    mod rectangular_self_term;
     mod thin_layer;
 
     use super::shunt::{GL8_NODES, GL8_WEIGHTS};

@@ -8,6 +8,7 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from .signoff_power_delivery import _strap_layers
+from .signoff_sdf_delay import _is_sdf_annotated, _sdf_metadata
 
 
 def _drc_rule_selection_detail(envelope: Mapping[str, Any]) -> dict[str, Any]:
@@ -121,6 +122,69 @@ def synthesis_disclosure(kind: str, envelope: dict[str, Any]) -> dict[str, Any]:
     return {}
 
 
+COMMAND_SCORER_STATEMENT = (
+    "the caller's command gave this verdict; klt did not simulate or score the "
+    "regression and cannot verify which sources the runner used"
+)
+
+
+def command_scorer_disclosure(kind: str, envelope: Mapping[str, Any]) -> dict[str, Any]:
+    """``{"scoring_command": {"argv", "statement"}}`` for a
+    ``functional-verification`` report whose ``engine`` is ``"command"``
+    (issue #10814), else ``{}``.
+
+    Such a report was scored by the caller's own runner (``testbench.command``,
+    issue #10802): klt ran the command and recorded the summary it wrote, but
+    cannot tell which sources it simulated. So wherever the verdict is
+    repeated -- an aggregation check's ``detail``, a citation, a list member
+    -- the report says who gave it and names the command. No grading rule
+    reads this block. ``argv`` is the report's own
+    ``environment.command.argv``, or ``None`` when it records none.
+    """
+    if kind != "functional-verification" or envelope.get("engine") != "command":
+        return {}
+    environment = envelope.get("environment")
+    command = environment.get("command") if isinstance(environment, Mapping) else None
+    argv = command.get("argv") if isinstance(command, Mapping) else None
+    return {
+        "scoring_command": {
+            "argv": list(argv) if isinstance(argv, list) else None,
+            "statement": COMMAND_SCORER_STATEMENT,
+        }
+    }
+
+
+def graded_command_scorer(citation: dict[str, Any] | None) -> dict[str, Any]:
+    """A graded list member's ``scoring_command`` block, copied from the
+    citation a ``met`` member carries or the ``cited_evidence`` a refused one
+    does (issue #10814); ``{}`` when neither carries one."""
+    source = citation or {}
+    if "scoring_command" not in source:
+        return {}
+    return {"scoring_command": source["scoring_command"]}
+
+
+def _functional_verification_detail(envelope: dict[str, Any]) -> dict[str, Any]:
+    """:func:`_detail`'s ``"functional-verification"`` excerpt (issue #10814),
+    moved here unchanged for :mod:`.signoff`'s size ceiling, with the
+    scoring-command disclosure a caller-scored report carries."""
+    sdf = _sdf_metadata(envelope)
+    return {
+        "hdl_toplevel": envelope.get("hdl_toplevel"),
+        "testbench": envelope.get("testbench"),
+        "test_count": envelope.get("test_count"),
+        "passed_count": envelope.get("passed_count"),
+        "failed_count": envelope.get("failed_count"),
+        "skipped_count": envelope.get("skipped_count"),
+        # Whether this regression ran against back-annotated SDF timing
+        # -- informational here, load-bearing for item 7 (see
+        # :func:`_is_post_layout_evidence`).
+        "sdf_annotated": _is_sdf_annotated(envelope),
+        "sdf_corner": sdf.get("corner"),
+        **command_scorer_disclosure("functional-verification", envelope),
+    }
+
+
 def _synthesize_detail(envelope: dict[str, Any]) -> dict[str, Any]:
     """:func:`_detail`'s ``"synthesize"`` excerpt (issue #4015)."""
     structural = envelope.get("structural") or {}
@@ -169,6 +233,7 @@ _DETAIL_BUILDERS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "lef-abstract": _lef_abstract_detail,
     "model-run": _model_run_detail,
     "synthesize": _synthesize_detail,
+    "functional-verification": _functional_verification_detail,
 }
 
 

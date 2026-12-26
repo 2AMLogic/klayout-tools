@@ -14,6 +14,7 @@ ratchet.
 
 from __future__ import annotations
 
+import multiprocessing
 import sys
 from pathlib import Path
 
@@ -122,15 +123,15 @@ def _rejected(report: dict) -> list[dict]:
 
 
 @pytest.fixture
-def extractions(monkeypatch) -> list[int]:
-    """One entry per inline extraction, counted through the name ``klt lvs``
+def extractions(monkeypatch):
+    """Count inline extractions in the worker through the name ``klt lvs``
     itself calls -- the pre-extraction the ``hints.same_nets`` tests need to
     learn a wire's name would show up here as a second call."""
-    calls: list[int] = []
+    calls = multiprocessing.Value("i", 0)
     real = lvs.extract_netlist_from_layout
 
     def spy(*args, **kwargs):
-        calls.append(1)
+        calls.value += 1
         return real(*args, **kwargs)
 
     monkeypatch.setattr(lvs, "extract_netlist_from_layout", spy)
@@ -173,7 +174,7 @@ def test_derived_anchors_bind_the_unnamed_wire_in_one_extraction(
 
     assert exit_code == lvs_cmd.EXIT_MATCH == 0
     assert report["status"] == "match"
-    assert len(extractions) == 1
+    assert extractions.value == 1
     block = _derived_block(report)
     assert block["enabled"] is True
     assert block["method"] == "connectivity_refinement"
@@ -213,7 +214,7 @@ def test_derived_anchors_leave_interchangeable_internal_wires_unasserted(
 
     assert exit_code == lvs_cmd.EXIT_MATCH == 0
     assert report["status"] == "match"
-    assert len(extractions) == 1
+    assert extractions.value == 1
     assert (
         report["counts"]["nets"]["layout"] == report["counts"]["nets"]["reference"] == 4
     )
@@ -236,7 +237,7 @@ def test_derived_anchors_compare_a_cut_wire_without_the_intact_extraction(
 
     exit_code, report = ra._two_buffer_lvs(tmp_path, capsys, gds, extra_options=_DERIVE)
 
-    assert len(extractions) == 1
+    assert extractions.value == 1
     assert exit_code == lvs_cmd.EXIT_MISMATCH == 3
     assert report["status"] == "mismatch"
     assert report["error_count"] >= 1

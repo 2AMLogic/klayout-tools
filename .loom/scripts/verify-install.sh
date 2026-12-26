@@ -73,17 +73,14 @@ LOOM_SECTION_END='<!-- END LOOM ORCHESTRATION -->'
 AGENTS_SECTION_START='<!-- BEGIN LOOM ORCHESTRATION (AGENTS) -->'
 AGENTS_SECTION_END='<!-- END LOOM ORCHESTRATION (AGENTS) -->'
 
-# Find the repository root (works from worktrees and subdirectories)
-find_repo_root() {
-    local dir="$PWD"
-    while [[ "$dir" != "/" ]]; do
-        if [[ -d "$dir/.git" ]] || [[ -f "$dir/.git" ]]; then
-            echo "$dir"
-            return 0
-        fi
-        dir="$(dirname "$dir")"
-    done
-    echo "Error: Not in a git repository" >&2
+# The installation this command generates for or verifies, through the shared
+# resolver: $LOOM_PROJECT_ROOT, else the cwd's git root (a linked worktree
+# resolves to itself). Works from any subdirectory.
+# shellcheck source=lib/repo-root.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/repo-root.sh"
+project_root() {
+    _find_repo_root && return 0
+    echo "Error: no project root: not in a git repository and LOOM_PROJECT_ROOT is not set" >&2
     return 1
 }
 
@@ -694,7 +691,7 @@ resolve_link_target() {
 cmd_check_links() {
     local quiet="${1:-}"
     local root
-    root=$(find_repo_root) || return $EXIT_ENV_ERROR
+    root=$(project_root) || return $EXIT_ENV_ERROR
 
     # The files to check, in collect order. An array rather than a stream so
     # that each extracted link record can name its file by position
@@ -858,7 +855,7 @@ cmd_generate() {
     fi
 
     local root
-    root=$(find_repo_root) || exit $EXIT_ENV_ERROR
+    root=$(project_root) || exit $EXIT_ENV_ERROR
 
     local manifest_path="$root/.loom/manifest.json"
     local tmp_path="${manifest_path}.tmp"
@@ -1004,7 +1001,7 @@ cmd_verify() {
     fi
 
     local root
-    root=$(find_repo_root) || exit $EXIT_ENV_ERROR
+    root=$(project_root) || exit $EXIT_ENV_ERROR
 
     local manifest_path="$root/.loom/manifest.json"
 
@@ -1471,7 +1468,7 @@ main() {
             # Self-heal: an outdated-schema manifest is regenerated rather than
             # verified, giving consumers a hands-free upgrade path (issue #3600).
             local root
-            root=$(find_repo_root) || exit $EXIT_ENV_ERROR
+            root=$(project_root) || exit $EXIT_ENV_ERROR
             if [[ -f "$root/.loom/manifest.json" ]]; then
                 # Lightweight, jq-free schema read so auto mode stays robust.
                 local auto_schema

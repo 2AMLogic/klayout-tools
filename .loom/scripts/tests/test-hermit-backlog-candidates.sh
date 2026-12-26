@@ -478,6 +478,93 @@ else
 fi
 
 echo ""
+echo "Test group 9: Qualified references in dependencies and PR closing lists"
+
+jq -n '[range(21; 34) | {number: .}] + [{
+    number: 40, labels: ["loom:blocked"],
+    body: "Depends on #21, owner/sample-repo#22, example-org/SAMPLE-Repo#23 and #24\nBlocked by: example-org/sample-repo#25"
+}]' >"$TMP_DIR/qualified-issues.json"
+cat >"$TMP_DIR/qualified-prs.json" <<'EOF'
+[{
+    "title": "Fixes owner/sample-repo#26, #27 and example-org/SAMPLE-REPO#28",
+    "body": "Closes example-org/Sample-Repo#29, example-org/different-repo#30, and #31. See example-org/sample-repo#32 and owner/fixes#33."
+}]
+EOF
+
+HERMIT_BACKLOG_PRUNE_THRESHOLD=1 HERMIT_BACKLOG_PRUNE_MAX_PER_PASS=5 HERMIT_BACKLOG_PRUNE_MODE=propose \
+    run_helper --repo Example-Org/sample-repo --issues-file "$TMP_DIR/qualified-issues.json" --prs-file "$TMP_DIR/qualified-prs.json"
+assert_eq "[22,26,30,32,33]" "$(jq -c '[.candidates[].number]' <<<"$LAST_STDOUT")" "only foreign references and non-closing mentions remain eligible"
+
+LOOM_PROJECT_ROOT="$LIVE_REPO" \
+HERMIT_BACKLOG_PRUNE_THRESHOLD=1 HERMIT_BACKLOG_PRUNE_MAX_PER_PASS=5 HERMIT_BACKLOG_PRUNE_MODE=propose \
+    run_helper --issues-file "$TMP_DIR/qualified-issues.json" --prs-file "$TMP_DIR/qualified-prs.json"
+assert_eq "[22,26,30,32,33]" "$(jq -c '[.candidates[].number]' <<<"$LAST_STDOUT")" "origin identifies local qualified refs when --repo is omitted"
+
+# Structured references: gh's shape, plus the number-only shapes.
+cat >"$TMP_DIR/structured-prs.json" <<'EOF'
+[
+  {"closingIssuesReferences": [
+    {"number": 21, "repository": {"name": "sample-repo", "owner": {"login": "owner"}}},
+    {"number": 22, "repository": {"name": "different-repo", "owner": {"login": "example-org"}}},
+    {"number": 23, "repository": {"name": "SAMPLE-Repo", "owner": {"login": "Example-Org"}}},
+    {"number": 24},
+    25
+  ]},
+  {"closing_issues_references": [
+    {"number": 26, "repository": {"name": "sample-repo", "owner": {"login": "owner"}}},
+    {"number": 27, "repository": {"name": "sample-repo", "owner": {"login": "example-org"}}}
+  ]}
+]
+EOF
+jq -n '[range(21; 28) | {number: .}]' >"$TMP_DIR/structured-issues.json"
+HERMIT_BACKLOG_PRUNE_THRESHOLD=1 HERMIT_BACKLOG_PRUNE_MAX_PER_PASS=5 HERMIT_BACKLOG_PRUNE_MODE=propose \
+    run_helper --repo example-org/sample-repo --issues-file "$TMP_DIR/structured-issues.json" --prs-file "$TMP_DIR/structured-prs.json"
+assert_eq "[21,22,26]" "$(jq -c '[.candidates[].number]' <<<"$LAST_STDOUT")" "structured closing references to another repository do not protect local issues"
+
+echo ""
+echo "Test group 10: Only a trusted author's leading digest marker excludes an issue"
+
+# shellcheck source=lib/trust-stub.sh
+source "$SCRIPT_DIR/lib/trust-stub.sh"
+loom_trust_stub "$TMP_DIR"
+cat >"$TMP_DIR/digest-issues.json" <<'EOF'
+[
+  {"number": 51, "body": "<!-- champion:merge-risk-hold-digest -->\nBlocked by #55", "user": {"login": "loom-fleet-dispatch[bot]", "type": "Bot"}, "author_association": "CONTRIBUTOR"},
+  {"number": 52, "body": "<!-- champion:merge-risk-hold-digest -->", "user": {"login": "outsider"}, "author_association": "CONTRIBUTOR"},
+  {"number": 53, "body": "Example:\n<!-- champion:merge-risk-hold-digest -->", "user": {"login": "maintainer"}, "author_association": "MEMBER"},
+  {"number": 54, "body": "<!-- champion:merge-risk-hold-digest-old -->", "user": {"login": "maintainer"}, "author_association": "MEMBER"},
+  {"number": 55}
+]
+EOF
+HERMIT_BACKLOG_PRUNE_THRESHOLD=1 HERMIT_BACKLOG_PRUNE_MAX_PER_PASS=5 HERMIT_BACKLOG_PRUNE_MODE=close \
+    run_helper --issues-file "$TMP_DIR/digest-issues.json" --prs-file "$TMP_DIR/empty-prs.json"
+assert_eq "[52,53,54,55]" "$(jq -c '[.candidates[].number]' <<<"$LAST_STDOUT")" "the trusted digest alone is protected, including when it quotes a blocker"
+
+LOOM_TEST_NO_TRUST_VERB=1 \
+HERMIT_BACKLOG_PRUNE_THRESHOLD=1 HERMIT_BACKLOG_PRUNE_MAX_PER_PASS=5 HERMIT_BACKLOG_PRUNE_MODE=propose \
+    run_helper --issues-file "$TMP_DIR/digest-issues.json" --prs-file "$TMP_DIR/empty-prs.json"
+assert_eq "[51,52,53,54,55]" "$(jq -c '[.candidates[].number]' <<<"$LAST_STDOUT")" "no digest marker is trusted when the author filter is unavailable"
+
+# The daemon reads its trust policy from its working directory. This stand-in
+# does the same, and is named by a path relative to a caller outside the project.
+TRUST_REPO="$TMP_DIR/trust-repo"
+mkdir -p "$TRUST_REPO/.loom" "$TMP_DIR/outside/bin"
+echo '{"forge": {"trustedCommenters": ["outsider"]}}' >"$TRUST_REPO/.loom/config.json"
+cat >"$TMP_DIR/outside/bin/loom-daemon" <<'EOF'
+#!/usr/bin/env bash
+[[ "$*" == "forge trusted-comments" ]] || exit 2
+trusted="$(jq -c '.forge.trustedCommenters' .loom/config.json 2>/dev/null)" || trusted='[]'
+exec jq -c --argjson trusted "${trusted:-[]}" 'map(select(.user.login | IN($trusted[])))'
+EOF
+chmod +x "$TMP_DIR/outside/bin/loom-daemon"
+pushd "$TMP_DIR/outside" >/dev/null || exit 1
+LOOM_DAEMON_BIN="bin/loom-daemon" LOOM_PROJECT_ROOT="$TRUST_REPO" \
+HERMIT_BACKLOG_PRUNE_THRESHOLD=1 HERMIT_BACKLOG_PRUNE_MAX_PER_PASS=5 HERMIT_BACKLOG_PRUNE_MODE=propose \
+    run_helper --issues-file "$TMP_DIR/digest-issues.json" --prs-file "$TMP_DIR/empty-prs.json"
+popd >/dev/null || exit 1
+assert_eq "[51,53,54,55]" "$(jq -c '[.candidates[].number]' <<<"$LAST_STDOUT")" "a caller outside the project uses the selected project's trusted commenters"
+
+echo ""
 echo "========================================"
 echo "Tests run: $TESTS_RUN | Passed: $TESTS_PASSED | Failed: $TESTS_FAILED"
 echo "========================================"

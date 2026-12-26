@@ -37,6 +37,7 @@ CASES = {
         "validate_port_delay_maps",
         [{"input_delays": {"data": {"min_ns": 0.1, "clock": "missing"}}}, "clk"],
     ),
+    "_sta_macro_inputs": None,
     "_sta_multicycle": ("validate_multicycle_paths", [{"multicycle_paths": False}]),
     "_sta_path_selectors": None,
     "_sta_period_maps": ("validate_period", [0, "clock"]),
@@ -63,6 +64,7 @@ CASES = {
     "post_route_sta_io_constraints": None,
     "post_route_sta_multicycle": None,
     "post_route_sta_path_groups": None,
+    "post_route_sta_port_check": None,
     "post_route_sta_register_nets": None,
     "post_route_sta_selected_paths": (
         "validate_report_paths",

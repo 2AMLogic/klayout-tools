@@ -115,7 +115,11 @@ def add_drc_parser(
         default=None,
         help=(
             "KLayout DRC-DSL script (.lydrc/.drc) for --engine klayout, "
-            "overriding --pdk/--pdk-root; with --check, the deck to re-hash"
+            "overriding --pdk/--pdk-root; with --check, the deck to re-hash. "
+            "A leading $PDK_ROOT/ or ${PDK_ROOT}/ (quote it) names a file of "
+            "the PDK install: it is placed against --pdk-root when given, else "
+            "against $PDK_ROOT and then the store install of the variant it "
+            "names. See docs/cli/drc.md, 'Engine' -> 'klayout'."
         ),
     )
     _add_pdk_args(

@@ -1392,13 +1392,20 @@ oracles), for the exact geometry and measured accuracy.
   the target centroid, symmetrised across the pair) when the two panels'
   centroids are closer than a few panel widths; well-separated pairs keep
   the cheap point-charge kernel between centroids; the diagonal (self) term
-  uses the standard closed-form equivalent-square-panel approximation (a
-  layered stack adds its image charges in closed form over that square and
-  integrates the kernel's remainder over it in polar coordinates,
-  subdividing until converged).
+  is the closed-form average potential of the panel's own rectangle at its
+  centre, for the charge, its images and the layered remainder alike
+  ([#10895](https://github.com/2AMLogic/klayout-tools/issues/10895); a
+  square panel gives the classic `4 ln(1 + √2) / side`). A face's last row
+  of panels is trimmed to fit, so a narrow conductor meshed at a larger
+  `panel_size_um` carries long, thin panels; earlier releases gave those
+  the self term of the equal-area square and read a 0.02 × 10 µm strip at
+  0.079 fF instead of 0.230 fF. A layered stack adds its image charges in
+  closed form over the same rectangle and integrates the kernel's remainder
+  over it in polar coordinates, subdividing until converged.
   Measured against FastCap on a common mesh (#2015), the capacitance matrix
-  agrees to ≤0.5% on every fixture including closely spaced parallel plates
-  — see [`docs/design/fastcap-oracle.md`](../design/fastcap-oracle.md) and
+  agrees to within 0.6% on every fixture, closely spaced parallel plates
+  included — see
+  [`docs/design/fastcap-oracle.md`](../design/fastcap-oracle.md) and
   [`docs/design/mom-validation.md`](../design/mom-validation.md). One thing
   no kernel fixes: panels wider than the gap they face cannot resolve the
   gap-facing charge distribution, so such pairs are flagged by a coarseness

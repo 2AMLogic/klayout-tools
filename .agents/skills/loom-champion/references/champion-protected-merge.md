@@ -56,7 +56,8 @@ hold (its own keys, `champion-ratification-hold.md`) are not touched by it. `jud
    step 1 waits.
 7. **Revert watch registered** for this PR head (#16710), through the seam below, last, so only
    an admitted head is registered. The watch ties the registration to the landed commit,
-   direct or merge-queue. Failure waits.
+   direct or merge-queue. Failure waits. A private seat cannot register one: see
+   "In a private seat" below.
 
 All seven hold: `PROTECTED_MERGE_RESULT=ADMIT`. The merge must then land **this** head: Step 3
 runs with `EXPECTED_HEAD=$PROTECTED_MERGE_HEAD`, so `merge-pr.sh --expected-head` (direct) or
@@ -79,8 +80,10 @@ protected_merge_judge_evidence() {
 
 # 0 = the post-merge required-CI watch (#16710) holds a registration for <pr> at <head>; it
 # reverts the landed commit automatically on a confirmed red. Anything else: not registered.
+# 3 with the matching typed line (kept in PM_WATCH_OUT): this private seat has no daemon
+# control socket, so the step belongs on a host checkout.
 protected_merge_register_watch() {
-  loom-daemon main-ci-watch register --pr "$1" --head "$2" >/dev/null 2>&1
+  PM_WATCH_OUT=$(loom-daemon main-ci-watch register --pr "$1" --head "$2" 2>/dev/null)
 }
 ```
 
@@ -124,10 +127,11 @@ Champion rechecked the $kind hold at \`$head\`. Its protected-merge status is $s
 # for the pre-merge comment) and PROTECTED_MERGE_HEAD. Evaluated once per PR head per pass:
 # both criteria may ask, and the watch must not be registered twice.
 protected_merge_eval() {
-  local pr="$1" head="$2" out rc now reasons
+  local pr="$1" head="$2" out rc now reasons PM_WATCH_OUT=""
   if [ "${PROTECTED_MERGE_KEY:-}" = "$pr@$head" ]; then return 0; fi
   PROTECTED_MERGE_KEY="$pr@$head"; PROTECTED_MERGE_HEAD="$head"
   PROTECTED_MERGE_RESULT=WAIT; PROTECTED_MERGE_WHY=""; PROTECTED_MERGE_RECORD=""
+  PROTECTED_MERGE_PLACEMENT=""
   case "$head" in
     ""|*[!0-9a-f]*) PROTECTED_MERGE_WHY="no pinned head SHA"; return 0 ;;
   esac
@@ -155,8 +159,16 @@ protected_merge_eval() {
   now=$(gh pr view "$pr" --json headRefOid -q .headRefOid 2>/dev/null)
   [ "$now" = "$head" ] || { PROTECTED_MERGE_WHY="head moved: $head -> ${now:-unreadable}"; return 0; }
 
-  protected_merge_register_watch "$pr" "$head" ||
-    { PROTECTED_MERGE_WHY="post-merge revert watch not registered (#16710)"; return 0; }
+  protected_merge_register_watch "$pr" "$head"; rc=$?
+  if [ "$rc" -ne 0 ]; then
+    PROTECTED_MERGE_WHY="post-merge revert watch not registered (#16710)"
+    if [ "$rc $PM_WATCH_OUT" = "3 LOOM-MAIN-CI-WATCH REFUSED pr=$pr head=$head reason=host_checkout_required" ]; then
+      PROTECTED_MERGE_PLACEMENT=host_checkout_required
+      PROTECTED_MERGE_WHY="every other safeguard passed; the revert watch needs a host checkout, where the dispatcher places the next step (#16710)"
+      echo "CHAMPION-HOST-CHECKOUT-REQUIRED pr=$pr head=$head"
+    fi
+    return 0
+  fi
 
   PROTECTED_MERGE_RESULT=ADMIT
   PROTECTED_MERGE_RECORD="head \`$head\`: no grant widened (\`forge grant-widening\`); every file additive or revertible (\`forge revert-safety\`); all required CI green; two runtime-attributed Judge approvals (#16709); revert watch registered (#16710)"
@@ -175,6 +187,18 @@ protected_merge_admits_critical() {
   [ "$PROTECTED_MERGE_RESULT" = ADMIT ]
 }
 ```
+
+## In a private seat
+
+A private-clone session has no daemon control socket, so it can merge ordinary PRs but can never
+register the revert watch. There `main-ci-watch register` exits 3, the evaluation is `WAIT` with
+`PROTECTED_MERGE_PLACEMENT=host_checkout_required`, and it prints
+`CHAMPION-HOST-CHECKOUT-REQUIRED pr=<N> head=<sha>`. Do everything `WAIT` does below, including
+the hold notice or assessment with `state=waiting`: that marker is what makes the dispatcher
+place this PR's next Champion step on a host checkout, at this head only. Then end a `--pr` step
+`outcome=requeued reason=host_checkout_required`, **not** `held`: `held` would put the retry on the
+hold ladder, although the PR waits for nothing but the right seat. Never merge it from here, and
+never look for another way to register the watch.
 
 ## What each result does
 
