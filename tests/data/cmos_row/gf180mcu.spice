@@ -1,0 +1,6 @@
+* A plain-element leaf using this deck's simulator model names.
+.subckt pair Z Bias Vp Vn Pb Nb
+Mp Z bias vp pb pfet_03v3 w=2u l=0.35u
+Mn2 mid BIAS vn nb nfet_03v3 w=1.25u l=310n
+Mn1 Z Bias mid Nb nfet_03v3 w=800.5n l=0.28u
+.ends
