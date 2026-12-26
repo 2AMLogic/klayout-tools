@@ -64,6 +64,27 @@ _UNREADABLE = {
 }
 
 
+#: Dict merges whose keys the reader cannot list: any of them may rebind any
+#: option, so a literal read earlier is no longer evidence.
+_UNLISTED_MERGES = {
+    "positional_mapping": "switches.update(overrides)",
+    "call_result": "switches.update(load_variant_table())",
+    "splat_keywords": "switches.update(**overrides)",
+    "splat_in_dict": "switches.update({**overrides})",
+    "computed_key": 'switches.update({name: "2k"})',
+    "key_value_pairs": 'switches.update([("poly_res", "2k")])',
+    "merge_operator": "switches |= overrides",
+}
+
+
+def _runner_merging_after_d_bindings(statement: str) -> str:
+    """The fixture runner running ``statement`` after variant D's literals."""
+    head, branch, tail = runner_with().partition(_D_BRANCH)
+    assert branch and _D_BINDING in tail
+    merged = tail.replace(_D_BINDING, _D_BINDING + f"        {statement}\n")
+    return head + branch + merged
+
+
 def _families(tmp_path, **kwargs):
     root = make_option_pdk(tmp_path / "pdks", **kwargs)
     return option_device_families(pdk.find_pdk(variant=VARIANT, root=str(root)))
@@ -88,6 +109,51 @@ def test_an_unread_binding_never_falls_back_to_the_deck_default(tmp_path, form):
     families = _families(tmp_path, runner=_UNREADABLE[form])
 
     _assert_unreadable(_option(families, "poly_res"))
+
+
+@pytest.mark.parametrize("merge", sorted(_UNLISTED_MERGES))
+def test_an_unlisted_merge_forgets_every_earlier_binding(tmp_path, merge):
+    runner = _runner_merging_after_d_bindings(_UNLISTED_MERGES[merge])
+
+    families = _families(tmp_path, runner=runner)
+
+    assert families["reason"] == "no_resolved_option"
+    for name in ("poly_res", "mim_cap"):
+        _assert_unreadable(_option(families, name))
+
+
+def test_an_unlisted_merge_hides_an_option_the_runner_never_names(tmp_path):
+    runner = _without(runner_with(), "poly_res").replace(
+        _D_BRANCH, _D_BRANCH + "        switches.update(overrides)\n"
+    )
+
+    families = _families(tmp_path, runner=runner)
+
+    _assert_unreadable(_option(families, "poly_res"))
+    assert _option(families, "mim_cap")["selected_from"] == "runner"
+
+
+def test_a_literal_written_after_an_unlisted_merge_is_read(tmp_path):
+    runner = _runner_binding_d(
+        '        switches.update(overrides)\n        switches["poly_res"] = "2k"\n'
+    )
+
+    families = _families(tmp_path, runner=runner)
+
+    poly = _option(families, "poly_res")
+    assert (poly["selected"], poly["selected_from"]) == ("2k", "runner")
+
+
+def test_an_unlisted_merge_for_another_variant_changes_nothing(tmp_path):
+    runner = runner_with().replace(
+        '== "A":\n', '== "A":\n        switches.update(overrides)\n'
+    )
+    assert "switches.update(overrides)" in runner
+
+    families = _families(tmp_path, runner=runner)
+
+    assert _option(families, "poly_res")["selected_from"] == "runner"
+    assert _option(families, "mim_cap")["selected_from"] == "runner"
 
 
 def test_a_literal_wrapped_across_lines_is_read_from_the_runner(tmp_path):

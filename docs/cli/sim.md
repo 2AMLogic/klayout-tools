@@ -14630,14 +14630,19 @@ both statically — parsed or matched, never imported, executed or evaluated:
    condition around it is decided by the variant; a write under any other
    condition (a nested `if` on another argument, a loop, a `try`), or of a
    computed value, leaves that option unread until a later unconditional
-   literal replaces it. The deck's own default
+   literal replaces it. A dict merge (`.update()`, `|=`) does the same to
+   the keys it writes out; one that does not write them all out
+   (`switches.update(overrides)`, `**overrides`) may overwrite anything, so
+   it leaves every option not literally rebound afterwards unread. The
+   deck's own default
    (`POLY_RES = $poly_res || '1k'`) is the selection, reported through the
    deck file instead, only when the variant ships no runner or the runner
    never names the option outside a comment. Otherwise an option with no
    literal binding read is `unknown` (`runner_binding_unreadable`): the runner
    overrides the deck's defaults, so a default is no evidence. The same holds
-   for every unbound option when the runner is not readable text, or when its
-   branch for the variant yields no literal binding at all.
+   for every unbound option when the runner is not readable text, when it
+   makes such a merge, or when its branch for the variant yields no literal
+   binding at all.
 2. The **LVS deck closure** (`<variant>.lvs` and the files it includes): the
    option constants with their defaults, and every `case <CONST>` whose
    `when 'value'` branches carry `extract_devices(...('<model>', ...))`
