@@ -173,25 +173,20 @@ def _inputs_digest(root: Path) -> str:
     )
 
 
-def uploaded_inputs_digest(config: sim_batch.BatchConfig, job_id: str) -> str | None:
+def uploaded_inputs_digest(config: sim_batch.BatchConfig, job_id: str) -> str:
     """Read the original upload of a legacy shard that recorded no digest."""
     with tempfile.TemporaryDirectory(prefix="klt-deck-upload-") as copy:
         uri = f"{sim_batch.job_uri(config, job_id)}/inputs/"
-        try:
-            sim_batch._run_checked(
-                sim_batch._run_subprocess,
-                sim_batch._aws_argv(
-                    config, "s3", "cp", uri, copy, "--recursive", "--only-show-errors"
-                ),
-                sim_batch._BATCH_INPUTS_TIMEOUT_S,
-                "aws s3 cp (submitted deck inputs)",
-                aws_transfer=True,
-                redact=config.bucket,
-            )
-        except sim_batch.BatchClientInterrupted:
-            raise
-        except sim_batch.BatchError:
-            return None
+        sim_batch._run_checked(
+            sim_batch._run_subprocess,
+            sim_batch._aws_argv(
+                config, "s3", "cp", uri, copy, "--recursive", "--only-show-errors"
+            ),
+            sim_batch._BATCH_INPUTS_TIMEOUT_S,
+            "aws s3 cp (submitted deck inputs)",
+            aws_transfer=True,
+            redact=config.bucket,
+        )
         return _inputs_digest(Path(copy))
 
 

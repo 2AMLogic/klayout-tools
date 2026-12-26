@@ -100,7 +100,7 @@ class RecordedJobs:
         """Keep recorded groups when skipping units would rebalance the shards."""
         by_id = {u["id"]: u for u in pending}
         if not self.matches or not any(
-            e.get("state") == "submitted"
+            e.get("state") in ("pending", "submitted")
             and set(self.document[SLICES_KEY][e["index"]]) <= by_id.keys()
             for e in self.document["shards"]
         ):
@@ -123,6 +123,14 @@ class RecordedJobs:
             for group in groups
             for chunk in sim_decks_batch.balanced_slices(config, group)
         ]
+
+    def reconcile_pending(self, config: sim_batch.BatchConfig) -> None:
+        """An upload can publish job.json before its acknowledgement is lost."""
+        for row in self.document["shards"]:
+            if row["state"] == "pending" and sim_batch.job_exists(
+                config, row["job_id"]
+            ):
+                row["state"] = "submitted"
 
     def warn_superseded(self, dispatch: dict[str, list[str]]) -> None:
         for row in self.document["shards"]:
@@ -152,6 +160,20 @@ class DeckJob:
     job_id: str = ""
     upload_root: str | None = None
     submitted_at: str | None = None
+
+    def submit_if_needed(
+        self,
+        manifest: sim_decks_shard_map.DeckShardManifest,
+        timestamps: sim_decks_batch.ClientTimestamps,
+    ) -> None:
+        if self.upload_root is None:
+            return
+        self.submitted_at = timestamps.client_submitted_at = sim_batch._utc_now()
+        sim_batch.submit_job(
+            self.config, self.job_id, self.spec, staged_inputs_root=self.upload_root
+        )
+        manifest.mark(self.index, "submitted")
+        self.upload_root = None
 
     def can_reuse(self, old: dict[str, Any]) -> bool:
         if old.get("state") != "submitted":
@@ -211,13 +233,12 @@ def prepare(
     document = None
     if sim_decks_resume.retry_shards():
         document = sim_decks_shard_map.load(request, path)
-    elif (
-        recorded
-        and recorded.matches
-        and sim_decks_shard_map.location_mismatch(recorded.document, config, request)
-        is None
+    elif recorded and not sim_decks_shard_map.location_mismatch(
+        recorded.document, config, request
     ):
-        document = recorded.document
+        recorded.reconcile_pending(config)
+        if recorded.matches:
+            document = recorded.document
     # Keep completed rows even if a new ceiling splits one of their siblings.
     old_rows = (
         {tuple(document[SLICES_KEY][e["index"]]): e for e in document["shards"]}
@@ -274,6 +295,14 @@ def prepare(
     manifest.flush()
     if recorded:
         recorded.warn_superseded({job.job_id: job.ids for job in prepared})
+    if manifest.hosts > 1:
+        print_diagnostic(
+            f"klt sim: notice: splitting {sum(len(job.ids) for job in prepared)} "
+            f"decks into {len(prepared)} batch jobs of at most "
+            f"{max(len(job.ids) for job in prepared)} decks each "
+            f"(shard map: {manifest.path})",
+        )
+
     return manifest, prepared
 
 
@@ -314,7 +343,9 @@ def run_pending(
     pending_request = _with_capacity_retries_override(pending_request, capacity_retries)
     retained = recorded.pending_slices(pending_request, pending) if recorded else []
     slices = retained or sim_decks_split.plan_slices(pending_request, pending)
-    if len(slices) > 1 or retained or sim_decks_resume.retry_shards():
+    # A replacement for a recorded run needs a durable ID even if it now fits
+    # in a single job. Use the same write-before-upload plan on every resume.
+    if len(slices) > 1 or recorded or sim_decks_resume.retry_shards():
         return sim_decks_split.run_split(
             request,
             pending_request,
@@ -331,7 +362,6 @@ def run_pending(
         pending_request,
         files,
         worker_request,
-        recorded=recorded,
         outdir=outdir,
         capacity_wait_flag=capacity_wait_flag,
     )

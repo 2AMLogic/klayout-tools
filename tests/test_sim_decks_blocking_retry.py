@@ -265,9 +265,9 @@ def _refused_map(tmp_path, fleet, request):
     return path, json.loads(path.read_bytes())
 
 
-@pytest.mark.parametrize("match", ["changed", "missing"])
+@pytest.mark.parametrize("match", ["changed", "missing", "throttled"])
 def test_legacy_resume_verifies_original_upload(
-    tmp_path, archived_fleet, capsys, match
+    tmp_path, archived_fleet, capsys, match, monkeypatch
 ):
     fleet = archived_fleet
     request = _request(tmp_path, count=2, max_units_per_job=1, capacity_retries=0)
@@ -280,6 +280,22 @@ def test_legacy_resume_verifies_original_upload(
     for row in doc["shards"]:
         del row["inputs_sha256"]
     path.write_text(json.dumps(doc))
+    if match == "throttled":
+        from klayout_tools.sim_errors import SimError
+
+        read = sb._run_subprocess
+
+        def throttle(argv, timeout_s):
+            if "--recursive" in argv:
+                return fake_completed(returncode=1, stderr="SlowDown")
+            return read(argv, timeout_s)
+
+        monkeypatch.setattr(sb, "_run_subprocess", throttle)
+        with pytest.raises(SimError, match="SlowDown"):
+            _run(tmp_path, request, resume=True)
+        assert json.loads(path.read_bytes()) == doc
+        assert len(fleet.specs) == 2
+        return
     if match == "changed":
         deck.write_text("* stub-exit: 3\n")
     else:
@@ -444,3 +460,25 @@ def test_resume_refusal_preserves_map_and_submits_nothing(
         assert error["code"] == sb.BATCH_SHARD_MANIFEST_CODE
     assert path.read_bytes() == before
     assert len(fleet.specs) == 2 and fleet.launcher.attempts == attempts
+
+
+def test_resume_reconciles_lost_upload_acknowledgements(
+    tmp_path, monkeypatch, archived_fleet
+):
+    fleet = archived_fleet
+    request = _request(tmp_path, count=2, max_units_per_job=1)
+    upload = sb.submit_job
+
+    def lose_ack(*args, **kwargs):
+        upload(*args, **kwargs)
+        raise sb.BatchError("connection lost")
+
+    monkeypatch.setattr(sb, "submit_job", lose_ack)
+    assert _run(tmp_path, request)["passed"] == 0
+    path = tmp_path / "out" / sb.BATCH_SHARDS_FILENAME
+    rows = json.loads(path.read_bytes())["shards"]
+    assert all(row["state"] == "pending" for row in rows)
+    report = _run(tmp_path, request, resume=True)
+    assert report["passed"] == 2
+    assert set(fleet.specs) == {row["job_id"] for row in rows}
+    assert fleet.launcher.attempts == dict.fromkeys(fleet.specs, 1)

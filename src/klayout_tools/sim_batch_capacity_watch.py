@@ -271,10 +271,7 @@ class _CapacityWatch:
             )
 
         try:
-            kwargs: dict[str, Any] = {
-                "on_refusal": on_refusal,
-                "history": self._history,
-            }
+            kwargs: dict[str, Any] = dict(on_refusal=on_refusal, history=self._history)
             if attached is not None:
                 launched_at, observed = sim_batch._launch_attached_if_unlaunched(
                     config,
@@ -283,6 +280,7 @@ class _CapacityWatch:
                     now=sim_batch._utc_now,
                     notify=on_phase,
                     record=(attached.path, (attached, index)),
+                    require_missing_status=True,
                     launch_kwargs=kwargs,
                 )
             else:

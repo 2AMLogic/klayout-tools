@@ -34,7 +34,6 @@ from . import (
     sim_decks_pool,
     sim_decks_split_plan,
 )
-from ._broken_pipe import print_diagnostic
 from .output_lock import hold_output_dir
 from .sim_batch_capacity_retry import CapacityRetryPasses
 from .sim_batch_contract import BATCH_JOB_CANCELLED_CODE
@@ -137,17 +136,11 @@ def run_split(
     capacity_wait_flag: float | None = None,
     recorded: sim_decks_split_plan.RecordedJobs | None = None,
 ) -> dict[str, Any]:
-    """Submit one batch job per slice of ``pending_request`` and merge the
-    reports. ``request`` is the whole (pre-resume) request: its digest is the
-    shard map's identity, so ``--attach`` can be given the original file.
+    """Stage every pending slice before uploading, then merge in request order.
 
-    Every slice is staged and validated before the first S3 write. A shard
-    that fails (transport error, failed or timed-out job) is reported on its
-    own units and in ``environment.remote.shards[]``; the other shards'
-    units are kept. A slice waiting out a capacity refusal, or lost to one,
-    is named on stderr (issue #9976). ``capacity_wait_flag`` is
-    ``--wait-for-capacity`` as the CLI gave it, so each launched shard's
-    ``capacity_wait.source`` says ``flag`` (issue #9944)."""
+    The full request identifies the map for --attach. Each launch records the
+    source of its own wait budget and reports failures on its own units.
+    """
     os.makedirs(outdir, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="klt-deck-shards-") as staging:
         try:
@@ -176,13 +169,6 @@ def _run_prepared(
     outdir: str,
 ) -> dict[str, Any]:
     config0 = prepared[0].config
-    print_diagnostic(
-        f"klt sim: notice: splitting {sum(len(job.ids) for job in prepared)} "
-        f"decks into {len(prepared)} batch jobs of at most "
-        f"{max(len(job.ids) for job in prepared)} decks each "
-        f"(shard map: {manifest.path})",
-    )
-
     refusal = RunnerVersionRefusal()
     interrupted = Event()
     watch = sim_batch._CapacityWatch(len(prepared))
@@ -197,9 +183,7 @@ def _run_prepared(
         watch.passes = passes
 
     @sim_batch_observer.observe_batch_jobs(observer)
-    def run_one(
-        job: DeckJob,
-    ) -> ShardOutcome:
+    def run_one(job: DeckJob) -> ShardOutcome:
         index, ids, config = job.index, job.ids, job.config
         job_id, worker, ceiling = job.job_id, job.worker, job.ceiling
         sim_batch_receipt.bind_allocation_record(
@@ -225,23 +209,23 @@ def _run_prepared(
         )
         launching = False
         retryable = False
-        try:
+
+        def check_interrupt() -> None:
             if interrupted.is_set():
+                manifest.mark(index, "launch_skipped")
                 raise sim_batch.BatchError(
                     "client interrupted before dispatch",
                     code=sim_batch.BATCH_INTERRUPTED_CODE,
                 )
-            with sim_batch_transport.scope_sharded_metadata_env():
+
+        try:
+            check_interrupt()
+            with (
+                sim_batch_transport.scope_sharded_metadata_env(),
+                sim_batch_observer.guard_attached_launch(check_interrupt),
+            ):
                 attached = manifest if job.upload_root is None else None
-                if job.upload_root is not None:
-                    job.submitted_at = timestamps.client_submitted_at = (
-                        sim_batch._utc_now()
-                    )
-                    sim_batch.submit_job(
-                        config, job_id, job.spec, staged_inputs_root=job.upload_root
-                    )
-                    manifest.mark(index, "submitted")
-                    job.upload_root = None
+                job.submit_if_needed(manifest, timestamps)
                 launching = True
                 timestamps.client_launched_at, observed = watch.launch(
                     config,
@@ -288,16 +272,33 @@ def _run_prepared(
 
     results = _run_waves(prepared, run_one, passes, refusal, watch, interrupted)
     manifest.flush()
+    return _dispatch_report(
+        results,
+        manifest,
+        outdir,
+        {
+            **config0.launch_environment(),
+            **({"capacity_retry_passes": passes.counts} if observer is None else {}),
+            **({"interrupted": True} if interrupted.is_set() else {}),
+        },
+    )
+
+
+def _dispatch_report(
+    results: dict[int, ShardOutcome],
+    manifest: DeckShardManifest,
+    outdir: str,
+    extra_remote: dict[str, Any],
+) -> dict[str, Any]:
+    if manifest.hosts == 1 and results[0][1]["state"] == "collected":
+        # A split-to-single replacement still has a single-job report.
+        return results[0][0]
     return merge_reports(
         [report for report, _, _ in results.values()],
         [summary for _, summary, _ in results.values()],
         outdir=outdir,
         shard_map=_batch_common.repo_relative_str(manifest.path),
-        extra_remote={
-            **config0.launch_environment(),
-            **({"capacity_retry_passes": passes.counts} if observer is None else {}),
-            **({"interrupted": True} if interrupted.is_set() else {}),
-        },
+        extra_remote=extra_remote,
     )
 
 

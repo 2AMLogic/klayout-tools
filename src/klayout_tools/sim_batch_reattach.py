@@ -172,6 +172,7 @@ def _launch_attached_if_unlaunched(
     notify: Callable[[str], None],
     record: tuple[str, tuple[_ShardManifest, int] | None],
     admit_dispatch: Callable[[], None] | None = None,
+    require_missing_status: bool = False,
     launch_kwargs: dict[str, Any] | None = None,
 ) -> tuple[str | None, CapacityWaitObserved | None]:
     """Launch a re-attached job the shard map says was never launched (issue
@@ -194,7 +195,7 @@ def _launch_attached_if_unlaunched(
         notify(state)
 
     run = runner if runner is not None else _run_subprocess
-    if record[1] is None:
+    if record[1] is None or require_missing_status:
         # Only the fleet can say: a status that cannot be read stops this launch.
         published = sim_batch_launch_record.status_published(config, job_id, run)
     else:  # the shard map records that no launch was attempted

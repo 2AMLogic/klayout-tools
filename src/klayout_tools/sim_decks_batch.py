@@ -25,7 +25,7 @@ import json
 import math
 import os
 from dataclasses import asdict, dataclass
-from typing import TYPE_CHECKING, Any, cast
+from typing import Any, cast
 
 from . import (
     remote_transport,
@@ -42,9 +42,6 @@ from .remote_launcher import ASSUMED_THREADS_PER_CORNER
 from .sim_batch_knobs import dry_run_batch_fields
 from .sim_decks import DECKS_FIELD
 from .sim_errors import SimError
-
-if TYPE_CHECKING:
-    from .sim_decks_split_plan import RecordedJobs
 
 
 @dataclass
@@ -245,7 +242,6 @@ def _run_decks_batch(
     worker_request: dict[str, Any],
     *,
     outdir: str,
-    recorded: RecordedJobs | None = None,
     capacity_wait_flag: float | None = None,
 ) -> dict[str, Any]:
     """Submit one deck-list job and collect its report with the request's
@@ -257,10 +253,6 @@ def _run_decks_batch(
         request, files, worker_request, capacity_wait_flag=capacity_wait_flag
     )
     job_id = sim_batch.new_job_id()
-    if recorded:
-        recorded.warn_superseded(
-            {job_id: [u["id"] for u in worker_request[DECKS_FIELD]]}
-        )
     try:
         timestamps = ClientTimestamps(client_submitted_at=sim_batch._utc_now())
         sim_batch.submit_job(config, job_id, spec)

@@ -1,7 +1,4 @@
-"""A split deck list names the shards that wait for fleet capacity (issue #9976).
-
-The real launch and capacity watch run against a fake fleet and clock.
-"""
+"""Split deck capacity reporting against a fake fleet and clock (issue #9976)."""
 
 from __future__ import annotations
 
@@ -70,7 +67,9 @@ class _Fleet(_MultiFleet):
     def read(self, argv, timeout_s):
         if argv[-2].endswith("/status.json"):
             status = self.statuses.get(argv[-2].split("/")[-2])
-            return fake_completed(json.dumps(status), returncode=0 if status else 1)
+            if status is None:
+                return fake_completed(returncode=1, stderr="NoSuchKey")
+            return fake_completed(json.dumps(status))
         if "launch" in argv:
             return self.launcher(argv, timeout_s)
         return deck_fleet_read(argv, self.specs)
