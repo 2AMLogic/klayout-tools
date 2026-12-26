@@ -7,9 +7,9 @@ beside it (issue #10766), on the entry a deck refuses: the deck registry
 composes the message with the key or the value as given, and each site that
 re-raised it carried the deck name alone. So an ESC in a key or a value drove
 the terminal and a newline in it split the line into one that read like a
-``klt extract: ...`` line of klt's own. Each error now carries every key and
-value of the options it resolved; the text line shows each control character
-as an escape, and the JSON envelope keeps the message as composed.
+``klt extract: ...`` line of klt's own. The registry identifies the rejected
+fields in the diagnostic so text shows their control characters as escapes
+and the JSON envelope keeps the message as composed.
 
 Four sites refuse an entry, each behind a row: the preflight's deck lookup
 (``klt extract`` without ``--pdk``, and a ``klt pex --dry-run``); the
@@ -36,15 +36,13 @@ from klayout_tools.decks import (
 from klayout_tools.decks.parasitics import resolve_parasitic_corner
 from klayout_tools.extract import ExtractError, run_extract
 from klayout_tools.extract_pdk_resolve import resolve_pdk_and_model_bindings
-from klayout_tools.extract_preflight import (
-    carried_deck_options,
-    preflight_layout,
-)
+from klayout_tools.extract_preflight import preflight_layout
 from klayout_tools.pex import PexError
 from klayout_tools.pex_dry_run import run_pex_dry_run
 from test_extract_pex_input_text_error import (
     _HOSTILE,
     _SHOWN,
+    _deck_error,
     _json_error,
     _no_control_characters,
     _Row,
@@ -225,14 +223,38 @@ def test_text_keeps_a_printable_entry_as_spelled(row, gds, tmp_path, capsys):
     assert _json_error(case.argv, capsys)["message"] == case.message
 
 
-def test_carried_deck_options_names_each_key_and_value():
-    """The deck name comes first at each site; this is what follows it. An
-    empty key or value has nothing to show, and is left out."""
-    assert carried_deck_options(None) == ()
-    assert carried_deck_options({}) == ()
-    assert carried_deck_options({"poly_res": "1k"}) == ("poly_res", "1k")
-    assert carried_deck_options({"a": "1", "b": "2"}) == ("a", "1", "b", "2")
-    assert carried_deck_options({"a": "", "": "2"}) == ("a", "2")
+@pytest.mark.parametrize("command", ["extract", "pex"])
+def test_repeated_options_escape_each_rejected_key(command, gds, tmp_path, capsys):
+    options = {"a\nx": "a\nx, b\rC", "b\rC\nD": "1"}
+    make_row = (
+        _extract_deck_option if command == "extract" else _pex_dry_run_deck_option
+    )
+    case = make_row(tmp_path, gds, "", deck="sky130", options=lambda _: options)
+    shown = case.message.replace("a\nx, b\rC\nD", r"a\nx, b\rC\nD")
+
+    assert _stderr(case.argv, capsys) == f"klt {command}: {shown}\n"
+    assert _json_error(case.argv, capsys)["message"] == case.message
+
+
+@pytest.mark.parametrize("pdk", [None, "sky130A"])
+def test_unused_option_cannot_change_unknown_deck_error(pdk, gds, tmp_path, capsys):
+    deck = "bogus\nX\rY"
+    argv = ["extract", gds, "--deck", deck, "-o", str(tmp_path / "out.spice")]
+    if pdk is not None:
+        argv += ["--pdk", pdk, "--pdk-root", _pdk_root(tmp_path, pdk)]
+    with_option = [*argv, "--deck-option", "unused=unknown deck 'bogus\nX"]
+    shown = _deck_error(deck).replace(deck, r"bogus\nX\rY")
+
+    assert _stderr(argv, capsys) == f"klt extract: {shown}\n"
+    assert _stderr(with_option, capsys) == f"klt extract: {shown}\n"
+    assert _json_error(with_option, capsys)["message"] == _deck_error(deck)
+
+
+def _assert_fields(error: ExtractError, *expected: str) -> None:
+    cause = error.__cause__
+    assert isinstance(cause, InvalidDeckOptionError)
+    assert tuple(value for value, _ in cause.fields) == expected
+    assert not error.carried
 
 
 def test_the_errors_name_the_deck_and_the_entry_they_cite(gds, tmp_path):
@@ -241,12 +263,12 @@ def test_the_errors_name_the_deck_and_the_entry_they_cite(gds, tmp_path):
     envelope read -- is as before."""
     with pytest.raises(ExtractError) as raised:
         preflight_layout(gds, "sky130", deck_options={_HOSTILE: "1"})
-    assert raised.value.carried == ("sky130", _HOSTILE, "1")
+    _assert_fields(raised.value, "sky130", _HOSTILE)
     assert str(raised.value) == _refused("sky130", {_HOSTILE: "1"})
 
     with pytest.raises(ExtractError) as raised:
         preflight_layout(gds, "gf180mcu", deck_options={"poly_res": _HOSTILE})
-    assert raised.value.carried == ("gf180mcu", "poly_res", _HOSTILE)
+    _assert_fields(raised.value, "gf180mcu", _HOSTILE)
     assert str(raised.value) == _refused("gf180mcu", {"poly_res": _HOSTILE})
 
     with pytest.raises(ExtractError) as raised:
@@ -257,7 +279,7 @@ def test_the_errors_name_the_deck_and_the_entry_they_cite(gds, tmp_path):
             pdk_root=_pdk_root(tmp_path, "sky130A"),
             device_models=None,
         )
-    assert raised.value.carried == ("sky130", _HOSTILE, "1")
+    _assert_fields(raised.value, "sky130", _HOSTILE)
     assert str(raised.value) == _refused("sky130", {_HOSTILE: "1"})
 
     with pytest.raises(ExtractError) as raised:
@@ -268,7 +290,7 @@ def test_the_errors_name_the_deck_and_the_entry_they_cite(gds, tmp_path):
             parasitics=True,
             deck_options={"parasitic_corner": _HOSTILE},
         )
-    assert raised.value.carried == ("gf180mcu", "parasitic_corner", _HOSTILE)
+    _assert_fields(raised.value, "gf180mcu", _HOSTILE)
     assert str(raised.value) == _refused("gf180mcu", {"parasitic_corner": _HOSTILE})
 
 
@@ -289,7 +311,7 @@ def test_the_pex_dry_run_error_names_the_entry_it_cites(gds, tmp_path):
 
     cause = raised.value.__cause__
     assert isinstance(cause, ExtractError)
-    assert cause.carried == ("gf180mcu", "parasitic_corner", _HOSTILE)
+    _assert_fields(cause, "gf180mcu", _HOSTILE)
 
 
 def test_the_rc_table_is_read_through_extract(monkeypatch):

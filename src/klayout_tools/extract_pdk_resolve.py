@@ -16,7 +16,7 @@ from .decks import (
     UnknownExtractionDeckError,
     get_extraction_deck,
 )
-from .extract_preflight import carried_deck_options
+from .extract_preflight import extraction_deck_error
 from .extract_spef import ExtractError
 from .pdk import PdkNotFoundError, find_pdk, normalize_root
 from .pdk_models import DeviceBinding, ModelBindingError, resolve_device_bindings
@@ -66,9 +66,7 @@ def resolve_pdk_and_model_bindings(
         try:
             deck_for_models = get_extraction_deck(deck_name, deck_options)
         except (UnknownExtractionDeckError, InvalidDeckOptionError) as exc:
-            raise ExtractError(
-                str(exc), carried=(deck_name, *carried_deck_options(deck_options))
-            ) from exc
+            raise extraction_deck_error(exc, deck_name) from exc
         try:
             model_bindings = resolve_device_bindings(
                 deck_name,

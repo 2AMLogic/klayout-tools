@@ -85,23 +85,11 @@ def require_declared_set_for_rename(
         )
 
 
-def carried_deck_options(deck_options: Mapping[str, str] | None) -> tuple[str, ...]:
-    """Every key and every value of a ``--deck-option`` mapping, for an
-    error whose message interpolates one of them to carry (issue #10859).
-
-    The deck registry composes the message for the entry it refuses, with
-    the key or the value as given. The sites that re-raise it as an
-    :class:`ExtractError` build theirs from ``str(exc)`` and cannot tell
-    which entry that was, so they carry them all: one with nothing to escape
-    is shown as it is spelled, so an entry the message does not name changes
-    nothing. An empty string is dropped -- there is nothing in it to show.
-    """
-    return tuple(
-        part
-        for key, value in (deck_options or {}).items()
-        for part in (key, value)
-        if part
-    )
+def extraction_deck_error(exc: Exception, deck_name: str) -> ExtractError:
+    """Wrap a registry refusal whose cause retains any positional fields."""
+    if isinstance(exc, InvalidDeckOptionError) and exc.fields:
+        return ExtractError(str(exc))
+    return ExtractError(str(exc), carried=(deck_name,))
 
 
 def resolve_parasitics_deck(
@@ -117,11 +105,8 @@ def resolve_parasitics_deck(
     it here too; the module is imported inside the function because `extract`
     imports this one at load time.
 
-    The registry's message interpolates the deck name and the corner as
-    given, so a corner holding control characters reached the ``--format
-    text`` error line raw, and a newline in it split the line (issue
-    #10859). The error carries the corner, with the deck name and every
-    other ``--deck-option`` key and value.
+    The registry error preserves the deck name and rejected corner at their
+    positions in the diagnostic, for text rendering (issue #10859).
     """
     from . import extract as _extract
 
@@ -130,9 +115,7 @@ def resolve_parasitics_deck(
             deck_name, _extract.get_parasitics_deck(deck_name), deck_options
         )
     except (UnknownExtractionDeckError, InvalidDeckOptionError) as exc:
-        raise ExtractError(
-            str(exc), carried=(deck_name, *carried_deck_options(deck_options))
-        ) from exc
+        raise extraction_deck_error(exc, deck_name) from exc
 
 
 def preflight_layout(
@@ -156,10 +139,8 @@ def preflight_layout(
 
     Raises :class:`ExtractError` for a missing/unreadable file, an unknown
     deck, an invalid ``deck_options``/``label_layers`` entry, or a
-    missing/ambiguous top cell. All but the label-layer entries carry the
-    ``path``, ``deck_name``, ``top`` or ``deck_options`` key and value their
-    message cites, for the ``--format text`` error line to show as escapes
-    (issues #10766, #10859).
+    missing/ambiguous top cell. Errors identify the layout path, deck name,
+    top cell or rejected deck option for text rendering (issues #10766, #10859).
     """
     if not os.path.exists(path):
         raise ExtractError(f"file not found: {path}", carried=(path,))
@@ -181,9 +162,7 @@ def preflight_layout(
         InvalidDeckOptionError,
         InvalidLabelLayerError,
     ) as exc:
-        raise ExtractError(
-            str(exc), carried=(deck_name, *carried_deck_options(deck_options))
-        ) from exc
+        raise extraction_deck_error(exc, deck_name) from exc
 
     # Imported lazily (after the cheap checks above) so `klt --version` and
     # argument parsing never pay the cost of loading the KLayout database

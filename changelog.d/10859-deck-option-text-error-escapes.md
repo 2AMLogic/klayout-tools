@@ -7,8 +7,7 @@
   carried the deck name alone, an input #10766 left. So an ESC in a key or a
   value drove the terminal and a line break in it split the line into one
   that read like a `klt extract: ...` line of klt's own: with and without
-  `--pdk`, and on a `klt pex --dry-run`. Each error now carries every key and
-  value of the options it resolved beside the deck name, and the text line
-  shows every C0, DEL and C1 character as the escape `repr` gives it, on the
-  one line. An entry with nothing to escape keeps its spelling. The JSON
+  `--pdk`, and on a `klt pex --dry-run`. Text diagnostics escape the rejected
+  fields where the registry inserts them, so even overlapping options stay
+  on one line. An entry with nothing to escape keeps its spelling. The JSON
   envelope's `error.message` and the exit status are unchanged.

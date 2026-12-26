@@ -516,9 +516,13 @@ def _resolve_capacitor_variant(
     variant = next((v for v in deck.capacitor_variants if v.value == value), None)
     if variant is None:
         available = ", ".join(v.value for v in deck.capacitor_variants)
-        raise InvalidDeckOptionError(
-            f"deck '{name}' option '{option}={value}' is not one of this "
-            f"deck's declared values (available: {available})"
+        raise InvalidDeckOptionError.with_fields(
+            "deck '",
+            (name, f"' option '{option}="),
+            (
+                value,
+                f"' is not one of this deck's declared values (available: {available})",
+            ),
         )
     return dataclasses.replace(
         deck, capacitors=variant.capacitors, capacitor_variant_selected=value
@@ -552,9 +556,10 @@ def _resolve_device_flavours(
     unknown_keys = sorted(set(deck_options) - selectable_keys)
     if unknown_keys:
         available = ", ".join(sorted(selectable_keys)) or "none"
-        raise InvalidDeckOptionError(
-            f"deck '{name}' has no selectable option(s) named "
-            f"{', '.join(unknown_keys)} (available: {available})"
+        raise InvalidDeckOptionError.with_fields(
+            "deck '",
+            (name, "' has no selectable option(s) named "),
+            (", ".join(unknown_keys), f" (available: {available})"),
         )
 
     resolved_resistors = tuple(
@@ -616,10 +621,14 @@ def _resolve_flavour(
     flavour = next((f for f in device.flavours if f.value == value), None)
     if flavour is None:
         available = ", ".join(f.value for f in device.flavours) or "none"
-        raise InvalidDeckOptionError(
-            f"deck '{name}' option '{option_key}={value}' is not one of "
-            f"this deck's declared flavours for '{device.name}' "
-            f"(available: {available})"
+        raise InvalidDeckOptionError.with_fields(
+            "deck '",
+            (name, f"' option '{option_key}="),
+            (
+                value,
+                f"' is not one of this deck's declared flavours for '{device.name}' "
+                f"(available: {available})",
+            ),
         )
     return dataclasses.replace(device, **replace_fields(flavour))
 
