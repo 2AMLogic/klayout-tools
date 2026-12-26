@@ -41,10 +41,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from ._layout import clip_box as _clip_box
 from ._layout import load_layout, resolve_top_cell, write_layout
 from ._layout import region as _region
 from ._layout import texts as _texts
+from ._region_box import region_box
 
 #: Output top-cell name used for region-clip mode. Region-clip flattens
 #: shapes from (potentially) many cells in the source hierarchy into one
@@ -166,7 +166,7 @@ def run_clip(
     else:
         assert region_um is not None  # guaranteed by the exactly-one check above
         src_cell = resolve_top_cell(layout, top, ClipError, path=layout_path)
-        clip_kbox = _clip_box(kdb, region_um, dbu)
+        clip_kbox = region_box(kdb, region_um, dbu, ClipError)
         if clip_kbox.width() <= 0 or clip_kbox.height() <= 0:
             left, bottom, right, top_um = region_um
             raise ClipError(

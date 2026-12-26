@@ -18,8 +18,8 @@ from __future__ import annotations
 import argparse
 
 from .._layer_spec import parse_layer_spec
+from .._region_box import load_region
 from ..stream_inspect import InspectError, inspect_report
-from ._parsing import load_region
 from .output import emit_error, emit_success, render_table
 
 _KINDS = ("shapes", "labels", "instances")

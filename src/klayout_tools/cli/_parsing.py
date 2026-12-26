@@ -2,11 +2,12 @@
 
 Several ``klt`` subcommands accept a "path-or-inline-JSON" value for
 flags like ``--layers``/``--allowed-layers``/``--conductors`` (a path to a
-JSON file, or an inline JSON string) and/or an inline-JSON ``--region``
-micrometre tuple. These conventions were hand-rolled independently in each
-command module; this module is the single implementation they all delegate
-to, each supplying its own exception class and ``--flag`` name so error
-messages stay command-specific.
+JSON file, or an inline JSON string). These conventions were hand-rolled
+independently in each command module; this module is the single
+implementation they all delegate to, each supplying its own exception
+class and ``--flag`` name so error messages stay command-specific. The
+inline-JSON ``--region`` micrometre tuple of the same flags is
+:mod:`klayout_tools._region_box`'s, beside the box conversion it feeds.
 
 The same applies to the extraction-flag pair ``--deck-option``/``--pins``
 (:func:`parse_deck_options`/:func:`parse_declared_pins`), which both
@@ -29,8 +30,6 @@ import json
 import os
 from collections.abc import Callable
 from typing import Any
-
-from .._jsonnum import is_number
 
 ErrorFactory = Callable[[str], Exception]
 
@@ -113,53 +112,6 @@ def parse_layer_pairs(
         raise error_cls(f"{flag} must contain at least one layer")
 
     return layers
-
-
-def load_region(
-    value: str | None,
-    error_cls: ErrorFactory,
-    flag: str = "--region",
-    *,
-    parse_int: Callable[[str], int | float] = int,
-) -> tuple[float, float, float, float] | None:
-    """Resolve an optional inline-JSON ``--region``-style value into a
-    micrometre ``(left, bottom, right, top)`` tuple, or ``None`` if omitted.
-
-    With ``parse_int=float``, overflowing integer literals decode as infinity
-    just like overflowing exponents, for callers that validate finiteness.
-    """
-    if value is None:
-        return None
-
-    try:
-        data = json.loads(value, parse_int=parse_int)
-    except (ValueError, RecursionError) as exc:
-        raise error_cls(
-            f"{flag} must be an inline JSON array of four numbers "
-            f"[left, bottom, right, top] in micrometres: {exc}"
-        ) from exc
-
-    if (
-        not isinstance(data, list)
-        or len(data) != 4
-        or not all(is_number(v) for v in data)
-    ):
-        raise error_cls(
-            f"{flag} must be a JSON array of four numbers "
-            f"[left, bottom, right, top] in micrometres, got {data!r}"
-        )
-
-    try:
-        left, bottom, right, top = (float(v) for v in data)
-    except OverflowError as exc:  # an integer literal past float's range
-        raise error_cls(f"{flag} has an edge that is too large: {exc}") from exc
-    if right <= left or top <= bottom:
-        raise error_cls(
-            f"{flag} must have right > left and top > bottom, got "
-            f"[{left}, {bottom}, {right}, {top}]"
-        )
-
-    return (left, bottom, right, top)
 
 
 def parse_deck_options(

@@ -20,8 +20,9 @@ from __future__ import annotations
 
 import argparse
 
+from .._region_box import load_region
 from ..components import ComponentsError, run_components_report
-from ._parsing import load_json_path_or_inline, load_region, parse_probes
+from ._parsing import load_json_path_or_inline, parse_probes
 from .output import emit_error, emit_success, render_table
 
 

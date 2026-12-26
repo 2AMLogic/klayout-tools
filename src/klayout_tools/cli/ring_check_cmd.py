@@ -19,10 +19,11 @@ from __future__ import annotations
 
 import argparse
 
+from .._region_box import load_region
 from ..env_provenance import render_path_field
 from ..ring_check import RingCheckError, run_ring_check
 from ..seal_ring_check import run_seal_ring_check
-from ._parsing import load_json_path_or_inline, load_region, parse_layer_pairs
+from ._parsing import load_json_path_or_inline, parse_layer_pairs
 from .output import emit_error, emit_success, render_table
 
 EXIT_CONTINUOUS = 0

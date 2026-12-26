@@ -37,12 +37,12 @@ from typing import Any
 from ._jsonnum import is_finite_number
 from ._layout import (
     bbox_um_dict,
-    clip_box,
     load_layout,
     require_known_cells,
     select_top_cells,
     validate_cells,
 )
+from ._region_box import region_box
 
 #: Stable rule id carried by every violation this module emits.
 RULE_ID = "keepout.forbidden_shape"
@@ -174,15 +174,15 @@ def run_keepout_check(
 
     dbu = layout.dbu
     margin_dbu = round(margin_um / dbu)
-    region_box = clip_box(kdb, region_um, dbu) if region_um is not None else None
+    region_kbox = region_box(kdb, region_um, dbu, KeepoutCheckError)
     top_cells = select_top_cells(layout, top, KeepoutCheckError)
 
     violations: list[dict[str, Any]] = []
     found: set[str] = set()
     for cell in top_cells:
         guard = kdb.Region()
-        if region_box is not None:
-            guard.insert(region_box)
+        if region_kbox is not None:
+            guard.insert(region_kbox)
         if selected is not None:
             found.update(
                 _insert_cell_boxes(kdb, layout, cell, frozenset(selected), guard)
@@ -291,7 +291,7 @@ def _allow_region(
     region = kdb.Region()
     for bbox, layers in windows:
         if layer in layers:
-            region.insert(clip_box(kdb, bbox, dbu))
+            region.insert(region_box(kdb, bbox, dbu, KeepoutCheckError, "--allow bbox"))
     return None if region.is_empty() else region.merged()
 
 

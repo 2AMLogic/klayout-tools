@@ -299,9 +299,10 @@ The text after `klt cut: ` on stderr, by cause:
 | ----- | ------- |
 | No `--remove-layer` | `nothing to remove: pass at least one --remove-layer` |
 | Malformed `--remove-layer` | `--remove-layer must be '<layer>/<datatype>' with integer layer/datatype (got '71')` |
-| Malformed `--remove-box` | `--remove-box must be four finite numbers [left, bottom, right, top] in micrometres, got ...` |
+| Malformed `--remove-box` | `--remove-box must be a JSON array of four finite numbers [left, bottom, right, top] in micrometres, got ...` |
 | Zero-area `--remove-box` | `--remove-box must have right > left and top > bottom, got [9.0, 1.0, 6.0, 2.0]` |
 | Degenerate at the input's dbu | `--remove-box [0.0, 0.0, 1e-07, 5.0] rounds to zero width or height at this layout's dbu=0.001 -- widen the box or use a finer-dbu input` |
+| `--remove-box` outside the layout grid | `--remove-box [0.0, 0.0, 10000000.0, 1.0] um exceeds the layout grid range (dbu 0.001 um); shrink it to coordinates the layout can hold` |
 | Unknown `--remove-cell` or `--top` | `cell 'NOPE' not found in 'rail.gds'` |
 | Several top cells, neither flag | `'multi.gds' has 2 top cells (TOP1, TOP2); pass --top to select one` — `klt clip`'s wording |
 | Layer absent from the stream | `layer 99/99 not found in 'rail.gds'` |

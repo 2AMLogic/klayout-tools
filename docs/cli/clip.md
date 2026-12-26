@@ -56,6 +56,12 @@ klt clip design.gds --region '[0, 0, 50, 50]' -o device.gds
   `dbu` on a coarse-grid stream). Writing a deliberately empty output would
   be indistinguishable from a caller's mistake, so this is a distinct error
   (exit `1`, `"...rounds to zero width or height at this layout's dbu=..."`).
+- **Outside the layout's coordinate range** -- a non-finite edge (`NaN`,
+  `Infinity`) is rejected by the shared parser, and a finite edge KLayout's
+  32-bit database cannot hold (e.g. `1e7` um at a 0.001 um `dbu`) once the
+  window becomes a box (exit `1`,
+  `"--region [...] um exceeds the layout grid range (dbu ... um)"`). No
+  output is written.
 - **Region matches no geometry** -- the window is well-formed and non-
   degenerate at the input's dbu, but no shape on any layer, in the resolved
   top cell's flattened hierarchy, falls inside it (exit `1`,
