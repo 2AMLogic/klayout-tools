@@ -8,13 +8,25 @@ from __future__ import annotations
 
 import json
 import re
+from pathlib import Path
 
 import pytest
 
-from helpers.fill_rules_fixture import FIN, entry, gate_entry, rules, run, write
+from helpers.fill_rules_fixture import (
+    FIN,
+    NO_FILL,
+    entry,
+    gate_entry,
+    rules,
+    run,
+    write,
+)
+from klayout_tools import fill_rules_file
 from klayout_tools.cli import main
 from klayout_tools.fill import FillError
 from klayout_tools.fill_rules_file import load_fill_rules
+
+_REFERENCE = Path(__file__).resolve().parents[1] / "docs" / "cli" / "fill.md"
 
 _BAD_FILES = [
     ("[]", "must decode to a JSON object, got an array"),
@@ -180,6 +192,49 @@ def test_a_fill_size_too_small_for_the_dbu_is_refused(tmp_path):
     ):
         run(src, path, out)
     assert not out.exists()
+
+
+def _reference_json(heading):
+    """The first ``json`` block under ``heading`` in ``docs/cli/fill.md``."""
+    section = _REFERENCE.read_text(encoding="utf-8").split(f"\n{heading}\n", 1)[1]
+    return section.split("\n```json\n", 1)[1].split("\n```\n", 1)[0]
+
+
+def _docstring_json():
+    """The indented example in the ``fill_rules_file`` module docstring."""
+    return re.search(r"::\n\n((?:    .*\n)+)", fill_rules_file.__doc__).group(1)
+
+
+@pytest.mark.parametrize(
+    "example",
+    [lambda: _reference_json("## Rules file"), _docstring_json],
+    ids=["reference", "docstring"],
+)
+def test_a_documented_rules_file_fills_and_meets_its_densities(tmp_path, example):
+    src = write(tmp_path / "in.gds", [(FIN, (1, 1, 2, 2))])
+    path = rules(tmp_path, text=example())
+
+    report = run(
+        src, path, tmp_path / "out.gds", extent_um=(0, 0, 10, 10), window_um=5.0
+    )
+
+    [layer] = report["layers"]
+    assert layer["fill_shape_count"] > 0
+    assert layer["misses"] == []
+
+
+def test_the_documented_report_entry_is_what_a_run_reports(tmp_path):
+    src = write(tmp_path / "in.gds", [(FIN, (6, 6, 9, 9)), (NO_FILL, (0, 0, 5, 5))])
+    path = rules(
+        tmp_path,
+        entry(exclude_layers=[list(NO_FILL)], min_density=0.2, max_density=0.3),
+    )
+
+    report = run(
+        src, path, tmp_path / "out.gds", extent_um=(0, 0, 10, 10), window_um=5.0
+    )
+
+    assert report["layers"] == [json.loads(_reference_json("## JSON"))]
 
 
 def _cli(*argv):

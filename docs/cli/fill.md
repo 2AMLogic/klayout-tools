@@ -81,9 +81,9 @@ given. A small file:
       "spacing_um": 0.05,
       "fill_size_um": [0.05, 0.30],
       "fill_gap_um": 0.05,
-      "grid_um": [0.46, 0.34],
+      "grid_um": [0.46, 0.35],
       "exclude_layers": [[90, 5]],
-      "min_density": 0.15,
+      "min_density": 0.05,
       "max_density": 0.70
     }
   ]
@@ -149,9 +149,9 @@ unset), and `misses`:
 {
   "layer": "10/0",
   "fill_layer": "10/4",
-  "fill_shape_count": 35,
-  "density_before": {"min": 0.0, "max": 0.36, "mean": 0.03},
-  "density_after": {"min": 0.0, "max": 0.36, "mean": 0.146667},
+  "fill_shape_count": 10,
+  "density_before": {"min": 0.0, "max": 0.36, "mean": 0.09},
+  "density_after": {"min": 0.0, "max": 0.36, "mean": 0.19},
   "target_reached": false,
   "spacing_um": 0.0,
   "fill_size_um": [1.0, 1.0],
@@ -161,6 +161,9 @@ unset), and `misses`:
   "min_density": 0.2,
   "max_density": 0.3,
   "misses": [
+    {"window_um": {"left": 0.0, "bottom": 0.0, "right": 5.0, "top": 5.0,
+                   "width": 5.0, "height": 5.0},
+     "missed": "min", "density_after": 0.0},
     {"window_um": {"left": 5.0, "bottom": 5.0, "right": 10.0, "top": 10.0,
                    "width": 5.0, "height": 5.0},
      "missed": "max", "density_after": 0.36}

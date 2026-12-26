@@ -12,9 +12,9 @@ that layer's own values, so a process without a built-in table
           "layer": [10, 0], "fill_layer": [10, 4],
           "spacing_um": 0.05,
           "fill_size_um": [0.05, 0.30], "fill_gap_um": 0.05,
-          "grid_um": [0.46, 0.34],
+          "grid_um": [0.46, 0.35],
           "exclude_layers": [[90, 5]],
-          "min_density": 0.15, "max_density": 0.70
+          "min_density": 0.05, "max_density": 0.70
         }
       ]
     }

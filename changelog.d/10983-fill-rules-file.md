@@ -14,5 +14,7 @@
   incomplete file exits `1` with the error envelope and names the entry or
   layer at fault; so does a file in which one entry names another's fill
   layer, since the entries are filled independently.
-  Built-in runs keep their geometry, selection and JSON fields. No process
-  data was added.
+  Built-in runs keep their geometry, selection and JSON fields. One usage
+  error changes: omitting `--pdk` or `--layers` without `--rules` now exits
+  `1` with the error envelope instead of exiting `2`. No process data was
+  added.
