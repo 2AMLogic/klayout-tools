@@ -674,7 +674,9 @@ Rules:
   hash, before anything is written or emitted. A **mismatch** is the error
   envelope (exit `1`), naming the deck, both hashes, and
   `klt deck resolve --content-hash <observed>` to identify the revision that
-  moved — a deck change becomes a one-reviewed-change event.
+  moved — a deck change becomes a one-reviewed-change event. A curated
+  `--backend batch` run also checks the pin on the runner before DRC starts
+  (see "Batch backend" → "Deck pin and provenance").
 - An assertion against a run that recorded **no deck hash** never passes
   silently: it is the same error envelope, because an expectation that cannot
   be checked must fail loudly, not vacuously.
@@ -745,10 +747,18 @@ klt drc layout/top.gds --deck sky130 --pdk sky130A --format json \
   batch report. Without the field nothing changes: the report is the
   runner's as collected, `batch_root` still an absolute host path the lint
   reports.
-- **Deck pin and provenance.** `--expect-deck-hash` travels in the request,
-  so the runner asserts it against the deck it actually ran: a mismatch is
-  the usual deck-pin error, reported as the job's failure, never a clean
-  report. `provenance.klayout_version`, `provenance.pdk` and
+- **Deck pin and provenance.** With the curated engine, `--expect-deck-hash`
+  is checked on the runner **before** `klt drc` starts (issue #11120): the
+  job command runs `klt deck hash` there and, on a mismatch, stops with a
+  `deck-hash assertion failed` error naming the job id, the deck, the
+  expected hash and the runner's hash. No rule runs, but an instance is
+  still launched: the runner's deck is only known once the job is on it,
+  and nothing checks it at submit time. The pin also travels in the request,
+  so the runner asserts it again against the deck it actually ran. That
+  post-run check is the only one with `--engine klayout`, or when the
+  runner's klt cannot report the hash; a mismatch is then the usual deck-pin
+  error, after the whole run. Either way it is the job's failure, never a
+  clean report. `provenance.klayout_version`, `provenance.pdk` and
   `provenance.deck` are the runner's own. Pin the deck hash on every batch
   run whose verdict you compare against a local one.
 - **Capacity wait.** `--wait-for-capacity SECONDS`, or the request
