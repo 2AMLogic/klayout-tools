@@ -308,6 +308,7 @@
         "klayout_tools.equiv_replay",
         "klayout_tools.equiv_replay_backends",
         "klayout_tools.equiv_report",
+        "klayout_tools.equiv_seq_ports",
         "klayout_tools.equiv_seq_stage1",
         "klayout_tools.equiv_seq_trace",
         "klayout_tools.equiv_sequential",
@@ -638,6 +639,7 @@
         "klayout_tools.gen_compose_layer_suggest",
         "klayout_tools.gen_compose_layer_suggest_closest",
         "klayout_tools.gen_compose_net_contact",
+        "klayout_tools.gen_compose_output",
         "klayout_tools.gen_compose_pad_conflicts",
         "klayout_tools.gen_compose_pad_notch",
         "klayout_tools.gen_compose_pad_ports",
@@ -937,8 +939,10 @@
         "klayout_tools.netlist_diff",
         "klayout_tools.netlist_port_order",
         "klayout_tools.netlist_reader_parameters",
+        "klayout_tools.netlist_record_braces",
         "klayout_tools.netlist_resistor_recovery",
         "klayout_tools.netlist_search_path",
+        "klayout_tools.netlist_subckt",
         "klayout_tools.netlist_xschem"
       ]
     },

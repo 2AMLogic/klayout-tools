@@ -26,7 +26,7 @@
 #   - Preserves branches for OPEN issues/PRs
 #   - Provides summary of actions taken
 
-set -e  # Exit on error
+set -euo pipefail  # Exit on error
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -50,7 +50,7 @@ NC='\033[0m' # No Color
 
 # Parse arguments
 DRY_RUN=false
-if [[ "$1" == "--dry-run" ]]; then
+if [[ "${1:-}" == "--dry-run" ]]; then
   DRY_RUN=true
   echo -e "${YELLOW}🔍 DRY RUN MODE - No branches will be deleted${NC}"
   echo
