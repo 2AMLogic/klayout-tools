@@ -23,7 +23,7 @@ from typing import Any
 
 from ._engine_proc import run_in_group
 from ._paths import resolve_tool_binary
-from ._verilog_params import chparam_lines, read_verilog_line
+from ._verilog_params import chparam_lines, equiv_source_lines, equiv_stub_lines
 from .equiv_errors import EquivError
 
 #: Environment-variable overrides for this module's three wrapped engine
@@ -258,26 +258,18 @@ def _side_prep_lines(
         # `hierarchy` error if the netlist actually instantiates it.
         liberty = _engine_liberty_path(side["liberty"])
         lines.append(f"read_liberty -ignore_miss_func {liberty}")
-    # `-nowb` (issue #10929): a `(* whitebox *)` module of the sources is this
-    # side's logic -- left marked it is never derived, lowered or flattened.
-    defines, parameters = side.get("defines") or {}, side.get("parameters")
-    for path in side["sources"]:
-        lines.append(read_verilog_line(path, defines, parameters, no_whitebox=True))
-    lines.append("setattr -mod -unset whitebox =A:whitebox")  # `-defer` placeholders
+    lines += equiv_source_lines(side)
     # Issue #9652: modules the sources leave undefined, loaded after them and
     # before `hierarchy` -- the position `klt synthesize`'s own script uses, so
     # its `--verify-equivalence` gate elaborates the design it just synthesized.
     # A library cell the RTL names resolves from the liberty as real logic
     # (`liberty`'s own reading, so both sides expand it identically);
     # `-ignore_redef` keeps a stub the RTL itself defines, which a plain read
-    # would reject as a re-definition. A macro stays an opaque `-lib` module:
-    # `-nowb` drops a stub's `(* whitebox *)`, which `-lib` alone keeps (#10929).
+    # would reject as a re-definition. A macro stays an opaque `-lib` module.
     if side.get("liberty_fallback"):
         fallback = _engine_liberty_path(side["liberty_fallback"])
         lines.append(f"read_liberty -ignore_miss_func -ignore_redef {fallback}")
-    lines += [
-        f"read_verilog -lib -nowb {path}" for path in side.get("blackbox_verilog", ())
-    ]
+    lines += equiv_stub_lines(side)
     lines += [
         f"read_liberty -lib {_engine_liberty_path(path)}"
         for path in side.get("blackbox_liberty", ())

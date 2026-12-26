@@ -173,3 +173,29 @@ def read_verilog_line(
         flags += f"-D {name} " if value is None else f"-D {name}={value} "
     flags += "".join(f"-I{directory} " for directory in include_dirs)
     return f"read_verilog {flags}{text}"
+
+
+def equiv_source_lines(side: dict[str, Any]) -> list[str]:
+    """``klt equiv``'s reads of one side's RTL ``sources`` (issue #10929).
+
+    A ``(* whitebox *)`` module of the sources is that side's logic: left
+    marked it is never derived, lowered or flattened. The ``setattr`` line
+    covers a ``-defer`` read, whose ``$abstract`` placeholders keep the
+    attribute despite ``-nowb``.
+    """
+    defines, parameters = side.get("defines") or {}, side.get("parameters")
+    lines = [
+        read_verilog_line(path, defines, parameters, no_whitebox=True)
+        for path in side["sources"]
+    ]
+    return [*lines, "setattr -mod -unset whitebox =A:whitebox"]
+
+
+def equiv_stub_lines(side: dict[str, Any]) -> list[str]:
+    """``klt equiv``'s reads of one side's ``blackbox_verilog`` stubs, which
+    stay opaque ``-lib`` modules. ``-nowb`` drops a stub's ``(* whitebox *)``,
+    which ``-lib`` alone keeps, body and all (issue #10929).
+    """
+    return [
+        f"read_verilog -lib -nowb {path}" for path in side.get("blackbox_verilog", ())
+    ]
