@@ -56,6 +56,7 @@ from .sim_batch_netlist import BatchNetlist, job_netlist
 from .sim_batch_plan import plan_batch_job, prelaunch_diagnostics_field
 from .sim_batch_shards import (  # noqa: F401
     ShardFingerprint,
+    refuse_capped_shards,
     request_sha256,
     resolve_fingerprint,
     shard_map_request_fields,
@@ -248,13 +249,15 @@ def _submit_sharded(
     job_ceiling: dict[str, Any],
     batch_netlist: BatchNetlist | None = None,
 ) -> dict[str, Any]:
-    """The sharded ``--submit-only`` payload (issue #4620)."""
+    """The sharded ``--submit-only`` payload (issue #4620). A cap below the
+    shard count is refused first (#11253), as a split deck list's is."""
     if artifacts_dir is None or shard_fingerprint is None:
         raise SimError(
             "--submit-only on a sharded request needs an artifacts dir and a "
             "request fingerprint to write the shard map",
             code=SUBMIT_ONLY_UNSUPPORTED_CODE,
         )
+    refuse_capped_shards(corner_points, hosts, config.max_concurrent_jobs)
     digest = request_sha256(request)
     try:
         shards, manifest_path = _submit_batch_shards(

@@ -1,35 +1,79 @@
-"""``--submit-only`` with client-side ``--hosts N`` sharding (issue #5281)."""
+"""``--submit-only`` with client-side ``--hosts N`` sharding (issue #5281),
+and the concurrency-cap refusal a corner split shares with a split deck list
+(issue #11253)."""
 
 from __future__ import annotations
 
 import json
 
+import pytest
+
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_async as sba
+from klayout_tools import sim_batch_shards as sbs
+from klayout_tools.cli import main
+from klayout_tools.sim import SimError
+from klayout_tools.sim_request_overrides import _with_max_concurrent_override
 from test_sim_batch import (
+    _SET_MEASUREMENT,
+    _batch_request,
     _ceiling_request,
     _corner_points,
+    _FakeRunner,
+    _install_fake_batch_transport,
     _split_runner,
     _write_body,
 )
+from test_sim_batch_async import _attach_shards
+
+#: How a 10-unit corner request splits -- ``batch`` fields, the ``submit_only``
+#: arguments, and the shards each makes -- for ``batch.max_units_per_job``,
+#: ``--hosts N``, and a ``job_ceiling_check: "split"`` the ceiling forces.
+_SPLITS = [
+    ({"max_units_per_job": 4}, {}, 3),
+    ({}, {"hosts": 3}, 3),
+    (
+        {"job_ceiling_check": "split", "max_job_seconds": 3600},
+        {"timeout_s": 1800.0},
+        10,
+    ),
+]
 
 
-def test_submit_only_client_hosts_shards_the_submit(tmp_path, monkeypatch):
-    """Issue #5281: ``hosts=3`` submits 3 shard jobs and writes the shard map."""
-    runner, shard_sizes = _split_runner(monkeypatch)
-    monkeypatch.delenv(sb.MAX_JOB_SECONDS_ENV, raising=False)
+@pytest.fixture(autouse=True)
+def _fleet(monkeypatch):
+    for name in (sb.MAX_JOB_SECONDS_ENV, sb.PROVISION_SCRIPT_ENV, sb.BUCKET_ENV):
+        monkeypatch.delenv(name, raising=False)
+    return _split_runner(monkeypatch)
 
-    payload = sba.submit_only(
-        request=_ceiling_request(tmp_path),
+
+def _submit(tmp_path, *, batch=None, flag=None, **kwargs):
+    """A ``--submit-only`` of 10 units under the ``batch`` fields and the
+    ``--max-concurrent-jobs`` override ``flag``, as the CLI folds them in."""
+    request = _with_max_concurrent_override(
+        _ceiling_request(tmp_path, **(batch or {})), flag
+    )
+    return sba.submit_only(
+        request=request,
         corner_points=_corner_points(10),
         netlist_path=str(_write_body(tmp_path)),
-        timeout_s=120.0,
         keep_artifacts=False,
         want_waveforms=False,
         artifacts_dir=str(tmp_path / "artifacts"),
         shard_fingerprint="fp-async",
-        hosts=3,
+        **{"timeout_s": 120.0, **kwargs},
     )
+
+
+def _split(tmp_path, batch, kwargs, cap):
+    return _submit(tmp_path, batch={**batch, "max_concurrent_jobs": cap}, **kwargs)
+
+
+def test_submit_only_client_hosts_shards_the_submit(tmp_path, _fleet):
+    """Issue #5281: ``hosts=3`` submits 3 shard jobs and writes the shard map."""
+    runner, shard_sizes = _fleet
+
+    payload = _submit(tmp_path, hosts=3)
 
     assert payload["sharded"] is True
     assert len(payload["shards"]) == 3
@@ -37,3 +81,156 @@ def test_submit_only_client_hosts_shards_the_submit(tmp_path, monkeypatch):
     assert len(runner.argvs_matching("launch", "--apply")) == 3
     document = json.loads(open(payload["manifest_path"]).read())
     assert document["hosts"] == 3
+
+
+@pytest.mark.parametrize(
+    ("batch", "kwargs", "shards"),
+    _SPLITS,
+    ids=["max_units_per_job", "hosts", "split-ceiling"],
+)
+def test_a_cap_below_the_shard_count_is_refused_before_any_upload(
+    tmp_path, _fleet, batch, kwargs, shards
+):
+    runner, shard_sizes = _fleet
+
+    with pytest.raises(SimError) as err:
+        _split(tmp_path, batch, kwargs, shards - 1)
+
+    assert err.value.code == sbs.SUBMIT_ONLY_CONCURRENCY_CAP_CODE
+    assert f"a request split into {shards} batch jobs" in str(err.value)
+    assert f"batch.max_concurrent_jobs = {shards - 1}" in str(err.value)
+    assert f"Raise the cap to at least {shards}, unset it, or run without" in str(
+        err.value
+    )
+    assert runner.calls == [] and shard_sizes == []
+    assert not (tmp_path / "artifacts").exists()
+
+
+@pytest.mark.parametrize(("field", "flag"), [(1, None), (None, 1), (3, 1), (1, 2)])
+def test_the_request_field_and_the_override_are_each_the_effective_cap(
+    tmp_path, _fleet, field, flag
+):
+    """The request field and ``--max-concurrent-jobs`` are each the effective
+    cap, and the override wins over the field."""
+    runner, _ = _fleet
+
+    with pytest.raises(SimError) as err:
+        _submit(
+            tmp_path,
+            batch={"max_units_per_job": 4, "max_concurrent_jobs": field},
+            flag=flag,
+        )
+
+    assert err.value.code == sbs.SUBMIT_ONLY_CONCURRENCY_CAP_CODE
+    assert "3 batch jobs" in str(err.value)
+    assert f"max_concurrent_jobs = {flag if flag is not None else field}" in str(
+        err.value
+    )
+    assert runner.calls == []
+
+
+@pytest.mark.parametrize(
+    ("field", "flag"), [(None, None), (3, None), (None, 5), (1, 3)]
+)
+def test_an_unset_or_sufficient_cap_submits_every_shard(tmp_path, _fleet, field, flag):
+    runner, _ = _fleet
+
+    payload = _submit(
+        tmp_path,
+        batch={"max_units_per_job": 4, "max_concurrent_jobs": field},
+        flag=flag,
+    )
+
+    assert len(payload["shards"]) == 3
+    assert len(runner.argvs_matching("launch", "--apply")) == 3
+
+
+def test_a_one_job_request_submits_under_any_cap(tmp_path, monkeypatch, _fleet):
+    runner = _FakeRunner()
+    _install_fake_batch_transport(monkeypatch, runner=runner)
+
+    payload = _submit(tmp_path, batch={"max_concurrent_jobs": 1})
+
+    assert payload["job_id"] and "sharded" not in payload
+    assert len(runner.argvs_matching("launch", "--apply")) == 1
+
+
+def test_a_rerun_over_a_map_is_held_to_the_full_shard_count_and_leaves_it(
+    tmp_path, _fleet
+):
+    """A re-run counts every recorded shard, launched or not, as a deck-list
+    retry does; the refusal writes nothing, and the cap being no part of the
+    request identity, raising it resumes the same map."""
+    runner, _ = _fleet
+    first = _split(tmp_path, {"max_units_per_job": 4}, {}, None)
+    path = first["manifest_path"]
+    before = open(path, "rb").read()
+    calls = len(runner.calls)
+
+    with pytest.raises(SimError) as err:
+        _split(tmp_path, {"max_units_per_job": 4}, {}, 2)
+
+    assert err.value.code == sbs.SUBMIT_ONLY_CONCURRENCY_CAP_CODE
+    assert "3 batch jobs" in str(err.value)
+    assert open(path, "rb").read() == before
+    assert len(runner.calls) == calls
+
+    resumed = _split(tmp_path, {"max_units_per_job": 4}, {}, 3)
+    assert resumed["request_sha256"] == first["request_sha256"]
+    assert [s["job_id"] for s in resumed["shards"]] == [
+        s["job_id"] for s in first["shards"]
+    ]
+    assert len(runner.argvs_matching("launch", "--apply")) == 3
+    assert len(runner.calls) == calls
+
+
+def test_attach_of_a_shard_map_is_not_held_to_the_cap(tmp_path, _fleet):
+    runner, _ = _fleet
+    first = _split(tmp_path, {"max_units_per_job": 4}, {}, None)
+    capped = _ceiling_request(tmp_path, max_units_per_job=4, max_concurrent_jobs=1)
+
+    corners, _, _ = _attach_shards(tmp_path, capped, first["manifest_path"])
+
+    assert len(corners) == 10
+    assert len(runner.argvs_matching("launch", "--apply")) == 3
+
+
+def test_cli_reports_the_refusal_and_writes_no_map(tmp_path, _fleet, capsys):
+    runner, _ = _fleet
+    _write_body(tmp_path)
+    path = tmp_path / "corners.json"
+    path.write_text(
+        json.dumps(
+            _batch_request(
+                tmp_path,
+                corners={"supply_v": {"vdd": [1.8]}, "temperature_c": [0, 1, 2, 3]},
+                measurements=[_SET_MEASUREMENT],
+            )
+        )
+    )
+
+    code = main(
+        [
+            "sim",
+            str(path),
+            "--backend",
+            "batch",
+            "--submit-only",
+            "--max-units-per-job",
+            "2",
+            "--max-concurrent-jobs",
+            "1",
+            "-o",
+            str(tmp_path / "out"),
+            "--format",
+            "json",
+        ]
+    )
+    captured = capsys.readouterr()
+
+    assert code == 1
+    error = json.loads(captured.err[captured.err.index("{") :])["error"]
+    assert error["code"] == "submit_only_concurrency_cap"
+    assert "2 batch jobs" in error["message"]
+    assert all("get-object" in " ".join(argv) for argv in runner.calls)
+    assert not (tmp_path / "out").exists()

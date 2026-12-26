@@ -20,6 +20,11 @@ from .sim_errors import SimError
 #: ``--attach <map>`` that (by design) cannot repeat that flag (issue #4878).
 _SUBMISSION_ONLY_BATCH_FIELDS = ("capacity_wait_s", "max_concurrent_jobs")
 
+#: ``error.code`` of a ``--submit-only`` whose effective concurrency cap is
+#: below its shard count: a split deck list (#9978) and a split corner
+#: request (#11253) alike.
+SUBMIT_ONLY_CONCURRENCY_CAP_CODE = "submit_only_concurrency_cap"
+
 
 ShardFingerprint = str | Callable[[], str]
 
@@ -200,6 +205,39 @@ def mismatch_error(
             f"({difference}); delete it or drop --resume"
         )
     return SimError(message, code=sim_batch.BATCH_SHARD_MANIFEST_CODE)
+
+
+def refuse_capped_submit(shard_count: int, cap: int | None, subject: str) -> None:
+    """Refuse a ``--submit-only`` whose effective ``batch.max_concurrent_jobs``
+    is below the ``shard_count`` jobs it would launch; ``subject`` names what
+    is split (``"a request"``, ``"a deck list"``).
+
+    A blocking run starts a queued shard as an earlier one is *collected*, and
+    a submit-only client collects nothing: it launches every eligible job
+    before it exits, so it could never start the queued ones. An unset cap
+    (``None``) never refuses. The cap is compared with the **full** shard
+    count, so the same check refuses a re-run over an existing shard map,
+    which it leaves untouched; the cap is a submission-only field
+    (:data:`_SUBMISSION_ONLY_BATCH_FIELDS`), so raising it resumes that map.
+    """
+    if cap is None or cap >= shard_count:
+        return
+    raise SimError(
+        f"--submit-only cannot submit {subject} split into {shard_count} "
+        f"batch jobs under batch.max_concurrent_jobs = {cap}: a submit-only "
+        "client launches every job before it exits, so it cannot start the "
+        f"other {shard_count - cap} later. Raise the cap to at least "
+        f"{shard_count}, unset it, or run without --submit-only",
+        code=SUBMIT_ONLY_CONCURRENCY_CAP_CODE,
+    )
+
+
+def refuse_capped_shards(corner_points: list[Any], hosts: int, cap: int | None) -> None:
+    """:func:`refuse_capped_submit` for a corner request the client shards
+    into ``hosts`` jobs (issue #11253), by its non-empty shard count. Runs on
+    the plan alone, before the shard map is opened."""
+    shards = sim_batch._shard_corner_points(corner_points, hosts)
+    refuse_capped_submit(sum(1 for points in shards if points), cap, "a request")
 
 
 def check_shard_map_filename(manifest_path: str) -> None:
