@@ -9,7 +9,10 @@ declared pin ports subtracted back out; with ``layout=None`` (the
 layout-free ``--no-layout`` mode, issue #5714) it seeds the whole outline
 onto every routing layer instead. It moved here (behaviour unchanged) so
 ``lef_abstract.py`` -- pinned by ``file-size-baseline.json``'s ratchet --
-could absorb issue #5677's wiring without growing.
+could absorb issue #5677's wiring without growing. In ``coarse`` mode it
+also cuts issue #10902's pin-access openings over lower-layer pins
+(:mod:`klayout_tools.lef_abstract_obs_access`), so a bounding rectangle no
+longer buries the pins below it without a word.
 
 :func:`routing_resource` then reads those same final regions to answer the
 question a hierarchical floorplan has to settle before it commits: *how
@@ -27,6 +30,7 @@ from __future__ import annotations
 from typing import Any
 
 from .lef_abstract_no_layout import seed_outline_obs
+from .lef_abstract_obs_access import coarse_obstruction, pin_access_openings
 
 #: The ``DIRECTION`` values a tech-LEF routing layer may declare (LEF 5.7
 #: grammar, uppercase) -- anything else leaves the preferred direction
@@ -46,6 +50,9 @@ def resolve_obs_regions(
     width_dbu: int,
     height_dbu: int,
     obs_mode: str = "detailed",
+    routing_stack: tuple[str, ...] | None = None,
+    dbu_um: float | None = None,
+    warnings: list[str] | None = None,
 ) -> dict[str, Any]:
     """Build the obstruction regions: every shape drawn on a GDS layer that
     maps to a routing-type LEF layer, unioned per LEF layer, shifted into
@@ -65,25 +72,40 @@ def resolve_obs_regions(
     the merged per-layer geometry, ``coarse`` collapses each layer to one
     bounding rectangle before the pin-port subtraction keeps declared ports
     unblocked.
+
+    ``routing_stack`` (routing layer names bottom to top, in tech-LEF
+    declaration order), ``dbu_um`` and ``warnings`` switch on issue #10902's
+    pin-access openings in ``coarse`` mode: over every lower-layer pin, the
+    ``PORT`` grown by each higher layer's ``WIDTH + SPACING`` -- plus an
+    escape slot on the topmost layer -- is cut out of that layer's bounding
+    rectangle, and drawn metal inside an opening is put back. A layer above
+    some pin that lacks the values to size the growth is left closed and
+    named in ``warnings``. Without ``routing_stack`` or ``dbu_um`` nothing
+    is cut, and neither is it for ``layout=None``: a black box blocks by
+    design.
     """
     import klayout.db as kdb
 
-    regions_by_layer: dict[str, Any] = {}
-    if layout is None:
-        # Issue #5714: black-box semantics -- the whole outline blocks every
-        # routing layer; declared pin ports are subtracted below.
-        regions_by_layer = seed_outline_obs(
-            routing_layers, origin_x_dbu, origin_y_dbu, width_dbu, height_dbu
-        )
-    for layer_index in layout.layer_indexes() if layout is not None else ():
-        info = layout.get_info(layer_index)
-        lef_layer = gds_to_lef.get((info.layer, info.datatype))
-        if lef_layer is None or lef_layer not in routing_layers:
-            continue
-        region = kdb.Region(top_cell.begin_shapes_rec(layer_index))
-        if region.is_empty():
-            continue
-        regions_by_layer.setdefault(lef_layer, kdb.Region()).__iadd__(region)
+    regions_by_layer = _seeded_regions(
+        layout=layout,
+        top_cell=top_cell,
+        gds_to_lef=gds_to_lef,
+        routing_layers=routing_layers,
+        origin_x_dbu=origin_x_dbu,
+        origin_y_dbu=origin_y_dbu,
+        width_dbu=width_dbu,
+        height_dbu=height_dbu,
+    )
+    openings, unopenable = _coarse_openings(
+        layout=layout,
+        obs_mode=obs_mode,
+        routing_stack=routing_stack,
+        dbu_um=dbu_um,
+        pin_boxes_by_layer=pin_boxes_by_layer,
+        routing_layers=routing_layers,
+        width_dbu=width_dbu,
+        height_dbu=height_dbu,
+    )
 
     outline_box_dbu = kdb.Box(
         origin_x_dbu, origin_y_dbu, origin_x_dbu + width_dbu, origin_y_dbu + height_dbu
@@ -99,13 +121,21 @@ def resolve_obs_regions(
         region = region.transformed(translation)
         if obs_mode == "coarse" and not region.is_empty():
             # Issue #4283: one bounding rectangle per layer; the pin
-            # subtraction below keeps declared ports unblocked.
-            region = kdb.Region(region.bbox())
-
-        pin_boxes = pin_boxes_by_layer.get(lef_layer)
-        if pin_boxes:
+            # subtraction keeps declared ports unblocked. Issue #10902: the
+            # pin-access openings are cut in the same step.
+            if lef_layer in unopenable and warnings is not None:
+                warnings.append(
+                    f"coarse obs: layer '{lef_layer}' has no usable WIDTH + SPACING "
+                    "-- left closed over lower-layer pins (no pin-access opening)"
+                )
+            region = coarse_obstruction(
+                drawn=region,
+                pin_boxes=pin_boxes_by_layer.get(lef_layer),
+                opening=openings.get(lef_layer),
+            )
+        elif pin_boxes_by_layer.get(lef_layer):
             pin_region = kdb.Region()
-            for box in pin_boxes:
+            for box in pin_boxes_by_layer[lef_layer]:
                 pin_region.insert(kdb.Box(*box))
             region = region - pin_region
         region.merge()
@@ -115,6 +145,69 @@ def resolve_obs_regions(
             final_regions[lef_layer] = region
 
     return final_regions
+
+
+def _seeded_regions(
+    *,
+    layout: Any,
+    top_cell: Any,
+    gds_to_lef: dict[tuple[int, int], str],
+    routing_layers: dict[str, dict[str, Any]],
+    origin_x_dbu: int,
+    origin_y_dbu: int,
+    width_dbu: int,
+    height_dbu: int,
+) -> dict[str, Any]:
+    """The per-LEF-layer union of everything drawn on a GDS layer that maps
+    to a routing-type LEF layer, in layout (absolute) dbu; with
+    ``layout=None``, the whole outline on every routing layer (issue
+    #5714)."""
+    import klayout.db as kdb
+
+    if layout is None:
+        # Issue #5714: black-box semantics -- the whole outline blocks every
+        # routing layer; declared pin ports are subtracted by the caller.
+        return seed_outline_obs(
+            routing_layers, origin_x_dbu, origin_y_dbu, width_dbu, height_dbu
+        )
+    regions_by_layer: dict[str, Any] = {}
+    for layer_index in layout.layer_indexes():
+        info = layout.get_info(layer_index)
+        lef_layer = gds_to_lef.get((info.layer, info.datatype))
+        if lef_layer is None or lef_layer not in routing_layers:
+            continue
+        region = kdb.Region(top_cell.begin_shapes_rec(layer_index))
+        if region.is_empty():
+            continue
+        regions_by_layer.setdefault(lef_layer, kdb.Region()).__iadd__(region)
+    return regions_by_layer
+
+
+def _coarse_openings(
+    *,
+    layout: Any,
+    obs_mode: str,
+    routing_stack: tuple[str, ...] | None,
+    dbu_um: float | None,
+    pin_boxes_by_layer: dict[str, list[tuple[int, int, int, int]]],
+    routing_layers: dict[str, dict[str, Any]],
+    width_dbu: int,
+    height_dbu: int,
+) -> tuple[dict[str, Any], tuple[str, ...]]:
+    """Issue #10902's pin-access openings for ``coarse`` mode -- or
+    ``({}, ())`` when none are cut: another mode, the layout-free abstract
+    (a black box blocks by design), or a caller supplying neither
+    ``routing_stack`` nor ``dbu_um``."""
+    if obs_mode != "coarse" or layout is None or not routing_stack or not dbu_um:
+        return {}, ()
+    return pin_access_openings(
+        pin_boxes_by_layer=pin_boxes_by_layer,
+        routing_layers=routing_layers,
+        routing_stack=routing_stack,
+        dbu_um=dbu_um,
+        width_dbu=width_dbu,
+        height_dbu=height_dbu,
+    )
 
 
 def _free_track_count(

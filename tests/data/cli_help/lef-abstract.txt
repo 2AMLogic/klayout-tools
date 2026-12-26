@@ -27,6 +27,6 @@ options:
   --pdk PDK PDK variant to resolve (e.g. sky130A); overrides $PDK
   --pdk-root PDK_ROOT explicit PDK install root; overrides $PDK_ROOT and the search order
   -o, --output OUTPUT output LEF path (default: <macro-name>.lef)
-  --obs-mode {detailed,coarse} obstruction granularity (issue #4283): 'detailed' (default) emits every merged routing-layer region; 'coarse' emits one bounding rectangle per routing layer minus the declared pin ports, bounding the LEF size to O(pins)
+  --obs-mode {detailed,coarse} obstruction granularity (issue #4283): 'detailed' (default) emits every merged routing-layer region. 'coarse' starts with one bounding rectangle per routing layer and cuts out pin ports and access openings over lower-layer pins. Drawn metal inside an opening contributes to the emitted OBS size (issue #10902)
   --require-power-pins exit 3 when the supply-pin verdict (power_pins, issue #2839) fails: no USE POWER or no USE GROUND pin, a supply pin whose written USE differs, or a supply PORT that is not drawn layout geometry. Without it the verdict is reported only.
   --format {text,json} output format (default: text)

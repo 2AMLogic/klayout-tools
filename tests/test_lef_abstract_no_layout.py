@@ -109,6 +109,21 @@ def test_no_layout_obs_covers_outline_minus_pins(tmp_path, monkeypatch):
     assert ((obs_by_layer["met1"] + pin_total) ^ outline).is_empty()
 
 
+def test_no_layout_reports_coverage_but_cuts_no_openings(tmp_path, monkeypatch):
+    """Issue #10902: a black box blocks by design, so no pin-access opening
+    is cut into it -- but every pin still reports the higher layers whose
+    OBS covers its PORT, with one warning per covered pin."""
+    report, _lef, _ = _run_no_layout(tmp_path, monkeypatch)
+    assert report["self_check"]["status"] == "pass"
+    assert {o["layer"] for o in report["obs"]} == {"li1", "met1"}
+    pins = {p["name"]: p for p in report["pins"]}
+    assert pins["VOUT"]["obs_covering_layers"] == ["met1"]  # li1 pin; met1 above
+    assert pins["VDD"]["obs_covering_layers"] == []  # met1 is the top layer
+    assert [w for w in report["warnings"] if "covered by OBS" in w] == [
+        "pin 'VOUT': PORT on li1 is covered by OBS on higher layer(s): met1"
+    ]
+
+
 def test_no_layout_unresolvable_pin_layer_is_unroutable(tmp_path, monkeypatch):
     descriptor = _basic_descriptor()
     descriptor["pins"].append({"name": "X", "layer": [99, 99], "x": 1.0, "y": 1.0})

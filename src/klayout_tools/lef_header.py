@@ -50,8 +50,12 @@ import re
 from collections.abc import Collection, Iterator
 from typing import Any
 
-#: Strip everything from a ``#`` to end of line -- LEF's only comment form.
-_COMMENT_RE = re.compile(r"#.*")
+# Quoted property strings may span lines and contain comments or semicolons.
+_QUOTED = r'"(?:[^"\\]|\\[\s\S])*"'
+_QUOTED_OR_COMMENT_RE = re.compile(rf"({_QUOTED})|#[^\n]*")
+# Discard property statements before matching blocks: their strings may even
+# contain a line spelled END <layer>, as well as apparent scalar rules.
+_PROPERTY_RE = re.compile(rf'(?:^|(?<=;))[ \t]*PROPERTY\s+(?:{_QUOTED}|[^";])*;', re.M)
 
 #: A top-level, block-scoped declaration: ``KEYWORD name`` starting its own
 #: line, closed by ``END name`` starting its own line. Verified against a
@@ -89,7 +93,11 @@ _SITE_REF_RE = re.compile(r"^\s*SITE\s+(\S+)\s*;", re.MULTILINE)
 
 _TYPE_RE = re.compile(r"\bTYPE\s+(\S+)\s*;")
 _DIRECTION_RE = re.compile(r"\bDIRECTION\s+(\S+)\s*;")
-_WIDTH_RE = re.compile(r"\bWIDTH\s+([0-9.eE+-]+)\s*;")
+# Anchor both ends: e.g. a SPACINGTABLE INFLUENCE row can end in SPACING n ;
+# without declaring a plain layer spacing.
+_SCALAR = r"([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)"
+_WIDTH_RE = re.compile(rf"(?:\A|;)\s*WIDTH\s+{_SCALAR}\s*;")
+_SPACING_RE = re.compile(rf"(?:\A|;)\s*SPACING\s+{_SCALAR}\s*;")
 # PITCH/OFFSET take either one value (x == y) or two (x, then y) -- LEF 5.7
 # section 5.4 ("Routing Layer Rules").
 _PITCH_RE = re.compile(r"\bPITCH\s+([0-9.eE+-]+)(?:\s+([0-9.eE+-]+))?\s*;")
@@ -168,7 +176,7 @@ def lef_bus_bounds(indices: Collection[int]) -> tuple[int, int] | None:
 
 
 def _strip_comments(text: str) -> str:
-    return "\n".join(_COMMENT_RE.sub("", line) for line in text.splitlines())
+    return _QUOTED_OR_COMMENT_RE.sub(r"\1", "\n".join(text.splitlines()))
 
 
 def _float(value: str | None) -> float | None:
@@ -192,6 +200,7 @@ def _parse_layer(name: str, body: str) -> dict[str, Any]:
     type_match = _TYPE_RE.search(body)
     direction_match = _DIRECTION_RE.search(body)
     width_match = _WIDTH_RE.search(body)
+    spacing_match = _SPACING_RE.search(body)
     pitch_match = _PITCH_RE.search(body)
     offset_match = _OFFSET_RE.search(body)
     thickness_match = _THICKNESS_RE.search(body)
@@ -218,6 +227,7 @@ def _parse_layer(name: str, body: str) -> dict[str, Any]:
         "type": type_match.group(1) if type_match else None,
         "direction": direction_match.group(1) if direction_match else None,
         "width_um": _float(width_match.group(1)) if width_match else None,
+        "spacing_um": _float(spacing_match.group(1)) if spacing_match else None,
         "pitch_x_um": pitch_x,
         "pitch_y_um": pitch_y,
         "offset_x_um": offset_x,
@@ -304,7 +314,7 @@ def parse_lef_header(text: str, *, sort_layers: bool = True) -> dict[str, Any]:
                 {"name", "class", "symmetry": [...], "width_um", "height_um"}, ...
             ],
             "layers": [
-                {"name", "type", "direction", "width_um",
+                {"name", "type", "direction", "width_um", "spacing_um",
                  "pitch_x_um", "pitch_y_um", "offset_x_um", "offset_y_um",
                  "thickness_um", "dc_current_density", "ac_current_density",
                  "resistance_rpersq", "resistance_ohms"},
@@ -338,7 +348,7 @@ def parse_lef_header(text: str, *, sort_layers: bool = True) -> dict[str, Any]:
     reader, not a validating LEF grammar (see this module's docstring for
     the deliberate geometry-parsing scope cut).
     """
-    clean = _strip_comments(text)
+    clean = _PROPERTY_RE.sub("", _strip_comments(text))
 
     grid_match = _MANUFACTURING_GRID_RE.search(clean)
     units_match = _DATABASE_MICRONS_RE.search(clean)
