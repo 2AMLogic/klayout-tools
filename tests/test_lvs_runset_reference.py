@@ -81,7 +81,7 @@ def test_other_reference_keys_still_refused(tmp_path, fake_klayout):
         with pytest.raises(LvsError, match="not supported by engine"):
             run_lvs(json.dumps(_mim_request(tmp_path, **extra)))
     with pytest.raises(LvsError, match="gate-level-verilog"):
-        run_lvs(json.dumps(_mim_request(tmp_path, form="gate-level-verilog")))
+        run_lvs(json.dumps(_mim_request(tmp_path, form="rtl")))
 
 
 def test_subckt_call_unknown_device_is_an_error(tmp_path, fake_klayout):

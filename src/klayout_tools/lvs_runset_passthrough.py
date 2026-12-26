@@ -23,11 +23,14 @@ class Passthrough(NamedTuple):
 def reference_conversion_echo(
     ref_spec: dict[str, Any],
     passthrough: Passthrough,
+    pin_order_files: list[Any] | None = None,
     source_cards: Mapping[str, str] | None = None,
     deck_file: str | None = None,
     net_ties: NetTies | None = None,
 ) -> dict[str, Any]:
-    """The report's ``reference_conversion`` echo. For ``subckt-call`` it adds
+    """The report's ``reference_conversion`` echo. ``pin_order_files`` is a
+    staged gate-level reference's resolved pin-order sources (issue #11284),
+    recorded so ``--check --rerun`` replays them. For ``subckt-call`` it adds
     ``passthrough_callees`` / ``passthrough_cards`` (issue #5796; empty/zero
     when nothing passed through), because the request echo alone cannot say
     whether the deck's ``DEVICE_LIST`` hid any card from the conversion, and
@@ -46,7 +49,9 @@ def reference_conversion_echo(
     from .lvs_runset_reference import is_sg13g2_runset
 
     form = ref_spec.get("form", "plain-element")
-    echo = _reference_conversion_echo(form, ref_spec, source_cards=source_cards)
+    echo = _reference_conversion_echo(
+        form, ref_spec, pin_order_files=pin_order_files, source_cards=source_cards
+    )
     if form == "subckt-call":
         echo["reference_conversion"].update(
             passthrough_callees=passthrough.callees,
