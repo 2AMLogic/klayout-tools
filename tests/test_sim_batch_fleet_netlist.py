@@ -8,6 +8,7 @@ fleet (:func:`sim_batch._run_batch_fleet`) and the sharded ``--submit-only``
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -20,6 +21,7 @@ from helpers.subprocess_fakes import (
 from klayout_tools import sim, sim_staging
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_async as sba
+from klayout_tools.cli import main
 from klayout_tools.sim_batch_netlist import BatchNetlist
 from test_sim_batch import (
     FAKE_BUCKET,
@@ -34,6 +36,7 @@ from test_sim_batch import (
     _write_body,
     _write_staged_models,
 )
+from test_sim_batch_async_hosts import _cli_error, _cli_request
 
 #: What each shard uploads for the nested deck below: the deck and the
 #: intermediate under their rewritten flat directives, the leaf byte-for-byte.
@@ -265,3 +268,105 @@ def test_fleet_unstageable_input_refuses_before_any_s3_write(
         assert message.startswith("backend 'batch': models.lib:")
         assert "missing.lib" in message
     assert runner.calls == []  # nothing uploaded, nothing launched
+
+
+@pytest.mark.parametrize("edit_during_submit", [False, True])
+def test_submit_retry_verifies_the_staged_model_closure(
+    tmp_path, monkeypatch, capsys, edit_during_submit
+):
+    runner, uploads = _shard_transport(monkeypatch)
+    request, cli = _cli_request(tmp_path, split=True)
+    _write_staged_models(tmp_path)
+    request["models"] = {"lib": "models/top.lib"}
+    request["corners"]["process"] = ["tt"]
+    request["options"]["stage_model_inputs"] = True
+    Path(cli[1]).write_text(json.dumps(request))
+    submit = [*cli, "--submit-only", "--max-concurrent-jobs", "2"]
+    monkeypatch.setenv(sb.MAX_JOB_SECONDS_ENV, "360")
+    monkeypatch.setattr(sb, "job_exists", lambda config, job, **kwargs: job in uploads)
+    model = tmp_path / "models" / "shared.spice"
+    model_bytes = model.read_bytes()
+    submit_job = sb.submit_job
+
+    def first_upload(*args, **kwargs):
+        if not edit_during_submit and uploads:
+            raise sb.BatchError("interrupted before second upload")
+        submit_job(*args, **kwargs)
+        if edit_during_submit:
+            model.write_bytes(b".param shared=2\n")
+
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(sb, "submit_job", first_upload)
+        assert main(submit) == 1
+    error = _cli_error(capsys)
+    if edit_during_submit:
+        assert error["code"] == sb.BATCH_SHARD_MANIFEST_CODE
+        assert "changed after it was checked" in error["message"]
+    else:
+        assert "interrupted before second upload" in error["message"]
+    path = tmp_path / "out" / sb.BATCH_SHARDS_FILENAME
+    before = path.read_bytes()
+    entries = json.loads(before)["shards"]
+    assert [s["state"] for s in entries] == ["launched", "pending"]
+    original, pending = [s["job_id"] for s in entries]
+    assert uploads[original][1]["shared.spice"] == model_bytes
+
+    monkeypatch.setenv(sb.MAX_JOB_SECONDS_ENV, "600")
+    model.write_bytes(b".param shared=2\n")
+    calls = len(runner.calls)
+    assert main(submit) == 1
+    error = _cli_error(capsys)
+    assert error["code"] == sb.BATCH_SHARD_MANIFEST_CODE
+    assert "staged inputs" in error["message"]
+    assert path.read_bytes() == before
+    assert all("get-object" in argv for argv in runner.calls[calls:])
+
+    model.write_bytes(model_bytes)
+    assert main(submit) == 0
+    assert [s["job_id"] for s in json.loads(capsys.readouterr().out)["shards"]] == [
+        original,
+        pending,
+    ]
+    assert uploads[pending][1]["shared.spice"] == model_bytes
+    assert len(runner.argvs_matching("launch", "--apply")) == 2
+
+    legacy = json.loads(path.read_bytes())
+    for entry in legacy["shards"]:
+        del entry["inputs_sha256"]
+    path.write_text(json.dumps(legacy))
+    before, calls = path.read_bytes(), len(runner.calls)
+    assert main(submit) == 1
+    assert "cannot verify the staged inputs" in _cli_error(capsys)["message"]
+    assert path.read_bytes() == before
+    assert all("get-object" in argv for argv in runner.calls[calls:])
+
+
+def test_submit_retry_reuses_blocking_shards_with_verified_model_inputs(
+    tmp_path, monkeypatch
+):
+    runner, _ = _shard_transport(monkeypatch)
+    netlist = _write_body(tmp_path)
+    _write_staged_models(tmp_path)
+    request = _request(tmp_path, "blocking")
+    request["models"] = {"lib": "models/top.lib"}
+    request["options"] = {"stage_model_inputs": True}
+    fields = dict(
+        request=request,
+        request_dir=str(tmp_path),
+        shard_fingerprint="fp-staged-models",
+    )
+    blocking = _submit(tmp_path, monkeypatch, "blocking", netlist, **fields)
+    calls = len(runner.calls)
+
+    retry = sba.submit_only(
+        corner_points=_corner_points(3),
+        netlist_path=str(netlist),
+        timeout_s=30.0,
+        keep_artifacts=False,
+        want_waveforms=False,
+        artifacts_dir=str(tmp_path / "artifacts"),
+        **fields,
+    )
+
+    assert [e["job_id"] for e in retry["shards"]] == [e["job_id"] for e in blocking]
+    assert all("get-object" in argv for argv in runner.calls[calls:])

@@ -2254,6 +2254,9 @@ def _manifest_difference(stored_fingerprint: Any, fingerprint: str) -> str:
     )
 
 
+_ShardEntries = dict[str, dict[str, Any]]
+
+
 class _ShardManifest:
     """The persisted shard-to-job-id map of a sharded batch run (issues #3300,
     #3896).
@@ -2405,7 +2408,11 @@ class _ShardManifest:
             self._flush_locked()
 
     def prerecord(
-        self, shards: Sequence[Sequence[CornerPoint]], *, retain: bool
+        self,
+        shards: Sequence[Sequence[CornerPoint]],
+        *,
+        retain: bool,
+        before_publish: Callable[[_ShardEntries, _ShardEntries], None] | None = None,
     ) -> None:
         """Publish the complete dispatch plan before a worker can submit a shard."""
         from . import sim_batch_shard_map
@@ -2416,9 +2423,12 @@ class _ShardManifest:
                 if retain
                 else []
             )
-            self.prior, self._entries = sim_batch_shard_map.dispatch_entries(
+            reusable, pending = sim_batch_shard_map.dispatch_entries(
                 self.prior, shards, self.probed
             )
+            if before_publish is not None:
+                before_publish(reusable, pending)
+            self.prior, self._entries = reusable, pending
             self._retained = kept
             self._flush_locked()
 
@@ -2647,6 +2657,18 @@ def _run_batch_job(
     if admit_dispatch is not None:
         admit_dispatch()
     notify("submitting")
+    if shard_record is not None and sim_staging.stage_model_inputs_requested(request):
+        from .sim_batch_submit_plan import seal_shard_inputs
+
+        manifest, index = shard_record
+        spec, digest = seal_shard_inputs(spec)
+        manifest.record(
+            index,
+            job_id,
+            _units_digest(corner_points),
+            units=[point.corner_id for point in corner_points],
+            inputs_sha256=digest,
+        )
     submit_job(config, job_id, spec, runner=runner)
     notify("submitted")
     sim_batch_observer.report_submitted(job_id)
@@ -3069,11 +3091,12 @@ def _prerecord_shards(
     shards: Sequence[Sequence[CornerPoint]],
     *,
     retain: bool = False,
+    before_publish: Callable[[_ShardEntries, _ShardEntries], None] | None = None,
 ) -> None:
     """Pre-record every non-empty shard's entry and ``units`` ids (#3896/#5775);
     ``retain`` (a resumed fleet dispatch) keeps the prior shards it leaves out."""
     if manifest is not None:
-        manifest.prerecord(shards, retain=retain)
+        manifest.prerecord(shards, retain=retain, before_publish=before_publish)
 
 
 def _abortable_sleep(abort: threading.Event) -> Callable[[float], None]:
@@ -3610,9 +3633,9 @@ def _submit_batch_shards(
     keep_artifacts: bool,
     want_waveforms: bool,
     manifest: _ShardManifest,
+    staged: sim_staging.StagedNetlist,
     request_dir: str | None = None,
     runner: remote_transport.CommandRunner | None = None,
-    batch_netlist: BatchNetlist | None = None,
 ) -> tuple[list[dict[str, Any]], str]:
     """Submit and launch every shard of a split request without waiting
     (issue #4620): the submit half of :func:`_run_batch_fleet`. Each shard is
@@ -3620,11 +3643,37 @@ def _submit_batch_shards(
     as it advances, so ``--attach <map>`` can wait for and merge them later.
     Returns the per-shard identities and the map's path. A failed submit or
     launch raises :class:`BatchError`; shards already launched stay recorded
-    and keep running. ``batch_netlist`` is as in :func:`_run_batch_fleet`.
+    and keep running.
     """
-    # A retry keeps the recorded job id for each recorded slice (issue #4686).
-    staged = fleet_netlist(request, netlist_path, request_dir, batch_netlist)
-    _prerecord_shards(manifest, shards)
+    from .sim_batch_complete import discard_record
+    from .sim_batch_submit_plan import prepare_model_uploads
+
+    def prepare(index: int, job_id: str) -> BatchJobSpec:
+        points = shards[index]
+        return _prepare_batch_job_spec(
+            request,
+            netlist_path,
+            config=config,
+            job_id=job_id,
+            corner_count=len(points),
+            timeout_s=timeout_s,
+            keep_artifacts=keep_artifacts,
+            want_waveforms=want_waveforms,
+            captured_netlist=staged,
+            explicit_points=_points_to_push(request, points, points),
+            request_dir=request_dir,
+        )
+
+    model_uploads: dict[int, BatchJobSpec] = {}
+
+    def admit(reusable: _ShardEntries, pending: _ShardEntries) -> None:
+        if sim_staging.stage_model_inputs_requested(request):
+            model_uploads.update(
+                prepare_model_uploads(manifest.path, reusable, pending, prepare)
+            )
+        discard_record(os.path.dirname(manifest.path))
+
+    _prerecord_shards(manifest, shards, before_publish=admit)
     identities: list[dict[str, Any]] = []
     with sim_batch_transport.scope_sharded_metadata_env():
         for index, points in enumerate(shards):
@@ -3639,19 +3688,7 @@ def _submit_batch_shards(
                     state = "submitted"
                     manifest.mark(index, "submitted")
             if state == "pending":
-                spec = _prepare_batch_job_spec(
-                    request,
-                    netlist_path,
-                    config=config,
-                    job_id=job_id,
-                    corner_count=len(points),
-                    timeout_s=timeout_s,
-                    keep_artifacts=keep_artifacts,
-                    want_waveforms=want_waveforms,
-                    captured_netlist=staged,
-                    explicit_points=_points_to_push(request, points, points),
-                    request_dir=request_dir,
-                )
+                spec = model_uploads.pop(index, None) or prepare(index, job_id)
                 submit_job(config, job_id, spec, runner=runner)
                 manifest.mark(index, "submitted")
                 state = "submitted"

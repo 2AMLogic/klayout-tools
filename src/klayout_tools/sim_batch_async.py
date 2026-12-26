@@ -75,6 +75,7 @@ from .sim_batch_submit_plan import (
 from .sim_batch_transport import CREDENTIAL_RETRY_DELAYS, run_aws
 from .sim_batch_unstarted import unstarted_fields
 from .sim_errors import SimError
+from .sim_staging import StagedNetlist
 
 #: Schema version of the two payloads this module builds. They are new
 #: documents (not a field on the sim report), so they start at 1.
@@ -154,9 +155,7 @@ def submit_only(
     )
     shards: list[list[Any]] = []
     if manifest is not None:
-        shards = recorded_submit_shards(
-            manifest, corner_points, config.max_concurrent_jobs
-        )
+        shards = recorded_submit_shards(manifest, corner_points)
         hosts = manifest.hosts
     job_ceiling, hosts = plan_batch_job(
         config,
@@ -176,11 +175,7 @@ def submit_only(
         assert manifest is not None
     if manifest is not None:
         unit_starts = receipt_unit_starts(corner_points, shards)
-        # Staging is the last refusal before an upload, so it precedes the discard.
-        # One captured netlist serves both, keeping one walk per request (#8947).
-        batch_netlist = job_netlist(request, netlist_path, batch_netlist, None)
-        fleet_netlist(request, netlist_path, request_dir, batch_netlist)
-        discard_record(artifacts_dir)
+        staged = fleet_netlist(request, netlist_path, request_dir, batch_netlist)
         return _submit_sharded(
             request=request,
             config=config,
@@ -194,7 +189,7 @@ def submit_only(
             manifest=manifest,
             runner=runner,
             job_ceiling=job_ceiling,
-            batch_netlist=batch_netlist,
+            staged=staged,
         )
     batch_netlist = job_netlist(request, netlist_path, batch_netlist, netlist_sha256)
     job_id = new_job_id()
@@ -256,7 +251,7 @@ def _submit_sharded(
     manifest: sim_batch._ShardManifest,
     runner: remote_transport.CommandRunner | None,
     job_ceiling: dict[str, Any],
-    batch_netlist: BatchNetlist | None = None,
+    staged: StagedNetlist,
 ) -> dict[str, Any]:
     """Launch the admitted shard plan and return its submit receipt."""
     try:
@@ -272,7 +267,7 @@ def _submit_sharded(
             manifest=manifest,
             request_dir=request_dir,
             runner=runner,
-            batch_netlist=batch_netlist,
+            staged=staged,
         )
     except BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc

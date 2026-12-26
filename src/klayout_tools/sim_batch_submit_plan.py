@@ -5,10 +5,15 @@ submitted to; the location check is shared with the split deck-list retry."""
 
 from __future__ import annotations
 
+import json
 import os
+from collections.abc import Callable
+from dataclasses import replace
 from typing import Any
 
-from . import remote_transport, sim_batch, sim_batch_shard_map
+from . import remote_transport, sim_batch, sim_batch_shard_map, sim_staging
+from .sim_batch_contract import BATCH_REQUEST_FILENAME
+from .sim_batch_contract_spec import BatchJobInput, BatchJobSpec
 from .sim_batch_shards import (
     SUBMIT_ONLY_UNSUPPORTED_CODE,
     ShardFingerprint,
@@ -19,8 +24,63 @@ from .sim_batch_shards import (
     shard_map_mismatch,
     shard_map_request_fields,
 )
+from .sim_batch_verified_input import VerifiedBatchInput
 from .sim_corner_point import CornerPoint
 from .sim_errors import SimError
+
+
+def seal_shard_inputs(spec: BatchJobSpec) -> tuple[BatchJobSpec, str]:
+    """Identify the worker's staged inputs and pin file-backed copies at upload."""
+    hashes: dict[str, str] = {}
+    inputs: list[BatchJobInput] = []
+    for item in spec.inputs:
+        if item.name == BATCH_REQUEST_FILENAME:
+            assert item.content is not None
+            digest = _canonical_sha256(json.loads(item.content))
+        else:
+            try:
+                digest = sim_staging.staged_input_sha256(item.content, item.local_path)
+            except OSError as exc:
+                raise sim_batch.BatchError(
+                    f"could not read the {item.label} staged input: {exc}"
+                ) from exc
+        if item.local_path is not None:
+            item = VerifiedBatchInput(
+                name=item.name,
+                label=item.label,
+                local_path=item.local_path,
+                sha256=digest,
+            )
+        hashes[item.name] = digest
+        inputs.append(item)
+    return replace(spec, inputs=tuple(inputs)), _canonical_sha256(hashes)
+
+
+def prepare_model_uploads(
+    path: str,
+    reusable: dict[str, dict[str, Any]],
+    pending: dict[str, dict[str, Any]],
+    prepare: Callable[[int, str], BatchJobSpec],
+) -> dict[int, BatchJobSpec]:
+    """Seal new shards and verify every reused shard before publishing the plan.
+
+    Each pending spec verifies its actual upload copies against this check.
+    """
+    uploads = {}
+    for key, entry in {**reusable, **pending}.items():
+        index = int(key)
+        spec, digest = seal_shard_inputs(prepare(index, entry["job_id"]))
+        if key in reusable and entry.get("inputs_sha256") != digest:
+            raise SimError(
+                f"--submit-only: shard map {path}: cannot verify the staged inputs "
+                f"for shard {index}; restore the original inputs, collect the "
+                "recorded jobs with --attach, or use a distinct -o directory",
+                code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
+            )
+        if entry.get("state") == "pending":
+            uploads[index] = spec
+        entry["inputs_sha256"] = digest
+    return uploads
 
 
 def job_location(config: sim_batch.BatchConfig) -> dict[str, Any]:
@@ -122,6 +182,8 @@ def open_corner_manifest(
             "--resume, or use a distinct -o directory for this request",
             code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
         )
+    if submit:
+        refuse_capped_submit(manifest.hosts, config.max_concurrent_jobs, "a request")
     verify_corner_location(
         manifest.path,
         {**stored, "shards": manifest.prior.values()},
@@ -179,11 +241,9 @@ def open_submit_manifest(
 def recorded_submit_shards(
     manifest: sim_batch._ShardManifest,
     corner_points: list[CornerPoint],
-    cap: int | None,
 ) -> list[list[CornerPoint]]:
     """Recover the stored dispatch slots. An attach's leftover group has no job."""
     hosts = manifest.hosts
-    refuse_capped_submit(hosts, cap, "a request")
     sim_batch.refuse_hosts_over_units(hosts, len(corner_points))
     recorded = sim_batch_shard_map.recorded_shards(manifest.prior, corner_points, hosts)
     if len(recorded) == hosts and all(recorded):

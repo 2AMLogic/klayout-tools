@@ -13,6 +13,7 @@ from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_async as sba
 from klayout_tools import sim_batch_shard_map as sbm
 from klayout_tools import sim_batch_shards as sbs
+from klayout_tools import sim_remote
 from klayout_tools.cli import main
 from klayout_tools.sim import SimError
 from klayout_tools.sim_request_overrides import _with_max_concurrent_override
@@ -188,14 +189,25 @@ def test_a_rerun_over_a_map_is_held_to_the_full_shard_count_and_leaves_it(
     assert len(runner.calls) == calls
 
 
-def test_attach_of_a_shard_map_is_not_held_to_the_cap(tmp_path, _fleet):
+def test_attach_accepts_a_cap_below_the_count_and_limits_collection(
+    tmp_path, _fleet, monkeypatch
+):
     runner, _ = _fleet
     first = _split(tmp_path, {"max_units_per_job": 4}, {}, None)
     capped = _ceiling_request(tmp_path, max_units_per_job=4, max_concurrent_jobs=1)
+    widths = []
+    executor = sim_remote.ThreadPoolExecutor
+
+    def record_width(*, max_workers):
+        widths.append(max_workers)
+        return executor(max_workers=max_workers)
+
+    monkeypatch.setattr(sim_remote, "ThreadPoolExecutor", record_width)
 
     corners, _, _ = _attach_shards(tmp_path, capped, first["manifest_path"])
 
     assert len(corners) == 10
+    assert widths == [1]
     assert len(runner.argvs_matching("launch", "--apply")) == 3
 
 

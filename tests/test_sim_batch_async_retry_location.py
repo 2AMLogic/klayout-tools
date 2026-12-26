@@ -8,8 +8,10 @@ from pathlib import Path
 
 import pytest
 
+from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim_batch as sb
 from klayout_tools.cli import main
+from klayout_tools.sim_batch_shards import SUBMIT_ONLY_CONCURRENCY_CAP_CODE
 from test_sim_batch import FAKE_BUCKET, _split_runner
 from test_sim_batch_async import _launch_dies_on
 from test_sim_batch_async_hosts import _cli_error, _cli_request
@@ -102,6 +104,56 @@ def test_retry_of_a_map_without_a_bucket_identity_confirms_the_bucket(
     monkeypatch.setattr(sb, "job_exists", _unreadable)
     assert main(submit) == 1
     assert "cannot verify jobs" in _cli_error(capsys)["message"]
+    assert path.read_bytes() == before
+
+
+def test_retry_checks_the_cap_before_probing_a_legacy_bucket(
+    tmp_path, _fleet, capsys, monkeypatch
+):
+    runner, _ = _fleet
+    _, cli = _cli_request(tmp_path, include_batch=False)
+    monkeypatch.setenv(
+        sb.PROVISION_SCRIPT_ENV, str(tmp_path / "batch-fleet-provision.sh")
+    )
+    monkeypatch.setenv(sb.BUCKET_ENV, FAKE_BUCKET)
+    submit = [*cli, "--submit-only", "--hosts", "4"]
+
+    def stop_before_upload(*args, **kwargs):
+        raise sb.BatchError("submission interrupted before upload")
+
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(sb, "submit_job", stop_before_upload)
+        assert main(submit) == 1
+    capsys.readouterr()
+    path = tmp_path / "out" / sb.BATCH_SHARDS_FILENAME
+    document = json.loads(path.read_bytes())
+    del document["bucket_sha256"]
+    assert [s["state"] for s in document["shards"]] == ["pending"] * 4
+    path.write_text(json.dumps(document))
+    before, calls = path.read_bytes(), len(runner.calls)
+
+    for _ in range(4):
+        runner.queue(
+            "head-object",
+            fake_completed(
+                returncode=254,
+                stderr=(
+                    "An error occurred (404) when calling the HeadObject operation: "
+                    "Not Found"
+                ),
+            ),
+        )
+    assert main([*submit, "--max-concurrent-jobs", "1"]) == 1
+    error = _cli_error(capsys)
+    assert error["code"] == SUBMIT_ONLY_CONCURRENCY_CAP_CODE
+    assert "4 batch jobs" in error["message"]
+    assert "batch.max_concurrent_jobs = 1" in error["message"]
+    assert all("get-object" in argv for argv in runner.calls[calls:])
+    assert path.read_bytes() == before
+
+    assert main([*submit, "--max-concurrent-jobs", "4"]) == 1
+    assert "cannot verify the bucket" in _cli_error(capsys)["message"]
+    assert len(runner.argvs_matching("head-object")) == 4
     assert path.read_bytes() == before
 
 
