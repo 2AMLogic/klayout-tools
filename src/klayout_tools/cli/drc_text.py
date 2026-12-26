@@ -69,6 +69,15 @@ def _print_coverage_gaps(coverage: dict) -> None:
             f"warning: {note['description']} "
             f"(rules: {', '.join(note['rules'])}; see coverage.unmodeled_notes)"
         )
+    unbound = coverage.get("unbound_variant_rules") or []
+    for description in dict.fromkeys(record["description"] for record in unbound):
+        rules = [
+            record["rule"] for record in unbound if record["description"] == description
+        ]
+        print(
+            f"warning: {description} "
+            f"(rules: {', '.join(rules)}; see coverage.unbound_variant_rules)"
+        )
 
 
 def _print_coverage_assertion(assertion: dict | None) -> None:

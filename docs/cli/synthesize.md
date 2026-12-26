@@ -358,7 +358,9 @@ tracked `outputs.dir` chosen from an ignored request directory still reports
 `macros[]` entry whose file git ignores reports `external` even from a
 tracked request directory — both rules in
 [`docs/json-contract.md`](../json-contract.md#path-fields-envelope-vs-plain-string-issue-2073).
-In the third case the `run_id` advice below applies unchanged.
+In the third case the `run_id` advice below applies unchanged, and `klt`
+prints one `klt: warning:` line on stderr naming the ignored directory
+(#10993).
 
 To find the artifacts when paths are redacted, use the response's `run_id`:
 they are in `<request dir>/.klt/synthesize/<run_id>/`, where `<request dir>`
@@ -414,6 +416,7 @@ and `run_id` still identifies the retained directory next to that request.
 | `<top>_synth.v` | The mapped gate-level netlist (`netlist_path`). |
 | `<top>_latch_map.v` | The generated `techmap` rule file for `request.latch_map` (`latch_map.techmap_path`) — present only when the request sets `latch_map`. Commit-safe. |
 | `<top>_stats.json` | The captured `stat -liberty … -json` output this command parses for `instance_count`/`area_um2`. |
+| `<top>_pre_map_stats.json` | The `stat -json` taken just before `dfflibmap`, after `synth` and the `latch_map` `techmap` — where every inferred latch is still a `$_DLATCH_*_` primitive unless `latch_map` already mapped it. The file `structural.latches` is read from (issue #10775). |
 | `<top>_abc.constr` | The generated two-line ABC constraint file (`set_driving_cell` / `set_load`) — present only for a `cell_library` with a constraint-table entry (see below). |
 | `synth_<top>.run.log` | Captured stdout and stderr for the executed script, retained on success, nonzero exit, and timeout. Named `synth_<top>.log` when no rehydrated script is needed; trial/probe/baseline scripts have their own sibling logs. Abrupt process interruption preserves files already written. |
 | `<top>_abc.log` | The captured `abc` pass output, including ABC's own `stime -p` summary line this command parses into `timing` — same file, same `tee -q -o` discipline as the stats capture. |
@@ -438,10 +441,11 @@ Fast mapping reduces effort on both passes. On builds without the native
 With Liberty timing constraints it retains the buffer, sizing and `stime -p`
 steps — and widens the report to `stime -pd` so the run's statistics dump is
 recoverable (issue #7010). A custom script applies only to standard-cell
-mapping so it can refer to the target library. Use `--verify-equivalence` to
-check the resulting gate-level netlist against the source RTL. To populate
-ABC timing with a custom script, include `stime -p` and enable the
-appropriate ABC constraints.
+mapping so it can refer to the target library, and is the supported way to
+choose a delay-oriented mapper (see "Delay-oriented mapping script" below).
+Use `--verify-equivalence` to check the resulting gate-level netlist against
+the source RTL. To populate ABC timing with a custom script, include `stime -p`
+and enable the appropriate ABC constraints.
 
 `abc_fast` accepts a boolean. `abc_script` names a file relative to the
 request directory (the working directory for stdin). A leading `+` is a
@@ -459,6 +463,109 @@ If a custom script leaves generic combinational cells such as `$lut` in the
 netlist, synthesis fails and names the unmapped cell types. Signoff also checks
 these counts when grading a saved custom-mapping report. Declared hard macros
 and expected latches retain their usual grading.
+
+#### Delay-oriented mapping script (issue #10909)
+
+The default Liberty script can share one gate between two registers with
+complementary D inputs and hang an inverter on the other output. If the shared
+gate sits on a register's own Q, that register's feedback path is two cells
+deep, and `constraints.clock_period_ns` does not steer the choice: for the
+design below the default gave the same two cones at 0.2, 1.0 and 10.0 ns and
+with no period. `synthesis.abc_script` is the supported way to choose a
+different mapper.
+
+`toggle.v` has one register whose D is built from its own Q, and a second
+whose D is the complement of the first:
+
+```
+module toggle(input clk, input rst_n, output reg q, output reg qn);
+  always @(posedge clk) begin
+    q <= rst_n & ~q;
+    qn <= ~(rst_n & ~q);
+  end
+endmodule
+```
+
+`delay_map.abc` runs ABC's `map` instead of the `&nf` mapper the default
+script uses, and gives it no delay target:
+
+```
+strash
+dch -f
+map -p
+buffer
+upsize
+dnsize
+stime -p
+```
+
+`request.json`:
+
+```json
+{
+  "schema": "klt.synthesize.request/1",
+  "engine": "yosys",
+  "sources": ["toggle.v"],
+  "hdl_toplevel": "toggle",
+  "pdk": {"cell_library": "gf180mcu_fd_sc_mcu7t5v0", "corner": "tt_025C_3v30"},
+  "constraints": {"clock_period_ns": 1.0},
+  "synthesis": {"abc_script": "delay_map.abc"}
+}
+```
+
+```console
+$ klt synthesize request.json --verify-equivalence --equiv-engine yosys-sequential
+```
+
+Measured on Yosys 0.67+post with gf180mcuD `tt_025C_3v30`, with the drive
+suffix left off the cell names:
+
+| Mapping | `q`'s D | `qn`'s D |
+| --- | --- | --- |
+| Default script | `and2(clkinv(q), rst_n)`: two cells from Q | `nand2(clkinv(q), rst_n)` |
+| `delay_map.abc` | `nor2(inv(rst_n), q)`: one cell from Q | `nand2(inv(q), rst_n)` |
+
+The default put the inverter on `q` at each of the install's other 14 corners
+as well, and `delay_map.abc` kept `q`'s D one cell from Q at all 15. The
+script costs a fourth combinational cell. `--equiv-engine yosys-sequential`
+proved its netlist equivalent to the RTL (see "Equivalence gate" for why a
+design with registers needs that engine).
+`tests/test_synthesize_abc_delay_recipe.py` runs this request.
+
+`map` is the step that differs from the default script: on this design it
+gave the same cells without `-p` and without `dch -f` (`-p` is ABC's power
+option, `yosys-abc -c 'map -h'`). What the recipe relies on is that `map`
+runs with no delay target.
+
+The recipe has four limits.
+
+- **It replaces the whole Liberty script.** Keep the last four lines of
+  `delay_map.abc`. `buffer; upsize; dnsize` is the buffering and sizing the
+  default script runs under `-constr`; without them the cells keep the drive
+  strengths `map` picked (`nor2_1` and `clkinv_1` here, instead of `nor2_2`
+  and `inv_2`). Without `stime -p` the ABC log carries no timing summary, so
+  `timing` is `null` and the report adds a `timing_unavailable` warning. The
+  script also leaves out the default's `&fraig -x; scorr; dc2; dretime`
+  optimisation and retiming steps, so compare area on your own design before
+  adopting it.
+- **`constraints.clock_period_ns` does not reach a custom script, and `map`
+  should not be given a target by hand.** Yosys substitutes `{D}` only into
+  its own built-in scripts. A custom script is `source`d as written, and
+  ABC rejects a literal `{D}`, so `map -D {D}` fails the run. The run above
+  still passed `-D 1000` to `abc` and echoed `timing.delay_target_ps: 1000`,
+  but no line of `delay_map.abc` saw a target. That is what keeps `q`'s D one
+  cell from Q. With a literal target the design meets, `map` shared one gate
+  between the two outputs and hung the inverter on one of them, as the
+  default script did here: on `qn` with `-D 1000` at `tt_025C_3v30`, and back
+  on `q` with `-D 400` at `ff_125C_5v50`.
+- **It cannot name a path.** `map` and `&nf` each take one global `-D`, and
+  nothing in the request or the script says which path must stay shortest.
+  The recipe kept `q`'s D one cell from Q on this design only; another design
+  may still get the inverter, and the script cannot be told which register to
+  protect.
+- **It did not give `qn` a single-cell D here.** `qn`'s D is
+  `nand2(inv(q), rst_n)`: the inverter on `q` moved from `q`'s own path to
+  `qn`'s.
 
 ### Generic ABC timeout and pre-ABC checkpoint
 
@@ -1772,7 +1879,7 @@ separately if it turns out to matter for evidence-record committing.
 | `constraints.dont_use_mode` | string \| omitted | How `constraints.dont_use` combines with the built-in per-library table: `"additive"` (default — both), `"replace"` (only the request's, requires a non-empty `dont_use`), `"none"` (no exclusion at all, rejects a non-empty `dont_use`). An unknown value is an error. |
 | `constraints.abc_constr` | object \| omitted | The `abc -constr` inputs `{driving_cell, load_ff}` (issue #4662): `driving_cell` must exist in the resolved liberty and match none of the exclusion patterns selected by `dont_use_mode`. A conflict is an error naming the cell and pattern. `load_ff` is the output load in femtofarads (finite, > 0). Supplies `-constr` — and with it ABC's load-driven sizing/buffering and `stime` timing — for any `pdk.cell_library`, including ones with no built-in entry (e.g. `asap7sc7p5t_rvt`), and **overrides** the built-in entry when there is one. Omitted, behaviour is unchanged. Missing/unknown keys, an unknown `driving_cell`, or a non-positive/non-finite `load_ff` are errors naming the field. |
 | `structural.expected_latches` | integer \| omitted | The number of latches this design intentionally infers (default `0`). Subtracted from the response's `structural.latches` to produce `structural.unexpected_latches` — see "`structural`" below. Must be a non-negative integer when given. |
-| `latch_map.positive` \| `latch_map.negative` | object \| omitted | Map inferred latches onto a library latch cell (issue #4458) — see "`latch_map`" below. Each is `{cell, enable, data, q, invert_enable?}`: the library cell and the names of its enable, data and output pins. `positive` rewrites `$_DLATCH_P_` (transparent while enable is high), `negative` rewrites `$_DLATCH_N_`; an omitted polarity stays unmapped. `cell` must exist in the resolved liberty, and — when that liberty declares the cell's latch `enable` — be a latch of the entry's polarity (issue #9215; a mismatch is an error), or of the **opposite** polarity when the optional boolean `invert_enable` is `true` (issue #9411): the generated rule then inserts a Yosys `$_NOT_` on the enable, which `abc -liberty` maps onto a library inverter, so a library with only one latch polarity can serve the other. A non-boolean `invert_enable`, or `true` on a cell of the entry's own polarity, is an error. When the liberty declares the cell's pins, each of `enable`, `data` and `q` must name one of them, `enable` and `data` must be the pins the cell's latch `enable`/`data_in` name where those are a single pin (issue #9245), and `q` must have direction `output` where its direction is declared; each mismatch is an error naming the field, the pin and the cell. Unknown keys, missing or non-identifier names, and an empty object are errors. Omitted entirely, the script and outputs are unchanged. |
+| `latch_map.positive` \| `latch_map.negative` \| `latch_map.positive_reset` \| `latch_map.negative_reset` \| `latch_map.positive_set` \| `latch_map.negative_set` | object \| omitted | Map inferred latches onto a library latch cell (issue #4458) — see "`latch_map`" below. Each is `{cell, enable, data, q, invert_enable?}`: the library cell and the names of its enable, data and output pins. `positive` rewrites `$_DLATCH_P_` (transparent while enable is high), `negative` rewrites `$_DLATCH_N_`; an omitted polarity stays unmapped. The four single-control keys (issue #11072) take the same entry plus `reset` or `set`, the cell's control pin, and rewrite the latches with a reset or a set that no plain key matched — see "Latches with a reset or a set" below. `cell` must exist in the resolved liberty, and — when that liberty declares the cell's latch `enable` — be a latch of the entry's polarity (issue #9215; a mismatch is an error), or of the **opposite** polarity when the optional boolean `invert_enable` is `true` (issue #9411): the generated rule then inserts a Yosys `$_NOT_` on the enable, which `abc -liberty` maps onto a library inverter, so a library with only one latch polarity can serve the other. A non-boolean `invert_enable`, or `true` on a cell of the entry's own polarity, is an error. When the liberty declares the cell's pins, each of `enable`, `data` and `q` must name one of them, `enable` and `data` must be the pins the cell's latch `enable`/`data_in` name where those are a single pin (issue #9245), and `q` must have direction `output` where its direction is declared; each mismatch is an error naming the field, the pin and the cell. Unknown keys, missing or non-identifier names, and an empty object are errors. Omitted entirely, the script and outputs are unchanged; so is the rule file of a request that uses only `positive`/`negative`. |
 | `baseline.response_path` \| `baseline.netlist_path` | string | Optional; names a prior run to compare this one against — see "`baseline`" below. Set **exactly one**, resolved relative to the request file's own directory (like `sources`; `~` and `$VAR` are expanded). |
 | `baseline.ref` | string \| omitted | A label identifying the baseline (e.g. a git ref or `"main"`), echoed verbatim into the response's `baseline.ref`. Defaults, when omitted, to the resolved `response_path`/`netlist_path`'s repo-relative form — or `<outside repo>` when it resolves outside the invocation's repo (issue #1844); never the literal, potentially-absolute request string. |
 | `arithmetic.adders` | string \| omitted | `"auto"`, `"default"`, or a prefix-adder architecture name — substitute a generated parallel-prefix adder for Yosys's own `$add` expansion, and (with `"auto"`) pick the architecture by measured synthesis. Omitted entirely leaves every pre-#1722 request unaffected. See "Arithmetic architecture" above. |
@@ -1992,7 +2099,7 @@ see [Generic ABC timeout and pre-ABC checkpoint](#generic-abc-timeout-and-pre-ab
 | `sta` | object \| null | `klt-statime-native`'s gate-level critical-path report over the whole mapped netlist: `{source, input_transition_ns, output_load_pf, top, num_cells, num_nets, worst_path, worst_reg_to_reg_path}`. `source` is `"klt_statime_native"`; `input_transition_ns`/`output_load_pf` echo the uniform boundary condition this run used. `worst_path` is the globally worst path — `{startpoint, startpoint_kind, endpoint, endpoint_kind, delay_ns, hops}`, where `hops` is the per-cell breakdown (`{point, cell, edge, arrival_ns, slew_ns}`) — and `worst_reg_to_reg_path` is the same shape for the worst *pure* register-to-register path (`null` for a purely combinational design). For a multi-module design the analysis runs over a flattened temp copy of the netlist (hops carry flattened instance names). `null` when the optional `klt_statime_native` extension is not installed or the engine could not analyze this netlist/liberty pair — `sta_unavailable_reason` below says which. **A path delay, never slack, and never signoff STA** — no SDC/`create_clock`, still wire-free; see "`sta`" above. **`worst_reg_to_reg_path.delay_ns` models the launching register's clk-to-Q but excludes setup/hold**, which are parsed and then dropped from delay propagation; see "Registers, clk-to-Q, and setup/hold" above. Additive as of issue #925 — `timing` is unaffected. |
 | `sta_unavailable_reason` | string \| null | **Always present** (issue #2628) — why `sta` is `null`, so "STA unavailable here" and "STA not applicable to this netlist" are not the same value. `null` **exactly when** `sta` is non-`null`; a non-`null` string exactly when `sta` is `null`. Two cases are distinguished: the optional `klt_statime_native` extension is not installed (the reason names the install path — `uv sync --group statime`; a caller can act on this one and retry), or the engine ran and raised `StaError` while analyzing this netlist/liberty pair (the reason carries `StaError`'s own message, e.g. a mapped cell type with no liberty entry). A multi-module (hierarchical) netlist is flattened into a throwaway copy for the `sta` stage only — the committed `netlist_path` stays hierarchical — and if that flatten fails the reason says the netlist is hierarchical and points to `klt sta` with a `verilog` request. **Free text for humans, not a fixed vocabulary** — match on `sta`'s own `null`-ness for control flow, matching the `unavailable_reason` precedent in `klt place-and-route`'s `power.placed` block. Additive field, no `schema_version` bump. |
 | `constrained_timing` | object, optional | Standalone Verilog-mode timing on the mapped netlist when multicycle paths are requested. Includes per-entry endpoint counts and setup/hold measurements. |
-| `structural` | object | **Always present** (issue #1588) — a pass/fail verdict over the three unambiguously-wrong synchronous-design conditions Yosys's own `synth`/`stat` already know about: `{latches, expected_latches, unexpected_latches, comb_loops, multi_driven, has_critical}`. `latches` is the total instance count of every `stat -json` cell type whose name contains `"dlatch"` (case-insensitive) — `dfflibmap` maps only flip-flops, so an inferred latch survives, unmapped, as a bare gate-level primitive (`$_DLATCH_P_` and siblings). `expected_latches` echoes the request's `structural.expected_latches` (default `0`); `unexpected_latches` is `max(0, latches - expected_latches)`. `comb_loops`/`multi_driven` count the **distinct** `Warning: found logic loop` / `Warning: multiple conflicting drivers` lines `synth -top <top>`'s own internal `check` sub-stages print. `has_critical` is `true` iff `comb_loops > 0 \|\| multi_driven > 0 \|\| unexpected_latches > 0` — see "`structural`" below and "Exit codes". |
+| `structural` | object | **Always present** (issue #1588) — a pass/fail verdict over the three unambiguously-wrong synchronous-design conditions Yosys's own `synth`/`stat` already know about: `{latches, expected_latches, unexpected_latches, comb_loops, multi_driven, has_critical}`. `latches` is the total instance count of every Yosys-internal latch primitive (`$_DLATCH_P_` and siblings) in the `stat -json` taken just before `dfflibmap` — after `request.latch_map`, so a latch it mapped is exempt, and before Yosys 0.69+ can map the rest onto cells with no `dlatch` in their names (issue #10775). `expected_latches` echoes the request's `structural.expected_latches` (default `0`); `unexpected_latches` is `max(0, latches - expected_latches)`. `comb_loops`/`multi_driven` count the **distinct** `Warning: found logic loop` / `Warning: multiple conflicting drivers` lines `synth -top <top>`'s own internal `check` sub-stages print. `has_critical` is `true` iff `comb_loops > 0 \|\| multi_driven > 0 \|\| unexpected_latches > 0` — see "`structural`" below and "Exit codes". |
 | `cell_exclusions` | object | **Always present** (issue #2382) — the standard-cell exclusion this run actually applied, and how it was arrived at: `{mode, requested, library_defaults, effective, validated, engine_supports_dont_use}`. `mode` is the resolved `constraints.dont_use_mode` (`"additive"` by default); `requested` is the request's own `constraints.dont_use`, normalized and deduplicated; `library_defaults` is the built-in per-library table's entry for the resolved `pdk.cell_library` (always reported, even when `mode` suppressed it, so a report says what was *not* excluded too); **`effective` is exactly the `-dont_use` glob list handed to ABC**, deduplicated and order-preserved. `validated` is `true` when every `requested` pattern was matched against the resolved liberty's cell names, or `null` when there was nothing to check or that cell list could not be established. `engine_supports_dont_use` is the `yosys -p 'help abc'` probe result, or `null` when there was nothing to exclude and no probe was made — `false` with a non-empty `requested` and an empty `effective` is the "older Yosys build dropped it" case, also surfaced as a `dont_use_unsupported` warning. Additive field, no `schema_version` bump. See "Request-level cell exclusion" above. |
 | `abc_constr` | object | **Always present** (issue #4662) — where the `abc -constr` inputs came from: `{source, driving_cell, load_ff}`. `source` is `"request"` (`constraints.abc_constr`), `"builtin"` (the per-library table), or `null` (no `-constr` passed; `driving_cell`/`load_ff` are then `null` and the `unsupported_cell_library` warning names the skipped capability). Additive field, no `schema_version` bump. |
 | `warnings` | object | **Always present** (issue #1588) — a bounded, deterministic summary of every `Warning: ` line in the captured Yosys run log plus missing-library-capability warnings, never the raw log itself: `{total, by_category, representatives}`. `total` counts engine warning lines plus capability warnings (Yosys can reprint an unresolved problem's identical warning text at more than one of `synth`'s internal `check` calls, so this is "how noisy was this run", not a distinct-problem count — see `structural`'s own dedup discipline above for that). `by_category` is `{category: count}`, keys sorted for determinism, grouped into a small taxonomy (`latch_inferred`, `logic_loop`, `multiple_drivers`, `undriven_wire`, `other`, `unsupported_cell_library`, `dont_use_unsupported`, `netlist_x_constants`, `netlist_behavioural_latch`). `representatives` is `[{category, count, text}]`, one entry per category (the first message text seen), sorted by category and capped at 10 entries. An `unsupported_cell_library` entry whose missing capability is the tie-cell mapping also names the `cell_library` keys that do have one, closest first (issue #5074), and a `netlist_x_constants` entry's advice names that missing mapping as the cause instead of blaming the RTL — message text only, category names unchanged. |
@@ -2015,22 +2122,25 @@ see [Generic ABC timeout and pre-ABC checkpoint](#generic-abc-timeout-and-pre-ab
 [Issue #1588](https://github.com/2AMLogic/klayout-tools/issues/1588) adds an
 **always-present** verdict over three synchronous-design conditions Yosys's
 own `synth`/`stat` already surface, from the same run this command already
-performs — no extra Yosys invocation, no change to the default synthesis
+performs — no extra Yosys invocation; one added `stat -json` line in the same
 script:
 
 - **Inferred latches** — a missing `else`/default branch in a combinational
-  `always` block. `stat -json`'s `num_cells_by_type` (already parsed for
-  `instance_count`/`instance_counts_by_type`) is scanned for any cell-type
-  name containing `"dlatch"` (case-insensitive): `dfflibmap` maps only
-  flip-flops (verified against `yosys -p 'help dfflibmap'`), never latches,
-  so an inferred latch survives, unmapped, all the way to this command's own
-  final `stat`/`write_verilog` step as a bare gate-level primitive
-  (`$_DLATCH_P_` and siblings). `structural.expected_latches`
+  `always` block. A second `stat -json` (`<top>_pre_map_stats.json`) is taken
+  immediately before `dfflibmap`, after `synth` and the `latch_map` `techmap`,
+  and its `num_cells_by_type` is scanned for Yosys's internal latch
+  primitives (`$_DLATCH_P_` and siblings: a `$`-prefixed cell type containing
+  `"dlatch"`, case-insensitive). At that point every latch the design infers
+  is still such a primitive unless `request.latch_map` already mapped it (see
+  "`latch_map`" below), so a mapped latch is no longer counted here. The
+  count is the same on every supported Yosys: the final `stat` cannot supply
+  it, because from Yosys 0.69 `dfflibmap` maps or rewrites an unmapped latch
+  itself (see "Automatic latch mapping" below) and no `dlatch`-named cell
+  survives (issue #10775). `structural.expected_latches`
   (`request.structural.expected_latches`, default `0`) is subtracted, floored
   at `0`, to produce `structural.unexpected_latches` — a design that
   deliberately infers `N` latches sets `expected_latches: N` so they do not
   trip `has_critical`.
-  A latch mapped onto a library cell by `request.latch_map` (see "`latch_map`" below) is no longer counted here.
 - **Combinational loops** and **multiply-driven nets** — parsed from the
   captured Yosys run log. `synth -top <top>`'s own internal `check`
   sub-stages (`yosys -p 'help synth'`'s documented `coarse`/`check` stages)
@@ -2090,19 +2200,23 @@ the copies; that is out of scope here.
 ## `latch_map`: map inferred latches onto a library cell
 
 [Issue #4458](https://github.com/2AMLogic/klayout-tools/issues/4458).
-`dfflibmap` maps flip-flops only, so an inferred latch survives as an internal
-`$_DLATCH_P_`/`$_DLATCH_N_` primitive that place-and-route cannot place, and
+Left alone, an inferred latch either survives as an internal
+`$_DLATCH_P_`/`$_DLATCH_N_` primitive that place-and-route cannot place
+(Yosys before 0.69), or is mapped by `dfflibmap` to whichever library latch it
+ranks first (Yosys 0.69 and later — see "Automatic latch mapping" below), and
 `structural.expected_latches` merely silences the verdict. `latch_map` names
 the library latch to use instead. It works on unmodified RTL, so a vendored
 core's behavioural latch-plus-AND clock gate needs no ICG substitution: the
 latch maps to a library latch and the AND maps through `abc`.
 
-The run writes `<top>_latch_map.v`, a `techmap` rule file, and inserts one
-line into the script between `synth` and `dfflibmap`:
+The run writes `<top>_latch_map.v`, a `techmap` rule file, and adds one line
+of its own to the script between `synth` and `dfflibmap`, ahead of the `stat`
+the latch count is read from:
 
 ```
 synth -top clk_gate
 techmap -map clk_gate_latch_map.v
+tee -q -o clk_gate_pre_map_stats.json stat -json -top clk_gate
 dfflibmap -liberty ...
 ```
 
@@ -2123,6 +2237,32 @@ The result has `sky130_fd_sc_hd__dlxtn_1` ×1 in `instance_counts_by_type`, no
 `dlatch`-named cell type, `structural.latches == 0`, and exit `0` without
 `expected_latches`. A design using both polarities sets both keys; a latch of a
 polarity you did not map still counts in `structural.latches`.
+
+**Automatic latch mapping on Yosys 0.69 and later**
+([issue #10775](https://github.com/2AMLogic/klayout-tools/issues/10775)). From
+Yosys 0.69, `dfflibmap` maps latches as well as flip-flops, so a latch no
+`latch_map` entry covers does not stay a `$_DLATCH_*_` primitive. What
+replaces it is Yosys's decision, not this command's:
+
+| Resolved liberty | What `dfflibmap` does with an uncovered `$_DLATCH_P_` |
+| --- | --- |
+| Has a transparent-high latch cell | Maps it to the smallest-area one. In `sky130_fd_sc_hd` that is `sky130_fd_sc_hd__lpflow_inputisolatch_1` (13.76 µm²); a `$_DLATCH_N_` becomes `sky130_fd_sc_hd__dlxtn_1` (15.01 µm²). |
+| Has no latch cell, but a flop with async set and reset | Rewrites the latch into set/reset logic around that flop. |
+| Has neither | Fails with `cannot be legalized: D latches are not supported`, so the run exits `1` with the engine's error. |
+
+The `sky130_fd_sc_hd` positive-latch choice is a power-isolation latch whose
+enable pin is `SLEEP_B`, not the general-purpose `dlxtp_1` (15.01 µm²): the
+latch's enable net is wired to `SLEEP_B`. `dont_use` exclusions do not reach
+`dfflibmap` (they are passed to `abc`), so they cannot rule that cell out. To
+choose the cell, name it in `latch_map`.
+
+The verdict does not depend on it. `structural.latches` is counted before
+`dfflibmap`, so on any run that completes an uncovered latch still counts,
+still sets `has_critical` unless `expected_latches` covers it, and still
+exits `3` when unexpected — on every supported Yosys. Only the netlist
+differs: on Yosys 0.69+ it carries a library latch cell where an older Yosys
+leaves the primitive, so no `netlist_behavioural_latch` warning is raised for
+it and place-and-route is not blocked.
 
 **The entry is a 1:1 pin substitution, inverting the enable only on request**
 ([issue #9215](https://github.com/2AMLogic/klayout-tools/issues/9215)). The
@@ -2225,8 +2365,9 @@ name any output pin, so a latch with complementary outputs takes either.
 latches only (`latq_*`, `latrnq_*`, `latrsnq_*`, `latsnq_*`: `enable : "E"`),
 so an active-low latch — the usual behavioural integrated-clock-gate shape —
 has no 1:1 `latch_map.negative` target there: every latch cell in that library
-is refused under `negative`, and the latch left unmapped adds the
-`netlist_behavioural_latch` warning. Name one under `negative` with
+is refused under `negative`, and the latch left uncovered still counts in
+`structural.latches` — on Yosys before 0.69 it also stays a primitive and
+adds the `netlist_behavioural_latch` warning. Name one under `negative` with
 `invert_enable: true` instead (issue #9411), which inserts the enable inverter
 described above; the alternatives are a cell library that has the other
 polarity, or RTL edited so the latch has the polarity the library does:
@@ -2242,6 +2383,126 @@ polarity, or RTL edited so the latch has the polarity the library does:
 }
 ```
 
+**Latches with a reset or a set: the four single-control keys**
+([issue #11072](https://github.com/2AMLogic/klayout-tools/issues/11072)). A
+latch with a reset or a set does not infer as `$_DLATCH_P_`/`$_DLATCH_N_`:
+
+```verilog
+always @* if (rst) q = 1'b0; else if (!clk) q = d;   // $_DLATCH_NP0_
+```
+
+so neither plain key matched it, and it stayed unmapped -- counted in
+`structural.latches`, exit `3` -- even where the library had the cell
+(gf180mcu's `latrnq_1`). Four more keys cover it, named by enable polarity
+and by what the control forces `q` to:
+
+| Key | Rewrites | The control forces `q` to |
+| --- | --- | --- |
+| `positive_reset` | `$_DLATCH_PP0_`, `$_DLATCH_PN0_` | 0 |
+| `negative_reset` | `$_DLATCH_NP0_`, `$_DLATCH_NN0_` | 0 |
+| `positive_set` | `$_DLATCH_PP1_`, `$_DLATCH_PN1_` | 1 |
+| `negative_set` | `$_DLATCH_NP1_`, `$_DLATCH_NN1_` | 1 |
+
+An entry is the plain entry plus its control pin -- `{cell, enable, data, q,
+reset}` under a reset key, `{cell, enable, data, q, set}` under a set key --
+and takes the same optional `invert_enable`. Enable polarity and
+`invert_enable` behave exactly as on the plain keys, and the cell, enable
+polarity and `enable`/`data`/`q` checks above run on these entries under
+their own key name.
+
+One key covers both polarities of the primitive's control -- `...P0_` is
+reset while `R` is high, `...N0_` while low -- because the key states no
+control polarity. The active level of the cell's control pin is read from
+the Liberty instead: the cell's `latch` group's `clear` for a reset or
+`preset` for a set, where it is a single pin (`"(!RN)"`, `"!RESET_B"`,
+`"R"`). The rule wires the primitive's `R` straight to that pin where the two
+levels agree and through a `$_NOT_` where they differ, which `abc -liberty`
+maps onto a library inverter exactly as for the enable. No flag states it.
+
+Which Liberty attribute is the reset is decided at `q`. `clear` forces the
+latch's state variable to 0, and `q` carries that variable only where its
+`function` names it (`"IQ2"`); a cell whose `q` is the complement
+(`function : "IQN2"`, `"!IQ2"`) has its `clear` **set** `q`, so under a
+reset key `reset` names that cell's `preset` pin. A `q` with no declared
+`function` is taken at face value.
+
+Worked example -- the issue's reproducer on gf180mcu, a latch transparent
+while `clk` is low and reset while `rst` is high (`latrnq_1` is
+`enable : "E"`, `clear : "(!RN)"`, `Q = IQ2`):
+
+```json
+{
+  "sources": ["lat.v"],
+  "hdl_toplevel": "lat",
+  "pdk": {"cell_library": "gf180mcu_fd_sc_mcu9t5v0"},
+  "latch_map": {
+    "negative_reset": {"cell": "gf180mcu_fd_sc_mcu9t5v0__latrnq_1", "enable": "E", "data": "D", "q": "Q", "reset": "RN", "invert_enable": true}
+  }
+}
+```
+
+The rule for `$_DLATCH_NP0_` inverts both controls: `E`, because the cell's
+enable is active high while the primitive is transparent while low, and `R`,
+because the cell's reset is active low while the primitive's is active high
+(the `$_DLATCH_NN0_` rule, for an active-low reset, inverts `E` only):
+
+```
+module \$_DLATCH_NP0_ (input E, input D, input R, output Q);
+  wire enable_inv;
+  \$_NOT_ enable_inverter (.A(E), .Y(enable_inv));
+  wire reset_inv;
+  \$_NOT_ reset_inverter (.A(R), .Y(reset_inv));
+  gf180mcu_fd_sc_mcu9t5v0__latrnq_1 _TECHMAP_REPLACE_ (.E(enable_inv), .D(D), .Q(Q), .RN(reset_inv));
+endmodule
+```
+
+The result has `latrnq_1` ×1 and two inverter cells (`inv_*` here) in
+`instance_counts_by_type`,
+no `$_DLATCH_*_` type, `structural.latches == 0` and exit `0`, and in
+`<top>_synth.v` the latch's `E` is driven by an inverter of `clk` and its
+`RN` by an inverter of `rst` -- transparent while `clk` is low, cleared while
+`rst` is high, as the RTL says. A set latch (`if (set) q = 1'b1;`) maps the
+same way, onto `latsnq_1` under `negative_set` with `"set": "SETN"`.
+sky130's `dlrbp_1`/`dlrbn_1` (`clear : "!RESET_B"`) take `positive_reset`/
+`negative_reset` without `invert_enable`, and one key serves a design that
+has both an active-high and an active-low reset. Each bit of a multi-bit
+latch is its own primitive and its own cell instance.
+
+**A single-control entry is refused, never guessed.** Each of these exits
+`1` with a message naming the request field, before any techmap is written
+or Yosys runs:
+
+- the wrong kind -- a reset key naming a set-only cell: `latsnq_1` under
+  `negative_reset` gives `request.latch_map.negative_reset.cell has no latch
+  clear in cell '…latsnq_1' … only preset '(!SETN)', so its control sets the
+  latch; map this cell under 'negative_set' or name a latch with a clear`;
+- a cell with both controls (`latrsnq_1`): `latch_map connects only the
+  reset, so the cell's preset pin would be left unconnected -- name a latch
+  with a clear and no preset`;
+- a control the Liberty does not state as one pin: a plain latch such as
+  `latq_1` under a reset key (`'negative_reset' needs a latch with a
+  single-pin clear -- for a latch with neither, use the 'negative' key`), or
+  a compound expression such as `clear : "RN&EN"` (`names no single pin`);
+- a `reset`/`set` that is not a pin of the cell, or is a pin the cell's
+  `clear`/`preset` does not name -- the issue #9245 pin checks, under the
+  control key's name;
+- a `q` whose `function` is not a single pin (`"IQ2&EN"`), since the kind
+  cannot be read against it;
+- a resolved Liberty that cannot be read at all. A plain entry is then
+  accepted unchecked, as before; a single-control key has nothing to read
+  its control from, so it is refused.
+
+**A latch with both a reset and a set needs no single-control key.** Written
+as a priority chain, it does not infer a set/reset primitive:
+
+```verilog
+always @* if (rst) q = 1'b0; else if (set) q = 1'b1; else if (!clk) q = d;
+```
+
+Yosys reduces this to a plain `$_DLATCH_N_` with gating logic on the data and
+enable, which `negative` already maps (verified on Yosys 0.67), so the plain
+keys serve it and none of the four keys matches it.
+
 The response gains an additive `latch_map` object **only when the request sets
 it**: `{mapped, validated, techmap_path}`. `mapped` echoes the resolved
 entries, plus `invert_enable: true` on an entry that requested inversion and
@@ -2249,9 +2510,10 @@ nothing for an omitted or `false` flag; `validated` is `false` when the
 liberty's cell list could not be read (the cell-existence and pin checks were
 skipped) and covers those checks only — a polarity or pin mismatch is an
 error, never a `validated: false`; `techmap_path` is the rule file. Out of
-scope: set/reset latches (`$_DLATCHSR_*`), ICG-cell substitution, a
-user-chosen inverter cell (ABC maps the inserted `$_NOT_`), inversion without
-the flag, and replacing a named module with a cell.
+scope: latches that infer with both a set and a reset (`$_DLATCHSR_*`),
+ICG-cell substitution, a user-chosen inverter cell (ABC maps each inserted
+`$_NOT_`), inversion without the flag, and replacing a named module with a
+cell.
 
 ## Hard macros (`request.macros`)
 
@@ -2575,9 +2837,9 @@ A `netlist_behavioural_latch` warning (issue #5792) is added when the
 written netlist carries a behavioural Verilog statement — a `reg`
 declaration or an `always` block — instead of gate-level cell instances.
 That is the shape `write_verilog` renders when an inferred latch survived
-synthesis unmapped and the resolved library has no latch cell to map it
-onto: `dfflibmap` maps flip-flops only, and `latch_map` has no target to
-give it. It is found by the same pattern `klt place-and-route`'s netlist
+synthesis unmapped: Yosys before 0.69 leaves every uncovered latch this way,
+and from 0.69 an uncovered latch becomes a library cell instead (see
+"Automatic latch mapping"). It is found by the same pattern `klt place-and-route`'s netlist
 pre-flight uses, names the count, the first five line numbers and the first
 offending line, and means P&R will refuse the netlist with its own named
 error (not a raw `STA-0171`); re-running `klt synthesize` with the same

@@ -137,7 +137,11 @@ def _resolve_verilog_top(
     top = resolved["verilog_top"]
     assert top is not None
     if sources is not None:  # During a run, also check the module declaration.
-        require_module_declared(top, sources, _fv.FunctionalVerificationError)
+        try:
+            require_module_declared(top, sources, _fv.FunctionalVerificationError)
+        except _fv.FunctionalVerificationError as exc:
+            exc.carried = (top,)
+            raise
     return resolved
 
 

@@ -41,7 +41,7 @@ no journal is created, when no OTLP exporter runs.
 | `started_at` / `ended_at` | RFC 3339 | tick bounds. Present on **empty ticks too**, so cadence per host and gaps (stalls) are measurable |
 | `repo` | string, optional | role records only (#11858): the repo the tick ran for, forge slug or `repo_unresolved`; present with an empty queue too, so empty-queue repos are a `loom.repo` filter. Absent on work-finder records and older daemons; additive, so `schema_version` stays `2` |
 | `outcome` | string | role: the `role_tick.outcome` result (`success`, `skipped_queue_empty`, ...); work finder: `dispatched`, `halted`, `idle`, `none_dispatched` |
-| `dispatch_result` | string, optional | work finder only (#11840): the completed tick's canonical `loom.dispatch.result`, the same token the tick's `loom.dispatch.tick` span carries, classified once from the tick's own report by `observability::ops::dispatch::tick_result` (first match wins): `dispatched`; a whole hold as `halted_<cause>` (one `work_finder::halt_cause` token, e.g. `halted_main_red`, `halted_drain`) or `halted` (several causes, or none named); `error`; `build_backoff_held`; `no_eligible_work`; `capacity_full`; `all_skipped`. A tick skipped whole by the GitHub rate-limit breaker (#12083) is an empty record (`outcome` `skipped`, no candidates, `decisions_observed` false) with `dispatch_result` `rate_limit_held`. A partial hold falls through to the rows below it. It repeats on every chunk. `outcome` is unchanged beside it. Absent on role ticks and older daemons: absence means *unavailable*, never idle or ready (free slots alone do not establish readiness). Additive, so `schema_version` stays `2` |
+| `dispatch_result` | string, optional | work finder only (#11840): the completed tick's canonical `loom.dispatch.result`, the same token the tick's `loom.dispatch.tick` span carries, classified once from the tick's own report by `observability::ops::dispatch::tick_result` (first match wins): `dispatched`; a whole hold as `halted_<cause>` (one `work_finder::halt_cause` token, e.g. `halted_main_red`, `halted_drain`) or `halted` (several causes, or none named); `error`; `build_backoff_held`; `no_eligible_work`; `rate_limit_held`, `write_held`, `capacity_full`, `spawn_wait`, `draw_stopped` (since #17721 the capacity wait that held the work, in that order: a GitHub rate limit, a held content-creating write, a full slot, a running spawn, a draw that stopped short; before #17721 every capacity wait read `capacity_full`); `all_skipped`. A tick skipped whole by the GitHub rate-limit breaker (#12083) is an empty record (`outcome` `skipped`, no candidates, `decisions_observed` false) with `dispatch_result` `rate_limit_held`; since #17721 a tick the breaker stopped mid-tick carries the same token. A partial hold falls through to the rows below it. It repeats on every chunk. `outcome` is unchanged beside it. Absent on role ticks and older daemons: absence means *unavailable*, never idle or ready (free slots alone do not establish readiness). Additive, so `schema_version` stays `2` |
 | `candidates_total` | integer | candidates considered (the full count; `candidates[]` lists every one, across chunks) |
 | `candidates[]` | array | in the ranker's order, **every candidate, uncapped** (#11567): `rank` (1-based), `repo` (forge slug, or `repo_unresolved`; never a local path), `number`, `stage`, `sort_key` (`name`, `value`) |
 | `acted[]` | array | `repo`, `number`, `action`, uncapped. Work finder: `dispatched`. Roles: one entry per distinct observed write, from the closed set below; may name an item outside `candidates` |
@@ -162,13 +162,13 @@ it, only a hold label names a reason; other candidates are undecided.
 | `not_selected` | the role ran, its writes were observed, and it did not act on this candidate | roles only, with `decisions_observed` |
 | `already_landed` | the item's work already landed: the issue is closed, or this host recorded a `landed` sweep for it in the last 30 minutes (#11429) | `already_landed` |
 | `already_closed` | the issue is closed as not planned (#11429) | `already_closed` |
-| `no_step` | the item's state calls for no step: an epic, a tracker, an unpromoted proposal, an unlabelled draft PR | step engine only (#11896): `item_draw.excluded[].skip_reason` for `epic`, `tracker`, `proposal`, `no_stage`, `draft` |
+| `no_step` | the item's state calls for no step: an epic, a tracker, Champion's merge-risk hold digest (#17660), an unpromoted proposal, an unlabelled draft PR | step engine only (#11896): `item_draw.excluded[].skip_reason` for `epic`, `tracker`, `digest`, `proposal`, `no_stage`, `draft` |
 
 `QueueDisposition::Dispatched` is the one disposition with no reason: it is
 *acted*. The mapping is a total match in
 `PickSkipReason::from_disposition`, so a new disposition must be classified
 there. The step engine's weight-0 exclusions map through the parallel total match
-`PickSkipReason::from_exclusion` (29 wire names: `Exclusion::as_str` and
+`PickSkipReason::from_exclusion` (30 wire names: `Exclusion::as_str` and
 `PassReason::as_str`): `pool_exhausted` → `quota`, `build_backoff` /
 `cooling_down` → `backoff`, `ci_pending` (a Judge step whose PR head has CI
 running, #12042) / `held_at_head` / `author_gate_held` / `conflicting` /
@@ -177,8 +177,8 @@ running, #12042) / `held_at_head` / `author_gate_held` / `conflicting` /
 `frozen` / `operator` / `hard_exclusion` → `operator_hold`, `claimed` / `queued`
 / `merge_in_flight` → `in_flight`, `shared_pr` → `pr_open_skip`, `sequenced` →
 `overlap_chain`, `blocked` → `blocked`, `capability_missing` / `host_skip_label`
-/ `host_constraint` → `host_constraint`, `epic` / `tracker` / `proposal` /
-`no_stage` / `draft` →
+/ `host_constraint` → `host_constraint`, `epic` / `tracker` / `digest` /
+`proposal` / `no_stage` / `draft` →
 `no_step`.
 An `extraSkipLabels` match reads differently on the two paths: the step engine
 excludes it as `host_skip_label` → `host_constraint` (#13891), while the
@@ -322,7 +322,7 @@ Derived from the shipped default cadences, **not measured on a live fleet**:
 | architect | 3600 s | up to 24 |
 
 The cadences above are the defaults with `autonomous.roleRunner.eventTriggers.enabled` off
-and demand-weighted width at its defaults. Turning event triggers on lowers curator, auditor
+and demand-weighted width at its defaults. Turning event triggers on lowers auditor
 and guide record volume (a quiet role launches only on a new input, or at `maxQuietSecs`),
 and `demandWidth` can run several judge, doctor or champion lanes at once, which raises it.
 The figures below do not model either.
