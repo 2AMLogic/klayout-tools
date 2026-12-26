@@ -35,43 +35,26 @@ Every probe is a recorded trial; the frontier is the highest passing one.
 from __future__ import annotations
 
 import copy
-import json
 import os
-import shutil
 from typing import Any
 
 from . import place_and_route_search_gates as gates
-from .place_and_route_base import STAGE_ORDER, PlaceAndRouteError
+from . import place_and_route_search_outputs as outputs
+from .place_and_route_base import PlaceAndRouteError, RequestRejectedError
 from .place_and_route_multicycle import MulticycleConstraintError
+from .place_and_route_search_outputs import REPORT_FILENAME, TRIALS_DIRNAME
 from .place_and_route_search_request import (
     REQUEST_KEY,
     UtilizationSearchSpec,
     grid_points,
+    round_pct,
     trial_name,
 )
 from .place_and_route_stage_root import _stage_root
 
-#: Per-trial directories live under ``<stage root>/trials/<trial name>/``.
-TRIALS_DIRNAME = "trials"
-
-#: The search report, written under the stage root next to the winner.
-REPORT_FILENAME = "density_search.json"
-
 #: Stages whose failure is monotone in requested utilization (the core only
 #: shrinks as density rises): a trial that failed there ends the scan.
 _HARD_STAGES = frozenset({"floorplan", "place"})
-
-_PUBLISHED_SUFFIXES = ("def", "gds", "v")
-
-
-def failed_stage(output_dir: str, hdl_toplevel: str) -> str:
-    """The first stage whose ODB checkpoint is missing under ``output_dir``
-    -- the floorplan or placement evidence for a hard-failure cutoff -- or
-    ``"post_route"`` when every checkpoint exists (the failure came after)."""
-    for stage in STAGE_ORDER:
-        if not os.path.isfile(os.path.join(output_dir, f"{hdl_toplevel}_{stage}.odb")):
-            return stage
-    return "post_route"
 
 
 class _Search:
@@ -153,8 +136,9 @@ def evaluate(
     aspect_ratio: float,
     utilization_pct: float,
 ) -> dict[str, Any]:
-    """Run one trial and grade it; a ``PlaceAndRouteError`` the flow raised is
-    the trial's failure, never the search's."""
+    """Run one trial and grade it. A ``PlaceAndRouteError`` from a launched
+    flow (or the density-dependent PDN fit) is the trial's failure; any other
+    is the request's, and propagates."""
     # Deferred: `place_and_route` imports this module lazily from its entry
     # point, the same way it does the batch modules.
     from .place_and_route import _run_single_corner
@@ -175,16 +159,17 @@ def evaluate(
             pdk_root=search.pdk_root,
             output_subdir=os.path.join(TRIALS_DIRNAME, name),
         )
-    except MulticycleConstraintError:
+    except (MulticycleConstraintError, RequestRejectedError):
         raise
     except PlaceAndRouteError as exc:
-        stage = failed_stage(output_dir, search.hdl_toplevel)
+        if not outputs.is_trial_failure(exc, output_dir, search.hdl_toplevel):
+            raise
+        stage = outputs.failed_stage(output_dir, search.hdl_toplevel)
         search.reports.append({})
-        search.by_trial[name] = {}
         return {
             **entry,
-            **gates.measurements(None),
-            **gates.evaluate_gates(None, search.spec.gates, failure=str(exc)),
+            **gates.measurements(exc.details),
+            **gates.evaluate_gates(exc.details, search.spec.gates, failure=str(exc)),
             "failure_reason": str(exc),
             "error_code": exc.code,
             "failed_stage": stage,
@@ -262,7 +247,9 @@ def _refine(
     high = min(trial["requested_utilization_pct"] for trial in above)
     probes: list[dict[str, Any]] = []
     while high - low > search.spec.tolerance_pct and not search.budget_exhausted():
-        middle = round((low + high) / 2, 9)
+        middle = round_pct((low + high) / 2)
+        if not low < middle < high:
+            break  # no representable point left inside the bracket
         probe = evaluate(search, aspect_index, aspect_ratio, middle)
         probes.append(probe)
         if probe["verdict"] == "pass":
@@ -312,36 +299,6 @@ def _frontier_entry(
     }
 
 
-def _publish(
-    stage_root: str, hdl_toplevel: str, trial_output_dir: str
-) -> dict[str, str | None]:
-    """Copy the winner's routed DEF, GDS and as-built Verilog to the stage root."""
-    published: dict[str, str | None] = {}
-    for suffix in _PUBLISHED_SUFFIXES:
-        source = os.path.join(trial_output_dir, f"{hdl_toplevel}.{suffix}")
-        target = os.path.join(stage_root, f"{hdl_toplevel}.{suffix}")
-        if os.path.isfile(source):
-            shutil.copy2(source, target)
-            published[suffix] = target
-        else:
-            published[suffix] = None
-    return published
-
-
-def _write_report(stage_root: str, response: dict[str, Any]) -> None:
-    """Write the finished (portable-rewritten, if requested) report under the
-    stage root -- the path is resolved before any rewrite of ``response``."""
-    path = os.path.join(stage_root, REPORT_FILENAME)
-    try:
-        with open(path, "w", encoding="utf-8") as handle:
-            json.dump(response, handle, indent=2)
-            handle.write("\n")
-    except OSError as exc:
-        raise PlaceAndRouteError(
-            f"could not write utilization search report '{path}': {exc}"
-        ) from exc
-
-
 def _search_warnings(block: dict[str, Any]) -> list[str]:
     winner = block["winner"]
     if winner is None:
@@ -364,6 +321,36 @@ def _search_warnings(block: dict[str, Any]) -> list[str]:
             "skipped rather than run (see trials[].skip_reason)"
         )
     return warnings
+
+
+def _preflight_request(
+    checks: Any, liberty_path: str, corner: str, pdk_info: dict[str, Any]
+) -> None:
+    """The density-independent pre-flights of a single run, so a request
+    error raises before an earlier run is cleared or any trial starts."""
+    from .place_and_route import (
+        _resolve_lef,
+        _sweep_macro_libs,
+        cell_exclusion_fields,
+        list_sweep_corners,
+        validate_tech_lef_track_offsets,
+    )
+
+    tech_lef, _cell_lef = _resolve_lef(
+        checks.cell_library, pdk_info, checks.interconnect_corner
+    )
+    cell_exclusion_fields(
+        checks.cell_library,
+        checks.library,
+        liberty_path,
+        error_cls=PlaceAndRouteError,
+    )
+    _sweep_macro_libs(checks.macros, corner)
+    for swept in list_sweep_corners(
+        checks.cell_library, pdk_info, PlaceAndRouteError, checks.sweep_corners
+    ):
+        _sweep_macro_libs(checks.macros, swept["name"])
+    validate_tech_lef_track_offsets(checks.floorplan, tech_lef)
 
 
 def run_search(
@@ -390,7 +377,7 @@ def run_search(
     checks = _validate_request_level(
         request, request_dir, pdk_variant=pdk_variant, pdk_root=pdk_root
     )
-    _liberty, _corner, pdk_info = _resolve_liberty(
+    liberty_path, corner, pdk_info = _resolve_liberty(
         request["pdk"]["cell_library"],
         request["pdk"].get("corner"),
         variant=pdk_variant,
@@ -398,6 +385,13 @@ def run_search(
     )
     search = _Search(
         request_path, request, spec, pdk_variant=pdk_variant, pdk_root=pdk_root
+    )
+    _preflight_request(checks, liberty_path, corner, pdk_info)
+    outputs.clear_previous_run(
+        search.stage_root,
+        search.hdl_toplevel,
+        [checks.netlist_path]
+        + [v for m in checks.macros for v in m.values() if isinstance(v, str)],
     )
     grid = grid_points(spec)
     trials: list[dict[str, Any]] = []
@@ -421,7 +415,6 @@ def run_search(
         trial["index"] = index
 
     winner = gates.select_winner(trials)
-    evaluated = [report for report in search.reports if report]
     block: dict[str, Any] = {
         "min_pct": spec.min_pct,
         "max_pct": spec.max_pct,
@@ -442,12 +435,12 @@ def run_search(
         ],
     }
     winner_report: dict[str, Any] = {}
+    artifacts: dict[str, tuple[str, str]] = {}
     if winner is None:
         block["winner"] = None
-        published = dict.fromkeys(_PUBLISHED_SUFFIXES)
     else:
         winner_report = search.by_trial[winner["trial"]]
-        published = _publish(
+        artifacts = outputs.artifact_paths(
             search.stage_root, search.hdl_toplevel, winner["output_dir"]
         )
         block["winner"] = {
@@ -475,16 +468,15 @@ def run_search(
         "status": "ok" if winner is not None else "failed",
         "stage_reached": "route" if winner is not None else None,
         "seed": request["seed"],
-        "def_path": published["def"],
-        "gds_path": published["gds"],
-        "verilog_path": published["v"],
+        "def_path": artifacts.get("def", (None, None))[1],
+        "gds_path": artifacts.get("gds", (None, None))[1],
+        "verilog_path": artifacts.get("v", (None, None))[1],
         "utilization_search": block,
     }
     response["warnings"] = [
         *(response.get("warnings") or []),
         *_search_warnings(block),
     ]
-    response.setdefault("provenance", (evaluated or [{}])[0].get("provenance"))
     response = _finish_response(
         response,
         portable=checks.portable_paths,
@@ -492,5 +484,6 @@ def run_search(
         pdk_root=pdk_info["root"],
         output_dir=search.stage_root,
     )
-    _write_report(search.stage_root, response)
+    # Publication is last: the report is complete before any file is copied.
+    outputs.publish(search.stage_root, artifacts, response)
     return response

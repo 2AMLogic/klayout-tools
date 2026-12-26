@@ -73,6 +73,7 @@ from .place_and_route_base import _HOLD_VIOLATIONS_END as _HOLD_VIOLATIONS_END
 from .place_and_route_base import (  # noqa: F401 -- compatibility re-exports
     _MAX_CAPACITANCE_LIBRARY_VIOLATIONS_BEGIN,
     _MAX_TRANSITION_LIBRARY_VIOLATIONS_BEGIN,
+    PdnCoreFitError,
 )
 from .place_and_route_base import (
     _MAX_CAPACITANCE_LIBRARY_VIOLATIONS_END as _MAX_CAPACITANCE_LIBRARY_VIOLATIONS_END,
@@ -536,7 +537,7 @@ def _validate_pdn_core_fit(
         hdl_toplevel=hdl_toplevel,
     )
     if message is not None:
-        raise PlaceAndRouteError(message)
+        raise PdnCoreFitError(message)
 
 
 def _own_stage_root(

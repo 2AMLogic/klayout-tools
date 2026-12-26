@@ -48,10 +48,19 @@ from . import remote_transport, sim_batch
 from .place_and_route import PlaceAndRouteError
 
 
+def _refuse_search(request: dict[str, Any]) -> None:
+    if "utilization_search" in request:
+        raise PlaceAndRouteError(
+            "request.utilization_search is not supported with the batch backend "
+            "(its trials run serially on this host)"
+        )
+
+
 def single_unit_request(
     request: dict[str, Any], corner: str | None, request_dir: str | None = None
 ) -> dict[str, Any]:
     """Stage the single job, replacing a one-element rebuild list with its corner."""
+    _refuse_search(request)  # every submit and attach path builds its unit here
     selected = corner if "rebuild_corners" in request["pdk"] else None
     return _par_batch.unit_request(request, selected, request_dir)
 
@@ -235,11 +244,7 @@ def run_batch(
             "request.outputs.dir is not supported with the batch backend "
             "(the fleet copies artifacts back into .klt/place-and-route/)"
         )
-    if "utilization_search" in request:
-        raise PlaceAndRouteError(
-            "request.utilization_search is not supported with the batch backend "
-            "(its trials run serially on this host)"
-        )
+    _refuse_search(request)
     if resume:
         raise PlaceAndRouteError(
             "--resume is not supported with the batch backend (the fleet job "

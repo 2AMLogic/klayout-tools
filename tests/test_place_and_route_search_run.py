@@ -276,8 +276,14 @@ def test_missing_corner_sweep_measurements_fail_every_trial(tmp_path, monkeypatc
     for trial in search["trials"]:
         assert trial["route_drc_violation_count"] == 0
         assert trial["verdict"] == "fail"
-        assert trial["failed_gates"] == ["setup_slack", "hold_slack"]
+        # A swept corner with no slack at all is also no timing evidence.
+        assert trial["failed_gates"] == [
+            "timing_constrained",
+            "setup_slack",
+            "hold_slack",
+        ]
         assert trial["unavailable_measurements"] == [
+            "corners[tt_025C_1v80].timing_status",
             "worst_setup_slack_ns",
             "worst_hold_slack_ns",
         ]

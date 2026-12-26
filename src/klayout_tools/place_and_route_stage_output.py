@@ -32,6 +32,7 @@ from .place_and_route_base import (
     _ANTENNA_VIOLATIONS_END,
     DETAILED_PLACEMENT_STAGES,
     PlaceAndRouteError,
+    RequestRejectedError,
 )
 from .place_and_route_clock import generated_clock_link_error
 from .place_and_route_hints import (
@@ -87,8 +88,8 @@ def _check_request_errors(completed: OpenRoadResult) -> None:
         io_delay_port_error(completed.stdout or ""),
     ):
         if message:
-            with completed.diagnostics(PlaceAndRouteError):
-                raise PlaceAndRouteError(message)
+            with completed.diagnostics(RequestRejectedError):
+                raise RequestRejectedError(message)
 
 
 def _check_detailed_placement(stage: str, completed: OpenRoadResult) -> None:

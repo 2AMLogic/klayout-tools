@@ -40,6 +40,15 @@ _ALLOWED_KEYS = frozenset(
     }
 )
 
+#: Utilizations are resolved to 1e-6 percentage points: every grid point,
+#: refinement probe and trial name is exact at this many decimals.
+PCT_DECIMALS = 6
+RESOLUTION_PCT = 10**-PCT_DECIMALS
+
+#: The most grid points a search may name, over all aspect ratios. Each is a
+#: whole place-and-route run, so a larger grid is a typo.
+MAX_GRID_POINTS = 1000
+
 #: Gate limit keys accepted under ``utilization_search.gates``, in the
 #: documented evaluation order of ``place_and_route_search_gates.GATE_ORDER``.
 #: Each is optional; the defaults are :data:`DEFAULT_GATES`.
@@ -101,6 +110,24 @@ def _positive(value: Any, key: str) -> float:
     return value
 
 
+def _resolvable(value: Any, key: str) -> float:
+    """A positive step or tolerance no finer than the search can resolve."""
+    value = _positive(value, key)
+    if value < RESOLUTION_PCT:
+        raise PlaceAndRouteError(
+            f"request.{REQUEST_KEY}.{key} must be >= {RESOLUTION_PCT:g} "
+            f"(got {value:g}): utilizations resolve to {PCT_DECIMALS} decimals"
+        )
+    return value
+
+
+def _grid_size(min_pct: float, max_pct: float, step_pct: float) -> tuple[int, bool]:
+    """``(whole steps including min_pct, whether max_pct is appended)`` for
+    :func:`grid_points`, computed without allocating the grid."""
+    count = int((max_pct - min_pct) / step_pct) + 1
+    return count, round_pct(min_pct + (count - 1) * step_pct) < max_pct
+
+
 def _validate_aspect_ratios(raw: Any, floorplan: dict[str, Any]) -> tuple[float, ...]:
     where = f"request.{REQUEST_KEY}.aspect_ratios"
     if raw is None:
@@ -145,18 +172,18 @@ def _validate_span(raw: dict[str, Any]) -> tuple[float, float, float, float]:
     """``(min_pct, max_pct, step_pct, tolerance_pct)``: inclusive bounds, a
     positive step, and an optional tolerance no coarser than the step."""
     where = f"request.{REQUEST_KEY}"
-    min_pct = _pct(raw.get("min_pct"), "min_pct")
-    max_pct = _pct(raw.get("max_pct"), "max_pct")
+    min_pct = round_pct(_pct(raw.get("min_pct"), "min_pct"))
+    max_pct = round_pct(_pct(raw.get("max_pct"), "max_pct"))
     if not 0 < min_pct <= max_pct <= 100:
         raise PlaceAndRouteError(
             f"{where} bounds must satisfy 0 < min_pct <= max_pct <= 100 "
             f"(got min_pct={min_pct:g}, max_pct={max_pct:g})"
         )
-    step_pct = _positive(raw.get("step_pct"), "step_pct")
+    step_pct = _resolvable(raw.get("step_pct"), "step_pct")
     tolerance_pct = raw.get("tolerance_pct")
     if tolerance_pct is None:
         tolerance_pct = step_pct
-    elif _positive(tolerance_pct, "tolerance_pct") > step_pct:
+    elif _resolvable(tolerance_pct, "tolerance_pct") > step_pct:
         raise PlaceAndRouteError(
             f"{where}.tolerance_pct must be <= step_pct (a tolerance coarser "
             "than the grid adds no trial; omit it to search the grid alone)"
@@ -205,21 +232,28 @@ def validate_utilization_search(
     max_trials = raw.get("max_trials")
     if max_trials is not None and not (is_int(max_trials) and max_trials >= 1):
         raise PlaceAndRouteError(f"{where}.max_trials must be an integer >= 1")
+    aspect_ratios = _validate_aspect_ratios(raw.get("aspect_ratios"), floorplan)
+    points = sum(_grid_size(min_pct, max_pct, step_pct)) * len(aspect_ratios)
+    if points > MAX_GRID_POINTS:
+        raise PlaceAndRouteError(
+            f"{where} names {points} grid points (more than "
+            f"{MAX_GRID_POINTS}); raise step_pct or narrow the bounds"
+        )
     return UtilizationSearchSpec(
         min_pct=min_pct,
         max_pct=max_pct,
         step_pct=step_pct,
         tolerance_pct=tolerance_pct,
-        aspect_ratios=_validate_aspect_ratios(raw.get("aspect_ratios"), floorplan),
+        aspect_ratios=aspect_ratios,
         max_trials=max_trials,
         gates=_validate_gates(raw.get("gates")),
     )
 
 
-def _round_pct(value: float) -> float:
+def round_pct(value: float) -> float:
     # Kill binary float noise in `min + k * step` so equal grid points compare
     # equal and the trial directory name is stable.
-    return round(value, 9)
+    return round(value, PCT_DECIMALS)
 
 
 def grid_points(spec: UtilizationSearchSpec) -> list[float]:
@@ -228,11 +262,9 @@ def grid_points(spec: UtilizationSearchSpec) -> list[float]:
     ``max_pct`` itself appended when the span is not a whole number of steps.
     Ascending, so a trial's index is its density rank.
     """
-    count = int((spec.max_pct - spec.min_pct) / spec.step_pct) + 1
-    points = [
-        _round_pct(spec.min_pct + index * spec.step_pct) for index in range(count)
-    ]
-    if points[-1] < spec.max_pct:
+    count, append_max = _grid_size(spec.min_pct, spec.max_pct, spec.step_pct)
+    points = [round_pct(spec.min_pct + index * spec.step_pct) for index in range(count)]
+    if append_max:
         points.append(spec.max_pct)
     return points
 
@@ -240,5 +272,5 @@ def grid_points(spec: UtilizationSearchSpec) -> list[float]:
 def trial_name(aspect_index: int, utilization_pct: float) -> str:
     """The stable per-trial directory name under the search's ``trials/``:
     the aspect ratio's request order, then the requested utilization."""
-    text = f"{utilization_pct:.4f}".rstrip("0").rstrip(".")
+    text = f"{utilization_pct:.{PCT_DECIMALS}f}".rstrip("0").rstrip(".")
     return f"ar{aspect_index}_u{text}"

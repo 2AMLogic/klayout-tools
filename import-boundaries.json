@@ -1170,6 +1170,7 @@
         "klayout_tools.place_and_route_request_checks",
         "klayout_tools.place_and_route_search",
         "klayout_tools.place_and_route_search_gates",
+        "klayout_tools.place_and_route_search_outputs",
         "klayout_tools.place_and_route_search_request",
         "klayout_tools.place_and_route_threads",
         "klayout_tools.place_and_route_resume",

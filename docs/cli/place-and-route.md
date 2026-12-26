@@ -5004,7 +5004,7 @@ uncapped.
 | `antenna_violation_count` | integer \| null | The post-repair antenna-*violating-net* count from `check_antennas`, run right after `repair_antennas`'s own reroute pass. `null` before the `"route"` stage — this is a DRC-signoff concern (`klt drc` on the merged GDS is the gate this metric tracks), not a connectivity one; `klt lvs` is unaffected by antenna repair. |
 | `route_drc_violation_count` | integer \| null | The violation count from `detailed_route -output_drc <rpt>`'s own report (TritonRoute's routing-legality check — short/spacing/via/etc. violations, distinct from the antenna check above), counting distinct complete `(type, sources, bbox, layer)` records from the **final** routing pass. Identical repeated records count once; incomplete records count individually. `0` for a DRC-clean route (a real `-output_drc` report is a 0-byte file in that case, not absent). `null` before the `"route"` stage — no `detailed_route` call has run yet (issue #938). |
 | `worst_setup_slack_ns` / `worst_hold_slack_ns` | number \| null | The corner-swept worst-case setup/hold slack, the lowest `setup_slack_ns`/`hold_slack_ns` in `corners` — see "Multi-corner setup/hold sweep" below. Each covers every check on its side, as do the per-corner values it is the lowest of: `worst_setup_slack_ns` includes asynchronous **recovery** and `worst_hold_slack_ns` includes asynchronous **removal** (issue #10910). `null` before the `"route"` stage, or when a swept corner did not report the value; distinct from (and does not replace) `worst_slack_ns`, which stays the single nominal-corner value it has always been (issue #949). |
-| `max_transition_violation_count` / `max_capacitance_violation_count` | integer \| null | Additive fields (issue #1709). The **effective design-rule-check verdict** at the same swept corners as `worst_setup_slack_ns`/`worst_hold_slack_ns` above — how many pins violate whichever of the max-transition (OpenSTA `-max_slew`)/max-capacitance limit ends up tighter at those decks: the caller's own `constraints.max_transition_ns`/`.max_capacitance_pf` when given, or the loaded liberty deck's own per-pin limit otherwise — from `report_check_types ... -violators` run inside the sweep's own already-paid-for invocation. `0` on a design-rule-clean run (present-but-zero, like `route_drc_violation_count`); `null` before the `"route"` stage, and `null` when `pdk.sweep_corners` explicitly sweeps zero corners. Reported whether or not `constraints.max_transition_ns`/`.max_capacitance_pf` were given. There is deliberately **no** `max_fanout_violation_count` — see "Design-rule-check verdict" below. |
+| `max_transition_violation_count` / `max_capacitance_violation_count` | integer \| null | Additive fields (issue #1709). The **effective design-rule-check verdict** at the same swept corners as `worst_setup_slack_ns`/`worst_hold_slack_ns` above — how many pins violate whichever of the max-transition (OpenSTA `-max_slew`)/max-capacitance limit ends up tighter at those decks: the caller's own `constraints.max_transition_ns`/`.max_capacitance_pf` when given, or the loaded liberty deck's own per-pin limit otherwise — from `report_check_types ... -violators` run inside the sweep's own already-paid-for invocation. `0` on a design-rule-clean run (present-but-zero, like `route_drc_violation_count`); `null` before the `"route"` stage, `null` when `pdk.sweep_corners` explicitly sweeps zero corners, and `null` when the sweep output has no such report section (issue #11291: a report that never ran is not a measured zero). Reported whether or not `constraints.max_transition_ns`/`.max_capacitance_pf` were given. There is deliberately **no** `max_fanout_violation_count` — see "Design-rule-check verdict" below. |
 | `library_limit_report_path` | string \| null | Per-pin slew and capacitance rows from the combined library-only route sweep. Also available on the route stage and for each swept corner. The path is null before route, with no library violations, or if report retention failed. |
 | `max_transition_violation_count_vs_library` / `max_capacitance_violation_count_vs_library` | integer \| null | Additive fields (issue #2357). The **library-only** counterpart of the pair above — the same check, run a second time in the same invocation *before* any caller-stated `constraints.max_transition_ns`/`.max_capacitance_pf` override is applied, so it reflects only what the loaded liberty decks themselves declare. Same `null`-before-`"route"`/present-but-zero-when-clean gating as the pair above. Lets a caller tell a guard-band overrun (this pair `0`, the effective pair above nonzero) apart from a genuine library violation (both pairs nonzero) directly from the report — see "Library-only counterpart" below. Identical to the pair above whenever the caller sets neither constraint field. |
 | `congestion` | object \| null | Additive field (issue #2994). Route-stage routability figures, restated at top level; `null` before the `"route"` stage. Sections: `global_route` (`total_overflow`, `max_horizontal_overflow`, `max_vertical_overflow`, `usage_pct`, `max_layer_usage_pct`, `overflow_per_layer`, `routed_net_count`, `max_gcell_usage_pct`, `overflow_regions`, `overflow_by_region`, `blocked_gcell_segments` (issue #10002)), `detailed_route` (`first_iteration_drc_violation_count`, `iteration_count`, `drc_violations_per_iteration`, `converged`), `completeness` (`signal_net_count`, `unrouted_net_count`, `abutted_net_count`, `abutted_nets` (issue #10154), `partially_routed_net_count`, `pin_connectivity`) and `placement` (`total_routing_overflow`, `overflowed_tile_count`, `final_weighted_congestion`). A figure the engine could not produce is `null` and named, with the reason, in `null_reasons` (keyed `section.field`) — never omitted or `0`. See "Congestion and routability" below. |
@@ -6961,9 +6961,9 @@ without it follows the single-run contract byte for byte.
 | Field | Type | Description |
 | --- | --- | --- |
 | `utilization_search` | object \| omitted | Additive field (issue #11291). Requires `floorplan.method: "utilization"` and `target_stage: "route"` (a candidate must complete detailed route and the corner sweep to pass). Mutually exclusive with `pdk.rebuild_corners`. Not supported with `--backend batch`, `--resume` or `--check --rerun` (each trial re-runs in full). Unknown keys, and every malformed value below, are a `PlaceAndRouteError` before any OpenROAD process starts. |
-| `min_pct` / `max_pct` | number | Inclusive bounds on the **requested** utilization, `0 < min_pct <= max_pct <= 100`. Finite numbers; NaN/infinity, booleans and non-numbers are rejected. |
-| `step_pct` | number | Grid step in percentage points, `> 0`. Required. |
-| `tolerance_pct` | number \| omitted | Cliff-refinement resolution in percentage points, `0 < tolerance_pct <= step_pct`. Default: `step_pct`, i.e. the grid alone. |
+| `min_pct` / `max_pct` | number | Inclusive bounds on the **requested** utilization, `0 < min_pct <= max_pct <= 100`. Finite numbers; NaN/infinity, booleans and non-numbers are rejected. Utilizations resolve to 6 decimals: bounds are rounded to that, and every grid point, probe and trial name is distinct at it. |
+| `step_pct` | number | Grid step in percentage points, `>= 0.000001`. Required. The grid may name at most 1000 points over all aspect ratios; a finer or wider one is rejected before it is built. |
+| `tolerance_pct` | number \| omitted | Cliff-refinement resolution in percentage points, `0.000001 <= tolerance_pct <= step_pct`. Default: `step_pct`, i.e. the grid alone. |
 | `aspect_ratios` | array\<number\> \| omitted | Positive aspect ratios to search, in request order; duplicates are rejected. Default: the floorplan's own `aspect_ratio` (OpenROAD's default `1.0` when that is omitted). |
 | `max_trials` | integer \| omitted | Budget of evaluated trials across the whole search, `>= 1`. Default: unbounded (the grid is the bound). |
 | `gates` | object \| omitted | Gate limits; every key is optional with the default shown. Violation and overflow limits are `>= 0`; slack minima may be negative (a relaxed margin). Each gate is always required — a limit is the only way to relax one. |
@@ -6986,13 +6986,18 @@ still reported, as `outcome: "skipped"` with its reason:
   floorplan/PDN fit or placement overflow evidence. A denser core is strictly
   smaller, so the same failure recurs at every denser point; nothing denser
   is launched. A failure at `cts`, `route` or after the route is **not** a
-  cutoff: it is one failed trial and the scan continues.
+  cutoff: it is one failed trial and the scan continues. Only a trial whose
+  flow was launched, or that the density-dependent PDN core-fit pre-flight
+  refused, is a trial failure. Any other error (an unknown `sweep_corners`
+  name, a constraint naming no port, an engine that cannot be launched) is the
+  request's: it fails the whole search with its own message.
 - **Budget** (`skip_reason: "budget_exhausted"`): `max_trials` evaluated
   trials have run, across all aspect ratios.
 
 When `tolerance_pct < step_pct`, a passing grid point with an *evaluated*
 failing one directly above it is refined by bisection inside that one-step
-cliff until the bracket is within `tolerance_pct` or the budget runs out. A
+cliff until the bracket is within `tolerance_pct` (or no 6-decimal point is
+left inside it) or the budget runs out. A
 passing probe becomes the new lower end, a failing one the new upper end;
 every probe is a recorded trial. The set searched is therefore exactly the
 grid points (plus those probes), never anything inferred: a point that was
@@ -7006,18 +7011,21 @@ order (`failed_gates[0]` is the "first failed gate"):
 | Gate | Reads | Passes when |
 | --- | --- | --- |
 | `route_completed` | the trial's report | it reached `stage_reached: "route"` with `status: "ok"` (no raised error, no confirmed open). |
-| `timing_constrained` | `timing_status` | `"constrained"`. An unconstrained design — no clock, or OpenSTA's `1e39` sentinel — never qualifies, however large its slack reads. |
+| `timing_constrained` | `timing_status`, and every `corners[].timing_status` | `"constrained"` for the run and for **each swept corner**. An unconstrained design — no clock, or OpenSTA's `1e39` sentinel — never qualifies, however large its slack reads. |
 | `route_drc` | `route_drc_violation_count` | `<= max_route_drc_violations` (default `0`). This is the **router's own detailed-route DRC report**, not a standalone layout DRC deck run on the GDS (`klt drc`). |
 | `global_route_overflow` | `congestion.global_route.total_overflow` | `<= max_global_route_overflow` (default `0`). |
 | `setup_slack` | `worst_setup_slack_ns` | `>= min_setup_slack_ns` (default `0`) — the corner-swept aggregate. |
 | `hold_slack` | `worst_hold_slack_ns` | `>= min_hold_slack_ns` (default `0`). |
-| `max_transition` | `max_transition_violation_count` | `<= max_transition_violations` (default `0`). |
-| `max_capacitance` | `max_capacitance_violation_count` | `<= max_capacitance_violations` (default `0`). |
+| `max_transition` | `max_transition_violation_count` (each swept corner must report its own) | `<= max_transition_violations` (default `0`). |
+| `max_capacitance` | `max_capacitance_violation_count` (each swept corner must report its own) | `<= max_capacitance_violations` (default `0`). |
 
 **A missing measurement cannot pass.** Any gate whose report field is `null`
 fails and is named in `unavailable_measurements` — e.g. a request with
 `pdk.sweep_corners: []` reports no corner-swept slack and so never passes the
-slack gates. Requested and realized utilization are kept apart: a trial
+slack gates. A violation report section that is absent from a sweep session's
+output reads `null`, not `0`. A trial that raised keeps the measurements its
+error carries (a failed global route's `total_overflow`); they are graded as
+measured, and `route_completed` still fails. Requested and realized utilization are kept apart: a trial
 carries `requested_utilization_pct` (what the floorplan was asked for) and
 `utilization_pct` (what the run measured after placement and repair).
 
@@ -7080,14 +7088,20 @@ aspect ratio frontier is by requested utilization instead: the search's
 
 **Publication.** Each trial's artifacts are isolated under
 `<stage root>/trials/<trial>/`; the winner's `def_path`, `gds_path` and
-`verilog_path` are copied to the stage root beside `density_search.json`.
+`verilog_path` are copied to the stage root beside `density_search.json`,
+after the report is complete; if a copy or the report write fails, neither is
+left. A search first removes what an earlier run left under the stage root —
+`trials/`, `density_search.json` and `<hdl_toplevel>.def`/`.gds`/`.v` — so no
+checkpoint or artifact is inherited; it refuses, removing nothing, when a
+request input (the netlist or a macro view) is one of those.
 With **no winner**, `status` is `"failed"`, the exit code is `1`, the report
 is still written and emitted (with `outcome: "no_winner"`, every trial and a
 `warnings` entry), and **no candidate artifact is published** — `def_path`,
 `gds_path` and `verilog_path` are `null`.
 
-A request-level error fails the whole request before any trial, with the
-message the single-run path gives and nothing written. `--check <report>` on
+A request-level error fails the whole request with the message the single-run
+path gives, and no report is written. Errors found by the pre-flights raise
+before any trial and leave an earlier run's files in place. `--check <report>` on
 a search request verifies the winner's recorded netlist and liberty digests
 (`provenance`); without a winner there is no `provenance` and the check
 reports `drifted`.

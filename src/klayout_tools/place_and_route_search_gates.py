@@ -56,6 +56,11 @@ _MEASURED_GATES: dict[str, tuple[str, str, tuple[str, ...]]] = {
     ),
 }
 
+#: Gate fields each ``corners[]`` entry must also carry.
+_PER_CORNER_COUNTS = frozenset(
+    {"max_transition_violation_count", "max_capacitance_violation_count"}
+)
+
 #: The report path of ``congestion.global_route.total_overflow`` -- the
 #: documented global-route overflow value ("Congestion and Routability" in
 #: ``docs/cli/place-and-route.md``). Distinct from ``route_drc_violation_count``,
@@ -97,12 +102,16 @@ def evaluate_gates(
     """Grade one trial's single-run report against the gate limits.
 
     ``failure`` is the ``PlaceAndRouteError`` a trial raised instead of a
-    report. Returns ``verdict`` (``"pass"``/``"fail"``), ``failed_gates`` in
-    :data:`GATE_ORDER` and ``unavailable_measurements`` -- the report fields a
-    failed gate needed and did not find.
+    report; ``report`` is then whatever measurements its ``details`` carry,
+    which are graded as measured while the run's verdict gates fail. Timing
+    and electrical gates need evidence from *every* swept corner. Returns
+    ``verdict`` (``"pass"``/``"fail"``), ``failed_gates`` in :data:`GATE_ORDER`
+    and ``unavailable_measurements`` -- the report fields a failed gate needed
+    and did not find.
     """
-    graded: Mapping[str, Any] = report if report is not None and failure is None else {}
+    graded: Mapping[str, Any] = report or {}
     ran = report is not None and failure is None
+    corners = [c for c in graded.get("corners") or [] if isinstance(c, Mapping)]
     failed: list[str] = []
     unavailable: list[str] = []
     if (
@@ -111,13 +120,20 @@ def evaluate_gates(
         or graded.get("status") != "ok"
     ):
         failed.append("route_completed")
-    if graded.get("timing_status") != "constrained":
+    untimed = [c for c in corners if c.get("timing_status") != "constrained"]
+    if not ran or graded.get("timing_status") != "constrained" or untimed:
         failed.append("timing_constrained")
+        unavailable.extend(f"corners[{c.get('name')}].timing_status" for c in untimed)
     for gate in GATE_ORDER[2:]:
         limit_key, sense, path = _MEASURED_GATES[gate]
-        value = get_path(graded, path) if ran else None
-        if not is_number(value):
-            unavailable.append(path[-1])
+        value = get_path(graded, path)
+        unmeasured = [
+            f"corners[{c.get('name')}].{path[-1]}"
+            for c in corners
+            if path[-1] in _PER_CORNER_COUNTS and not is_number(c.get(path[-1]))
+        ]
+        if not is_number(value) or unmeasured:
+            unavailable.extend([path[-1]] if not is_number(value) else unmeasured)
             failed.append(gate)
         elif sense == "<=":
             failed.extend([] if value <= gates[limit_key] else [gate])
@@ -218,6 +234,9 @@ def next_denser_grid_point(
     return {
         "requested_utilization_pct": point,
         "status": "evaluated" if evaluated else "skipped",
-        "first_failed_gate": trial["failed_gates"][0] if evaluated else None,
+        # A passing denser point (a tie, or above a probe) failed no gate.
+        "first_failed_gate": (
+            next(iter(trial["failed_gates"]), None) if evaluated else None
+        ),
         "skip_reason": None if evaluated else trial["skip_reason"],
     }
