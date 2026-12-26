@@ -281,7 +281,7 @@
     },
     "device_correspondence": {
       "type": ["array", "null"],
-      "description": "Issue #10568. One row per device pair the klayout engine's comparer matched (len == counts.devices.matched, whatever the status), sorted by the reference device, then the layout device, each by (circuit, name, class). Null for the netgen and klayout-runset engines, which do not record it; [] means the klayout engine matched no device. Absent from reports made before the field existed.",
+      "description": "Issue #10568. One row per device pair the klayout engine's comparer matched (len == counts.devices.matched, whatever the status), sorted by the reference device, then the layout device, each by (circuit, name, class). Null for the netgen and klayout-runset engines, which do not record it; [] means the klayout engine matched no device, or, on a status: inconclusive report carrying compare.timeout, that the compare ran out of options.compare_timeout_s before it recorded any pair (issue #10999). Absent from reports made before the field existed.",
       "items": {"$ref": "#/$defs/device_correspondence_entry"}
     }
   },

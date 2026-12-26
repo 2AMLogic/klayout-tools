@@ -5898,7 +5898,7 @@ section this engine buckets rather than fully structures:
 | `provenance` | object | Shared reproducibility block (`klt_version`, `klayout_version`, `pdk`, `deck`, `input`) defined once in [`docs/json-contract.md`](../json-contract.md). `input` (issue #1969) is `{"content_hash": "sha256:<hex>", "role": ...}` for both engines, pinning the layout side of the compare. `role` (issue #2027) says *which kind* of artifact that hash covers, because this verb's two `request.layout` shapes pin different things: `"layout"` for the `layout.file` (inline-extraction) shape, whose hash is of the original GDS/OASIS stream — byte-identical to what `klt drc` hashes for the same file — and `"netlist"` for the pre-extracted `layout.netlist` shape, whose hash is of the supplied SPICE file. A consumer comparing `input.content_hash` across reports must compare only within one role; `klt signoff`'s `provenance_consistency` gate does, which is what stops a pre-extracted LVS report and a DRC report of the same design from being refused as if they described two layout revisions (see [`signoff.md`](signoff.md) and [`../json-contract.md`](../json-contract.md)). The hash itself pins the layout side of the compare — the same file `environment.layout_sha256` hashes, in the `sha256:`-prefixed form the shared block uses (`environment.layout_sha256` itself is unchanged, still a bare hex digest). It was `null` before #1969 on the reasoning that `environment.layout_sha256`/`reference_sha256` already covered it; `klt signoff --manifest`'s staleness gate reads `provenance.input.content_hash` generically and cannot see an LVS-only field, so every `content_hash`-pinned "LVS clean" citation graded `stale_evidence`. `pdk` (issue #1901) is `{"name": ..., "source": ..., "version": ...}` when `reference.form` is `"gate-level-verilog"` and `reference.pdk`/`reference.pdk_root` resolve a PDK (the same resolution the `"gate-level-verilog"` form already performs to read each standard cell's real pin order — see "Netlist form" above), else `null` — a plain SPICE-vs-SPICE (or `"subckt-call"`) reference genuinely resolves no PDK. An unresolvable `reference.pdk`/`reference.pdk_root` fails the run the same as any other application error (exit 1). `pin_order_sources` (issues #2693, #8306) is present **only** for `reference.form: "gate-level-verilog"` and is one `{"library": <name>\|null, "path": ..., "cells": <count>, "sha256": "<64 hex>"}` record per pin-order file actually read, in read order — `library` is `null` for a `reference.pin_order_files` entry, which belongs to no named library, and `sha256` pins the file's raw bytes for `klt lvs --check`. `path` is `"$PDK_ROOT/<relative>"` for a file under the resolved PDK root, `{"path": "<repo-relative>", "scope": "repo"}` for a `reference.pin_order_files` entry inside the request's checkout (issue #9778), and the absolute path otherwise. It exists because `pdk` alone cannot answer "where did this cell's pin order come from" once a macro-backed design resolves several libraries (the standard cells' aggregate file plus one file per instantiated macro); the key is omitted entirely for every other form, which reads no pin-order source at all. `deck` pins the layout-side extraction deck by name and `sha256:` content hash whenever a `layout.deck` is given (both the `layout.file` and the pre-extracted `layout.netlist` shapes), and is `null` only when no `layout.deck` was given (matching `device_classes`). `deck.released` (issue #1193) is a non-fatal tri-state signal for whether that content hash ships in any released `klayout-tools` version — `false` flags an unreleased/dev-edited deck, `null` when unresolvable (e.g. the generated deck history table is missing). `deck.options`/`deck.options_explicit`/`deck.options_hash` (issues #600, #2394) record the *fully resolved* deck-option set for this run — every key the deck declares, with the values it applied by default for the ones `layout.deck_options` did not pin, which of the values the caller pinned, and a digest over the resolved values — matching `klt extract`'s own `provenance.deck` shape exactly, and omitted together for a deck that declares no selectable option (e.g. sky130). `--rerun` replays only the caller-pinned keys, so a changed deck default surfaces as drift rather than being replayed over. `klayout_version` is populated the same way for both engines (it is this process's own `klayout` package build, used for netlist parsing/writing either way, not the comparator). The `klayout-runset` engine is the exception (issue #9670): its `klayout_version` is the standalone application's own `-v` that ran the runset, with the wheel in `klayout_module_version` -- see the `"klayout-runset"` engine section. `klayout_version_mismatch` (issue #1490, `true`\|`false`) flags whether that `klayout_version` differs from the version this `klayout-tools` build/commit was tested against (`klt version --format json`'s `klayout_version_expected`) — see [`../json-contract.md`](../json-contract.md)'s "Pinning the KLayout engine version". |
 | `mismatches` | array\<object\> | One entry per structured mismatch — see below. Empty on a clean match; always present. |
 | `net_correspondence` | array\<object\> | The layout↔reference net pairing `NetlistComparer` produced — see "`net_correspondence[]` entries" below. `len(net_correspondence) == counts.nets.matched` (the example above is illustrative, not exhaustive, for a 7-net compare). Always `[]` for `"engine": "netgen"` (see "Engine" -> `"netgen"` above). For `"engine": "klayout-runset"` it lists the nets the runset's compare paired successfully (issue #2870), which is what lets `klt signoff` use the report as the LVS half of T1 item 11. |
-| `device_correspondence` | array\<object\> \| `null` | The layout↔reference device pairing, each side with the input devices it stands for — see "`device_correspondence[]` entries" below (issue #10568). On the `"klayout"` engine `len(device_correspondence) == counts.devices.matched`, and `[]` means no device matched. Always `null` for `"engine": "netgen"` and `"engine": "klayout-runset"`, which do not record it. (The example above shows one row of five.) |
+| `device_correspondence` | array\<object\> \| `null` | The layout↔reference device pairing, each side with the input devices it stands for — see "`device_correspondence[]` entries" below (issue #10568). On the `"klayout"` engine `len(device_correspondence) == counts.devices.matched`, and `[]` means no device matched — except after `options.compare_timeout_s` expired, where a `status: "inconclusive"` report with a `compare.timeout` entry carries `[]` because the compare recorded nothing at all (issue #10999). Always `null` for `"engine": "netgen"` and `"engine": "klayout-runset"`, which do not record it. One row per matched pair, with no size bound and no opt-out: `--omit-mismatches` blanks `mismatches[]` only and does not shorten this list. (The example above shows one row of five.) |
 
 ### `mismatches[]` entries
 
@@ -5978,6 +5978,15 @@ has `m=2` and the layout, here a `layout.netlist`, draws two fingers `M1` and
 The row pairs the two groups. It does not say which finger is which `m=` copy:
 the compare never decides that.
 
+**Interchangeable devices are not marked.** When several devices pair
+interchangeably — parallel devices that were not combined, or a symmetric pair
+— KLayout reports one valid pairing, and the row looks like any other. Nothing
+says the pairing was one choice among equivalents, so for such a device a
+row's layout `name` and `placement` say where *a* counterpart is, not where
+*the* one is. A symmetric pair can also raise the ambiguous-net `topology`
+warning in `mismatches[]` ("Ambiguous net pairing" below); plain parallel
+devices raise nothing (issue #10999).
+
 **To find a schematic instance**, look for the reference member whose
 `source.circuit` and `source.instance` are its `.subckt` and card name, both
 upper-cased:
@@ -6014,7 +6023,7 @@ Each member:
 | `name` | string | The device's name in the compared netlist before any fold. For a layout extracted from geometry it is `klt extract`'s `devices[].name`. It differs from `source.device` only when `options.flatten_*` put the instance path in front, e.g. `1.1B`. |
 | `class` | string | The device class as read or extracted; for an extracted layout, `klt extract`'s `devices[].class`. |
 | `source.circuit` | string | The `.subckt` that holds the card, or the extracted circuit. |
-| `source.device` | string | The device's name in that circuit. KLayout drops a SPICE card's element letter, so `M1` and `R1` are both `1` here. |
+| `source.device` | string | The device's name in that circuit. KLayout drops a SPICE card's element letter, so `M1` and `R1` are both `1` here, and it drops a backslash from a card name too: a card written `M$x\y` is `$XY` here and in `name`, and `M$XY` as `source.instance` (issue #10999). |
 | `source.instance` | string \| `null` | The card name in the netlist file, upper-cased: `XM1` for a `form: "subckt-call"` card, whatever the conversion renamed it to. `null` for an extracted device, which has no card, and when two source cards (say `M1` and `XM1`) were converted to one name, so that the card is not known. |
 | `placement` | object \| `null` | Where the device is drawn. **`null` for a device read from a netlist**: every reference member, and every layout member of a `layout.netlist` request. |
 | `placement.cell` | string | The leaf cell the device is drawn in. |
@@ -6034,10 +6043,24 @@ device of that circuit has `members: null`, even one that did not fold; the
 pair itself, and both `name`s, still hold. A circuit in which the fold removed
 no device keeps its members.
 
-**What is listed.** Only strictly matched pairs, whatever the report's
-`status`. A pair with a differing parameter or class is a `device.property` or
-`device.class` entry in `mismatches[]`, and a device without a counterpart is
-`device.unmatched`; neither has a row here.
+**What is listed.** Only pairs the comparer matched, whatever the report's
+`status`. A pair rejected for a differing parameter or class (`device.property`
+or `device.class`) has no row. Neither does a device without a counterpart
+(`device.unmatched`).
+
+With `options.parameter_tolerance`, `klt lvs` can adjust a reference parameter
+to the layout value and retry the compare. Each adjustment produces a
+`device.parameter_tolerated` warning in `mismatches[]`. If the comparer matches
+the pair on retry, the report counts it as matched and lists it here
+(issue #10999). The comparer can also accept a small difference on the first
+pass without a warning. Even within tolerance, parallel devices can remain
+unmatched if the comparer cannot pair them (see `device.parameter_tolerated`
+below).
+
+On a `status: "inconclusive"` report that carries `compare.timeout` the field
+is `[]` beside `matched: 0` whatever the design: the compare ran out of
+`options.compare_timeout_s` before it recorded any pair, so `[]` there does
+not mean no device matched.
 
 Rows are sorted by the reference device and then the layout device, each by
 `(circuit, name, class)`, so repeating a request gives identical output. The
