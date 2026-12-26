@@ -198,7 +198,7 @@ class PlanningInputs:
 
     def discover(self, name: str) -> bool:
         unknown = self._external_inputs(name) - self.states.keys()
-        self._verify_states()
+        self.check_revision()
         self.states.update((p, _file_state(p)) for p in unknown)
         return bool(unknown)
 
@@ -209,9 +209,9 @@ class PlanningInputs:
                 f"{CUT_FIELD}: Yosys opened a new input during validation: "
                 f"{min(unknown)}"
             )
-        self._verify_states()
+        self.check_revision()
 
-    def _verify_states(self) -> None:
+    def check_revision(self) -> None:
         for path, state in self.states.items():
             if _file_state(path) != state:
                 raise EquivError(

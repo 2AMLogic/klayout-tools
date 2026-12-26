@@ -1056,14 +1056,21 @@ constructed, so none of them can end `"equivalent"`:
   range directly. For a multidimensional port such as `[1:0][1:0] A`, or a
   port declared through a typedef, the flattened bit count omits information
   needed to pair the physical pins. The planner rejects those layouts;
-- a macro output shares a net with another driver. The proof replaces that
-  output with a single free input, so each connected output bit must drive
-  its net alone, including on a bus with complementary tristate enables;
+- a net in either flattened design has conflicting drivers. The planner
+  checks each bit before Yosys merges wire aliases. Even a spare wire driven
+  by two assignments can cause Yosys to treat their sources as the same net.
+  This check also covers macro outputs on buses with complementary tristate
+  enables;
 - on either side, a macro input is fed by a cone containing a tristate
   buffer, an undriven net, or a `z` or `x` that can reach the pin through
   logic. This includes mux arms (`sel ? d : 4'bx`), memory contents, and
-  write data. The check is conservative about which branches can be reached.
-  Drive the pin with defined values for a two-state proof;
+  write data. A variable bit-select, part-select, or memory read must stay
+  within bounds for every possible index. For example, a two-bit index can
+  select any bit of a four-bit vector, while a three-bit index can select a
+  missing bit and produce an unknown value even inside a case equality.
+  The planner also checks whether a divisor can be zero. Other operations
+  whose outputs it cannot establish as defined are refused in the input cone. The check is conservative
+  about which branches can be reached;
 - `port_map` names something that is not a top-level port. Without a cut
   `port_map` can rename any object; with one, renaming an instance could
   supply the name that is missing;
@@ -1090,7 +1097,10 @@ uses the preprocessed Verilog from the same read that built the flattened
 design, including the expanded headers. If Yosys discovers additional inputs
 such as nested headers or memory images, the planner records their file
 identities and repeats that read within the planning timeout. A changed input
-during validation stops the run with exit `1`. Its scripts, logs
+during validation stops the run with exit `1`. The report captures the source,
+auxiliary, and selected PDK deck hashes before the solver starts. If a source
+or declaration changes during the proof, cheap `--check` reports drift
+against the saved report. The planner's scripts, logs
 and design dumps are written to a temporary directory under `.klt/equiv/`
 that is private to the run and removed afterwards. What stays is the checked
 design of each side, `equiv_opaque_cut_ready_{gold,gate}_<digest>.il`, which

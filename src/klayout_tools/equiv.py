@@ -296,7 +296,7 @@ def run_equiv(
 
     output_dir = _make_output_dir(request_dir, _ownership)
 
-    plan_elapsed = plan_opaque_cut(
+    plan_elapsed, revision = plan_opaque_cut(
         request_doc, gold, gate, port_map, output_dir, effective_timeout_s, yosys_binary
     )
 
@@ -322,6 +322,7 @@ def run_equiv(
             pdk_liberty=pdk_liberty,
             request_doc=request_doc,
             request_dir=request_dir,
+            planning_inputs=revision,
         )
     else:
         report = _run_combinational(

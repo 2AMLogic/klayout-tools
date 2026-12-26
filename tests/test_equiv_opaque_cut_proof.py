@@ -142,7 +142,12 @@ endmodule
 def test_elapsed_includes_the_planning_pass(tmp_path, monkeypatch):
     # A marked planning time, not two runs' wall clocks: those vary with load.
     plan = equiv.plan_opaque_cut
-    monkeypatch.setattr(equiv, "plan_opaque_cut", lambda *a: plan(*a) + 1000)
+
+    def timed_plan(*args):
+        elapsed, revision = plan(*args)
+        return elapsed + 1000, revision
+
+    monkeypatch.setattr(equiv, "plan_opaque_cut", timed_plan)
 
     report = equiv.run_equiv(_request(tmp_path, opaque_cut="u_sram"))
 

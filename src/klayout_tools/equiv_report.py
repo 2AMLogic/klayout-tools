@@ -9,14 +9,8 @@ facade, which is what broke the ``equiv`` <-> ``equiv_sequential`` import
 cycle. Behaviour and JSON output are unchanged; ``equiv.py`` re-exports every
 name moved here.
 
-This module imports only ``equiv_aux``, ``equiv_errors``, ``equiv_opaque``,
-``equiv_pdk`` and ``equiv_stage`` from the ``equiv`` group; all are leaves.
-The two verification entry points take the request loader / proof runner as
-arguments (:func:`check_equiv_report_with`, :func:`rerun_equiv_report_with`),
-so the public ``equiv.check_equiv_report`` / ``equiv.rerun_equiv_report``
-stay thin wrappers that pass their own module-level ``load_request_arg`` /
-``run_equiv`` -- no import of ``equiv`` and no ``_paths.load_request_json``
-import needed here.
+The public verification wrappers supply the request loader and proof runner
+to keep this module independent of the equiv facade.
 """
 
 from __future__ import annotations
@@ -198,6 +192,18 @@ def _resolve_declared_file(
     return os.path.abspath(path)
 
 
+def _equiv_provenance(
+    gold: dict[str, Any], gate: dict[str, Any], pdk_liberty: _PdkLiberty | None
+) -> dict[str, Any]:
+    provenance = build_provenance(**_pdk_provenance_kwargs(pdk_liberty))
+    provenance["input"] = {
+        "content_hash": _equiv_input_hash(gold, gate),
+        "role": INPUT_ROLE_SOURCE,
+        **_equiv_aux_provenance(gold, gate),
+    }
+    return provenance
+
+
 def _build_report(
     *,
     engine: str,
@@ -219,19 +225,10 @@ def _build_report(
     induction_depth: int | None = None,
     extra_artifacts: dict[str, str | None] | None = None,
     pdk_liberty: _PdkLiberty | None = None,
+    provenance: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    # A selector that supplied a side's liberty (issue #10194) makes that
-    # file the run's deck; without one `pdk`/`deck` stay null as before.
-    provenance = build_provenance(**_pdk_provenance_kwargs(pdk_liberty))
-    # Issue #2027: `klt equiv`'s inputs are HDL sources (the golden and
-    # gate-level designs), never a layout stream -- see
-    # `docs/json-contract.md`'s `provenance.input.role`.
-    provenance["input"] = {
-        "content_hash": _equiv_input_hash(gold, gate),
-        "role": INPUT_ROLE_SOURCE,
-    }
-    provenance["input"].update(_equiv_aux_provenance(gold, gate))
-
+    if provenance is None:
+        provenance = _equiv_provenance(gold, gate, pdk_liberty)
     report: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "engine": engine,

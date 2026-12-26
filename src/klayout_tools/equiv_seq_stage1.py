@@ -173,6 +173,7 @@ class _SequentialReportContext:
     netlist_path: str
     resume: dict[str, Any] | None
     pdk_liberty: _PdkLiberty | None
+    provenance: dict[str, Any] | None = None
 
     def build(
         self,
@@ -189,6 +190,7 @@ class _SequentialReportContext:
         report = _build_report(
             resume=self.resume,
             pdk_liberty=self.pdk_liberty,
+            provenance=self.provenance,
             engine=self.engine,
             engine_version=self.engine_version,
             yosys_binary=self.yosys_binary,

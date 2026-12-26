@@ -25,7 +25,7 @@ from typing import Any
 
 from .equiv_errors import EquivError
 from .equiv_opaque_parameters import CUT_FIELD, rtlil_parameters
-from .equiv_opaque_pins import check_output_drivers, match_pins, pin_states
+from .equiv_opaque_pins import check_drivers, match_pins, pin_states
 from .equiv_opaque_sources import VERILOG_ATTRIBUTE
 
 #: The one-cell module the planning pass derives the macro under.
@@ -117,7 +117,7 @@ def read_side(
     declared = {name: len(port["bits"]) for name, port in ports.items()}
     connections = cell.get("connections", {})
     _refuse_wider(instance, label, module, declared, _widths(connections))
-    check_output_drivers(top_module, instance, ports, connections, label)
+    check_drivers(top_module, instance, ports, connections, label)
     rtlil = _load_text(rtlil_path, label)
     block = _rtlil_cell(_rtlil_module(rtlil, top), instance)
     parameters = rtlil_parameters(_rtlil_module(rtlil, module), 2)

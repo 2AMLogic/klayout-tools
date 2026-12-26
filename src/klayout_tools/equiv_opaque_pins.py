@@ -9,6 +9,7 @@ a conditional high-impedance or unknown value, or a second driver.
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Iterator
 from typing import Any
 
 from .equiv_errors import EquivError
@@ -18,20 +19,33 @@ from .equiv_opaque_parameters import CUT_FIELD
 _TRISTATE_CELLS = ("$tribuf", "$_TBUF_")
 
 
-def check_output_drivers(
+# Operations whose outputs are binary for binary operands. For sequential
+# cells the reset values are operands too. Other operations need their own
+# definedness check (e.g. a division by zero is X even with binary inputs).
+_BINARY_CELLS = frozenset(
+    """
+    $not $pos $buf $neg $and $or $xor $xnor $reduce_and $reduce_or
+    $reduce_xor $reduce_xnor $reduce_bool $shl $shr $sshl $sshr $shift
+    $lt $le $eq $ne $eqx $nex $ge $gt $add $sub $mul $logic_not
+    $logic_and $logic_or $concat $mux $bmux $bwmux $bweqx $demux
+    $ff $dff $dffe $adff $adffe $aldff $aldffe $sdff $sdffe $sdffce
+    $dlatch $adlatch
+    $_FF_ $_DFF_N_ $_DFF_P_ $_AOI3_ $_OAI3_ $_AOI4_ $_OAI4_
+    $_BUF_ $_NOT_ $_AND_ $_NAND_ $_OR_ $_NOR_ $_XOR_ $_XNOR_ $_ANDNOT_
+    $_ORNOT_ $_MUX_ $_NMUX_ $_MUX4_ $_MUX8_ $_MUX16_
+    """.split()
+)
+
+
+def check_drivers(
     top_module: dict[str, Any],
     instance: str,
     ports: dict[str, Any],
     connections: dict[str, list[Any]],
     label: str,
 ) -> None:
-    """Each connected macro output must be the sole driver of its net."""
-    drivers = Counter(
-        bit
-        for cell in top_module.get("cells", {}).values()
-        for bit in _cell_bits(cell)[2]
-    )
-    drivers.update(_top_inputs(top_module))
+    """Check distinct drivers while assignments are still directional buffers."""
+    drivers = _driver_counts(top_module)
     for name, port in ports.items():
         if port["direction"] == "output":
             for index, bit in enumerate(connections.get(name, ())):
@@ -44,14 +58,40 @@ def check_output_drivers(
                         "the cut needs the macro to drive this net alone"
                     )
 
+    # Even an unused multi-driver wire can short its source nets together
+    # when Yosys eliminates aliases (e.g. assign unused=d; assign unused=r).
+    conflicts = {bit for bit, count in drivers.items() if count > 1}
+    if conflicts:
+        for name, net in top_module["netnames"].items():
+            for index, bit in enumerate(net["bits"]):
+                if bit in conflicts:
+                    raise EquivError(
+                        f"{CUT_FIELD} '{instance}': {label} net '{name}' bit {index} "
+                        "has conflicting drivers. The cut requires a single driver "
+                        "per net before Yosys resolves aliases"
+                    )
+        raise EquivError(f"{CUT_FIELD} '{instance}': conflicting drivers on {label}")
 
-def _top_inputs(top_module: dict[str, Any]) -> set[Any]:
-    return {
+
+def _driver_counts(top_module: dict[str, Any]) -> Counter[Any]:
+    drivers = Counter(_top_inputs(top_module))
+    for cell in top_module["cells"].values():
+        for name, bits in cell.get("connections", {}).items():
+            if cell["port_directions"][name] != "input":
+                drivers.update(bit for bit in bits if isinstance(bit, int))
+    return drivers
+
+
+def _top_inputs(top_module: dict[str, Any]) -> Iterator[Any]:
+    return (
         bit
         for port in top_module.get("ports", {}).values()
         if port.get("direction") != "output"
         for bit in port["bits"]
-    }
+    )
+
+
+_Cell = tuple[str, list[Any], list[Any]]
 
 
 def pin_states(
@@ -69,23 +109,39 @@ def pin_states(
     ``opaque`` names the blackbox module types, which neither float nor pass
     floating on: their outputs are not functions of anything known.
     """
-    inputs = _top_inputs(top_module)
-    cells = [_cell_bits(cell) for cell in top_module.get("cells", {}).values()]
+    raw_cells = list(top_module.get("cells", {}).values())
+    roots = _wire_sources(raw_cells)
+    inputs = set(_top_inputs(top_module))
+    cells = [_cell_bits(cell, roots) for cell in raw_cells if cell["type"] != "$_BUF_"]
     driven = {bit for _, _, outputs in cells for bit in outputs}
     transparent = [cell for cell in cells if cell[0] not in opaque]
-    floating = _affected_bits(transparent, driven | inputs, top_module, "z")
-    unknown = _affected_bits(transparent, driven | inputs, top_module, "x")
+    sourced = driven | inputs
+    undriven = {
+        bit
+        for _, read, _ in transparent
+        for bit in read
+        if isinstance(bit, int) and bit not in sourced
+    }
+    floating = _downstream(
+        transparent, undriven | _initial_bits(top_module, "z", roots) | {"z"}
+    )
+    unknown = _downstream(transparent, _initial_bits(top_module, "x", roots) | {"x"})
 
     def state(bit: Any) -> str:
+        bit = roots.get(bit, bit)
         if bit in ("0", "1"):
             return "driven"
+        if bit == "x":
+            return "x"
+        if bit == "z" or bit in undriven:
+            return "open"
         if bit in floating:
             return "floating"
         if bit in unknown:
             return "unknown"
         if bit in driven or bit in inputs:
             return "driven"
-        return "x" if bit == "x" else "open"
+        return "open"
 
     pins: dict[str, tuple[str, ...]] = {}
     for name, width in declared.items():
@@ -94,10 +150,36 @@ def pin_states(
     return pins
 
 
-def _cell_bits(cell: dict[str, Any]) -> tuple[str, list[Any], list[Any]]:
+def _wire_sources(cells: list[dict[str, Any]]) -> dict[Any, Any]:
+    """Resolve single-driver assignment chains after checking for conflicts.
+
+    A pin tied to Z through wire aliases is still statically open. A cycle
+    of aliases with no external driver is also open.
+    """
+    source = {
+        output: cell["connections"]["A"][0]
+        for cell in cells
+        if cell["type"] == "$_BUF_"
+        for output in cell["connections"]["Y"]
+        if isinstance(output, int)
+    }
+    roots: dict[Any, Any] = {}
+    for bit in source:
+        chain: set[Any] = set()
+        while bit in source and bit not in roots and bit not in chain:
+            chain.add(bit)
+            bit = source[bit]
+        roots.update(dict.fromkeys(chain, "z" if bit in chain else roots.get(bit, bit)))
+    return roots
+
+
+def _cell_bits(cell: dict[str, Any], roots: dict[Any, Any]) -> _Cell:
     """A cell's ``(type, input bits, driven bits)``; constants drive nothing."""
     directions = cell.get("port_directions", {})
-    connections = cell.get("connections", {})
+    connections = {
+        name: [roots.get(bit, bit) for bit in bits]
+        for name, bits in cell.get("connections", {}).items()
+    }
     parameters = cell.get("parameters", {})
     kind = str(cell.get("type"))
     read: list[Any] = []
@@ -112,9 +194,50 @@ def _cell_bits(cell: dict[str, Any]) -> tuple[str, list[Any], list[Any]]:
     # treated conservatively as possible data.
     if kind == "$mem_v2":
         read = _memory_inputs(connections, directions, parameters)
+    elif kind in _TRISTATE_CELLS:
+        read.append("z")
+    elif not _binary_output(kind, connections, parameters):
+        read.append("x")
     stored = parameters.get("ARST_VALUE", "") + parameters.get("SRST_VALUE", "")
     read.extend(value for value in ("x", "z") if value in stored)
     return kind, read, written
+
+
+def _binary_output(
+    kind: str, connections: dict[str, list[Any]], parameters: dict[str, str]
+) -> bool:
+    if kind in ("$div", "$divfloor", "$mod", "$modfloor"):
+        return "1" in connections["B"]  # At least one set bit excludes zero.
+    if kind != "$shiftx":
+        return kind in _BINARY_CELLS
+    # A variable part-select fills out-of-bounds bits with X. Bound its
+    # highest selected bit, including the width of a multi-bit result.
+    index = connections["B"]
+    if int(parameters["B_SIGNED"], 2) and index[-1] != "0":
+        return False
+    return _max_unsigned(index) + len(connections["Y"]) <= len(connections["A"])
+
+
+def _max_unsigned(bits: list[Any]) -> int:
+    return sum(1 << i for i, bit in enumerate(bits) if bit != "0")
+
+
+def _read_addresses_defined(
+    connections: dict[str, list[Any]], parameters: dict[str, str]
+) -> bool:
+    """Every possible read address must select a word within the declared range."""
+    width = int(parameters["ABITS"], 2)
+    offset = int(parameters["OFFSET"], 2)
+    stop = offset + int(parameters["SIZE"], 2)
+    addresses = connections["RD_ADDR"]
+    if not addresses:
+        return True
+    for start in range(0, len(addresses), width):
+        address = addresses[start : start + width]
+        minimum = sum(1 << i for i, bit in enumerate(address) if bit == "1")
+        if minimum < offset or _max_unsigned(address) >= stop:
+            return False
+    return True
 
 
 def _memory_inputs(
@@ -147,15 +270,19 @@ def _memory_inputs(
                 end = len(words) - (index - 1) * width
                 stored += words[end - width : end]
     read.extend(value for value in ("x", "z") if value in stored)
-    if "1" in parameters["RD_COLLISION_X_MASK"]:
+    if "1" in parameters["RD_COLLISION_X_MASK"] or not _read_addresses_defined(
+        connections, parameters
+    ):
         read.append("x")
     return read
 
 
-def _initial_bits(module: dict[str, Any], state: str) -> set[Any]:
+def _initial_bits(
+    module: dict[str, Any], state: str, roots: dict[Any, Any]
+) -> set[Any]:
     """Yosys puts a register's initial value on its Q net, MSB first."""
     return {
-        bit
+        roots.get(bit, bit)
         for net in module.get("netnames", {}).values()
         for bit, value in zip(
             net["bits"],
@@ -166,31 +293,24 @@ def _initial_bits(module: dict[str, Any], state: str) -> set[Any]:
     }
 
 
-def _affected_bits(
-    cells: list[tuple[str, list[Any], list[Any]]],
-    sourced: set[Any],
-    top_module: dict[str, Any],
-    state: str,
-) -> set[Any]:
-    """Propagate possible high impedance or unknown values through logic."""
-    affected = _initial_bits(top_module, state)
+def _downstream(cells: list[_Cell], sources: set[Any]) -> set[Any]:
+    """All bits a source can reach. Visit each cell once, including around feedback."""
     readers: dict[Any, list[int]] = {}
-    pending: list[int] = []
-    for index, (kind, read, _) in enumerate(cells):
-        if (state == "z" and kind in _TRISTATE_CELLS) or any(
-            bit == state
-            or bit in affected
-            or (state == "z" and isinstance(bit, int) and bit not in sourced)
-            for bit in read
-        ):
-            pending.append(index)
+    for index, (_, read, _) in enumerate(cells):
         for bit in read:
             readers.setdefault(bit, []).append(index)
+    affected = sources.copy()
+    pending = list(sources)
+    visited: set[int] = set()
     while pending:
-        for bit in cells[pending.pop()][2]:
-            if bit not in affected:
-                affected.add(bit)
-                pending += readers.get(bit, ())
+        for index in readers.get(pending.pop(), ()):
+            if index in visited:
+                continue
+            visited.add(index)
+            for bit in cells[index][2]:
+                if bit not in affected:
+                    affected.add(bit)
+                    pending.append(bit)
     return affected
 
 

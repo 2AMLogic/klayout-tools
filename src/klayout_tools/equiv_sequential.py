@@ -24,6 +24,7 @@ from .equiv_counterexample import (  # noqa: F401  (re-exported)
 )
 from .equiv_errors import EquivError
 from .equiv_opaque import stage1_failure_report
+from .equiv_opaque_sources import PlanningInputs
 from .equiv_pdk import _PdkLiberty
 from .equiv_replay import DEFAULT_SIM_BACKEND
 from .equiv_replay import diverging_names as diverging_names
@@ -31,6 +32,7 @@ from .equiv_replay import (
     run_counterexample_confirmation as run_counterexample_confirmation,
 )
 from .equiv_report import _build_report as _build_report
+from .equiv_report import _equiv_provenance
 from .equiv_seq_stage1 import (  # noqa: F401  (re-exported)
     _parse_unproven_equiv_signals,
     _resume_report_from_committed_stage1,
@@ -232,17 +234,9 @@ def _run_sequential(
     pdk_liberty: _PdkLiberty | None,
     request_doc: dict[str, Any],
     request_dir: str,
+    planning_inputs: PlanningInputs | None = None,
 ) -> dict[str, Any]:
-    """The ``"yosys-sequential"`` engine's own top-level driver, called from
-    ``run_equiv`` once ``gold``/``gate``/``port_map``/``output_dir`` are
-    already resolved -- see this module's docstring, "Engine:
-    yosys-sequential" section, for the two-stage rationale, and
-    "Resumable runs" (issue #2280) for the ``resume`` contract: a
-    fingerprint-matched, log-corroborated ``stage1.commit.json`` skips
-    stage 1 (an ``all_proven`` record yields the final ``"equivalent"``
-    envelope directly; an ``unproven_cells`` record re-enters at stage 2),
-    and every other case re-runs stage 1, committing its own record for
-    the next resume."""
+    """Run or resume the sequential proof with one report context for all stages."""
     script1_path = os.path.join(output_dir, "equiv_seq_stage1.ys")
     netlist_path = os.path.join(output_dir, "equiv_seq_netlist.v")
     log1_path = os.path.join(output_dir, "equiv_seq_stage1.log")
@@ -251,6 +245,22 @@ def _run_sequential(
 
     int_timeout = max(1, round(effective_timeout_s))
     engine_version = yosys_version(yosys_binary)
+    fingerprint = stage_fingerprint(
+        gold=gold,
+        gate=gate,
+        port_map=port_map,
+        effective_timeout_s=effective_timeout_s,
+        engine=engine,
+        induction_depth=induction_depth,
+        sim_backend=sim_backend,
+    )
+
+    # Bind the report and stage record to the files used to elaborate the cut.
+    # Once verified, proof and report can both use their snapshots through a live edit.
+    provenance = None
+    if planning_inputs is not None:
+        provenance = _equiv_provenance(gold, gate, pdk_liberty)
+        planning_inputs.check_revision()
     report_ctx = _SequentialReportContext(
         engine=engine,
         engine_version=engine_version,
@@ -266,15 +276,7 @@ def _run_sequential(
         netlist_path=netlist_path,
         resume=resume_block,
         pdk_liberty=pdk_liberty,
-    )
-    fingerprint = stage_fingerprint(
-        gold=gold,
-        gate=gate,
-        port_map=port_map,
-        effective_timeout_s=effective_timeout_s,
-        engine=engine,
-        induction_depth=induction_depth,
-        sim_backend=sim_backend,
+        provenance=provenance,
     )
 
     # Only --resume tries to adopt a previous commit. A fresh stage 1 always

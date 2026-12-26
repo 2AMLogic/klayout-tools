@@ -1,20 +1,9 @@
 """A proof that stops at a declared opaque module (issue #9652).
 
-A side may declare modules it has no logic for (``blackbox_verilog`` /
-``blackbox_liberty`` -- a hard macro, see
-:func:`klayout_tools.equiv_report._resolve_side`). Elaboration then succeeds,
-but the SAT / ``equiv_make`` proof cannot reason through such an instance and
-Yosys aborts with ``No SAT model available for cell <name> (<type>)``. That
-is not a tool failure: the honest answer is ``"inconclusive"``, naming the
-opaque cell, never an ``EquivError`` and never ``"equivalent"``.
-
-The opt-in named cut (issue #10869) is the way past that stop for one
-instance: ``request.opaque_cut`` names it, :func:`plan_opaque_cut` validates
-the match on both sides, replaces the instance with module ports, and checks
-those ports on the prepared designs shared by all proof stages.
-``equiv_make`` feeds each macro output from a shared input and compares every macro
-input bit with the design's own outputs, so the verdict is relative to the
-assumption that both sides instantiate the same macro.
+An unmodelled blackbox makes a proof inconclusive. A named cut (issue #10869)
+validates one macro on both sides and exposes its pins before optimization.
+Every proof stage consumes those prepared designs. The solver shares the
+macro outputs and compares its inputs under the same-macro assumption.
 """
 
 from __future__ import annotations
@@ -196,7 +185,7 @@ def plan_opaque_cut(
     output_dir: str,
     timeout_s: float,
     yosys_binary: str,
-) -> float:
+) -> tuple[float, PlanningInputs | None]:
     """Validate ``request.opaque_cut`` against both elaborated sides and arm
     the cut, before any proof is constructed (issue #10869).
 
@@ -206,10 +195,10 @@ def plan_opaque_cut(
     the exported proof ports after optimization. Every proof stage consumes
     the resulting RTLIL, named by content and fingerprinted for resume.
     Other planning files stay private to this call. Return the time charged
-    to the Yosys planning budget.
+    to the Yosys planning budget and the input revision it validated.
     """
     if "opaque_cut" not in request_doc:
-        return 0.0
+        return 0.0, None
     instance = request_doc["opaque_cut"]
     if not isinstance(instance, str) or not _INSTANCE_NAME_RE.fullmatch(instance):
         raise EquivError(
@@ -248,7 +237,7 @@ def _plan_in(
     port_map: dict[str, str],
     timeout_s: float,
     yosys_binary: str,
-) -> float:
+) -> tuple[float, PlanningInputs]:
     paths = {label: _dump_paths(work_dir, _PLAN_NAME, label) for label in sides}
     originals = {
         label: os.path.join(work_dir, f"{_PLAN_NAME}_{label}_original.json")
@@ -264,10 +253,14 @@ def _plan_in(
         lines += reads
         lines += [
             f"hierarchy -check -top {side['top']}",
-            "proc",
+            # Keep assignments directional until the cut is validated.
+            "insbuf",
+            "proc -noopt",
             "flatten",
-            "memory_collect",  # Join read ports, write ports and initial contents.
-            f"write_json {originals[label]}",
+            "opt_expr -keepdc t:$meminit*",  # Resolve constant memory init enables.
+            "memory_collect",
+            "insbuf",  # Include assignments introduced by lowering and flattening.
+            *([f"write_json {originals[label]}"] if port_map else []),
             *_port_rename_lines(label, side["top"], port_map),
             *_dump_lines(paths[label]),
             "design -reset",
@@ -342,7 +335,7 @@ def _plan_in(
     }
     for label, side in sides.items():
         side["opaque_cut"] = CutPlan(copy.deepcopy(plan), *ready[label])
-    return elapsed
+    return elapsed, revision
 
 
 #: The directory part of the source path inside a Yosys-generated name
