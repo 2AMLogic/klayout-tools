@@ -20,7 +20,8 @@ from pathlib import Path
 
 import pytest
 
-from klayout_tools import output_lock, sim, sim_outdir
+import test_sim_decks as deck_suite
+from klayout_tools import output_lock, sim, sim_batch, sim_outdir
 from klayout_tools.cli import main
 from klayout_tools.output_lock import OutputDirLockedError
 from test_output_lock import (
@@ -37,6 +38,8 @@ from test_sim_batch import (
 )
 from test_sim_commands import _approvals
 from test_sim_commands import _request as _commands_request
+from test_sim_decks_batch_split import _MultiFleet
+from test_sim_decks_batch_split import _request as _split_deck_request
 from test_sta_output_lock import _in_session
 
 pytestmark = pytest.mark.skipif(
@@ -229,8 +232,100 @@ def test_a_command_list_on_the_shared_default_is_refused_with_the_remedy(
         lambda: sim.run_sim(request, backend="local", command_approvals=approvals)
     )
 
-    assert str(err).endswith(f"; {_PLAIN}, or {_ADVICE}")
-    assert not (tmp_path / ".klt").exists()
+    assert str(err).endswith(f"; {_PLAIN}, or {sim_outdir.COMMANDS_HINT}")
+    assert "--attach" not in str(err) and not (tmp_path / ".klt").exists()
+    with pytest.raises(sim.SimError, match="--attach does not apply"):
+        sim.run_sim(request, backend="local", attach_job_id="job")
+
+
+@pytest.mark.parametrize("max_units", [2, 5], ids=["split", "unsplit"])
+def test_a_deck_submit_on_the_shared_default_is_refused_with_the_remedy(
+    tmp_path, monkeypatch, holder_factory, capsys, max_units
+):
+    """A deck ``--submit-only`` takes its lock in the submit itself, whether
+    or not ``--max-units-per-job`` splits the five decks."""
+    calls = deck_suite.TestBatchAsync.install(monkeypatch, _MultiFleet())
+    path = deck_suite.write_request(tmp_path, _split_deck_request(tmp_path))
+    holder_factory(tmp_path / ".klt" / "sim")
+    argv = ["sim", str(path), "--backend", "batch", "--submit-only"]
+    argv += ["--max-units-per-job", str(max_units), "--format", "json"]
+
+    assert main(argv) == 1
+    message = _reported(capsys, "sim", "json")
+
+    assert message.endswith(f"; {_PLAIN}, or {_ADVICE}")
+    assert calls == [] and not (tmp_path / ".klt").exists()
+
+
+def test_a_deck_submit_on_a_chosen_outdir_keeps_the_plain_refusal(
+    tmp_path, monkeypatch, holder_factory
+):
+    calls = deck_suite.TestBatchAsync.install(monkeypatch, _MultiFleet())
+    path = deck_suite.write_request(tmp_path, _split_deck_request(tmp_path))
+    holder_factory(tmp_path / "chosen")
+
+    err = _refusal(
+        lambda: sim.run_sim(
+            str(path),
+            backend="batch",
+            submit_only=True,
+            artifacts_dir=str(tmp_path / "chosen"),
+        )
+    )
+
+    assert err.hint is None and str(err).endswith(f"; {_PLAIN}") and calls == []
+
+
+@pytest.mark.parametrize("map_dir", [".klt/sim", "out/a"])
+def test_a_deck_attach_names_the_remedy_only_if_a_new_outdir_would_help(
+    tmp_path, monkeypatch, holder_factory, map_dir
+):
+    """An attached shard map's directory is owned too. A map kept in the
+    shared default stays there whatever ``-o`` says."""
+    calls = deck_suite.TestBatchAsync.install(monkeypatch, _MultiFleet())
+    path = deck_suite.write_request(tmp_path, _split_deck_request(tmp_path))
+    holder_factory(tmp_path / ".klt" / "sim")
+    manifest = tmp_path / map_dir / sim_batch.BATCH_SHARDS_FILENAME
+
+    err = _refusal(
+        lambda: sim.run_sim(str(path), backend="batch", attach_job_id=str(manifest))
+    )
+
+    assert err.hint == (None if map_dir == ".klt/sim" else _ADVICE)
+    assert calls == []
+
+
+@pytest.mark.parametrize("plots", [".klt/sim/plots", "waveform-plots"])
+def test_a_plot_run_is_told_to_move_its_plot_dir_too(
+    tmp_path, monkeypatch, holder_factory, plots
+):
+    runner = _FakeRunner()
+    path = _sibling(tmp_path, monkeypatch, runner, "b")
+    holder_factory(tmp_path / ".klt" / "sim")
+
+    err = _refusal(lambda: sim.run_sim(str(path), plot_dir=str(tmp_path / plots)))
+
+    assert err.hint == _ADVICE + sim_outdir.PLOT_CLAUSE
+    assert str(err).endswith(f"; {_PLAIN}, or {err.hint}") and runner.calls == []
+
+
+def test_a_new_outdir_alone_does_not_free_a_plot_dir_inside_the_default(
+    tmp_path, monkeypatch, holder_factory
+):
+    """Why the plot clause exists."""
+    runner = _FakeRunner()
+    path = _sibling(tmp_path, monkeypatch, runner, "b")
+    holder_factory(tmp_path / ".klt" / "sim")
+
+    err = _refusal(
+        lambda: sim.run_sim(
+            str(path),
+            artifacts_dir=str(tmp_path / "out" / "b"),
+            plot_dir=str(tmp_path / ".klt" / "sim" / "plots"),
+        )
+    )
+
+    assert err.relation == "ancestor" and err.hint is None and runner.calls == []
 
 
 def test_a_lock_taken_without_a_hint_is_unchanged(tmp_path, holder_factory):

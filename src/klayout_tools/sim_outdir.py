@@ -14,28 +14,59 @@ finds none for its job.
 
 The default stays where it is: ``--resume`` and ``--attach`` find a run's
 checkpoint, receipt and shard map there. The refusal names the remedy
-instead -- a distinct ``-o`` per request, and the same ``-o`` to attach it.
+instead -- a distinct ``-o`` per request, and the same ``-o`` to attach it --
+and only what the refused request can do: a command list has no ``--attach``,
+and a ``--plot`` directory or an attached shard map is owned too, so a new
+``-o`` alone does not move it.
 """
 
 from __future__ import annotations
 
 import contextlib
+import os
 
 from . import output_lock
 
-#: What a refusal of the default artifacts directory tells the caller to do
-#: instead (issue #11323); see :func:`own_persistent_roots`.
-SHARED_DEFAULT_HINT = (
+_DISTINCT_OUTDIR = (
     "pass a distinct -o/--outdir per request (every request in one directory "
-    "defaults to the same .klt/sim; --attach takes the same -o)"
+    "defaults to the same .klt/sim"
 )
 
+#: What a refusal of the default artifacts directory tells the caller to do
+#: instead (issue #11323); see :func:`shared_default_hint`.
+SHARED_DEFAULT_HINT = f"{_DISTINCT_OUTDIR}; --attach takes the same -o)"
+#: The same for a command list, which refuses ``--attach``.
+COMMANDS_HINT = f"{_DISTINCT_OUTDIR})"
+#: Added for a ``--plot`` run: that directory is owned as well, so one inside
+#: the shared default (or shared with a sibling) would still be refused.
+PLOT_CLAUSE = ", and a --plot directory of its own outside that .klt/sim"
 
-def shared_default_hint(artifacts_dir: str | None) -> str | None:
-    """:data:`SHARED_DEFAULT_HINT` for a run left on the default artifacts
-    directory, ``None`` for one whose caller chose its own: a chosen
-    directory is not shared by convention, so nothing is claimed about it."""
-    return None if artifacts_dir is not None else SHARED_DEFAULT_HINT
+
+def shared_default_hint(
+    artifacts_dir: str | None,
+    *,
+    attach: bool = True,
+    plot_dir: str | None = None,
+) -> str | None:
+    """The remedy for a run left on the default artifacts directory, ``None``
+    for one whose caller chose its own: a chosen directory is not shared by
+    convention, so nothing is claimed about it. ``attach`` is ``False`` for a
+    request form without ``--attach``; ``plot_dir`` is the run's ``--plot``."""
+    if artifacts_dir is not None:
+        return None
+    hint = SHARED_DEFAULT_HINT if attach else COMMANDS_HINT
+    return hint if plot_dir is None else hint + PLOT_CLAUSE
+
+
+def deck_hint(
+    artifacts_dir: str | None, outdir: str, map_dir: str | None
+) -> str | None:
+    """A deck-list run's remedy. ``map_dir`` is the real directory of the shard
+    map being attached: when that is ``outdir`` itself it stays owned whatever
+    ``-o`` says, so only waiting helps and nothing is added."""
+    if map_dir == os.path.realpath(outdir):
+        return None
+    return shared_default_hint(artifacts_dir)
 
 
 def own_persistent_roots(

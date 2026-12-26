@@ -4110,7 +4110,11 @@ unknown), `locked_directory` and `relation` (`same`/`ancestor`/`descendant`).
 the run's default artifacts directory, `<request dir>/.klt/sim`, which every
 request in that directory shares (issue #11323): `...; wait for it to finish
 and retry, or pass a distinct -o/--outdir per request (every request in one
-directory defaults to the same .klt/sim; --attach takes the same -o)`. A run
+directory defaults to the same .klt/sim; --attach takes the same -o)`. A
+command-list request, which has no `--attach`, omits `; --attach takes the
+same -o`; a `--plot` run appends `, and a --plot directory of its own outside
+that .klt/sim`; and a deck-list `--attach` of a shard map kept in the default
+directory appends nothing, because a new `-o` would not move the map. A run
 refused on a directory it chose with `-o`, or on an ancestor or descendant of
 another run's, keeps the first sentence; `error.code` and the exit code are
 the same in every case, and no other command appends a remedy.

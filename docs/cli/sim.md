@@ -1996,15 +1996,24 @@ before any S3 write.
 **Sibling requests in one directory**
 ([#11323](https://github.com/2AMLogic/klayout-tools/issues/11323)). Without
 `-o`, every request in a directory defaults to the same `.klt/sim`, and a
-corner request owns that directory until it exits — a `--submit-only` through
-its `--wait-for-capacity` wait included — because the submit writes its
-receipt there under a fixed name (`batch-receipt.json`; a sharded submit,
-`batch-shards.json`). Two sibling requests submitted at once from one
-directory therefore do not both go through:
+corner or `decks` request that submits to batch owns that directory until it
+exits — a `--submit-only` through its `--wait-for-capacity` wait included —
+because that is where a submit keeps its receipt or shard map, under a fixed
+name (`batch-receipt.json`; a sharded or split submit, `batch-shards.json`; an
+unsplit `decks` submit writes a receipt only under `-o`, but owns the
+directory all the same). Two sibling requests submitted at once from one
+directory therefore do not both go through. Run these in two terminals,
+starting the second while the first is still waiting for capacity (run one
+after the other, both are accepted; see below):
 
 ```bash
-klt sim a.json --backend batch --submit-only --wait-for-capacity 600   # accepted
-klt sim b.json --backend batch --submit-only --wait-for-capacity 600   # outdir_locked
+# terminal 1: accepted, and still waiting for capacity
+klt sim a.json --backend batch --submit-only --wait-for-capacity 600
+```
+
+```bash
+# terminal 2, before terminal 1 returns: outdir_locked
+klt sim b.json --backend batch --submit-only --wait-for-capacity 600
 ```
 
 The second exits `1` before any S3 write with `error.code: "outdir_locked"`
@@ -2033,10 +2042,20 @@ but each overwrites the previous receipt, so an earlier job's
 check. To submit siblings in one invocation, use `--batch-set`: every member
 gets its own directory named after its request's stem (under `-o`, or beside
 the others under the default; see "Submitting a set of requests"). The same
-remedy is named when a blocking run or an `--attach`
-— of a corner, `decks` or `commands` request — is refused on the shared
-default; a run refused on a directory it chose with `-o`, or on an ancestor
-or descendant of another run's, keeps the plain message. `error.code` is
+remedy is named when a blocking run or an `--attach` is refused on the shared
+default, shaped to what the request can do:
+
+- a `commands` request has no `--attach`, so the message leaves that clause
+  out;
+- a `--plot` run adds `, and a --plot directory of its own outside that
+  .klt/sim`, since the plot directory is owned too and one inside the shared
+  default would still be refused under a new `-o`;
+- a `decks` `--attach` of a shard map kept in the shared default keeps the
+  plain message: the map's directory stays owned whatever `-o` says, so wait
+  and retry.
+
+A run refused on a directory it chose with `-o`, or on an ancestor or
+descendant of another run's, also keeps the plain message. `error.code` is
 `outdir_locked` in every case.
 
 **Sharded form** ([#4620](https://github.com/2AMLogic/klayout-tools/issues/4620),

@@ -1562,7 +1562,7 @@ def run_sim(
     ``artifacts_dir`` when keeping artifacts, resuming, plotting or using
     an off-host backend. They also lock ``plot_dir`` when set. Dry runs
     take no lock. Command-list runs lock their outdir. Deck-list runs lock
-    theirs except for dry runs and unsplit submits. A competing run that uses
+    theirs except for dry runs. A competing run that uses
     :func:`klayout_tools.output_lock.hold_output_dir` raises
     :class:`~klayout_tools.output_lock.OutputDirLockedError`; one refused on
     the default ``artifacts_dir``, which every request in its directory
@@ -1712,7 +1712,7 @@ def _dispatch_command_request(
             outdir,
             None,
             persistent=True,
-            hint=sim_outdir.shared_default_hint(artifacts_dir),
+            hint=sim_outdir.shared_default_hint(artifacts_dir, attach=False),
         )
     report = sim_commands.run_command_request(
         request,
@@ -1829,7 +1829,7 @@ def _dispatch_deck_request(
             outdir,
             map_dir,
             persistent=True,
-            hint=sim_outdir.shared_default_hint(artifacts_dir),
+            hint=sim_outdir.deck_hint(artifacts_dir, outdir, map_dir),
         )
     report = run_deck_request(
         request,
@@ -2727,7 +2727,7 @@ def _run_sim_corners(
     )
     analysis = resolved.analysis
     # Issue #11323: `-o` unset means the shared default; read before it is resolved.
-    lock_hint = sim_outdir.shared_default_hint(artifacts_dir)
+    lock_hint = sim_outdir.shared_default_hint(artifacts_dir, plot_dir=plot_dir)
     artifacts_dir = resolved.artifacts_dir
     backend = resolved.backend
     backend_from_host_default = resolved.backend_from_host_default

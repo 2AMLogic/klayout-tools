@@ -26,6 +26,7 @@ from . import (
     sim_decks_batch,
     sim_decks_shard_map,
     sim_decks_split,
+    sim_outdir,
 )
 from ._digest import sha256_file_required
 from .output_lock import hold_output_dir
@@ -71,7 +72,7 @@ def submit(
     as the CLI gave it, so a shard's recorded ``capacity_wait.source`` says
     ``flag`` (issue #10200), as a blocking split run's does."""
     map_path = os.path.join(outdir, sim_batch.BATCH_SHARDS_FILENAME)
-    with hold_output_dir(outdir):
+    with hold_output_dir(outdir, hint=sim_outdir.shared_default_hint(artifacts_dir)):
         document = None
         if os.path.lexists(map_path):
             document = _resume_document(request, map_path)
