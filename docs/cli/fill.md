@@ -1,7 +1,22 @@
 # `klt fill`
 
-Insert density **fill** shapes on a PDK's fill layers. Writes a new layout; the
-input is never modified.
+Insert density **fill** shapes on a PDK's fill layers, or on the layers a rules
+file maps for any other process. Writes a new layout; the input is never
+modified.
+
+```
+klt fill <file> (--pdk sky130|gf180mcu --layers <json> | --rules <rules.json>)
+          (--boundary prBoundary | --extent x0,y0,x1,y1) -o <out>
+          [--exclude <json>] [--target-density f] [--window um] [--fill-size um]
+          [--fill-gap um] [--top <cell>] [--format text|json]
+```
+
+Exactly one of `--pdk` and `--rules` is required.
+
+`<file>` is a GDSII or OASIS stream. A [Magic layout](rescale.md#magic-input)
+is refused, as it is in every verb.
+
+## Built-in PDK
 
 ```
 klt fill <file> --pdk sky130|gf180mcu --layers <json> (--boundary prBoundary | --extent x0,y0,x1,y1)
@@ -45,8 +60,75 @@ too. The link itself is left alone, so it still names the unchanged input.
 A separate output works as before under each of these spellings, including a
 new file whose directory is spelled in other letter case.
 
-`<file>` is a GDSII or OASIS stream. A [Magic layout](rescale.md#magic-input)
-is refused, as it is in every verb.
+## Rules file
+
+```
+klt fill <file> --rules <rules.json> (--boundary prBoundary | --extent x0,y0,x1,y1) -o <out>
+         [--layers <json>] [--exclude <json>] [--window um] [--top <cell>] [--format text|json]
+```
+
+A process without a built-in table takes its layer map from a JSON file of
+the user's, one entry per drawing layer. No process data is added to the
+repo, and the file's rules are the user's own: `klt fill` applies them as
+given. A small file:
+
+```json
+{
+  "layers": [
+    {
+      "layer": [10, 0],
+      "fill_layer": [10, 4],
+      "spacing_um": 0.05,
+      "fill_size_um": [0.05, 0.30],
+      "fill_gap_um": 0.05,
+      "grid_um": [0.46, 0.35],
+      "exclude_layers": [[90, 5]],
+      "min_density": 0.05,
+      "max_density": 0.70
+    }
+  ]
+}
+```
+
+| Key | Required | Meaning |
+|---|---|---|
+| `layer`, `fill_layer` | yes | `[layer, datatype]` of the drawing layer and of the layer its fill goes on |
+| `spacing_um` | yes | fill-to-drawing spacing, as `--spacing` |
+| `fill_size_um` | yes | a number (both edges), or `[width, length]` |
+| `fill_gap_um` | no | a number, or `[gap_x, gap_y]`; default `spacing_um` |
+| `grid_um` | no | `[x, y]` alignment pitch (below) |
+| `exclude_layers` | no | keep-out marker layers, `[[layer, datatype], ...]`; fill never enters their shapes |
+| `min_density`, `max_density` | no | density targets per window, each in `(0, 1]`, with minimum ≤ maximum |
+
+- A size or a gap may be `[x, y]`, so the fill is a rectangle: a process with
+  long, thin fill uses `[0.05, 0.30]` where a square would do.
+- `grid_um` puts the rectangles on a lattice counted from the layout origin:
+  each sits at `i*x, j*y`, so it lines up with a regular gate or fin pattern.
+  Each pitch must be at least the rectangle plus its gap on that axis. Without
+  a grid the lattice starts at the boundary's lower-left corner, as the
+  built-in fill's does.
+- An entry's `fill_layer` is that entry's alone: no other entry may name it,
+  as its `fill_layer`, its `layer` or in its `exclude_layers`. Each entry is
+  filled from the input layout, so it would not see the fill the other one
+  adds, and could pass a maximum or enter that fill. An entry may name its own
+  `fill_layer` (fill on the drawing layer itself).
+- `--exclude` boxes and `--top` apply as above. `--layers` is optional here:
+  it narrows the run to those drawing layers of the file, and a layer the
+  file does not map exits `1`.
+- `--spacing`, `--fill-size`, `--fill-gap` and `--target-density` are refused
+  with `--rules`: each would apply to every layer, where the file gives each
+  layer its own. `--window` (default 100 um) stays a command-line value.
+
+### Minimum and maximum density
+
+With `min_density` a window is filled until it reaches the minimum; with
+`max_density` never past the maximum; with neither, every free tile is used.
+A tile that crosses a window edge counts its clipped area in **every** window
+it overlaps, so a maximum is never exceeded by added fill, whatever the tile
+size. A window already above the maximum from its drawn shapes gets no fill
+and is reported. After filling, each window still below the minimum, or above
+the maximum, is listed in that layer's `misses`: by window, and with the
+limit missed.
 
 ## JSON
 
@@ -56,10 +138,63 @@ over the window tiling), and `target_reached` (`true`/`false`, `null` without
 `--target-density`; `false` when geometry cannot reach the target). Exit `0`
 on success, `1` on a failure to run.
 
+With `--rules` the report is the same envelope with `pdk`, `spacing_um`,
+`fill_size_um`, `fill_gap_um` and `target_density` `null` (each layer carries
+its own) and `rules` naming the file. Each layer adds `spacing_um`,
+`fill_size_um` `[w, l]`, `fill_gap_um` `[gx, gy]`, `grid_um` (`[x, y]` or
+`null`), `exclude_layers`, `min_density` and `max_density` (`null` when
+unset), and `misses`:
+
+```json
+{
+  "layer": "10/0",
+  "fill_layer": "10/4",
+  "fill_shape_count": 10,
+  "density_before": {"min": 0.0, "max": 0.36, "mean": 0.09},
+  "density_after": {"min": 0.0, "max": 0.36, "mean": 0.19},
+  "target_reached": false,
+  "spacing_um": 0.0,
+  "fill_size_um": [1.0, 1.0],
+  "fill_gap_um": [0.0, 0.0],
+  "grid_um": null,
+  "exclude_layers": ["90/5"],
+  "min_density": 0.2,
+  "max_density": 0.3,
+  "misses": [
+    {"window_um": {"left": 0.0, "bottom": 0.0, "right": 5.0, "top": 5.0,
+                   "width": 5.0, "height": 5.0},
+     "missed": "min", "density_after": 0.0},
+    {"window_um": {"left": 5.0, "bottom": 5.0, "right": 10.0, "top": 10.0,
+                   "width": 5.0, "height": 5.0},
+     "missed": "max", "density_after": 0.36}
+  ]
+}
+```
+
+`misses` lists one entry per window, in the tiling's order: `window_um` (the
+window, in micrometres), `missed` (`min` or `max`) and the window's
+`density_after`. `target_reached` is `null` for a layer with neither limit,
+else `false` when it has a miss.
+
+## Errors
+
+Exit `1` with the shared error envelope on stderr, nothing written:
+
+- a malformed or incomplete rules file: missing or unreadable, not JSON, not
+  an object, an unknown key, a missing `spacing_um` or `fill_size_um`, a pair
+  of the wrong shape, a pitch too small for its rectangle, a density outside
+  `(0, 1]`, a minimum above the maximum, a drawing layer named twice, or an
+  entry's `fill_layer` named by another entry. This is checked over the whole
+  file, even when `--layers` narrows the run. The message names the entry or
+  the layer: `--rules layers[0]: missing fill_size_um`.
+- `--pdk`, `--spacing`, `--fill-size`, `--fill-gap` or `--target-density`
+  with `--rules`; or neither `--pdk` nor `--rules`.
+- a `--layers` entry the rules file does not map.
+
 ## What it does not do
 
 This is **not a sign-off density check.** It inserts fill and reports a
 courtesy density measurement over the caller's windows; sign-off is the PDK's
 own density deck. It authors no density rule, is not timing- or
-coupling-aware, and fills only the layers in its table. Run
+coupling-aware, and fills only the layers in its table or rules file. Run
 `klt drc --deck <pdk>` on the output to confirm no new violations.

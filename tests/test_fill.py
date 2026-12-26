@@ -163,6 +163,30 @@ def test_target_not_reached_when_geometry_blocks(tmp_path):
     assert report["layers"][0]["target_reached"] is False
 
 
+def test_builtin_lattice_and_report_carry_nothing_from_the_rules_path(tmp_path):
+    """Without ``--rules``: squares of the default 1 um on a 2 um pitch
+    anchored at the boundary's lower-left, and the report as it was."""
+    report, _, out = _fill(tmp_path, [], extent_um=(0, 0, 40, 40), window_um=100.0)
+    fill, layout = _read(out, _MET1_FILL)
+    assert report["pdk"] == "sky130"
+    assert "rules" not in report
+    assert report["layers"] == [
+        {
+            "layer": "68/20",
+            "fill_layer": "36/28",
+            "fill_shape_count": 400,
+            "density_before": {"min": 0.0, "max": 0.0, "mean": 0.0},
+            "density_after": {"min": 0.25, "max": 0.25, "mean": 0.25},
+            "target_reached": None,
+        }
+    ]
+    corners = sorted((p.bbox().left, p.bbox().bottom) for p in fill.each())
+    assert corners == sorted(
+        (x, y) for y in range(0, 40000, 2000) for x in range(0, 40000, 2000)
+    )
+    assert layout.find_layer(*_MET1_FILL) is not None
+
+
 def test_unmapped_layer_errors(tmp_path):
     with pytest.raises(FillError, match="99/0"):
         _fill(tmp_path, [(_MET1, (0, 0, 1, 1))], layers=[(99, 0)])
