@@ -210,6 +210,7 @@
         "klayout_tools.drc_butted_diffusion",
         "klayout_tools.drc_check_kinds",
         "klayout_tools.drc_checkpoint",
+        "klayout_tools.drc_coverage_fields",
         "klayout_tools.drc_crosscheck",
         "klayout_tools.drc_deck_includes",
         "klayout_tools.drc_edge_band",
@@ -598,6 +599,7 @@
         "klayout_tools.gen_pcells._res_array_attrs",
         "klayout_tools.gen_pcells._ring_frame_params",
         "klayout_tools.gen_pcells._ring_shapes",
+        "klayout_tools.gen_pcells._tap_pad_params",
         "klayout_tools.gen_pcells.mos_array",
         "klayout_tools.gen_pcells.res_array",
         "klayout_tools.gen_pcells.resistor_strip",
@@ -615,6 +617,7 @@
         "klayout_tools.gen_spiral_inductor_rules",
         "klayout_tools.gen_spiral_inductor_spec",
         "klayout_tools.gen_spiral_inductor_symmetric",
+        "klayout_tools.gen_tap_pads",
         "klayout_tools.gen_voltage_flavor"
       ]
     },
@@ -978,6 +981,7 @@
         "klayout_tools.decks.gf180mcu",
         "klayout_tools.decks.gf180mcu_bond_pad",
         "klayout_tools.decks.gf180mcu_diodes",
+        "klayout_tools.decks.gf180mcu_esd_gr",
         "klayout_tools.decks.gf180mcu_inductor",
         "klayout_tools.decks.gf180mcu_lvs_provenance",
         "klayout_tools.decks.gf180mcu_metal",
@@ -1142,6 +1146,7 @@
         "klayout_tools.place_and_route_layers",
         "klayout_tools.place_and_route_macro_gaps",
         "klayout_tools.place_and_route_macro_halo",
+        "klayout_tools.place_and_route_macro_lib",
         "klayout_tools.place_and_route_m4_grid",
         "klayout_tools.place_and_route_min_area",
         "klayout_tools.place_and_route_min_area_limits",
@@ -1178,6 +1183,7 @@
         "klayout_tools.place_and_route_sta",
         "klayout_tools.place_and_route_stage_root",
         "klayout_tools.place_and_route_stage_output",
+        "klayout_tools.place_and_route_antenna",
         "klayout_tools.place_and_route_tap_gap",
         "klayout_tools.place_and_route_timing_repair",
         "klayout_tools.place_and_route_warnings",
@@ -1203,6 +1209,7 @@
         "klayout_tools._power_network",
         "klayout_tools._power_spec",
         "klayout_tools.cli.power_cmd",
+        "klayout_tools.ir_factor",
         "klayout_tools.ir_solver",
         "klayout_tools.power"
       ]
@@ -1424,6 +1431,7 @@
         "klayout_tools.signoff_bound_by_tree",
         "klayout_tools.signoff_candidate",
         "klayout_tools.signoff_characterization",
+        "klayout_tools.signoff_check_members",
         "klayout_tools.signoff_classify",
         "klayout_tools.signoff_composition",
         "klayout_tools.signoff_coverage_disclosure",
@@ -2213,7 +2221,7 @@
     {
       "consumer": "extract",
       "exporter": "power",
-      "reason": "Issue #2981: the terminal-pair effective-resistance adapter in extract_resistance_graph is deliberately built on the public ir_solver.solve_ir_drop, so extraction and klt power share one resistor-network solver."
+      "reason": "Issue #2981: the terminal-pair effective-resistance adapter in extract_resistance_graph is deliberately built on the public ir_solver.solve_ir_drop, so extraction and klt power share one resistor-network solver. Issue #11174 adds ir_factor.FactoredNetwork beside it, in the same group, for the many injections of one terminal matrix."
     },
     {
       "consumer": "functional_verification",
