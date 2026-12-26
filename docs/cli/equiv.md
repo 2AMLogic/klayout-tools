@@ -935,12 +935,11 @@ file is read, so the module is derived, lowered and flattened like any other.
   definition, so that gate stops at the gate side's elaboration error
   (#10949).
 
-**Verdicts from before this fix are not evidence.** An `"equivalent"` that an
-earlier build reported for a design with a `(* whitebox *)` module says
-nothing about that module's contents; re-run it. That includes `--resume`: a
-`.klt/equiv/stage1.commit.json` committed by an earlier build is still
-adopted and its `all_proven` verdict replayed without re-running Yosys. Run
-once without `--resume` (or delete the record) to prove the pair again.
+**Recheck earlier `"equivalent"` verdicts for designs with a `(* whitebox *)`
+module.** The earlier proof skipped that module's logic. Run once without
+`--resume` to prove the pair again. With `--resume`, a matching
+`all_proven` record in `.klt/equiv/stage1.commit.json` lets the engine
+return the stored verdict without running Yosys.
 
 ## Opaque instances (issue #9652)
 
