@@ -60,7 +60,12 @@ from ._parsing import (
     parse_probes,
     parse_resistance_graph_caps,
 )
-from .extract_text import _print_text, emit_extract_error, emit_scoped_report
+from .extract_text import (
+    _print_text,
+    emit_extract_error,
+    emit_scoped_report,
+    render_deck_option_error,
+)
 from .output import (
     EXIT_USAGE_ERROR,
     emit_error,
@@ -561,7 +566,11 @@ def _run_check(args: argparse.Namespace) -> int:
                 args.check, input_path=args.file, netlist_path=args.netlist
             )
     except ExtractError as exc:
-        return emit_error("extract", str(exc), args.format)
+        # Not `emit_extract_error`: this envelope carries no `code`/`details`.
+        message = str(exc)
+        if args.format == "text":
+            message = render_deck_option_error(message, exc)
+        return emit_error("extract", message, args.format, carried=exc.carried)
 
     text_renderer = render_rerun_drift if args.rerun else render_check_text
     emit_success(result, args.format, text_renderer)

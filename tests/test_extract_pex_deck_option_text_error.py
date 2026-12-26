@@ -16,6 +16,10 @@ Four sites refuse an entry, each behind a row: the preflight's deck lookup
 model-binding lookup a ``--pdk`` resolves ahead of it; the RC table's
 ``parasitic_corner``, on ``klt extract --parasitics`` and on the dry run.
 
+Two more paths reach the same refusals: ``--check --rerun``, which reads the
+options from a saved report, and ``--backend batch``, where the runner's
+diagnostic arrives as one string through its JSON envelope.
+
 The layout is ``test_extract``'s synthetic sky130 inverter; a ``--pdk`` row
 resolves a PDK install holding only the directory ``find_pdk`` probes.
 """
@@ -30,6 +34,7 @@ from pathlib import Path
 import pytest
 
 from klayout_tools.cli import main
+from klayout_tools.cli.output import emit_error
 from klayout_tools.decks import (
     InvalidDeckOptionError,
     get_extraction_deck,
@@ -41,6 +46,12 @@ from klayout_tools.extract_pdk_resolve import resolve_pdk_and_model_bindings
 from klayout_tools.extract_preflight import preflight_layout
 from klayout_tools.pex import PexError
 from klayout_tools.pex_dry_run import run_pex_dry_run
+from test_extract_batch import _argv as _batch_argv
+from test_extract_batch import _error as _batch_error
+from test_extract_batch import _status
+from test_extract_batch import fake as fake
+from test_extract_batch import no_local_extract as no_local_extract
+from test_extract_batch import repo as repo
 from test_extract_pex_input_text_error import (
     _HOSTILE,
     _SHOWN,
@@ -215,19 +226,45 @@ def test_json_keeps_the_message_verbatim(row, gds, tmp_path, capsys):
     }
 
 
-def test_rerun_rejects_a_saved_numeric_deck_option_as_json(gds, tmp_path, capsys):
+def _saved_report(tmp_path: Path, gds: str, options: dict[str, object]) -> str:
+    """A committed report recording ``options`` as its ``--deck-option`` set."""
     report = tmp_path / "extract.json"
     report.write_text(
         json.dumps(
             {
                 "file": gds,
                 "deck": "gf180mcu",
-                "provenance": {"deck": {"options": {"mim_option": 42}}},
+                "provenance": {"deck": {"options": options}},
             }
         )
     )
+    return str(report)
 
-    assert main(["extract", "--check", str(report), "--rerun", "--format", "json"]) == 1
+
+@pytest.mark.parametrize(
+    "options",
+    [_unknown_key(_HOSTILE), {"mim_option": _HOSTILE}, {"poly_res": _HOSTILE}],
+    ids=["key", "mim_option", "poly_res"],
+)
+def test_rerun_shows_a_saved_deck_option_escaped_on_one_line(
+    options, gds, tmp_path, capsys
+):
+    """A replay reads the options from the saved report, not the command line."""
+    report = _saved_report(tmp_path, gds, options)
+    argv = ["extract", "--check", report, "--rerun"]
+    message = _refused("gf180mcu", options)
+
+    err = _stderr(argv, capsys)
+
+    assert err == f"klt extract: {message.replace(_HOSTILE, _SHOWN)}\n"
+    assert _no_control_characters(err)
+    assert _json_error(argv, capsys) == {"command": "extract", "message": message}
+
+
+def test_rerun_rejects_a_saved_numeric_deck_option_as_json(gds, tmp_path, capsys):
+    report = _saved_report(tmp_path, gds, {"mim_option": 42})
+
+    assert main(["extract", "--check", report, "--rerun", "--format", "json"]) == 1
     captured = capsys.readouterr()
     assert captured.out == ""
     assert json.loads(captured.err) == {
@@ -275,6 +312,39 @@ def test_unused_option_cannot_change_unknown_deck_error(pdk, gds, tmp_path, caps
     assert _stderr(argv, capsys) == f"klt extract: {shown}\n"
     assert _stderr(with_option, capsys) == f"klt extract: {shown}\n"
     assert _json_error(with_option, capsys)["message"] == _deck_error(deck)
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "shown"),
+    [
+        ("a\u00ad\nklt extract: ok", "1", r"named a\xad\nklt extract: ok (available"),
+        ("poly_res", "1k\u00ad\r\x1b[2K", r"'poly_res=1k\xad\r\x1b[2K' is not"),
+    ],
+    ids=["key", "value"],
+)
+def test_runner_refusal_of_a_deck_option_is_one_escaped_text_line(
+    key, value, shown, repo, fake, no_local_extract, tmp_path, capsys
+):
+    """The runner's diagnostic reaches the client as a string in its JSON
+    envelope, so the text line escapes it there (issue #10859)."""
+    with pytest.raises(InvalidDeckOptionError) as refusal:
+        get_extraction_deck("gf180mcu", {key: value})
+    emit_error("extract", str(refusal.value), "json")  # the runner's stderr
+    fake.statuses = [_status("failed", exit_code="1")]
+    fake.outputs = {"stderr.log": capsys.readouterr().err}
+    option = f"{key}={value}"
+    argv = _batch_argv(repo, tmp_path / "o.spice", "--deck", "gf180mcu")
+    argv += ["--deck-option", option]
+
+    assert main(argv) == 1
+    assert str(refusal.value) in _batch_error(capsys)["message"]
+
+    assert main([*argv, "--format", "text"]) == 1
+    err = capsys.readouterr().err
+    assert shown in err
+    assert err.splitlines() == [err.removesuffix("\n")]
+    assert not {"\x1b", "\r", "\u00ad"} & set(err)
+    assert no_local_extract == []
 
 
 def _assert_fields(error: ExtractError, *expected: str) -> None:
