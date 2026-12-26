@@ -43,8 +43,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from ._layout import clip_box as _clip_box
 from ._layout import load_layout, select_top_cells
+from ._region_box import region_box
 from .build_identity import require_supported_klayout
 from .components_errors import ComponentsError
 from .components_graph import components_for_cell
@@ -206,7 +206,7 @@ def run_components_report(
 
     top_cells = select_top_cells(layout, top, ComponentsError)
     dbu = layout.dbu
-    clip_box = _clip_box(kdb, region_um, dbu) if region_um is not None else None
+    clip_box = region_box(kdb, region_um, dbu, ComponentsError)
 
     if probe_specs and len(top_cells) > 1:
         names = ", ".join(cell.name for cell in top_cells)

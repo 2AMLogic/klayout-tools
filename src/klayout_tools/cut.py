@@ -47,8 +47,8 @@ from typing import Any
 
 from ._c_stdout import require_distinct_output
 from ._jsonnum import is_finite_number, is_int
-from ._layout import clip_box as _clip_box
 from ._layout import load_layout, resolve_top_cell, write_layout
+from ._region_box import region_box
 
 #: ``error.code`` of the refusal raised when the rules matched no shape:
 #: the one failure a driver committing negative controls wants to tell from
@@ -261,7 +261,7 @@ def _window_box(
     """
     if box is None:
         return None
-    window = _clip_box(kdb, box, dbu)
+    window = region_box(kdb, box, dbu, CutError, "--remove-box")
     if window.width() <= 0 or window.height() <= 0:
         left, bottom, right, top = box
         raise CutError(

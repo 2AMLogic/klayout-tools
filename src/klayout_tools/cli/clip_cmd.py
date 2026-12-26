@@ -18,8 +18,8 @@ from __future__ import annotations
 
 import argparse
 
+from .._region_box import load_region
 from ..clip import ClipError, run_clip
-from ._parsing import load_region
 from .output import emit_error, emit_success
 
 

@@ -244,7 +244,7 @@ line `(output truncated at --max-items N; see JSON counts)` after its counts.
 | Exit code | Meaning                                                              |
 | --------- | --------------------------------------------------------------------- |
 | `0`       | Success — report written to stdout.                                   |
-| `1`       | The file is missing, unreadable or not a recognisable layout; the stream has no top cell or more than one and no `--top` was given; `--top`/`--cell` names no cell; a `--layer` is malformed or not carried by the stream; `--window` is malformed, has no area in micrometres, or rounds to zero width or height at the layout's database unit; `--max-items` is negative. |
+| `1`       | The file is missing, unreadable or not a recognisable layout; the stream has no top cell or more than one and no `--top` was given; `--top`/`--cell` names no cell; a `--layer` is malformed or not carried by the stream; `--window` is malformed, has no area in micrometres, rounds to zero width or height at the layout's database unit, or lies outside the layout's coordinate range; `--max-items` is negative. |
 | `2`       | Usage error (missing argument, both of `--top`/`--cell`, a non-integer `--max-items`, bad `--format` value) — from argparse. |
 
 Per [`docs/json-contract.md`](../json-contract.md#exit-codes)'s additive

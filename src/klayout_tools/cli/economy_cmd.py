@@ -2,12 +2,12 @@
 
 import argparse
 
+from .._region_box import load_region
 from ..economy import EconomyError
 from ..economy_content import parse_content_layers
 from ..economy_device_classes import check_device_class_args
 from ..economy_footprint import economy_report_with_footprint
 from ..economy_footprint_utilization import FootprintRequest
-from ._parsing import load_region
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success, render_table
 
 
@@ -29,7 +29,13 @@ def _footprint_request(
     if any(not selector.strip() for selector in selectors):
         raise EconomyError("--footprint-select must name a placement")
     text = boundary if boundary.lstrip().startswith("[") else f"[{boundary}]"
-    rectangle = load_region(text, EconomyError, "--footprint-boundary", parse_int=float)
+    rectangle = load_region(
+        text,
+        EconomyError,
+        "--footprint-boundary",
+        parse_int=float,
+        require_finite=False,
+    )
     assert rectangle is not None  # load_region returns None only for a None value
     return FootprintRequest(rectangle, tuple(selectors))
 

@@ -18,8 +18,8 @@ from __future__ import annotations
 
 import argparse
 
+from .._region_box import load_region
 from ..tap_distance import TapDistanceError, run_tap_distance
-from ._parsing import load_region
 from .output import emit_error, emit_success, render_table
 
 EXIT_PASS = 0

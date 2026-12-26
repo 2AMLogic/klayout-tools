@@ -53,10 +53,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from ._layout import clip_box as _clip_box
 from ._layout import load_layout, require_known_cells, validate_cells
 from ._layout import select_top_cells as _select_top_cells_shared
 from ._provenance import build_provenance
+from ._region_box import region_box
 from .env_provenance import repo_relative_path
 from .ring_check_enclosed import _partition_enclosed
 
@@ -189,7 +189,7 @@ def run_ring_check(
     top_cells = _select_top_cells(layout, top)
 
     dbu = layout.dbu
-    clip_box = _clip_box(kdb, region_um, dbu) if region_um is not None else None
+    clip_box = region_box(kdb, region_um, dbu, RingCheckError)
 
     violations: list[dict[str, Any]] = []
     cache: dict[tuple[int, int], Any] = {}

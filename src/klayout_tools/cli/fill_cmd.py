@@ -13,8 +13,9 @@ import argparse
 import json
 from collections.abc import Callable
 
+from .._region_box import load_region
 from ..fill import FillError, run_fill
-from ._parsing import load_json_path_or_inline, load_region, parse_layer_pairs
+from ._parsing import load_json_path_or_inline, parse_layer_pairs
 from .output import emit_error, emit_success, render_table
 
 EXIT_OK = 0

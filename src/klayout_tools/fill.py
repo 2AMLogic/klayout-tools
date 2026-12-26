@@ -32,7 +32,8 @@ from typing import Any
 
 from ._c_stdout import require_distinct_output
 from ._jsonnum import is_finite_number, is_number
-from ._layout import bbox_um_dict, clip_box, load_layout, resolve_top_cell, write_layout
+from ._layout import bbox_um_dict, load_layout, resolve_top_cell, write_layout
+from ._region_box import region_box
 
 #: ``prBoundary`` drawing layer/datatype, shared with ``drc.py``.
 PR_BOUNDARY = (235, 4)
@@ -167,7 +168,7 @@ def _boundary_region(
     if boundary is None and extent_um is None:
         raise FillError("no boundary given: pass --boundary prBoundary or --extent")
     if extent_um is not None:
-        region = kdb.Region(clip_box(kdb, extent_um, dbu))
+        region = kdb.Region(region_box(kdb, extent_um, dbu, FillError, "--extent"))
     else:
         if boundary != "prBoundary":
             raise FillError(f"unknown --boundary {boundary!r} (only 'prBoundary')")
@@ -394,7 +395,7 @@ def run_fill(
 
     blocked = kdb.Region()
     for box in exclude_um or []:
-        blocked.insert(clip_box(kdb, box, dbu))
+        blocked.insert(region_box(kdb, box, dbu, FillError, "--exclude entry"))
     for marker in _EXCLUDE_MARKERS[pdk]:
         blocked += _layer_region(kdb, layout, top_cell, marker)
     blocked.merge()
