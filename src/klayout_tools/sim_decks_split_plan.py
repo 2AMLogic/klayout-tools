@@ -135,16 +135,18 @@ class RecordedJobs:
     def warn_superseded(self, dispatch: dict[str, list[str]]) -> None:
         for row in self.document["shards"]:
             old = row["job_id"]
-            if row.get("state") != "submitted" or old in dispatch:
+            if row["state"] not in ("pending", "submitted") or old in dispatch:
                 continue
             ids = set(self.document[SLICES_KEY][row["index"]])
             replacements = [
                 job for job, group in dispatch.items() if ids.intersection(group)
             ]
             detail = f", replacement: {', '.join(replacements)}" if replacements else ""
+            qualifier = "possibly submitted " if row["state"] == "pending" else ""
             print_diagnostic(
-                f"klt sim: --resume: superseded job {old}{detail}. "
-                f"To release its reservation, run klt sim --cancel {old}"
+                f"klt sim: --resume: superseded {qualifier}job {old}{detail}. "
+                f"To release its reservation, run klt sim --cancel {old} "
+                "using the original fleet settings."
             )
 
 
@@ -292,9 +294,9 @@ def prepare(
             SLICES_KEY: map_groups,
         },
     )
-    manifest.flush()
     if recorded:
         recorded.warn_superseded({job.job_id: job.ids for job in prepared})
+    manifest.flush()
     if manifest.hosts > 1:
         print_diagnostic(
             f"klt sim: notice: splitting {sum(len(job.ids) for job in prepared)} "

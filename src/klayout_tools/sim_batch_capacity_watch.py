@@ -280,7 +280,7 @@ class _CapacityWatch:
                     now=sim_batch._utc_now,
                     notify=on_phase,
                     record=(attached.path, (attached, index)),
-                    require_missing_status=True,
+                    confirm_queued=True,
                     launch_kwargs=kwargs,
                 )
             else:

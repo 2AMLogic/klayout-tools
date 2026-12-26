@@ -1,12 +1,4 @@
-"""Dispatch and collect split batch deck runs (issue #5378).
-
-Each group in batch-shards.json has its own job, capacity wait, and worker
-provenance. Blocking dispatch limits concurrency across groups and retries
-capacity refusals after their siblings settle. Both blocking dispatch and
-``--attach`` collect under the submitter's PDK policy and merge the reports
-in request order. :mod:`sim_decks_split_submit` writes the same map for
-detached submissions.
-"""
+"""Dispatch, retry and collect split batch deck runs in request order (#5378)."""
 
 from __future__ import annotations
 
@@ -162,6 +154,23 @@ def run_split(
 ShardOutcome = tuple[dict[str, Any], dict[str, Any], bool]
 
 
+def _check_dispatch(
+    refusal: RunnerVersionRefusal,
+    interrupted: Event,
+    manifest: DeckShardManifest,
+    index: int,
+) -> None:
+    """Recheck both stop signals at every launch, including after backoff."""
+    if (message := refusal.message) is not None:
+        manifest.mark(index, "launch_skipped")
+        raise sim_batch.BatchError(message, code=sim_batch.BATCH_RUNNER_MISMATCH_CODE)
+    if interrupted.is_set():
+        manifest.mark(index, "launch_skipped")
+        raise sim_batch.BatchError(
+            "client interrupted before dispatch", code=sim_batch.BATCH_INTERRUPTED_CODE
+        )
+
+
 def _run_prepared(
     request: dict[str, Any],
     prepared: list[DeckJob],
@@ -179,8 +188,7 @@ def _run_prepared(
         config0.capacity_retries if observer is None else 0,
         (job.index for job in prepared),
     )
-    if observer is None:
-        watch.passes = passes
+    watch.passes = passes if observer is None else None
 
     @sim_batch_observer.observe_batch_jobs(observer)
     def run_one(job: DeckJob) -> ShardOutcome:
@@ -210,19 +218,12 @@ def _run_prepared(
         launching = False
         retryable = False
 
-        def check_interrupt() -> None:
-            if interrupted.is_set():
-                manifest.mark(index, "launch_skipped")
-                raise sim_batch.BatchError(
-                    "client interrupted before dispatch",
-                    code=sim_batch.BATCH_INTERRUPTED_CODE,
-                )
-
+        check_dispatch = partial(_check_dispatch, refusal, interrupted, manifest, index)
         try:
-            check_interrupt()
+            check_dispatch()
             with (
                 sim_batch_transport.scope_sharded_metadata_env(),
-                sim_batch_observer.guard_attached_launch(check_interrupt),
+                sim_batch_observer.guard_attached_launch(check_dispatch),
             ):
                 attached = manifest if job.upload_root is None else None
                 job.submit_if_needed(manifest, timestamps)
@@ -272,27 +273,16 @@ def _run_prepared(
 
     results = _run_waves(prepared, run_one, passes, refusal, watch, interrupted)
     manifest.flush()
-    return _dispatch_report(
-        results,
-        manifest,
-        outdir,
-        {
-            **config0.launch_environment(),
-            **({"capacity_retry_passes": passes.counts} if observer is None else {}),
-            **({"interrupted": True} if interrupted.is_set() else {}),
-        },
-    )
-
-
-def _dispatch_report(
-    results: dict[int, ShardOutcome],
-    manifest: DeckShardManifest,
-    outdir: str,
-    extra_remote: dict[str, Any],
-) -> dict[str, Any]:
+    extra_remote = {
+        **config0.launch_environment(),
+        **({"capacity_retry_passes": passes.counts} if observer is None else {}),
+        **({"interrupted": True} if interrupted.is_set() else {}),
+    }
     if manifest.hosts == 1 and results[0][1]["state"] == "collected":
         # A split-to-single replacement still has a single-job report.
-        return results[0][0]
+        report = results[0][0]
+        report["environment"]["remote"].update(extra_remote)
+        return report
     return merge_reports(
         [report for report, _, _ in results.values()],
         [summary for _, summary, _ in results.values()],
@@ -300,6 +290,24 @@ def _dispatch_report(
         shard_map=_batch_common.repo_relative_str(manifest.path),
         extra_remote=extra_remote,
     )
+
+
+def _settle_interrupted_wave(
+    wave: list[DeckJob],
+    futures: dict[int, Future[ShardOutcome]],
+    results: dict[int, ShardOutcome],
+    run_one: Callable[[DeckJob], ShardOutcome],
+) -> None:
+    """Drain active collectors and retain prior outcomes for unstarted retries."""
+    for queued in futures.values():
+        queued.cancel()
+    for job in wave:
+        future = futures.get(job.index)
+        if future is not None and not future.cancelled():
+            results[job.index] = future.result()
+        elif job.index not in results:
+            # The dispatch guard produces an interrupted outcome without uploading.
+            results[job.index] = run_one(job)
 
 
 def _run_waves(
@@ -313,36 +321,26 @@ def _run_waves(
     """Finish a wave before retrying its refused launches under fresh budgets."""
     cap = prepared[0].config.max_concurrent_jobs or len(prepared)
     with ThreadPoolExecutor(max_workers=max(1, min(cap, len(prepared)))) as pool:
-        results = dict(
-            zip((j.index for j in prepared), pool.map(run_one, prepared), strict=True)
-        )
-        while (
-            passes.number < passes.limit
-            and refusal.message is None
-            and not interrupted.is_set()
-        ):
-            retry = [j for j in prepared if results[j.index][2]]
-            if not retry:
-                break
-            indices = [j.index for j in retry]
+        results: dict[int, ShardOutcome] = {}
+        wave = prepared
+        while wave:
             futures: dict[int, Future[ShardOutcome]] = {}
             try:
-                passes.begin(indices, sim_batch.time.sleep)
-                watch.start_retry_pass(indices)
-                for job in retry:
+                if results:
+                    indices = [j.index for j in wave]
+                    passes.begin(indices, sim_batch.time.sleep)
+                    watch.start_retry_pass(indices)
+                for job in wave:
                     futures[job.index] = pool.submit(run_one, job)
                 for index, future in futures.items():
                     results[index] = future.result()
             except (KeyboardInterrupt, sim_batch.BatchClientInterrupted):
                 interrupted.set()
-                # Keep results from workers already collecting, including the one
-                # whose result wait was interrupted. Leave queued jobs submitted.
-                for future in futures.values():
-                    future.cancel()
-                for index, future in futures.items():
-                    if not future.cancelled():
-                        results[index] = future.result()
+                _settle_interrupted_wave(wave, futures, results, run_one)
                 break
+            if passes.number >= passes.limit or refusal.message or interrupted.is_set():
+                break
+            wave = [j for j in prepared if results[j.index][2]]
     return results
 
 

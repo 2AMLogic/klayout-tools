@@ -227,36 +227,6 @@ def test_changed_staged_deck_replaces_its_submitted_job(tmp_path, monkeypatch, c
     assert f"klt sim --cancel {previous[0]['job_id']}" in capsys.readouterr().err
 
 
-def test_runner_version_refusal_prevents_a_new_wave(tmp_path, monkeypatch):
-    fleet, clock = _fleet(monkeypatch, status={"state": "failed", "exit_code": "87"})
-    request = _request(tmp_path, count=2, max_units_per_job=1, max_concurrent_jobs=1)
-    fleet.launcher.refuse = lambda job, attempt: (
-        _NO_CAPACITY if "d0" in _staged_ids(fleet.specs[job]) else None
-    )
-
-    def collect(config, job, directory, **kwargs):
-        from pathlib import Path
-
-        (Path(directory) / sb.BATCH_REPORT_FILENAME).write_text(
-            json.dumps(
-                {
-                    "schema_version": 1,
-                    "error": {
-                        "command": "sim",
-                        "code": sb.BATCH_RUNNER_MISMATCH_CODE,
-                        "message": "image too old",
-                    },
-                }
-            )
-        )
-
-    monkeypatch.setattr(sb, "collect_outputs", collect)
-    report = _run(tmp_path, request)
-    assert report["status"] == "error" and clock.sleeps == []
-    assert report["environment"]["remote"]["capacity_retry_passes"] == {"0": 0, "1": 0}
-    assert list(fleet.launcher.attempts.values()) == [1, 1]
-
-
 def _refused_map(tmp_path, fleet, request):
     fleet.launcher.refuse = lambda job, attempt: _NO_CAPACITY
     assert _run(tmp_path, request)["passed"] == 0
@@ -462,8 +432,9 @@ def test_resume_refusal_preserves_map_and_submits_nothing(
     assert len(fleet.specs) == 2 and fleet.launcher.attempts == attempts
 
 
+@pytest.mark.parametrize("change_profile", [False, True])
 def test_resume_reconciles_lost_upload_acknowledgements(
-    tmp_path, monkeypatch, archived_fleet
+    tmp_path, monkeypatch, archived_fleet, change_profile, capsys
 ):
     fleet = archived_fleet
     request = _request(tmp_path, count=2, max_units_per_job=1)
@@ -478,6 +449,18 @@ def test_resume_reconciles_lost_upload_acknowledgements(
     path = tmp_path / "out" / sb.BATCH_SHARDS_FILENAME
     rows = json.loads(path.read_bytes())["shards"]
     assert all(row["state"] == "pending" for row in rows)
+    monkeypatch.setattr(sb, "submit_job", upload)
+    if change_profile:
+        request["batch"]["profile"] = "alternate"
+        report = _run(tmp_path, request, resume=True)
+        assert report["passed"] == 2
+        lines = capsys.readouterr().err.splitlines()
+        for row, replacement in zip(rows, _shards(report), strict=True):
+            assert any(
+                row["job_id"] in line and replacement["job_id"] in line
+                for line in lines
+            )
+        return
     report = _run(tmp_path, request, resume=True)
     assert report["passed"] == 2
     assert set(fleet.specs) == {row["job_id"] for row in rows}

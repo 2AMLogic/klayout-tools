@@ -17,6 +17,7 @@ from klayout_tools.cli import main
 from test_sim_batch import _CAP_REFUSAL, _fake_clock, _FakeClock, _FakeRunner
 from test_sim_batch_capacity_provenance import _on_clock
 from test_sim_batch_capacity_retry import _NO_CAPACITY
+from test_sim_batch_fleet_status import inventory
 from test_sim_decks import install_fake_batch, write_request
 from test_sim_decks_batch_split import _MultiFleet, _request, _run, _staged_ids
 
@@ -65,6 +66,8 @@ class _Fleet(_MultiFleet):
         self.settled: dict[int, Event] = defaultdict(Event)
 
     def read(self, argv, timeout_s):
+        if argv[1] == "status":
+            return fake_completed(json.dumps(inventory()))
         if argv[-2].endswith("/status.json"):
             status = self.statuses.get(argv[-2].split("/")[-2])
             if status is None:
@@ -81,7 +84,7 @@ def _fleet(monkeypatch, status: dict | None = None):
     clock = _FakeClock()
     fleet = _Fleet(status)
     install_fake_batch(monkeypatch, fleet)
-    monkeypatch.setattr(sb, "job_exists", lambda config, job_id: True)
+    monkeypatch.setattr(sb, "job_exists", lambda config, job_id, **kwargs: True)
     monkeypatch.setattr(sb, "launch_job", _LAUNCH_JOB)
     monkeypatch.setattr(sb, "_run_subprocess", fleet.read)
     _on_clock(monkeypatch, clock)
@@ -351,9 +354,7 @@ def test_each_shard_waiting_under_a_cap_is_named_at_once(tmp_path, monkeypatch, 
 def test_a_shard_held_back_by_a_runner_refusal_stops_counting_as_pending(
     tmp_path, monkeypatch, capsys
 ):
-    """Slice 0's worker reports a runner too old, so slices 2 and 3 are held
-    back while slice 1 waits for capacity: only slice 1 is pending in its
-    heartbeat."""
+    """Only slice 1 is waiting when the refusal blocks its next launch."""
     fleet, clock = _fleet(monkeypatch, status={"state": "failed", "exit_code": "87"})
 
     def collect(config, job_id, local_dir, **kwargs):
@@ -382,9 +383,8 @@ def test_a_shard_held_back_by_a_runner_refusal_stops_counting_as_pending(
     assert [shard["state"] for shard in _shards(report)] == ["failed"] * 4
     assert _capacity_lines(_stderr(capsys)) == [
         _waiting("1 of 4", _waiter(1, _jobs(report)[1])),
-        _waiting("1 of 4", _waiter(1, _jobs(report)[1])),
-        _abandoned(1, _jobs(report)[1], _EXHAUSTED),
     ]
+    assert fleet.launcher.attempts[_jobs(report)[1]] == 1
 
 
 def test_a_split_with_no_refusal_prints_nothing_but_its_notice(

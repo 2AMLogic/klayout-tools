@@ -5841,8 +5841,10 @@ On a split batch run, `--resume` also reads `batch-shards.json`. It checks
 each pending group's current job ceiling and verifies its staged inputs
 against the recorded digest. For an older map without a digest, it downloads
 the original inputs for comparison. A matching submitted shard keeps its job
-ID even when it is the only one left. Remote status or confirmed allocation
-means the client can collect that job without issuing another launch.
+ID even when it is the only one left. Before launching a queued job, the
+client checks fleet inventory for an instance that may still be starting.
+It collects an allocated job under the original ID. If it cannot confirm
+whether a launch is needed, it keeps the submission for another `--resume`.
 
 If a group needs a new job, stderr names the superseded reservation, its
 replacement job IDs and the `klt sim --cancel <id>` command to release it.
