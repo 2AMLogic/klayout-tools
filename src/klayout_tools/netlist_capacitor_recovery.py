@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING, Any
 from .extract_base import MOM_FEED_TOKENS
 from .extract_passive_regions import mom_capacitor_device_class
 from .lvs_resistor_bends import attach_reference_bend_parameters
+from .netlist_card_log import CardLog, logged_delegate
 from .netlist_class_registry import shared_device_class as _shared_device_class
 from .netlist_inductor_recovery import recover_inductor_x_card
 from .netlist_plain_r_cards import bare_um_r_cards, r_card_model
@@ -405,14 +406,14 @@ def make_capacitor_class_recovery_reader(
     resistor_model_classes: Mapping[str, str] | None = None,
     inductor_classes: Mapping[str, InductorDevice] | None = None,
     defined_subckt_names: Collection[str] | None = None,
+    card_log: CardLog | None = None,
 ) -> kdb.NetlistSpiceReader:
     """Build a ``kdb.NetlistSpiceReader`` whose delegate reattaches a
     recovered capacitor device-class name (see
     :func:`parse_capacitor_class_comments`) to a bare ``C`` card's device
     instead of KLayout's own generic/anonymous ``CAP`` class -- for exactly
     the ``(circuit_name, device_name)`` pairs ``recovered`` names. Every
-    other device/card (including one with no ``recovered`` entry -- a
-    missing or malformed comment) defers to KLayout's default, unchanged.
+    other card (one with a malformed comment included) keeps KLayout's default.
 
     The recovered device class is looked up in the reader's own
     one-class-object-per-name registry (:func:`_shared_device_class`), so
@@ -424,13 +425,12 @@ def make_capacitor_class_recovery_reader(
     :func:`custom_device_classes_for_deck` and the module docstring)
     additionally recognises an ``X`` card naming one of its values as a
     *device* of that class instead of the default handling's mangled-name
-    abstract circuit; ``None``/``{}`` leaves every ``X`` card to that default.
+    abstract circuit; a card none of these three tables names keeps that default.
 
     ``resistor_classes`` (issue #1157, see
     :func:`~klayout_tools.netlist_resistor_recovery.resistor_classes_for_deck`)
     recognises the same way an ``X`` card naming a *drawn-resistor* class as
-    a real 3-terminal ``DeviceClassResistor`` device; ``None``/``{}`` leaves
-    every such card to the default handling, unchanged. A *valued* ``R`` card
+    a real 3-terminal ``DeviceClassResistor`` device. A *valued* ``R`` card
     naming a key of ``resistor_model_classes`` is read under that key's class
     (issues #10380, #10429; :mod:`~klayout_tools.netlist_plain_r_cards`).
 
@@ -439,13 +439,12 @@ def make_capacitor_class_recovery_reader(
     recognises an ``X`` card naming a deck spiral-inductor class as a real
     device of that class -- ``A``/``B``/``SUB``, plus ``C`` (the centre tap)
     for a centre-tapped class such as ``inductor3`` -- with as many nets as
-    the class has terminals; ``None``/``{}`` leaves it to the default
-    handling, unchanged.
+    the class has terminals.
 
     ``defined_subckt_names`` (issue #5665) is the set of (upper-cased)
     ``.subckt`` names the text itself defines -- a defined name is a real
     circuit, never a device model, so neither lookup may claim it (see the
-    module docstring); ``None``/empty claims every name as before, unchanged.
+    module docstring). ``card_log`` collects the cards read as devices.
     """
     import klayout.db as kdb
 
@@ -497,4 +496,4 @@ def make_capacitor_class_recovery_reader(
             return handled
 
     cls = bare_um_r_cards(_CapacitorClassRecoveringDelegate, resistor_model_classes)
-    return kdb.NetlistSpiceReader(cls())
+    return kdb.NetlistSpiceReader(logged_delegate(cls, card_log))

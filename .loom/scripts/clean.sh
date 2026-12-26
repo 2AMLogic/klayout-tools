@@ -11,6 +11,12 @@
 # only ever produce `No module named loom_tools.clean`. A stale binary now
 # fails loudly with a rebuild remedy instead (#4384).
 #
+# Not in `loom_exec_script_helper` form (lib/script-helper.sh) on purpose
+# (#17624): the helper does not probe, and its refusals are different text.
+# tests/test-clean-stale-binary.sh pins the probe and both refusals below (it
+# stages only lib/locate-daemon-bin.sh and lib/repo-root.sh), and
+# tests/test-repo-root-alias.sh pins the `Searched:` root.
+#
 # Usage:
 #   clean.sh             # Interactive cleanup
 #   clean.sh --force     # Non-interactive cleanup

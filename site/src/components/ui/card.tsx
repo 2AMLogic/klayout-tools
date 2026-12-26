@@ -2,15 +2,13 @@ import * as React from "react";
 import { cn } from "@/lib/utils";
 
 /**
- * shadcn/ui-style `Card` primitives, themed for the dark gallery palette.
- * `LayoutCard` (issue #92) composes these instead of Astro's bespoke
- * `.card` styles.
+ * Crisp Teenage-Engineering instrument `Card` primitives (2-4px bezel, zero blur).
  */
 function Card({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
   return (
     <div
       className={cn(
-        "flex flex-col overflow-hidden rounded-xl border border-border bg-panel text-fog",
+        "flex flex-col overflow-hidden rounded-[3px] border border-border bg-panel text-fog",
         className,
       )}
       {...props}
@@ -19,13 +17,13 @@ function Card({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
 }
 
 function CardContent({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn("flex flex-col gap-2 px-4 pt-3.5 pb-4", className)} {...props} />;
+  return <div className={cn("flex flex-col gap-1.5 px-3 pt-2.5 pb-3", className)} {...props} />;
 }
 
 function CardTitle({ className, ...props }: React.HTMLAttributes<HTMLHeadingElement>) {
   return (
     <h2
-      className={cn("font-mono text-[1.05rem] leading-tight break-words text-fog", className)}
+      className={cn("font-mono text-[0.9rem] font-semibold leading-tight break-words text-fog", className)}
       {...props}
     />
   );
@@ -35,7 +33,7 @@ function CardDescription({ className, ...props }: React.HTMLAttributes<HTMLParag
   return (
     <p
       className={cn(
-        "line-clamp-3 text-sm leading-snug text-fog-dim [display:-webkit-box] [-webkit-box-orient:vertical]",
+        "line-clamp-2 text-[0.78rem] leading-snug text-fog-dim [display:-webkit-box] [-webkit-box-orient:vertical]",
         className,
       )}
       {...props}
