@@ -20,6 +20,8 @@ from typing import Any
 
 from ._jsonnum import is_int
 from ._provenance import combined_content_hash, content_hash
+from .equiv_errors import EquivError
+from .equiv_seq_trace import _parse_module_ports
 
 #: ``equiv_status``'s own exact success line (verified live against the
 #: pinned Yosys v0.67 this repo's own CI installs, `equiv_status.cc`'s
@@ -105,10 +107,13 @@ def stage_fingerprint(
         "induction_depth": induction_depth,
         "sim_backend": sim_backend,
     }
-    # Issue #3466: only fingerprinted when set, so existing records stay valid.
+    # `defines` (#10879) change what `read_verilog` elaborates just as
+    # `parameters` (#3466) do. Only fingerprinted when set, so existing
+    # records stay valid.
     for label, side in (("gold", gold), ("gate", gate)):
-        if side.get("parameters"):
-            payload[label]["parameters"] = side["parameters"]
+        for field in ("parameters", "defines"):
+            if side.get(field):
+                payload[label][field] = side[field]
         # Issue #9652: the declared-module files change what elaborates, so a
         # stage record made without (or with other) ones must not resume.
         for key in ("liberty_fallback", "blackbox_verilog", "blackbox_liberty"):
@@ -236,6 +241,62 @@ def _stage_log_corroborates(log_text: str, classification: str) -> bool:
     )
 
 
+def _blacklist_discard_reason(blacklist: list[str], netlist_path: str) -> str | None:
+    """Why a structurally valid record's ``blacklist`` discards it (issue
+    #10975), or ``None`` when the record is adoptable.
+
+    The live cut-point refinement loop never blacklists a top-level port:
+    before each widening it asks
+    :func:`~klayout_tools.equiv_sequential._parse_module_ports` which unproven
+    names are ports (``_new_blacklist_candidates``). A committed record that
+    names one was therefore written by a build whose port parser missed that
+    port's declaration -- a ``signed`` port, before issue #10963 -- and its
+    ``all_proven`` classification is the false ``"equivalent"`` that fix
+    corrected. Neither :func:`stage_fingerprint` nor the log corroboration
+    can show it: the request and its inputs are unchanged, only the parser
+    differs, so the record stays fingerprint-matched and its log really does
+    say every cell was proven. What contradicts it is the netlist committed
+    beside it.
+
+    So a non-empty ``blacklist`` is compared with the ``gold`` module's
+    top-level ports, parsed from the committed stage netlist by the
+    *current* parser. A name that is a port discards the record, and so do
+    ports that cannot be established at all -- a missing or unreadable
+    netlist, a parser error, no ports found for ``gold`` -- because an
+    unchecked blacklist is exactly the state that let the false verdict
+    through, and discarding only costs a stage-1 re-run. An empty
+    ``blacklist`` cannot contradict the port list and never opens the
+    netlist, so every record the loop converged without refinement is
+    adopted exactly as before.
+    """
+    if not blacklist:
+        return None
+    if not os.path.isfile(netlist_path):
+        return (
+            "the record's blacklist is not empty and the committed stage "
+            "netlist artifact is missing, so its top-level ports cannot be checked"
+        )
+    try:
+        ports = _parse_module_ports(netlist_path, "gold")
+    except (EquivError, OSError, ValueError) as exc:
+        return (
+            "the record's blacklist is not empty and the top-level ports of "
+            f"the committed stage netlist could not be read ({exc})"
+        )
+    if not ports:
+        return (
+            "the record's blacklist is not empty and the committed stage "
+            "netlist has no top-level ports for module 'gold'"
+        )
+    hit = sorted(set(blacklist) & set(ports))
+    if not hit:
+        return None
+    return (
+        "the record's blacklist names top-level port(s) "
+        f"{', '.join(repr(name) for name in hit)} of the committed stage netlist"
+    )
+
+
 def load_committed_stage1(
     record_path: str,
     fingerprint: str,
@@ -261,6 +322,14 @@ def load_committed_stage1(
     :func:`_stage_log_corroborates` (the log-bytes check). An
     ``unproven_cells`` record additionally requires the committed stage-1
     netlist (stage 2's own input) to still be on disk.
+
+    A non-empty ``blacklist`` is then checked against that netlist's
+    top-level ports (issue #10975, :func:`_blacklist_discard_reason`): a
+    record that blacklists a port, or whose ports cannot be read, is
+    discarded like any other, so stage 1 re-runs under the current port
+    parser instead of handing back a verdict committed by one that has
+    since been fixed. An empty blacklist, or one of internal wires only, is
+    adopted as before.
     """
     if not os.path.isfile(record_path):
         return None, None
@@ -288,6 +357,9 @@ def load_committed_stage1(
         netlist_path
     ):
         return None, "the committed stage netlist artifact (stage 2's input) is missing"
+    blacklist_error = _blacklist_discard_reason(data["blacklist"], netlist_path)
+    if blacklist_error is not None:
+        return None, blacklist_error
     return data, None
 
 

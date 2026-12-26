@@ -22,7 +22,7 @@
 #                nested-subagent stall does not apply. Scales toward N=10.
 #   - subagent → in-session Task subagents, one level deep. The #3289 stall is
 #                specifically a *nested*-dispatch hazard (the stream pump dies on
-#                parallel grandchildren, parent → /shepherd → builder), which
+#                parallel grandchildren, parent → subagent → builder), which
 #                /sweep never does — it dispatches builders/judges directly, one
 #                level deep. WIDTH at one level deep is instead bounded by the
 #                harness concurrency cap (min(16, cores-2)), so the subagent

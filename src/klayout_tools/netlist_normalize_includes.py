@@ -54,6 +54,7 @@ from collections.abc import Callable, Collection, Mapping
 from typing import NamedTuple
 
 from . import _option_scale, _warn
+from ._instance_parameters import recording
 from .netlist_normalize import (
     NormalizeError,
     ReferenceConversion,
@@ -311,15 +312,23 @@ class _Closure:
 
     def take(self, file: _Included) -> None:
         """Convert ``file``, its own includes already dealt with: record the
-        scratch copy it is read from, or why it stays as written."""
+        scratch copy it is read from, or why it stays as written.
+
+        A file that stays as written is read unconverted, so the instance
+        parameters its conversion recorded (issue #10538,
+        :mod:`~klayout_tools._instance_parameters`) are discarded with it.
+        """
         try:
-            result = self.convert(file.text)
+            with recording() as cards:
+                result = self.convert(file.text)
+                repointed, absolute, unquotable = _relocated(
+                    result.text, file.path, self.copies
+                )
+                if unquotable is not None:
+                    cards.clear()
         except NormalizeError as exc:
             self.reasons[file.path] = _UNCONVERTIBLE.format(exc)
             return
-        repointed, absolute, unquotable = _relocated(
-            result.text, file.path, self.copies
-        )
         if repointed == file.text:
             return
         if unquotable is not None:
@@ -338,6 +347,7 @@ def convert_subckt_call_closure(
     deck_options: Mapping[str, str] | None = None,
     mos_flavour_classes: bool = False,
     placeholder_value_classes: dict[str, str] | None = None,
+    card_sources: dict[tuple[str, str], str | None] | None = None,
 ) -> ClosureConversion:
     """Convert ``top_text`` and the ``.include``/``.inc`` closure of the
     reference at ``top_path`` from the simulation form to the plain-element
@@ -351,7 +361,8 @@ def convert_subckt_call_closure(
     top-level text with each include of a converted file re-pointed at that
     file's scratch copy, and the scratch directory, which the caller hands
     to :func:`discard_scratch`. ``placeholder_value_classes``, when given,
-    collects the placeholder classes of every converted file, and each file
+    collects the placeholder classes of every converted file; ``card_sources``
+    collects each emitted card's source card, likewise. Each file
     left as written is named in a ``klt: warning:`` line on stderr.
 
     Raises :class:`~klayout_tools.netlist_normalize.NormalizeError` for a
@@ -368,6 +379,7 @@ def convert_subckt_call_closure(
             resistor_value_classes=resistor_value_classes,
             deck_options=deck_options,
             mos_flavour_classes=mos_flavour_classes,
+            card_sources=card_sources,
         )
 
     top_path = os.path.realpath(top_path)

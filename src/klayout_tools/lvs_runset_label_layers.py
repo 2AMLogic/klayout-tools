@@ -30,6 +30,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from collections.abc import Iterator
 from typing import Any
 
 from ._c_stdout import read_layout
@@ -78,22 +79,29 @@ _CONSEQUENCE = (
 )
 
 
-def runset_label_layers(deck_file: str) -> list[dict[str, Any]]:
-    """The text layers the runset's deck reads, in source order across the
-    deck and its include closure: ``[{"layer", "datatype", "deck_name"}]``,
-    ``deck_name`` the Ruby variable or ``None``. De-duplicated per
-    layer/datatype; ``[]`` when the deck is unreadable or declares none."""
+def deck_sources(deck_file: str) -> Iterator[str]:
+    """The text of the deck and of each script in its include closure, end of
+    line comments removed. An unreadable file is skipped."""
     from .drc_deck_includes import _deck_script_files
 
-    seen: set[tuple[int, int]] = set()
-    out: list[dict[str, Any]] = []
     for path in _deck_script_files(deck_file):
         try:
             with open(path, encoding="utf-8", errors="replace") as handle:
                 text = handle.read()
         except OSError:
             continue
-        for match in _LABEL_LAYER_RE.finditer(_RUBY_COMMENT_RE.sub("", text)):
+        yield _RUBY_COMMENT_RE.sub("", text)
+
+
+def runset_label_layers(deck_file: str) -> list[dict[str, Any]]:
+    """The text layers the runset's deck reads, in source order across the
+    deck and its include closure: ``[{"layer", "datatype", "deck_name"}]``,
+    ``deck_name`` the Ruby variable or ``None``. De-duplicated per
+    layer/datatype; ``[]`` when the deck is unreadable or declares none."""
+    seen: set[tuple[int, int]] = set()
+    out: list[dict[str, Any]] = []
+    for text in deck_sources(deck_file):
+        for match in _LABEL_LAYER_RE.finditer(text):
             key = (int(match.group(2)), int(match.group(3)))
             if key not in seen:
                 seen.add(key)
@@ -320,12 +328,34 @@ def _layout_sentences(
     )
 
 
+def _scoped_sentences(
+    ignored: int, texts: list[dict[str, Any]] | None, read: list, names: dict
+) -> tuple[str, str]:
+    """Issue #10608: ``(sentence, closing)`` when ``layout.label_scope`` left
+    the top without a label on the scoped layers. The labels it ignored are
+    the cause, not a missing or misplaced text layer; a label outside the
+    runset's layers is still named beside it."""
+    read_keys = {(r["layer"], r["datatype"]) for r in read}
+    unread = [r for r in texts or [] if (r["layer"], r["datatype"]) not in read_keys]
+    return (
+        f"layout.label_scope top ignored {ignored} label(s) inside sub-cells on "
+        "those layers and the top cell draws none there itself, so no layout net "
+        "was named and no pin was promoted"
+        + "".join(
+            f"; the layout carries {_unread_row(r, read, names)}" for r in unread
+        ),
+        "Label the ports in the top cell, or omit layout.label_scope to read the "
+        "sub-cell labels. " + _CONSEQUENCE,
+    )
+
+
 def layout_pin_disclosure(
     coverage: dict[str, int] | None,
     *,
     deck_file: str,
     layout_path: str,
     top: str | None,
+    scoped_texts: tuple[int, int] | None = None,
 ) -> str | None:
     """Issue #9438: the ``warnings`` entry for a compared top whose layout
     side extracted no pin while its reference declares some; ``None`` for
@@ -333,14 +363,20 @@ def layout_pin_disclosure(
     is ``None``. Names the text layers the runset's deck reads and the
     layout's labels that sit outside them -- or says, from evidence, that
     the text layer is *not* the cause. Explains the port rows; never grades
-    them."""
+    them. Under ``layout.label_scope`` (issue #10608) ``layout_path`` is the
+    scoped stream and ``scoped_texts`` counts its labels drawn in the top cell
+    and those ignored below it."""
     if not coverage or coverage["layout"] > 0 or coverage["reference"] <= 0:
         return None
     names = _layer_map_names(deck_file)
     read = runset_label_layers(deck_file)
     where = f" on layout top '{top}'" if top else ""
-    sentence, closing = _layout_sentences(
-        layout_text_layers(layout_path, top), read, names
+    texts = layout_text_layers(layout_path, top)
+    direct, ignored = scoped_texts or (0, 0)
+    sentence, closing = (
+        _scoped_sentences(ignored, texts, read, names)
+        if ignored and not direct
+        else _layout_sentences(texts, read, names)
     )
     return (
         f"the runset extracted 0 pins{where} while the reference top declares "

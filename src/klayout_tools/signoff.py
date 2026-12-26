@@ -46,7 +46,7 @@ from . import signoff_layout_stream as layout_stream
 from . import signoff_malformed_coverage as disclosure
 from . import signoff_nothing_checked as vacuous
 from . import signoff_reference_drift as reference_drift
-from ._jsonnum import is_finite_number, is_int, is_number
+from ._jsonnum import is_finite_number, is_int
 from ._provenance import INPUT_ROLE_LAYOUT, layout_geometry_digest, sha256_file
 from .build_identity import build_version, version_report
 from .coverage import (
@@ -160,6 +160,8 @@ from .signoff_details import (
     _DETAIL_BUILDERS,
     _citation_pointer,
     _drc_rule_selection_detail,
+    command_scorer_disclosure,
+    graded_command_scorer,
     synthesis_disclosure,
 )
 from .signoff_digital_in_place import digital_in_place_detail, digital_in_place_options
@@ -314,9 +316,8 @@ from .signoff_power_delivery import (
 from .signoff_row_extent import has_covers, invalid_covers, label_list
 from .signoff_runset import (
     PINNED_RUNSETS,
-    REASON_RUNSET_INDUCTOR_TERMINAL_ORDER,
     check_runset,
-    mirrored_inductor_limitation,
+    named_runset_limit,
     runset_disclosure,
     unrecognised_device_gaps,
 )
@@ -329,10 +330,10 @@ from .signoff_runset import (
 from .signoff_sdf_delay import (
     SDF_DELAY_COMPLETE_OPTION,
     _is_post_layout_evidence,
-    _is_sdf_annotated,
-    _sdf_metadata,
     sdf_delay_refusal,
 )
+from .signoff_sdf_delay import _is_sdf_annotated as _is_sdf_annotated
+from .signoff_sdf_delay import _sdf_metadata as _sdf_metadata
 from .signoff_sim_closure import sim_closure_disclosure, with_sim_closure
 from .signoff_spec_row_table import build_spec_row_records
 from .signoff_sta_constraints import (
@@ -343,10 +344,13 @@ from .signoff_sta_constraints import (
 )
 from .signoff_sta_geometry import (
     STA_BOOL_OPTIONS,
+    sta_corner_failed_checks,
     sta_failure_detail,
     sta_manifest_fields,
     sta_opt_in_refusal,
     sta_status_ok,
+    sta_timing_failed_detail,
+    sta_timing_failed_row_detail,
 )
 
 # The store-pin companion resolution (issue #5963): a `klt yield` citation
@@ -1596,42 +1600,10 @@ def _build_drift(provenance: Any) -> dict[str, Any]:
     return {"state": state, "cited_klt_version": cited, "running_klt_version": running}
 
 
-def _sta_corner_timing_passed(fields: dict[str, Any]) -> bool:
-    """Whether one `klt sta` corner's reported timing counts as closed
-    (issue #1959).
-
-    Two conditions, in order:
-
-    1. ``timing_status == "constrained"`` -- every slack value in this scope
-       is a real measurement, not OpenSTA's unconstrained-design sentinel
-       (``1e+39``, ``docs/cli/sta.md``: "Require ``timing_status ==
-       'constrained'`` before reading any slack number"). The sentinel is a
-       *positive* number, so skipping this check would report "timing
-       closed" for a design that was never timed at all.
-    2. ``worst_slack_ns`` is a real number ``>= 0`` (a corner with no reported
-       setup slack proves nothing), and ``worst_hold_slack_ns`` is either ``None``
-       (no hold path to measure -- e.g. a purely combinational design, per
-       ``docs/cli/sta.md``) or a real number ``>= 0``. The entry-level opt-in
-       ``require_measured_hold_slack`` (#9742) refuses that ``None`` case.
-    """
-    if fields.get("timing_status") != "constrained":
-        return False
-
-    setup = fields.get("worst_slack_ns")
-    if not is_number(setup) or setup < 0:
-        return False
-
-    hold = fields.get("worst_hold_slack_ns")
-    if hold is None:
-        return True
-    if not is_number(hold):
-        return False
-    return hold >= 0
-
-
 def _sta_timing_passed(envelope: dict[str, Any]) -> bool:
     """Whether a `klt sta` envelope reports closed timing across every
-    corner it characterised (issue #1959).
+    corner it characterised (issue #1959), each corner graded by
+    :func:`~.signoff_sta_geometry.sta_corner_failed_checks`.
 
     Handles both documented response shapes (``docs/cli/sta.md``): the
     multi-corner ``pdk.corners`` shape (a ``corners`` list, one entry per
@@ -1653,10 +1625,10 @@ def _sta_timing_passed(envelope: dict[str, Any]) -> bool:
         if not corners:
             return False
         return all(
-            isinstance(corner, dict) and _sta_corner_timing_passed(corner)
+            isinstance(corner, dict) and not sta_corner_failed_checks(corner)
             for corner in corners
         )
-    return _sta_corner_timing_passed(envelope)
+    return not sta_corner_failed_checks(envelope)
 
 
 def _sta_worst_corner(envelope: dict[str, Any]) -> dict[str, Any]:
@@ -2207,6 +2179,10 @@ def _non_passing_reason(
         and _coverage_refusal(kind, envelope) == _REASON_NOTHING_CHECKED
     ):
         return _REASON_NOTHING_CHECKED
+    # Issues #6903, #10608: a runset report with the mirrored-inductor2 limit or
+    # a label scope names it, not a bare check_failed.
+    if kind == "lvs" and (limit := named_runset_limit(envelope)) is not None:
+        return limit
     # Issue #2870: a runset report that matched only the devices it knew.
     if (
         kind == "lvs"
@@ -2215,10 +2191,6 @@ def _non_passing_reason(
         and unrecognised_device_gaps(envelope)
     ):
         return _REASON_RUNSET_UNRECOGNISED_DEVICE
-    # Issue #6903: a runset report failing with the mirrored-inductor2
-    # terminal-order limit names it, not a bare check_failed.
-    if kind == "lvs" and mirrored_inductor_limitation(envelope) is not None:
-        return REASON_RUNSET_INDUCTOR_TERMINAL_ORDER
     # Issue #2873: a `klt yield` run whose only shortfall is evidence
     # (`min_converged_samples` unmet, a `target_sigma` unevaluable).
     if kind == "yield" and envelope.get("status") == "insufficient_evidence":
@@ -2497,24 +2469,10 @@ def _detail(kind: str, envelope: _EvidenceEnvelope) -> dict[str, Any]:
             "constraint_completeness_status": constraint_completeness_status(worst),
             **sta_check_disclosure(envelope),
         }
-    elif kind == "functional-verification":
-        sdf = _sdf_metadata(envelope)
-        detail = {
-            "hdl_toplevel": envelope.get("hdl_toplevel"),
-            "testbench": envelope.get("testbench"),
-            "test_count": envelope.get("test_count"),
-            "passed_count": envelope.get("passed_count"),
-            "failed_count": envelope.get("failed_count"),
-            "skipped_count": envelope.get("skipped_count"),
-            # Whether this regression ran against back-annotated SDF timing
-            # -- informational here, load-bearing for item 7 (see
-            # :func:`_is_post_layout_evidence`).
-            "sdf_annotated": _is_sdf_annotated(envelope),
-            "sdf_corner": sdf.get("corner"),
-        }
     elif kind in _DETAIL_BUILDERS:
-        # erc/place-and-route/socket-check/lef-abstract/synthesize: one builder each,
-        # looked up rather than branched on (issue #2839).
+        # erc/place-and-route/socket-check/lef-abstract/synthesize/
+        # functional-verification: one builder each, looked up rather than
+        # branched on (issues #2839, #10814).
         detail = _DETAIL_BUILDERS[kind](envelope)
     elif kind == "generic":
         detail = {
@@ -4264,6 +4222,7 @@ def _grade_check_outcome(
             return {"foundry_cell_exceptions": applied}, None
         failure_detail["foundry_cell_exceptions"] = {"applied": False, "lapsed": lapsed}
     reason = _non_passing_reason(kind, envelope, allowed_kinds=allowed_kinds)
+    failure_detail.update(sta_timing_failed_detail(kind, reason, envelope))
     if reason == _REASON_RUNSET_UNRECOGNISED_DEVICE:
         # Issue #6902: name the recognition gaps (disclosure only).
         failure_detail["runset_device_gaps"] = unrecognised_device_gaps(envelope)
@@ -5052,6 +5011,9 @@ def _citation(
     }
     citation.update(sta_citation_detail(resolution["kind"], resolution["envelope"]))
     citation.update(synthesis_disclosure(resolution["kind"], resolution["envelope"]))
+    citation.update(
+        command_scorer_disclosure(resolution["kind"], resolution["envelope"])
+    )
     citation.update(declared_hash_unbound_disclosure(resolution))
     citation.update(sim_closure_disclosure(resolution))
     # Issue #5815: the RFC 6901 `pointer` carried -- additive, never graded.
@@ -5542,6 +5504,7 @@ def _grade_multi_citation(
                 "reason": g[1],
                 **graded_input_provenance(g[2] or g[3].get("cited_evidence")),
                 **graded_entry_campaign(g[2]),
+                **graded_command_scorer(g[2] or g[3].get("cited_evidence")),
                 **(corner_box.member_disclosure(spec, g[0]) if corner_box else {}),
             }
             for spec, rows, g in graded
@@ -5550,9 +5513,13 @@ def _grade_multi_citation(
 
     if failed:
         first = failed[0][2]
+        labels = [_citation_label(spec) for spec, _, _ in failed]
         detail = {
             **first[3],
-            "failed_citations": [_citation_label(spec) for spec, _, _ in failed],
+            "failed_citations": labels,
+            **sta_timing_failed_row_detail(
+                first[1], labels, [g[3] for *_, g in failed]
+            ),
             **row_info,
         }
         return "unmet", first[1], None, detail, extra

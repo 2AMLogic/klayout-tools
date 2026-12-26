@@ -311,6 +311,33 @@
         "polygon": {
           "type": ["array", "null"],
           "items": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2}
+        },
+        "cycle_shapes": {
+          "type": "array",
+          "minItems": 1,
+          "description": "Curated `mask_split` findings only (issue #10984): the shapes of one odd cycle, in cycle order, or the one shape holding a too-narrow notch.",
+          "items": {
+            "type": "object",
+            "required": ["bbox", "polygon"],
+            "properties": {
+              "bbox": {
+                "type": "object",
+                "required": ["left", "bottom", "right", "top"],
+                "properties": {
+                  "left": {"type": "integer"},
+                  "bottom": {"type": "integer"},
+                  "right": {"type": "integer"},
+                  "top": {"type": "integer"}
+                },
+                "additionalProperties": true
+              },
+              "polygon": {
+                "type": "array",
+                "items": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2}
+              }
+            },
+            "additionalProperties": true
+          }
         }
       },
       "additionalProperties": true
@@ -361,7 +388,42 @@
             },
             "additionalProperties": true
           }
+        },
+        "variant_rules": {
+          "description": "Curated engine only (issue #10758); present only when the resolved PDK variant rebound deck rules. One entry per rebound rule, sorted by rule id: the layer and threshold the run used and the official rule id the deck cites for it. Informational: does not change `status`, the violations or the exit code.",
+          "type": "array",
+          "items": {"$ref": "#/$defs/variant_rule_record"}
+        },
+        "unbound_variant_rules": {
+          "description": "Curated engine only (issue #10794); present only when the deck has variant-dependent rules and the run rebound none of them, sorted by rule id. `reason` is `variant_unknown` when no PDK was resolved (`provenance.pdk` is null) or `variant_unbound` when the deck binds nothing for the resolved variant; each entry names the static layer and threshold its rule kept, and `description` is the deck's statement of what was therefore not checked (gf180mcu: the top-metal `MT.1`/`MT.2a` limits). Present whether or not the layer was drawn. Informational: does not change `status`, the violations or the exit code.",
+          "type": "array",
+          "items": {
+            "allOf": [
+              {"$ref": "#/$defs/variant_rule_record"},
+              {
+                "type": "object",
+                "required": ["reason", "description"],
+                "properties": {
+                  "reason": {"type": "string", "enum": ["variant_unknown", "variant_unbound"]},
+                  "description": {"type": "string"}
+                }
+              }
+            ]
+          }
         }
+      },
+      "additionalProperties": true
+    },
+    "variant_rule_record": {
+      "description": "A rule whose value depends on the PDK variant, as `variant_rules` (rebound) and `unbound_variant_rules` (left static) report it: `rule` is the deck's rule id, `layer` the `<layer>/<datatype>` it ran on, the `threshold_um` fields the value it ran with where the check has one, and `source_rule` the official rule id the deck cites for it.",
+      "type": "object",
+      "required": ["rule", "layer", "source_rule"],
+      "properties": {
+        "rule": {"type": "string"},
+        "layer": {"type": "string"},
+        "threshold_um": {"type": "number"},
+        "threshold_max_um": {"type": "number"},
+        "source_rule": {"type": ["string", "null"]}
       },
       "additionalProperties": true
     },

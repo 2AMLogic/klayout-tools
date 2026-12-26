@@ -51,7 +51,7 @@
     "label_scope": {
       "type": "string",
       "const": "top",
-      "description": "Issue #9298. Present only when inline extraction applied layout.label_scope: top (layout nets named from the labels drawn directly in the top cell only, sub-cell labels ignored; warnings carries the flat-extraction disclosure). Omitted otherwise. Replayed by --check --rerun."
+      "description": "Issue #9298. Present only when the run applied layout.label_scope: top (layout nets named from the labels drawn directly in the top cell only, sub-cell labels ignored; warnings carries the flat-extraction disclosure). On engine klayout-runset (issue #10608) the runset read a copy of the stream with sub-cell text erased on the layers warnings names, and klt signoff refuses the report for T1 items 4 and 11. Omitted otherwise. Replayed by --check --rerun."
     },
     "declared_pins": {
       "type": "array",
@@ -198,6 +198,11 @@
       "description": "Per resistor/capacitor class parameter coverage; null for the netgen engine.",
       "items": {"$ref": "#/$defs/device_parameter_coverage_entry"}
     },
+    "reference_parameter_coverage": {
+      "type": "array",
+      "description": "Issue #10538. Present only for reference.form 'subckt-call' (klayout and netgen engines): per device class the conversion emitted, the instance parameters of the reference cards it read, the ones it ignored by a stated rule and the ones it dropped. Sorted by class name; [] when no device card was converted. Each class with a non-empty dropped list also has one reference.parameter_dropped mismatches[] entry.",
+      "items": {"$ref": "#/$defs/reference_parameter_coverage_entry"}
+    },
     "mismatch_count": {"type": "integer", "minimum": 0},
     "mismatches_omitted": {"type": "boolean"},
     "error_count": {"type": "integer", "minimum": 0},
@@ -273,6 +278,11 @@
       "type": "array",
       "description": "Layout-to-reference net pairing; always [] for the netgen engine.",
       "items": {"$ref": "#/$defs/net_correspondence_entry"}
+    },
+    "device_correspondence": {
+      "type": ["array", "null"],
+      "description": "Issue #10568. One row per device pair the klayout engine's comparer matched (len == counts.devices.matched, whatever the status), sorted by the reference device, then the layout device, each by (circuit, name, class). Null for the netgen and klayout-runset engines, which do not record it; [] means the klayout engine matched no device. Absent from reports made before the field existed.",
+      "items": {"$ref": "#/$defs/device_correspondence_entry"}
     }
   },
   "additionalProperties": true,
@@ -476,6 +486,7 @@
         "anchor_top_level_pins": {"type": ["boolean", "null"]},
         "derive_net_anchors": {"type": "boolean", "const": true, "description": "Issue #9146: options.derive_net_anchors as requested. Present only when true; omitted when the option was off, so those reports are byte-identical to before."},
         "strict_top_level_pin_count": {"type": "boolean"},
+        "strict_reference_parameters": {"type": "boolean", "const": true, "description": "Issue #10538: options.strict_reference_parameters as requested. Present only when true; omitted when the option was off, so those reports are byte-identical to before."},
         "compare_mos_flavour": {"type": "boolean"},
         "ignore_mos_bulk": {"type": "boolean"},
         "supply_nets": {"type": "array", "items": {"type": "string"}},
@@ -839,6 +850,19 @@
       },
       "additionalProperties": true
     },
+    "reference_parameter_coverage_entry": {
+      "type": "object",
+      "required": ["class", "device_kind", "cards", "read", "ignored", "dropped"],
+      "properties": {
+        "class": {"type": "string"},
+        "device_kind": {"enum": ["mos", "resistor", "capacitor", "bipolar", "diode", "inductor", "varactor"]},
+        "cards": {"type": "integer", "minimum": 1, "description": "Reference cards of this class the conversion converted."},
+        "read": {"type": "array", "uniqueItems": true, "items": {"type": "string"}, "description": "Sorted, lower-cased parameter names whose value shaped at least one converted card, stated a unit multiplier, or repeated a multiplier carried by that card."},
+        "ignored": {"type": "array", "uniqueItems": true, "items": {"type": "string"}, "description": "Sorted, lower-cased parameter names, stated on at least one card, on the conversion's stated not-carried list for the device kind (mos: ad, as, pd, ps, nrd, nrs, sa, sb, sd, non-unit mult; [] for every other kind). Not compared, and never the subject of a reference.parameter_dropped entry."},
+        "dropped": {"type": "array", "uniqueItems": true, "items": {"type": "string"}, "description": "Sorted, lower-cased names of every other parameter, on at least one card: the conversion never looked at it, or checked its value and left it off the converted card (a resistor m=0.5, a diode pj beside perim). A name can also be in read, from another card."}
+      },
+      "additionalProperties": true
+    },
     "device_parameter_coverage_entry": {
       "type": "object",
       "required": ["class", "device_kind", "layout_devices", "reference_devices", "compared", "not_compared"],
@@ -954,6 +978,68 @@
             },
             "additionalProperties": true
           }
+        }
+      },
+      "additionalProperties": true
+    },
+    "device_correspondence_entry": {
+      "type": "object",
+      "required": ["reference", "layout"],
+      "properties": {
+        "reference": {"$ref": "#/$defs/device_correspondence_side"},
+        "layout": {"$ref": "#/$defs/device_correspondence_side"}
+      },
+      "additionalProperties": true
+    },
+    "device_correspondence_side": {
+      "type": "object",
+      "description": "One side of a matched pair: the device the comparer compared, and the input devices it stands for.",
+      "required": ["circuit", "class", "name", "members"],
+      "properties": {
+        "circuit": {"type": "string", "description": "Compared circuit the device is in: the top circuit after options.flatten_*, and one circuit per parameter set of a parametrized subckt, e.g. LEAF(W=2U)."},
+        "class": {"type": "string", "description": "Device class as compared."},
+        "name": {"type": "string", "description": "Name of the compared device, a fold's survivor under its own pre-fold name. Not backslash-escaped, unlike mismatches[].device."},
+        "members": {
+          "type": ["array", "null"],
+          "minItems": 1,
+          "description": "Input devices the compared one stands for, sorted by name: one unless a fold (options.combine_devices, options.combine_devices_per_circuit, a FinFET finger merge) combined several. Null when a fold may be behind the device and its membership could not be verified.",
+          "items": {"$ref": "#/$defs/device_correspondence_member"}
+        }
+      },
+      "additionalProperties": true
+    },
+    "device_correspondence_member": {
+      "type": "object",
+      "required": ["name", "class", "source", "placement"],
+      "properties": {
+        "name": {"type": "string", "description": "Name in the compared netlist before any fold; for an inline extraction, klt extract's devices[].name. Differs from source.device only by the instance prefix options.flatten_* adds, e.g. 1.1B."},
+        "class": {"type": "string", "description": "Device class as read or extracted; for an inline extraction, klt extract's devices[].class."},
+        "source": {
+          "type": "object",
+          "description": "The device in its own input, before flattening.",
+          "required": ["circuit", "device", "instance"],
+          "properties": {
+            "circuit": {"type": "string", "description": "The .subckt the card is in, or the extracted circuit."},
+            "device": {"type": "string", "description": "Device name in that circuit. A SPICE card's element letter is dropped, so M1 and R1 are both 1."},
+            "instance": {"type": ["string", "null"], "description": "Upper-cased card name in the netlist file, e.g. XM1, before any subckt-call conversion or m= expansion. Null for an extracted device, and when two source cards were converted to one name."}
+          },
+          "additionalProperties": true
+        },
+        "placement": {
+          "type": ["object", "null"],
+          "description": "Where the device is drawn. Null for a device read from a netlist: every reference device, and every layout device of a layout.netlist request.",
+          "required": ["cell", "instance_path", "x_um", "y_um"],
+          "properties": {
+            "cell": {"type": "string", "description": "Leaf cell the device is drawn in."},
+            "instance_path": {
+              "type": ["array", "null"],
+              "description": "klt extract's devices[].instance_path; [] is drawn directly in the top cell. Null for a device of a child circuit of a hierarchical (FinFET) extraction, which stands for every placement of its cell.",
+              "items": {"type": "object", "additionalProperties": true}
+            },
+            "x_um": {"type": "number", "description": "Extracted device position in top-cell micrometres; in the cell's own coordinates when instance_path is null."},
+            "y_um": {"type": "number"}
+          },
+          "additionalProperties": true
         }
       },
       "additionalProperties": true

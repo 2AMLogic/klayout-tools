@@ -328,10 +328,8 @@ def test_ambiguous_output_files_fail_rather_than_guess(tmp_path, argv_log):
 
 
 def test_stale_output_file_is_not_mistaken_for_this_runs_output(tmp_path):
-    """The freshness half of the success test, unit-tested directly: a file
-    left behind by an *earlier* run must not be read as this run's output --
-    that is the drift failure `--check` exists to catch, and accepting a
-    stale file here would re-introduce it one layer down."""
+    """Freshness, unit-tested directly: a file left by an *earlier* run must not
+    be read as this run's output, or the drift `--check` catches comes back."""
     work_dir = tmp_path / "work"
     work_dir.mkdir()
     stale = work_dir / "block.spice"
@@ -349,10 +347,12 @@ def test_stale_output_file_is_not_mistaken_for_this_runs_output(tmp_path):
             stderr="",
         )
 
-    # ...and a file written now, in the same directory, is accepted.
+    # ...and a file written now is accepted. Sample the start time *before* the
+    # write, as production does, so a stall past the tolerance cannot reject it.
+    started_at = time.time()
     stale.write_text("* fresh\n", encoding="utf-8")
     assert netlist_module._resolve_produced_netlist(
-        str(work_dir), "block", time.time(), exit_status=1, stdout="", stderr=""
+        str(work_dir), "block", started_at, exit_status=1, stdout="", stderr=""
     ) == str(stale)
 
 
