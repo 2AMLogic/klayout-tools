@@ -1466,11 +1466,14 @@ exists once it has a location):
    geometry is actually on — read from the LEF, never asked for in the
    request) up to the next strap layer above it in `power.straps`. A pin
    layer that is not itself a strap layer (e.g. `met3` with straps
-   `met1`/`met4`/`met5`) connects to the lowest strap above it, ordering
-   layers by their trailing number (`met3` < `met4`; `Metal3` < `Metal4`),
-   so no core strap is needed on the pin layer; a pin layer above every
-   strap, or a name with no trailing number, is a named request error
-   (issue #4703). This is
+   `met1`/`met4`/`met5`) connects to the lowest strap above it, so no core
+   strap is needed on the pin layer (issue #4703). "Above" is the order of
+   the tech LEF's `TYPE ROUTING` layers, not the number in the layer name:
+   on sg13g2, `TopMetal1` is above `Metal5`, so a `Metal2` pin layer with
+   the `sg13g2` preset connects to `TopMetal1` (issue #11123). A pin layer
+   with no strap above it in that order (including one the tech LEF does not
+   declare as a routing layer, or a tech LEF no order can be read from) is a
+   named request error. This is
    the `v1` exclusion `request.power`'s own docstring has flagged since
    issue #1091 ("a design with hard macros needs a caller-supplied macro
    halo/grid spec"), closed by this field.

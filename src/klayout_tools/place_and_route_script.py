@@ -50,7 +50,12 @@ from .place_and_route_fences import placement_fence_lines
 from .place_and_route_groups import fixed_group_commands
 from .place_and_route_hints import global_route_lines as _global_route_lines
 from .place_and_route_hints import make_tracks_lines as _make_tracks_lines
-from .place_and_route_layers import _ROUTING_LAYER_RANGE, RouteLayerSettings
+from .place_and_route_layers import (
+    _ROUTING_LAYER_RANGE,
+    RouteLayerSettings,
+    _lowest_strap_above,
+    _pdn_routing_stack,
+)
 from .place_and_route_macro_gaps import gap_probe_lines, pin_net_dump_lines
 from .place_and_route_macro_halo import _macro_footprint, merge_macro_margins
 from .place_and_route_pdn_script import _pdn_connects_applied as _pdn_connects_applied
@@ -373,6 +378,7 @@ def _power_delivery_lines(
     cell_library: str,
     library: dict[str, Any] | None = None,
     macros: list[dict[str, Any]] | None = None,
+    routing_stack: tuple[str, ...] = (),
 ) -> list[str]:
     """Tcl for the optional ``request.power`` PDN stage (issue #1091):
     ``tapcell`` well/substrate ties, ``add_global_connection``/
@@ -439,7 +445,7 @@ def _power_delivery_lines(
     # section. Closes the "macro-specific PDN grids (`define_pdn_grid
     # -macro`, with their own halo/orientation config)" exclusion this
     # module's docstring has carried since issue #1091.
-    lines += _macro_pdn_grid_lines(macros or [], power)
+    lines += _macro_pdn_grid_lines(macros or [], power, routing_stack)
     lines.append("pdngen")
     return lines
 
@@ -486,32 +492,10 @@ def _macro_blockage_lines(macros: list[dict[str, Any]]) -> list[str]:
     return lines
 
 
-def _layer_number(layer: str) -> int | None:
-    """Trailing integer of a metal layer name (``met3`` -> 3, ``Metal4`` -> 4),
-    or ``None`` when the name carries none."""
-    match = re.search(r"(\d+)$", layer)
-    return int(match.group(1)) if match else None
-
-
-def _lowest_strap_above(lower: str, strap_layers: list[str]) -> str | None:
-    """The lowest strap layer stacked above ``lower``, a macro P/G layer that
-    is not itself a strap layer (issue #4703): only the *upper* layer of
-    ``add_pdn_connect`` must carry a core strap. Layers are ordered by
-    trailing number; ``None`` when ``lower`` has no parseable number or no
-    strap lies above it."""
-    lower_n = _layer_number(lower)
-    if lower_n is None:
-        return None
-    candidates = [
-        (n, layer)
-        for layer in strap_layers
-        if (n := _layer_number(layer)) is not None and n > lower_n
-    ]
-    return min(candidates)[1] if candidates else None
-
-
 def _macro_pdn_grid_lines(
-    macros: list[dict[str, Any]], power: dict[str, Any]
+    macros: list[dict[str, Any]],
+    power: dict[str, Any],
+    routing_stack: tuple[str, ...] = (),
 ) -> list[str]:
     """``define_pdn_grid -macro``/``add_pdn_connect`` Tcl for every macro
     that declared a ``halo`` (issue #2635) -- the *power-delivery* half of a
@@ -536,11 +520,11 @@ def _macro_pdn_grid_lines(
     real platform config lists bottom-to-top, the same assumption the core
     grid's own consecutive-pair ``add_pdn_connect`` loop above already
     makes); a P/G layer that is not itself a strap layer connects to the
-    lowest strap above it by trailing layer number (issue #4703). When
-    neither can be established the request is **rejected with a named
-    error**, never silently degraded: a halo a caller asked for and
-    this function quietly skipped would be a wrong answer reported as a
-    right one.
+    lowest strap above it (issue #4703) in ``routing_stack``, the tech LEF's
+    routing layers bottom to top. When neither can be established the
+    request is **rejected with a named error**, never silently degraded: a
+    halo a caller asked for and this function quietly skipped would be a
+    wrong answer reported as a right one.
 
     ``-grid_over_boundary`` lets the core grid's straps continue over the
     macro's boundary (stopping only at the halo), matching ORFS's own macro
@@ -565,15 +549,16 @@ def _macro_pdn_grid_lines(
         connects: list[str] = []
         for lower in pg_layers:
             if lower not in strap_layers:
-                above = _lowest_strap_above(lower, strap_layers)
+                above = _lowest_strap_above(lower, strap_layers, routing_stack)
                 if above is None:
+                    order = ", ".join(routing_stack) or "none could be read"
                     raise PlaceAndRouteError(
                         f"request.macros[].halo for instance '{macro['instance']}' "
                         "needs a request.power strap *above* the macro's own P/G "
                         f"layer '{lower}' to connect up to, but "
                         "request.power.straps declares "
                         + ", ".join(strap_layers)
-                        + " (layers are ordered by their trailing number)"
+                        + f" (tech LEF routing layers, bottom to top: {order})"
                     )
                 connects.append(f"{lower} {above}")
                 continue
@@ -812,7 +797,8 @@ def _stage_script_lines(
         lines += _make_tracks_lines(floorplan)
         # Insert tap cells and build the PDN after rows, macros and tracks exist.
         if power is not None:
-            lines += _power_delivery_lines(power, cell_library, library, macros)
+            stack = _pdn_routing_stack(tech_lef)
+            lines += _power_delivery_lines(power, cell_library, library, macros, stack)
         lines += placement_fence_lines(instance_groups)
         lines += _metrics_report_lines(include_fmax=False, include_power=False)
         lines += clocks.timing_inventory_lines()
