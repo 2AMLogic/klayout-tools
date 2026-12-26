@@ -625,6 +625,17 @@ The check contributes exactly one `diagnostics` entry, placed after stage
 not but stage 2 carries on; `warning` `equiv_transition_inconclusive` for a
 timeout or error. Stage 2's own diagnostics, when it runs, follow it.
 
+**Limitation: synthesis can change the register set (issue #11130).** The
+check needs one gate register for each gold register. Yosys `synth` can turn a
+large `case` table into a ROM and merge its address register into the ROM's
+read port, so a correct netlist no longer corresponds register for register.
+The check then reports `unsupported` with an `incomplete register map` reason,
+and stage 2's bounded search cannot prove equivalence either. FSM re-encoding
+has the same effect. For a netlist from `klt synthesize`, set
+[`synthesis.memory_nordff`](synthesize.md#keeping-registers-out-of-memory-read-ports-synthesismemory_nordff)
+to prevent the ROM case. The reason names both causes when the gate has more
+registers than gold.
+
 ### Sequential counterexample shape (`"yosys-sequential"` only)
 
 Present when `status == "counterexample"`, and also — exactly as the

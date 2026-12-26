@@ -13,6 +13,7 @@ from .synthesize_abc import (
     FastMode,
     generic_abc,
     record_mapping,
+    synth_flags,
     synth_lines,
 )
 
@@ -127,16 +128,18 @@ def write_mapping(
     pdk_root: str | None,
     run_frontend: list[str] | None = None,
     run_tail: list[str] | None = None,
+    memory_nordff: bool = False,
 ) -> str | StagedMapping:
     from .synthesize_script import _publish_script, _script_path_text
 
     if timeout_s is None:
+        synth = synth_lines(top, fast, memory_nordff=memory_nordff)
         run_lines = None
         if run_frontend is not None:
-            run_lines = run_frontend + synth_lines(top, fast) + (run_tail or [])
+            run_lines = run_frontend + synth + (run_tail or [])
         return _publish_script(
             script_path,
-            frontend + synth_lines(top, fast) + tail,
+            frontend + synth + tail,
             pdk_root,
             run_lines=run_lines,
         )
@@ -155,7 +158,7 @@ def write_mapping(
         after = path_text(script.parent / f"{top}_post_abc.il", repo)
         pre = [
             *active_frontend,
-            f"synth -noabc -top {top}",
+            f"synth -noabc -top {top}{synth_flags(memory_nordff)}",
             f"write_rtlil {before}",
             f"write_verilog -noattr {path_text(netlist, repo)}",
             f"tee -q -o {path_text(stats, repo)} stat -json -top {top}",

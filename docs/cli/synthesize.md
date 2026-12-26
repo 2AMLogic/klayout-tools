@@ -427,6 +427,8 @@ and `run_id` still identifies the retained directory next to that request.
 ### ABC mapping effort
 
 Use the optional top-level `synthesis` object to select ABC mapping effort and a wall-clock budget.
+The same object carries [`memory_nordff`](#keeping-registers-out-of-memory-read-ports-synthesismemory_nordff),
+which is independent of the settings below.
 
 | Request | Generic mapping | Standard-cell mapping |
 | --- | --- | --- |
@@ -512,6 +514,36 @@ has `match: false` because the report has no mapped netlist hash. A full `--reru
 compares the outcome, reason, stage and cell counts across run directories.
 The budget and output paths are bookkeeping. Host load can let an identical
 request finish mapping on a later run, which produces genuine outcome drift.
+
+### Keeping registers out of memory read ports (`synthesis.memory_nordff`)
+
+Yosys `synth` can turn a large `case` table into a ROM, then merge the
+register that addresses it into the ROM's read port. The netlist then holds a
+different set of flip-flops from the RTL: a 4-bit address register in front of
+an 8-bit table can come out as 10 flip-flops. `klt equiv`'s
+[`yosys-sequential`](equiv.md#register-transition-check-issue-8185) engine
+pairs registers one to one by name, so its register-transition check reports
+`unsupported: incomplete register map` for such a netlist.
+
+```json
+{"synthesis": {"memory_nordff": true}}
+```
+
+`memory_nordff` is a boolean, `false` when omitted. `true` adds Yosys's
+`synth -nordff` flag, which stops flip-flops being merged into memory read
+ports. ROM inference itself still happens.
+
+- It applies to **every** memory read port, RAM as well as ROM, so it can
+  change `area_um2`, `instance_count` and timing. Leave it off unless a flow
+  needs register correspondence with the RTL.
+- Every pass that runs `synth` carries it: the mapping script, the
+  `synth -noabc` stage of an
+  [`abc_timeout_s`](#generic-abc-timeout-and-pre-abc-checkpoint) run,
+  arithmetic and declaration-order trials, and the memory-evidence script.
+  It combines with `abc_fast` or `abc_script`.
+- The report's `synthesis` block records `"memory_nordff": true`. The key is
+  absent when the option is off, and so is the flag in the generated script.
+- It does not stop FSM re-encoding, which also changes the register set.
 
 ### ABC constraints, delay target, and cell exclusions
 
@@ -1760,6 +1792,7 @@ separately if it turns out to matter for evidence-record committing.
 | `parameters` | object \| omitted | Top-level Verilog `parameter` overrides, `name -> value` (issue #3466), applied with Yosys `chparam -set` after the `read_verilog` lines and before `hierarchy`, so one committed RTL file can be synthesised at several parameterisations without per-point source rewrites. Keys must be Verilog identifiers; values must be integers or plain strings (booleans, floats, and strings containing quotes, backslashes, `;`, `#` or control characters are rejected — values land in a generated `.ys` script). A name the top module does not declare fails the run (`yosys synthesis failed: … Can't find object for defparam`). Unqualified keys target `hdl_toplevel`. A module-qualified key `module.PARAM` (issue #4698) overrides a parameter of another module (e.g. `"sub.INIT_FILE": "init.hex"` for a sub-module `$readmemh(INIT_FILE)`): when any key is qualified every RTL source is read with `read_verilog -defer`, so the override lands before the sub-module is elaborated, and each target module is checked to exist (`select -assert-any`) so an unknown module fails the run with `Assertion failed: selection is empty: $abstract\<module>`. Only one qualification level is accepted (`module.PARAM`); top-only requests keep their script unchanged. The same override is applied to every pass that re-elaborates the sources (arithmetic probe and trial runs, the memory-mapping evidence pass, and the `--verify-equivalence` gold side), so all reported numbers describe one elaboration. Echoed as the response's `parameters` and `provenance.parameters`. |
 | `defines` | object \| omitted | Verilog preprocessor defines, `name -> string \| null` (issue #4196): each is passed as `read_verilog -D NAME[=VALUE]` (`null` = bare `-D NAME`) on every `read_verilog` of the RTL sources, in sorted-name order, so a source that selects a variant with `` `ifdef `` can be synthesised in that variant. Keys must be Verilog identifiers; values may use only letters, digits and `_ . , : / + - = @ %` (quotes, backslashes, whitespace, `;`, `#` and control characters are rejected — values land in a generated `.ys` script). Applied to every pass that re-elaborates the sources (arithmetic probe and trial runs, the memory-mapping evidence pass, and the `--verify-equivalence` gold side via `gold.defines`). Echoed as the response's `defines` and `provenance.defines`. Recorded separately from `provenance.input.content_hash`, so existing committed reports keep their hash. |
 | `synthesis.abc_timeout_s` | number \| omitted | Wall-clock budget for the generic ABC stage. See [Generic ABC timeout and pre-ABC checkpoint](#generic-abc-timeout-and-pre-abc-checkpoint). |
+| `synthesis.memory_nordff` | boolean \| omitted | Keep flip-flops out of memory and ROM read ports (`synth -nordff`). Default `false`. See [Keeping registers out of memory read ports](#keeping-registers-out-of-memory-read-ports-synthesismemory_nordff). |
 | `preplacement_repair` | object \| omitted | Requires boolean `enabled` and accepts an optional positive integer `max_fanout`. Omission and `{"enabled": false}` both leave the stage out of the response. See [Pre-placement electrical repair](#pre-placement-electrical-repair). |
 | `yosys_timeout_s` | number \| omitted | Wall-clock budget, in seconds, for each `yosys -s` invocation, including synthesis, trials and evidence passes. The generic ABC stage uses `synthesis.abc_timeout_s` when set. Finite, `> 0` and `<= 3600`; a bool, string, `NaN`, `inf`, non-positive or over-cap value is a structured error naming the field and the cap. Default `300` when omitted. A run that exceeds it fails with `yosys did not complete within <N>s` (an error, exit 1, not a verdict). With `arithmetic: auto` the budget is paid **per trial** (10+ runs), so a raised value multiplies the worst-case wall time. The `help abc` capability probe keeps the default. The request field is the **lowest-precedence** source: `--yosys-timeout-s` and the `KLT_YOSYS_TIMEOUT_S` environment variable override it — see "Yosys budget overrides" below. |
 | `run_id` | string \| omitted | Optional safe identifier for an exclusively created invocation directory; see "Artifacts". Omit to allocate a new ID automatically. Reusing an existing ID fails. |
@@ -2915,9 +2948,10 @@ the same relative path sort order reproduce it. The embedded `fresh` report
 carries the current digest. An edited, added or removed source still reports
 drift, as does a change in any other verdict-bearing field.
 
-The `synthesis` check compares the fast flag, reduced passes and custom script
-SHA-256. A legacy report with no block uses default mapping. A malformed block
-or a change in mapping effort or script content reports `drifted`. Full
+The `synthesis` check compares the fast flag, reduced passes, custom script
+SHA-256 and `memory_nordff`. A legacy report with no block uses default mapping.
+A malformed block or a change in mapping effort, script content or
+`memory_nordff` reports `drifted`. Full
 `--rerun` compares both the original and restructured netlist proof verdicts
 and ignores the elapsed time of each proof.
 

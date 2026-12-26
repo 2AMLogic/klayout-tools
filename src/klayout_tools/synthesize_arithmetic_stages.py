@@ -32,6 +32,7 @@ class _EngineOptions:
     abc_fast: FastMode = None
     abc_script_path: str | None = None
     abc_timeout_s: float | None = None
+    memory_nordff: bool = False
 
     @property
     def target_period_ns(self) -> float | None:
@@ -340,6 +341,7 @@ def _measure_candidate(
         abc_timeout_s=engine_options.abc_timeout_s,
         abc_fast=engine_options.abc_fast,
         abc_script_path=engine_options.abc_script_path,
+        memory_nordff=engine_options.memory_nordff,
         script_path=script_path,
         sources=resolved_sources,
         hdl_toplevel=hdl_toplevel,

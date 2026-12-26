@@ -147,6 +147,26 @@ def test_plan_refuses_unmatched_register_names(gold_name, gate_name):
     )
 
 
+def test_incomplete_map_names_added_state_only_when_the_gate_has_more():
+    gold = _dut({"state": [10]}, 10, 11, 2)
+    more = _module(
+        {
+            "c": _flip_flop("$_DFF_P_", 70, 71, 62),
+            "d": _flip_flop("$_DFF_P_", 72, 73, 62),
+        },
+        {"state": [70], "$mem": [72]},
+    )
+
+    reason = plan(_document(gold, more))
+
+    assert "the gate has more registers than gold" in reason
+    assert "ROM's read port" in reason
+    assert "request.synthesis.memory_nordff" in reason
+    assert "FSM re-encoding" in reason
+    renamed = _dut({"other": [70]}, 70, 71, 62)
+    assert "more registers" not in plan(_document(gold, renamed))
+
+
 def test_plan_refuses_incompatible_initial_values():
     gold = _dut({"state": [10]}, 10, 11, 2)
     gold["netnames"]["state"]["attributes"] = {"init": "1"}
