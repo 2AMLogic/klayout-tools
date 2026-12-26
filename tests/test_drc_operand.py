@@ -341,6 +341,16 @@ def test_slot_separation_skips_the_two_short_edges(monkeypatch, tmp_path):
         assert _outcome(report, SLOT_SEPARATION_RULE.id) == ("checked", expected), name
 
 
+def test_slot_separation_reports_only_the_facing_parts_of_the_long_edges(
+    monkeypatch, tmp_path
+):
+    layers = _two_slots(_slot(0, 0), _slot(690, 1910))
+    report = _run(monkeypatch, tmp_path, [SLOT_SEPARATION_RULE], layers)
+    (finding,) = _findings(report, SLOT_SEPARATION_RULE.id)
+
+    assert finding["bbox"] == {"left": 190, "bottom": 1810, "right": 690, "top": 2100}
+
+
 def test_separation_against_other_layer_excludes_the_operand(monkeypatch, tmp_path):
     """With ``other_layer`` set, the operand is measured against that layer
     minus itself: a plain cut 0.505um away is this rule's finding and one at

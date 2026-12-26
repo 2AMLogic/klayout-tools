@@ -419,27 +419,6 @@ def test_container_waiver_cannot_reach_the_marker(tmp_path):
     assert _markers(report) == MACRO_ONLY
 
 
-def test_sibling_marker_waiver_preserves_the_clipped_poly_body_finding(tmp_path):
-    rule = "poly_rs.enclosed.npc.1"
-    layout, top = _layout()
-    body = kdb.Box(0, 0, 1000, 1000)
-    for name, layer, box in (
-        ("POLY_BODY", POLY, body),
-        ("MARKER", (66, 13), body.enlarged(100)),  # poly.rs
-    ):
-        child = layout.create_cell(name)
-        child.shapes(layout.layer(*layer)).insert(box)
-        _place(top, child)
-    top.shapes(layout.layer(86, 20)).insert(body.enlarged(200))  # rpm
-    waivers = _waivers(tmp_path, _waiver("MARKER", rule))
-
-    report = _report(tmp_path, layout, waivers=waivers, rules=[rule])
-
-    assert _markers(report, rule) == {(0, 0): ("POLY_BODY", ["POLY_BODY"])}
-    assert report["waived_count"] == 0
-    assert [w["cell"] for w in report["unused_waivers"]] == ["MARKER"]
-
-
 def test_owner_waiver_waives_the_marker_that_left_the_bbox(tmp_path):
     waivers = _waivers(tmp_path, _waiver("MACRO"))
 

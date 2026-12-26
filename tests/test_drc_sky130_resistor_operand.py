@@ -8,6 +8,8 @@ The ``licon`` rules are in ``tests/test_drc_sky130_licon_rules.py``.
 
 from __future__ import annotations
 
+import json
+
 import klayout.db as kdb
 import pytest
 
@@ -121,6 +123,33 @@ def test_a_cover_absent_from_the_stream_is_the_violation(tmp_path, cover, rule):
     assert [v["polygon"] for v in findings] == [
         [[0, 0], [0, 1000], [1000, 1000], [1000, 0]]
     ]
+
+
+def test_sibling_marker_waiver_preserves_the_clipped_poly_body_finding(tmp_path):
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+    top = layout.create_cell("TOP")
+    for name, layer, box in (
+        ("POLY_BODY", POLY, _BODY),
+        ("MARKER", POLY_RS, _BODY.enlarged(100)),
+    ):
+        child = layout.create_cell(name)
+        child.shapes(layout.layer(*layer)).insert(box)
+        top.insert(kdb.CellInstArray(child.cell_index(), kdb.Trans()))
+    top.shapes(layout.layer(*RPM)).insert(_BODY.enlarged(200))
+    path = tmp_path / "siblings.gds"
+    layout.write(str(path))
+    waiver = {"cell": "MARKER", "rule": NPC_RULE, "justification": "marker cell only"}
+    waivers = tmp_path / "waivers.json"
+    waivers.write_text(json.dumps({"waivers": [waiver]}))
+
+    report = run_drc(str(path), "sky130", rules=[NPC_RULE], waivers_file=str(waivers))
+
+    (finding,) = report["violations"]
+    assert finding["source_cell"] == "POLY_BODY"
+    assert finding["source_path"] == ["POLY_BODY"]
+    assert report["waived_count"] == 0
+    assert [w["cell"] for w in report["unused_waivers"]] == ["MARKER"]
 
 
 def test_an_urpm_resistor_is_outside_rpm_4_and_rpm_5(tmp_path):

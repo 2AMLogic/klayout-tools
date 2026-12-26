@@ -5446,7 +5446,9 @@ so it stays cheap even for very large macros):
 **A placement owns a violation when it drew part of it** (issue #9548): a
 shape on one of the layers the rule measures — the checked layer, a derived
 layer's inputs, the `other_layer` of a two-layer rule — touches the
-violation's `bbox`. Containment alone only says where the marker *landed*,
+violation's `bbox`. For an `OperandSpec`, each `clip` layer and the polygons
+from `select[0]` contribute geometry. The marker in `select[1]` only selects
+those polygons. Containment alone only says where the marker *landed*,
 so it is applied to owners only:
 
 - Among the instances whose own bounding box fully contains the `bbox`, the

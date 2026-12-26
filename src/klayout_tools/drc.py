@@ -326,7 +326,7 @@ SKIP_REASON_GRID_NOT_REPRESENTABLE = "grid_not_representable"
 #: is the actionable one: it is what says "look for the sibling rule family
 #: that *does* cover the geometry class this stream actually draws".
 #:
-#: Two narrowings reach it, both grading the region the check itself measures:
+#: An empty boolean clip (#11358) reaches it, as do these region selectors:
 #:
 #: - a ``"comp_coverage"`` rule's marker exemption (issue #3587): every COMP
 #:   polygon sits under an exempting marker -- see
@@ -795,9 +795,9 @@ def _classify_skipped_rules(
 
     ``empty_checked_region_ids`` (issues #3587, #5435) names the rules whose
     checked layer *is* drawn but whose own checked region came out empty
-    anyway (:data:`INAPPLICABLE_REASON_EMPTY_CHECKED_REGION`): a
-    ``"comp_coverage"`` rule whose marker exemption exempted every polygon,
-    or a rule whose ``layer_selection`` selected all of them away. Either way
+    anyway (:data:`INAPPLICABLE_REASON_EMPTY_CHECKED_REGION`). For example,
+    a marker exemption or a layer selection removed every polygon, or the
+    intersection of the operand layers was empty in every selected top. Then
     it constrains nothing in this stream, so inapplicable rather than
     skipped -- and, unlike the absent-layer case above, the rule's layer is
     present, which is the signal that some sibling rule family may be the one

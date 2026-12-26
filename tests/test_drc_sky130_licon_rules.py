@@ -106,16 +106,26 @@ def test_slots_keep_051um_apart_except_across_their_short_edges(
 
 
 @pytest.mark.parametrize("dbu", [0.001, 0.005], ids=["1nm", "5nm"])
-@pytest.mark.parametrize("width", [185, 190, 195])
-def test_only_exact_190nm_slot_ends_get_the_short_edge_rule(tmp_path, dbu, width):
-    # All coordinates are representable at both DBUs. At a 345 nm gap
-    # exactly one spacing rule fires, depending only on the physical width.
-    cuts = [(LICON, kdb.Box(0, y, width, y + 2000)) for y in (0, 2345)]
+@pytest.mark.parametrize(
+    ("width", "gap", "expected"),
+    [
+        (185, 345, SLOT_RULE),
+        (185, 400, SLOT_RULE),
+        (190, 345, SHORT_EDGE_RULE),
+        (190, 400, None),
+        (195, 345, SLOT_RULE),
+    ],
+)
+def test_only_exact_190nm_slot_ends_get_the_short_edge_rule(
+    tmp_path, dbu, width, gap, expected
+):
+    # Every dimension is representable at both DBUs.
+    cuts = [(LICON, kdb.Box(0, y, width, y + 2000)) for y in (0, 2000 + gap)]
     rules = [SHORT_EDGE_RULE, SLOT_RULE]
     report = run_boxes(tmp_path, "exact_length", resistor(cuts), dbu=dbu, rules=rules)
 
     assert set(report["coverage"]["rules_checked"]) == set(rules)
-    assert report["rule_counts"] == {SHORT_EDGE_RULE if width == 190 else SLOT_RULE: 1}
+    assert report["rule_counts"] == ({expected: 1} if expected else {})
 
 
 @pytest.mark.parametrize("gap", [505, 510])
