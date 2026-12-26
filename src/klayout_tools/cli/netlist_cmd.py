@@ -196,10 +196,11 @@ def run(args: argparse.Namespace) -> int:
 def _run_render(args: argparse.Namespace, render: str) -> int:
     """``--render``: draw the schematic instead of netlisting it (issue #11345).
 
-    Nothing is silently ignored: a flag that only shapes the SPICE export is
-    a usage error, and the image is always drawn here -- the batch runner
-    has no ``--render``, so an exported ``$KLT_NETLIST_BACKEND=batch`` is
-    refused like the other local-only options rather than overridden.
+    A flag that only shapes the SPICE export is a usage error, never silently
+    ignored, and the image is always drawn here -- the batch runner has no
+    ``--render``, so an exported ``$KLT_NETLIST_BACKEND=batch`` is refused
+    like the other local-only options rather than overridden. The
+    ``--batch-*`` options are ignored, as in any local run of this verb.
     """
     for attribute, flag in _RENDER_INCOMPATIBLE:
         if getattr(args, attribute, None):

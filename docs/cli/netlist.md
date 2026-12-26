@@ -200,7 +200,8 @@ env -u DISPLAY -u WAYLAND_DISPLAY \
     klt netlist tests/data/netlist/shorted_pins.sch --render shorted_pins.svg
 ```
 
-Parent directories are created as needed, as for `-o`.
+Parent directories are created as needed, and a symlink destination is written
+through to its target, as for `-o`.
 
 **SVG is the format, and the only one.** The destination must end in `.svg`
 (case-insensitive) or the command exits `1` before xschem is launched. xschem

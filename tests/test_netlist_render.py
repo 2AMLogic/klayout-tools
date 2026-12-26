@@ -382,6 +382,45 @@ def test_a_file_that_is_not_an_svg_image_is_not_published(
     assert not image.parent.exists()
 
 
+@pytest.mark.parametrize("existing", [True, False], ids=["existing", "dangling"])
+def test_a_symlinked_destination_is_written_through(tmp_path, argv_log, existing):
+    """As for ``-o``: the link survives and its target, in another directory,
+    receives the image, with nothing staged left beside either."""
+    schematic = _write_schematic(tmp_path)
+    binary = _write_stub(tmp_path, _STUB_DRAWS_NONZERO_EXIT)
+    real = tmp_path / "real"
+    real.mkdir()
+    target = real / "img.svg"
+    if existing:
+        target.write_bytes(KNOWN_BYTES)
+    link = tmp_path / "link.svg"
+    link.symlink_to(target)
+
+    report = run_render(schematic, str(link), xschem_binary=binary)
+
+    assert report["image"]["path"] == str(link)
+    assert link.is_symlink()
+    assert target.read_bytes() == _SVG_BYTES
+    assert os.listdir(real) == ["img.svg"]
+    assert not list(tmp_path.glob(".klt-*"))
+
+
+def test_a_symlink_loop_destination_is_refused_and_kept(tmp_path, argv_log):
+    """A link that resolves to no file is not quietly turned into one."""
+    schematic = _write_schematic(tmp_path)
+    binary = _write_stub(tmp_path, _STUB_DRAWS_NONZERO_EXIT)
+    first, second = tmp_path / "first.svg", tmp_path / "second.svg"
+    first.symlink_to(second)
+    second.symlink_to(first)
+
+    with pytest.raises(NetlistError, match="cannot replace non-regular output"):
+        run_render(schematic, str(first), xschem_binary=binary)
+
+    assert first.is_symlink()
+    assert second.is_symlink()
+    assert not list(tmp_path.glob(".klt-*"))
+
+
 def test_a_hung_renderer_is_stopped_and_publishes_nothing(
     tmp_path, argv_log, monkeypatch
 ):

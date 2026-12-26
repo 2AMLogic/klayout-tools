@@ -240,22 +240,24 @@ def missing_symbols_warning(
 def _publish(output: str, data: bytes) -> None:
     """Replace ``output`` with ``data`` in one step, or leave it as it was.
 
-    Staged in the destination's own directory so the final ``os.replace`` is
-    atomic there, and never a partial file. A symlink is written through to
-    its target, as every klt report file is. A new file gets the caller's
-    umask, like any artifact klt writes.
+    A symlink is written through to its target, as ``-o`` writes a netlist.
+    The image is staged in that target's directory and renamed onto the
+    target, so the ``os.replace`` is atomic, never crosses a filesystem and
+    never exposes a partial file. A new file gets the caller's umask, like
+    any artifact klt writes.
     """
     target = Path(os.path.realpath(output))
     staged = target.parent / f".klt-{uuid4().hex}.tmp"
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
-        if target.exists() and not target.is_file():
+        # Still a link after realpath means a symlink loop.
+        if target.is_symlink() or target.exists() and not target.is_file():
             raise NetlistError(f"cannot replace non-regular output: {output}")
         handle = os.open(staged, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666)
         try:
             with os.fdopen(handle, "wb") as stream:
                 stream.write(data)
-            os.replace(staged, output)
+            os.replace(staged, target)
         finally:
             with contextlib.suppress(OSError):
                 os.unlink(staged)
