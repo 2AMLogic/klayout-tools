@@ -12,6 +12,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from . import signoff_attest_retry as retry
 from .signoff_attest import (
     STREAM_ATTESTABLE_ITEM,
     AttestationError,
@@ -47,7 +48,11 @@ def add_skip_local_only_argument(parser: Any) -> None:
 def flag_problem(args: Any) -> str | None:
     """The refusal message for an invalid ``--attest`` flag combination
     (``--attest`` presence is checked by the caller), else ``None``."""
-    problem = _skip_local_only_problem(args) or _build_match_problem(args)
+    problem = (
+        _skip_local_only_problem(args)
+        or _build_match_problem(args)
+        or retry.flag_problem(args)
+    )
     if problem is None and args.check is not None and args.output:
         return (
             "--check and --output are mutually exclusive with --attest: "

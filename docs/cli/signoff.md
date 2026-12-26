@@ -4931,7 +4931,8 @@ same job, and only that.
 
 **Opt-in, job-scoped.** Nothing changes until `$KLT_SIGNOFF_ATTEST_LEDGER`
 names a directory; CI sets it once per job, to a fresh directory per job, so
-a persistent runner never serves one job's records to another. Unset,
+a persistent runner never serves one job's records to another. (Outside CI,
+the "job" is the run you may resume with `--retry-failed`, below.) Unset,
 `--attest` behaves exactly as before and records nothing.
 
 **klt is the producer.** Two klt launches write a record:
@@ -4990,7 +4991,8 @@ between the record and the check costs a re-run rather than a false pass.
 **A recorded failure stays a failure.** The check carries the recorded
 `exit_status`/`error` (and a failing command's `output_tail`) exactly as the
 launch reported them, so a recorded non-zero, `timeout` or `launch_failed`
-result fails every check that reuses it and `--check` exits `3`.
+result fails every check that reuses it and `--check` exits `3`. The one way
+to run it again is to ask: see "Resuming a failed attestation" below.
 
 **Envelope disclosure and live evidence.** Every command check served from
 the ledger carries `"ledger_sourced": true` in the envelope itself
@@ -5019,6 +5021,80 @@ preserved defeats the fingerprint; declared attest commands are verification
 commands, and the remedy for either is to leave the variable unset. Skipped
 `local_only` commands (`--check`, `--skip-local-only`) never read or write
 the ledger. Records are never reused across jobs or hosts.
+
+#### Resuming a failed attestation: `--retry-failed` (issue #11132)
+
+`--attest` writes no envelope if any one command fails. When the commands are
+long (cold starts submitted to a batch fleet, say), a transient refusal in
+one should not cost a re-run of the others. `--retry-failed` resumes from the
+ledger above.
+
+**Set the ledger before the first attempt.** Only a result klt recorded can be
+carried, so an attempt made without `$KLT_SIGNOFF_ATTEST_LEDGER` leaves
+nothing to resume from. The same command line serves the first attempt and
+every retry:
+
+```bash
+export KLT_SIGNOFF_ATTEST_LEDGER="$HOME/.cache/klt-attest/my-run"   # one directory per resumable run
+klt signoff --attest 9 --inventory attest/item9.json -o evidence/item9.json --retry-failed
+# exit 3: one cold start failed, nothing written. Later, the same line again.
+```
+
+With the flag:
+
+- **A recorded failure runs again** -- a non-zero exit, `timeout` or
+  `launch_failed`. Only results from an earlier invocation are retried: a
+  command that fails in this one is not repeated within it, and klt neither
+  waits nor retries on its own.
+- **A recorded pass is carried** only if it would be served anyway (same
+  checkout path, `HEAD`, `argv`, `cwd`, `timeout_s` and tree fingerprint) *and*
+  the klt build that recorded it is the attesting one. An entry that records
+  no build (written by a klt without this flag) is not carried, and neither is
+  one from a `.dirty` or `+unknown` build, whose version string does not say
+  which code ran.
+- **Everything else is evaluated fresh**, as on any `--attest`: file presence
+  and hashes, input bindings and item-9 pins.
+- A run that still has a failure exits `3`, writes nothing, and can be resumed
+  again.
+
+> **A command that writes into the checkout defeats the resume.** The tree
+> fingerprint covers every file under the repository root, gitignored ones
+> included. If a later command (a later cold start, or anything you run between
+> attempts) creates or rewrites one, the results recorded before it are not
+> carried and those commands run again. Point logs, waveforms and caches
+> (`PYTHONPYCACHEPREFIX`, simulator output directories) outside the checkout.
+
+**What the envelope records.** A carried check has `"carried":
+{"recorded_at": "<UTC time its result was recorded>"}` next to
+`"ledger_sourced": true`. `--check` ignores both when it compares, so a direct
+`--check` of a resumed envelope reports no drift from them. Without the flag
+no envelope has `carried`.
+
+**Seeing what was repeated.** When a pass was recorded for a command but not
+carried, the command is launched again, one line on stderr says so before it
+starts, and the live result (never `-o`) carries `"launched_again":
+{"reason": …, "recorded_at": …}`; `--format text` marks the line. Carried
+lines are marked `[carried, recorded …]`. The `reason` tokens are:
+
+| `reason` | Why the recorded pass was not carried |
+| -------- | ------------------------------------- |
+| `tree_changed` | the tree fingerprint differs from the record's (or could not be taken) |
+| `head_changed` | the pass was recorded at another `HEAD` |
+| `timeout_changed` | the pass was recorded under another `timeout_s` |
+| `klt_build_differs` | another klt build recorded it |
+| `klt_build_unrecorded` | the entry names no build |
+| `klt_build_unidentified` | the recording or the running build is `.dirty` or `+unknown` |
+
+A command whose `argv` or `cwd` changed has no record to pass over, so it
+simply runs. Commands marked `takes_candidate` always run.
+
+The flag is refused (exit `1`) without `--attest`, with `--check` (which
+keeps replaying a recorded failure), or when `$KLT_SIGNOFF_ATTEST_LEDGER` is
+unset; the other modes that list their exclusive flags (`--record-run`,
+`--bound-by`, `--diff-reports`, `--repin`) refuse it under their own exit
+codes. The ledger's trusted-storage contract applies unchanged: use a
+directory only your own runs write to. Reuse across hosts, checkouts or
+`HEAD`s is not supported.
 
 #### Exit codes
 

@@ -33,6 +33,7 @@ _REPIN_EXCLUSIVE_FLAGS = (
     ("-o/--output", "output"),
     ("--require-grading-ruleset", "require_grading_ruleset"),
     ("--bound-by", "bound_by"),
+    ("--retry-failed", "retry_failed"),
 )
 
 

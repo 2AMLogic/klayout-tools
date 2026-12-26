@@ -54,7 +54,8 @@ def non_attest_problem(
     and #5867), or ``None`` when the flags are allowed: the attest-only
     flags (``--inventory``/``--input``/``--generator``/
     ``--regenerated-hash``/``--hash-kind``/``--skip-local-only``/
-    ``--require-build-match``) never apply without ``--attest``, and
+    ``--require-build-match``/``--retry-failed``) never apply without
+    ``--attest``, and
     ``--output`` is refused with ``--check`` (which verifies a committed
     report and never writes) and without a ``--manifest``/``--fleet``
     render behind it."""
@@ -67,13 +68,14 @@ def non_attest_problem(
             ("--regenerated-hash", "regenerated_hash"),
             ("--skip-local-only", "skip_local_only"),
             ("--require-build-match", "require_build_match"),
+            ("--retry-failed", "retry_failed"),
         )
         if getattr(args, attr, None)
     ]
     if stray or getattr(args, "hash_kind", None) is not None:
         return (
-            "--inventory/--input/--generator/--regenerated-hash/"
-            "--hash-kind/--skip-local-only/--require-build-match only apply "
+            "--inventory/--input/--generator/--regenerated-hash/--hash-kind/"
+            "--skip-local-only/--require-build-match/--retry-failed only apply "
             "to --attest"
         )
     output = getattr(args, "output", None)

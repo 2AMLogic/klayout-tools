@@ -32,7 +32,10 @@ The trust model (trusted-storage contract, issue #8481):
 - **A recorded failure stays a failure.** The outcome is served exactly as
   the launch reported it -- ``exit_status``, ``error``, and a failing
   command's bounded ``output_tail`` -- so a recorded non-zero, timed-out or
-  unlaunchable result fails every check that reuses it.
+  unlaunchable result fails every check that reuses it. The one opt-out is
+  ``--attest --retry-failed`` (:mod:`.signoff_attest_retry`, issue #11132),
+  which launches such a command again, and additionally carries a pass only
+  when the entry's recorded klt build is the running one.
 - **Disclosed in the envelope and live result.** Every command check served
   from the ledger carries ``"ledger_sourced": true`` in the envelope itself
   (excluded from ``--check`` drift so direct and ledger-backed runs still
@@ -70,6 +73,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from ._jsonnum import is_finite_number, is_int
+from .build_identity import build_version
 from .signoff_base import _COMMAND_EVIDENCE_TIMEOUT_S
 
 #: Names the job-scoped ledger directory. Unset or blank: the ledger is inert.
@@ -137,6 +141,8 @@ class Recorded:
     error: str | None
     output_tail: str
     evidence: dict[str, Any]
+    #: The klt build that recorded it; ``None`` when the entry names none.
+    klt_version: str | None = None
 
 
 def ledger_directory() -> str | None:
@@ -287,7 +293,44 @@ def _consult(root: str, spec: Mapping[str, Any]) -> Recorded | None:
         return None
     if entry["tree"] != tree_fingerprint(root, directory):
         return None
-    return Recorded(*outcome, entry["output_tail"], _evidence(identity, entry))
+    build = entry.get("klt_version")
+    return Recorded(
+        *outcome,
+        entry["output_tail"],
+        _evidence(identity, entry),
+        build if isinstance(build, str) and build else None,
+    )
+
+
+def command_entries(root: str, spec: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The well-formed entries for this checkout, ``argv`` and ``cwd``,
+    whatever ``HEAD``, budget or tree they are bound to, each with its ``id``
+    and whether it ``passed``. Only for saying why a resume launched a command
+    again: nothing here serves a result. Never raises."""
+    try:
+        root = os.path.realpath(root)
+        directory = _directory_for(root)
+        names = sorted(os.listdir(directory)) if directory is not None else []
+    except (LedgerUnavailable, OSError):
+        return []
+    wanted = (root, list(spec["argv"]), spec["cwd"])
+    found = []
+    for name in names:
+        if directory is None or not name.endswith(".json"):
+            continue
+        entry = _read_entry(os.path.join(directory, name))
+        if entry is None:
+            continue
+        if (entry.get("root"), entry.get("argv"), entry.get("cwd")) != wanted:
+            continue
+        try:
+            outcome = _outcome(entry) if _well_formed(entry) else None
+        except KeyError:
+            continue
+        if outcome is not None:
+            passed = outcome == (0, None)
+            found.append({**entry, "id": name.removesuffix(".json"), "passed": passed})
+    return found
 
 
 def record(
@@ -331,6 +374,7 @@ def _record(
         "error": outcome[1],
         "output_tail": output_tail,
         "recorded_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "klt_version": build_version(),
     }
     _write_atomically(
         _entry_path(directory, identity),

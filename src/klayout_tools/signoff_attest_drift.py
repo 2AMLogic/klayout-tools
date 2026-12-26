@@ -244,11 +244,13 @@ def drift_result(
         if check["check"] == "pin" and check["role"] == "tool_version"
     }
     # Ledger-sourced results are marked in the envelope without making a
-    # ledger-backed run drift against a directly launched one (issue #8481).
+    # ledger-backed run drift against a directly launched one (issue #8481);
+    # likewise a resumed envelope's `carried` marks (issue #11132).
     exclude |= {
-        ("attestation", "checks", str(index), "ledger_sourced")
+        ("attestation", "checks", str(index), field)
         for index, check in enumerate(checks)
         if check["check"] == "command"
+        for field in ("ledger_sourced", "carried")
     }
     if _description_added_across_builds(committed, fresh):
         exclude |= {("attestation", "description")}

@@ -14,6 +14,7 @@ from typing import Any
 
 from ...signoff import describe_opt_in_kinds_text
 from ...signoff_attest_carry import add_skip_local_only_argument
+from ...signoff_attest_retry import add_retry_failed_argument
 from ...signoff_base import ATTESTATION_INPUT_FLAGS
 from ...signoff_require_build import add_require_grading_ruleset_argument
 from .. import signoff_cmd
@@ -344,6 +345,7 @@ def add_signoff_parser(
         ),
     )
     add_skip_local_only_argument(signoff_parser)
+    add_retry_failed_argument(signoff_parser)
     signoff_parser.add_argument(
         "--input",
         dest="attest_input",
