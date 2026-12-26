@@ -6043,16 +6043,24 @@ device of that circuit has `members: null`, even one that did not fold; the
 pair itself, and both `name`s, still hold. A circuit in which the fold removed
 no device keeps its members.
 
-**What is listed.** Only strictly matched pairs, whatever the report's
-`status`. A pair with a differing parameter or class is a `device.property` or
-`device.class` entry in `mismatches[]`, and a device without a counterpart is
-`device.unmatched`; neither has a row here. One exception: a pair whose
-parameters differ only within `options.parameter_tolerance` **is** listed and
-counted as matched, with a `device.parameter_tolerated` warning in
-`mismatches[]` (issue #10999). And on a `status: "inconclusive"` report that
-carries `compare.timeout` the field is `[]` beside `matched: 0` whatever the
-design: the compare ran out of `options.compare_timeout_s` before it recorded
-any pair, so `[]` there does not mean no device matched.
+**What is listed.** Only pairs the comparer matched, whatever the report's
+`status`. A pair rejected for a differing parameter or class (`device.property`
+or `device.class`) has no row. Neither does a device without a counterpart
+(`device.unmatched`).
+
+With `options.parameter_tolerance`, `klt lvs` can adjust a reference parameter
+to the layout value and retry the compare. Each adjustment produces a
+`device.parameter_tolerated` warning in `mismatches[]`. If the comparer matches
+the pair on retry, the report counts it as matched and lists it here
+(issue #10999). The comparer can also accept a small difference on the first
+pass without a warning. Even within tolerance, parallel devices can remain
+unmatched if the comparer cannot pair them (see `device.parameter_tolerated`
+below).
+
+On a `status: "inconclusive"` report that carries `compare.timeout` the field
+is `[]` beside `matched: 0` whatever the design: the compare ran out of
+`options.compare_timeout_s` before it recorded any pair, so `[]` there does
+not mean no device matched.
 
 Rows are sorted by the reference device and then the layout device, each by
 `(circuit, name, class)`, so repeating a request gives identical output. The

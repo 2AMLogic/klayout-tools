@@ -70,10 +70,12 @@ def _findings(report: dict[str, Any], category: str) -> list[dict[str, Any]]:
     return [m for m in report["mismatches"] if m["category"] == category]
 
 
-def test_a_pair_with_a_differing_parameter_has_no_row(tmp_path):
-    """One device on each side and no fold, so the W difference alone keeps
-    the pair out: a ``device.property`` error, none matched, no row."""
-    report = base._run(tmp_path, _one_mos("2u"), _one_mos("3u"))
+@pytest.mark.parametrize(
+    "options", [{}, {"parameter_tolerance": 0.01}], ids=["default", "one-percent"]
+)
+def test_a_pair_with_a_differing_parameter_has_no_row(tmp_path, options):
+    """With no fold, the W difference exceeds even the 1% tolerance."""
+    report = base._run(tmp_path, _one_mos("2u"), _one_mos("3u"), options)
 
     assert report["status"] == "mismatch"
     assert report["counts"]["devices"] == {"layout": 1, "reference": 1, "matched": 0}
@@ -82,9 +84,8 @@ def test_a_pair_with_a_differing_parameter_has_no_row(tmp_path):
     assert report["device_correspondence"] == []
 
 
-def test_a_pair_within_parameter_tolerance_has_a_row(tmp_path):
-    """The exception: the difference is absorbed, so the pair is listed and
-    counted as matched, beside its ``device.parameter_tolerated`` warning."""
+def test_a_pair_matched_on_tolerance_retry_has_a_row(tmp_path):
+    """The comparer matches the pair after the reference width is adjusted."""
     report = base._run(
         tmp_path, _one_mos("2u"), _one_mos("2.01u"), {"parameter_tolerance": 0.01}
     )
