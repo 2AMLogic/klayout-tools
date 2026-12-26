@@ -19,6 +19,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from helpers.batch_launch_fakes import PaidFleet
 from helpers.subprocess_fakes import fake_completed, job_id_of, uploaded_request_of
 from klayout_tools import sim
 from klayout_tools import sim_batch as sb
@@ -405,3 +406,74 @@ def test_a_retained_shard_map_outranks_the_receipt_of_a_spent_job(
     )
     assert _codes(again["corners"]) == {"batch_poll_timeout"}
     assert f"re-attaching to batch job {recorded}" not in capsys.readouterr().err
+
+
+@pytest.fixture
+def unstarted_receipt(tmp_path, monkeypatch):
+    """A first launch with an unknown outcome that did not allocate a host."""
+    _write_body(tmp_path)
+    request = _batch_request(tmp_path, corners={"temperature_c": [-40, 27]})
+    ids = [point.corner_id for point in sim.expand_corners(request["corners"], [])]
+    fleet = PaidFleet(ids[0])
+    fleet.outputs = {"report.json": _sim_report(corner_ids=tuple(ids))}
+    _install_fake_batch_transport(monkeypatch, runner=fleet)
+    path = _write_request(tmp_path, request)
+    artifacts = tmp_path / "artifacts"
+
+    def run(**kwargs):
+        return sim.run_sim(str(path), artifacts_dir=str(artifacts), **kwargs)
+
+    fleet.launch_outcomes = [fake_completed("", 1, "error: create-fleet failed")]
+    with pytest.raises(sim.SimError):
+        run()
+    receipt_path = artifacts / sb.BATCH_RECEIPT_FILENAME
+    receipt = json.loads(receipt_path.read_text())
+    assert receipt["state"] == "launching"
+    assert fleet.paid == []
+    return run, fleet, artifacts, receipt_path, receipt
+
+
+@pytest.mark.parametrize("state", ["done", "failed", "timeout"])
+def test_more_hosts_recovers_an_unstarted_launch_once(unstarted_receipt, state):
+    """#10567: even a raised-count resume treats a recovered launch as fresh.
+
+    A job launched in this invocation may fail or reach its ceiling; a further
+    paid attempt belongs to the next invocation.
+    """
+    run, fleet, artifacts, receipt_path, receipt = unstarted_receipt
+    recorded = receipt["job_id"]
+    fleet.default = fake_completed(
+        _status(state, exit_code="0" if state == "done" else "1")
+    )
+    if state != "done":
+        fleet.outputs = {"harness.log": "no report"}
+
+    report = run(resume=True, hosts=2)
+
+    assert fleet.paid == [recorded]
+    assert fleet.submitted == {recorded}
+    assert not (artifacts / sb.BATCH_SHARDS_FILENAME).exists()
+    assert json.loads(receipt_path.read_text())["job_id"] == recorded
+    (entry,) = report["environment"]["remote"]["fleet"]
+    assert entry["job_id"] == recorded
+    assert entry["client_launched_at"]
+    assert all(
+        c["status"] == ("pass" if state == "done" else "error")
+        for c in report["corners"]
+    )
+
+
+def test_more_hosts_leaves_unreadable_launch_outcome_alone(unstarted_receipt):
+    """A launch without a readable status cannot be replaced by shards."""
+    run, fleet, artifacts, receipt_path, receipt = unstarted_receipt
+    unreadable = fake_completed("", 255, "An error occurred (SlowDown)")
+    fleet.status_reads = [unreadable, unreadable]
+
+    with pytest.raises(sim.SimError) as error:
+        run(resume=True, hosts=2)
+
+    assert error.value.code == "batch_job_status_unreadable"
+    assert fleet.paid == []
+    assert fleet.submitted == {receipt["job_id"]}
+    assert json.loads(receipt_path.read_text()) == receipt
+    assert not (artifacts / sb.BATCH_SHARDS_FILENAME).exists()

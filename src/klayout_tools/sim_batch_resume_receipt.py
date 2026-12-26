@@ -16,10 +16,13 @@ A resumed shard dispatch with no map on disk, whose receipt names a job that
 covered exactly the units about to be dispatched, follows that job by the
 one-job path's own rules (:func:`sim_batch_reattach._resume_or_submit_one_job`):
 a ``done`` job is collected, a live or unreadable one is polled, and nothing
-is submitted or launched. Only a job that cannot be followed -- never
-submitted, outputs gone, terminally ``failed``, killed at the fleet's job
-ceiling with nothing recovered, or ``interrupted`` past its grace -- returns
-``None``, and the shard dispatch that follows submits each unit once.
+is submitted or launched. A receipt in ``launching`` follows the same
+launch-recovery rules as the one-job path, including reporting the result of
+a job actually launched during this invocation. Only a job that cannot be
+followed -- never submitted, outputs gone, terminally ``failed``, killed at
+the fleet's job ceiling with nothing recovered, or ``interrupted`` past its
+grace -- returns ``None``, and the shard dispatch that follows submits each
+unit once.
 
 The host count can also be raised in the request file or by
 ``--max-units-per-job``, which edits the request the receipt is compared
@@ -181,9 +184,8 @@ def follow_receipt_job(
     ``environment`` has the shard path's shape -- one ``fleet[]`` entry,
     ``resumed: true``, with the launch fields every other ``--hosts N``
     report carries -- so a report's contract does not depend on whether the
-    resume followed a recorded job. A client interrupt and a credentials
-    failure raise :class:`SimError` as the one-job path raises them; every
-    other re-attach failure is ``None``.
+    resume followed a recorded job. Errors the one-job path propagates,
+    including an unreadable launch outcome, surface as :class:`SimError`.
     """
     if not resume or attach_only:
         return None
@@ -224,7 +226,13 @@ def follow_receipt_job(
         )
     except BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
-    if result is _NOT_FOLLOWED or _killed_at_ceiling(resume_job.job_id, result[0]):
+    if result is _NOT_FOLLOWED:
+        return None
+    # A launch recovered from a ``launching`` receipt is a fresh attempt
+    # (#10567). Report its result, even at the ceiling, until the next resume.
+    if not (result[2] or {}).get("client_launched_at") and _killed_at_ceiling(
+        resume_job.job_id, result[0]
+    ):
         return None
     corners, engine_version, environment = sim_batch._require_shard_environment(
         sim_batch._mark_resumed(result, True)

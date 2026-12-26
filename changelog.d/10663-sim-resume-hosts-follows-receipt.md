@@ -8,7 +8,10 @@
   shard map on disk, the resume now follows the job the receipt names when it
   covered exactly the units about to be dispatched: a `done` job is
   collected, a live one, or one whose `status.json` cannot be read, is
-  polled, and nothing is submitted or launched. The report's
+  polled, and nothing is submitted or launched. A receipt still in
+  `launching` also follows the recovery rules from #10567: a job that never
+  started is launched under its recorded id, and the result of that launch
+  is reported before any replacement is considered. The report's
   `environment.remote.fleet[]` holds that one job with `resumed: true` and
   its run summary counts the job's launch from the receipt; no shard map is
   written, so every further `--resume` follows the same job. The count may be

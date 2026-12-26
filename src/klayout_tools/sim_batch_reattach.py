@@ -4,14 +4,17 @@ file-size ceiling."""
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable
 from dataclasses import replace
+from functools import partial
 from typing import TYPE_CHECKING, Any, TypeVar
 
-from . import sim_batch_observer, sim_batch_receipt
+from . import sim_batch_launch_record, sim_batch_observer, sim_batch_receipt
 from ._broken_pipe import print_diagnostic
 from .sim_batch_capacity import CapacityWaitObserved
 from .sim_batch_contract import (
+    BATCH_RECEIPT_FILENAME,
     BatchClientInterrupted,
     BatchError,
     BatchJobInterrupted,
@@ -177,7 +180,7 @@ def _launch_attached_if_unlaunched(
     #3896). A harness status or positive evidence of an allocation already
     identifies a launched job. Returns the launch timestamp and capacity wait
     (issue #9729), or ``(None, None)`` when no launch was needed."""
-    from .sim_batch import _read_status, _run_subprocess, launch_job
+    from .sim_batch import _read_status, _run_subprocess, launch_single_job
 
     def identified() -> bool:
         return sim_batch_receipt.attached_allocation_confirmed(config, job_id, *record)
@@ -193,15 +196,19 @@ def _launch_attached_if_unlaunched(
         notify(state)
 
     run = runner if runner is not None else _run_subprocess
-    status = _read_status(config, job_id, run)
-    if status is not None or identified():
+    if record[1] is None:
+        # Only the fleet can say: a status that cannot be read stops this launch.
+        published = sim_batch_launch_record.status_published(config, job_id, run)
+    else:  # the shard map records that no launch was attempted
+        published = _read_status(config, job_id, run) is not None
+    if published or identified():
         notify("launched")
         return None, None
     if admit_dispatch is not None:
         admit_dispatch()
     try:
         with sim_batch_observer.guard_attached_launch(check_allocation):
-            observed = launch_job(
+            observed = launch_single_job(
                 config, job_id, runner=runner, on_phase=gated, **(launch_kwargs or {})
             )
     except _AllocationIdentified:
@@ -348,21 +355,37 @@ def _resume_or_submit_one_job(
     running on the fleet, so resubmitting it would bill the same work twice.
     For the same reason a recorded job that cannot be attached to because the
     worker reads one of its includes is refused until it has finished.
+
+    A receipt still in ``launching`` (issue #10567) does not say whether its
+    job was launched. One that never got an instance is launched here under
+    its own id and is a fresh job from then on.
     """
     from .sim_batch import _run_batch_job, new_job_id
 
     if resume_job is not None and resume_job.unverifiable:
         _refuse_beside_unfinished_job(config, resume_job)
     elif resume_job is not None:
-        result = _try_reattach_job(
-            lambda: _run_batch_job(
-                config=_resume_attach_config(config, resume_grace_s),
+
+        def attach(job_config: BatchConfig, **launch: Any) -> Any:
+            return _run_batch_job(
+                config=job_config,
                 job_id=resume_job.job_id,
                 attach=True,
+                **launch,
                 **job_kwargs,
-            ),
-            job_id=resume_job.job_id,
-        )
+            )
+
+        if sim_batch_launch_record.never_launched(config, resume_job):
+            result = sim_batch_launch_record.relaunch(
+                os.path.join(job_kwargs["artifacts_dir"], BATCH_RECEIPT_FILENAME),
+                resume_job,
+                partial(attach, config, launch_if_unlaunched=True),
+            )
+        else:
+            result = _try_reattach_job(
+                lambda: attach(_resume_attach_config(config, resume_grace_s)),
+                job_id=resume_job.job_id,
+            )
         if result is not None:
             if resume_job.closure_verified:
                 sim_batch_receipt.note_closure_verification(result[2], "receipt")

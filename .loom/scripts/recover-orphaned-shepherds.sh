@@ -45,6 +45,14 @@
 # it is suppressed here unless --verbose/-v was requested (the exec'd
 # subcommand's own dry-run/error output is the diagnostic line in every
 # other case; see the exit-code table above).
+#
+# Not in `loom_exec_script_helper` form (lib/script-helper.sh) on purpose
+# (#17624): the helper does not probe, has no trace suppression, and its
+# refusals are different text. tests/test-clean-stale-binary.sh pins the
+# probe and both refusals below, and
+# tests/test-recover-orphaned-shepherds-diagnostics.sh pins the trace
+# suppression. `/loom:sweep` also matches the no-binary refusal on stderr
+# (locked by loom-daemon/tests/sweep_md_doc_lint.rs).
 
 set -euo pipefail
 
