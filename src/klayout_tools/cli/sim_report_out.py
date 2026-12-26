@@ -4,12 +4,15 @@ Split out of ``cli/sim_cmd.py`` to keep the verb module under its per-file
 size ceiling (the same move issue #4746 made with ``sim_slug.py``). The
 implicit path resolves to the same per-request filename the ``--batch-set``
 members write (``sim_set.REPORT_FILENAME``), so a completed single-request
-run never exits 0 having put its evidence only on stdout.
+run never exits 0 having put its evidence only on stdout. A launch the fleet
+refused saves its error envelope to the same destinations (issue #11288), so
+that run leaves the same evidence as a completed one.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import os
 
 from .output import emit_error, write_json_file
@@ -43,6 +46,40 @@ def _explicit_report_in_outdir(report: dict, args: argparse.Namespace) -> bool:
     return os.path.realpath(os.path.dirname(explicit)) == os.path.realpath(args.outdir)
 
 
+def _report_target(
+    report: dict, args: argparse.Namespace, *, implicit_outdir: bool
+) -> tuple[str, str | None] | None:
+    """Where ``report`` is written: ``(path, outdir)``, the file and the
+    ``-o`` directory to create for it first (``None`` when it is not
+    created), or ``None`` when no report is written.
+
+    An explicit ``--report-out`` always wins and keeps its parent's
+    creation to the caller -- except (issue #8908) a file directly inside
+    ``-o``, which gets that directory created as the implicit
+    ``<outdir>/report.json`` does. With ``implicit_outdir`` unset only the
+    explicit destination is written (``--batch-set`` members write their
+    own ``report.json``).
+    """
+    explicit = getattr(args, "report_out", None)
+    report_out = explicit or (
+        _implicit_report_out(report, args) if implicit_outdir else None
+    )
+    if not report_out:
+        return None
+    if implicit_outdir and (not explicit or _explicit_report_in_outdir(report, args)):
+        return report_out, args.outdir
+    return report_out, None
+
+
+def _write_report(report: dict, target: tuple[str, str | None]) -> None:
+    """Write ``report`` to a :func:`_report_target` destination; raises
+    :class:`OSError` when it cannot be written."""
+    path, outdir = target
+    if outdir is not None:
+        os.makedirs(outdir, exist_ok=True)
+    write_json_file(report, path)
+
+
 def _write_report_out(
     report: dict, args: argparse.Namespace, *, implicit_outdir: bool = False
 ) -> int | None:
@@ -64,22 +101,34 @@ def _write_report_out(
     caller asked instead of being lost behind a write error. Any other
     explicit destination keeps its parent's creation to the caller.
     """
-    explicit = getattr(args, "report_out", None)
-    report_out = explicit or (
-        _implicit_report_out(report, args) if implicit_outdir else None
-    )
-    if not report_out:
+    target = _report_target(report, args, implicit_outdir=implicit_outdir)
+    if target is None:
         return None
     try:
-        if implicit_outdir and (
-            not explicit or _explicit_report_in_outdir(report, args)
-        ):
-            os.makedirs(args.outdir, exist_ok=True)
-        write_json_file(report, report_out)
+        _write_report(report, target)
     except OSError as exc:
         return emit_error(
             "sim",
-            f"could not write report to '{report_out}': {exc}",
+            f"could not write report to '{target[0]}': {exc}",
             args.format,
         )
     return None
+
+
+def _save_refused_launch_report(envelope: dict, args: argparse.Namespace) -> None:
+    """Issue #11288: save ``envelope``, the error envelope of a launch the
+    fleet refused, where a completed run's report goes -- ``--report-out``
+    alone, ``<outdir>/report.json`` for ``-o`` alone, the directory created
+    as on the completed path, nothing with neither.
+
+    Best effort, as ``klt pex`` mirrors an error to ``--envelope-out``: the
+    refusal on stderr is what the caller must see, and a destination that
+    cannot be written is not raised as a second error in its place. The
+    write itself is the completed run's, so a failed one leaves whatever
+    was at the path as it was.
+    """
+    target = _report_target(envelope, args, implicit_outdir=True)
+    if target is None:
+        return
+    with contextlib.suppress(OSError):
+        _write_report(envelope, target)

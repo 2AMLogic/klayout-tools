@@ -549,6 +549,42 @@ def test_cli_sim_contention_is_exit_1_empty_stdout(
     _assert_locked_envelope(capsys, "sim", fmt, holder.proc.pid)
 
 
+@pytest.mark.parametrize("report_out", ["out/report.json", "elsewhere.json"])
+def test_cli_sim_lock_refusal_saves_no_report_and_leaves_owner_files(
+    tmp_path, holder_factory, stub_ngspice, capsys, report_out
+):
+    """Issue #11288: a run refused the lock owns no directory there, so its
+    error envelope is not saved -- the owner's ``report.json`` stands."""
+    request = _sim_request(tmp_path, keep_artifacts=True)
+    outdir = tmp_path / "out"
+    outdir.mkdir()
+    owner_report = '{"owner": "another run"}\n'
+    (outdir / "report.json").write_text(owner_report)
+    before = _snapshot(outdir)
+    holder = holder_factory(outdir)
+
+    assert (
+        main(
+            [
+                "sim",
+                str(request),
+                "-o",
+                str(outdir),
+                "--report-out",
+                str(tmp_path / report_out),
+                "--format",
+                "json",
+            ]
+        )
+        == 1
+    )
+    _assert_locked_envelope(capsys, "sim", "json", holder.proc.pid)
+    assert stub_ngspice == []
+    assert _snapshot(outdir) == before
+    assert (outdir / "report.json").read_text() == owner_report
+    assert not (tmp_path / "elsewhere.json").exists()
+
+
 @pytest.mark.parametrize("fmt", ["json", "text"])
 def test_cli_pex_contention_is_exit_1_empty_stdout(
     tmp_path, holder_factory, capsys, fmt

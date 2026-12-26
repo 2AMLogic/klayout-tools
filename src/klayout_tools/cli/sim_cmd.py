@@ -43,12 +43,12 @@ from ..op_sanity import OpSanityError, run_op_sanity
 from ..output_lock import OutputLockError
 from ..sim import SimError, run_sim
 from ..sim_batch_plan import print_dry_run_plan_line
-from ..sim_batch_refusal import refusal_fields
+from ..sim_batch_refusal import RETRYABLE_LAUNCH_CODES, refusal_fields
 from ..sim_batch_worker_engine_build import portable_batch_report
 from ..sim_set import DEFAULT_MAX_IN_FLIGHT, print_set_text, run_sim_set
 from ._stdout_encoding import escaped
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success
-from .sim_error import emit_sim_error
+from .sim_error import emit_sim_error, sim_error_envelope
 from .sim_job_cancel import _run_job_cancel as _run_job_cancel
 from .sim_job_list import run_job_list
 from .sim_job_status import _run_job_status as _run_job_status
@@ -63,6 +63,7 @@ from .sim_measurement_text import (
 from .sim_op_lint_text import _print_op_lint_text as _print_op_lint_text
 from .sim_pdk_text import _print_pdk as _print_pdk
 from .sim_pdk_text import _print_worker_pdk as _print_worker_pdk
+from .sim_report_out import _save_refused_launch_report
 from .sim_report_out import _write_report_out as _write_report_out
 
 EXIT_PASS = 0
@@ -187,7 +188,16 @@ def _run_sweep(args: argparse.Namespace) -> int:
             report_out=getattr(args, "report_out", None),
         )
     except (SimError, OutputLockError) as exc:
-        return emit_sim_error(exc, args.format, details=refusal_fields(exc))
+        details = refusal_fields(exc)
+        # Issue #11288: a launch the fleet refused ended the run, and its
+        # envelope is that run's evidence -- saved where a completed run's
+        # report goes. Any other error refused the run before it started
+        # (a bad request, a --report-out aimed at the shard map, an outdir
+        # that cannot be written, a lock another run holds) and creates
+        # nothing, as before.
+        if exc.code in RETRYABLE_LAUNCH_CODES:
+            _save_refused_launch_report(sim_error_envelope(exc, details=details), args)
+        return emit_sim_error(exc, args.format, details=details)
 
     report = portable_batch_report(
         report, enabled=getattr(args, "portable_paths", False), backend=args.backend

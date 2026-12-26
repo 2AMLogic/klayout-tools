@@ -31,7 +31,10 @@ this document (and the code) win.
   remains the way to choose another path (`.gz` included) and wins outright
   when both are given; a path directly inside `<outdir>` gets the directory
   created the same way
-  ([#8908](https://github.com/2AMLogic/klayout-tools/issues/8908)).
+  ([#8908](https://github.com/2AMLogic/klayout-tools/issues/8908)). A launch
+  the batch fleet refused saves its error envelope to the same destinations
+  ([#11288](https://github.com/2AMLogic/klayout-tools/issues/11288)); see
+  `--report-out` below.
 - `--backend` — execution backend for the corner matrix, overriding the
   request's own `backend` field when given. See "Execution backends" below.
 - `--max-workers` — worker-pool size for the `local-parallel` backend,
@@ -214,7 +217,16 @@ this document (and the code) win.
   behind a write error. Any other parent directory must already exist. The
   report is staged as a sibling temporary file and renamed into
   place, so the path's parent directory must be writable; a failed write
-  preserves the previous file.
+  preserves the previous file. A launch the batch fleet refused
+  ([#11288](https://github.com/2AMLogic/klayout-tools/issues/11288)) ends the
+  run in a top-level error envelope, and that envelope is saved to the same
+  destinations under the same rule — byte-identical to the JSON document on
+  stderr, with exit 1 and both streams unchanged — so a `batch_no_capacity`
+  refusal leaves its `code`, `limit` and `pool_error_counts` on disk. That
+  save is best effort: a destination that cannot be written is not reported
+  in place of the refusal. Any other error refused the run before it started
+  (a bad request, a `--report-out` aimed at the shard map, an outdir another
+  run owns) and creates nothing.
 - `--plot` — write one self-contained, dependency-free waveform SVG per
   non-sweep signal per corner to this directory, forcing
   `options.waveforms`/`keep_artifacts` on for this run. See "Waveform
