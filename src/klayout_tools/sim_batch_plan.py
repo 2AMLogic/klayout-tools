@@ -12,7 +12,7 @@ import io
 import math
 from typing import Any
 
-from . import _warn
+from . import _warn, sim_errors
 from .remote_transport import CommandRunner
 from .sim_batch import (
     BatchConfig,
@@ -401,6 +401,7 @@ def preflight_batch_request(
     )
 
     request = load_request(request_path)
+    sim_errors.refuse_non_finite_remote(request)  # issue #10405, as run_sim does
     for_launch = not dry_run and attach_job_id is None
     if "decks" in request:
         # The effective pool is assessed, as the submit path stages it:
@@ -423,6 +424,7 @@ def preflight_batch_request(
     if sim_commands.COMMANDS_FIELD in request:
         # A command list occupies one job, with no ceiling assessment (#5317).
         # Only a launch selects a capacity-wait budget (#9930).
+        sim_errors.refuse_non_finite_command_timeouts(request)  # issue #10405
         if for_launch:
             _resolve_commands_capacity_wait(request)
         commands = request[sim_commands.COMMANDS_FIELD]

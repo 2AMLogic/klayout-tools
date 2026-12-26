@@ -19,7 +19,13 @@
     `remote.ssh_timeout_s`, in every request mode and on every backend. A
     `NaN` cost ceiling compared false against every estimate, so the check
     made before launch refused nothing, and a `NaN` readiness timeout gave
-    the SSH wait a deadline it never reached.
+    the SSH wait a deadline it never reached;
+  - the engine timeout `klt sim --op-lint` runs under (`op_lint.timeout_s`,
+    else `options.timeout_s`), where `NaN` or `Infinity` ended in a Python
+    traceback.
+
+  A `--batch-set` checks these at its preflight: one refused member fails the
+  set with `batch_set_preflight_failed` before any member is submitted.
 
   An integer too large to convert to a float is refused like the literals.
   Finite values are handled as before, `0` included for either `k_sigma` and

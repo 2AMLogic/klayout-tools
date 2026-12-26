@@ -136,6 +136,7 @@ from .sim import (
     supply_alter_lines,
 )
 from .sim_case_names import validate_request_measurements
+from .sim_errors import lint_timeout_s
 from .sim_request_overrides import with_pdk_root_override
 
 #: Bumped only on a non-additive (breaking) change to this command's own
@@ -1182,10 +1183,9 @@ def run_op_sanity(
     point_models_lib = models_lib if needs_models_lib(point) else None
 
     provenance_pdk = resolve_lint_pdk(models)  # issue #5751
-    options = request.get("options") or {}
-    timeout_s = op_lint.get("timeout_s", options.get("timeout_s", DEFAULT_TIMEOUT_S))
     # Issue #2513: the sweep's OSDI preload must reach this deck too.
     try:
+        timeout_s = lint_timeout_s(request, op_lint, DEFAULT_TIMEOUT_S)  # #10405
         osdi_preload = sim_osdi_pin.resolve_request_osdi(request, request_dir)
     except SimError as exc:
         raise OpSanityError(str(exc)) from exc

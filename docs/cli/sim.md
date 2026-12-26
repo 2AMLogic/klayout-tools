@@ -15476,7 +15476,10 @@ is exactly when an agent most needs them.
 }
 ```
 
-Every key is optional. `models.<model>.op_point_element` names the *inner*
+Every key is optional. `timeout_s` bounds each ngspice run of the lint and
+overrides `options.timeout_s`; whichever of the two takes effect must be
+finite (see ["Non-finite numbers"](#non-finite-numbers)).
+`models.<model>.op_point_element` names the *inner*
 element of a PDK device subcircuit, which is a per-PDK convention rather
 than a standard: sky130 names it `m` + the subcircuit name
 (`msky130_fd_pr__nfet_01v8`), gf180mcu names it `m0`. Both are probed
@@ -15679,7 +15682,9 @@ loader accepts them bare. The fields listed here refuse them before any
 corner, deck or command starts, and under `--dry-run` too: exit `1` and the
 error envelope, whose message names the field and the value
 (`options.timeout_s must be finite (got nan)`). An integer too large to
-convert to a float is refused the same way.
+convert to a float is refused the same way. A `--batch-set` checks every
+member before it submits any: one refused member fails the set with
+`batch_set_preflight_failed`, and nothing is dispatched.
 
 Since [#10405](https://github.com/2AMLogic/klayout-tools/issues/10405) the
 list is:
@@ -15694,7 +15699,9 @@ list is:
 - `remote.max_hourly_cost_usd`, `remote.ssh_ready_timeout_s` and
   `remote.ssh_timeout_s`, in every request mode and on every backend, so a
   request checked locally is not accepted with a value the `remote` backend
-  would act on.
+  would act on;
+- under `--op-lint`, the timeout that takes effect: `op_lint.timeout_s` when
+  declared, else `options.timeout_s`. It is refused before ngspice starts.
 
 Before #10405 these fields let the literals through: `--dry-run` reported
 `status: "valid"`, a run echoed the bare token into its report (which a

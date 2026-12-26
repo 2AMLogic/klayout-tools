@@ -172,6 +172,35 @@ def refuse_non_finite_remote(request: dict) -> None:
             refuse_non_finite(remote.get(key), f"remote.{key}")
 
 
+def refuse_non_finite_command_timeouts(request: dict) -> None:
+    """:func:`refuse_non_finite` for a command-list request's two timeouts,
+    for the ``--batch-set`` preflight, which does not plan the units whose
+    planner checks them. Any other shape is left to the planner's rules."""
+    refuse_non_finite(
+        request_options(request).get("timeout_s"), "request.options.timeout_s"
+    )
+    commands = request.get("commands")
+    if isinstance(commands, list):
+        for index, unit in enumerate(commands):
+            if isinstance(unit, dict):
+                field = f"request.commands[{index}].timeout_s"
+                refuse_non_finite(unit.get("timeout_s"), field)
+
+
+def lint_timeout_s(request: dict, op_lint: dict, default: float) -> Any:
+    """The operating-point lint's engine timeout: ``op_lint.timeout_s`` when
+    declared, else ``options.timeout_s``, else ``default``. The lint reads the
+    request on its own path, so the sweep's finite check does not reach it
+    (issue #10405); only the value that takes effect is judged."""
+    if "timeout_s" in op_lint:
+        value, field = op_lint["timeout_s"], "op_lint.timeout_s"
+    else:
+        options = request.get("options") or {}
+        value, field = options.get("timeout_s", default), "options.timeout_s"
+    refuse_non_finite(value, field)
+    return value
+
+
 def positive_seconds(value: Any, field: str, default: float | None = None) -> float:
     """``value`` as a positive, finite number of seconds; ``default`` (when
     one is given) for a ``None`` ``value``.
