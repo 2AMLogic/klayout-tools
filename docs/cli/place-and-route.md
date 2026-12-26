@@ -394,8 +394,13 @@ count columns are the corner-swept design-rule verdicts.
 | 71 | 4384.20 | 5117.26 | 73.49 | 2.83 | 0.32 | 0 | 0 | 0 | 0 | **pass** |
 | 73 | 4324.15 | 4984.36 | 75.17 | 2.76 | 0.32 | 0 | 0 | 0 | 0 | **pass** |
 | 75 | 4086.42 | 4858.79 | 78.81 | 2.88 | 0.31 | 0 | 0 | 18 | 1 | fail (`max_transition`, `max_capacitance`) |
+| 77 | 4028.86 | 4740.32 | 80.56 | 2.80 | 0.32 | 0 | 0 | 0 | 0 | **pass** |
+| 79 | 3971.31 | 4626.72 | 81.10 | 2.84 | 0.32 | 0 | 0 | 0 | 0 | **pass** |
+| 81 | 3743.59 | 4519.20 | 86.80 | 2.79 | 0.32 | 0 | 0 | 0 | 0 | **pass** |
+| 83 | 3716.06 | 4416.93 | 86.57 | 2.72 | 0.32 | 0 | 0 | 16 | 1 | fail (`max_transition`, `max_capacitance`) |
+| 85 | 3661.01 | 4319.12 | 88.52 | 2.69 | 0.32 | 0 | 0 | 0 | 0 | **pass** |
 
-(The run was still in progress when this was written: trials 77 pending. Frontier so far 73%.)
+The search report records `26` trials evaluated, `0` skipped, `outcome: "winner"`, and the winning aspect ratio's frontier at **85%** (`at_bound: true`), stopped `grid_exhausted`. The overall winner is `ar0_u85`: requested 85%, realized 88.52%, core **3661.01 µm²**, die 4319.12 µm² — a core **55.7% smaller** than the 38% baseline's 8257.92 µm², at a requested density 47 points above it. Its next denser grid point reads `out_of_bounds`. `def_path`, `gds_path` and `verilog_path` resolve under `search_out/` beside `density_search.json`, and the trials remain under `search_out/trials/`.
 <!-- loom:live-11291 end -->
 
 ### `gf180mcu_fd_sc_mcu9t5v0` (issues #637, #1331)
