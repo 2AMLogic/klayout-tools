@@ -484,3 +484,35 @@ def test_selected_library_sections_replay_shared_include_calls(tmp_path, section
     assert len(key) == 3 and all(set(entry) == {"sha256"} for entry in key)
     leaf.write_text(leaf.read_text().replace("1k", "2k"))
     assert _key(body) != key
+
+
+_QUOTES = ["", '"', "'"]
+
+
+@requires_ngspice(min_major=46)
+@pytest.mark.parametrize("selected", ["tt", "ss"])
+@pytest.mark.parametrize("header_quote", _QUOTES, ids=["plain", "double", "single"])
+@pytest.mark.parametrize("card_quote", _QUOTES, ids=["plain", "double", "single"])
+def test_quoted_library_sections_ship_their_nested_libraries(
+    tmp_path, selected, card_quote, header_quote
+):
+    _write(
+        tmp_path,
+        "m.lib",
+        f".lib {header_quote}tt{header_quote}\n.lib n.lib tt\n.endl tt\n"
+        f".lib {header_quote}ss{header_quote}\n.param RVAL=2k\n.endl ss\n",
+    )
+    _write(tmp_path, "n.lib", ".lib tt\n.param RVAL=1k\n.endl tt\n")
+    body = _write(
+        tmp_path, "body.cir", f".lib m.lib {card_quote}{selected}{card_quote}\n" + LOAD
+    )
+    expected = -1e-3 if selected == "tt" else -0.5e-3
+    assert _op_current(body.name, tmp_path, 1) == pytest.approx(expected)
+    job = st.stage_netlist(str(body), netlist_staged_name="netlist.cir")
+    assert [Path(f.source_path).name for f in job.includes] == (
+        ["m.lib", "n.lib"] if selected == "tt" else ["m.lib"]
+    )
+    job_dir = tmp_path / "job"
+    job_dir.mkdir()
+    _materialize(job.files, job_dir)
+    assert _op_current("netlist.cir", job_dir, 1) == pytest.approx(expected)
