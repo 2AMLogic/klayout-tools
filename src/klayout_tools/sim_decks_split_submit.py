@@ -92,7 +92,6 @@ def submit(
                 )
             slice_ids = [[unit["id"] for unit in chunk] for chunk in slices]
         _refuse_report_out(report_out, map_path)
-        protect_recovery_files(map_path)
         prepared = _prepare(
             request,
             slice_ids,
@@ -101,6 +100,7 @@ def submit(
         )
         _refuse_capped_concurrency(prepared)
         _check_collection_dirs(prepared, outdir, map_path, report_out, artifacts_dir)
+        protect_recovery_files(map_path)  # rechecked at publication
         with tempfile.TemporaryDirectory(prefix="klt-deck-shards-") as staging:
             manifest, uploads = _record(request, prepared, map_path, document, staging)
             enable_error_report()

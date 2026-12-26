@@ -215,6 +215,7 @@ from .sim_remote import (
     _shard_corner_points,
     _unrun_corner_report,
 )
+from .sim_report_destination import enable_error_report
 
 if TYPE_CHECKING:
     from .sim_batch_capacity import CapacityWaitObserved
@@ -1189,6 +1190,7 @@ def submit_job(
 ) -> None:
     """Upload inputs, optionally pre-staged, then publish and register job.json."""
     sim_batch_observer.admit_dispatch()
+    enable_error_report()  # a no-op in fleet shard threads
     run = runner if runner is not None else _run_subprocess
     prefix = job_uri(config, job_id)
     if progress:
@@ -2568,6 +2570,7 @@ def _run_batch_job(
                 code=BATCH_UNKNOWN_JOB_CODE,
             )
         submitted = _submitted_job_config(config, job_id, runner)
+        enable_error_report()
         sim_batch_observer.notify_attached(
             config,
             job_id,
@@ -2894,10 +2897,9 @@ def _run_batch(
     batch fleet as one job and collect its report back out of S3.
 
     The pinned worker runs ``klt sim ... --backend local-parallel --format json``.
-    Unlike ``remote``, this process provisions nothing, holds no SSH key,
-    and needs no ``RunInstances`` authority: it writes an S3 job contract
-    and asks 2am's launch script to acquire diversified Spot capacity for
-    it.
+    Unlike ``remote``, this process provisions nothing, holds no SSH key, and
+    needs no ``RunInstances`` authority: it writes an S3 job contract and asks
+    2am's launch script to acquire diversified Spot capacity for it.
 
     The request carries the analysis and models to the worker. On job failure,
     ``measurements_spec`` shapes the unrun corners. The client's poll bound is
@@ -2959,8 +2961,7 @@ def _run_batch(
             measurements_spec=measurements_spec,
             request_dir=request_dir,
         )
-    # Issue #2833: assess the job against the fleet's whole-job ceiling before
-    # `submit_job`'s first S3 write (an "enforce" refusal leaves no partial contract).
+    # Issue #2833: check the whole-job ceiling before `submit_job`'s first S3 write.
     from .sim_batch_plan import plan_batch_job
 
     job_ceiling, effective_hosts = plan_batch_job(
@@ -3032,8 +3033,7 @@ def _run_batch(
     except BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
     if environment is not None:
-        # Additive (issue #2833): the assessment and the ceiling's provenance
-        # ride every one-job batch report, exceeded or not.
+        # Additive (#2833): every one-job report carries the ceiling assessment.
         environment = {
             **environment,
             "job_ceiling": job_ceiling,
@@ -3046,8 +3046,7 @@ def _run_batch(
 def _feature_diagnostic_field(config: BatchConfig) -> dict[str, Any]:
     """``environment.remote.request_feature_diagnostic`` for the pre-launch
     ``warn`` result (issue #2901); empty when there is none, so a post-run one
-    from :func:`read_runner_identity` is left alone. ``run_sim`` hoists it to
-    the report's top-level ``diagnostics[]``."""
+    from :func:`read_runner_identity` is left alone. ``run_sim`` hoists it."""
     if config.feature_diagnostic is None:
         return {}
     return {"request_feature_diagnostic": config.feature_diagnostic}
@@ -3565,6 +3564,7 @@ def _run_batch_fleet(
     in_main = threading.current_thread() is threading.main_thread()
     if in_main:
         _signal_handlers_install(prev_handlers, _raise_client_interrupted)
+    enable_error_report()
     try:
         corners, engine_version, environment = _run_sharded(
             shard_runner=fleet.run_shard_points,
@@ -3635,8 +3635,7 @@ def _submit_batch_shards(
     launch raises :class:`BatchError`; shards already launched stay recorded
     and keep running. ``batch_netlist`` is as in :func:`_run_batch_fleet`.
     """
-    # Issue #4686: a re-run reuses the shard map of the same request, so a
-    # shard that already has a job id never gets a second one.
+    # Issue #4686: a re-run reuses the request's shard map and its job ids.
     manifest = _open_shard_manifest(
         artifacts_dir,
         shard_fingerprint,
@@ -3650,6 +3649,7 @@ def _submit_batch_shards(
     shards = _shard_corner_points(corner_points, hosts)
     staged = fleet_netlist(request, netlist_path, request_dir, batch_netlist)
     _prerecord_shards(manifest, shards)
+    enable_error_report()
     identities: list[dict[str, Any]] = []
     unit_start = 0
     with sim_batch_transport.scope_sharded_metadata_env():

@@ -48,6 +48,7 @@ from . import _batch_approvals, _batch_common, _batch_tree, _provenance, sim_bat
 from ._jsonnum import is_number
 from .sim_case_names import claim_unit_id
 from .sim_errors import SimError, ensure_fresh_dir, ensure_outdir, request_options
+from .sim_report_destination import enable_error_report
 from .sim_scratch import ScratchDirectory
 
 #: Top-level request field and report ``mode`` of a command-list request.
@@ -571,6 +572,7 @@ def _run_local(
     units: list[dict[str, Any]], *, backend: str, outdir: str, max_workers: int
 ) -> dict[str, Any]:
     ensure_outdir(outdir)
+    enable_error_report()
 
     def run(unit: dict[str, Any]) -> dict[str, Any]:
         return run_command_unit(unit, unit_dir=os.path.join(outdir, unit["id"]))
@@ -654,7 +656,6 @@ def build_job_spec(
     client_version: str | None = None,
 ) -> sim_batch.BatchJobSpec:
     """The commands job: every unit's script run in sequence on one job.
-
     Each unit redirects and publishes its own stdout/stderr/exit code, so the
     job itself has no ``report.json`` and always exits 0 -- a failed unit is a
     reported outcome, not a failed job.
@@ -820,8 +821,7 @@ def run_command_request(
     max_workers: int | None = None,
     artifacts_dir: str | None = None,
 ) -> dict[str, Any]:
-    """Validate, approval-gate and run a command-list request on ``backend``
-    (``local``, ``local-parallel`` or ``batch``) and return its report."""
+    """Validate, approval-gate and run a command list; return its report."""
     if backend == "remote":
         raise _error(
             "command-list requests do not support backend 'remote' -- use "

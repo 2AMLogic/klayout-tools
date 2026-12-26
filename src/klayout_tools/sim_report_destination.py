@@ -52,7 +52,7 @@ def protect_recovery_files(*paths: str) -> None:
     """Reserve the paths this run creates or consumes before doing any work."""
     if (destination := _destination.get()) is not None:
         destination.recovery_files.extend(paths)
-        destination.validate(canonical_dir(destination.path))
+        destination.validate(canonical_dir(os.path.realpath(destination.path)))
 
 
 def protect_corner_recovery(

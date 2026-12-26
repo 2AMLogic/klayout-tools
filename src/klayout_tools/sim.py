@@ -3104,7 +3104,6 @@ def _run_sim_corners(
         _refuse_unsupported_submit_only(backend, resume, plot_dir)
         refuse_hosts_over_units(hosts, len(dispatch_points))
         assert isinstance(netlist_digests, BatchNetlist)
-        sim_report_destination.enable_error_report()
         return _submit_batch_only(
             hosts=hosts,
             request=request,
@@ -3119,7 +3118,8 @@ def _run_sim_corners(
             shard_fingerprint=shard_fingerprint,
         )
 
-    sim_report_destination.enable_error_report()
+    if backend not in OFFHOST_BACKENDS:  # off-host backends enable at launch
+        sim_report_destination.enable_error_report()
     history = sim_batch_history.begin(
         artifacts_dir,
         shard_fingerprint if backend == "batch" else None,
@@ -3218,6 +3218,7 @@ def _run_sim_corners(
             measurements_spec=per_corner_specs,
         )
 
+    sim_report_destination.enable_error_report()  # also an all-covered resume
     _require_params_echo(
         dispatch_points, corners_new, backend=backend, env=remote_environment
     )

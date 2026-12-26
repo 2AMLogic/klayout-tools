@@ -88,9 +88,13 @@ def _write_report(
     report: dict, target: tuple[str, str | None], *, lock: bool = True
 ) -> None:
     path, outdir = target
+    # A ".." after a symlink names the link target's parent; the lock's own
+    # canonicalization would collapse it first, so resolve before locking.
     # Take the file as the lock leaf. This excludes owners of its ancestors
     # without contending with our own artifact root when it is a sibling.
-    with hold_output_dir(path) if lock else nullcontext(path) as resolved:
+    with (
+        hold_output_dir(os.path.realpath(path)) if lock else nullcontext(path)
+    ) as resolved:
         validate_report_path(resolved)
         if outdir is not None:
             os.makedirs(outdir, exist_ok=True)

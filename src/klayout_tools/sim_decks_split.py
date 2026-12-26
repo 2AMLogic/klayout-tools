@@ -335,7 +335,6 @@ def attach_split(
     reports: list[dict[str, Any]] = []
     shards: list[dict[str, Any]] = []
     unfinished: list[dict[str, Any]] = []
-    enable_error_report()
     for index, ids in enumerate(slices):
         entry = manifest.prior[str(index)]
         job_id = str(entry["job_id"])
@@ -348,6 +347,7 @@ def attach_split(
                 corner_count=1,
                 timeout_s=sim_batch_plan.deck_serial_worst_s(units),
             )
+            enable_error_report()
             report, state = _attach_shard(
                 config, manifest, entry, worker, outdir, collect_partial, request
             )

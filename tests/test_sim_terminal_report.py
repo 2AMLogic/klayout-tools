@@ -10,9 +10,10 @@ import pytest
 
 from helpers.batch_launch_fakes import PaidFleet
 from helpers.subprocess_fakes import fake_completed
-from klayout_tools import output_lock, remote_transport
+from klayout_tools import output_lock, remote_transport, sim, sim_commands, sim_decks
 from klayout_tools import sim_batch as sb
 from klayout_tools.cli import main
+from klayout_tools.sim_errors import SimError
 from test_output_lock import holder_factory as holder_factory
 from test_sim_batch import (
     _VCPU_REFUSAL,
@@ -23,7 +24,11 @@ from test_sim_batch import (
     _write_request,
 )
 from test_sim_batch_receipt_before_launch import CORNER_ID
+from test_sim_commands import _approvals, _unit_outputs
+from test_sim_commands import _request as _command_request
+from test_sim_commands import fake as command_fleet  # noqa: F401
 from test_sim_decks import (
+    deck_request,
     install_fake_remote,
     remote_deck_request,
     write_request,
@@ -238,3 +243,159 @@ def test_collection_cannot_replace_the_attached_map(tmp_path, monkeypatch, capsy
     assert json.loads(_document(capsys))["error"]["code"] == "sim_report_out_collision"
     assert external_map.read_bytes() == previous_map
     assert calls == []
+
+
+_STALE = '{"status": "pass"}\n'
+
+
+def _stale_report(tmp_path):
+    report = tmp_path / "out" / "report.json"
+    report.parent.mkdir()
+    report.write_text(_STALE)
+    return report
+
+
+def test_command_batch_install_failure_replaces_stale_report(
+    tmp_path,
+    monkeypatch,
+    capsys,
+    command_fleet,  # noqa: F811
+):
+    command_fleet.outputs = _unit_outputs()
+
+    def refuse(*args, **kwargs):
+        raise SimError("cannot install the collected outputs")
+
+    monkeypatch.setattr(sim_commands, "ensure_fresh_dir", refuse)
+    report = _stale_report(tmp_path)
+    argv = ["sim", _command_request(tmp_path), "--backend", "batch"]
+    argv += ["--command-approvals", _approvals(tmp_path)]
+
+    assert main([*argv, "-o", str(report.parent), "--format", "json"]) == 1
+    assert report.read_text() == _document(capsys)
+    assert "cannot install" in json.loads(report.read_text())["error"]["message"]
+
+
+def test_local_deck_failure_after_a_unit_ran_replaces_stale_report(
+    tmp_path, monkeypatch, capsys
+):
+    request = write_request(tmp_path, deck_request(tmp_path))
+    report = _stale_report(tmp_path)
+    run_unit = sim_decks.run_deck_unit
+    ran = []
+
+    def fail_second(unit, **kwargs):
+        if ran:
+            raise SimError("the second deck failed")
+        ran.append(run_unit(unit, **kwargs))
+        return ran[-1]
+
+    monkeypatch.setattr(sim_decks, "run_deck_unit", fail_second)
+    argv = ["sim", str(request), "--backend", "local", "--format", "json"]
+
+    assert main([*argv, "-o", str(report.parent)]) == 1
+    assert len(ran) == 1
+    assert report.read_text() == _document(capsys)
+
+
+@pytest.mark.parametrize("extra", [[], ["--submit-only"]])
+def test_invalid_batch_knob_leaves_the_previous_report(
+    tmp_path, monkeypatch, capsys, extra
+):
+    fleet = _install_fake_batch_transport(monkeypatch, runner=_FakeRunner())
+    _write_body(tmp_path)
+    request = _batch_request(tmp_path)
+    request.setdefault("batch", {})["poll_interval_s"] = -1
+    path = str(_write_request(tmp_path, request))
+    report = _stale_report(tmp_path)
+    argv = ["sim", path, "--backend", "batch", "-o", str(report.parent), *extra]
+
+    assert main([*argv, "--format", "json"]) == 1
+    assert json.loads(_document(capsys))["error"]["code"] == "batch_poll_knob_invalid"
+    assert fleet.calls == []
+    assert report.read_text() == _STALE
+
+
+@pytest.mark.usefixtures("_no_host_fleet_config")
+def test_unresolved_batch_config_on_split_attach_leaves_the_previous_report(
+    tmp_path, monkeypatch, capsys
+):
+    request, map_path, _, _, calls = _interrupted(
+        tmp_path, monkeypatch, ["launched", "launched", "launched"]
+    )
+    path = str(write_request(tmp_path, request))
+
+    def unresolved(*args, **kwargs):
+        raise SimError("no batch configuration on this host")
+
+    monkeypatch.setattr(sb, "resolve_batch_config", unresolved)
+    report = map_path.with_name("report.json")
+    report.write_text(_STALE)
+    before = list(calls)
+    argv = ["sim", path, "--backend", "batch", "--attach", str(map_path)]
+    argv += ["--max-units-per-job", "2"]
+
+    assert main([*argv, "-o", str(report.parent), "--format", "json"]) == 1
+    assert "no batch configuration" in _document(capsys)
+    assert calls == before
+    assert report.read_text() == _STALE
+
+
+def _link_to(tmp_path, directory):
+    directory.mkdir(parents=True)
+    link = tmp_path / "link"
+    link.symlink_to(directory)
+    return link
+
+
+def test_refusal_report_follows_dotdot_from_the_link_target(
+    tmp_path, monkeypatch, capsys
+):
+    argv = _deck_refusal(tmp_path, monkeypatch)
+    link = _link_to(tmp_path, tmp_path / "nested" / "target")
+    argv += ["-o", str(tmp_path / "out"), "--report-out", f"{link}/../result.json"]
+
+    assert main(argv) == 1
+    assert (tmp_path / "nested" / "result.json").read_text() == _document(capsys)
+    assert not (tmp_path / "result.json").exists()
+
+
+def test_completed_report_follows_dotdot_from_the_link_target(tmp_path, capsys):
+    request = write_request(tmp_path, deck_request(tmp_path))
+    link = _link_to(tmp_path, tmp_path / "nested" / "target")
+    argv = ["sim", str(request), "--backend", "local", "--dry-run", "--format", "json"]
+
+    assert main([*argv, "--report-out", f"{link}/../result.json"]) == 0
+    assert (tmp_path / "nested" / "result.json").read_text() == capsys.readouterr().out
+    assert not (tmp_path / "result.json").exists()
+
+
+def test_dotdot_after_a_link_cannot_reach_a_completion_record(tmp_path, capsys):
+    request = deck_request(tmp_path)
+    unit = tmp_path / "out" / request["decks"][0]["id"]
+    link = _link_to(tmp_path, unit / "sub")
+    path = str(write_request(tmp_path, request))
+    argv = ["sim", path, "--backend", "local", "-o", str(tmp_path / "out")]
+    argv += ["--report-out", f"{link}/../unit.json", "--format", "json"]
+
+    assert main(argv) == 1
+    assert json.loads(_document(capsys))["error"]["code"] == "sim_report_out_collision"
+    assert not (unit / "unit.json").exists()
+
+
+def test_local_corner_failure_during_dispatch_replaces_stale_report(
+    tmp_path, monkeypatch, capsys
+):
+    _write_body(tmp_path)
+    path = str(_write_request(tmp_path, _batch_request(tmp_path)))
+    report = _stale_report(tmp_path)
+
+    def fail(**kwargs):
+        raise SimError("the corner pool failed")
+
+    monkeypatch.setitem(sim._BACKENDS, "local", fail)
+    argv = ["sim", path, "--backend", "local", "--format", "json"]
+
+    assert main([*argv, "-o", str(report.parent)]) == 1
+    assert report.read_text() == _document(capsys)
+    assert "corner pool failed" in report.read_text()

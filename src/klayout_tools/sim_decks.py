@@ -1151,11 +1151,11 @@ def _run_decks_local(
 ) -> dict[str, Any]:
     """Run every unit locally -- serially for ``backend="local"`` (one unit
     at a time, results strictly in request order) or across a bounded
-    thread pool for ``local-parallel`` (still reported in request order;
-    each unit's fresh directory is its isolation, so pool width changes
-    nothing about the evidence). ``ngspice_init`` (issue #5738) is
-    materialized per unit by :func:`run_deck_unit`."""
+    thread pool for ``local-parallel`` (still reported in request order; each
+    unit's fresh directory is its isolation, so pool width changes nothing about
+    the evidence). :func:`run_deck_unit` materializes ``ngspice_init`` (#5738)."""
     ensure_outdir(outdir)
+    enable_error_report()
     results: list[dict[str, Any] | None] = [None] * len(units)
     if max_workers <= 1 or len(units) <= 1:
         for index, unit in enumerate(units):
