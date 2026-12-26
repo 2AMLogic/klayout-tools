@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import pytest
 
+from helpers.subprocess_fakes import fake_completed
+from klayout_tools import sim
 from klayout_tools import sim_batch_resume as sbr
 from klayout_tools import sim_batch_shard_map as sbm
 from test_sim_batch import _launches
@@ -108,3 +110,66 @@ def test_a_launching_shard_is_not_launched_again_once_its_job_was_read(
     assert len(_launches(fleet.runner)) == before + sum(paid)
     assert len(fleet.submitted) == 2 + sum(paid)
     assert not fleet.map_path.exists()
+
+
+@pytest.fixture
+def waited_shard(tmp_path, monkeypatch):
+    """A resume waited out the first shard. Its sibling is still running."""
+    fleet = _Fleet(tmp_path, monkeypatch, units=4, hosts=2)
+    _abandoned(fleet)
+    job, sibling = fleet.job(_unit(0)), fleet.job(_unit(2))
+    fleet.set_launching(job)
+    fleet.scripts = {job: _UNREADABLE, sibling: ["running"]}
+    assert _codes(fleet.run(resume=True)) == {"batch_poll_timeout"}
+    entry = fleet.entry(job)
+    assert entry["state"] == "launching" and entry[WAITED]
+    return fleet, job, sibling
+
+
+def _assert_launch_survives_unreadable_resumes(fleet, job):
+    observed = fleet.entry(job)
+    assert observed["state"] == "launched"
+    assert observed[WAITED] is None
+    assert observed["launched_at"]
+    fleet.scripts[job] = _UNREADABLE
+    for _ in range(2):
+        assert _codes(fleet.run(resume=True)) == {"batch_poll_timeout"}
+        assert fleet.reads[job] > sbr._STATUS_READ_ATTEMPTS  # polled after harvest
+        assert fleet.entry(job)["launched_at"] == observed["launched_at"]
+        assert len(_launches(fleet.runner)) == len(fleet.submitted) == 2
+
+
+@pytest.mark.parametrize("failed_collection", ["same-shard", "sibling"])
+def test_observed_launch_survives_failed_harvest(waited_shard, failed_collection):
+    fleet, job, sibling = waited_shard
+    fleet.scripts[job] = ["running"]
+    terminal = job if failed_collection == "same-shard" else sibling
+    fleet.scripts[terminal] = ["done"]
+    fleet.runner.queue(
+        f"/{terminal}/job.json -", fake_completed(returncode=1, stderr="AccessDenied")
+    )
+
+    with pytest.raises(sim.SimError, match="AccessDenied"):
+        fleet.run(resume=True)
+
+    fleet.scripts[sibling] = ["running"]
+    _assert_launch_survives_unreadable_resumes(fleet, job)
+
+
+def test_partial_attach_persists_observed_launch(waited_shard):
+    fleet, job, sibling = waited_shard
+    fleet.set_launching(sibling)
+    unreadable = fleet.entry(sibling)
+    fleet.scripts[sibling] = _UNREADABLE
+    fleet.scripts[job] = ["running"]
+    report = fleet.run(attach_job_id=str(fleet.map_path), collect_partial=True)
+
+    unfinished = report["environment"]["remote"]["unfinished_shards"]
+    assert {row["job_id"]: row["state"] for row in unfinished} == {
+        job: "running",
+        sibling: "unknown",
+    }
+    assert fleet.reads[job] == 1
+    assert fleet.entry(sibling) == unreadable
+    fleet.scripts[sibling] = ["running"]
+    _assert_launch_survives_unreadable_resumes(fleet, job)

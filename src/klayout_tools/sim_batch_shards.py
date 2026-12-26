@@ -272,7 +272,6 @@ def gate_partial_shard(fleet: Any, index: int, prior: dict[str, Any]) -> None:
     """
     job_id = str(prior["job_id"])
     if prior.get("state") == "submitted":
-        status = None
         state = "unlaunched"
     else:
         try:
@@ -283,6 +282,8 @@ def gate_partial_shard(fleet: Any, index: int, prior: dict[str, Any]) -> None:
             status = None
         raw = status.get("state") if status else None
         state = str(raw) if raw else "unknown"
+        if raw is not None:
+            fleet.manifest.mark(index, "launched")
     if state in sim_batch.BATCH_TERMINAL_STATES:
         return
     fleet.unfinished[index] = {"index": index, "job_id": job_id, "state": state}

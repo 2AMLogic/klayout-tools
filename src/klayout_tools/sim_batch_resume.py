@@ -14,7 +14,8 @@ from __future__ import annotations
 
 import os
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from functools import partial
 from typing import Any
 
 from . import sim_batch, sim_batch_resume_status, sim_batch_reuse, sim_batch_shard_map
@@ -134,6 +135,7 @@ def _collect_resume_entry(
     known: frozenset[str] | set[str],
     *,
     probed: dict[str, str | None],
+    publish_map: Callable[[], None],
     netlist_path: str,
     timeout_s: float,
     keep_artifacts: bool,
@@ -150,10 +152,8 @@ def _collect_resume_entry(
     stay untouched for the dispatch, each skip but the deliberate
     never-launched/known ones announced on stderr. A terminal entry is
     collected through the attach machinery on its probe: never wait or launch.
-    ``probed`` receives what the probe read (the job's state, or ``None`` when
-    ``status.json`` could not be read), for the dispatch (issue #10613), and
-    an entry left ``launching`` whose state was read becomes ``launched``
-    (#10670)."""
+    The probe records the observed state for dispatch and publishes a newly
+    observed launch before collection."""
     if entry.get("state") in _UNLAUNCHED_SHARD_STATES:
         # Never launched, so there is no status to read (a `pending` shard
         # has not even uploaded its job, #8441) and no results to harvest;
@@ -171,11 +171,11 @@ def _collect_resume_entry(
     status = _shard_status(config, job_id)
     probed[job_id] = (status or {}).get("state")
     if probed[job_id] is not None:
-        # The job started: an earlier wait is moot, and an entry left
-        # ``launching`` is ``launched`` from here on (#10670), so no later
-        # resume gives up a job known to have started.
-        entry[sim_batch_shard_map.UNSTARTED_WAITED_FIELD] = None
-        entry.update(sim_batch_shard_map.advance_entry(entry, "launched") or {})
+        launched = sim_batch_shard_map.advance_entry(entry, "launched")
+        if launched is not None:
+            # This job's collection or a later shard's probe may abort.
+            entry.update(launched)
+            publish_map()
     state = str(probed[job_id] or "unknown")
     if state not in sim_batch.BATCH_TERMINAL_STATES:
         reason = "status unreadable" if status is None else f"remote state {state}"
@@ -279,6 +279,7 @@ def harvest_resume_shards(
     )
     by_id = {point.corner_id: point for point in corner_points}
     probed: dict[str, str | None] = {}
+    publish_map = partial(sim_batch._write_batch_receipt, path, document)
     recovered = sim_batch_shard_map.recover_legacy_units(entries, corner_points, hosts)
     corners_out: list[dict[str, Any]] = []
     engine_version: str | None = None
@@ -292,6 +293,7 @@ def harvest_resume_shards(
             by_id,
             known,
             probed=probed,
+            publish_map=publish_map,
             netlist_path=netlist_path,
             timeout_s=timeout_s,
             keep_artifacts=keep_artifacts,
