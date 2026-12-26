@@ -81,12 +81,12 @@ EPS0_F_PER_M = 8.854_187_812_8e-12
 #: Agreement band for **every** fixture below: each one is now expected to
 #: sit inside the same 3% envelope, including the flat-plate pair (see
 #: :data:`FLAT_PLATE_AGREEMENT_TOL`). Measured on this repo's geometry at
-#: `klt` 0.5.0 / FastCap 2.0 after #2061's near-field kernel: 0.01%-0.03%
-#: for the coupled lines, <=0.46% for the shielded triple, 0.32% for the
-#: parallel plates. 3% leaves room for a different host's arithmetic and
-#: for coarser meshes than the fixtures use, without being loose enough to
-#: hide a real kernel regression (the seeded defects below move entries by
-#: 19%-39%, two orders of magnitude above this band).
+#: `klt` 0.5.0 / FastCap 2.0 after #2061's kernel and #10895's self term:
+#: 0.03%-0.08% for the coupled lines, <=0.53% for the shielded triple,
+#: 0.32% for the parallel plates. 3% leaves room for a different host's
+#: arithmetic and for coarser meshes than the fixtures use, without being
+#: loose enough to hide a real kernel regression (the seeded defects
+#: below move entries by 19%-39%, two orders of magnitude above this band).
 AGREEMENT_TOL = 0.03
 
 #: Agreement band for the **flat-lamina** parallel-plate fixture. Pre-#2061
@@ -446,11 +446,11 @@ def test_agreement_improves_under_refinement(tmp_path):
 
     Deliberately *not* asserted: that the disagreement shrinks
     monotonically. It does not, and the measured sequence below shows why
-    -- the two solvers approach the answer from the same side at different
-    rates and cross over between 0.5 um and 0.25 um. Asserting monotonicity
-    would have meant picking the mesh sequence that produced it, which is
-    the sort of tuning this oracle exists to make unnecessary. See
-    docs/design/fastcap-oracle.md's "Behaviour under refinement".
+    -- from 1.0 um down ``klt mom`` reads 0.05%-0.1% more coupling than
+    FastCap, by a residual that shrinks at no fixed rate. Asserting
+    monotonicity would have meant picking the mesh sequence that produced
+    it, which is the sort of tuning this oracle exists to make unnecessary.
+    See docs/design/fastcap-oracle.md's "Behaviour under refinement".
     """
     conductors = coupled_lines()
     panel_sizes = [2.0, 1.0, 0.5, 0.25]

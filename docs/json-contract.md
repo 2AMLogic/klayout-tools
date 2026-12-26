@@ -163,7 +163,21 @@ was given. An older `klt` silently ignores the key the same way, since
 `constraints` has no unknown-key check, so that echo is how a caller confirms
 the clocks were declared. See `docs/cli/sta.md`'s "Timing exceptions".
 
-`klt sta`'s selected paths are a fourth case (issue #10679): the additive
+`klt place-and-route`'s per-port I/O delays are a fourth case (issue
+#10678): the additive request fields `constraints.input_delays` and
+`constraints.output_delays`, which are `klt sta`'s per-port maps (`{port:
+{min_ns, max_ns, clock}}`, issues #2740 and #7399) validated by `klt sta`'s
+own validator, again with no `schema_version` bump. Every request without
+the keys generates byte-identical Tcl and an unchanged response; on the
+response side `input_delays` and `output_delays` appear only when the
+request gave them, echoing the applied map in the request's shape, which is
+how a caller confirms the maps reached the run and compares the request with
+the `klt sta` request it is signed off under. Unlike `klt sta`, `klt
+place-and-route` rejects unknown `constraints` keys, so an older build
+refuses the request with its usual unknown-field error (exit 1) rather than
+ignoring the maps. See `docs/cli/place-and-route.md`'s "Per-port delays".
+
+`klt sta`'s selected paths are a fifth case (issue #10679): the additive
 request key `constraints.report_paths` (a list of path selections spelled with
 the `multicycle_paths[]` selector keys, without `setup`/`hold`) and the additive
 response key `selected_paths`, one record per entry with `setup` and `hold` in
