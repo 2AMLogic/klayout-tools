@@ -37,6 +37,7 @@ from typing import Any
 
 from .netlist_export import NetlistError
 from .netlist_pdk import _pdk_env_note
+from .netlist_search_path import search_path_note
 
 #: ``error.code`` of the ``--erc`` gate.
 ERC_FINDINGS_CODE = "erc_findings"
@@ -209,10 +210,13 @@ def _unresolved_symbol_error(
     remedy: str,
     rcfile: str | None,
     exported_pdk_env: dict[str, str] | None,
+    search_path: list[dict[str, str]] | None,
 ) -> NetlistError:
     return NetlistError(
-        f"{finding} {_pdk_env_note(rcfile, exported_pdk_env)}{remedy}",
+        f"{finding} {_pdk_env_note(rcfile, exported_pdk_env)}"
+        f"{search_path_note(search_path)}{remedy}",
         code=UNRESOLVED_SYMBOL_CODE,
+        details=None if search_path is None else {"symbol_search_path": search_path},
     )
 
 
@@ -220,6 +224,7 @@ def _check_no_unresolved_symbol(
     data: bytes,
     rcfile: str | None = None,
     exported_pdk_env: dict[str, str] | None = None,
+    search_path: list[dict[str, str]] | None = None,
 ) -> None:
     """Fail on the missing-symbol marker in one SPICE deck (issue #3964).
 
@@ -236,6 +241,7 @@ def _check_no_unresolved_symbol(
                 "Fix the symbol path or library.",
                 rcfile,
                 exported_pdk_env,
+                search_path,
             )
 
 
@@ -243,6 +249,7 @@ def _check_no_symbol_lookup_failure(
     stderr: str,
     rcfile: str | None = None,
     exported_pdk_env: dict[str, str] | None = None,
+    search_path: list[dict[str, str]] | None = None,
 ) -> None:
     """Fail on xschem's stderr diagnostic for a symbol it could not load.
 
@@ -292,6 +299,7 @@ def _check_no_symbol_lookup_failure(
         remedy,
         rcfile,
         exported_pdk_env,
+        search_path,
     )
 
 
@@ -301,6 +309,7 @@ def content_gates(
     rcfile: str | None,
     exported_pdk_env: dict[str, str] | None,
     stderr: str,
+    search_path: list[dict[str, str]] | None = None,
 ) -> tuple[Callable[[bytes], list[dict[str, Any]]], Callable[[], None]]:
     """Return the gate for one delivered deck and the gate for the xschem run.
 
@@ -310,11 +319,11 @@ def content_gates(
 
     def check_content(data: bytes) -> list[dict[str, Any]]:
         warnings = _unevaluated_expr_warnings(data, version, allow_unevaluated_expr)
-        _check_no_unresolved_symbol(data, rcfile, exported_pdk_env)
+        _check_no_unresolved_symbol(data, rcfile, exported_pdk_env, search_path)
         return warnings
 
     def check_run() -> None:
-        _check_no_symbol_lookup_failure(stderr, rcfile, exported_pdk_env)
+        _check_no_symbol_lookup_failure(stderr, rcfile, exported_pdk_env, search_path)
 
     return check_content, check_run
 

@@ -368,7 +368,8 @@ constants are checked against the interactive provider's.
   interactive provider's 1800 s / 80 tool-call per-run ceilings, account cost
   through the ledger's `usage`, are off by default in CI (one-task smoke only,
   skipped without credentials, never failing the workflow) and end as
-  `budget_exhausted`.
+  `budget_exhausted`. A live run larger than `ci.live_smoke` needs
+  `--approve-full-run` (see "Live runs" under the executor).
 
 Validate the protocol, and optionally task / run documents (no `ngspice`, no
 agent, no credentials):
@@ -754,7 +755,8 @@ it, never hard-coded.
 ```
 uv run python scripts/design_agent_benchmark.py run-layout --out-dir /tmp/layout-run \
   [--provider reference|interactive-agent] [--task nfet-unit] [--arm gen-only] \
-  [--replicates 3] [--agent-id my-agent] [--agent-timeout-s 1800] [--agent-tool-budget 80]
+  [--replicates 3] [--agent-id my-agent] [--agent-timeout-s 1800] [--agent-tool-budget 80] \
+  [--approve-full-run]
 ```
 
 `--provider reference` is credential-free plumbing (it replays the frozen
@@ -793,6 +795,15 @@ run through the existing `InteractiveAgentInvoker`; tests stub the invoker or th
   denominator) for any start without a record, then re-runs it as attempt `.aN`.
   A torn final line is ignored; corruption elsewhere is an error. Finished runs,
   including failed ones, are never retried.
+- **One command at a time.** A command holds `sweep.lock` in `--out-dir` (an
+  advisory `flock`) until it exits. A second `run-layout` on a busy directory
+  exits non-zero before it reads a ledger or starts a session, so a run still in
+  progress is never recorded as `interrupted` and bought again. A killed command
+  releases the lock as it dies; the next one resumes.
+- **Live runs.** A live run larger than the protocol's own `budget.ci.live_smoke`
+  size (1.0.0: one task, three arms, one replicate) is refused without
+  `--approve-full-run`. The rule holds for 2.0.0 as well, whose live runs also
+  need `--model`.
 
 Known limit: `area_um2` is the top cell's bounding-box area from `klayout.db`;
 `utilization` stays `null` (optional) and `sim_margin` waits on #217.
@@ -969,9 +980,10 @@ python scripts/design_agent_benchmark.py run-layout \
   --provider reference --task nfet-unit --arm klt --out-dir /tmp/tooling-ref
 ```
 
-A live 2.0.0 run needs `--model`, and anything above one task, two arms and
-one replicate is refused without `--approve-full-run`, which records that the
-operator approved it.
+A live 2.0.0 run needs `--model`. Every live run, on either protocol, that is
+larger than its protocol's own `budget.ci.live_smoke` size (2.0.0: one task,
+two arms, one replicate; 1.0.0: one task, three arms, one replicate) is refused
+without `--approve-full-run`, which records that the operator approved it.
 
 A session's layout and usage are saved before scoring. If Magic or Netgen
 fails, re-running with the same `--out-dir` scores the saved session again

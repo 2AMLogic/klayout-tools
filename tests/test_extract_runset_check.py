@@ -77,6 +77,7 @@ def test_check_report_matches_a_freshly_written_runset_report(
     assert set(by_field) == {
         "provenance.input.content_hash",
         "provenance.runset.content_hash",
+        "netlist_sha256",
     }
     assert all(check["match"] for check in result["checks"])
 

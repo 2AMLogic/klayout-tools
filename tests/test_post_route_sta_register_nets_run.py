@@ -28,6 +28,7 @@ from test_post_route_sta import (
     _write_request,
 )
 from test_post_route_sta_instance_paths import _direct_instance_rows, _ipath_block
+from test_post_route_sta_selected_paths import _spath_block
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 
@@ -46,6 +47,7 @@ _EVERY_QUERY = {
     "report_instances": ["ff_a"],
     "report_path_stages": True,
     "max_violating_endpoints": 5,
+    "report_paths": [{"from": "ff_a", "to": "ff_b"}],
 }
 
 
@@ -78,6 +80,10 @@ def _optional_blocks() -> str:
             *violating,
             "===KLT_STA_VIOLATING_ENDPOINTS_END===",
             _ipath_block(*_direct_instance_rows("ff_a", ["a_in", "rst_n"])),
+            _spath_block(
+                "SPATH\t0\tmax\tsetup\t1.1e-9\tff_a/Q\tff_b/D",
+                "SPATH\t0\tmin\thold\t2.0e-10\tff_a/Q\tff_b/D",
+            ),
         ]
     )
 
@@ -138,6 +144,7 @@ def _assert_every_record_names_its_nets(fields: dict[str, Any]) -> None:
         "violating_endpoints": 2,
         "port_paths": 4,
         "instance_paths": 4,
+        "selected_paths": 2,
     }
     for kind, count in kinds.items():
         records = _path_records({kind: fields[kind]})
@@ -195,7 +202,7 @@ def test_no_usable_net_output_changes_nothing_but_the_two_fields(
     without = _run_boundary(tmp_path / "b", monkeypatch, nets)
 
     records = _path_records(without)
-    assert len(records) == len(_path_records(with_nets)) == 16
+    assert len(records) == len(_path_records(with_nets)) == 18
     for record in records:
         assert (record[_START], record[_END]) == (None, None)
     for kind in (
@@ -205,6 +212,7 @@ def test_no_usable_net_output_changes_nothing_but_the_two_fields(
         "violating_endpoints",
         "port_paths",
         "instance_paths",
+        "selected_paths",
     ):
         assert _without_net_fields(without[kind]) == _without_net_fields(
             with_nets[kind]
@@ -334,6 +342,7 @@ def _live_request(tmp_path, mode: str) -> str:
             "output_delay_ns": 0.1,
             "report_ports": _PORTS,
             "report_instances": list(_CASE_NETS),
+            "report_paths": [{"from": "ff_rst", "to": "ff_flag"}],
             "report_path_stages": True,
             "max_violating_endpoints": 100,
         },
@@ -367,6 +376,9 @@ def test_live_engine_names_the_output_net_of_each_register(tmp_path, mode):
         *("din[0]", "din[1]", "rst_n", "en", "flag", "lat_q"),
     } <= seen
     assert {"ff_both/Q", "ff_both/Q_N"} & seen
+    (selected,) = report["selected_paths"]
+    for side in ("setup", "hold"):
+        assert (selected[side][_START], selected[side][_END]) == ("stage_a[0]", "flag")
     assert report["violating_endpoints"]["setup"]
     # The unconnected outputs were skipped, not asked for a name and caught.
     invocation = report["engine_log"]["invocation_id"]

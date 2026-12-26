@@ -239,18 +239,17 @@ Hard macros (issue #2635)
 documented once in :mod:`klayout_tools.macros`, accepted identically by
 ``klt synthesize`` and (plus its own placement fields) by ``klt
 place-and-route``. Each entry's ``lef`` is ``read_lef``'d alongside the
-tech/cell LEF before the ``def``/``verilog`` load, which is what makes a
-macro-bearing design analysable here at all: without it OpenROAD refuses
-the load outright with ``[ERROR ORD-2013] instance <inst> LEF master
-<cell> not found`` (live-reproduced, and live-confirmed fixed by the one
-extra ``read_lef``, against OpenROAD 26Q3 on sky130A). Each entry's
-optional ``lib`` -- a **per-corner** map -- is ``read_liberty``'d alongside
-the standard-cell library for whichever corner is being analysed, so the
+tech/cell LEF before the ``def``/``verilog`` load, without which OpenROAD
+refuses the load outright with ``[ERROR ORD-2013] instance <inst> LEF master
+<cell> not found`` (live-reproduced, and live-confirmed fixed by that one
+``read_lef``, against OpenROAD 26Q3 on sky130A). Each entry's optional
+``lib`` -- a **per-corner** map -- is ``read_liberty``'d alongside the
+standard-cell library for whichever corner is being analysed, so the
 macro's real arcs participate in this verb's slack/``fmax``/power numbers
 rather than being blackboxed; a ``lib`` map with no entry for the corner
 being run is a named error, never a silent fallback to another corner's
-timing, which matters most in a ``request.pdk.corners`` sweep. See
-:func:`~klayout_tools._macros_blackbox.macro_liberty_paths`.
+timing, which matters most in a ``request.pdk.corners`` sweep. The bytes of every
+file a session read are pinned by digest: :mod:`~klayout_tools._sta_macro_inputs`.
 """
 
 from __future__ import annotations
@@ -273,7 +272,9 @@ from . import _sta_generated_clocks as _generated
 from . import _sta_timing_derate as _derate
 from . import macros as macro_spec
 from . import post_route_sta_clock_propagation as _propagation
+from . import post_route_sta_multicycle as _multicycle
 from . import post_route_sta_register_nets as _register_nets
+from . import post_route_sta_selected_paths as _selected
 from . import sdf_time_unit as _sdf_unit
 from ._jsonnum import is_finite_number
 from ._openroad_engine import (
@@ -309,12 +310,8 @@ from ._sta_artifact_inputs import StoredInputs, resolve_geometry
 from ._sta_clock_transition import (
     validate_propagated_clock as _validate_propagated_clock,
 )
-from ._sta_clock_uncertainty import (
-    clock_uncertainty_block as _clock_uncertainty_block,
-)
-from ._sta_clock_uncertainty import (
-    clock_uncertainty_lines as _clock_uncertainty_lines,
-)
+from ._sta_clock_uncertainty import clock_uncertainty_block as _clock_uncertainty_block
+from ._sta_clock_uncertainty import clock_uncertainty_lines as _clock_uncertainty_lines
 from ._sta_clock_uncertainty import (
     validate_clock_uncertainty as _validate_clock_uncertainty,
 )
@@ -328,6 +325,7 @@ from ._sta_io_delay_clock import (
 from ._sta_io_delay_clock import (
     validate_port_delay_maps as _validate_delay_maps,
 )
+from ._sta_macro_inputs import MacroInputDigests, macros_echo, session_macro_files
 from ._sta_multicycle import multicycle_lines as _multicycle_lines
 from ._sta_multicycle import multicycle_session_lines as _mcp_session_lines
 from ._sta_multicycle import (
@@ -406,12 +404,6 @@ from .post_route_sta_io_constraints import (  # noqa: F401 -- re-exported names
     _port_check_lines,
     _port_io_delay_lines,
     _request_io_delay_lines,
-)
-from .post_route_sta_multicycle import (
-    check_multicycle_errors as _check_multicycle_errors,
-)
-from .post_route_sta_multicycle import (
-    multicycle_session_fields as _multicycle_session_fields,
 )
 from .post_route_sta_path_groups import (  # noqa: F401 -- re-exported names
     _PORT_PATHS_BEGIN,
@@ -687,6 +679,7 @@ def run_sta(
         false_path_from=_validate_false_path_from(request["constraints"], clock_port),
         false_path_edges=_validate_false_path_edges(request["constraints"]),
         report_instances=_validate_report_instances(request["constraints"]),
+        selected_paths=_selected.validate_report_paths(request["constraints"]),
     )
     wire_load_model, wire_load_mode = _validate_wire_load_estimate(
         request["constraints"], has_verilog
@@ -765,6 +758,7 @@ def run_sta(
     )
     run = _StaRunConfig(
         report_paths=report_paths,
+        macro_digests=MacroInputDigests(),
         cell_library=cell_library,
         pdk_variant=pdk_variant,
         pdk_root=pdk_root,
@@ -793,6 +787,7 @@ def run_sta(
     with (
         report_paths.scrubbing_errors(),
         _sta_spef_inputs.stable_input_hashes(spef_path, spef_map) as spef_hashes,
+        run.macro_digests.stable(),
     ):
         response = _dispatch_sta(
             requested_corner=requested_corner,
@@ -824,6 +819,7 @@ def run_sta(
             input_delays=constraints.input_delays,
             output_delays=constraints.output_delays,
             clock_uncertainty=clock_uncertainty,
+            clock_extras=clock_extras,
             multicycle=multicycle,
         )
         return response
@@ -958,19 +954,12 @@ class _ReportPaths:
 
 @dataclass(frozen=True)
 class _StaConstraints:
-    """Issue #7023: the twelve validated port/path constraint values that
-    travel together unchanged from :func:`run_sta` into every corner
-    session -- the scalar and per-port input/output delays, the scalar and
-    per-port input transitions, the boundary settings, the report ports,
-    the path-stage flag, the violating-endpoint cap, the false-path
-    sources, and the report instances.
+    """Issue #7023: the validated port/path constraint values carried
+    unchanged, inside :class:`_StaRunConfig`, from :func:`run_sta` into every
+    corner session, where the Tcl script and the response are assembled.
 
-    Built once after request validation and carried as one value inside
-    :class:`_StaRunConfig` through :func:`_dispatch_sta`,
-    :func:`_run_multi_corner`, and :func:`_run_corner_session`; the named
-    fields are read where the Tcl script and the response are assembled.
-    Deliberately excluded: the clock-period resolution and the SPEF choice,
-    both of which are resolved per corner and stay explicit arguments.
+    The clock-period resolution and the SPEF choice are resolved per corner,
+    so they stay explicit arguments.
     """
 
     input_delay_ns: float | None
@@ -986,6 +975,7 @@ class _StaConstraints:
     false_path_from: list[str] | None
     false_path_edges: list[dict[str, str]] | None
     report_instances: list[str] | None
+    selected_paths: list[dict[str, Any]] | None  # `constraints.report_paths`
 
 
 @dataclass(frozen=True)
@@ -997,16 +987,17 @@ class _StaRunConfig:
     run-invariant request option is one field here instead of a parameter
     on every hop.
 
-    Every ``*_path`` is an absolute engine path; ``report_paths`` carries
-    what the response persists. Deliberately excluded, because each varies
-    per corner or per dispatch branch and stays an explicit argument: the
-    requested corner(s), the clock period and clock extras (period maps are
-    per corner), the SPEF choice (``spef_path`` / ``spef_map``), and the
-    per-session ``script_tag`` / ``sdf_stem``. ``basename`` and
-    ``write_sdf`` are the inputs those two names derive from.
+    Every ``*_path`` is an absolute engine path; ``report_paths`` carries what
+    the response persists and ``macro_digests`` (issue #11038) is the ledger
+    each session pins the macro files it reads to: run-scoped helpers, not
+    request fields. Explicit arguments, because each varies per corner or per
+    dispatch branch: the requested corner(s), the clock period and extras
+    (period maps are per corner), the SPEF choice (``spef_path``/``spef_map``),
+    and the per-session ``script_tag``/``sdf_stem`` (from ``basename``/``write_sdf``).
     """
 
     report_paths: _ReportPaths
+    macro_digests: MacroInputDigests
     cell_library: str
     pdk_variant: str | None
     pdk_root: str | None
@@ -1071,7 +1062,7 @@ def _response_header(
         "wire_load_mode": run.wire_load_mode,
         # Additive field (issue #2635): echo of `request.macros`, resolved to
         # absolute paths in `klt synthesize`'s own shape; `[]` when none declared.
-        "macros": macro_spec.macros_response(run.macros),
+        "macros": macros_echo(run.macros, run.macro_digests),
         # Additive field (issue #5707): cells linked as untimed black boxes
         # (always present; their delay/power is excluded from the numbers).
         "blackboxed_cells": macro_blackbox.blackboxed_cells_response(run.macros),
@@ -1086,7 +1077,9 @@ def _response_header(
         # reports *do* vary per corner).
         "clock_mode": "propagated" if run.propagated_clock else "ideal",
         "clock_targets": clock_targets(run.clock_port, clock_period_ns, clock_extras),
-        "clock_uncertainty": _clock_uncertainty_block(run.clock_uncertainty),
+        "clock_uncertainty": _clock_uncertainty_block(
+            run.clock_port, run.clock_uncertainty, clock_extras
+        ),
         "clock_transition": _transition.transition_block(run.clock_transition),
         "timing_derate": _derate.timing_derate_block(run.timing_derate),
         "spef_path": report_paths.spef_path,
@@ -1168,6 +1161,7 @@ def _dispatch_sta(
         # Measured slack can coexist with unclocked registers or unconstrained pins.
         "constraint_completeness": corner_fields["constraint_completeness"],
         "liberty_warnings": corner_fields["liberty_warnings"],
+        "macro_liberties": corner_fields["macro_liberties"],  # issue #11038
         "setup_violation_count": corner_fields["setup_violation_count"],
         "hold_violation_count": corner_fields["hold_violation_count"],
         "worst_setup_path": corner_fields["worst_setup_path"],
@@ -1187,6 +1181,7 @@ def _dispatch_sta(
         "wire_load",
         "port_paths",
         "instance_paths",
+        "selected_paths",
         "generated_clocks",
         "violating_endpoints",
     ):
@@ -1225,8 +1220,8 @@ def _run_corner_session(
     ``None``), exactly like :func:`run_sta`'s single-corner path always has.
 
     ``run`` (issue #7712) carries every corner-invariant request field; the
-    unqualified names below (``propagated_clock``, ``macros``,
-    ``report_paths``, ...) are its fields. Only what varies per session --
+    unqualified names below (``propagated_clock``, ``report_paths``, ...)
+    are its fields. Only what varies per session --
     the corner, its clock period/extras, its SPEF, and the script/SDF names
     -- is passed explicitly.
 
@@ -1259,9 +1254,9 @@ def _run_corner_session(
     ``macros`` (issue #2635) adds one ``read_lef`` per declared hard macro
     -- which is what makes a macro-bearing ``def``/``verilog`` load at all
     instead of failing ``[ERROR ORD-2013] instance <inst> LEF master <cell>
-    not found`` -- plus one ``read_liberty`` per macro that declared a
-    liberty for *this* corner (:func:`macro_blackbox.macro_liberty_paths`).
-    ``[]`` (the default for pre-#2635 requests) emits neither, script byte-identical.
+    not found`` -- plus one ``read_liberty`` per macro with a liberty for
+    *this* corner, each file pinned by digest first (issue #11038). ``[]``
+    (the default for pre-#2635 requests) emits neither, script byte-identical.
     ``sdf_stem`` (issue #2886) -- when given (only ever for a ``def``-mode
     request with a ``spef``; :func:`validate_sdf_request` enforces both) -- makes this
     session write ``<output_dir>/<sdf_stem>.<corner>.sdf`` right after ``read_spef``
@@ -1278,18 +1273,13 @@ def _run_corner_session(
     constraints = run.constraints
     has_def = run.has_def
     report_paths = run.report_paths
-    macros = run.macros
     output_dir = run.output_dir
     liberty_path, corner, pdk_info = _resolve_liberty(
         run.cell_library, corner_name, variant=run.pdk_variant, root=run.pdk_root
     )
     tech_lef, cell_lef = _resolve_lef(run.cell_library, pdk_info)
-    macro_lefs = [macro["lef"] for macro in macros if macro["lef"] is not None]
-    macro_lefs.extend(macro_blackbox.write_stub_lefs(macros, output_dir, script_tag))
-    macro_liberty_paths = macro_blackbox.macro_liberty_paths(
-        macros, corner, error_cls=PostRouteStaError
-    )
-    decks = (liberty_path, *macro_liberty_paths)
+    macro_files = session_macro_files(run, corner, script_tag)
+    decks = (liberty_path, *macro_files.liberty_paths)
     scrub = report_paths.scrub
 
     script_path = os.path.join(output_dir, f"sta_{script_tag}.tcl")
@@ -1335,8 +1325,8 @@ def _run_corner_session(
         clock_period_ns=clock_period_ns,
         input_delay_ns=constraints.input_delay_ns,
         output_delay_ns=constraints.output_delay_ns,
-        macro_lefs=macro_lefs,
-        macro_liberty_paths=macro_liberty_paths,
+        macro_lefs=macro_files.lefs,
+        macro_liberty_paths=macro_files.liberty_paths,
         input_delays=constraints.input_delays,
         output_delays=constraints.output_delays,
         input_transition_ns=constraints.input_transition_ns,
@@ -1347,6 +1337,7 @@ def _run_corner_session(
         max_violating_endpoints=constraints.max_violating_endpoints,
         false_path_from=constraints.false_path_from,
         report_instances=constraints.report_instances,
+        selected_paths=constraints.selected_paths,
         clock_extras=clock_extras,
         false_path_edges=constraints.false_path_edges,
         power_activity=run.power_activity,
@@ -1373,11 +1364,12 @@ def _run_corner_session(
                 _generated.link_error(port_errors)
                 or _port_check_error_message(port_errors)
             )
-        _check_multicycle_errors(completed.stdout or "", run.multicycle)
+        _selected.check_selected_path_errors(completed.stdout or "")
+        _multicycle.check_multicycle_errors(completed.stdout or "", run.multicycle)
         if completed.returncode != 0:
             raise PostRouteStaError(
                 _engine_error_message(
-                    completed, pdk_info, verilog_mode=not has_def, macros=macros
+                    completed, pdk_info, verilog_mode=not has_def, macros=run.macros
                 )
             )
 
@@ -1426,6 +1418,7 @@ def _run_corner_session(
         "constraint_completeness": _parse_constraint_completeness(stdout),
         # Additive field (issue #7411): see `_liberty_warnings`.
         "liberty_warnings": _liberty_warnings.parse(completed, report_paths, decks),
+        "macro_liberties": macro_files.liberties,  # issue #11038
         "setup_violation_count": setup_violation_count,
         "hold_violation_count": hold_violation_count,
         # Additive fields (issue #2740): identity of the worst setup-side /
@@ -1453,6 +1446,9 @@ def _run_corner_session(
         corner_fields["port_paths"] = _port_paths(stdout, constraints.report_ports)
     corner_fields.update(
         _instance_paths_corner_field(stdout, constraints.report_instances)
+    )
+    corner_fields.update(
+        _selected.selected_paths_corner_field(stdout, constraints.selected_paths)
     )
     corner_fields.update(
         _violating_endpoints_corner_field(
@@ -1496,7 +1492,7 @@ def _run_corner_session(
     # Issue #6921: per-entry with/without measurement (other entries
     # stay applied in each "without" baseline).
     corner_fields.update(
-        _multicycle_session_fields(
+        _multicycle.multicycle_session_fields(
             stdout, run.multicycle, lines, output_dir, script_tag, has_def
         )
     )
@@ -2828,6 +2824,7 @@ def _build_sta_session_lines(
     max_violating_endpoints: int | None = None,
     false_path_from: list[str] | None = None,
     report_instances: list[str] | None = None,
+    selected_paths: list[dict[str, Any]] | None = None,
     clock_extras: dict[str, Any] | None = None,
     power_activity: dict[str, Any] | None = None,
     clock_uncertainty: dict[str, float | None] | None = None,
@@ -2856,7 +2853,7 @@ def _build_sta_session_lines(
             g["name"] for g in (clock_extras or {}).get("generated_clocks", [])
         ]:
             lines += _propagated_clock_lines(name)
-    lines += _clock_uncertainty_lines(clock_port, clock_uncertainty)
+    lines += _clock_uncertainty_lines(clock_port, clock_uncertainty, clock_extras)
     lines += _derate.timing_derate_lines(timing_derate)
     lines += _request_io_delay_lines(
         clock_port,
@@ -2873,6 +2870,7 @@ def _build_sta_session_lines(
         false_path_edges,
         ports[1:],
     )
+    lines += _selected.selected_path_resolution_lines(selected_paths)
     # Issue #6921: after the port check and I/O exceptions, before every report.
     lines += _mcp_session_lines(multicycle_lines, design.parasitic_lines(ports))
     lines += [
@@ -2894,6 +2892,7 @@ def _build_sta_session_lines(
     lines += _violating_endpoint_lines(max_violating_endpoints)  # issue #7418
     lines += _port_path_lines(report_ports)
     lines += _instance_path_lines(report_instances)
+    lines += _selected.selected_path_lines(selected_paths)
     lines += _register_nets.register_net_lines()
     # Before the completeness query, which must stay the script's last
     # statements (issue #2780): it can take the session down.

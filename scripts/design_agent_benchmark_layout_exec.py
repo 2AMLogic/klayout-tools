@@ -424,6 +424,10 @@ def _run_id(task_id: str, arm: str, agent_id: str, replicate: int, attempt: int)
     return f"{task_id}.{arm}.{agent_id}.r{replicate}.a{attempt}"
 
 
+def _plan_key(run: dict[str, Any]) -> tuple[str, str, str, int]:
+    return (run["task_id"], run["arm"], run["agent"]["id"], run["replicate"])
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -1060,10 +1064,10 @@ def run_layout_benchmark(
     tool_call_budget: int | None = None,
     approved: bool = False,
 ) -> dict[str, Any]:
-    """Run (or resume) the sweep. Finished runs -- every status except
-    ``interrupted`` -- are never repeated, so a failed run stays a counted,
-    unscored outcome instead of being retried until it scores. ``arms``
-    defaults to the protocol's own arms, in its order."""
+    """Run (or resume) the sweep, alone: ``out_dir`` is locked for the whole
+    command. Finished runs -- every status except ``interrupted`` -- are never
+    repeated, so a failed run stays a counted, unscored outcome instead of
+    being retried until it scores. ``arms`` defaults to the protocol's arms."""
     for agent, _ in agents:
         if not _ID_PATTERN.match(agent.id) or agent.provider not in _PROVIDERS:
             raise LayoutExecutorError(f"invalid agent spec: {agent}")
@@ -1083,49 +1087,44 @@ def run_layout_benchmark(
     ordered = [arm for arm in declared if arm in wanted]
     live = [a for a, _ in agents if a.provider in LIVE_PROVIDERS]
     held.require_approval(protocol, tasks, live, ordered, replicates, approved)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    rescored, pending = held.score_held(out_dir, protocol, tasks, repo_root)
-    reconciled = reconcile_interrupted(out_dir, protocol, tasks)
-    executed: list[dict[str, Any]] = []
-    skipped = 0
-    for task in tasks.values():
-        for agent, provider in agents:
-            for replicate in range(1, replicates + 1):
-                for arm in ordered:
-                    runs = load_runs(out_dir)
-                    key = (task["id"], arm, agent.id, replicate)
-                    same = [
-                        r
-                        for r in runs
-                        if (r["task_id"], r["arm"], r["agent"]["id"], r["replicate"])
-                        == key
-                    ]
-                    finished = any(r["status"] != "interrupted" for r in same)
-                    if finished or key in pending.values():
-                        skipped += 1
-                        continue
-                    seed_run = (
-                        _find_seed(runs, out_dir, (task["id"], agent.id, replicate))
-                        if layout._arm(protocol, arm)["seed"] is not None
-                        else None
-                    )
-                    executed.append(
-                        execute_run(
-                            protocol=protocol,
-                            task=task,
-                            arm=arm,
-                            agent=agent,
-                            provider=provider,
-                            replicate=replicate,
-                            attempt=len(same) + 1,
-                            out_dir=out_dir,
-                            repo_root=repo_root,
-                            seed_run=seed_run,
-                            timeout_s=timeout_s,
-                            tool_call_budget=tool_call_budget,
+    with held.sweep_lock(out_dir):
+        rescored, pending = held.score_held(out_dir, protocol, tasks, repo_root)
+        reconciled = reconcile_interrupted(out_dir, protocol, tasks)
+        executed: list[dict[str, Any]] = []
+        skipped = 0
+        for task in tasks.values():
+            for agent, provider in agents:
+                for replicate in range(1, replicates + 1):
+                    for arm in ordered:
+                        runs = load_runs(out_dir)
+                        key = (task["id"], arm, agent.id, replicate)
+                        same = [r for r in runs if _plan_key(r) == key]
+                        finished = any(r["status"] != "interrupted" for r in same)
+                        if finished or key in pending.values():
+                            skipped += 1
+                            continue
+                        seed_run = (
+                            _find_seed(runs, out_dir, (task["id"], agent.id, replicate))
+                            if layout._arm(protocol, arm)["seed"] is not None
+                            else None
                         )
-                    )
-    all_runs = load_runs(out_dir)
+                        executed.append(
+                            execute_run(
+                                protocol=protocol,
+                                task=task,
+                                arm=arm,
+                                agent=agent,
+                                provider=provider,
+                                replicate=replicate,
+                                attempt=len(same) + 1,
+                                out_dir=out_dir,
+                                repo_root=repo_root,
+                                seed_run=seed_run,
+                                timeout_s=timeout_s,
+                                tool_call_budget=tool_call_budget,
+                            )
+                        )
+        all_runs = load_runs(out_dir)
     return {
         "out_dir": str(out_dir),
         "executed": [{"run_id": r["run_id"], "status": r["status"]} for r in executed],

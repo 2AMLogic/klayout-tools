@@ -23,7 +23,7 @@ from helpers.batch_memory_fakes import deck_fleet_read
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim_batch as sb
 from klayout_tools.cli import main
-from test_sim_batch import _CAP_REFUSAL, _FakeClock, _FakeRunner
+from test_sim_batch import _CAP_REFUSAL, _fake_clock, _FakeClock, _FakeRunner
 from test_sim_batch_capacity_provenance import _on_clock
 from test_sim_batch_capacity_retry import _NO_CAPACITY
 from test_sim_decks import install_fake_batch, write_request
@@ -142,22 +142,40 @@ def _capacity_lines(err: str) -> list[str]:
     return [line for line in err.splitlines() if _CAPACITY_LINE.match(line)]
 
 
-def _waiting(pending: str, *waiters: str, last: str = "batch_no_capacity") -> str:
+#: What each refusal's ``limit`` reads as on the capacity lines (issue
+#: #10848): the launcher's ``no capacity in any of the`` stderr is a Spot
+#: refusal; an unfamiliar exit-75 refusal names no limit.
+_SPOT = "limit spot_pools"
+_UNIDENTIFIED = "limit unidentified"
+
+
+def _waiting(
+    pending: str,
+    *waiters: str,
+    last: str = "batch_no_capacity",
+    limit: str = _SPOT,
+) -> str:
     return (
         f"klt sim: waiting for capacity: {pending} shards pending, "
-        f"{len(waiters)} waiting on a launch (last refusal: {last}); "
+        f"{len(waiters)} waiting on a launch (last refusal: {last}, {limit}); "
         f"waiting: {', '.join(waiters)}"
     )
 
 
-def _waiter(index: int, job: str, code: str = "batch_no_capacity", budget=600) -> str:
-    return f"shard {index} ({job}) [{code}, capacity wait budget {budget:g}s]"
+def _waiter(
+    index: int,
+    job: str,
+    code: str = "batch_no_capacity",
+    budget=600,
+    limit: str = _SPOT,
+) -> str:
+    return f"shard {index} ({job}) [{code}, {limit}, capacity wait budget {budget:g}s]"
 
 
-def _abandoned(index: int, job: str, why: str) -> str:
+def _abandoned(index: int, job: str, why: str, limit: str = _SPOT) -> str:
     return (
         f"klt sim: shard {index} ({job}): launch refused [batch_no_capacity] "
-        f"-- {why}; shard left submitted, not launched"
+        f"({limit}) -- {why}; shard left submitted, not launched"
     )
 
 
@@ -228,10 +246,11 @@ def test_a_wait_that_outlives_its_budget_is_closed_with_one_terminal_line(
 
 
 @pytest.mark.parametrize(
-    ("message", "exit_code"), [(_NO_CAPACITY, 1), ("spot capacity exhausted", 75)]
+    ("message", "exit_code", "limit"),
+    [(_NO_CAPACITY, 1, _SPOT), ("spot capacity exhausted", 75, _UNIDENTIFIED)],
 )
 def test_a_refusal_with_no_budget_is_one_attempt_and_says_nothing_was_waited(
-    tmp_path, monkeypatch, capsys, message, exit_code
+    tmp_path, monkeypatch, capsys, message, exit_code, limit
 ):
     fleet, clock = _fleet(monkeypatch)
     fleet.launcher.refuse = _refuse_shard(fleet, ["d2", "d3"], message=message)
@@ -246,7 +265,7 @@ def test_a_refusal_with_no_budget_is_one_attempt_and_says_nothing_was_waited(
         "collected",
     ]
     assert fleet.launcher.attempts[job] == 1 and clock.sleeps == []
-    assert _capacity_lines(_stderr(capsys)) == [_abandoned(1, job, _NO_WAIT)]
+    assert _capacity_lines(_stderr(capsys)) == [_abandoned(1, job, _NO_WAIT, limit)]
 
 
 def test_two_shards_waiting_at_once_are_named_in_one_line(
@@ -278,8 +297,9 @@ def test_two_shards_waiting_at_once_are_named_in_one_line(
         _waiting(
             "2 of 2",
             _waiter(0, job0),
-            _waiter(1, job1, "batch_concurrency_cap"),
+            _waiter(1, job1, "batch_concurrency_cap", limit="limit instance_cap"),
             last="batch_concurrency_cap",
+            limit="limit instance_cap",
         ),
     ]
 
@@ -412,13 +432,14 @@ def _normalized(text: str, directory: Path) -> str:
 
 def _run_cli(monkeypatch, capsys, directory: Path):
     """``klt sim`` on a split whose middle slice is refused for capacity, with
-    the job ids fixed: the exit code, stdout and the ``--report-out`` file,
-    normalized, then stderr."""
+    fixed job ids and a repeatable wall clock. Return the exit code, normalized
+    stdout and ``--report-out`` contents, and stderr."""
     directory.mkdir()
     fleet, _clock = _fleet(monkeypatch)
     fleet.launcher.refuse = _refuse_shard(fleet, ["d2", "d3"])
     ids = iter(range(3))
     monkeypatch.setattr(sb, "new_job_id", lambda: f"klt-sim-{next(ids):012x}")
+    monkeypatch.setattr(sb, "_utc_now", _fake_clock())
     report_out = directory / "report.json"
     code = main(
         [

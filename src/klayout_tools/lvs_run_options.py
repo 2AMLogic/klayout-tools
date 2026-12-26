@@ -39,6 +39,7 @@ from .lvs_netgen_sources import SERIALIZED_ROUTE_OPTION
 from .lvs_pin_options import _parse_layout_label_scope
 from .lvs_power import _parse_power_connectivity
 from .lvs_power_domains import parse_power_domains
+from .lvs_reference_parameters import parse_strict_reference_parameters
 from .lvs_replay import _layout_conversion_echo
 from .lvs_resistor_offset import parse_apply_resistor_fixed_offset
 from .lvs_runset import _ALLOWED_OPTIONS as _RUNSET_OPTIONS
@@ -115,6 +116,7 @@ _REQUEST_SECTION_FIELDS = {
         "netgen_timeout_s",
         "normalize_stacks",
         "parameter_tolerance",
+        "strict_reference_parameters",
         "strict_top_level_pin_count",
         "supply_nets",
         SERIALIZED_ROUTE_OPTION,  # Reconstructed by --check --rerun for old reports.
@@ -192,6 +194,7 @@ class _LvsRunOptions:
     layout_conversion_echo: Any
     source_cards: dict[str, str] | None
     engine: str = "klayout"
+    strict_reference_parameters: bool = False  # issue #10538
 
 
 def _parse_flatten_reference(
@@ -473,6 +476,9 @@ def _parse_lvs_run_options(
         layout_conversion_echo=_layout_conversion_echo(layout_spec),
         source_cards=source_cards,
         engine=engine,
+        strict_reference_parameters=parse_strict_reference_parameters(
+            options, reference_spec
+        ),
     )
 
 

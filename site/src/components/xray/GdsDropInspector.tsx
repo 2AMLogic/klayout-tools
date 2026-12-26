@@ -18,7 +18,7 @@ const SAMPLE_STREAMS: readonly {
   pdkFamily: PdkFamily;
 }[] = [
   {
-    label: "asap7-riscv-core.gds (421k inst)",
+    label: "asap7-riscv-core.gds (421k)",
     displayName: "asap7-riscv-core",
     fileUrl: "/blocks/asap7-riscv-core/core_top.gds",
     pdkFamily: "asap7",
@@ -32,11 +32,7 @@ const SAMPLE_STREAMS: readonly {
 ];
 
 /**
- * Local client-side `.gds` dropzone and inspector trigger.
- *
- * Reads the dropped or selected `.gds` stream directly into an `ArrayBuffer`
- * in the browser and hands it to `GdsViewer` (`parseGds.ts` + `flattenGds.ts`
- * + 5 open-PDK `.lyp` palettes) with zero network upload.
+ * Compact 1-row client-side `.gds` dropzone and local inspector bar.
  */
 export function GdsDropInspector() {
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -56,7 +52,7 @@ export function GdsDropInspector() {
         displayName: file.name,
         fileBuffer: buffer,
         pdkFamily: inferPdkFamilyFromName(file.name),
-        subtitle: "parsed 100% locally in your browser — zero upload",
+        subtitle: "parsed 100% locally in browser · zero upload",
       });
     } catch {
       setError("Could not read local .gds file.");
@@ -82,6 +78,7 @@ export function GdsDropInspector() {
 
   return (
     <div
+      id="drop-gds"
       data-testid="gds-drop-inspector"
       onDragOver={(e) => {
         e.preventDefault();
@@ -89,29 +86,24 @@ export function GdsDropInspector() {
       }}
       onDragLeave={() => setIsDragActive(false)}
       onDrop={handleDrop}
-      className={`mt-6 rounded-lg border px-4 py-3.5 ${
-        isDragActive
-          ? "border-orange bg-orange/10"
-          : "border-border bg-panel"
+      className={`scroll-mt-4 rounded-[3px] border px-3 py-2 ${
+        isDragActive ? "border-orange bg-orange/10" : "border-border bg-panel"
       }`}
     >
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="font-mono text-[0.85rem] font-semibold text-orange">
-              DROP ANY .GDS
-            </span>
-            <span className="rounded border border-cyan/50 bg-night px-2 py-0.5 font-mono text-[0.7rem] text-cyan">
-              ZERO UPLOAD · LOCAL PARSER
-            </span>
-          </div>
-          <p className="mt-1 text-[0.82rem] text-fog-dim">
-            Parsed 100% locally in your browser — zero upload. Pan, zoom, and toggle layers with
-            Sky130, GF180MCU, IHP SG13G2, SG13CMOS5L, and ASAP7 <code>.lyp</code> palettes.
-          </p>
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="font-mono text-[0.78rem] font-semibold text-orange">
+            DROP ANY .GDS
+          </span>
+          <span className="rounded-[2px] border border-cyan-dim/70 bg-cyan/10 px-1.5 py-0.5 font-mono text-[0.66rem] text-cyan">
+            ZERO UPLOAD · LOCAL PARSER
+          </span>
+          <span className="text-[0.76rem] text-fog-dim">
+            Sky130 · GF180MCU · SG13G2 · SG13CMOS5L · ASAP7 <code className="font-mono text-fog">.lyp</code>
+          </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           <input
             ref={inputRef}
             type="file"
@@ -124,9 +116,9 @@ export function GdsDropInspector() {
           <button
             type="button"
             onClick={() => inputRef.current?.click()}
-            className="rounded-lg border border-orange bg-night px-3.5 py-1.5 font-mono text-[0.8rem] text-orange hover:border-cyan hover:text-cyan focus-visible:border-cyan focus-visible:outline-none"
+            className="rounded-[3px] border border-orange bg-night px-2.5 py-1 font-mono text-[0.74rem] text-orange hover:border-cyan hover:text-cyan focus-visible:border-cyan focus-visible:outline-none"
           >
-            Inspect local .gds…
+            Inspect local .gds
           </button>
           {SAMPLE_STREAMS.map((sample) => (
             <button
@@ -141,7 +133,7 @@ export function GdsDropInspector() {
                   subtitle: `5-PDK .lyp palette (${sample.pdkFamily}) · client-side GDSII engine`,
                 });
               }}
-              className="rounded-lg border border-border bg-night px-2.5 py-1.5 font-mono text-[0.75rem] text-fog-dim hover:border-cyan hover:text-cyan focus-visible:border-cyan focus-visible:outline-none"
+              className="rounded-[3px] border border-border bg-night px-2 py-1 font-mono text-[0.72rem] text-fog-dim hover:border-cyan hover:text-cyan focus-visible:border-cyan focus-visible:outline-none"
             >
               {sample.label}
             </button>
@@ -150,7 +142,7 @@ export function GdsDropInspector() {
       </div>
 
       {error && (
-        <p role="alert" className="mt-2 font-mono text-[0.78rem] text-orange">
+        <p role="alert" className="mt-1.5 font-mono text-[0.75rem] text-red">
           {error}
         </p>
       )}

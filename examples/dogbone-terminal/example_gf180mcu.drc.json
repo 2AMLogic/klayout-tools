@@ -207,6 +207,24 @@
     ],
     "voltage_domain_warnings": [],
     "unchecked_rules": [],
+    "unbound_variant_rules": [
+      {
+        "rule": "metaltop.space.1",
+        "layer": "53/0",
+        "threshold_um": 0.38,
+        "source_rule": "MT.2a",
+        "reason": "variant_unknown",
+        "description": "No PDK variant was resolved, so the top metal of the built stack is unknown: Metal3, Metal4 and Metal5 are not checked against MT.1/MT.2a, and a drawn MetalTop is checked at the static 6K values, which no gf180mcu variant selects."
+      },
+      {
+        "rule": "metaltop.width.1",
+        "layer": "53/0",
+        "threshold_um": 0.36,
+        "source_rule": "MT.1",
+        "reason": "variant_unknown",
+        "description": "No PDK variant was resolved, so the top metal of the built stack is unknown: Metal3, Metal4 and Metal5 are not checked against MT.1/MT.2a, and a drawn MetalTop is checked at the static 6K values, which no gf180mcu variant selects."
+      }
+    ],
     "marker_blind_layers_in_stream": [],
     "deck_scope": [
       "10.4.2 MIM Option B",

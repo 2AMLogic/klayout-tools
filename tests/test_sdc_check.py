@@ -276,11 +276,14 @@ def test_per_port_delay_coverage_is_specific_to_port_bound_and_clock(
         sdc += f"{command} -min -0.1 -clock {reference} [get_ports d0]\n"
         if explicit != "min_only":
             sdc += f"{command} -max 0.1 -clock {reference} [get_ports d0]\n"
+    # dqs is background: its agreeing entry keeps [all_inputs] from reporting
+    # the secondary clock port it leaves out (issue #10687).
+    delays = {"d0": entry, "dqs": {"min_ns": 0.2, "max_ns": 0.2}}
     out = _block(
         tmp_path,
         sdc,
         clocks=[*CLOCKS, {"port": "dqs", "period_ns": 2.0}],
-        **{f"{direction}_delay_ns": 0.2, f"{direction}_delays": {"d0": entry}},
+        **{f"{direction}_delay_ns": 0.2, f"{direction}_delays": delays},
     )
     assert out["status"] == ("drift" if expected else "match")
     assert [(m["bound"], m["sdc_value"]) for m in out["mismatches"]] == expected

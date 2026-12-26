@@ -71,7 +71,9 @@ from . import (
     sim_decks_resume,
 )
 from .sim_batch_capacity import CapacityWaitObserved
+from .sim_batch_contract import BATCH_JOB_CANCELLED_CODE
 from .sim_batch_launch_fields import annotate as _annotate_capacity
+from .sim_decks_batch import ClientTimestamps
 from .sim_errors import request_options
 
 #: What a report without a collected worker capture grades as: no observed
@@ -401,6 +403,7 @@ def collect(
     worker_request: dict[str, Any],
     *,
     outdir: str,
+    timestamps: ClientTimestamps | None = None,
     prelaunch: dict[str, Any] | None = None,
     read_report: Callable[[str], dict[str, Any]] = read_deck_report,
     policy: dict[str, Any] | None = None,
@@ -429,6 +432,7 @@ def collect(
     observed on Spot is reported once collected (issue #10282). For a split
     run, the merge compares the capacity of each slice."""
     units = worker_request[sim_decks.DECKS_FIELD]
+    timestamps = timestamps or ClientTimestamps()
     # The policy rides beside the staged layout, never inside the upload.
     grading = grading_request(worker_request, policy)
     try:
@@ -443,8 +447,14 @@ def collect(
             capacity_wait=capacity_wait,
             read_report=read_report,
         )
+        timestamps.add_to(report)
         sim_decks_pool.hoist_batch_diagnostics(report, prelaunch)
         return report
+    except sim_batch.BatchError as exc:
+        if exc.code == BATCH_JOB_CANCELLED_CODE:
+            timestamps.observe_terminal()
+        raise
+    timestamps.observe_terminal()
     if status.get("state") != "done" and (
         sim_batch.status_exit_code(status)
         not in sim_batch._BATCH_SIM_SUCCESS_EXIT_CODES
@@ -464,6 +474,7 @@ def collect(
                 job_id, status.get("state"), shard_map or job_id
             ):
                 sim_batch.collect_outputs(config, job_id, collected)
+            timestamps.client_collected_at = sim_batch._utc_now()
             report = read_report(collected)
             environment = {
                 **sim_batch.batch_environment(config, job_id, status),
@@ -478,6 +489,7 @@ def collect(
         report["backend"] = "batch"
         report.setdefault("environment", {})["remote"] = environment
         grade(report, grading)
+    timestamps.add_to(report)
     report["outdir"] = os.path.abspath(outdir)
     sim_decks_pool.annotate_pool(report, worker_request)
     sim_decks_pool.hoist_batch_diagnostics(report, prelaunch)

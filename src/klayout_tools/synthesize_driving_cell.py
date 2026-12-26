@@ -1,7 +1,9 @@
 """Resolve standard-cell exclusions for synthesis and place-and-route, and
 carry ``latch_map``'s Liberty side: the latch-polarity check (issue #9215,
 with the ``invert_enable`` opt-in of issue #9411), the pin checks (issue
-#9245), and the ``techmap`` rule file (issue #4458)."""
+#9245), and the ``techmap`` rule file (issue #4458). The single-control
+keys of issue #11072 build on the key tables and checks here in
+:mod:`klayout_tools.synthesize_latch_map`."""
 
 import os
 import re
@@ -126,6 +128,34 @@ _LATCH_ENABLE_PIN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
 #: while its enable is low, ``$_DLATCH_P_`` while high.
 LATCH_MAP_POLARITIES = {"positive": "$_DLATCH_P_", "negative": "$_DLATCH_N_"}
 
+#: The single-control latch keys ``request.latch_map`` may map (issue
+#: #11072), in rule-file order: key -> ``(enable polarity, control kind)``.
+#: The prefix is the enable polarity, as on the plain keys; the kind says
+#: what the control forces ``q`` to -- ``reset`` to 0 (``$_DLATCH_??0_``),
+#: ``set`` to 1 (``$_DLATCH_??1_``). One key covers both polarities of the
+#: primitive's ``R`` port: the active level of the library cell's control is
+#: read from its Liberty ``clear``/``preset`` and the rule inverts ``R`` where
+#: the two differ, so no key or flag states it.
+LATCH_MAP_CONTROL_KEYS = {
+    "positive_reset": ("positive", "reset"),
+    "negative_reset": ("negative", "reset"),
+    "positive_set": ("positive", "set"),
+    "negative_set": ("negative", "set"),
+}
+
+#: Every ``latch_map`` key -> the entry keys that name a cell pin, in the
+#: order the pin checks report them: ``enable``, ``data`` and ``q`` for every
+#: key, plus the control pin (``reset`` or ``set``) a single-control entry
+#: names. ``synthesize``'s ``_resolve_latch_map`` validates each entry's
+#: shape against its row.
+LATCH_MAP_PIN_KEYS = {
+    **{key: ("enable", "data", "q") for key in LATCH_MAP_POLARITIES},
+    **{
+        key: ("enable", "data", "q", kind)
+        for key, (_, kind) in LATCH_MAP_CONTROL_KEYS.items()
+    },
+}
+
 #: Each ``latch_map`` polarity -> the enable level its ``$_DLATCH_*_`` is
 #: transparent at, and so the level a mapped cell's Liberty ``latch`` ``enable``
 #: must be active at -- unless the entry sets ``invert_enable`` (issue #9411),
@@ -133,6 +163,21 @@ LATCH_MAP_POLARITIES = {"positive": "$_DLATCH_P_", "negative": "$_DLATCH_N_"}
 #: transparent at the other level.
 _LATCH_POLARITY_LEVELS = {"positive": "high", "negative": "low"}
 _LATCH_OPPOSITE_POLARITY = {"positive": "negative", "negative": "positive"}
+
+
+def latch_map_enable_polarity(key: str) -> str:
+    """The enable polarity a ``latch_map`` key's primitive is transparent at:
+    the key itself for ``positive``/``negative``, its prefix for a
+    single-control key (issue #11072, :data:`LATCH_MAP_CONTROL_KEYS`)."""
+    return LATCH_MAP_CONTROL_KEYS.get(key, (key,))[0]
+
+
+def latch_map_sibling_key(key: str) -> str:
+    """The ``latch_map`` key of the other enable polarity and the same
+    control (``negative_reset`` for ``positive_reset``): where a cell refused
+    under ``key`` for its enable polarity belongs."""
+    polarity, _, kind = key.partition("_")
+    return _LATCH_OPPOSITE_POLARITY[polarity] + (f"_{kind}" if kind else "")
 
 
 def latch_enable_polarity(expression: str) -> str | None:
@@ -268,11 +313,6 @@ def latch_role_pins(library: Group, cell: str) -> tuple[str | None, str | None]:
     )
 
 
-#: The ``latch_map`` entry keys that name a cell pin, in the order their pin
-#: checks report; mirrors ``synthesize``'s ``_LATCH_MAP_PIN_KEYS``.
-_LATCH_MAP_PIN_KEYS = ("enable", "data", "q")
-
-
 def latch_map_liberty_error(
     latch_map: dict[str, dict[str, Any]], liberty_path: str
 ) -> str | None:
@@ -287,27 +327,32 @@ def latch_map_liberty_error(
     phase: the cell's polarity must equal the key's. With ``invert_enable``
     (issue #9411) the generated techmap inserts a ``$_NOT_`` on the enable,
     so the cell's polarity must be the *opposite* of the key's instead. A
-    polarity the liberty does not declare is not checked either way."""
+    polarity the liberty does not declare is not checked either way.
+
+    A single-control key (issue #11072) gets the same checks under its own
+    name, its enable polarity read by :func:`latch_map_enable_polarity`; the
+    control pin is checked by :mod:`klayout_tools.synthesize_latch_map`."""
     library = _parse_liberty_or_none(liberty_path)
     if library is None:
         return None
     names = _cell_names(library)
     polarities = latch_polarities(library)
     basename = os.path.basename(liberty_path)
-    for polarity, entry in latch_map.items():
+    for key, entry in latch_map.items():
         cell = entry["cell"]
         if cell not in names:
             return (
-                f"request.latch_map.{polarity}.cell '{cell}' is not a cell in "
+                f"request.latch_map.{key}.cell '{cell}' is not a cell in "
                 f"the resolved liberty '{basename}'"
             )
+        polarity = latch_map_enable_polarity(key)
         cell_polarity = polarities.get(cell)
         invert_enable = entry.get("invert_enable") is True
         needed_polarity = (
             _LATCH_OPPOSITE_POLARITY[polarity] if invert_enable else polarity
         )
         if cell_polarity is not None and cell_polarity != needed_polarity:
-            where = f"request.latch_map.{polarity}"
+            where = f"request.latch_map.{key}"
             cell_level = _LATCH_POLARITY_LEVELS[cell_polarity]
             cell_facts = (
                 f"{where}.cell '{cell}' is an active-{cell_level}-enable latch "
@@ -317,7 +362,7 @@ def latch_map_liberty_error(
             if invert_enable:
                 needed_level = _LATCH_POLARITY_LEVELS[needed_polarity]
                 return (
-                    f"{cell_facts}, but '{polarity}' with "
+                    f"{cell_facts}, but '{key}' with "
                     f"invert_enable: true needs a latch transparent while its "
                     f"enable is {needed_level}, because the inserted inverter "
                     f"flips the enable; set {where}.invert_enable to false to "
@@ -326,41 +371,42 @@ def latch_map_liberty_error(
                 )
             entry_level = _LATCH_POLARITY_LEVELS[polarity]
             return (
-                f"{cell_facts}, but '{polarity}' maps a latch "
+                f"{cell_facts}, but '{key}' maps a latch "
                 f"transparent while its enable is {entry_level}; latch_map "
                 f"substitutes pins without inverting the enable unless "
                 f"invert_enable is true, so set {where}.invert_enable to true "
                 f"to insert a library inverter on the enable, map this cell "
-                f"under '{cell_polarity}', or name an "
+                f"under '{latch_map_sibling_key(key)}', or name an "
                 f"active-{entry_level}-enable latch"
             )
-        problem = _latch_map_pin_error(polarity, entry, library, basename)
+        problem = _latch_map_pin_error(key, entry, library, basename)
         if problem is not None:
             return problem
     return None
 
 
 def _latch_map_pin_error(
-    polarity: str, entry: dict[str, Any], library: Group, basename: str
+    key: str, entry: dict[str, Any], library: Group, basename: str
 ) -> str | None:
     """The message refusing ``entry``'s pin names or roles (issue #9245), or
     ``None``. Where the liberty declares the cell's pins: every pin the entry
-    names must be one of them; its ``enable`` and ``data`` must be the pins
-    the cell's ``latch`` group names for those roles, where it names a single
-    pin for the role; and its ``q`` must have direction ``output``, where its
-    ``pin`` group declares a direction. A liberty that says nothing about a
-    pin or a role -- a cell with no ``pin`` group, a compound ``enable`` or
-    ``data_in``, a pin with no ``direction`` -- leaves that check out: the
-    request author owns what the liberty does not."""
+    names -- :data:`LATCH_MAP_PIN_KEYS`' row for its key -- must be one of
+    them; its ``enable`` and ``data`` must be the pins the cell's ``latch``
+    group names for those roles, where it names a single pin for the role;
+    and its ``q`` must have direction ``output``, where its ``pin`` group
+    declares a direction. A liberty that says nothing about a pin or a role
+    -- a cell with no ``pin`` group, a compound ``enable`` or ``data_in``, a
+    pin with no ``direction`` -- leaves that check out: the request author
+    owns what the liberty does not."""
     directions = _cell_pin_directions(library, entry["cell"])
     if not directions:
         return None
-    where = f"request.latch_map.{polarity}"
+    where = f"request.latch_map.{key}"
     cell = f"cell '{entry['cell']}' in the resolved liberty '{basename}'"
-    for key in _LATCH_MAP_PIN_KEYS:
-        if entry[key] not in directions:
+    for pin_key in LATCH_MAP_PIN_KEYS[key]:
+        if entry[pin_key] not in directions:
             return (
-                f"{where}.{key} '{entry[key]}' is not a pin of {cell} "
+                f"{where}.{pin_key} '{entry[pin_key]}' is not a pin of {cell} "
                 f"(its pins are {', '.join(directions)})"
             )
     enable_pin, data_pin = latch_role_pins(library, entry["cell"])
@@ -383,39 +429,47 @@ def _latch_map_pin_error(
     return None
 
 
+def _enable_wiring(key: str, entry: dict[str, Any]) -> tuple[list[str], str]:
+    """``(lines, connection)`` for a rule's enable, the cell's enable-pin
+    connection last. An entry with ``invert_enable`` (issue #9411) names a
+    library latch of the opposite enable polarity, so its rule feeds the
+    primitive's ``E`` through a Yosys ``$_NOT_`` before the cell's enable
+    pin; the later ``abc -liberty`` pass maps that gate onto a library
+    inverter (verified live against gf180mcu: ``$_DLATCH_N_`` + ``latq_1``
+    leaves ``latq_1`` with ``E`` driven by a ``clkinv_1`` of the original
+    enable). Without the flag there are no lines and the direct connection,
+    so the pre-#9411 rule is unchanged. The wire and cell names avoid the
+    ``_TECHMAP_`` prefix, which ``techmap`` reserves for its own
+    directives."""
+    if entry.get("invert_enable") is not True:
+        return [], f".{entry['enable']}(E)"
+    return [
+        f"  // request.latch_map.{key}.invert_enable (issue #9411): the",
+        "  // library latch has the opposite enable polarity, so E is",
+        "  // inverted; abc -liberty maps $_NOT_ onto a library inverter.",
+        "  wire enable_inv;",
+        "  \\$_NOT_ enable_inverter (.A(E), .Y(enable_inv));",
+    ], f".{entry['enable']}(enable_inv)"
+
+
 def latch_map_techmap_text(latch_map: dict[str, dict[str, Any]]) -> str:
     """The Yosys ``techmap`` rule file for ``latch_map`` (issue #4458): one
     module per mapped polarity, instantiating the library latch in place of
-    the ``$_DLATCH_*_`` primitive (ports ``E``/``D``/``Q``).
-
-    An entry with ``invert_enable`` (issue #9411) names a library latch of
-    the opposite enable polarity, so its rule feeds the primitive's ``E``
-    through a Yosys ``$_NOT_`` before the cell's enable pin; the later
-    ``abc -liberty`` pass maps that gate onto a library inverter (verified
-    live against gf180mcu: ``$_DLATCH_N_`` + ``latq_1`` leaves ``latq_1``
-    with ``E`` driven by a ``clkinv_1`` of the original enable). Without the
-    flag the text is byte-identical to the pre-#9411 rule. The wire and cell
-    names avoid the ``_TECHMAP_`` prefix, which ``techmap`` reserves for its
-    own directives."""
+    the ``$_DLATCH_*_`` primitive (ports ``E``/``D``/``Q``), its enable
+    wired by :func:`_enable_wiring`. Only the plain ``positive``/``negative``
+    keys are written here, and a map using only those yields the pre-#11072
+    text byte for byte; the single-control keys' rules follow it
+    (:mod:`klayout_tools.synthesize_latch_map`)."""
     chunks = ["// Generated by klt synthesize from request.latch_map (issue #4458)\n"]
     for polarity, primitive in LATCH_MAP_POLARITIES.items():
         entry = latch_map.get(polarity)
         if entry is None:
             continue
         lines = [f"module \\{primitive} (input E, input D, output Q);"]
-        if entry.get("invert_enable") is True:
-            enable = f"(.{entry['enable']}(enable_inv)"
-            lines += [
-                f"  // request.latch_map.{polarity}.invert_enable (issue #9411): the",
-                "  // library latch has the opposite enable polarity, so E is",
-                "  // inverted; abc -liberty maps $_NOT_ onto a library inverter.",
-                "  wire enable_inv;",
-                "  \\$_NOT_ enable_inverter (.A(E), .Y(enable_inv));",
-            ]
-        else:
-            enable = f"(.{entry['enable']}(E)"
+        wiring, enable = _enable_wiring(polarity, entry)
+        lines += wiring
         lines += [
-            f"  {entry['cell']} _TECHMAP_REPLACE_ {enable}, "
+            f"  {entry['cell']} _TECHMAP_REPLACE_ ({enable}, "
             f".{entry['data']}(D), .{entry['q']}(Q));",
             "endmodule",
         ]

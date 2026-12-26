@@ -162,7 +162,7 @@ def test_combined_projected_span_beyond_the_limit_skips_all_xor(
     factor_a: int,
     factor_b: int,
 ) -> None:
-    monkeypatch.setattr("klayout_tools.layout_diff_flat._BOOLEAN_SPAN_MAX", 100)
+    monkeypatch.setattr("klayout_tools.layout_diff_flat.BOOLEAN_SPAN_MAX", 100)
     monkeypatch.setattr(
         "klayout_tools.layout_diff_flat._merged_region",
         lambda *args: pytest.fail("the boolean engine was reached"),
@@ -203,7 +203,7 @@ def test_combined_projected_span_beyond_the_limit_skips_all_xor(
 def test_boolean_limit_uses_grid_placement_before_snapping(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("klayout_tools.layout_diff_flat._BOOLEAN_SPAN_MAX", 250)
+    monkeypatch.setattr("klayout_tools.layout_diff_flat.BOOLEAN_SPAN_MAX", 250)
     monkeypatch.setattr(
         "klayout_tools.layout_diff_flat._merged_region",
         lambda *args: pytest.fail("the boolean engine was reached"),
@@ -227,7 +227,7 @@ def test_boolean_limit_uses_grid_placement_before_snapping(
 def test_combined_projected_span_at_the_limit_runs_xor_per_layer(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr("klayout_tools.layout_diff_flat._BOOLEAN_SPAN_MAX", 100)
+    monkeypatch.setattr("klayout_tools.layout_diff_flat.BOOLEAN_SPAN_MAX", 100)
     coarse = _one_box(kdb.Box(0, 0, 10, 30), dbu=0.002)
     # The combined span across all layers is 102, but layer 34 spans exactly 100.
     coarse.cell("TOP").shapes(coarse.layer(7, 0)).insert(kdb.Box(0, -1, 1, 0))

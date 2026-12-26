@@ -12988,9 +12988,9 @@ def test_parasitics_summary_block_shape(tmp_path):
             "by_layer",
             "resistance_ohm_top_cell",
             "capacitance_ff_top_cell",
-            # Additive field (issue #2764): this net's emitted-network
-            # integrity diagnostics -- see the per-net assertions below.
-            "integrity",
+            "integrity",  # issue #2764
+            "cut_landings",  # issue #10571; see tests/test_extract_cut_landings.py
+            "unlisted_cut_count",
         }
         # `resistance_ohm_top_cell`/`capacitance_ff_top_cell` (issue #1704):
         # `None` unless `--parasitics-top-cell-only` was given -- additive,
@@ -20955,7 +20955,7 @@ def test_check_extract_report_clean_pass(tmp_path):
     assert result["mode"] == "check"
     assert result["report"] == str(report_path)
     assert result["status"] == "match"
-    assert len(result["checks"]) == 2
+    assert len(result["checks"]) == 3
     assert all(check["match"] for check in result["checks"])
 
 
@@ -21133,10 +21133,12 @@ def test_rerun_extract_report_legacy_report_without_pin_echoes(tmp_path):
     assert result["fresh"]["pin_renames"]["renamed"] == [{"from": "Y|clk", "to": "clk"}]
 
 
-def test_rerun_extract_report_never_modifies_committed_netlist(tmp_path):
+def test_rerun_extract_report_never_modifies_committed_netlist(tmp_path, monkeypatch):
     """Issue #3061: `--rerun` leaves the committed netlist bytes alone, even
     when it reports drift (here a tampered netlist -> `netlist_sha256`
-    drift), leaves no stray temp netlist, and reports the committed path."""
+    drift), leaves no stray temp netlist, and reports the committed path.
+    The temp root is private to this test (#11031), so another process's
+    `klt-extract-rerun-*` directory cannot fail the leftover check."""
     path = _write_gds(_make_inverter_layout(), tmp_path / "keep.gds")
     report_path = tmp_path / "keep.extract.json"
     netlist_path = tmp_path / "keep.spice"
@@ -21144,17 +21146,15 @@ def test_rerun_extract_report_never_modifies_committed_netlist(tmp_path):
     _write_report(report_path, committed)
     netlist_path.write_text(netlist_path.read_text() + "* tampered\n")
     tampered = netlist_path.read_bytes()
-    before = set(os.listdir(tempfile.gettempdir()))
+    scratch_root = tmp_path / "tmp"
+    scratch_root.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch_root))
 
     result = rerun_extract_report(str(report_path))
 
     assert netlist_path.read_bytes() == tampered
     assert result["fresh"]["netlist_path"] == str(netlist_path)
-    assert not [
-        n
-        for n in set(os.listdir(tempfile.gettempdir())) - before
-        if n.startswith("klt-extract-rerun-")
-    ]
+    assert not list(scratch_root.glob("klt-extract-rerun-*"))
     # The hash compared is the freshly regenerated netlist's, not the file on
     # disk's, so the tampered file is neither read as truth nor overwritten.
     assert result["status"] == "match"

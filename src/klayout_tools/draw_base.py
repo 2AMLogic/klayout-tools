@@ -6,7 +6,7 @@ from typing import Any
 
 from ._jsonnum import is_int, is_number, require_finite_number
 from ._layout import load_layout, resolve_top_cell
-from .draw_validation import DrawError, _reject_unknown_keys
+from .draw_validation import DrawError, _erase_window_box, _reject_unknown_keys
 
 _ALLOWED_ERASE_KEYS = frozenset({"rect_um", "layer"})
 
@@ -65,17 +65,20 @@ def _seed_layout(
 
 
 def _erase_base(
-    top, layout, erase_windows, to_dbu, kdb, layer_order, layer_counts, layer_names
+    top, layout, erase_windows, dbu_um, kdb, layer_order, layer_counts, layer_names
 ) -> tuple[int, int]:
     """Apply every erase window, then seed the per-layer report from what remains.
 
     Returns ``(erased_shapes, erased_labels)``. A no-op (``(0, 0)``) when there
     is no base -- the top cell is empty -- so the caller needs no branch.
+    Every window is converted before the first is applied, so a refused one
+    leaves the base untouched.
     """
     erased_shapes = 0
     erased_labels = 0
-    for window, scope in erase_windows:
-        n_shapes, n_labels = _erase(top, layout, window, scope, to_dbu, kdb)
+    windows = [_erase_window_box(window, dbu_um, kdb) for window in erase_windows]
+    for box, scope in windows:
+        n_shapes, n_labels = _erase(top, layout, box, scope, kdb)
         erased_shapes += n_shapes
         erased_labels += n_labels
     for idx in layout.layer_indexes():
@@ -101,8 +104,13 @@ def _base_report_fields(base_gds, base_name, erased_shapes, erased_labels) -> di
     }
 
 
-def _parse_erase(raw: Any) -> list[tuple[tuple[float, float, float, float], Any]]:
-    """Validate ``params.erase_um`` into ``[((x0, y0, x1, y1), layer_or_None)]``."""
+def _parse_erase(raw: Any) -> list[tuple[tuple[float, float, float, float], Any, int]]:
+    """Validate ``params.erase_um`` into ``[((x0, y0, x1, y1), layer_or_None, i)]``.
+
+    The corners stay in request order and each window carries its entry index:
+    :func:`_erase_window_box` normalises them in database units, where a
+    refusal must name ``erase_um[i].rect_um[k]`` as the request wrote it.
+    """
     if raw is None:
         return []
     if not isinstance(raw, list):
@@ -133,21 +141,24 @@ def _parse_erase(raw: Any) -> list[tuple[tuple[float, float, float, float], Any]
                 f"erase_um[{i}].layer must be a [layer, datatype] pair of "
                 "non-negative integers when present"
             )
-        x0, x1 = sorted((rect[0], rect[2]))
-        y0, y1 = sorted((rect[1], rect[3]))
-        windows.append(((x0, y0, x1, y1), None if layer is None else tuple(layer)))
+        windows.append(
+            (
+                (rect[0], rect[1], rect[2], rect[3]),
+                None if layer is None else tuple(layer),
+                i,
+            )
+        )
     return windows
 
 
-def _erase(top, layout, window, scope, to_dbu, kdb) -> tuple[int, int]:
-    """Subtract one ``window`` (microns) from ``top``; return (shapes, labels) hit.
+def _erase(top, layout, box, scope, kdb) -> tuple[int, int]:
+    """Subtract one window (database units) from ``top``; return (shapes, labels) hit.
 
     Only shapes whose interior overlaps the window are touched: each is replaced
     by its boolean difference with the window (a straddling polygon is clipped,
     not dropped). Texts whose anchor lies inside the closed window are removed.
     ``scope`` is a ``(layer, datatype)`` pair or ``None`` for all layers.
     """
-    box = kdb.Box(*(to_dbu(v) for v in window))
     win = kdb.Region(box)
     erased_shapes = 0
     erased_labels = 0

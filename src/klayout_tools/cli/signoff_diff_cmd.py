@@ -44,6 +44,7 @@ _DIFF_REPORTS_EXCLUSIVE_FLAGS = (
     ("--hash-kind", "hash_kind"),
     ("--require-build-match", "require_build_match"),
     ("--skip-local-only", "skip_local_only"),
+    ("--retry-failed", "retry_failed"),
     ("--check", "check"),
     ("--describe-grader", "describe_grader"),
     ("--repin", "repin"),
@@ -55,6 +56,7 @@ _DIFF_REPORTS_EXCLUSIVE_FLAGS = (
     ("--generator-approvals", "generator_approvals"),
     ("--reproducible", "reproducible"),
     ("--record-run", "record_run"),
+    ("--bound-by", "bound_by"),
     ("-o/--output", "output"),
 )
 

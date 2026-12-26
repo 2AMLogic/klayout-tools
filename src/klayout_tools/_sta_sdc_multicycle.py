@@ -7,7 +7,7 @@ from collections import defaultdict
 from itertools import zip_longest
 from typing import Any
 
-from ._sta_multicycle import SELECTOR_CHARS
+from ._sta_path_selectors import SELECTOR_CHARS
 
 _COMMAND = "set_multicycle_path"
 # Keep the final getter bracket separate from literal brackets in a bus name.

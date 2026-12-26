@@ -103,7 +103,9 @@ def _extraction_preflight(
     :class:`~klayout_tools.extract.ExtractError` is re-raised as the same
     ``extraction failed: ...`` :class:`~klayout_tools.pex.PexError`
     :func:`~klayout_tools.pex.run_pex` wraps its own ``run_extract`` call in,
-    so a dry run's message is the real run's message.
+    so a dry run's message is the real run's message. The deck error names
+    the deck it cites, for the ``--format text`` error line to show its
+    control characters as escapes (issue #10778).
     """
     device_options = device_deck_options(options.deck_options)
     try:
@@ -119,7 +121,7 @@ def _extraction_preflight(
                 deck_name, get_parasitics_deck(deck_name), options.deck_options
             )
         except (InvalidDeckOptionError, UnknownExtractionDeckError) as exc:
-            raise ExtractError(str(exc)) from exc
+            raise ExtractError(str(exc), carried=(deck_name,)) from exc
 
         _tie, critical_nets_set, parasitics_nets_set, _variants, net_selectors = (
             validate_run_extract_args(

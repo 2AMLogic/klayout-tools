@@ -9,7 +9,9 @@ native = pytest.importorskip("klt_mom_native")
 
 
 def test_full_wave_and_layered_shunt_share_frequency_list():
-    # Two 12 x 2 x 2 um parallel bars spanning the dielectric interface.
+    # Two 12 x 2 x 2 um parallel bars on a conductive layer: the shunt and
+    # the full-wave sweep share the frequency list, and only the sweep
+    # gains the substrate's series-impedance correction (issue #10060).
     request = {
         "background_permittivity": 1,
         "panel_size_um": 2,
@@ -34,11 +36,19 @@ def test_full_wave_and_layered_shunt_share_frequency_list():
     homogeneous = json.loads(native.solve_mom_json(json.dumps(request)))
     request["dielectric_stack"] = {
         "layers": [
-            {"z0_um": -2, "z1_um": 1, "permittivity": 6, "conductivity_s_per_m": 0.12}
+            {"z0_um": -2, "z1_um": 0, "permittivity": 6, "conductivity_s_per_m": 0.12}
         ]
     }
     layered = json.loads(native.solve_mom_json(json.dumps(request)))
-    assert layered["full_wave_sweep"] == homogeneous["full_wave_sweep"]
+    assert [p["frequency_hz"] for p in layered["shunt_sweep"]] == [1e9]
+    for point, plain in zip(
+        layered["full_wave_sweep"], homogeneous["full_wave_sweep"], strict=True
+    ):
+        assert point["frequency_hz"] == plain["frequency_hz"] == 1e9
+        assert point["impedance_matrix_real_ohm"] == plain["impedance_matrix_real_ohm"]
+        assert point["impedance_matrix_imag_ohm"] == plain["impedance_matrix_imag_ohm"]
+        assert "substrate_impedance_real_ohm" not in plain
+        assert len(point["substrate_impedance_real_ohm"]) == 2
     assert layered["capacitance_matrix_ff"] != homogeneous["capacitance_matrix_ff"]
     assert layered["shunt_sweep"][0]["admittance_matrix_real_s"][0][0] > 0
 
@@ -159,6 +169,39 @@ def test_thick_conductors_straddling_a_dielectric_interface():
     for i in range(2):
         assert cap[i][i] == pytest.approx(0.7864, rel=0.006)
         assert cap[i][1 - i] == pytest.approx(-0.0589, rel=0.016)
+
+
+@pytest.mark.parametrize(
+    ("side", "eps_above", "expected"),
+    [
+        (1, 1, 1.079),
+        (8, 1, 68.30),
+        (8, 5.99, 69.84),
+    ],
+)
+def test_pad_on_a_thin_layer_keeps_the_plane_in_its_self_term(
+    side, eps_above, expected
+):
+    # #10662: a pad on top of a 0.05 um eps 6 layer over a PEC plane. The
+    # plane's image reaches the panel through the layer, so it lives in the
+    # numerically integrated part of the layered kernel, only as wide as the
+    # layer; the self term's order-4 rule stepped over it (0.645 fF for one
+    # panel, 41.02 and 54.93 fF for the pad). The values are closed-form
+    # image-series references (native/mom/src/solver/tests/thin_layer.rs).
+    request = {
+        "background_permittivity": eps_above,
+        "panel_size_um": 1,
+        "dielectric_stack": {
+            "layers": [
+                {"z0_um": 0, "z1_um": 0.05, "permittivity": 6, "ground_plane": True}
+            ]
+        },
+        "conductors": [_conductor("pad", 0, side, side, 0.05, 0.05)],
+    }
+    cap = json.loads(native.solve_mom_json(json.dumps(request)))[
+        "capacitance_matrix_ff"
+    ]
+    assert cap[0][0] == pytest.approx(expected, rel=0.01)
 
 
 def test_layered_near_pair_is_independent_of_conductor_order():
