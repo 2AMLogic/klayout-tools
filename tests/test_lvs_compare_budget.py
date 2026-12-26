@@ -9,16 +9,16 @@ call-spy helpers defined here.
 
 from __future__ import annotations
 
-import time
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 
 import klayout.db as kdb
 import pytest
 
 import test_lvs as base
 import test_lvs_same_nets_replay as replay
-from klayout_tools import lvs, lvs_derived_anchors
+from klayout_tools import lvs, lvs_derived_anchors, lvs_timeout
 from klayout_tools.lvs_timeout import CompareBudget, CompareTimeout
 
 _BUDGET = 10.0
@@ -70,7 +70,9 @@ class _StubCompare:
 def install_clock(monkeypatch) -> _Clock:
     """Make ``time.monotonic`` a :class:`_Clock` the test moves by hand."""
     fake = _Clock()
-    monkeypatch.setattr(time, "monotonic", fake)
+    # Only the compare budget uses the test clock; the process supervisor
+    # needs a real monotonic clock for its IPC waits.
+    monkeypatch.setattr(lvs_timeout, "time", SimpleNamespace(monotonic=fake))
     return fake
 
 
