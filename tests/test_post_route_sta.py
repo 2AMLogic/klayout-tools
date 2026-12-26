@@ -32,7 +32,7 @@ from pathlib import Path
 import pytest
 
 from helpers.pdk_install_fixtures import isolate_pdk_search_space as _isolate_pdk
-from helpers.sta_register_nets import without_register_net_lookup
+from helpers.sta_register_nets import without_group_report, without_register_net_lookup
 from helpers.subprocess_fakes import fake_completed, patch_openroad_run
 from klayout_tools import post_route_sta
 from klayout_tools._openroad_engine import container_runtime_hint
@@ -4389,8 +4389,8 @@ def test_clock_capture_fixture_matches_module_tcl():
         input_delay_ns=0.0,
         propagated_clock=True,
     )
-    # The capture predates the register-net, constraint and electrical queries.
-    fresh = without_register_net_lookup(fresh)
+    # Predates the group report and the register-net/constraint/electrical queries.
+    fresh = without_register_net_lookup(without_group_report(fresh))
     completeness = post_route_sta._constraint_completeness_lines()
     assert fresh[-len(completeness) :] == completeness
     electrical = post_route_sta._electrical_check_lines()
