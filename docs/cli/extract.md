@@ -10381,7 +10381,7 @@ With `box=0:0:1:1` and `box=9:0:10:1` in place of the two edges, the result is
 | `name` | The port's name in the report. Unique across the run. |
 | `net` | The net, spelled as in `parasitics.nets[].net`. |
 | `layer` | The conductor role, spelled as in `by_layer[].layer`: `poly`, `diffusion`, or `metal<i>`. `i` counts from 0 at the deck's lowest metal, so GF180 Metal1 is `metal0`. |
-| `box` | `x0:y0:x1:y1` in micrometres, in the top cell's frame, with `x1 > x0` and `y1 > y0`. It is rounded to the database grid. |
+| `box` | `x0:y0:x1:y1` in micrometres, in the top cell's frame, with `x1 > x0` and `y1 > y0`. It is rounded to the database grid. A coordinate beyond the grid's signed 32-bit range (about ±2.1 m at 1 nm) is an error (exit 1). |
 | `edge` | `left`, `right`, `bottom` or `top`, in place of `box`. |
 
 A request document carries the same ports as a `resistance_ports` array, with
@@ -10402,6 +10402,10 @@ A request document carries the same ports as a `resistance_ports` array, with
 - A box port still ties its metal while two other ports are being measured. A
   full-width box in the middle of a rail removes its own length from the
   end-to-end value.
+- Ports that cover exactly the same metal, such as two names on one edge, are
+  one electrode. It is modelled once: the resistance between the names is 0 Ω,
+  and each reads the same value to every other port. Both names stay in the
+  report.
 
 **Order.** `terminals`, `declared_ports` and the rows and columns of
 `pair_resistance_ohm` follow the order in which the net's ports were given.
@@ -10409,7 +10413,9 @@ Without declared ports `terminals` stays sorted by name.
 
 **What changes in the report.** On a net with declared ports they are the only
 terminals. The net's contacts, device faces and pins carry no current in the
-measurement and do not count towards `--resistance-graph-max-terminals`. Vias
+measurement and do not count towards `--resistance-graph-max-terminals`. The
+declared ports do, including ports that miss the metal or share an electrode: a
+net with more of them than the cap reports `graph_too_large`. Vias
 between modelled conductors keep their cut resistance, at the corner selected
 by `--deck-option parasitic_corner=…`. The measurement is not the net's lumped
 resistance, so `selected_resistance_ohm` keeps the legacy scalar with the

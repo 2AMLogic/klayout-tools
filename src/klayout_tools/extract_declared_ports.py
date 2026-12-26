@@ -10,7 +10,8 @@ drain contact. Every other net keeps its geometry-derived terminals.
 A box port holds all of the net's metal on its layer inside the box at one
 potential. An edge port attaches along the metal that ends on the cell edge.
 Both read the selected net's own polygons, so another net bordering or
-overlapping a box is never part of the port.
+overlapping a box is never part of the port. Declarations that reach exactly
+the same metal are one electrode, modelled once, with 0 ohm between their names.
 """
 
 from __future__ import annotations
@@ -22,11 +23,13 @@ from typing import TYPE_CHECKING, Any
 from ._jsonnum import is_finite_number
 from .extract_base import ExtractError, spice_safe_net_name
 from .extract_cut_resistance import cut_resistance_resolver
+from .extract_declared_port_geometry import FLAG, declared_electrodes
 from .extract_graph_ports import ResistanceGraphCollector, _graph_landings_and_ports
 from .extract_resistance_graph import (
+    MAX_GRAPH_TERMINALS,
     GraphDiagnostic,
     LandingInput,
-    PortInput,
+    ResistanceGraph,
     RoleInput,
     build_resistance_graph,
     terminal_resistance_matrix,
@@ -39,7 +42,6 @@ if TYPE_CHECKING:
     from .extract_graph_mos import GraphRole
     from .extract_pin_split import PinLabelScope
 
-FLAG = "--resistance-port"
 EDGES = ("left", "right", "bottom", "top")
 _KEYS = ("name", "net", "layer", "box", "edge")
 _SPEC_FORM = (
@@ -224,51 +226,34 @@ def require_measured_nets(
             )
 
 
-# -- Geometry ------------------------------------------------------------------
+def _over_terminal_cap(
+    declared: int, caps: Mapping[str, int] | None
+) -> ResistanceGraph | None:
+    """The refusal for a net with more declared ports than the terminal cap.
+    Every declaration is a row of the report's matrix, so ports that miss or
+    share an electrode count like any other."""
+    limit = (caps or {}).get("max_terminals", MAX_GRAPH_TERMINALS)
+    if declared <= limit:
+        return None
+    refusal = GraphDiagnostic(
+        "graph_too_large",
+        f"{declared} terminals exceed the {limit} cap",
+        {"terminals": declared, "max_terminals": limit},
+    )
+    return ResistanceGraph("unsupported", (), (), (), (refusal,))
 
 
-def _edge_patches(region: kdb.Region, edge: str, cell_box: kdb.Box) -> list[kdb.Box]:
-    """Where ``region``'s outline runs along one side of ``cell_box``, as
-    zero-width boxes."""
-    import klayout.db as kdb
-
-    if cell_box.empty():
-        return []
-    p1, p2 = cell_box.p1, cell_box.p2
-    side = {
-        "left": kdb.Edge(p1.x, p1.y, p1.x, p2.y),
-        "right": kdb.Edge(p2.x, p1.y, p2.x, p2.y),
-        "bottom": kdb.Edge(p1.x, p1.y, p2.x, p1.y),
-        "top": kdb.Edge(p1.x, p2.y, p2.x, p2.y),
-    }[edge]
-    shared = (region.edges() & kdb.Edges(side)).merged()
-    return [run.bbox() for run in shared.each() if run.length() > 0]
-
-
-def _port_patches(
-    port: ResistancePort, region: kdb.Region, cell_box: kdb.Box, dbu: float
-) -> tuple[list[kdb.Box], dict[str, Any]]:
-    """The conductor ``port`` reaches, and its selector on the database grid
-    (µm): ``{"box_um": [...]}`` or ``{"edge": ..., "edge_um": ...}``."""
-    import klayout.db as kdb
-
-    if port.edge is not None:
-        at = {
-            "left": cell_box.left,
-            "right": cell_box.right,
-            "bottom": cell_box.bottom,
-            "top": cell_box.top,
-        }[port.edge]
-        at_um = None if cell_box.empty() else round(at * dbu, 6)
-        selector: dict[str, Any] = {"edge": port.edge, "edge_um": at_um}
-        return _edge_patches(region, port.edge, cell_box), selector
-    assert port.box_um is not None
-    box = kdb.Box(*(round(v / dbu) for v in port.box_um))
-    sides = (box.left, box.bottom, box.right, box.top)
-    selector = {"box_um": [round(v * dbu, 6) for v in sides]}
-    if (region & kdb.Region(box)).is_empty():
-        return [], selector
-    return [box & region.bbox()], selector
+def _by_declared_name(
+    diagnostic: GraphDiagnostic, electrode_of: Mapping[str, str]
+) -> GraphDiagnostic:
+    """``terminals_disconnected`` with every name on each electrode listed."""
+    if diagnostic.code != "terminals_disconnected":
+        return diagnostic
+    groups = [
+        sorted(name for name, electrode in electrode_of.items() if electrode in group)
+        for group in diagnostic.detail["groups"]
+    ]
+    return GraphDiagnostic(diagnostic.code, diagnostic.message, {"groups": groups})
 
 
 def declared_port_report(
@@ -285,30 +270,11 @@ def declared_port_report(
     ``terminals`` and the matrix follow the declaration order. A port that
     reaches no metal keeps its place with ``None`` pairs and is named by an
     ``unattached_port`` diagnostic."""
-    import klayout.db as kdb
-
     regions = {name: region.merged() for name, _rs, region, _drawn in roles}
-    attached: list[PortInput] = []
-    declared: list[dict[str, Any]] = []
-    missed: list[GraphDiagnostic] = []
-    for port in ports:
-        region = regions.get(port.layer, kdb.Region())
-        patches, selector = _port_patches(port, region, cell_box, dbu)
-        declared.append({"name": port.name, "layer": port.layer, **selector})
-        if patches:
-            where = tuple((port.layer, box) for box in patches)
-            attached.append(PortInput(port.name, where, equipotential=True))
-            continue
-        spot = f"at its {port.edge} cell edge" if port.edge else "in its box"
-        missed.append(
-            GraphDiagnostic(
-                "unattached_port",
-                f"port {port.name!r}: net {port.net!r} has no {port.layer!r} "
-                f"conductor {spot}",
-                {"port": port.name, "net": port.net, "role": port.layer, **selector},
-            )
-        )
-    graph = build_resistance_graph(
+    attached, electrode_of, declared, missed = declared_electrodes(
+        regions, ports, cell_box, dbu
+    )
+    graph = _over_terminal_cap(len(ports), caps) or build_resistance_graph(
         [
             RoleInput(name, sheet_res, tuple(regions[name].each()))
             for name, sheet_res, _region, _drawn in roles
@@ -319,23 +285,40 @@ def declared_port_report(
         **(caps or {}),
     )
     matrix = terminal_resistance_matrix(graph, dbu=dbu)
-    solved = {
-        (a, b): matrix.pair_resistance_ohm[i][j]
-        for i, a in enumerate(matrix.terminals)
-        for j, b in enumerate(matrix.terminals)
-        if matrix.status == "ok"
+    status = matrix.status
+    matrix_notes = [_by_declared_name(d, electrode_of) for d in matrix.diagnostics]
+    # Names sharing an electrode are 0 ohm apart without a solve. When every
+    # port that reaches metal shares one, there is nothing else to solve.
+    if graph.status == "ok" and len(attached) == 1 and len(electrode_of) > 1:
+        status, matrix_notes = "ok", []
+    solved: dict[tuple[str, str], float | None] = {
+        (e, e): 0.0 for e in electrode_of.values()
     }
+    if matrix.status == "ok":
+        solved.update(
+            {
+                (a, b): matrix.pair_resistance_ohm[i][j]
+                for i, a in enumerate(matrix.terminals)
+                for j, b in enumerate(matrix.terminals)
+            }
+        )
     names = [port.name for port in ports] if graph.status == "ok" else []
     reported = [*missed, *graph.diagnostics]
     if graph.status == "ok":  # otherwise the matrix repeats the graph's own
-        reported.extend(matrix.diagnostics)
+        reported.extend(matrix_notes)
     return {
-        "status": matrix.status,
+        "status": status,
         "terminals": names,
         "pair_resistance_ohm": [
-            [0.0 if a == b else solved.get((a, b)) for b in names] for a in names
+            [
+                0.0
+                if a == b
+                else solved.get((electrode_of.get(a, ""), electrode_of.get(b, "")))
+                for b in names
+            ]
+            for a in names
         ]
-        if matrix.status == "ok"
+        if status == "ok"
         else [],
         "legacy_resistance_ohm": legacy_resistance_ohm,
         "nodes": len(graph.nodes),
