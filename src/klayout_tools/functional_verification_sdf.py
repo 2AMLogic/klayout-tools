@@ -73,6 +73,7 @@ from .functional_verification_sdf_rename import (
     _sdf_unresolvable_pin_tokens,
     _split_sdf_path,
 )
+from .functional_verification_sdf_timing_monitors import _resolve_sdf_extras
 from .functional_verification_sdf_unit_syntax import (
     _sdf_matching_paren,
     _sdf_syntax,
@@ -117,10 +118,10 @@ def _reject_sdf_with_functional_models(
 
 def _resolve_sdf_option(
     sdf: Any, engine: str, request_dir: str
-) -> dict[str, str] | None:
+) -> dict[str, Any] | None:
     """Validate the optional ``request.options.sdf`` block (issue #1002) and
-    return ``{"file": <abs path>, "corner": ..., "entries": ...}``, or
-    ``None`` when absent.
+    return ``{"file": <abs path>, "corner": ..., "entries": ...}`` -- plus
+    the optional ``scope`` and ``timing_checks`` keys -- or ``None`` when absent.
 
     Unknown keys are rejected rather than ignored. The block's whole surface
     is three fields, and each of the plausible typos (``"corners"``,
@@ -140,12 +141,12 @@ def _resolve_sdf_option(
             "point through this flow)"
         )
 
-    unknown = sorted(set(sdf) - {"file", "corner", "entries", "scope"})
+    unknown = sorted(set(sdf) - {"file", "corner", "entries", "scope", "timing_checks"})
     if unknown:
         raise FunctionalVerificationError(
             "request.options.sdf has unknown field(s): "
             + ", ".join(unknown)
-            + " (supported: file, corner, entries, scope)"
+            + " (supported: file, corner, entries, scope, timing_checks)"
         )
 
     path = _resolve_sdf_file(sdf.get("file"), request_dir)
@@ -164,9 +165,7 @@ def _resolve_sdf_option(
         )
 
     resolved = {"file": os.path.abspath(path), "corner": corner, "entries": entries}
-    scope = sdf.get("scope")
-    if scope is not None:
-        resolved["scope"] = _validate_sdf_scope(scope)
+    resolved.update(_resolve_sdf_extras(sdf))
     return resolved
 
 

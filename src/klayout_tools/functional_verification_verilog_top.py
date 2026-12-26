@@ -22,7 +22,10 @@ from .functional_verification_hdl_units import (
     _build_system_verilog,
     direct_instance_names,
 )
-from .functional_verification_initial_state import resolve_module_plusargs
+from .functional_verification_initial_state import (
+    initial_state_runs,
+    resolve_module_plusargs,
+)
 from .functional_verification_sdf_pipeline import verify_sdf_diagnostics
 
 VERILOG_TOP_FIELDS = (
@@ -307,25 +310,6 @@ def _verilog_top_entry(
     return entry
 
 
-def _initial_state_runs(
-    run_specs: list[dict[str, Any]], tests: list[dict[str, Any]], repo_root: str | None
-) -> list[dict[str, Any]]:
-    """``environment.initial_state.runs``: one ``{seed, status, results_xml}``
-    per seeded run in request order, as on the cocotb path -- except that no
-    JUnit file exists on this backend, so the envelope is the absent one and
-    each seed's transcript (``test_<engine>_init_seed<n>.log``) is its
-    evidence."""
-    return [
-        {
-            "seed": spec["seed"],
-            "status": "pass" if entry["status"] == "passed" else "fail",
-            "results_xml": _hashed_path_envelope(None, repo_root=repo_root),
-        }
-        for spec, entry in zip(run_specs, tests, strict=True)
-        if spec["seed"] is not None
-    ]
-
-
 def _run_verilog_top(
     verilog_tb: dict[str, Any],
     *,
@@ -406,7 +390,7 @@ def _run_verilog_top(
         test_log=test_log,
     )
     tests = []
-    for spec in run_specs:
+    for spec in _fv.timing_check_runs(sdf, build_dir, run_specs):
         returncode, transcript = _run_bench(vvp_path, spec, build_dir)
         tests.append(
             _verilog_top_entry(
@@ -456,7 +440,7 @@ def _run_verilog_top(
                 "initial_state": _fv._initial_state_echo(
                     initial_state,
                     initial_state_info or {},
-                    _initial_state_runs(run_specs, tests, repo_root),
+                    initial_state_runs(run_specs, tests, repo_root),
                     repo_root,
                 ),
                 "sdf": (
@@ -482,6 +466,9 @@ def _run_verilog_top(
             None if initial_state is None else initial_state["netlist"]
         ),
     }
+    _fv.sdf_timing_checks_verdict(
+        sdf, report, run_specs, bench=top, repo_root=repo_root
+    )
     return report
 
 

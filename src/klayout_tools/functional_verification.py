@@ -297,6 +297,11 @@ from .functional_verification_sdf_steps import (
     SDF_BUS_PORT_SOURCE_DROPPED_CLASS,  # noqa: F401 -- tests reach it as fv.SDF_BUS_PORT_SOURCE_DROPPED_CLASS
     _sdf_refusal_error,  # noqa: F401 -- tests reach it as fv._sdf_refusal_error
 )
+from .functional_verification_sdf_timing_monitors import prepare_timing_checks
+from .functional_verification_sdf_timing_report import (
+    sdf_timing_checks_verdict,
+    timing_check_runs,
+)
 from .functional_verification_sdf_units import (
     _check_sdf_time_units,
     _reject_sdf_option_conflicts,
@@ -709,8 +714,10 @@ def _initial_state_run_specs(
     return [
         {
             "seed": seed,
-            "results_xml": os.path.join(
-                output_dir, f"results_{engine}_init_seed{seed}.xml"
+            "results_xml": (
+                os.path.join(output_dir, f"results_{engine}_init_seed{seed}.xml")
+                if results_xml is not None
+                else None
             ),
             "test_log": os.path.join(output_dir, f"test_{engine}_init_seed{seed}.log"),
             "plusargs": [*plusargs, f"+{SEED_PLUSARG}={seed}"],
@@ -1798,18 +1805,15 @@ def run_functional_verification(
     # The Verilog toplevel passed to `-s`/cocotb's `hdl_toplevel`: the real DUT
     # unless `options.sdf` swaps in the generated wrapper (issue #1056).
     build_hdl_toplevel = hdl_toplevel
-    # `environment.sdf.dropped` classes decided *before* the run, by
-    # `prepare_sdf_annotation`'s SDF-text normalization passes rather than the
-    # post-run transcript scan (issue #2285); merged with the scan's own counts.
+    # `environment.sdf.dropped` classes decided before the run (issue #2285).
     sdf_pre_dropped_counts: dict[str, int] = {}
     # Per-class dropped cell arcs, for a class that names them (issue #2885).
     sdf_pre_dropped_arcs: dict[str, list[dict[str, str]]] = {}
-    # Escaped-divider instance renames (issue #2897), reported as `sdf.renamed`.
+    # Renames (#2897), output concats (#7534), annotated copies (#5769).
     sdf_renamed: list[dict[str, str]] = []
     sdf_output_concat: list[dict[str, Any]] = []
-    # What `$sdf_annotate` actually reads (normalized/split copies).
     sdf_paths: list[str] = []
-    sdf_vvp_args: list[str] = []  # after the compiled design: #9917's -sdf-warn
+    sdf_vvp_args: list[str] = []  # after the design: #9917's -sdf-warn
     if coverage_requested:
         build_args += list(COVERAGE_BUILD_ARGS)
     if sdf is not None:
@@ -1833,6 +1837,9 @@ def run_functional_verification(
         sdf_vvp_args = prepared.vvp_args
         sdf_renamed = prepared.renamed
         sdf_output_concat = prepared.output_concat
+        sources, build_args = prepare_timing_checks(
+            sdf, sources, build_args, hdl_toplevel, verilog_tb, output_dir
+        )
     # DUT lookup must see the same scoped defines and includes as the build (#3290).
     sources, scoped_include_dirs = _write_scoped_define_wrappers(
         sources, source_defines, output_dir
@@ -1921,7 +1928,7 @@ def run_functional_verification(
         results_xml=results_xml,
         test_log=test_log,
     )
-    for spec in run_specs:
+    for spec in timing_check_runs(sdf, build_dir, run_specs):
         _run_spec_test(
             engine_runner,
             spec,
@@ -2018,21 +2025,12 @@ def run_functional_verification(
                 "initial_state": _initial_state_echo(
                     initial_state, initial_state_info, run_reports, repo_root
                 ),
-                # Additive (issue #1002, spike §4.2 item 5): `null` on an
-                # ordinary run, an object on an SDF-annotated one -- so a caller
-                # can tell an annotated run from an unannotated one *from the
-                # JSON*, without reading a transcript. `annotated: true` is
-                # load-bearing: reaching this point means the diagnostic scan
-                # above found nothing *actionable* (nothing non-benign left).
-                # `annotated: true` alone cannot distinguish "every delay and
-                # every timing check applied" from "every IOPATH applied and
-                # every TIMINGCHECK section was dropped" -- the normal case on
-                # Icarus, which has no SDF TIMINGCHECK support at all (issue
-                # #1102). `partial`/`dropped` make that distinction
-                # machine-readable: `partial` is true whenever any benign class
-                # was filtered out of the diagnostic gate above, and `dropped`
-                # names each class with its filtered-line count and a
-                # human-readable reason (:data:`SDF_BENIGN_DIAGNOSTIC_REASONS`).
+                # `null` identifies an unannotated run (issue #1002).
+                # `annotated: true` means there were no actionable diagnostics.
+                # `partial` flags benign exclusions such as Icarus dropping
+                # TIMINGCHECK sections (#1102), even when every IOPATH applied.
+                # `dropped` gives each filtered class's count and reason
+                # (:data:`SDF_BENIGN_DIAGNOSTIC_REASONS`).
                 "sdf": (
                     None
                     if sdf is None
@@ -2048,6 +2046,7 @@ def run_functional_verification(
             },
         }
     )
+    sdf_timing_checks_verdict(sdf, report, run_specs, bench=module, repo_root=repo_root)
     with_run_inputs(report, run_inputs)
     report.local_paths = {
         "coverage_info_path": coverage_info_path,
