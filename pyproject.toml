@@ -61,7 +61,10 @@ dev = [
     # stdio round-trips (and the in-process resource-handler tests) in CI.
     # Dev-only: they importorskip() `mcp`, so the suite also passes without it.
     "mcp>=2.0,<3",
+    # Exercise the optional placement optimizer throughout the Python CI matrix.
+    "klayout-tools[compaction]",
 ]
+compaction = ["z3-solver>=4.13,<5"]
 # Backs `klt mcp serve` (issue #2830): the stdio MCP bridge over the verb
 # registry. Optional so the base install gains no dependency.
 mcp = [
@@ -343,7 +346,7 @@ disallow_incomplete_defs = true
 # extra; jsonschema ships no inline types). Without this they would surface
 # as import-not-found / import-untyped, which the ratchet refuses to baseline.
 [[tool.mypy.overrides]]
-module = ["cocotb", "cocotb.*", "cocotb_tools", "cocotb_tools.*", "jsonschema", "jsonschema.*"]
+module = ["cocotb", "cocotb.*", "cocotb_tools", "cocotb_tools.*", "jsonschema", "jsonschema.*", "z3", "z3.*"]
 ignore_missing_imports = true
 
 [tool.ruff]
