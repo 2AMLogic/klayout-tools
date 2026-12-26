@@ -25,6 +25,7 @@ from .sim_batch import (
 )
 from .sim_batch_capacity import CapacityWait
 from .sim_batch_memory import assess_instance_memory, enforce_instance_memory
+from .sim_deck_init_provenance import from_config as _deck_init_gap
 
 
 def deck_serial_worst_s(units: list[dict[str, Any]]) -> float:
@@ -337,16 +338,23 @@ def dry_run_job_ceiling(
     return diagnostic, job_ceiling
 
 
-def prelaunch_diagnostics_field(config: BatchConfig) -> dict[str, Any]:
+def prelaunch_diagnostics_field(
+    config: BatchConfig, request: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """The top-level ``diagnostics[]`` member for a document a submit path
     returns before it polls -- a corner ``--submit-only`` payload, one job or
     sharded, or a deck-list ``--dry-run`` report (issue #9040): the config's
     pre-launch ``warn`` result alone, with the fields a corner dry-run
-    reports. Empty when there is none, so a document with nothing to report
-    keeps its exact shape."""
-    if config.feature_diagnostic is None:
-        return {}
-    return {"diagnostics": [config.feature_diagnostic]}
+    reports. A deck list's ``request`` adds its init-recording gap finding
+    (issue #11353), a warning under ``enforce`` too. Empty when there is
+    nothing to report, so a document with nothing to report keeps its exact
+    shape."""
+    diagnostics = [
+        diagnostic
+        for diagnostic in (config.feature_diagnostic, _deck_init_gap(request, config))
+        if diagnostic is not None
+    ]
+    return {"diagnostics": diagnostics} if diagnostics else {}
 
 
 def print_dry_run_plan_line(report: dict[str, Any]) -> None:

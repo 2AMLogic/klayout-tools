@@ -1352,6 +1352,26 @@ the reported contents. Application by ngspice remains unverified for every
 job. This warning preserves the simulation grade and is absent when the
 request omits the init lines.
 
+When a deck-list (`decks[]`) ngspice batch request declares
+`options.ngspice_init` and the fleet runner `klt` is `0.10.0` up to, but not
+including, `0.10.8` -- releases that apply the lines on a deck list but do not
+record `environment.ngspice_init` -- top-level `diagnostics[]` includes a
+warning with `code: "batch_deck_ngspice_init_unrecorded"`, `feature:
+"decks[] options.ngspice_init"`, `runner_klt_version`, `client_klt_version`,
+`recording_min_runner_version: "0.10.8"` and `source` (issue #11353). `source`
+is `"manifest"` when the version was read from the batch image pointer before
+launch (a deck-list `--dry-run` report or `--submit-only` payload, beside a
+stderr warning, and a collected report whose instance identity could not be
+read) or `"runner"` when it was read from the instance's own identity after
+collection. A collected report carries the entry only when the worker's
+report had no init block. A merged split report carries one entry whose
+`jobs[]` names each affected slice with `shard_index`, `job_id`,
+`runner_klt_version` and `source`. The gap never refuses a submit, and
+`environment.remote.worker_environment.ngspice_init` stays `null`. The entry
+is absent for a runner below `0.10.0` (refused, or reported `unsupported`), a
+runner `0.10.8` or newer, an unreadable runner version, a corner request, or a
+deck list without init lines. Additive; no `schema_version` bump.
+
 The same worker block carries `threads_per_worker`, the positive integer pin
 from the worker report's `environment.threads_per_worker`. Each shard,
 including a recovered failed job, reports its own value. An unpinned run or

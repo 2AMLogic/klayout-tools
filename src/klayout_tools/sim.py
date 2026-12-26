@@ -622,8 +622,8 @@ DIAGNOSTIC_CODES: frozenset[str] = frozenset(
         "batch_runner_version_mismatch",
         sim_spiceinit.BATCH_INIT_UNVERIFIED,
         sim_spiceinit.MODEL_SELECTION_INIT_HINT,
-        # Off-host expression diagnostics use the recorded runner identity.
-        "expr_runner_may_predate",
+        "batch_deck_ngspice_init_unrecorded",  # deck-list init-recording gap (#11353)
+        "expr_runner_may_predate",  # off-host expr diagnostics use the runner identity
         "expr_no_value",
         # Report-level (top-level `diagnostics[]`, issue #5385): process legs
         # with bit-identical results; a warning.
