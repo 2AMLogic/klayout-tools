@@ -74,6 +74,7 @@ def assemble_lvs_report(
     counts: Any,
     device_classes: Any,
     net_correspondence: Any,
+    device_correspondence: Any = None,
     portable_paths: Any,
     request_dir: Any,
     opts: Any,
@@ -417,6 +418,8 @@ def assemble_lvs_report(
         # summary field above was tallied from the full list before this.
         "mismatches": [] if omit_mismatches else mismatches,
         "net_correspondence": net_correspondence,
+        # Issue #10568: `null` (not reported) on the netgen engine.
+        "device_correspondence": device_correspondence,
     }
     return _finish_response(
         report,

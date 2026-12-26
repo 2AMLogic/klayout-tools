@@ -21,6 +21,8 @@
 #       steps are skipped, not because the fixture is inert
 #   (3) LOOM_RESYNC_SKIP_USER_SCOPE=1 opts a non-staging run out of #10238,
 #       and the opt-out is named in --help
+#   (4) the links name the source checkout by its PHYSICAL path, however
+#       --source spells it (a symlink, a trailing slash) (#17583, #17641)
 #
 # Usage:
 #   ./.loom/scripts/tests/test-resync-installed-user-scope.sh
@@ -46,7 +48,12 @@ if [[ ! -f "$DISPATCHER_BIN" || ! -r "$DISPATCHER_LIB" || ! -r "$SKILLS_LIB" || 
     exit 0
 fi
 
-WORKDIR="$(mktemp -d "${TMPDIR:-/tmp}/test-resync-user-scope.XXXXXX")"
+WORKDIR="$(mktemp -d "${TMPDIR:-/tmp}/test-resync-user-scope.XXXXXX")" || exit 1
+# Physical path (#17641): resync-installed.sh resolves the source root with
+# `pwd -P` (#17583) and links that spelling. On macOS $TMPDIR is
+# /var/folders/.../T/ -- a symlinked /var and a trailing slash -- so an
+# unresolved WORKDIR would never equal the link targets asserted below.
+WORKDIR="$(cd -- "$WORKDIR" && pwd -P)" || exit 1
 # shellcheck disable=SC2329  # invoked indirectly via the EXIT trap below
 cleanup() { rm -rf "$WORKDIR" 2>/dev/null || true; }
 trap cleanup EXIT
@@ -312,6 +319,26 @@ if grep -q 'LOOM_RESYNC_SKIP_USER_SCOPE' <<<"$HELP_OUT"; then
     pass "(#15518) --help (the header) documents LOOM_RESYNC_SKIP_USER_SCOPE"
 else
     fail "(#15518) --help does not mention LOOM_RESYNC_SKIP_USER_SCOPE"
+fi
+
+echo ""
+echo "Test group 6: a --source reached through a symlink links the physical checkout (#17641)"
+# The link target is the PHYSICAL source root (#17583), however --source spells
+# it: here through a symlink, with the trailing slash shell completion appends.
+ln -s "$SRC" "$WORKDIR/loom-src-alias"
+HR6="$WORKDIR/home6"
+seed_home "$HR6"
+OUT6="$(cd "$CONS" && HOME="$HR6" bash "$SCRIPT" --source "$WORKDIR/loom-src-alias/" 2>&1)"
+RC6=$?
+if [[ $RC6 -eq 0 && "$(readlink "$HR6/.claude/commands/loom" 2>/dev/null)" == "$SRC/defaults/.claude/commands/loom" ]]; then
+    pass "(#17641) the skills link names the source checkout by its physical path"
+else
+    fail "(#17641) a symlinked --source did not link the physical checkout (rc=$RC6, now '$(readlink "$HR6/.claude/commands/loom" 2>/dev/null)'); last lines of the run:$(out_tail "$OUT6")"
+fi
+if [[ "$(readlink "$HR6/.claude/agents/loom-builder.md" 2>/dev/null)" == "$SRC/defaults/.claude/agents/loom-builder.md" ]]; then
+    pass "(#17641) the agent link names the source checkout by its physical path"
+else
+    fail "(#17641) a symlinked --source did not link the physical agents (now '$(readlink "$HR6/.claude/agents/loom-builder.md" 2>/dev/null)'); last lines of the run:$(out_tail "$OUT6")"
 fi
 
 # --- summary -----------------------------------------------------------------

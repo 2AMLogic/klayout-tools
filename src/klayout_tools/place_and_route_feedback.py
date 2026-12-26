@@ -20,7 +20,11 @@ The ``cts`` stage, for every declared generated clock:
 The two tree-side measurements run under propagated clocks: CTS itself
 switches to propagated clocks, and under an ideal clock the divider's own
 CLK->Q arc is left out of the path, so an ideal "before" would not compare
-with the "after". One tab-separated stdout row per path inside
+with the "after". Restore ideal clocks before CTS so the tree builder sets
+its own mode. After CTS, keep clocks propagated through setup and hold repair
+so both see the divider's CLK->Q delay. If CTS skipped every net, restore
+ideal clocks after measuring the residual slack, before the stage reports.
+One tab-separated stdout row per path inside
 :data:`FEEDBACK_BEGIN`/:data:`FEEDBACK_END` carries the clock, the pins and
 the three slacks; :func:`parse_feedback_paths` reads them onto the ``cts``
 stage entry and
@@ -120,6 +124,7 @@ def feedback_before_lines(generated: tuple[dict[str, Any], ...]) -> list[str]:
         "        lappend klt_feedback_detached $detached",
         '        lappend klt_feedback_kept [join $kept " "]',
         "    }",
+        "    unset_propagated_clock [all_clocks]",
         "}",
     ]
 
@@ -150,6 +155,7 @@ def feedback_after_lines(generated: tuple[dict[str, Any], ...]) -> list[str]:
         return []
     return [
         "if {[llength $klt_feedback] > 0} {",
+        "    set klt_tree_built [get_property [lindex [all_clocks] 0] is_propagated]",
         "    set_propagated_clock [all_clocks]",
         "    foreach entry $klt_feedback {",
         "        lassign $entry name pin inputs loads",
@@ -166,6 +172,7 @@ def feedback_report_lines(generated: tuple[dict[str, Any], ...]) -> list[str]:
     if not generated:
         return []
     return [
+        "if {[llength $klt_feedback] > 0} {set_propagated_clock [all_clocks]}",
         f'puts "{FEEDBACK_BEGIN}"',
         "foreach entry $klt_feedback before $klt_feedback_before "
         "after $klt_feedback_after kept $klt_feedback_kept {",
@@ -182,6 +189,8 @@ def feedback_report_lines(generated: tuple[dict[str, Any], ...]) -> list[str]:
         '$after_slack $residual $kept] "\\t"]',
         "}",
         f'puts "{FEEDBACK_END}"',
+        "if {[llength $klt_feedback] > 0 && !$klt_tree_built} "
+        "{unset_propagated_clock [all_clocks]}",
     ]
 
 

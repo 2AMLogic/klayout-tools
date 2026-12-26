@@ -37,8 +37,9 @@ Invariants that live only in code, and must be preserved:
 - Cut-point refinement only removes assumptions and never blacklists a
   top-level port, so a genuinely different design cannot be laundered into
   ``"equivalent"``. That depends on ``equiv_sequential._parse_module_ports``
-  seeing every port, including Verilog escaped identifiers (``\\q.x ;``);
-  ``equiv_sequential._PORT_DECL_RE`` matches both spellings.
+  seeing every port, including Verilog escaped identifiers (``\\q.x ;``)
+  and ``signed`` ports (#10963): ``equiv_sequential._PORT_DECL_RE`` matches
+  them, and a header name with no readable declaration is an error.
 - Stage 2 uses ``-set-init-zero`` to avoid false positives from an
   unconstrained initial register state, and a bounded search that finds
   nothing is ``"inconclusive"``, never ``"equivalent"``.
@@ -245,11 +246,10 @@ def run_equiv(
     corroborated ``stage1.commit.json`` skips stage 1 entirely; every
     other case re-runs from stage 1. For the combinational engine the
     flag is accepted and without effect beyond the additive ``resume``
-    envelope block (re-entry *is* the re-run), so an agent fleet can
-    issue one uniform retry command regardless of engine. When given, the
-    returned dict carries that block (``{"resumed_stage": 0 | 1,
-    "record_path": ...}``); when ``False`` it is omitted, as ``klt sim``'s
-    ``environment.resume`` block is.
+    envelope block (re-entry *is* the re-run), so an agent fleet can retry
+    uniformly across engines. When given, the returned dict carries that
+    block (``{"resumed_stage": 0 | 1, "record_path": ...}``); when
+    ``False`` it is omitted, as ``klt sim``'s ``environment.resume`` block is.
 
     ``request.opaque_cut`` (issue #10869) is validated by
     :func:`~klayout_tools.equiv_opaque.plan_opaque_cut` before any proof is built.
