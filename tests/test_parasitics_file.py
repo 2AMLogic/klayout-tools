@@ -147,12 +147,15 @@ def test_deckless_report_and_netlist_name_the_file(tmp_path):
         "content_hash": f"sha256:{digest}",
         "released": None,
     }
+    # The netlist header names the file by basename and digest only, never by
+    # its host path: the header is inside the bytes `netlist_sha256` covers.
     text = (tmp_path / "w.spice").read_text()
-    assert text.startswith(f"* extracted by klt extract --parasitics-file {file}\n")
+    assert text.startswith("* extracted by klt extract --parasitics-file coeff.json\n")
     assert (
-        f"* parasitic coefficients from --parasitics-file {file} (sha256 {digest})"
+        f"* parasitic coefficients from --parasitics-file coeff.json (sha256 {digest})"
         in text
     )
+    assert str(tmp_path) not in text
 
 
 # --------------------------------------------------------------------------- #

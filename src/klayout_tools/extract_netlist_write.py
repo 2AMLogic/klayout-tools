@@ -165,7 +165,11 @@ def netlist_deck_description(deck_name: Any, coefficient_file: Any) -> str:
     if deck_name is not None:
         parts.append(f"--deck {deck_name}")
     if coefficient_file is not None:
-        parts.append(f"--parasitics-file {coefficient_file.path}")
+        # The file's basename, never its path: the header is inside the
+        # bytes `netlist_sha256` covers, and a host path would make the same
+        # extraction hash differently in every checkout. The digest on the
+        # next line is what identifies the coefficients.
+        parts.append(f"--parasitics-file {coefficient_file.name}")
     return " ".join(parts)
 
 
@@ -226,8 +230,8 @@ def write_flat_netlist(
     )
     if coefficient_file is not None:
         netlist_description += (
-            f"\n* parasitic coefficients from --parasitics-file "
-            f"{coefficient_file.path} (sha256 {coefficient_file.sha256})"
+            "\n* parasitic coefficients from --parasitics-file "
+            f"{coefficient_file.name} (sha256 {coefficient_file.sha256})"
         )
     if parasitics_report is not None:
         netlist_description += "\n" + _parasitic_model_header_comment(

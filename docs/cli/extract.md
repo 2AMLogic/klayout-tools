@@ -6849,7 +6849,9 @@ tables with a JSON file, in one of two uses:
   and `provenance.deck` identifies the file (`name`, `content_hash`,
   `released: null`), the way the runset engine pins its runset. The written
   netlist's first line reads `extracted by klt extract --parasitics-file
-  <path>`. Devices are generic `nfet`/`pfet` once `active` and `nwell` are
+  <basename>` (never a host path, which would make the same extraction hash
+  differently in every checkout), followed by a comment naming the file's
+  digest. Devices are generic `nfet`/`pfet` once `active` and `nwell` are
   bound; without them the netlist is wiring only. `--pdk`/`--pdk-root` and
   `--substrate-spreading` need a curated deck and are refused by name.
 
@@ -6926,7 +6928,7 @@ missing or unreadable file is the same exit `1`.
 **Report and `--check`.** A file run adds `parasitics.coefficient_file`
 (`{name, path, sha256}`; `path` is the usual `{path, scope}` envelope and
 `sha256` the bare hex digest `sha256sum` prints) and one header line to the
-written netlist naming the file and its digest. `--check` compares the
+written netlist naming the file's basename and its digest. `--check` compares the
 recorded digest with the file's current one: a changed file is `drifted`
 (exit `3`), a missing one `unverifiable` (exit `4`), as for the input
 layout and the netlist. `--check --rerun` does not replay `--parasitics`
