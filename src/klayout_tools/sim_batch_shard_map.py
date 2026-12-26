@@ -203,11 +203,13 @@ def advance_entry(entry: dict[str, Any], phase: str) -> dict[str, Any] | None:
     stamps = sim_batch._ShardManifest._STATE_FIELDS
     order = list(stamps)
     state = "launched" if phase == "allocated" else phase
-    evidence = {"allocation_confirmed": True} if phase == "allocated" else {}
+    evidence: dict[str, Any] = {}
+    if phase == "allocated" and entry.get("allocation_confirmed") is not True:
+        evidence["allocation_confirmed"] = True
+    if state == "launched" and entry.get(UNSTARTED_WAITED_FIELD) is not None:
+        evidence[UNSTARTED_WAITED_FIELD] = None
     if current in order and order.index(current) >= order.index(state):
-        if evidence and entry.get("allocation_confirmed") is not True:
-            return {**entry, **evidence}
-        return None
+        return {**entry, **evidence} if evidence else None
     updated = {**entry, "state": state, **evidence}
     field = stamps[state]
     if entry.get(field) is None:
@@ -216,11 +218,8 @@ def advance_entry(entry: dict[str, Any], phase: str) -> dict[str, Any] | None:
 
 
 def stamp_entry(manifest: sim_batch._ShardManifest, index: int, field: str) -> None:
-    """Set ``field`` on shard ``index`` to the current UTC time and publish
-    the map: a fact observed about the job that never advances its ``state``
-    -- ``interrupted_at`` (issue #8518), ``unstarted_waited_at`` (issue
-    #10613) -- so the entry keeps its ``job_id``. A stamp already set is
-    kept."""
+    """Publish a shard's first ``interrupted_at`` or ``unstarted_waited_at``
+    observation, preserving its job ID and lifecycle state."""
     key = str(index)
     with manifest._lock:
         entry = manifest._entries.get(key) or manifest.prior.get(key)

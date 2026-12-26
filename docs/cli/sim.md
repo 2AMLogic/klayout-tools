@@ -3889,16 +3889,25 @@ live (`jobs_prefix`, `region`, `profile`; never the bucket) and per shard its `i
 
 | field | meaning |
 | --- | --- |
-| `state` | `pending` (id minted, not submitted), `submitted`, `launching` (`launch` started, outcome unknown), `launched`, `collected` |
+| `state` | `pending` (id minted, not submitted), `submitted`, `launching` (`launch` started, outcome unknown; once a `--resume` or shard-map `--attach` reads a non-empty `state` of the job it becomes `launched`, [#10670](https://github.com/2AMLogic/klayout-tools/issues/10670)), `launched`, `collected` |
 | `submitted_at`, `launch_started_at`, `launched_at`, `collected_at` | ISO-8601 UTC, `null` until that step is reached |
 | `interrupted_at` | ISO-8601 UTC, `null` until the poller first observes the job `interrupted` (Spot reclaimed) ([#8518](https://github.com/2AMLogic/klayout-tools/issues/8518)); additive, schema_version stays 1. It never advances `state` -- a Spot-stalled shard reads `state: "launched"` with `interrupted_at` set, so the stall is visible in the map without reading stderr, and the entry keeps its `job_id` for `--resume` to harvest the fleet's relaunch. A stamp already set by a prior run is kept |
-| `unstarted_waited_at` | ISO-8601 UTC, `null` until a `--resume` has waited out a `launching` shard that never published a `status.json` ([#10613](https://github.com/2AMLogic/klayout-tools/issues/10613)); additive, schema_version stays 1. It never advances `state` and the entry keeps its `job_id`, so a late `done` is still harvested by id; the next `--resume` that still cannot read the job submits those units again instead of waiting a second time. A `--resume` that reads any state of the job sets it back to `null`. A `launched` shard is never stamped: its job was paid for, so one that is still queued, or whose status reads fail, is polled again by every `--resume` |
+| `unstarted_waited_at` | ISO-8601 UTC, `null` until a `--resume` has waited out a `launching` shard whose status it could never read. The shard keeps its job ID so a late `done` can still be harvested. If the next resume also cannot read its status, it submits those units again. As soon as the harvest, dispatch poll, or shard-map `--attach` (including `--collect-partial`) reads a state for that job, it saves `state: "launched"` and clears the wait stamp. This survives an interruption during collection or a later shard's probe. A `status.json` with no `state` value records nothing. A failed write of this record is retried; if it keeps failing, the harvest stops with `error.code: "batch_launch_record_failed"` (a dispatched or attached shard is reported lost with the same message), naming the job and the edit to make before the next `--resume`. A re-attach that fails for another reason, such as a throttled `head-object`, does not submit the units again while the job was last seen `running`, `interrupted` or `pending`: the shard is reported lost and the next `--resume` polls the same job. `launched_at` records the first read and `launch_started_at` keeps the original attempt. Later resumes continue polling the recorded job if its status becomes unreadable. [#10613](https://github.com/2AMLogic/klayout-tools/issues/10613), [#10670](https://github.com/2AMLogic/klayout-tools/issues/10670) |
 
 A map that a `--resume`'s harvest has just rewritten also carries `probed`,
 a top-level object mapping each launched shard's `job_id` to what the harvest
 read of its `status.json` (`null` when it could not be read). It is what tells
 the dispatch which jobs may still be running, since `state: "launched"` means a
 running job and a failed one alike; the next rewrite of the map drops it.
+If saving the harvest fails, `--resume` retries the write and stops before
+dispatch if it still fails. Make the map writable and rerun `--resume`.
+
+If a launch command fails but the diagnostic probe reads a job state, the
+client records the launch under that job's ID, including for a replacement
+submitted during `--resume`. A later re-attach can fail with an unreadable
+status or a throttled `head-object`. In that case the client keeps a
+`launched` shard's job ID and reports the shard lost for this run. The next
+`--resume` tries the same job again.
 
 A client stopped mid-run (terminal timeout, session end) therefore leaves a
 durable record of which jobs were never launched; the end-of-run stderr line
@@ -3913,8 +3922,11 @@ only while the fleet has published no `status.json` for it, and never from
 again; a `launching` shard that never publishes `status.json` times out after
 600 s instead of `batch.poll_timeout_s`,
 [#9100](https://github.com/2AMLogic/klayout-tools/issues/9100), and is then
-stamped `unstarted_waited_at`) -- and only a shard with no usable job (never
-submitted, outputs gone, a terminally `failed` job, one still `interrupted`
+stamped `unstarted_waited_at`, whereas one whose status *is* read, by the
+harvest, that poll or a diagnostic probe, becomes `launched` and is never given up,
+[#10670](https://github.com/2AMLogic/klayout-tools/issues/10670)) -- and only
+a shard with no usable job (never submitted, outputs gone, a terminally
+`failed` job, one still `interrupted`
 after Spot reclaimed it -- the prior run already waited out
 `interrupted_grace_s`, so the resume reports it after about one poll instead
 of another full window -- or a `launching` one a resume has already waited out

@@ -11,6 +11,7 @@ from typing import Any
 
 from . import _batch_common, sim_batch, sim_batch_shard_map
 from ._broken_pipe import print_diagnostic
+from .sim_batch_launch_seen import observed_state, record_observed_launch
 from .sim_errors import SimError
 
 #: ``request.batch`` fields that steer submission only (how long to wait for
@@ -272,7 +273,6 @@ def gate_partial_shard(fleet: Any, index: int, prior: dict[str, Any]) -> None:
     """
     job_id = str(prior["job_id"])
     if prior.get("state") == "submitted":
-        status = None
         state = "unlaunched"
     else:
         try:
@@ -281,8 +281,10 @@ def gate_partial_shard(fleet: Any, index: int, prior: dict[str, Any]) -> None:
             )
         except Exception:  # - an unreadable status is "unknown"
             status = None
-        raw = status.get("state") if status else None
-        state = str(raw) if raw else "unknown"
+        seen = observed_state(status)
+        state = seen or "unknown"
+        if seen:
+            record_observed_launch(fleet.manifest, index, job_id)
     if state in sim_batch.BATCH_TERMINAL_STATES:
         return
     fleet.unfinished[index] = {"index": index, "job_id": job_id, "state": state}
