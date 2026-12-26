@@ -26,6 +26,7 @@ from ..signoff_attest_input import input_line, with_entry
 from ..signoff_attest_live import attach_live_fields
 from ..signoff_attest_pin_bump import ToolPinUsageError, update_tool_pin
 from ..signoff_attest_pin_remedy import attach_pin_remedy, pin_remedy_lines
+from ..signoff_attest_retry import scope as retry_scope
 from ..signoff_attest_text import attestation_check_line as _attestation_check_line
 from ..signoff_attest_text import check_label, note_lines
 from ..signoff_output import non_attest_problem
@@ -190,11 +191,12 @@ def _run_attest(
     if problem is not None:
         return emit_error("signoff", problem, args.format)
     try:
-        if getattr(args, "update_tool_pin", False):
-            assert inventory is not None  # Required above for item 9.
-            result = update_tool_pin(args, inventory)
-        else:
-            result = _compute_attestation(args, inventory, stream, committed)
+        with retry_scope(getattr(args, "retry_failed", False)):
+            if getattr(args, "update_tool_pin", False):
+                assert inventory is not None  # Required above for item 9.
+                result = update_tool_pin(args, inventory)
+            else:
+                result = _compute_attestation(args, inventory, stream, committed)
     except ToolPinUsageError as exc:
         return emit_error("signoff", str(exc), args.format, EXIT_USAGE_ERROR)
     except SignoffError as exc:
