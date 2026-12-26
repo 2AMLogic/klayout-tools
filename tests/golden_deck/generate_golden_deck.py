@@ -422,8 +422,8 @@ def _separation_pair(
 #: `Metal4` box (`(46, 0)`) over a `FuseTop` box (`(75, 0)`) makes the zone
 #: exactly `FuseTop.sized(1.06um)` (`[-1060, -1060, 7060, 7060]` for a
 #: `[0, 0, 6000, 6000]` FuseTop box), and the `Via4` (`(41, 0)`) at
-#: `[6900, 0, 7160, 260]` sits inside it, with `Metal4` ending 140 dbu past it
-#: (< `threshold_dbu(400)`) for `"violate"` or far past it for `"clean"`.
+#: `[6900, 0, 7160, 260]` straddles its edge. Metal4 ends 140 dbu past this
+#: via (< 400 dbu). The clean fixture places its via near the plate center.
 #: Both Via4 boxes are exactly 260x260 dbu -- `Vn.1`'s fixed size, whose
 #: maximum half is enforced as of issue #2370, so the larger Via4 boxes this
 #: fixture used before that would now trip `via4.width.1` on their own. Both

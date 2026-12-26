@@ -181,13 +181,12 @@ class DerivedLayer:
     (zero-extension) end. Orientation-free (a rotated gate works the same),
     and poly that merely abuts a diffusion from outside is not a gate.
 
-    **``"scope_other"`` mode (issue #11285).** The ``"sized_intersection"``
-    zone as a *scope*, not the checked geometry: only :attr:`DrcRule.other_layer`
-    polygons **overlapping** it (sharing area; a mere boundary touch is not) are
-    held to the rule, measured against the raw :attr:`DrcRule.layer` shapes --
-    gf180mcu ``MIMTM.2``'s own ``top_via.overlapping(mimtm_virtual).enclosed(
-    topmin1_metal, 0.4.um)``: the zone picks which ``Via4`` owe 0.4um, raw
-    ``Metal4`` provides it. ``other_layer`` is required for this mode.
+    **``"scope_other"`` mode (issue #11285).** On a two-layer check, ``intersect_with``
+    supplies the metal for the sized-intersection zone. The rule measures
+    whole ``other_layer`` polygons sharing area with that zone against raw
+    ``layer`` shapes. Both operands are required. In gf180mcu ``MIMTM.2``,
+    the zone selects ``Via4`` and ``Metal4`` supplies the 0.4um enclosure.
+    A zone selecting no polygons in any evaluated top cell is inapplicable.
 
     **Well-context partition (issue #3484).** Any mode above can be followed
     by a second, optional stage that keeps only the part of the derived

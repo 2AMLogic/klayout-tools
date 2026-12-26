@@ -2306,7 +2306,7 @@ against.
 | `mode` | Checked region | Used by |
 | --- | --- | --- |
 | `"sized_intersection"` (default) | `intersect_with.interacting(base) & base.sized(sized_by_um)` — only shapes of `intersect_with` that already touch the *unsized* `base` region somewhere, clipped to `base`'s outline oversized by `sized_by_um` | gf180mcu `mim.space.1` |
-| `"scope_other"` | the same zone, used only to *select*: the `other_layer` polygons **overlapping** it (sharing area; a mere boundary touch is not) are checked against the raw `layer` shapes; `other_layer` is required (issue #11285) | gf180mcu `mim.enclosing.via4.1` |
+| `"scope_other"` | A two-layer check requires `intersect_with` to build the zone and `other_layer` to supply the polygons. It measures polygons sharing area with the zone against raw `layer` shapes. Boundary contact alone selects nothing (#11285). | gf180mcu `mim.enclosing.via4.1` |
 | `"overlapping"` | `base.overlapping(intersect_with.sized(sized_by_um))` — whole `base` polygons that share **area** with the (optionally guard-banded) second layer | gf180mcu `comp.width.mv.1`, `comp.space.mv.1` |
 | `"not_interacting"` | `base.not_interacting(intersect_with.sized(sized_by_um))` — whole `base` polygons that do not touch it at all | gf180mcu `comp.width.1`, `comp.space.1` |
 | `"union"` | `base + intersect_with` — the boolean join of both layers (`sized_by_um` unused); the rule is skipped only when **both** inputs are absent, so geometry on either layer alone is still checked | sg13g2 `activ.enclosing.cont.1` |
@@ -2379,11 +2379,10 @@ MIM capacitors or gf180mcu — any future deck (this one or sky130) can use it
 for another rule whose official scope needs a sized/boolean layer
 expression.
 
-A `"separation"` rule (two-layer, unlike `"enclosing"`'s single derived
-region above) can combine `derived_layer` with an `other_layer` equal to
-`derived_layer.intersect_with` — gf180mcu's `mim.space.1` (issue #1033) does
-exactly this: `region` is the derived virtual bottom plate, `other_layer` is
-`Metal4` itself. `run_drc()` scopes that `other_layer` side too: rather than
+For a `"sized_intersection"` separation rule whose `other_layer` equals
+`intersect_with`, the derived region lies on the same metal it measures
+spacing against. In gf180mcu's `mim.space.1` (#1033), the derived region is
+the virtual bottom plate and `other_layer` is `Metal4` itself. `run_drc()` scopes that `other_layer` side too: rather than
 a plain set-subtraction of the (partial, sizing-clipped) derived region,
 it excludes the *whole* `Metal4` polygon for any polygon that already
 overlaps the raw, unsized `base` region anywhere — the same
@@ -5958,15 +5957,15 @@ A rule whose layer *is* drawn can still be inapplicable, and that case is also
 decided directly rather than through the absent-layer question: when the
 rule's own checked region comes out empty anyway, it reports `reason:
 "inapplicable_empty_checked_region"` under `inapplicable`, with the same "no
-effect on the rollup" consequence as `no_applicable_geometry`. Two narrowings
-reach it, each graded on the very region the check measures:
+effect on the rollup" consequence as `no_applicable_geometry`. This applies
+to the following selections across the evaluated top cells.
 
 - a `"comp_coverage"` rule whose marker exemption exempts every checked
   polygon (issue #3587 — see that check kind's section above), and the
   equivalent empty voltage-selected region for `"tap_distance"` (#3607);
 - a rule whose `layer_selection` selects away all of its layer's geometry in
-  every top cell (issue #5435 — see "`layer_selection` decides coverage"
-  above).
+  every top cell (#5435), or whose `scope_other` zone selects no secondary
+  polygon in any evaluated top cell (#11285).
 
 The distinction from `no_applicable_geometry` is the actionable part: the
 layer is present, so the geometry this stream *does* draw on it may be the

@@ -105,7 +105,7 @@ from .drc_layer_selection import (
     cell_primary_region,
     scope_other,
     select_other_region,
-    selection_empties_every_top_cell,
+    selection_is_empty,
 )
 from .drc_plate_spacing import separate_peer_plates
 from .drc_report_check import report_checks, resolve_report_deck
@@ -326,16 +326,8 @@ SKIP_REASON_GRID_NOT_REPRESENTABLE = "grid_not_representable"
 #: is the actionable one: it is what says "look for the sibling rule family
 #: that *does* cover the geometry class this stream actually draws".
 #:
-#: Two narrowings reach it, both grading the region the check itself measures:
-#:
-#: - a ``"comp_coverage"`` rule's marker exemption (issue #3587): every COMP
-#:   polygon sits under an exempting marker -- see
-#:   :func:`_run_comp_coverage_check`;
-#: - a rule's ``layer_selection`` (issue #5435): the selection selects away
-#:   all of the layer's geometry in every top cell (sg13g2's
-#:   ``layer_selection="squares"`` contact rules against a stream whose Cont
-#:   population is entirely bars) -- see
-#:   :func:`~klayout_tools.drc_layer_selection.selection_empties_every_top_cell`.
+#: This includes marker-exempted COMP, primary polygon selections (#5435)
+#: and derived zones that select no secondary polygons (#11285).
 INAPPLICABLE_REASON_EMPTY_CHECKED_REGION = "inapplicable_empty_checked_region"
 
 
@@ -1513,9 +1505,8 @@ def _cell_check_regions(
     base_index: int | None,
     intersect_index: int | None,
     other_index: int | None,
-) -> tuple[Any, Any, Any, Any | None]:
-    """Build ``(region, other_region, base_region, peer_edge_pairs)`` for
-    ``rule`` on one top ``cell``."""
+) -> tuple[Any, Any, Any | None] | None:
+    """Build the operands and any peer edge pairs, or skip an empty selection."""
     import klayout.db as kdb
 
     layout = setup.layout
@@ -1546,6 +1537,9 @@ def _cell_check_regions(
         other_region = select_not_butted(rule, cell, layout, other_region, base_region)
     region, other_region = scope_other(rule, cell, layer_index, region, other_region)
 
+    if selection_is_empty(rule, region, other_region):
+        return None
+
     # Issue #5442: whole checked polygons interacting with a text-recognised
     # device drop out here, as the PDK runset's own operand drops them.
     region = text_exempt(rule, cell, region)
@@ -1557,6 +1551,7 @@ def _cell_check_regions(
 
     if (
         rule.derived_layer is not None
+        and rule.derived_layer.mode == "sized_intersection"
         and rule.check == "separation"
         and other_region is not None
         and rule.other_layer == rule.derived_layer.intersect_with
@@ -1566,7 +1561,7 @@ def _cell_check_regions(
             region, other_region, base_region, round(rule.threshold_dbu * dbu_scale)
         )
 
-    return region, other_region, base_region, peer_edge_pairs
+    return region, other_region, peer_edge_pairs
 
 
 def _record_polygons(
@@ -1662,17 +1657,19 @@ def _check_rule_on_cell(
     base_index: int | None,
     intersect_index: int | None,
     other_index: int | None,
-) -> None:
-    """Evaluate one resolved ``rule`` against one top ``cell``, recording
-    every violation in ``state``."""
-    region, other_region, _, peer_edge_pairs = _cell_check_regions(
+) -> bool:
+    """Record this cell's violations and return whether the rule applied."""
+    regions = _cell_check_regions(
         rule, cell, setup, layer_index, base_index, intersect_index, other_index
     )
 
+    if regions is None:
+        return False
+    region, other_region, peer_edge_pairs = regions
     if _check_non_edge_pair_rule(
         rule, cell, setup, state, layer_label, region, other_region
     ):
-        return
+        return True
 
     edge_pairs, outside_region = _edge_pairs_for_rule(
         rule, cell, setup, region, other_region
@@ -1726,6 +1723,7 @@ def _check_rule_on_cell(
     merge = rule.check != "via_side_overlap"
     for polygon_term in polygon_terms:
         _record_polygons(state, rule, layer_label, cell, polygon_term, merge)
+    return True
 
 
 def _evaluate_rule(rule: DrcRule, setup: _DrcSetup, state: _DrcState) -> None:
@@ -1741,6 +1739,7 @@ def _evaluate_rule(rule: DrcRule, setup: _DrcSetup, state: _DrcState) -> None:
     _validate_require_containment(rule)
     _validate_other_layer_selection(rule)
     _validate_layer_selection(rule)
+    _validate_derived_layer(rule)
     validate_edge_band(rule)
     validate_implant_extension(rule)
     validate_via_side_overlap(rule)
@@ -1763,7 +1762,6 @@ def _evaluate_rule(rule: DrcRule, setup: _DrcSetup, state: _DrcState) -> None:
     layer_index = layout.find_layer(*rule.layer)
 
     if rule.derived_layer is not None:
-        _validate_derived_layer(rule)
         base_index = layout.find_layer(*rule.derived_layer.base)
         intersect_index = (
             layout.find_layer(*rule.derived_layer.intersect_with)
@@ -1797,27 +1795,13 @@ def _evaluate_rule(rule: DrcRule, setup: _DrcSetup, state: _DrcState) -> None:
             state.rules_skipped.append(rule.id)
             return
 
-    # The rule's input layers all resolved, but a `layer_selection` can
-    # still leave it nothing to measure: the selected primary region may be
-    # empty in every top cell (issue #5435). That is a coverage hole, not a
-    # pass -- grade it `inapplicable` with the same reason #3587 uses for an
-    # empty checked region, and do not record it as checked.
-    if selection_empties_every_top_cell(rule, layout, setup.top_cells):
-        state.rules_skipped.append(rule.id)
-        state.empty_checked_region_ids.add(rule.id)
-        return
-
-    # Every return above is a skip; reaching here means this rule's
-    # input layer(s) all resolved, so it is about to be evaluated against
-    # real geometry -- record it so `coverage.rules_checked` (and the
-    # `coverage.nothing_checked` roll-up derived from it) can state what
-    # this verdict was actually measured over (issue #1996).
-    state.rules_checked.append(rule.id)
-
     layer_label = setup.layer_names.get(rule.layer, f"{rule.layer[0]}/{rule.layer[1]}")
 
+    # Preserve layer-presence grading on a layout with no tops. Otherwise a
+    # selection must leave something to measure in at least one evaluated cell.
+    checked = not setup.top_cells
     for cell in setup.top_cells:
-        _check_rule_on_cell(
+        checked |= _check_rule_on_cell(
             rule,
             cell,
             setup,
@@ -1828,6 +1812,12 @@ def _evaluate_rule(rule: DrcRule, setup: _DrcSetup, state: _DrcState) -> None:
             intersect_index,
             other_index,
         )
+
+    if checked:
+        state.rules_checked.append(rule.id)
+    else:
+        state.rules_skipped.append(rule.id)
+        state.empty_checked_region_ids.add(rule.id)
 
 
 def _voltage_domain_warnings(
@@ -2837,61 +2827,38 @@ def _containment_layers(rule: DrcRule) -> tuple[tuple[int, int], tuple[int, int]
 
 
 def _validate_derived_layer(rule: DrcRule) -> None:
-    """Reject a :class:`~klayout_tools.decks.DrcRule` whose
-    ``derived_layer.mode`` names a derivation this engine has no branch for
-    (issue #1110).
-
-    Mirrors ``_run_area_check``'s own "a deck-authoring mistake fails loudly
-    with the rule id, never silently returns nothing" contract: an unknown
-    mode would otherwise fall through to the default ``"sized_intersection"``
-    derivation and quietly check a completely different region than the deck
-    author asked for.
-
-    Also rejects ``"union"`` without ``intersect_with`` (#2688) and
-    ``"scope_other"`` without ``other_layer`` (#11285): unscoped fallbacks.
-    """
+    """Reject incomplete or unknown derivations before resolving input layers."""
     derived = rule.derived_layer
-    if derived is not None and derived.mode not in _DERIVED_LAYER_MODES:
+    if derived is None:
+        return
+    if derived.mode not in _DERIVED_LAYER_MODES:
         raise DrcError(
             f"rule '{rule.id}': unknown derived_layer mode "
             f"'{derived.mode}' (known: {', '.join(sorted(_DERIVED_LAYER_MODES))})"
         )
-    if (
-        derived is not None
-        and derived.mode == "union"
-        and derived.intersect_with is None
-    ):
+    if derived.mode in ("union", "scope_other") and derived.intersect_with is None:
         raise DrcError(
-            f"rule '{rule.id}': derived_layer mode 'union' requires intersect_with"
+            f"rule '{rule.id}': mode '{derived.mode}' requires intersect_with"
         )
-    scoped = derived is not None and derived.mode == "scope_other"
-    if scoped and rule.other_layer is None:
+    if derived.mode == "scope_other" and rule.other_layer is None:
         raise DrcError(f"rule '{rule.id}': 'scope_other' mode requires other_layer")
-    if derived is not None and derived.context not in _DERIVED_CONTEXTS:
-        raise DrcError(
-            f"rule '{rule.id}': unknown derived_layer context "
-            f"'{derived.context}' (known: near, far, or unset)"
-        )
-    if derived is not None and (derived.context is None) == bool(
-        derived.context_layers
+    if derived.mode == "scope_other" and rule.check not in _TWO_LAYER_CHECKS:
+        raise DrcError(f"rule '{rule.id}': 'scope_other' requires a two-layer check")
+    for name, context, layers in (
+        ("context", derived.context, derived.context_layers),
+        ("context2", derived.context2, derived.context2_layers),
     ):
-        raise DrcError(
-            f"rule '{rule.id}': derived_layer context and context_layers "
-            "must be set together"
-        )
-    if derived is not None and derived.context2 not in _DERIVED_CONTEXTS:
-        raise DrcError(
-            f"rule '{rule.id}': unknown derived_layer context2 "
-            f"'{derived.context2}' (known: near, far, or unset)"
-        )
-    if derived is not None and (derived.context2 is None) == bool(
-        derived.context2_layers
-    ):
-        raise DrcError(
-            f"rule '{rule.id}': derived_layer context2 and context2_layers "
-            "must be set together"
-        )
-    if derived is not None and derived.context2 is not None and derived.context is None:
+        if context not in _DERIVED_CONTEXTS:
+            raise DrcError(
+                f"rule '{rule.id}': unknown derived_layer {name} "
+                f"'{context}' (known: near, far, or unset)"
+            )
+        if (context is None) == bool(layers):
+            raise DrcError(
+                f"rule '{rule.id}': derived_layer {name} and {name}_layers "
+                "must be set together"
+            )
+    if derived.context2 is not None and derived.context is None:
         raise DrcError(
             f"rule '{rule.id}': derived_layer context2 requires context "
             "(stage 2 applies after stage 1)"
