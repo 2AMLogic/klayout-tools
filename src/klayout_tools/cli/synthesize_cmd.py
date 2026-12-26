@@ -60,7 +60,11 @@ from .output import (
     render_check_text,
     render_rerun_drift,
 )
-from .synthesize_text import _print_arithmetic, print_sensitivity
+from .synthesize_text import (
+    _print_arithmetic,
+    print_sensitivity,
+    print_unused_sources,
+)
 
 #: Returned when a successful run's `structural.has_critical` is `true` --
 #: see this module's docstring "Exit codes" and `docs/cli/synthesize.md`.
@@ -325,6 +329,7 @@ def _print_text(report: dict) -> None:
             print(f"  {cell_type}: {leakage_by_type_nw[cell_type]}")
 
     _print_cell_exclusions(report)
+    print_unused_sources(report)
 
     structural = report["structural"]
     print()

@@ -2795,7 +2795,9 @@ and the two coexist deliberately rather than by oversight:
   root instead; `"external"`/`"absent"` carry no usable path at all. One
   field can carry a fourth value, and only on request: `"repo-ignored"` in
   `klt sim`'s `environment.netlist_closure[]` (#10246; see "`scope:
-  "repo-ignored"`" below).
+  "repo-ignored"`" below). `klt synthesize`'s `sources_unused[]` carries
+  `"request"` for a source the request spelled relatively (#10945): the path
+  is that spelling, joined to the request file's directory.
 - **Plain string** — a bare absolute filesystem path (or `null` before the
   artifact exists), with no `scope` alongside it. The historical shape every
   path field used before the envelope existed.

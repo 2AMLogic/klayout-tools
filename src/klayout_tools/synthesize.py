@@ -167,6 +167,13 @@ sorted category taxonomy (never the raw log itself), so a caller gets a
 signal without wading through interleaved Yosys pass output. See
 :func:`_summarize_warnings`.
 
+``sources_unused`` (issue #10945) names the ``sources`` entries whose
+modules the top's elaboration removed outright, read from the same log's
+front-end and ``hierarchy`` sections -- no extra Yosys invocation. See
+:mod:`klayout_tools.synthesize_unused_sources`. With several sources the run
+also records ``provenance.input.ordered_content_hash``, the source bytes in
+request order, which ``--check`` and ``--rerun`` compare.
+
 ``baseline`` (issue #1588, optional) compares this run's own
 ``instance_count``/``area_um2``/critical-path number against a prior run,
 named by ``request.baseline.response_path`` (a previously captured ``klt
@@ -233,10 +240,12 @@ from . import synthesize_abc_stages as abc_stages
 from . import synthesize_order_sensitivity as decl_order
 from . import synthesize_preplacement as preplacement
 from . import synthesize_timeout as ytimeout
+from . import synthesize_unused_sources as unused_sources
 from ._digest import (
     legacy_combined_content_hash,
     matches_legacy_source_hash,
     netlist_digest_fields,
+    ordered_content_hash,
 )
 from ._engine_proc import run_in_group
 from ._jsonnum import is_finite_number, is_int
@@ -246,15 +255,12 @@ from ._provenance import (
     build_provenance,
     combined_content_hash,
     content_hash,
-    sha256_file,
     yosys_version,
 )
 from ._report_verify import (
-    build_check_result,
     get_path,
     hash_check,
     load_committed_report,
-    resolve_committed_path,
     strip_keys,
 )
 from ._sv2v import convert_sources, validate_sv_frontend
@@ -353,6 +359,14 @@ from .synthesize_modules import (
 )
 from .synthesize_modules import adopt_top_rollup, module_rows
 from .synthesize_netlist_normalize import rewrite_netlist
+from .synthesize_report_check import _defines_check as _defines_check
+from .synthesize_report_check import _netlist_sha256_check as _netlist_sha256_check
+from .synthesize_report_check import _parameters_check as _parameters_check
+from .synthesize_report_check import (
+    check_result,
+    compare_ordered_pin,
+    late_report_fields,
+)
 from .synthesize_script import RUN_SCRIPT_SUFFIX as RUN_SCRIPT_SUFFIX
 
 # `synthesize_script` (issue #7010's split) owns the `.ys` rendering; the
@@ -1060,6 +1074,7 @@ def run_synthesize(
     if len(resolved_sources) > 1:
         provenance["input"] = {
             "content_hash": combined_content_hash(resolved_sources),
+            "ordered_content_hash": ordered_content_hash(resolved_sources),
             "role": INPUT_ROLE_SOURCE,
         }
     # Issue #3466: record which elaboration this is, so two parameterisations
@@ -1465,6 +1480,14 @@ def run_synthesize(
             "load_ff": constr_inputs[1] if constr_inputs else None,
         },
         "warnings": warnings_summary,
+        "sources_unused": unused_sources.unused_sources(
+            yosys_log,
+            request["sources"],
+            resolved_sources,
+            read=elab_sources,
+            repo_root=repo_root,
+            out_root=out_root,
+        ),
         # Issue #2745: whether inferred memories were lowered to logic,
         # optimized away before lowering, or survived mapping -- per module
         # definition, bounded to what Yosys's own `stat` counts establish
@@ -3806,10 +3829,10 @@ def _synthesize_provenance_hashes(
     pdk_variant: str | None = None,
     pdk_root: str | None = None,
     skip_deck: bool = False,
-) -> tuple[str | None, str | None, str | None]:
-    """Re-derive ``(input_content_hash, deck_content_hash, legacy_hash)`` for
-    the request at ``request_path`` **without invoking Yosys** -- the cheap
-    half of :func:`check_synthesize_report`.
+) -> tuple[str | None, str | None, str | None, str | None]:
+    """Re-derive ``(input_content_hash, deck_content_hash, legacy_hash,
+    ordered_hash)`` for the request at ``request_path`` **without invoking
+    Yosys** -- the cheap half of :func:`check_synthesize_report`.
 
     Deliberately mirrors :func:`run_synthesize`'s own hashing, step for step:
     the sources are resolved through the same :func:`_resolve_sources`, a
@@ -3823,8 +3846,10 @@ def _synthesize_provenance_hashes(
 
     With ``skip_deck`` (issue #4315) the liberty is never resolved and the
     deck hash is ``None`` -- the PDK-less path. ``legacy_hash`` is the digest releases
-    through 0.10.0 recorded, ``None`` for a single source (issue #9738). Raises
-    :class:`SynthesizeError` when the request sources or PDK cannot be resolved.
+    through 0.10.0 recorded and ``ordered_hash`` the request-order pin of
+    issue #10945; both are ``None`` for a single source (order carries no
+    information). Raises :class:`SynthesizeError` when the request sources or
+    PDK cannot be resolved.
     """
     request_dir = os.path.dirname(os.path.abspath(request_path))
     resolved_sources = _resolve_sources(request["sources"], request_dir)
@@ -3837,69 +3862,20 @@ def _synthesize_provenance_hashes(
         raise SynthesizeError("request.pdk.cell_library is required")
     if len(resolved_sources) == 1:
         input_hash = content_hash(resolved_sources[0])
-        legacy_hash = None
+        legacy_hash = ordered_hash = None
     else:
         input_hash = combined_content_hash(resolved_sources)
         legacy_hash = legacy_combined_content_hash(resolved_sources)
+        ordered_hash = ordered_content_hash(resolved_sources)
     if skip_deck:
-        return input_hash, None, legacy_hash
+        return input_hash, None, legacy_hash, ordered_hash
     liberty_path, _corner, _pdk_info = _resolve_liberty(
         cell_library,
         pdk_spec.get("corner"),
         variant=pdk_variant,
         root=pdk_root,
     )
-    return input_hash, content_hash(liberty_path), legacy_hash
-
-
-def _defines_check(recorded: Any, current: dict[str, str | None]) -> dict[str, Any]:
-    """Cheap-mode comparison entry for ``defines`` (issue #4196); an absent
-    recorded ``defines`` counts as ``{}``."""
-    expected = {} if recorded is None else recorded
-    return {
-        "field": "defines",
-        "expected": expected,
-        "actual": current,
-        "match": expected == current,
-    }
-
-
-def _parameters_check(recorded: Any, current: dict[str, int | str]) -> dict[str, Any]:
-    """Cheap-mode comparison entry for the ``parameters`` override (issue
-    #3466). A report that predates the field recorded no override, so an
-    absent ``parameters`` counts as ``{}``."""
-    expected = {} if recorded is None else recorded
-    return {
-        "field": "parameters",
-        "expected": expected,
-        "actual": current,
-        "match": expected == current,
-    }
-
-
-def _netlist_sha256_check(
-    committed: dict[str, Any], report_path: str, netlist_override: str | None
-) -> dict[str, Any]:
-    """Cheap-mode ``netlist_sha256`` entry (issue #4313): does the committed
-    gate-level netlist re-hash to the ``netlist_sha256`` the report recorded?
-
-    The file is ``netlist_override`` when given (it always wins), otherwise
-    the report's own ``netlist_path`` resolved from this checkout
-    (``scope: "repo"`` only). A netlist that cannot be located here, or a file
-    that does not exist, yields ``actual: null`` -- ``match: false``, never a
-    silent skip. The hash is :func:`sha256_file` of the file as it sits on
-    disk; the report hashed it after signed-qualifier stripping, which is what
-    was written, so no re-stripping is applied.
-    """
-    path = resolve_committed_path(
-        get_path(committed, ("netlist_path",)),
-        report_path=report_path,
-        override=netlist_override,
-    )
-    actual = sha256_file(path) if path and os.path.isfile(path) else None
-    return hash_check(
-        "netlist_sha256", get_path(committed, ("netlist_sha256",)), actual
-    )
+    return input_hash, content_hash(liberty_path), legacy_hash, ordered_hash
 
 
 def check_synthesize_report(
@@ -3941,6 +3917,15 @@ def check_synthesize_report(
     path. It proves the committed bytes are the ones the report recorded, not
     that Yosys would still produce them -- that is ``--rerun``.
 
+    For several sources a seventh row, ``provenance.input.ordered_content_hash``
+    (issue #10945), compares the request-order pin, so the same files in
+    another order are ``drifted`` although the shared digest still matches.
+    A report recorded before the pin has no order to compare: the row is then
+    an entry of ``skipped[]`` saying so, and only ``--rerun`` can see a
+    reorder. The tolerance for the two older digests cannot accept a
+    reordered request against a recorded pin, because the pin is hashed
+    under its own label and never equals either of them.
+
     ``skip_deck`` (``--skip-deck``, issue #4315) never resolves the liberty,
     so the check runs on a host with no PDK install. The
     ``provenance.deck.content_hash`` entry is then omitted from ``checks[]``
@@ -3952,7 +3937,7 @@ def check_synthesize_report(
     """
     committed = load_committed_report(report_path, SynthesizeError)
     request = load_request(request_path)
-    input_hash, deck_hash, legacy_hash = _synthesize_provenance_hashes(
+    input_hash, deck_hash, legacy_hash, ordered_hash = _synthesize_provenance_hashes(
         request,
         request_path,
         pdk_variant=pdk_variant,
@@ -3987,19 +3972,8 @@ def check_synthesize_report(
         ),
         _netlist_sha256_check(committed, report_path, netlist_override),
     ]
-    if not skip_deck:
-        return build_check_result(report_path=report_path, checks=checks)
-    checks = [c for c in checks if c["field"] != "provenance.deck.content_hash"]
-    return build_check_result(
-        report_path=report_path,
-        checks=checks,
-        skipped=[
-            {
-                "field": "provenance.deck.content_hash",
-                "reason": "--skip-deck: liberty not resolved",
-            }
-        ],
-    )
+    order_skip = compare_ordered_pin(committed, ordered_hash, checks)
+    return check_result(report_path, checks, order_skip, skip_deck)
 
 
 def rerun_synthesize_report(
@@ -4024,7 +3998,14 @@ def rerun_synthesize_report(
     :data:`RERUN_BOOKKEEPING_KEYS` out of both sides first. ``status:
     "drifted"`` names every other field that changed -- a moved
     ``instance_count``/``area_um2``/``timing``, a newly-inferred latch under
-    ``structural``, a changed ``provenance.input.content_hash``.
+    ``structural``, a changed ``provenance.input.content_hash``, or, on a
+    report that carries it, a changed ``provenance.input.ordered_content_hash``
+    (issue #10945: the sources were reordered, whatever the netlist did).
+
+    Fields a committed report predates -- the order pin, ``sources_unused``
+    -- are dropped from the fresh side of the diff instead of drifting
+    (:func:`klayout_tools.synthesize_report_check.late_report_fields`), so
+    an older report is still compared on every result it records.
 
     Reuse the original equivalence and restructuring options, including the
     engine and tuning flags. The report cannot reconstruct them. An explicit
@@ -4056,4 +4037,10 @@ def rerun_synthesize_report(
         )
         if matches_legacy_source_hash(sources, recorded, current):
             committed["provenance"]["input"]["content_hash"] = current
-    return rerun_result_for("synthesize", report_path, committed=committed, fresh=fresh)
+    return rerun_result_for(
+        "synthesize",
+        report_path,
+        committed=committed,
+        fresh=fresh,
+        fresh_view_exclude=late_report_fields(committed),
+    )

@@ -8,6 +8,7 @@ scripted-``run`` unit tests) to keep both files small."""
 from __future__ import annotations
 
 import json
+import threading
 from pathlib import Path
 
 import jsonschema
@@ -15,7 +16,7 @@ import pytest
 
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim_batch as sb
-from klayout_tools import sim_set
+from klayout_tools import sim_set, sim_set_runtime
 from klayout_tools.sim_batch_contract import BATCH_JOB_INTERRUPTED_CODE
 from test_sim_batch_fleet_status import inventory
 from test_sim_decks import (
@@ -287,6 +288,14 @@ def test_capacity_retry_after_corner_resume(
     }
 
 
+def _record_launch(jobs: list[str], job_id: str) -> None:
+    """Record a launch; the second one (the replacement) outlasts the budget."""
+    jobs.append(job_id)
+    if len(jobs) == 2:
+        # Outlast the budget for real (``time.sleep`` is faked here).
+        threading.Event().wait(0.2)
+
+
 @pytest.mark.parametrize(
     ("status_present", "capacity_retries"),
     [(True, 1), (False, 1), (False, 0)],
@@ -310,6 +319,16 @@ def test_capacity_retry_after_resuming_queued_corner(
     runner.outputs = {"report.json": _sim_report(corner_ids=("default/novdd/27C",))}
     _install_fake_batch_transport(monkeypatch, runner=runner)
     monkeypatch.setattr(sim_set, "SET_POLL_INTERVAL_S", 0.01)
+    # The launch budget runs on a clock that moves only while the first job is
+    # polled unlaunched, so no other job can outlive it. On the wall clock, a
+    # replacement launch over 0.05s closed the member as not launched.
+    now = [0.0]
+
+    class ClockedTracker(sim_set_runtime._ShardTracker):
+        def __init__(self, *, inventory):
+            super().__init__(lambda: now[0], inventory=inventory)
+
+    monkeypatch.setattr(sim_set_runtime, "_ShardTracker", ClockedTracker)
     _write_body(tmp_path)
     _fleet_job_store(tmp_path)
     request = _batch_request(tmp_path)
@@ -320,7 +339,7 @@ def test_capacity_retry_after_resuming_queued_corner(
 
     def transport(argv, timeout):
         if "launch" in argv and "--apply" in argv:
-            jobs.append(argv[3])
+            _record_launch(jobs, argv[3])
         if argv[1] == "cancel-queued":
             cancelled.add(argv[2])
         if argv[1:3] == ["status", "--json"]:
@@ -328,6 +347,7 @@ def test_capacity_retry_after_resuming_queued_corner(
         if jobs and argv[-2].endswith(f"/{jobs[0]}/status.json"):
             if jobs[0] in cancelled:
                 return fake_completed(_status("cancelled"))
+            now[0] += 0.1
             if status_present:
                 return fake_completed('{"state":"pending"}')
             return fake_completed(returncode=1, stderr="NoSuchKey")
