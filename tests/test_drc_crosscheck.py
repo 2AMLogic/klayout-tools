@@ -186,6 +186,7 @@ def test_empty_mapping_is_not_comparable_never_agree(monkeypatch):
     "exc, state",
     [
         (DrcError("no klayout", code=CODE_KLAYOUT_UNAVAILABLE), "native_unavailable"),
+        (DrcError("missing host command"), "native_unavailable"),
         (DrcError("deck exploded"), "engine_failed"),
     ],
 )

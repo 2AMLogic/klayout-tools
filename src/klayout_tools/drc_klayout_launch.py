@@ -151,14 +151,17 @@ _KLAYOUT_CRASH_HINT = (
     "docs/cli/drc.md, 'Machine-readable failure codes')."
 )
 
-_SIGNAL_NUMBER_RE = re.compile(r"Signal number:\s*(\d+)")
+_SIGNAL_NUMBER_RE = re.compile(
+    r"^ERROR: Signal number:[ \t]+([0-9]+)[ \t]*$", re.MULTILINE
+)
 
 
 def _klayout_crash_signal(returncode: int, output: str) -> str | None:
     """Name the signal that killed klayout, or None when it did not crash.
 
     POSIX reports death by signal as a negative return code; klayout's own
-    crash handler instead prints ``Signal number: N`` and exits normally.
+    crash handler can instead print the line ``ERROR: Signal number: N`` and
+    exit normally.
     """
     number = -returncode if returncode < 0 else None
     if number is None:
@@ -205,9 +208,8 @@ def _check_klayout_run(
     let the partial report through.
 
     A klayout that died by signal with no report at all is coded
-    :data:`CODE_KLAYOUT_CRASHED` (issue #11340); every other raised error,
-    including a crash that did leave a report file behind, keeps the
-    deck-abort judgement below.
+    :data:`CODE_KLAYOUT_CRASHED` (issue #11340). A run that left a report
+    file is judged by the deck-abort checks below.
     """
     if not os.path.isfile(report_path):
         # klayout -b -r can exit 0 even when the deck script errored out

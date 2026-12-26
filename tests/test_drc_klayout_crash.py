@@ -30,6 +30,7 @@ pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 #: killed outright reports the same death as a negative return code instead,
 #: with whatever progress it had printed before dying.
 _REPORTED_BACKTRACE = (
+    "Executing rule m3.4\n"
     "ERROR: Signal number: 11\n"
     "Backtrace (top):\n"
     "  db::CompoundRegionLogicalBoolOperationNode::do_compute_local ...\n"
@@ -38,7 +39,7 @@ _REPORTED_BACKTRACE = (
 )
 
 _CRASH_FORMS = [
-    pytest.param(-11, "Executing rule m3.4\n", id="negative-returncode"),
+    pytest.param(-11, "host tools ready\n", id="negative-returncode"),
     pytest.param(0, _REPORTED_BACKTRACE, id="klayout-crash-handler"),
 ]
 
@@ -57,7 +58,7 @@ def test_no_report_crash_is_coded_and_keeps_klayout_output(
     tmp_path, monkeypatch, returncode, stdout
 ):
     """Both forms of death by signal -- a negative return code, and klayout's
-    own ``Signal number: N`` line -- raise one coded error that still names
+    own ``ERROR: Signal number: N`` line -- raise one coded error that still names
     the signal and still quotes klayout's output."""
     gds, deck_file = _stub_run(
         monkeypatch, tmp_path, returncode=returncode, stdout=stdout
@@ -154,11 +155,25 @@ def test_missing_report_without_a_signal_is_neither_coded_nor_hinted(
     assert stdout.strip() in message
 
 
+@pytest.mark.parametrize(
+    ("returncode", "stdout"),
+    [
+        pytest.param(0, "deck script raised an error\n", id="exit-zero"),
+        pytest.param(
+            1,
+            "Checking Signal number: 11\nERROR: required input layer is missing\n",
+            id="incidental-progress-message",
+        ),
+        pytest.param(
+            1, "ERROR: Signal number: 11 is unsupported\n", id="longer-error-line"
+        ),
+    ],
+)
 def test_cli_missing_report_without_a_signal_carries_no_code(
-    tmp_path, monkeypatch, capsys
+    tmp_path, monkeypatch, capsys, returncode, stdout
 ):
     gds, deck_file = _stub_run(
-        monkeypatch, tmp_path, returncode=0, stdout="deck script raised an error\n"
+        monkeypatch, tmp_path, returncode=returncode, stdout=stdout
     )
 
     exit_code = main(
@@ -175,22 +190,58 @@ def test_cli_missing_report_without_a_signal_carries_no_code(
     )
 
     assert exit_code == 1
-    error = json.loads(capsys.readouterr().err)["error"]
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    error = json.loads(captured.err)["error"]
     assert "code" not in error
+    assert "did not produce a report file" in error["message"]
+    assert stdout.strip() in error["message"]
     assert "thread" not in error["message"].lower()
 
 
-def test_crash_that_leaves_a_report_keeps_the_deck_abort_judgement(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize(("returncode", "stdout"), _CRASH_FORMS)
+def test_cli_crosscheck_reports_native_crash_as_engine_failed(
+    tmp_path, monkeypatch, capsys, returncode, stdout
 ):
-    """The crash code is for a run that wrote no report. One that leaves a
-    partial report behind is still judged by the deck-abort rule (issue
-    #1941): the signal is in klayout's quoted output, not in ``code``."""
+    gds, deck_file = _stub_run(
+        monkeypatch, tmp_path, returncode=returncode, stdout=stdout
+    )
+
+    exit_code = main(
+        [
+            "drc",
+            gds,
+            "--engine",
+            "both",
+            "--deck",
+            "sky130",
+            "--deck-file",
+            deck_file,
+            "--format",
+            "json",
+        ]
+    )
+
+    captured = capsys.readouterr()
+    assert exit_code == 4, captured.err
+    report = json.loads(captured.out)
+    assert report["status"] == "not_checked"
+    assert report["reports"]["native"] is None
+    comparison = report["comparison"]
+    assert comparison["state"] == "engine_failed"
+    assert _CRASH_LEAD in comparison["error"]["message"]
+    assert stdout.strip() in comparison["error"]["message"]
+
+
+@pytest.mark.parametrize(("returncode", "stdout"), _CRASH_FORMS)
+def test_crash_that_leaves_a_report_keeps_the_deck_abort_judgement(
+    tmp_path, monkeypatch, returncode, stdout
+):
     gds, deck_file = _stub_run(
         monkeypatch,
         tmp_path,
-        returncode=-11,
-        stdout="ERROR: Signal number: 11\n",
+        returncode=returncode,
+        stdout=stdout,
         write_report=True,
     )
 
@@ -198,7 +249,9 @@ def test_crash_that_leaves_a_report_keeps_the_deck_abort_judgement(
         run_drc_klayout_engine(gds, deck_file)
 
     assert excinfo.value.code == "klayout_deck_aborted"
-    assert "Signal number: 11" in str(excinfo.value)
+    message = str(excinfo.value)
+    assert f"exit status {returncode}" in message
+    assert stdout.strip() in message
 
 
 def test_list_rule_categories_keeps_the_crash_code(tmp_path, monkeypatch, capsys):

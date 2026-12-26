@@ -7142,7 +7142,7 @@ carries `error.code` (exit stays `1`, so no contract break):
 | `klayout_version_too_old` | the detected version is below `--min-klayout-version` |
 | `negative_control_failed` | see "Negative control" |
 | `klayout_deck_aborted` | The native deck aborted part-way (issue #5091). For a sequential run, `error.abort` names the last started `deck` and its `deck_file` when logged. For a parallel run, `decks` lists explicitly failed workers and `deck` names a sole failure. The Ruby `message`, offending `symbol` and `location` are included when available. When the GF180 3LM `mslot1` deck aborts on `metal4_drawn`, `error.abort.hint` points to the [deck selectors and their coverage](#gf180-3lm-deck-selection). `error.decks_executed` lists observed starts. |
-| `klayout_crashed` | KLayout died by signal before writing a report file (issue #11340): a negative exit status, or klayout's own `Signal number: N` line. `error.message` names the signal, keeps klayout's output and says a rerun may succeed and that a lower deck thread count is worth trying. See [Engine crash: `klayout_crashed` and the deck's thread count](#engine-crash-klayout_crashed-and-the-decks-thread-count). |
+| `klayout_crashed` | KLayout died by signal before writing a report file (issue #11340). The evidence is a negative exit status or a complete `ERROR: Signal number: N` line in KLayout's output. `error.message` names the signal, keeps KLayout's output and says a rerun may succeed and that a lower deck thread count is worth trying. See [Engine crash: `klayout_crashed` and the deck's thread count](#engine-crash-klayout_crashed-and-the-decks-thread-count). |
 
 Any other failure carries no code — a report that is missing without a
 signal, a timeout, an unparseable report. Exit `1` is deliberate: an exit-0
@@ -7202,13 +7202,13 @@ parser — which is how to find the name. klt records the `--deck-var` set as
 so it never claims the count changed; the deck's own output, and whether the
 crash repeats, are the evidence.
 
-What the code does **not** cover: a crash that does leave a report file
-behind is judged by the deck-abort rule above (`klayout_deck_aborted`, or a
-tolerated partial report under `--allow-deck-errors`) — klayout's signal is
-then in its quoted output, not in `error.code`. Under `--engine both` a
-native-side crash is reported as `comparison.state` `engine_failed` with the
-same message, like every other native error. `--list-rule-categories` and a
-`--negative-control` fixture run keep the code on their own error envelopes.
+A crash that leaves a report file is judged by the deck-abort rule above
+(`klayout_deck_aborted`, or a tolerated partial report under
+`--allow-deck-errors`). The error includes the exit status and quotes any
+signal diagnostic KLayout printed. Under `--engine both`, a native crash
+that leaves no report appears as `comparison.state` `engine_failed` with
+the crash message. `--list-rule-categories` and a `--negative-control`
+fixture run keep the crash code on their error envelopes.
 
 #### Deck tree identity
 

@@ -1,7 +1,7 @@
 - **`klt drc --engine klayout` codes a KLayout crash as `klayout_crashed`**
   (#11340, additive — `schema_version` unchanged, no new flag or request
   field). A native-deck run whose `klayout` died by signal before writing a
-  report — a negative exit status, or klayout's own `Signal number: N` line —
+  report — a negative exit status or a complete `ERROR: Signal number: N` line —
   was an uncoded exit-`1` error a script could not tell from a deck that
   failed before `report(...)`, and nothing said the crash was worth a retry.
   The error envelope now carries `error.code: "klayout_crashed"`; the message
