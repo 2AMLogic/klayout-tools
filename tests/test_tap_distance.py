@@ -347,25 +347,154 @@ def test_cli_exit_codes_and_envelope(tmp_path, capsys):
     assert json.loads(out.err)["error"]
 
 
-def test_cli_text_format(tmp_path, capsys):
-    path = _write(
-        tmp_path / "t.gds",
-        {_SUBJECT: [_box(0, 0, 10, 2)], _TAP: [_box(-1, 0, 1, 2)]},
+# --- one caller-supplied bound, whatever marker the stream draws (#10385) ---
+
+_SKY130_DIFF = (65, 20)
+_SKY130_TAP = (65, 44)
+_SKY130_AREAID_LD = (81, 14)  # sky130's low-tap-density waiver marker
+
+
+def _waiver_fixture(tmp_path, *, marker: bool) -> str:
+    """A 1 x 1 um diffusion 8 to 9 um from the one tap, optionally under the
+    marker that waives sky130's 6 um tap-to-diffusion rule."""
+    layers = {
+        _SKY130_DIFF: [_box(0, 0, 1, 1)],
+        _SKY130_TAP: [_box(9, 0, 10, 1)],
+    }
+    if marker:
+        layers[_SKY130_AREAID_LD] = [_box(-1, -1, 11, 2)]
+    return _write(tmp_path / f"waiver_{int(marker)}.gds", layers)
+
+
+@pytest.mark.parametrize("marker", [False, True], ids=["unmarked", "areaid_ld"])
+def test_max_distance_applies_inside_a_drawn_waiver_marker(tmp_path, capsys, marker):
+    path = _waiver_fixture(tmp_path, marker=marker)
+    base = ["tap-distance", path, "--subject", "65/20", "--taps", "65/44"]
+    base += ["--format", "json"]
+
+    code, out = _cli([*base, "--max-distance-um", "6"], capsys)
+    failed = json.loads(out.out)
+    assert code == 3 and failed["status"] == "fail"
+    assert [v["kind"] for v in failed["violations"]] == ["too_far"]
+
+    code, out = _cli([*base, "--max-distance-um", "15"], capsys)
+    passed = json.loads(out.out)
+    assert code == 0 and passed["status"] == "pass"
+
+    for report in (failed, passed):
+        assert report["max_distance_scope"] == "all_subject_geometry"
+        # 8 um edge gap and a 1 um wide subject: its far edge is 9 um away.
+        measurement = report["measurement"]
+        assert measurement["lower_bound_um"] <= 9.0
+        assert 9.0 <= measurement["measured_max_distance_um"] < 9.1
+
+
+def test_subject_expression_selects_marker_geometry_without_a_net_filter(tmp_path):
+    plain = run_tap_distance(
+        _waiver_fixture(tmp_path, marker=False), "65/20", "65/44", 6
     )
-    code, out = _cli(
-        [
-            "tap-distance",
-            path,
-            "--subject",
-            "1/0",
-            "--taps",
-            "2/0",
-            "--max-distance-um",
-            "5",
-            "--format",
-            "text",
-        ],
-        capsys,
+    marked_path = _waiver_fixture(tmp_path, marker=True)
+    marked = run_tap_distance(marked_path, "65/20", "65/44", 6)
+    same = ("status", "violation_count", "measurement", "max_distance_scope")
+    assert {k: marked[k] for k in same} == {k: plain[k] for k in same}
+
+    # A marker-selected bound is the caller's to state, in --subject.
+    outside = run_tap_distance(marked_path, "65/20 - 81/14", "65/44", 6)
+    assert outside["status"] == "unsupported"
+    assert outside["reason"] == "subject_empty"
+    assert outside["max_distance_scope"] == "all_subject_geometry"
+    inside = run_tap_distance(marked_path, "65/20 & 81/14", "65/44", 15)
+    assert inside["status"] == "pass"
+
+
+@pytest.fixture
+def near_far_layout(tmp_path):
+    """Only the near diffusion and its tap lie inside the marker."""
+    return _write(
+        tmp_path / "scope.gds",
+        {
+            _SKY130_DIFF: [_box(0, 0, 1, 1), _box(20, 0, 21, 1)],
+            _SKY130_TAP: [_box(2, 0, 3, 1)],
+            _SKY130_AREAID_LD: [_box(-1, -1, 4, 2)],
+        },
     )
-    assert code == 3
-    assert "status: fail" in out.out
+
+
+_POLICY_LINE = (
+    "max_distance_um: 6.0 (one limit for the subject remaining after any region "
+    "and island filters, with no automatic marker override)"
+)
+
+
+@pytest.mark.parametrize(
+    ("subject", "taps", "code", "expected"),
+    [
+        ("65/20", "65/44", 3, "status: fail"),
+        # A marker an expression names is read: it selects what is measured.
+        ("65/20 & 81/14", "65/44", 0, "status: pass"),
+        ("65/20 - 81/14", "65/44", 3, "status: fail"),
+        # Nothing is measured here, so the line must not say a limit was applied.
+        ("65/20", "99/0", 4, "reason: taps_empty"),
+    ],
+    ids=["plain", "inside_marker", "outside_marker", "unsupported"],
+)
+def test_cli_text_states_the_configured_policy(
+    near_far_layout, capsys, subject, taps, code, expected
+):
+    argv = ["tap-distance", near_far_layout, "--subject", subject, "--taps", taps]
+    got, out = _cli([*argv, "--max-distance-um", "6", "--format", "text"], capsys)
+    assert got == code and expected in out.out
+    assert _POLICY_LINE in out.out
+    assert "marker layer is read" not in out.out and "applied" not in out.out
+
+
+@pytest.mark.parametrize(
+    ("options", "island", "region", "status", "code", "worst_um"),
+    [
+        ([], None, None, "fail", 3, 18.0),
+        (["--island", "81/14"], "81/14", None, "pass", 0, 2.0),
+        (["--region", "[-1,-1,4,2]"], None, [-1, -1, 4, 2], "pass", 0, 2.0),
+        (
+            ["--region", "[-1,-1,4,2]", "--island", "81/14"],
+            "81/14",
+            [-1, -1, 4, 2],
+            "pass",
+            0,
+            2.0,
+        ),
+    ],
+    ids=["unfiltered", "island", "region", "region_and_island"],
+)
+def test_cli_reports_scope_of_near_and_far_subject(
+    near_far_layout, capsys, options, island, region, status, code, worst_um
+):
+    argv = ["tap-distance", near_far_layout, "--subject", "65/20", "--taps", "65/44"]
+    argv += ["--max-distance-um", "6", *options]
+    got, out = _cli([*argv, "--format", "json"], capsys)
+    report = json.loads(out.out)
+    assert (got, report["status"]) == (code, status)
+    assert report["max_distance_scope"] == "all_subject_geometry"
+    assert report["island"] == island
+    assert report["region_um"] == region
+    measurement = report["measurement"]
+    upper_um = measurement["measured_max_distance_um"]
+    assert measurement["lower_bound_um"] <= worst_um <= upper_um < worst_um + 0.1
+
+    got, out = _cli([*argv, "--format", "text"], capsys)
+    assert got == code
+    lines = out.out.splitlines()
+    assert f"status: {status}" in lines
+    if island:
+        assert "island: 81/14" in lines
+    if region:
+        assert "region_um: [-1.0, -1.0, 4.0, 2.0]" in lines
+    assert _POLICY_LINE in lines
+
+
+def test_cli_help_states_the_configured_policy(capsys):
+    with pytest.raises(SystemExit):
+        main(["tap-distance", "--help"])
+    help_text = " ".join(capsys.readouterr().out.split())
+    assert "subject remaining after any --region and --island filters" in help_text
+    assert "including geometry in sky130 areaid.ld (81/14)" in help_text
+    assert "No marker layer overrides it automatically" in help_text

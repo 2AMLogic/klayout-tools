@@ -798,9 +798,23 @@ No `schema_version` bump on either command. See `docs/cli/deck.md` and
 
 Issue #3815 likewise adds, with no `schema_version` bump, `klt drc`'s
 `coverage.marker_blind_layers_in_stream` and `klt deck rules`' top-level
-`marker_blind_layers`: area-marker layers (sky130 `81/2`) the curated deck does
-not model rule-switching for. Informational only; `status` and the exit code
-are unchanged. See `docs/cli/drc.md` and `docs/cli/deck.md`.
+`marker_blind_layers`. These list area-marker pairs with incomplete rule
+coverage. Sky130's core marker `areaid.ce` (`81/2`) limits `mcon.width.1`
+to ordinary non-ring contacts outside the core. Other core rules are unmodeled.
+See `docs/cli/drc.md` and `docs/cli/deck.md`.
+
+Issue #10385 adds five sky130 latch-up and ESD area markers (`81/6`, `81/7`,
+`81/8`, `81/14`, `81/19`) to `layer_table` and `marker_blind_layers`. No
+curated rule reads these five layers.
+`unmodeled_rules` and the `esd_nwell_tap_enclosure` note list the published
+`hvntm.7`. Two further `coverage.unmodeled_notes` entries have empty `rules`
+arrays and the optional string fields `disposition` and `reason`, plus string
+arrays `missing` and `markers`. `klt tap-distance` adds the top-level string
+`max_distance_scope`. Its value `"all_subject_geometry"` means one limit for
+the subject remaining after the optional `region_um` clip and `island`
+restriction. This configured scope also appears on `unsupported` runs.
+These additions keep the current `schema_version`. See `docs/cli/drc.md` and
+`docs/cli/tap-distance.md`.
 
 Issue #8218 likewise adds, with no `schema_version` bump, an optional `top`
 key to `klt drc`'s `negative_control` block (both engines): present only

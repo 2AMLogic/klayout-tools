@@ -215,8 +215,12 @@ def test_bare_diffusion_or_tap_json_states_implants_are_unchecked(tmp_path, laye
     assert report["coverage"]["unchecked_rules"] == []
     assert IMPLANT_RULE_IDS <= set(report["coverage"]["unmodeled_rules"])
 
-    (note,) = report["coverage"]["unmodeled_notes"]
-    assert note["topic"] == "implant_enclosure_overlap"
+    # The deck declares other notes too (latch-up, ESD: issue #10385).
+    (note,) = [
+        n
+        for n in report["coverage"]["unmodeled_notes"]
+        if n["topic"] == "implant_enclosure_overlap"
+    ]
     assert note["rules"] == sorted(IMPLANT_RULE_IDS)
     description = note["description"]
     assert "sky130" in description
