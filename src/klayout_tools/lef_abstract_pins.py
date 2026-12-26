@@ -1,8 +1,12 @@
 """Per-pin helpers for ``klt lef-abstract`` that work on the resolved
 ``pins_report`` entries alone: grouping same-named socket pins into one LEF
-``PIN`` (issue #8336) and the ``unroutable_pins[]`` echo (issue #464). Kept
-out of ``lef_abstract.py`` so that file, pinned by
-``file-size-baseline.json``'s ratchet, does not grow.
+``PIN`` (issue #8336), the ``unroutable_pins[]`` echo (issue #464), and the
+supply-pin verdict graded on the written bytes (issue #2839). Kept out of
+``lef_abstract.py`` so that file, pinned by ``file-size-baseline.json``'s
+ratchet, does not grow; ``lef_abstract`` imports ``_lef_tokens`` (moved here
+with the verdict, issue #11330) and ``check_power_pins`` back by name, so
+``check_lef_structure`` and the tests that import them from ``lef_abstract``
+are unaffected.
 """
 
 from __future__ import annotations
@@ -47,3 +51,120 @@ def group_pins_by_name(
                     "same-named socket pins become one LEF PIN and must agree"
                 )
     return list(groups.values())
+
+
+# --------------------------------------------------------------------------- #
+# LEF tokeniser shared by the structural self-check (`lef_abstract`) and the
+# supply-pin verdict's read-back
+# --------------------------------------------------------------------------- #
+
+
+def _lef_tokens(text: str) -> list[tuple[str, int, bool]]:
+    """Tokenise LEF text into ``(token, line_number, first_on_line)``
+    triples, dropping ``#`` comments and splitting a trailing ``;`` off any
+    token it is glued to."""
+    tokens: list[tuple[str, int, bool]] = []
+    for line_number, raw in enumerate(text.splitlines(), start=1):
+        first = True
+        for word in raw.split("#", 1)[0].split():
+            pieces = (
+                [word[:-1], ";"] if len(word) > 1 and word.endswith(";") else [word]
+            )
+            for piece in pieces:
+                tokens.append((piece, line_number, first))
+                first = False
+    return tokens
+
+
+def _read_back_pin_uses(text: str) -> dict[str, str]:
+    """``{pin_name: USE value}`` as actually written in LEF ``text`` (issue
+    #2839) -- the ``USE`` statement inside each ``PIN <name>`` ... ``END
+    <name>`` block. A pin with no ``USE`` statement is absent."""
+    uses: dict[str, str] = {}
+    tokens = _lef_tokens(text)
+    current: str | None = None
+    for index, (token, line, first) in enumerate(tokens):
+        following = tokens[index + 1] if index + 1 < len(tokens) else None
+        if token == "PIN" and first and following and following[1] == line:
+            current = following[0]
+        elif token == "END" and current is not None and following:
+            if following[1] == line and following[0] == current:
+                current = None
+        elif token == "USE" and first and current is not None and following:
+            uses.setdefault(current, following[0])
+    return uses
+
+
+def check_power_pins(pins: list[dict[str, Any]], lef_text: str) -> dict[str, Any]:
+    """The LEF abstract's supply-pin verdict (issue #2839, T1 item 11 port
+    accessibility -- provisional until 2AMLogic/product#134 ratifies the
+    amendment). ``pins`` are this command's own resolved pins (``use``,
+    ``geometry_source``, ``lef_layer``); ``lef_text`` is the file read back
+    from disk, whose ``USE`` statements are what is checked.
+
+    Returns::
+
+        {
+            "status": "pass" | "fail",
+            "findings": [{"code", "pin", "message"}, ...],
+            "pins": [{"name", "use", "use_read_back", "layer",
+                      "geometry_source"}, ...],   # supply pins only
+        }
+
+    Finding codes: ``no_power_pin``/``no_ground_pin`` (no pin is ``USE
+    POWER``/``USE GROUND``; ``pin`` is ``null``), ``use_not_written`` (the
+    file's own ``USE`` for a supply pin is absent or differs), and
+    ``port_not_drawn`` (a supply pin's ``PORT`` is a synthesized placeholder
+    or missing, not drawn layout geometry). ``status`` is ``"pass"`` iff
+    there are no findings.
+    """
+    read_back = _read_back_pin_uses(lef_text)
+    supply = [pin for pin in pins if pin["use"] in ("POWER", "GROUND")]
+    findings: list[dict[str, Any]] = []
+    uses = {pin["use"] for pin in supply}
+    for use, code in (("POWER", "no_power_pin"), ("GROUND", "no_ground_pin")):
+        if use not in uses:
+            findings.append(
+                {
+                    "code": code,
+                    "pin": None,
+                    "message": f"no PIN with USE {use} in the abstract",
+                }
+            )
+    for pin in supply:
+        if read_back.get(pin["name"]) != pin["use"]:
+            findings.append(
+                {
+                    "code": "use_not_written",
+                    "pin": pin["name"],
+                    "message": (
+                        f"PIN {pin['name']}: expected USE {pin['use']} in the "
+                        f"written file, found {read_back.get(pin['name'])!r}"
+                    ),
+                }
+            )
+        if pin["geometry_source"] != "drawn":
+            findings.append(
+                {
+                    "code": "port_not_drawn",
+                    "pin": pin["name"],
+                    "message": (
+                        f"PIN {pin['name']}: PORT geometry is "
+                        f"{pin['geometry_source']!r}, not drawn layout geometry"
+                    ),
+                }
+            )
+    return {
+        "status": "fail" if findings else "pass",
+        "findings": findings,
+        "pins": [
+            {
+                "name": pin["name"],
+                "use": pin["use"],
+                "use_read_back": read_back.get(pin["name"]),
+                "layer": pin["lef_layer"],
+                "geometry_source": pin["geometry_source"],
+            }
+            for pin in supply
+        ],
+    }

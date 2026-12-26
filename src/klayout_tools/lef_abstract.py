@@ -21,12 +21,18 @@ from typing import Any
 from . import env_provenance_repo
 from ._layout import load_layout, resolve_top_cell
 from ._provenance import INPUT_ROLE_LAYOUT, INPUT_ROLE_SOURCE, build_provenance
+from .lef_abstract_antenna import annotate_read_back, pin_antenna
 from .lef_abstract_no_layout import (
     resolve_dbu_um,
     resolve_tech_context,
     tech_lef_reference,
 )
-from .lef_abstract_pins import group_pins_by_name, unroutable_pins
+from .lef_abstract_pins import (
+    _lef_tokens,
+    check_power_pins,
+    group_pins_by_name,
+    unroutable_pins,
+)
 from .lef_abstract_resource import resolve_obs_regions, routing_resource
 from .lef_abstract_write import (
     _polygon_to_um_shape,
@@ -83,11 +89,19 @@ def run_lef_abstract(
     pdk_variant: str | None = None,
     pdk_root: str | None = None,
     obs_mode: str = "detailed",
+    antenna: bool = False,
 ) -> dict[str, Any]:
     """Write a LEF abstract to ``output_path`` and return a report dictionary.
 
     Use the layout at ``layout_path`` and the socket descriptor at ``socket_path``.
     For a descriptor-only black box, pass ``layout_path=None`` and omit ``top``.
+
+    ``antenna=True`` (the CLI's ``--antenna``, issue #11330) additionally
+    traces each ``PIN``'s net through the layout and writes its
+    ``ANTENNAGATEAREA`` / ``ANTENNADIFFAREA`` / ``ANTENNAPARTIALMETALAREA``
+    statements; every pin's ``antenna`` report block then carries the areas
+    written, or the reason none were computed. Off, no ``ANTENNA*``
+    statement is written. See docs/cli/lef-abstract.md, "Antenna areas".
 
     The structural self-check reads the written LEF back from disk. Check
     ``report["self_check"]["status"] == "pass"`` before using the file. On
@@ -98,7 +112,9 @@ def run_lef_abstract(
     Raises ``LefAbstractError`` if the layout or socket descriptor cannot be
     read, the descriptor or an option such as ``obs_mode`` is invalid, the
     top cell is missing or ambiguous, the PDK or tech LEF cannot be
-    resolved, or the output file cannot be written or read back.
+    resolved, the output file cannot be written or read back, or -- with
+    ``antenna`` -- the connectivity extraction behind the antenna areas
+    fails.
     """
     # Issue #5714: ``layout_path=None`` is the layout-free (``--no-layout``)
     # mode -- a black-box abstract emitted from the socket descriptor alone.
@@ -148,6 +164,22 @@ def run_lef_abstract(
         dbu_um=dbu_um,
         warnings=warnings,
     )
+    # Issue #11330: every resolved pin gets its `antenna` block -- the areas
+    # `--antenna` traced (written by `_write_lef` off the same entry) or the
+    # reason none were computed.
+    antenna_blocks = pin_antenna(
+        layout=layout,
+        top_cell=top_cell,
+        pins_report=pins_report,
+        gds_to_lef=gds_to_lef,
+        routing_layers=routing_layers,
+        pdk_variant=pdk_info["variant"],
+        requested=antenna,
+        error=LefAbstractError,
+        warnings=warnings,
+    )
+    for pin in pins_report:
+        pin["antenna"] = antenna_blocks[pin["name"]]
 
     obs_regions = resolve_obs_regions(
         layout=layout,
@@ -198,6 +230,7 @@ def run_lef_abstract(
     )
     # Issue #2839: the supply-pin verdict, also graded on the bytes on disk.
     power_pins = check_power_pins(pins_report, lef_text)
+    annotate_read_back(pins_report, lef_text, warnings)
 
     provenance = build_provenance(
         deck_name=cell_library,
@@ -234,6 +267,7 @@ def run_lef_abstract(
                 "gds_layer": pin["gds_layer"],
                 "geometry_source": pin["geometry_source"],
                 "rects_um": pin["rects_um"],
+                "antenna": pin["antenna"],
             }
             for pin in pins_report
         ],
@@ -465,6 +499,9 @@ def _resolve_pins(
                     [round(v * dbu_um, 6) for v in box] for box in local_boxes
                 ],
                 "rects_dbu": local_boxes,
+                # Issue #11330: the declared point (absolute dbu), where
+                # `--antenna` probes the pin's net on `lef_layer`.
+                "point_dbu": (x_dbu, y_dbu),
             }
         )
 
@@ -594,23 +631,6 @@ def _read_back_lef(output_path: str) -> str:
 #: Keywords that open or close a block in the emitter's subset. Only
 #: recognised in statement-initial position.
 _LEF_BLOCK_KEYWORDS = frozenset({"MACRO", "PIN", "PORT", "OBS", "END"})
-
-
-def _lef_tokens(text: str) -> list[tuple[str, int, bool]]:
-    """Tokenise LEF text into ``(token, line_number, first_on_line)``
-    triples, dropping ``#`` comments and splitting a trailing ``;`` off any
-    token it is glued to."""
-    tokens: list[tuple[str, int, bool]] = []
-    for line_number, raw in enumerate(text.splitlines(), start=1):
-        first = True
-        for word in raw.split("#", 1)[0].split():
-            pieces = (
-                [word[:-1], ";"] if len(word) > 1 and word.endswith(";") else [word]
-            )
-            for piece in pieces:
-                tokens.append((piece, line_number, first))
-                first = False
-    return tokens
 
 
 def _finding(
@@ -1041,100 +1061,6 @@ def check_lef_structure(
         "findings": findings,
         "missing_macros": missing,
         "unexpected_macros": unexpected,
-    }
-
-
-def _read_back_pin_uses(text: str) -> dict[str, str]:
-    """``{pin_name: USE value}`` as actually written in LEF ``text`` (issue
-    #2839) -- the ``USE`` statement inside each ``PIN <name>`` ... ``END
-    <name>`` block. A pin with no ``USE`` statement is absent."""
-    uses: dict[str, str] = {}
-    tokens = _lef_tokens(text)
-    current: str | None = None
-    for index, (token, line, first) in enumerate(tokens):
-        following = tokens[index + 1] if index + 1 < len(tokens) else None
-        if token == "PIN" and first and following and following[1] == line:
-            current = following[0]
-        elif token == "END" and current is not None and following:
-            if following[1] == line and following[0] == current:
-                current = None
-        elif token == "USE" and first and current is not None and following:
-            uses.setdefault(current, following[0])
-    return uses
-
-
-def check_power_pins(pins: list[dict[str, Any]], lef_text: str) -> dict[str, Any]:
-    """The LEF abstract's supply-pin verdict (issue #2839, T1 item 11 port
-    accessibility -- provisional until 2AMLogic/product#134 ratifies the
-    amendment). ``pins`` are this command's own resolved pins (``use``,
-    ``geometry_source``, ``lef_layer``); ``lef_text`` is the file read back
-    from disk, whose ``USE`` statements are what is checked.
-
-    Returns::
-
-        {
-            "status": "pass" | "fail",
-            "findings": [{"code", "pin", "message"}, ...],
-            "pins": [{"name", "use", "use_read_back", "layer",
-                      "geometry_source"}, ...],   # supply pins only
-        }
-
-    Finding codes: ``no_power_pin``/``no_ground_pin`` (no pin is ``USE
-    POWER``/``USE GROUND``; ``pin`` is ``null``), ``use_not_written`` (the
-    file's own ``USE`` for a supply pin is absent or differs), and
-    ``port_not_drawn`` (a supply pin's ``PORT`` is a synthesized placeholder
-    or missing, not drawn layout geometry). ``status`` is ``"pass"`` iff
-    there are no findings.
-    """
-    read_back = _read_back_pin_uses(lef_text)
-    supply = [pin for pin in pins if pin["use"] in ("POWER", "GROUND")]
-    findings: list[dict[str, Any]] = []
-    uses = {pin["use"] for pin in supply}
-    for use, code in (("POWER", "no_power_pin"), ("GROUND", "no_ground_pin")):
-        if use not in uses:
-            findings.append(
-                {
-                    "code": code,
-                    "pin": None,
-                    "message": f"no PIN with USE {use} in the abstract",
-                }
-            )
-    for pin in supply:
-        if read_back.get(pin["name"]) != pin["use"]:
-            findings.append(
-                {
-                    "code": "use_not_written",
-                    "pin": pin["name"],
-                    "message": (
-                        f"PIN {pin['name']}: expected USE {pin['use']} in the "
-                        f"written file, found {read_back.get(pin['name'])!r}"
-                    ),
-                }
-            )
-        if pin["geometry_source"] != "drawn":
-            findings.append(
-                {
-                    "code": "port_not_drawn",
-                    "pin": pin["name"],
-                    "message": (
-                        f"PIN {pin['name']}: PORT geometry is "
-                        f"{pin['geometry_source']!r}, not drawn layout geometry"
-                    ),
-                }
-            )
-    return {
-        "status": "fail" if findings else "pass",
-        "findings": findings,
-        "pins": [
-            {
-                "name": pin["name"],
-                "use": pin["use"],
-                "use_read_back": read_back.get(pin["name"]),
-                "layer": pin["lef_layer"],
-                "geometry_source": pin["geometry_source"],
-            }
-            for pin in supply
-        ],
     }
 
 
