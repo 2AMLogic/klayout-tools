@@ -25,6 +25,8 @@ not `klt --version`, if you need to detect this kind of drift. See
   `netlist_normalized_sha256` covers `devices[].params`, so a runset report
   that gains keys has a new digest.
 
+## 0.10.12 (2026-12-25)
+
 ## 0.10.11 (2026-12-24)
 
 - `klt drc --engine both` accepts `--repeat N` and `--keep-deck-artifacts DIR`
