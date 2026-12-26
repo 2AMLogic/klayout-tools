@@ -616,7 +616,7 @@
     },
     "gen_compose": {
       "kind": "verb",
-      "description": "`klt gen_compose` implementation: core modules plus CLI adapter.",
+      "description": "`klt gen_compose` implementation: core modules plus CLI adapter. `placement_compaction*` is the integer-DBU placement solver behind opt-in compaction, shared by gen-compose and layout-plan (#11306).",
       "modules": [
         "klayout_tools.cli.gen_compose_cmd",
         "klayout_tools.gen_compose",
@@ -652,7 +652,11 @@
         "klayout_tools.gen_compose_same_net",
         "klayout_tools.gen_compose_via_cuts",
         "klayout_tools.gen_compose_well_tap",
-        "klayout_tools.gen_compose_well_tap_site"
+        "klayout_tools.gen_compose_well_tap_site",
+        "klayout_tools.placement_compaction",
+        "klayout_tools.placement_compaction_constraints",
+        "klayout_tools.placement_compaction_solver",
+        "klayout_tools.placement_compaction_symmetry"
       ]
     },
     "route": {
