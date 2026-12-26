@@ -89,30 +89,37 @@ _EXPECTED = {
 # -- request field ----------------------------------------------------------- #
 
 
-@pytest.mark.parametrize("value", [None, False, True])
-def test_report_reg_to_reg_defaults_to_false(value):
-    constraints = {} if value is None else {"report_reg_to_reg": value}
-    expected = value is True
-
+@pytest.mark.parametrize(
+    ("constraints", "expected"),
+    [
+        ({}, False),
+        ({"report_reg_to_reg": False}, False),
+        ({"report_reg_to_reg": True}, True),
+    ],
+)
+def test_report_reg_to_reg_defaults_to_false(constraints, expected):
     valid = post_route_sta._validate_report_reg_to_reg(constraints)
 
     assert valid is expected
 
 
-@pytest.mark.parametrize("value", ["true", "false", 1, 0, 0.0, [], {}, [True]])
+@pytest.mark.parametrize("value", [None, "true", "false", 1, 0, 0.0, [], {}, [True]])
 def test_report_reg_to_reg_rejects_every_non_boolean(value):
     with pytest.raises(PostRouteStaError, match="report_reg_to_reg must be a boolean"):
         post_route_sta._validate_report_reg_to_reg({"report_reg_to_reg": value})
 
 
-def test_run_sta_report_reg_to_reg_string_is_a_request_error(tmp_path, monkeypatch):
+@pytest.mark.parametrize("value", ["yes", None])
+def test_run_sta_report_reg_to_reg_non_boolean_is_a_request_error(
+    tmp_path, monkeypatch, value
+):
     request_path = _setup_verilog_success_env(
         tmp_path,
         monkeypatch,
         constraints={
             "clock_port": "clk",
             "clock_period_ns": 1.1,
-            "report_reg_to_reg": "yes",
+            "report_reg_to_reg": value,
         },
     )
 

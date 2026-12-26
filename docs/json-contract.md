@@ -179,8 +179,8 @@ found (that is `status: "no_paths"`). See
 
 `klt sta`'s register-to-register report is another such case (issue
 #10955): the additive request key `constraints.report_reg_to_reg` (a
-boolean, `false` when omitted) and the additive response key `reg_to_reg`,
-of the same `{status, reason, setup, hold}` shape and the same row fields as
+boolean, `false` when omitted; an explicit `null` is a request error) and
+the additive response key `reg_to_reg`, of the same `{status, reason, setup, hold}` shape and the same row fields as
 `worst_paths_by_group`, on the single-corner response and on every
 `corners[]` entry. There is no `schema_version` bump. Every request without
 the key, or with it `false`, generates byte-identical Tcl and an unchanged

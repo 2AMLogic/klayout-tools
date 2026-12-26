@@ -53,13 +53,12 @@ _REG_TO_REG_END = "===KLT_STA_REG_TO_REG_END==="
 
 def _validate_report_reg_to_reg(constraints: dict[str, Any]) -> bool:
     """``constraints.report_reg_to_reg`` (issue #10955): optional boolean,
-    ``False`` when omitted or ``null``, so an unrequested session is
-    byte-identical. Only a JSON boolean is accepted; anything else is a
-    request error."""
+    ``False`` when the key is absent, so an unrequested session is
+    byte-identical. A supplied value must be a JSON boolean; anything else,
+    ``null`` included, is a request error, so a caller that sent the key
+    never loses the report silently."""
     field = "request.constraints.report_reg_to_reg"
-    value = constraints.get("report_reg_to_reg")
-    if value is None:
-        return False
+    value = constraints.get("report_reg_to_reg", False)
     if not isinstance(value, bool):
         raise PostRouteStaError(f"{field} must be a boolean")
     return value
