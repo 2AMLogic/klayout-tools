@@ -1292,32 +1292,20 @@ def _cross_name_short_findings(
     return findings
 
 
-def _expected_conductor_region(
-    kdb: Any, boxes: list[tuple[float, float, float, float]], dbu: float, field: str
-) -> Any:
-    from .erc_spec_boxes import grid_box
-
-    region = kdb.Region()
-    for index, box_um in enumerate(boxes):
-        box = grid_box(kdb, box_um, dbu, f"{field}[{index}]")
-        if box.left == box.right or box.bottom == box.top:
-            raise ErcError(f"{field}[{index}] collapses on the layout grid")
-        region.insert(box)
-    return region.merged()
-
-
 def _expected_conductor_findings(
     l2n: Any, layer_index: dict[str, int], decl: dict[str, Any], matched: list[Any]
 ) -> list[dict[str, Any]]:
     """Measure per-role geometry after resolving the label on the full graph."""
     import klayout.db as kdb
 
+    from .erc_spec_boxes import _expected_conductor_region
+
     findings = []
     name = decl["name"]
     for role, boxes in decl["expected_conductor_boxes"].items():
         field = f"net {name!r} expected_conductor_boxes.{role}"
         expected = _expected_conductor_region(
-            kdb, boxes, l2n.internal_layout().dbu, field
+            kdb, boxes, l2n.internal_layout().dbu, field, role
         )
         index = layer_index[role]
         drawn = l2n.polygons_by_index(index)

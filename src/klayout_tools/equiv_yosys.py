@@ -263,10 +263,18 @@ def _side_prep_lines(
         lines = [f"read_rtlil {side['opaque_cut'].design}"]
     else:
         lines = _side_read_lines(side)
+        # Module-qualified overrides defer elaboration until hierarchy (#9770).
         lines += [f"hierarchy -check -top {side['top']}", "proc"]
         if sequential_script is not None:
             lines.append("memory_map")
-        lines += ["opt_clean", "flatten", "opt_clean"]
+        # A retained instance can hide differences from equiv_make (#10919).
+        lines += [
+            "opt_clean",
+            "setattr -mod -unset keep_hierarchy",
+            "setattr -unset keep_hierarchy */*",
+            "flatten",
+            "opt_clean",
+        ]
         if sequential_script is not None:
             lines.append("opt -noff")
         lines += _port_rename_lines(label, side["top"], port_map)
