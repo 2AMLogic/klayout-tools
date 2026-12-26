@@ -1582,6 +1582,7 @@
         "klayout_tools.sim_decks_engine",
         "klayout_tools.sim_decks_launch",
         "klayout_tools.sim_decks_pool",
+        "klayout_tools.sim_decks_pool_width",
         "klayout_tools.sim_decks_record",
         "klayout_tools.sim_decks_recovery",
         "klayout_tools.sim_decks_resume",

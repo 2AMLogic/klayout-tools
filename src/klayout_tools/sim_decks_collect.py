@@ -67,6 +67,7 @@ from . import (
     sim_batch_transport,
     sim_decks,
     sim_decks_pool,
+    sim_decks_pool_width,
     sim_decks_recovery,
     sim_decks_resume,
 )
@@ -182,7 +183,8 @@ def attach_shard_stamps(
     instance type, elapsed seconds, runner identity, ``worker_environment``
     and the launch facts the map recorded -- each of the last two ``None``
     when unknown or nothing was collected. The merge keeps one ``remote``
-    for the run and would otherwise drop every slice's own."""
+    for the run and would otherwise drop every slice's own. Each shard's
+    observed pool width is kept the same way (issue #10710)."""
     for shard, report in zip(shards, reports, strict=True):
         remote = (report.get("environment") or {}).get("remote") or {}
         worker = remote.get("worker_environment") or {}
@@ -190,6 +192,7 @@ def attach_shard_stamps(
         shard["pdk_stamp_comparison"] = worker.get("pdk_stamp_comparison")
         shard["threads_per_worker"] = worker.get("threads_per_worker")
         shard["ngspice_init"] = worker.get("ngspice_init")
+        shard["max_workers"] = (report.get("environment") or {}).get("max_workers")
         shard["capacity"] = remote.get("capacity")
         if "capacity_wait" in remote:
             shard["capacity_wait"] = remote["capacity_wait"]
@@ -204,33 +207,6 @@ def attach_shard_stamps(
             "job_ceiling": remote.get("job_ceiling"),
             "worker_environment": remote.get("worker_environment"),
         }
-
-
-def _failure_message(
-    base_message: str,
-    runner_error: dict[str, Any] | None,
-    note: str | None,
-    not_installed: str | None,
-) -> str:
-    """The diagnostic of a failed job's unrun units: the job's failure, with
-    what its own ``klt`` reported -- else why its output could not be read
-    (``note``) -- and any stream recovery could not install
-    (``not_installed``)."""
-    message = base_message
-    if runner_error is not None:
-        message += f": the job's klt reported: {runner_error['message']}"
-        if "missing required field: netlist" in str(runner_error["message"]):
-            message += (
-                " -- a deck-list request read as a corner request: the fleet "
-                "runner's klt predates decks[] support (rebuild the runner image)"
-            )
-    elif note:
-        message += (
-            f" [output recovery: {note} -- see harness.log under the job's S3 prefix]"
-        )
-    if not_installed:
-        message += f" [output recovery: {not_installed}]"
-    return message
 
 
 def recover_failed(
@@ -253,7 +229,8 @@ def recover_failed(
     whatever streams the upload holds of it, flagged partial (issue #10199).
     ``capacity_wait`` is what the submitting launch waited through; ``None``
     omits the key. The worker's launch configuration (issue #9908) is read
-    from the deck report it left, and stays unknown when there is none."""
+    from the deck report it left, and stays unknown when there is none. The
+    worker's pool block is recovered from its record (issue #10710)."""
     units = worker_request[sim_decks.DECKS_FIELD]
     state = str(status.get("state") or "")
     code = "batch_job_timeout" if state == "timeout" else "batch_job_failed"
@@ -265,6 +242,7 @@ def recover_failed(
     note: str | None = None
     recovered: dict[int, dict[str, Any]] = {}
     partial: dict[int, list[str]] = {}
+    pool: dict[str, Any] | None = None
     not_installed: str | None = None
     environment: dict[str, Any] = {
         **sim_batch.batch_environment(config, job_id, status),
@@ -311,11 +289,14 @@ def recover_failed(
                     units, state=state, collected=collected, outdir=outdir
                 )
             )
+            pool = sim_decks_pool_width.read_pool_record(collected, units)
     except (sim_batch.BatchError, OSError) as exc:
         note = str(exc)
         recovered, partial = {}, {}
         sim_decks._install_unit_trees(units, outdir=outdir, source_root=None)
-    message = _failure_message(base_message, runner_error, note, not_installed)
+    message = sim_decks_recovery.failure_message(
+        base_message, runner_error, note, not_installed
+    )
     report = sim_decks_recovery.recovered_report(
         worker_request,
         recovered,
@@ -325,6 +306,7 @@ def recover_failed(
         environment=environment,
         runner_code=(runner_error or {}).get("code"),
         partial=partial,
+        pool=pool,
     )
     # A recovered report is a collected one, so the client's PDK policy grades
     # it like any other (issue #9399); the all-units fallback stays as it was.

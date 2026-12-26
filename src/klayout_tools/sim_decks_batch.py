@@ -9,9 +9,11 @@ inside the functions that use it, and :mod:`sim_decks_split` at load time.
 
 **One submit.** :func:`_prepare_decks_batch` resolves the launch config,
 assesses the deck ceiling and builds the job spec around
-:func:`sim_decks._deck_batch_command`. :func:`assess_deck_list` checks the
-planned slices for dry runs and batch-set preflight. :func:`_run_decks_batch` submits,
-launches and
+:func:`_deck_batch_command` -- the job's shell, kept here beside its only
+caller. Every slice of a split run goes through it too.
+:func:`assess_deck_list` checks the planned slices for dry runs and batch-set
+preflight, and :func:`dry_run_fields` is what the dry-run report adds on top
+of that preflight. :func:`_run_decks_batch` submits, launches and
 collects the one job under the request's PDK policy (issue #9399), handing
 :func:`sim_decks_collect.collect` what :func:`sim_batch.launch_job` waited
 through for capacity, so the report carries the same ``capacity_wait``
@@ -28,17 +30,20 @@ from dataclasses import asdict, dataclass
 from typing import Any, cast
 
 from . import (
+    _provenance,
     remote_transport,
     sim_batch,
     sim_batch_async,
     sim_batch_plan,
     sim_batch_verified_input,
     sim_decks,
+    sim_decks_pool_width,
     sim_decks_resume,
     sim_remote,
     sim_staging,
 )
 from .remote_launcher import ASSUMED_THREADS_PER_CORNER
+from .sim_batch_contract_jobspec import physical_cores_worker_flag
 from .sim_batch_knobs import dry_run_batch_fields
 from .sim_decks import DECKS_FIELD
 from .sim_errors import SimError
@@ -60,6 +65,40 @@ class ClientTimestamps:
 
     def add_to(self, report: dict[str, Any]) -> None:
         report["environment"]["remote"].update(asdict(self))
+
+
+def _deck_batch_command(
+    version_check: str, worker_request: dict[str, Any], model_names: list[str]
+) -> str:
+    """The batch job command for a deck-list request: the same preflight +
+    ``klt sim --backend local-parallel`` invocation the corner job builds --
+    worker count included (issue #10710) -- with ``--outdir`` pointed into
+    ``$EDA_OUTPUT_DIR`` **unconditionally** (unit streams are the result, not
+    an opt-in artifact) and the report redirected to ``report.json`` (stdout
+    is not a clean channel back -- see ``sim_batch._build_batch_job_spec``).
+    Includes the #5328 capture and the registry feature gate the corner job
+    carries (issue #9032). A request stating no ``options.max_workers`` asks
+    for ``--max-workers "$EDA_PHYSICAL_CORES"``, the pool ``sim.md``
+    documents for any ``batch`` job; one that states it is forwarded as is,
+    and the host and memory caps stay the worker's. The worker records its
+    pool in the job's output root, beside the report it may not live to
+    write."""
+    return (
+        sim_batch._job_stderr_capture_prefix()
+        + sim_batch.runner_preflight_script(
+            _provenance.klt_version(),
+            enforce=version_check == "enforce",
+            capture=sim_batch._worker_capture_command(worker_request, model_names),
+            required_features=tuple(sim_batch._request_features(worker_request)),
+        )
+        + sim_batch._deck_preflight_lines()
+        + f'{sim_decks_pool_width.POOL_RECORD_DIR_ENV}="$EDA_OUTPUT_DIR" '
+        + f'klt sim "$EDA_INPUT_DIR/{remote_transport.REMOTE_REQUEST_FILENAME}" '
+        "--backend local-parallel --format json"
+        + physical_cores_worker_flag(worker_request.get("options"))
+        + f' --outdir "$EDA_OUTPUT_DIR/{sim_batch.BATCH_ARTIFACTS_DIRNAME}"'
+        f' > "$EDA_OUTPUT_DIR/{sim_batch.BATCH_REPORT_FILENAME}"'
+    )
 
 
 def balanced_slices(
@@ -124,7 +163,12 @@ def assess_deck_list(
         else max(slices, key=sim_batch_plan.deck_serial_worst_s)
     )
     return config, sim_batch_plan.plan_deck_job(
-        config, largest, request=request, quiet=not check_runner, advisory_units=units
+        config,
+        largest,
+        request=request,
+        quiet=not check_runner,
+        advisory_units=units,
+        advisory_slices=slices,
     )
 
 
@@ -195,7 +239,7 @@ def _prepare_decks_batch(
     job_ceiling = sim_batch_plan.plan_deck_job(config, units, request=request)
     expected = sim_decks_resume.tracked_source_digests()
     spec = sim_batch.BatchJobSpec(
-        cmd=sim_decks._deck_batch_command(
+        cmd=_deck_batch_command(
             config.runner_version_check,
             worker_request,
             [item.staged_name for item in files if item.label.startswith("model ")],
