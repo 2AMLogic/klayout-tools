@@ -4,11 +4,16 @@ from itertools import combinations, pairwise, product
 
 import pytest
 
+from klayout_tools.layout_plan_execute import _resolve_placement
 from klayout_tools.placement_compaction import (
+    ALREADY_TIGHT,
     INFEASIBLE,
+    RIGID,
     Abutment,
+    Alignment,
     ChannelFloor,
     FixedOffset,
+    Obstacle,
     SymmetryGroup,
     solve_compaction,
 )
@@ -230,7 +235,9 @@ def test_single_axis_candidate_cannot_keep_off_grid_perpendicular_coordinates():
         grid_um=2,
         max_passes=1,
     )
-    assert result.candidates == ()
+    assert result.candidates
+    for candidate in result.candidates:
+        assert all(o[ax] % 2 == 0 for o in candidate.origins.values() for ax in "xy")
 
 
 def test_fractional_centres_that_cannot_align_on_the_lattice_are_infeasible():
@@ -256,5 +263,122 @@ def test_impossible_lattice_is_detected_even_with_one_pass(options):
 
 
 def test_iterator_order_is_preserved_while_it_is_validated():
-    candidate = _single(_row(0, 30, order_x=iter(["B", "A"])))
-    assert candidate.origins == _origins(B=(0, 0), A=(10, 0))
+    result = _row(0, 30, order_x=iter(["B", "A"]))
+    assert _origins(B=(0, 0), A=(10, 0)) in [c.origins for c in result.candidates]
+
+
+# Second review: exact edges, float noise, joint feasibility, directional
+# separation and obstacle sides.
+
+
+def test_exact_abutment_matches_layout_plan_on_off_grid_edges():
+    boxes = {"A": _box(9.25, 10), "B": _box(10, 10, x0=0.75)}
+    result = solve_compaction(
+        boxes,
+        _origins(A=(0, 0), B=(30, 0)),
+        dbu_um=1,
+        grid_um=1,
+        abutments=[Abutment("A", "B", "right", 0.5)],
+    )
+    assert _single(result).origins == _origins(A=(0, 0), B=(9, 0))
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"alignments": [Alignment(("A", "B"), "y", "bottom")]},
+        {"symmetry": [MIRROR]},
+    ],
+)
+def test_off_grid_edges_do_not_pass_as_aligned(options):
+    boxes = {"A": _box(8, 8, y0=0.25), "B": _box(8, 8, y0=0.75)}
+    origins = _origins(A=(0, 0), B=(20, 0))
+    for pinned in (set(), {"A", "B"}):
+        result = solve_compaction(
+            boxes, origins, dbu_um=1, grid_um=1, pinned=pinned, **options
+        )
+        assert (result.reason, result.candidates) == (INFEASIBLE, ())
+
+
+def test_off_grid_edge_outside_the_outer_footprint_is_not_contained():
+    boxes = {"ring": _box(10, 10, x0=0.75), "dev": _box(2, 2, x0=0.25)}
+    with pytest.raises(ValueError, match="must be inside"):
+        solve_compaction(
+            boxes,
+            _origins(ring=(0, 0), dev=(0, 0)),
+            dbu_um=1,
+            containments=[{"outer": "ring", "inner": "dev"}],
+        )
+
+
+def test_layout_plan_float_origins_are_on_grid():
+    boxes = dict.fromkeys("AB", _box(0.1, 0.1))
+    origins, warnings = _resolve_placement(
+        [{"order": ["A", "B"], "align": "bottom", "spacing_um": 0.2}],
+        [],
+        boxes,
+        set(boxes),
+        {},
+        grid_um=0.001,
+    )
+    assert not warnings and origins["B"]["x"] != 0.3  # float noise is present
+    result = solve_compaction(boxes, origins, dbu_um=0.001, grid_um=0.001, pinned={"B"})
+    assert _single(result).width_um == 0.2
+
+
+@pytest.mark.parametrize(
+    ("mode", "axis", "second", "moved"),
+    [("left", "x", (30, 0), (0, 10)), ("bottom", "y", (0, 30), (10, 0))],
+)
+def test_alignment_needing_a_move_on_the_other_axis(mode, axis, second, moved):
+    result = solve_compaction(
+        dict.fromkeys("AB", _box(10, 10)),
+        _origins(A=(0, 0), B=second),
+        dbu_um=1,
+        alignments=[Alignment(("A", "B"), axis, mode)],
+    )
+    candidate = _single(result)
+    assert candidate.origins == _origins(A=(0, 0), B=moved)
+    assert candidate.area_um2 == 200
+
+
+def test_unmet_alignment_with_only_larger_solutions_is_already_tight():
+    result = solve_compaction(
+        dict.fromkeys("AB", _box(10, 10)),
+        _origins(A=(0, 0), B=(1, 0)),
+        dbu_um=1,
+        alignments=[Alignment(("A", "B"), "x", "left")],
+    )
+    assert (result.reason, result.candidates) == (ALREADY_TIGHT, ())
+
+
+@pytest.mark.parametrize("pinned", [{"A", "C"}, {"A", "B", "C"}])
+def test_pair_separated_against_its_order_stays_apart_on_the_other_axis(pinned):
+    boxes = {"A": _box(10, 10), "B": _box(2, 2), "C": _box(2, 2)}
+    at = 10 if len(pinned) == 3 else 30
+    result = solve_compaction(
+        boxes,
+        _origins(A=(0, 0), B=(at, 10), C=(0, 10)),
+        dbu_um=1,
+        pinned=pinned,
+        order_y=["B", "A", "C"],
+        alignments=[Alignment(("B", "C"), "y", "bottom")],
+    )
+    if len(pinned) == 3:
+        assert result.reason == RIGID
+        return
+    candidate = _single(result)
+    assert candidate.origins == _origins(A=(0, 0), B=(10, 10), C=(0, 10))
+    assert candidate.width_um == 12
+
+
+def test_footprint_may_cross_an_obstacle_to_the_narrower_side():
+    result = _row(0, 40, pinned={"B"}, obstacles=[Obstacle(10, 0, 30, 10)])
+    candidate = _single(result)
+    assert candidate.origins == _origins(A=(30, 0), B=(40, 0))
+    assert candidate.width_um == 20
+
+
+def test_pinned_neighbour_keeps_a_footprint_beyond_the_obstacle():
+    result = _row(0, 30, pinned={"A"}, obstacles=[Obstacle(12, 0, 14, 10, 1)])
+    assert _single(result).origins == _origins(A=(0, 0), B=(14 + 1, 0))

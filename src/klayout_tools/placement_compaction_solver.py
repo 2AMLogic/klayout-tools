@@ -2,17 +2,15 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from typing import Any
 
-from .placement_compaction_axis import compact_axis
+from .placement_compaction_axis import compact_axis, place_jointly
 from .placement_compaction_constraints import (
     AXES,
     AXIS_INDEX,
     PERPENDICULAR,
     Box,
     CompactionProblem,
-    Coordinate,
     Infeasible,
     PlacementCandidate,
     Pos,
@@ -74,7 +72,7 @@ def _fixed_violation(p: CompactionProblem, pos: Pos) -> str | None:
 
 
 def _symmetry_violation(p: CompactionProblem, pos: Pos, g: Symmetry) -> bool:
-    def centre2(name: str, axis: str) -> Coordinate:
+    def centre2(name: str, axis: str) -> int:
         return sum(extent(p, pos, name, axis))
 
     perp = PERPENDICULAR[g.axis]
@@ -116,8 +114,8 @@ def violation(p: CompactionProblem, pos: Pos) -> str | None:
     return None
 
 
-def span(p: CompactionProblem, pos: Pos) -> tuple[Coordinate, Coordinate]:
-    """The enclosing width and height in database units."""
+def span(p: CompactionProblem, pos: Pos) -> tuple[int, int]:
+    """The enclosing width and height in internal units."""
     spans = []
     for ax in AXES:
         extents = [extent(p, pos, n, ax) for n in p.ids]
@@ -134,60 +132,65 @@ def candidate(
     width, height = span(p, pos)
     if origins is None:
         origins = {
-            n: {ax: float(at * p.dbu) for ax, at in zip(AXES, pos[n], strict=True)}
+            n: {ax: float(at * p.unit) for ax, at in zip(AXES, pos[n], strict=True)}
             for n in p.ids
         }
     return PlacementCandidate(
         origins,
-        float(width * p.dbu),
-        float(height * p.dbu),
-        float(width * height * p.dbu * p.dbu),
+        float(width * p.unit),
+        float(height * p.unit),
+        float(width * height * p.unit * p.unit),
     )
 
 
-@dataclass(frozen=True)
-class Run:
-    """One alternating run: its best valid state, if any smaller than the
-    baseline, and the infeasible pass that stopped it, if one did."""
-
-    key: tuple[Any, ...] | None
-    pos: Pos | None
-    failure: str
-
-
-def _better(
-    best: Run, p: CompactionProblem, pos: Pos, baseline_area: Coordinate
-) -> Run:
-    """``pos`` as the new best state when it is valid and smaller than both
-    the baseline and the incumbent; ties go to the lesser ordering key."""
+def _rank(p: CompactionProblem, pos: Pos) -> tuple[Any, ...]:
+    """Area, then width, height and origins: the candidate order."""
     width, height = span(p, pos)
-    rank = (width * height, width, height, tuple(pos[name] for name in sorted(p.ids)))
+    return (width * height, width, height, tuple(pos[name] for name in sorted(p.ids)))
+
+
+def _better(p: CompactionProblem, best: Pos | None, pos: Pos) -> Pos | None:
+    """``pos`` when it is valid and ranks ahead of both the baseline's area
+    and the incumbent, else the incumbent."""
+    rank = _rank(p, pos)
     if (
-        rank[0] < baseline_area
-        and (best.key is None or rank < best.key)
+        rank[0] < _rank(p, p.baseline)[0]
+        and (best is None or rank < _rank(p, best))
         and violation(p, pos) is None
     ):
-        return Run(rank, pos, "")
+        return pos
     return best
 
 
-def run(
-    p: CompactionProblem, first: str, max_passes: int, baseline_area: Coordinate
-) -> Run:
+def _run(p: CompactionProblem, first: str, max_passes: int) -> Pos | None:
     """Alternate the two axes from ``first`` until a full round changes
-    nothing, keeping the smallest valid state; return it with its key."""
-    best = Run(None, None, "")
+    nothing or a pass is infeasible; return the best improvement seen."""
+    best = None
     pos = p.baseline
     stalled = 0
     for n in range(max_passes):
         axis = first if n % 2 == 0 else PERPENDICULAR[first]
         try:
             new = compact_axis(p, axis, pos)
-        except Infeasible as exc:
-            return Run(best.key, best.pos, f"{axis} pass {n + 1}: {exc}")
+        except Infeasible:
+            break
         stalled = stalled + 1 if new == pos else 0
         if stalled >= 2:
             break
         pos = new
-        best = _better(best, p, pos, baseline_area)
+        best = _better(p, best, pos)
     return best
+
+
+def search(p: CompactionProblem, max_passes: int) -> list[Pos]:
+    """The distinct improvements on the baseline, smallest first.
+
+    An axis pass holds the other coordinate fixed, so from a baseline that
+    breaks a constraint it can miss every legal placement. A joint solve then
+    decides, raising :class:`Infeasible` only when there really is none.
+    """
+    found = [_run(p, first, max_passes) for first in AXES]
+    if not any(found) and violation(p, p.baseline):
+        found = [_better(p, None, place_jointly(p))]
+    ranked = {_rank(p, pos): pos for pos in found if pos is not None}
+    return [ranked[rank] for rank in sorted(ranked)]

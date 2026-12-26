@@ -166,7 +166,7 @@ def test_symmetry_group_contradicting_the_ordering_is_infeasible():
         symmetry=[VERTICAL],
     )
     assert (result.status, result.reason) == (NO_CANDIDATE, INFEASIBLE)
-    assert result.detail.count("symmetry group on the x axis") == 2
+    assert "symmetry group on the x axis" in result.detail
     assert result.candidates == ()
 
 
@@ -201,9 +201,9 @@ def test_obstacle_pushes_a_footprint_around_it():
         obstacles=[{"x0": 12, "y0": 0, "x1": 14, "y1": 10}],
     )
     candidate = _single(result)
-    # Both free edges close in, leaving one unit on each side of the obstacle.
-    assert candidate.origins == {"A": {"x": 1.0, "y": 0.0}, "B": {"x": 15.0, "y": 0.0}}
-    assert candidate.width_um == 24.0
+    # Both clear the obstacle on the same side: narrower than straddling it.
+    assert candidate.origins == {"A": {"x": 15.0, "y": 0.0}, "B": {"x": 26.0, "y": 0.0}}
+    assert candidate.width_um == 21.0
 
 
 def test_obstacle_clearance_overrides_the_footprint_clearances():
@@ -215,7 +215,7 @@ def test_obstacle_clearance_overrides_the_footprint_clearances():
         obstacles=[{"x0": 14, "y0": 0, "x1": 15, "y1": 10, "clearance_um": 3}],
     )
     candidate = _single(result)
-    assert candidate.origins == {"A": {"x": 1.0, "y": 0.0}, "B": {"x": 18.0, "y": 0.0}}
+    assert candidate.origins == {"A": {"x": 18.0, "y": 0.0}, "B": {"x": 29.0, "y": 0.0}}
 
 
 def test_obstacle_away_on_the_perpendicular_axis_is_ignored():
@@ -238,7 +238,7 @@ def test_pinned_footprint_inside_an_obstacle_is_infeasible():
         obstacles=[{"x0": 2, "y0": 0, "x1": 4, "y1": 10}],
     )
     assert (result.status, result.reason) == (NO_CANDIDATE, INFEASIBLE)
-    assert result.detail.count("pinned 'A'") == 2
+    assert result.detail == "obstacle near 'A', pinned 'A'"
 
 
 def test_pinned_footprint_stays_while_its_neighbour_compacts():
@@ -294,10 +294,11 @@ def test_explicit_ordering_decides_which_footprint_leads():
         order_y=["A", "B"],
         clearance_um={"A": 2, "B": 2},
     )
-    assert _single(result).origins == {
-        "B": {"x": 0.0, "y": 0.0},
-        "A": {"x": 12.0, "y": 0.0},
-    }
+    # Starting on y stacks A under B; starting on x keeps one row, B leading.
+    assert [c.origins for c in result.candidates] == [
+        _origins(A=(0, 0), B=(0, 12)),
+        _origins(A=(12, 0), B=(0, 0)),
+    ]
 
 
 # --------------------------------------------------------------------------- #
@@ -329,7 +330,7 @@ def test_abutment_gap_rounds_up_to_the_grid():
     assert _single(result).origins["B"] == {"x": 10.36, "y": 0.0}
 
 
-def test_off_grid_footprint_edge_rounds_outward():
+def test_off_grid_footprint_edge_keeps_its_floor():
     footprints = {
         "A": {"x0": 0.0, "y0": 0.0, "x1": 9.9985, "y1": 10.0},
         "B": _box(10, 10),
@@ -340,7 +341,7 @@ def test_off_grid_footprint_edge_rounds_outward():
         dbu_um=DBU,
         clearance_um={"A": 2, "B": 2},
     )
-    # A's right edge encloses to 9.999 um, so B keeps a full 2 um from it.
+    # 11.999 um is the first DBU keeping 2 um from A's edge at 9.9985 um.
     assert _single(result).origins["B"] == {"x": 11.999, "y": 0.0}
 
 
@@ -353,10 +354,7 @@ def test_contradictory_equalities_are_infeasible():
         alignments=[{"members": ["A", "B"], "axis": "y", "mode": "bottom"}],
     )
     assert (result.status, result.reason) == (NO_CANDIDATE, INFEASIBLE)
-    assert (
-        result.detail.startswith("x-first: y pass")
-        and "y-first: y pass 1" in result.detail
-    )
+    assert result.detail == "'B' abuts 'A', 'B' fixed to 'A'"
 
 
 def test_baseline_below_a_floor_yields_no_bigger_candidate():

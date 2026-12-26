@@ -13,17 +13,21 @@ added to it. The caller maps layout-plan rows and abutments onto
 Install the ``compaction`` extra for the integer optimizer. Each axis pass
 minimizes the distance between the enclosing bbox edges while holding the
 perpendicular coordinates fixed. Pins, exact offsets, alignments, obstacles
-and mirror centres constrain the same solve. Origins lie on both the DBU and
+and mirror centres constrain the same solve. Footprint edges are exact, so
+those relations hold on the physical geometry. Origins lie on both the DBU and
 manufacturing lattices. Abutments use the first grid displacement that
 preserves the physical gap on the declared side.
 
-Pairs closer than their floor on one axis must separate in the declared order
-on the other. A declared abutment overrides foreign clearance. An explicit
+A pair is ordered as declared on at least one axis, or keeps its floor on
+both. A declared abutment overrides foreign clearance. An explicit
 containment preserves the relative origins of an enclosing ring and its
 device. Channel demand remains a hard lower bound in either case.
 
 The solver alternates X and Y from both starting axes for at most
-``max_passes`` per run and keeps each run's smallest valid improvement.
+``max_passes`` per run and keeps each run's smallest valid improvement. When
+neither run finds one and the current placement breaks a constraint (an
+alignment it does not meet yet, say), one joint X/Y solve of least width plus
+height decides whether any legal placement exists.
 """
 
 from __future__ import annotations
@@ -34,16 +38,14 @@ from typing import Any
 
 from ._jsonnum import is_int
 from .placement_compaction_constraints import (
-    AXES,
+    Infeasible,
     PlacementCandidate,
-    Pos,
     build_problem,
 )
 from .placement_compaction_solver import (
     candidate,
     lattice_conflict,
-    run,
-    span,
+    search,
     violation,
 )
 
@@ -212,23 +214,12 @@ def solve_compaction(
         return CompactionResult(NO_CANDIDATE, INFEASIBLE, issue, baseline, ())
     if rigid:
         return CompactionResult(NO_CANDIDATE, RIGID, "", baseline, ())
-    width, height = span(p, p.baseline)
-    runs = [run(p, first, max_passes, width * height) for first in AXES]
-    found: list[Pos] = []
-    ranked = sorted(
-        ((r.key, r.pos) for r in runs if r.key is not None and r.pos is not None),
-        key=lambda state: state[0],
+    try:
+        found = search(p, max_passes)
+    except Infeasible as exc:
+        return CompactionResult(NO_CANDIDATE, INFEASIBLE, str(exc), baseline, ())
+    if not found:
+        return CompactionResult(NO_CANDIDATE, ALREADY_TIGHT, "", baseline, ())
+    return CompactionResult(
+        COMPACTED, "", "", baseline, tuple(candidate(p, pos) for pos in found)
     )
-    for _, pos in ranked:
-        if pos is not None and pos not in found:
-            found.append(pos)
-    if found:
-        return CompactionResult(
-            COMPACTED, "", "", baseline, tuple(candidate(p, pos) for pos in found)
-        )
-    if all(r.failure for r in runs):
-        detail = "; ".join(
-            f"{axis}-first: {r.failure}" for axis, r in zip(AXES, runs, strict=True)
-        )
-        return CompactionResult(NO_CANDIDATE, INFEASIBLE, detail, baseline, ())
-    return CompactionResult(NO_CANDIDATE, ALREADY_TIGHT, "", baseline, ())

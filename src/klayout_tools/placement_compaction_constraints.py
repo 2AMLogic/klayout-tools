@@ -1,7 +1,8 @@
-"""Parse placement geometry and constraints in database units.
+"""Parse placement geometry and constraints into integer internal units.
 
-Footprint bounds round outward. Exact displacements and input origins retain
-fractional DBU until the solver checks the placement lattice.
+A unit is a fixed subdivision of the database unit. Footprint edges, offsets
+and origins keep their exact value, so exact relations hold on the physical
+geometry. Float noise below one unit is discarded at this boundary.
 """
 
 from __future__ import annotations
@@ -9,11 +10,13 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import dataclass
 from fractions import Fraction
-from math import ceil, floor
 from typing import Any, NamedTuple
 
 from ._jsonnum import is_finite_number
 
+#: Internal units per database unit: fine enough to keep off-grid footprint
+#: edges, coarse enough to absorb noise such as ``0.30000000000000004``.
+UNITS_PER_DBU = 1_000_000
 AXES = ("x", "y")
 AXIS_INDEX = {"x": 0, "y": 1}
 PERPENDICULAR = {"x": "y", "y": "x"}
@@ -26,8 +29,7 @@ _ALIGN_MODES = {
 _SYM_AXIS = {"vertical": "x", "horizontal": "y"}
 
 Pair = tuple[str, str]
-Coordinate = int | Fraction
-Point = tuple[Coordinate, Coordinate]
+Point = tuple[int, int]
 Pos = dict[str, Point]
 
 
@@ -36,7 +38,7 @@ class Infeasible(Exception):
 
 
 class Box(NamedTuple):
-    """A footprint's local bbox in database units: ``x0``, ``y0``, ``x1``, ``y1``."""
+    """A footprint's local bbox in internal units: ``x0``, ``y0``, ``x1``, ``y1``."""
 
     x0: int
     y0: int
@@ -65,7 +67,7 @@ class PlacementCandidate:
 
 @dataclass(frozen=True)
 class CompactionProblem:
-    """Everything the solver needs, in database units.
+    """Everything the solver needs, in internal units of ``unit`` micrometres.
 
     Each entry in ``floor`` requires separation on at least one axis.
     Only declared containments can omit that requirement. The lower edge
@@ -74,15 +76,14 @@ class CompactionProblem:
 
     ids: tuple[str, ...]
     boxes: dict[str, Box]
-    dbu: Fraction
+    unit: Fraction
     grid: int
     clearance: dict[str, int]
     floor: dict[Pair, int]
-    order: dict[str, tuple[str, ...]]
     rank: dict[str, dict[str, int]]
     pins: Pos
     abutments: dict[str, list[tuple[str, str, int]]]
-    equalities: dict[str, list[tuple[str, str, Coordinate]]]
+    equalities: dict[str, list[tuple[str, str, int]]]
     groups: tuple[Symmetry, ...]
     obstacles: tuple[tuple[Box, int], ...]
     baseline: Pos
@@ -101,16 +102,16 @@ def high(box: Box, axis: str) -> int:
     return box[AXIS_INDEX[axis] + 2]
 
 
-def align_edge(box: Box, axis: str, mode: str) -> Coordinate:
-    """The exact edge or centre in DBU, including half-DBU centres."""
+def align_edge(box: Box, axis: str, mode: str) -> int:
+    """The exact edge or centre; centres are whole because edges are even."""
     if mode in ("left", "bottom"):
         return low(box, axis)
     if mode == "center":
-        return Fraction(low(box, axis) + high(box, axis), 2)
+        return (low(box, axis) + high(box, axis)) // 2
     return high(box, axis)
 
 
-def separation(a: Point, b: Point) -> Coordinate:
+def separation(a: Point, b: Point) -> int:
     """Signed gap between two extents; negative means overlap."""
     return max(b[0] - a[1], a[0] - b[1])
 
@@ -121,27 +122,22 @@ def extent(p: CompactionProblem, pos: Pos, name: str, axis: str) -> Point:
     return p.boxes[name][i] + pos[name][i], p.boxes[name][i + 2] + pos[name][i]
 
 
-def active(
-    p: CompactionProblem, axis: str, pos: Pos, a: str, b: str, floor: int
-) -> bool:
-    """``a``/``b`` are closer than their floor on the axis across ``axis``,
-    so the ordering on ``axis`` must separate them."""
-    perp = PERPENDICULAR[axis]
-    return separation(extent(p, pos, a, perp), extent(p, pos, b, perp)) < floor
-
-
 def _number(value: Any, where: str) -> Fraction:
     if not is_finite_number(value):
         raise ValueError(f"{where} must be a finite number, got {value!r}")
     return Fraction(str(value))
 
 
+def _units(value: Any, where: str, dbu: Fraction) -> int:
+    """A micrometre value in internal units, rounded to an even number."""
+    return 2 * round(_number(value, where) / dbu * (UNITS_PER_DBU // 2))
+
+
 def _length(value: Any, where: str, dbu: Fraction) -> int:
-    """A non-negative micrometre distance as a lower bound in database units."""
-    exact = _number(value, where)
-    if exact < 0:
+    """A non-negative micrometre distance in internal units."""
+    if _number(value, where) < 0:
         raise ValueError(f"{where} must be >= 0")
-    return ceil(exact / dbu)
+    return _units(value, where, dbu)
 
 
 def _field(entry: Any, name: str, where: str, default: Any = None) -> Any:
@@ -158,17 +154,16 @@ def _field(entry: Any, name: str, where: str, default: Any = None) -> Any:
 
 
 def _box(bbox: Any, where: str, dbu: Fraction) -> Box:
-    """A local bbox in database units, rounded outward so it still encloses
-    the footprint when an edge is off the database grid."""
+    """A local bbox in internal units, keeping off-grid edges exact."""
     if not isinstance(bbox, dict):
         raise ValueError(f"{where} must be a bbox object")
     values = [
-        _number(_field(bbox, k, where), f"{where}.{k}") / dbu
+        _units(_field(bbox, k, where), f"{where}.{k}", dbu)
         for k in ("x0", "y0", "x1", "y1")
     ]
     if values[0] > values[2] or values[1] > values[3]:
         raise ValueError(f"{where} must have x0 <= x1 and y0 <= y1")
-    return Box(floor(values[0]), floor(values[1]), ceil(values[2]), ceil(values[3]))
+    return Box(*values)
 
 
 class _Builder:
@@ -192,17 +187,15 @@ class _Builder:
         self.baseline: Pos = {n: self._origin(origins[n], n) for n in self.ids}
         self.clearance: dict[str, int] = {}
         self.channels: dict[Pair, int] = {}
-        self.equalities: dict[str, list[tuple[str, str, Coordinate]]] = {
-            ax: [] for ax in AXES
-        }
+        self.equalities: dict[str, list[tuple[str, str, int]]] = {ax: [] for ax in AXES}
         self.abutments: dict[str, list[tuple[str, str, int]]] = {ax: [] for ax in AXES}
         self.groups: list[Symmetry] = []
 
     def _origin(self, origin: Any, name: str) -> Point:
         where = f"origins[{name!r}]"
         return (
-            _number(_field(origin, "x", where), f"{where}.x") / self.dbu,
-            _number(_field(origin, "y", where), f"{where}.y") / self.dbu,
+            _units(_field(origin, "x", where), f"{where}.x", self.dbu),
+            _units(_field(origin, "y", where), f"{where}.y", self.dbu),
         )
 
     def pair(self, entry: Any, where: str) -> Pair:
@@ -276,7 +269,7 @@ def _fixed_offsets(b: _Builder, entries: Iterable[Any]) -> None:
         where = f"fixed_offsets[{n}]"
         a, other = b.pair(entry, where)
         for axis, name in (("x", "dx_um"), ("y", "dy_um")):
-            delta = _number(_field(entry, name, where), f"{where}.{name}") / b.dbu
+            delta = _units(_field(entry, name, where), f"{where}.{name}", b.dbu)
             b.equalities[axis].append((a, other, delta))
 
 
@@ -359,7 +352,7 @@ def _derived_order(b: _Builder, axis: str) -> tuple[str, ...]:
     """The order read off the current placement: lower edge, then the edge
     across the axis, then the id."""
 
-    def sort_key(name: str) -> tuple[Coordinate, Coordinate, str]:
+    def sort_key(name: str) -> tuple[int, int, str]:
         i, j = AXIS_INDEX[axis], AXIS_INDEX[PERPENDICULAR[axis]]
         return (
             b.boxes[name][i] + b.baseline[name][i],
@@ -402,7 +395,7 @@ def build_problem(
 ) -> CompactionProblem:
     """Validate the request in ``options`` (the keyword arguments of
     :func:`klayout_tools.placement_compaction.solve_compaction`) and convert
-    it to database units. Raises ``ValueError`` for malformed input."""
+    it to internal units. Raises ``ValueError`` for malformed input."""
     dbu = _number(options["dbu_um"], "dbu_um")
     if dbu <= 0:
         raise ValueError("dbu_um must be > 0")
@@ -413,11 +406,9 @@ def build_problem(
     _fixed_offsets(b, options["fixed_offsets"])
     _symmetry_groups(b, options["symmetry"])
     nested = _nesting(b, options["containments"])
-    ratio = _number(options["grid_um"], "grid_um") / dbu
-    if ratio < 0:
-        raise ValueError("grid_um must be >= 0")
+    ratio = Fraction(_length(options["grid_um"], "grid_um", dbu), UNITS_PER_DBU)
     # If grid / DBU = m/n in lowest terms, m DBU is the first common tick.
-    grid = max(1, ratio.numerator)
+    grid = max(1, ratio.numerator) * UNITS_PER_DBU
     order = {axis: _order(options[f"order_{axis}"], b, axis) for axis in AXES}
     pinned = options["pinned"]
     if (
@@ -429,11 +420,10 @@ def build_problem(
     return CompactionProblem(
         b.ids,
         b.boxes,
-        dbu,
+        dbu / UNITS_PER_DBU,
         grid,
         b.clearance,
         _pair_floors(b, nested),
-        order,
         {axis: {name: n for n, name in enumerate(seq)} for axis, seq in order.items()},
         {name: b.baseline[name] for name in pinned},
         b.abutments,
@@ -442,11 +432,8 @@ def build_problem(
         _obstacles(options["obstacles"], dbu),
         b.baseline,
         {
-            axis: ceil(
-                min(
-                    low(b.boxes[n], axis) + b.baseline[n][AXIS_INDEX[axis]]
-                    for n in b.ids
-                )
+            axis: min(
+                low(b.boxes[n], axis) + b.baseline[n][AXIS_INDEX[axis]] for n in b.ids
             )
             for axis in AXES
         },

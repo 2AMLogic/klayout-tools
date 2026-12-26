@@ -139,7 +139,7 @@ def test_symmetry_pair_can_widen_to_honor_an_exact_offset(offset):
 
 
 @requires_optimizer
-def test_two_centred_members_cannot_share_one_axis_at_the_same_height():
+def test_two_centred_members_stack_to_share_one_axis():
     footprints = {"C": _box(6, 10), "D": _box(6, 10)}
     result = solve_compaction(
         footprints,
@@ -147,9 +147,11 @@ def test_two_centred_members_cannot_share_one_axis_at_the_same_height():
         dbu_um=DBU,
         symmetry=[{"axis": "vertical", "pairs": [], "centered": ["C", "D"]}],
     )
-    # No pair to widen: two centred footprints at one height would overlap.
-    assert (result.status, result.reason) == ("no_candidate", "infeasible")
-    assert result.detail.count("'C' before 'D' on x") == 2
+    # Side by side cannot share a centre, so no axis pass alone finds this.
+    assert result.status == "compacted"
+    (candidate,) = result.candidates
+    assert candidate.origins == _origins(C=(17, 0), D=(17, 10))
+    assert (candidate.width_um, candidate.height_um) == (6.0, 20.0)
 
 
 def test_missing_optimizer_names_the_extra(monkeypatch):
