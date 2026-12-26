@@ -7,4 +7,6 @@
   runner with `Could not find library file`. Both names are now read as
   ngspice compares them, so the issue's deck measures -1 mA from the staged
   files. A quoted name of another section still ships only that section's
-  libraries.
+  libraries. If a name is defined more than once, only its first definition
+  supplies nested libraries, including when that definition comes from an
+  inline include.
