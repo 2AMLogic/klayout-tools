@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 from klayout_tools import place_and_route
+from klayout_tools.lef_header import parse_lef_header
 from klayout_tools.place_and_route import PlaceAndRouteError, run_place_and_route
 from klayout_tools.place_and_route_layers import _pdn_routing_stack
 from test_place_and_route import (
@@ -30,6 +31,7 @@ _SG13G2_STACK = (
     "TopMetal2",
 )
 _SKY130_POWER = {"preset": "sky130hd", "power_net": "VPWR", "ground_net": "VGND"}
+_ONE_PER_LINE = "LAYER {name}\n  TYPE ROUTING ;\nEND {name}\n"
 
 
 def _floorplan_lines(
@@ -40,9 +42,11 @@ def _floorplan_lines(
     stack: tuple[str, ...] = _SKY130_STACK,
     setup=_setup_success_env,
     power=_SKY130_POWER,
+    layouts: dict[str, str] | None = None,
 ) -> list[str]:
     """Run the floorplan stage (OpenROAD stubbed) with one halo'd macro whose
-    supplies are on ``pg_layer``, and return the generated script."""
+    supplies are on ``pg_layer``, and return the generated script. ``layouts``
+    overrides how individual layers are spelled in the tech LEF."""
     _write_macro_lef_with_power_pins(tmp_path / "sram.lef", pg_layer=pg_layer)
     request_path = setup(
         tmp_path,
@@ -62,7 +66,9 @@ def _floorplan_lines(
     # The fabricated install's tech LEF is a placeholder with no layers.
     (tech_lef,) = (tmp_path / "install").glob("**/*.tlef")
     tech_lef.write_text(
-        "".join(f"LAYER {name}\n  TYPE ROUTING ;\nEND {name}\n" for name in stack)
+        "".join(
+            (layouts or {}).get(name, _ONE_PER_LINE).format(name=name) for name in stack
+        )
     )
     _stub_openroad_success(monkeypatch, stages=("floorplan",))
 
@@ -104,6 +110,49 @@ def test_stubbed_sg13g2_preset_with_metal2_macro_halo_connects_to_topmetal1(
     )
 
     assert "add_pdn_connect -grid {macro_u_sram} -layers {Metal2 TopMetal1}" in lines
+
+
+@pytest.mark.parametrize(
+    "layout",
+    [
+        "LAYER {name} TYPE ROUTING ;\nEND {name}\n",
+        "LAYER {name}\n  TYPE ROUTING ; END {name}\n",
+        "LAYER {name} TYPE ROUTING ; DIRECTION HORIZONTAL ; END {name}\n",
+        # No newline before the next layer's declaration.
+        "LAYER {name} TYPE ROUTING ; END {name} ",
+        "LAYER\n{name}\nTYPE\nROUTING\n;\nEND\n{name}\n",
+    ],
+)
+@pytest.mark.parametrize(
+    "pg_layer,nearest,stack,setup,power",
+    [
+        (
+            "Metal2",
+            "TopMetal1",
+            _SG13G2_STACK,
+            _setup_sg13g2_success_env,
+            {"preset": "sg13g2"},
+        ),
+        ("met3", "met4", _SKY130_STACK, _setup_success_env, _SKY130_POWER),
+    ],
+)
+def test_macro_connects_to_the_nearest_strap_however_the_tech_lef_is_wrapped(
+    tmp_path, monkeypatch, layout, pg_layer, nearest, stack, setup, power
+):
+    """A newline is ordinary LEF whitespace: dropping the nearest strap's layer
+    from the stack would silently connect the macro to a higher strap."""
+    lines = _floorplan_lines(
+        tmp_path,
+        monkeypatch,
+        pg_layer=pg_layer,
+        stack=stack,
+        setup=setup,
+        power=power,
+        layouts={nearest: layout},
+    )
+
+    connect = f"add_pdn_connect -grid {{macro_u_sram}} -layers {{{pg_layer} {nearest}}}"
+    assert connect in lines
 
 
 @pytest.mark.parametrize("pg_layer", ["met6", "mettop"])
@@ -220,3 +269,30 @@ def test_routing_stack_is_the_routing_layers_in_tech_lef_order(tmp_path):
 
     assert _pdn_routing_stack(str(tech_lef)) == ("Metal5", "TopMetal1")
     assert _pdn_routing_stack(str(tmp_path / "missing.tlef")) == ()
+
+
+def test_layer_references_are_not_read_as_layer_blocks():
+    """`LAYER x ;` (vias, ports) and `PROPERTYDEFINITIONS` entries open no
+    block, although the block matcher does not depend on line breaks."""
+    header = parse_lef_header(
+        "PROPERTYDEFINITIONS LAYER LEF58_TYPE STRING ; END PROPERTYDEFINITIONS\n"
+        "VIA v1 LAYER M1 ; RECT 0 0 1 1 ; LAYER M2 ; RECT 0 0 1 1 ; END v1\n"
+        "LAYER M1 TYPE ROUTING ; END M1 LAYER V1 TYPE CUT ; END V1\n"
+        "LAYER M2 TYPE ROUTING ; END M2\n"
+        "VIA v2 LAYER M1 ; RECT 0 0 1 1 ; END v2\n",
+        sort_layers=False,
+    )
+
+    assert [(layer["name"], layer["type"]) for layer in header["layers"]] == [
+        ("M1", "ROUTING"),
+        ("V1", "CUT"),
+        ("M2", "ROUTING"),
+    ]
+
+
+def test_routing_stack_of_a_tech_lef_with_one_line_layer_blocks():
+    fixture = Path(__file__).parent / "fixtures" / "place_and_route"
+
+    assert _pdn_routing_stack(
+        str(fixture / "openroad_26Q3-1510_renamed_bus_bit.lef")
+    ) == ("M1", "M2")

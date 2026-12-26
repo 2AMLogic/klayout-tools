@@ -1,1 +1,1 @@
-- **place-and-route: a macro halo now orders strap and pin layers by the tech LEF**, not the number in the layer name, so the `sg13g2` preset with a `Metal2` macro P/G pin is no longer rejected (#11123).
+- **place-and-route: a macro halo now orders strap and pin layers by the tech LEF**, not the number in the layer name, so the `sg13g2` preset with a `Metal2` macro P/G pin is no longer rejected (#11123). Layer, site and macro blocks are now read however the LEF wraps its lines, so a `LAYER Metal2 TYPE ROUTING ;` written on one line is no longer dropped from that order.

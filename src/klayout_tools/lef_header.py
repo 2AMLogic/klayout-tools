@@ -53,18 +53,17 @@ from typing import Any
 #: Strip everything from a ``#`` to end of line -- LEF's only comment form.
 _COMMENT_RE = re.compile(r"#.*")
 
-#: A top-level, block-scoped declaration: ``KEYWORD name`` starting its own
-#: line, closed by ``END name`` starting its own line. Verified against a
-#: real sky130 tech LEF (``SITE``/``LAYER``) and macro LEF (``MACRO``) --
-#: none of these three block kinds nest another same-kind block, so a single
-#: non-greedy ``re.findall`` correctly finds every top-level instance without
-#: a recursive-descent tokenizer. (``PIN``/``PORT``/``OBS`` blocks nested
-#: *inside* a ``MACRO`` are handled separately by :func:`_parse_macro_body`,
-#: since ``PORT``/``OBS`` close with a bare ``END`` -- no name -- which this
-#: pattern does not match.)
+#: A top-level ``KEYWORD name ... END name`` block. LEF treats a newline like
+#: any other whitespace, so a block may share lines with its own statements or
+#: with its neighbours. ``KEYWORD name ;`` is a reference (``LAYER met1 ;`` in
+#: a ``VIA``/``PORT``), not a block opening. None of the three block kinds nest
+#: another same-kind block, so one non-greedy ``re.findall`` finds every
+#: top-level instance. (``PIN``/``PORT``/``OBS`` inside a ``MACRO`` are handled
+#: by :func:`_parse_macro`.)
 _BLOCK_RE = re.compile(
-    r"^[ \t]*(SITE|LAYER|MACRO)[ \t]+(\S+)[ \t]*\n(.*?)^[ \t]*END[ \t]+\2[ \t]*$",
-    re.MULTILINE | re.DOTALL,
+    r"(?<![^\s;])(SITE|LAYER|MACRO)\s+([^\s;]+)(?=\s)(?!\s*;)"
+    r"(.*?)(?<![^\s;])END\s+\2(?!\S)",
+    re.DOTALL,
 )
 
 #: A ``PIN name ... END name`` block nested inside a ``MACRO`` body. Its own
