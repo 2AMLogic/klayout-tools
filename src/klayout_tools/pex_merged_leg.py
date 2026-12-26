@@ -47,6 +47,7 @@ from typing import Any
 from ._provenance import sha256_file
 from .extract import run_extract
 from .extract_netlist_target import OutputPathError, resolve_netlist_target
+from .extract_netselect import split_exact_net_selectors
 from .extract_preflight import preflight_layout
 from .pex_errors import PexError
 from .pex_merged_pins import bind_declared_ports, replace_port_header
@@ -69,15 +70,15 @@ def _format_number(value: float) -> str:
     return f"{value:.6g}"
 
 
-def _fresh_node(preferred: str, used: set[str]) -> str:
-    """Reserve a node in SPICE's case-insensitive namespace."""
-    node = preferred
+def _fresh_name(preferred: str, used: set[str]) -> str:
+    """Reserve a node or instance name, which SPICE reads case-insensitively."""
+    name = preferred
     index = 1
-    while node.casefold() in used:
-        node = f"{preferred}_{index}"
+    while name.casefold() in used:
+        name = f"{preferred}_{index}"
         index += 1
-    used.add(node.casefold())
-    return node
+    used.add(name.casefold())
+    return name
 
 
 def _substrate_return(
@@ -100,7 +101,7 @@ def _substrate_return(
         "runset": runset,
         "node": merged_name[cluster]
         if cluster is not None and runset is not None
-        else _fresh_node(substrate, used),
+        else _fresh_name(substrate, used),
         "tie_resistance_ohm": tie["resistance_ohm"],
     }
 
@@ -109,6 +110,7 @@ def _coupling_cards(
     parasitic_nets: Sequence[Mapping[str, Any]],
     hubs: Mapping[int, str],
     nodes: Mapping[int, str],
+    used: set[str],
 ) -> tuple[list[str], list[dict[str, Any]]]:
     """Coupling rows name labels only. Both ends must resolve uniquely across
     the full curated report, including islands outside the matched set."""
@@ -130,9 +132,10 @@ def _coupling_cards(
             reason = "unmatched_endpoint"
         else:
             i, j = ids[a][0], ids[b][0]
+            # Joined node names can repeat: (A, B_C) and (A_B, C).
+            instance = _fresh_name(f"C{nodes[i]}_{nodes[j]}_plcc", used)
             cards.append(
-                f"C{nodes[i]}_{nodes[j]}_plcc {hubs[i]} {hubs[j]} "
-                f"{_format_number(capacitance * 1e-15)}"
+                f"{instance} {hubs[i]} {hubs[j]} {_format_number(capacitance * 1e-15)}"
             )
             continue
         omitted.append({"curated_nets": [a, b], "reason": reason})
@@ -158,7 +161,8 @@ def merge_parasitics(
     path = Path(netlist_path)
     lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
     nodes = {m["cluster_id"]: renames.get(m["runset"], m["runset"]) for m in matched}
-    # A fresh global return must not globalize an existing node in any circuit.
+    # A fresh global return must not globalize an existing node in any circuit,
+    # nor an added card reuse an instance name: `used` holds every token.
     used = {
         token.casefold()
         for line in lines
@@ -182,16 +186,18 @@ def merge_parasitics(
         resistance = float(entry["resistance_ohm"])
         capacitance = float(entry["capacitance_ff"])
         if resistance > 0.0:
-            hub = _fresh_node(f"{node}__kltph", used)
-            cards.append(f"R{node}_plr {node} {hub} {_format_number(resistance)}")
+            hub = _fresh_name(f"{node}__kltph", used)
+            instance = _fresh_name(f"R{node}_plr", used)
+            cards.append(f"{instance} {node} {hub} {_format_number(resistance)}")
         hubs[cluster] = hub
         if capacitance > 0.0 and ground:
             wrote_ground_cap = True
+            instance = _fresh_name(f"C{node}_plc", used)
             cards.append(
-                f"C{node}_plc {hub} {ground['node']} "
+                f"{instance} {hub} {ground['node']} "
                 f"{_format_number(capacitance * 1e-15)}"
             )
-    coupled, omitted = _coupling_cards(parasitic_nets, hubs, nodes)
+    coupled, omitted = _coupling_cards(parasitic_nets, hubs, nodes, used)
     cards.extend(coupled)
     report_block["omitted_couplings"] = omitted
     global_node = None
@@ -199,8 +205,9 @@ def merge_parasitics(
         node = ground["node"]
         if ground["runset"] is None:
             global_node = node
+        instance = _fresh_name(f"R{node}_dctie", used)
         cards.append(
-            f"R{node}_dctie {node} 0 {_format_number(ground['tie_resistance_ohm'])}"
+            f"{instance} {node} 0 {_format_number(ground['tie_resistance_ohm'])}"
         )
         report_block["substrate_return"] = ground
     if cards or renames or "declared_ports" in report_block:
@@ -395,6 +402,15 @@ def merged_runset_extract(
             "mom_rlc_inductance_nh": options.mom_rlc_inductance_nh,
         }
     )
+
+    # The curated call below carries internal geometry probes a caller's
+    # `probe:` selector must never resolve against.
+    if refused := split_exact_net_selectors(options.critical_nets).probes:
+        raise PexError(
+            f"--critical-net 'probe:{refused[0]}' is not supported: `klt pex` takes "
+            "no --probe. Name the net by its label; a net spelled "
+            f"'probe:{refused[0]}' is --critical-net 'literal:probe:{refused[0]}'"
+        )
 
     source = preflight_layout(
         layout_path, deck_name, top=options.top, label_layers=options.label_layers

@@ -6,7 +6,8 @@ stubbed and writes a real ``.lvsdb`` over a device-less layout of three
 same-level wires, while the curated ``sg13g2`` leg, which curates
 ``metal_sidewalls``, runs for real in-process. ``AGR`` and ``VIC`` face each
 other across 0.22 um, inside Metal2's own 0.42 um lookback, so that pair
-couples; ``FAR`` sits 0.50 um from ``VIC`` and does not.
+couples; ``FAR`` sits 0.50 um from ``VIC`` and does not. Other wire sets are
+``(name, left edge in dbu)`` rows of the same 2 x 1 um wire.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ import pytest
 
 from klayout_tools.cli import main
 from klayout_tools.pex import run_pex
+from klayout_tools.pex_errors import PexError
 from klayout_tools.pex_merged_leg import merged_runset_extract
 from klayout_tools.pex_runset import PexExtractOptions, PexRunset, extraction_fields
 
@@ -30,11 +32,14 @@ AGR_VIC_LATERAL_F = 4.0981e-17
 AGR_VIC_CARD = f"CAGR_VIC_plcc AGR__kltph VIC__kltph {AGR_VIC_LATERAL_F:g}"
 
 
-def _make_wire_layout() -> kdb.Layout:
+WIRES = (("AGR", 0), ("VIC", 2220), ("FAR", 4720))
+
+
+def _make_wire_layout(wires=WIRES) -> kdb.Layout:
     layout = kdb.Layout()
     layout.dbu = 0.001
     top = layout.create_cell("TOP")
-    for name, left in (("AGR", 0), ("VIC", 2220), ("FAR", 4720)):
+    for name, left in wires:
         top.shapes(layout.layer(*METAL2)).insert(kdb.Box(left, 0, left + 2000, 1000))
         top.shapes(layout.layer(*METAL2_TEXT)).insert(
             kdb.Text(name, kdb.Trans(left + 1000, 500))
@@ -69,7 +74,7 @@ def _write_lvsdb(gds: str, schem: str, out: str, drop: kdb.Box | None) -> None:
 def wire_runset(monkeypatch, tmp_path):
     """Replace the runset subprocess; ``state["drop"]`` is the box the fake
     runset does not see."""
-    state: dict = {"drop": None}
+    state: dict = {"drop": None, "runs": 0}
     fake_bin = tmp_path / "klayout"
     fake_bin.write_text("#!/bin/sh\n")
     fake_bin.chmod(0o755)
@@ -81,6 +86,7 @@ def wire_runset(monkeypatch, tmp_path):
             return real_run(cmd, *a, **kw)
         if cmd[1:] == ["-v"]:
             return subprocess.CompletedProcess(cmd, 0, "KLayout 0.30.12\n", "")
+        state["runs"] += 1
         args = dict(c.split("=", 1) for c in cmd if "=" in c and c != "-rd")
         _write_lvsdb(args["input"], args["schematic"], args["report"], state["drop"])
         return subprocess.CompletedProcess(cmd, 0, "", "")
@@ -89,19 +95,19 @@ def wire_runset(monkeypatch, tmp_path):
     return state
 
 
-def _inputs(tmp_path, name):
+def _inputs(tmp_path, name, wires=WIRES):
     work = tmp_path / name
     work.mkdir()
     gds = work / "wires.gds"
-    _make_wire_layout().write(str(gds))
+    _make_wire_layout(wires).write(str(gds))
     deck_file = work / "pdk.lvs"
     deck_file.write_text("# runset\n")
     return str(gds), str(deck_file)
 
 
-def _merged_wires(tmp_path, name="leg", **selectors):
+def _merged_wires(tmp_path, name="leg", wires=WIRES, **selectors):
     """One merged run over the wires through the installed fake runset."""
-    gds, deck_file = _inputs(tmp_path, name)
+    gds, deck_file = _inputs(tmp_path, name, wires)
     report = merged_runset_extract(
         layout_path=gds,
         output=str(tmp_path / name / "leg.spice"),
@@ -257,3 +263,53 @@ def test_lateral_coupling_is_absent_without_a_selector_or_off_the_merged_route()
     assert "lateral_coupling" not in extraction_fields(merged)
     unmodelled = {**merged, "parasitics": {"lateral_coupling": "unmodelled"}}
     assert extraction_fields(unmodelled)["lateral_coupling"] == "unmodelled"
+
+
+def test_pairs_that_join_to_one_spelling_get_distinct_instance_names(
+    tmp_path, wire_runset
+):
+    """``(A, B_C)`` and ``(A_B, C)`` both join to ``CA_B_C_plcc``; a repeated
+    instance name makes the simulator reject the whole circuit."""
+    wires = (("A", 0), ("B_C", 2220), ("A_B", 10000), ("C", 12220))
+    report, text = _merged_wires(tmp_path, "pairs", wires=wires, critical_net_all=True)
+
+    value = f"{AGR_VIC_LATERAL_F:g}"
+    assert _plcc(text) == [
+        f"CA_B_C_plcc A__kltph B_C__kltph {value}",
+        f"CA_B_C_plcc_1 A_B__kltph C__kltph {value}",
+    ]
+    assert report["net_correspondence"]["omitted_couplings"] == []
+    names = [
+        line.split()[0].casefold()
+        for line in text.splitlines()
+        if line.startswith(("R", "C"))
+    ]
+    assert len(names) == len(set(names))
+
+
+@pytest.mark.parametrize("name", ["kltcorr|metal1|2|1-0", "clock"])
+def test_probe_selector_is_refused_before_any_extraction(tmp_path, wire_runset, name):
+    """The correspondence's internal probes are not caller inputs: neither a
+    guessed internal name nor an unknown one reaches the curated leg."""
+    with pytest.raises(PexError) as refused:
+        _merged_wires(tmp_path, "probe", critical_nets=["VIC", f"probe:{name}"])
+
+    message = str(refused.value)
+    assert "`klt pex` takes no --probe" in message
+    assert f"literal:probe:{name}" in message
+    assert message.count("kltcorr") == (3 if name.startswith("kltcorr") else 0)
+    assert wire_runset["runs"] == 0
+    assert not (tmp_path / "probe" / "leg.spice").exists()
+
+
+def test_literal_prefix_names_a_net_spelled_like_a_probe_selector(
+    tmp_path, wire_runset
+):
+    wires = (("probe:clk", 0), ("VIC", 2220))
+    report, text = _merged_wires(
+        tmp_path, "literal", wires=wires, critical_nets=["literal:probe:clk"]
+    )
+
+    assert report["parasitics"]["critical_nets"] == ["probe:clk"]
+    assert len(_plcc(text)) == 1
+    assert report["net_correspondence"]["omitted_couplings"] == []

@@ -175,7 +175,11 @@ citation identifies an unmatched substrate return when one was used.
   resolves to nothing, and `--distributed-rc`, which also keys on
   `--critical-net`, stays refused. The plain runset leg (no `--deck`) and
   `klt extract --engine klayout-runset` refuse every `--critical-net*`
-  option as before.
+  option as before. So does a `probe:<name>` selector: `klt pex` takes no
+  `--probe`, and the correspondence's own probes are not caller inputs.
+- Added cards get instance names unique in SPICE's case-insensitive
+  namespace (a `_<n>` suffix on a repeat), because joining two node names
+  with `_` can spell the same name for two different pairs.
 - `klt extract` itself still extracts devices-and-connectivity only under
   the runset engine; the merged leg is a `klt pex` concern (the leg `klt
   pex` re-simulates), and `klt extract --engine klayout-runset --deck`

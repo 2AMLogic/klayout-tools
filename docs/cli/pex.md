@@ -2279,6 +2279,12 @@ correspondence cannot place is listed in
 `ambiguous_label`) and gets no card. A selector that matches no net is
 reported in `warnings`, in `klt extract`'s own words, and adds nothing.
 
+`--critical-net probe:<name>` is refused on this route before extraction:
+`klt pex` takes no `--probe`, and the probes the correspondence generates
+internally are not selectable. `literal:<name>` names a net whose own label
+starts with `probe:`. This route takes one `--top` (see ["Flags refused with
+two or more `--top`"](#flags-refused-with-two-or-more---top)).
+
 **What the envelope says.** Additive `extraction` fields, present **only** under
 this engine (a default-engine envelope is byte-identical to one produced before
 the route existed; `schema_version` stays `2`):
@@ -2292,7 +2298,7 @@ the route existed; `schema_version` stays `2`):
 | `extraction.device_counts` | `{class: count}` — what the runset recognised, so a reader sees a family is present (or absent) without the extract JSON. Counted over the **instantiated hierarchy**, not the selected circuit alone: a hierarchical runset's top often holds no device itself (its devices sit in called cells), and the selected circuit's own count would read `{}` for a design full of them. Equal to `klt extract`'s `device_counts` for a flat runset, and to its `instantiated_device_counts` always. |
 | `extraction.device_count` | The total of `extraction.device_counts` — under this engine it replaces the echo of `klt extract`'s selected-circuit `device_count`, so the two never disagree. |
 | `extraction.extra_circuits` | `[circuit, …]` — the circuits the runset wrote besides the selected one; `[]` for a flat runset. A non-empty list is how a reader knows the extraction is hierarchical and that `extraction.net_count` still describes the selected circuit alone (nets inside a called cell are not summed: a net is not a per-instance quantity). |
-| `extraction.critical_nets` | Merged leg only, and only under a `--critical-net*` selector (issue #11075): the request echoed back, or the resolved **curated** names for the pattern/all forms — the same echo the default engine reports, unioned across `--top` on a multi-top run. `[]` otherwise, as on a plain runset leg. |
+| `extraction.critical_nets` | Merged leg only, and only under a `--critical-net*` selector (issue #11075): the request echoed back, or the resolved **curated** names for the pattern/all forms — the same echo the default engine reports. `[]` otherwise, as on a plain runset leg. There is no union across tops here: `--engine klayout-runset` refuses two or more `--top` values. |
 | `extraction.lateral_coupling` | Merged leg only, and only under a `--critical-net*` selector (issue #11075): `klt extract`'s own capability signal for the lateral pass — `"computed"` when the curated deck has a `metal_sidewalls` coefficient, `"unmodelled"` when it has none (`sg13cmos5l`), so a zero coupling capacitor is distinguishable from a deck that cannot model one. Requested-ness, not matched-ness. Absent otherwise, so an envelope without a selector is unchanged. |
 
 `extraction.deck` is `null` and `extraction.model` is `null` on a plain
