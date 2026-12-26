@@ -12,4 +12,7 @@
   paired or not. The option is not echoed in the report's `options` block, so
   `--check --rerun` writes no file and reports no drift; `portable_paths`
   applies to the reported path. A non-boolean value or a netlist that cannot be
-  written is an application error (exit 1). Omitted or `false`, nothing changes.
+  written is an application error (exit 1), as is a destination that is one of
+  the run's own inputs (a retained netlist fed back as the reference). `/`, `\`
+  and `%` in a top cell's name are percent-encoded, and a failed write leaves no
+  partial file. Omitted or `false`, nothing changes.

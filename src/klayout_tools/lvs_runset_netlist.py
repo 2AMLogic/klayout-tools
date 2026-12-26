@@ -10,7 +10,15 @@ The file lands where the ``klayout`` engine writes its own
 (``<request-dir>/.klt/lvs/<top>.spice``, :func:`lvs_artifacts_dir`) and its
 path is the report's ``environment.extracted_netlist``. It is the post-runset
 netlist -- after whatever simplify or align the runset applied -- not the
-``klayout`` engine's pre-combine snapshot. A module of its own so
+``klayout`` engine's pre-combine snapshot.
+
+The write is guarded three ways: the top name is encoded into one filename
+component (a GDS cell may be named ``RF/BIAS``); a destination the run read
+as input -- a previous run's retained netlist fed back as the reference,
+directly or through ``.include`` -- is refused; and the file is written to a
+temporary sibling that replaces the destination only once it is complete.
+
+A module of its own so
 :mod:`klayout_tools.lvs_runset` stays within the file-size ratchet.
 
 Three facts the writer here is built around (measured on the pip
@@ -39,7 +47,9 @@ Three facts the writer here is built around (measured on the pip
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping
+import re
+import tempfile
+from collections.abc import Iterator, Mapping
 from typing import Any
 
 from .extract_netlist_write import write_spice_netlist
@@ -56,6 +66,18 @@ _UNNAMED_TOP = "top"
 #: First words of the comment that precedes each device card, to grep for.
 _DEVICE_COMMENT_PREFIX = "klt layout device"
 
+#: Characters of a top name that would split or end a filename component, and
+#: the ``%`` that escapes them (so two names never share one file).
+_NOT_IN_FILENAME = re.compile(r"[%/\\\0]")
+
+#: The target of a ``.include``/``.inc`` directive as KLayout's SPICE reader
+#: takes it: a quoted string, else one token; ``+`` continuations followed.
+_INCLUDE_TARGET = re.compile(
+    r"""^[ \t]*\.(?:include|inc)(?:[ \t]|\n[ \t]*\+)+"""
+    r"""(?:"([^"\n]+)"|'([^'\n]+)'|([^\s'"]+))""",
+    re.IGNORECASE | re.MULTILINE,
+)
+
 
 def keep_extracted_requested(options: Mapping[str, Any]) -> bool:
     """``options.keep_extracted``: ``true`` or ``false``, else ``LvsError``."""
@@ -70,8 +92,60 @@ def keep_extracted_requested(options: Mapping[str, Any]) -> bool:
 
 def extracted_netlist_path(request_dir: str, top: str | None) -> str:
     """``<request-dir>/.klt/lvs/<top>.spice``, the ``klayout`` engine's
-    location for its retained netlist."""
-    return os.path.join(lvs_artifacts_dir(request_dir), f"{top or _UNNAMED_TOP}.spice")
+    location for its retained netlist. ``top`` is a cell name, not a path:
+    ``/``, ``\\``, ``%`` and NUL are percent-encoded, so the file is always
+    directly inside that directory."""
+    stem = _NOT_IN_FILENAME.sub(
+        lambda match: f"%{ord(match.group()):02X}", top or _UNNAMED_TOP
+    )
+    return os.path.join(lvs_artifacts_dir(request_dir), f"{stem}.spice")
+
+
+def _reference_files(reference: str) -> Iterator[str]:
+    """``reference`` and every file its ``.include``/``.inc`` directives
+    reach, a relative target resolving from the including file's directory.
+    A file that cannot be read is yielded and not descended into."""
+    pending, seen = [reference], set()
+    while pending:
+        path = pending.pop()
+        if os.path.realpath(path) in seen:
+            continue
+        seen.add(os.path.realpath(path))
+        yield path
+        if not os.path.isfile(path):
+            continue
+        try:
+            with open(path, encoding="utf-8", errors="replace") as handle:
+                text = handle.read()
+        except OSError:
+            continue
+        for match in _INCLUDE_TARGET.finditer(text):
+            target = "".join(match.groups(""))  # one of the three spellings
+            target = os.path.expanduser(os.path.expandvars(target))
+            pending.append(os.path.join(os.path.dirname(path), target))
+
+
+def _refuse_input_overwrite(
+    netlist_path: str, *, layout: str, reference: str, deck_file: str
+) -> None:
+    """Raise ``LvsError`` when ``netlist_path`` is, by any spelling or link, a
+    file this run read: overwriting it would destroy the input, and the
+    report's digests would then attest the replacement."""
+    if not os.path.exists(netlist_path):
+        return
+    inputs = [("layout.file", layout), ("deck_file", deck_file)]
+    inputs += [
+        ("reference netlist or one of its includes", path)
+        for path in _reference_files(reference)
+    ]
+    for label, path in inputs:
+        if os.path.exists(path) and os.path.samefile(netlist_path, path):
+            raise LvsError(
+                f"refusing to write extracted netlist '{netlist_path}': it is "
+                f"the {label} this run read ('{path}'). Copy that input elsewhere "
+                f"and point the request at the copy, or omit "
+                f"options.{KEEP_EXTRACTED_OPTION}."
+            )
 
 
 def _one_line(text: str) -> str:
@@ -132,15 +206,23 @@ def _layout_netlist(lvsdb_path: str) -> tuple[Any, Any]:
 
 
 def write_extracted_netlist(
-    lvsdb_path: str, request_dir: str, top: str | None, *, deck_file: str
+    lvsdb_path: str,
+    request_dir: str,
+    top: str | None,
+    *,
+    layout: str,
+    reference: str,
+    deck_file: str,
 ) -> str:
     """Write the layout-side netlist of ``lvsdb_path`` to
     :func:`extracted_netlist_path` under ``request_dir`` as SPICE, and return
     that path. Raises ``LvsError`` for any failure, so a report never names
-    a file that was not written.
+    a file that was not written; a failed write leaves what was at the path
+    before, or nothing.
 
-    ``deck_file`` names the runset in the file's description line, by
-    basename: no host path is written."""
+    ``layout``, ``reference`` and ``deck_file`` are the run's inputs, none of
+    which may be the destination. ``deck_file`` also names the runset in the
+    file's description line, by basename: no host path is written."""
     owner, netlist = _layout_netlist(lvsdb_path)
     netlist_path = extracted_netlist_path(request_dir, top)
     description = (
@@ -149,9 +231,18 @@ def write_extracted_netlist(
         f"'{_DEVICE_COMMENT_PREFIX}' comment above each card lists its class "
         "and every parameter"
     )
+    _refuse_input_overwrite(
+        netlist_path, layout=layout, reference=reference, deck_file=deck_file
+    )
     try:
-        os.makedirs(os.path.dirname(netlist_path), exist_ok=True)
-        write_spice_netlist(netlist, netlist_path, _commenting_writer(), description)
+        directory = os.path.dirname(netlist_path)
+        os.makedirs(directory, exist_ok=True)
+        # A sibling directory, not mkstemp: the writer then creates the file
+        # with the usual permissions, and a partial one is removed with it.
+        with tempfile.TemporaryDirectory(dir=directory, prefix=".retain-") as staging:
+            staged = os.path.join(staging, "netlist.spice")
+            write_spice_netlist(netlist, staged, _commenting_writer(), description)
+            os.replace(staged, netlist_path)
     except Exception as exc:
         raise LvsError(
             f"could not write extracted netlist '{netlist_path}': {exc}"

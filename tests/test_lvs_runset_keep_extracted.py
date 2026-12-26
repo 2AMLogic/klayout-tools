@@ -239,6 +239,8 @@ def test_unreadable_database_is_an_lvs_error(tmp_path):
             str(tmp_path / "missing.lvsdb"),
             str(tmp_path),
             "TOP",
+            layout=str(tmp_path / "l.gds"),
+            reference=str(tmp_path / "ref.sp"),
             deck_file=str(tmp_path / "pdk.lvs"),
         )
     assert not (tmp_path / ".klt").exists()
@@ -252,6 +254,140 @@ def test_non_boolean_is_refused_before_the_runset_is_launched(
         run_lvs(_request(tmp_path, keep_extracted=value))
     assert "cmd" not in fake_klayout
     assert not (tmp_path / ".klt").exists()
+
+
+# --------------------------------------------------------------------------- #
+# The write never destroys an input or a good artifact, and stays confined
+# --------------------------------------------------------------------------- #
+
+
+@pytest.mark.parametrize(
+    "route", ["direct", "symlink", "include", "nested-include", "deck_file"]
+)
+def test_an_input_at_the_destination_is_refused_and_left_intact(
+    tmp_path, fake_klayout, route
+):
+    destination = _retained(tmp_path)
+    destination.parent.mkdir(parents=True)
+    content = "# runset\n" if route == "deck_file" else fx.SPICE_ONE
+    destination.write_text(content)
+    named = destination
+    if route == "symlink":
+        named = tmp_path / "linked.sp"
+        named.symlink_to(destination)
+    elif route == "include":
+        named = tmp_path / "wrapper.sp"
+        named.write_text(".include .klt/lvs/TOP.spice\n")
+    elif route == "nested-include":
+        (tmp_path / "sub dir").mkdir()
+        (tmp_path / "sub dir" / "mid.sp").write_text(
+            ".INC\n+ '../.klt/lvs/TOP.spice'\n"
+        )
+        named = tmp_path / "wrapper.sp"
+        named.write_text('.include "sub dir/mid.sp"\n')
+    override = (
+        {"deck_file": str(named)}
+        if route == "deck_file"
+        else {"reference": {"netlist": str(named)}}
+    )
+    path = tmp_path / "request.json"
+    path.write_text(
+        fx.request(tmp_path, 1, options={"keep_extracted": True}, **override)
+    )
+
+    with pytest.raises(LvsError, match="refusing to write extracted netlist"):
+        run_lvs(str(path))
+
+    assert destination.read_text() == content
+    assert not list(destination.parent.glob(".retain-*"))
+
+
+def test_a_retained_netlist_that_is_not_an_input_is_replaced(tmp_path, fake_klayout):
+    destination = _retained(tmp_path)
+    destination.parent.mkdir(parents=True)
+    destination.write_text("stale\n")
+    (tmp_path / "other.sp").write_text("* unrelated include\n")
+    reference = tmp_path / "wrapper.sp"
+    reference.write_text(f".include other.sp\n{fx.SPICE_ONE}")
+    path = tmp_path / "request.json"
+    path.write_text(
+        fx.request(
+            tmp_path,
+            1,
+            options={"keep_extracted": True},
+            reference={"netlist": str(reference)},
+        )
+    )
+
+    run_lvs(str(path))
+
+    assert _RESISTOR_COMMENT in destination.read_text()
+    assert os.listdir(destination.parent) == [destination.name]
+
+
+@pytest.mark.parametrize("previous_run", [True, False], ids=["rewrite", "first"])
+def test_a_failed_write_leaves_no_partial_netlist(
+    tmp_path, fake_klayout, monkeypatch, previous_run
+):
+    path = _request(tmp_path, keep_extracted=True)
+    destination = _retained(tmp_path)
+    if previous_run:
+        run_lvs(path)
+    before = destination.read_bytes() if previous_run else None
+    comment = lvs_runset_netlist._device_comment
+
+    def fail_on_the_resistor(device):
+        if device.expanded_name() == "R1":  # after the NMOS card is written
+            raise RuntimeError("injected")
+        return comment(device)
+
+    monkeypatch.setattr(lvs_runset_netlist, "_device_comment", fail_on_the_resistor)
+
+    with pytest.raises(LvsError, match="could not write extracted netlist"):
+        run_lvs(path)
+
+    if previous_run:
+        assert destination.read_bytes() == before
+    assert os.listdir(destination.parent) == (
+        [destination.name] if previous_run else []
+    )
+
+
+@pytest.mark.parametrize(
+    ("top", "stem"),
+    [
+        ("RF/BIAS", "RF%2FBIAS"),
+        ("RF%2FBIAS", "RF%252FBIAS"),
+        ("/abs/name", "%2Fabs%2Fname"),
+        ("../../escape", "..%2F..%2Fescape"),
+        ("..\\..\\escape", "..%5C..%5Cescape"),
+        ("..", ".."),
+        ("amp$1[0].x-y", "amp$1[0].x-y"),
+    ],
+)
+def test_a_top_name_is_one_filename_in_the_artifact_directory(tmp_path, top, stem):
+    path = lvs_runset_netlist.extracted_netlist_path(str(tmp_path), top)
+    assert path == str(_retained(tmp_path, stem))
+    assert os.path.dirname(os.path.normpath(path)) == str(tmp_path / ".klt" / "lvs")
+
+
+def test_a_database_top_with_a_separator_is_retained_inside_the_directory(
+    tmp_path, fake_klayout
+):
+    def rename(layout, reference):
+        _add_devices(layout, spiral=True)
+        _add_devices(reference, spiral=True)
+        for netlist in (layout, reference):
+            netlist.circuit_by_name("TOP").name = "RF/BIAS"
+
+    fake_klayout["netlist_options"]["configure_netlists"] = rename
+
+    report = run_lvs(_request(tmp_path, keep_extracted=True))
+
+    assert report["top"] == "RF/BIAS"
+    retained = _retained(tmp_path, "RF%2FBIAS")
+    assert report["environment"]["extracted_netlist"] == str(retained)
+    assert _RESISTOR_COMMENT in retained.read_text()
 
 
 # --------------------------------------------------------------------------- #

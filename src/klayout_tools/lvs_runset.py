@@ -426,11 +426,15 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
             + abstract_findings(abstract_echo, lvsdb_path)
             + name_binding_findings(record)
         )
-        # Issue #11103: read from the database before the work dir goes.
-        extracted_netlist = None
+        extracted_netlist = None  # #11103: read before the work dir goes.
         if keep_extracted:
             extracted_netlist = lvs_runset_netlist.write_extracted_netlist(
-                lvsdb_path, request_dir, shown_top, deck_file=deck_file
+                lvsdb_path,
+                request_dir,
+                shown_top,
+                layout=layout,
+                reference=reference,
+                deck_file=deck_file,
             )
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)

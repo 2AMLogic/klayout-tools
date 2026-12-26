@@ -340,7 +340,7 @@ Request fields (in addition to `layout.file` [+ `layout.top`] and
 | `options.klayout_binary` | Binary override; else `$KLT_KLAYOUT_BINARY`, else `klayout` on `PATH`. A missing binary is an actionable error (exit 1); the default engine stays pip-only. |
 | `options.abstract_cell_name_binding` | Opt-in, issue #8560. `true` runs the foundry runset behind klt's name-binding wrapper for `layout.abstract_cells` (below). Must be `true` or `false`, and requires a non-empty `layout.abstract_cells`. Default `false`: the unmodified-runset verdict. Echoed in `options` and replayed by `--check --rerun`. |
 | `options.power_connectivity` | Issues #9021, #9022. `false`, `true`, `{"expected_nets": {"<PIN>": "<NET>", ...}}` or `{"domains": [...]}` — the same shapes, parser and error messages as the `klayout` engine's `options.power_connectivity` (in the request table below), graded on the runset's own extracted netlist (see `power_connectivity` below). `domains` (issue #8996) declares each further supply domain per instance, with the entry shape and the precedence against `expected_nets` of "Several power domains" below: an entry's net grades the instances it claims, the rest are graded as before, a finding about a declared domain carries its `domain_index`, and the block adds `unmatched_domains`. Default: omitted, the cross-instance consistency check. A wrong-shaped value is an application error (exit 1) before the runset is launched. Echoed verbatim in `options` (absent when omitted) and replayed by `--check --rerun`. |
-| `options.keep_extracted` | Issue #11103. `true` retains the layout-side netlist the runset left in its `.lvsdb` at `<request-dir>/.klt/lvs/<top>.spice` (the `klayout` engine's own location; `<top>` is the report's `top`, `top.spice` when the database names none) and echoes its path in `environment.extracted_netlist`, on a `match` and on a `mismatch` alike. Must be `true` or `false`. Default `false`: nothing is written and `extracted_netlist` is `null`. Not echoed in `options`, so `--check --rerun` never replays it. See [Retaining the layout-side netlist](#retaining-the-layout-side-netlist-optionskeep_extracted-issue-11103). |
+| `options.keep_extracted` | Issue #11103. `true` retains the layout-side netlist the runset left in its `.lvsdb` at `<request-dir>/.klt/lvs/<top>.spice` (the `klayout` engine's own location; `<top>` is the report's `top`, with `/`, `\` and `%` percent-encoded; `top.spice` when the database names none) and echoes its path in `environment.extracted_netlist`, on a `match` and on a `mismatch` alike. Must be `true` or `false`. Default `false`: nothing is written and `extracted_netlist` is `null`. Not echoed in `options`, so `--check --rerun` never replays it. See [Retaining the layout-side netlist](#retaining-the-layout-side-netlist-optionskeep_extracted-issue-11103). |
 
 `options.runset_timeout_s`, `options.klayout_binary` and
 `options.abstract_cell_name_binding` are read only by this engine (issue #9697).
@@ -1407,6 +1407,16 @@ sky130_fd_pr__res_generic_po R=289.2 L=6 W=1 A=6 P=14`, the retained card
 `R$1 \$4 \$3 289.2 sky130_fd_pr__res_generic_po L=6U W=1U`, and the comment
 above it `R=289.2 L=6.0 W=1.0 A=6.0 P=14.0`.
 
+- **One file name, inside that directory.** `<top>` is a cell name, not a
+  path: `/`, `\`, `%` and NUL are written percent-encoded (cell `RF/BIAS`
+  is retained as `RF%2FBIAS.spice`). Other names are used as they are.
+- **Never over an input.** If the destination is a file the run read -- the
+  layout, the runset, the reference or anything the reference `.include`s,
+  by any spelling or link -- the run fails (exit 1) and leaves it intact. To
+  compare against a retained netlist, copy it elsewhere first.
+- **Complete or unchanged.** The netlist is written to a temporary sibling
+  and then renamed over the destination, so a failed write leaves the
+  previous file as it was, or no file.
 - **Not echoed, not replayed.** `keep_extracted` is an output-side flag that
   cannot change a verdict, so the report's `options` block leaves it out and
   `klt lvs --check --rerun` never re-asserts it: a rerun writes no file and
