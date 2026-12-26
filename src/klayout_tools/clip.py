@@ -41,6 +41,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from ._c_stdout import require_distinct_output
 from ._layout import clip_box as _clip_box
 from ._layout import load_layout, resolve_top_cell, write_layout
 from ._layout import region as _region
@@ -109,6 +110,14 @@ def run_clip(
     it only disambiguates which top cell a region-clip's window is measured
     against.
 
+    ``output_path`` must not name the file of ``layout_path``, however it is
+    spelled -- another spelling of its path, a symbolic or hard link to it, a
+    ``~/`` path, a ``file:`` name, or another letter case on a file system
+    that ignores case. ``klt clip`` writes a new stream and never edits the
+    input in place, so such a request raises :class:`ClipError` before the
+    input is read (:func:`~klayout_tools._c_stdout.require_distinct_output`,
+    the check ``klt cut`` and ``klt fill`` make, issue #10764).
+
     Returns a dict matching the documented JSON schema (see
     ``docs/cli/clip.md``)::
 
@@ -133,11 +142,20 @@ def run_clip(
     the total shape count written to the output's layers (both modes).
 
     Raises :class:`ClipError` for a missing/unreadable input layout, an
-    invalid mode selection, a nonexistent ``cell``, a degenerate/no-match
-    ``region_um``, or a write failure.
+    invalid mode selection, an ``output_path`` that names the input's file, a
+    nonexistent ``cell``, a degenerate/no-match ``region_um``, or a write
+    failure.
     """
     if (region_um is None) == (cell is None):
         raise ClipError("exactly one of region_um or cell must be given")
+
+    require_distinct_output(
+        layout_path,
+        output_path,
+        ClipError,
+        "--output must differ from the input: klt clip writes a new stream, "
+        "it never edits the input in place",
+    )
 
     import klayout.db as kdb
 
