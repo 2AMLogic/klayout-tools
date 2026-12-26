@@ -22,6 +22,7 @@ import pytest
 SCRIPTS_DIR = Path(__file__).parent.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS_DIR))
 
+import design_agent_benchmark as dab  # noqa: E402
 import design_agent_benchmark_external as ext  # noqa: E402
 import design_agent_benchmark_layout as layout  # noqa: E402
 
@@ -218,6 +219,41 @@ def _v2_run(
         "usage": None,
         "notes": None,
     }
+
+
+def test_report_rejects_run_from_before_a_verb_addition(
+    protocol: dict[str, Any],
+    task: dict[str, Any],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    revised = copy.deepcopy(protocol)
+    revised["tool_classes"]["simulate"].append("example-verb")
+    bare = _v2_run(protocol, task, "bare")
+    klt = _v2_run(revised, task, "klt")
+    assert layout.validate_run(bare, protocol, task)["valid"]
+
+    protocol_path = tmp_path / "protocol.json"
+    protocol_path.write_text(json.dumps(revised))
+    (tmp_path / "runs.jsonl").write_text(
+        "".join(json.dumps(run) + "\n" for run in (bare, klt))
+    )
+    code = dab.main(
+        ["report-layout", "--protocol", str(protocol_path), "--out-dir", str(tmp_path)]
+    )
+    assert code == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["integrity"]["rejected_records"] == [
+        {
+            "run_id": bare["run_id"],
+            "errors": ["protocol_sha256 does not match the protocol document"],
+        }
+    ]
+    assert report["provenance"]["protocol_sha256"] == [klt["protocol_sha256"]]
+    assert not report["provenance"]["mixed_fingerprints"]
+    (comparison,) = report["comparisons"]
+    assert comparison["denominator"]["comparable_pairs"] == 0
+    assert comparison["excluded"][0]["reason"] == "missing_bare"
 
 
 @pytest.mark.parametrize("arm", ["klt", "bare"])
