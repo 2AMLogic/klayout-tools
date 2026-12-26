@@ -23,6 +23,12 @@ does not name changes nothing, and one with no control character replaces
 itself. What this cannot cover is a value the message names in a form the
 request does not spell it, a path with ``$VAR`` expanded; an error naming
 such a value carries it itself.
+
+The envelope is also a run's report when the run ends in it (issue #11288):
+:func:`sim_error_envelope` is the document :func:`emit_sim_error` writes to
+stderr under ``--format json``, for ``klt sim`` to save to ``--report-out``
+and ``<outdir>/report.json`` as it saves a completed run's report. A save
+that fails is named in the emitted message, which no file then holds.
 """
 
 from __future__ import annotations
@@ -32,8 +38,22 @@ from typing import Any
 
 from ..output_lock import OutputLockError
 from ..sim_errors import SimError, kept_request_strings
+from ._error_envelope import error_envelope
 from ._stdout_encoding import escaped
 from .output import emit_error
+
+
+def sim_error_envelope(
+    exc: SimError | OutputLockError,
+    *,
+    details: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """The error envelope ``klt sim`` emits for ``exc`` (issue #11288).
+
+    ``details`` are as :func:`emit_sim_error` takes them. The dict is what
+    that function renders to stderr under ``--format json``, so a file
+    written from it is byte-identical to the emitted document."""
+    return error_envelope("sim", str(exc), exc.code, details)
 
 
 def emit_sim_error(
@@ -42,6 +62,7 @@ def emit_sim_error(
     *,
     details: dict[str, Any] | None = None,
     requests: Sequence[str] = (),
+    unsaved: tuple[str, str] | None = None,
 ) -> int:
     """Emit ``exc`` as ``klt sim``'s error envelope and return the exit code.
 
@@ -50,14 +71,24 @@ def emit_sim_error(
     the request files the invocation names: under ``--format text`` each such
     path, and each string read from a request, that the message holds is
     shown with its control characters as escapes, as the strings in
-    ``exc.carried`` are."""
+    ``exc.carried`` are.
+
+    ``unsaved`` is ``(path, reason)`` when the report destination could not
+    be written (issue #11288); the message then names both after ``exc``'s,
+    so a caller does not read what is still at ``path`` as this run's."""
+    message = str(exc)
+    carried = _carried(exc, format, requests)
+    if unsaved is not None:
+        path, reason = unsaved
+        message += f"; could not write report to '{path}': {reason}"
+        carried = (*carried, *unsaved)
     return emit_error(
         "sim",
-        str(exc),
+        message,
         format,
         code=exc.code,
         details=details,
-        carried=_carried(exc, format, requests),
+        carried=carried,
     )
 
 

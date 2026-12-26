@@ -173,19 +173,23 @@ def _stage_report(path: str) -> Iterator[BinaryIO]:
             os.unlink(temporary)
 
 
-def write_json_file(payload: dict, path: str) -> None:
+def write_json_file(
+    payload: dict, path: str, *, gzip_output: bool | None = None
+) -> None:
     """Write ``payload`` to ``path`` byte-identical to what
     :func:`emit_success` puts on stdout under ``--format json``.
 
     A ``.gz`` ``path`` is gzip-compressed with ``mtime=0`` and no embedded
-    filename, so identical payloads give byte-identical files. Streams via
-    ``json.dump`` rather than building a second in-memory copy. Raises
-    :class:`OSError` if ``path`` cannot be written.
+    filename, so identical payloads give byte-identical files. The caller may
+    supply ``gzip_output`` after resolving a path alias. The JSON is streamed.
+    Raises :class:`OSError` if ``path`` cannot be written.
     """
+    if gzip_output is None:
+        gzip_output = path.endswith(".gz")
     with _report_destination(path) as raw:
         stream = (
             gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0)
-            if path.endswith(".gz")
+            if gzip_output
             else raw
         )
         with io.TextIOWrapper(stream, encoding="utf-8", newline="") as text:

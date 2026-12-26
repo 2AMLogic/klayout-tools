@@ -30,6 +30,7 @@ from . import (
 from ._digest import sha256_file_required
 from .output_lock import hold_output_dir
 from .sim_errors import SimError
+from .sim_report_destination import enable_error_report, protect_recovery_files
 
 #: ``error.code`` of a submit whose effective concurrency cap is below its
 #: shard count.
@@ -79,6 +80,7 @@ def submit(
         else:
             slices = sim_decks_split.plan_slices(request, units)
             if len(slices) == 1:
+                _protect_single_receipt(outdir, artifacts_dir)
                 files, worker = sim_decks.stage_deck_job(
                     request, request_dir=request_dir
                 )
@@ -98,10 +100,17 @@ def submit(
         )
         _refuse_capped_concurrency(prepared)
         _check_collection_dirs(prepared, outdir, map_path, report_out, artifacts_dir)
+        protect_recovery_files(map_path)  # rechecked at publication
         with tempfile.TemporaryDirectory(prefix="klt-deck-shards-") as staging:
             manifest, uploads = _record(request, prepared, map_path, document, staging)
+            enable_error_report()
             _launch(manifest, prepared, uploads)
         return _receipt(request, prepared, manifest)
+
+
+def _protect_single_receipt(outdir: str, artifacts_dir: str | None) -> None:
+    if artifacts_dir is not None:
+        protect_recovery_files(os.path.join(outdir, sim_batch.BATCH_RECEIPT_FILENAME))
 
 
 def _resume_document(request: dict[str, Any], path: str) -> dict[str, Any]:

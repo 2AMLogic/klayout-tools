@@ -4,15 +4,26 @@ Split out of ``cli/sim_cmd.py`` to keep the verb module under its per-file
 size ceiling (the same move issue #4746 made with ``sim_slug.py``). The
 implicit path resolves to the same per-request filename the ``--batch-set``
 members write (``sim_set.REPORT_FILENAME``), so a completed single-request
-run never exits 0 having put its evidence only on stdout.
+run never exits 0 having put its evidence only on stdout. Once a run passes
+preflight, a terminal error uses the same destinations (issue #11288).
 """
 
 from __future__ import annotations
 
 import argparse
 import os
+from contextlib import AbstractContextManager, nullcontext
+from typing import Any
 
+from ..output_lock import OutputLockError, hold_output_dir
+from ..sim_errors import SimError
+from ..sim_report_destination import (
+    error_report_enabled,
+    track_report_destination,
+    validate_report_path,
+)
 from .output import emit_error, write_json_file
+from .sim_error import sim_error_envelope
 
 
 def _implicit_report_out(report: dict, args: argparse.Namespace) -> str | None:
@@ -43,6 +54,56 @@ def _explicit_report_in_outdir(report: dict, args: argparse.Namespace) -> bool:
     return os.path.realpath(os.path.dirname(explicit)) == os.path.realpath(args.outdir)
 
 
+def _report_target(
+    report: dict, args: argparse.Namespace, *, implicit_outdir: bool
+) -> tuple[str, str | None] | None:
+    """Where ``report`` is written: ``(path, outdir)``, the file and the
+    ``-o`` directory to create for it first (``None`` when it is not
+    created), or ``None`` when no report is written.
+
+    An explicit ``--report-out`` always wins and keeps its parent's
+    creation to the caller -- except (issue #8908) a file directly inside
+    ``-o``, which gets that directory created as the implicit
+    ``<outdir>/report.json`` does. With ``implicit_outdir`` unset only the
+    explicit destination is written (``--batch-set`` members write their
+    own ``report.json``).
+    """
+    explicit = getattr(args, "report_out", None)
+    report_out = explicit or (
+        _implicit_report_out(report, args) if implicit_outdir else None
+    )
+    if not report_out:
+        return None
+    if implicit_outdir and (not explicit or _explicit_report_in_outdir(report, args)):
+        return report_out, args.outdir
+    return report_out, None
+
+
+def _track_error_report(args: argparse.Namespace) -> AbstractContextManager[None]:
+    target = _report_target({}, args, implicit_outdir=True)
+    return track_report_destination(target[0] if target else None)
+
+
+def _write_report(
+    report: dict, target: tuple[str, str | None], *, lock: bool = True
+) -> None:
+    path, outdir = target
+    # A ".." after a symlink names the link target's parent; the lock's own
+    # canonicalization would collapse it first, so resolve before locking.
+    # Take the file as the lock leaf. This excludes owners of its ancestors
+    # without contending with our own artifact root when it is a sibling.
+    with (
+        hold_output_dir(os.path.realpath(path)) if lock else nullcontext(path)
+    ) as resolved:
+        validate_report_path(resolved)
+        if outdir is not None:
+            os.makedirs(outdir, exist_ok=True)
+        if path.endswith(".gz") == resolved.endswith(".gz"):
+            write_json_file(report, resolved)
+        else:
+            write_json_file(report, resolved, gzip_output=path.endswith(".gz"))
+
+
 def _write_report_out(
     report: dict, args: argparse.Namespace, *, implicit_outdir: bool = False
 ) -> int | None:
@@ -69,23 +130,38 @@ def _write_report_out(
     carried, so the ``--format text`` line shows a control character in
     either as an escape.
     """
-    explicit = getattr(args, "report_out", None)
-    report_out = explicit or (
-        _implicit_report_out(report, args) if implicit_outdir else None
-    )
-    if not report_out:
+    target = _report_target(report, args, implicit_outdir=implicit_outdir)
+    if target is None:
         return None
     try:
-        if implicit_outdir and (
-            not explicit or _explicit_report_in_outdir(report, args)
-        ):
-            os.makedirs(args.outdir, exist_ok=True)
-        write_json_file(report, report_out)
-    except OSError as exc:
+        _write_report(report, target, lock=implicit_outdir)
+    except (OSError, OutputLockError, SimError) as exc:
+        report_out = target[0]
         return emit_error(
             "sim",
             f"could not write report to '{report_out}': {exc}",
             args.format,
+            code=getattr(exc, "code", None),
             carried=(report_out, str(exc)),
         )
+    return None
+
+
+def _save_error_report(
+    exc: SimError | OutputLockError,
+    args: argparse.Namespace,
+    *,
+    details: dict[str, Any],
+) -> tuple[str, str] | None:
+    """Save an eligible error and return the destination and reason on write failure."""
+    if isinstance(exc, OutputLockError) or not error_report_enabled():
+        return None
+    envelope = sim_error_envelope(exc, details=details)
+    target = _report_target(envelope, args, implicit_outdir=True)
+    if target is None:
+        return None
+    try:
+        _write_report(envelope, target)
+    except (OSError, OutputLockError, SimError) as write_error:
+        return target[0], str(write_error)
     return None

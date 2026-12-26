@@ -34,6 +34,7 @@ Its independent envelope uses the sweep's exit codes.
 
 import argparse
 import os
+from contextlib import ExitStack
 from functools import partial
 from typing import Any
 
@@ -64,6 +65,7 @@ from .sim_measurement_text import (
 from .sim_op_lint_text import _print_op_lint_text as _print_op_lint_text
 from .sim_pdk_text import _print_pdk as _print_pdk
 from .sim_pdk_text import _print_worker_pdk as _print_worker_pdk
+from .sim_report_out import _save_error_report, _track_error_report
 from .sim_report_out import _write_report_out as _write_report_out
 
 EXIT_PASS = 0
@@ -162,6 +164,12 @@ def run(args: argparse.Namespace) -> int:
 
 @keeping_request_strings()
 def _run_sweep(args: argparse.Namespace) -> int:
+    # Issue #11288: the run's output locks last until its report is written.
+    with ExitStack() as ownership, _track_error_report(args):
+        return _run_owned_sweep(args, ownership)
+
+
+def _run_owned_sweep(args: argparse.Namespace, ownership: ExitStack) -> int:
     try:
         report = run_sim(
             args.request,
@@ -187,10 +195,17 @@ def _run_sweep(args: argparse.Namespace) -> int:
             collect_partial=getattr(args, "collect_partial", False),
             timeout_s=getattr(args, "timeout_s", None),
             report_out=getattr(args, "report_out", None),
+            _ownership=ownership,
         )
     except (SimError, OutputLockError) as exc:
+        details = refusal_fields(exc)
+        unsaved = _save_error_report(exc, args, details=details)
         return emit_sim_error(
-            exc, args.format, details=refusal_fields(exc), requests=(args.request,)
+            exc,
+            args.format,
+            details=details,
+            requests=(args.request,),
+            unsaved=unsaved,
         )
 
     report = portable_batch_report(

@@ -66,6 +66,7 @@ from .sim_decks_split_failure import (
     unfinished_report,
 )
 from .sim_errors import SimError
+from .sim_report_destination import enable_error_report, protect_recovery_files
 
 #: Per-unit diagnostic code of a shard whose job is gone / never submitted.
 SHARD_LOST_CODE = "lost_shard"
@@ -183,6 +184,7 @@ def run_split(
     is named on stderr (issue #9976). ``capacity_wait_flag`` is
     ``--wait-for-capacity`` as the CLI gave it, so each launched shard's
     ``capacity_wait.source`` says ``flag`` (issue #9944)."""
+    protect_recovery_files(os.path.join(outdir, sim_batch.BATCH_SHARDS_FILENAME))
     prepared = []
     for index, chunk in enumerate(slices):
         ids = [unit["id"] for unit in chunk]
@@ -231,6 +233,7 @@ def run_split(
         f"(shard map: {manifest.path})",
     )
 
+    enable_error_report()
     refusal = RunnerVersionRefusal()
     watch = sim_batch._CapacityWatch(len(prepared))
 
@@ -324,6 +327,7 @@ def attach_split(
     unfinished instead of being waited for. A job the fleet cancelled is one
     failed shard among the others (issue #9906). Each shard's report gets the
     launch facts the submit recorded in the map (issue #10200) before the merge."""
+    protect_recovery_files(manifest_path)
     document = _load_shard_map(request, manifest_path)
     manifest = DeckShardManifest.from_document(manifest_path, document)
     slices = document[SLICES_KEY]
@@ -343,6 +347,7 @@ def attach_split(
                 corner_count=1,
                 timeout_s=sim_batch_plan.deck_serial_worst_s(units),
             )
+            enable_error_report()
             report, state = _attach_shard(
                 config, manifest, entry, worker, outdir, collect_partial, request
             )

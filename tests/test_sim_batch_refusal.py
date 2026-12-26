@@ -153,3 +153,32 @@ def test_split_submit_reports_pool_counts_for_the_shard_supplying_the_code(
     assert error["code"] == "batch_no_capacity"
     assert error["image_profile"] == "sim" and error["limit"] == "spot_pools"
     assert error["pool_error_counts"]["InsufficientInstanceCapacity"] == 2
+
+
+@pytest.mark.parametrize("written", ["out/report.json", "r.json"])
+def test_shared_vcpu_refusal_saves_the_envelope_the_cli_emits(
+    tmp_path, monkeypatch, capsys, written
+):
+    """Issue #11288: the refused run's file is the JSON document on stderr,
+    refusal fields included, and the streams and exit are as they were."""
+    runner = _install_fake_batch_transport(monkeypatch, runner=_FakeRunner())
+    runner.queue("launch", fake_completed(stderr=_VCPU_REFUSAL, returncode=1))
+    path = write_request(tmp_path, _request(tmp_path, count=3))
+    options = (
+        ["-o", str(tmp_path / "out")]
+        if written.endswith("report.json")
+        else ["--report-out", str(tmp_path / "r.json")]
+    )
+
+    argv = ["sim", str(path), "--wait-for-capacity", "0", "--format", "json"]
+    assert main([*argv, *options]) == 1
+    document = capsys.readouterr().err
+    document = document[document.index("{") :]
+    saved = (tmp_path / written).read_text()
+    assert saved == document
+    error = json.loads(saved)["error"]
+    assert error["command"] == "sim"
+    assert error["code"] == "batch_no_capacity"
+    assert error["image_profile"] == "sim" and error["limit"] == "shared_vcpu_budget"
+    assert error["pool_error_counts"] == {}
+    assert _VCPU_REFUSAL in error["message"]

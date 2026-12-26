@@ -42,6 +42,7 @@ from .remote_launcher import ASSUMED_THREADS_PER_CORNER
 from .sim_batch_knobs import dry_run_batch_fields
 from .sim_decks import DECKS_FIELD
 from .sim_errors import SimError
+from .sim_report_destination import enable_error_report
 
 
 @dataclass
@@ -252,6 +253,7 @@ def _run_decks_batch(
     config, spec, job_ceiling = _prepare_decks_batch(
         request, files, worker_request, capacity_wait_flag=capacity_wait_flag
     )
+    enable_error_report()
     job_id = sim_batch.new_job_id()
     try:
         timestamps = ClientTimestamps(client_submitted_at=sim_batch._utc_now())
@@ -289,6 +291,7 @@ def _submit_decks_batch_only(
         config, spec, job_ceiling = _prepare_decks_batch(request, files, worker_request)
     except sim_batch.BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
+    enable_error_report()
     return sim_batch_async.launch_prepared_job(
         request=request,
         config=config,

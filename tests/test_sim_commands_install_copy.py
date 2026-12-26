@@ -289,7 +289,10 @@ class TestCollectedTreeOutlivesAFailedCopy:
         assert "cannot copy collected outputs into " in message
         assert REMOVED in message
         kept = assert_ran_once_and_kept(fake, message, outdir / "u1")
-        assert [path.name for path in outdir.iterdir()] == [kept.name]
+        # Issue #11288: the run had started, so its error is saved beside them.
+        names = sorted(path.name for path in outdir.iterdir())
+        assert names == [kept.name, "report.json"]
+        assert '"error"' in (outdir / "report.json").read_text()
 
 
 class TestKeptTreeOnAnotherFilesystem:
