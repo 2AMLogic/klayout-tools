@@ -94,8 +94,8 @@ QUERY_EXIT_UNSATISFIED = 3
 
 class WaveError(Exception):
     """Raised when a `klt wave build`/`klt wave query` run cannot be
-    completed at all: no `klt-wave` binary anywhere -- neither a checkout
-    cargo build nor the installed `klt-wave-native` wheel (:func:`_binary_path`)
+    completed at all: no usable `klt-wave` binary -- neither a checkout
+    cargo build nor the installed `klt-wave-native` wheel's own (:func:`_binary_path`)
     -- a subprocess launch failure, a non-zero exit that is not `query`'s
     own "unsatisfied predicate" code 3 (`build`'s failure modes: unreadable/
     malformed trace, an unresolvable `trace.format`, a named `clock.signal`/
@@ -132,7 +132,8 @@ def _binary_path() -> str:
     project.
 
     Raises :class:`WaveError` with a clear, actionable message naming both
-    remedies if neither exists -- this module never silently shells out to
+    remedies if neither exists, or how to repair a wheel install whose own
+    executable cannot be identified -- this module never silently shells out to
     `cargo build` from production code (a multi-second first-call latency
     spike a caller of `run_wave_build`/`run_wave_query` would not expect);
     building is a deliberate, explicit step.
@@ -141,7 +142,7 @@ def _binary_path() -> str:
         found = find_cargo_binary(_WAVE_CRATE_DIR, _BIN_NAME)
         if found is not None:
             return found
-    found = find_installed_binary(_NATIVE_DIST, _BIN_NAME)
+    found = find_installed_binary(_NATIVE_DIST, _BIN_NAME, WaveError)
     if found is not None:
         return found
     raise WaveError(

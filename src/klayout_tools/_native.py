@@ -205,7 +205,9 @@ def _matches_digest(path: str, digest: str) -> bool:
     return base64.urlsafe_b64encode(hasher.digest()).rstrip(b"=").decode() == expected
 
 
-def find_installed_binary(dist_name: str, name: str) -> str | None:
+def find_installed_binary(
+    dist_name: str, name: str, error_cls: type[Exception]
+) -> str | None:
     """The ``name`` executable the ``dist_name`` wheel installed, or ``None``
     when that distribution is not installed.
 
@@ -223,11 +225,12 @@ def find_installed_binary(dist_name: str, name: str) -> str | None:
     -- which ``importlib.metadata`` only sees when the user site itself is
     enabled, so the two agree.
 
-    No fixed order is right when several exist: ``pip install --target``
-    puts the script in the target's ``bin/`` but records ``../../bin/<name>``,
-    which may be another installation's, and a later ordinary reinstall
-    leaves that target ``bin/`` behind, stale. So the first candidate with
-    the RECORD digest wins, falling back to the order above if none has it.
+    A location alone does not say whose file is there: ``pip install
+    --target`` puts the script in the target's ``bin/`` -- or nowhere, if
+    that directory already exists and ``--upgrade`` was not given -- but
+    records ``../../bin/<name>``, which may be another installation's. So a
+    candidate is returned only if it has the RECORD digest (``pip`` and
+    ``uv`` both write one), and ``error_cls`` is raised when none does.
     """
     try:
         dist = importlib.metadata.distribution(dist_name)
@@ -242,12 +245,18 @@ def find_installed_binary(dist_name: str, name: str) -> str | None:
     unique = dict.fromkeys(os.path.normpath(path) for path in paths)
     found = [path for path in unique if os.path.isfile(path)]
 
-    # Hashing a multi-megabyte executable is only worth it to break a tie.
-    if len(found) > 1:
-        for candidate in found:
-            if any(_matches_digest(candidate, digest) for _, digest in recorded):
-                return candidate
-    return found[0] if found else None
+    for candidate in found:
+        if any(_matches_digest(candidate, digest) for _, digest in recorded):
+            return candidate
+    raise error_cls(
+        f"{dist_name} is installed in {dist.locate_file('')}, but no {exe} "
+        "matching its installed RECORD was found (other copies: "
+        f"{', '.join(found) or 'none'}). Reinstall it: `pip install "
+        f"--force-reinstall --no-deps {dist_name}`. For a `pip install "
+        "--target <dir>` tree, install all its packages in one command "
+        "instead (`pip install --upgrade --target <dir> ...`): pip skips or "
+        "replaces the shared `bin/` as a whole"
+    )
 
 
 def build_cargo_binary(crate_dir: str, name: str, *, release: bool = False) -> str:

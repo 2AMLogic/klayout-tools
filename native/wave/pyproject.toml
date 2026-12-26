@@ -27,3 +27,14 @@ Source = "https://github.com/2AMLogic/klayout-tools/tree/main/native/wave"
 # module to import -- `klayout_tools/wave.py` launches the binary as a
 # subprocess and finds it through this distribution's file list.
 bindings = "bin"
+
+# A checkout's `uv sync --extra wave` builds this directory as a path source
+# and caches the wheel. uv's default key would not notice a Rust edit, so name
+# what the executable is built from.
+[tool.uv]
+cache-keys = [
+    { file = "pyproject.toml" },
+    { file = "Cargo.toml" },
+    { file = "Cargo.lock" },
+    { file = "src/**/*.rs" },
+]

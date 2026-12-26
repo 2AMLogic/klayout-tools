@@ -57,7 +57,7 @@ binary. The lookup order depends on where the Python package is loaded from.
    cd native/wave && cargo build --release
    ```
 
-2. **The `wave` extra (no Rust toolchain needed).** An installed Python
+2. **The `wave` extra.** An installed Python
    package uses the wheel. A checkout also uses it when no Cargo build is
    available. The `klt-wave-native` wheel installs the `klt-wave`
    executable into the environment's scripts directory.
@@ -68,12 +68,19 @@ binary. The lookup order depends on where the Python package is loaded from.
    ```
 
    Prebuilt wheels exist for **Linux x86_64 (manylinux_2_28) and macOS
-   arm64** only. On any other platform the extra has nothing to install,
-   so use a checkout and build from source. The base `klayout-tools`
-   install never pulls this in, so a plain `pip install klayout-tools`
-   stays pure-Python.
+   arm64**, and need no Rust toolchain. An sdist is published too: on
+   other platforms `pip`/`uv` build the wheel from it, which needs a Rust
+   toolchain (`cargo`). The base `klayout-tools` install never pulls this
+   in, so a plain `pip install klayout-tools` stays pure-Python.
    In a checkout, `uv sync --extra wave` builds and installs the wheel
-   from source.
+   from source, and a later sync rebuilds it after a change to the crate's
+   `Cargo.toml`, `Cargo.lock` or `src/`.
+
+A wheel's executable is used only if it matches the SHA-256 in the
+installed package's `RECORD`; if none does, both verbs exit 1 and say how
+to reinstall. In particular, `pip install --target <dir>` must install
+everything in one command: a later command skips the existing `<dir>/bin/`,
+and with `--upgrade` replaces it whole.
 
 With neither — no built binary and no `klt-wave-native` wheel — `klt wave
 build`/`klt wave query` fail with a clear, actionable message naming both

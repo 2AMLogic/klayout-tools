@@ -57,7 +57,9 @@ HAVE_CARGO = shutil.which("cargo") is not None
 #: Evaluated once at import: whether this environment has the
 #: `klt-wave-native` wheel installed, which is what decides whether the
 #: installed-wheel integration test below runs.
-_INSTALLED_WHEEL_BINARY = find_installed_binary("klt-wave-native", "klt-wave")
+_INSTALLED_WHEEL_BINARY = find_installed_binary(
+    "klt-wave-native", "klt-wave", WaveError
+)
 
 # ---------------------------------------------------------------------------
 # Schema self-consistency (docs/schemas/wave-*.schema.json)
@@ -241,12 +243,14 @@ def test_wave_query_request_sample_op_rejects_predicate():
 
 def test_binary_path_raises_actionable_error_when_unbuilt(monkeypatch):
     monkeypatch.setattr(wave.os.path, "isfile", lambda _path: False)
+    monkeypatch.setattr(wave, "find_installed_binary", lambda *_args: None)
     with pytest.raises(WaveError, match="cargo build --release"):
         wave._binary_path()
 
 
 def test_binary_path_raises_actionable_error_mentions_native_wave(monkeypatch):
     monkeypatch.setattr(wave.os.path, "isfile", lambda _path: False)
+    monkeypatch.setattr(wave, "find_installed_binary", lambda *_args: None)
     with pytest.raises(WaveError, match="native/wave"):
         wave._binary_path()
 

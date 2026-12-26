@@ -12,8 +12,8 @@ directory. ``find_installed_binary`` takes the installed RECORD's location
 for it (installers rewrite that entry: ``uv`` a relative
 ``../../../bin/<name>``, ``pip`` a relative or absolute path) and otherwise
 scans the scripts directories, so a ``uvx`` environment whose dependency
-scripts are not on ``PATH`` still resolves. When more than one copy exists,
-the one with the RECORD digest is the installed one.
+scripts are not on ``PATH`` still resolves. Only a copy with the RECORD digest
+is the installed one; anything else is an error, never a silent fallback.
 """
 
 from __future__ import annotations
@@ -43,6 +43,14 @@ def _touch_binary(target_dir: Path, profile: str, name: str = "klt-x") -> str:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("#!/bin/sh\n")
     return str(path)
+
+
+class _BrokenInstall(Exception):
+    pass
+
+
+def _find() -> str | None:
+    return _native.find_installed_binary("klt-wave-native", "klt-wave", _BrokenInstall)
 
 
 def _no_cargo_metadata(monkeypatch, reported: str | None = None) -> None:
@@ -113,9 +121,16 @@ _DIST_INFO = "klt_wave_native-0.1.0.dist-info/"
 _RECORDED_BY_UV = "../../../bin/klt-wave"
 
 
+def _record_digest(content: bytes) -> str:
+    """A RECORD digest field, as `pip` and `uv` write it."""
+    digest = hashlib.sha256(content).digest()
+    return "sha256=" + base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
+
+
 class _FakeDist:
     """A distribution installed under ``site_packages`` whose RECORD lists
-    ``files`` (``None`` when there is no RECORD at all)."""
+    ``files`` (``None`` when there is no RECORD at all), each with the digest
+    of what :func:`_touch_binary` writes."""
 
     def __init__(self, site_packages, files):
         self._site = site_packages
@@ -125,7 +140,8 @@ class _FakeDist:
         assert filename == "RECORD"
         if self._files is None:
             return None
-        return "".join(f"{path},,\n" for path in self._files)
+        digest = _record_digest(b"#!/bin/sh\n")
+        return "".join(f"{path},{digest},10\n" for path in self._files)
 
     def locate_file(self, path):
         return self._site / str(path)
@@ -161,13 +177,7 @@ def test_installed_binary_follows_the_recorded_location(tmp_path, monkeypatch):
         files=[_DIST_INFO + "METADATA", _RECORDED_BY_UV],
     )
     executable = _touch_binary(scripts, "", "klt-wave")
-    assert _native.find_installed_binary("klt-wave-native", "klt-wave") == executable
-
-
-def _digest(path: str) -> str:
-    """A RECORD digest field, as `pip` and `uv` write it."""
-    digest = hashlib.sha256(Path(path).read_bytes()).digest()
-    return "sha256=" + base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
+    assert _find() == executable
 
 
 def _install_three_copies(monkeypatch, tmp_path, *, recorded: str):
@@ -194,7 +204,7 @@ def _install_three_copies(monkeypatch, tmp_path, *, recorded: str):
 
     def write_record(digest_of: str | None, digest: str = "") -> None:
         if digest_of is not None:
-            digest = _digest(copies[digest_of])
+            digest = _record_digest(Path(copies[digest_of]).read_bytes())
         (dist_info / "RECORD").write_text(f"{recorded},{digest},9\n")
 
     return copies, write_record
@@ -217,7 +227,7 @@ def test_installed_binary_is_the_copy_with_the_recorded_digest(
         monkeypatch, tmp_path, recorded=recorded
     )
     write_record(installed)
-    found = _native.find_installed_binary("klt-wave-native", "klt-wave")
+    found = _find()
     assert found == copies[installed]
 
 
@@ -226,29 +236,43 @@ def test_installed_binary_is_the_copy_with_the_recorded_digest(
     ["", "sha256=not-this-file", "nosuchalgorithm=abc"],
     ids=["no-digest", "no-match", "unknown-algorithm"],
 )
-def test_installed_binary_takes_the_recorded_location_without_a_digest_match(
+def test_installed_binary_rejects_every_copy_without_the_recorded_digest(
     tmp_path, monkeypatch, digest
 ):
-    """E.g. an executable patched after installation."""
+    """Several copies, none vouched for: e.g. a binary patched after
+    installation. No order of preference says which one is right."""
     copies, write_record = _install_three_copies(
-        monkeypatch, tmp_path, recorded=_RECORDED_BY_UV
+        monkeypatch, tmp_path, recorded="../../bin/klt-wave"
     )
     write_record(None, digest)
-    found = _native.find_installed_binary("klt-wave-native", "klt-wave")
-    assert found == copies["scripts"]
+    with pytest.raises(_BrokenInstall, match="--force-reinstall") as excinfo:
+        _find()
+    assert all(path in str(excinfo.value) for path in copies.values())
+
+
+def test_installed_binary_rejects_the_only_copy_of_another_installation(
+    tmp_path, monkeypatch
+):
+    """`pip install --target` run a second time without `--upgrade` skips the
+    existing `bin/`: the target's own script is never written, and the one
+    copy left belongs to the interpreter's environment."""
+    copies, write_record = _install_three_copies(
+        monkeypatch, tmp_path, recorded="../../bin/klt-wave"
+    )
+    Path(copies["own"]).unlink()
+    Path(copies["literal"]).unlink()
+    write_record(None, _record_digest(b"the build that was skipped"))
+    with pytest.raises(_BrokenInstall, match="--upgrade --target") as excinfo:
+        _find()
+    assert copies["scripts"] in str(excinfo.value)
 
 
 def test_installed_binary_accepts_an_absolute_recorded_location(tmp_path, monkeypatch):
     """`pip` has recorded scripts as absolute paths; `locate_file` returns
     those unchanged."""
-    _fake_environment(monkeypatch, tmp_path, files=["/opt/prefix/bin/klt-wave"])
-    monkeypatch.setattr(
-        _native.os.path, "isfile", lambda path: path == "/opt/prefix/bin/klt-wave"
-    )
-    assert (
-        _native.find_installed_binary("klt-wave-native", "klt-wave")
-        == "/opt/prefix/bin/klt-wave"
-    )
+    executable = _touch_binary(tmp_path / "prefix", "bin", "klt-wave")
+    _fake_environment(monkeypatch, tmp_path, files=[executable])
+    assert _find() == executable
 
 
 def test_installed_binary_falls_back_to_scripts_dir_on_a_stale_record(
@@ -260,19 +284,20 @@ def test_installed_binary_falls_back_to_scripts_dir_on_a_stale_record(
         monkeypatch, tmp_path, files=["/old/venv/bin/klt-wave"]
     )
     executable = _touch_binary(scripts, "", "klt-wave")
-    assert _native.find_installed_binary("klt-wave-native", "klt-wave") == executable
+    assert _find() == executable
 
 
-def test_installed_binary_without_a_record_scans_scripts_dir(tmp_path, monkeypatch):
+def test_installed_binary_without_a_record_vouches_for_nothing(tmp_path, monkeypatch):
     scripts, _ = _fake_environment(monkeypatch, tmp_path, files=None)
-    executable = _touch_binary(scripts, "", "klt-wave")
-    assert _native.find_installed_binary("klt-wave-native", "klt-wave") == executable
+    _touch_binary(scripts, "", "klt-wave")
+    with pytest.raises(_BrokenInstall):
+        _find()
 
 
 def test_installed_binary_found_in_user_scripts_dir(tmp_path, monkeypatch):
-    _, user = _fake_environment(monkeypatch, tmp_path, files=[])
+    _, user = _fake_environment(monkeypatch, tmp_path, files=[_RECORDED_BY_UV])
     executable = _touch_binary(user, "", "klt-wave")
-    assert _native.find_installed_binary("klt-wave-native", "klt-wave") == executable
+    assert _find() == executable
 
 
 def test_installed_binary_user_dir_skipped_when_user_site_disabled(
@@ -280,9 +305,12 @@ def test_installed_binary_user_dir_skipped_when_user_site_disabled(
 ):
     """`importlib.metadata` cannot see a user-site distribution when the
     user site is disabled, so its scripts directory is not searched either."""
-    _, user = _fake_environment(monkeypatch, tmp_path, files=[], user_site=False)
+    _, user = _fake_environment(
+        monkeypatch, tmp_path, files=[_RECORDED_BY_UV], user_site=False
+    )
     _touch_binary(user, "", "klt-wave")
-    assert _native.find_installed_binary("klt-wave-native", "klt-wave") is None
+    with pytest.raises(_BrokenInstall, match="other copies: none"):
+        _find()
 
 
 def test_installed_binary_none_when_distribution_absent(tmp_path, monkeypatch):
@@ -298,12 +326,17 @@ def test_installed_binary_none_when_distribution_absent(tmp_path, monkeypatch):
         ),
     )
     # A stray executable on disk is not enough: the wheel must be installed.
-    assert _native.find_installed_binary("klt-wave-native", "klt-wave") is None
+    assert _find() is None
 
 
-def test_installed_binary_none_when_executable_is_missing(tmp_path, monkeypatch):
+def test_installed_binary_missing_from_an_installed_wheel_is_an_error(
+    tmp_path, monkeypatch
+):
+    """Not ``None``: the wheel is installed, so "not installed" would send the
+    user the wrong way."""
     _fake_environment(monkeypatch, tmp_path, files=[_RECORDED_BY_UV])
-    assert _native.find_installed_binary("klt-wave-native", "klt-wave") is None
+    with pytest.raises(_BrokenInstall, match="klt-wave-native is installed in"):
+        _find()
 
 
 def test_installed_binary_uses_exe_suffix_on_windows(tmp_path, monkeypatch):
@@ -312,4 +345,4 @@ def test_installed_binary_uses_exe_suffix_on_windows(tmp_path, monkeypatch):
     )
     executable = _touch_binary(scripts, "", "klt-wave.exe")
     monkeypatch.setattr(_native.os, "name", "nt")
-    assert _native.find_installed_binary("klt-wave-native", "klt-wave") == executable
+    assert _find() == executable

@@ -155,8 +155,8 @@ uv tool install git+https://github.com/2AMLogic/klayout-tools
 > [`docs/cli/yield.md#building-the-native-extension`](docs/cli/yield.md#building-the-native-extension).
 > `klt wave build`/`klt wave query` likewise need an extra, `wave`, which
 > installs the native `klt-wave` binary (`pip install 'klayout-tools[wave]'`
-> or `uvx --from "klayout-tools[wave]" klt wave ...`; Linux x86_64 and macOS
-> arm64, other platforms build `native/wave/` from a checkout — see
+> or `uvx --from "klayout-tools[wave]" klt wave ...`; prebuilt for Linux
+> x86_64 and macOS arm64, other platforms need a Rust toolchain — see
 > [`docs/cli/wave.md`](docs/cli/wave.md#building-the-native-binary)).
 > `klt mom`, `klt techmap` and `klt synthesize --restructure-timing` have
 > the same from-source gap for their own Rust code and no wheel yet; every

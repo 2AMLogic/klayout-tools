@@ -21,6 +21,8 @@ the `klt-wave` executable into the environment's scripts directory.
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import importlib.metadata
 import re
 import runpy
@@ -47,6 +49,7 @@ def test_binary_path_error_names_the_wave_extra_and_the_wheel(monkeypatch):
     `klt-wave-native` wheel, for a `pip`/`uvx` user, and the checkout
     `cargo build` recipe."""
     monkeypatch.setattr(wave.os.path, "isfile", lambda _path: False)
+    monkeypatch.setattr(wave, "find_installed_binary", lambda *_args: None)
     with pytest.raises(WaveError) as excinfo:
         wave._binary_path()
     message = str(excinfo.value)
@@ -68,7 +71,7 @@ def test_binary_path_falls_back_to_the_wheel_binary(monkeypatch):
         lambda *args: calls.append(args) or "/env/bin/klt-wave",
     )
     assert wave._binary_path() == "/env/bin/klt-wave"
-    assert calls == [("klt-wave-native", "klt-wave")]
+    assert calls == [("klt-wave-native", "klt-wave", WaveError)]
 
 
 @pytest.mark.parametrize(
@@ -103,7 +106,11 @@ def test_binary_path_with_redirected_target_and_wheel(
     (dist_info / "METADATA").write_text(
         "Metadata-Version: 2.1\nName: klt-wave-native\nVersion: 0.1.0\n"
     )
-    (dist_info / "RECORD").write_text("../../../bin/klt-wave,,\n")
+    # The digest of the empty file `touch()` leaves below.
+    digest = base64.urlsafe_b64encode(hashlib.sha256(b"").digest()).rstrip(b"=")
+    (dist_info / "RECORD").write_text(
+        f"../../../bin/klt-wave,sha256={digest.decode()},0\n"
+    )
     monkeypatch.syspath_prepend(str(site_packages))
     wheel_binary = venv / "bin" / "klt-wave"
     wheel_binary.parent.mkdir()
@@ -128,6 +135,16 @@ def _crate_version() -> str:
     match = re.search(r'^version = "([^"]+)"$', cargo, flags=re.MULTILINE)
     assert match, "native/wave/Cargo.toml has no [package] version"
     return match.group(1)
+
+
+def test_wave_wheel_cache_keys_cover_what_the_binary_is_built_from():
+    """A checkout's `uv sync --extra wave` reuses its cached wheel until a
+    `tool.uv.cache-keys` file changes, so a key miss means a stale binary."""
+    keys = _load_toml(WAVE_DIR / "pyproject.toml")["tool"]["uv"]["cache-keys"]
+    tracked = {path for key in keys for path in WAVE_DIR.glob(key["file"])}
+    sources = {path for path in WAVE_DIR.glob("src/**/*") if path.is_file()}
+    assert sources
+    assert {WAVE_DIR / "Cargo.toml", WAVE_DIR / "Cargo.lock", *sources} <= tracked
 
 
 def test_wave_wheel_is_a_bin_wheel_named_and_versioned_like_the_crate():

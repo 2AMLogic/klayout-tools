@@ -15,9 +15,10 @@ launches the binary as a subprocess.
 
 The wheel is published to PyPI as `klt-wave-native` by
 `.github/workflows/publish-native.yml` and pulled in by the
-`klayout-tools[wave]` extra (Linux x86_64 and macOS arm64 only -- see
-[`docs/releasing-native.md`](../../docs/releasing-native.md)). Other
-platforms build the crate from a checkout:
+`klayout-tools[wave]` extra, with prebuilt wheels for Linux x86_64 and macOS
+arm64 and an sdist that builds elsewhere given a Rust toolchain (see
+[`docs/releasing-native.md`](../../docs/releasing-native.md)). In a checkout,
+build the crate directly:
 
 ```bash
 cd native/wave && cargo build --release
