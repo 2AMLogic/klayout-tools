@@ -2,7 +2,8 @@
   (#11330). The opt-in traces each `PIN`'s net through the layout -- the
   PDK's own poly, diffusion, contact and via layers, child cells included --
   and writes `ANTENNAGATEAREA` (poly over diffusion), `ANTENNADIFFAREA`
-  (contacted source/drain and diode diffusion, the channel excluded) and
+  (contacted source/drain and diode diffusion, the channel and well or
+  substrate pickups excluded) and
   `ANTENNAPARTIALMETALAREA` (the net's metal area outside the `PORT`, per
   routing layer), so a router's antenna check sees the gates a hard macro puts
   on a net. Gate and diffusion values are `LAYER`-qualified when a path only

@@ -6,15 +6,17 @@ The graph holds the PDK extraction deck's own electrical layers
 obstruction, pin-purpose and label shapes are not wires, and a metal the map
 omits still conducts. The map only *names* the deck's layers.
 
-- **poly** and **diffusion** are conductors. Diffusion is the deck's active
-  layer minus every poly shape, plus its drawn taps. N-well pickups connect
-  through their common well.
+- **poly**, **diffusion** and drawn **tap** are conductors. Diffusion is
+  the deck's active layer minus every poly shape, split by N+ implant: two
+  regions that only abut are not wired. Wells and the substrate join their
+  pickups (:mod:`klayout_tools.lef_abstract_antenna_bodies`), which earn no
+  diffusion area.
 - recognised device terminals stay apart by extraction's own rules
   (:func:`~klayout_tools.extract_passive_regions.device_cut_conductors`):
   resistor bodies and enclosure bands, and capacitor top-plate vias. Each
   top plate conducts between its own landings at the landing metal's stage.
-- the deck's **contact** joins poly, diffusion and the lowest metal; each
-  deck **via** joins its two metals.
+- the deck's **contact** joins poly, diffusion, tap and the lowest metal;
+  each deck **via** joins its two metals, unless it belongs to a device.
 
 Stage ``i`` is the stack as fabricated up to deck metal ``i``: a connection
 made only by a higher metal does not exist yet.
@@ -27,6 +29,7 @@ from typing import Any, NamedTuple
 from ._layout import ActiveIndex, region
 from .decks.extraction import ExtractionDeck
 from .extract_passive_regions import capacitor_plate_regions, device_cut_conductors
+from .lef_abstract_antenna_bodies import Bodies, BodyRules, cut_device_vias
 
 
 class StageAreas(NamedTuple):
@@ -53,6 +56,7 @@ class AntennaStack:
         routing_layers: dict[str, dict[str, Any]],
         cut_layers: set[str],
         error: type[Exception],
+        rules: BodyRules,
     ) -> None:
         self._layout = layout
         self._top_name = top_cell.name
@@ -79,19 +83,23 @@ class AntennaStack:
             [region(layout, top_cell, pair) for pair in deck.vias],
         )
         drawn_tap = region(layout, top_cell, deck.tap)
-        diffusion = (wire_active + drawn_tap) - drawn_poly
-        self._nwell = region(layout, top_cell, deck.nwell).merged()
         nplus = region(layout, top_cell, deck.tap_nplus)
-        self._well_pickup = (
-            (drawn_tap + (wire_active & nplus)) & self._nwell
-        ) - drawn_poly
+        self._bodies = Bodies(
+            layout, top_cell, deck, rules, wire_active, drawn_tap, drawn_poly
+        )
+        front_end = {
+            "poly": poly,
+            "diffusion": (wire_active - nplus) - drawn_poly,
+            "ndiffusion": (wire_active & nplus) - drawn_poly,
+            "tap": drawn_tap - drawn_poly,
+        }
+        self._front_end = {name: shapes.merged() for name, shapes in front_end.items()}
         self._mim_landings = _mim_landings(layout, top_cell, deck)
-        self._poly = poly.merged()
-        self._diffusion = diffusion.merged()
         self._metals = [metal.merged() for metal in metals]
-        self._vias = vias
+        self._vias = cut_device_vias(layout, top_cell, deck, rules, vias)
         self._contact = region(layout, top_cell, deck.contact)
-        self._active = ActiveIndex(active)
+        # A varactor's gate is over drawn tap, not over active.
+        self._active = ActiveIndex((active + drawn_tap).merged())
         self._dbu2_um2 = layout.dbu * layout.dbu
         self._graphs: dict[int, tuple[Any, dict[str, Any], dict[str, int]]] = {}
 
@@ -105,7 +113,7 @@ class AntennaStack:
         if stage in self._graphs:
             return self._graphs[stage]
         # `register` rebinds a Region to its graph, so each graph gets copies.
-        conductors = {"poly": self._poly.dup(), "diffusion": self._diffusion.dup()}
+        conductors = {name: shapes.dup() for name, shapes in self._front_end.items()}
         for level in range(stage + 1):
             conductors[f"metal{level}"] = self._metals[level].dup()
         l2n = kdb.LayoutToNetlist(self._top_name, self._layout.dbu)
@@ -116,16 +124,9 @@ class AntennaStack:
             l2n.connect(shapes)
         contact = self._contact.dup()
         l2n.register(contact, "contact")
-        for name in ("poly", "diffusion", "metal0"):
+        for name in (*self._front_end, "metal0"):
             l2n.connect(conductors[name], contact)
-        if not self._well_pickup.is_empty():
-            nwell = self._nwell.dup()
-            pickup = self._well_pickup.dup()
-            l2n.register(nwell, "nwell")
-            l2n.register(pickup, "well_pickup")
-            l2n.connect(nwell)
-            l2n.connect(nwell, pickup)
-            l2n.connect(pickup, contact)
+        self._bodies.connect(l2n, contact)
         for level in range(stage):
             via = self._vias[level].dup()
             l2n.register(via, f"via{level}")
@@ -191,14 +192,15 @@ class AntennaStack:
             gate = gate + self._active.intersect(
                 l2n.polygons_of_net(net, index["poly"])
             )
-            diffusion = diffusion + l2n.polygons_of_net(net, index["diffusion"])
+            for name in ("diffusion", "ndiffusion"):
+                diffusion = diffusion + l2n.polygons_of_net(net, index[name])
             for level in range(stage + 1):
                 if f"metal{level}" in index:
                     shapes = l2n.polygons_of_net(net, index[f"metal{level}"])
                     metal[level] = metal.get(level, kdb.Region()) + shapes
         return StageAreas(
             self.um2(gate.merged()),
-            self.um2(diffusion.merged()),
+            self.um2(diffusion.merged() - self._bodies.pickups),
             {level: shapes.merged() for level, shapes in metal.items()},
         )
 

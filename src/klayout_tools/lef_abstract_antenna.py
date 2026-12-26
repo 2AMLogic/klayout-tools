@@ -32,6 +32,7 @@ from typing import Any
 
 from .decks import UnknownExtractionDeckError, get_extraction_deck
 from .decks.extraction import ExtractionDeck
+from .lef_abstract_antenna_bodies import body_rules
 from .lef_abstract_antenna_trace import AntennaStack, StageAreas
 from .lef_abstract_write import ANTENNA_AREA_DECIMALS, antenna_statements
 from .pdk_families import pdk_variant_family
@@ -312,7 +313,14 @@ def pin_antenna(
         return {name: not_computed(REASON_UNSUPPORTED_PDK) for name in names}
 
     stack = AntennaStack(
-        layout, top_cell, deck, gds_to_lef, routing_layers, cut_layers, error
+        layout,
+        top_cell,
+        deck,
+        gds_to_lef,
+        routing_layers,
+        cut_layers,
+        error,
+        body_rules(pdk_variant or ""),
     )
     return {
         name: _pin_block(

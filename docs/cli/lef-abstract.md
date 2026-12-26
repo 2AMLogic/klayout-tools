@@ -433,8 +433,8 @@ sky130 and gf180mcu LEFs carry theirs:
 
 | Statement | Value |
 | --- | --- |
-| `ANTENNAGATEAREA <um^2>` | Gate oxide on the pin's net: the area of **poly over diffusion** (`poly ∩ diff`), summed over every gate the net reaches. Not the whole poly: a poly run over field adds nothing. |
-| `ANTENNADIFFAREA <um^2>` | Source/drain and diode diffusion on the net, **the transistor channel excluded**. Diffusion that no contact ties to the net is not on it, so the far side of a transistor whose gate the net drives stays out. |
+| `ANTENNAGATEAREA <um^2>` | Gate oxide on the pin's net: the area of **poly over diffusion or drawn tap** (`poly ∩ (diff ∪ tap)`, so a varactor counts), summed over every gate the net reaches. Not the whole poly: a poly run over field adds nothing. |
+| `ANTENNADIFFAREA <um^2>` | Source/drain and diode diffusion on the net, **the transistor channel excluded** and **well/substrate pickups excluded** (see "Wells and substrate"). Diffusion that no contact ties to the net is not on it, so the far side of a transistor whose gate the net drives stays out. |
 | `ANTENNAPARTIALMETALAREA <um^2> LAYER <name>` | Per routing LEF layer, the net's merged metal area inside the macro **outside the pin's own `PORT` rectangles** on that layer. A reader already counts the `PORT` geometry, so declaring it again would count it twice; a bare pad writes no statement. |
 
 A zero area writes no statement (a reader treats an absent statement as
@@ -466,12 +466,12 @@ obstruction, pin-purpose and label datatypes are not wires, and a deck metal
 it omits still conducts (its partial metal area cannot be named, which a
 `warnings[]` entry says).
 
-- poly and diffusion are conductors. Diffusion is the deck's active layer
-  **minus every poly shape**, plus a separately drawn tap layer where the PDK
-  has one (sky130 `tap`): the channel is not a wire, so the two sides of a
-  transistor are separate nets unless metal joins them. N-well pickups
-  connect through their shared well. GF180 derives the pickups from N+ COMP
-  inside N-well.
+- poly, diffusion and a separately drawn tap layer (sky130 `tap`) are
+  conductors. Diffusion is the deck's active layer **minus every poly
+  shape**: the channel is not a wire, so the two sides of a transistor are
+  separate nets unless metal joins them. Regions of different kinds that only
+  abut (a tap against a drain, N+ against P+ in one GF180 `COMP`) are not
+  wired together.
 - recognised devices keep their terminals apart by `klt extract`'s own
   rules: resistor bodies and their enclosure bands leave the diffusion, poly
   or metal they are drawn on. A MiM capacitor's top plate connects its own
@@ -479,8 +479,9 @@ it omits still conducts (its partial metal area cannot be named, which a
   option A on `gf180mcuA` and option B on `gf180mcuB`, `gf180mcuC`, and
   `gf180mcuD`. An inductor winding stays connected.
 - the deck's contact layer (sky130 `licon1`, gf180mcu `CONT`) joins poly,
-  diffusion and the lowest metal; each deck via joins its two metals, which
-  are the routing LEF layers the `PORT`s live on.
+  diffusion, tap and the lowest metal; each deck via joins its two metals,
+  which are the routing LEF layers the `PORT`s live on. On `sky130B` a `via1`
+  under the ReRAM marker (201/20) is a device, not a wire.
 - each `PIN` name is probed at every drawn socket entry's declared point on
   its `PORT` layer, and the distinct nets found are measured together. A name
   declared on several entries therefore gets **one set of values**, with
@@ -489,6 +490,21 @@ it omits still conducts (its partial metal area cannot be named, which a
 
 Nothing is clipped to the outline: the net is measured wherever the top
 cell's hierarchy draws it.
+
+**Wells and substrate.** A *pickup* is N+ diffusion in an N-type body or P+
+diffusion in a P-type one. Contacted pickups conduct through their body, so
+two pins can be one net with no metal between them, as in the PDKs' LVS decks:
+
+| Body | Joins |
+| --- | --- |
+| N-well and deep N-well | N+ pickups in wells that touch, including separate N-wells on one deep N-well. |
+| Isolated P-well | P+ pickups in one region of it: sky130, deep N-well outside N-well; gf180mcu, `LVPWELL` inside `DNWELL`. |
+| Substrate | Every other P+ pickup, except that gf180mcu's isolated-substrate marker (23/5) keeps each marked region to itself. |
+
+A well-resistor marker (sky130 `pwell.res` 64/13, gf180mcu `RES_MK` 110/5)
+is cut out of the wells. A pickup is not a junction and earns **no**
+`ANTENNADIFFAREA`. This also leaves out a well's own junction to the
+substrate, so the reported diffusion area errs low, never high.
 
 **Report.** Every `pins[]` entry carries an `antenna` block, so an absence
 is never silent:
