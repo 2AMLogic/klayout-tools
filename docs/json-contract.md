@@ -1623,6 +1623,17 @@ Same field types, no `schema_version` bump. See
 [`docs/cli/drc.md`](cli/drc.md)'s "--check" and
 [`docs/cli/lvs.md`](cli/lvs.md)'s "klayout-runset".
 
+`klt pdk find --portable-paths` (issue #11261) writes `root` as `"$PDK_ROOT"`.
+Asset targets and dangling link locations inside the store use
+`"$PDK_ROOT/<relative>"`, preserving short in-store aliases. External targets,
+external link locations and competing install roots (`ambiguous_roots[].root`)
+use `~/...` under `$HOME` and `null` elsewhere. A `resolved_via` label uses
+the home-relative search root when available, or just the search step for
+an absolute location outside home. The report carries
+`portable_paths: true` and passes `klt env-provenance lint-envelope` with an
+empty allow-list; the default report is unchanged and `klt pdk env` keeps
+absolute paths. See [`docs/cli/pdk.md`](cli/pdk.md)'s "Committable paths".
+
 `klt lef-abstract` writes its `tech_lef` the same way since issue #9155: the
 tech LEF it read, relative to the root `find_pdk` resolved for
 `provenance.pdk` -- whichever way that root was given -- so a report written

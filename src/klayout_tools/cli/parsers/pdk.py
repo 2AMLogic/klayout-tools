@@ -56,6 +56,15 @@ def add_pdk_parser(
         pdk_root_help="explicit install root; overrides $PDK_ROOT and the search order",
     )
     add_expect_version_arg(find_parser)
+    find_parser.add_argument(
+        "--portable-paths",
+        action="store_true",
+        help=(
+            "use $PDK_ROOT for the install root and paths inside it. "
+            "Asset links to external targets use ~/... under $HOME or null "
+            "elsewhere. See docs/cli/pdk.md"
+        ),
+    )
     _add_format_arg(find_parser)
     find_parser.set_defaults(func=pdk_cmd.run_find)
 
