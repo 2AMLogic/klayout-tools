@@ -7,12 +7,15 @@ per-file size ceiling.
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
 from typing import Any
 
 from .. import pdk
 from .._drc_gf180_3lm import configure_prelude
 from ..drc import DrcError
 from ..pdk_native_drc import native_drc_main_script, native_drc_sibling_deck
+from ..pdk_root_token import canonical_pdk_root_token, place_pdk_root_token
+from . import _request_document as reqdoc
 from ._parsing import parse_deck_options
 
 #: Sibling decks a ``--deck-var`` opts into (issue #9294), keyed by the
@@ -110,13 +113,30 @@ def _opt_in_sibling(
     return sibling, {**entry["deck_vars_defaulted"], **deck_vars}
 
 
+def request_deck_file(
+    request: dict[str, Any], resolve: Callable[[str], str | None]
+) -> str | None:
+    """A request document's ``deck_file`` for ``args.deck_file`` (issue
+    #11018): a ``$PDK_ROOT/`` token is kept, unbraced, for
+    :func:`resolve_native_deck` to place -- against the request's own
+    ``pdk_root`` exactly as ``--pdk-root`` pins the flag, and never joined
+    onto the document's directory -- and any other value goes through
+    ``resolve``, the path resolution every other request field gets."""
+    token = canonical_pdk_root_token(
+        reqdoc.get_str(request, "deck_file", verb="drc", error_cls=DrcError)
+    )
+    return token if token is not None else resolve("deck_file")
+
+
 def resolve_native_deck(
     args: argparse.Namespace,
 ) -> tuple[str | None, dict[str, str], str | None, dict | None]:
     """Resolve ``(deck_file, deck_vars, min_klayout_version, native_deck)``
     for the native engine (issue #4002).
 
-    ``--deck-file`` wins untouched. Otherwise an opt-in ``--deck-var`` (issue
+    ``--deck-file`` wins: a ``$PDK_ROOT/`` token in it is placed first, against
+    ``--pdk-root`` alone when given, else the host's own roots (issue #11018),
+    and the placed path is what runs. Otherwise an opt-in ``--deck-var`` (issue
     #9294, :data:`_OPT_IN_SIBLINGS`) selects the PDK's sibling deck with its
     defaulted sections merged under the caller's globals. Otherwise the
     variant-named deck (:func:`pdk.drc_deck_file`, unchanged for
@@ -139,7 +159,8 @@ def resolve_native_deck(
     deck_vars = parse_deck_options(args.deck_var, DrcError, flag="--deck-var") or {}
     min_version = args.min_klayout_version
     if args.deck_file is not None:
-        return args.deck_file, deck_vars, min_version, None
+        explicit = place_pdk_root_token(args.deck_file, args.pdk_root)
+        return explicit, deck_vars, min_version, None
     variant, error = _family_variant(args)
     if error is not None:
         return None, deck_vars, min_version, None
