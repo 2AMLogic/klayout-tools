@@ -154,6 +154,26 @@ def test_lib_tokens_are_the_words_ngspice_reads(card, words):
     assert [token.group() for _, token in tokens] == words
 
 
+def test_library_reader_preserves_token_locations_across_comments():
+    lines = [
+        ".lib",
+        '+ "models // nominal.lib" // filename',
+        "* select the corner",
+        "",
+        "+ 'TT' $corner",
+        ".endl",
+    ]
+    tokens = spice_lib_tokens(lines, 0, library=True)
+    assert [(row, match.group()) for row, match in tokens] == [
+        (1, '"models // nominal.lib"'),
+        (4, "'TT'"),
+    ]
+    assert all(
+        lines[row][match.start() : match.end()] == match.group()
+        for row, match in tokens
+    )
+
+
 @pytest.mark.parametrize("token", ["tt", "TT", "'tt'", '"Tt"', '" tt "', 'tt"'])
 def test_lib_section_ignores_quotes_and_case(token):
     assert spice_lib_section(token) == "tt"

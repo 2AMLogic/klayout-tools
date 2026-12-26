@@ -20,7 +20,14 @@ from test_sim_batch import (
     _sim_report,
     _status,
 )
-from test_sim_batch_worker_library import REFUSED, WORKER, _fleet, _reused, _write_deck
+from test_sim_batch_worker_library import (
+    REFUSED,
+    WORKER,
+    _finished,
+    _fleet,
+    _reused,
+    _write_deck,
+)
 
 pytestmark = pytest.mark.usefixtures("bare_name_ngspice_resolution")
 
@@ -267,3 +274,119 @@ def test_one_host_retry_keeps_its_output_lock(retrying_member, competing_hosts):
     assert list(fleet.jobs.values()) == ["first_attempt", "retry"]
     assert denied == ([str(member)] if competing_hosts is not None else [])
     assert not (member / COMPLETE_FILENAME).exists()
+
+
+@pytest.mark.parametrize("resume", [False, True])
+def test_retry_interrupted_keeps_the_units_its_own_run_finished(
+    tmp_path, monkeypatch, resume
+):
+    runner, _, submitted, _, _ = _fleet(tmp_path, monkeypatch, WORKER[0], cut_off=True)
+    path = tmp_path / "request.json"
+    out = tmp_path / "set"
+    real_run = sim.run_sim
+    attempts = []
+
+    def first_attempt_is_interrupted(*args, **kwargs):
+        report = real_run(*args, **kwargs)
+        attempts.append(kwargs.get("resume"))
+        if len(attempts) == 1:
+            if resume:
+                # Require checkpoint reuse without a shard map to harvest.
+                (Path(kwargs["artifacts_dir"]) / sb.BATCH_SHARDS_FILENAME).unlink()
+            for corner in report["corners"]:
+                for diagnostic in corner["diagnostics"]:
+                    diagnostic["code"] = sb.BATCH_JOB_INTERRUPTED_CODE
+        return report
+
+    def run_set(**kwargs):
+        return sim_set.run_sim_set(
+            [str(path)],
+            outdir=str(out),
+            run=first_attempt_is_interrupted,
+            hosts=2,
+            sleep=lambda _: None,
+            **kwargs,
+        )
+
+    entry = run_set(retry_interrupted=1, resume=resume)["requests"][0]
+
+    assert entry["error"] is None and entry["interrupted_retries"] == 1
+    assert attempts == [resume, True]
+    report = json.loads(Path(entry["report"]).read_text())
+    assert _finished(report) and _reused(report) == 2
+
+    # A later `--resume` of the same set is not that run any more.
+    submitted.clear()
+    entry = run_set(resume=True)["requests"][0]
+    assert entry["error"]["code"] == REFUSED and submitted == []
+
+
+@pytest.mark.parametrize("foreign_pending", [False, True], ids=["own", "foreign"])
+def test_interruption_retry_checks_ownership_of_unpublished_shard(
+    tmp_path, monkeypatch, foreign_pending
+):
+    _, _, submitted, _, _ = _fleet(tmp_path, monkeypatch, WORKER[0], hosts=4)
+    path = tmp_path / "request.json"
+    request = json.loads(path.read_text())
+    request["batch"]["interrupted_grace_s"] = 0.001
+    path.write_text(json.dumps(request))
+    monkeypatch.setattr(sb, "_RESUME_INTERRUPTED_GRACE_S", 0.001)
+    out = tmp_path / "set"
+    transport = sb._run_subprocess
+    interrupted = set()
+    unpublished = set()
+    foreign_job = sb.new_job_id()
+    retry = False
+
+    def simulate(argv, timeout_s):
+        if captured := uploaded_request_of(argv):
+            document, job = captured
+            voltage = document["_explicit_points"][0]["supply_v"]["vdd"]
+            if not retry and voltage == 2.2:
+                unpublished.add(job)
+                return fake_completed(returncode=1, stderr="upload failed")
+            if not retry and voltage == 2.0:
+                interrupted.add(job)
+        if argv[-1] == "-" and argv[-2].endswith("/status.json"):
+            if job_id_of(argv[-2]) in interrupted:
+                return fake_completed(_status("interrupted"))
+        if "head-object" in argv and any(job in " ".join(argv) for job in unpublished):
+            return fake_completed(returncode=1, stderr="(404) Not Found")
+        return transport(argv, timeout_s)
+
+    def backoff(_):
+        nonlocal retry
+        shard_map = out / "request" / sb.BATCH_SHARDS_FILENAME
+        document = json.loads(shard_map.read_text())
+        rows = document["shards"]
+        assert sorted(row["state"] for row in rows) == [
+            "collected",
+            "collected",
+            "launched",
+            "pending",
+        ]
+        (pending,) = (row for row in rows if row["state"] == "pending")
+        assert unpublished == {pending["job_id"]}
+        if foreign_pending:
+            pending["job_id"] = foreign_job
+            shard_map.write_text(json.dumps(document))
+        submitted.clear()
+        retry = True
+
+    monkeypatch.setattr(sb, "_run_subprocess", simulate)
+    entry = sim_set.run_sim_set(
+        [str(path)], outdir=str(out), hosts=4, retry_interrupted=1, sleep=backoff
+    )["requests"][0]
+
+    assert entry["interrupted_retries"] == 1
+    if foreign_pending:
+        assert entry["error"]["code"] == REFUSED
+        assert "owns this state" in entry["error"]["message"]
+        assert submitted == []
+        return
+    assert entry["error"] is None, entry
+    assert sorted(unit for shard in submitted for unit in shard) == [
+        "default/2.000V/27C",
+        "default/2.200V/27C",
+    ]
+    assert _finished(json.loads(Path(entry["report"]).read_text()))

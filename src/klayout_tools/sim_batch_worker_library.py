@@ -32,7 +32,7 @@ from .sim_errors import SimError
 
 def _worker_libraries(netlist: Any) -> tuple[str, ...]:
     if not isinstance(netlist, BatchNetlist) or netlist.staged is None:
-        return ()  # an unresolved closure already matches no earlier run
+        return ()  # an unresolved scan has a fresh checkpoint/shard fingerprint
     return netlist.staged.worker_libraries
 
 
@@ -125,21 +125,26 @@ def refuse_retained_results(
     )
 
 
-def may_reattach(checkpoint: Any, netlist: Any, artifacts_dir: str) -> bool:
+def may_reattach(checkpoint: Any, netlist: BatchNetlist, artifacts_dir: str) -> bool:
     """Refuse an unverifiable receipt before polling or submitting a job."""
     from . import sim_batch
 
     if checkpoint is None:
         return False
-    libraries = _worker_libraries(netlist)
-    if not libraries:
+    if netlist.staged is None:
+        # Legacy receipts have no closure key to compare against the new nonce.
+        error = netlist.closure["netlist_closure_error"]
+        reason = f"this host cannot verify the netlist closure: {error}"
+    elif netlist.staged.worker_libraries:
+        reason = _describe(netlist.staged.worker_libraries)
+    else:
         return True
     job_id = (sim_batch_receipt._read_receipt(artifacts_dir) or {}).get("job_id")
-    if sim_batch_observer.owns_retry_job(job_id):
+    if netlist.staged is not None and sim_batch_observer.owns_retry_job(job_id):
         return True
     if isinstance(job_id, str) and job_id:
         raise SimError(
-            f"--resume: cannot reuse batch job {job_id}: {_describe(libraries)}; "
+            f"--resume: cannot reuse batch job {job_id}: {reason}; "
             f"use --attach {job_id} with the original request to collect it, "
             "or drop --resume to submit a new job",
             code=sim_batch.BATCH_SHARD_MANIFEST_CODE,

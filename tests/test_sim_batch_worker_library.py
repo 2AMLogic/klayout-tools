@@ -18,8 +18,8 @@ from pathlib import Path
 import pytest
 
 from helpers.subprocess_fakes import fake_completed, uploaded_request_of
-from klayout_tools import sim, sim_batch_worker_library, sim_set, sim_staging
 from klayout_tools import sim_batch as sb
+from klayout_tools import sim_batch_worker_library, sim_set, sim_staging
 from klayout_tools.sim import SimError
 from klayout_tools.sim_batch_complete import COMPLETE_FILENAME
 from klayout_tools.sim_batch_netlist import BatchNetlist
@@ -35,7 +35,14 @@ CIRCUIT = "* divider\n.param vdd=1.0\nVdd vdd 0 DC {vdd}\nR1 vdd out 1k\n"
 SECTION = ".lib tt\n.param rload=1k\n.endl tt\n"
 
 #: Decks with a library only the worker reads, and what the message calls it.
-WORKER = ["models_pdk_root", "client_pdk_root", "included"]
+WORKER = [
+    "models_pdk_root",
+    "client_pdk_root",
+    "included",
+    "comment",
+    "quoted_section",
+    "continued",
+]
 #: Decks this host can verify in full.
 VERIFIED = ["shipped", "no_library"]
 
@@ -49,7 +56,7 @@ def _write_deck(tmp_path: Path, monkeypatch, form: str) -> tuple[dict, str | Non
     models = {"pdk": "sky130A"}
     named: str | None = f"{pdk}/x.lib"
     card = f'.lib "{pdk}/x.lib" tt\n'
-    if form in ("models_pdk_root", "included"):
+    if form in WORKER and form != "client_pdk_root":
         models["pdk_root"] = str(pdk)
     if form == "client_pdk_root":
         monkeypatch.setenv("PDK_ROOT", str(pdk))
@@ -57,6 +64,13 @@ def _write_deck(tmp_path: Path, monkeypatch, form: str) -> tuple[dict, str | Non
     elif form == "included":
         (tmp_path / "models.inc").write_text(card)
         card = '.include "models.inc"\n'
+    elif form == "comment":
+        card = f'.lib "{pdk}/x.lib" tt // typical corner\n'
+    elif form in ("quoted_section", "continued"):
+        if form == "continued":
+            card = f'.lib "{pdk}/x.lib"\n+ // nested file\n* corner selection\n+ tt\n'
+        (tmp_path / "local.lib").write_text(f"* library\n.lib tt\n{card}.endl tt\n")
+        card = '.lib "local.lib" "TT"\n'
     elif form in VERIFIED:
         (tmp_path / "local.lib").write_text(SECTION)
         card = '.lib "local.lib" tt\n' if form == "shipped" else ""
@@ -264,6 +278,31 @@ def test_resume_of_a_finished_single_job(tmp_path, monkeypatch, capsys, form):
     assert len(_launches(runner)) == 1
 
 
+def test_incomplete_scan_refuses_legacy_receipt_but_allows_attach(
+    tmp_path, monkeypatch
+):
+    runner, run, submitted, artifacts, _ = _fleet(
+        tmp_path, monkeypatch, WORKER[0], hosts=1
+    )
+    devices = tmp_path / "devices.inc"
+    devices.write_text("R2 out 0 1k\n")
+    with (tmp_path / "body.spice").open("a") as deck:
+        deck.write('.include "devices.inc"\n')
+    job = run()["environment"]["remote"]["job_id"]
+    path = artifacts / sb.BATCH_RECEIPT_FILENAME
+    legacy = json.loads(path.read_text())
+    del legacy["netlist_closure"]
+    path.write_text(json.dumps(legacy))
+    devices.unlink()
+
+    message = _refused_resume(run, runner, submitted)
+
+    assert "devices.inc" in message and f"--attach {job}" in message
+    assert json.loads(path.read_text()) == legacy
+    assert _finished(run(attach_job_id=job))
+    assert _launches(runner) == []
+
+
 @pytest.mark.parametrize("state", ["running", "interrupted"])
 @pytest.mark.parametrize("batch_set", [False, True], ids=["single", "set"])
 def test_repeated_resume_leaves_the_original_job_alone(
@@ -364,18 +403,21 @@ def test_the_shared_resume_key_does_not_move(tmp_path, monkeypatch, form):
     assert key == capture().closure_key()
     # Only files that ship with the job are keyed: models.inc or local.lib.
     assert [set(entry) for entry in key] == (
-        [{"sha256"}] if form in ("included", "shipped") else []
+        [{"sha256"}]
+        if form in ("included", "shipped", "quoted_section", "continued")
+        else []
     )
 
 
-def test_every_worker_resolved_library_is_recorded_once(tmp_path, monkeypatch):
+@pytest.mark.parametrize("header", ["tt", '"Tt" // process', "TT $comment"])
+def test_every_worker_resolved_library_is_recorded_once(tmp_path, monkeypatch, header):
     """A shipped library's selected section can call the worker's too, and a
     ``$VAR`` path is the worker's to expand. Another section's calls are not
     read, and an instance scan follows no library."""
     monkeypatch.delenv("PDK_ROOT", raising=False)
     pdk = tmp_path / "worker-pdk"
     (tmp_path / "local.lib").write_text(
-        f'.lib tt\n.lib "{pdk}/x.lib" tt\n.endl tt\n'
+        f'* library\n.lib {header}\n.lib "{pdk}/x.lib" tt\n.endl tt\n'
         f'.lib ff\n.lib "{pdk}/unused.lib" ff\n.endl ff\n'
     )
     deck = tmp_path / "body.spice"
@@ -391,56 +433,6 @@ def test_every_worker_resolved_library_is_recorded_once(tmp_path, monkeypatch):
 
     assert sorted(stage().worker_libraries) == ["$MODELS/y.lib", f"{pdk}/x.lib"]
     assert stage(design_only=True).worker_libraries == ()
-
-
-# --------------------------------------------------------------------------- #
-# A retry inside one batch set continues its own run.
-# --------------------------------------------------------------------------- #
-
-
-@pytest.mark.parametrize("resume", [False, True])
-def test_retry_interrupted_keeps_the_units_its_own_run_finished(
-    tmp_path, monkeypatch, resume
-):
-    runner, _, submitted, _, _ = _fleet(tmp_path, monkeypatch, WORKER[0], cut_off=True)
-    path = tmp_path / "request.json"
-    out = tmp_path / "set"
-    real_run = sim.run_sim
-    attempts = []
-
-    def first_attempt_is_interrupted(*args, **kwargs):
-        report = real_run(*args, **kwargs)
-        attempts.append(kwargs.get("resume"))
-        if len(attempts) == 1:
-            if resume:
-                # Require checkpoint reuse without a shard map to harvest.
-                (Path(kwargs["artifacts_dir"]) / sb.BATCH_SHARDS_FILENAME).unlink()
-            for corner in report["corners"]:
-                for diagnostic in corner["diagnostics"]:
-                    diagnostic["code"] = sb.BATCH_JOB_INTERRUPTED_CODE
-        return report
-
-    def run_set(**kwargs):
-        return sim_set.run_sim_set(
-            [str(path)],
-            outdir=str(out),
-            run=first_attempt_is_interrupted,
-            hosts=2,
-            sleep=lambda _: None,
-            **kwargs,
-        )
-
-    entry = run_set(retry_interrupted=1, resume=resume)["requests"][0]
-
-    assert entry["error"] is None and entry["interrupted_retries"] == 1
-    assert attempts == [resume, True]
-    report = json.loads(Path(entry["report"]).read_text())
-    assert _finished(report) and _reused(report) == 2
-
-    # A later `--resume` of the same set is not that run any more.
-    submitted.clear()
-    entry = run_set(resume=True)["requests"][0]
-    assert entry["error"]["code"] == REFUSED and submitted == []
 
 
 def test_fresh_checkpoint_write_excludes_discarded_units(tmp_path, monkeypatch):

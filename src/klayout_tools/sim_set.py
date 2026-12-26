@@ -186,10 +186,9 @@ def _run_one(
     interrupted_retries = 0
     resuming = False
     record = _record_job(manifest, index)
-    submitted_jobs: set[str] = set()
+    planned_jobs: set[str] = set()
 
     def _on_job(job_id: str) -> None:
-        submitted_jobs.add(job_id)
         record(job_id)
         tracker.on_job(job_id)
 
@@ -210,7 +209,8 @@ def _run_one(
             observer,
             retry_inputs=retry_inputs,
             retry_report=previous_report if retry_inputs else None,
-            retry_jobs=frozenset(submitted_jobs),
+            on_job_planned=planned_jobs.add,
+            retry_jobs=frozenset(planned_jobs),
             retry_checkpoint=retry_checkpoint,
         )
         resume = resuming or observer.retry_report is not None

@@ -1168,7 +1168,7 @@ def new_job_id() -> str:
     """A fresh job id. Constrained to ``[A-Za-z0-9._-]+`` because it becomes
     both an S3 prefix and an EC2 tag (``batch-fleet-provision.sh``'s
     ``cmd_launch`` refuses anything else)."""
-    return _batch_common.make_job_id("sim")
+    return sim_batch_observer.planned_job_id(_batch_common.make_job_id("sim"))
 
 
 def _aws_argv(config: BatchConfig, *args: str) -> list[str]:

@@ -11,10 +11,9 @@ from collections import deque
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
 
-from ._spice_text import spice_lib_tokens
+from ._spice_text import spice_lib_section, spice_lib_tokens
 from .sim_staging import (
     _LIB_RE,
-    IncludeStagingError,
     StagedFile,
     _Pending,
     _read_source,
@@ -93,6 +92,8 @@ def _in_scope(entries: list[_Library], scope: str | None) -> Iterator[_Library]:
 def _netlist_lib_tokens(
     stager: _Stager, frame: _FileRead, index: int
 ) -> list[tuple[int, re.Match[str]]]:
+    if frame.item.mode == _MODE_LIBRARY:
+        return spice_lib_tokens(frame.lines, index, library=True)
     if stager.local_libraries:
         return spice_lib_tokens(frame.lines, index)
     tokens = spice_lib_tokens([frame.lines[index]], 0)
@@ -105,7 +106,7 @@ def _netlist_lib_tokens(
         )
     if not tokens:
         continued = spice_lib_tokens(frame.lines, index)
-        if len(continued) == 2:
+        if len(continued) >= 2:
             return continued
     return [(index, token) for _, token in tokens]
 
@@ -126,8 +127,9 @@ def _scan(
         if _LIB_RE.match(line.rstrip("\r\n")):
             tokens = _netlist_lib_tokens(stager, frame, index)
             if len(tokens) == 1:
-                scope = tokens[0][1].group().lower()
-            elif len(tokens) == 2:
+                scope = spice_lib_section(tokens[0][1].group())
+            elif len(tokens) >= 2:
+                # ngspice takes the filename and section and ignores the tail.
                 row, target = tokens[0]
                 deferred.append(
                     _Library(
@@ -136,13 +138,8 @@ def _scan(
                         scope,
                         target,
                         row,
-                        tokens[1][1].group().lower(),
+                        spice_lib_section(tokens[1][1].group()),
                     )
-                )
-            elif tokens and stager.local_libraries:
-                raise IncludeStagingError(
-                    f"netlist '{item.local_path}' line {index + 1}: "
-                    "unsupported .lib directive"
                 )
             continue
         if line.lstrip().lower().startswith(".endl"):

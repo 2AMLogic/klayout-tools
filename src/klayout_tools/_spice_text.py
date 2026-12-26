@@ -226,27 +226,39 @@ def spice_directive_text(body: str) -> str:
     return body[: len(stripped)]
 
 
+def _lib_card_rows(lines: Sequence[str], index: int, library: bool) -> Iterator[int]:
+    """Physical lines of a card. In a library, comments can separate its lines."""
+    for row in range(index, len(lines)):
+        text = lines[row].lstrip()
+        if row == index or text.startswith("+"):
+            yield row
+        elif not library or (text and not text.startswith(("*", "//", "$", ";"))):
+            break
+
+
 def spice_lib_tokens(
-    lines: Sequence[str], index: int
+    lines: Sequence[str], index: int, *, library: bool = False
 ) -> list[tuple[int, re.Match[str]]]:
     """Token spans on a library card, including continuation lines.
 
     One UTF-8 BOM may open the card, as in the readers' directive
     patterns."""
     tokens: list[tuple[int, re.Match[str]]] = []
-    row = index
-    while row < len(lines):
+    for row in _lib_card_rows(lines, index, library):
         line = lines[row].rstrip("\r\n")
         # The shared comment rule is quote-blind, so quoted words are masked.
         masked = _LIB_QUOTED.sub(lambda word: "~" * len(word.group()), line)
         line = line[: len(strip_spice_inline_comment(masked))]
         text = line.removeprefix("\ufeff") if row == index else line
         start = len(line) - len(text.lstrip())
-        if row != index and not line[start:].startswith("+"):
-            break
         start += len(text.split(None, 1)[0]) if row == index and text.strip() else 1
-        tokens.extend((row, token) for token in _LIB_TOKEN.finditer(line, start))
-        row += 1
+        for token in _LIB_TOKEN.finditer(line, start):
+            word = token.group()
+            # A library reader strips these comments on each physical line;
+            # keep a leading $VAR filename for the executing host to resolve.
+            if library and (word.startswith("//") or (tokens and word.startswith("$"))):
+                break
+            tokens.append((row, token))
     return tokens
 
 

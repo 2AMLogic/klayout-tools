@@ -2859,7 +2859,10 @@ dispatched ([#5350](https://github.com/2AMLogic/klayout-tools/issues/5350),
 a mismatch or a missing receipt normally starts a new job. If the receipt
 names a job and the worker reads a netlist `.lib` from its own PDK,
 `--resume` refuses before a launch and gives the `--attach <job-id>` command
-([rule](#resume-worker-resolved-lib)).
+([rule](#resume-worker-resolved-lib)). If the client cannot finish scanning
+the netlist, automatic reattachment is also refused, including for an older
+receipt with no recorded closure. The error identifies the staging problem
+and the job available for explicit collection.
 When the run resumes a **partial
 slice** of the expanded grid -- a subset of the points dispatched as explicit
 points through the single-job path -- a fourth criterion applies: the
@@ -6904,8 +6907,9 @@ three gaps directly, as an extension of `local`/`local-parallel` (and any
   an unchanged submission. A library that ships with the job (a relative path)
   is hashed like any other file and resumes normally. The `--capacity-retries`
   and `--retry-interrupted` passes of one `--batch-set` invocation continue
-  their own run and keep the units it finished. A retry refuses a retained
-  shard map or receipt that names jobs from another invocation. Use a new
+  their own run and keep the units it finished. A retry can also finish a
+  shard it planned whose input upload failed before submission. It refuses a
+  retained shard map or receipt that names jobs from another invocation. Use a new
   output directory if earlier state blocks the retry. The library named in
   `models.lib` is not covered by this rule.
 
