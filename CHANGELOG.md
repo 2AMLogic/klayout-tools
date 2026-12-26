@@ -30,6 +30,10 @@ not `klt --version`, if you need to detect this kind of drift. See
   `tier` do not change. A request, report or citation without the key is
   unchanged.
 
+## 0.10.13 (2026-12-26)
+
+## 0.10.12 (2026-12-25)
+
 ## 0.10.11 (2026-12-24)
 
 - `klt drc --engine both` accepts `--repeat N` and `--keep-deck-artifacts DIR`

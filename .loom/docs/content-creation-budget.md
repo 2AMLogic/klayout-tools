@@ -4,21 +4,22 @@ GitHub throttles **content creation** per actor (the secondary rate limit that
 answers "You have exceeded a secondary rate·limit and have been temporarily
 blocked from content creation", the signature spelled with `·` as
 `judge.md`'s table does). Every fleet host writes as the one dispatch
-App, so the fleet's writes share one ceiling however modest each host is. On
-2026-12-21 a burst offered about 600 content-creating writes in an hour (287
-issue comments, 151 issue creations, 135 PR creations, 25 PR comments; a
-pre-burst hour had about 30), GitHub blocked the writer identity, and no host
-dispatched for about 30 minutes ([#17573](https://github.com/2AMLogic/loom/issues/17573)).
+App for direct writes, so those writes share one limit. From 16:20 to
+17:20 UTC on 2026-12-21, telemetry counted 598 command invocations (287
+`issue comment`, 151 `issue create`, 135 `pr create` and 25 `pr comment`).
+A pre-burst hour had about 30 such invocations. The query did not count
+successful creations. The first reported refusals came around 17:22 UTC on
+comment commands. Dispatch stopped for about 30 minutes. [Incident report](https://github.com/2AMLogic/loom/issues/17573)
 
-Two captain-side mechanisms keep the identity under that ceiling:
+The captain controls permits for direct writes in two ways.
 
-- **The fleet-wide hold** ([#17575](https://github.com/2AMLogic/loom/issues/17575),
-  `fleet_dispatch/write_hold.rs`): the first host GitHub refuses reports it, every
-  host's claim waits until `Retry-After` passes, and one probe write ends the
-  hold.
-- **The budget** (this document, `fleet_dispatch/write_budget.rs`): the captain
-  grants a permit per writer identity at a rate the fleet store sets, so a
-  burst above that rate waits at the captain instead of at GitHub.
+- **The fleet-wide hold** (`fleet_dispatch/write_hold.rs`) starts when a host
+  reports a content-creation refusal. After the hold expires, the captain
+  allows one probe. A successful probe lifts the hold and another refusal
+  renews it. [Hold design](https://github.com/2AMLogic/loom/issues/17575)
+- **The budget** (`fleet_dispatch/write_budget.rs`) paces permits at the
+  rate configured in the fleet store. GitHub can still refuse a write for
+  which the captain granted a permit.
 
 Both sit behind **one gate** (`fleet_dispatch/write_gate.rs`): the hold comes
 first, since it is GitHub's own answer, and only an open hold reaches the budget.
@@ -33,8 +34,8 @@ write finds a full bucket).
 | | |
 |---|---|
 | Pacing | `fleetDispatch.writeBudgetPerHour` in the fleet store's `config.defaults` (fleet-wide: every host writes as the one App, so the host tiers do not overlay it). A positive whole number of writes an hour, `1..=10000`; `false` or `"off"` switches pacing off. Absent is the default, `1800`. Applied on every roster reload. |
-| Default | `1800` an hour (thirty a minute): half again the 1,209 budgeted writes the busiest ordinary hour of 2026-12-21 needed at most, so that hour's claims, direct writes and merges all grant without a budget queue. [Sizing](#sizing-17602) below. |
-| Bound | `10000` is a sanity bound that catches a typo, not a ceiling derived from GitHub: where GitHub's limit sits for this App is unknown, and the measured hours contradict the published figure for one actor (500 an hour). A larger value is clamped to it, with a warning in the captain's log. |
+| Default | `1800` an hour (thirty a minute): about 50% headroom over the 1,209 writes in the 21:00Z replay. That estimate uses spawned steps, command invocations and assumed merges. At the default the replay queues no permits. GitHub's limit for the App is unknown. [Sizing](#sizing-17602) below. |
+| Bound | `10000` is a sanity bound that catches a typo, not a ceiling derived from GitHub: where GitHub's limit sits for this App is unknown, and nothing measured here says whether the published figure for one actor (500 an hour) holds for it. A larger value is clamped to it, with a warning in the captain's log. |
 | Malformed | A zero, a negative, a fraction, another string, `true` or a list is never taken as it stands and **cannot switch pacing off**: the default applies, with a warning in the captain's log that names the key, the value, and the two valid forms. An explicit `off` is logged there too, so the one setting that drops the pacing is never quiet. |
 | Burst | A quarter of an hour's allowance, between 12 and 60: every roster host can claim at once after a captain roll, and a post-roll spike stays bounded. |
 | Identity | One bucket, `fleet-writer`: claims, `next` offers and every `/v1/write-permit` request are charged to it. The request's `writer` (`app-<id>`, a bot's login) is logged but opens no bucket of its own, since the captain cannot tell another name for the dispatch App from a second actor (`write_budget::canonical_writer`). |
@@ -80,8 +81,8 @@ admits is granted, and nothing is ever refused `write_queued`. What does
 A finite rate again resumes with every bucket full at that rate, since
 nothing was counted while off. Off is the right setting only while the
 fleet's writes are known to be under GitHub's limit for this App, or while
-that limit is being measured; the hold alone then stands between a burst and
-a block.
+that limit is being measured. With pacing off, the captain starts holding
+permits when a host reports a content-creation refusal.
 
 ## What asks for a permit
 
@@ -138,9 +139,9 @@ removing the charge and kept it, for three reasons:
 - **One bucket, one ask.** Every permit-consuming write draws from the fleet's
   one bucket on every path; a free class would be a path a future writer
   could take by mistake.
-- **It is in the demand the default is sized from.** The measured hour's
-  merges are bounded (at most one per PR created) and counted among its
-  budgeted writes, so the charge is paid for, not borrowed from the verdicts.
+- **It is in the workload the default is sized from.** The replay workload
+  carries an assumed 135 merges among its budgeted writes, so the charge is
+  paid for, not borrowed from the verdicts.
 
 The merge's permit covers its `PUT` alone. A comment the merge flow leaves —
 a merge note, a follow-up issue — is a separate `gh` invocation that asks for
@@ -219,11 +220,13 @@ asked about. A held write the daemon facade would have sent comes back as
 - `/v1/write-permit` is a `loom.fleet_dispatch.call` span on both sides:
   `result` `granted` (with `reason` = the class) or `refused` with `reason`
   `write_held` / `write_queued` and `retry_after_s`.
-- A claim refused `write_queued` is a `/v1/claim` span with that reason, and
-  `loom.dispatch.reason` `captain_write_queued` on the worker's
-  `loom.dispatch.step` span. It closes the host's draw for the rest of the
-  tick, like `captain_write_held`: the identity is out for everyone. With
-  pacing off neither is ever emitted.
+- For a refused claim, the `/v1/claim` span records the refusal reason and
+  the worker's `loom.dispatch.step` span records the corresponding
+  `loom.dispatch.reason`. With fleet write pacing off, the budget never
+  returns `write_queued`, so the worker never reports `captain_write_queued`.
+  An active fleet hold can still return `write_held`. When the hold refuses
+  a claim, the worker reports `captain_write_held`. Either refusal stops
+  the host from drawing more work for the rest of the tick.
 - `loom.fleet_dispatch.refusals` gains `kind="permit"` beside `claim` and
   `refuse`.
 - A probe permit's events are the hold's usual `write-hold` spans, its
@@ -234,17 +237,20 @@ asked about. A held write the daemon facade would have sent comes back as
 The first release (v0.20.164) sized the budget from a pre-burst hour's "about
 30" content-creating `gh` commands — 240 an hour, capped at 400 — and counted
 neither claims nor merges. A claim is the fleet's most frequent content write
-(every step's claim begins with a lease comment), and the measured hours ran
-far above both numbers in ordinary operation, so that sizing would have
-throttled dispatch with no block from GitHub involved.
+(every step's claim begins with a lease comment), and in ordinary operation
+the spawn and command counts below ran far above both numbers: a budget that
+size cannot serve the replay workload, and queues it with no block from
+GitHub involved.
 
-**Measured demand.** From the fleet's telemetry, UTC, 2026-12-21: `loom.dispatch.step`
+**The replay's inputs.** From the fleet's telemetry, UTC, 2026-12-21: `loom.dispatch.step`
 spans with `admission_result = spawned`, and `invoke github` spans for `issue
-comment`, `pr comment`, `issue create` and `pr create`. The counts are the
-filer's ([#17602](https://github.com/2AMLogic/loom/issues/17602)), read from the
+comment`, `pr comment`, `issue create` and `pr create`. Both are proxies for
+the writes the budget would charge. Neither is a count of the content-creating
+requests GitHub accepted for the App. The counts are the filer's
+([#17602](https://github.com/2AMLogic/loom/issues/17602)), read from the
 backend by hand; the Builder could not re-run the query (see the gaps).
 
-| Hour (UTC) | Steps spawned | The four commands | Budgeted writes, at most |
+| Hour (UTC) | Steps spawned | The four commands | Replay input (estimated budgeted writes) |
 |---|---|---|---|
 | 18:00 | 688 | 448 | 1,136 + merges |
 | 19:00 | 613 | 374 | 987 + merges |
@@ -257,37 +263,43 @@ backend by hand; the Builder could not re-run the query (see the gaps).
 
 Each spawned step takes a fresh claim unless it renewed a live one, and each
 claim takes a permit; each of the four commands takes one when it stays
-direct. So the sum is an **upper bound** on the claims and direct writes the
-budget would have charged, before merges. No hour drew a block. The block of
+direct. So the sum is an **estimate** of the claims and direct writes the
+budget would have charged, before merges: the workload the replay is fed. It
+is not a count of accepted writes and not a bound on them. A spawn that
+renewed a live lease and a command that was Worker-routed took no permit, and
+the merges were not counted at all. No hour drew a block. The block of
 17:24–17:55Z fell in the burst, which was switched off at 18:06Z.
 
-**The default, `1800`.** The busiest ordinary hour needs at most 1,209
-budgeted writes (21:00Z: 761 claims, 313 direct writes, and merges bounded by
-the burst hour's 135 PR creations). The default is half again that, so the
-hour grants without a budget queue and short spikes fall on the burst. It is
-**not** derived from GitHub's published figure for one actor (500 content
-writes an hour, 80 a minute): the fleet drew no block at more than twice that
-for six hours running, so that figure does not describe this App, and where
-its real limit sits is **unknown**.
+**The default, `1800`.** The 21:00Z hour had the most spawned steps in the
+table. The replay takes its 761 steps as fresh claims and its 313 command
+invocations as direct writes, then adds 135 assumed merges based on the burst
+hour's `pr create` invocations. That gives 1,209 permit requests. The default
+allows about 50% headroom over this workload and grants every replayed
+request without queuing. GitHub's published guidance is 500 content writes
+an hour and 80 a minute for one actor. The App's limit is **unknown** and
+did not determine the default.
 
 **What the evidence does not show.**
 
-- *Where GitHub's limit is.* The hours show only that it is above ~1,200 an
-  hour for this writer; nothing shows how far above, or what a per-minute
-  spike costs. At the default the budget does **not** pace a burst the size of
-  2026-12-21's (1,494 budgeted writes an hour): the measured ordinary peak
-  and the burst are too close for an hourly rate to tell apart. The budget's
-  job at this sizing is to bound runaway growth and to keep verdicts ahead of
-  proposals under it; the **hold** is what answers a real block.
+- *Where GitHub's limit is.* Unspecified. The content-creating requests GitHub
+  accepted for this App were not counted in any of these hours, so a
+  block-free hour sets no lower figure for the limit and does not test the
+  published figure either way. Nothing shows what a per-minute spike costs.
+  At the default, both the 21:00Z workload and the 1,494-write burst replay
+  fit within the budget. The burst replay still draws refusals from a server
+  that enforces the published figure. In the fleet, a reported refusal
+  triggers the **hold**.
 - *Fresh claims versus spawned steps.* Spawn counts are a proxy for grants.
   Captain `/v1/claim` and `/v1/next` spans (`result = granted`) are the real
   count and were not read.
 - *The class split of the 313.* The four commands were not read separately for
   21:00Z; the replay splits them in the burst hour's proportions (an
-  assumption). The total is measured.
-- *Merges.* Not in the table at all; bounded, not counted.
+  assumption). The total is a count of invocations.
+- *Merges.* Not in the table at all; assumed, not counted. The 135 is the
+  burst hour's PR creations, and another hour's PR count does not bound this
+  hour's merges.
 - *Direct versus routed.* Some of the four commands may be Worker-routed and
-  so never ask; the bound counts them all as direct.
+  so never ask; the replay counts them all as direct.
 - *Lease edits and releases.* A renewal or release that PATCHes the live
   lease comment is an edit, not content creation, and asks nothing; a release
   that posts a new comment is one of the hour's comments. Neither was counted
@@ -301,7 +313,9 @@ telemetry reader provisioned (`TELEMETRY_READER_URL` and
 `TELEMETRY_READER_HEADERS_FILE` unset, see [observability](observability.md)
 and [github-authentication](github-authentication.md)). Run them with
 `loom-daemon telemetry-query --sql-file`, and record the counts, the query and
-the windows here.
+the windows here. Until a count of the content writes GitHub accepted for the
+dispatch App is recorded, the replay input stays an estimate and the App's
+limit stays unspecified.
 
 ```sql
 -- Content-creating forge invocations per UTC hour, by what made them.
@@ -360,25 +374,25 @@ passes a per-minute and a per-hour count. Writes land or wait and ask again at
 `retry_after_s`; every write is granted within the hour or counted deferred.
 Only hourly counts survive, so each kind is spread evenly over the hour.
 
-- **The busiest ordinary hour (21:00Z)** as a bounded workload (`busy_hour`):
-  761 claims, the 313 comment and creation commands split in the burst hour's
+- **The 21:00Z replay** (`busy_hour`) takes 761 spawned steps as fresh
+  claims. It splits the 313 comment and creation commands in the burst hour's
   proportions (150 issue comments, 71 PR creations and 13 PR comments as
-  verdicts; 79 issue creations as proposals) and 135 merges — 1,209 writes,
-  1,130 verdicts and 79 proposals. With no hold standing, **at the default
-  every write is granted: no `write_queued`, no deferral, by either class**
+  verdicts and 79 issue creations as proposals). Adding 135 assumed merges
+  brings the replay to 1,209 writes (1,130 verdicts and 79 proposals). With
+  the simulated server accepting every write, the default budget grants all
+  permits without queuing or deferring either class
   (`replaying_the_busy_hour_at_the_default_grants_every_write`). At the old
   default and the old cap the same hour cannot be served: a full bucket plus
   an hour's refill is 300 permits at 240 and 460 at 400, and the other 909
   and 749 writes wait past the hour's end
   (`the_old_default_and_cap_cannot_serve_the_busy_hour`).
 - **The burst hour with its claims** (`burst_hour_with_claims`: 598 commands,
-  761 claims, 135 merges — 1,494 writes) at the old cap, against the
-  published-guidance model, lands or waits and draws no refusal
-  (`a_budget_under_the_model_paces_the_burst_hour_with_its_claims`): sized
-  under a known ceiling, the budget paces. At the default the same hour is not
-  paced and the model refuses it — which is the point: **the model is a
-  model**, contradicted by the measured hours, and it does not establish the
-  real App threshold.
+  761 steps treated as fresh claims and 135 assumed merges) offers 1,494
+  writes. At the old cap of 400 an hour, the budget queues writes and the
+  simulated server refuses none. At the default of 1800, the budget queues
+  zero writes and the simulated server refuses 994 of the 1,494
+  (`a_budget_under_the_model_paces_the_burst_hour_with_its_claims`).
+  The server in this test uses GitHub's published guidance for one actor.
 - **The burst hour alone** trips the model
   (`the_burst_hour_alone_trips_the_simulated_ceiling`).
 

@@ -399,6 +399,9 @@ def test_rerun_replays_the_extract_report_and_shows_no_drift(tmp_path):
         **_BLOCK,
         "report": _REPO_REPORT,
     }
+    (pair,) = result["fresh"]["device_correspondence"]
+    assert pair["layout"]["members"][0]["source"]["instance"] == "R1"
+    assert pair["reference"]["members"][0]["source"]["instance"] == "R1"
     reconstructed = _reconstruct_lvs_request(
         json.loads(Path(committed).read_text()), report_path=committed
     )
