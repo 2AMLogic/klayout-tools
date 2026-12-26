@@ -165,7 +165,7 @@ _bra_extract_candidates() {
 # Return 0 if $2 (a candidate identifier) resolves against $1 (a repo root)
 # via local git only; 1 otherwise.
 _bra_resolves_in_repo() {
-  local repo_root="$1" token="$2" base
+  local repo_root="$1" token="$2" base matches
 
   # 1. Exact tracked-path match.
   if git -C "$repo_root" ls-files --error-unmatch -- "$token" >/dev/null 2>&1; then
@@ -175,7 +175,8 @@ _bra_resolves_in_repo() {
   # 2. Basename glob match anywhere in the tree (handles a path cited with a
   #    different leading directory, and bare filenames).
   base="${token##*/}"
-  if [[ -n "$base" ]] && git -C "$repo_root" ls-files -- ":(glob)**/$base" 2>/dev/null | grep -q .; then
+  if [[ -n "$base" ]] && matches="$(git -C "$repo_root" ls-files -- ":(glob)**/$base" 2>/dev/null)" \
+      && [[ -n "$matches" ]]; then
     return 0
   fi
 

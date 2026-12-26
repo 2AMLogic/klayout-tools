@@ -227,6 +227,31 @@ _excl "OAuth token has expired"               "0 1 0" "auth-dead"
 _excl "maximum number of concurrent sessions" "0 0 1" "session-limit"
 
 echo
+echo "--- _exhaustion_phrase: the reason string recorded for a rotation ---"
+# Feeds grep a here-string rather than a pipe: under `set -o pipefail` an
+# early-exiting `grep -q` SIGPIPEs its producer once the output outgrows the
+# pipe buffer, the pipeline reports 141, and the first branch below is skipped
+# for exactly the large outputs a real session produces (#17626).
+assert_eq "usage/plan limit modal (RATE_LIMIT_ABORT)" "$(_exhaustion_phrase 'RATE_LIMIT_ABORT')" \
+    "the RATE_LIMIT_ABORT sentinel is named in short output"
+assert_eq "usage/plan limit modal (RATE_LIMIT_ABORT)" \
+    "$(_exhaustion_phrase "RATE_LIMIT_ABORT
+$(seq 1 100000)")" \
+    "the RATE_LIMIT_ABORT sentinel is named when it leads output far larger than a pipe buffer"
+assert_eq "usage/plan limit modal (RATE_LIMIT_ABORT)" \
+    "$(_exhaustion_phrase "$(seq 1 100000)
+RATE_LIMIT_ABORT")" \
+    "the RATE_LIMIT_ABORT sentinel is named when it ends output far larger than a pipe buffer"
+assert_eq "hit your weekly limit" \
+    "$(_exhaustion_phrase "You have hit your weekly limit
+$(seq 1 100000)")" \
+    "a limit phrase leading large output still yields the classifier's phrase"
+assert_eq "usage limit" "$(_exhaustion_phrase "$(seq 1 100000)")" \
+    "the no-match branch yields the generic phrase on large output"
+assert_eq "usage limit" "$(_exhaustion_phrase "connection reset by peer")" \
+    "the no-match branch yields the generic phrase"
+
+echo
 echo "────────────────────────────────"
 echo "Results: $TESTS_PASSED/$TESTS_RUN passed, $TESTS_FAILED failed"
 [[ $TESTS_FAILED -eq 0 ]] || exit 1

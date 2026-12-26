@@ -126,6 +126,23 @@ def _cli(*argv):
     return main(["fill", *argv, "--format", "json"])
 
 
+def test_cli_rules_refuses_magic_input_even_with_a_gds_suffix(tmp_path, capsys):
+    src = tmp_path / "in.gds"
+    src.write_text("magic\ntech scmos\n<< metal1 >>\nrect 0 0 10 10\n<< end >>\n")
+    path = rules(tmp_path, entry())
+    out = tmp_path / "out.gds"
+
+    rc = _cli(str(src), "--rules", path, "--extent", "0,0,10,10", "-o", str(out))
+
+    assert rc == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    error = json.loads(captured.err)["error"]
+    assert error["command"] == "fill"
+    assert error["message"].startswith("Magic input is not supported:")
+    assert not out.exists()
+
+
 def test_cli_takes_rules_without_a_pdk(tmp_path, capsys):
     src = write(tmp_path / "in.gds")
     path = rules(tmp_path, entry(), entry(layer=[20, 0], fill_layer=[20, 4]))

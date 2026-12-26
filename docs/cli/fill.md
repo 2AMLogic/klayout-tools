@@ -13,6 +13,9 @@ klt fill <file> (--pdk sky130|gf180mcu --layers <json> | --rules <rules.json>)
 
 Exactly one of `--pdk` and `--rules` is required.
 
+`<file>` is a GDSII or OASIS stream. A [Magic layout](rescale.md#magic-input)
+is refused, as it is in every verb.
+
 ## Built-in PDK
 
 ```
@@ -43,13 +46,12 @@ klt fill <file> --pdk sky130|gf180mcu --layers <json> (--boundary prBoundary | -
 Fill goes into the top cell (`--top` if several).
 
 `-o` must not be `<file>` or resolve to it: the same path, another spelling
-(`./in.gds`), a symlink to it (a `.gds` link to a Magic input included), a
-hard link to it, a name that differs only in letter case on a file system
-that ignores case (the macOS default), a `~/` path, and a `file:` URL such as
-`file:in.gds` are all refused. `klt fill` writes a new layout and never
-modifies the input, so such a request exits `1` with `--output must differ
-from the input: klt fill writes a new layout, it never modifies the input`
-and the input keeps its bytes.
+(`./in.gds`), a symlink to it, a hard link to it, a name that differs only in
+letter case on a file system that ignores case (the macOS default), a `~/`
+path, and a `file:` URL such as `file:in.gds` are all refused. `klt fill`
+writes a new layout and never modifies the input, so such a request exits `1`
+with `--output must differ from the input: klt fill writes a new layout, it
+never modifies the input` and the input keeps its bytes.
 
 A hard link is refused as well, although replacing it would have left the
 input untouched: both names are the same file, and `klt rescale` refuses it
@@ -96,7 +98,7 @@ given. A small file:
 | `fill_gap_um` | no | a number, or `[gap_x, gap_y]`; default `spacing_um` |
 | `grid_um` | no | `[x, y]` alignment pitch (below) |
 | `exclude_layers` | no | keep-out marker layers, `[[layer, datatype], ...]`; fill never enters their shapes |
-| `min_density`, `max_density` | no | density targets per window, each in `(0, 1]`, minimum no above the maximum |
+| `min_density`, `max_density` | no | density targets per window, each in `(0, 1]`, with minimum ≤ maximum |
 
 - A size or a gap may be `[x, y]`, so the fill is a rectangle: a process with
   long, thin fill uses `[0.05, 0.30]` where a square would do.

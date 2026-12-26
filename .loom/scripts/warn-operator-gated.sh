@@ -125,7 +125,7 @@ _operator_gate_phrase_match() {
     local body="$1" phrase lower_body
     lower_body="$(printf '%s' "$body" | tr '[:upper:]' '[:lower:]')"
     for phrase in "${PHRASES[@]}"; do
-        if printf '%s' "$lower_body" | grep -qF -- "$phrase"; then
+        if grep -qF -- "$phrase" <<< "$lower_body"; then
             printf '%s' "$phrase"
             return 0
         fi
@@ -252,7 +252,7 @@ _warn_candidate_operator_gated() {
             labels="$(gh issue view "$dep" --json labels -q '[.labels[].name] | join(",")' 2>/dev/null || echo '')"
         fi
         for gate_label in $gate_labels; do
-            if printf '%s' ",$labels," | grep -qF ",$gate_label,"; then
+            if grep -qF ",$gate_label," <<< ",$labels,"; then
                 printf '%s\t⚠ depends on #%s, which is %s\n' "$candidate" "$dep" "$gate_label"
                 MATCH_COUNT=$((MATCH_COUNT + 1))
             fi

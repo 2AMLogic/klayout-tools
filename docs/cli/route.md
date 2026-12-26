@@ -90,9 +90,11 @@ else is exempt — `_typo` is an unknown field like any other.
   each routed on its own -- in the same net or in different nets.
 - `options.overlap_check`: only `"report"` (the default) is supported in this
   slice. `options.output` is optional; omitted means a dry run that routes and
-  reports without writing a layout. The output is the input layout plus the
-  routed metal on the top cell; instances are untouched. A net of three or
-  more pins is drawn as one tree over its pins and carries **one** net label.
+  reports without writing a layout. The output is a new file holding the input
+  layout plus the routed metal on the top cell; instances are untouched, and
+  the input keeps its bytes (see "The input is never the output" below). A net
+  of three or more pins is drawn as one tree over its pins and carries **one**
+  net label.
 
 Instances placed at R90/R270 (or mirrored+rotated), magnified, or as arrays are
 rejected when a pin names them (`error.code: "unsupported_orientation"`); the
@@ -102,6 +104,19 @@ Position-pin errors carry a `code`: `unknown_pin` when the point sits on no
 deck metal (with `layer`: on no shape of that metal), `ambiguous_pin` when it
 touches more than one unconnected metal and no `layer` names one. A `layer`
 that is not a metal of the deck's stack is a plain request error.
+
+## The input is never the output
+
+`options.output` is followed to the file it names, and a request whose output
+is the input layout is refused before the layout is read. That covers the
+input's own path, another spelling of it (`./top.gds`), a symbolic link to it,
+a hard link to it and a `~/` path. Each exits `1` with `request.options.output
+must differ from request.layout.gds_path: klt route writes a copy, it never
+edits the input in place`; no file is written and the input keeps its bytes. A
+separate output works as before.
+
+`klt route` has no in-place mode. To rewrite a layout file with edits, use
+[`klt draw`](draw.md) with `-o` set to `base_gds`, which documents that case.
 
 ## Report
 
@@ -187,7 +202,7 @@ layers are not).
 | Code | Meaning |
 |------|---------|
 | 0 | every net routed, no overlaps (`status: "clean"`) |
-| 1 | application error: unreadable request/layout, unknown instance or label, unknown or ambiguous pin position, ambiguous instance, unsupported orientation, bad request (error envelope) |
+| 1 | application error: unreadable request/layout, unknown instance or label, unknown or ambiguous pin position, ambiguous instance, unsupported orientation, `options.output` naming the input layout, bad request (error envelope) |
 | 2 | usage error (argparse) |
 | 3 | report emitted, but `unrouted_nets[]` or `overlaps[]` is non-empty |
 

@@ -135,8 +135,8 @@ assert_grep 'pr_state" == "OPEN"' "$CLEANUP_SCRIPT" \
     "leaves the branch alone when its PR is still OPEN"
 assert_grep 'pr_state" != "MERGED" && "\$pr_state" != "CLOSED"' "$CLEANUP_SCRIPT" \
     "only proceeds to delete when the PR is MERGED or CLOSED"
-assert_grep '"\$1" == "--dry-run"' "$CLEANUP_SCRIPT" \
-    "cleanup-branches.sh still supports --dry-run"
+assert_grep '"\$\{1:-\}" == "--dry-run"' "$CLEANUP_SCRIPT" \
+    "cleanup-branches.sh still supports --dry-run (read with a default, #17626: nounset must not abort a no-flag run)"
 assert_grep 'would delete \$branch \(dry-run\)' "$CLEANUP_SCRIPT" \
     "--dry-run previews the pr-* branch it would delete without deleting it"
 
