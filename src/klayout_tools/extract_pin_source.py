@@ -150,3 +150,41 @@ def duplicate_pin_warnings(
         "connectivity defect from a downstream `klt lvs` reference netlist), "
         "so pin_count can exceed the declared set's size -- issue #2000"
     ]
+
+
+def declared_pin_short_finding(
+    before: str, hit: list[str], *, tied: bool = False
+) -> dict[str, Any]:
+    """The ``error``-severity ``declared_pin_short`` finding (issue #2854):
+    one promoted pin net carrying 2+ declared pin names -- a short between
+    interface pins, reported and never repaired (``tied``: issue #4383, the
+    caller opted into ``--tie-declared-pins`` -- aliased with a zero-ohm tie
+    and downgraded to a ``warning``)."""
+    if tied:
+        return {
+            "severity": "warning",
+            "code": "declared_pin_short",
+            "net": before,
+            "declared_pins": hit,
+            "message": (
+                f"promoted pin net '{before}' carries 2+ declared pin names "
+                f"({', '.join(hit)}) -- tied (--tie-declared-pins): the "
+                f"extracted `.SUBCKT` lists each as a port joined to "
+                f"'{hit[0]}' by a zero-ohm resistor; the layout still shorts "
+                "these interface pins -- issue #4383"
+            ),
+        }
+    message = (
+        f"promoted pin net '{before}' carries 2+ declared pin names "
+        f"({', '.join(hit)}) -- not renamed (--rename-declared-pins reports "
+        "this, never repairs it): one conductor carrying two declared "
+        "interface pins is a short between interface pins, a layout defect "
+        "rather than a naming artifact -- issue #2854"
+    )
+    return {
+        "severity": "error",
+        "code": "declared_pin_short",
+        "net": before,
+        "declared_pins": hit,
+        "message": message,
+    }
