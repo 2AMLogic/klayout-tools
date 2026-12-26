@@ -1096,6 +1096,126 @@ The GDS/spec fixture is `test_shunt_matches_grounded_slab_image_series` in
 both frequencies and 512 panels on the Linux builder. Geode-fem was
 unavailable on this worker.
 
+## Substrate eddy currents
+
+Phase 3 of the layered-substrate epic
+([#10060](https://github.com/2AMLogic/klayout-tools/issues/10060), parent
+[#10057](https://github.com/2AMLogic/klayout-tools/issues/10057)): the
+reaction of a conductive substrate to a current, reported as an additive
+correction to the series impedance. The executable form is
+`native/mom/src/layered/tests/eddy.rs` and
+`native/mom/src/layered/tests/eddy_spectral.rs` (kernel),
+`native/mom/src/layered/tests/eddy_mesh.rs` (mesh path) and
+`tests/test_mom_layered_eddy.py` (`klt mom` path).
+
+### Equations and provenance
+
+The correction is magneto-quasistatic: displacement current and retardation
+are dropped, the regime of an on-chip passive below self-resonance. A
+horizontal current's field splits into a TE part and a TM part; the TM part
+carries the current's charge (the shunt model of #10059) and integrates to
+nothing around a closed loop. Per lateral wavenumber `k` the TE field is one
+scalar `G` with
+
+```text
+d^2G/dz^2 - gamma_j^2 G = -delta(z - z')    in the source layer
+G and dG/dz continuous at every interface   (mu = mu0 everywhere)
+G = 0 on the ground plane
+gamma_j = sqrt(k^2 + j omega mu0 sigma_j)
+```
+
+and the correction is `Int_0^inf G~(k) J0(k rho) dk`, with `G~` the field
+of the stack (scaled by `2k`) less the primary `exp(-k |z - z'|)` that the
+full-wave kernel already has. Besides the reflected waves that keeps what
+the direct-through wave differs from the primary by: the screening of a
+conductive layer between the two points, and the repeated bounces between
+reflectors on both sides of them. This is the
+vector-potential formulation of a coil over layered conductors (Dodd &
+Deeds, "Analytical solutions and characteristics of coil probes in the
+inspection of conducting plates and cylinders", IEEE Trans. Instrum. Meas.
+IM-17(4), 1968) and the transmission-line analogy for stratified media
+(Wait, *Electromagnetic Waves in Stratified Media*, Pergamon 1962), with
+the magnetic boundary condition `G, dG/dz` continuous in place of the
+electrostatic `G, eps~ dG/dz`. The reflection recursion is the phase 1
+one with `gamma_j` in every layer's exponentials and the local reflection
+`(g[a-1] - g[a]) / (g[a-1] + g[a])`; for one conductive half-space it
+reduces to `R(k) = (k - g) / (k + g)`. Literature only; no ASITIC source or
+derivative was consulted.
+
+The mutual correction of two axial mesh cells of the full-wave solve is
+`j omega mu0 / (4 pi)` times this kernel times their `dl . dl'`,
+the static Neumann kernel of `fullwave.rs` with `exp(-kL)` replaced by the
+correction's spectrum. The kernel is integrated by 16-point Gauss-Legendre on
+one flat panel below the lowest spectral transition, log-spaced panels
+(`ln k` = 1/2) across the layer and skin-depth transitions, then linear
+panels no longer than two decay lengths `1/L_min` and a half-period of
+`J0(k rho)`, out to `k = 30 / L_min`. Behind a screening layer `L_min` can
+be as short as the height difference of the two points.
+
+### Closed-form limits
+
+| Check | Result | Tolerance |
+| --- | --- | --- |
+| Every conductivity zero, no ground plane | correction exactly 0, same- and cross-layer, 1 MHz to 100 GHz | exact |
+| Every conductivity zero, ground plane | `G = -1 / sqrt(rho^2 + L^2)`, the image current, same- and cross-layer | 1e-10 on the default and the refined grid; closed form exact |
+| Plain linear solve of the interface conditions | the kernel's spectrum on six stacks (substrate, ground plane, cut dielectric, a conductive layer between two conductor levels, two cavities), every pair of lossless layers | 1e-9 |
+| Magnetically uniform oxide entered as one dielectric layer or two | the same kernel, and the same mutual between bars on two levels (mesh path) | 1e-8 |
+| Reciprocity and refinement across the six stacks | `G(z, z') = G(z', z)`; default grid against refined | 1e-9 and 1e-8 |
+| Perfect conductor between the two points | the correction cancels the primary, `G = -1 / abs(r - r')` | 1e-4 |
+| Ground plane and a perfect conductor above (cavity) | the two-plane image series | 1e-4 |
+| One half-space, `sigma` 1 to 1e12 S/m | monotone from 0 to the image, `Re G < 0`, `Im G < 0` | at 1e15 S/m within 1e-4 of the image |
+| Two identical conductive layers | equal one merged layer | 1e-9 |
+| Circular filament loop, Dodd & Deeds integral | `dR = w^2 mu0^2 sigma pi a^3 C / 4`, `C = Int J1(x)^2 exp(-2 h x / a) / x^2 dx`, a pure resistance | 1e-3 for `sigma` 1 and 3 S/m at 1 and 4 MHz (a = 50 um, h = 0.5 um); reactance below 1e-3 of it |
+| `C` at `h = 0` (Weber-Schafheitlin) | `4 / (3 pi)` | 1e-4 |
+| Perfect conductor under the loop | pure inductance shift | resistance below 1e-3 of it |
+| 3 um epi over a bulk, low frequency | bulk response of the bulk-only stack plus the epi layer's first-order sheet response | 1e-3 for (epi, bulk) = (1e4, 1e2), (1e2, 1e4), (1e3, 1e3), (300, 300) S/m at 1 MHz |
+| Quadrature refinement (every panel halved, integral to 36 lengths) | default grid against refined | 1e-9 over 10 MHz to 100 GHz, `rho` 0 to 5000 um, same and cross layer |
+| Bar over a lossless plane (mesh path) | parallel-filament `M(l, 2h)` | 0.5 % at 10 cells, decreasing at 20 and 40 (bound 2 %) |
+| Square loop over 1e4 S/m (mesh path) | `dR > 0`, `dX < 0`; `dR(2 MHz) / dR(1 MHz)` | 4 within 0.05 |
+| Same loop, 100 against 300 S/m | loop loss linear in `sigma` | 1 % |
+| Same loop over a lossless plane | zero resistance exactly | exact |
+
+Two facts worth knowing when reading a result. A single straight bar's own
+entry is *not* linear in `sigma` at low frequency: it keeps the `k -> 0`
+part of the spectrum, which scales as `sqrt(sigma)` and cancels only around
+a closed loop (opposite sides carry antiparallel currents). And a half-space
+is 0.7 % below its own linear law at 1e4 S/m and 1 MHz for the 50 um loop:
+the `f^2 sigma` law is a low-frequency limit, good once `sqrt(w mu0 sigma)`
+times the loop radius is well under 1.
+
+On the `klt mom` path (`tests/test_mom_layered_eddy.py`): a spec without
+dielectric layers carries no `substrate_impedance_*` keys; with a lossless
+grounded stack the correction is a pure image (zero real part, every
+self and parallel mutual negative, perpendicular bars exactly zero, the
+loop inductance reduced) and matches the parallel-filament formula to 1 %
+for the self and a 98 um lateral mutual; over a 0.01 ohm cm wafer the
+loop's loss grows by 4 within 5 % from 1 to 2 MHz; a vertical bar and a
+bar inside a conductive layer are refused with the condition named.
+
+### The independent solver comparison: not yet done
+
+The preferred oracle for a finite-conductivity substrate is geode-fem's
+driven solve with a per-element conductivity
+(`driven_solve_with_sigma`, present at geode-fem `32d7da8a`). It was not
+run for this phase: the comparison needs a structured-mesh driver in the
+pattern of `examples/em/block_coupling/geode_driver/` (the committed
+spiral fixture has no bulk conductivity and sits in a closed box, and
+`geode mesh` needs `gmsh`, which is not on the builder worker), and the
+Builder step's budget went to the kernel and the limits above. The finite-
+conductivity evidence here is therefore the published Dodd & Deeds law and
+in-repo consistency checks, not a second numerical method. The fixture to
+run, so the follow-up can start cold:
+
+- A closed horizontal loop of 50 um radius, 5 um above a 1e4 S/m half-space
+  (or 3 um epi over a bulk), in a box whose floor is the ground plane in
+  both solvers; the same mesh with the conductivity on and off isolates
+  the eddy term.
+- 1 GHz and 10 GHz: the half-space adds about 1.25 % resistance and
+  -0.27 % inductance at 1 GHz, 6.8 % and -4.2 % at 10 GHz, relative to the
+  loop's own reactance (curator estimate from the Sommerfeld integral).
+- Record the geode-fem revision, geometry, materials, mesh refinement,
+  errors and tolerance, as the layered shunt section does.
+
 ## What is *not* validated here
 
 - **Absolute accuracy of a general layout.** These are canonical fixtures
@@ -1128,6 +1248,9 @@ unavailable on this worker.
   thin-wire vs PEEC kernel offset, and `k*length` well below 1.
 - **Skin effect.** Frequency-dependent resistance/capacitance behavior
   remains out of scope.
+- **Substrate eddy currents against an independent solver.** The closed
+  forms above pin the kernel; no geode-fem or other second numerical
+  solve has been compared yet (see "The independent solver comparison").
 
 ## See also
 

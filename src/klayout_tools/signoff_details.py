@@ -266,15 +266,15 @@ def _format_body_bias(body_bias: dict) -> str:
     if status == "biased":
         return f"{status} (every device body has a DC bias path)"
     if status == "not_assessed":
-        # Issue #6559: a `--engine klayout-runset` leg never runs the check, so
-        # its counts are `null` -- not `0`. Printing a count (or the
-        # floating-body "not comparable" gloss below) would assert a measured
-        # result for a check that never ran, which is the claim `not_assessed`
-        # exists to refuse.
+        # Issue #6559 reported every runset leg this way (no check ran);
+        # since #11088 it means the leg's own netlist could not decide every
+        # body. Either way the counts are `null` -- not `0`. Printing a count
+        # (or the floating-body "not comparable" gloss below) would assert a
+        # measured result for a verdict nothing measured, which is the claim
+        # `not_assessed` exists to refuse.
         return (
-            f"{status} (no body-bias check ran for this leg -- the runset engine "
-            "never runs it, so no count is reported; see docs/cli/pex.md, "
-            '"Runset engine")'
+            f"{status} (device-body bias was not decided for this leg, so no "
+            'count is reported; see docs/cli/pex.md, "Runset engine")'
         )
     count = body_bias.get("unbiased_device_count") or 0
     nets = body_bias.get("unbiased_nets") or []
