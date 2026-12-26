@@ -882,6 +882,22 @@ reporting what they did (`min_area_repair`, `via_pad_trim.tip_check`,
 `power_stack_repair`, `m4_grid_repair` in the response above) — an arbitrary
 consumer design can still have violations afterwards.
 
+**A non-zero count is not by itself a regression.** On ASAP7 a re-merge can
+leave `via_pad_trim.m1_v1_enclosures_remaining` and
+`via_pad_trim.tip_check.violations` above zero with every repair run, i.e.
+none of `min_area_repair`, `via_pad_trim`, `power_stack_repair` or
+`m4_grid_repair` reporting `status: "skipped"`. The merge loops its landing,
+enclosure and wire-tip passes until none makes progress, so the wire-tip
+pass has already revisited the landings the enclosure pass refused for
+spacing. What is still counted was refused by a guard or had no eligible
+repair, and nothing later in the merge goes back to it. Read a non-zero
+count in either family as a remainder to explain, not as evidence that a
+repair regressed; the dated per-pin records and the guards that refuse an
+edit are in [ASAP7: deck violations that remain after a successful
+route](#asap7-deck-violations-that-remain-after-a-successful-route-issue-9122).
+`tip_check` is a targeted measurement, not a deck run, so the packaged deck
+on the `_from_def` GDS remains the verdict.
+
 ### Bisecting a slow pass from a committed routed DEF (issue #10927)
 
 `--from-def` runs the merge alone, on a DEF that is already committed, with
@@ -4986,10 +5002,11 @@ An inconclusive custom pattern yields `null`. This mapping lets
 ### ASAP7: deck violations that remain after a successful route (issue #9122)
 
 An ASAP7 block can route successfully, report every post-merge repair, and
-still carry real packaged-deck violations. The counts below are one
-downstream block's measurement under **klayout-tools v0.10.0**: a record to
-cite for that pin, not a universal residual, a pass/fail threshold, or a
-statement about later releases.
+still carry real packaged-deck violations. The counts below are two
+downstream blocks' measurements, each under the pin it names
+(**klayout-tools v0.10.0** for the first, **v0.10.9** for the second):
+records to cite for those pins, not a universal residual, a pass/fail
+threshold, or a statement about other releases.
 
 **The reported run ([#9122](https://github.com/2AMLogic/klayout-tools/issues/9122)).**
 A standard-cell block on the public `asap7sc7p5t_rvt` library, routed with
@@ -5024,6 +5041,54 @@ So the deck's 269 `V1.M1.EN.1` hits are exactly
 located the 47 `M1.S.3` hits on one tie-cell master, with zero pad-attributed
 hits: the same master and count as on the 0.9.2 stream, so cell geometry
 rather than a placed `VIA_*` landing, which the repairs here do not address.
+
+**A second data point: a `--from-def` re-merge at v0.10.9
+([#11080](https://github.com/2AMLogic/klayout-tools/issues/11080), reported
+2026-12-24).** A small ASAP7 standard-cell block (about 390 µm², roughly
+7,500 placed instances, `output_dbu_um` 0.00025) produced by
+`klt place-and-route` at klt 0.9.2 and re-merged from its committed routed
+DEF on **klayout-tools v0.10.9** (`af426809`) with
+[`--from-def`](#merging-a-committed-routed-def---from-def-issue-7721)
+(KLayout binary 0.30.12, Python module 0.30.14), graded with that pin's
+packaged `asap7.drc` (SHA-256 `82a03bff…`, the hash above). The reporter's
+counts, not re-measured here (the block is private):
+
+- The 0.9.2 stream, graded on that deck: `V1.M1.EN.1` 3,253, `M1.S.2` 31,
+  `M1.S.4` 9.
+- Re-merged on v0.10.9: `V1.M1.EN.1` 16 and 23 tip hits across two rules,
+  with `via_pad_trim` reporting `m1_v1_enclosures_repaired` 3,202 and
+  `m1_landing_wire_tips_retracted` 0.
+
+For the two families this section tracks, the deck's residual again matched
+the response, rule for rule:
+
+| Deck rule | Hits | `via_pad_trim` reports it as |
+| --- | ---: | --- |
+| `V1.M1.EN.1` | 16 | `m1_v1_enclosures_remaining` (16) |
+| `M1.S.2` | 21 | `tip_check.rules[]` entry (21) |
+| `M1.S.4` | 2 | `tip_check.rules[]` entry (2) |
+
+Every `V1.M1.EN.1` marker is again an 18 × 18 nm box on a placed
+`VIA_VIA12` cut, and `tip_check` attributes 3 of the 23 tip hits to `VIA_*`
+landing pads (`via_pad_violations` 3, `router_fill_violations` 0).
+
+`m1_v1_enclosures_remaining` alone does not say which guard refused a
+landing: it counts every refused landing, not only those the local M1
+spacing check refused, and the response does not report that subset. For
+these 16, the reporter replayed the guard on the same routed block
+([follow-up on #11080](https://github.com/2AMLogic/klayout-tools/issues/11080#issuecomment-8043249858),
+not re-run here) and found all of them refused by spacing. Each had an
+enclosure addition that passed the other guards and added no spacing pair,
+but a tip marker already in the stream sat in the guard's 75 nm window, with
+no edge the wire-tip pass could retract.
+[#11085](https://github.com/2AMLogic/klayout-tools/issues/11085) has the
+cut-by-cut results and tracks that guard behaviour.
+
+No `route_pin_access` value
+([#10349](#detailed-route-pin-access-controls-route_pin_access-issue-10349))
+has been measured to prevent either family. Those controls act at route time
+only, and `--from-def` runs no OpenROAD, so they cannot change what a
+re-merge reports.
 
 **Why a refused edit remains.** Both enclosure counters cover only eligible
 placements: top-level instances of a `VIA_*` master whose one rectangular V1
