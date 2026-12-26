@@ -1565,6 +1565,7 @@
         "klayout_tools.sim_batch_plan",
         "klayout_tools.sim_batch_observer",
         "klayout_tools.sim_batch_progress",
+        "klayout_tools.sim_batch_interrupt",
         "klayout_tools.sim_batch_netlist",
         "klayout_tools.sim_batch_receipt",
         "klayout_tools.sim_batch_verified_input",
