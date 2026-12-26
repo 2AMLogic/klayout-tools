@@ -384,8 +384,9 @@ Nothing is fabricated and nothing silently substitutes for it:
 | `port_map` | object\<string,string\> \| null | The **I/O mapping** between the two sides, `{"<gate_port_name>": "<gold_port_name>"}` — only needed when a port was renamed between the two representations (e.g. by a synthesis or netlist-rewriting step that does not preserve top-level port names). Ports not listed are assumed identically named on both sides. Omit (or `null`) when both sides already share the same port names — the common case. |
 | `engine` | string | `"yosys"` (default, combinational) or `"yosys-sequential"` (register-correspondence sequential, #1313). |
 | `sim_backend` | string | Which simulator replays a counterexample: `"iverilog"` (default, canonical), `"verilator"` (compiled fast path), or `"both"` (run both, require agreement). Overridden by `--sim-backend` when given. See "Replay backend" above. |
-| `timeout_s` | number | Overall wall-clock timeout in seconds (default `60`). Overridden by `--timeout-s` when given. Must be positive. Applied independently to *each* stage of the `"yosys-sequential"` engine's run — stage 1, the register-transition check, stage 2 — so a worst-case run may take up to 3x this budget (see "Timeout and the inconclusive verdict"). |
+| `timeout_s` | number | Overall wall-clock timeout in seconds (default `60`). Overridden by `--timeout-s` when given. Must be positive. Applied independently to *each* stage of the `"yosys-sequential"` engine's run — stage 1, the register-transition check, stage 2 — so a worst-case run may take up to 3x this budget (4x with an `opaque_cut`, whose planning pass takes the same budget first -- see "Timeout and the inconclusive verdict"). |
 | `induction_depth` | integer | **`"yosys-sequential"` only.** `equiv_induct -seq`/stage-2 `sat -seq` depth (default `4`, matching `equiv_induct`'s own Yosys-internal default). Must be a positive integer. Ignored (no effect) for the `"yosys"` engine. |
+| `opaque_cut` | string \| omitted | Issue #10869. **`"yosys-sequential"` only** (the `"yosys"` engine refuses it, exit `1`). The *flattened* instance name of one instance of a declared blackbox: `u_sram`, or `u_a.u_sram` for a nested one -- simple identifiers joined by `.`, no wildcards; an explicit `null` is refused, not read as omitted. The instance is cut out of the proof on both sides, so the logic *around* the macro is proven instead of the run stopping at it: each macro output becomes one shared, unconstrained input and each macro input is compared like a design output. Validated against both elaborated sides before any proof is built (see "Proving around one macro"). Omit it for the behavior of issue #9652 (`"inconclusive"`). |
 | `yosys_binary` / `iverilog_binary` / `vvp_binary` | string \| omitted | Issue #2423. Explicit binary name or path for the corresponding tool, overriding `$KLT_YOSYS_BINARY`/`$KLT_IVERILOG_BINARY`/`$KLT_VVP_BINARY` and the bare name on `$PATH`. A path containing a separator resolves relative to the request file's own directory. See "Engine" above. |
 
 ### Resolving a side's liberty from the PDK
@@ -509,10 +510,10 @@ before `equiv_make` runs.
 | `yosys_binary` | string | Issue #2423. The absolute path of the `yosys` executable that produced this verdict, as resolved from `request.yosys_binary` / `$KLT_YOSYS_BINARY` / `yosys` on `$PATH` — see "Engine" above. Always present (both engines always invoke Yosys). A host-local path, so it is excluded from `klt equiv --check --rerun`'s drift diff — see "`--check` / `--rerun`" below. |
 | `sim_backend` | string | Echo of the effective counterexample-replay backend (`"iverilog"`, `"verilator"`, or `"both"`) — the request field, or `--sim-backend`, or the `"iverilog"` default. Always present; which backend actually produced a replay is never left implicit. See "Replay backend" above. |
 | `status` | string | `"equivalent"`, `"counterexample"` (proven non-equivalent **and** independently reproduced by simulation), or `"inconclusive"` (solver/process timeout, a solver-reported counterexample that simulation did *not* reproduce, or — under `sim_backend: "both"` — a disagreement between the two replay backends; **never** `"equivalent"`). See "Timeout and the inconclusive verdict" below, "Backend agreement policy" above, and "Counterexample shape" for the simulation-confirmation downgrade. |
-| `gold` / `gate` | object | Echo of the resolved request side: `{top, sources, liberty, parameters, defines}` (absolute paths; `liberty` is `null` when not given, `parameters` and `defines` are `{}` when not given), plus `liberty_fallback` / `blackbox_verilog` / `blackbox_liberty` (issue #9652) **only when the request gave them** — a request that does not use them echoes exactly as before. A side whose `liberty` came from the request's `pdk` selector (issue #10194) echoes that resolved absolute path, indistinguishable from an explicit one. Cheap-mode `--check` compares the echoed `parameters`/`defines` against the request — see "`--check` / `--rerun`" below. |
+| `gold` / `gate` | object | Echo of the resolved request side: `{top, sources, liberty, parameters, defines}` (absolute paths; `liberty` is `null` when not given, `parameters` and `defines` are `{}` when not given), plus `liberty_fallback` / `blackbox_verilog` / `blackbox_liberty` (issue #9652) **only when the request gave them** — a request that does not use them echoes exactly as before -- and, likewise only when the request gave it, `opaque_cut` (issue #10869): `{instance, module, ports, assumes_same_macro}`, the matched instance, the module **both** sides instantiate, its `ports` at the instance's parameter values as `{name: {direction, width}}` (the macro's own directions, as declared), and `assumes_same_macro: true`, the assumption the verdict rests on (see "Proving around one macro"). A side whose `liberty` came from the request's `pdk` selector (issue #10194) echoes that resolved absolute path, indistinguishable from an explicit one. Cheap-mode `--check` compares the echoed `parameters`/`defines` against the request — see "`--check` / `--rerun`" below. |
 | `port_map` | object \| null | Echo of the request field. |
 | `timeout_s` | number | The effective timeout used (request field, or `--timeout-s`, or the `60` default). |
-| `elapsed_s` | number | Wall-clock time the Yosys subprocess actually ran, in seconds. |
+| `elapsed_s` | number | Wall-clock time the Yosys subprocesses actually ran, in seconds: the proof's own stages, plus the `opaque_cut` planning pass (issue #10869) when the request gave one. |
 | `resume` | object \| null | **Present only when `--resume` was given** (issue #2280) — the same present-only-when-requested convention `klt sim`'s `environment.resume` block uses; omitted entirely otherwise, so a run without the flag is byte-identical to pre-#2280 output. `{"resumed_stage": 0 \| 1, "record_path": string \| null}`: `resumed_stage` is `1` when a committed stage-1 record was adopted (stage 1 did not re-run) and `0` when the run started from scratch (including when a record existed but was discarded — in which case `diagnostics` carries the `resume_stage_record_discarded` warning naming why). `record_path` is the stage record's path for the sequential engine; `null` for the combinational engine (it commits no stage records). See "Resumable runs" below. |
 | `counterexample` | object \| null | Present when `status == "counterexample"`, and also (issue #1349) when a solver-reported counterexample was downgraded to `status: "inconclusive"` because `counterexample.confirmed_by_simulation` came back `false` — the object itself is unchanged either way, it is only the top-level `status` that reflects whether the divergence was actually demonstrated. `null` for every other `"inconclusive"` cause (timeout, unproven-by-induction) and for `"equivalent"`. See "Counterexample shape" below. |
 | `diagnostics` | array\<object\> | `{severity, code, message}` entries — a timeout's own explanation, a degraded (but non-fatal) counterexample-confirmation outcome (e.g. `iverilog` unavailable), or a replay-backend cross-check outcome (`sim_backend_disagreement`, severity `error`; `sim_backend_cross_check_unavailable`, `warning`; `sim_backend_output_difference`, `info`). an opaque-instance stop (`opaque_cell_unprovable`, severity `error`, issue #9652 — see "Opaque instances" below). Empty on a clean `"equivalent"`/`"counterexample"` run. |
@@ -689,8 +690,16 @@ already has. The full operations context — running the verb on a remote
 host, retrieving the envelope, and the checkpoint-push convention — is in
 [`guides/remote-evidence-runs.md`](../guides/remote-evidence-runs.md).
 
+A proof holds the output-directory lock on `.klt/equiv/` through stage
+publication. A concurrent proof sharing that directory exits with code
+`1` and identifies the owner. Retry when that run finishes.
+
 **What commits, what resumes:**
 
+- A fresh stage 1 replaces the previous commit with a partial marker before
+  writing its script, netlist or log. An interruption during stage 1 therefore
+  causes the next resume to run it again. A stage-1 commit survives an
+  interruption during stage 2.
 - When stage 1 (the `equiv_make`/`equiv_induct` induction proof, including
   its bounded cut-point refinement loop) reaches a classified outcome, the
   run commits `.klt/equiv/stage1.commit.json` **atomically** (temp file +
@@ -700,10 +709,13 @@ host, retrieving the envelope, and the checkpoint-push convention — is in
     stages compute: the gold/gate source **content hashes** (path-independent,
     so a moved checkout — or an artifact set pulled back from a remote
     host — is still resumable), tops, liberty (each side's effective file,
-    whichever way the request named it — issue #10194), each side's
-    `parameters` and `defines` when the request sets them (issues #3466
-    and #10879: they change what elaborates, as the sources do), `port_map`,
-    `engine`, `induction_depth`, `sim_backend`, `timeout_s`.
+    whichever way the request named it — issue #10194), `port_map`, `engine`,
+    `induction_depth`, `sim_backend`, `timeout_s`, and -- only when given -- the
+    per-side `parameters` and `defines` (issues #3466, #10879: they change what
+    elaborates, as the sources do), the declared-module files (issue #9652) and
+    the `opaque_cut` selection with a digest of the prepared design each
+    side's proof reads (issue #10869), so that editing an included header
+    also discards a cut's record. The digest ignores source directories.
   - `classification` — `"all_proven"` or `"unproven_cells"`.
   - `blacklist` / `refinements` — the cut-point refinement loop's exact
     outcome (issue #1353), so a resumed run reconstructs the
@@ -852,6 +864,14 @@ reproduce *from this request*".
     unverified — and regenerate the report to pin them. A request that
     declares none of them gets no such entry, and its payload is
     unchanged.
+  - **The opaque cut is compared as a value too** (issue #10869): after the
+    aux entry come `gold.opaque_cut` and `gate.opaque_cut`, the report's echo
+    of the selected instance against the request's `opaque_cut`. They appear
+    only when the request or the report carries a cut, so every other
+    request's payload is unchanged; a dropped, added or renamed selection
+    reports `drifted` naming `<side>.opaque_cut`. The cut is therefore
+    verified both ways: cheap `--check` sees a changed selection without
+    running Yosys, and a full-mode re-run re-plans it.
 - **Full mode** (`--rerun`) re-runs the proof the request declares and
   diffs verdict-bearing fields against the committed report, excluding
   the shared volatile identity set (`provenance.klt_version`,
@@ -912,7 +932,10 @@ budget, and their time is part of `transition_check.elapsed_s`. The budget
 is checked as each of those phases ends — a running `json.load` cannot be
 interrupted, so one phase can overshoot it by its own length — and once it
 is spent the check stops `"inconclusive"`, naming the phase that spent it,
-without starting the proof run. Which stage timed out decides what happens
+without starting the proof run. An `opaque_cut` planning pass (issue
+#10869) takes the same budget before stage 1; if it times out no proof was
+built to judge, so the run is an application error (exit `1`), not an
+inconclusive verdict. Which proof stage timed out decides what happens
 next:
 
 - **Stage 2 times out** (or the `"yosys"` engine's single run does): the
@@ -957,16 +980,169 @@ stage 2. Only the first opaque instance Yosys reaches is named. A request that
 declares no blackbox keeps its previous behaviour for the same Yosys abort
 (an exit-`1` application error), as does every other failure.
 
-Proving equivalence *around* a macro — comparing the logic on its pins while
-treating the macro as the same black box on both sides — is not done: the
-verdict stays `"inconclusive"`.
+That stop is all-or-nothing for the proof: one opaque instance anywhere in
+the compared logic leaves the *whole* run `"inconclusive"`. To prove the
+logic around such an instance, opt one instance out with `opaque_cut`.
+
+### Proving around one macro: `opaque_cut` (issue #10869)
+
+```json
+{
+  "gold": {"sources": ["seq.v"],      "top": "seq", "blackbox_verilog": ["sram_stub.v"]},
+  "gate": {"sources": ["seq_gate.v"], "top": "seq", "blackbox_verilog": ["sram_stub.v"]},
+  "engine": "yosys-sequential",
+  "opaque_cut": "u_sram"
+}
+```
+
+**What is proven.** After each side is elaborated and flattened, the named
+instance is replaced by module ports: every **output** of the macro becomes a
+top-level **input** that `equiv_make` shares between gold and gate — an
+unconstrained value, free on every cycle — and every **input** of the macro
+becomes a top-level **output**, compared bit by bit like the design's own
+outputs. So the verdict is this: *for every sequence of macro-output values,
+gold and gate produce identical macro inputs and identical design outputs.*
+In the report and in a `counterexample`, the new ports are named
+`<instance>.<port>` (`u_sram.A`, `u_sram.Q`).
+
+**The assumption.** That is a claim about the two designs *with the instance
+removed*, not about the two complete designs. `"equivalent"` means gold and
+gate agree on everything around the instance **provided it is the same macro
+on both sides** — the same module, declared the same way, with the same
+parameter values. The proof cannot check that the macro behaves the same; it
+assumes it, and the report says so (`gold.opaque_cut.assumes_same_macro`, and
+an `opaque_cut:` line under `status:` in `--format text`). A
+`"counterexample"` is relative to
+the cut in the same way: the solver chooses the macro's outputs freely, so a
+trace it finds need not be reachable through the real macro. Read a mismatch
+as "the logic around `u_sram` differs" and a match as "equivalent under the
+same-macro assumption" — never as evidence that two different macros behave
+alike.
+
+**What is checked first.** The selection is validated before any proof is
+built: each side is elaborated the way the proof will elaborate it, and the
+instance is read out of the result. A macro with parameters is then
+elaborated once more on its own, so the sides are compared on what the macro
+*becomes* -- dependent parameter defaults and parameterized port widths
+included -- not on its default declaration. Each of the following is an application
+error (exit `1`) whose message names `request.opaque_cut`; no proof is
+constructed, so none of them can end `"equivalent"`:
+
+- no instance of that name on one of the sides after flattening. The message
+  lists the instances of a declared blackbox that *are* there. A nested
+  instance is named by its flattened path (`u_a.u_sram`); an instance of a
+  module that has logic has already been inlined and cannot be cut;
+- the two sides instantiate different modules;
+- the module is not a declared blackbox. The `blackbox` attribute's value
+  counts: `(* blackbox = 0 *)` is a module with logic;
+- the two interfaces disagree: a port only one side has, or a port whose
+  direction or width differs at the instances' parameter values (`[W-1:0]` on
+  one side and `[3:0]` on the other, instantiated with `#(.W(2))`);
+- the two instances differ in an elaborated parameter value, whether it was
+  set (`#(...)`, `defparam`) or follows from another (`parameter MODE =
+  WIDTH`). A macro can observe a value's width and signedness, so both are
+  compared: `.MODE(1'b1)` differs from `.MODE(8'b1)` on an untyped parameter,
+  and `-1` from `32'hffffffff`. Writing a default out is no difference when it
+  elaborates to the same value and type. The cut accepts untyped values,
+  `integer`, and integral parameters with a literal `[N:0]` range. Other
+  declarations, including real values, two-state types, and implicit-width
+  sign qualifiers, can lose type or value information in the planning dumps;
+- a non-blackbox child remains under the top after flattening (for example,
+  because of `keep_hierarchy`), or a generated port would reuse an existing wire;
+- the two default port widths would expose different numbers of bits;
+- a port of equal width numbers its bits differently (`[3:0]` against
+  `[0:3]` or `[4:1]`). Pins are paired by position, but a macro names them by
+  index. A Verilog macro port must be a scalar or declare one packed
+  range directly. For a multidimensional port such as `[1:0][1:0] A`, or a
+  port declared through a typedef, the flattened bit count omits information
+  needed to pair the physical pins. The planner rejects those layouts;
+- a net in either flattened design has conflicting drivers. The planner
+  checks each bit before Yosys merges wire aliases. Even a spare wire driven
+  by two assignments can cause Yosys to treat their sources as the same net.
+  This check also covers macro outputs on buses with complementary tristate
+  enables;
+- on either side, a macro input is fed by a cone containing a tristate
+  buffer, an undriven net, or a `z` or `x` that can reach the pin through
+  logic. This includes mux arms (`sel ? d : 4'bx`), memory contents, and
+  write data. A variable bit-select, part-select, or memory read must stay
+  within bounds for every possible index. For example, a two-bit index can
+  select any bit of a four-bit vector, while a three-bit index can select a
+  missing bit and produce an unknown value even inside a case equality.
+  The planner also checks whether a divisor can be zero. Other operations
+  whose outputs it cannot establish as defined are refused in the input cone. The check is conservative
+  about which branches can be reached;
+- `port_map` names something that is not a top-level port. Without a cut
+  `port_map` can rename any object; with one, renaming an instance could
+  supply the name that is missing;
+- an input bit is open (unconnected, `z`, or on a net nothing drives) or `x`
+  on one side and not the same on the other. The cut would tie it to a
+  constant before the solver sees it, hiding the difference. A pin left open
+  on both sides is accepted;
+- an instance port is wider than the blackbox declares it, which happens
+  with a parameterized width (`[W-1:0]` declared with `W = 4`, instantiated
+  with `#(.W(8))`): the cut exposes the declared bits only, so the rest would
+  go uncompared. Declare the width the instance uses as the parameter's
+  default;
+- an `inout` port on either side — it has no shared-input or
+  compared-output counterpart, so such a macro is refused.
+
+The value itself must be a non-empty instance name made of simple
+identifiers joined by `.`; anything else (a wildcard, a leading or trailing
+dot, a non-string, `null`) is rejected the same way, as is `opaque_cut` on the
+`"yosys"` engine.
+
+The planner exposes the selected cell before memory mapping and checks each
+generated port's direction and width after optimization. A parameter probe
+uses the preprocessed Verilog from the same read that built the flattened
+design, including the expanded headers. If Yosys discovers additional inputs
+such as nested headers or memory images, the planner records their file
+identities and repeats that read within the planning timeout. A changed input
+during validation stops the run with exit `1`. The report captures the source,
+auxiliary, and selected PDK deck hashes before the solver starts. If a source
+or declaration changes during the proof, cheap `--check` reports drift
+against the saved report. The planner's scripts, logs
+and design dumps are written to a temporary directory under `.klt/equiv/`
+that is private to the run and removed afterwards. What stays is the checked
+design of each side, `equiv_opaque_cut_ready_{gold,gate}_<digest>.il`, which
+stage 1, stage 2 and the transition check all read. It is named by its
+content, so another run cannot replace the design under a proof. The stage
+scripts, netlists and logs keep fixed names with or without a cut, so two
+requests in one directory should still not run at the same time.
+
+**Engines, and other macros.** Only `"yosys-sequential"` supports the cut. It
+proves combinational logic too, so a combinational design with a macro uses
+that engine rather than `"yosys"`. The cut does not change how any *other*
+opaque instance is treated — one that stops the proof without a cut still
+leaves the run `"inconclusive"` with an `opaque_cell_unprovable` diagnostic
+naming it — so one `opaque_cut` proves around one instance. One exception,
+with or without a cut: an instance whose outputs are all unused is optimized
+away before the proof, so it is not compared at all
+([#10887](https://github.com/2AMLogic/klayout-tools/issues/10887)).
+
+To select another instance, change the request: the selection is
+part of the `--resume` fingerprint and of cheap `--check`, so neither can
+carry a verdict across a changed selection.
+
+**With a netlist from `klt synthesize`.** `klt synthesize
+--verify-equivalence` declares each `macros[]` hard macro to both sides of
+its gate ([synthesize.md](synthesize.md#equivalence-gate)) and, because the
+gate stops at that instance, ends in a `SynthesizeError` — but not before it
+has written the `klt equiv` request it ran to
+`.klt/synthesize/<run_id>/equiv_request_<hdl_toplevel>.json`, with the RTL as
+`gold` and the produced netlist as `gate`. To prove the logic around the
+macro in that netlist, copy that request next to itself, add
+`"engine": "yosys-sequential"` and `"opaque_cut": "<instance>"`, and run
+`klt equiv` on the copy. Synthesis keeps an instance's name (`seq_synth.v`
+instantiates `sram_256x32 u_sram` exactly as the RTL did), so the RTL's
+flattened instance name is the one to give. The option is not passed through
+`--verify-equivalence` itself.
 
 ## Exit codes
 
 | Code | Meaning |
 | ---- | ------- |
 | `0` | Proven equivalent (`status: "equivalent"`). |
-| `1` | Failed to run at all — bad request (including an unusable `pdk` selector, issue #10194), unresolvable/unreadable RTL or liberty source, unsupported engine, a sequential design given to the `"yosys"` engine (out of its combinational-only scope), a Yosys elaboration/miter-construction error, or a missing `yosys` binary. |
+| `1` | Failed to run at all — bad request (including an unusable `pdk` selector, issue #10194), unresolvable/unreadable RTL or liberty source, unsupported engine, a sequential design given to the `"yosys"` engine (out of its combinational-only scope), an `opaque_cut` that names no instance or whose two declarations disagree (issue #10869), a Yosys elaboration/miter-construction error, or a missing `yosys` binary. |
 | `2` | Usage error (missing argument, bad `--format`/`--timeout-s` value) — from argparse. |
 | `3` | Ran successfully, proven non-equivalent (`status: "counterexample"`). |
 | `4` | Ran, but the proof is inconclusive — solver/process timeout, an induction-bound proof with no confirming or refuting counterexample, a solver-reported counterexample that simulation did not reproduce (issue #1349), a `sim_backend: "both"` run whose two replay backends disagreed (issue #2223), or a proof that stopped at a declared opaque instance (issue #9652, "Opaque instances"). `status: "inconclusive"`. Never `0`. |

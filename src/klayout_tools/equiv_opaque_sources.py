@@ -1,0 +1,228 @@
+"""Frontend evidence from the Verilog reads that produced an opaque-cut design.
+
+Yosys flattens packed dimensions in RTLIL. Its unsimplified syntax tree still
+distinguishes a plain vector from an array or a named type. Parameter probes
+consume the same preprocessed Verilog compilation units as the flattened design.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterator
+from contextlib import nullcontext
+from pathlib import Path
+from typing import Any, TextIO
+
+from .equiv_errors import EquivError
+from .equiv_opaque_parameters import CUT_FIELD, check_parameter_declarations
+
+VERILOG_ATTRIBUTE = "klt_opaque_cut_verilog"
+_PP_START = "-- Verilog code after preprocessor --\n"
+_PP_END = "-- END OF DUMP --\n"
+_AST_MODULE = re.compile(r"^    AST_MODULE <[^\n]*> str='(?:\$abstract)?\\([^'\n]+)'")
+_MEMBER = re.compile(
+    r"^      AST_(\w+) <[^\n]*> str='\\([^'\n]+)'([^\n]*)\n((?:        [^\n]*\n)*)",
+    re.M,
+)
+
+
+def capture_declarations(
+    commands: list[str], work_dir: str, label: str
+) -> tuple[list[str], list[Path]]:
+    lines = []
+    logs: list[Path] = []
+    for command in commands:
+        if command.startswith("read_verilog "):
+            log = Path(work_dir) / f"{label}_{len(logs)}.frontend.log"
+            logs.append(log)
+            options = command.removeprefix("read_verilog ")
+            flags = f"-setattr {VERILOG_ATTRIBUTE} -ppdump -dump_ast1 -no_dump_ptr"
+            command = f"tee -q -o {log} read_verilog {flags} {options}"
+        lines.append(command)
+    return lines, logs
+
+
+def check_declarations(
+    logs: list[Path],
+    module: str,
+    ports: set[str],
+    parameters: dict[str, str],
+    *,
+    freeze: bool,
+) -> None:
+    found = False
+    for log in logs:
+        try:
+            unit = log.with_suffix(".v")
+            with log.open(encoding="utf-8") as handle:
+                destination = (
+                    unit.open("w", encoding="utf-8") if freeze else nullcontext()
+                )
+                with destination as out:
+                    _capture_unit(handle, out)
+                for body in _module_bodies(handle, module):
+                    found = True
+                    _check_layout(body, module, ports)
+                    if parameters:
+                        check_parameter_declarations(
+                            unit.read_text(encoding="utf-8"), module, parameters
+                        )
+        except (OSError, UnicodeError) as exc:
+            raise EquivError(
+                f"{CUT_FIELD}: cannot read frontend evidence: {exc}"
+            ) from exc
+    if not found:
+        raise EquivError(f"{CUT_FIELD}: cannot establish the port layout of '{module}'")
+
+
+def _capture_unit(lines: TextIO, out: TextIO | None) -> None:
+    """Consume the preprocessor dump, saving the exact text only for a probe."""
+    for line in lines:
+        if line == _PP_START:
+            break
+    for line in lines:
+        if line == _PP_END:
+            return
+        if line == _PP_START:
+            break
+        if out is not None:
+            out.write(line)
+    raise EquivError(f"{CUT_FIELD}: cannot isolate the preprocessed source")
+
+
+def _module_bodies(lines: TextIO, module: str) -> Iterator[str]:
+    """Stream past unrelated ASTs; a gate netlist's dump can be very large."""
+    body: list[str] | None = None
+    for line in lines:
+        if line in (_PP_START, _PP_END):
+            raise EquivError(f"{CUT_FIELD}: ambiguous Verilog frontend dump")
+        if line.startswith("    AST_MODULE "):
+            header = _AST_MODULE.match(line)
+            body = [] if header and header[1] == module else None
+        elif body is not None:
+            if line.rstrip() == "--- END OF AST DUMP ---":
+                yield "".join(body)
+                body = None
+            else:
+                body.append(line)
+    if body is not None:
+        raise EquivError(f"{CUT_FIELD}: incomplete declaration of '{module}'")
+
+
+def probe_reads(commands: list[str], logs: list[Path]) -> list[str]:
+    """Replay each compilation unit in its original Verilog or library mode.
+    Defines and includes were expanded by the read that produced the proof."""
+    frozen = iter(log.with_suffix(".v") for log in logs)
+    lines = []
+    for command in commands:
+        if command.startswith("read_verilog "):
+            flags = command.split()[1:-1]
+            mode = " ".join(flag for flag in ("-sv", "-lib") if flag in flags)
+            command = f"read_verilog -nopp -defer -pwires {mode} {next(frozen)}"
+        lines.append(command)
+    return lines
+
+
+def frontend_error(work_dir: str) -> str:
+    """Recover the failed frontend's diagnostic redirected by Yosys tee -q."""
+    for path in Path(work_dir).glob("*.frontend.log"):
+        try:
+            with path.open(encoding="utf-8", errors="replace") as handle:
+                last = ""
+                for line in handle:
+                    if line.strip():
+                        last = line.strip()
+        except OSError:
+            continue
+        if ": ERROR:" in last or last.startswith("ERROR:"):
+            return last
+    return ""
+
+
+def _check_layout(body: str, module: str, ports: set[str]) -> None:
+    seen = set()
+    for member in _MEMBER.finditer(body):
+        kind, name, flags, children = member.groups()
+        if name not in ports:
+            continue
+        shapes = re.findall(r"^        (AST_\w+)", children, re.M)
+        if kind != "WIRE" or shapes not in ([], ["AST_RANGE"]) or "][" in flags:
+            raise EquivError(
+                f"{CUT_FIELD}: port '{name}' of '{module}' has a layout the cut "
+                "cannot validate. Declare a scalar or one packed vector range"
+            )
+        seen.add(name)
+    if missing := sorted(ports - seen):
+        raise EquivError(
+            f"{CUT_FIELD}: cannot establish port '{missing[0]}' layout in '{module}'"
+        )
+
+
+class PlanningInputs:
+    """Pin each external file before Yosys reads it for a validated snapshot.
+
+    A pass with previously unknown inputs is discovery only. Yosys's make
+    dependency file names the files actually opened, including transitive
+    Verilog includes and memory images. Later passes must use pinned inputs.
+    """
+
+    def __init__(self, sides: dict[str, dict[str, Any]], work_dir: str) -> None:
+        self.work_dir = Path(work_dir)
+        paths: set[Path] = set()
+        for side in sides.values():
+            for key in ("sources", "blackbox_verilog", "blackbox_liberty"):
+                paths.update(Path(p) for p in side.get(key, ()))
+            for key in ("liberty", "liberty_fallback"):
+                if side.get(key):
+                    paths.add(Path(side[key]))
+        self.states = {p: _file_state(p) for p in paths}
+
+    def _external_inputs(self, name: str) -> set[Path]:
+        try:
+            dependency_file = self.work_dir / f"{name}.ys.d"
+            rule = dependency_file.read_text(encoding="utf-8").rstrip("\n")
+        except (OSError, UnicodeError) as exc:
+            raise EquivError(
+                f"{CUT_FIELD}: cannot read Yosys input dependencies: {exc}"
+            ) from exc
+        _, sep, prerequisites = rule.partition(": ")
+        if not sep or not prerequisites or "\n" in rule:
+            raise EquivError(f"{CUT_FIELD}: malformed Yosys input dependencies")
+        # Yosys escapes spaces with a backslash. Quotes, dollars and colons
+        # are literal filename characters in its dependency output.
+        deps = {
+            Path(token.replace(r"\ ", " ")).absolute()
+            for token in re.findall(r"(?:\\ |[^ ])+", prerequisites)
+        }
+        return {p for p in deps if p.parent != self.work_dir}
+
+    def discover(self, name: str) -> bool:
+        unknown = self._external_inputs(name) - self.states.keys()
+        self.check_revision()
+        self.states.update((p, _file_state(p)) for p in unknown)
+        return bool(unknown)
+
+    def verify(self, name: str) -> None:
+        unknown = self._external_inputs(name) - self.states.keys()
+        if unknown:
+            raise EquivError(
+                f"{CUT_FIELD}: Yosys opened a new input during validation: "
+                f"{min(unknown)}"
+            )
+        self.check_revision()
+
+    def check_revision(self) -> None:
+        for path, state in self.states.items():
+            if _file_state(path) != state:
+                raise EquivError(
+                    f"{CUT_FIELD}: input '{path}' changed during planning; "
+                    "rerun with stable inputs"
+                )
+
+
+def _file_state(path: Path) -> tuple[int, ...]:
+    try:
+        stat = path.stat()
+    except OSError as exc:
+        raise EquivError(f"{CUT_FIELD}: cannot verify input '{path}': {exc}") from exc
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns

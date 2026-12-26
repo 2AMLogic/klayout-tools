@@ -38,6 +38,8 @@ from .equiv_errors import EquivError
 #: nesting shape this module has never had.
 _YOSYS_BINARY_ENV_VAR = "KLT_YOSYS_BINARY"
 
+OPAQUE_CUT_READY = "equiv_opaque_cut_ready"
+
 #: Unlike ``netgen``/``netgen-lvs`` (issue #2373), there is no known
 #: distro-name collision for any of these three -- a single bare name each.
 _YOSYS_BINARY_NAMES: tuple[str, ...] = ("yosys",)
@@ -109,7 +111,7 @@ class _YosysRunResult:
 
 
 def _run_yosys_subprocess(
-    script_path: str, timeout_s: float, binary: str = "yosys"
+    script_path: str, timeout_s: float, binary: str = "yosys", deps: str | None = None
 ) -> _YosysRunResult:
     """Run ``<binary> -s <script_path>``, bounded by ``timeout_s`` -- the
     one Yosys launcher behind every stage of both engines. ``binary``
@@ -123,7 +125,7 @@ def _run_yosys_subprocess(
     returncode: int | None = None
     try:
         completed = run_in_group(
-            [binary, "-s", script_path],
+            [binary, "-s", script_path] + (["-E", deps] if deps else []),
             capture_output=True,
             text=True,
             timeout=timeout_s,
@@ -195,58 +197,8 @@ def _engine_liberty_path(path: str) -> str:
     return resolved
 
 
-def _side_prep_lines(
-    label: str,
-    side: dict[str, Any],
-    port_map: dict[str, str],
-    *,
-    extra_opt: bool = False,
-) -> list[str]:
-    """Build the ``.ys`` script lines that read, elaborate, flatten, and
-    stash one side (``"gold"``/``"gate"``) of an equivalence request --
-    shared between the combinational engine's own miter/sat script
-    (:func:`_write_script`) and the ``"yosys-sequential"`` engine's
-    ``equiv_make``-based scripts (:func:`_write_sequential_stage1_script`/
-    :func:`_write_sequential_stage2_script`).
-
-    ``extra_opt`` (issue #1353): runs a real ``opt -noff`` pass (the full
-    ``opt_expr``/``opt_muxtree``/``opt_reduce``/``opt_merge``/``opt_clean``
-    convergence loop, ``-noff`` skipping only the ``opt_dff`` sub-pass)
-    after ``flatten``, in addition to the plain dead-code-only ``opt_clean``
-    both engines already ran. Only the ``"yosys-sequential"`` engine's own
-    script writers pass ``extra_opt=True`` -- the combinational engine
-    (:func:`_write_script`) keeps its original, narrower ``opt_clean``-only
-    normalization unchanged.
-
-    **What it buys, measured rather than assumed.** Every liberty cell here
-    was already expanded into real primitive logic by ``read_liberty``'s own
-    ``function``/``ff`` group parsing (no ``-lib``, see the ``liberty``
-    branch above) *before* ``flatten`` inlines it, so a resizer-inserted
-    identity buffer chain or a same-function drive-strength swap
-    (``a21oi_1`` -> ``a21oi_2``, an inserted ``buf_4``) becomes ordinary
-    foldable primitive logic that ``opt`` collapses, where ``opt_clean``
-    alone would only have removed already-dead cells. On the real GCD
-    pre/post-route pair this repo's own canary runs, that takes stage 1's
-    residual unproven-``$equiv``-cell count from 98 to 93 (controlled A/B on
-    one netlist pair, ``openroad`` 26Q3-1510-g6cb3f2b704 + sky130A, Yosys
-    ``0.67+post``, 2026-08-24). It does **not** on its own make that design
-    converge -- what closes the remaining gap is stage 1's cut-point
-    refinement loop (see this module's docstring); the value of this pass is
-    that fewer wrongly-paired wires survive to be blacklisted there, so the
-    proof that does converge drops fewer obligations.
-
-    ``-noff`` (skip the ``opt_dff`` sub-pass) is deliberate, not incidental:
-    it keeps every flip-flop cell and name **completely untouched** by this
-    normalization -- ``opt_dff`` can merge/retime/remove registers, which
-    would undercut the register-name correspondence ``equiv_make``'s
-    name-based matching (and so this whole engine) depends on.
-
-    Liberty inputs (``liberty``, ``liberty_fallback``, ``blackbox_liberty``)
-    reach the engine through :func:`_engine_liberty_path`, i.e. with symbolic
-    links resolved where representable (issue #10195). Verilog inputs (``sources``,
-    ``blackbox_verilog``) keep the path as given: resolving one would move
-    its `` `include `` lookup away from the link's own directory.
-    """
+def _side_read_lines(side: dict[str, Any]) -> list[str]:
+    """Read this side's sources, declarations and parameters in proof order."""
     lines: list[str] = []
     if side.get("liberty"):
         # No `-lib`: turns each cell's liberty `function` string into
@@ -279,28 +231,45 @@ def _side_prep_lines(
     ]
     # Issue #3466: optional top-level parameter overrides.
     lines += chparam_lines(side.get("parameters") or {}, side["top"])
-    hierarchy = f"hierarchy -check -top {side['top']}"
-    if extra_opt:
-        # Module-qualified overrides defer elaboration. Materialize the design
-        # before lowering processes and memories for equiv_make.
-        lines += [hierarchy, "proc", "memory_map", "opt_clean"]
-    else:
-        # Issue #9770: elaborate before lowering. A module-qualified override
-        # (#4698) reads the RTL with `-defer`, so modules stay abstract until
-        # `hierarchy`; a `proc` that runs first lowers nothing, Yosys then
-        # skips the still-unlowered top ("Ignoring module top because it
-        # contains processes"), and `miter -equiv` emits a constant-`1`
-        # assertion -- a vacuous "equivalent" that also hides every `$dff`
-        # from the sequential-scope guard in `_write_script`.
-        lines += [hierarchy, "proc", "opt_clean"]
-    lines += ["flatten", "opt_clean"]
-    if extra_opt:
-        lines.append("opt -noff")
+    return lines
+
+
+def _port_rename_lines(label: str, top: str, port_map: dict[str, str]) -> list[str]:
+    lines: list[str] = []
     if label == "gate" and port_map:
-        lines.append(f"select -module {side['top']}")
+        lines.append(f"select -module {top}")
         for gate_port, gold_port in port_map.items():
             lines.append(f"rename {gate_port} {gold_port}")
         lines.append("select -clear")
+    return lines
+
+
+def _side_prep_lines(
+    label: str,
+    side: dict[str, Any],
+    port_map: dict[str, str],
+    *,
+    sequential_script: str | None = None,
+) -> list[str]:
+    """Elaborate one side, or load the already validated opaque-cut design.
+
+    The sequential stages map memories and normalize combinational logic with
+    `opt -noff`, preserving registers for name-based correspondence. The
+    combinational engine keeps its narrower dead-code-only normalization.
+    """
+    if side.get("opaque_cut"):
+        if sequential_script is None:
+            raise EquivError("request.opaque_cut needs a prepared sequential proof")
+        lines = [f"read_rtlil {side['opaque_cut'].design}"]
+    else:
+        lines = _side_read_lines(side)
+        lines += [f"hierarchy -check -top {side['top']}", "proc"]
+        if sequential_script is not None:
+            lines.append("memory_map")
+        lines += ["opt_clean", "flatten", "opt_clean"]
+        if sequential_script is not None:
+            lines.append("opt -noff")
+        lines += _port_rename_lines(label, side["top"], port_map)
     lines.append(f"design -stash {label}_design")
     return lines
 

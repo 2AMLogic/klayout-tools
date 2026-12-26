@@ -55,7 +55,7 @@ def _write_sequential_stage1_script(
     """
     lines: list[str] = []
     for label, side in (("gold", gold), ("gate", gate)):
-        lines += _side_prep_lines(label, side, port_map, extra_opt=True)
+        lines += _side_prep_lines(label, side, port_map, sequential_script=script_path)
 
     lines.append(f"design -copy-from gold_design -as gold {gold['top']}")
     lines.append(f"design -copy-from gate_design -as gate {gate['top']}")
@@ -173,6 +173,7 @@ class _SequentialReportContext:
     netlist_path: str
     resume: dict[str, Any] | None
     pdk_liberty: _PdkLiberty | None
+    provenance: dict[str, Any] | None = None
 
     def build(
         self,
@@ -189,6 +190,7 @@ class _SequentialReportContext:
         report = _build_report(
             resume=self.resume,
             pdk_liberty=self.pdk_liberty,
+            provenance=self.provenance,
             engine=self.engine,
             engine_version=self.engine_version,
             yosys_binary=self.yosys_binary,

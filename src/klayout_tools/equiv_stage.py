@@ -16,6 +16,7 @@ import hashlib
 import json
 import os
 import re
+from pathlib import Path
 from typing import Any
 
 from ._jsonnum import is_int
@@ -120,6 +121,15 @@ def stage_fingerprint(
             if side.get(key):
                 files = side[key] if isinstance(side[key], list) else [side[key]]
                 payload[label][f"{key}_sha256"] = [content_hash(f) for f in files]
+        # Issue #10869: the cut changes what every stage computes, so a record
+        # made without (or with another) selection must not resume.
+        if side.get("opaque_cut"):
+            # The design the proof consumes, so that anything it was read from
+            # (a header as much as a source) invalidates the record.
+            # Version the cut evidence so records from builds that could
+            # mix artifacts from overlapping runs are discarded.
+            payload[label]["opaque_cut_v2"] = side["opaque_cut"]["instance"]
+            payload[label]["opaque_cut_design_sha256"] = side["opaque_cut"].sha256
     blob = json.dumps(payload, sort_keys=True).encode("utf-8")
     return hashlib.sha256(blob).hexdigest()
 
@@ -191,6 +201,15 @@ def write_partial_stage_record(path: str, fingerprint: str, *, reason: str) -> N
             "reason": reason,
         },
     )
+
+
+def begin_stage1_record(path: str, fingerprint: str) -> None:
+    """Invalidate the previous commit before replacing any of its artifacts."""
+    try:
+        Path(path).unlink(missing_ok=True)
+    except OSError as exc:
+        raise EquivError(f"could not invalidate stage record '{path}': {exc}") from exc
+    write_partial_stage_record(path, fingerprint, reason="stage1_in_progress")
 
 
 def _stage_record_shape_error(data: Any, fingerprint: str) -> str | None:

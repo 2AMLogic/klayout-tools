@@ -9,14 +9,8 @@ facade, which is what broke the ``equiv`` <-> ``equiv_sequential`` import
 cycle. Behaviour and JSON output are unchanged; ``equiv.py`` re-exports every
 name moved here.
 
-This module imports only ``equiv_aux``, ``equiv_errors``, ``equiv_pdk``
-and ``equiv_stage`` from the ``equiv`` group; all are themselves leaves.
-The two verification entry points take the request loader / proof runner as
-arguments (:func:`check_equiv_report_with`, :func:`rerun_equiv_report_with`),
-so the public ``equiv.check_equiv_report`` / ``equiv.rerun_equiv_report``
-stay thin wrappers that pass their own module-level ``load_request_arg`` /
-``run_equiv`` -- no import of ``equiv`` and no ``_paths.load_request_json``
-import needed here.
+The public verification wrappers supply the request loader and proof runner
+to keep this module independent of the equiv facade.
 """
 
 from __future__ import annotations
@@ -43,6 +37,7 @@ from ._report_verify import (
 from ._verilog_params import validate_defines, validate_parameters
 from .equiv_aux import _equiv_aux_check, _equiv_aux_provenance
 from .equiv_errors import EquivError
+from .equiv_opaque import opaque_cut_checks
 from .equiv_pdk import _pdk_provenance_kwargs, _PdkLiberty, _resolve_request_sides
 from .equiv_stage import stage_record_path
 from .evidence_canonicalize import rerun_result_for
@@ -197,6 +192,18 @@ def _resolve_declared_file(
     return os.path.abspath(path)
 
 
+def _equiv_provenance(
+    gold: dict[str, Any], gate: dict[str, Any], pdk_liberty: _PdkLiberty | None
+) -> dict[str, Any]:
+    provenance = build_provenance(**_pdk_provenance_kwargs(pdk_liberty))
+    provenance["input"] = {
+        "content_hash": _equiv_input_hash(gold, gate),
+        "role": INPUT_ROLE_SOURCE,
+        **_equiv_aux_provenance(gold, gate),
+    }
+    return provenance
+
+
 def _build_report(
     *,
     engine: str,
@@ -218,19 +225,10 @@ def _build_report(
     induction_depth: int | None = None,
     extra_artifacts: dict[str, str | None] | None = None,
     pdk_liberty: _PdkLiberty | None = None,
+    provenance: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    # A selector that supplied a side's liberty (issue #10194) makes that
-    # file the run's deck; without one `pdk`/`deck` stay null as before.
-    provenance = build_provenance(**_pdk_provenance_kwargs(pdk_liberty))
-    # Issue #2027: `klt equiv`'s inputs are HDL sources (the golden and
-    # gate-level designs), never a layout stream -- see
-    # `docs/json-contract.md`'s `provenance.input.role`.
-    provenance["input"] = {
-        "content_hash": _equiv_input_hash(gold, gate),
-        "role": INPUT_ROLE_SOURCE,
-    }
-    provenance["input"].update(_equiv_aux_provenance(gold, gate))
-
+    if provenance is None:
+        provenance = _equiv_provenance(gold, gate, pdk_liberty)
     report: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
         "engine": engine,
@@ -374,13 +372,12 @@ def _side_value_check(
 ) -> dict[str, Any]:
     """One cheap-mode comparison entry for a per-side request value (issue
     #9668): ``<label>.<field>`` as the committed report's ``gold``/``gate``
-    echo recorded it, against the value this request resolves to.
-
-    A recorded value that is absent -- a report predating the echo, or a
-    side that gave no override -- counts as ``{}``, the rule
-    ``synthesize``'s ``_defines_check``/``_parameters_check`` set: no
-    override on either side is a match, and an override the report never
-    recorded is ``drifted`` naming ``<label>.<field>``."""
+    echo recorded it, against the value this request resolves to. A recorded
+    value that is absent -- a report predating the echo, or a side that gave
+    no override -- counts as ``{}``, the rule ``synthesize``'s
+    ``_defines_check``/``_parameters_check`` set: no override on either side
+    is a match, and an override the report never recorded is ``drifted``
+    naming ``<label>.<field>``."""
     recorded = get_path(committed, (label, field))
     expected = {} if recorded is None else recorded
     return {
@@ -419,6 +416,8 @@ def check_equiv_report_with(
     A side's liberty, fallback and blackbox files are compared on
     ``provenance.input.aux_content_hash`` too (issue #9665), one more entry
     after those four (:func:`klayout_tools.equiv_aux._equiv_aux_check`).
+    Last come ``gold.opaque_cut`` / ``gate.opaque_cut``, the echoed cut
+    selection against the request's (issue #10869), when either carries one.
 
     Because the hash is content-derived and path-independent, this is the
     verification step for a **retrieved remote-run envelope** (issue
@@ -430,10 +429,8 @@ def check_equiv_report_with(
     or an unresolvable request -- never a traceback.
 
     This is the body of :func:`klayout_tools.equiv.check_equiv_report`; the
-    request loader is injected so this module never imports ``equiv`` (#8630).
-    The committed report is loaded *first* and the request second, so a
-    missing report and an unresolvable request surface in that order exactly
-    as they did before the split.
+    request loader is injected so this module never imports ``equiv``, and
+    the committed report is loaded first, both as before the split (#8630).
     """
     committed = load_committed_report(report_path, EquivError)
     request_doc, request_dir = load_request_arg_fn(request)
@@ -450,6 +447,7 @@ def check_equiv_report_with(
             checks.append(_side_value_check(committed, label, field, side[field]))
     aux_checks, skipped = _equiv_aux_check(committed, gold, gate)
     checks.extend(aux_checks)
+    checks.extend(opaque_cut_checks(committed, request_doc))
     return build_check_result(report_path=report_path, checks=checks, skipped=skipped)
 
 
