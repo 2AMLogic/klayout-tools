@@ -14636,14 +14636,15 @@ function rw_target(j, rw,   op) {
     sub(/^[0-9]*<>/, "", op)
     return op
 }
-function emit_write_target(cwds, raw,   ids, count, k, target) {
+# extra=1 marks a record that does not count toward the consumer target limit.
+function emit_write_target(cwds, raw, extra,   ids, count, k, target) {
     target = resolve_var_q(raw)
     if (cwds == UNK || cwds == "") {
-        print 0 SEP cwds SEP target
+        print extra + 0 SEP cwds SEP target
         return
     }
     count = split(cwds, ids, " ")
-    for (k = 1; k <= count; k++) print (k > 1) SEP write_path[ids[k]] SEP target
+    for (k = 1; k <= count; k++) print (extra || k > 1) SEP write_path[ids[k]] SEP target
 }
 # The operator prefix (#16826) is an optional fd number OR the `&` of the
 # combined stdout+stderr redirect (`&>`, `&>>`) -- never both: bash has no fd
@@ -15776,9 +15777,18 @@ function emit_write_verb(verb, first_operand,   j, nf, nfargs, has_i, bare_i_pen
     } else if (verb == "cp" || verb == "mv") {
         nf = 0
         delete nfargs
+        delete nfsuffix
+        suffix_at = 0
+        opts_done = 0
         for (j = first_operand; j <= m; j++) {
             if (j in stdin_redir) continue
             if (j in numfd_redir) continue
+            # Note the word `-S` / `--suffix` takes, so the mv source loop
+            # below does not judge a backup suffix as a file (#17058).
+            if (!opts_done && j != suffix_at) {
+                if (toks[j] == "--") opts_done = 1
+                else if (toks[j] ~ /^(--suffix|-[^St-]*S)$/) suffix_at = j + 1
+            }
             if (toks[j] ~ /^-/) continue
             if (toks[j] == "") continue
             # OUTPUT-REDIRECT EXCLUSION (#16830) -- an OUTPUT redirection
@@ -15847,8 +15857,17 @@ function emit_write_verb(verb, first_operand,   j, nf, nfargs, has_i, bare_i_pen
             }
             nf++
             nfargs[nf] = toks[j]
+            nfsuffix[nf] = (j == suffix_at)
         }
         if (nf >= 2) emit_write_target(curcwd, nfargs[nf])
+        # `mv` also REMOVES every source, so each is a write target too
+        # (#17058); a `cp` source is only read. Sources are marked extra so
+        # they never push another target past the limit.
+        if (verb == "mv") {
+            for (j = 1; j < nf; j++) {
+                if (!nfsuffix[j]) emit_write_target(curcwd, nfargs[j], 1)
+            }
+        }
     } else if (verb == "mkdir") {
         # `mkdir` (with or without `-p`, and other common flags such
         # as `-m`) is a write idiom -- it creates a directory -- but

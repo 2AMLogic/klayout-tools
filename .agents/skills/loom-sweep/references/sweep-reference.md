@@ -98,7 +98,7 @@ The following six topics are the **entire** event vocabulary for v0.10.0. New to
 | Topic | Publisher | Payload (JSON) |
 |-------|-----------|----------------|
 | `sweep.issue.{N}.phase` | Sweep child via `PublishEvent` | `{"phase": "<phase-name>", "pr_number": <int or null>, "repo": "<workspace-root>"?}` |
-| `sweep.issue.{N}.blocker` | Sweep child | `{"reason": "<short-text>", "label_added": "<label>", "repo": "<workspace-root>"?}` |
+| `sweep.issue.{N}.blocker` | Sweep child; also the daemon (reaper block-the-subtree, #3729; review-stall watchdog with the work finder off, #11911, `label_added` empty) | `{"reason": "<short-text>", "label_added": "<label>", "repo": "<workspace-root>"?}` |
 | `sweep.issue.{N}.exited` | Daemon reaper | `{"exit_code": <int or null>, "duration_sec": <int>, "repo": "<workspace-root>"?}` |
 | `sweep.issue.{N}.crashed` | Daemon reaper | `{"checkpoint_phase": "<phase-name or null>", "repo": "<workspace-root>"?}` |
 | `sweep.global.dispatch` | Daemon | `{"sweep_id": "<id>", "kind": {"type": "Issue", "value": <N>}}` |
