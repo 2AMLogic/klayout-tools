@@ -3262,6 +3262,7 @@ def compose(
     )
 
     endpoint_ports = endpoint_pad_ports(connectivity, blocks, offsets_um)
+    label_pins = net_pin_sets(connectivity)
     for net_index, entry in enumerate(connectivity):
         net_label = entry["net"]
         pins = entry["pins"]
@@ -3406,7 +3407,13 @@ def compose(
 
         # This net's earlier legs, for the same-net check (#9156).
         same_net_ledger = SameNetLegLedger(
-            _min_spacing_um_for_layer, sources.dbu, _min_width_um_for_layer
+            _min_spacing_um_for_layer,
+            sources.dbu,
+            _min_width_um_for_layer,
+            net_label=net_label,
+            routed=accepted_route_regions,
+            block_geometry=_own_block_layer_geometry,
+            block_ids={block for block, _port in label_pins[net_label]},
         )
 
         def _leg_conflict(
@@ -3438,9 +3445,8 @@ def compose(
             against each other here. ``SameNetLegLedger`` (#9156) checks a
             candidate against earlier legs already accepted for this net
             (committed via ``on_leg_accepted``): overlap merges, near misses
-            fail, and so does a merge that leaves a sub-rule *width* neck
-            (#11063) -- against the net's earlier legs here, and against the
-            block's own metal in the own-block loop below.
+            fail, and so does a sub-rule *width* neck in the net's whole
+            conductor (#11063): its legs, earlier entries and blocks.
 
             ``layer`` (issue #1386) is the *candidate*'s own effective
             drawing layer -- an already-accepted leg on a genuinely different
@@ -3588,7 +3594,7 @@ def compose(
             if contact_reason is not None:
                 return RouteConflict(contact_reason)
 
-            # Own-block approach check (#1904, #11063): nothing above holds the
+            # Own-block approach check (#1904): nothing above holds the
             # leg's own backbone to the resolved deck's rules against the
             # blocks its own pins sit on -- route_two_pin's only own-block
             # model is check 5's bbox crossing against `_port_edge_margin_um`,
@@ -3608,16 +3614,13 @@ def compose(
                     if automatic
                     else {block for block, _port in _net_pin_set}
                 )
-                own_width = _min_width_um_for_layer(layer)
                 for block_id in sorted(checked_blocks):
                     conflict = own_block_approach_conflict(
                         block_id,
                         _own_block_layer_geometry(block_id, layer, sources.dbu),
                         layer=layer,
                         leg=(points_um, candidate_width_um, via_drops, stub_widen),
-                        footprint=layer_regions[layer],
                         spacing=own_spacing,
-                        width_rule=own_width,
                     )
                     if conflict is not None:
                         return conflict
@@ -3631,7 +3634,12 @@ def compose(
                 return cut_conflict
             same_net = _same_net_ledger.verdict(layer_regions)
             if same_net is None:
-                same_net = _same_net_ledger.neck_verdict(layer_regions, points_um)
+                same_net = _same_net_ledger.neck_verdict(
+                    layer_regions,
+                    points_um,
+                    route_layer=layer,
+                    block_ids=blocks if automatic else None,
+                )
             return (
                 leg_pad_notch_conflict(
                     layer_regions[layer], layer, own_spacing, sources.dbu
@@ -3810,7 +3818,7 @@ def compose(
 
     warnings += contact_warnings(  # #9605/#9620/#9621: final geometry vs nets, blocks
         routed_geometry,
-        net_pin_sets(connectivity),
+        label_pins,
         _leg_regions,
         sources.dbu,
         route_layer,

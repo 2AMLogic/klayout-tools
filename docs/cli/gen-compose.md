@@ -1587,10 +1587,13 @@ into the circuit.)
   `klt drc` reported the two `met1.width.1` findings, with nothing pointing
   at the junction. `compose()` now runs the resolved deck's own `"width"`
   rule (`width_check`, the primitive `klt drc` runs) on a candidate's whole
-  drawn footprint merged with the same-net metal it touches — each endpoint
-  block's own drawn geometry on the route layer, and the net's earlier
-  accepted legs — and declines the leg for a neck the merge *adds*, with the
-  same before/after attribution #9156 gives a gap: `routed: false`, a
+  drawn footprint merged with the net's whole conductor — the drawn geometry
+  of the net's blocks, and the legs already accepted for it, including those
+  of other `connectivity[]` entries sharing its `net` label — and declines
+  the leg for a neck the merge *adds*, with the same before/after attribution
+  #9156 gives a gap. So a block pad that fills the corner keeps the leg, and
+  a leg that only shortens or splits a neck already there is not blamed for
+  it. A declined leg reports `routed: false`, a
   `legs[].reason` naming the measured width, the rule id and the junction
   (`leaves a 0.12um-wide neck at (5, 0) where it meets … 'met1.width.1'`).
   A layer with no `"width"` rule in the deck keeps the checks above, as for

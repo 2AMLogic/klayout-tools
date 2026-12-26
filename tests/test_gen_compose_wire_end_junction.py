@@ -4,8 +4,8 @@ Issue #11063: a leg that begins at the flat end of a same-net wire -- a
 block's own rail, or an earlier leg of the same request -- and leaves
 perpendicular to it composed ``routed: true``, and only ``klt drc`` reported
 the sub-minimum width the two reentrant corners leave across the missing
-corner square. Covers the ``klayout.db`` decision on its own and the
-``compose()`` regressions on both decks.
+corner square. Covers the ``compose()`` regressions on both decks; the
+``klayout.db`` decision on its own is in ``test_gen_compose_neck.py``.
 """
 
 from __future__ import annotations
@@ -16,12 +16,6 @@ from klayout.db import Box, Path, Point, Region
 from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from klayout_tools.drc import run_drc
 from klayout_tools.gen_compose import compose
-from klayout_tools.gen_compose_own_block_approach import own_block_approach_conflict
-from klayout_tools.gen_compose_same_net import (
-    SameNetLegLedger,
-    introduced_neck,
-    own_block_neck_conflict,
-)
 from test_gen_compose import both_pdk_root as both_pdk_root
 
 pytestmark = pytest.mark.usefixtures("pdk_isolation")
@@ -138,18 +132,19 @@ def _junction_request(
     )
 
 
-def _two_leg_request(tmp_path, pdk_root, output, legs):
+def _two_leg_request(tmp_path, pdk_root, output, legs, *, mid_pad=False):
     """A three-pin net whose first leg runs east into ``P`` and whose second
     leaves ``P`` northward. ``P`` sits on a block that draws no met1 there, so
-    the metal the second leg meets is the first leg's own flat end."""
+    the metal the second leg meets is the first leg's own flat end -- unless
+    ``mid_pad`` puts a met1 square under ``P``, which fills the corner."""
     src = _block(
         tmp_path, "src", MET1, _pad_shapes(), [_port(MET1, 0.0, 0.0, WIDTH, 0, "A")]
     )
     mid = _block(
         tmp_path,
         "mid",
-        (67, 20),
-        [_box(-0.5, -0.5, 0.5, 0.5)],
+        MET1 if mid_pad else (67, 20),
+        _pad_shapes() if mid_pad else [_box(-0.5, -0.5, 0.5, 0.5)],
         [_port(MET1, 0.0, 0.0, WIDTH, 90)],
     )
     pad = _block(
@@ -328,163 +323,76 @@ def test_the_turn_drawn_clean_keeps_both_legs_routed(tmp_path, both_pdk_root, le
     assert _rule_counts(request, DECKS[0]) == {}
 
 
-# --------------------------------------------------------------------------- #
-# the decision on pure klayout.db geometry
-# --------------------------------------------------------------------------- #
-
-
-def test_introduced_neck_is_the_width_across_the_missing_corner_square():
-    neck = introduced_neck(_wire((0, 0), RAIL_END), _wire(RAIL_END, PAD), _um(0.14))
-
-    assert neck is not None
-    assert neck.distance() == _um(WIDTH * 2**0.5 / 2)
-    assert neck.bbox().contains(Point(_um(RAIL_END[0]), _um(RAIL_END[1])))
-
-
-@pytest.mark.parametrize(
-    "accepted, candidate",
-    [
-        pytest.param(
-            _wire((0, 0), RAIL_END),
-            _wire(RAIL_END, (9.0, 0.0)),
-            id="straight-continuation",
-        ),
-        pytest.param(
-            _wire((0, 0), (5.0, 0.0)),
-            _wire((2.5, 0.0), (2.5, 5.0)),
-            id="T-junction",
-        ),
-        pytest.param(
-            _wire((-1.0, 0.0), (6.0, 0.0)),
-            _wire((5.0, -1.0), (5.0, 6.0)),
-            id="X-crossing",
-        ),
-        pytest.param(_wire((3.0, 0.0), RAIL_END, PAD), Region(), id="empty-candidate"),
-        pytest.param(
-            _wire((0, 0), (5.085, 0.0)),
-            _wire(RAIL_END, PAD),
-            id="wire-run-past-the-junction",
-        ),
-        pytest.param(
-            _wire((0, 0), RAIL_END, width=0.3),
-            _wire(RAIL_END, PAD),
-            id="wider-wire",
-        ),
-        pytest.param(
-            _wire((0, 0), RAIL_END),
-            _wire((5.0, 0.086), PAD),
-            id="near-miss-never-merges",
-        ),
-    ],
-)
-def test_introduced_neck_reports_nothing_clean(accepted, candidate):
-    assert introduced_neck(accepted, candidate, _um(0.14)) is None
-
-
-def test_introduced_neck_leaves_a_neck_the_accepted_metal_carries_alone():
-    """The 0.1um wire is already sub-rule where it is; a leg that only ends a
-    route width away from it adds nothing and is not blamed for it."""
-    thin = _wire((0, 0), (5.0, 0.0), width=0.1)
-    assert thin.merged().width_check(_um(0.14)).count() > 0
-
-    assert introduced_neck(thin, _wire((5.2, -1.0), (5.2, 1.0)), _um(0.14)) is None
-
-
-def test_own_block_neck_conflict_names_the_block_the_rule_and_the_junction():
-    candidate = _wire(RAIL_END, PAD)
-    geometry = {"region": _wire((0, 0), RAIL_END), "dbu": DBU}
-
-    conflict = own_block_neck_conflict(
-        candidate, geometry, MET1, RULE, "rail", [RAIL_END, PAD]
+def test_a_block_pad_that_fills_the_corner_keeps_both_legs_routed(
+    tmp_path, both_pdk_root
+):
+    """The two legs alone would neck, but the conductor at ``P`` is the legs
+    *and* the block's own pad, and that leaves no missing corner."""
+    request = _two_leg_request(
+        tmp_path,
+        both_pdk_root,
+        tmp_path / "padded.gds",
+        END_TO_END_LEGS,
+        mid_pad=True,
     )
 
-    assert conflict is not None
-    assert conflict.climbable is True
-    assert "0.12um-wide neck at (5, 0)" in conflict.reason
-    assert "block 'rail''s own drawn geometry" in conflict.reason
-    assert "'met1.width.1'" in conflict.reason
+    report = compose(request)
+
+    net = report["nets"][0]
+    assert [leg["routed"] for leg in net["legs"]] == [True, True], net["legs"]
+    assert report["unrouted_nets"] == []
+    assert _rule_counts(request, DECKS[0]) == {}
 
 
-@pytest.mark.parametrize(
-    "geometry, rule",
-    [
-        pytest.param(None, RULE, id="block-draws-nothing-there"),
-        pytest.param(
-            {"region": _wire((0, 0), RAIL_END), "dbu": DBU}, None, id="no-width-rule"
-        ),
-        pytest.param(
-            {"region": _wire((0, 0), RAIL_END), "dbu": DBU},
-            (0.0, "subgrid"),
-            id="subgrid-rule",
-        ),
-    ],
-)
-def test_own_block_neck_conflict_without_metal_or_rule(geometry, rule):
-    assert (
-        own_block_neck_conflict(
-            _wire(RAIL_END, PAD), geometry, MET1, rule, "rail", [RAIL_END, PAD]
-        )
-        is None
+@pytest.mark.parametrize("mid_pad", [False, True], ids=["bare", "padded"])
+def test_two_entries_sharing_a_net_label_are_one_conductor(
+    tmp_path, both_pdk_root, mid_pad
+):
+    """The same junction written as two ``connectivity[]`` entries."""
+    request = _two_leg_request(
+        tmp_path,
+        both_pdk_root,
+        tmp_path / "two_entries.gds",
+        END_TO_END_LEGS,
+        mid_pad=mid_pad,
     )
+    request["connectivity"] = [
+        {"net": "N1", "layer_role": "metal2", "pins": [first, second]}
+        for first, second in ((A, P), (P, B))
+    ]
+
+    report = compose(request)
+
+    routed = [net["routed"] for net in report["nets"]]
+    assert routed == [True, mid_pad], report["nets"]
+    assert report["unrouted_nets"] == ([] if mid_pad else ["N1"])
+    if not mid_pad:
+        reason = report["nets"][1]["legs"][0]["reason"]
+        assert "at (5, 0)" in reason
+        assert "an earlier leg of this same net" in reason
+    counts = _rule_counts(request, DECKS[0])
+    assert "met1.width.1" not in counts, counts
 
 
-def test_own_block_approach_passes_a_block_that_draws_nothing_on_the_layer():
-    leg = ([RAIL_END, PAD], WIDTH, [], [])
-
-    assert (
-        own_block_approach_conflict(
-            "rail",
-            None,
-            layer=MET1,
-            leg=leg,
-            footprint=_wire(RAIL_END, PAD),
-            spacing=(0.17, "met1.space.1"),
-            width_rule=RULE,
-        )
-        is None
+def test_a_leg_that_only_shortens_an_existing_neck_stays_routed(
+    tmp_path, both_pdk_root
+):
+    """A wide leg starting on a sub-rule rail covers part of a neck the block
+    already draws; what survives of it is not the leg's doing."""
+    request = _junction_request(
+        tmp_path, both_pdk_root, tmp_path / "shortened.gds", width=0.3
     )
+    request["blocks"][0] = _block(
+        tmp_path,
+        "rail",
+        MET1,
+        [Path([Point(0, 0), Point(_um(5.5), 0)], _um(0.1))],
+        [_port(MET1, *RAIL_END, 0.3, 0)],
+    )
+    request["blocks"][1]["cell"]["ports"][0]["direction_deg"] = 180
+    request["placement"]["origins_um"]["pad"] = {"x": 9.0, "y": 0.0}
 
+    report = compose(request)
 
-def test_ledger_declines_the_neck_against_an_earlier_leg_naming_the_junction():
-    ledger = SameNetLegLedger(lambda layer: None, DBU, lambda layer: RULE)
-    accepted = {MET1: _wire((0, 0), RAIL_END)}
-    assert ledger.neck_verdict(accepted, [RAIL_END]) is None
-
-    ledger.record(accepted)
-    conflict = ledger.neck_verdict({MET1: _wire(RAIL_END, PAD)}, [RAIL_END, PAD])
-
-    assert conflict is not None
-    assert "0.12um-wide neck at (5, 0)" in conflict.reason
-    assert "an earlier leg of this same net" in conflict.reason
-    assert "'met1.width.1'" in conflict.reason
-    assert conflict.climbable is True
-
-
-def test_ledger_names_the_neck_itself_when_no_leg_point_sits_in_it():
-    ledger = SameNetLegLedger(lambda layer: None, DBU, lambda layer: RULE)
-    ledger.record({MET1: _wire((0, 0), RAIL_END)})
-
-    conflict = ledger.neck_verdict({MET1: _wire(RAIL_END, PAD)}, [])
-
-    assert conflict is not None
-    assert "at (4.957, 0.042)" in conflict.reason
-
-
-@pytest.mark.parametrize(
-    "width_for",
-    [
-        pytest.param(None, id="no-width-lookup"),
-        pytest.param(lambda layer: None, id="layer-without-a-width-rule"),
-        pytest.param(lambda layer: (0.0004, "subgrid"), id="sub-grid-rule"),
-    ],
-)
-def test_ledger_without_a_usable_width_rule_declines_no_neck(width_for):
-    ledger = SameNetLegLedger(lambda layer: None, DBU, width_for)
-    ledger.record({MET1: _wire((0, 0), RAIL_END)})
-    candidate = {MET1: _wire(RAIL_END, PAD)}
-
-    assert ledger.neck_verdict(candidate, [RAIL_END, PAD]) is None
-    # The spacing verdict is a separate question, untouched by the neck.
-    spacing_only = SameNetLegLedger(lambda layer: (0.17, "met1.space.1"), DBU)
-    spacing_only.record({MET1: _wire((0, 0), RAIL_END)})
-    assert spacing_only.verdict(candidate) is None
+    net = report["nets"][0]
+    assert net["routed"] is True, net["legs"]
