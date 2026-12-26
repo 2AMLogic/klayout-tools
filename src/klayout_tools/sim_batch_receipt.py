@@ -150,7 +150,9 @@ def corner_receipt_identity(
     *,
     corner_points: list[Any] | None = None,
 ) -> dict[str, Any]:
-    identity: dict[str, Any] = {"request_sha256": receipt_request_sha256(request)}
+    from .sim_batch_resume_receipt import request_digests
+
+    identity: dict[str, Any] = request_digests(request)
     if netlist_sha256 is not None:
         identity["netlist_sha256"] = netlist_sha256
     if netlist_closure is not None:
@@ -184,15 +186,21 @@ def _read_receipt(artifacts_dir: str) -> dict[str, Any] | None:
     return _read_receipt_file(os.path.join(artifacts_dir, BATCH_RECEIPT_FILENAME))
 
 
-def _read_receipt_file(path: str) -> dict[str, Any] | None:
-    """The local submit receipt, or ``None`` when there is none, it cannot be
-    read or parsed, or it is not a JSON object."""
+def _read_receipt_file(path: str, *, for_resume: bool = False) -> dict[str, Any] | None:
+    """Paid resume requires a readable receipt when the file is present."""
     try:
         with open(path, encoding="utf-8") as handle:
             receipt = json.load(handle)
-    except (OSError, ValueError):
+        if not isinstance(receipt, dict):
+            raise ValueError("expected a JSON object")
+    except (OSError, ValueError) as exc:
+        if for_resume and not isinstance(exc, FileNotFoundError):
+            raise SimError(
+                f"--resume: cannot read batch receipt {path}: {exc}",
+                code="batch_receipt_unreadable",
+            ) from exc
         return None
-    return receipt if isinstance(receipt, dict) else None
+    return receipt
 
 
 def receipt_records_failure(path: str, job_id: str) -> bool:
@@ -408,9 +416,8 @@ class ResumableJob(NamedTuple):
     job_id: str
     closure_verified: bool
     receipt: dict[str, Any]
-    #: Entries neither run can verify, when they alone keep the closures from
-    #: matching (issue #10652). Such a job is not attached to.
-    unverifiable: tuple[str, ...] = ()
+    #: Why this job may overlap the request but its results cannot be reused.
+    reuse_blocker: str | None = None
 
 
 def resumable_job(
@@ -422,22 +429,23 @@ def resumable_job(
     *,
     units_sha256: str | None = None,
     require_units_digest: bool = False,
+    sharded_resume: bool = False,
     netlist_closure: Sequence[dict[str, Any]] | None = None,
+    for_dispatch: bool = False,
 ) -> ResumableJob | None:
-    """The job ``--resume`` should re-attach to instead of resubmitting
-    (issue #5350): the one a prior unsharded submit recorded in the local
-    receipt, when that receipt's request digest and unit count match this
-    run's. No receipt, an unreadable or older one (no ``unit_count``), or any
-    mismatch -> ``None`` (submit afresh; never attach stale results). A
-    recorded ``netlist_closure`` (issue #8400) that differs from the supplied
-    key is such a mismatch; a receipt without the field is an older one. When
-    only includes the worker reads keep the keys apart, the job is returned
-    with those entries named: it may still be running (issue #10652)."""
+    """Select a prior job by its request, ordered units and deck identity.
+
+    A worker-read include or an ambiguous legacy receipt can leave a job that
+    may cover these units but whose results cannot be verified. Return it with
+    the reason so dispatch can check its status before paying for replacement."""
     from .sim_batch_observer import capacity_retry_report, is_retired_job
+    from .sim_batch_resume_receipt import overlapping_legacy_job, runs_units_of
 
     if not resume or capacity_retry_report() is not None:
         return None
-    receipt = _read_receipt(artifacts_dir)
+    receipt = _read_receipt_file(
+        os.path.join(artifacts_dir, BATCH_RECEIPT_FILENAME), for_resume=for_dispatch
+    )
     if receipt is None:
         return None
     job_id = receipt.get("job_id")
@@ -447,18 +455,22 @@ def resumable_job(
         return None
     if receipt.get("unit_count") != unit_count:
         return None
-    # A legacy whole-grid job is identified by request and count. On a
-    # partial resume its count alone cannot distinguish two different slices.
-    legacy_units = None if require_units_digest else units_sha256
+    # Count alone cannot tell two slices apart. A sharded resume still looks at a
+    # job with no unit digest, only so as not to launch beside it.
+    legacy_units = None if require_units_digest and not sharded_resume else units_sha256
     if receipt.get("units_sha256", legacy_units) != units_sha256:
         return None
     unverifiable = resume_blockers(receipt, netlist_closure)
     if unverifiable is None:
         return None
-    if receipt.get("request_sha256") not in _accepted_digests(receipt, request):
-        return None
+    runs = runs_units_of(receipt, request)
+    if not runs or (sharded_resume and "units_sha256" not in receipt):
+        return overlapping_legacy_job(job_id, receipt, runs) if sharded_resume else None
     if unverifiable:
-        return ResumableJob(job_id, False, receipt, unverifiable)
+        reason = "the worker reads an include this host cannot verify: " + "; ".join(
+            unverifiable
+        )
+        return ResumableJob(job_id, False, receipt, reason)
     print_diagnostic(
         f"klt sim: --resume re-attaching to batch job {job_id} instead of resubmitting"
     )
@@ -477,7 +489,7 @@ def resumable_job_id(
     job = resumable_job(
         artifacts_dir, request, unit_count, resume, netlist_sha256, **criteria
     )
-    return job.job_id if job and not job.unverifiable else None
+    return job.job_id if job and not job.reuse_blocker else None
 
 
 def note_closure_verification(environment: dict[str, Any] | None, basis: str) -> None:

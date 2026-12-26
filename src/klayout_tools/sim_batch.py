@@ -131,6 +131,7 @@ from .sim_batch_failure import (
     classify_collected_report,
     read_stderr_envelope,
 )
+from .sim_batch_failure import read_collected_report as read_collected_report
 from .sim_batch_features import (
     annotate_gap,
     annotate_unrecovered_failure,
@@ -1400,7 +1401,7 @@ def poll_status(
     a job continuously ``interrupted`` for longer than
     ``config.interrupted_grace_s`` (``0`` = unbounded) raises
     :class:`BatchJobInterrupted`; returning to ``running`` resets that clock,
-    and an unreadable ``status.json`` neither starts nor resets it.
+    and only a readable ``interrupted`` observation can confirm its expiry.
 
     Unless ``progress=False``, progress goes to stderr (:func:`_progress`): a
     line on every state change and one per :data:`_POLL_PROGRESS_EVERY` polls
@@ -1478,12 +1479,12 @@ def poll_status(
             ):
                 reported_state = last_state
                 _progress(_format_progress(job_id, status, last_state, now - started))
+            _check_interrupted_grace(config, job_id, interrupted_since, now)
         elif progress and polls % _POLL_PROGRESS_EVERY == 0:
             _progress(
                 f"klt: batch job {job_id} no readable status.json "
                 f"elapsed={now - started:.0f}s"
             )
-        _check_interrupted_grace(config, job_id, interrupted_since, now)
         elapsed = now - started
         _check_never_started(config, job_id, last_state, elapsed)
         if elapsed >= config.poll_timeout_s:
@@ -1516,44 +1517,28 @@ def collect_outputs(
     with the job command's, and is not parsed here)."""
     run = runner if runner is not None else _run_subprocess
     os.makedirs(local_dir, exist_ok=True)
+    outputs_uri = f"{job_uri(config, job_id)}/outputs/"
     _run_checked(
         run,
         _aws_argv(
             config,
             "s3",
             "cp",
-            f"{job_uri(config, job_id)}/outputs/",
+            outputs_uri,
             local_dir,
             "--recursive",
             "--only-show-errors",
         ),
         _BATCH_AWS_TIMEOUT_S,
         "aws s3 cp (outputs)",
+        classify=partial(
+            sim_batch_transport.missing_output_code,
+            report_uri=outputs_uri + BATCH_REPORT_FILENAME,
+        ),
         aws_transfer=True,
         redact=config.bucket,
     )
     return local_dir
-
-
-def read_collected_report(local_dir: str) -> dict[str, Any]:
-    """Read the `klt sim` JSON report the job command redirected to
-    ``$EDA_OUTPUT_DIR/report.json`` out of the collected tree."""
-    path = os.path.join(local_dir, BATCH_REPORT_FILENAME)
-    try:
-        with open(path, encoding="utf-8") as handle:
-            report = json.load(handle)
-    except OSError as exc:
-        raise BatchError(
-            f"collected outputs hold no {BATCH_REPORT_FILENAME} "
-            f"({path}) -- the job command never wrote its report"
-        ) from exc
-    except ValueError as exc:
-        raise BatchError(
-            f"collected {BATCH_REPORT_FILENAME} is not valid JSON: {exc}"
-        ) from exc
-    if not isinstance(report, dict):
-        raise BatchError(f"collected {BATCH_REPORT_FILENAME} is not a JSON object")
-    return report
 
 
 # --------------------------------------------------------------------------- #
@@ -2041,6 +2026,7 @@ def _recover_failed_job_corners(
                     )
     except BatchError as exc:
         note = str(exc)
+        corner_recovery.note_collection_failure(job_id, note)
     sim_batch_observer.report_failure(job_id, runner_error)
     corners = corner_recovery.failure_corners(
         corner_points,
@@ -2803,11 +2789,21 @@ def _poll_and_collect(
             collect_outputs(config, job_id, collected, runner=runner)
         environment["client_collected_at"] = now()
         report = read_collected_report(collected)
-        check_runner_option_echoes(request, report)
+        # An error envelope has nothing to echo. Otherwise these diagnoses outrank
+        # the coverage check: they never permit replacement.
+        if classify_collected_report(report)[0] != "error":
+            check_runner_option_echoes(request, report)
         environment.update(check_collected_netlist(job_id, report, expected_inputs))
+        failed = corner_recovery.collected_failure(
+            job_id,
+            report,
+            corner_points,
+            measurements_spec,
+            status,
+        )
         identity = _read_job_identity(collected, request, report=report)
         environment = {**environment, **identity}
-        corners = report.get("corners") or []
+        corners = failed or report.get("corners") or []
         environment.update(collected_report_env(status, report, corners))
         environment["worker_max_workers"] = corner_recovery.reported_workers(report)
         # Issue #5593: the surfaced modelname abort names the fleet's own
@@ -2824,7 +2820,7 @@ def _poll_and_collect(
             )
     worker = identity["worker_environment"]
     comparison = worker["pdk_stamp_comparison"]
-    if comparison.get("required") and comparison["status"] != "match":
+    if not failed and comparison.get("required") and comparison["status"] != "match":
         code = (
             "pdk_stamp_mismatch"
             if comparison["status"] == "mismatch"
@@ -2962,6 +2958,7 @@ def _run_batch(
     # Issue #2833: assess the job against the fleet's whole-job ceiling before
     # `submit_job`'s first S3 write (an "enforce" refusal leaves no partial contract).
     from .sim_batch_plan import plan_batch_job
+    from .sim_batch_resume_receipt import recorded_job
 
     job_ceiling, effective_hosts = plan_batch_job(
         config, unit_count=len(corner_points), timeout_s=timeout_s, request=request
@@ -3007,15 +3004,13 @@ def _run_batch(
         corners, engine_version, environment = _resume_or_submit_one_job(
             config=config,
             resume_grace_s=_RESUME_INTERRUPTED_GRACE_S,
-            resume_job=sim_batch_receipt.resumable_job(
+            resume_job=recorded_job(
                 artifacts_dir,
                 request,
-                len(corner_points),
-                checkpoint is not None,
-                batch_netlist.sha256,
-                units_sha256=sim_batch_receipt.units_digest(corner_points),
+                corner_points,
+                batch_netlist,
+                resume=checkpoint is not None,
                 require_units_digest=explicit_points is not None,
-                netlist_closure=batch_netlist.closure_key(),
             ),
             batch_netlist=batch_netlist,
             corner_points=corner_points,
@@ -3051,36 +3046,6 @@ def _feature_diagnostic_field(config: BatchConfig) -> dict[str, Any]:
     if config.feature_diagnostic is None:
         return {}
     return {"request_feature_diagnostic": config.feature_diagnostic}
-
-
-def _open_shard_manifest(
-    artifacts_dir: str,
-    shard_fingerprint: str | None,
-    hosts: int,
-    *,
-    resume: bool,
-    config: BatchConfig,
-    request_identity: dict[str, Any] | None = None,
-    submit_only: bool = False,
-) -> _ShardManifest | None:
-    """Open the run's shard map, recording where the jobs live (issue #3896);
-    ``None`` when the request has no fingerprint to key it by."""
-    if shard_fingerprint is None:
-        return None
-    return _ShardManifest.open(
-        artifacts_dir,
-        shard_fingerprint,
-        hosts,
-        resume=resume,
-        submit_only=submit_only,
-        location={
-            "jobs_prefix": getattr(config, "jobs_prefix", None),
-            "region": getattr(config, "region", None),
-            "profile": getattr(config, "profile", None),
-            # Only a sharded --submit-only records it (issue #4620).
-            **(request_identity or {}),
-        },
-    )
 
 
 def _prerecord_shards(
@@ -3521,8 +3486,16 @@ def _run_batch_fleet(
 
     ``batch_netlist`` (issue #8947) is the caller's netlist snapshot: every
     fresh shard's job is built from the bytes it captured.
+
+    ``resume`` with no map on disk first consults the submit receipt
+    (issue #10663): when it names a job that covered exactly ``corner_points``
+    -- a prior run dispatched as one job, whose ``--resume`` raises the host
+    count -- that job is followed for the whole dispatch set, a ``done`` one
+    collected and a live one polled, and nothing is launched. Only a job
+    that cannot be followed is shard-dispatched afresh
+    (:mod:`sim_batch_resume_receipt`).
     """
-    from . import sim_batch_shard_map, sim_batch_shards
+    from . import sim_batch_resume_receipt, sim_batch_shard_map, sim_batch_shards
 
     refuse_hosts_over_units(hosts, len(corner_points))
 
@@ -3533,7 +3506,24 @@ def _run_batch_fleet(
             timeout_s=timeout_s,
             for_launch=not attach_only,
         )
-    manifest = _open_shard_manifest(
+    followed, replaced_launch = sim_batch_resume_receipt.follow_receipt_job(
+        artifacts_dir=artifacts_dir,
+        request=request,
+        corner_points=corner_points,
+        netlist_path=netlist_path,
+        batch_netlist=batch_netlist,
+        config=config,
+        timeout_s=timeout_s,
+        keep_artifacts=keep_artifacts,
+        want_waveforms=want_waveforms,
+        measurements_spec=measurements_spec,
+        request_dir=request_dir,
+        resume=resume,
+        attach_only=attach_only,
+    )
+    if followed is not None:
+        return followed
+    manifest = sim_batch_shards.open_shard_manifest(
         artifacts_dir, shard_fingerprint, hosts, resume=resume, config=config
     )
     shards = sim_batch_shard_map.fleet_shards(
@@ -3602,7 +3592,11 @@ def _run_batch_fleet(
             environment = sim_batch_shards.with_unfinished(
                 environment, fleet.unfinished, manifest
             )
-        return corners, engine_version, environment
+        return (
+            corners,
+            engine_version,
+            sim_batch_resume_receipt.with_replaced_launch(environment, replaced_launch),
+        )
     finally:
         if in_main:
             _signal_handlers_restore(prev_handlers)
@@ -3635,9 +3629,11 @@ def _submit_batch_shards(
     launch raises :class:`BatchError`; shards already launched stay recorded
     and keep running. ``batch_netlist`` is as in :func:`_run_batch_fleet`.
     """
+    from . import sim_batch_shards
+
     # Issue #4686: a re-run reuses the shard map of the same request, so a
     # shard that already has a job id never gets a second one.
-    manifest = _open_shard_manifest(
+    manifest = sim_batch_shards.open_shard_manifest(
         artifacts_dir,
         shard_fingerprint,
         hosts,

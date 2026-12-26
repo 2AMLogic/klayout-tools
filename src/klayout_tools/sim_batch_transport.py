@@ -28,6 +28,7 @@ if TYPE_CHECKING:
 LAUNCH_LIMIT_UNSUPPORTED = "batch_launch_attempts_unsupported"
 LAUNCH_LIMIT_EXHAUSTED = "batch_launch_attempts_exhausted"
 BATCH_LAUNCH_CREDENTIALS_CODE = "batch_launch_credentials"
+BATCH_OUTPUTS_MISSING_CODE = "batch_outputs_missing"
 BATCH_COLLECT_CREDENTIALS_CODE = "batch_collect_credentials"
 BATCH_RESERVATION_UNCONFIRMED_CODE = "batch_reservation_unconfirmed"
 #: Backoff before each replay of a step that only read, or re-sent the same bytes.
@@ -394,6 +395,22 @@ def _read_status(
     except (TypeError, ValueError):
         return None
     return status if isinstance(status, dict) else None
+
+
+def missing_output_code(
+    stderr: str, _returncode: int, *, report_uri: str
+) -> str | None:
+    """Only a missing report by itself proves a failed transfer is replaceable."""
+    from .sim_batch_cancel import _status_object_missing
+
+    _, marker, reason = stderr.partition(" An error occurred (")
+    if (
+        "\n" not in stderr
+        and stderr.startswith(f"download failed: {report_uri} to ")
+        and _status_object_missing(marker.lstrip() + reason, "")
+    ):
+        return BATCH_OUTPUTS_MISSING_CODE
+    return None
 
 
 @contextlib.contextmanager
