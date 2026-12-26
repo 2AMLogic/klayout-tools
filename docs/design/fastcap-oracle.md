@@ -224,14 +224,21 @@ Recorded 2026-09-22 on `feature/issue-2061` (near-field quadrature kernel,
 parallel-plate fixture — is told in "Where the two solvers disagree most"
 below.
 
+Re-recorded 2026-12-24 with the rectangular panel self term
+([#10895](https://github.com/2AMLogic/klayout-tools/issues/10895)), same
+FastCap pin, `klt_mom_native` fingerprint `d0b82eaa1c4dd7d7`: the `klt mom` column
+moved wherever a box's side walls are meshed into non-square panels, the
+coupled lines' 0.6 µm walls above all. FastCap's column did not move. The
+#2061 figures are in git history.
+
 | Fixture | Panels | Worst-case `klt mom` vs FastCap | Notes |
 | --- | --- | --- | --- |
-| Coupled lines (2 × 20 × 2 × 0.6 µm, 1.0 µm apart, ε_r 3.9) | 816 | **0.033%** (coupling), 0.006% (self) | the primary known-good case |
-| Same, through `klt mom`'s GDS + stackup-spec file path | 816 | **0.033%** | `run_mom`'s matrix is bit-identical to the in-memory solve's |
+| Coupled lines (2 × 20 × 2 × 0.6 µm, 1.0 µm apart, ε_r 3.9) | 816 | **0.075%** (coupling), 0.033% (self) | the primary known-good case |
+| Same, through `klt mom`'s GDS + stackup-spec file path | 816 | **0.075%** | `run_mom`'s matrix is bit-identical to the in-memory solve's |
 | Parallel plates (10 µm square laminae, 1.0 µm apart, vacuum) | 800 | **0.32%** | flat laminae — see below |
-| Coupled lines over a grounded plane (3 conductors) | 3068 | **0.46%** | full 3×3 matrix |
-| Seeded spacing defect (1.5 µm instead of 1.0 µm) | 816 | **0.065%** | both see the defect |
-| Seeded missing conductor (ground plane deleted) | 816 | **0.033%** | both see the defect |
+| Coupled lines over a grounded plane (3 conductors) | 3068 | **0.53%** | full 3×3 matrix |
+| Seeded spacing defect (1.5 µm instead of 1.0 µm) | 816 | **0.045%** | both see the defect |
+| Seeded missing conductor (ground plane deleted) | 816 | **0.075%** | both see the defect |
 
 Analytic anchor, on the parallel-plate fixture: the textbook `ε₀A/d =
 0.885419 fF` is a strict lower bound for finite plates (fringing is
@@ -243,18 +250,18 @@ Seeded-defect signatures, and why they matter:
 
 | Seeded defect | `klt mom` sees | FastCap sees | vs. the 3% band |
 | --- | --- | --- | --- |
-| 0.5 µm spacing error | coupling −19.04% | coupling −18.97% | **6×** the band |
-| ground plane deleted | `C[a][a]` −38.62% | `C[a][a]` −38.67% | **13×** the band |
+| 0.5 µm spacing error | coupling −19.05% | coupling −18.97% | **6×** the band |
+| ground plane deleted | `C[a][a]` −38.61% | `C[a][a]` −38.67% | **13×** the band |
 
 That ratio is the point. An oracle whose noise floor is the size of the error
 it is meant to catch proves nothing; here the defect signature is an order of
 magnitude above the disagreement, and the two solvers size the defect to
-within 0.4% of each other (0.37% on the spacing error, 0.13% on the deleted
+within 0.1% of each other (0.08% on the spacing error, 0.06% on the deleted
 ground plane).
 
 `test_the_comparison_can_actually_fail` is the negative control on the
 comparison itself: `klt mom`'s clean answer against FastCap's *defective*
-one differs by **23.45%**, far outside the band. Without it, every agreement
+one differs by **23.50%**, far outside the band. Without it, every agreement
 test above would also pass if the exporter silently ignored its input.
 
 ### Where the two solvers disagree most
@@ -278,12 +285,12 @@ textbook even as this oracle's agreement tightened tenfold — see
 [`mom-validation.md`](mom-validation.md), where those tolerances are
 recalibrated with FastCap co-witness runs on the same fixtures.
 
-Where the two solvers still disagree most is the shielded triple (0.46%,
-against 0.03% for the bare coupled lines): the grounded plane 1 µm below the
+Where the two solvers still disagree most is the shielded triple (0.53%,
+against 0.08% for the bare coupled lines): the grounded plane 1 µm below the
 lines is the largest near-field region in any fixture, and `solver.rs`'s
 4-point-per-axis quadrature plus its 3-circumradius near-field threshold
 leave it a shade less exact than FastCap's analytic integral. It is a
-discretisation-level residual, an order of magnitude inside the band.
+discretisation-level residual, several times inside the band.
 
 This is also the most useful thing this pairing tells `klt mom`'s users:
 where the in-repo solver's simplification still costs accuracy, and how much.
@@ -295,21 +302,25 @@ over four meshes:
 
 | Panel size | Panels | `klt mom` C[a][b] | FastCap C[a][b] | rel.diff |
 | --- | --- | --- | --- | --- |
-| 2.00 µm | 84 | −1.321503 fF | −1.377758 fF | 4.08% |
-| 1.00 µm | 248 | −1.411542 fF | −1.419067 fF | 0.53% |
-| 0.50 µm | 816 | −1.448400 fF | −1.447923 fF | 0.033% |
-| 0.25 µm | 3264 | −1.479796 fF | −1.478646 fF | 0.078% |
+| 2.00 µm | 84 | −1.386369 fF | −1.377758 fF | 0.63% |
+| 1.00 µm | 248 | −1.419844 fF | −1.419067 fF | 0.055% |
+| 0.50 µm | 816 | −1.449013 fF | −1.447923 fF | 0.075% |
+| 0.25 µm | 3264 | −1.480103 fF | −1.478646 fF | 0.099% |
 
-Measured 2026-09-22 with the near-field kernel (#2061). The disagreement is
-still **not monotone** — both solvers approach the answer from below at
-different rates and cross over between 0.5 µm and 0.25 µm (the thin bars'
-sharp-edge charge singularity makes both converge slowly, the same effect
-`mom-validation.md` documents against the Richardson oracle). The test
-therefore asserts what is actually true and meaningful — both move in the
-same direction at every refinement step, the finest mesh agrees far better
-than the coarsest, and every mesh at 1.0 µm or finer is inside the band —
-rather than a monotonicity that would have required picking the mesh
-sequence that produced it.
+Measured 2026-12-24 with the rectangular self term (#10895). With the
+near-field kernel alone (#2061) the same meshes read 4.08%, 0.53%, 0.033%
+and 0.078%, `klt mom` crossing from one side of FastCap to the other
+between 1.0 µm and 0.5 µm; the 2 µm row is where the old self term hurt
+most, its 2 × 0.6 µm wall panels having been given the self term of a
+1.1 µm square. The disagreement is still **not monotone** — both solvers
+converge slowly on the thin bars' sharp-edge charge singularity (the same
+effect `mom-validation.md` documents against the Richardson oracle), and
+`klt mom` now sits on the same side of FastCap at every mesh, 0.05–0.1%
+above it from 1.0 µm down. The test therefore asserts what is actually true
+and meaningful — both move in the same direction at every refinement step,
+the finest mesh agrees far better than the coarsest, and every mesh at
+1.0 µm or finer is inside the band — rather than a monotonicity that would
+have required picking the mesh sequence that produced it.
 
 ## Provenance (#2007 criterion 4)
 

@@ -168,7 +168,11 @@ the same SHA, an unconfirmed withdrawal can leave the group mergeable.
 A commit outside the live groups receives `failure` if the write succeeds.
 A group-discovery outage skips the write. In queue mode, the daemon's
 `tick_groups` pass evaluates every live group and publishes through the
-trusted writer App or its enrolled broker.
+trusted writer App or its enrolled broker. It runs on its own interval
+(`forge.mergeQueue.groupIntervalSecs`, default 300 s, limit 600 s), not on the
+claim-reconciliation interval (#17666); see step 7 of
+[merge-queue-ci](merge-queue-ci.md). Inside the daemon, one group's
+evaluate-and-post and a stale-verdict revocation never interleave.
 
 `loom/merge-authorization` is an authorization context, separate from test
 success: it is a commit status (not a CI job) that turns `success` only while
