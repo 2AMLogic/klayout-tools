@@ -395,10 +395,10 @@ names in a `** sch_path:` comment. These are not read:
   text can span lines, so it reads as one long property string. A `{` in a
   comment after a bare record is detected whether or not it is ever closed.
 - A drawing or text record with missing numeric fields can also consume an
-  instance. This case is tracked in #10586.
-- A bare drawing record on a positive layer outside xschem's configured range,
-  or a lone `C` before a complete instance, can trigger this check even when
-  xschem keeps the instance.
+  instance. See [Short drawing and text records](#a-drawing-or-text-record-short-of-its-numbers-takes-the-next-line-with-it).
+- A lone `C` before a complete instance can trigger this check even when
+  xschem keeps the instance. The same can happen with a bare drawing on an
+  out-of-range layer if the exporter omits its configured layer count.
 
 `--backend batch` runs `klt netlist` on the runner, so it returns this code
 when the runner's `klt` has this check. That was not measured.
@@ -570,10 +570,10 @@ script printed the subcircuit's schematic.
 A line, box, arc, polygon or text record carries a fixed number of numbers
 after its tag: a line is `L layer x1 y1 x2 y2 {attributes}`. xschem skips
 white space to find each one, line breaks included, so a record with fewer
-numbers makes it read on into the following lines. It stops at the first
-character that is not a number, prints
+numbers makes it read on into the following lines. When a coordinate fails
+to convert, xschem prints a warning such as
 `WARNING:  missing fields for LINE object, ignoring` and discards the rest of
-the line it stopped on. With
+the line where the conversion stopped. With
 
 ```
 L 4 0 0 10
@@ -607,10 +607,15 @@ same warning, but xschem stops on the record's own line and the instance
 after it is netlisted. So klt names a record only when xschem printed the
 warning **and** klt's own reading of the schematic, following xschem's reader,
 finds that record's numbers running out past a line break. The run passes
-when xschem printed no such warning, whatever klt's reading finds. A record
-is named through the warning its own failure prints: a layer number xschem
-rejects prints a layer warning and stops xschem at the layer, so the numbers
-klt reads past it are not reported.
+when xschem printed no such warning. The reader uses the exporter's native
+layer count (`xschem get cadlayers`). For an out-of-range layer, xschem skips
+the rest of the line before attempting coordinates. A polygon reads both
+its layer and point count before checking the layer. If a wrapper omits the
+layer-count report, klt can still follow a rejected layer when accepting
+it would have produced a warning absent from stderr. If both interpretations
+are possible and lead to different record boundaries, the run fails with
+`error.code: "xschem_layer_count_unavailable"`. The wrapper must run the
+supplied `--command` and allow xschem to write in its private output directory.
 
 The top schematic is read, and so is each subcircuit schematic the export
 names in a `** sch_path:` comment. These are not read:
@@ -648,11 +653,12 @@ names in a `** sch_path:` comment. These are not read:
   reported, and `discarded` is the second.
 - `L 9999 0 0`, whose layer xschem rejects: xschem stops at the layer and
   the instance after it is netlisted. The run passes.
-- Two malformed line records in a row, the first with a layer xschem
-  rejects and the second short on its own line, such as `L 9999 0 0` then
-  `L 4 0 0 10 {}`: the first is named through the second's warning, with a
-  `discarded` line xschem kept. klt cannot know the layer count xschem's
-  configuration sets. Both records are malformed all the same.
+- With `L 9999` on a rejected layer followed by `B 5 0 0 10` and an
+  instance, the error names the box and the instance it discarded.
+- A brace in a comment (`# label {`) or floater (`F label {`) belongs to
+  that line. A short record on the following line is still checked.
+- Hexadecimal coordinates can contain fractional digits, so
+  `L 4 0 0 0x1.ap0` before an instance is still missing its fourth coordinate.
 - A wire or an instance with missing fields is read only so that klt stays
   where xschem is; it is not reported here.
 
@@ -1399,7 +1405,7 @@ xschem can still append the stock library and netlist the schematic.
   "mode": "generate",
   "xschem": {
     "binary": "xschem",
-    "argv": ["xschem", "-n", "-s", "-q", "-x", "-r", "--rcfile", "design/xschemrc", "--tcl", "catch {apply {{mode path} {set report $::env(KLT_XSCHEM_PATH_REPORT); file mkdir [file dirname $report]; set channel [open $report $mode]; try {chan puts $channel [binary encode hex [encoding convertto utf-8 $path]]} finally {close $channel}}} wb [expr {[info exists XSCHEM_LIBRARY_PATH] ? $XSCHEM_LIBRARY_PATH : {}}]}; if {[file isdir \"$XSCHEM_SHAREDIR/xschem_library/devices\"]} {append XSCHEM_LIBRARY_PATH $tcl_platform(pathSeparator) . $tcl_platform(pathSeparator) \"$XSCHEM_SHAREDIR/xschem_library\"}; catch {apply {{mode path} {set report $::env(KLT_XSCHEM_PATH_REPORT); file mkdir [file dirname $report]; set channel [open $report $mode]; try {chan puts $channel [binary encode hex [encoding convertto utf-8 $path]]} finally {close $channel}}} ab [expr {[info exists XSCHEM_LIBRARY_PATH] ? $XSCHEM_LIBRARY_PATH : {}}]}", "-o", "/tmp/klt-netlist-ab12cd34", "design/block.sch"],
+    "argv": ["xschem", "-n", "-s", "-q", "-x", "-r", "--rcfile", "design/xschemrc", "--tcl", "catch {apply {{mode path} {set report $::env(KLT_XSCHEM_PATH_REPORT); file mkdir [file dirname $report]; set channel [open $report $mode]; try {chan puts $channel [binary encode hex [encoding convertto utf-8 $path]]} finally {close $channel}}} wb [expr {[info exists XSCHEM_LIBRARY_PATH] ? $XSCHEM_LIBRARY_PATH : {}}]}; if {[file isdir \"$XSCHEM_SHAREDIR/xschem_library/devices\"]} {append XSCHEM_LIBRARY_PATH $tcl_platform(pathSeparator) . $tcl_platform(pathSeparator) \"$XSCHEM_SHAREDIR/xschem_library\"}; catch {apply {{mode path} {set report $::env(KLT_XSCHEM_PATH_REPORT); file mkdir [file dirname $report]; set channel [open $report $mode]; try {chan puts $channel [binary encode hex [encoding convertto utf-8 $path]]} finally {close $channel}}} ab [expr {[info exists XSCHEM_LIBRARY_PATH] ? $XSCHEM_LIBRARY_PATH : {}}]}", "--command", "catch {apply {{path} {file mkdir [file dirname $path]; set channel [open $path w]; try {chan puts $channel [xschem get cadlayers]} finally {close $channel}}} [file join [file dirname $::env(KLT_XSCHEM_PATH_REPORT)] cadlayers]}", "-o", "/tmp/klt-netlist-ab12cd34", "design/block.sch"],
     "forced_flags": ["-n", "-s", "-q", "-x", "-r"],
     "exit_status": 1,
     "exit_status_trusted": false,
@@ -1442,7 +1448,7 @@ xschem can still append the stock library and netlist the schematic.
 | --- | --- | --- |
 | `binary` | string | The executable that was run (`--xschem-binary`). |
 | `version` | string \| null | xschem's version (e.g. `"3.4.7"`), from a bounded `<binary> --version` probe run after the export. `null` — never an error — when the probe fails, times out, or prints nothing parseable. Always `null` for a `--backend batch` runner whose `klt` predates this field. |
-| `argv` | array\<string\> | The complete command line, so a consumer can verify `-x` was there. It also carries the fixed `--tcl` command that adds the stock `devices/` library and reports the search path ([Stock `devices/` symbols](#stock-devices-symbols)). |
+| `argv` | array\<string\> | The complete command line, so a consumer can verify `-x` was there. It also carries the fixed `--tcl` command that adds the stock `devices/` library and reports the search path ([Stock `devices/` symbols](#stock-devices-symbols)), and a `--command` that records the configured drawing layer count. |
 | `forced_flags` | array\<string\> | The flags this verb always passes, in a fixed order. |
 | `exit_status` | integer | xschem's own exit status. **Not the verdict** — non-zero on success. |
 | `exit_status_trusted` | boolean | Always `false`, stated in the payload so a consumer is not left to infer it. |

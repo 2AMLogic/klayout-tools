@@ -18,6 +18,7 @@ from test_netlist_short_records import (
     DROPPED_STDERR,
     HEADER,
     LINE,
+    LINE_WARNING,
     R1,
     R2,
     _schematic,
@@ -116,3 +117,41 @@ def test_the_error_lists_twenty_records_and_counts_all(tmp_path):
     assert error.details["short_drawing_record_count"] == 25
     assert str(error).startswith("25 drawing or text record(s) are short of")
     assert "; ... and 5 more" in str(error)
+
+
+@pytest.mark.parametrize(
+    ("header", "layer_warning"),
+    [
+        ("L 9999", "WARNING: Wrong or missing layer number for LINE object, ignoring"),
+        ("P 9999 2", "WARNING: wrong layer number for POLYGON object, ignoring."),
+    ],
+)
+def test_layer_warning_can_resolve_a_child_record_without_the_native_count(
+    tmp_path, header, layer_warning
+):
+    top = _clean_top(tmp_path)
+    child = _schematic(
+        tmp_path, HEADER + _then_resistors(header + "\nB 5 0 0 10"), "child.sch"
+    )
+    stderr = layer_warning + "\nWARNING:  missing fields for xRECT object, ignoring"
+
+    with pytest.raises(NetlistError) as exc:
+        check_no_short_record(stderr, top, str(tmp_path), [_deck(tmp_path, child)])
+
+    assert exc.value.code == "short_drawing_record"
+    (found,) = exc.value.details["short_drawing_records"]
+    assert (found["schematic"], found["line"], found["discarded"]) == (child, 8, R1)
+
+
+def test_ambiguous_warnings_without_the_native_count_cannot_certify_a_deck(tmp_path):
+    # Both possible stopping places have a warning somewhere in the export.
+    top = _schematic(tmp_path, HEADER + _then_resistors("L 18\n" + LINE))
+    stderr = (
+        "WARNING: Wrong or missing layer number for LINE object, ignoring\n"
+        + LINE_WARNING
+    )
+
+    with pytest.raises(NetlistError) as exc:
+        check_no_short_record(stderr, top, str(tmp_path), [])
+
+    assert exc.value.code == "xschem_layer_count_unavailable"

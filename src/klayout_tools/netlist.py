@@ -164,6 +164,7 @@ from .netlist_xschem import (  # noqa: F401 -- _timeout_message is re-exported f
     _launch_xschem,
     _probe_xschem_version,
     _timeout_message,
+    read_layer_count,
 )
 
 #: Payload schema version (``docs/json-contract.md``; versioned per command).
@@ -355,10 +356,11 @@ def run_netlist(
         )
         check_no_dropped_wire(stderr, schematic, work_dir, fresh)
         check_no_dropped_instance(stderr, schematic, work_dir, fresh)
-        check_no_short_record(stderr, schematic, work_dir, fresh)
+        layer_count = read_layer_count(work_dir)
+        check_no_short_record(stderr, schematic, work_dir, fresh, layer_count)
         with open(produced, "rb") as handle:
             fresh_data = handle.read()
-        check_no_record_without_braces(schematic, work_dir, fresh)
+        check_no_record_without_braces(schematic, work_dir, fresh, layer_count)
 
         top = os.path.basename(produced)
         siblings = [

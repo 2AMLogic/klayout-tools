@@ -100,56 +100,97 @@ def _without_the_gate(monkeypatch) -> None:
     monkeypatch.setattr(netlist_module, "check_no_short_record", lambda *args: None)
 
 
-def test_each_short_record_fails_the_run_and_names_itself(tmp_path, rcfile, capsys):
-    """The first acceptance criterion, for each of the issue's five records."""
-    for record in (
-        "L 4 0 0 10",
-        "B 5 0 0 10",
-        "A 4 0 0 5 0",
-        "P 4 2 0 0 10",
-        "T {note} 0 0 0 0 0.4",
-    ):
-        schematic = _schematic(tmp_path, HEADER + _then_resistors(record))
-        output = tmp_path / "block.spice"
-
-        assert main(_argv(schematic, output, rcfile)) == 1
-
-        error = json.loads(capsys.readouterr().err)["error"]
-        assert error["code"] == "short_drawing_record"
-        assert error["short_drawing_records"] == [
-            {
-                "schematic": schematic,
-                "line": 7,
-                "record": record,
-                "discarded_line": 8,
-                "discarded": R1,
-            }
-        ]
-        assert not output.exists()
+# Each fixture ends in the short record immediately before R1.
+_SHORT_RECORDS = [
+    LINE,
+    "B 5 0 0 10",
+    "A 4 0 0 5 0",
+    "P 4 2 0 0 10",
+    "T {note} 0 0 0 0 0.4",
+    "# label {\n" + LINE,
+    "F label {\n" + LINE,
+    "L 4 0 0 0x1.ap0",
+    "L -1\nB 5 0 0 10",
+    "L 9999\nB 5 0 0 10",
+    "L " + "0" * 24 + "9999\nB 5 0 0 10",
+    pytest.param(
+        "L 4294967300 0 0 10",
+        marks=pytest.mark.skipif(
+            platform.libc_ver()[0] != "glibc", reason="glibc %d narrowing"
+        ),
+        id="layer-converts-to-four",
+    ),
+    "P 9999 2\nB 5 0 0 10",
+]
 
 
-def test_check_fails_on_the_deck_that_lacks_the_instance(
-    tmp_path, rcfile, capsys, monkeypatch
+@pytest.mark.parametrize("records", _SHORT_RECORDS)
+def test_generate_and_check_reject_the_deck_missing_r1(
+    tmp_path, rcfile, capsys, monkeypatch, records
 ):
-    """The second acceptance criterion. The committed deck is what xschem
-    writes for the same schematic, so without the gate ``--check`` says
-    ``match``; with it the run fails and the file keeps its bytes."""
-    schematic = _schematic(tmp_path, HEADER + _then_resistors(LINE))
-    committed = tmp_path / "block.spice"
+    schematic = _schematic(tmp_path, HEADER + _then_resistors(records))
+    output = tmp_path / "block.spice"
+    line = 7 + records.count("\n")
+    finding = {
+        "schematic": schematic,
+        "line": line,
+        "record": records.splitlines()[-1],
+        "discarded_line": line + 1,
+        "discarded": R1,
+    }
+
+    # Obtain the exact, incomplete deck this xschem writes for this fixture.
     with monkeypatch.context() as patch:
         _without_the_gate(patch)
-        assert main(_argv(schematic, committed, rcfile)) == 0
-        assert _cards(committed) == ["R2 net1 net2 2k m=1"]
+        assert main(_argv(schematic, output, rcfile)) == 0
+        assert _cards(output) == ["R2 net1 net2 2k m=1"]
         capsys.readouterr()
-        assert main(_argv(schematic, committed, rcfile, "--check")) == 0
+        assert main(_argv(schematic, output, rcfile, "--check")) == 0
         assert json.loads(capsys.readouterr().out)["status"] == "match"
-    before = committed.read_bytes()
+    before = output.read_bytes()
 
-    assert main(_argv(schematic, committed, rcfile, "--check")) == 1
+    assert main(_argv(schematic, output, rcfile, "--check")) == 1
+    error = json.loads(capsys.readouterr().err)["error"]
+    assert error["code"] == "short_drawing_record"
+    assert error["short_drawing_records"] == [finding]
+    assert output.read_bytes() == before
+
+    fresh = tmp_path / "new.spice"
+    assert main(_argv(schematic, fresh, rcfile)) == 1
+    error = json.loads(capsys.readouterr().err)["error"]
+    assert error["code"] == "short_drawing_record"
+    assert error["short_drawing_records"] == [finding]
+    assert not fresh.exists()
+
+
+def test_comment_before_short_line_prevents_split_publication(tmp_path, rcfile):
+    schematic = _schematic(tmp_path, HEADER + _then_resistors("# label {\n" + LINE))
+    destination = tmp_path / "split"
+
+    with pytest.raises(NetlistError) as exc:
+        run_netlist(schematic, output_dir=str(destination), rcfile=rcfile)
+
+    assert exc.value.code == "short_drawing_record"
+    assert not destination.exists() or not list(destination.iterdir())
+
+
+@pytest.mark.parametrize(("layers", "line"), [(18, 8), (19, 7)])
+def test_configured_layer_count_decides_which_record_is_short(
+    tmp_path, rcfile, capsys, layers, line
+):
+    with open(rcfile, "a") as handle:
+        handle.write(f"set cadlayers {layers}\n")
+    box = "B 5 0 0 10"
+    schematic = _schematic(tmp_path, HEADER + _then_resistors(f"L 18\n{box}"))
+    output = tmp_path / "block.spice"
+
+    assert main(_argv(schematic, output, rcfile)) == 1
 
     error = json.loads(capsys.readouterr().err)["error"]
     assert error["code"] == "short_drawing_record"
-    assert committed.read_bytes() == before
+    (found,) = error["short_drawing_records"]
+    assert (found["line"], found["discarded"]) == (line, R1 if line == 8 else box)
+    assert not output.exists()
 
 
 def test_the_control_still_generates_both_resistors(tmp_path, rcfile, capsys):
@@ -172,15 +213,15 @@ def test_the_control_still_generates_both_resistors(tmp_path, rcfile, capsys):
     [
         ("L 9999 0 0", "Wrong or missing layer number for LINE object"),
         ("P 9999 2 0 0 10", "wrong layer number for POLYGON object"),
+        ("L 9999 0 0\nL 4 0 0 10 {}", "Wrong or missing layer number for LINE object"),
+        ("L 9999 0 0 10 20", "Wrong or missing layer number for LINE object"),
     ],
-    ids=["line", "polygon"],
+    ids=["line", "polygon", "same-tag-warning", "all-coordinates-without-braces"],
 )
 def test_a_layer_xschem_rejects_stops_it_at_the_layer(
     tmp_path, rcfile, capsys, record, report
 ):
-    """The scan reads past the layer, but xschem stopped there and printed
-    its layer report. That report is not the one a missing number prints, so
-    the record is not named and the instance after it is netlisted."""
+    """A layer rejection alone keeps the instance after the drawing."""
     schematic = _schematic(tmp_path, HEADER + _then_resistors(record))
     output = tmp_path / "block.spice"
 

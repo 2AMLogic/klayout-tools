@@ -30,6 +30,7 @@ import pytest
 from klayout_tools import netlist_short_records as short_records
 from klayout_tools.cli import main
 from klayout_tools.netlist import NetlistError, run_netlist
+from klayout_tools.netlist_schematic_records import RECORD_SHAPES
 from klayout_tools.netlist_short_records import (
     _short_records,
     check_no_short_record,
@@ -109,6 +110,14 @@ CASES: dict[str, Case] = {
     "second-instance-lost": Case(f"{R1} trailing\n{LINE}\n{R2}\n", [(8, 9)], {"R2"}),
     "after-a-comment-and-a-floater": Case(
         f"# a note\nF a label\n{LINE}\n{R1}\n{R2}\n", [(9, 10)], {"R1"}
+    ),
+    "brace-in-comment": Case(_then_resistors("# label {\n" + LINE), [(8, 9)], {"R1"}),
+    "brace-in-floater": Case(_then_resistors("F label {\n" + LINE), [(8, 9)], {"R1"}),
+    "hex-fraction": Case(_then_resistors("L 4 0 0 0x1.ap0"), [(7, 8)], {"R1"}),
+    "after-negative-layer": Case(_then_resistors("L -1\nB 5 0 0 10"), [(8, 9)], {"R1"}),
+    # load_polygon reads the point count before checking even a negative layer.
+    "polygon-missing-count-on-negative-layer": Case(
+        _then_resistors("P -1"), [(7, 8)], {"R1"}
     ),
     "after-an-unknown-record": Case(
         f"Z {{a\nb}} c\n{LINE}\n{R1}\n{R2}\n", [(9, 10)], {"R1"}
@@ -270,6 +279,15 @@ def test_scan_reports_each_record_that_takes_a_line(case):
     ] == case.reported
 
 
+@pytest.mark.parametrize(("count", "record"), [(18, b"B 5 0 0 10"), (19, b"L 18")])
+def test_layer_rejection_resumes_on_the_correct_record(count, record):
+    data = _then_resistors("L 18\nB 5 0 0 10").encode()
+
+    [(start, end, *_)] = _short_records(data, count)
+
+    assert data[start:end] == record
+
+
 def test_a_finding_carries_the_record_and_what_it_discarded():
     data = (HEADER + _then_resistors(LINE)).encode("utf-8")
 
@@ -312,7 +330,7 @@ def test_every_number_of_a_reported_record_has_its_report(kind):
     """A record is reported only through the report its failure prints, so
     each of its number steps has to name one. A step without an entry could
     never be attributed, and its record would be lost in silence."""
-    steps = set(short_records._SHAPES[kind]) & set("lpdf")
+    steps = set(RECORD_SHAPES[kind]) & set("lpdf")
 
     assert steps <= short_records._REPORTS[kind].keys()
 
@@ -407,7 +425,7 @@ def test_no_warning_means_nothing_is_read(tmp_path, argv_log, monkeypatch):
     monkeypatch.setenv("STUB_STDERR", f"SKIPPING |{R1}|")
     monkeypatch.setenv("NETLIST_BODY", "**.subckt block\n**.ends\n.end")
     monkeypatch.setattr(
-        short_records, "_short_records", lambda data: pytest.fail("scan ran")
+        short_records, "_short_records", lambda *args: pytest.fail("scan ran")
     )
     output = tmp_path / "block.spice"
 

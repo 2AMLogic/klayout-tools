@@ -9,6 +9,8 @@
   xschem discarded with it (`schematic`, `line`, `record`, `discarded_line`,
   `discarded`), in the top sheet or in a subcircuit's schematic. A short
   record that stops on its own line, such as `T {note} 0 0 0 0 0.4 {}`, still
-  generates. Additive: a new error code and three new `error.*` fields. See
+  generates. If the exporter omits its configured layer count and its warnings
+  leave the boundary ambiguous, the error is `xschem_layer_count_unavailable`.
+  Both error codes and the three new `error.*` fields are additive. See
   `docs/cli/netlist.md`, "A drawing or text record short of its numbers takes
   the next line with it".
