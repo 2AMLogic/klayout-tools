@@ -60,10 +60,12 @@ from .extract_graph_mesh import (
     PolygonMeshes,
     contact_factor,
     exceeded_caps,
+    in_plane_resistances,
     net_meshes,
     polygon_sort_key,
     port_mesh_lines,
     scope_region,
+    validate_inputs,
 )
 from .ir_solver import solve_ir_drop
 from .resistor_mesh import decompose_manhattan_polygon, rails_under_via
@@ -113,11 +115,16 @@ class PortInput:
     """A port: one ideal equipotential node reaching the conductor through
     one or more ``(role, box)`` patches (dbu). A zero-width/height box is an
     edge port (a strip's end edge). ``terminal`` marks a port the later
-    solve reports on; ``False`` is an internal ideal node (a rail or hub)."""
+    solve reports on; ``False`` is an internal ideal node (a rail or hub).
+    ``equipotential`` holds all conductor inside an area patch at the port's
+    potential, so current pays only for the conductor outside it (#10675).
+    Without it each covered piece contracts at its centre and keeps its
+    half-piece resistance towards its neighbours."""
 
     name: str
     patches: tuple[tuple[str, kdb.Box], ...]
     terminal: bool = True
+    equipotential: bool = False
 
 
 @dataclass(frozen=True)
@@ -220,26 +227,6 @@ _Attachment = list[tuple[str, float]]
 _Descriptor = tuple[tuple[Any, ...], _Attachment]
 
 
-def _validate_inputs(
-    roles: list[RoleInput], ports: list[PortInput], landings: list[LandingInput]
-) -> dict[str, int]:
-    """Role-name -> deck order, raising :class:`ValueError` on caller errors."""
-    role_order = {role.name: index for index, role in enumerate(roles)}
-    if len(role_order) != len(roles):
-        raise ValueError("role names must be unique")
-    for port in ports:
-        for role_name, _ in port.patches:
-            if role_name not in role_order:
-                raise ValueError(f"port {port.name!r}: unknown role {role_name!r}")
-    for landing in landings:
-        for role_name in (landing.lower_role, landing.upper_role):
-            if role_name not in role_order:
-                raise ValueError(f"landing: unknown role {role_name!r}")
-        if landing.cut_area_um2 <= 0:
-            raise ValueError("landing cut_area_um2 must be > 0")
-    return role_order
-
-
 def _diagnostic_sort_key(diag: GraphDiagnostic) -> tuple[str, str, str]:
     return (diag.code, repr(sorted(diag.detail.items())), diag.message)
 
@@ -270,7 +257,7 @@ class _GraphBuilder:
         self.ports = ports
         self.dbu = dbu
         self.max_cells = max_cells
-        self.role_order = _validate_inputs(roles, ports, landings)
+        self.role_order = validate_inputs(roles, ports, landings)
         self.landings = sorted(
             landings,
             key=lambda ld: (
@@ -294,6 +281,8 @@ class _GraphBuilder:
         self.pieces: dict[str, list[_Piece]] = {}
         self.grids: dict[tuple[str, int], dict[tuple[int, int], _Piece]] = {}
         self.edges: list[_EdgeTuple] = []
+        #: Pieces inside an equipotential port's area patches.
+        self.tied: set[str] = set()
         self.descriptors: list[_Descriptor] = []
         self.terminal_index: dict[str, int] = {}
         self.port_at: dict[tuple[str, int, int, int, int], int] = {}
@@ -406,20 +395,15 @@ class _GraphBuilder:
     def piece_count(self) -> int:
         return sum(len(p) for p in self.pieces.values())
 
+    def tie_pieces(self) -> None:
+        for port in self.ports:
+            for role_name, box in port.patches if port.equipotential else ():
+                if box.area() > 0:
+                    self.tied.update(node for node, _ in self.attach(role_name, box))
+
     def add_in_plane_edges(self) -> None:
-        for (role_name, _), grid in self.grids.items():
-            rs = self.sheet[role_name]
-            for (column, row), piece in grid.items():
-                right = grid.get((column + 1, row))
-                if right is not None:
-                    w = 2.0 * piece.box.height()
-                    r = rs * (piece.box.width() / w + right.box.width() / w)
-                    self._add_edge(piece.node_id, right.node_id, r, "in_plane")
-                above = grid.get((column, row + 1))
-                if above is not None:
-                    w = 2.0 * piece.box.width()
-                    r = rs * (piece.box.height() / w + above.box.height() / w)
-                    self._add_edge(piece.node_id, above.node_id, r, "in_plane")
+        for a, b, r in in_plane_resistances(self.grids, self.sheet, self.tied):
+            self._add_edge(a, b, r, "in_plane")
 
     def _add_edge(self, a: str, b: str, r: float, kind: str) -> None:
         self.edges.append((a, b, _edge_resistance(r), kind))
@@ -445,6 +429,8 @@ class _GraphBuilder:
             for piece in sorted(grid.values(), key=lambda p: p.node_id):
                 factor = contact_factor(piece.box, box)
                 if factor is not None and not (has_area and factor > 0.0):
+                    if piece.node_id in self.tied:
+                        factor = 0.0
                     r = _edge_resistance(self.sheet[role_name] * factor)
                     out.append((piece.node_id, r))
         return out
@@ -592,6 +578,7 @@ def _build(
             f"{builder.piece_count()} piece nodes exceed the {max_nodes} cap",
             {"nodes": builder.piece_count(), "max_nodes": max_nodes},
         )
+    builder.tie_pieces()
     builder.add_in_plane_edges()
     builder.add_ports()
     builder.add_landings()
