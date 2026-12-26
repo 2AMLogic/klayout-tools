@@ -38,6 +38,7 @@ from .lvs_combine_cross_class import (
     _device_class_membership,
 )
 from .lvs_combine_ids import _disarm_device_class_id_collisions
+from .lvs_fold_members import combine_circuit_devices
 from .lvs_mismatch import _mismatch
 from .lvs_net_identity import NULL_NET_IDENTITY
 
@@ -390,15 +391,14 @@ def _combine_circuit_devices_safely(
             # attempt runs directly against it, mirroring
             # `_combine_devices_safely`'s own retry discipline.
             candidate = netlist if is_last_attempt else netlist.dup()
-            circuit = candidate.circuit_by_name(name)
-            if circuit is None:  # pragma: no cover -- defensive, shouldn't happen
+            if candidate.circuit_by_name(name) is None:  # pragma: no cover -- defensive
                 break
             # Issue #9451: `Circuit.combine_devices()` runs the netlist's
             # class passes, so it needs the same guard as the whole-netlist
             # path, on whichever copy this attempt combines.
             _disarm_device_class_id_collisions(candidate)
             try:
-                circuit.combine_devices()
+                combine_circuit_devices(candidate, name)
             except RuntimeError as exc:
                 if not is_last_attempt:
                     continue
