@@ -1,4 +1,5 @@
-"""Same-net leg spacing for ``klt gen-compose`` routing (issue #9156).
+"""Same-net leg spacing -- and merged width -- for ``klt gen-compose``
+routing (issues #9156, #11063).
 
 ``compose()``'s route-vs-route check -- the ``leg_conflict`` hook
 :func:`~.gen_compose_routing.route_bundle` calls for every candidate leg --
@@ -20,13 +21,29 @@ over a 0.23um backbone leaves a 0.095 x 0.115um notch, which ``metal1.space.1``
 (0.23um) reports on the composed stream while every leg reports
 ``routed: true``.
 
+#11063 is the same failure one rule family over: a leg that starts where a
+same-net wire *ends* -- a block's own rail, or an earlier leg of the same
+request -- and leaves perpendicular to it. Both ends are flat, so the merged
+metal lacks the outer corner square and its two reentrant corners sit
+``width * sqrt(2) / 2`` apart: 0.120um on sky130 met1 at 0.17um, under
+``met1.width.1``'s 0.14um. That is a *width* finding, which no ``"space"``
+check reads, so the spacing ledger above passed it.
+
 * :func:`leg_part_regions` / :func:`_drawn_leg_parts` -- which regions one
   accepted leg draws on each layer, so the ledger and the route-vs-route
   registration can never compare different metal;
 * :func:`introduced_gap_um` -- the decision: the narrowest sub-rule gap a
   candidate *adds* next to metal already accepted, ``None`` when it adds none;
+* :func:`introduced_neck` / :func:`neck_conflict` -- the same decision and
+  its rejection for *width*: the narrowest sub-rule neck the candidate's
+  merge with same-net metal adds, and the ``RouteConflict`` naming the rule
+  and the junction (#11063);
+* :func:`own_block_neck_conflict` -- that rejection against a placed block's
+  own drawn metal, for :mod:`.gen_compose_own_block_approach` to call once
+  per checked block;
 * :class:`SameNetLegLedger` -- one net's accepted metal, and the
-  ``RouteConflict`` a candidate earns against it.
+  ``RouteConflict`` a candidate earns against it: ``verdict`` for a gap,
+  ``neck_verdict`` for a neck.
 
 Lives in its own module for the same reason ``gen_compose_pad_notch`` does:
 ``gen_compose.py`` sits at its per-file size-ratchet ceiling and only calls
@@ -157,8 +174,132 @@ def introduced_gap_um(
     return min(widths) * dbu if widths else None
 
 
+def _neck_edge_pairs(region: Any, width_dbu: int) -> dict[frozenset, Any]:
+    """Every neck of ``region`` narrower than ``width_dbu``, keyed like
+    :func:`_sub_rule_edge_pairs` and valued with the edge pair itself.
+
+    ``width_check`` is the primitive ``klt drc`` runs for a ``"width"`` rule,
+    on the region merged first, exactly as here.
+    """
+    return {
+        frozenset((_edge_key(pair.first), _edge_key(pair.second))): pair
+        for pair in region.merged().width_check(width_dbu)
+    }
+
+
+def introduced_neck(accepted: Any, candidate: Any, width_dbu: int) -> Any | None:
+    """The narrowest sub-``width_dbu`` neck that drawing ``candidate`` merged
+    with the same net's already-accepted metal ``accepted`` *adds* -- a
+    ``kdb.EdgePair``, or ``None`` when it adds none (#11063).
+
+    A ``"width"`` rule reads one merged conductor, so only metal that merges
+    can grow a neck: the same whole-polygon selection and before/after
+    attribution :func:`introduced_gap_um` makes decide it, with
+    ``width_check`` in place of ``space_check``. #11063's shape is a wire
+    ending flat where a perpendicular same-net leg begins; merged, the two
+    reentrant corners face each other across the missing corner square. A
+    straight continuation, a T, a corner drawn as one leg, and either wire
+    run half a width past the other all merge without one.
+    """
+    touched = accepted.interacting(candidate)
+    if touched.is_empty():
+        return None
+    before = _neck_edge_pairs(touched, width_dbu)
+    before.update(_neck_edge_pairs(candidate, width_dbu))
+    after = _neck_edge_pairs((touched + candidate).merged(), width_dbu)
+    added = [pair for key, pair in after.items() if key not in before]
+    return min(added, key=lambda pair: pair.distance()) if added else None
+
+
+def _neck_site_um(
+    pair: Any, points_um: list[tuple[float, float]], dbu: float
+) -> tuple[float, float]:
+    """Where to name a neck: the leg's own point inside it when there is one
+    -- the junction the caller chose, exactly as ``points_um`` reports it --
+    else the neck's own centre."""
+    box = pair.bbox()
+    grown = box.enlarged(2, 2)
+    centre = box.center()
+    inside = [
+        (x_um, y_um)
+        for x_um, y_um in points_um
+        if grown.contains(int(round(x_um / dbu)), int(round(y_um / dbu)))
+    ]
+    if inside:
+        return min(
+            inside,
+            key=lambda point: (
+                (point[0] - centre.x * dbu) ** 2 + (point[1] - centre.y * dbu) ** 2
+            ),
+        )
+    return (centre.x * dbu, centre.y * dbu)
+
+
+def neck_conflict(
+    pair: Any,
+    layer: tuple[int, int] | None,
+    rule_id: str,
+    meets: str,
+    points_um: list[tuple[float, float]],
+    dbu: float,
+) -> RouteConflict:
+    """The rejection a neck ``pair`` earns: the measured width, the rule and
+    the junction, in the wording both #11063 callers share."""
+    x_um, y_um = _neck_site_um(pair, points_um, dbu)
+    return RouteConflict(
+        f"leaves a {pair.distance() * dbu:.4g}um-wide neck at "
+        f"({x_um:.4g}, {y_um:.4g}) where it meets {meets} on layer {layer} "
+        f"-- narrower than the resolved deck's own '{rule_id}' minimum width "
+        "rule (the metal is one conductor, so no short, but a real `klt drc` "
+        "finding on the composed layout, issue #11063). The two wires meet "
+        "end-to-end with no corner between them: run one of them half a route "
+        "width past the point where the other begins (legs[].waypoints_um, or "
+        "the block's own wire), or route this net on another plane "
+        "(connectivity[].layer_role)",
+        climbable=True,
+    )
+
+
+def own_block_neck_conflict(
+    candidate: Any,
+    geometry: dict[str, Any] | None,
+    layer: tuple[int, int] | None,
+    width: tuple[float, str] | None,
+    block_id: str,
+    points_um: list[tuple[float, float]],
+) -> RouteConflict | None:
+    """``neck_conflict`` for a candidate merged with a placed block's own
+    drawn metal on ``layer`` (#11063): the block's rail a leg starts on is
+    the same-net metal the route-vs-route and same-net checks never see.
+
+    ``candidate`` is the leg's whole drawn footprint on ``layer`` (the region
+    ``_leg_conflict`` already built) and ``geometry`` is
+    ``_own_block_layer_geometry``'s read of the block on that layer, on the
+    same grid; ``width`` is the deck's ``(um, rule_id)`` ``"width"`` lookup,
+    ``None`` for a layer without one (no check, as for spacing).
+    """
+    if geometry is None or width is None or layer is None:
+        return None
+    width_um, rule_id = width
+    width_dbu = round(width_um / geometry["dbu"])
+    if width_dbu <= 0:
+        return None
+    pair = introduced_neck(geometry["region"], candidate, width_dbu)
+    if pair is None:
+        return None
+    return neck_conflict(
+        pair,
+        layer,
+        rule_id,
+        f"block '{block_id}''s own drawn geometry",
+        points_um,
+        geometry["dbu"],
+    )
+
+
 class SameNetLegLedger:
-    """One net's accepted legs, for the same-net spacing check (#9156).
+    """One net's accepted legs, for the same-net spacing and width checks
+    (#9156, #11063).
 
     ``verdict`` is the last check ``compose()``'s ``_leg_conflict`` runs,
     after every other check has accepted a candidate: it compares the
@@ -174,13 +315,21 @@ class SameNetLegLedger:
     ``accepted_route_regions`` later records.
     """
 
-    def __init__(self, spacing_for: Any, dbu: float) -> None:
+    def __init__(
+        self,
+        spacing_for: Any,
+        dbu: float,
+        width_for: Any = None,
+    ) -> None:
         """``spacing_for(layer)`` is ``compose()``'s deck lookup -- ``(um,
         rule_id)`` for the layer's own same-layer ``"space"`` rule, or
         ``None`` when the layer has none (a layer without a rule keeps the
         overlap-only checks, as it does across nets, #6961). ``dbu`` is the
-        output grid the regions are drawn on."""
+        output grid the regions are drawn on. ``width_for(layer)`` is the
+        same lookup for the layer's ``"width"`` rule (#11063); ``None`` (the
+        default) keeps the spacing-only ledger every earlier caller built."""
         self._spacing_for = spacing_for
+        self._width_for = width_for
         self._dbu = dbu
         self._accepted: dict[tuple[int, int] | None, Any] = {}
 
@@ -215,6 +364,36 @@ class SameNetLegLedger:
             climbable=True,
         )
 
+    def _neck_verdict(
+        self,
+        layer: tuple[int, int] | None,
+        region: Any,
+        points_um: list[tuple[float, float]],
+    ) -> RouteConflict | None:
+        if self._width_for is None or region is None or region.is_empty():
+            return None
+        width = self._width_for(layer)
+        if width is None:
+            return None
+        width_um, rule_id = width
+        width_dbu = round(width_um / self._dbu)
+        if width_dbu <= 0:
+            return None
+        accepted = self._accepted.get(layer)
+        if accepted is None:
+            return None
+        pair = introduced_neck(accepted, region, width_dbu)
+        if pair is None:
+            return None
+        return neck_conflict(
+            pair,
+            layer,
+            rule_id,
+            "an earlier leg of this same net",
+            points_um,
+            self._dbu,
+        )
+
     def verdict(
         self, layer_regions: dict[tuple[int, int] | None, Any]
     ) -> RouteConflict | None:
@@ -222,6 +401,23 @@ class SameNetLegLedger:
         ``RouteConflict``, or ``None`` if it introduces no sub-rule gap."""
         for layer, region in layer_regions.items():
             conflict = self._layer_verdict(layer, region)
+            if conflict is not None:
+                return conflict
+        return None
+
+    def neck_verdict(
+        self,
+        layer_regions: dict[tuple[int, int] | None, Any],
+        points_um: list[tuple[float, float]],
+    ) -> RouteConflict | None:
+        """The same check for *width* (#11063): the ``RouteConflict`` for a
+        sub-rule neck the candidate's merge with this net's earlier legs adds,
+        or ``None``. A method of its own, beside ``verdict`` rather than
+        inside it, so the spacing ledger's contract is unchanged for every
+        caller that reads it. ``points_um`` is the candidate's own polyline,
+        read only to name the junction a neck sits at."""
+        for layer, region in layer_regions.items():
+            conflict = self._neck_verdict(layer, region, points_um)
             if conflict is not None:
                 return conflict
         return None

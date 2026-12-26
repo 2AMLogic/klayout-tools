@@ -374,7 +374,7 @@ cleanly.
   below) found no *problem they know how to look for*; it is not an
   exhaustive DRC pass, and every `klt gen-compose` release to date has fixed
   at least one class of violation that heuristic set previously missed (#453,
-  #1057, #1197, #1386, #1904, #9156). Two independently DRC-clean input
+  #1057, #1197, #1386, #1904, #9156, #11063). Two independently DRC-clean input
   blocks composed together, or two individually-routed nets that each look
   fine in isolation, are not guaranteed to stay DRC-clean together once
   placed side by side — a caller pipeline that treats `routed: true` as
@@ -1570,6 +1570,43 @@ into the circuit.)
   release drew a notch, with their pins left in `unrouted_nets[]`; and
   nothing changes for legs that touch or overlap, since merged metal has no
   gap left to violate a rule, exactly as for every check above.
+- **A leg that begins where same-net metal *ends* no longer leaves a
+  sub-minimum width neck (#11063, fixed).** Every check above that compares
+  a leg with its own net's metal — the own-block checks against the block's
+  wire the leg lands on, and #9156's same-net ledger — tests *spacing* or
+  *overlap*. A merge is not automatically clean, though: a rule deck's
+  `"width"` rule reads one merged conductor, and two wires that meet
+  end-to-end with no corner between them merge into one narrower than
+  either. The reproduction: a met1 rail ends flat at a point P, and a
+  same-net leg starts at P and leaves perpendicular to it — a strap
+  dropping onto the end of a rail another stage drew, or a later leg of the
+  same request. Each end is flat, so the merged metal lacks its outer
+  corner square and its two reentrant corners sit `width x sqrt(2) / 2`
+  apart: 0.120um on sky130 met1 at 0.17um, under `met1.width.1`'s 0.14um.
+  Every stage composed `routed: true` with `drc_hints.notes: []`, and only
+  `klt drc` reported the two `met1.width.1` findings, with nothing pointing
+  at the junction. `compose()` now runs the resolved deck's own `"width"`
+  rule (`width_check`, the primitive `klt drc` runs) on a candidate's whole
+  drawn footprint merged with the same-net metal it touches — each endpoint
+  block's own drawn geometry on the route layer, and the net's earlier
+  accepted legs — and declines the leg for a neck the merge *adds*, with the
+  same before/after attribution #9156 gives a gap: `routed: false`, a
+  `legs[].reason` naming the measured width, the rule id and the junction
+  (`leaves a 0.12um-wide neck at (5, 0) where it meets … 'met1.width.1'`).
+  A layer with no `"width"` rule in the deck keeps the checks above, as for
+  spacing. The rejection is climbable, so a net that did not name its own
+  plane is tried on the plane above first — a via landing pad at the
+  junction covers the missing corner — and only a net that did
+  (`connectivity[].layer_role`) is declined outright. A same-plane corner is
+  still drawn the way it always was: run one wire half a route width past
+  the point where the other begins (the block's own wire, or a
+  `legs[].waypoints_um` detour that leaves the port *along* that wire before
+  turning), or draw the turn as one leg
+  (`… -> (x, y_rail) -> (x_rail_end, y_rail)`). A bundle net whose leg is
+  declined here still falls back to its other spanning-tree edges, which is
+  often that same corner drawn as one leg. Nothing changes for a straight
+  continuation from a flat end, a T, or a corner drawn within one leg: those
+  merge without a neck.
 - **Two inter-block nets sharing one row channel can now both route via a
   channel track retry (#1467), but only when their spans nest — a
   genuinely crossing pair is still a capability ceiling.** Before this
