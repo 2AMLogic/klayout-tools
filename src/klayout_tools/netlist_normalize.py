@@ -143,6 +143,7 @@ from ._capacitor_mf import capacitor_mf_is_m_alias
 from ._device_map_fields import parse_device_map_number, with_device_map_emitter
 from ._diode_card import convert_diode_card
 from ._spice_text import fold_spice_continuations
+from .netlist_card_log import record_card_sources
 from .netlist_plain_r_cards import (
     deck_plain_resistor_classes,
     deck_two_terminal_resistor_classes,
@@ -2048,6 +2049,7 @@ def convert_reference_netlist(
     resistor_value_classes: Collection[str] | None = None,
     deck_options: Mapping[str, str] | None = None,
     mos_flavour_classes: bool = False,
+    card_sources: dict[tuple[str, str], str | None] | None = None,
 ) -> ReferenceConversion:
     """Convert subckt-call-form SPICE ``text`` to the plain-element form,
     returning the converted text *plus* the conversion metadata
@@ -2087,8 +2089,6 @@ def convert_reference_netlist(
     untouched (issue #2327), ``PARAMS:`` separator and all: that card is
     already the form ``klt lvs``'s own reader reads as a device (issue
     #1942), and the class has no plain-element element letter to convert to.
-    So one ``form: "subckt-call"`` request can carry both device families of
-    a mixed netlist, instead of failing on the MoM card.
 
     A *bare* (unsuffixed, non-exponent) ``L``/``W``-style geometry literal
     (issue #1492) is resolved per ``deck``'s own
@@ -2096,17 +2096,15 @@ def convert_reference_netlist(
     e.g. sky130's real ``.option scale=1.0u`` netlists write already-
     micrometre bare literals (``L=0.15`` means ``0.15`` um, not ``0.15`` m).
     Without ``deck``, no such convention is known, so a bare literal raises
-    :class:`NormalizeError` instead of silently assuming SI metres (a wrong
-    assumption there previously produced a plausible-looking but
-    ~1e6x-mis-scaled netlist with no diagnostic pointing at units). A
+    :class:`NormalizeError` instead of silently assuming SI metres. A
     ``.option scale=<s>`` the netlist itself declares supersedes all of this
     (issue #9069): every geometry literal is ``value * s`` (:func:`_parse_um`).
 
     ``mos_flavour_classes`` (issue #3650) emits a MOS call of a flavoured
     model (e.g. sky130's ``nfet_05v0_nvt``) under its own device class
     (``nfet__nvt``) instead of the base ``nfet``, so a flavour-aware compare
-    can tell it from a default-flavour device. ``False`` (the default) leaves
-    the output byte-identical.
+    can tell it from a default-flavour device. ``card_sources``, when given,
+    collects each emitted card's source card (issue #10568).
     """
     subckt_to_binding, device_map_names = build_subckt_map(deck, device_map)
     geometry_style = geometry_style_for_family(deck) if deck is not None else None
@@ -2175,6 +2173,7 @@ def convert_reference_netlist(
                         two_terminal_classes,
                     )
                 )
+            record_card_sources(card_sources, subckt_scope, first, out[-1])
     if unknown_subckts:
         raise _aggregate_unknown_subcircuits(unknown_subckts)
     return ReferenceConversion("\n".join(out) + "\n", placeholder_value_classes)

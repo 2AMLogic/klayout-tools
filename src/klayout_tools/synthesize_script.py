@@ -330,7 +330,21 @@ def _write_script_lines(
     the path form ``repo_root`` selects (issue #1844's repo-relative commit
     form, or the absolute run form issue #7010's capture executes from the
     run directory). Extracted from the docstring-heavy :func:`_write_script`
-    to keep that function inside the repo's complexity ratchet."""
+    to keep that function inside the repo's complexity ratchet.
+
+    Issue #10908: the frontend runs ``proc`` after ``hierarchy`` and ends
+    with one ``setattr`` that copies a register wire's ``keep`` attribute
+    onto the flop ``proc`` created for it. ``proc`` gives that cell a
+    ``src`` attribute only, and ``opt_merge`` -- inside ``synth``, before
+    ``dfflibmap`` -- folds same-``D`` flops unless the *cell* carries
+    ``keep``. In the selection, ``w:* a:keep %i`` is the ``keep`` wires
+    alone (never a kept cell or module), ``%ci1:+[Q]`` adds the ``Q``-ported
+    cells wired to them and stops one step out (``Q`` is the output port of
+    every internal flop, latch and set/reset cell, so no cell-type list is
+    needed), and ``c:* %i`` drops the wires. It runs before any ``synth``
+    pass in every script this frontend feeds, including the staged
+    ``synth -noabc`` one. A design with no ``keep`` wire selects nothing
+    and maps as before."""
     path = functools.partial(_script_path_text, repo_root=repo_root)
     constr_text = None if constr_path is None else path(constr_path)
     abc_log_text = None if abc_log_path is None else path(abc_log_path)
@@ -377,6 +391,9 @@ def _write_script_lines(
         frontend += ["proc", "opt_expr", "opt_clean"]
         frontend += [f"read_verilog {path(source)}" for source in adder_sources]
         frontend.append(f"techmap -map {path(adder_techmap_path)}")
+    else:
+        frontend.append("proc")
+    frontend.append("setattr -set keep 1 w:* a:keep %i %ci1:+[Q] c:* %i")
 
     tail: list[str] = []
     if latch_techmap_path is not None:

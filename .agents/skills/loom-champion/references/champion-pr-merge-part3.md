@@ -19,12 +19,24 @@ CONFIG_FILE=".loom/config.json"
 # unchanged. Verb missing, exit != 0/1, or unparseable output -> keep the
 # committed file (today's behavior). Verb succeeds but the value is not an
 # array -> an empty class list (fail closed: nothing is authorized).
+# Private-clone seat (#17695): the committed file may name classes the fleet
+# replaced, so any answer but the dispatching host's is unresolved and
+# CONFIG_FILE names no file, which standing_auth_eval reads as not eligible.
 standing_auth_load_config() {
-  local out
-  CONFIG_FILE=".loom/config.json"
-  command -v loom-daemon >/dev/null 2>&1 || return 0
-  out=$(loom-daemon config get champion.standingAuthorizations --json 2>/dev/null)
-  case $? in 0) ;; 1) return 0 ;; *) return 0 ;; esac
+  local out="" rc=127 tier
+  CONFIG_FILE=".loom/config.json"; STANDING_AUTH_UNRESOLVED=""
+  if command -v loom-daemon >/dev/null 2>&1; then
+    out=$(loom-daemon config get champion.standingAuthorizations --json 2>/dev/null); rc=$?
+  fi
+  tier=$(printf '%s' "$out" | jq -r '.tier // ""' 2>/dev/null)
+  if [ "$tier" = unresolved ] || { [ "${LOOM_PRIVATE_WORKSPACE:-}" = 1 ] && [ "$tier" != dispatcher ]; }; then
+    STANDING_AUTH_UNRESOLVED=$(printf '%s' "$out" | jq -r '.reason // empty' 2>/dev/null)
+    STANDING_AUTH_UNRESOLVED="${STANDING_AUTH_UNRESOLVED:-the loom-daemon in this seat did not report the set its dispatching host resolved}"
+    CONFIG_FILE=/dev/null
+    echo "Standing authorizations UNRESOLVED (#17695): $STANDING_AUTH_UNRESOLVED. No class waives a criterion in this run."
+    return 0
+  fi
+  [ "$rc" -eq 0 ] || return 0
   printf '%s' "$out" | jq -e '.found == true' >/dev/null 2>&1 || return 0
   CONFIG_FILE=$(mktemp) || { CONFIG_FILE=".loom/config.json"; return 0; }
   printf '%s' "$out" | jq '{champion: {standingAuthorizations: (if (.value | type) == "array" then .value else [] end)}}' >"$CONFIG_FILE" 2>/dev/null \
@@ -208,6 +220,7 @@ standing_auth_eval() {
   STANDING_AUTH_RESULT="NOT ELIGIBLE"
   STANDING_AUTH_ID=""
   STANDING_AUTH_WHY=""
+  [ -z "${STANDING_AUTH_UNRESOLVED:-}" ] || STANDING_AUTH_WHY="the effective set is unresolved (#17695): $STANDING_AUTH_UNRESOLVED"$'\n'
   STANDING_AUTH_SCOPE=""
   STANDING_AUTH_COVERED=""
   DIFF_JSON=""

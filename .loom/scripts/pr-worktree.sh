@@ -73,7 +73,7 @@
 #       command)
 #   2 = invalid arguments
 
-set -e
+set -euo pipefail
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -416,8 +416,8 @@ if ! CHECKOUT_OUTPUT="$(cd "$WORKTREE_PATH" && gh pr checkout "$PR_NUMBER" --for
     # explicitly rather than leaving the caller to guess from the raw git
     # error above; this worktree is left behind on a detached HEAD either
     # way (git already refused the checkout before touching HEAD here).
-    if echo "$CHECKOUT_OUTPUT" | grep -qi "already used by worktree"; then
-        COLLIDING_WT="$(echo "$CHECKOUT_OUTPUT" | grep -oE "worktree at '[^']*'" | sed -E "s/worktree at '(.*)'/\1/" | head -1)"
+    if grep -qi "already used by worktree" <<< "$CHECKOUT_OUTPUT"; then
+        COLLIDING_WT="$(grep -oE "worktree at '[^']*'" <<< "$CHECKOUT_OUTPUT" | sed -E "s/worktree at '(.*)'/\1/" | head -1 || true)"
         if is_primary_clone "$COLLIDING_WT"; then
             # #14391: the holder is the primary clone, so there is nothing to
             # reuse. Drop the half-built worktree and make a detached one.

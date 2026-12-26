@@ -26,9 +26,11 @@ length is the one parameter a combiner reads, and none changes it).
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any, NamedTuple
 
 from .lvs_combine_origin import DeviceKey, stamp_origin
+from .lvs_device_identity import device_members, record_fold_members
 
 #: ``(surviving device) -> the devices folded into it``, each named as in the
 #: netlist the combine started from (:mod:`~klayout_tools.lvs_combine_origin`):
@@ -81,8 +83,8 @@ class _Device:
     """One device through the replay: its KLayout ``Device.id()`` (stable for
     a survivor across the fold), its key, its ``origin`` name, ``terminals``,
     the net on each terminal id (``None`` for an unconnected one; a series fold
-    reroutes it), and ``prior``, how many devices it had absorbed before the
-    capture (KLayout counts them but keeps no name)."""
+    reroutes it), ``prior``, how many devices it had absorbed before the capture
+    (KLayout counts them but keeps no name), and its ``device_members`` then."""
 
     __slots__ = (
         "id",
@@ -92,6 +94,7 @@ class _Device:
         "terminals",
         "length",
         "prior",
+        "members",
         "alive",
         "absorbed",
     )
@@ -104,6 +107,7 @@ class _Device:
         terminals: list[str | None],
         length: float,
         prior: int,
+        members: list[dict[str, Any]] | None,
     ) -> None:
         self.id = device_id
         self.key = key
@@ -112,6 +116,7 @@ class _Device:
         self.terminals = terminals
         self.length = length
         self.prior = prior
+        self.members = members
         self.alive = True
         self.absorbed: list[_Device] = []
 
@@ -181,18 +186,21 @@ def _combinable_classes(
 
 
 def capture_fold_input(
-    netlist: Any, device_classes: list[str] | None
+    netlist: Any,
+    device_classes: list[str] | None,
+    circuit_name: str | None = None,
+    name_device: Callable[[Any], str] = stamp_origin,
 ) -> dict[str, _Circuit]:
-    """Every circuit of ``netlist`` as ``combine_devices()`` is about to see
-    it, keyed by circuit name.
-
-    Devices of a class the fold cannot act on are kept (they still occupy
-    their nets) and merely never fold in the replay.
-    """
+    """Every circuit of ``netlist`` (or ``circuit_name`` alone) as
+    ``combine_devices()`` is about to see it, keyed by circuit name;
+    ``name_device`` gives each device's origin. Devices of a class the fold
+    cannot act on are kept (they still occupy their nets) and never fold."""
     classes = _combinable_classes(netlist, device_classes)
     combiners = {cls.name: combiner for cls, combiner in classes}
     circuits: dict[str, _Circuit] = {}
     for circuit in netlist.each_circuit():
+        if circuit_name is not None and circuit.name != circuit_name:
+            continue
         state = _Circuit(circuit.name)
         by_id: dict[int, _Device] = {}
         for device in circuit.each_device():
@@ -201,12 +209,13 @@ def capture_fold_input(
             entry = _Device(
                 device.id(),
                 (circuit.name, device_class.name, device.expanded_name()),
-                stamp_origin(device),
+                name_device(device),
                 _terminals_of(device, device_class),
                 device.parameter("L")
                 if is_mos and device_class.has_parameter("L")
                 else 0.0,
                 sum(1 for _ in device.each_combined_abstract()),
+                device_members(device),
             )
             state.devices.append(entry)
             by_id[device.id()] = entry
@@ -257,6 +266,7 @@ class FoldLineage:
 
     def after(self, side: str, candidate: Any) -> None:
         self.sides[side] = fold_lineage(self._input, candidate)
+        record_fold_members(self._input, candidate, self.sides[side].verified)
 
     def discard(self) -> None:
         self.sides = {side: SideLineage({}, frozenset()) for side in _SIDES}
