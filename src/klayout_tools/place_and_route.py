@@ -1262,7 +1262,7 @@ def _run_single_corner(
             )
         )
         stages[-1]["threads"] = actual_threads
-        stages[-1].update(inventory, **_route_overflow.gap_fields(stage, completed))
+        stages[-1].update(inventory, **_route_overflow.probe(stage, completed, macros))
         checkpoint_path = next_checkpoint
         previous_hash = stage_hash
         _resume.write_commit(
@@ -1443,7 +1443,7 @@ def _run_single_corner(
     warnings.extend(split_cuts_warnings)
     warnings.extend(deck_warnings(cell_library, power, power_info))
     warnings.extend(well_overlap_warnings(well_overlap_info))  # issue #10203
-    warnings.extend([*pin_access, *tap_gap, *_route_overflow.gap_warnings(stages)])
+    warnings.extend([*pin_access, *tap_gap, *_route_overflow.probe_warnings(stages)])
     # Additive producer (issue #7411): one entry when any stage's Liberty read
     # discarded a timing model (STA-1253/STA-1311); a clean deck adds nothing.
     warnings.extend(

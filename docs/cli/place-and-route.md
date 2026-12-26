@@ -1572,6 +1572,7 @@ the request error.
 | `lib` (alias `liberty`) | object\<string, string\> \| omitted | Additive field (issue #2635), the same per-corner liberty map `klt synthesize`/`klt sta` accept: `{"<corner>": "<path>"}`, with a reserved `"default"` fallback key. `read_liberty`'d alongside the standard-cell liberty in every stage (the floorplan stage's own load, and every later stage's post-`read_db` reload) and in the `post_route_spef` session (issue #9322), at whichever corner each stage runs, and once per swept corner in the post-route multi-corner sweep (issue #9340) — a macro `lib` map with no entry for the corner a session runs at (and no `"default"`) is an error naming the macro, the corner, and the keys that are available: at request validation, for `pdk.corner` and for every corner the sweep covers, before any stage runs (issue #9346). Omitted leaves every stage script and the sweep script byte-identical to before this field existed; the instance is still placed and merged into the GDS exactly as it was. |
 | `halo` | number \| object \| omitted | Additive field (issue #2635). A keep-out margin around the macro, in micrometres: either one non-negative number (uniform on all four sides) or an object naming any of `left`/`right`/`top`/`bottom` (each defaulting to `0`). Honored two ways during `"floorplan"` — see "Macro halos" below. Omitted emits neither and leaves the floorplan/PDN Tcl byte-identical. |
 | `keepout` | number \| object \| omitted | Additive field (issue #5313). Same shape and validation as `halo`, but **placement-only**: it widens the `create_blockage` rectangle around the macro and never reaches `define_pdn_grid`, so it is not subject to pdngen's halo limit (`PDN-0008`), needs no `request.power`, and needs no power pin in the LEF. When a macro declares both, each side of the single blockage is `max(halo, keepout)`; the PDN halo stays `halo` alone. Omitted leaves the Tcl byte-identical. See "Macro keep-outs" below. |
+| `require_pins_on_track` | boolean \| omitted | Additive field (issue #10922). `true` fails the `floorplan` stage, before placement starts, when a routing track crosses none of the figures of any checked pin of this macro — the condition the detailed router reports as `DRT-0418`, for a pin it may then fail to connect. The error names the macro and the pins and carries the report in `error.macro_pin_tracks` with code `macro_pins_off_track`. Omitted (`false`) reports the pins in `stages[0].macro_pin_tracks` and `warnings` and changes nothing else: the origin is never moved. See "Macro pins on routing tracks" below. |
 
 `post_route_spef` consumes the same `lef`: its extraction abstracts every
 declared macro whose pins `klt extract` can resolve (issue #9312), so the GDS
@@ -3027,6 +3028,147 @@ That is the edge the floorplan stage flagged. The other six are top-level
 inputs with no macro pin.
 
 See `tests/test_place_and_route_macro_gaps_live.py`.
+
+#### Macro pins on routing tracks (`stages[0].macro_pin_tracks`, issue #10922)
+
+The detailed router warns about a terminal when no routing track crosses any
+of its pin figures:
+
+```text
+[WARNING DRT-0418] Term u_sram/A[3] has no pins on routing grid
+```
+
+Such a pin is a routing risk, not a proven open: the router may fail to
+connect it, leaving routing to fail or the net open, or it may reach the pin
+anyway. On the engine test design a net from one such pin to an on-track pin
+routes with zero violations. OpenROAD prints the warning when the route stage
+starts, after placement, CTS and global routing have been paid for, and only
+in its log. A macro whose pins are narrower than
+the pitch of their layer has a track through a pin only where its origin puts
+one there, so many of its terminals can sit between the tracks at one origin
+and none at an origin a fraction of a micrometre away.
+
+The `floorplan` entry of `stages[]` carries `macro_pin_tracks`, read as soon
+as `make_tracks` has run, so a `target_stage: "floorplan"` run has it. For
+the test macro of `tests/test_place_and_route_macro_pin_tracks_openroad.py`
+at `(1.075, 1.045)` µm, `R0`:
+
+```json
+{
+  "status": "measured",
+  "reason": null,
+  "off_track_pin_count": 1,
+  "off_track_macro_count": 1,
+  "macros": [
+    {
+      "instance": "u0",
+      "cell": "blk",
+      "status": "measured",
+      "reason": null,
+      "checked_pin_count": 6,
+      "off_track_pin_count": 1,
+      "off_track_pins": ["C"],
+      "on_track_offset_um": [0.0, -0.025],
+      "on_track_origin_um": [1.075, 1.02]
+    }
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `status`, `reason` | `"measured"` when every macro was evaluated. `"unmeasured"` names each macro that was not and why in `reason`; both totals are then `null`. |
+| `off_track_pin_count`, `off_track_macro_count` | Over the measured macros: the pins no track crosses, and the macros with at least one. |
+| `macros[].cell` | The master OpenDB placed: the LEF's `MACRO`. |
+| `macros[].status` | `"measured"`, `"not_checked"` or `"unmeasured"`. The router checks the OpenDB block family (`BLOCK`, `BLOCK SOFT`, and `BLOCK BLACKBOX`), so any other is `"not_checked"`, with the reason and `null` counts: never a clean zero. `"unmeasured"` is a macro that could not be evaluated (the probe failed, the engine reported nothing for the instance, or OpenDB could not report all its pin figures). |
+| `macros[].checked_pin_count` | The terminals the router checks: those connected to a net that is not special, as OpenDB has them once the power grid exists. An unconnected pin and one on a power net are left out. |
+| `macros[].off_track_pin_count`, `off_track_pins` | The count and names of checked pins whose figures all miss the tracks. If only some pins could be read, the count is `null` and the list names the confirmed failures. |
+| `macros[].unmeasured_pins` | Present when OpenDB could not report individual checked pins. Lists their names. The macro’s off-track count and suggested placement are then `null`. |
+| `macros[].on_track_offset_um`, `on_track_origin_um` | The offset from the placed lower-left location and the nearest manufacturing-grid location where every checked pin is on a track, by Euclidean distance. Both are `null` if the finite track patterns permit no such location. An already feasible location has offset `[0, 0]`. |
+
+The whole block is `null` when the request has no `macros`.
+
+The rule is the router's own (`checkFig` in `drt/src/io/io_parser_helper.cpp`,
+read at `26Q3-1510-g6cb3f2b704`), evaluated in database units as it is:
+
+- A track crosses a figure when its coordinate lies within the figure's
+  placed extent, edges included.
+- The tracks are the ones `make_tracks` wrote, read back from OpenDB for the
+  figure's own layer: every pattern of it, each up to its own track count.
+- A `LEF58_BACKSIDE` layer counts for nothing: the router imports neither its
+  tracks nor its pin figures.
+- That build routes on non-preferred-direction tracks by default and
+  `detailed_route` has no switch for it, so a line in either direction
+  counts on bidirectional layers. Multi-mask and LEF58 rect-only layers count
+  tracks in their preferred direction only.
+- The check reads integer pin figures from the same OpenDB master as the
+  router. These include decomposed polygons, rectangles imported from a
+  `PATH`, each imported `ITERATE` copy, and the per-layer bounds of a via.
+  Edges that fell between database units use the coordinates OpenDB stored.
+- A terminal is off-grid when none of its figures is crossed.
+
+Measured on that build with the test design: `met3` horizontal with a 0.68 µm
+pitch, `met4` vertical with a 0.92 µm pitch, and six signal pins of 0.38 µm
+squares.
+
+| Origin (µm), orientation | Off-track pins | Nearest on-track origin (µm) | `DRT-0418` names |
+|---|---|---|---|
+| `(1.0, 1.0)`, `R0` and `R90` | none | the same | none |
+| `(1.075, 1.045)`, `R0` | `C` | `(1.075, 1.02)` | `u0/C` |
+| `(1.07, 1.03)`, `R0` | `C` | `(1.07, 1.02)` | `u0/C` |
+| `(1.0, 1.0)`, `MYR90` | `C`, `D`, `E` | `(1.0, 1.2)` | `u0/C`, `u0/D`, `u0/E` |
+| `(1.3, 2.1)`, `R270` | `B`, `C`, `D`, `E` | `(1.3, 2.13)` | the same four |
+
+At each nearest origin the router prints no `DRT-0418`. With a single
+0.38 µm square pin and the nearest tracks at x = 10 µm and y = 10 µm,
+the engine test moves the macro from (1, 1) to (1, 9.52) µm. The pin edge
+then touches the horizontal track.
+
+The origin is never moved. To fail instead, set `macros[].require_pins_on_track`
+on the macros that must be clean. The `floorplan` stage then fails before
+placement starts, exit `1`, with an error that names each macro and its pins:
+
+```text
+klt place-and-route: openroad 'floorplan' stage failed: macro u0 has 1 checked
+pin(s) that no routing track crosses (DRT-0418): C. The nearest origin with
+every pin on a track is offset by (0, -0.025) um (macros[].require_pins_on_track)
+```
+
+Under `--format json` the envelope carries `error.code`
+`macro_pins_off_track` and the block above as `error.macro_pin_tracks`. A
+confirmed off-track pin triggers strict mode even when a sibling pin could
+not be read. An unread pin alone does not trigger it.
+
+Without the opt-in, each macro with off-track pins adds one entry to
+`warnings`, also written to stderr when the floorplan stage finishes. A
+`--resume`d floorplan replays the block and the `warnings` entry from its
+record.
+
+```text
+macro pins off routing tracks (issue #10922): u0 has 1 of 6 checked pins that
+no routing track crosses (C); the nearest origin with every pin on a track is
+offset by (0, -0.025) um. The detailed router reports such a pin as DRT-0418
+and may fail to connect it; move the macro, or set
+macros[].require_pins_on_track to fail here (stages[0].macro_pin_tracks)
+```
+
+Limits:
+
+- It is the `DRT-0418` condition, not an access-point proof. A pin no track
+  crosses can still be routed, and a pin a track
+  crosses can still get no access point (`DRT-0073`) when the via does not
+  fit the figure or the layer above is obstructed.
+- The suggested location accounts for the manufacturing grid and the routing
+  tracks. Confirm die bounds, halos, and keep-outs before moving the macro.
+- OpenDB supplies the loaded master, the placed orientation and the
+  translation, including any nonzero LEF `ORIGIN`. When OpenDB cannot
+  return the figures of a checked pin, `unmeasured_pins` identifies it.
+  `off_track_pins` still lists proven failures on the other checked pins.
+- Which terminals are checked is read at the floorplan stage, after the power
+  grid exists. It is not read again at the route stage.
+- The probe runs inside a Tcl `catch` and only reads. It precedes the macro
+  pin gap probe, which empties the design. If the engine rejects it, the
+  stage still succeeds and `status` is `"unmeasured"`.
 
 #### Library-only counterpart (`max_transition_violation_count_vs_library`, `max_capacitance_violation_count_vs_library`, issue #2357)
 
@@ -4866,7 +5008,7 @@ uncapped.
 | `estimated_power_mw` | number \| null | `null` before placement. |
 | `power_basis` | object | Additive field (issue #4914). What `estimated_power_mw` was computed under, same shape as `klt sta`'s (see [`sta.md`](sta.md)): `activity_source` (`"global"` when `constraints.power_activity` was given, else `"engine_default"`), `activity` and `duty` (`null` when not given), `parasitics` (`"estimate_only"`). |
 | `clock_skew_ns` | number \| null | Worst setup-side clock skew (`report_clock_skew_metric -setup`) across the clock tree TritonCTS built. `null` before the `"cts"` stage — no clock tree exists yet, so there is nothing to measure skew across (issue #783). |
-| `stages` | array\<object\> | One entry per completed stage through `stage_reached`, each with whatever subset of the top-level metric fields that stage's own OpenROAD reports populate. The top-level fields above are always the **last** entry in `stages`, restated at top level. Each entry also carries its own `clock_mode`, `clock_roots`, `generated_clocks` and `unclocked_registers`, and the `cts` entry alone carries `feedback_paths` (issue #10098, see "The divider's own feedback path"), which a `--resume`d stage keeps from its record. The `floorplan` entry alone carries `macro_pin_gaps` (issue #10486, additive, no `schema_version` bump): each macro pin edge's pins against the routing tracks of the gap it faces, `null` when no macro signal pin sits on a footprint edge. See "Macro pin gaps". |
+| `stages` | array\<object\> | One entry per completed stage through `stage_reached`, each with whatever subset of the top-level metric fields that stage's own OpenROAD reports populate. The top-level fields above are always the **last** entry in `stages`, restated at top level. Each entry also carries its own `clock_mode`, `clock_roots`, `generated_clocks` and `unclocked_registers`, and the `cts` entry alone carries `feedback_paths` (issue #10098, see "The divider's own feedback path"), which a `--resume`d stage keeps from its record. The `floorplan` entry alone carries `macro_pin_gaps` (issue #10486, additive, no `schema_version` bump): each macro pin edge's pins against the routing tracks of the gap it faces, `null` when no macro signal pin sits on a footprint edge. See "Macro pin gaps". It alone also carries `macro_pin_tracks` (issue #10922, additive, no `schema_version` bump): per macro the checked pins no routing track crosses and the nearest origin with every one of them on a track, `null` when the request has no `macros`. See "Macro pins on routing tracks". |
 | `macros` | array\<object\> | Echo of the request's `macros[]` (`instance`/`lef`/`x_um`/`y_um`/`orientation`; `lef` resolved to an absolute path), plus the additive `cell`/`lib`/`halo` fields (issue #2635) and `keepout` (issue #5313, same shape as `halo`, `null` when omitted) — `cell` is the resolved master name (shared with `klt synthesize`/`klt sta`'s own `macros[].cell`), `lib` is the per-corner liberty map resolved to absolute paths (`null` when omitted), `halo` is `{left, bottom, right, top}` in micrometres as actually honored (`null` when omitted). `[]` when the request declared none. |
 | `def_path` | string \| null | Populated once `write_def` has run (i.e. `stage_reached` is `"route"`); `null` otherwise. |
 | `unrouted_def_path` | string \| null | Additive field (issue #1826). A pre-route DEF, populated only when `target_stage` itself is `"place"` or `"cts"` — the deterministic `<hdl_toplevel>.place.def`/`<hdl_toplevel>.cts.def` path each of those stages' own Tcl already writes unconditionally (the `"place"`-stage one existed on disk since issue #785 but was previously internal-only; the `"cts"`-stage one is new). `null` at `"floorplan"` (no DEF exists yet) and at `"route"` (`def_path` above is the routed artifact to use there instead — the two fields are never populated together). Feed this path into `klt sta`'s own `def` field (with `request.geometry_source: "placement_estimate"`, see `docs/cli/sta.md`) to get a real, SDC-driven setup/hold slack number before a full route — this stage's own parasitics come from `estimate_parasitics -placement` (a placement/bounding-box estimate, not routing-derived RC), so treat the result as an estimate, not a signoff number. See also issue #1825, which proposes a different (netlist-input) shape for the same underlying gap. |

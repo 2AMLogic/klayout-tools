@@ -28,6 +28,7 @@ from ._power_activity import validate_power_activity
 from .pdk_root_token import lazy_pdk_root_for_cell_library
 from .place_and_route_clock import ClockConstraints
 from .place_and_route_layers import RouteLayerSettings
+from .place_and_route_macro_pin_tracks import with_require_pins_on_track
 from .place_and_route_multicycle import validated_entries as validate_multicycle_entries
 from .place_and_route_pin_access import PinAccessSettings
 from .place_and_route_pins import check_io_pin_constraints
@@ -252,6 +253,9 @@ def _validate_request_level(
         pdk_root=lazy_pdk_root_for_cell_library(
             cell_library, PlaceAndRouteError, variant=pdk_variant, root=pdk_root
         ),
+    )
+    macros = with_require_pins_on_track(
+        macros, request.get("macros"), PlaceAndRouteError
     )
     target_stage = _validate_target_stage(request.get("target_stage", "route"))
     groups = _validate_instance_groups(request.get("instance_groups"), target_stage)
