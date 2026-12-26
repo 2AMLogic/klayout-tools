@@ -7093,24 +7093,34 @@ reports `drifted`.
 $ klt place-and-route search_request.json --format text
 …
 utilization_search: 35..85% step 2 (tolerance 2), aspect ratios 1
+gates: max_route_drc_violations=0, max_global_route_overflow=0, min_setup_slack_ns=0, …
 trials: 26 evaluated, 0 skipped
 
 trials:
-  [0] ar=1 35%: pass, utilization_pct=36.2424, core_area_um2=8637.44, …
+  [0] ar=1 35%: pass, utilization_pct=35.3434, core_area_um2=9108.74, die_area_um2=10037, …
+  [1] ar=1 37%: fail (max_capacitance)
   …
 frontiers:
-  ar=1: passing through 85% (at the max_pct bound); stopped: grid_exhausted
+  ar=1: passing through 85%; stopped: grid_exhausted
 
 winner: ar0_u85 (aspect ratio 1, requested 85%, realized 88.5167%)
   next denser grid point: out_of_bounds
 core_area_um2: 3661.01
-…
+die_area_um2: 4319.12
+wirelength_um: 9154
+worst_setup_slack_ns: 2.68866
+worst_hold_slack_ns: 0.3235
+def_path: …/search_out/gcd.def
+gds_path: …/search_out/gcd.gds
+verilog_path: …/search_out/gcd.v
 ```
 
 A cliff instead reads `passing through 58%`, `next denser grid point:
 evaluated at 60%, first failed gate: global_route_overflow`; a cutoff reads
 `stopped: hard_stage_failure at ar0_74 (place stage)` with the denser trials
-`skipped (hard_stage_failure)`.
+`skipped (hard_stage_failure)`. The run above is the one recorded under
+"Live verification": the winner is the highest passing point of a
+non-monotone grid, not the densest trial that completed.
 
 ## Partial completion (`target_stage`)
 
