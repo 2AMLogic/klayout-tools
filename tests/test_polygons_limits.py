@@ -16,6 +16,7 @@ from helpers.polygons_fixture import (
     METAL,
     OTHER,
     POLY,
+    RING_HOLE_UM,
     SHARED,
     VIA,
     area_dbu2,
@@ -63,6 +64,24 @@ def test_region_cuts_a_crossing_shape_at_the_edge(fixture):
     assert sum(area_dbu2(p) for p in entry["polygons"]) * DBU**2 == 5.25
     for x, y in entry["polygons"][0]["hull_um"]:
         assert 0.0 <= x <= 2.5 and 0.0 <= y <= 2.5
+
+
+def test_region_trimming_a_ring_preserves_its_enclosed_hole(fixture):
+    report = polygons_report(
+        fixture, layers=[VIA], region_um=(0.5, 0.5, 2.5, 2.5), max_vertices=8
+    )
+    entry = layer_entry(report, VIA)
+
+    assert entry["merged_area_um2"] == 3.0
+    assert entry["polygon_count"] == 1
+    assert entry["vertex_count"] == 8
+    assert report["truncated"] is False
+    assert entry["polygons"] == [
+        {
+            "hull_um": [[0.5, 0.5], [0.5, 2.5], [2.5, 2.5], [2.5, 0.5]],
+            "holes_um": [RING_HOLE_UM],
+        }
+    ]
 
 
 def test_region_through_a_hole_removes_the_hole(tmp_path):

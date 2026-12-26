@@ -134,7 +134,9 @@ def polygons_report(
     for pair, index in _selected_layers(layout, path, layers):
         region = merged_region(target, index)
         if clip is not None:
-            region = region & clip
+            # The intersection can bridge a hole to the hull. Restore its
+            # separate loop before counting vertices or applying the cap.
+            region = (region & clip).merged()
         if layers is None and region.is_empty():
             continue
         entry, cut = _layer_entry(region, pair, dbu, max_polygons, max_vertices)

@@ -18,6 +18,7 @@ import pytest
 
 from helpers.polygons_fixture import (
     POLY,
+    RING_HOLE_UM,
     VIA,
     build_fixture,
     build_two_top_fixture,
@@ -105,7 +106,7 @@ def test_cli_region_takes_both_spellings(fixture, capsys):
 
     assert commas == inline
     assert commas["region_um"] == [0.0, 0.0, 2.5, 2.5]
-    assert layer_entry(commas, VIA)["polygons"][0]["holes_um"] == []
+    assert layer_entry(commas, VIA)["polygons"][0]["holes_um"] == [RING_HOLE_UM]
 
 
 def test_cli_caps_are_passed_through(fixture, capsys):

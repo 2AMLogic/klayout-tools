@@ -167,12 +167,12 @@ at least three vertices.
 - **Coordinates are database units times `dbu_um`.** Every `x` and `y` is an
   integer of the layout's grid scaled by `dbu_um`, so a consumer rounds
   `value / dbu_um` back to the grid without loss.
-- **`--region` clips, it does not select.** The merged geometry is intersected
-  with the window, so a polygon crossing an edge comes back cut at the edge
-  and no returned vertex lies outside the window. A window that opens a hole
-  makes it disappear: a ring cut through its hole is one polygon with no hole,
-  so `polygon_count` and hole counts can differ between a clipped and an
-  unclipped report, and `merged_area_um2` is the area of the clipped geometry.
+- **`--region` clips the merged geometry to the window.** A polygon crossing
+  a window edge is cut at that edge. A hole strictly inside the window keeps
+  its own loop in `holes_um`, even when the window trims the outer hull.
+  If the window cuts through the hole, the exposed edges become part of the
+  hull. Polygon counts, vertex counts and `merged_area_um2` all describe the
+  clipped geometry.
   A cut through a diagonal edge lands on the database-unit grid. The window is
   rounded to the layout's database unit, as every `klt` `--region` is; a valid
   window that matches nothing gives empty lists, unlike `klt clip`, which
