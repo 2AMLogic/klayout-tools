@@ -156,6 +156,7 @@ def build_envelope(
     run: Runner,
     root: str,
     committed_checks: Sequence[Mapping[str, Any]] | None,
+    view: Callable[[Mapping[str, Any]], Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Mint the envelope inside one declared-command scope: pass 1 as is when
     nothing is flagged, otherwise the staged multi-pass mint (see the module
@@ -163,7 +164,9 @@ def build_envelope(
     pass, since a fresh runner would erase the earlier passes' durations and
     output tails from the live result -- and ``committed_checks`` (the
     ``--check`` / ``--skip-local-only`` path) makes ``local_only`` commands
-    carry instead of run."""
+    carry instead of run. ``view`` (record format, issue #5945) is the
+    committed form of the candidate: a ``takes_candidate`` command must be
+    handed the envelope that gets committed, so the staged bytes are its."""
     carrying = committed_checks is not None
 
     def command(spec: Mapping[str, Any], role: str, **identity: Any) -> dict[str, Any]:
@@ -177,7 +180,7 @@ def build_envelope(
         candidate, recorded, flagged = _candidate_pass(assemble, command, carrying)
         if not any(flagged):
             return candidate
-        stage_candidate(render_envelope(candidate))
+        stage_candidate(render_envelope(view(candidate) if view else candidate))
         ran: dict[int, dict[str, Any]] = {}
 
         def replay(mode: str) -> Command:

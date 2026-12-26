@@ -67,14 +67,15 @@ def non_attest_problem(
             ("--regenerated-hash", "regenerated_hash"),
             ("--skip-local-only", "skip_local_only"),
             ("--require-build-match", "require_build_match"),
+            ("--records", "records"),
         )
         if getattr(args, attr, None)
     ]
     if stray or getattr(args, "hash_kind", None) is not None:
         return (
             "--inventory/--input/--generator/--regenerated-hash/"
-            "--hash-kind/--skip-local-only/--require-build-match only apply "
-            "to --attest"
+            "--hash-kind/--skip-local-only/--require-build-match/--records "
+            "only apply to --attest"
         )
     output = getattr(args, "output", None)
     if not output:

@@ -86,6 +86,7 @@ _RECORD_RUN_EXCLUSIVE_FLAGS = (
     ("--update-tool-pin", "update_tool_pin"),
     ("--require-build-match", "require_build_match"),
     ("--skip-local-only", "skip_local_only"),
+    ("--records", "records"),
     ("--offline", "offline"),
     ("--require-grading-ruleset", "require_grading_ruleset"),
     ("--bound-by", "bound_by"),

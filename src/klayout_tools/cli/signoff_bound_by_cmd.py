@@ -56,6 +56,7 @@ _BOUND_BY_EXCLUSIVE_FLAGS = (
     ("--hash-kind", "hash_kind"),
     ("--require-build-match", "require_build_match"),
     ("--skip-local-only", "skip_local_only"),
+    ("--records", "records"),
     ("--check", "check"),
     ("--describe-grader", "describe_grader"),
     ("--repin", "repin"),
