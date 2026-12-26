@@ -14,6 +14,7 @@ import pytest
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim
 from klayout_tools import sim_batch as sb
+from klayout_tools import sim_batch_shard_fingerprint as sbf
 from test_sim_batch_pdk_attach import (
     _MATCHING_TREE,
     _OTHER_TREE,
@@ -168,3 +169,69 @@ def test_only_attach_tolerates_a_corrected_host_stamp_on_a_blocking_map(
     assert Path(manifest).read_bytes() == original
     assert _statuses(_attach(tmp_path, path, manifest)) == ["pass", "pass"]
     assert _launches(runner) == launches
+
+
+@pytest.mark.parametrize("edit", ["variant", "enable-staging", "disable-staging"])
+def test_blocking_map_refuses_changes_to_request_pdk_fields(
+    tmp_path, monkeypatch, edit
+):
+    _host(monkeypatch, tmp_path, _MATCHING_TREE)
+    runner = _fake_fleet(monkeypatch, tmp_path, worker_stamp=_WORKER_SHA)
+    path = Path(_request(tmp_path))
+    request = json.loads(path.read_text())
+    request["options"]["stage_model_inputs"] = edit == "disable-staging"
+    path.write_text(json.dumps(request))
+    manifest = _blocking_map(monkeypatch, tmp_path, str(path))
+    before = Path(manifest).read_bytes()
+    calls = len(runner.calls)
+
+    if edit == "variant":
+        request["models"]["pdk"] = "gf180mcuD"
+    else:
+        request["options"]["stage_model_inputs"] = edit == "enable-staging"
+    path.write_text(json.dumps(request))
+
+    with pytest.raises(sim.SimError) as err:
+        _attach(tmp_path, str(path), manifest)
+    assert err.value.code == "resume_fingerprint_mismatch"
+    assert len(runner.calls) == calls
+    assert Path(manifest).read_bytes() == before
+
+
+@pytest.mark.parametrize("blocking", [False, True], ids=["submit-only", "blocking"])
+def test_map_records_stamp_captured_for_its_fingerprint(
+    tmp_path, monkeypatch, blocking
+):
+    _host(monkeypatch, tmp_path, _OTHER_TREE)
+    runner = _fake_fleet(monkeypatch, tmp_path, worker_stamp=_WORKER_SHA)
+    path = _request(tmp_path)
+    open_manifest = sbf.open_manifest
+
+    def restamp_then_open(*args, **kwargs):
+        _rewrite_sources(tmp_path, _MATCHING_TREE)
+        return open_manifest(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sbf, "open_manifest", restamp_then_open)
+        manifest = (
+            _blocking_map(patch, tmp_path, path)
+            if blocking
+            else _submit(tmp_path, path)["manifest_path"]
+        )
+
+    assert _map(manifest)["pdk_requirement"] == _requirement(_OTHER_TREE)
+    assert _statuses(_attach(tmp_path, path, manifest)) == ["pass", "pass"]
+    assert _launches(runner) == 2
+
+
+def test_blocking_map_accepts_equivalent_host_stamp_after_pin_is_dropped(
+    tmp_path, monkeypatch
+):
+    _host(monkeypatch, tmp_path, _MATCHING_TREE)
+    runner = _fake_fleet(monkeypatch, tmp_path, worker_stamp=_WORKER_SHA)
+    path = _request(tmp_path, pin=_WORKER_SHA)
+    manifest = _blocking_map(monkeypatch, tmp_path, path)
+    _edit_request(path, pin=None, gated=True)
+
+    assert _statuses(_attach(tmp_path, path, manifest)) == ["pass", "pass"]
+    assert _launches(runner) == 2

@@ -7,9 +7,8 @@ attach: every shard's worker evidence is collected and graded again, against
 the attaching host's current stamp. So a stamp corrected on the host is
 tolerated when it is all that changed -- a submit records the requirement
 its map was keyed with when that is the host's stamp, an attach never
-rewrites it, and the fingerprint is recomputed under it. Anything else, a
-changed pin or gate included, is refused in words for ``--attach``: the map
-is the record of paid-for shard jobs, so it is kept and never to be deleted.
+rewrites it. A fingerprint mismatch has its own attach diagnostic with the
+job IDs needed to collect the paid-for shards individually.
 Split out of :mod:`sim_batch_shards` to keep both under the per-file size
 ratchet."""
 
@@ -28,22 +27,9 @@ if TYPE_CHECKING:
     from .sim_batch_shards import ShardFingerprint
 
 
-def pdk_requirement_field(request: dict[str, Any] | None) -> dict[str, Any]:
-    """The map field recording the host's own PDK stamp as keyed into a run's
-    fingerprint (issue #10900): it lets a later ``--attach`` tell a stamp that
-    changed on the host from a changed request. Empty unless the requirement
-    is read from the host (a gated run without a ``models.pdk_expect`` pin): a
-    recorded pin reads just like a host stamp, so an attach could not tell
-    that the pin was dropped. Empty too with no request at hand (an attach,
-    which keeps what the map recorded)."""
-    if request is None or not sim_batch_pdk.requirement_read_from_host(request):
-        return {}
-    return {"pdk_requirement": sim_batch_pdk.checkpoint_requirement(request)}
-
-
 def open_manifest(
     artifacts_dir: str,
-    shard_fingerprint: str | None,
+    shard_fingerprint: ShardFingerprint | None,
     hosts: int,
     *,
     resume: bool,
@@ -59,22 +45,29 @@ def open_manifest(
     the run has no fingerprint to key it by. ``request_identity`` is recorded
     by a sharded ``--submit-only`` only (issue #4620). ``attach`` words a
     refusal for ``--attach <shard map>``."""
-    if shard_fingerprint is None:
+    from .sim_batch_shards import resolve_fingerprint
+
+    fingerprint = resolve_fingerprint(shard_fingerprint)
+    if fingerprint is None:
         return None
+    location = {
+        "jobs_prefix": getattr(config, "jobs_prefix", None),
+        "region": getattr(config, "region", None),
+        "profile": getattr(config, "profile", None),
+        **(request_identity or {}),
+    }
+    if isinstance(
+        shard_fingerprint, RunFingerprint
+    ) and sim_batch_pdk.requirement_read_from_host(request):
+        location["pdk_requirement"] = shard_fingerprint.requirement
     return sim_batch._ShardManifest.open(
         artifacts_dir,
-        shard_fingerprint,
+        fingerprint,
         hosts,
         resume=resume,
         submit_only=submit_only,
         attach=attach,
-        location={
-            "jobs_prefix": getattr(config, "jobs_prefix", None),
-            "region": getattr(config, "region", None),
-            "profile": getattr(config, "profile", None),
-            **(request_identity or {}),
-            **pdk_requirement_field(request),
-        },
+        location=location,
     )
 
 
@@ -102,13 +95,30 @@ class RunFingerprint:
         self._own = _requirement_key(requirement)
         self._values: dict[str | None, str] = {}
 
+    @property
+    def requirement(self) -> dict[str, Any] | None:
+        """A copy of the PDK requirement captured for this fingerprint."""
+        return None if self._own is None else json.loads(self._own)
+
     def __call__(self) -> str:
         return self._value(self._own)
 
-    def rekeyed(self, requirement: dict[str, Any]) -> str:
-        """The run's fingerprint with ``requirement`` in place of its own (an
-        object :func:`sim_batch_pdk.recorded_requirement` accepts)."""
-        return self._value(_requirement_key(requirement))
+    def matches_recorded_stamp(
+        self, recorded: dict[str, Any], fingerprint: str
+    ) -> bool:
+        """Compare using the recorded stamp and this run's request inputs."""
+        requirement = self.requirement
+        if requirement is None:
+            return False
+        candidate = {
+            **requirement,
+            "scheme": recorded["scheme"],
+            "stamp_sha256": recorded["stamp_sha256"],
+        }
+        return (
+            candidate == recorded
+            and self._value(_requirement_key(candidate)) == fingerprint
+        )
 
     def _value(self, key: str | None) -> str:
         if key not in self._values:
@@ -126,23 +136,24 @@ def requirement_text(requirement: dict[str, Any] | None) -> str:
     )
 
 
-def pdk_note(request: dict[str, Any] | None, recorded: Any) -> str | None:
+def pdk_note(
+    request: dict[str, Any] | None, recorded: Any, now: dict[str, Any] | None
+) -> str | None:
     """What a shard-map fingerprint refusal says about the PDK requirement
     (issue #10900): nothing unless the run's requirement is the host's own
     stamp, since no other PDK fact is keyed in; then whether that stamp
     changed, as far as ``recorded`` (the requirement the map kept) and the
     host's stamp now can tell. Without the ``request`` the cause can only be
     named as possible."""
-    recorded = sim_batch_pdk.recorded_requirement(recorded)
-    if request is None:
+    if request is not None and not sim_batch_pdk.requirement_read_from_host(request):
+        return None
+    if now is None:
         return (
             "If the run was gated (options.require_pdk_match) without a "
             "models.pdk_expect pin, this host's own PDK stamp is part of the "
             "fingerprint and may be what changed."
         )
-    if not sim_batch_pdk.requirement_read_from_host(request):
-        return None
-    now = sim_batch_pdk.checkpoint_requirement(request)
+    recorded = sim_batch_pdk.recorded_requirement(recorded)
     if recorded is None:
         return (
             "Possible cause: the PDK requirement of this run is this host's "
@@ -151,6 +162,13 @@ def pdk_note(request: dict[str, Any] | None, recorded: Any) -> str | None:
             "does not record the one it was submitted under, and this host's "
             f"stamp is now {requirement_text(now)}."
         )
+    if recorded["variant"] != now["variant"]:
+        return (
+            f"The requested PDK variant changed from {recorded['variant']} "
+            f"to {now['variant']}."
+        )
+    if recorded["staged"] != now["staged"]:
+        return "The PDK requirement changed because options.stage_model_inputs changed."
     if recorded == now:
         return (
             f"The PDK requirement is unchanged ({requirement_text(now)}), so "
@@ -193,12 +211,13 @@ def attach_message(
     difference: str,
     *,
     request: dict[str, Any] | None,
+    requirement: dict[str, Any] | None = None,
 ) -> str:
     """The refusal for a shard map whose fingerprint is another request's on
     ``--attach <shard map>`` (issue #10900): what differed, that the map is
     kept and how to reach each shard job, and -- as far as ``request`` tells --
     the PDK requirement's part in it."""
-    note = pdk_note(request, stored.get("pdk_requirement"))
+    note = pdk_note(request, stored.get("pdk_requirement"), requirement)
     return (
         f"--attach: shard map {path} was written for a different request "
         f"({difference}); {kept_map_route(stored)}" + (f" {note}" if note else "")
@@ -206,11 +225,11 @@ def attach_message(
 
 
 def _tolerance_notice(
-    path: str, request: dict[str, Any], recorded: dict[str, Any]
+    path: str, current: dict[str, Any] | None, recorded: dict[str, Any]
 ) -> None:
     """Say on stderr that an ``--attach`` accepted a map written under another
     PDK requirement than the attaching host's current one (issue #10900)."""
-    now = requirement_text(sim_batch_pdk.checkpoint_requirement(request))
+    now = requirement_text(current)
     print_diagnostic(
         "klt sim: notice: --attach: shard map "
         f"{path} was submitted under another PDK requirement "
@@ -240,17 +259,22 @@ def attach_fingerprint(
     if now == stored:
         return now
     recorded = sim_batch_pdk.recorded_requirement(document.get("pdk_requirement"))
+    requirement = current.requirement if isinstance(current, RunFingerprint) else None
     if (
         isinstance(current, RunFingerprint)
         and recorded is not None
         and sim_batch_pdk.requirement_read_from_host(request)
-        and current.rekeyed(recorded) == stored
+        and current.matches_recorded_stamp(recorded, stored)
     ):
-        _tolerance_notice(path, request, recorded)
+        _tolerance_notice(path, requirement, recorded)
         return stored
     raise SimError(
         attach_message(
-            path, document, sim_batch._manifest_difference(stored, now), request=request
+            path,
+            document,
+            sim_batch._manifest_difference(stored, now),
+            request=request,
+            requirement=requirement,
         ),
         code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
     )

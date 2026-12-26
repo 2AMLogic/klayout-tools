@@ -327,8 +327,8 @@ def test_an_ungated_map_records_no_pdk_requirement(tmp_path, monkeypatch):
     assert "pdk_requirement" not in _map(submitted["manifest_path"])
 
 
-def test_a_blocking_sharded_run_records_the_requirement_too(tmp_path, monkeypatch):
-    """The map an interrupted blocking run leaves takes the same attach."""
+def test_opaque_fingerprint_does_not_claim_a_host_stamp(tmp_path, monkeypatch):
+    """A caller supplying a digest alone cannot attest to its PDK inputs."""
     _host(monkeypatch, tmp_path, _OTHER_TREE)
     runner = _FakeRunner()
     runner.default = fake_completed(_status("done"))
@@ -352,7 +352,7 @@ def test_a_blocking_sharded_run_records_the_requirement_too(tmp_path, monkeypatc
 
     document = _map(str(tmp_path / "art" / sb.BATCH_SHARDS_FILENAME))
     assert document["fingerprint"] == "fp-blocking"
-    assert document["pdk_requirement"] == _requirement(_OTHER_TREE)
+    assert "pdk_requirement" not in document
 
 
 def test_attach_refusal_wording_is_shared_by_the_manifest_open(tmp_path):
@@ -409,8 +409,8 @@ def test_run_fingerprint_is_computed_once_per_requirement():
     assert run() == run() == json.dumps(own, sort_keys=True)
     assert calls == [own]
     other = {**own, "stamp_sha256": "b"}
-    assert run.rekeyed(other) == json.dumps(other, sort_keys=True)
-    assert run.rekeyed(other) == run.rekeyed(dict(other))
+    assert run.matches_recorded_stamp(other, json.dumps(other, sort_keys=True))
+    assert run.matches_recorded_stamp(dict(other), json.dumps(other, sort_keys=True))
     assert calls == [own, other]
     # A run keyed with no requirement (ungated) is cached the same way.
     assert sbf.RunFingerprint(compute, None)() == "null"
@@ -436,6 +436,5 @@ def test_attach_fingerprint_with_a_plain_or_missing_fingerprint():
     )
 
 
-def test_a_requirement_is_recorded_only_for_a_request_at_hand():
-    assert sbf.pdk_requirement_field(None) == {}
+def test_kept_map_route_without_readable_job_ids():
     assert "shard job ids: none recorded" in sbf.kept_map_route({"hosts": "many"})

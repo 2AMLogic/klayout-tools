@@ -12020,15 +12020,19 @@ submitted under another PDK requirement (...); this host's is now ..., and
 the collected results are graded against it`). The map keeps the fingerprint
 and the requirement it was written with (its top-level `pdk_requirement`), so
 the attach can be repeated, also after a `--collect-partial`.
-This needs the requirement the map recorded at submit, which every shard map
-of a gated, unpinned run carries since #10900, and an attaching request that
-is gated and unpinned too: a changed or dropped `models.pdk_expect` pin, or a
-dropped gate, is an edited request and is refused. A map written before #10900
-cannot be told apart from a map of another request, as cannot one whose
-netlist or seeds changed: `--attach` refuses it with `resume_fingerprint_mismatch`, names the
-PDK requirement as the cause when the request shows it changed (or as a
-possible cause when the map does not record it) and lists each shard's job
-id -- collect each shard with the same request, the same `-o` directory and
+To tolerate a changed fingerprint, the map must record the submit-time PDK
+requirement and both requests must be gated and unpinned. The requested PDK
+variant and `options.stage_model_inputs` must still match. A sharded
+`--submit-only` map also checks the request digest, so editing or removing a
+pin changes its identity. A blocking run's map checks only the fingerprint.
+Dropping a pin whose requirement already equals the host's leaves that
+fingerprint valid.
+
+If the fingerprint differs and the map lacks the original requirement (as on
+maps written before #10900), or another input such as the netlist or seeds
+changed, `--attach` refuses the map with `resume_fingerprint_mismatch`. The
+message describes the PDK requirement and lists the shard job IDs. Collect
+each shard with the same request, the same `-o` directory and
 `--attach <job id>`. An `--attach` refusal never says `--resume` or asks for
 the map to be deleted. `--resume` still refuses a changed PDK requirement: a
 checkpoint's completed corners were graded under the earlier one.

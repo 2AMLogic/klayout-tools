@@ -218,6 +218,7 @@ from .sim_remote import (
 
 if TYPE_CHECKING:
     from .sim_batch_capacity import CapacityWaitObserved
+    from .sim_batch_shards import ShardFingerprint
     from .sim_checkpoint import _Checkpoint
     from .sim_corner_point import CornerPoint
 
@@ -2991,7 +2992,7 @@ def _run_batch(
                 measurements_spec=measurements_spec,
                 request_dir=request_dir,
                 config=config,
-                shard_fingerprint=shards.resolve_fingerprint(shard_fingerprint)
+                shard_fingerprint=shard_fingerprint
                 or (None if checkpoint is None else checkpoint.fingerprint),
                 resume=checkpoint is not None,
                 batch_netlist=batch_netlist,
@@ -3450,7 +3451,7 @@ def _run_batch_fleet(
     measurements_spec: list[dict[str, Any]],
     request_dir: str | None = None,
     config: BatchConfig | None = None,
-    shard_fingerprint: str | None = None,
+    shard_fingerprint: ShardFingerprint | None = None,
     resume: bool = False,
     attach_only: bool = False,
     collect_partial: bool = False,
@@ -3602,7 +3603,7 @@ def _submit_batch_shards(
     want_waveforms: bool,
     artifacts_dir: str,
     hosts: int,
-    shard_fingerprint: str,
+    shard_fingerprint: ShardFingerprint,
     request_identity: dict[str, Any],
     request_dir: str | None = None,
     runner: remote_transport.CommandRunner | None = None,

@@ -15,10 +15,9 @@
   stamp having changed: every shard is collected
   and graded against the attaching host's current stamp, nothing is launched,
   a line on stderr says what happened, and the map keeps the fingerprint and
-  the requirement it was written with. Maps written before the change cannot
-  be told apart from a map of another request and are still refused, as is
-  any other change (an edited netlist, another Monte Carlo seed, a changed or
-  dropped pin, a dropped gate). Every
+  the requirement it was written with. Older maps still require an exact
+  fingerprint match. Changes to another fingerprint input, such as the netlist,
+  Monte Carlo seed, PDK variant or model staging option, still cause a refusal. Every
   `--attach` refusal now keeps the map, lists each shard's job id for a
   per-shard `--attach <job id>`, and names the PDK requirement as the cause
   when the request shows it changed (as a possible cause when the map does
