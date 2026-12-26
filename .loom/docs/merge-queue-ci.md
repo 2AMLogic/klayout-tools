@@ -35,6 +35,7 @@ left for the operator to resolve, one build at a time, 40 min check timeout).
 - [Enablement prerequisites (all required, in order)](#enablement-prerequisites-all-required-in-order)
 - [The authorization context is excluded from the CI verdict gate (#12526)](#the-authorization-context-is-excluded-from-the-ci-verdict-gate-12526)
 - [A queue drop caused by lost infrastructure is retried once (#12573)](#a-queue-drop-caused-by-lost-infrastructure-is-retried-once-12573)
+- [A removal handled late does not undo a newer approval (#17709)](#a-removal-handled-late-does-not-undo-a-newer-approval-17709)
 - [Pilot cutover (2AMLogic/loom)](#pilot-cutover-2amlogicloom)
 - [Rollback to direct mode](#rollback-to-direct-mode)
 - [#9990 tier split (fast PR / full integration): evaluation](#9990-tier-split-fast-pr--full-integration-evaluation)
@@ -495,6 +496,46 @@ timed-out job(s); a `check-failure` drop whose group had cancelled runs, or
 whose refinement was skipped, names the guard that declined (failed step, real
 failure, run still in progress, unreadable read, no group commit, retry spent).
 
+## A removal handled late does not undo a newer approval (#17709)
+
+The daemon finds queue removals through the claim-reconciliation pass, which
+reads only its own host's event log, so a removal can be handled up to an
+hour after GitHub recorded it (later still after a host was down). In that
+window a conflicting PR can be fixed, pushed and approved again. The route
+used to undo that approval regardless: it moved the PR from `loom:pr` to
+`loom:changes-requested` for the removal of a head the PR no longer had, and
+the finished review was repeated.
+
+`reconcile` now compares the removal with the PR's current head and its
+newest approval before routing. The grant is revoked in every case, so the PR
+is no longer pending for it and a second pass posts nothing and changes no
+labels. Only the route is conditional:
+
+- **Earlier head.** The live grant's head is not the PR's current head, so
+  GitHub removed a head the PR no longer has. Labels are left alone —
+  `loom:pr` once the new head is approved, or `loom:review-requested` alone if
+  the staleness pass has already sent it back for review — and `reconcile`
+  answers `LOOM-MERGE-QUEUE-CONTINUE`. A Champion's `forge merge-queue step`
+  on the newly approved head therefore goes on to the handoff in the same
+  call and enqueues under a fresh grant.
+- **Same head, approved again.** The newest trusted approval of the current
+  head (its `verdict-sha` marker, dated by the comment's `created_at`) is
+  newer than the removal. Labels are left alone and the answer is `CONTINUE`.
+  An approval older than the removal does not count.
+- **Otherwise, routed as today.** A removal of the current head with no newer
+  approval is revoked and routed as before, for every removal kind.
+
+An `unknown` removal is never skipped on a head move: it still adds
+`loom:operator`, because that hold asks for a human decision.
+
+Nothing is treated as superseded on a guess. An unreadable head or dated
+comment listing, or an approval whose comment carries no creation time,
+routes the removal as it does today.
+
+The revoke comment for a skipped route names the earlier head or the later
+approval time and says that labels are unchanged. It never describes a route
+the PR did not take.
+
 ## Pilot cutover (2AMLogic/loom)
 
 The operator owns publisher enrollment, ruleset changes and activation. Keep
@@ -592,9 +633,12 @@ and the publisher check in step 7.
    verified step 4 ID in both `facts.writer_app_id` and `authorization_source`.
 7. **Automatic publisher (host-side, required before queue mode).** Both
    workflow publishers are retired (#16590), so the only thing that posts
-   `loom/merge-authorization` for a live group is the daemon's periodic
-   reconciliation pass (`daemon_tick` → `tick_groups`). `eligibility` does not
-   exercise that pass: it exits 0 even where the daemon would never evaluate a
+   `loom/merge-authorization` for a live group is the daemon's group pass
+   (`group_schedule` → `tick_groups`). It runs at daemon startup and then on
+   its own interval (item 3), separate from claim reconciliation (#17666), and
+   shares that pass's workspace roots, kill switch, write-scope gate and
+   rate-limit breaker. `eligibility` does not
+   exercise it: it exits 0 even where the daemon would never evaluate a
    group. A group on a host that never publishes waits until
    `check_response_timeout_minutes` and is dropped. On the daemon host that
    will run queue mode, verify all three, and record the evidence:
@@ -604,9 +648,12 @@ and the publisher check in step 7.
       LOOM_STALE_CLAIM_RECONCILE`; no output means enabled), and `daemon.log`
       (default `~/.loom/daemon.log`, overridden by `LOOM_DAEMON_LOG`) does not
       carry `claim_reconciliation: pass disabled` after the last restart. When
-      disabled, `run_reconciliation_pass` returns before visiting any workspace
-      even though startup still logs `periodic pass enabled`.
-   2. **A pass has completed that covers the target.** Confirm the pilot
+      disabled, neither pass visits any workspace even though startup still
+      logs `claim_reconciliation: periodic pass enabled` and
+      `merge-queue: group pass enabled`.
+   2. **A pass has completed that covers the target.** The group pass skips a
+      direct-mode workspace, so before the switch the claim pass over the same
+      roots is the evidence that this host may write there. Confirm the pilot
       repository's checkout path is among the daemon's effective workspace
       roots: it appears in `loom-daemon workspace list` (`~/.loom/workspaces.json`),
       or, when that registry is absent or empty, is the daemon's own startup
@@ -631,33 +678,48 @@ and the publisher check in step 7.
         `claim_reconciliation: pass stopping early` (mid-pass rate-limit
         truncation, which can stop before reaching the pilot root),
         `claim_reconciliation: periodic pass panicked`, or
-        `write_scope: skipping claim reconciliation for <pilot root>`.
+        `write_scope: skipping <pass> for <pilot root>` (any pass name: the
+        refusal is logged once per root and reason, by whichever pass meets it
+        first).
       - Expected evidence to record: the `loom-daemon workspace list` entry (or
-        fallback root), the `claim_reconciliation: periodic pass enabled
+        fallback root), the `merge-queue: group pass enabled
         (interval=<N>s, ...)` startup line, and the post-restart completion
         line above alongside the absence of the five error/skip lines.
-   3. **The interval leaves time to publish.** The published status needs a
-      pass *after* group CI goes green, so the worst case is CI duration plus
-      one full interval. That sum must stay below the ruleset's
-      `check_response_timeout_minutes` (40 in `docs/merge-queue-pilot/desired-state.json`)
-      with margin. With the step 1 baseline (CI push p90 13.9 min) the
-      interval must be under about 26 minutes; use at most 10 minutes
-      (`LOOM_CLAIM_RECONCILE_INTERVAL_SECS=600`, or
-      `safehouse.claimReconcileIntervalSecs` in the effective config of the
-      daemon's startup workspace / fleet config; the env var wins, the floor
-      is 60 s). The Safehouse default of 30 minutes does **not** qualify: a
-      pass at minute 12 and CI green at minute 14 puts the next pass at minute
-      42, past the 40-minute timeout. This is a timing calculation from the
-      settings, not a measured pilot result; re-check it against the pilot
-      week's measured CI time. Read the effective value from the `interval=<N>s`
-      field of the `claim_reconciliation: periodic pass enabled` line in item 2
-      and require it to meet this bound.
+   3. **The group interval leaves time to publish.** The effective cadence to
+      check is the group pass's own interval, the `interval=<N>s` field of the
+      `merge-queue: group pass enabled` startup line. It resolves from
+      `LOOM_MERGE_GROUP_INTERVAL_SECS`, then `forge.mergeQueue.groupIntervalSecs`
+      in the effective config of the daemon's startup workspace, then the
+      default of **300 s** (floor 60 s, restart to apply). The claim interval
+      (`LOOM_CLAIM_RECONCILE_INTERVAL_SECS`, `safehouse.claimReconcileIntervalSecs`)
+      is not an input and may be as long as cleanup needs.
+
+      A required check can turn green just after an evaluation, so the success
+      lands within one interval plus one pass. **The documented limit on the
+      interval is 600 s**, and the default leaves the other half of it for the
+      pass itself: with a healthy forge and valid grants, a group is authorized
+      within 600 s of its last required check. While a workspace is in queue
+      mode, an interval above the limit is honored but logged at `WARN` at
+      startup and on every pass (`merge-queue: group authorization interval
+      <N>s exceeds the documented limit of 600s`). Require the startup line to
+      be at or below the limit.
+
+      CI duration plus that wait must also stay below the ruleset's
+      `check_response_timeout_minutes` (40 in
+      `docs/merge-queue-pilot/desired-state.json`) with margin. With the step 1
+      baseline (CI push p90 13.9 min) and the 10-minute limit that is about 24
+      minutes. This is a timing calculation from the settings, not a measured
+      pilot result; re-check it against the pilot week's measured CI time.
 
    Only when all three hold, and `eligibility` still exits 0, set
-   `champion.mergeMode: queue`. Note that `daemon_tick` returns early while the
-   repository is in direct mode, so `tick_groups` begins running only after
-   this switch; on the first periodic pass after enabling queue mode, check
-   `daemon.log` for no `merge-queue: group pass skipped` warning.
+   `champion.mergeMode: queue`. The group pass reads the mode on every pass, so
+   it begins evaluating groups within one interval of the switch, without a
+   restart. After that interval, check `daemon.log` for no
+   `merge-queue: group pass skipped`, `merge-queue: group pass disabled` or
+   `write_scope: skipping <pass> for <pilot root>` line and no interval
+   warning. With `RUST_LOG=info,loom_daemon::forge_merge_queue=debug`
+   each finished pass also logs `merge-queue: group pass checked <K> queue-mode
+   workspace(s)`.
 8. **Pilot week** compared to the step 1 baseline.
 
 ## Rollback to direct mode

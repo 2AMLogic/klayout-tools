@@ -5,11 +5,10 @@ The standalone application reads the supplied layout and schematic with the
 PDK's device definitions. ``layout.abstract_cells`` and ``layout.label_scope``
 hand the same runset a temporary stream. See ``docs/cli/lvs.md``.
 
-A readable cross-reference database supplies the comparison even when the
-driver exits nonzero. A nonzero exit without a usable database raises
-``LvsError``; the process exit is recorded in ``provenance.runset``.
-Coverage records declared and recognized device classes on both sides.
-An empty compare is inconclusive (exit 4, ``coverage.nothing_checked``).
+A readable cross-reference database supplies the comparison even when the driver exits
+nonzero; without one, a nonzero exit raises ``LvsError``. ``provenance.runset`` records
+the exit. Coverage records declared and recognized device classes on both sides. An
+empty compare is inconclusive (exit 4, ``coverage.nothing_checked``).
 """
 
 from __future__ import annotations
@@ -54,7 +53,6 @@ from .lvs_runset_power import (
 from .lvs_runset_power import (
     POWER_PINS_RULE_NAMED_SUBCIRCUIT_PINS as POWER_PINS_RULE_NAMED_SUBCIRCUIT_PINS,
 )
-from .lvs_source_cards import open_source_card_disclosures
 from .pdk_root_token import install_root_of, tokenise_pdk_path
 from .runset_deck_vars import (
     RESERVED_RUNSET_VARS as RESERVED_RUNSET_VARS,
@@ -364,7 +362,7 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
     work_dir = tempfile.mkdtemp(prefix="klt-lvs-runset-")
     try:
         prepared = prepare_reference(reference, request, work_dir, deck_file)
-        ref_sp, scan_top, source_top, passthrough, source_cards, net_ties = prepared
+        ref_sp, scan_top, source_top, passthrough, filtered, net_ties = prepared
         pin_reference_path = (
             ref_sp if deck_vars.get("top_lvl_pins", "").lower() == "true" else None
         )
@@ -437,12 +435,8 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
 
-    # Issue #9316: source-card disclosures are warnings, never the status decision.
-    mismatches = (
-        verdict["mismatches"]
-        + unresolved
-        + open_source_card_disclosures(source_cards.removed)
-    )
+    # Removed-card disclosures are warnings, never the status decision (#9316, #11087).
+    mismatches = verdict["mismatches"] + unresolved + filtered.disclosures
     if unresolved:
         verdict["status"] = STATUS_MISMATCH
     category_counts = Counter(m["category"] for m in mismatches)
@@ -478,7 +472,7 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
         **abstract_echo,
         **scope.echo,
         **reference_conversion_echo(
-            request["reference"], passthrough, source_cards.policy, deck_file, net_ties
+            request["reference"], passthrough, filtered.policy, deck_file, net_ties
         ),
         **net_ties.echo,
         "layout": repo_relative_path(layout, repo_root=checkout_root_for(layout)),
@@ -514,4 +508,5 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
         "provenance": provenance,
         "mismatches": mismatches,
         "net_correspondence": verdict["net_correspondence"],
+        "device_correspondence": None,
     }

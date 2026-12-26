@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from ._c_stdout import read_netlist
 from .lvs_base import LvsError
+from .lvs_runset_dropped_cards import ReferenceFilter, reference_filter
 from .lvs_runset_ideal_passives import bind_ideal_passives
 from .lvs_runset_label_scope import refuse_unsupported_scope
 from .lvs_runset_net_ties import NetTies, refuse_unsupported_fields, request_net_ties
@@ -23,7 +24,7 @@ from .lvs_runset_top import (
     rename_top_subckt,
     resolve_relative_includes,
 )
-from .lvs_source_cards import SourceCardFilter, filter_source_cards, parse_source_cards
+from .lvs_source_cards import filter_source_cards, parse_source_cards
 
 if TYPE_CHECKING:
     import klayout.db as kdb
@@ -213,9 +214,10 @@ def _protect_passthrough_calls(
 
 def prepare_reference(
     reference: str, request: dict[str, Any], work_dir: str, deck_file: str
-) -> tuple[str, str | None, str | None, Passthrough, SourceCardFilter, NetTies]:
-    """Prepared path, scan top, source top, DEVICE_LIST passthrough, removed
-    cards, and the applied net ties."""
+) -> tuple[str, str | None, str | None, Passthrough, ReferenceFilter, NetTies]:
+    """Prepared path, scan top, source top, DEVICE_LIST passthrough, the card
+    filter (source cards removed and ideal passives dropped), and the applied
+    net ties."""
     from .lvs_runset import RUNSET_ENGINE
     from .lvs_runset_census import _deck_device_list
     from .netlist_normalize import NormalizeError, convert_reference_netlist
@@ -232,9 +234,10 @@ def prepare_reference(
             f"could not read reference netlist '{reference}': {exc}"
         ) from exc
     source_cards = filter_source_cards(raw_text, ref_spec, reference, RUNSET_ENGINE)
-    # Bind first so net ties see the substrate node added by a resistor binding.
-    bound_text = bind_ideal_passives(source_cards.text, ref_spec, reference, deck_file)
-    net_ties = request_net_ties(bound_text, request, reference)
+    # Bind or drop first so net ties see a binding's substrate node.
+    ideal = bind_ideal_passives(source_cards.text, request, reference, deck_file)
+    filtered = reference_filter(source_cards, ideal.dropped)
+    net_ties = request_net_ties(ideal.text, request, reference)
     text, effective_top, source_top, _ = prepare_reference_top(
         net_ties.text, layout_top=layout_top, ref_top=ref_top
     )
@@ -242,7 +245,7 @@ def prepare_reference(
     scan_top = source_top and (layout_top or effective_top)
     passthrough = Passthrough([], 0)
     if not subckt_call and not rename and text == raw_text:
-        return reference, scan_top, source_top, passthrough, source_cards, net_ties
+        return reference, scan_top, source_top, passthrough, filtered, net_ties
     # The converted copy lives in work_dir: keep relative .include paths valid.
     text = resolve_relative_includes(text, os.path.dirname(os.path.abspath(reference)))
     converted = text
@@ -274,7 +277,7 @@ def prepare_reference(
     out = os.path.join(work_dir, "reference_converted.sp")
     with open(out, "w", encoding="utf-8") as handle:
         handle.write(converted)
-    return out, scan_top, source_top, passthrough, source_cards, net_ties
+    return out, scan_top, source_top, passthrough, filtered, net_ties
 
 
 def convert_reference(
@@ -290,13 +293,13 @@ def is_sg13g2_runset(deck_file: str) -> bool:
     return os.path.basename(deck_file) in ("sg13g2.lvs", "sg13cmos5l.lvs")
 
 
-def reference_spice_reader(deck_file: str | None) -> Any:
+def reference_spice_reader(deck_file: str | None, card_names: bool = False) -> Any:
     """Use the SG13G2-family reader for its census and unresolved-call scan.
-    All other decks use the plain SPICE reader."""
+    All other decks use the plain SPICE reader, whatever ``card_names``."""
     import klayout.db as kdb
 
     if deck_file and is_sg13g2_runset(deck_file):
-        return tolerant_spice_reader()
+        return tolerant_spice_reader(card_names)
     return kdb.NetlistSpiceReader()
 
 
@@ -372,7 +375,7 @@ def _create_generic_device(
         device.connect_terminal(terminal.name, net)
 
 
-def tolerant_spice_reader() -> Any:
+def tolerant_spice_reader(card_names: bool = False) -> Any:
     """A ``NetlistSpiceReader`` that keeps the valueless ``R``/``C``/``L``
     cards ``sg13g2.lvs``'s own reader keeps (issue #7855).
 
@@ -380,10 +383,13 @@ def tolerant_spice_reader() -> Any:
     Valued poly resistors take their substrate from the CDL SUB parameter.
     Other valueless cards use the deck's stand-in value. RF inductor and
     varactor cards that KLayout still refuses use a generic device class, as
-    do the native three-terminal ESD clamp ``D`` cards (issue #9814)."""
+    do the native three-terminal ESD clamp ``D`` cards (issue #9814).
+
+    ``card_names`` names each device after its whole card (``M1``, not ``1``),
+    for the source census (issue #11168)."""
     import klayout.db as kdb
 
-    from .lvs_runset_sg13g2_cards import stand_in_card, with_esd_clamps
+    from .lvs_runset_sg13g2_cards import stand_in_card, with_card_names, with_esd_clamps
 
     registry: dict[str, kdb.DeviceClass] = {}
 
@@ -440,7 +446,8 @@ def tolerant_spice_reader() -> Any:
             return True
 
     clamps = with_esd_clamps(_Delegate, _create_generic_device, registry)
-    return kdb.NetlistSpiceReader(clamps())
+    delegate = with_card_names(clamps) if card_names else clamps
+    return kdb.NetlistSpiceReader(delegate())
 
 
 def _converted_call_names(declared: dict[str, Any], deck_file: str) -> set[str]:

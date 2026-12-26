@@ -609,7 +609,11 @@ an array of classes, read from the **resolved effective config**
 (`loom-daemon config get champion.standingAuthorizations --json`, #12591), so a
 class declared only in the fleet / repo-class tier is honoured and a class in the
 committed `.loom/config.json` still works; if the verb is missing or fails the
-committed file is read directly:
+committed file is read directly. In a private-clone seat (`LOOM_PRIVATE_WORKSPACE=1`,
+#17695) the clone lacks the fleet tiers, so only the set the dispatching host passed
+counts (`"tier": "dispatcher"`). Without it the set is **unresolved**: no class
+waives a criterion in this run, the committed file is not read, the loader prints
+why, and a hold records no `auth=` digest:
 
 ```json
 {
@@ -835,12 +839,24 @@ CONFIG_FILE=".loom/config.json"
 # unchanged. Verb missing, exit != 0/1, or unparseable output -> keep the
 # committed file (today's behavior). Verb succeeds but the value is not an
 # array -> an empty class list (fail closed: nothing is authorized).
+# Private-clone seat (#17695): the committed file may name classes the fleet
+# replaced, so any answer but the dispatching host's is unresolved and
+# CONFIG_FILE names no file, which standing_auth_eval reads as not eligible.
 standing_auth_load_config() {
-  local out
-  CONFIG_FILE=".loom/config.json"
-  command -v loom-daemon >/dev/null 2>&1 || return 0
-  out=$(loom-daemon config get champion.standingAuthorizations --json 2>/dev/null)
-  case $? in 0) ;; 1) return 0 ;; *) return 0 ;; esac
+  local out="" rc=127 tier
+  CONFIG_FILE=".loom/config.json"; STANDING_AUTH_UNRESOLVED=""
+  if command -v loom-daemon >/dev/null 2>&1; then
+    out=$(loom-daemon config get champion.standingAuthorizations --json 2>/dev/null); rc=$?
+  fi
+  tier=$(printf '%s' "$out" | jq -r '.tier // ""' 2>/dev/null)
+  if [ "$tier" = unresolved ] || { [ "${LOOM_PRIVATE_WORKSPACE:-}" = 1 ] && [ "$tier" != dispatcher ]; }; then
+    STANDING_AUTH_UNRESOLVED=$(printf '%s' "$out" | jq -r '.reason // empty' 2>/dev/null)
+    STANDING_AUTH_UNRESOLVED="${STANDING_AUTH_UNRESOLVED:-the loom-daemon in this seat did not report the set its dispatching host resolved}"
+    CONFIG_FILE=/dev/null
+    echo "Standing authorizations UNRESOLVED (#17695): $STANDING_AUTH_UNRESOLVED. No class waives a criterion in this run."
+    return 0
+  fi
+  [ "$rc" -eq 0 ] || return 0
   printf '%s' "$out" | jq -e '.found == true' >/dev/null 2>&1 || return 0
   CONFIG_FILE=$(mktemp) || { CONFIG_FILE=".loom/config.json"; return 0; }
   printf '%s' "$out" | jq '{champion: {standingAuthorizations: (if (.value | type) == "array" then .value else [] end)}}' >"$CONFIG_FILE" 2>/dev/null \
@@ -1024,6 +1040,7 @@ standing_auth_eval() {
   STANDING_AUTH_RESULT="NOT ELIGIBLE"
   STANDING_AUTH_ID=""
   STANDING_AUTH_WHY=""
+  [ -z "${STANDING_AUTH_UNRESOLVED:-}" ] || STANDING_AUTH_WHY="the effective set is unresolved (#17695): $STANDING_AUTH_UNRESOLVED"$'\n'
   STANDING_AUTH_SCOPE=""
   STANDING_AUTH_COVERED=""
   DIFF_JSON=""
@@ -2236,6 +2253,24 @@ CONCERN_BULLET="- **<AXIS>**: <SPECIFIC_CONCERN — name the file/function and w
 BLOCKER_NUMBERS=""   # #10937: open issue/PR numbers the concern names (e.g. "pending verification in #N"); empty if none
 PRIOR_CONCERN_BULLET=$(printf '%s\n' "$HOLD_BODY" | grep -m1 -E '^- \*\*.+\*\*:')
 
+# Digest of the effective standing authorizations, for the hold marker (#12933). A
+# private-clone seat knows the set only if its dispatching host passed it (#17695); otherwise its
+# own daemon would digest the committed set, so the hold is marked unresolved instead and the
+# daemon re-reads it until a run that knows the set records a digest.
+hold_auth_read() {
+  local tier
+  HOLD_AUTH=""; HOLD_AUTH_FIELD=""; HOLD_AUTH_UNRESOLVED=""
+  tier=$(loom-daemon config get champion.standingAuthorizations --json 2>/dev/null | jq -r '.tier // ""' 2>/dev/null)
+  if [ "$tier" = unresolved ] || { [ "${LOOM_PRIVATE_WORKSPACE:-}" = 1 ] && [ "$tier" != dispatcher ]; }; then
+    echo "Standing authorizations unresolved in this seat (#17695): no auth= digest recorded"
+    HOLD_AUTH_UNRESOLVED="
+<!-- champion:standing-auth state=unresolved -->"
+    return 0
+  fi
+  HOLD_AUTH=$(loom-daemon config get champion.standingAuthorizations --digest 2>/dev/null)
+  [ -z "$HOLD_AUTH" ] || HOLD_AUTH_FIELD=" auth=$HOLD_AUTH"
+}
+
 # Live, uncached re-read of the PR's state immediately before anything is posted
 # (#13534): `$PR_JSON` was read earlier in the pass and the assessment can outlast
 # a concurrent merge (human `merge-pr.sh`, a second Champion pass), which left
@@ -2293,7 +2328,7 @@ else
     # `champion:hold-state` record — or every later tick redraws it, the no-op
     # loop #12901 removed. Not a notice (no $HOLD_MARKER) and not a release
     # phrase, so the hold on record and the state machine are unchanged.
-    HOLD_AUTH=$(loom-daemon config get champion.standingAuthorizations --digest 2>/dev/null)
+    hold_auth_read
     RECORDED_AUTH=$(jq -r '[.comments[].body | capture("<!-- champion:hold-state head=[0-9a-f]+(?: auth=(?<a>[0-9a-f]+))?")] | last | .a // ""' <<<"$PR_JSON")
     if [ -n "$HOLD_AUTH" ] && [ "$RECORDED_AUTH" != "$HOLD_AUTH" ]; then
       ./.loom/scripts/post-comment.sh "$PR_NUMBER" --pr --body "<!-- champion:hold-state head=$HEAD_SHA auth=$HOLD_AUTH -->
@@ -2302,10 +2337,9 @@ else
   else
     # Standing-authorization digest (#12933): a later change to
     # `champion.standingAuthorizations` differs from it and re-reads this hold once.
-    HOLD_AUTH=$(loom-daemon config get champion.standingAuthorizations --digest 2>/dev/null)
-    HOLD_AUTH_FIELD=""; [ -n "$HOLD_AUTH" ] && HOLD_AUTH_FIELD=" auth=$HOLD_AUTH"
+    hold_auth_read
     ./.loom/scripts/post-comment.sh "$PR_NUMBER" --pr --body "$HOLD_MARKER
-<!-- champion:hold-state head=$HEAD_SHA${HOLD_AUTH_FIELD} -->
+<!-- champion:hold-state head=$HEAD_SHA${HOLD_AUTH_FIELD} -->${HOLD_AUTH_UNRESOLVED}
 **Champion: Holding for Human Merge**
 
 Judge-approved and passing the mechanical safety criteria, but not
@@ -3626,10 +3660,17 @@ if [ -z "$DIGEST_ISSUE" ]; then
     --jq "([.[] | select(.body | startswith(\"$DIGEST_MARKER\"))] as \$tagged | if (\$tagged | length) > 0 then (\$tagged | min_by(.number)) else min_by(.number) end) | .number // empty")
 fi
 if [ -z "$DIGEST_ISSUE" ]; then
-  # loom:blocked keeps this out of every role's work queue (Curator's
-  # Priority 2 fallback excludes it outright, and no `loom:issue` /
-  # `loom:curated` / `loom:pr` search can ever match it) while it stays a
-  # normal, findable OPEN issue for a human or Guide to read directly.
+  # Creation-time label only: it marks the new issue as not-work for anyone
+  # reading labels, and no `loom:issue` / `loom:curated` / `loom:pr` search
+  # can ever match it, while it stays a normal, findable OPEN issue for a
+  # human or Guide to read directly. It is NOT what keeps roles off the
+  # digest. The daemon knows the digest by identity (this exact title, or a
+  # body starting with the marker, from an author its comment-trust rules
+  # believe: a fleet App, a repo insider), and for that issue it dispatches
+  # no step and intake adds no `loom:triage`, with or without the label
+  # (#17660). So a maintainer may remove `loom:blocked` (the digest is
+  # informational, not a hold), and a refresh never puts it back: the edit
+  # branch below writes the body, and the pin is the only other write.
   DIGEST_URL=$(./.loom/scripts/create-issue.sh --title "$DIGEST_TITLE" --body "$DIGEST_BODY" --label "loom:blocked")
   DIGEST_ISSUE="${DIGEST_URL##*/}"
 else
