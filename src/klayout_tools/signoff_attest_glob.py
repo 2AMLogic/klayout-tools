@@ -50,6 +50,7 @@ from .env_provenance import find_repo_root
 from .signoff_artifact import evidence_dir_of, input_artifact_value
 from .signoff_base import AttestationError
 from .signoff_input_set import member_identity
+from .signoff_records import line_roles
 
 #: The inventory ``schema_version`` that introduced ``{"glob": ...}``
 #: members. A schema-1 inventory is refused, not silently reinterpreted;
@@ -317,6 +318,17 @@ def _bound_inventory(
     return None
 
 
+def pinned_inventory(
+    resolution: Mapping[str, Any],
+    repo_root: str | Path | None,
+    resolve: Callable[..., list[str]],
+) -> dict[str, Any] | None:
+    """The inventory an envelope binds, read back from bytes that re-hash to
+    its pin (:func:`_bound_inventory`), or ``None``."""
+    value, recorded = _inventory_binding(resolution)
+    return _bound_inventory(value, recorded, resolution, repo_root, resolve)
+
+
 def _inventory_globs(
     inventory: Mapping[str, Any] | None, fields: Sequence[tuple[str, str]]
 ) -> list[tuple[str, str]] | None:
@@ -343,9 +355,10 @@ def _recorded_members(resolution: Mapping[str, Any]) -> set[tuple[str, str]]:
     A path attested under a different role does not satisfy this glob."""
     if "record_lines" in resolution:
         return {
-            (line["role"], line["path"])
+            (role, line["path"])
             for line in resolution["record_lines"]
             if isinstance(line["path"], str)
+            for role in line_roles(line)
         }
     checks = resolution["envelope"]["attestation"].get("checks")
     return {

@@ -24,7 +24,7 @@ from .signoff_artifact import (
 from .signoff_attest_canonical_yaml import rehash_members
 from .signoff_base import AttestationError, input_set_digest
 from .signoff_git_source import GitPath, git_scoped, member_label
-from .signoff_records import parse_records
+from .signoff_records import declared_records, parse_records
 
 
 def member_identity(path: Any) -> tuple[str, ...] | None:
@@ -172,11 +172,20 @@ def fold_input_set(
     rewritten without the digest); ``True`` only when every member re-hashes
     and the digest is consistent; else ``None``. An envelope that declares no
     set is bound through its records file instead (issue #5945,
-    :func:`fold_records`), which leaves both values alone when it declares
-    neither."""
+    :func:`fold_records`); one that declares neither keeps both values. An
+    incomplete or unsupported record format is unverifiable
+    (:func:`~.signoff_records.declared_records`)."""
+    try:
+        records = declared_records(resolution["envelope"])
+    except ValueError:
+        named = resolution["envelope"].get("source")
+        refused = _unverifiable(named, None, "record_format_unsupported")
+        return [refused], _unverified(resolution["input_verified"])
+    if records is not None:
+        return fold_records(resolution, records, repo_root)
     declared, parsed = generic_input_set(resolution["envelope"])
     if not declared:
-        return fold_records(resolution, repo_root)
+        return None, resolution["input_verified"]
     if parsed is None:
         return None, None
     members = verify_generic_input_set(
@@ -203,43 +212,29 @@ def declares_member_binding(input_block: Any) -> bool:
     )
 
 
-def records_binding(envelope: Mapping[str, Any]) -> Any:
-    """The ``provenance.input.records`` declaration of a record-format
-    envelope, or ``None`` when it carries none -- the shape-only read
-    :func:`generic_input_set` is for a ``paths`` set."""
-    provenance = envelope.get("provenance")
-    input_block = provenance.get("input") if isinstance(provenance, Mapping) else None
-    if not isinstance(input_block, Mapping) or "records" not in input_block:
-        return None
-    return input_block["records"]
-
-
 def _records_candidates(
-    ref: Any,
+    records: str,
     spec: Mapping[str, Any],
     evidence_dir: str | None,
     repo_root: str | Path | None,
 ) -> list[str]:
-    """Every filesystem path a ``{path, scope: "repo"}`` records declaration
-    names from this grading context; ``[]`` for any other shape."""
-    value = ref.get("path") if isinstance(ref, Mapping) else None
-    if not isinstance(value, str) or not value or ref.get("scope") != "repo":
-        return []
+    """Every filesystem path the repo-relative ``records`` names from this
+    grading context."""
     return resolve_input_artifact_value(
-        {"path": value, "scope": "repo"}, spec, evidence_dir, repo_root
+        {"path": records, "scope": "repo"}, spec, evidence_dir, repo_root
     )
 
 
 def _read_records(
-    ref: Any,
+    records: str,
     spec: Mapping[str, Any],
     evidence_dir: str | None,
     repo_root: str | Path | None,
 ) -> list[dict[str, Any]] | None:
-    """The parsed lines of the records file ``ref`` names, or ``None`` when it
+    """The parsed lines of the records file ``records``, or ``None`` when it
     names nothing this context can read or the file is malformed or empty --
     each is a records file that pins nothing, never a pass."""
-    for candidate in _records_candidates(ref, spec, evidence_dir, repo_root):
+    for candidate in _records_candidates(records, spec, evidence_dir, repo_root):
         try:
             with open(candidate, encoding="utf-8") as handle:
                 lines = parse_records(handle.read())
@@ -304,12 +299,15 @@ def _uncovered(envelope: Mapping[str, Any], lines: list[Any]) -> list[dict[str, 
     """The record format's coverage floor (issue #5945): one unverifiable
     member per name the envelope's ``attestation.covered`` list and its
     records lines disagree on -- an attested member with no line, or a line
-    for a member the attestation never covered. ``[]`` when they agree, or
-    when the envelope states no coverage (only ``--check`` can then tell)."""
-    attestation = envelope.get("attestation")
-    covered = attestation.get("covered") if isinstance(attestation, Mapping) else None
-    if not isinstance(covered, list) or not all(isinstance(n, str) for n in covered):
-        return []
+    for a member the attestation never covered. ``[]`` when they agree; an
+    envelope whose coverage list is absent or malformed states none and is
+    refused."""
+    covered = envelope["attestation"].get("covered")
+    if not (isinstance(covered, list) and covered) or not all(
+        isinstance(name, str) for name in covered
+    ):
+        source = envelope.get("source")
+        return [_unverifiable(source, None, "records_coverage_unstated")]
     listed = {member_label(line["path"]) for line in lines}
     return [
         _unverifiable(name, None, "records_incomplete")
@@ -325,12 +323,12 @@ def _unverified(input_verified: bool | None) -> bool | None:
 
 
 def fold_records(
-    resolution: dict[str, Any], repo_root: str | Path | None
-) -> tuple[list[dict[str, Any]] | None, bool | None]:
+    resolution: dict[str, Any], records: str, repo_root: str | Path | None
+) -> tuple[list[dict[str, Any]], bool | None]:
     """Grader side of record format (issue #5945): verify the records file a
     record-format envelope names and fold the per-line verdicts into
-    ``input_verified``. ``(None, input_verified)`` for an envelope that
-    declares no records file.
+    ``input_verified``. ``records`` is the path
+    :func:`~.signoff_records.declared_records` accepted.
 
     Every pinned line goes through the one member verification the classic
     envelope's own pins go through -- raw bytes and pinned Git blobs through
@@ -341,21 +339,29 @@ def fold_records(
     empty is ``unverifiable``, never a pass; a stale line is ``False``. The
     envelope states its own coverage: a records file that does not cover
     exactly ``attestation.covered`` is unverifiable, each disagreement named
-    (:func:`_uncovered`)."""
+    (:func:`_uncovered`), and so is a line whose hashing rule is not the one
+    the pinned inventory declares -- the records file never decides for itself
+    whether a member needs a digest."""
     envelope = resolution["envelope"]
     input_verified = resolution["input_verified"]
-    ref = records_binding(envelope)
-    if ref is None:
-        return None, input_verified
     spec = resolution["spec"]
     evidence_dir = evidence_dir_of(resolution)
-    lines = _read_records(ref, spec, evidence_dir, repo_root)
+    lines = _read_records(records, spec, evidence_dir, repo_root)
     if lines is None:
-        named = ref.get("path") if isinstance(ref, Mapping) else None
-        return [_unverifiable(named, None, "records_unreadable")], _unverified(
+        return [_unverifiable(records, None, "records_unreadable")], _unverified(
             input_verified
         )
     gap = _uncovered(envelope, lines)
+    if not gap and input_verified is True:
+        # Lazy: the module that owns the attest modes imports this one.
+        from .signoff_attest_presence import rule_mismatches
+
+        gap = [
+            _unverifiable(path, None, reason)
+            for path, reason in rule_mismatches(
+                lines, resolution, repo_root, resolve_input_artifact_value
+            )
+        ]
     if gap:
         return gap, _unverified(input_verified)
     if input_verified is True:

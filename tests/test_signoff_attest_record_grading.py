@@ -129,7 +129,7 @@ def test_glob_match_requires_its_role_in_the_records_file(tmp_path, capsys):
     assert code == 0
     lines = _lines(repo, 10)
     lines[0]["role"] = "testbench_dependency"
-    rec.write_records(lines, str(_records_path(repo, 10)))
+    _records_path(repo, 10).write_text(rec.render_records(lines))
     _commit(repo, "misclassified record")
 
     row = _graded(repo, envelope, 10)

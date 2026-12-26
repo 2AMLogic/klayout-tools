@@ -9,9 +9,11 @@ committed evidence in two:
 
 * a **records file** -- NDJSON, one line per covered member, sorted by UTF-8
   path bytes (pinned Git sources follow the local lines): ``{"path",
-  "role", "sha256"}``. The line carries its own hashing rule, so the grader
-  can recompute the same digest: ``{"attest": "yaml", "select"?}`` binds the
-  canonical parse of a YAML document (issue #5862) and ``{"attest":
+  "role", "sha256"}``; ``role`` is a sorted list when one member is attested
+  under several (an item-9 dependency that is also a bench). The line carries
+  its own hashing rule, so the grader can recompute the same digest:
+  ``{"attest": "yaml", "select"?}`` binds the canonical parse of a YAML
+  document (issue #5862) and ``{"attest":
   "presence"}`` binds existence alone (issue #5615) and pins nothing. A PR
   that changes a covered file changes exactly that file's line, so PRs on
   disjoint (non-adjacent) files merge with plain ``git merge``.
@@ -32,8 +34,9 @@ the manifest grader, makes the citation stale
 the classic envelope's checks are re-hashed, and refuses a records file that
 does not cover exactly ``attestation.covered``). The classic envelope is
 untouched: ``--check`` reads the format off the committed envelope's own
-``attestation.record_format``. This module reads and writes the format and
-locates its file; it imports no producer and no grader.
+``attestation.record_format``. This module defines the format and locates
+its file; the ``--check`` comparison is :mod:`.signoff_records_drift`. It
+imports no producer and no grader.
 """
 
 from __future__ import annotations
@@ -45,7 +48,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from .env_provenance import find_repo_root
-from .signoff_attest_binding import CHECK_IDENTITY_KEYS, check_identity
+from .signoff_attest_binding import CHECK_IDENTITY_KEYS
 from .signoff_base import AttestationError
 from .signoff_git_source import git_scoped, member_label
 
@@ -53,9 +56,8 @@ from .signoff_git_source import git_scoped, member_label
 #: records file. Absent from every classic envelope.
 RECORD_FORMAT = 2
 
-#: Keys a records line may carry, and the per-line fields ``--check`` compares.
+#: Keys a records line may carry.
 _LINE_KEYS = frozenset({"path", "role", "sha256", "attest", "select"})
-_LINE_FIELDS = ("sha256", "role", "attest", "select")
 _ATTEST_MODES = ("presence", "yaml")
 _HEX = re.compile(r"[0-9a-f]{64}")
 _COUNTS = re.compile(r": \d+/\d+ attestation checks")
@@ -183,7 +185,7 @@ def _check_order(check: Mapping[str, Any]) -> tuple[bytes, str]:
 # --------------------------------------------------------------------------- #
 
 
-def _sort_key(line: Mapping[str, Any]) -> tuple[Any, ...]:
+def sort_key(line: Mapping[str, Any]) -> tuple[Any, ...]:
     """Local lines by UTF-8 path bytes, then pinned Git lines by locator --
     the order the classic item-1 input set binds its members in."""
     path = line["path"]
@@ -192,7 +194,7 @@ def _sort_key(line: Mapping[str, Any]) -> tuple[Any, ...]:
     return (0, path.encode("utf-8"))
 
 
-def _member_line(check: Mapping[str, Any]) -> dict[str, Any]:
+def member_line(check: Mapping[str, Any]) -> dict[str, Any]:
     path = check["path"]
     line: dict[str, Any] = {
         "path": dict(path) if git_scoped(path) else path,
@@ -210,22 +212,32 @@ def _member_line(check: Mapping[str, Any]) -> dict[str, Any]:
     return line
 
 
+def line_roles(line: Mapping[str, Any]) -> list[str]:
+    """The roles one records line attests its member under."""
+    role = line["role"]
+    return [role] if isinstance(role, str) else list(role)
+
+
 def lines_from_checks(checks: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """The record lines for the passing ``present`` checks in ``checks``,
-    sorted: one line per covered member. Two checks of one member (a
-    dependency two benches declare) agree by construction; two different
-    lines for one member are a producer bug and raise ``ValueError``."""
+    sorted: one line -- one digest -- per covered member, carrying every role
+    it is checked under. Checks of one member that disagree on anything but
+    the role are a producer bug (or a file that moved mid-run) and are
+    refused with :class:`AttestationError`."""
     lines: dict[tuple[Any, ...], dict[str, Any]] = {}
     for check in checks:
         if check.get("check") != "present" or not check.get("passed"):
             continue
-        line = _member_line(check)
-        key = _sort_key(line)
-        if key in lines and lines[key] != line:
-            raise ValueError(
+        line = member_line(check)
+        previous = lines.setdefault(sort_key(line), line)
+        if previous is line:
+            continue
+        if {**previous, "role": None} != {**line, "role": None}:
+            raise AttestationError(
                 f"two different record lines for {member_label(line['path'])}"
             )
-        lines.setdefault(key, line)
+        roles = sorted({*line_roles(previous), *line_roles(line)})
+        previous["role"] = roles[0] if len(roles) == 1 else roles
     return [lines[key] for key in sorted(lines)]
 
 
@@ -234,7 +246,7 @@ def render_records(lines: Sequence[Mapping[str, Any]]) -> str:
     per line (ASCII, so no path can break a line), sorted, newline each."""
     return "".join(
         json.dumps(line, sort_keys=True, separators=(",", ":")) + "\n"
-        for line in sorted(lines, key=_sort_key)
+        for line in sorted(lines, key=sort_key)
     )
 
 
@@ -274,11 +286,21 @@ def _valid_rule(line: Mapping[str, Any]) -> bool:
     return mode is None and select is None
 
 
+def _valid_role(role: Any) -> bool:
+    """A non-empty string, or -- only for two or more -- a sorted, repeat-free
+    list of them."""
+    if isinstance(role, list):
+        if len(role) < 2 or not all(isinstance(r, str) and r for r in role):
+            return False
+        return role == sorted(set(role))
+    return isinstance(role, str) and bool(role)
+
+
 def _valid_line(line: Any) -> bool:
     if not isinstance(line, dict) or not set(line) <= _LINE_KEYS:
         return False
-    path, role = line.get("path"), line.get("role")
-    if not (isinstance(role, str) and role):
+    path = line.get("path")
+    if not _valid_role(line.get("role")):
         return False
     if not (_valid_local_path(path) or _valid_git_path(path)):
         return False
@@ -300,27 +322,47 @@ def parse_records(text: str) -> list[dict[str, Any]] | None:
             line = json.loads(raw)
         except (ValueError, RecursionError):
             return None
-        if not _valid_line(line) or _sort_key(line) in seen:
+        if not _valid_line(line) or sort_key(line) in seen:
             return None
-        seen.add(_sort_key(line))
+        seen.add(sort_key(line))
         lines.append(line)
     return lines
 
 
-def write_records(lines: Sequence[Mapping[str, Any]], output: str) -> bool:
-    """Write the records file **only if its bytes would change**; return
-    whether it was written (unchanged inputs leave a committed file alone)."""
-    rendered = render_records(lines).encode("utf-8")
+def overlap_problem(
+    result: Mapping[str, Any], records_file: str, output: str
+) -> str | None:
+    """Why writing a live record-format ``result`` would destroy something it
+    attests, else ``None``: the records file and ``--output`` must be two
+    files, neither of them the inventory or a file a check read -- by any
+    spelling, symlink or hard link."""
+    real = os.path.realpath(os.path.abspath(records_file))
+    root = real[: -len(result["records"]["path"])]
+    inputs = [result["source"]]
+    for check in result["attestation"]["checks"]:
+        owners = check.get("resolved_from", {}).values()  # item-9 pin owners
+        inputs += [check.get("path"), *(owner["from"] for owner in owners)]
+    destinations = (("--records", records_file), ("--output", output))
+    for flag, destination in destinations:
+        for name in inputs:
+            if isinstance(name, str) and _same_file(destination, root + name):
+                return (
+                    f"{flag} '{destination}' is the attested input '{name}' -- "
+                    "writing it would destroy what was just attested; name "
+                    "another file"
+                )
+    if _same_file(records_file, output):
+        return f"--records and --output name the same file ('{records_file}')"
+    return None
+
+
+def _same_file(first: str, second: str) -> bool:
+    if os.path.realpath(first) == os.path.realpath(second):
+        return True
     try:
-        with open(output, "rb") as handle:
-            if handle.read() == rendered:
-                return False
-    except OSError:
-        pass
-    os.makedirs(os.path.dirname(os.path.abspath(output)), exist_ok=True)
-    with open(output, "wb") as handle:
-        handle.write(rendered)
-    return True
+        return os.path.samefile(first, second)
+    except (OSError, ValueError):
+        return False
 
 
 # --------------------------------------------------------------------------- #
@@ -363,122 +405,46 @@ def committed_view(result: Mapping[str, Any]) -> dict[str, Any]:
     return view
 
 
-def committed_records_ref(
-    committed: Mapping[str, Any], committed_path: str
-) -> str | None:
-    """The repo-relative records path the committed envelope at
-    ``committed_path`` names, ``None`` for a classic envelope.
-    :class:`AttestationError` for a record format this build does not read,
-    or a record-format envelope naming no records file."""
-    attestation = committed.get("attestation")
-    if not isinstance(attestation, Mapping) or "record_format" not in attestation:
+def declared_records(envelope: Mapping[str, Any]) -> str | None:
+    """The repo-relative records path a record-format ``envelope`` names,
+    ``None`` for a classic one -- the one format check ``--check`` and the
+    manifest grader share. ``ValueError`` (with the reason) for anything in
+    between: an unread ``record_format``, a record-format envelope naming no
+    records file or also declaring a ``paths`` set, or a records-format key
+    on an envelope that declares no format."""
+    attestation = envelope.get("attestation")
+    attestation = attestation if isinstance(attestation, Mapping) else {}
+    provenance = envelope.get("provenance")
+    block = provenance.get("input") if isinstance(provenance, Mapping) else None
+    block = block if isinstance(block, Mapping) else {}
+    if "record_format" not in attestation:
+        if "records" in block or "covered" in attestation:
+            raise ValueError("carries records-format keys but no record_format")
         return None
     declared = attestation["record_format"]
-    if declared != RECORD_FORMAT:
-        raise AttestationError(
-            f"committed envelope '{committed_path}' declares record_format "
-            f"{declared!r}; this build reads {RECORD_FORMAT} -- upgrade klt or "
-            "check the path"
+    if type(declared) is not int or declared != RECORD_FORMAT:
+        raise ValueError(
+            f"declares record_format {declared!r}; this build reads "
+            f"{RECORD_FORMAT} -- upgrade klt or check the path"
         )
-    provenance = committed.get("provenance")
-    input_block = provenance.get("input") if isinstance(provenance, Mapping) else None
-    ref = input_block.get("records") if isinstance(input_block, Mapping) else None
-    value = ref.get("path") if isinstance(ref, Mapping) else None
-    if not isinstance(value, str) or not value:
-        raise AttestationError(
-            f"committed envelope '{committed_path}' names no records file "
-            "(provenance.input.records) -- check the path"
+    ref = block.get("records")
+    ref = ref if isinstance(ref, Mapping) else {}
+    value = ref.get("path")
+    if not isinstance(value, str) or not value or ref.get("scope") != "repo":
+        raise ValueError(
+            "names no records file (provenance.input.records) -- check the path"
         )
+    if "paths" in block:
+        raise ValueError("declares both a paths set and a records file")
     return value
 
 
-# --------------------------------------------------------------------------- #
-# --check: the records file against a fresh attestation
-# --------------------------------------------------------------------------- #
-
-
-def _file_drift(records_rel: str, committed: str) -> dict[str, Any]:
-    return {
-        "field": f"records.{records_rel}",
-        "committed": committed,
-        "fresh": "sorted, compact, one line per covered member",
-    }
-
-
-def _line_drift(field: str, before: Any, after: Any, identity: Any) -> dict[str, Any]:
-    entry: dict[str, Any] = {"field": field, "committed": before, "fresh": after}
-    if identity is not None:
-        entry["check"] = identity
-    return entry
-
-
-def _line_diffs(
-    label: str,
-    before: Mapping[str, Any] | None,
-    after: Mapping[str, Any] | None,
-    identity: Any,
-) -> list[dict[str, Any]]:
-    """Drift entries for one member: a line only one side has is one entry
-    naming the member; a line both have is one entry per field that differs."""
-    if before is None or after is None:
-        return [_line_drift(f"records.{label}", before, after, identity)]
-    return [
-        _line_drift(
-            f"records.{label}.{field}", before.get(field), after.get(field), identity
-        )
-        for field in _LINE_FIELDS
-        if before.get(field) != after.get(field)
-    ]
-
-
-def diff_records(
-    committed_text: str | None, fresh: Mapping[str, Any], records_rel: str
-) -> list[dict[str, Any]]:
-    """``--check`` drift entries for the records file ``fresh`` (a live
-    record-format result) is the renewal of: one per changed, missing
-    (committed but no longer covered) or extra (covered but not recorded)
-    line, shaped like the envelope's own ``drift[]`` entries and naming the
-    member through ``check``; an absent, unreadable, malformed or empty file,
-    or one written non-canonically, is one entry of its own."""
-    if committed_text is None:
-        return [_file_drift(records_rel, "missing")]
-    committed = parse_records(committed_text)
-    if not committed:
-        return [_file_drift(records_rel, "malformed" if committed is None else "empty")]
-    fresh_lines: list[dict[str, Any]] = fresh["records"]["lines"]
-    old = {_sort_key(line): line for line in committed}
-    new = {_sort_key(line): line for line in fresh_lines}
-    identities = {
-        _sort_key(_member_line(check)): check_identity(check)
-        for check in fresh["attestation"]["checks"]
-        if check.get("check") == "present" and check.get("passed")
-    }
-    drift = []
-    for key in sorted(old.keys() | new.keys()):
-        before, after = old.get(key), new.get(key)
-        source = after if after is not None else before
-        if source is None:  # pragma: no cover - every compared member is on a side
-            continue
-        drift.extend(
-            _line_diffs(
-                member_label(source["path"]), before, after, identities.get(key)
-            )
-        )
-    if not drift and committed_text.replace("\r\n", "\n") != render_records(committed):
-        drift.append(_file_drift(records_rel, "non-canonical bytes"))
-    return drift
-
-
-def add_records_drift(
-    result: dict[str, Any],
-    fresh: Mapping[str, Any],
-    records_file: str | None,
-    records_rel: str,
-) -> None:
-    """Extend a record-format ``--check`` result, in place, with its records
-    file's ``drift[]`` entries (:func:`diff_records` against the live
-    ``fresh`` result) and settle ``status`` on them."""
-    drift = diff_records(read_text(records_file), fresh, records_rel)
-    result["drift"].extend(drift)
-    if drift:
-        result["status"] = "drifted"
+def committed_records_ref(
+    committed: Mapping[str, Any], committed_path: str
+) -> str | None:
+    """:func:`declared_records` of the committed envelope at
+    ``committed_path``, refusing with :class:`AttestationError`."""
+    try:
+        return declared_records(committed)
+    except ValueError as exc:
+        raise AttestationError(f"committed envelope '{committed_path}' {exc}") from exc

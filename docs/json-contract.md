@@ -3885,13 +3885,20 @@ no `schema_version` bump, and the classic envelope is unchanged:
   sorted by `id`. `attestation.covered` lists the attested members -- paths
   only, no digests, so it moves only with the inventory; the grader refuses
   (`unverifiable_provenance`) a records file that does not match it exactly.
+  It refuses the same way, naming the `reason` in
+  `detail.artifact_binding.members[]`: `record_format_unsupported` (an unread
+  `record_format`, no records reference, or records-format keys without a
+  format), `records_coverage_unstated` (`covered` absent or malformed),
+  `records_unreadable`, `records_incomplete`, and `record_rule_mismatch` (a
+  line's `attest`/`select` is not what the pinned inventory declares).
 - `provenance.input` is `{"path": {"path", "scope": "repo"},
   "content_hash", "records": {"path", "scope": "repo"}}` for every item:
   `content_hash` is the inventory's own SHA-256 -- what a manifest pins --
   and `records` names the records file. Item 1's combined input-set digest
   is not committed in this format.
 - The records file is NDJSON: one compact, key-sorted JSON object per line,
-  sorted by UTF-8 path bytes -- `{"path", "role", "sha256"}`, with
+  sorted by UTF-8 path bytes -- `{"path", "role", "sha256"}` (`role` is a
+  sorted list when one member is attested under several), with
   `"attest": "yaml"` and an optional `"select"` (the line's `sha256` is then
   the `sha256-canonical-yaml-v1` digest of that subtree),
   `"attest": "presence"` (no `sha256`: the entry pins nothing), or a Git
@@ -3906,6 +3913,11 @@ no `schema_version` bump, and the classic envelope is unchanged:
   entries whose `field` is `records.<path>.<field>` (or
   `records.<records file>` for a whole-file failure), each carrying the
   additive `check` object that names the member.
+
+A `takes_candidate` command of a record-format attest is also handed
+`$KLT_ATTEST_CANDIDATE_RECORDS`, a scratch copy of the records about to be
+written. The two files are published together, and a destination that is an
+attested input is refused (exit `1`).
 
 `--check` reads the format off the committed envelope, so a classic
 envelope is checked byte for byte as before. See

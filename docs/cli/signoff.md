@@ -2984,8 +2984,11 @@ klt signoff --attest 1 --inventory attest/item1.json \
   `attestation.covered` lists the members attested -- paths only, so it
   changes only with the inventory, never with a file's content.
 
-A content entry is `{"path", "role", "sha256"}`. The line carries its own
-hashing rule, so the grader recomputes the same digest:
+A content entry is `{"path", "role", "sha256"}`. A member attested under
+more than one role (an item-9 dependency that is also an inventoried bench)
+is still one line with one digest, and its `role` is the sorted list of them.
+The line carries its own hashing rule, so the grader recomputes the same
+digest:
 
 ```json
 {"path":"design/ota.sch","role":"source","sha256":"4f6b1ec7…"}
@@ -3029,7 +3032,12 @@ edit to a covered file changes neither the envelope nor the manifest's
   (issue #5857) -- so commit it with the envelope. Because the envelope
   states what it covered, a records file that lacks an attested member, or
   vouches for one the attestation never covered, is `unverifiable_provenance`
-  naming it: dropping a line is not a way around the pin.
+  naming it: dropping a line is not a way around the pin. The grader also
+  reads each line's `attest` / `select` against the pinned inventory, so a
+  line edited to a weaker rule is refused (`record_rule_mismatch`), and it
+  refuses an envelope whose format is incomplete or unsupported: a
+  `record_format` other than `2`, a missing records reference or `covered`
+  list, or records-format keys with no `record_format`.
 - A PR that edits a covered file re-attests to renew that file's line. Two
   PRs that renew the *same* line still conflict: that conflict is the gate
   working, not a defect of the format.
@@ -3042,7 +3050,14 @@ refused with `--check`, `--update-tool-pin`, `--record-run`, `--bound-by`,
 the inventory and the envelope.
 `--skip-local-only` and a `takes_candidate` command work as for a classic
 envelope; the candidate such a command is handed is the envelope that gets
-committed.
+committed, and `$KLT_ATTEST_CANDIDATE_RECORDS` names a scratch copy of the
+records file that goes with it. An audit of per-file pins reads that copy:
+the committed records file is written only after the audit passes.
+
+**Writing the pair.** Both files are staged before either is replaced; if a
+write fails, both stay as they were (exit `1`). Neither destination may be an
+attested input -- the inventory, a covered file or a pin's owner file, under
+any spelling, symlink or hard link -- and a refused run writes nothing.
 
 **`recorded` freshness is refused under `--records`** (exit 1, naming the
 entry). An item-1 `derived[]` entry's `recorded` map is itself a per-file

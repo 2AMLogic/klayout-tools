@@ -61,6 +61,7 @@ from .signoff_attest_command import (
     copy_check_evidence,
 )
 from .signoff_attest_env import klt_shim_scope, stage_candidate
+from .signoff_records import committed_view, lines_from_checks, render_records
 
 #: The per-spec callable ``assemble`` calls for every declared command, and
 #: the launcher a mint's one runner hands it: ``(exit_status, error)``.
@@ -151,12 +152,22 @@ def _replay(
     return call
 
 
+def _stage(candidate: Mapping[str, Any]) -> None:
+    """Stage what would be committed. In record format (issue #5945) that is
+    two files: the judgment envelope and the records lines it names, which
+    the repository does not hold until the audit has passed."""
+    if candidate["attestation"].get("record_format") is None:
+        stage_candidate(render_envelope(candidate))
+        return
+    lines = lines_from_checks(candidate["attestation"]["checks"])
+    stage_candidate(render_envelope(committed_view(candidate)), render_records(lines))
+
+
 def build_envelope(
     assemble: Callable[[Command], dict[str, Any]],
     run: Runner,
     root: str,
     committed_checks: Sequence[Mapping[str, Any]] | None,
-    view: Callable[[Mapping[str, Any]], Mapping[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Mint the envelope inside one declared-command scope: pass 1 as is when
     nothing is flagged, otherwise the staged multi-pass mint (see the module
@@ -164,9 +175,7 @@ def build_envelope(
     pass, since a fresh runner would erase the earlier passes' durations and
     output tails from the live result -- and ``committed_checks`` (the
     ``--check`` / ``--skip-local-only`` path) makes ``local_only`` commands
-    carry instead of run. ``view`` (record format, issue #5945) is the
-    committed form of the candidate: a ``takes_candidate`` command must be
-    handed the envelope that gets committed, so the staged bytes are its."""
+    carry instead of run."""
     carrying = committed_checks is not None
 
     def command(spec: Mapping[str, Any], role: str, **identity: Any) -> dict[str, Any]:
@@ -180,7 +189,7 @@ def build_envelope(
         candidate, recorded, flagged = _candidate_pass(assemble, command, carrying)
         if not any(flagged):
             return candidate
-        stage_candidate(render_envelope(view(candidate) if view else candidate))
+        _stage(candidate)
         ran: dict[int, dict[str, Any]] = {}
 
         def replay(mode: str) -> Command:

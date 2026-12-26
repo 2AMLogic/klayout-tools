@@ -21,6 +21,7 @@ from .signoff_attest import (
     _load_committed_attestation,
     build_attestation,
     check_attestation,
+    render_envelope,
     write_attestation,
 )
 from .signoff_attest_build import add_require_build_match_argument
@@ -28,6 +29,7 @@ from .signoff_attest_build import flag_problem as _build_match_problem
 from .signoff_attest_drift import SKIPPED_CHECK_KEYS
 from .signoff_attest_stream import build_stream_attestation, check_stream_attestation
 from .signoff_attest_text import documented_suffix
+from .signoff_publish import publish_together
 
 
 def add_skip_local_only_argument(parser: Any) -> None:
@@ -220,20 +222,29 @@ def write_result(
 ) -> str | None:
     """Write a passing ``--attest`` result: the envelope to ``output`` (only
     if its bytes changed) and, in record format, the per-file lines to
-    ``records_file`` first -- so a crash never leaves an envelope naming
-    records that were not written. Returns the error message on ``OSError``,
-    else ``None``."""
+    ``records_file``. The record-format pair is published together -- records
+    first, so a crash never leaves an envelope naming records that were not
+    written; a failed write leaves both as they were -- and refused when
+    either destination is an attested input. Returns the error message, else
+    ``None``."""
     envelope = {k: v for k, v in result.items() if k != "skipped_checks"}
     try:
-        if records_file:
-            signoff_records.write_records(envelope["records"]["lines"], records_file)
-            envelope = signoff_records.committed_view(envelope)
-        write_attestation(envelope, output)
-    except OSError as exc:
-        where = (
-            f"--output '{output}'"
-            if not records_file
-            else (f"'{exc.filename or output}'")
+        if not records_file:
+            write_attestation(envelope, output)
+            return None
+        problem = signoff_records.overlap_problem(envelope, records_file, output)
+        if problem is not None:
+            return problem
+        lines = signoff_records.render_records(envelope["records"]["lines"])
+        view = signoff_records.committed_view(envelope)
+        publish_together(
+            [
+                (records_file, lines.encode("utf-8")),
+                (output, render_envelope(view).encode("utf-8")),
+            ]
         )
+    except OSError as exc:
+        named = f"'{exc.filename or output}'"
+        where = named if records_file else f"--output '{output}'"
         return f"could not write {where}: {exc}"
     return None

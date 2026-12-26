@@ -34,11 +34,13 @@ from __future__ import annotations
 import hashlib
 import os
 from collections.abc import Callable, Mapping, Sequence
+from pathlib import Path
 from typing import Any
 
 from . import signoff_attest_canonical_yaml as canonical_yaml
+from ._jsonnum import is_int
 from ._provenance import sha256_file
-from .signoff_attest_glob import is_glob_entry
+from .signoff_attest_glob import is_glob_entry, pinned_inventory
 from .signoff_base import AttestationError
 from .signoff_git_source import GitPath, git_entry
 
@@ -161,6 +163,57 @@ def split_entries(
             paths.append(entry["path"])
         out[field] = paths
     return out, frozenset(presence), yaml_selects
+
+
+def rule_mismatches(
+    lines: Sequence[Mapping[str, Any]],
+    resolution: Mapping[str, Any],
+    repo_root: str | Path | None,
+    resolve: Callable[..., list[str]],
+) -> list[tuple[Any, str]]:
+    """``(path, reason)`` for every records line (issue #5945) whose
+    ``attest``/``select`` is not what the pinned inventory declares for that
+    member, so a hand-edited line cannot swap a digest for a weaker rule. An
+    inventory that cannot be read back or parsed refuses the whole set."""
+    inventory = pinned_inventory(resolution, repo_root, resolve)
+    rules = None if inventory is None else _declared_rules(inventory)
+    if rules is None:
+        return [(resolution["envelope"].get("source"), "inventory_unreadable")]
+    return [
+        (line["path"], "record_rule_mismatch")
+        for line in lines
+        if (line.get("attest"), line.get("select"))
+        != (
+            rules.get(line["path"], (None, None))
+            if isinstance(line["path"], str)
+            else (None, None)
+        )
+    ]
+
+
+def _declared_rules(
+    inventory: Mapping[str, Any],
+) -> dict[str, tuple[str, str | None]] | None:
+    """``{path: (attest, select)}`` for the inventory's presence and yaml
+    entries (every other member is raw bytes); ``None`` when malformed."""
+    item = inventory.get("t1_item")
+    if not is_int(item):
+        return None
+    fields = PRESENCE_FIELDS.get(item, frozenset()) | YAML_FIELDS.get(item, frozenset())
+    try:
+        _, presence, selects = split_entries(
+            inventory,
+            item,
+            [(field, "") for field in sorted(fields)],
+            "",
+            lambda raw, _field, _root: os.path.normpath(raw).replace(os.sep, "/"),
+        )
+    except (AttestationError, TypeError):
+        return None
+    return {
+        **{path: ("presence", None) for path in presence},
+        **{path: ("yaml", select) for path, select in selects.items()},
+    }
 
 
 def _yaml_check(root: str, path: str, role: str, select: str | None) -> dict[str, Any]:

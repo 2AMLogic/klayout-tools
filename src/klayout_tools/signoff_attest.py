@@ -99,6 +99,7 @@ from .signoff_base import AttestationError as AttestationError
 from .signoff_base import SignoffError as SignoffError
 from .signoff_classify import _classify
 from .signoff_git_source import GitPath, git_entry, git_source
+from .signoff_records_drift import add_records_drift
 
 #: The attestation-inventory schema version this build mints against. The
 #: inventory is a public, versioned contract (``docs/json-contract.md``);
@@ -782,13 +783,7 @@ def build_attestation(
 
     from .signoff_candidate import build_envelope
 
-    envelope = build_envelope(
-        assemble,
-        new_command_runner(),
-        root,
-        committed_checks,
-        view=None if records_rel is None else records_format.committed_view,
-    )
+    envelope = build_envelope(assemble, new_command_runner(), root, committed_checks)
     if records_rel is not None:
         records_format.attach_lines(envelope, records_rel)
     return envelope
@@ -882,7 +877,7 @@ def check_attestation(
     result = drift_result(
         committed_path, committed, fresh, view=records_format.committed_view
     )
-    records_format.add_records_drift(result, fresh, records_file, records_rel)
+    add_records_drift(result, fresh, records_file, records_rel)
     return result
 
 
