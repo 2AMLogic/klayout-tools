@@ -416,6 +416,7 @@
         "klayout_tools.extract_parasitics",
         "klayout_tools.extract_parasitics_block",
         "klayout_tools.extract_parasitics_coupling",
+        "klayout_tools.extract_parasitics_cross",
         "klayout_tools.extract_parasitics_drawn",
         "klayout_tools.extract_parasitics_delay",
         "klayout_tools.extract_parasitics_emit",

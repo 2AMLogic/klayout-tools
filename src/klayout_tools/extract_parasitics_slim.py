@@ -2,8 +2,8 @@
 
 The slim report drops empty or constant fields and information already
 carried by the SPEF file, such as coupling values and hub node names. It
-summarizes the vertical and lateral layers from ``coupled[]`` in the global
-``coupling_by_layer_pair`` histogram.
+summarizes the vertical, lateral and cross-layer role pairs from
+``coupled[]`` in the global ``coupling_by_layer_pair`` histogram.
 
 The SPEF writer and metrics builder consume the full block before
 ``extract_assemble.py`` applies this transformation.
@@ -73,10 +73,11 @@ def coupling_by_layer_pair_histogram(nets: list[dict[str, Any]]) -> dict[str, An
     carries none) and value -- two same-labelled islands can carry
     equal-valued capacitors that a name-keyed key would fold into one
     (issue #9516). Attribute the capacitor's full value to each vertical
-    pair in ``levels`` and to ``i/i`` for each index in ``lateral_levels``.
-    A multi-layer capacitor contributes to several buckets, so use the
-    report scalars ``cc_count`` and ``total_coupling_capacitance_ff`` for
-    totals.
+    pair in ``levels``, to ``i/i`` for each index in ``lateral_levels``, and
+    to each ``cross_layer_pairs`` entry (issue #11237, keyed ``"poly/<i>"``
+    or ``"<i>/<j>"``). A multi-layer capacitor contributes to several
+    buckets, so use the report scalars ``cc_count`` and
+    ``total_coupling_capacitance_ff`` for totals.
     """
     histogram: dict[str, dict[str, Any]] = {}
     seen_pairs: set[tuple[Any, ...]] = set()
@@ -99,6 +100,7 @@ def coupling_by_layer_pair_histogram(nets: list[dict[str, Any]]) -> dict[str, An
             layer_pairs.extend(
                 (level, level) for level in coupled.get("lateral_levels") or ()
             )
+            layer_pairs.extend(coupled.get("cross_layer_pairs") or ())
             for lo, hi in layer_pairs:
                 bucket = histogram.setdefault(
                     f"{lo}/{hi}", {"count": 0, "capacitance_ff": 0.0}
