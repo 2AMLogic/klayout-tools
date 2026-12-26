@@ -217,7 +217,16 @@ def test_clean_fetch_runs_each_script_once(sample_tool, tmp_path, monkeypatch):
     assert sleeps == []
 
 
-def test_transient_fetch_error_is_retried(sample_tool, tmp_path, monkeypatch, capsys):
+def test_retry_schedule_is_minutes_long_and_within_the_job_budget(sample_tool):
+    assert sample_tool.RETRY_DELAYS_S == (15.0, 30.0, 60.0, 120.0)
+    assert sample_tool.MAX_FETCH_ATTEMPTS == 5
+    assert sum(sample_tool.RETRY_DELAYS_S) <= 240
+
+
+@pytest.mark.parametrize("recovers_on", [2, 5], ids=["second-attempt", "last-attempt"])
+def test_transient_fetch_error_is_retried(
+    sample_tool, tmp_path, monkeypatch, capsys, recovers_on
+):
     output = tmp_path / "out"
     sample = load_sample()
     clean, flaky = [project["macro"] for project in sample["projects"]]
@@ -227,7 +236,10 @@ def test_transient_fetch_error_is_retried(sample_tool, tmp_path, monkeypatch, ca
     def fetch(attempt):
         write_manifest(output / "cache", sample, clean, FETCHED)
         write_manifest(
-            output / "cache", sample, flaky, FETCHED if attempt > 1 else UNFETCHED
+            output / "cache",
+            sample,
+            flaky,
+            FETCHED if attempt >= recovers_on else UNFETCHED,
         )
 
     calls = stub_scripts(
@@ -237,11 +249,11 @@ def test_transient_fetch_error_is_retried(sample_tool, tmp_path, monkeypatch, ca
         lambda: stage_run(output / "results", sample, output / "cache"),
     )
     assert sample_tool.main(["--output-dir", str(output)]) == 0
-    assert calls == ["tt_corpus_fetch.py"] * 2 + ["tt_corpus_run.py"]
+    assert calls == ["tt_corpus_fetch.py"] * recovers_on + ["tt_corpus_run.py"]
     logged = capsys.readouterr().out
     assert f"{flaky}: {GDS_ERROR}" in logged
     assert "retrying" in logged
-    assert sleeps == [sample_tool.RETRY_DELAY_S]
+    assert sleeps == list(sample_tool.RETRY_DELAYS_S[: recovers_on - 1])
 
 
 @pytest.mark.parametrize("unfetched", [[1], [0, 1]], ids=["one-design", "every-design"])
@@ -281,7 +293,7 @@ def test_exhausted_retries_is_an_infrastructure_error(
     assert "DRC did not pass" not in error
     for index in unfetched:
         assert f"{macros[index]}: {recorded}" in error
-    assert sleeps == [sample_tool.RETRY_DELAY_S * attempt for attempt in (1, 2)]
+    assert sleeps == list(sample_tool.RETRY_DELAYS_S)
 
 
 @pytest.mark.parametrize("failed_script", ["tt_corpus_fetch.py", "tt_corpus_run.py"])
