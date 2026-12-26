@@ -445,7 +445,7 @@ def _plan_caller_unit(
         _claim_destination(occupied, name, path, where=input_where)
         inputs.append({"staged": path, "name": name})
 
-    includes, host_resolved = _scan_deck_closure(
+    includes, host_resolved, host_paths = _scan_deck_closure(
         deck_path,
         deck_name,
         roots=roots,
@@ -457,6 +457,7 @@ def _plan_caller_unit(
         "inputs": inputs,
         "includes": includes,
         "host_resolved": host_resolved,
+        "host_resolved_paths": host_paths,
     }
 
 
@@ -552,9 +553,11 @@ def _scan_deck_closure(
     roots: tuple[str, ...],
     occupied: dict[str, str],
     where: str,
-) -> tuple[list[dict[str, Any]], list[str]]:
+) -> tuple[list[dict[str, Any]], list[str], list[str | None]]:
     """Resolve local references relative to their parent and leave host paths
-    in ``host_resolved``. Stage and count each source/destination pair once.
+    in ``host_resolved``, with ``host_paths`` giving, position for position,
+    the file each names on this host or ``None`` (issue #10656). Stage and
+    count each source/destination pair once.
 
     A file that any ``.lib <file> <section>`` reference reaches is read as
     a library, however the deck reached it (#10528): ngspice reads a
@@ -564,6 +567,7 @@ def _scan_deck_closure(
     """
     includes: list[dict[str, Any]] = []
     host_resolved: list[str] = []
+    host_paths: list[str | None] = []
     staged_files: set[tuple[str, str]] = set()
     libraries = _library_destinations(deck_path, deck_name, roots=roots, where=where)
     scheduled = {deck_name}
@@ -604,6 +608,11 @@ def _scan_deck_closure(
             )
             if host_target is not None:
                 host_resolved.append(host_target)
+                host_paths.append(
+                    sim_deck_expand.host_target_path(
+                        target, origin_dir=os.path.dirname(os.path.abspath(path))
+                    )
+                )
                 continue
             assert staged is not None  # _classify_include_target contract
             resolved, rel_dest = staged
@@ -626,7 +635,7 @@ def _scan_deck_closure(
             if directive != "`pre_osdi`" and rel_dest not in scheduled:
                 scheduled.add(rel_dest)
                 queue.append((resolved, rel_dest))
-    return includes, host_resolved
+    return includes, host_resolved, host_paths
 
 
 # --------------------------------------------------------------------------- #
@@ -655,8 +664,8 @@ def stage_deck_job(
     :class:`sim_decks_staging.DeckStager`'s: files whose bytes are
     identical ship once, under one shared name every unit that needs them
     references (issue #5539), which neither :func:`_copy_unit_files` (it
-    copies, never moves) nor :func:`_unit_input_key` (it hashes by
-    unit-relative ``name``) can notice.
+    copies, never moves) nor :func:`sim_decks_record.unit_input_key` (it
+    hashes by unit-relative ``name``) can notice.
     """
     units = plan_deck_units(request, request_dir=request_dir, allow_worker_form=False)
     stager = sim_decks_staging.DeckStager(
@@ -779,7 +788,9 @@ def run_deck_unit(
         if parent:
             os.makedirs(parent, exist_ok=True)
     _copy_unit_files(unit, unit_dir=unit_dir, staging_root=staging_root)
-    input_key = _unit_input_key(unit, staging_root=unit_dir, path_field="name")
+    input_key = sim_decks_record.unit_input_key(
+        unit, staging_root=unit_dir, path_field="name"
+    )
     # Issue #5738: materialize the generated init in the unit's own
     # directory -- `_spawn_engine` runs with cwd=unit_dir, so ngspice reads
     # exactly this file before touching the deck. Only called with lines
@@ -848,35 +859,6 @@ def run_deck_unit(
 # --------------------------------------------------------------------------- #
 # Completion records and --resume (issue #3957)
 # --------------------------------------------------------------------------- #
-
-
-def _unit_input_key(
-    unit: dict[str, Any], *, staging_root: str, path_field: str = "staged"
-) -> dict[str, Any]:
-    """The engine-independent part of a unit's resume key: the content
-    hashes of its deck, declared inputs and staged include closure (by
-    unit-relative name), its declared outputs, and its timeout. A seed the
-    caller bakes into the deck is part of ``deck_sha256``. Resume checks
-    the source paths. Execution hashes the copies staged in the unit directory
-    before launch configuration or the engine can modify them."""
-
-    def hashes(refs: list[dict[str, Any]]) -> dict[str, str | None]:
-        return {
-            ref["name"]: _provenance.sha256_file(
-                os.path.join(staging_root, ref[path_field])
-            )
-            for ref in refs
-        }
-
-    return {
-        "engine": "ngspice",
-        "deck": unit["deck"]["name"],
-        "deck_sha256": hashes([unit["deck"]])[unit["deck"]["name"]],
-        "inputs": hashes(unit["inputs"]),
-        "includes": hashes(unit["includes"]),
-        "outputs": sorted(unit.get("outputs", ())),
-        "timeout_s": unit["timeout_s"],
-    }
 
 
 def _keys_match(recorded: Any, current: dict[str, Any]) -> bool:
