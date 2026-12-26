@@ -4432,7 +4432,10 @@ and a `... ok|FAILED|skipped in N.Ns` line to **stderr**, regardless of
 `--format`. The `<name>` segment appears only for a member of a `cold_start`
 list. Each launched command also reports its wall time as `duration_s` in
 live JSON and on its text check line (issue #5817). The envelope written by
-`--output` omits timing, keeping the `--check` comparison reproducible.
+`--output` omits timing, keeping the `--check` comparison reproducible. The
+lines are never waited for (issue #10881): while stderr is a pipe that is
+full and not being read they are skipped, and the attestation keeps the
+envelope and the exit code it has when stderr is read.
 
 **Several cold starts over one file: `cold_start` as a list (issue #5641).**
 When several testbenches are implemented by one shared module — invoked with

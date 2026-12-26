@@ -18,10 +18,17 @@ from __future__ import annotations
 import errno
 import os
 import select
+import stat
 import sys
+import threading
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from typing import TextIO
+
+#: Held while a shared descriptor is switched to non-blocking and back.
+_mode_lock = threading.RLock()
+#: ``(st_dev, st_ino)`` of each pipe whose last line was cut short.
+_cut_short: set[tuple[int, int]] = set()
 
 
 def silence(stream: TextIO) -> None:
@@ -45,22 +52,88 @@ def silence(stream: TextIO) -> None:
 
 
 def print_best_effort(message: str, stream: TextIO | None = None) -> None:
-    """Write a line that must never fail the run to ``stream`` (stderr when
-    omitted), flushed.
+    """Write a line that must never fail or hold up the run to ``stream``
+    (stderr when omitted).
 
-    For progress a run can do without: whatever the write raises -- a closed
-    stream object, a full disk -- is dropped. A reader that has gone is
-    dropped the same way, and the stream is silenced as well: catching the
-    error alone leaves the line buffered for the shutdown flush to fail on."""
+    For progress and advisories a run can do without (issues #10747, #10881):
+    a line a full, unread pipe cannot take is skipped rather than waited for,
+    and whatever the write raises -- a closed stream object, a full disk -- is
+    dropped. The line goes to the descriptor, past the stream's buffer, so a
+    refused one leaves nothing for the shutdown flush to fail on. A reader
+    that has gone also has its stream silenced, as for every other writer."""
     if stream is None:
         stream = sys.stderr
     try:
-        print(message, file=stream, flush=True)
+        try:
+            # `select` and non-blocking mode are for sockets alone on Windows.
+            fd = None if sys.platform == "win32" else stream.fileno()
+        except (AttributeError, OSError):
+            fd = None  # no descriptor, so no reader to wait for
+        if fd is None:
+            print(message, file=stream, flush=True)
+        else:
+            encoding = getattr(stream, "encoding", None) or "utf-8"
+            errors = getattr(stream, "errors", None) or "backslashreplace"
+            _write_now(fd, f"{message}\n".encode(encoding, errors))
     except OSError as exc:
         if exc.errno == errno.EPIPE:
             silence(stream)
     except ValueError:
         pass
+
+
+def _write_now(fd: int, data: bytes) -> None:
+    """Write as much of ``data`` to ``fd`` as it takes without stalling.
+
+    A pipe takes a line of up to ``PIPE_BUF`` bytes whole or not at all. A
+    longer one can be cut short when there is not room for all of it; the next
+    line then starts on a line of its own."""
+    info = os.fstat(fd)
+    if not (stat.S_ISFIFO(info.st_mode) or stat.S_ISSOCK(info.st_mode)):
+        os.write(fd, data)  # a file or a terminal: no reader to fall behind
+        return
+    pipe = (info.st_dev, info.st_ino)
+    if pipe in _cut_short:
+        data = b"\n" + data
+    rest = memoryview(data)
+    with _nonblocking(fd) as target, suppress(BlockingIOError):
+        while rest:
+            rest = rest[os.write(target, rest) :]
+            # More than the pipe holds at once goes on only while its reader
+            # keeps making room.
+            if rest and not select.select([], [target], [], 0.1)[1]:
+                break
+    if not rest:
+        _cut_short.discard(pipe)
+    elif len(rest) < len(data):
+        _cut_short.add(pipe)
+
+
+@contextmanager
+def _nonblocking(fd: int) -> Iterator[int]:
+    """A descriptor for ``fd``'s pipe or socket on which a write never waits.
+
+    Non-blocking mode belongs to the open file description, which other
+    descriptors and processes share. Linux reopens a pipe through procfs,
+    which gives this write a description of its own. Elsewhere, and for a
+    socket, the mode is switched for the one write and then restored."""
+    try:
+        own = os.open(f"/proc/self/fd/{fd}", os.O_WRONLY | os.O_NONBLOCK)
+    except OSError:
+        own = None
+    if own is not None:
+        try:
+            yield own
+        finally:
+            os.close(own)
+        return
+    with _mode_lock:
+        blocking = os.get_blocking(fd)
+        os.set_blocking(fd, False)
+        try:
+            yield fd
+        finally:
+            os.set_blocking(fd, blocking)
 
 
 @contextmanager
