@@ -12,27 +12,50 @@ satisfied by sharing any *one* island, a split group can be ``clean``.
 Every report therefore carries ``same_net_groups``: one entry per declared
 group, whether or not it produced a finding, naming its members, the number
 of distinct labelled islands across them and the members on each island. It
-is derived from the same label matches ``nets[]`` reports, so it is never an
-input to a finding, a roll-up or an exit code.
+is never an input to a finding, a roll-up or an exit code.
+
+Membership is read from the exact label strings on each extracted island,
+not from ``Net.expanded_name()``. That display name comma-joins the labels
+and generates ``$N`` for an island carrying none, so splitting it cannot tell
+one text ``A,B`` from the two texts ``A`` and ``B``, or a drawn ``$1`` from
+an unlabelled island -- and this report states positively which names are
+joined.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Iterator
 from typing import Any
 
-from .erc_ties import _declared_same_net_pairs, _same_net_group_ids
+
+def _island_label_texts(
+    l2n: Any, circuit: Any, roles: Iterable[str]
+) -> Iterator[set[str]]:
+    """The exact label strings on each labelled island of ``circuit``, over
+    every ``stackup`` role in ``roles`` that registered a label layer (see
+    :func:`~klayout_tools.erc.register_label_layer`)."""
+    indexes = [l2n.layer_index(f"{role}_label") for role in roles]
+    label_layers = [index for index in indexes if index is not None]
+    for net in circuit.each_net():
+        # ``name`` is empty for an island carrying no label text.
+        if net.cluster_id == 0 or not net.name:
+            continue
+        yield {
+            text.string
+            for index in label_layers
+            for text in l2n.texts_of_net(net, index, False).each()
+        }
 
 
 def same_net_groups(
-    nets_decl: list[dict[str, Any]], clusters_by_name: dict[str, set[int]]
+    l2n: Any, circuit: Any, roles: Iterable[str], group_ids: dict[str, int]
 ) -> list[dict[str, Any]]:
     """The ``same_net_groups`` entries of a run.
 
-    ``clusters_by_name`` maps each declared name to the ``cluster_id`` set
-    of its labelled islands -- the matches ``nets[].matched_islands`` counts.
-    One entry per ``same_net_as`` group (the transitive closure
-    :func:`~klayout_tools.erc_ties._same_net_group_ids` computes, so two or
-    more members), in the spec order of each group's first-declared member.
+    ``group_ids`` maps each declared name, in spec order, to its intended-net
+    group (:func:`~klayout_tools.erc_ties._same_net_group_ids`, the
+    transitive closure of ``same_net_as``). One entry per group of two or
+    more members, in the spec order of each group's first-declared member.
     ``[]`` when the spec declares no ``same_net_as``.
 
     - ``members``: the group's names in spec order. A name on no island
@@ -48,23 +71,26 @@ def same_net_groups(
     statement that the group is one net; a count above one says how many it
     falls into, and which names are still joined.
     """
-    pairs = _declared_same_net_pairs(nets_decl)
-    if not pairs:
+    members: dict[int, list[str]] = {}
+    for name, group_id in group_ids.items():
+        members.setdefault(group_id, []).append(name)
+    tied = {gid: names for gid, names in members.items() if len(names) > 1}
+    if not tied:
         return []
-    group_by_name = _same_net_group_ids(nets_decl, pairs)
-    by_group: dict[int, list[str]] = {}
-    for decl in nets_decl:
-        by_group.setdefault(group_by_name[decl["name"]], []).append(decl["name"])
-    groups: list[dict[str, Any]] = []
-    for members in by_group.values():
-        if len(members) < 2:
-            continue
-        by_island: dict[int, list[str]] = {}
-        for name in members:
-            for cluster in clusters_by_name[name]:
-                by_island.setdefault(cluster, []).append(name)
-        islands = sorted(by_island.values())
-        groups.append(
-            {"members": members, "island_count": len(islands), "islands": islands}
-        )
-    return groups
+    islands: dict[int, list[list[str]]] = {gid: [] for gid in tied}
+    spec_order = {name: i for i, name in enumerate(group_ids)}
+    for texts in _island_label_texts(l2n, circuit, roles):
+        on_island: dict[int, list[str]] = {}
+        for name in sorted(texts & spec_order.keys(), key=spec_order.__getitem__):
+            on_island.setdefault(group_ids[name], []).append(name)
+        for gid, names in on_island.items():
+            if gid in tied:
+                islands[gid].append(names)
+    return [
+        {
+            "members": names,
+            "island_count": len(islands[gid]),
+            "islands": sorted(islands[gid]),
+        }
+        for gid, names in tied.items()
+    ]

@@ -6,9 +6,10 @@
   be `clean` while split, since a pair is satisfied by sharing any one
   island. A new always-present top-level `same_net_groups` list carries one
   entry per declared group, finding or not: its `members`, the
-  `island_count` (distinct labelled islands across them, the basis of
-  `nets[].matched_islands`) and the members on each island. "These N labels
-  are one net" is now `island_count: 1` with every member on that island.
+  `island_count` (distinct labelled islands across them) and the members on
+  each island, matched on the exact label text rather than the extractor's
+  comma-joined net name. "These N labels are one net" is now
+  `island_count: 1` with every member on that island.
   The count is over drawn conductor alone, so a pair joined only through the
   substrate stays two islands beside `provenance.substrate_declared_joins`.
   Reporting only: `erc_findings`, `erc_status`, `status` and coverage are

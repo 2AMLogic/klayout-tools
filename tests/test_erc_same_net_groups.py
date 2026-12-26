@@ -14,12 +14,19 @@ from __future__ import annotations
 
 import json
 
+import klayout.db as kdb
 import pytest
 
 from helpers.erc_substrate_fixtures import _ptie, _run, _spec, _two_rails
 from klayout_tools.cli import main
-from klayout_tools.erc import rerun_erc_report
-from test_erc import _same_net_as_report
+from klayout_tools.erc import rerun_erc_report, run_erc
+from test_erc import (
+    _nets_fixture_layout,
+    _nets_spec,
+    _same_net_as_report,
+    _um,
+    _write_spec,
+)
 
 VSS = {"name": "VSS", "kind": "supply"}
 TIED = ({"name": "A", "kind": "supply", "same_net_as": "VSS"},)
@@ -132,6 +139,67 @@ def test_a_member_matching_no_geometry_is_kept_on_no_island(tmp_path):
 
     assert report["same_net_groups"] == [
         {"members": ["VSS", "VSS_SUB"], "island_count": 1, "islands": [["VSS"]]}
+    ]
+
+
+@pytest.mark.parametrize(
+    ("members", "labels", "islands"),
+    [
+        (["A", "B"], ["A,B"], []),
+        (["A", "B"], ["A", "B"], [["A", "B"]]),
+        (["A,B", "C"], ["A,B", "C"], [["A,B", "C"]]),
+        (["A,B", "C"], ["A", "B", "C"], [["C"]]),
+        (["VSS", "$1"], ["VSS"], [["VSS"]]),
+        (["VSS", "$1"], ["VSS", "$1"], [["VSS", "$1"]]),
+    ],
+    ids=[
+        "one-comma-text-is-neither-name",
+        "two-texts-are-both-names",
+        "drawn-comma-name",
+        "absent-comma-name",
+        "absent-dollar-name",
+        "drawn-dollar-name",
+    ],
+)
+def test_members_are_matched_against_each_islands_exact_label_text(
+    tmp_path, members, labels, islands
+):
+    """``Net.expanded_name()`` comma-joins an island's labels and generates
+    ``$1`` for the fixture's unlabelled gate island; neither is a drawn
+    label, so neither may put a member on an island."""
+    first, second = members
+    report = _same_net_as_report(
+        tmp_path,
+        "exact",
+        nets=[
+            {"name": first, "kind": "supply"},
+            {"name": second, "kind": "supply", "same_net_as": first},
+        ],
+        bars=[(10, 14, labels)],
+    )
+
+    assert report["same_net_groups"] == [
+        {"members": members, "island_count": len(islands), "islands": islands}
+    ]
+
+
+def test_labels_of_one_island_are_read_from_every_stackup_label_layer(tmp_path):
+    layout, top, _, _, label = _nets_fixture_layout()
+    licon = layout.layer(2, 0)
+    top.shapes(licon).insert(kdb.Box.new(_um(0.2), _um(0.2), _um(0.4), _um(0.4)))
+    top.shapes(label).insert(kdb.Text("VSS", kdb.Trans(_um(0.5), _um(0.5))))
+    top.shapes(layout.layer(1, 5)).insert(kdb.Text("A", kdb.Trans(_um(0.7), _um(0.7))))
+    gds = tmp_path / "two_layers.gds"
+    layout.write(str(gds))
+    spec = _nets_spec(nets=[VSS, *TIED])
+    spec["stackup"][0]["label_layer"] = "1/5"
+    spec["vias"] = [{"name": "licon", "layer": "2/0", "between": ["poly", "li1"]}]
+    _write_spec(tmp_path / "two_layers.erc.json", spec)
+
+    report = run_erc(str(gds), str(tmp_path / "two_layers.erc.json"))
+
+    assert report["same_net_groups"] == [
+        {"members": ["VSS", "A"], "island_count": 1, "islands": [["VSS", "A"]]}
     ]
 
 

@@ -3179,9 +3179,9 @@ Every report therefore carries `same_net_groups`, finding or not:
   chain `B: same_net_as A`, `C: same_net_as A` is one entry — in the spec
   order of each group's first-declared member. `[]` when the spec declares
   no `same_net_as`.
-- `members` lists the group's names in spec order. A name on no island
-  matched no labelled geometry (its own `nets[].matched_islands` is `0`);
-  it stays in `members` rather than being dropped.
+- `members` lists the group's names in spec order. A name on no island is
+  the text of no label on any extracted conductor; it stays in `members`
+  rather than being dropped.
 - `island_count` is the number of distinct labelled islands across all
   members: an island two names share counts once, and a name with several
   islands contributes each. It always equals the length of `islands`.
@@ -3194,8 +3194,16 @@ many nets the group falls into and which names are still joined — the
 question a single `erc.expected_short_missing` on a three-member chain
 leaves open, since it names only the one unsatisfied pair.
 
-**The count is over labelled islands**, the basis of
-`nets[].matched_islands` and under its bound (see
+**A member is on an island when a label drawn on it reads exactly that
+name.** The extractor's display name of a net comma-joins its labels and is
+`$N` for a net with none, so one label reading `A,B` puts neither `A` nor `B`
+on an island, and a declared `$1` matches only a label reading `$1`.
+`nets[].matched_islands` and the `erc_findings` rules split the display name
+instead, so for a name containing a comma, or spelled `$N`, they can disagree
+with this list. For any other name they match the same islands.
+
+**The count is over labelled islands**, as
+`nets[].matched_islands` is, and under its bound (see
 "`erc.unconnected_net` counts labelled islands, not conductor islands"
 above): a severed piece that carries no label is not an island here either,
 so label every piece of a rail you want counted. And it is over the
@@ -4312,8 +4320,8 @@ forward regardless (a `diode_insertion` remedy):
 | `nets[].unlabelled_bbox` | object \| null | (issue #2510) The remainder's extent across all owned roles (`{left, bottom, right, top}`, raw database units — the `erc_findings[].bbox` convention), so a non-zero remainder points at the orphan. `null` when the remainder is empty or not measured. Raw, like the two above. |
 | `nets[].unlabelled_allowed_islands` | integer \| null | (issue #2524) How many of `unlabelled_islands` the entry's own `nets[].unlabelled_allowed_boxes` declaration excused — the islands that did **not** gate `erc.unlabelled_conductor` because all of their geometry on the owned roles falls inside a declared box. `0` for an entry that owns roles and declared no boxes; `null` alongside the three raw values when `roles` is empty. The gating count is `unlabelled_islands - unlabelled_allowed_islands`. |
 | `same_net_groups` | array\<object\> | (issue #11204) One entry per `nets[].same_net_as` group — the transitive closure, so two or more members — in the spec order of each group's first-declared member, **whether or not the group produced a finding**. `[]` when the spec declares no `same_net_as`. Reporting only: no finding, roll-up or status reads it. See "The islands a tie group falls into" above. |
-| `same_net_groups[].members` | array\<string\> | The group's declared `nets[].name` values, in spec order. A name on no island matched no labelled geometry (`nets[].matched_islands: 0`); it is kept here, not dropped. |
-| `same_net_groups[].island_count` | integer | The number of distinct **labelled** islands across all members — the basis of `nets[].matched_islands`, under its bound: an island two members share counts once, a member with several islands contributes each, and an unlabelled conductor piece is none. Always the length of `islands`. `1` with `islands == [members]` is the positive statement that the group is one net; above `1` the group is split, even when `erc_status` is `clean`. |
+| `same_net_groups[].members` | array\<string\> | The group's declared `nets[].name` values, in spec order. A name on no island is the text of no label on any extracted conductor; it is kept here, not dropped. |
+| `same_net_groups[].island_count` | integer | The number of distinct **labelled** islands across all members, matched on exact label text — under the bound of `nets[].matched_islands`: an island two members share counts once, a member with several islands contributes each, and an unlabelled conductor piece is none. Always the length of `islands`. `1` with `islands == [members]` is the positive statement that the group is one net; above `1` the group is split, even when `erc_status` is `clean`. |
 | `same_net_groups[].islands` | array\<array\<string\>\> | The member names on each island, in spec order within an island; the islands are sorted by those names. Counted over the drawn-conductor graph only — a pair joined through the substrate (`provenance.substrate_declared_joins`) stays two islands. |
 | `erc_findings`   | array\<object\> | One entry per ERC violation found by the checks in "ERC finding checks" above (issue #861) — empty when clean, or when no `nets`/`ties` spec sections were provided (the `erc.floating_gate` check still always runs). |
 | `erc_findings[].rule` | string     | One of `erc.floating_gate`, `erc.unconnected_net`, `erc.multiply_driven_net`, `erc.missing_tie`, `erc.supply_short`, `erc.expected_short_missing` (issue #2463), `erc.unlabelled_conductor` (issue #2524), `erc.missing_conductor`, `erc.unreachable_conductor`, `erc.supply_domain` (issue #8931) — matching `klt drc`'s `violations[].rule` convention. A new rule id is an additive value-set change (`docs/json-contract.md`), not a `schema_version` bump. |

@@ -1355,16 +1355,15 @@ def _net_connectivity_findings(
 ) -> tuple[list[dict[str, Any]], ...]:
     """Grade the declared nets against the full-layout label matches.
 
-    Each match represents one labelled electrical island. Check its count
-    against ``nets[].islands`` (default one) and locate the islands on a
-    mismatch. Compare shared clusters across declared names to detect
-    accidental shorts or missing intentional ties (``same_net_as``).
+    Each match is one labelled electrical island. Check the count against
+    ``nets[].islands`` (default one), locating them on a mismatch, and compare
+    shared clusters for accidental shorts or missing ties (``same_net_as``).
 
     A net may also own whole roles or declare an expected footprint on
-    shared roles. Whole-role checks count islands reachable from no label;
-    footprint checks measure drawn conductor and reachability from this
-    name. Return the findings, the per-net measurements, the exclusions
-    used to grade the whole-role checks and the ``same_net_groups`` list.
+    shared roles: whole-role checks count islands reachable from no label,
+    footprint checks drawn conductor and reachability from this name.
+    Return the findings, per-net measurements, whole-role check exclusions
+    and the ``same_net_groups`` list.
     """
     if not nets_decl:
         return [], [], [], []
@@ -1470,15 +1469,16 @@ def _net_connectivity_findings(
             cluster_to_names.setdefault(net.cluster_id, []).append(decl["name"])
 
     pairs = _declared_same_net_pairs(nets_decl)
+    group_ids = _same_net_group_ids(nets_decl, pairs)
     findings.extend(
         _cross_name_short_findings(
             cluster_to_names,
             {decl["name"]: decl["kind"] for decl in nets_decl},
-            _same_net_group_ids(nets_decl, pairs),
+            group_ids,
         )
     )
     findings.extend(_expected_short_findings(pairs, clusters_by_name))
-    groups = same_net_groups(nets_decl, clusters_by_name)
+    groups = same_net_groups(l2n, circuit, layer_index, group_ids)
     return findings, declared_nets, net_exclusions, groups
 
 
