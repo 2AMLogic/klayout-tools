@@ -1041,6 +1041,8 @@
         "klayout_tools.pdk_models",
         "klayout_tools.pdk_native_drc",
         "klayout_tools.pdk_option_devices",
+        "klayout_tools.pdk_option_flow",
+        "klayout_tools.pdk_option_ruby",
         "klayout_tools.pdk_option_runner",
         "klayout_tools.pdk_output_dbu",
         "klayout_tools.pdk_pcell",
@@ -2841,12 +2843,6 @@
       "exporter": "klayout_tools.drc_deck_includes",
       "symbol": "_deck_script_files",
       "reason": "Issue #10314: the variant's option-controlled device declarations sit in the LVS runset's `%include`d rule decks, so the read must follow the same deck include closure (Ruby require/load and KLayout `# %include`, breadth-first, bounded) the DRC engine and its preflight already resolve; a second walker would drift from it. Retire this entry if the walker is promoted to a public or shared name."
-    },
-    {
-      "consumer": "klayout_tools.pdk_option_devices",
-      "exporter": "klayout_tools.deck_global_defaults",
-      "symbol": "_strip_ruby_comment",
-      "reason": "Issue #10314: a commented-out `extract_devices` declaration must declare nothing, under the same quote-aware Ruby comment rule the deck-default reader already applies to these runsets; a second copy would drift from it. Retire this entry if the helper is promoted to a public or shared name."
     }
   ]
 }

@@ -48,9 +48,9 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any
 
-from .deck_global_defaults import _strip_ruby_comment
 from .drc_deck_includes import _deck_script_files
 from .pdk import _klayout_lvs_dir, lvs_deck_file, variant_dir_of
+from .pdk_option_ruby import ruby_code
 from .pdk_option_runner import Runner, read_runner
 
 #: The runner a variant ships beside its LVS runset (gf180mcuD and sky130A
@@ -67,7 +67,6 @@ _DECK_OPTION_RE = re.compile(
     r"""^\s*(?P<constant>[A-Z][A-Z0-9_]*)\s*=\s*\$(?P<key>\w+)"""
     r"""(?:\s*\|\|\s*(['"])(?P<default>[^'"]*)\3)?\s*(?:#.*)?$"""
 )
-_RUBY_BLOCK_COMMENT_RE = re.compile(r"^=begin\b.*?^=end\b[^\n]*", re.M | re.S)
 _CASE_RE = re.compile(r"^\s*case\s+(?P<subject>\$?[A-Za-z_]\w*)\s*(?:#.*)?$")
 # `when 'a', 'b'` -- a branch that is exactly a list of quoted literals.
 _WHEN_LIST_RE = re.compile(
@@ -107,6 +106,7 @@ def option_device_families(pdk: dict[str, Any] | None) -> dict[str, Any]:
                  "status": "known" | "unknown", "reason": None | <why unknown>,
                  "values": {"1k": [<model>, ...], ...},
                  "excluded": {<model>: [<value that builds it>, ...], ...},
+                 "undecided": [<model>, ...],
                  "rule_decks": [<variant-relative path>, ...]},
                 ...  -- one per option whose deck branches build devices
             ],
@@ -116,8 +116,9 @@ def option_device_families(pdk: dict[str, Any] | None) -> dict[str, Any]:
     own default -- ``None`` with reason ``runner_binding_unreadable`` when the
     runner may bind the option in a form not read (see :meth:`_Runner.hides`).
     ``excluded`` is filled only for a ``known`` option, whose selected value
-    the deck lists. Paths are relative to the variant directory, so the
-    payload never carries a host path.
+    the deck lists; ``undecided`` only for an ``unknown`` one -- the models it
+    controls, which the variant may or may not build. Paths are relative to
+    the variant directory, so the payload never carries a host path.
     """
     pdk = pdk or {}
     variant = pdk.get("variant")
@@ -240,8 +241,10 @@ class _Family:
     values: dict[str, dict[str, Counter[str]]] = field(default_factory=dict)
     #: The ``else`` branch's models, provided under every selection.
     else_models: dict[str, Counter[str]] = field(default_factory=dict)
+    #: The models of a branch whose ``when`` values could not be read.
+    unlisted: Counter[str] = field(default_factory=Counter)
     #: Lower-cased models the deck also declares outside this option's
-    #: literal branches, so no value of it is shown to be exclusive.
+    #: branches, so no value of it is shown to be exclusive.
     elsewhere: set[str] = field(default_factory=set)
     files: set[str] = field(default_factory=set)
     ambiguous: bool = False
@@ -252,7 +255,7 @@ def _deck_families(deck_files: list[str], variant_dir: str) -> dict[str, _Family
     whose branches build at least one device class."""
     families: dict[str, _Family] = {}
     decks = [
-        (_ruby_code(_read(path) or ""), _relative(path, variant_dir) or "")
+        (ruby_code(_read(path) or ""), _relative(path, variant_dir) or "")
         for path in deck_files
     ]
     # A constant is bound where the driver declares it and switched on in a
@@ -265,16 +268,10 @@ def _deck_families(deck_files: list[str], variant_dir: str) -> dict[str, _Family
     families = {
         key: family
         for key, family in families.items()
-        if family.values or family.else_models
+        if family.values or family.else_models or family.unlisted
     }
     _mark_shared_models(families, [text for text, _ in decks])
     return families
-
-
-def _ruby_code(text: str) -> str:
-    """``text`` without its ``=begin``/``=end`` blocks and ``#`` comments."""
-    text = _RUBY_BLOCK_COMMENT_RE.sub("", text)
-    return "\n".join(_strip_ruby_comment(line) for line in text.splitlines())
 
 
 def _mark_shared_models(families: dict[str, _Family], texts: list[str]) -> None:
@@ -287,7 +284,7 @@ def _mark_shared_models(families: dict[str, _Family], texts: list[str]) -> None:
         for match in _EXTRACT_MODEL_RE.finditer(text)
     )
     for family in families.values():
-        attributed: Counter[str] = Counter()
+        attributed = Counter(model.lower() for model in family.unlisted.elements())
         for branch in [*family.values.values(), family.else_models]:
             for model, decks in branch.items():
                 attributed[model.lower()] += sum(decks.values())
@@ -328,7 +325,7 @@ def _scan_cases(
         elif case.header(line):
             if case.closed:
                 case = None
-        elif case.values is not None:
+        else:
             for match in _EXTRACT_MODEL_RE.finditer(line):
                 case.record(match["model"], deck_file)
 
@@ -381,7 +378,10 @@ class _Case:
 
     def record(self, model: str, deck_file: str) -> None:
         self.family.files.add(deck_file)
-        values = self.values or []
+        if self.values is None:
+            self.family.unlisted[model] += 1
+            return
+        values = self.values
         # One declaration under `when 'a', 'b'` is counted once, in `a`.
         for index, value in enumerate(values):
             branch = (
@@ -406,30 +406,51 @@ def _option_entry(key: str, family: _Family, runner: Runner) -> dict[str, Any]:
             for value, models in sorted(family.values.items())
         },
         "excluded": {},
+        "undecided": [],
         "rule_decks": sorted(family.files),
     }
     if key in runner.bindings:
         entry["selected"], entry["selected_from"] = runner.bindings[key], "runner"
     elif runner.hides(key):
         entry["reason"] = "runner_binding_unreadable"
-        return entry
     elif family.default is not None:
         entry["selected"], entry["selected_from"] = family.default, "deck_default"
-    reason = _unknown_reason(family, entry["selected"])
-    if reason is not None:
-        entry["reason"] = reason
+    entry["reason"] = entry["reason"] or _unknown_reason(family, entry["selected"])
+    if entry["reason"] is not None:
+        entry["undecided"] = _undecided(family)
         return entry
-    provided = set(family.values[entry["selected"]]) | set(family.else_models)
-    every = {model for models in family.values.values() for model in models}
-    entry["excluded"] = {
-        model: sorted(
-            value for value, models in family.values.items() if model in models
-        )
-        for model in sorted(every - provided, key=str.lower)
-        if model.lower() not in family.elsewhere
-    }
+    entry["excluded"] = _excluded(family, entry["selected"])
     entry["status"] = STATUS_KNOWN
     return entry
+
+
+def _excluded(family: _Family, selected: str) -> dict[str, list[str]]:
+    """``{model: values that build it}`` for the models ``selected`` does not.
+    Model names are compared without case, as the simulator reads them, and
+    keep the deck's spelling."""
+    provided = {
+        model.lower() for model in [*family.values[selected], *family.else_models]
+    }
+    builds: dict[str, tuple[str, set[str]]] = {}
+    for value, models in sorted(family.values.items()):
+        for model in sorted(models):
+            builds.setdefault(model.lower(), (model, set()))[1].add(value)
+    return {
+        model: sorted(values)
+        for lower, (model, values) in sorted(builds.items())
+        if lower not in provided and lower not in family.elsewhere
+    }
+
+
+def _undecided(family: _Family) -> list[str]:
+    """The models an unreadable option controls: all its branches declare,
+    less those the deck builds whatever it selects."""
+    provided = {model.lower() for model in family.else_models} | family.elsewhere
+    controlled = set(family.unlisted).union(*family.values.values())
+    return sorted(
+        (model for model in controlled if model.lower() not in provided),
+        key=str.lower,
+    )
 
 
 def _unknown_reason(family: _Family, selected: str | None) -> str | None:

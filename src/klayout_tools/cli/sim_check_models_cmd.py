@@ -9,11 +9,12 @@ Kept out of :mod:`klayout_tools.cli.sim_cmd` (at its size ceiling), like the
 
 Exit codes: ``0`` ``clean`` or ``findings`` (the diagnostic is a warning
 unless promoted), ``4`` ``not_checked`` (the variant's runset cannot be read,
-so nothing was judged -- the sweep's "incomplete" code), ``1`` an error: an
-unresolvable variant, an unreadable netlist, or ``--fail-on-diagnostic
-model_option_excluded`` selecting an emitted warning (the error envelope then
-carries the records under ``error.diagnostics``), ``2`` a usage error --
-including neither ``--pdk`` nor ``$PDK`` naming a variant.
+or a referenced model could not be judged -- the sweep's "incomplete" code),
+``1`` an error: an unresolvable variant, an unreadable netlist, or
+``--fail-on-diagnostic model_option_excluded`` selecting an emitted warning
+(the error envelope then carries the records under ``error.diagnostics``),
+``2`` a usage error -- including neither ``--pdk`` nor ``$PDK`` naming a
+variant.
 """
 
 from __future__ import annotations
@@ -71,6 +72,12 @@ def print_text(report: dict[str, Any]) -> None:
         print(
             f"  diagnostic: {diagnostic['severity']} {diagnostic['code']}"
             f" - {escaped(diagnostic['message'])}"
+        )
+    for entry in report["unjudged"]:
+        print(
+            f"  unjudged: {escaped(entry['model'])} "
+            f"({escaped(', '.join(entry['instances']))}) - {entry['reason']} "
+            f"({escaped(entry['option'])})"
         )
 
 

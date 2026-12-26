@@ -269,7 +269,7 @@ this document (and the code) win.
   neither it is a usage error, exit `2`) and `--pdk-root` pins the
   install. Emits `mode: "check_models"` with `status` `clean`/`findings`
   (exit `0`) or `not_checked` (exit `4`: the variant's runset cannot be
-  read); `--fail-on-diagnostic model_option_excluded` promotes an emitted
+  read, or a referenced model could not be judged); `--fail-on-diagnostic model_option_excluded` promotes an emitted
   warning to exit `1`. See "Models the variant's options exclude" below.
 - `--closure-ignored-paths` (issue #10246) — **name the Git-ignored files in
   `environment.netlist_closure[]`.** By default a netlist or include that is
@@ -14630,7 +14630,15 @@ both statically — parsed or matched, never imported, executed or evaluated:
    condition around it is decided by the variant; a write under any other
    condition (a nested `if` on another argument, a loop, a `try`), or of a
    computed value, leaves that option unread until a later unconditional
-   literal replaces it. A dict merge (`.update()`, `|=`) does the same to
+   literal replaces it. Only the mapping that supplies the switches counts: a
+   dict a function builds and returns (at module level, one the module writes
+   and keeps in use). A dict built and kept to itself is unrelated. A write to
+   a mapping the function did not build (a caller's override, a helper's
+   parameter), or anything that may change the supplied one unseen (rebinding
+   it, passing it to a call, aliasing it), leaves the option unread. The
+   variant selector is `--variant` itself (`x["--variant"]`,
+   `x.get("--variant")`, `x.variant`, `variant`), never a look-alike such as
+   `--reference-variant`. A dict merge (`.update()`, `|=`) does the same to
    the keys it writes out; one that does not write them all out
    (`switches.update(overrides)`, `**overrides`) may overwrite anything, so
    it leaves every option not literally rebound afterwards unread. The
@@ -14653,7 +14661,8 @@ but not under the selected one. A class the deck also extracts outside that
 option's branches (unconditionally, like `rm1`, or under another option), an
 `else` branch's classes, or a name the deck never declares (the SPICE
 library's own `cap_mim_1f0_m2m3_noshield` wrapper, say) is never excluded.
-Commented-out declarations (`#`, `=begin`/`=end`) declare nothing. Nothing is hardcoded per PDK: the installed gf180mcuD runset
+Model names are compared without case. Commented-out declarations (`#`,
+`=begin`/`=end`) and calls quoted in a string or heredoc declare nothing. Nothing is hardcoded per PDK: the installed gf180mcuD runset
 yields the `poly_res` and `mim_cap` families (and `metal_top`'s terminal
 resistors), and a changed runner binding in the variant's own files changes
 which models warn.
@@ -14682,12 +14691,25 @@ scanned), `.control` blocks and every dot-card skipped (a
 names matched case-insensitively. Only the token at a card's model position
 is judged: the last positional token of an `X` call (after its nodes, before
 the `key=value` parameters — `w = 1` and a quoted expression are single
-tokens), the slot after the nodes of an `M`/`D`/`Q`/`J`/`Z` card, and the
-slot before a bare `R`/`C` value when one follows. Not followed: the
+tokens), the slot after the nodes of an `M`/`D`/`J`/`Z` card, the last
+non-numeric token of a `Q` card (area factors follow the model), and the first
+non-value token after the two nodes of an `R`/`C`/`L` card (`R a b model
+l=2u` and `R a b 4k model`). A card inside `.if` … `.endif` is never called
+excluded: conditions are not evaluated, so it is not established as active.
+Not followed: the
 `.include`/`.lib` closure (a model library is never the design — an
 instance inside an included sub-block file is not seen), a model name given
 as a parameter or expression, and whether a `.subckt` body in the file is
 ever instantiated (its instance cards are scanned as part of the design).
+
+**What `--check-models` could not judge.** Its payload carries `unjudged[]`
+(`model`, `option`, `reason`, `instances`) for referenced models that no
+verdict covers: `option_unknown` (the option controlling the model is
+unknown, though others are known) and `conditional_instance` (an excluded or
+unknown model instantiated only inside `.if`). With no finding, a non-empty
+list makes `status` `not_checked` (exit `4`), never `clean`. Each
+`capability.options[]` entry lists the models an unknown option controls in
+`undecided`.
 
 **Promoting the warning.** `model_option_excluded` is in the
 `options.fail_on_diagnostic` vocabulary, but unlike the corner-graded codes

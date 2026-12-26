@@ -32,7 +32,9 @@ dot-card (a ``.subckt`` or ``.model`` *declaration* is not an instantiation)
 skipped, and every card read with the shared tokenizer. Only the token at a
 card's model position is judged -- the last positional token of an ``X``
 call, the fixed slot after the nodes of an ``M``/``D``/``Q``/``J``/``Z``
-card, and the slot before a bare passive's value. Not followed: the
+card, and a bare passive's first non-value token after its two nodes. A card
+inside ``.if`` is not established as active (conditions are not evaluated), so
+it is never called excluded. Not followed: the
 ``.include``/``.lib`` closure (a model library is never the design), a model
 name given as a parameter or expression, and whether a ``.subckt`` body in
 the file is ever instantiated.
@@ -41,6 +43,7 @@ the file is ever instantiated.
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Sequence
 from typing import Any
 
@@ -68,10 +71,14 @@ CHECK_MODELS_MODE = "check_models"
 #: its own. A card of any other letter names no model position.
 _PRIMITIVE_MODEL_INDEX = {"m": 5, "d": 3, "j": 4, "z": 4}
 
-#: ``R a b model value`` / ``C a b model value``: a bare passive carries a
-#: model only when a positional value follows the slot after its two nodes,
-#: so ``R a b 1k`` reads ``1k`` as the value, never as a model.
-_BARE_PASSIVE_WITH_MODEL = 5
+#: The passives whose card may carry a model: ``R a b model [value]`` or the
+#: value-first ``R a b value model``.
+_PASSIVE_KINDS = ("r", "c", "l")
+
+# A numeric literal with its optional scale/unit suffix (`4k`, `1meg`, `2u`);
+# `2N2222` is a name.
+_NUMBER_RE = re.compile(r"^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?[a-z]*$", re.I)
+_CONDITIONAL_RE = re.compile(r"\.(?P<directive>if|endif)\b", re.I)
 
 
 def instance_models(text: str) -> list[tuple[str, str]]:
@@ -87,16 +94,30 @@ def instance_models(text: str) -> list[tuple[str, str]]:
     -- so ``w = 1`` and a quoted expression are one token, and the model is
     the token before the tail (the last positional token of the card).
     """
-    found: list[tuple[str, str]] = []
+    return scan_instances(text)[0]
+
+
+def scan_instances(
+    text: str,
+) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """:func:`instance_models`, split into ``(active, conditional)``: the
+    cards outside every ``.if``/``.endif`` block, and those inside one."""
+    active: list[tuple[str, str]] = []
+    conditional: list[tuple[str, str]] = []
+    depth = 0
     for card in circuit_lines(_element_cards(text)):
         tokens = split_spice_tokens(card)
         name = tokens[0]
+        directive = _CONDITIONAL_RE.match(name)
+        if directive is not None:
+            opens = directive["directive"].lower() == "if"
+            depth = depth + 1 if opens else max(depth - 1, 0)
         if not name[0].isalpha():
             continue
         model = _card_model(name, tokens[1:])
         if model is not None:
-            found.append((name, model))
-    return found
+            (conditional if depth else active).append((name, model))
+    return active, conditional
 
 
 def _element_cards(text: str) -> list[str]:
@@ -134,13 +155,28 @@ def _card_model(name: str, tokens: Sequence[str]) -> str | None:
         return positional[-1] if positional else None
     positional = [name, *_positional(tokens)]
     if kind == "q":
-        # Four nodes when a fifth positional token is there, else three.
-        return _at(positional, 5 if len(positional) > 5 else 4)
-    if kind in ("r", "c"):
-        return (
-            _at(positional, 3) if len(positional) >= _BARE_PASSIVE_WITH_MODEL else None
-        )
+        return _bjt_model(positional)
+    if kind in _PASSIVE_KINDS:
+        return next((token for token in positional[3:5] if not _is_value(token)), None)
     return _at(positional, _PRIMITIVE_MODEL_INDEX.get(kind, -1))
+
+
+def _is_value(token: str) -> bool:
+    """A number or an expression (or a card keyword), never a model name."""
+    return (
+        token[0] in "{'\"("
+        or token.lower() in ("ac", "off")
+        or _NUMBER_RE.match(token) is not None
+    )
+
+
+def _bjt_model(positional: list[str]) -> str | None:
+    """``Q c b e [s] model [area ...] [off]``: the last token that is not a
+    value, after at least three nodes."""
+    end = len(positional)
+    while end > 5 and _is_value(positional[end - 1]):
+        end -= 1
+    return positional[end - 1] if end >= 5 else None
 
 
 def _at(positional: list[str], index: int) -> str | None:
@@ -149,7 +185,7 @@ def _at(positional: list[str], index: int) -> str | None:
 
 def _load_instances(
     netlist_path: str, replaced: Sequence[str] = ()
-) -> list[tuple[str, str]]:
+) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
     """The instance cards of the netlist, without the ``.subckt`` blocks named
     in ``replaced``; raises naming a missing, unreadable or non-UTF-8 file."""
     if not os.path.isfile(netlist_path):
@@ -171,7 +207,7 @@ def _load_instances(
         for first, last in reversed(find_blocks(text, name)):
             del lines[first : last + 1]
         text = "\n".join(lines)
-    return instance_models(text)
+    return scan_instances(text)
 
 
 def exclusion_diagnostics(
@@ -194,7 +230,7 @@ def exclusion_diagnostics(
         return []
     replaced = [entry["name"] for entry in (overrides or {}).get("subckt", ())]
     try:
-        instances = _load_instances(netlist_path, replaced)
+        instances, _ = _load_instances(netlist_path, replaced)
     except SimError:
         return []
     return diagnostics_for(instances, families)
@@ -219,6 +255,44 @@ def diagnostics_for(
             entry = found.setdefault(hit[0], _finding(*hit))
             entry["instances"].append(name)
     return [_diagnostic(families, entry) for entry in found.values()]
+
+
+def unjudged_for(
+    active: Sequence[tuple[str, str]],
+    conditional: Sequence[tuple[str, str]],
+    families: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """The referenced models nothing can be asserted about: controlled by an
+    option that is unknown (``option_unknown``), or excluded or unknown but
+    instantiated only inside ``.if`` (``conditional_instance``)."""
+    undecided = {
+        model.lower(): option["option"]
+        for option in families["options"]
+        for model in option["undecided"]
+    }
+    excluded = {
+        model.lower(): option["option"]
+        for option in families["options"]
+        for model in option["excluded"]
+    }
+    referenced = [
+        (name, model, "option_unknown", undecided)
+        for name, model in active
+        if model.lower() not in excluded
+    ] + [
+        (name, model, "conditional_instance", {**undecided, **excluded})
+        for name, model in conditional
+    ]
+    found: dict[tuple[str, str], dict[str, Any]] = {}
+    for name, model, reason, index in referenced:
+        option = index.get(model.lower())
+        if option is not None:
+            entry = found.setdefault(
+                (model.lower(), reason),
+                {"model": model, "option": option, "reason": reason, "instances": []},
+            )
+            entry["instances"].append(name)
+    return list(found.values())
 
 
 def _finding(model: str, required: list[str], option: dict[str, Any]) -> dict[str, Any]:
@@ -299,18 +373,20 @@ def check_netlist(
     """The netlist-only entry point behind ``klt sim --check-models``: the
     same check as :func:`preflight` without a request or an engine.
 
-    ``status`` is ``findings`` when a warning is emitted, ``clean`` when the
-    variant's capability is known and nothing is excluded, and
-    ``not_checked`` when it is unknown -- never ``clean`` on a variant whose
-    runset cannot be read. A selected, emitted code raises like
+    ``status`` is ``findings`` when a warning is emitted, ``clean`` when every
+    referenced model could be judged and none is excluded, and ``not_checked``
+    when the variant's capability is unknown or a referenced model is listed in
+    ``unjudged`` (:func:`unjudged_for`) -- never ``clean`` on what cannot be
+    read. A selected, emitted code raises like
     :func:`preflight`; a missing, unreadable or non-UTF-8 netlist raises
     naming it.
     """
     families = option_device_families(pdk)
-    instances = _load_instances(netlist_path)
-    diagnostics = diagnostics_for(instances, families)
+    active, conditional = _load_instances(netlist_path)
+    diagnostics = diagnostics_for(active, families)
     _promote(diagnostics, fail_on_diagnostic)
-    status = _status(families, diagnostics)
+    unjudged = unjudged_for(active, conditional, families)
+    status = _status(families, diagnostics, unjudged)
     repo_root = find_checkout_root(os.path.dirname(os.path.abspath(netlist_path)))
     return {
         "schema_version": 1,
@@ -318,18 +394,25 @@ def check_netlist(
         "status": status,
         "netlist": repo_relative_path(netlist_path, repo_root=repo_root),
         "capability": families,
-        "instance_count": len(instances),
+        "instance_count": len(active) + len(conditional),
         "diagnostics": diagnostics,
+        "unjudged": unjudged,
         "provenance": build_provenance(
             pdk=pdk, input_path=netlist_path, input_role=INPUT_ROLE_NETLIST
         ),
     }
 
 
-def _status(families: dict[str, Any], diagnostics: Sequence[dict[str, Any]]) -> str:
+def _status(
+    families: dict[str, Any],
+    diagnostics: Sequence[dict[str, Any]],
+    unjudged: Sequence[dict[str, Any]],
+) -> str:
     if families["status"] != STATUS_KNOWN:
         return "not_checked"
-    return "findings" if diagnostics else "clean"
+    if diagnostics:
+        return "findings"
+    return "not_checked" if unjudged else "clean"
 
 
 def _promote(
