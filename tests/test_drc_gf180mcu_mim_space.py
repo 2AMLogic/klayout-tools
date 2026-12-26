@@ -3,6 +3,7 @@
 import klayout.db as kdb
 import pytest
 
+from helpers.gf180mcu_mim_join_fixtures import plate_layout_report
 from klayout_tools.drc import run_drc
 
 
@@ -343,44 +344,48 @@ def test_run_drc_gf180mcu_mim_space_lane_beside_own_plate(
     assert violation["bbox"]["right"] == 11060 + round(gap_um * 1000)
 
 
-def test_run_drc_gf180mcu_mim_space_lead_join_not_reported(tmp_path):
-    """The join where a lead meets its own plate is not a spacing gap, whatever
-    the angle the lead leaves at. A 45 degree lead shares a corner with the
-    plate edge it leaves from, and a separation check pairs its angled edge
-    with the plate edge above that corner at zero distance -- the PDK's own
-    deck reports `MIMTM.1` there (x1, running its `main.drc` on KLayout
-    0.30.12). That pair is two edges of one continuous shape touching, not
-    metal spaced from the plate, so it is not reported: every real gap is
-    wider than zero.
+def test_run_drc_gf180mcu_mim_space_lead_join_wedge_reported(tmp_path):
+    """A lead that leaves its plate at an angle opens a wedge beside the
+    plate, and the wedge is reported although the pair's edges touch at the
+    join. A 45 degree lead shares a corner with the plate edge it leaves
+    from, and the separation check pairs its angled edge with the plate edge
+    above that corner: the gap opens from 0 at the join to 1.2um, where the
+    pair ends. The pair's distance is the minimum, 0, and #10759 dropped it
+    on that alone; the PDK's own deck reports `MIMTM.1` here (x1, running
+    its `main.drc` on KLayout 0.30.12).
+
+    Nothing else is reported: the lead's lower edge leaves the plate's right
+    edge below the join at 135 degrees, away from the plate, so the two
+    never face each other across a gap.
     """
-    layout = kdb.Layout()
-    layout.dbu = 0.001
-    top = layout.create_cell("TOP")
-    metal4 = layout.layer(46, 0)
-    layout.set_info(metal4, kdb.LayerInfo(46, 0, "Metal4"))
-    fusetop = layout.layer(75, 0)
-    layout.set_info(fusetop, kdb.LayerInfo(75, 0, "FuseTop"))
-
-    top.shapes(metal4).insert(kdb.Box(0, 0, 6560, 6560))
-    top.shapes(metal4).insert(
-        kdb.Polygon(
-            [
-                kdb.Point(6560, 2000),
-                kdb.Point(7500, 2850),
-                kdb.Point(12000, 7350),
-                kdb.Point(11060, 8290),
-                kdb.Point(6560, 3940),
-            ]
-        )
+    lead = kdb.Polygon(
+        [
+            kdb.Point(6560, 2000),
+            kdb.Point(7500, 2850),
+            kdb.Point(12000, 7350),
+            kdb.Point(11060, 8290),
+            kdb.Point(6560, 3940),
+        ]
     )
-    top.shapes(fusetop).insert(kdb.Box(500, 500, 5500, 5500))
-    path = tmp_path / "mim_space_lead_join.gds"
-    layout.write(str(path))
 
-    report = run_drc(str(path), "gf180mcu")
+    report = plate_layout_report(
+        tmp_path / "mim_space_lead_join.gds",
+        [kdb.Box(0, 0, 6560, 6560), lead],
+        fusetop=kdb.Box(500, 500, 5500, 5500),
+    )
 
     assert "mim.space.1" not in report["coverage"]["rules_skipped"]
-    assert report["rule_counts"].get("mim.space.1", 0) == 0
+    (violation,) = [v for v in report["violations"] if v["rule"] == "mim.space.1"]
+    assert violation["check"] == "separation"
+    assert violation["layer"] == "Metal4"
+    # The plate's right edge from the join up to where the wedge is 1.2um
+    # wide, across to the lead's angled edge.
+    assert violation["bbox"] == {
+        "left": 6560,
+        "bottom": 3940,
+        "right": 7760,
+        "top": 5609,
+    }
 
 
 def _lead(x0, y0, x1, y1):
@@ -389,6 +394,7 @@ def _lead(x0, y0, x1, y1):
     ]
 
 
+@pytest.mark.parametrize("rotation", [0, 30, 45, 17, 49, 73])
 @pytest.mark.parametrize(
     "lead",
     [
@@ -402,29 +408,29 @@ def _lead(x0, y0, x1, y1):
         ),
     ],
 )
-def test_run_drc_gf180mcu_mim_space_ordinary_lead_not_reported(tmp_path, lead):
+def test_run_drc_gf180mcu_mim_space_ordinary_lead_not_reported(
+    tmp_path, lead, rotation
+):
     """A lead that simply leaves the bottom plate is not reported, whatever
     side or corner it leaves from and however wide it is: none of its edges
     faces the virtual bottom plate back. Measuring the plate's own polygon
     must cost these layouts nothing (the PDK deck reports `MIMTM.1` zero
     times on each). The plate is drawn exactly to the virtual bottom plate,
-    so its edge is the edge the lead is measured against."""
-    layout = kdb.Layout()
-    layout.dbu = 0.001
-    top = layout.create_cell("TOP")
-    metal4 = layout.layer(46, 0)
-    layout.set_info(metal4, kdb.LayerInfo(46, 0, "Metal4"))
-    fusetop = layout.layer(75, 0)
-    layout.set_info(fusetop, kdb.LayerInfo(75, 0, "FuseTop"))
+    so its edge is the edge the lead is measured against.
 
-    top.shapes(metal4).insert(kdb.Box(0, 0, 6560, 6560))
-    for box in lead:
-        top.shapes(metal4).insert(box)
-    top.shapes(fusetop).insert(kdb.Box(500, 500, 5500, 5500))
-    path = tmp_path / "mim_space_ordinary_lead.gds"
-    layout.write(str(path))
-
-    report = run_drc(str(path), "gf180mcu")
+    Each layout is also checked turned off the axes (issue #10796). Snapping
+    a right angle to the database grid moves it up to a fraction of a degree
+    off 90 degrees, and the join must still read as the right angle it is,
+    not as a lead that turns back beside the plate. 30 and 45 degrees are
+    plain placements; 17, 49 and 73 degrees are the angles at which the
+    snapped corners of these layouts do draw a pair for the join test to
+    reject."""
+    report = plate_layout_report(
+        tmp_path / "mim_space_ordinary_lead.gds",
+        [kdb.Box(0, 0, 6560, 6560)] + lead,
+        fusetop=kdb.Box(500, 500, 5500, 5500),
+        rotation=rotation,
+    )
 
     assert "mim.space.1" not in report["coverage"]["rules_skipped"]
     assert report["rule_counts"].get("mim.space.1", 0) == 0

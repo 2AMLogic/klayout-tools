@@ -296,11 +296,14 @@ def test_the_feedback_measurement_does_not_pass_for_a_tree(tmp_path):
 
 
 def _live_request(
-    tmp_path, body: str, constraints: dict, corners=("tt_025C_1v80",), **overrides
+    tmp_path,
+    body: str,
+    constraints: dict,
+    corners=("tt_025C_1v80",),
+    ports="input clk, input d, output q",
+    **overrides,
 ) -> str:
-    (tmp_path / "ring.v").write_text(
-        f"module ring(input clk, input d, output q);\n{body}endmodule\n"
-    )
+    (tmp_path / "ring.v").write_text(f"module ring({ports});\n{body}endmodule\n")
     request = _base_request(
         netlist="ring.v", hdl_toplevel="ring", constraints=constraints, **overrides
     )
@@ -401,3 +404,67 @@ def test_live_sweep_reports_no_slack_that_no_corner_has(tmp_path, monkeypatch):
     assert report["worst_hold_slack_ns"] == min(holds)
     setups = [corner["setup_slack_ns"] for corner in report["corners"]]
     assert report["worst_setup_slack_ns"] == min(setups)
+
+
+def _propagated_sta(tmp_path, report, constraints: dict) -> dict:
+    """``klt sta`` with propagated clocks on the run's routed DEF and SPEF."""
+    return run_sta(
+        _write_request(
+            tmp_path / "sta.json",
+            {
+                "def": report["def_path"],
+                "spef": report["spef_sta"]["spef_path"],
+                "hdl_toplevel": "ring",
+                "pdk": {"cell_library": "sky130_fd_sc_hd", "corner": CORNERS[1]},
+                "constraints": {**constraints, "propagated_clock": True},
+            },
+        )
+    )
+
+
+@_LIVE_ONLY
+def test_live_a_removal_check_sets_the_hold_slacks(tmp_path, monkeypatch):
+    """A reset released 0.3 ns after the edge drives the `RESET_B` of a flop
+    on a propagated clock. Hold repair fixes the removal check, and it stays
+    the worst hold check by far more than the tolerance, so the `route` stage
+    can report its slack only by timing it (issue #10910). In sign-off with
+    ideal clocks the same check reads 0.527 ns."""
+    monkeypatch.setenv("PDK", "sky130A")
+    monkeypatch.chdir(tmp_path)
+    count = 201
+    body = f"  wire [{count}:0] r;\n" + _flop("g0", "d", "r[0]")
+    body += "".join(_flop(f"g{i}", f"r[{i - 1}]", f"r[{i}]") for i in range(1, count))
+    body += (
+        f"  sky130_fd_sc_hd__xor2_1 x0 (.A(r[{count - 1}]), .B(r[0]), "
+        f".X(r[{count}]));\n"
+        f"  sky130_fd_sc_hd__dfrtp_1 rf (.CLK(clk), .D(r[{count}]), "
+        ".RESET_B(rst_n), .Q(q));\n"
+    )
+    constraints = {"clock_port": "clk", "clock_period_ns": 10, "input_delay_ns": 0.3}
+    report = run_place_and_route(
+        _live_request(
+            tmp_path,
+            body,
+            constraints,
+            post_route_spef=True,
+            ports="input clk, input d, output q, input rst_n",
+        )
+    )
+    assert _modes(report) == _all("propagated")
+
+    sta = _propagated_sta(tmp_path, report, constraints)
+    assert sta["worst_hold_path"]["check_type"] == "removal"
+    rows = sta["worst_paths_by_group"]["hold"]
+    worst = {
+        check: min(row["slack_ns"] for row in rows if row["check_type"] == check)
+        for check in ("removal", "hold")
+    }
+    tolerance = 0.05
+    assert worst["removal"] < worst["hold"] - tolerance
+
+    route = report["stages"][-1]
+    signoff = sta["worst_hold_slack_ns"]
+    assert route["nominal_hold_slack_ns"] == pytest.approx(signoff, abs=tolerance)
+    assert route["worst_hold_slack_ns"] == pytest.approx(signoff, abs=tolerance)
+    assert report["nominal_hold_slack_ns"] == route["nominal_hold_slack_ns"]
+    assert report["worst_hold_slack_ns"] == route["worst_hold_slack_ns"]
