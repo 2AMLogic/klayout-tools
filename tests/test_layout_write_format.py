@@ -31,6 +31,7 @@ import pytest
 
 from helpers.pdk_install_fixtures import make_install
 from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
+from klayout_tools._c_stdout import stream_format
 from klayout_tools._layout import write_layout
 from klayout_tools.cli import main
 from klayout_tools.draw import DrawError
@@ -73,6 +74,18 @@ def _clip_fixture(path: Path) -> None:
 
 
 # --- The helper's own contract -------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        ("dir_\udcff/out.oas.gz", "OASIS"),
+        ("tile_\udcff.Mag", "GDS2"),
+        ("out.ma\udcffg", "GDS2"),
+    ],
+)
+def test_format_lookup_with_an_undecodable_filename_byte(name, expected):
+    assert stream_format(name, kdb.SaveLayoutOptions()) == expected
 
 
 @pytest.mark.parametrize("name", ["x.oas", "x.OAS", ".oas"])

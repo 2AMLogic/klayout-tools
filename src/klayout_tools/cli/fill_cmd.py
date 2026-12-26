@@ -3,7 +3,8 @@ serialise the result as text or JSON (shared envelope, ``docs/json-contract.md``
 
 Exit codes (see ``docs/cli/fill.md``):
     0 - fill written (``target_reached`` may still be false; see the report)
-    1 - failed to run (bad file/pdk/layers/boundary, unmapped layer, ...)
+    1 - failed to run (bad file/pdk/layers/boundary, unmapped layer, an
+        --output whose name selects Magic output, ...)
 (2 is reserved for argparse usage errors.)
 """
 
@@ -48,7 +49,7 @@ def run(args: argparse.Namespace) -> int:
             top=args.top,
         )
     except FillError as exc:
-        return emit_error("fill", str(exc), args.format)
+        return emit_error("fill", str(exc), args.format, carried=(args.output,))
 
     emit_success(report, args.format, _print_text)
     return EXIT_OK

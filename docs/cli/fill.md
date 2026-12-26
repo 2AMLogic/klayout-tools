@@ -27,6 +27,9 @@ klt fill <file> --pdk sky130|gf180mcu --layers <json> (--boundary prBoundary | -
 - `--target-density` -- stop filling each window once it reaches this
   density. Omitted: fill every free tile. `--window` (default 100 um) is the
   tiling used for both filling and the density figures.
+- `-o`/`--output` -- **required**. Path of the layout to write. KLayout selects
+  the output format from the name. GDSII (`.gds`) and OASIS (`.oas`) are
+  recommended. [Magic output](#magic-output) is refused.
 
 Fill goes into the top cell (`--top` if several).
 
@@ -45,6 +48,9 @@ too. The link itself is left alone, so it still names the unchanged input.
 A separate output works as before under each of these spellings, including a
 new file whose directory is spelled in other letter case.
 
+An `-o` whose own name selects Magic output is refused first, with the
+[Magic output](#magic-output) message, even when it is `<file>`.
+
 `<file>` is a GDSII or OASIS stream. A [Magic layout](rescale.md#magic-input)
 is refused, as it is in every verb.
 
@@ -55,6 +61,36 @@ Shared envelope (`docs/json-contract.md`). Per layer: `layer`, `fill_layer`,
 over the window tiling), and `target_reached` (`true`/`false`, `null` without
 `--target-density`; `false` when geometry cannot reach the target). Exit `0`
 on success, `1` on a failure to run.
+
+## Magic output
+
+An `-o` name that selects KLayout's Magic writer -- `out.mag`, `out.MAG` or
+`out.mag.gz` -- exits `1` before the input is read (issue #10748), with one
+error envelope on stderr and nothing on stdout. Nothing in the output
+directory changes: no file is created at `-o`, and an existing `-o` file and
+the cell files beside it are left as they were. The message is
+`Magic output is not supported: ... -- name a GDSII (.gds) or OASIS (.oas)
+output instead`.
+
+A Magic layout cannot hold what `klt fill` writes while it leaves the input
+alone:
+
+- It is one file per cell. KLayout writes each cell file beside `-o` under
+  the cell's own name, so with `-o` beside the input those are the input's
+  own files. `klt fill src/TOP.mag ... -o src/CUT.mag` used to exit `0` and
+  rewrite `src/TOP.mag` and `src/SUB.mag`; `-o src/TOP.mag` or
+  `-o src/SUB.mag` overwrote that input file.
+- The fill squares do not survive the format: each is moved onto Magic's
+  coordinate grid, so squares written separately read back merged and some
+  of them larger.
+
+For a [Magic input](rescale.md#magic-input), export GDSII from Magic first
+so the layout has a known scale. Use the exported stream as input and write
+the result to GDSII or OASIS.
+
+```bash
+klt fill src/TOP.gds --pdk sky130 --layers '[[68,20]]' --extent 0,0,60,60 --spacing 0.5 -o fill.gds
+```
 
 ## What it does not do
 
