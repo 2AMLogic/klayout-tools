@@ -1,0 +1,38 @@
+klt-wave-native (native/wave/)
+Copyright (c) 2026 Two AM Logic, Inc
+
+This package's own code (the CLI/envelope/query-op/build layer under src/)
+is MIT -- see LICENSE, a copy of 2AMLogic/klayout-tools' own license.
+
+It incorporates portions ported and adapted from:
+
+  boldaxolotl/booley (https://github.com/boldaxolotl/booley)
+  crates/bwave/src/parser.rs (ported verbatim: the VcdHandler trait,
+    header parsing, and streaming event dispatch)
+  crates/bwave/src/{fst,cache,signal,format}.rs (the FST-read
+    ColumnCache/query engine, signal glob matching, and value formatting)
+  crates/bwave/src/fst.rs (also adapted, into fst_convert.rs: the small
+    write-side helper functions timescale_to_exponent,
+    timescale_str_from_exponent, var_type_of, canon_bits_into/
+    canon_bits_append, and transition_scopes)
+  Copyright (c) the boldaxolotl/booley contributors
+  Licensed under the Apache License, Version 2.0
+  Source commit: 0c3b4cd7b66a0f793de605ce58e82dc1bc0ac892
+
+  A copy of the Apache License, Version 2.0 is available at
+  http://www.apache.org/licenses/LICENSE-2.0
+
+That license text ships in this package as LICENSE-APACHE.
+
+native/wave/ also depends on (unmodified, ordinary Cargo dependencies, no
+code copied):
+
+  fst-reader (https://github.com/ekiwi/fst-reader), BSD-3-Clause,
+  Copyright (c) 2023 The Regents of the University of California,
+  Copyright (c) 2024-2026 Cornell University (Kevin Laeufer)
+
+  fst-writer (https://github.com/ekiwi/fst-writer), BSD-3-Clause,
+  Copyright (c) 2024 Cornell University (Kevin Laeufer)
+
+This file restates the `native/wave/ (klt-wave-native)` section of the
+2AMLogic/klayout-tools repository-root NOTICE for the distributed wheel.

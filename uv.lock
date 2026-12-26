@@ -1527,6 +1527,9 @@ mom-cross-validation = [
 mom-pypeec-cross-validation = [
     { name = "pypeec" },
 ]
+wave = [
+    { name = "klt-wave-native" },
+]
 yield = [
     { name = "klt-yield-native" },
 ]
@@ -1552,6 +1555,7 @@ requires-dist = [
     { name = "cocotb", marker = "extra == 'functional-verification'", specifier = ">=2.1.0,<2.2" },
     { name = "jsonschema", specifier = ">=4.0" },
     { name = "klayout", specifier = ">=0.30" },
+    { name = "klt-wave-native", marker = "extra == 'wave'", directory = "native/wave" },
     { name = "klt-yield-native", marker = "extra == 'yield'", directory = "native/yield" },
     { name = "mcp", marker = "extra == 'dev'", specifier = ">=2.0,<3" },
     { name = "mcp", marker = "extra == 'mcp'", specifier = ">=2.0,<3" },
@@ -1565,7 +1569,7 @@ requires-dist = [
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.14" },
     { name = "types-pyyaml", marker = "extra == 'dev'", specifier = ">=6" },
 ]
-provides-extras = ["dev", "functional-verification", "mcp", "mom-cross-validation", "mom-pypeec-cross-validation", "yield"]
+provides-extras = ["dev", "functional-verification", "mcp", "mom-cross-validation", "mom-pypeec-cross-validation", "wave", "yield"]
 
 [package.metadata.requires-dev]
 mom = [{ name = "klt-mom-native", directory = "native/mom" }]
@@ -1582,6 +1586,11 @@ source = { directory = "native/mom" }
 name = "klt-statime-native"
 version = "0.1.0"
 source = { directory = "native/statime" }
+
+[[package]]
+name = "klt-wave-native"
+version = "0.1.0"
+source = { directory = "native/wave" }
 
 [[package]]
 name = "klt-yield-native"

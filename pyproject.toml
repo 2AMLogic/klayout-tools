@@ -100,6 +100,28 @@ functional-verification = [
 yield = [
     "klt-yield-native>=0.1.0,<0.2",
 ]
+# `wave` (issue #11114): the prebuilt `klt-wave` executable behind `klt wave
+# build`/`klt wave query`, published to PyPI as its own package
+# `klt-wave-native` by `.github/workflows/publish-native.yml` (Linux x86_64 +
+# macOS arm64; see docs/releasing-native.md). Unlike `yield` this crate is a
+# standalone binary, not a pyo3 extension: maturin `bindings = "bin"`
+# installs the executable into the environment's scripts directory and there
+# is no `klt_wave_native` module to import -- `klayout_tools/wave.py` runs it
+# as a subprocess and finds it through the installed distribution's file list
+# (`_native.find_installed_binary`). A checkout cargo build still wins over
+# the wheel.
+#
+# Same release ordering as `yield`: `klt-wave-native` MUST be on PyPI before
+# a klayout-tools release carrying this extra is published
+# (`scripts/check_native_extras.py` enforces it); the base install is
+# unaffected. In a checkout, `[tool.uv.sources]` below resolves the name from
+# `native/wave/`, so `uv sync --extra wave` builds the binary from source.
+# There is deliberately no matching dependency group: CI exercises the
+# checkout's Rust source through `cargo build` directly (tests/test_wave.py),
+# and the installed-wheel leg lives in publish-native.yml.
+wave = [
+    "klt-wave-native>=0.1.0,<0.2",
+]
 # Backs `tests/test_mom_cross_validation.py` (issue #895, Phase 2c of the
 # Method-of-Moments epic #701): the external MoM oracle used to cross-check
 # `klt mom`'s full-wave S-parameters ("Cross-check against an external
@@ -212,6 +234,10 @@ cache-keys = [{ file = "pyproject.toml" }, { git = { commit = true, tags = true 
 klt-mom-native = { path = "native/mom" }
 klt-yield-native = { path = "native/yield" }
 klt-statime-native = { path = "native/statime" }
+# The `wave` *extra*'s checkout-local source (a maturin `bindings = "bin"`
+# wheel, so `uv sync --extra wave` builds the `klt-wave` binary); no
+# dependency group names it -- see the comment on the extra above.
+klt-wave-native = { path = "native/wave" }
 
 [build-system]
 requires = ["hatchling"]

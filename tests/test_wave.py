@@ -10,12 +10,14 @@ Three tiers, mirroring `test_techmap_equiv_gate.py`'s own structure:
   files is well-formed JSON Schema, and a real captured request/response
   document validates against its own schema.
 - **Wrapper unit tests** (no binary needed): `wave.py`'s own
-  `_binary_path()`-equivalent degrade-cleanly error path when the native
-  binary has not been built, mirroring `techmap.py::_binary_path()`'s
-  documented convention.
-- **End-to-end integration test** (real binary, skipped without `cargo`):
-  builds the real `klt-wave` binary on demand, runs `klt wave build`
-  against the real canary fixture `native/wave/tests/fixtures/
+  `_binary_path()` degrade-cleanly error path when the native binary has
+  been neither built nor installed, mirroring `techmap.py::_binary_path()`'s
+  documented convention. The lookup order itself (a checkout cargo build,
+  then the `klt-wave-native` wheel's executable, issue #11114) and the
+  wheel's packaging facts live in the sibling `tests/test_wave_wheel.py`.
+- **End-to-end integration tests** (real binary): one builds the real
+  `klt-wave` binary with `cargo` on demand (skipped without `cargo`), runs
+  `klt wave build` against the real canary fixture `native/wave/tests/fixtures/
   modexp_canary.vcd` (the same fixture `native/wave`'s own
   `tests/modexp_canary_test.rs` uses, generated from
   `examples/functional-verification/modexp.v`'s real Icarus-simulated
@@ -24,7 +26,11 @@ Three tiers, mirroring `test_techmap_equiv_gate.py`'s own structure:
   handshake count (`tb_modexp.done` rises exactly 3 times, one per
   `run_case` vector) -- the concrete "trace a real canary testbench,
   build+query it, assert a known handshake count" scenario both the epic's
-  own Test Plan and this issue's Acceptance Criteria name.
+  own Test Plan and this issue's Acceptance Criteria name. The other runs
+  the identical scenario through the executable the `klt-wave-native` wheel
+  installed (skipped when that wheel is not installed): it is what
+  `.github/workflows/publish-native.yml`'s installed-wheel leg selects, so
+  what is published is what was tested.
 """
 
 from __future__ import annotations
@@ -36,8 +42,8 @@ from pathlib import Path
 import jsonschema
 import pytest
 
-from klayout_tools import wave
-from klayout_tools._native import build_cargo_binary
+from klayout_tools import _native, wave
+from klayout_tools._native import build_cargo_binary, find_installed_binary
 from klayout_tools.wave import WaveError, run_wave_build, run_wave_query
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -47,6 +53,11 @@ MODEXP_FIXTURE = (
 )
 
 HAVE_CARGO = shutil.which("cargo") is not None
+
+#: Evaluated once at import: whether this environment has the
+#: `klt-wave-native` wheel installed, which is what decides whether the
+#: installed-wheel integration test below runs.
+_INSTALLED_WHEEL_BINARY = find_installed_binary("klt-wave-native", "klt-wave")
 
 # ---------------------------------------------------------------------------
 # Schema self-consistency (docs/schemas/wave-*.schema.json)
@@ -292,12 +303,8 @@ def test_run_wave_build_raises_wave_error_on_launch_failure(monkeypatch, tmp_pat
 
 
 # ---------------------------------------------------------------------------
-# End-to-end integration test: real canary trace, real binary
+# End-to-end integration tests: real canary trace, real binary
 # ---------------------------------------------------------------------------
-
-pytestmark_integration = pytest.mark.skipif(
-    not HAVE_CARGO, reason="cargo is not installed on this machine"
-)
 
 
 def _wave_binary() -> str:
@@ -308,21 +315,13 @@ def _wave_binary() -> str:
     return build_cargo_binary(wave._WAVE_CRATE_DIR, "klt-wave")
 
 
-@pytest.mark.skipif(not HAVE_CARGO, reason="cargo is not installed on this machine")
-def test_build_then_query_modexp_canary_counts_done_handshakes(tmp_path, monkeypatch):
-    """End-to-end AC: trace a real canary testbench (Icarus-simulated
-    `modexp.v`), `klt wave build` the resulting VCD, `klt wave query` it,
-    and assert a known handshake count -- `tb_modexp.done` rises exactly 3
-    times, one per `run_case` vector in `native/wave/tests/fixtures/
-    README.md`'s regeneration recipe (modexp(2,10,100)=24,
-    modexp(3,7,50)=37, modexp(7,13,11)=2)."""
+def _assert_build_then_query_modexp_canary(tmp_path: Path) -> None:
+    """`klt wave build` the committed canary VCD, then `klt wave query` the
+    resulting store, through whatever binary `wave._binary_path()` resolves:
+    `tb_modexp.done` rises exactly 3 times, one per `run_case` vector in
+    `native/wave/tests/fixtures/README.md`'s regeneration recipe
+    (modexp(2,10,100)=24, modexp(3,7,50)=37, modexp(7,13,11)=2)."""
     assert MODEXP_FIXTURE.is_file(), f"missing committed fixture: {MODEXP_FIXTURE}"
-
-    binary = _wave_binary()
-    # `_binary_path()` prefers a release build; force it to resolve the
-    # debug build this test just built, without requiring a full (slower)
-    # release compile in CI.
-    monkeypatch.setattr(wave, "_binary_path", lambda: binary)
 
     store_path = tmp_path / "modexp_canary.klwave"
     build_request = {
@@ -375,3 +374,41 @@ def test_build_then_query_modexp_canary_counts_done_handshakes(tmp_path, monkeyp
     assert query_response["results"][0]["satisfied"] is True
 
     jsonschema.validate(query_response, _load_schema("wave-query-response.schema.json"))
+
+
+@pytest.mark.skipif(not HAVE_CARGO, reason="cargo is not installed on this machine")
+def test_build_then_query_modexp_canary_counts_done_handshakes(tmp_path, monkeypatch):
+    """End-to-end AC: trace a real canary testbench (Icarus-simulated
+    `modexp.v`), `klt wave build` the resulting VCD, `klt wave query` it,
+    and assert a known handshake count -- through a checkout cargo build."""
+    binary = _wave_binary()
+    # `_binary_path()` prefers a release build; force it to resolve the
+    # debug build this test just built, without requiring a full (slower)
+    # release compile in CI.
+    monkeypatch.setattr(wave, "_binary_path", lambda: binary)
+    _assert_build_then_query_modexp_canary(tmp_path)
+
+
+@pytest.mark.skipif(
+    _INSTALLED_WHEEL_BINARY is None,
+    reason="the klt-wave-native wheel is not installed in this environment "
+    "(publish-native.yml's installed-wheel leg runs this test)",
+)
+def test_installed_wheel_build_then_query_modexp_canary(tmp_path, monkeypatch):
+    """The installed-wheel leg of `.github/workflows/publish-native.yml`
+    (issue #11114): with no checkout cargo build, `klt wave build`/`query`
+    must run through the executable the `klt-wave-native` wheel installed --
+    the real `_binary_path()` fallback, not a monkeypatched path, and with
+    no `cargo` involved."""
+    monkeypatch.setattr(wave, "find_cargo_binary", lambda *_args: None)
+
+    binary = wave._binary_path()
+
+    # Installed by the installer into an environment scripts directory
+    # (never a cargo `target/`), and what the generic lookup reports.
+    assert binary == _INSTALLED_WHEEL_BINARY
+    assert Path(binary).name == "klt-wave"
+    assert Path(binary).parent in {Path(d) for d in _native._script_dirs()}
+    assert "target" not in Path(binary).parts
+
+    _assert_build_then_query_modexp_canary(tmp_path)

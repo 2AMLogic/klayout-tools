@@ -1,0 +1,29 @@
+[build-system]
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "klt-wave-native"
+version = "0.1.0"
+description = "Prebuilt `klt-wave` executable backing `klt wave build` / `klt wave query` (2AMLogic/klayout-tools): indexes a VCD/FST waveform trace into a queryable store and answers value/find/count/sample/stuck/diff/wave questions against it. Install via `pip install 'klayout-tools[wave]'`."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+classifiers = [
+    "Programming Language :: Rust",
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: MIT License",
+]
+
+[project.urls]
+Homepage = "https://klayout-tools.org"
+Source = "https://github.com/2AMLogic/klayout-tools/tree/main/native/wave"
+
+[tool.maturin]
+# A standalone executable, not an importable extension module: `bindings =
+# "bin"` packages the crate's `[[bin]]` (`klt-wave`, see Cargo.toml) into the
+# wheel's `scripts/` directory, which the installer places in the
+# environment's own bin directory. There is no `klt_wave_native` Python
+# module to import -- `klayout_tools/wave.py` launches the binary as a
+# subprocess and finds it through this distribution's file list.
+bindings = "bin"

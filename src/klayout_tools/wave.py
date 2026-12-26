@@ -10,25 +10,32 @@ mirroring ``techmap.py``/``synthesize.py``/``equiv.py``.
 spike.md` sections 4-5) implements both `klt wave` verbs -- `build`
 (VCD/FST trace -> indexed FST store) and `query` (one or more query ops
 against a built store) -- as a standalone Rust binary (`klt-wave
-<build|query> <request.json>`), following `native/techmap/`'s own
-"deliberately a plain `cargo build`/`cargo test` binary crate -- no `pyo3`/
-`maturin` wiring" precedent (decision record section 13: "native-Rust-
-first... Plain `cargo build`/`cargo test` binary crate"). This module is
-the production integration that makes both verbs reachable as `klt wave
-build`/`klt wave query`: it invokes the real compiled binary as a
-subprocess (never re-implements the FST/VCD engine in Python) via
-:func:`_binary_path`, the exact `techmap.py::_binary_path()`
-degrade-cleanly pattern (decision record section 14): a host without a
-Rust toolchain (or one that has not yet run `cargo build --release`
-inside `native/wave/`) gets a clear, actionable :class:`WaveError`, never
-an opaque stack trace or a hard install-time failure -- and, per the
-contract spike's section 16 Curator checklist, `pyproject.toml` does not
-declare `klt-wave-native` as a dependency at all (neither required nor an
-optional group): like `native/techmap/`, this crate has no `pyo3`/
-`maturin` wiring and no `pyproject.toml` of its own, so there is nothing
-for `uv`/`pip` to resolve -- the "build it yourself with `cargo build
---release`" instruction *is* the degrade-cleanly path, exactly as it
-already is for `klt techmap`.
+<build|query> <request.json>`), a plain `cargo build`/`cargo test` binary
+crate with no `pyo3` in-process wiring (decision record section 13:
+"native-Rust-first... Plain `cargo build`/`cargo test` binary crate").
+This module is the production integration that makes both verbs reachable
+as `klt wave build`/`klt wave query`: it invokes the real compiled binary
+as a subprocess (never re-implements the FST/VCD engine in Python) via
+:func:`_binary_path`, the ``techmap.py::_binary_path()`` degrade-cleanly
+pattern (decision record section 14), widened by issue #11114 so that a
+wheel install has the same surface a checkout has. The binary comes from
+one of two places, in this order:
+
+1. a checkout cargo build (``native/wave/target/{release,debug}/klt-wave``,
+   wherever cargo's target directory is);
+2. the installed ``klt-wave-native`` wheel: the crate's own
+   ``pyproject.toml`` sets maturin ``bindings = "bin"``, so that wheel
+   carries no importable module and simply installs the same ``klt-wave``
+   executable into the environment's scripts directory
+   (:func:`klayout_tools._native.find_installed_binary`). It is published
+   by ``.github/workflows/publish-native.yml`` for Linux x86_64 and macOS
+   arm64 and is pulled in by the optional ``klayout-tools[wave]`` extra.
+
+A host with neither gets a clear, actionable :class:`WaveError` naming both
+remedies -- never an opaque stack trace or a hard install-time failure.
+The base install declares nothing wave-related (the contract spike's
+section 16 Curator checklist rule), so installing ``klayout-tools`` never
+requires a Rust toolchain.
 
 Both verbs' binary output is invoked with the Rust CLI's own
 ``--format json`` (regardless of what this module's own caller asked
@@ -54,17 +61,26 @@ import os
 import subprocess
 from typing import Any
 
-from ._native import find_cargo_binary
+from ._native import find_cargo_binary, find_installed_binary
 from ._provenance import klt_version
 
 #: `native/wave/`'s crate directory, relative to this file -- two levels up
 #: from `src/klayout_tools/wave.py` is `src/`, three levels up is the repo
-#: root -- mirrors `techmap.py::_TECHMAP_CRATE_DIR`'s own computation.
+#: root -- mirrors `techmap.py::_TECHMAP_CRATE_DIR`'s own computation. It
+#: does not exist in a wheel install, which is exactly the case the
+#: installed-wheel lookup below (:data:`_NATIVE_DIST`) covers.
 _WAVE_CRATE_DIR = os.path.normpath(
     os.path.join(
         os.path.dirname(os.path.abspath(__file__)), "..", "..", "native", "wave"
     )
 )
+
+#: The PyPI distribution that ships a prebuilt `klt-wave` executable
+#: (`native/wave/pyproject.toml`, maturin `bindings = "bin"`), pulled in by
+#: the `klayout-tools[wave]` extra (issue #11114). The executable keeps the
+#: crate's own `[[bin]]` name.
+_NATIVE_DIST = "klt-wave-native"
+_BIN_NAME = "klt-wave"
 
 #: Exit code `klt-wave query` uses for "every op ran, at least one declared
 #: predicate was not satisfied" (`docs/design/waveform-query-contract-
@@ -76,9 +92,10 @@ QUERY_EXIT_UNSATISFIED = 3
 
 class WaveError(Exception):
     """Raised when a `klt wave build`/`klt wave query` run cannot be
-    completed at all: an unbuilt `klt-wave` binary (:func:`_binary_path`),
-    a subprocess launch failure, a non-zero exit that is not `query`'s own
-    "unsatisfied predicate" code 3 (`build`'s failure modes: unreadable/
+    completed at all: no `klt-wave` binary anywhere -- neither a checkout
+    cargo build nor the installed `klt-wave-native` wheel (:func:`_binary_path`)
+    -- a subprocess launch failure, a non-zero exit that is not `query`'s
+    own "unsatisfied predicate" code 3 (`build`'s failure modes: unreadable/
     malformed trace, an unresolvable `trace.format`, a named `clock.signal`/
     `reset.signal`/`signals` entry absent from the trace, an empty
     `signals` array, an unwritable `store.path`; `query`'s failure modes: a
@@ -96,25 +113,35 @@ class WaveError(Exception):
 
 
 def _binary_path() -> str:
-    """The compiled `klt-wave` binary path -- release build preferred,
-    falling back to a debug build, in every target directory cargo may
-    have built into (``_native.find_cargo_binary``, issue #3189) -- mirroring
+    """The `klt-wave` binary to run: a checkout cargo build first -- release
+    preferred over debug, in every target directory cargo may have built
+    into (``_native.find_cargo_binary``, issue #3189), mirroring
     `techmap.py::_binary_path()`'s exact convention (itself matching
-    `tests/corpus/techmap/compare.py`'s `_ensure_binary`).
+    `tests/corpus/techmap/compare.py`'s `_ensure_binary`) -- then, when
+    there is none (a `pip`/`uvx` install has no `native/wave/` directory
+    at all), the executable the `klt-wave-native` wheel installed
+    (``_native.find_installed_binary``, issue #11114).
 
-    Raises :class:`WaveError` with a clear, actionable message if neither
-    exists -- this module never silently shells out to `cargo build` from
-    production code (a multi-second first-call latency spike a caller of
-    `run_wave_build`/`run_wave_query` would not expect); building is a
-    deliberate, explicit step.
+    Raises :class:`WaveError` with a clear, actionable message naming both
+    remedies if neither exists -- this module never silently shells out to
+    `cargo build` from production code (a multi-second first-call latency
+    spike a caller of `run_wave_build`/`run_wave_query` would not expect);
+    building is a deliberate, explicit step.
     """
-    found = find_cargo_binary(_WAVE_CRATE_DIR, "klt-wave")
+    found = find_cargo_binary(_WAVE_CRATE_DIR, _BIN_NAME)
+    if found is not None:
+        return found
+    found = find_installed_binary(_NATIVE_DIST, _BIN_NAME)
     if found is not None:
         return found
     raise WaveError(
-        "the klt-wave binary is not built -- from a repo checkout, run "
-        "`cargo build --release` inside native/wave/ (or `cargo build` "
-        "for a debug build)"
+        "the klt-wave binary is not built and the klt-wave-native wheel is "
+        "not installed -- installed tool / uvx users: re-run with the extra "
+        "(`pip install 'klayout-tools[wave]'`, or `uvx --from "
+        '"klayout-tools[wave]" klt wave ...`); prebuilt wheels cover Linux '
+        "x86_64 and macOS arm64 only, other platforms build from source. "
+        "From a repo checkout, run `cargo build --release` inside "
+        "native/wave/ (or `cargo build` for a debug build)"
     )
 
 
