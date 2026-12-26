@@ -59,7 +59,7 @@ _INV = {"INV": None}
 #: payload, under Yosys ``engine_version`` "0.67" (re-pinned for #10903,
 #: which changed the payload's shape).
 _FINGERPRINT_WITHOUT_DEFINES = (
-    "c2b8917425938556acff27c8ddb0db17a77ab81c46f3bf3149ec0ca3eb9a0c7e"
+    "758942df5660bffa45943004ce28a4828e8a0bf38d8bdad625cb97a81500b7af"
 )
 
 

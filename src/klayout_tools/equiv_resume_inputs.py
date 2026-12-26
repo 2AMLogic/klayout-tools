@@ -58,9 +58,11 @@ def _line_refusal(line: str, literals: dict[str, bool]) -> str | None:
 
 def _source_refusal(path: str, literals: dict[str, bool]) -> str | None:
     try:
-        with open_text(path) as source:
+        # Yosys drops carriage returns, even inside tokens. Split only on LF
+        # so an embedded CR cannot hide part of a directive or a system task.
+        with open_text(path, newline="\n") as source:
             for line in source:
-                if reason := _line_refusal(line, literals):
+                if reason := _line_refusal(line.replace("\r", ""), literals):
                     return reason
     except READ_ERRORS:
         return "could not be read to check for external file dependencies"

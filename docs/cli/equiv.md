@@ -728,18 +728,19 @@ host, retrieving the envelope, and the checkpoint-push convention — is in
   run commits `.klt/equiv/stage1.commit.json` **atomically** (temp file +
   `os.replace`, the same never-partially-written discipline `klt sim`'s
   checkpoint uses). The record carries:
-  - `fingerprint` — SHA-256 over the gold/gate source **content hashes**
-    in each side's request order (path-independent,
-    so a moved checkout — or an artifact set pulled back from a remote
-    host — is still resumable), tops, liberty (each side's effective file,
-    whichever way the request named it — issue #10194), each side's
-    `parameters` and `defines` when the request sets them (issues #3466
-    and #10879: they change what elaborates, as the sources do), `port_map`,
-    `engine`, `engine_version`, `induction_depth`, `sim_backend`, and `timeout_s`.
+  - `fingerprint` — SHA-256 over the inputs to stage 1. For each side it
+    includes the **content hash and Verilog frontend mode** of each source
+    in request order, the top, the effective liberty file (issue #10194),
+    and any `parameters` and `defines` (issues #3466 and #10879).
+    It also covers `port_map`, `engine`, `engine_version`, `induction_depth`,
+    `sim_backend`, and `timeout_s`.
     Source order matters because a later file sees an earlier file's
-    `` `define ``. A change in the reported Yosys version token also
-    invalidates the record. Builds with different Git revisions can report
-    the same token, and two unavailable versions both hash as `null`.
+    `` `define ``. The mode distinguishes SystemVerilog (`.sv` and `.svh`,
+    case-insensitive) from plain Verilog even when two files have identical
+    bytes. Moving a checkout preserves the fingerprint. A change in the
+    reported Yosys version token also invalidates the record. Builds with
+    different Git revisions can report the same token, and two unavailable
+    versions both hash as `null`.
     Records committed before #10903 are discarded once because the
     fingerprint format changed.
   - `classification` — `"all_proven"` or `"unproven_cells"`.
@@ -770,7 +771,8 @@ host, retrieving the envelope, and the checkpoint-push convention — is in
 files the request names. An edit to an included header or a memory file can
 change the verdict while leaving that fingerprint unchanged. On `--resume`,
 `klt` scans both sides' `sources` and `blackbox_verilog` files, decompressing
-gzip input first. A literal `` `include ``, `$readmemb`, or `$readmemh`
+gzip input first and ignoring carriage returns as Yosys does. A literal
+`` `include ``, `$readmemb`, or `$readmemh`
 discards the record, even when mentioned in a comment.
 
 Conditional compilation and standalone uses of simple object-like defines

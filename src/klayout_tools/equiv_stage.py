@@ -20,6 +20,7 @@ from typing import Any
 
 from ._jsonnum import is_int
 from ._provenance import content_hash
+from ._verilog_params import uses_systemverilog
 from .equiv_errors import EquivError
 from .equiv_resume_inputs import stage_resume_refusal
 from .equiv_seq_trace import _parse_module_ports
@@ -83,12 +84,11 @@ def stage_fingerprint(
     fingerprint identically -- they are the same budget, and a resume must
     not discard a valid record over encoding.
 
-    A side's source digests go in **in request order**, each file's own
-    (issue #10903). ``combined_content_hash`` sorts them, which is right
-    for report provenance and wrong here: ``read_verilog`` reads the files
-    in the order listed, and a `` `define `` in one reaches those read
-    after it. The fingerprint also includes the reported Yosys version
-    token (or None if unavailable). Builds can share a version token.
+    Each side's sources contribute their content digest and SystemVerilog
+    mode in request order (issue #10903). A define reaches later files, and
+    identical bytes can elaborate differently under ``read_verilog -sv``.
+    The fingerprint also includes the reported Yosys version token (or
+    None if unavailable). Builds can share a version token.
 
     What no fingerprint can cover: a file a source reads through `` `include ``
     or ``$readmemb``/``$readmemh``, which the request never names. For such
@@ -103,28 +103,22 @@ def stage_fingerprint(
     payload: dict[str, Any] = {
         "engine": engine,
         "engine_version": engine_version,
-        "gold": {
-            "top": gold["top"],
-            "sources_sha256": [content_hash(path) for path in gold["sources"]],
-            "liberty_sha256": (
-                content_hash(gold["liberty"]) if gold.get("liberty") else None
-            ),
-        },
-        "gate": {
-            "top": gate["top"],
-            "sources_sha256": [content_hash(path) for path in gate["sources"]],
-            "liberty_sha256": (
-                content_hash(gate["liberty"]) if gate.get("liberty") else None
-            ),
-        },
         "port_map": port_map,
         "timeout_s": float(effective_timeout_s),
         "induction_depth": induction_depth,
         "sim_backend": sim_backend,
     }
-    # `defines` (#10879) change what `read_verilog` elaborates just as
-    # `parameters` (#3466) do. Only fingerprinted when set.
     for label, side in (("gold", gold), ("gate", gate)):
+        payload[label] = {
+            "top": side["top"],
+            "sources": [
+                (content_hash(path), uses_systemverilog(str(path)))
+                for path in side["sources"]
+            ],
+            "liberty_sha256": (
+                content_hash(side["liberty"]) if side.get("liberty") else None
+            ),
+        }
         for field in ("parameters", "defines"):
             if side.get(field):
                 payload[label][field] = side[field]

@@ -128,6 +128,11 @@ def validate_defines(
     return dict(defines)
 
 
+def uses_systemverilog(path: str) -> bool:
+    """Whether this source gets the Yosys ``read_verilog -sv`` frontend."""
+    return path.lower().endswith((".sv", ".svh"))
+
+
 def read_verilog_line(
     path: object,
     defines: dict[str, str | None] | None = None,
@@ -157,7 +162,7 @@ def read_verilog_line(
     ``klt synthesize --order-sensitivity`` writes.
     """
     text = str(path)
-    flags = "-sv " if text.lower().endswith((".sv", ".svh")) else ""
+    flags = "-sv " if uses_systemverilog(text) else ""
     if has_submodule_parameters(parameters):
         flags += "-defer "
     for name in sorted(defines or {}):
