@@ -83,13 +83,13 @@ def _box_um(x0: float, y0: float, x1: float, y1: float) -> kdb.Box:
     )
 
 
-def _layout(drawn: dict = _STACKED) -> kdb.Layout:
+def _layout(drawn: dict = _STACKED, *, dbu_um: float = DBU_UM) -> kdb.Layout:
     layout = kdb.Layout()
-    layout.dbu = DBU_UM
+    layout.dbu = dbu_um
     top = layout.create_cell("ANALOG_BLOCK")
     for gds_pair, boxes in drawn.items():
         for box in boxes:
-            top.shapes(layout.layer(*gds_pair)).insert(_box_um(*box))
+            top.shapes(layout.layer(*gds_pair)).insert(kdb.DBox(*box).to_itype(dbu_um))
     return layout
 
 
@@ -284,15 +284,19 @@ def test_detailed_mode_opens_nothing(tmp_path, monkeypatch):
     )
 
 
-def test_slot_blocked_by_drawn_metal_names_the_pin(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("bottom", "top"), [(0.5, 1.0), (0.0, DBU_UM)])
+def test_slot_blocked_by_drawn_metal_names_the_pin(tmp_path, monkeypatch, bottom, top):
     """A ``met3`` strip across the slot: the PORT stays open on the top
     layer, but its opening no longer reaches the outline edge."""
     report = _run(
         tmp_path,
         monkeypatch,
         obs_mode="coarse",
-        layout=_layout(_with((MET3_NET, (0.0, 0.5, 5.0, 1.0)))),
+        layout=_layout(_with((MET3_NET, (0.0, bottom, 5.0, top)))),
     )
+    slot = kdb.Region(_box_um(0.4, 0.0, 2.6, 4.6))
+    barrier = kdb.Region(_box_um(0.0, bottom, 5.0, top))
+    assert _same(_opening(report["_lef_text"], "met3"), slot - barrier)
     assert _pin(report)["obs_covering_layers"] == []
     assert _pin_warnings(report) == [
         "pin 'A': PORT on met1 is open on top layer met3, but its opening does "
@@ -314,47 +318,62 @@ def test_top_layer_without_direction_leaves_the_window_enclosed(tmp_path, monkey
     assert "top layer met3" in _pin_warnings(report)[0]
 
 
-@pytest.mark.parametrize("missing", ["  SPACING 0.2 ;\n", "  WIDTH 0.2 ;\n"])
+@pytest.mark.parametrize(
+    ("missing", "replacement"),
+    [
+        ("SPACING 0.2 ;", ""),
+        ("WIDTH 0.2 ;", ""),
+        (
+            "SPACING 0.2 ;",
+            "SPACINGTABLE PARALLELRUNLENGTH 0.0\n    WIDTH 0.1 0.2 ;\n"
+            "  SPACINGTABLE INFLUENCE\n    WIDTH 0.4 WITHIN 1.0 SPACING 0.5 ;",
+        ),
+        ("SPACING 0.2 ;", 'PROPERTY LEF58_SPACING "SPACING 0.49 ;" ;'),
+    ],
+)
 def test_layer_missing_width_or_spacing_stays_closed_and_warns(
-    tmp_path, monkeypatch, missing
+    tmp_path, monkeypatch, missing, replacement
 ):
     report = _run(
         tmp_path,
         monkeypatch,
         obs_mode="coarse",
-        tech_lef_text=_TECH_LEF_TEXT.replace(missing, ""),
+        tech_lef_text=_TECH_LEF_TEXT.replace(missing, replacement),
     )
     assert _opening(report["_lef_text"], "met2").is_empty()
     assert _pin(report)["obs_covering_layers"] == ["met2"]
     assert any("coarse obs: layer 'met2'" in w for w in report["warnings"])
 
 
-def test_margin_that_rounds_to_zero_dbu_leaves_the_layer_closed(tmp_path, monkeypatch):
-    """At 1 um per dbu (the boxes below are whole-dbu, so um == dbu) the
-    0.40 um ``met2`` margin is 0 dbu: no opening can be drawn, so ``met2``
-    stays closed and says so."""
-    layout = kdb.Layout()
-    layout.dbu = 1.0
-    top = layout.create_cell("ANALOG_BLOCK")
-    for gds_pair, boxes in {
-        MET1_NET: [(1, 2, 3, 4)],
-        MET2_NET: [(0, 0, 1, 1), (9, 9, 10, 10)],
-    }.items():
-        for box in boxes:
-            top.shapes(layout.layer(*gds_pair)).insert(kdb.Box(*box))
+def test_off_grid_margin_rounds_outward_in_written_lef(tmp_path, monkeypatch):
     report = _run(
         tmp_path,
         monkeypatch,
         obs_mode="coarse",
-        layout=layout,
-        descriptor=_descriptor(
-            [{"name": "A", "layer": list(MET1_NET), "x": 2.0, "y": 3.0}]
+        layout=_layout(dbu_um=0.1),
+        tech_lef_text=_TECH_LEF_TEXT.replace("WIDTH 0.2 ;", "WIDTH 0.14 ;").replace(
+            "SPACING 0.2 ;", "SPACING 0.10 ;"
         ),
     )
-    assert report["pins"][0]["geometry_source"] == "drawn"
-    assert report["pins"][0]["obs_covering_layers"] == ["met2"]
-    assert any("coarse obs: layer 'met2'" in w for w in report["warnings"])
-    assert "RECT 0.0000 0.0000 10.0000 10.0000 ;" in report["_lef_text"]
+    # A minimum 0.24 um margin takes three 0.1 um database units on every side.
+    expected = kdb.Region(_box_um(0.7, 1.7, 2.3, 4.3))
+    assert _same(_opening(report["_lef_text"], "met2"), expected)
+    assert _pin(report)["geometry_source"] == "drawn"
+
+
+def test_external_port_has_no_enclosed_opening_warning(tmp_path, monkeypatch):
+    report = _run(
+        tmp_path,
+        monkeypatch,
+        obs_mode="coarse",
+        layout=_layout(_with((MET1_NET, (12, 4, 13, 5)))),
+        descriptor=_descriptor(
+            [{"name": "A", "layer": list(MET1_NET), "x": 12.5, "y": 4.5}]
+        ),
+    )
+    assert _pin(report)["geometry_source"] == "drawn"
+    assert _pin(report)["obs_covering_layers"] == []
+    assert _pin_warnings(report) == []
 
 
 # --------------------------------------------------------------------------- #

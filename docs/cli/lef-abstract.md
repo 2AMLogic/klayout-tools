@@ -46,8 +46,9 @@ klt lef-abstract (<file> | --no-layout) --socket <descriptor.json> --macro-name 
   rectangle minus the declared pin ports and minus a pin-access opening
   over every lower-layer pin (issue #10902; see "Pin access through the
   obstruction" below), keeping any metal the layer itself draws inside an
-  opening, so the OBS size is O(pins) instead of O(shapes). The mode used is
-  reported as the `obs_mode` JSON field.
+  opening. The size of the emitted OBS depends on the ports, the openings,
+  and the shapes of the metal retained inside them. The `obs_mode` JSON field
+  reports the mode used.
 - `--require-power-pins` — exit `3` when the supply-pin verdict
   (`power_pins`, issue #2839) fails. Without it the verdict is reported only.
 - `--format` — `text` (default, a human-readable summary) or `json`.
@@ -222,8 +223,9 @@ only) and a per-pin report (both modes).
 
 - **Openings.** On every routing layer above a pin's, the `PORT`
   rectangles are grown on all sides by *that layer's* tech-LEF
-  `WIDTH + SPACING`, and the grown windows are cut out of the bounding
-  rectangle (a layer declaring `WIDTH 0.28 ; SPACING 0.28 ;` grows each
+  `WIDTH + SPACING`, rounded up to a whole layout database unit. The
+  grown windows are cut out of the bounding rectangle (a layer declaring
+  `WIDTH 0.28 ; SPACING 0.28 ;` on a 0.001 um grid grows each
   side by 0.56 um). It is a deliberately generous bound that reads no
   `VIA`/`VIARULE` — wide enough for a via and its enclosure plus a
   same-layer neighbour. **On the topmost routing layer only**, each window
@@ -243,12 +245,12 @@ Two limits of the window rule are reported rather than guessed around:
 - A layer above some pin whose `LAYER` block lacks a plain
   `WIDTH <v> ;` or `SPACING <v> ;` statement — only a `SPACINGTABLE` (IHP
   sg13g2's `Metal1`–`Metal5`), a `RANGE`/`ADJACENTCUTS`/`BY` form, or
-  nothing — or whose sum rounds to zero in the layout's database unit, is
+  nothing — or whose width or spacing is nonpositive, is
   left **closed** and named once in `warnings[]`:
   `coarse obs: layer 'Metal2' has no usable WIDTH + SPACING -- left closed
   over lower-layer pins (no pin-access opening)`.
-- A topmost layer with no usable `DIRECTION` gets its windows but no slot:
-  they stay **enclosed**, and each pin below is named as described next.
+- A topmost layer with no usable `DIRECTION` gets its windows without a
+  slot. Pins whose windows remain enclosed receive the warning below.
 
 **The report.** Every `pins[]` entry carries `obs_covering_layers`: the
 routing layers above the pin's, bottom to top, whose final `OBS` geometry
@@ -262,8 +264,10 @@ pin 'VOUT': PORT on li1 is covered by OBS on higher layer(s): met1, met2
 ```
 
 In `coarse` mode a pin also gets one entry when its `PORT` is open on the
-topmost routing layer but the free area over it there does not reach the
-outline edge — drawn metal cuts the slot, or no slot could be cut:
+topmost routing layer and all its rectangles lie in free areas cut off from
+the outline edge. A strip of drawn metal even one database unit wide can
+block a slot. A `PORT` outside the outline is already in the exterior and
+receives no enclosure warning.
 
 ```
 pin 'VOUT': PORT on li1 is open on top layer met2, but its opening does not reach the outline edge (enclosed or blocked by drawn metal)

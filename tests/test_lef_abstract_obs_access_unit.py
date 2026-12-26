@@ -29,7 +29,10 @@ _same = base._same
         ({"width_um": 0.2, "spacing_um": 0.2}, base.DBU_UM, 400),
         ({"width_um": 0.2, "spacing_um": None}, base.DBU_UM, None),
         ({"width_um": None, "spacing_um": 0.2}, base.DBU_UM, None),
-        ({"width_um": 0.2, "spacing_um": 0.2}, 1.0, None),  # rounds to 0 dbu
+        ({"width_um": 0.2, "spacing_um": 0.2}, 1.0, 1),
+        ({"width_um": 0.1, "spacing_um": 0.2}, 0.1, 3),  # exactly on grid
+        ({"width_um": 0.14, "spacing_um": 0.1}, 0.1, 3),
+        ({"width_um": -0.1, "spacing_um": 0.2}, 0.1, None),
     ],
 )
 def test_access_margin_dbu(layer, dbu_um, expected):
@@ -170,6 +173,36 @@ def test_report_obs_coverage_names_a_covered_and_an_enclosed_layer_apart():
     warnings = _coverage_warnings({"met2": port}, ("met1", "met2"), "coarse")
     assert len(warnings) == 1
     assert "covered by OBS on higher layer(s): met2" in warnings[0]
+
+
+def test_enclosure_requires_every_port_rectangle_to_be_trapped():
+    # Two disjoint free components on the top layer. Only the first meets
+    # the outline edge. Each port may have more than one landing rectangle.
+    slot = kdb.Region(kdb.Box(1, 0, 4, 8))
+    pocket = kdb.Region(kdb.Box(6, 1, 9, 8))
+    trapped = (7, 3, 8, 4)
+    pins = [
+        {"name": name, "lef_layer": "met1", "rects_dbu": boxes}
+        for name, boxes in (
+            ("trapped", [trapped]),
+            ("also_in_slot", [trapped, (2, 3, 3, 4)]),
+            ("also_outside", [trapped, (11, 3, 12, 4)]),
+            ("empty", []),
+        )
+    ]
+    warnings: list[str] = []
+    report_obs_coverage(
+        pins_report=pins,
+        obs_regions={"met2": kdb.Region(kdb.Box(0, 0, 10, 10)) - (slot + pocket)},
+        routing_stack=("met1", "met2"),
+        width_dbu=10,
+        height_dbu=10,
+        obs_mode="coarse",
+        warnings=warnings,
+    )
+    assert all(pin["obs_covering_layers"] == [] for pin in pins)
+    assert len(warnings) == 1
+    assert warnings[0].startswith("pin 'trapped':")
 
 
 def _resolve_kwargs(layout, routing_layers, **extra):

@@ -268,10 +268,10 @@ def add_parser(
         default=None,
         help=(
             "obstruction granularity (issue #4283): 'detailed' (default) "
-            "emits every merged routing-layer region; 'coarse' emits one "
-            "bounding rectangle per routing layer minus the declared pin "
-            "ports and pin-access openings over lower-layer pins (issue "
-            "#10902), bounding the LEF size to O(pins)"
+            "emits every merged routing-layer region. 'coarse' starts with one "
+            "bounding rectangle per routing layer and cuts out pin ports and "
+            "access openings over lower-layer pins. Drawn metal inside an "
+            "opening contributes to the emitted OBS size (issue #10902)"
         ),
     )
     lef_abstract_parser.add_argument(

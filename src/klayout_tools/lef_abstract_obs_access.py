@@ -34,21 +34,19 @@ build geometry, matching the sibling modules.
 
 from __future__ import annotations
 
+import math
+from fractions import Fraction
 from typing import Any
 
 
 def access_margin_dbu(layer: dict[str, Any], dbu_um: float) -> int | None:
-    """How far (dbu) a ``PORT`` rectangle grows on each side into its opening
-    on routing ``layer``: the layer's ``WIDTH`` plus its plain ``SPACING``.
-    ``None`` when either is undeclared, or when the sum does not survive the
-    conversion to the layout's database unit (rounds to zero) -- the caller
-    then leaves that layer closed over the pin and says so, rather than
-    opening it by a guessed bound."""
+    """Smallest grid margin at least as large as the plain WIDTH + SPACING."""
     width_um, spacing_um = layer.get("width_um"), layer.get("spacing_um")
-    if not width_um or not spacing_um:
+    if not all(v is not None and 0 < v < math.inf for v in (width_um, spacing_um)):
         return None
-    margin_dbu = round((width_um + spacing_um) / dbu_um)
-    return margin_dbu if margin_dbu > 0 else None
+    # The LEF rules are decimal. Keep an exactly on-grid sum on that grid.
+    margin_um = Fraction(str(width_um)) + Fraction(str(spacing_um))
+    return math.ceil(margin_um / Fraction(str(dbu_um)))
 
 
 def pin_access_openings(
@@ -155,6 +153,11 @@ def report_obs_coverage(
     stack = list(routing_stack)
     top = stack[-1] if stack else None
     top_region = obs_regions.get(top) if top is not None else None
+    enclosed = (
+        _enclosed_free_region(top_region, width_dbu, height_dbu)
+        if obs_mode == "coarse" and top_region is not None
+        else None
+    )
     for pin in pins_report:
         port = _boxes_region(pin["rects_dbu"])
         above = _layers_above(stack, pin["lef_layer"])
@@ -169,61 +172,30 @@ def report_obs_coverage(
                 f"pin '{pin['name']}': PORT on {pin['lef_layer']} is covered by "
                 f"OBS on higher layer(s): {', '.join(covering)}"
             )
-        if obs_mode == "coarse" and top not in covering:
-            enclosed = _enclosed_opening_warning(
-                pin,
-                above=above,
-                top=top,
-                top_region=top_region,
-                port=port,
-                width_dbu=width_dbu,
-                height_dbu=height_dbu,
+        if (
+            above
+            and enclosed is not None
+            and not port.is_empty()
+            and port.not_inside(enclosed).is_empty()
+        ):
+            warnings.append(
+                f"pin '{pin['name']}': PORT on {pin['lef_layer']} is open on top layer "
+                f"{top}, but its opening does not reach the outline edge (enclosed or "
+                "blocked by drawn metal)"
             )
-            if enclosed:
-                warnings.append(enclosed)
 
 
-def _enclosed_opening_warning(
-    pin: dict[str, Any],
-    *,
-    above: list[str],
-    top: str | None,
-    top_region: Any,
-    port: Any,
-    width_dbu: int,
-    height_dbu: int,
-) -> str | None:
-    """The ``warnings[]`` text for a pin whose top-layer opening does not
-    reach the outline edge, or ``None`` when it does, when the pin sits on
-    the topmost layer itself, or when the top layer carries no ``OBS`` at
-    all (free everywhere, nothing to escape from)."""
-    if top is None or top not in above or top_region is None:
-        return None
-    if not _access_enclosed(top_region, port, width_dbu, height_dbu):
-        return None
-    return (
-        f"pin '{pin['name']}': PORT on {pin['lef_layer']} is open on top layer "
-        f"{top}, but its opening does not reach the outline edge (enclosed or "
-        "blocked by drawn metal)"
-    )
+def _enclosed_free_region(top_region: Any, width_dbu: int, height_dbu: int) -> Any:
+    """Free components wholly inside the outline, computed once for all pins.
 
-
-def _access_enclosed(
-    top_region: Any, port: Any, width_dbu: int, height_dbu: int
-) -> bool:
-    """Whether the piece of the top layer's free area over ``port`` is cut
-    off from the outline edge -- by the bounding rectangle (no slot was cut)
-    or by drawn metal restored inside the slot. Connectivity is within the
-    one layer: touching free polygons are one piece."""
+    An uncovered port with any rectangle outside these components has access
+    to the outline edge or the exterior.
+    """
     import klayout.db as kdb
 
     outline = kdb.Region(kdb.Box(0, 0, width_dbu, height_dbu))
-    free = (outline - top_region).merged()
-    seed = free & port  # empty when nothing is free over the PORT: enclosed
-    # A one-dbu frame just inside the outline: a free piece reaching the
-    # outline edge overlaps it.
-    frame = outline - kdb.Region(kdb.Box(1, 1, width_dbu - 1, height_dbu - 1))
-    return free.interacting(seed).interacting(frame).is_empty()
+    free = outline - top_region
+    return free.not_interacting(outline.edges())
 
 
 def _layers_above(stack: list[str], pin_layer: str | None) -> list[str]:

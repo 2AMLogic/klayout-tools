@@ -20,6 +20,19 @@ def test_plain_spacing_is_parsed():
     assert _layer("  WIDTH 0.14 ;\n  SPACING 0.14 ;\n")["spacing_um"] == 0.14
 
 
+def test_malformed_scalar_is_skipped_but_scientific_notation_is_valid():
+    layer = _layer("  WIDTH . ; SPACING 1e+ ; WIDTH +.2 ; SPACING 2.5e-1 ;\n")
+    assert (layer["width_um"], layer["spacing_um"]) == (0.2, 0.25)
+
+
+def test_plain_layer_rules_after_a_quoted_multiline_property():
+    layer = _layer(
+        '  PROPERTY rule "prefix # ;\n  WIDTH 0.8 ; SPACING 0.9 ;\nEND met1\n" ; '
+        "WIDTH 0.2 ; SPACING\n  0.25 ; # SPACING 0.4 ;\n"
+    )
+    assert (layer["width_um"], layer["spacing_um"]) == (0.2, 0.25)
+
+
 def test_range_form_alone_is_not_read():
     """``SPACING <v> RANGE <lo> <hi> ;`` opens a width-dependent table; its
     first number is not read as the layer's spacing."""
