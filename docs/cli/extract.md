@@ -10015,20 +10015,22 @@ the written SPICE.
 klt extract top.gds --deck sky130 --parasitics --resistance-graph --format json
 ```
 
-The graph pass can take far longer than plain parasitic extraction. On
-2026-12-23, `klt extract blocks/gf180-comparator/output/comparator.gds
+The graph pass costs more than plain parasitic extraction. On
+2026-12-25, `klt extract blocks/gf180-comparator/output/comparator.gds
 --deck gf180mcu --parasitics --format json` took the following wall times
 (one run per row, pinned to one CPU on a shared host).
 
 | Additional flags | Nets visited | Wall time |
 | --- | ---: | ---: |
-| None | 20 | 3.3 s |
-| `--resistance-graph` | 20 | 92.3 s |
-| `--resistance-graph --parasitics-net vdd` | 1 | 66.7 s |
+| None | 20 | 1.8 s |
+| `--resistance-graph` | 20 | 3.1 s |
+| `--resistance-graph --parasitics-net vdd` | 1 | 1.9 s |
 
-A few large nets can dominate the solve. Here `vdd` alone had 18 terminals,
-1,665 nodes and 2,680 edges. Use `--parasitics-net NET` or
-`--parasitics-net-pattern GLOB` to build graphs only for the selected nets.
+The last two rows took 278 s and 132 s on the same host when each terminal was
+solved iteratively from zero (before issue #11174). Large nets cost the most;
+here `vdd` has 18 terminals, 2,399 nodes and 3,962 edges. Use
+`--parasitics-net NET` or `--parasitics-net-pattern GLOB` to build graphs only
+for the selected nets.
 `klt pex` currently has no equivalent graph selector.
 
 Each `parasitics.nets[]` entry gains one key, `resistance_graph` (absent
@@ -10327,10 +10329,11 @@ netlist are byte-identical to a run made before the flag existed. `klt pex`
 passes it through (see [pex.md](pex.md)).
 
 The budget covers everything done for one net: its ports, every graph build and
-every solve. The next net starts a new one. It is checked between the steps of
-the build and between solver iterations, so a net stops at the first check
-after its time is spent; one long step between two checks can overrun it. A net
-that runs out reports:
+every solve. The next net starts a new one. Checks run during the build,
+between node eliminations in the factorisation, between terminal injections
+and as the pair matrix fills. A net stops at the first check after its time
+is spent, so one long step between checks can overrun the budget. A net that
+runs out reports:
 
 - `status: "unsupported"` with one `graph_time_budget_exceeded` diagnostic,
   `detail` `{"max_net_seconds": <seconds>}`;
@@ -10405,10 +10408,16 @@ limits: raising them costs time and output size, never a different model.
   per port attachment and per via landing; `--resistance-graph-max-nodes` and
   `--resistance-graph-max-edges` bound the assembled graph of one net.
 - *Terminal matrix.* `pair_resistance_ohm` is `T x T`, quadratic in the
-  terminal count, and the solve is `sum(T_c - 1)` injection solves per net
-  over its terminal-bearing components (a 65-terminal connected rail costs 64
-  solves, a two-terminal net one). Three or more terminals never select a
-  scalar (`terminal_count_not_two`); the matrix is the result.
+  terminal count, from `sum(T_c - 1)` unit injections per net over its
+  terminal-bearing components (64 for a 65-terminal connected rail, one for a
+  two-terminal net). Each net's graph is factorised once and every injection
+  is then a substitution over the terminal block (issue #11174), so solve
+  time is mostly the factorisation and depends little on the terminal count.
+  Factorisation time and memory grow faster than the node count, and depend
+  on the shape: narrow conductors stay sparse, while several wide levels
+  joined by a dense via lattice fill in and cost the most. Three or more
+  terminals never select a scalar (`terminal_count_not_two`); the matrix is
+  the result.
 - `klt extract` adds no field for the caps: the diagnostics above carry the
   applied values. `klt pex` records all four effective caps under
   `extraction.resistance_graph.caps` when any cap flag was given.

@@ -14,12 +14,7 @@ import json
 import klayout.db as kdb
 import pytest
 
-from klayout_tools import (
-    _ir_solver_pcg,
-    _time_budget,
-    extract_graph_ports,
-    extract_progress,
-)
+from klayout_tools import _time_budget, extract_graph_ports, extract_progress, ir_factor
 from klayout_tools.cli import main
 from klayout_tools.extract import ExtractError, run_extract
 from klayout_tools.extract_resistance_graph_caps import (
@@ -79,20 +74,6 @@ def _slow_build(monkeypatch, clock, seconds):
     monkeypatch.setattr(extract_graph_ports, "build_admitted_graph", build)
 
 
-def _slow_iterations(monkeypatch, clock, seconds_per_iteration):
-    """Advance the clock on every matrix-vector product, i.e. inside a solve."""
-    real = _ir_solver_pcg._matvec
-    calls = []
-
-    def matvec(diag, neighbours, vec):
-        calls.append(len(diag))
-        clock.now += seconds_per_iteration
-        return real(diag, neighbours, vec)
-
-    monkeypatch.setattr(_ir_solver_pcg, "_matvec", matvec)
-    return calls
-
-
 def _cli(capsys, path, *flags, graph=True):
     argv = ["extract", path, "--deck", "sky130", "--parasitics", "--format", "json"]
     if graph:
@@ -133,51 +114,58 @@ def test_net_over_budget_falls_back_and_the_other_net_is_solved(
     assert err == ""
 
 
-def test_budget_interrupts_a_solve_between_iterations(
+def test_budget_interrupts_factorisation_between_pivots(
     monkeypatch, capsys, clock, layout_path
 ):
-    """One second per product against a 1.5 s budget: the first solve is
-    stopped inside its iteration, not after it."""
-    calls = _slow_iterations(monkeypatch, clock, 1.0)
+    """Charge one second per eliminated node, before any terminal injection."""
+    real = ir_factor._eliminate
+    pivots = []
+
+    class TimedRows(dict):
+        def pop(self, node):
+            pivots.append(node)
+            clock.now += 1.0
+            return super().pop(node)
+
+    def eliminate(rows, ground, last):
+        return real(TimedRows(rows), ground, last)
+
+    monkeypatch.setattr(ir_factor, "_eliminate", eliminate)
 
     nets = _nets(_cli(capsys, layout_path, FLAG, "1.5")[0])
 
     _assert_skipped(nets["BIG"], 1.5)
     _assert_skipped(nets["SMALL"], 1.5)
-    # Two products run before the check that fails, per net.
-    assert len(calls) == 4
+    # Each net stops after two pivots, well before the whole graph is factored.
+    assert len(pivots) == 4
 
 
+@pytest.mark.parametrize("slow_net", ["BIG", "SMALL"])
 def test_budget_is_per_net_and_covers_the_build_and_the_solve_together(
-    monkeypatch, capsys, clock, layout_path
+    monkeypatch, capsys, clock, layout_path, slow_net
 ):
-    """BIG spends 6 s building and 6 s solving: over a 10 s budget although
-    neither step is. SMALL spends only the 6 s build, from a budget of its
-    own."""
-    real_build = extract_graph_ports.build_admitted_graph
-    real_matvec = _ir_solver_pcg._matvec
-    building: list[int] = []
-    slow_solves: list[float] = []
+    """Both nets spend 6 s building. One spends another 6 s on its first
+    injection, so it exceeds the 10 s budget even when that is its only one."""
+    slow_terminals = 3 if slow_net == "BIG" else 2
+    _slow_build(monkeypatch, clock, {3: 6.0, 2: 6.0})
+    real = ir_factor.FactoredNetwork.transfer
+    injections = []
 
-    def build(roles, ports, *args, **kwargs):
-        building.append(len(ports))
-        clock.now += 6.0
-        return real_build(roles, ports, *args, **kwargs)
-
-    def matvec(diag, neighbours, vec):
-        if building[-1] == 3 and not slow_solves:
-            slow_solves.append(6.0)
+    def transfer(self, source, targets):
+        injections.append(len(targets))
+        if len(targets) == slow_terminals:
             clock.now += 6.0
-        return real_matvec(diag, neighbours, vec)
+        return real(self, source, targets)
 
-    monkeypatch.setattr(extract_graph_ports, "build_admitted_graph", build)
-    monkeypatch.setattr(_ir_solver_pcg, "_matvec", matvec)
+    monkeypatch.setattr(ir_factor.FactoredNetwork, "transfer", transfer)
 
     nets = _nets(_cli(capsys, layout_path, FLAG, "10")[0])
 
-    _assert_skipped(nets["BIG"], 10.0)
-    assert nets["SMALL"]["resistance_graph"]["status"] == "ok"
-    assert slow_solves == [6.0]
+    _assert_skipped(nets[slow_net], 10.0)
+    other = "SMALL" if slow_net == "BIG" else "BIG"
+    assert nets[other]["resistance_graph"]["status"] == "ok"
+    # BIG must stop before its second injection if it is the slow net.
+    assert injections.count(3) == (1 if slow_net == "BIG" else 2)
 
 
 def test_without_the_flag_the_clock_is_never_read_and_output_is_unchanged(
@@ -250,17 +238,17 @@ def test_echoed_caps_name_the_budget_only_when_it_was_set():
 
 
 def _record_heartbeats(monkeypatch):
-    """The heartbeat line as it would read during each matrix-vector product."""
-    real = _ir_solver_pcg._matvec
+    """The heartbeat line as it would read during each graph factorisation."""
+    real = ir_factor._eliminate
     lines = []
 
-    def matvec(diag, neighbours, vec):
+    def eliminate(rows, ground, last):
         timer = extract_progress._active.get()
         if timer is not None and timer._progress:
             lines.append(f"{timer._label}: {timer._heartbeat_line()}")
-        return real(diag, neighbours, vec)
+        return real(rows, ground, last)
 
-    monkeypatch.setattr(_ir_solver_pcg, "_matvec", matvec)
+    monkeypatch.setattr(ir_factor, "_eliminate", eliminate)
     return lines
 
 
