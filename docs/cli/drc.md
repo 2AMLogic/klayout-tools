@@ -93,6 +93,14 @@ klt drc --check <report.json> [<file>] [--rerun] [--format text|json]
 - `--deck-file` — explicit path to a KLayout DRC-DSL script (`.lydrc`/`.drc`)
   to run with `--engine klayout`, overriding `--pdk`/`--pdk-root` resolution.
   klt ships one such script of its own, for ASAP7 — see "ASAP7 deck" below.
+  A leading `$PDK_ROOT/` or `${PDK_ROOT}/` names a file of the PDK install —
+  the form the report's own `deck` is written in (issue #11018) — and is
+  placed before the run: against `--pdk-root` when given, and only that root;
+  otherwise against `$PDK_ROOT` when set, then the store install of the
+  variant the token's path names. Quote it so the shell leaves the token
+  alone. The request field `deck_file` and the `--check --deck-file` override
+  take the same token (see "Request document" → "Relative paths" and
+  "`--check` / `--rerun`").
 - `--pdk` / `--pdk-root` — PDK variant/install-root (same resolution
   semantics as `klt lef-abstract`'s `--pdk`/`--pdk-root`, see
   [`klt pdk`](pdk.md)). For `--engine klayout`, also resolves the native deck
@@ -252,7 +260,7 @@ A `--engine klayout` run, with the native deck's own script globals:
 | `deck` | string | `--deck` |
 | `top` | string | `--top` |
 | `engine` | string | `--engine` (`"curated"` or `"klayout"`) |
-| `deck_file` | string | `--deck-file` |
+| `deck_file` | string | `--deck-file`. A leading `$PDK_ROOT/` or `${PDK_ROOT}/` is a token placed as the flag's is — against this request's `pdk_root` when given, else by the host order — and never joined onto the document's directory; any other value is a path resolved like every other field (see [Relative paths](#relative-paths)). |
 | `deck_vars` | object\<string, string\|number\|bool\> | repeatable `--deck-var NAME=VALUE`. JSON `true`/`3` are rendered as the strings `"true"`/`"3"`, so a deck flag can be written as a natural JSON boolean. A key containing `=` is rejected (the flag encoding cannot represent it). |
 | `timeout_s` | number | `--timeout-s` |
 | `allow_deck_errors` | boolean | `--allow-deck-errors` |
@@ -350,6 +358,20 @@ against **the document's own directory** for the file form, and against the
 current working directory for the `-` (stdin) and inline-JSON forms — there is
 no request file to anchor them to in those cases. `~` and `$VAR` are expanded.
 This is `klt lvs`'s convention verbatim (both use the same shared helper).
+
+The one exception is a `deck_file` that **starts with** `$PDK_ROOT/` or
+`${PDK_ROOT}/` (issue #11018). It is not expanded here and is never joined
+onto the document's directory. It is placed when the deck is resolved: against
+the request's own `pdk_root` when given — and only that root, so an exported
+`$PDK_ROOT` cannot outvote the pin — otherwise by the host order the flag form
+uses (`$PDK_ROOT` when set, then the store install of the variant the token's
+path names). A committed request can therefore name a PDK-shipped deck the way
+the report records it, without one machine's install path, and `--deck-file`
+takes the same token. A token that names no file is the usual `deck file not
+found: <expanded path>` error (exit `1`), naming the token itself when no root
+is available. Only a leading token gets this treatment: `$DECKS/rules.drc` is
+expanded like any other `$VAR`, and `decks/$PDK_ROOT/x.drc` is an ordinary
+relative path.
 
 This is distinct from the report's `file.path`, which is a repo-relative
 envelope (`{"path", "scope"}`) computed from the invocation's repo root, never
@@ -718,8 +740,10 @@ klt drc layout/top.gds --deck sky130 --pdk sky130A --format json \
   `KLT_DRC_BACKEND=local` (no recursion). Both forms are forwarded: argv flags
   become request fields. The layout and any `deck_file`, `waivers_file`,
   `negative_control` or `expect_rule_categories_file` must be tracked files
-  under the root. `--pdk` is required (it selects the runner image and its
-  PDK).
+  under the root — so a `$PDK_ROOT/` token is refused like any other path
+  outside the tree: it names a file of an install, not of the upload, and the
+  token's [local placement](#relative-paths) does not apply here. `--pdk` is
+  required (it selects the runner image and its PDK).
 - **Refused before any S3 write.** `pdk_root`, `klayout_binary` and
   `keep_deck_artifacts` name host paths the runner cannot see or return; each
   is refused naming the field. The runner resolves its own PDK and KLayout.
@@ -1553,10 +1577,15 @@ changes `status`, `violation_count` or the exit code, and does not fire for a
 self-contained deck such as `sky130A.lydrc`. The scan is the same static
 heuristic `klt pdk decks` uses.
 
-**Deck resolution.** `<deck_file>` is resolved, in order: `--deck-file` (an
-explicit path) if given; otherwise the sibling deck an opt-in `--deck-var`
-selects (sky130A's `--deck-var feol=true` → `sky130A_mr.drc`, with `beol` and
-`offgrid` defaulted to `true` — see "FEOL checks on sky130A" above); otherwise
+**Deck resolution.** `<deck_file>` is resolved, in order: `--deck-file` if
+given — an explicit path, or a `$PDK_ROOT/` (`${PDK_ROOT}/`) token placed
+against `--pdk-root` alone when given, else against `$PDK_ROOT` and then the
+store install of the variant the token names (issue #11018; the same for
+`--engine both` and `--list-rule-categories`), a token no root can place
+failing with `deck file not found: $PDK_ROOT/<relative>`; otherwise the
+sibling deck an opt-in `--deck-var` selects (sky130A's
+`--deck-var feol=true` → `sky130A_mr.drc`, with `beol` and `offgrid` defaulted
+to `true` — see "FEOL checks on sky130A" above); otherwise
 `klayout_tools.pdk.drc_deck_file(variant=
 --pdk, root=--pdk-root)` (issue #565), which resolves a PDK-native,
 directly-runnable `<variant>.lydrc`/`.drc` script from the same
@@ -2397,9 +2426,14 @@ the sizing cutoff with zero gap, the synthetic seam the whole-polygon
 exclusion exists to avoid. A lead that runs back beside its plate and a slot
 cut in that plate are the same shape, a notch in one polygon, so this also
 reports the far wall of a slot within 1.2 um of the virtual bottom plate, as
-the PDK deck does; #1033 had kept that clean. Zero-distance pairs are
-dropped: a lead meeting its own plate at an angle produces them in the PDK
-deck, and they are continuous metal touching itself, not a spacing gap.
+the PDK deck does; #1033 had kept that clean. A pair that touches at the
+join is kept when it spans a wedge: its two edges leave the join at less
+than a right angle and the gap opens within the pair, as it does for a lead
+that leaves the plate at an angle, which the PDK deck reports too
+(#10796). Edges meeting at a right angle or steeper are never paired, with
+one degree of tolerance so that a perpendicular lead stays clean when a
+rotated layout is snapped to the database grid, and the slivers that
+snapping gives a join are dropped as well.
 
 ### Voltage-domain rule pairs (`_LV`/`_MV`, issue #1110)
 
@@ -2797,6 +2831,95 @@ net_spec=NetSpaceSpec(tap_and=..., chain=...))`. sg13cmos5l's `nwell.space.2`
 - **Contract**: additive only -- a new `check` string and no new JSON field.
   `nwell.space.1` (geometric, same- and different-net) is unchanged and still
   over-flags same-net pairs between 0.62 um and its threshold.
+
+### Two-mask check kinds (`same_mask_space`, `diff_mask_space`, `mask_split`, issue #10984)
+
+Checks for a layer printed with two masks (double patterning), where two
+shapes on **one** mask need more space than shapes on **different** masks.
+`threshold_dbu` is a spacing in all three, two shapes violate it only when
+they are strictly closer (Euclidean), and `--list-rules` reports it as
+`threshold_um`. No shipped PDK deck declares these rules; a deck opts in with
+ordinary `DrcRule` rows. For an invented process needing 80 nm on one mask and
+40 nm between masks, on a 1 nm database unit:
+
+```python
+# Layout already split: mask A on 10/1, mask B on 10/2.
+DrcRule(
+    id="m1.same.1",
+    description="Same-mask M1 spacing",
+    check="same_mask_space",
+    layer=(10, 1),
+    other_layer=(10, 2),
+    threshold_dbu=80,
+)
+DrcRule(
+    id="m1.diff.1",
+    description="Different-mask M1 spacing",
+    check="diff_mask_space",
+    layer=(10, 1),
+    other_layer=(10, 2),
+    threshold_dbu=40,
+)
+# Layout not yet split: one layer, 10/0.
+DrcRule(
+    id="m1.split.1",
+    description="M1 must split into two masks",
+    check="mask_split",
+    layer=(10, 0),
+    threshold_dbu=80,
+)
+```
+
+A **shape** is one polygon of the merged layer, flattened per top cell:
+drawn shapes that touch or overlap are one shape on one mask, and close pairs
+are found across instance boundaries.
+
+**`same_mask_space`** measures each mask against itself, exactly as `"space"`
+would (notches included). The violation's `layer` names the mask at fault. It
+runs when **either** mask is drawn, and is `inapplicable` only when neither is.
+
+**`diff_mask_space`** measures the gap between the two masks. It also reports
+every area where the masks **overlap**, as a polygon violation, which
+`"separation"` does not do. It needs both masks and is `inapplicable` when
+either is absent. Its violations carry mask A (`layer`) as their `layer`.
+
+**`mask_split`** takes one unsplit layer and joins every two shapes closer
+than the threshold: they must go on different masks. It measures the exact
+distance between shapes, at any edge angle. The other two kinds, and the notch
+report below, measure as `"space"`, `"separation"` and `"notch"` do, and
+KLayout's angle limit there can skip some 45-degree or any-angle pairs that
+`mask_split` finds. It reports:
+
+- **One violation per group of joined shapes that cannot be two-coloured**,
+  naming the shapes of one odd cycle in it. `bbox` covers those shapes,
+  `polygon` is `null`, and `cycle_shapes` lists them in cycle order: each is
+  too close to the next, and the last to the first. A group holding several
+  odd cycles is reported once, so fix it and run again.
+- **One violation per notch** narrower than the threshold within one shape,
+  since a polygon is on one mask. `bbox`/`polygon` mark the notch, and
+  `cycle_shapes` holds the one shape.
+
+An additive field, on `mask_split` violations only:
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `cycle_shapes` | array\<object\> | The shapes involved, each `{"bbox": {"left", "bottom", "right", "top"}, "polygon": [[x, y], ...]}` in database units (`polygon` is the outer outline; holes are not listed). |
+
+Limits:
+
+- `mask_split` is **refused under `--tile`** (exit `1`; `1x1` is allowed).
+  A chain of close shapes can run through any number of instances, so a finite
+  array filtered to its centre instance cannot say whether the placed layout
+  splits. Check the assembled layout untiled, or leave the rule out with
+  `--rules`. The two split-layout kinds are local spacing checks and tile like
+  any other.
+- `mask_split` does not check the different-mask minimum. Shapes closer than
+  that can go on neither mask: add an ordinary `"space"` rule on the unsplit
+  layer for it.
+- No mask assignment is output, a polygon is never cut across two masks
+  (stitching), and more than two masks are not supported.
+- `derived_layer`, `layer_selection` and the other region-reshaping `DrcRule`
+  fields are rejected with the rule id.
 
 ### `"ongrid"` / `"angle"` check kinds (issue #2642)
 
@@ -3951,9 +4074,11 @@ rule (the conservative direction, and confined to `Metal4` that already
 touches a `FuseTop`). Measuring clipped outlines instead would split a
 *shared* bottom plate carrying two top plates more than 2 x 1.06 um apart
 into two "plates" and report a violation across continuous metal — a false
-positive of exactly the kind #1033 removed. The other is at a lead's join: a
-lead meeting its own plate at an angle draws a zero-distance edge pair in
-the PDK deck, which is not reported here.
+positive of exactly the kind #1033 removed. The other is at a lead's join:
+the PDK deck also draws a zero-width edge pair at the corner where a lead
+meets its own plate, which is not reported here, and a lead within one
+degree of perpendicular to the plate edge reads as perpendicular and is
+not reported either.
 
 Coverage does **not** yet include: `Pplus`/`Nplus` implant-specific rules
 (width/space/enclosure of the implant layers themselves), `LVPWELL` or
@@ -5405,7 +5530,8 @@ the cell draws one, else the cell bbox. Counts must be positive odd integers.
   checked untiled. Whole-region rules (density, area) see the array's
   extent, not the cell's; only markers overlapping the centre instance count.
 - Refused (exit `1`) with `--engine klayout`, `--engine both` and `--check`
-  (`--check --rerun` replays the report's recorded `tile`).
+  (`--check --rerun` replays the report's recorded `tile`), and, other than
+  `1x1`, when a `mask_split` rule is selected (see "Two-mask check kinds").
 
 ## Waivers
 
@@ -5742,6 +5868,7 @@ zero-violation case (where `drc__error__count` is `0`).
 | `source_path` | array\<string\> \| null | The instance chain from the top cell's direct child down to `source_cell` (inclusive), e.g. `["block_a", "sky130_fd_sc_hd__inv_2"]`; a single-element list for a directly-placed leaf. `null` exactly when `source_cell` is `null`. |
 | `bbox`        | object (dbu ints)    | `{"left", "bottom", "right", "top"}`, in database units.                     |
 | `polygon`     | array\<[x,y]\> \| null | Vertices in database units, or `null` if the check produced a degenerate edge pair that could not be converted to a polygon. A two-dimensional edge-pair marker lists its outline vertices in perimeter order. Connect the last vertex to the first to close the ring. Parallel edges form a quadrilateral. At a chamfer or where the measured edges double back, the outline can be a triangle with an intermediate collinear point omitted. The starting vertex and winding are unspecified. A marker whose hull is zero-area — every vertex collinear on the failing edge, which a total-deficit edge pair produces (e.g. an `enclosing` violation where the enclosed edge is exactly coincident with the enclosing edge, zero extension) — is reported as a 2-point segment `[min, max]` spanning the failing edge's full extent, not as the self-touching quad the hull literally is. |
+| `cycle_shapes` | array\<object\>, optional | The shapes of an unsplittable group; present on `mask_split` violations only. See "Two-mask check kinds" above. |
 
 `violations` is sorted by
 `(rule, cell, bbox.left, bbox.bottom, bbox.right, bbox.top)` so repeated runs
@@ -6546,14 +6673,18 @@ always read from `<report.json>` itself, and so is the input path unless you
 pass the positional `<file>` (below). `-o/--output`, `--portable-paths`,
 `--waivers`, `--tile` and `--rules` are clean exit-1 errors (the report's own
 recorded values are replayed). The honoured overrides are the positional
-`<file>` (input), `--deck-file` (deck), `--pdk-root` in either mode (it places
+`<file>` (input), `--deck-file` (deck; a `$PDK_ROOT/` token in it is placed
+first, against `--pdk-root` alone when given, else the host's own roots —
+issue #11018), `--pdk-root` in either mode (it places
 a recorded `$PDK_ROOT/` deck token first, below) and — full mode only — `--pdk`
 (PDK selection, below).
 
 **Deck resolution order (issue #5709)**, shared by `--check`, `--check
 --rerun` and both sides of an `--engine both` report: (1) `--deck-file
 <path>`, which wins for a `klayout`-engine report only, and only when it
-names an existing file. On a curated single-engine report `--check
+names an existing file — a `$PDK_ROOT/` token is placed first as described
+above, and one no root can place is a `--deck-file` naming no file. On a
+curated single-engine report `--check
 --deck-file` is a clean exit-1 error (issue #6070), the same as `--rerun`;
 the curated side of an `--engine both` report keeps resolving its recorded
 deck *name* and ignores the flag; (2) the report's recorded `deck` -- a deck name for

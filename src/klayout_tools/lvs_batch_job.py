@@ -297,8 +297,7 @@ def stage(
     _check_shape(request)
     base_dir = os.path.abspath(base_dir)
     layout = _abs(request["layout"]["file"], base_dir)
-    if not os.path.isfile(layout):
-        raise LvsBatchError(f"layout file not found: {layout}")
+    _batch_tree.require_layout(layout, LvsBatchError)
     root = _batch_tree.resolve_root(
         layout, batch_root, what="layout", err_cls=LvsBatchError
     )
