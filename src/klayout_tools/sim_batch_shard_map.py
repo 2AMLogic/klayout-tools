@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from . import sim_batch
+from .sim_batch_resume_map import kept_groups
 
 #: Top-level key the ``--resume`` harvest writes (issue #10613): what its
 #: probe read of each launched shard's ``status.json`` -- the state, or
@@ -26,6 +27,16 @@ from . import sim_batch
 #: ``launched`` for a running job and a failed one alike, and only the
 #: dispatch that follows needs the difference; the next manifest write drops it.
 PROBED_KEY = "probed"
+MISSING_JOBS_KEY = "missing_jobs"
+
+
+def missing_job_ids(document: dict[str, Any]) -> frozenset[str]:
+    """Confirmed job.json 404s from the harvest, consumed by its dispatch."""
+    jobs = document.get(MISSING_JOBS_KEY, [])
+    if not isinstance(jobs, list) or not all(isinstance(job, str) for job in jobs):
+        raise ValueError("missing_jobs must be a list of job IDs")
+    return frozenset(jobs)
+
 
 #: Entry field a resumed dispatch stamps once it has waited out a ``launching``
 #: shard that never published a ``status.json`` (issue #10613, the bound of
@@ -66,39 +77,15 @@ def attached(entry: dict[str, Any], probed: dict[str, Any]) -> bool:
     return observed is not _UNPROBED and observed not in sim_batch.BATCH_TERMINAL_STATES
 
 
-def kept_groups(
-    prior: dict[str, dict[str, Any]], probed: dict[str, Any], corner_points: list[Any]
-) -> tuple[list[list[Any]], list[Any]]:
-    """``(kept, rest)``: each attached entry's recorded points, in index
-    order, and the outstanding units no entry claims (issue #10613). An entry
-    whose units cannot be recovered, name a unit that is not outstanding, or
-    repeat an earlier entry's is passed over."""
-    kept: list[list[Any]] = []
-    taken: set[str] = set()
-    by_id = {point.corner_id: point for point in corner_points}
-    for key in sorted(prior, key=int):
-        entry = prior[key]
-        units = recorded_units(entry) if attached(entry, probed) else None
-        if (
-            units is None
-            or taken.intersection(units)
-            or any(unit not in by_id for unit in units)
-        ):
-            continue
-        kept.append([by_id[unit] for unit in units])
-        taken.update(units)
-    return kept, [point for point in corner_points if point.corner_id not in taken]
-
-
 def resumed_shards(
     manifest: sim_batch._ShardManifest, corner_points: list[Any], hosts: int
 ) -> list[list[Any]]:
-    """The shards a resumed dispatch runs (issue #10613): each attached
-    entry's recorded group, in index order, then the units left split under
-    the hosts those entries leave free -- at least one job. A kept group is
-    neither split nor merged, so its job is polled, never launched twice; the
-    manifest then counts this plan, so a lower ``--hosts`` drops no shard."""
-    kept, rest = kept_groups(manifest.prior, manifest.probed, corner_points)
+    """Dispatch the recorded groups first, then split unclaimed units under
+    the remaining hosts. The manifest counts the resulting groups even when
+    the caller reduced ``--hosts`` between runs."""
+    kept, rest = kept_groups(
+        manifest.prior, manifest.probed, corner_points, manifest.missing_jobs
+    )
     if not kept:
         return sim_batch._shard_corner_points(corner_points, hosts)
     free = min(max(1, hosts - len(kept)), len(rest))
@@ -279,18 +266,21 @@ def _kept_entry(
     key: str,
     units: list[str],
     digest: str,
+    missing_jobs: frozenset[str],
 ) -> tuple[str, dict[str, Any]] | None:
-    """The prior entry a shard of ``units`` at index ``key`` keeps: its own
-    when that still records exactly these units, else the lowest *attached*
-    index that does (issue #10613) -- a resumed plan moves a kept shard only
-    when its own index is gone, and any other entry is matched by position
-    alone, as before. An entry an earlier shard took, or one a resume gave up,
-    is passed over; ``None`` when the shard needs a new job."""
+    """Match a prior job by units, preferring its original index. A running
+    or confirmed missing job may move with its group. Its recorded ID stays
+    in the map until a replacement is admitted and starts submitting."""
     own = prior.get(key)
     if own is not None and _records(own, units, digest) and not given_up(own, probed):
         return key, own
     moved = sorted(
-        (k for k in prior if k != key and attached(prior[k], probed)), key=int
+        (
+            k
+            for k, e in prior.items()
+            if k != key and (e["job_id"] in missing_jobs or attached(e, probed))
+        ),
+        key=int,
     )
     for candidate in moved:
         if candidate not in taken and _records(prior[candidate], units, digest):
@@ -302,6 +292,7 @@ def dispatch_entries(
     prior: dict[str, dict[str, Any]],
     shards: Sequence[Sequence[Any]],
     probed: dict[str, Any] | None = None,
+    missing_jobs: frozenset[str] = frozenset(),
 ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
     """Plan the whole dispatch, separating reusable jobs from new pending
     jobs. A shard keeps the prior entry that records exactly its units
@@ -316,7 +307,7 @@ def dispatch_entries(
             continue
         key, units = str(index), [p.corner_id for p in points]
         digest = sim_batch._ids_digest(units)
-        kept = _kept_entry(prior, taken, probed or {}, key, units, digest)
+        kept = _kept_entry(prior, taken, probed or {}, key, units, digest, missing_jobs)
         if kept is None:
             pending[key] = pending_entry(
                 index, sim_batch.new_job_id(), digest, units=units

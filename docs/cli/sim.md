@@ -2534,10 +2534,11 @@ job was submitted from — the request supplies the unit list and the
 measurement limits; it is not re-uploaded. A job id with no `job.json` in the
 bucket fails with exit `1` and `error.code: "batch_unknown_job"`. That code is
 reserved for a plain "not found" answer: a lookup that fails any other way
-(expired or missing credentials, `AccessDenied`, S3 throttling, a timeout) is
-reported as a `batch backend failed: …` error carrying the AWS CLI's message,
-never as `batch_unknown_job`, so it is not mistaken for a job that was never
-submitted. `--attach` applies to a single-job `batch` run only: it is refused
+(`AccessDenied`, S3 throttling, a timeout) has
+`error.code: "batch_job_lookup_failed"`, or `batch_launch_credentials` when the
+credentials are missing or expired. The message names the job and the cause
+([#10605](https://github.com/2AMLogic/klayout-tools/issues/10605)).
+`--attach` applies to a single-job `batch` run only: it is refused
 for other backends, for sharded (`hosts > 1`) runs, and with `--batch-set` or
 `--submit-only`.
 For a deck-list request, `--attach` returns the same deck report a blocking
@@ -2877,6 +2878,15 @@ past the (full) grace, the run ends with `batch_job_interrupted` naming the
 twice should the fleet's `reconcile` later re-launch the old one; the exposure
 is bounded by the grace the first run already waited. A `batch_poll_timeout`
 job is never resubmitted -- it may still be running on the fleet.
+
+**A recorded job that cannot be looked up is not resubmitted**
+([#10605](https://github.com/2AMLogic/klayout-tools/issues/10605)).
+Only a confirmed "not found" for the job's `job.json` counts as a missing job. If
+that lookup fails any other way (throttling, `AccessDenied`, a timeout, expired
+credentials), the job may be running or finished. The resume then stops with
+`error.code: "batch_job_lookup_failed"` (`batch_launch_credentials` for a
+credential failure) and an error that names the job. It launches nothing and
+leaves the receipt as it was, so the next `--resume` can collect the job.
 
 **`--resume` of a receipt in `launching`** first settles whether that job was
 launched ([#10567](https://github.com/2AMLogic/klayout-tools/issues/10567)). A
@@ -3930,8 +3940,16 @@ the grace the first run already waited (1800 s, or the 300 s capped-run default
 under `max_concurrent_jobs`, [#8518](https://github.com/2AMLogic/klayout-tools/issues/8518)
 -- a `done` job is always harvested before any resubmit, so a relaunch the fleet
 completed in between is collected, not re-billed). A `batch_poll_timeout` shard is never
-resubmitted (that job may still be running). The invocation's `environment.remote.fleet[]` includes harvested jobs and
-jobs observed during dispatch. Harvested entries carry `resumed: true`; the
+resubmitted (that job may still be running). Neither is a shard whose `job.json`
+lookup fails for any reason but a confirmed "not found"
+([#10605](https://github.com/2AMLogic/klayout-tools/issues/10605)):
+its units are reported as `lost_shard` with the job id and the cause, the map
+keeps its job ID and units, and a later `--resume` can collect them. Other
+shards continue under their own job IDs. A confirmed missing shard gets one
+replacement job for its outstanding units.
+
+The invocation's `environment.remote.fleet[]` includes harvested jobs and jobs
+observed during dispatch. Harvested entries carry `resumed: true`; the
 dispatch entries record whether the client re-attached. Reused units count
 toward `environment.resume.resumed_corners`.
 A map written before these fields existed carries no `state` and is only ever polled.

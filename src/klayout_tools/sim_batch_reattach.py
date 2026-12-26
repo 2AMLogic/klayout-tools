@@ -47,16 +47,24 @@ _RESUME_INTERRUPTED_GRACE_S = 1.0
 #: ``0``) is never overridden.
 _CAPPED_INTERRUPTED_GRACE_S = 300.0
 
-#: Failures of a re-attach that say nothing against the recorded job itself,
-#: so they propagate instead of submitting a replacement (issue #10485 added
-#: the unconfirmed reservation: its launch requested no instance).
-_KEEP_JOB_CODES = frozenset(
+#: ``BatchError.code`` when the lookup of a recorded job's ``job.json`` failed
+#: for a reason other than a missing object or credentials (issue #10605).
+BATCH_JOB_LOOKUP_FAILED_CODE = "batch_job_lookup_failed"
+
+#: Failures that do not say what became of a recorded job. It may be running or
+#: finished, so a resume must not pay for another one in its place.
+JOB_UNKNOWN_CODES = frozenset(
     {
         BATCH_LAUNCH_CREDENTIALS_CODE,
         BATCH_COLLECT_CREDENTIALS_CODE,
-        BATCH_RESERVATION_UNCONFIRMED_CODE,
+        BATCH_JOB_LOOKUP_FAILED_CODE,
     }
 )
+
+#: Failures of a re-attach that say nothing against the recorded job itself,
+#: so they propagate instead of submitting a replacement (issue #10485 added
+#: the unconfirmed reservation: its launch requested no instance).
+_KEEP_JOB_CODES = JOB_UNKNOWN_CODES | {BATCH_RESERVATION_UNCONFIRMED_CODE}
 
 _ConfigT = TypeVar("_ConfigT", bound="BatchConfig")
 
@@ -163,6 +171,37 @@ def _interrupted_state_hook(
     return _on_state
 
 
+def require_recorded_job(
+    config: BatchConfig,
+    job_id: str,
+    runner: remote_transport.CommandRunner | None = None,
+) -> None:
+    """Raise unless ``job_id`` has a ``job.json``. Only a confirmed missing
+    object is ``batch_unknown_job``; a lookup that failed any other way keeps
+    its credential code or gets :data:`BATCH_JOB_LOOKUP_FAILED_CODE`, and names
+    the job so the caller can find it again (issue #10605)."""
+    from .sim_batch import BATCH_UNKNOWN_JOB_CODE, job_exists
+
+    try:
+        found = job_exists(config, job_id, runner=runner)
+    except BatchError as exc:
+        raise BatchError(
+            f"cannot look up batch job {job_id!r} ({exc.detail}).",
+            code=exc.code or BATCH_JOB_LOOKUP_FAILED_CODE,
+            recovery_hint=(
+                "The job may be running or finished, so nothing was launched in "
+                "its place. Retry with --resume or --attach."
+            ),
+        ) from exc
+    if not found:
+        raise BatchError(
+            f"no batch job {job_id!r} in the configured bucket under "
+            f"prefix {config.jobs_prefix!r} (never submitted, wrong "
+            "bucket/profile/region, or expired)",
+            code=BATCH_UNKNOWN_JOB_CODE,
+        )
+
+
 def _launch_attached_if_unlaunched(
     config: BatchConfig,
     job_id: str,
@@ -232,8 +271,9 @@ def _try_reattach_job(
     """Re-attach to a recorded job (issue #3300), or ``None`` when the caller
     should submit it afresh: the job was never submitted, its outputs cannot
     be collected, it ended in a terminal failure, or it stayed ``interrupted``
-    past its grace. Client interrupts and credential failures propagate, as does
-    an unconfirmed launch reservation: that job is intact and merely unlaunched.
+    past its grace. Client interrupts and :data:`JOB_UNKNOWN_CODES` propagate,
+    as does an unconfirmed launch reservation: that job is intact and merely
+    unlaunched.
     A poll-budget overrun is returned as is because the job may still be running.
 
     ``resubmit_what`` names what gets submitted again in the stderr notice
