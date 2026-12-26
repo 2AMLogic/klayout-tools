@@ -106,6 +106,7 @@ from .erc_findings import _bbox_dict, _finding
 from .erc_keepouts import KeepoutOutcome, evaluate_keepouts, parse_keepouts
 from .erc_progress import narrated, staged
 from .erc_provenance import build_erc_provenance
+from .erc_same_net_groups import same_net_groups
 from .erc_spec import (
     _SPEC_KEYS,
     ErcError,
@@ -1351,22 +1352,21 @@ def _net_connectivity_findings(
     circuit: Any,
     layer_index: dict[str, int],
     nets_decl: list[dict[str, Any]],
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+) -> tuple[list[dict[str, Any]], ...]:
     """Grade the declared nets against the full-layout label matches.
 
-    Each match represents one labelled electrical island. Check its count
-    against ``nets[].islands`` (default one) and locate the islands on a
-    mismatch. Compare shared clusters across declared names to detect
-    accidental shorts or missing intentional ties (``same_net_as``).
+    Each match is one labelled electrical island. Check the count against
+    ``nets[].islands`` (default one), locating them on a mismatch, and compare
+    shared clusters for accidental shorts or missing ties (``same_net_as``).
 
     A net may also own whole roles or declare an expected footprint on
-    shared roles. Whole-role checks count islands reachable from no label.
-    Footprint checks measure drawn conductor and reachability from this
-    particular name. Return the findings, the per-net measurements and
-    the exclusions used to grade the whole-role checks.
+    shared roles: whole-role checks count islands reachable from no label,
+    footprint checks drawn conductor and reachability from this name.
+    Return the findings, per-net measurements, whole-role check exclusions
+    and the ``same_net_groups`` list.
     """
     if not nets_decl:
-        return [], [], []
+        return [], [], [], []
 
     findings: list[dict[str, Any]] = []
     declared_nets: list[dict[str, Any]] = []
@@ -1469,15 +1469,17 @@ def _net_connectivity_findings(
             cluster_to_names.setdefault(net.cluster_id, []).append(decl["name"])
 
     pairs = _declared_same_net_pairs(nets_decl)
+    group_ids = _same_net_group_ids(nets_decl, pairs)
     findings.extend(
         _cross_name_short_findings(
             cluster_to_names,
             {decl["name"]: decl["kind"] for decl in nets_decl},
-            _same_net_group_ids(nets_decl, pairs),
+            group_ids,
         )
     )
     findings.extend(_expected_short_findings(pairs, clusters_by_name))
-    return findings, declared_nets, net_exclusions
+    groups = same_net_groups(l2n, circuit, layer_index, group_ids)
+    return findings, declared_nets, net_exclusions, groups
 
 
 def _warn_label_layer_empty(verb: str, name: str, label_layer: str) -> None:
@@ -2446,14 +2448,10 @@ def run_erc(
         floating, fg_allowed, dbu, _bbox_dict, file
     )
     erc_findings.extend(_floating_gate_findings(floating, gate_role, excused))
-    # (issue #2497) The same pass returns the per-declared-net island counts
-    # behind those findings -- the report's own `nets[]` section, populated
-    # on the passing path too. See `_declared_net_entry`. (issue #2524) It
-    # also returns the `provenance.net_exclusions` echo of every declared
-    # `nets[].unlabelled_allowed_boxes` carve-out, for the same reason: it is
-    # measured in the same pass.
-    connectivity_findings, declared_nets, net_exclusions = _net_connectivity_findings(
-        l2n, circuit, layer_index, nets_decl
+    # The same pass returns `nets[]` (issue #2497, see `_declared_net_entry`),
+    # `provenance.net_exclusions` (issue #2524) and `same_net_groups` (#11204).
+    connectivity_findings, declared_nets, net_exclusions, groups = (
+        _net_connectivity_findings(l2n, circuit, layer_index, nets_decl)
     )
     erc_findings.extend(connectivity_findings)
 
@@ -2674,6 +2672,8 @@ def run_erc(
         # why it is reported rather than left implicit -- see
         # `_declared_net_entry` and docs/cli/erc.md.
         "nets": declared_nets,
+        # (issue #11204) Each `same_net_as` group's islands, finding or not.
+        "same_net_groups": groups,
         "erc_findings": erc_findings,
         "erc_finding_count": erc_finding_count,
         "erc_status": erc_status,
