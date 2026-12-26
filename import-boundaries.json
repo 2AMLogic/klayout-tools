@@ -202,6 +202,7 @@
         "klayout_tools.cli.parsers.drc",
         "klayout_tools.cli.drc_text",
         "klayout_tools._drc_batch_deck_pin",
+        "klayout_tools._drc_batch_job",
         "klayout_tools._drc_edge_pair_hull",
         "klayout_tools._drc_gf180_3lm",
         "klayout_tools.deck_global_defaults",
