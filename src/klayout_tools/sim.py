@@ -2870,6 +2870,8 @@ def _run_sim_corners(
         request_dir=request_dir,
         pre_completed=pre_completed,
     )
+    # A saved result can outlive its collected file, including on offline replay.
+    sim_values_artifact.retain_available(pre_completed.values(), os.path.isfile)
     if loaded_engine_version is None:
         # An all-harvested rerun dispatches nothing, so the harvested jobs'
         # engine version is the only one this report can carry.

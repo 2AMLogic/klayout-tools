@@ -1082,34 +1082,32 @@ ngspice build, PDK revision, model library or machine can change a value, and
 the bytes then change with it, as they should. It records what was measured,
 not what it means: `status`, limits and diagnostics stay in the report.
 
-A kept corner with no measurement gets no `values.json` and no `values` key.
-When the file cannot be written, the corner reports `artifacts.values: null`
-and one `values_artifact_failed` warning after grading, so its `status` is
-unaffected.
+Use the current report's `corners[].artifacts.values` to find the file. A
+kept corner without measurements omits the key. A reused output directory
+may still contain a previous run's `values.json`. When writing fails, the
+corner reports `artifacts.values: null` and a post-grading
+`values_artifact_failed` warning.
 
-**Reproducing a pinned run.** Before hashing anything, compare the runner's
-`klt` version with the one recorded beside the pinned evidence:
-`environment.remote.runner_klt_version` on `batch` and `remote` (per
-`fleet[]` member when sharded), `provenance.klt_version` for a run on this
-host. A different version explains differing log bytes on its own. Equal `values.json` bytes with unequal log bytes is a framing
-change; unequal `values.json` bytes is a value change, and only then is the
-log worth reading for the cause.
+**Reproducing a pinned run.** For a batch run, compare
+`environment.remote.runner_klt_version` with the recorded runner version
+before hashing (use `environment.remote.fleet[].runner_klt_version` for
+shards). Local runs record `provenance.klt_version`. The SSH `remote`
+backend omits the runner version from `environment.remote`. A runner upgrade
+can change log framing. Equal format-1 values files establish that the
+listed measurements agree. Logs may still differ in framing, diagnostics
+or both. If the values files differ, compare the measurement tables and
+consult the logs to investigate.
 
-**Batch and `remote`.** The file is written into the corner directory on the
-worker and comes home with the rest of `outputs/artifacts/`, so after a
-blocking collection, `--attach` or a `--resume` harvest `artifacts.values`
-points at the local copy, like `artifacts.log`. It is not a runner-gated
-request feature: a runner image that predates it (it first ships after
-`v0.10.12`) accepts the request and writes none, and the report then carries
-no `values` key -- compare `runner_klt_version` when the key is missing from
-a kept corner that has measurements. On `batch` the report never lists a
-file that is not there: `artifacts.values` is kept only when the job's own
-collection copied the file (a file an earlier job left at the same path does
-not count), and otherwise the corner reports `artifacts.values: null`. On
-`remote`, which pulls the job's whole artifact tree in one copy, the path is
-rewritten like every other artifact's. A unit recovered from its completion
-record after a whole-job timeout brings its hash-verified `values.json` with
-it.
+**Batch and `remote`.** A worker that predates the feature accepts the
+request and omits the `values` key. For a newer batch worker, a blocking
+collection, `--attach` or a `--resume` harvest lists the local copy only
+when that job's collection installed the file. If collection skips
+retention or the file is missing, the reported path is `null`, even if an
+earlier job left a file at the same location. An offline `--resume` checks
+that each saved path still points to a file. A unit recovered from its
+completion record after a whole-job timeout brings its hash-verified
+`values.json` with it when artifacts are kept. The SSH `remote` backend
+pulls the worker's artifact tree and rewrites the path to the local copy.
 
 ## Xyce engine
 

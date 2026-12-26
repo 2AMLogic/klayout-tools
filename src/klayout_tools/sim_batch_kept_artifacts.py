@@ -264,7 +264,7 @@ def install_batch_artifacts(
     corners: list[dict[str, Any]],
     *,
     collected_dir: str,
-    artifacts_dir: str,
+    artifacts_dir: str | None,
     client_netlist: str | None = None,
     include_sources: Callable[[], dict[str, str]] | None = None,
     job_id: str | None = None,
@@ -273,11 +273,22 @@ def install_batch_artifacts(
     source = os.path.join(collected_dir, BATCH_ARTIFACTS_DIRNAME)
     installed = {}
     root = None
-    if os.path.isdir(source):
+    if artifacts_dir is not None and os.path.isdir(source):
         installed = copy_collected_tree(source, artifacts_dir)
         root = recover_remote_root(corners, f"/{BATCH_ARTIFACTS_DIRNAME}/")
+
+    def installed_here(path: str) -> bool:
+        return (
+            root is not None
+            and posixpath.isabs(path)
+            and Path(posixpath.relpath(path, root)) in installed
+        )
+
+    # Even on an attach without retention, the worker may have kept values.
+    sim_values_artifact.retain_available(corners, installed_here)
+    if artifacts_dir is None:
+        return
     note_unretained_logs(corners, installed, remote_root=root, job_id=job_id)
-    sim_values_artifact.retain_installed(corners, installed, remote_root=root)
     if root is not None:
         if client_netlist is not None:
             rewrite_job_input_includes(

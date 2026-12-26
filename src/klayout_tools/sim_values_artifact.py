@@ -21,9 +21,7 @@ from __future__ import annotations
 import json
 import math
 import os
-import posixpath
-from collections.abc import Container
-from pathlib import Path
+from collections.abc import Callable, Iterable
 from typing import Any
 
 from ._jsonnum import is_finite_number
@@ -117,28 +115,13 @@ def persist(
     return {KEY: path}
 
 
-def retain_installed(
-    corners: list[dict[str, Any]],
-    installed: Container[Path],
-    *,
-    remote_root: str | None,
+def retain_available(
+    corners: Iterable[dict[str, Any]], is_available: Callable[[str], bool]
 ) -> None:
-    """Keep ``artifacts.values`` only when this collection copied the file.
-
-    Reads the worker's paths before the installer localizes them, as
-    :func:`klayout_tools.sim_batch_kept_artifacts.note_unretained_logs`
-    does: a file an earlier job left at the same local path never passes
-    for this job's evidence. Anything unverifiable becomes ``None``.
-    """
+    """Clear unavailable values paths while preserving an older runner's absent key."""
     for corner in corners:
         artifacts = corner.get("artifacts")
-        if not isinstance(artifacts, dict) or KEY not in artifacts:
-            continue
-        path = artifacts[KEY]
-        if (
-            remote_root is None
-            or not isinstance(path, str)
-            or not posixpath.isabs(path)
-            or Path(posixpath.relpath(path, remote_root)) not in installed
-        ):
-            artifacts[KEY] = None
+        if isinstance(artifacts, dict) and KEY in artifacts:
+            path = artifacts[KEY]
+            if not isinstance(path, str) or not is_available(path):
+                artifacts[KEY] = None
