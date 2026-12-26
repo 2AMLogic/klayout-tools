@@ -479,8 +479,10 @@ def test_the_capacity_lines_change_neither_stdout_nor_the_report(
     ``launch_job`` call the split path made before issue #9976, once with the
     launch wired to the watch."""
 
-    def bare_launch(self, config, job_id, index, *, on_phase):
-        return _LAUNCH_JOB(config, job_id, on_phase=on_phase)
+    def bare_launch(self, config, job_id, index, *, on_phase, attached):
+        assert attached is None
+        observed = _LAUNCH_JOB(config, job_id, on_phase=on_phase)
+        return sb._utc_now(), observed
 
     wired_launch = _WATCH.launch
     monkeypatch.setattr(_WATCH, "launch", bare_launch)
