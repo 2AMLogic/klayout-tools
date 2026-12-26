@@ -214,6 +214,54 @@ def test_paired_landing_is_deck_clean_once_the_tip_is_retracted(
     assert markers() == []
 
 
+def _overhead(rotation=0, mirror=False):
+    """Issue #11085's regression fixture: the same landing with a free wire
+    end 22 nm above it instead of a wire facing its right edge. The landing's
+    2 nm right end is clear of the ``M1.S.4`` pair, so an enclosure guard
+    relaxed in place would take that end and never retract the tip."""
+    layout = kdb.Layout()
+    layout.dbu = _PAIRED_DBU
+    top, via = layout.create_cell("top"), layout.create_cell("VIA_VIA12")
+    m1, v1, m2 = layout.layer(19, 0), layout.layer(21, 0), layout.layer(20, 0)
+    turn = kdb.Trans(rotation, mirror, 0, 0)
+    via.shapes(m1).insert(_nm_box(-9, -11, 9, 11))
+    via.shapes(v1).insert(_nm_box(-9, -9, 9, 9))
+    top.insert(kdb.CellInstArray(via.cell_index(), turn))
+    top.shapes(m2).insert(_nm_box(-14, -14, 14, 14).transformed(turn))
+    for shape in ((-200, -9, -9, 9), (-9, 33, 9, 200)):
+        top.shapes(m1).insert(_nm_box(*shape).transformed(turn))
+    return layout, top, via
+
+
+@pytest.mark.parametrize(
+    ("rotation", "mirror"), [(0, False), (1, False), (2, True), (3, True)]
+)
+def test_the_wire_tip_is_retracted_before_the_enclosure_guard_relaxes(rotation, mirror):
+    """The relaxed enclosure guard is a fallback, never a replacement
+    (issue #11085): run first, it repairs this landing and keeps ``M1.S.4``."""
+    layout, top, via = _overhead(rotation, mirror)
+    before, cuts = _region(layout, top, 19), _region(layout, top, 21)
+    master = _region(layout, via, 19)
+    report = _repair(layout, top)
+    after = _region(layout, top, 19)
+    assert report["m1_landing_wire_tips_retracted"] == 1
+    assert report["m1_v1_enclosures_repaired"] == 1
+    assert report["m1_v1_enclosures_remaining"] == 0
+    assert report["tip_check"]["violations"] == 0
+    turn = kdb.Trans(rotation, mirror, 0, 0)
+    # The wire gives up the 9 nm that take the gap to the 31 nm minimum; the
+    # strict enclosure pass then draws the first admissible enclosure box's
+    # missing part: the 2 nm right end, or the 5 nm end in the mirrored
+    # placements, which put the route on that box's 2 nm side.
+    removed = kdb.Region(_nm_box(-9, 33, 9, 42).transformed(turn))
+    added = kdb.Region(_nm_box(9, -9, 14 if mirror else 11, 9).transformed(turn))
+    assert ((before - after) ^ removed).is_empty()
+    assert ((after - before) ^ added).is_empty()
+    assert (_region(layout, top, 21) ^ cuts).is_empty()
+    assert (_region(layout, via, 19) ^ master).is_empty()
+    assert _repair(layout, top)["m1_v1_enclosures_repaired"] == 0
+
+
 @pytest.mark.parametrize("obstruction", ["pin", "V0", "V1", "library"])
 @pytest.mark.parametrize("rotation", [0, 1])
 def test_wire_tip_that_carries_a_connection_is_never_retracted(obstruction, rotation):

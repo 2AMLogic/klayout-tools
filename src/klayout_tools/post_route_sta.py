@@ -239,18 +239,17 @@ Hard macros (issue #2635)
 documented once in :mod:`klayout_tools.macros`, accepted identically by
 ``klt synthesize`` and (plus its own placement fields) by ``klt
 place-and-route``. Each entry's ``lef`` is ``read_lef``'d alongside the
-tech/cell LEF before the ``def``/``verilog`` load, which is what makes a
-macro-bearing design analysable here at all: without it OpenROAD refuses
-the load outright with ``[ERROR ORD-2013] instance <inst> LEF master
-<cell> not found`` (live-reproduced, and live-confirmed fixed by the one
-extra ``read_lef``, against OpenROAD 26Q3 on sky130A). Each entry's
-optional ``lib`` -- a **per-corner** map -- is ``read_liberty``'d alongside
-the standard-cell library for whichever corner is being analysed, so the
+tech/cell LEF before the ``def``/``verilog`` load, without which OpenROAD
+refuses the load outright with ``[ERROR ORD-2013] instance <inst> LEF master
+<cell> not found`` (live-reproduced, and live-confirmed fixed by that one
+``read_lef``, against OpenROAD 26Q3 on sky130A). Each entry's optional
+``lib`` -- a **per-corner** map -- is ``read_liberty``'d alongside the
+standard-cell library for whichever corner is being analysed, so the
 macro's real arcs participate in this verb's slack/``fmax``/power numbers
 rather than being blackboxed; a ``lib`` map with no entry for the corner
 being run is a named error, never a silent fallback to another corner's
-timing, which matters most in a ``request.pdk.corners`` sweep. See
-:func:`~klayout_tools._macros_blackbox.macro_liberty_paths`.
+timing, which matters most in a ``request.pdk.corners`` sweep. The bytes of every
+file a session read are pinned by digest: :mod:`~klayout_tools._sta_macro_inputs`.
 """
 
 from __future__ import annotations
@@ -326,6 +325,7 @@ from ._sta_io_delay_clock import (
 from ._sta_io_delay_clock import (
     validate_port_delay_maps as _validate_delay_maps,
 )
+from ._sta_macro_inputs import MacroInputDigests, macros_echo, session_macro_files
 from ._sta_multicycle import multicycle_lines as _multicycle_lines
 from ._sta_multicycle import multicycle_session_lines as _mcp_session_lines
 from ._sta_multicycle import (
@@ -758,6 +758,7 @@ def run_sta(
     )
     run = _StaRunConfig(
         report_paths=report_paths,
+        macro_digests=MacroInputDigests(),
         cell_library=cell_library,
         pdk_variant=pdk_variant,
         pdk_root=pdk_root,
@@ -786,6 +787,7 @@ def run_sta(
     with (
         report_paths.scrubbing_errors(),
         _sta_spef_inputs.stable_input_hashes(spef_path, spef_map) as spef_hashes,
+        run.macro_digests.stable(),
     ):
         response = _dispatch_sta(
             requested_corner=requested_corner,
@@ -985,16 +987,17 @@ class _StaRunConfig:
     run-invariant request option is one field here instead of a parameter
     on every hop.
 
-    Every ``*_path`` is an absolute engine path; ``report_paths`` carries
-    what the response persists. Deliberately excluded, because each varies
-    per corner or per dispatch branch and stays an explicit argument: the
-    requested corner(s), the clock period and clock extras (period maps are
-    per corner), the SPEF choice (``spef_path`` / ``spef_map``), and the
-    per-session ``script_tag`` / ``sdf_stem``. ``basename`` and
-    ``write_sdf`` are the inputs those two names derive from.
+    Every ``*_path`` is an absolute engine path; ``report_paths`` carries what
+    the response persists and ``macro_digests`` (issue #11038) is the ledger
+    each session pins the macro files it reads to: run-scoped helpers, not
+    request fields. Explicit arguments, because each varies per corner or per
+    dispatch branch: the requested corner(s), the clock period and extras
+    (period maps are per corner), the SPEF choice (``spef_path``/``spef_map``),
+    and the per-session ``script_tag``/``sdf_stem`` (from ``basename``/``write_sdf``).
     """
 
     report_paths: _ReportPaths
+    macro_digests: MacroInputDigests
     cell_library: str
     pdk_variant: str | None
     pdk_root: str | None
@@ -1059,7 +1062,7 @@ def _response_header(
         "wire_load_mode": run.wire_load_mode,
         # Additive field (issue #2635): echo of `request.macros`, resolved to
         # absolute paths in `klt synthesize`'s own shape; `[]` when none declared.
-        "macros": macro_spec.macros_response(run.macros),
+        "macros": macros_echo(run.macros, run.macro_digests),
         # Additive field (issue #5707): cells linked as untimed black boxes
         # (always present; their delay/power is excluded from the numbers).
         "blackboxed_cells": macro_blackbox.blackboxed_cells_response(run.macros),
@@ -1158,6 +1161,7 @@ def _dispatch_sta(
         # Measured slack can coexist with unclocked registers or unconstrained pins.
         "constraint_completeness": corner_fields["constraint_completeness"],
         "liberty_warnings": corner_fields["liberty_warnings"],
+        "macro_liberties": corner_fields["macro_liberties"],  # issue #11038
         "setup_violation_count": corner_fields["setup_violation_count"],
         "hold_violation_count": corner_fields["hold_violation_count"],
         "worst_setup_path": corner_fields["worst_setup_path"],
@@ -1216,8 +1220,8 @@ def _run_corner_session(
     ``None``), exactly like :func:`run_sta`'s single-corner path always has.
 
     ``run`` (issue #7712) carries every corner-invariant request field; the
-    unqualified names below (``propagated_clock``, ``macros``,
-    ``report_paths``, ...) are its fields. Only what varies per session --
+    unqualified names below (``propagated_clock``, ``report_paths``, ...)
+    are its fields. Only what varies per session --
     the corner, its clock period/extras, its SPEF, and the script/SDF names
     -- is passed explicitly.
 
@@ -1250,9 +1254,9 @@ def _run_corner_session(
     ``macros`` (issue #2635) adds one ``read_lef`` per declared hard macro
     -- which is what makes a macro-bearing ``def``/``verilog`` load at all
     instead of failing ``[ERROR ORD-2013] instance <inst> LEF master <cell>
-    not found`` -- plus one ``read_liberty`` per macro that declared a
-    liberty for *this* corner (:func:`macro_blackbox.macro_liberty_paths`).
-    ``[]`` (the default for pre-#2635 requests) emits neither, script byte-identical.
+    not found`` -- plus one ``read_liberty`` per macro with a liberty for
+    *this* corner, each file pinned by digest first (issue #11038). ``[]``
+    (the default for pre-#2635 requests) emits neither, script byte-identical.
     ``sdf_stem`` (issue #2886) -- when given (only ever for a ``def``-mode
     request with a ``spef``; :func:`validate_sdf_request` enforces both) -- makes this
     session write ``<output_dir>/<sdf_stem>.<corner>.sdf`` right after ``read_spef``
@@ -1269,18 +1273,13 @@ def _run_corner_session(
     constraints = run.constraints
     has_def = run.has_def
     report_paths = run.report_paths
-    macros = run.macros
     output_dir = run.output_dir
     liberty_path, corner, pdk_info = _resolve_liberty(
         run.cell_library, corner_name, variant=run.pdk_variant, root=run.pdk_root
     )
     tech_lef, cell_lef = _resolve_lef(run.cell_library, pdk_info)
-    macro_lefs = [macro["lef"] for macro in macros if macro["lef"] is not None]
-    macro_lefs.extend(macro_blackbox.write_stub_lefs(macros, output_dir, script_tag))
-    macro_liberty_paths = macro_blackbox.macro_liberty_paths(
-        macros, corner, error_cls=PostRouteStaError
-    )
-    decks = (liberty_path, *macro_liberty_paths)
+    macro_files = session_macro_files(run, corner, script_tag)
+    decks = (liberty_path, *macro_files.liberty_paths)
     scrub = report_paths.scrub
 
     script_path = os.path.join(output_dir, f"sta_{script_tag}.tcl")
@@ -1326,8 +1325,8 @@ def _run_corner_session(
         clock_period_ns=clock_period_ns,
         input_delay_ns=constraints.input_delay_ns,
         output_delay_ns=constraints.output_delay_ns,
-        macro_lefs=macro_lefs,
-        macro_liberty_paths=macro_liberty_paths,
+        macro_lefs=macro_files.lefs,
+        macro_liberty_paths=macro_files.liberty_paths,
         input_delays=constraints.input_delays,
         output_delays=constraints.output_delays,
         input_transition_ns=constraints.input_transition_ns,
@@ -1370,7 +1369,7 @@ def _run_corner_session(
         if completed.returncode != 0:
             raise PostRouteStaError(
                 _engine_error_message(
-                    completed, pdk_info, verilog_mode=not has_def, macros=macros
+                    completed, pdk_info, verilog_mode=not has_def, macros=run.macros
                 )
             )
 
@@ -1419,6 +1418,7 @@ def _run_corner_session(
         "constraint_completeness": _parse_constraint_completeness(stdout),
         # Additive field (issue #7411): see `_liberty_warnings`.
         "liberty_warnings": _liberty_warnings.parse(completed, report_paths, decks),
+        "macro_liberties": macro_files.liberties,  # issue #11038
         "setup_violation_count": setup_violation_count,
         "hold_violation_count": hold_violation_count,
         # Additive fields (issue #2740): identity of the worst setup-side /

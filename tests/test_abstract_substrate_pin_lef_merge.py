@@ -4,8 +4,8 @@
 A std cell routinely draws its substrate pin (sky130 ``VNB``) on a label layer
 the deck does not read, so the in-cell labels alone lose it, and the LEF used
 to be consulted only for a cell with *no* labels. The LEF-declared pins that
-the labels did not supply are now appended, and a substrate-layer one with no
-conductor joins the deck's substrate global net.
+the labels did not supply are now appended, and a substrate-layer one joins the
+deck's substrate global net without probing, on every cell type (issue #10972).
 """
 
 from pathlib import Path
