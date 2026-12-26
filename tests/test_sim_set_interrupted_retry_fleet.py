@@ -288,6 +288,14 @@ def test_capacity_retry_after_corner_resume(
     }
 
 
+def _record_launch(jobs: list[str], job_id: str) -> None:
+    """Record a launch; the second one (the replacement) outlasts the budget."""
+    jobs.append(job_id)
+    if len(jobs) == 2:
+        # Outlast the budget for real (``time.sleep`` is faked here).
+        threading.Event().wait(0.2)
+
+
 @pytest.mark.parametrize(
     ("status_present", "capacity_retries"),
     [(True, 1), (False, 1), (False, 0)],
@@ -331,10 +339,7 @@ def test_capacity_retry_after_resuming_queued_corner(
 
     def transport(argv, timeout):
         if "launch" in argv and "--apply" in argv:
-            jobs.append(argv[3])
-            if len(jobs) == 2:
-                # Outlast the budget for real (``time.sleep`` is faked here).
-                threading.Event().wait(0.2)
+            _record_launch(jobs, argv[3])
         if argv[1] == "cancel-queued":
             cancelled.add(argv[2])
         if argv[1:3] == ["status", "--json"]:
