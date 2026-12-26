@@ -174,55 +174,45 @@ def settle_deck_engine_version_pin(
             (report.get("environment") or {}).get("engine_version"),
         )
     except SimError as exc:
-        raise refused_report_error(exc, report, request_dir) from exc
+        outdir = report.get("outdir")
+        if request_dir is None or not isinstance(outdir, str):
+            raise
+        raise refused_report_error(exc, report, outdir, request_dir) from exc
 
 
 def refused_report_error(
-    refusal: SimError, report: dict[str, Any], request_dir: str | None
+    refusal: SimError, report: dict[str, Any], outdir: str, request_dir: str
 ) -> SimError:
-    """The pin's ``refusal`` of the collected ``report``, keeping that report.
+    """Keep the refused report beside the units installed in the client's outdir.
 
-    Issue #10833: a blocking run or ``--attach`` has collected the job and
-    installed its unit trees by the time the pin is compared. Discarding the
-    report with the error left the caller with an exit code and no document
-    to read the units against, bound to the runner's ``unit.json`` record
-    instead. ``report["outdir"]`` is where that collection put them -- the
-    client's output directory, absolute, as the collector wrote it, before
-    the dispatcher retypes the field for the caller -- so the report is kept
-    there: a copy whose ``outdir`` is retyped exactly as the returned
-    report's would have been (against ``request_dir``) is written to
-    ``<outdir>/<UNVOUCHED_REPORT_FILENAME>``, under its own name because the
-    pin refused it and it may say ``status: "pass"``. The error returned
-    keeps the refusal's ``code``, says in its message where the report is,
-    and carries that path under ``details`` (the error envelope's
-    ``error.collected_report``). A copy that cannot be written costs only
-    the copy: the message says so and no path is carried. Without
-    ``request_dir``, or for a report that names no ``outdir``, nothing is
-    written and ``refusal`` is returned as it is."""
-    message = str(refusal)
-    details: dict[str, Any] = {}
-    outdir = report.get("outdir")
-    if request_dir is not None and isinstance(outdir, str):
-        from .cli.output import write_json_file
-        from .sim_list_report import scope_list_outdir
+    Scope the copy as the dispatcher would a returned report. Both outcomes
+    name the path on the text line. Only a successful write advertises the
+    file in the structured error.
+    """
+    from .cli.output import write_json_file
+    from .sim_list_report import scope_list_outdir
 
-        path = os.path.join(outdir, UNVOUCHED_REPORT_FILENAME)
-        try:
-            os.makedirs(outdir, exist_ok=True)
-            kept = scope_list_outdir(dict(report), outdir, request_dir)
-            write_json_file(kept, path)
-        except OSError as exc:
-            message += (
-                "; the report collected before the refusal could not be kept "
-                f"at {path} ({exc.strerror or exc})"
-            )
-        else:
-            message += (
-                "; the report collected before the refusal was kept at "
-                f"{path} -- the pin does not vouch for it"
-            )
-            details[COLLECTED_REPORT_FIELD] = path
-    return SimError(message, code=refusal.code, details=details or None)
+    path = os.path.join(outdir, UNVOUCHED_REPORT_FILENAME)
+    carried = (*refusal.carried, path)
+    details = refusal.details
+    try:
+        os.makedirs(outdir, exist_ok=True)
+        kept = scope_list_outdir(dict(report), outdir, request_dir)
+        write_json_file(kept, path)
+    except OSError as exc:
+        reason = exc.strerror or str(exc)
+        message = (
+            f"{refusal}; the report collected before the refusal could not be kept "
+            f"at {path} ({reason})"
+        )
+        carried = (*carried, reason)
+    else:
+        message = (
+            f"{refusal}; the pin does not vouch for this result; "
+            f"the report collected before the refusal was kept at {path}"
+        )
+        details = {**(details or {}), COLLECTED_REPORT_FIELD: path}
+    return SimError(message, code=refusal.code, carried=carried, details=details)
 
 
 def _enforce_published_engine_version_pin(

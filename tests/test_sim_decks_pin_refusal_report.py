@@ -86,8 +86,7 @@ def test_a_refused_report_is_kept_and_the_refusal_names_it(
     assert detail in error["message"]
     kept = _kept(tmp_path / "collected")
     assert error["collected_report"] == str(kept)
-    assert _KEEP_AT in error["message"]
-    assert str(kept) in error["message"]
+    assert error["message"].endswith(f"{_KEEP_AT} {kept}")
     report = _read(kept)
     assert report["mode"] == "decks"
     assert report["backend"] == "batch"
@@ -139,15 +138,18 @@ def test_keeping_the_report_leaves_the_callers_document_alone(tmp_path):
     assert set(kept["outdir"]) == {"path", "scope"}
 
 
-def test_text_mode_names_the_kept_report_on_stderr(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("writable", [True, False], ids=["kept", "write-failed"])
+def test_refusal_path_in_text_and_json(tmp_path, monkeypatch, capsys, writable):
     write_stub_engine(tmp_path)
     _install(monkeypatch, _fleet_reporting(None))
     path = str(write_request(tmp_path, _pinned(tmp_path)))
-    outdir = tmp_path / "out"
+    outdir = tmp_path / "first\nrun"
+    kept = _kept(outdir)
+    if not writable:
+        kept.mkdir(parents=True)
+    args = (path, "--backend", "batch", "-o", str(outdir))
 
-    code, stdout, stderr = _cli(
-        capsys, path, "--backend", "batch", "-o", str(outdir), fmt="text"
-    )
+    code, stdout, stderr = _cli(capsys, *args, fmt="text")
 
     assert code == 1
     assert stdout is None
@@ -155,9 +157,20 @@ def test_text_mode_names_the_kept_report_on_stderr(tmp_path, monkeypatch, capsys
         "klt sim: pinned simulator unavailable: request requires ngspice 46; "
         "the batch runner's report reported no ngspice version"
     )
-    assert f"{_KEEP_AT} {_kept(outdir)}" in stderr
+    assert str(kept).replace("\n", r"\n") in stderr
     assert stderr.count("\n") == 1
-    assert _read(_kept(outdir))["mode"] == "decks"
+
+    code, stdout, envelope = _cli(capsys, *args)
+    assert code == 1 and stdout is None
+    error = envelope["error"]
+    assert error["code"] == sim.ENGINE_VERSION_UNMET_CODE
+    assert str(kept) in error["message"]
+    if writable:
+        assert error["collected_report"] == str(kept)
+        assert _read(kept)["mode"] == "decks"
+    else:
+        assert "could not be kept" in error["message"]
+        assert "collected_report" not in error
 
 
 def test_without_o_the_report_is_kept_beside_the_units_of_the_request(
