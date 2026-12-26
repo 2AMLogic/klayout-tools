@@ -37,6 +37,11 @@
   fleet's job ceiling with no unit recovered, or still `interrupted` past its
   grace) hands the units to the shard dispatch, which submits each exactly
   once under the new host count. A retained shard
-  map still takes precedence, and a receipt written before #7208 (no
-  `units_sha256`) is left to the unsharded path. See `docs/cli/sim.md`,
+  map still takes precedence. A receipt written before #7208 (no
+  `units_sha256`) is never reused by the shard path, but refuses it while its
+  job may be running. Units a ceiling-killed job completed are recovered after
+  regrouping, and a failed download or install of them stops dispatch. A
+  `done` job's report covering only some requested corners is
+  `batch_report_invalid`, and a worker error envelope is reported as failed
+  corners carrying its message. See `docs/cli/sim.md`,
   "Waiting, job id, and re-attaching".

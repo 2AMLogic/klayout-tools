@@ -10,7 +10,12 @@ from dataclasses import replace
 from functools import partial
 from typing import TYPE_CHECKING, Any, TypeVar
 
-from . import sim_batch_launch_record, sim_batch_observer, sim_batch_receipt
+from . import (
+    sim_batch_corner_recovery,
+    sim_batch_launch_record,
+    sim_batch_observer,
+    sim_batch_receipt,
+)
 from ._broken_pipe import print_diagnostic
 from .sim_batch_capacity import CapacityWaitObserved
 from .sim_batch_contract import (
@@ -320,12 +325,13 @@ def _resume_or_submit_one_job(
     from .sim_batch import _run_batch_job, new_job_id
 
     if resume_job is not None:
-        result = _resume_one_job(
-            config=config,
-            resume_job=resume_job,
-            resume_grace_s=resume_grace_s,
-            **job_kwargs,
-        )
+        with sim_batch_corner_recovery.following(resume_job.job_id, resume_job.receipt):
+            result = _resume_one_job(
+                config=config,
+                resume_job=resume_job,
+                resume_grace_s=resume_grace_s,
+                **job_kwargs,
+            )
         if result is not None:
             return result
     return _run_batch_job(

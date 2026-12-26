@@ -2,19 +2,31 @@
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import hashlib
 import json
 import os
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import _warn
+from . import _warn, sim_batch_observer
+from ._broken_pipe import print_diagnostic
 from ._digest import sha256_file_required
 from ._jsonnum import is_finite_number, is_int
-from .sim_batch_contract import BATCH_ARTIFACTS_DIRNAME, BatchError
-from .sim_batch_failure import BATCH_JOB_FAILED_CODE
+from .sim_batch_contract import (
+    BATCH_ARTIFACTS_DIRNAME,
+    BATCH_REPORT_FILENAME,
+    BatchError,
+)
+from .sim_batch_failure import (
+    BATCH_JOB_FAILED_CODE,
+    BATCH_REPORT_INVALID_CODE,
+    classify_collected_report,
+)
 from .sim_batch_kept_artifacts import install_batch_artifacts
 from .sim_batch_receipt import receipt_request_sha256
 from .sim_corner_point import CornerPoint
@@ -37,11 +49,54 @@ def _digest(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
+@dataclass
+class Followed:
+    """The recorded job a ``--resume`` is following (issue #10663)."""
+
+    job_id: str
+    #: The ``request_sha256`` the job was submitted under. The resume may have
+    #: regrouped the request since; the worker's records still carry this one.
+    submitted_sha256: str | None
+    #: Why completed units may exist that this run could not read or install.
+    collection_error: str | None = None
+
+
+_FOLLOWED: contextvars.ContextVar[Followed | None] = contextvars.ContextVar(
+    "klt_followed_batch_job", default=None
+)
+
+
+@contextlib.contextmanager
+def following(job_id: str, receipt: dict[str, Any]) -> Iterator[Followed]:
+    """Collect ``job_id`` as the submission its ``receipt`` recorded."""
+    digest = receipt.get("request_sha256")
+    followed = Followed(job_id, digest if isinstance(digest, str) else None)
+    token = _FOLLOWED.set(followed)
+    try:
+        yield followed
+    finally:
+        _FOLLOWED.reset(token)
+
+
+def _followed(job_id: str) -> Followed | None:
+    followed = _FOLLOWED.get()
+    return followed if followed and followed.job_id == job_id else None
+
+
+def note_collection_failure(job_id: str, error: str) -> None:
+    """A failed read or install is no evidence that a unit did not complete."""
+    followed = _followed(job_id)
+    if followed is not None:
+        followed.collection_error = error
+
+
 def job_identity(
     job_id: str, request: dict[str, Any], inputs: tuple[str, list[str]]
 ) -> str:
     """Bind the worker's records to one submission, including the staged input bytes."""
-    return _digest([job_id, receipt_request_sha256(request), inputs])
+    followed = _followed(job_id)
+    submitted = followed.submitted_sha256 if followed else None
+    return _digest([job_id, submitted or receipt_request_sha256(request), inputs])
 
 
 def _references(corner: dict[str, Any], unit_dir: Path) -> set[str]:
@@ -267,16 +322,23 @@ def recover(
                 payload, point, Path(collected, BATCH_ARTIFACTS_DIRNAME)
             )
             if artifacts_dir is not None:
-                _install(
-                    corner,
-                    files,
-                    point,
-                    artifacts_dir,
-                    client_netlist,
-                    include_sources,
-                    job_id,
-                    collected,
-                )
+                try:
+                    _install(
+                        corner,
+                        files,
+                        point,
+                        artifacts_dir,
+                        client_netlist,
+                        include_sources,
+                        job_id,
+                        collected,
+                    )
+                except Exception as exc:
+                    note_collection_failure(
+                        job_id,
+                        f"could not install completed corner {point.corner_id}: {exc}",
+                    )
+                    raise
             else:
                 corner["artifacts"] = dict.fromkeys(corner["artifacts"])
                 for item in corner.get("passes", []):
@@ -327,6 +389,48 @@ def recovered_timeout(environment: dict[str, Any] | None) -> bool:
         and job.get("recovered_corners")
         and job.get("state") == "timeout"
         for job in (jobs if isinstance(jobs, list) else [remote])
+    )
+
+
+def collected_failure(
+    job_id: str,
+    report: dict[str, Any],
+    points: list[CornerPoint],
+    measurements_spec: list[dict[str, Any]],
+    status: dict[str, Any],
+) -> list[dict[str, Any]] | None:
+    """Judge a downloaded report against the units it has to cover.
+
+    ``None`` when it can be used. A worker's klt error envelope becomes the
+    requested corners' failed rows, keeping its diagnosis. A report covering
+    only some of the requested corner ids (for a followed receipt, lacking any
+    of them) raises ``batch_report_invalid``, as does any other shape."""
+    if not points:
+        return None
+    kind, error = classify_collected_report(report)
+    if error is not None:
+        sim_batch_observer.report_failure(job_id, error)
+        print_diagnostic(
+            f"klt sim: notice: batch job {job_id}: the job's klt reported: "
+            f"{error['message']}"
+        )
+        return failure_corners(
+            points, measurements_spec, status, job_id, runner_error=error
+        )
+    problem = "has an unrecognized shape"
+    if kind == "report":
+        ids = [corner.get("corner_id") for corner in report["corners"]]
+        reported = {corner_id for corner_id in ids if isinstance(corner_id, str)}
+        missing = [p.corner_id for p in points if p.corner_id not in reported]
+        partial = len(missing) < len(points)
+        if not missing or not (partial or _followed(job_id)):
+            return None
+        problem = (
+            f"has no result for {len(missing)} of {len(points)} requested "
+            f"corner(s), first {missing[0]!r}"
+        )
+    raise BatchError(
+        f"collected {BATCH_REPORT_FILENAME} {problem}", code=BATCH_REPORT_INVALID_CODE
     )
 
 

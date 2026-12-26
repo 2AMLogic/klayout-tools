@@ -435,10 +435,9 @@ def resumable_job(
 ) -> ResumableJob | None:
     """Select a prior job by its request, ordered units and deck identity.
 
-    A worker-read include or ambiguous legacy grouping can leave a job that
-    covers these units but whose results cannot be verified. Return it with
-    the reason so dispatch can check its status before paying for replacement.
-    """
+    A worker-read include or an ambiguous legacy receipt can leave a job that
+    may cover these units but whose results cannot be verified. Return it with
+    the reason so dispatch can check its status before paying for replacement."""
     from .sim_batch_observer import capacity_retry_report, is_retired_job
     from .sim_batch_resume_receipt import overlapping_legacy_job, runs_units_of
 
@@ -456,16 +455,17 @@ def resumable_job(
         return None
     if receipt.get("unit_count") != unit_count:
         return None
-    # A legacy whole-grid job is identified by request and count. On a
-    # partial resume its count alone cannot distinguish two different slices.
-    legacy_units = None if require_units_digest else units_sha256
+    # Count alone cannot tell two slices apart. A sharded resume still looks at a
+    # job with no unit digest, only so as not to launch beside it.
+    legacy_units = None if require_units_digest and not sharded_resume else units_sha256
     if receipt.get("units_sha256", legacy_units) != units_sha256:
         return None
     unverifiable = resume_blockers(receipt, netlist_closure)
     if unverifiable is None:
         return None
-    if not runs_units_of(receipt, request):
-        return overlapping_legacy_job(job_id, receipt) if sharded_resume else None
+    runs = runs_units_of(receipt, request)
+    if not runs or (sharded_resume and "units_sha256" not in receipt):
+        return overlapping_legacy_job(job_id, receipt, runs) if sharded_resume else None
     if unverifiable:
         reason = "the worker reads an include this host cannot verify: " + "; ".join(
             unverifiable

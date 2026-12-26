@@ -2944,6 +2944,14 @@ is reported even if it fails or reaches the job ceiling. If the lookup for
 `job.json` is throttled or `status.json` reports an unknown state, the command
 stops with the job ID. Retry with `--resume` when the lookup works again.
 
+A receipt written before #7208 records no unit identity. The shard path never
+reuses its result, and submits nothing while that job is running or its status
+cannot be read. A job killed at the ceiling keeps its completed units when the
+resume regroups them; if they cannot be downloaded or installed, the resume
+stops with that error and submits nothing. A report covering only some of the
+requested corners is `batch_report_invalid`; a worker error envelope becomes
+`batch_job_failed` corners carrying its message.
+
 An older receipt can match the ordered units and deck while leaving the original
 grouping uncertain. For example, lowering a cap in the request file overwrites
 the old value. In that case the client checks the job's status. A terminal

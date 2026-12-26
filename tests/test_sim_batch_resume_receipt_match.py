@@ -118,16 +118,20 @@ def test_another_requests_receipt_is_not_followed(tmp_path):
 
 
 @pytest.mark.usefixtures("no_attach")
-def test_a_receipt_without_a_units_digest_is_not_followed(tmp_path):
+def test_a_receipt_without_a_units_digest_is_not_followed(tmp_path, monkeypatch):
     """The shard path cannot tell a whole grid from an equal-sized slice, so
-    a unit count alone does not identify the job (#7208)."""
+    a unit count alone does not identify the job (#7208). Its results are never
+    reused; only a finished job lets the shards be submitted."""
     kwargs = _matching_receipt(tmp_path)
     receipt = tmp_path / "artifacts" / sb.BATCH_RECEIPT_FILENAME
     document = json.loads(receipt.read_text())
     del document["units_sha256"]
     receipt.write_text(json.dumps(document))
+    monkeypatch.setattr(sb, "_read_status", lambda *a: {"state": "done"})
 
-    assert follow_receipt_job(**kwargs) == (None, None)
+    result, replaced = follow_receipt_job(**kwargs)
+
+    assert result is None and replaced[0] == "klt-sim-unit"
 
 
 def test_the_followed_job_gets_the_short_grace_and_the_closure_note(

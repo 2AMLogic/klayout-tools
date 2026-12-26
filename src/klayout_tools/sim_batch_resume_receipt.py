@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING, Any
 
 from . import (
     sim_batch,
+    sim_batch_corner_recovery,
     sim_batch_netlist,
     sim_batch_observer,
     sim_batch_reattach,
@@ -135,18 +136,27 @@ def runs_units_of(receipt: dict[str, Any], request: dict[str, Any]) -> bool:
 
 
 def overlapping_legacy_job(
-    job_id: str, receipt: dict[str, Any]
+    job_id: str, receipt: dict[str, Any], runs_units: bool
 ) -> sim_batch_receipt.ResumableJob | None:
-    """After comparing the recorded unit and deck keys, only their actual
-    presence in an older receipt is evidence of an overlapping dispatch."""
-    if (
+    """The refusal-only selection of an older receipt that may overlap a sharded
+    dispatch, after the caller compared its unit count and deck.
+
+    One with no unit digest (before #7208) is evidence only when the request
+    matches. One whose request does not match is evidence only when it
+    actually records the units and the deck."""
+    if "units_sha256" not in receipt:
+        if not runs_units:
+            return None
+        reason = "the older receipt does not record which units that job ran"
+    elif (
         "units_request_sha256" in receipt
         or not isinstance(receipt.get("request_sha256"), str)
         or not receipt.get("units_sha256")
         or not receipt.get("netlist_sha256")
     ):
         return None
-    reason = "the older receipt cannot verify the original job grouping"
+    else:
+        reason = "the older receipt cannot verify the original job grouping"
     return sim_batch_receipt.ResumableJob(job_id, False, receipt, reason)
 
 
@@ -177,12 +187,25 @@ def recorded_job(
     )
 
 
-def _killed_at_ceiling(job_id: str, corners: list[dict[str, Any]]) -> bool:
+def _killed_at_ceiling(
+    followed: sim_batch_corner_recovery.Followed, corners: list[dict[str, Any]]
+) -> bool:
     """Whether the followed job was killed at the fleet's job ceiling before
     any unit could be recovered. The one-job path reports that job again, since
     one job of the same units would meet the same ceiling. Raising the host
     count is the remedy, so here its units are submitted as shards. Units that
-    were recovered are kept, and the next ``--resume`` dispatches the rest."""
+    were recovered are kept, and the next ``--resume`` dispatches the rest.
+
+    "Nothing recovered" counts only when the outputs were read: a failed
+    download or install raises, and leaves the receipt for the next attempt."""
+    job_id = followed.job_id
+    if followed.collection_error:
+        raise SimError(
+            f"batch job {job_id} was killed at the job ceiling, and its completed "
+            "units could not be collected, so no shard was submitted: "
+            f"{followed.collection_error}. Re-run with --resume to collect them "
+            "again, or drop --resume to submit a new job"
+        )
     if not corners or not all(
         any(d.get("code") == "batch_job_timeout" for d in corner["diagnostics"])
         for corner in corners
@@ -219,8 +242,9 @@ def follow_receipt_job(
     ``batch-shards.json`` is on disk (a retained map is the record the shard
     path already follows), and the receipt names a job covering exactly
     ``corner_points`` by the one-job path's own criteria. The dispatch set is
-    all this sees of the grid, so a receipt that records no ``units_sha256``
-    (written before #7208) is not matched by count alone.
+    all this sees of the grid, so the results of a receipt that records no
+    ``units_sha256`` (written before #7208) are never reused: such a job only
+    refuses the dispatch while it may still be running.
 
     ``environment`` has the shard path's shape -- one ``fleet[]`` entry,
     ``resumed: true``, with the launch fields every other ``--hosts N``
@@ -244,34 +268,38 @@ def follow_receipt_job(
     )
     if resume_job is None:
         return None, None
-    print_diagnostic(
-        f"klt sim: notice: --resume follows batch job {resume_job.job_id}, which "
-        f"covers all {len(corner_points)} outstanding unit(s); no shard is "
-        "dispatched while it may still be running"
-    )
-    try:
-        result = sim_batch_reattach._resume_one_job(
-            config=config,
-            resume_job=resume_job,
-            resume_grace_s=sim_batch._RESUME_INTERRUPTED_GRACE_S,
-            corner_points=corner_points,
-            netlist_path=netlist_path,
-            timeout_s=timeout_s,
-            keep_artifacts=keep_artifacts,
-            want_waveforms=want_waveforms,
-            artifacts_dir=artifacts_dir,
-            request=request,
-            measurements_spec=measurements_spec,
-            request_dir=request_dir,
-            batch_netlist=snapshot,
+    if not resume_job.reuse_blocker:
+        print_diagnostic(
+            f"klt sim: notice: --resume follows batch job {resume_job.job_id}, "
+            f"which covers all {len(corner_points)} outstanding unit(s); no shard "
+            "is dispatched while it may still be running"
         )
+    try:
+        with sim_batch_corner_recovery.following(
+            resume_job.job_id, resume_job.receipt
+        ) as followed_job:
+            result = sim_batch_reattach._resume_one_job(
+                config=config,
+                resume_job=resume_job,
+                resume_grace_s=sim_batch._RESUME_INTERRUPTED_GRACE_S,
+                corner_points=corner_points,
+                netlist_path=netlist_path,
+                timeout_s=timeout_s,
+                keep_artifacts=keep_artifacts,
+                want_waveforms=want_waveforms,
+                artifacts_dir=artifacts_dir,
+                request=request,
+                measurements_spec=measurements_spec,
+                request_dir=request_dir,
+                batch_netlist=snapshot,
+            )
     except BatchError as exc:
         raise SimError(f"batch job {resume_job.job_id}: {exc}", code=exc.code) from exc
     # A launch recovered from a ``launching`` receipt is a fresh attempt
     # (#10567). Report its result, even at the ceiling, until the next resume.
     if result is None or (
         not (result[2] or {}).get("client_launched_at")
-        and _killed_at_ceiling(resume_job.job_id, result[0])
+        and _killed_at_ceiling(followed_job, result[0])
     ):
         return None, (resume_job.job_id, resume_job.receipt.get("launched_at"))
     corners, engine_version, environment = sim_batch._require_shard_environment(

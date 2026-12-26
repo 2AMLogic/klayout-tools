@@ -127,7 +127,6 @@ from .sim_batch_failure import (
     BATCH_JOB_FAILED_CODE as BATCH_JOB_FAILED_CODE,
 )
 from .sim_batch_failure import (
-    BATCH_REPORT_INVALID_CODE,
     _poll_status_reader,
     classify_collected_report,
     read_stderr_envelope,
@@ -2027,6 +2026,7 @@ def _recover_failed_job_corners(
                     )
     except BatchError as exc:
         note = str(exc)
+        corner_recovery.note_collection_failure(job_id, note)
     sim_batch_observer.report_failure(job_id, runner_error)
     corners = corner_recovery.failure_corners(
         corner_points,
@@ -2789,17 +2789,21 @@ def _poll_and_collect(
             collect_outputs(config, job_id, collected, runner=runner)
         environment["client_collected_at"] = now()
         report = read_collected_report(collected)
-        # These diagnoses outrank the shape check: they never permit replacement.
-        check_runner_option_echoes(request, report)
+        # An error envelope has nothing to echo. Otherwise these diagnoses outrank
+        # the coverage check: they never permit replacement.
+        if classify_collected_report(report)[0] != "error":
+            check_runner_option_echoes(request, report)
         environment.update(check_collected_netlist(job_id, report, expected_inputs))
-        if corner_points and classify_collected_report(report)[0] == "unusable":
-            raise BatchError(
-                f"collected {BATCH_REPORT_FILENAME} has an unrecognized shape",
-                code=BATCH_REPORT_INVALID_CODE,
-            )
+        failed = corner_recovery.collected_failure(
+            job_id,
+            report,
+            corner_points,
+            measurements_spec,
+            status,
+        )
         identity = _read_job_identity(collected, request, report=report)
         environment = {**environment, **identity}
-        corners = report.get("corners") or []
+        corners = failed or report.get("corners") or []
         environment.update(collected_report_env(status, report, corners))
         environment["worker_max_workers"] = corner_recovery.reported_workers(report)
         # Issue #5593: the surfaced modelname abort names the fleet's own
@@ -2816,7 +2820,7 @@ def _poll_and_collect(
             )
     worker = identity["worker_environment"]
     comparison = worker["pdk_stamp_comparison"]
-    if comparison.get("required") and comparison["status"] != "match":
+    if not failed and comparison.get("required") and comparison["status"] != "match":
         code = (
             "pdk_stamp_mismatch"
             if comparison["status"] == "mismatch"
