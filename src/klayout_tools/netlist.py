@@ -67,7 +67,9 @@ library resolves only through its *parent* on ``XSCHEM_LIBRARY_PATH``, which
 xschem's compile-time default does not name. The forced ``--tcl`` command
 appends the running xschem's own ``$XSCHEM_SHAREDIR/xschem_library`` after
 every rc file, so the stock pins resolve on a moved install or under a PDK
-rc that resets the path, without displacing anything an rc file set. The
+rc that resets the path, without displacing anything an rc file set. Ahead of
+that it appends each ``--symbol-path`` directory the rc files did not place
+(:data:`klayout_tools.netlist_xschem.SYMBOL_PATH_TCL`, issue #11138). The
 command also reports the path it leaves
 (:data:`klayout_tools.netlist_xschem.FORCED_XSCHEM_TCL`, issue #10845), so an
 ``unresolved_symbol`` error lists the search path in order and labels what
@@ -154,14 +156,15 @@ from .netlist_xschem import (
 from .netlist_xschem import (
     FORCED_XSCHEM_FLAGS as FORCED_XSCHEM_FLAGS,
 )
-from .netlist_xschem import (
-    VERSION_PROBE_TIMEOUT_S as VERSION_PROBE_TIMEOUT_S,
-)
 from .netlist_xschem import (  # noqa: F401 -- _timeout_message is re-exported for the tests
+    SYMBOL_PATH_ENV,
     _build_argv,
     _launch_xschem,
     _probe_xschem_version,
     _timeout_message,
+)
+from .netlist_xschem import (
+    VERSION_PROBE_TIMEOUT_S as VERSION_PROBE_TIMEOUT_S,
 )
 
 #: Payload schema version (``docs/json-contract.md``; versioned per command).
@@ -241,7 +244,13 @@ def _resolve_symbol_path(symbol_path: Sequence[str]) -> list[str]:
     for entry in symbol_path:
         if not os.path.isdir(entry):
             raise NetlistError(f"--symbol-path is not a directory: {entry}")
-        resolved.append(os.path.realpath(entry))
+        real = os.path.realpath(entry)
+        if os.pathsep in real:  # xschem would split it into other directories.
+            raise NetlistError(
+                f"--symbol-path cannot contain {os.pathsep!r}, which separates "
+                f"the entries of xschem's search path: {real}"
+            )
+        resolved.append(real)
     return resolved
 
 
@@ -288,9 +297,11 @@ def run_netlist(
     comparison ignore every comment line, for a committed netlist a project
     post-processes (header, rewritten ``sch_path``). Never affects a write.
 
-    ``symbol_path`` (issue #4952) is a list of extra symbol directories,
-    exported to xschem as ``XSCHEM_USER_LIBRARY_PATH`` (prepended to any
-    value already in the environment). Each must be an existing directory.
+    ``symbol_path`` (issue #4952) is a list of extra symbol directories. Each
+    is on xschem's search path whatever the rc files say (issue #11138), and
+    is exported as ``XSCHEM_USER_LIBRARY_PATH`` (prepended to any value
+    already in the environment) for an rc file that places it itself. Each
+    must be an existing directory without the path separator in its name.
 
     ``relative_paths=True`` (issue #5046) writes ``** sch_path:`` / ``** sym_path:``
     comments relative to the schematic's git toplevel (checkout-independent).
@@ -329,6 +340,7 @@ def run_netlist(
         report_file = Path(work_dir) / REPORT_PATH
         child_env = dict(os.environ if xschem_env is None else xschem_env)
         child_env[REPORT_ENV] = str(report_file)
+        child_env[SYMBOL_PATH_ENV] = os.pathsep.join(resolved_symbol_path)
         exit_status, stdout, stderr, duration_s = _launch_xschem(
             argv, timeout_s, child_env
         )

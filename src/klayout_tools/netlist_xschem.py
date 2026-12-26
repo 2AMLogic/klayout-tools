@@ -57,9 +57,42 @@ STOCK_LIBRARY_TCL = (
     '$tcl_platform(pathSeparator) "$XSCHEM_SHAREDIR/xschem_library"}'
 )
 
-#: xschem keeps the last ``--tcl`` it is given. Save the path around the
-#: append in that same command, even when an rc file has closed stdout.
-FORCED_XSCHEM_TCL = "; ".join((report_tcl("wb"), STOCK_LIBRARY_TCL, report_tcl("ab")))
+#: The child-environment variable that carries this run's ``--symbol-path``
+#: directories to :data:`SYMBOL_PATH_TCL`. klt's own, and always set (empty
+#: when the flag is unused), so an inherited value is never applied.
+SYMBOL_PATH_ENV = "KLT_XSCHEM_SYMBOL_PATH"
+
+#: The part of :data:`FORCED_XSCHEM_TCL` that puts every ``--symbol-path``
+#: directory on the search path (issue #11138). Stock xschem does not read
+#: ``XSCHEM_USER_LIBRARY_PATH``; only an rc file that honours it does. A
+#: directory the rc files already placed -- under any spelling, hence the
+#: canonical comparison (``file normalize`` follows a final symlink only when
+#: something comes after it) -- keeps its position and is not repeated.
+#: ``XSCHEM_LIBRARY_PATH`` is written by its unqualified global name because
+#: xschem's write trace, which rebuilds the list it searches, matches it.
+SYMBOL_PATH_TCL = (
+    "catch {apply {{} {"
+    "global XSCHEM_LIBRARY_PATH env tcl_platform; "
+    "set sep $tcl_platform(pathSeparator); "
+    "set canon {path {file dirname [file normalize [file join $path _]]}}; "
+    "set seen {}; "
+    "if {[info exists XSCHEM_LIBRARY_PATH]} "
+    "{foreach entry [split $XSCHEM_LIBRARY_PATH $sep] "
+    "{if {$entry ne {}} {catch {lappend seen [apply $canon $entry]}}}}; "
+    f"foreach dir [split $env({SYMBOL_PATH_ENV}) $sep] "
+    "{set key [apply $canon $dir]; "
+    "if {$key ni $seen} "
+    "{append XSCHEM_LIBRARY_PATH $sep $dir; lappend seen $key}}"
+    "}}}"
+)
+
+#: xschem keeps the last ``--tcl`` it is given. Save the path around klt's
+#: appends in that same command, even when an rc file has closed stdout. The
+#: ``--symbol-path`` directories go ahead of the working directory and the
+#: stock library. The command is the same constant on every run.
+FORCED_XSCHEM_TCL = "; ".join(
+    (report_tcl("wb"), SYMBOL_PATH_TCL, STOCK_LIBRARY_TCL, report_tcl("ab"))
+)
 
 #: Default xschem executable. Overridable (``--xschem-binary``) for a pinned
 #: install, a PATH wrapper, or a test stub -- never to change the flag set.
@@ -168,9 +201,10 @@ def _build_argv(
 
     ``--tcl FORCED_XSCHEM_TCL`` is as forced as the flag set: whatever rc
     file the caller passes, xschem evaluates it first and this command last,
-    so the stock ``devices/`` library is on the search path after every
-    entry the rc file set (:data:`STOCK_LIBRARY_TCL`, issue #10029), and the
-    path is reported around that append (issue #10845).
+    so the ``--symbol-path`` directories (:data:`SYMBOL_PATH_TCL`, issue
+    #11138) and the stock ``devices/`` library (:data:`STOCK_LIBRARY_TCL`,
+    issue #10029) are on the search path after every entry the rc file set,
+    and the path is reported around those appends (issue #10845).
     """
     argv = [xschem_binary, *FORCED_XSCHEM_FLAGS]
     if rcfile is not None:

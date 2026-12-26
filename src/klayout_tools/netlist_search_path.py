@@ -1,4 +1,4 @@
-"""Capture xschem's library path around the stock-library append (issue #10845)."""
+"""Capture xschem's library path around klt's own appends (issue #10845)."""
 
 from __future__ import annotations
 
@@ -65,12 +65,14 @@ def symbol_search_path(
     source; ``None`` when xschem reported no path (issue #10845).
 
     Reads the two snapshots the forced ``--tcl`` saved. The second
-    is the first plus klt's own append, so an entry at or past the first
-    report's length is klt's (``.`` or the stock library), an entry equal to
-    a ``--symbol-path`` directory was exported by klt and placed by an rc
-    file, and every other entry is xschem's default or an rc file's. Empty
-    entries -- a leading or doubled separator -- are not directories and are
-    dropped. A directory that does not exist is kept: xschem searched for it
+    is the first plus klt's own appends, so an entry at or past the first
+    report's length is klt's (a ``--symbol-path`` directory, ``.`` or the
+    stock library). Before that length, an entry that resolves to a
+    ``--symbol-path`` directory (given here resolved) was placed by an rc
+    file, however it is spelled, and every other entry is xschem's default or
+    an rc file's. Empty entries -- a leading or doubled separator -- are not
+    directories and are dropped. A directory that does not exist is kept:
+    xschem searched for it
     and skipped it, which is the thing to notice. ``--pdk`` is never a
     source: it adds no entry, an rc file adds one through ``PDK_ROOT``/``PDK``.
     """
@@ -82,14 +84,13 @@ def symbol_search_path(
     for index, path in enumerate(after):
         if not path:
             continue
-        if index >= len(before):
-            source = (
-                SEARCH_SOURCE_WORKING_DIRECTORY
-                if path == "."
-                else SEARCH_SOURCE_STOCK_LIBRARY
-            )
-        elif path in symbol_path:
+        appended = index >= len(before)
+        if appended and path == ".":
+            source = SEARCH_SOURCE_WORKING_DIRECTORY
+        elif os.path.realpath(os.path.expanduser(path)) in symbol_path:
             source = SEARCH_SOURCE_SYMBOL_PATH
+        elif appended:
+            source = SEARCH_SOURCE_STOCK_LIBRARY
         else:
             source = SEARCH_SOURCE_RC_OR_DEFAULT
         entries.append({"path": path, "source": source})
