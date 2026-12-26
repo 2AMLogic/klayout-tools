@@ -110,7 +110,7 @@ const GL16_WEIGHTS: [f64; 16] = [
 ];
 
 /// First zero of `J0`: where the integrand's oscillation starts.
-const J0_FIRST_ZERO: f64 = 2.404_825_557_695_773;
+pub(super) const J0_FIRST_ZERO: f64 = 2.404_825_557_695_773;
 
 impl LayeredMedium {
     /// The quasi-static Green's function between `source` and `field`
@@ -278,7 +278,7 @@ impl LayeredMedium {
 }
 
 /// The 16-point Gauss-Legendre rule of `f` on `[a, b]`.
-fn gl16(f: &impl Fn(f64) -> Complex64, a: f64, b: f64) -> Complex64 {
+pub(super) fn gl16(f: &impl Fn(f64) -> Complex64, a: f64, b: f64) -> Complex64 {
     let half = 0.5 * (b - a);
     GL16_NODES
         .iter()

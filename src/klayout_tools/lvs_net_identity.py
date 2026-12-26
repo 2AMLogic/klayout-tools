@@ -16,7 +16,9 @@ This module gives every net reference a stable id that disambiguates them:
   display string collides with another circuit's. It does **not** separate
   two nets of *one* circuit that share a name (flattened siblings, #1540):
   those collapse onto the first id. The ``*_structural_id`` fields
-  (:func:`pair`, issue #9342) are the identity for that case.
+  (:func:`pair`, issue #9342) distinguish nets with different displayed
+  device-terminal attachments. Colliding device names can also make those
+  strings coincide; :func:`distinct_net_events` uses circuit-local ids.
 * The reported id is a 0-based ordinal assigned per side in
   :func:`record_circuit_nets` -- nets of the circuit pair each
   ``begin_circuit`` hands the logger, in ``each_net()`` enumeration order,
@@ -41,13 +43,17 @@ The display-name helpers are shared with gate-level LVS and mismatch reporting.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from .extract_base import net_attachment_id, spice_safe_net_name
 
 if TYPE_CHECKING:
     from .extract_net_locations import LayoutNetLocations
+
+#: Both sides' ``_NetKey`` for one ``net_mismatch`` event, as the compare
+#: logger records it parallel to the event (``None`` on an absent side).
+_EventKeys = tuple[tuple[int, str] | None, tuple[int, str] | None]
 
 
 class NetIdRegistry(dict[tuple[str, int, str], int]):
@@ -265,9 +271,9 @@ def pair(
 
     Issue #9342 adds each side's ``*_structural_id`` -- the net's own
     attachment list (:func:`net_attachment_id`), computed from the net
-    object rather than looked up by name, so two same-named nets of one
-    circuit, which share one ``layout_id``, still differ here. ``None``
-    where that side has no net or the net has no device terminal.
+    object rather than looked up by name. Same-named nets with distinct
+    displayed attachments differ here, even if they share one ``layout_id``.
+    ``None`` where that side has no net or the net has no device terminal.
 
     Issue #9810 adds each side's ``*_circuit`` (:func:`circuit_of`) and the
     layout side's ``layout_anchor`` (:func:`anchor_of`, read off ``locations``
@@ -295,6 +301,53 @@ def pair(
         "reference_circuit": circuit_of(registry, "reference", keys[1]),
         "reference_anchor": None,
     }
+
+
+def _event_attachment_ids(net: Any) -> frozenset[tuple[Any, ...]]:
+    """Circuit-local identifiers of the real terminals and pins on a net.
+
+    A device name can collide (SPICE R1 and C1 both become 1), so use the
+    owning object's numeric id and terminal/pin id within the compare scope.
+    """
+    return frozenset(
+        [
+            ("device", ref.device().id(), ref.terminal_id())
+            for ref in net.each_terminal()
+        ]
+        + [("pin", ref.pin_id()) for ref in net.each_pin()]
+        + [
+            ("subcircuit", ref.subcircuit().id(), ref.pin_id())
+            for ref in net.each_subcircuit_pin()
+        ]
+    )
+
+
+def distinct_net_events(
+    events: Sequence[tuple[Any, _EventKeys]],
+) -> list[tuple[Any, _EventKeys]]:
+    """Keep the first event per distinct net (issue #10817).
+
+    The event key carries the compare scope and raw net name. The circuit's
+    terminal and pin ids distinguish same-named nets, even when their
+    displayed attachment strings (``*_structural_id``) collide. These ids
+    also survive fresh Python wrappers for the same KLayout net. For nets
+    without attachments or scope, and test doubles, use object identity.
+    """
+    import klayout.db as kdb
+
+    seen: set[tuple[_EventKeys, frozenset[tuple[Any, ...]] | int]] = set()
+    kept: list[tuple[Any, _EventKeys]] = []
+    for net, key in events:
+        attachments = (
+            _event_attachment_ids(net)
+            if isinstance(net, kdb.Net) and key != (None, None)
+            else frozenset()
+        )
+        identity = (key, attachments or id(net))
+        if identity not in seen:
+            seen.add(identity)
+            kept.append((net, key))
+    return kept
 
 
 def _net_objects(list_name: str, entries: list[Any]) -> dict[tuple[str, ...], Any]:
