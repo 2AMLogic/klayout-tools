@@ -15686,6 +15686,10 @@ convert to a float is refused the same way. A `--batch-set` checks every
 member before it submits any: one refused member fails the set with
 `batch_set_preflight_failed`, and nothing is dispatched.
 
+A corner timeout error names `options.timeout_s`. Command-list errors include
+the `request.` prefix, for example `request.options.timeout_s` or
+`request.commands[0].timeout_s`.
+
 Since [#10405](https://github.com/2AMLogic/klayout-tools/issues/10405) the
 list is:
 

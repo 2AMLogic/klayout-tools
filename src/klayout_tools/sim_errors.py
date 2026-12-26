@@ -15,6 +15,9 @@ from typing import Any, NoReturn
 from ._broken_pipe import print_best_effort
 from ._jsonnum import is_finite_number, is_number
 
+#: Per-corner wall-clock budget when the request omits ``options.timeout_s``.
+DEFAULT_TIMEOUT_S = 120
+
 #: The strings of the requests read since :func:`keeping_request_strings`
 #: began, or ``None`` when nothing asks for them.
 _REQUEST_STRINGS: ContextVar[set[str] | None] = ContextVar(
@@ -144,8 +147,9 @@ def refuse_non_finite(value: Any, field: str) -> None:
     uncaught ``ValueError``. An integer too large for a ``float`` is refused
     with them, since it would otherwise escape later as an ``OverflowError``.
 
-    Any other value passes, a non-number included: type and range stay each
-    field's own rule, with that rule's own wording.
+    Callers keep their own type and range checks. Use
+    :func:`~klayout_tools._jsonnum.require_finite_number` for fields that
+    require a number and consume it as a float.
     """
     if is_number(value) and not is_finite_number(value):
         raise SimError(f"{field} must be finite (got {value!r})")
