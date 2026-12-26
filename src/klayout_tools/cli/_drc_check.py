@@ -18,6 +18,7 @@ import argparse
 
 from .. import pdk as pdk_module
 from ..drc import DrcError, check_drc_report, rerun_drc_report
+from ..pdk_root_token import place_pdk_root_token
 from .output import (
     emit_error,
     emit_success,
@@ -104,6 +105,15 @@ def _reject_conflicting_args(args: argparse.Namespace) -> int | None:
     return None
 
 
+def _deck_override(args: argparse.Namespace) -> str | None:
+    """``--deck-file`` as the deck to verify against: a ``$PDK_ROOT/`` token
+    is placed as it is for a run -- against ``--pdk-root`` alone when given,
+    else the host's own roots (issue #11018)."""
+    if args.deck_file is None:
+        return None
+    return place_pdk_root_token(args.deck_file, args.pdk_root)
+
+
 def run_check(args: argparse.Namespace) -> int:
     error = _reject_conflicting_args(args)
     if error is not None:
@@ -120,7 +130,7 @@ def run_check(args: argparse.Namespace) -> int:
             result = rerun_drc_report(
                 args.check,
                 input_path=args.file,
-                deck_path=args.deck_file,
+                deck_path=_deck_override(args),
                 pdk_variant=args.pdk,
                 pdk_root=args.pdk_root,
             )
@@ -128,7 +138,7 @@ def run_check(args: argparse.Namespace) -> int:
             result = check_drc_report(
                 args.check,
                 input_path=args.file,
-                deck_path=args.deck_file,
+                deck_path=_deck_override(args),
                 pdk_root=args.pdk_root,
             )
     except DrcError as exc:

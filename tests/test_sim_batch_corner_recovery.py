@@ -39,6 +39,7 @@ class WorkerFleet(_FakeRunner):
         self.grades = {}
         self.interrupt_at = None
         self.real_engine = False
+        self.keep_report = False
         self.default = fake_completed(
             _status("timeout", exit_code="124", concurrency="1")
         )
@@ -61,6 +62,7 @@ class WorkerFleet(_FakeRunner):
     def run_worker(self, job_id, spec):
         outputs = self.root / job_id / "outputs"
         inputs = outputs.parent / "inputs"
+        report = None
         with self.monkeypatch.context() as worker:
             identity = next(
                 (
@@ -75,13 +77,15 @@ class WorkerFleet(_FakeRunner):
             if not self.real_engine:
                 worker.setattr(sim, "_run_corner_with_retry", self.grade)
             with contextlib.suppress(WorkerKilled):
-                sim.run_sim(
+                report = sim.run_sim(
                     str(inputs / "request.json"),
                     backend=self.backend,
                     artifacts_dir=str(outputs / "artifacts"),
                 )
         outputs.mkdir(exist_ok=True, parents=True)
-        (outputs / "report.json").write_text("")
+        (outputs / "report.json").write_text(
+            json.dumps(report) if self.keep_report else ""
+        )
 
     def grade(self, *, point, artifacts_dir, keep_artifacts, netlist_path, **kwargs):
         temp = point.temperature_c

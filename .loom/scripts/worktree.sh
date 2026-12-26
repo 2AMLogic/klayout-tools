@@ -29,9 +29,11 @@
 #   pnpm worktree --json <issue-number>                # Machine-readable output
 #   pnpm worktree --help                               # Show help
 
-set -e
+set -euo pipefail
 
-# The --sparse always-included safety set (.claude .loom .githooks scripts, plus
+# The --sparse always-included safety set (.claude .loom .githooks scripts, then
+# .repo when the worktree's commit tracks it - the Repo Skills
+# install-metadata.json its SessionStart hooks read, #17675 - then
 # $LOOM_WORKTREE_ALWAYS_INCLUDE) lives with the rest of sparse mode in
 # `loom-daemon worktree-sparse` since #8195 slice 10 - see _worktree_sparse.
 
@@ -199,7 +201,7 @@ EOF
 # `git worktree add` is not safe to run concurrently against the same repo —
 # parallel invocations contend on the per-worktree administrative dir
 # (`.git/worktrees/issue-N/`) and on git's repo-global locks. The observed
-# failure mode in busy shepherd sessions is multi-minute hangs (10-20 min)
+# failure mode when invocations overlap is multi-minute hangs (10-20 min)
 # while a peer process holds an `index.lock` it will never release.
 #
 # We use a POSIX-atomic `mkdir`-based lock primitive — `flock` is not
@@ -1149,8 +1151,8 @@ Examples:
 
   pnpm worktree 42 --sparse src/lib defaults/scripts
     Creates a sparse worktree containing only the listed paths plus the
-    always-included safety set (.claude/, .loom/, .githooks/, scripts/, and
-    all tracked top-level files).
+    always-included safety set (.claude/, .loom/, .githooks/, scripts/, .repo/
+    when the commit tracks it, and all tracked top-level files).
 
   pnpm worktree 42 --full
     Converts an existing sparse worktree back to a full checkout
@@ -1429,7 +1431,7 @@ else
 fi
 
 # Main worktree creation logic
-ISSUE_NUMBER="$1"
+ISSUE_NUMBER="${1:-}"
 shift || true
 
 # Validate issue number
@@ -1468,7 +1470,7 @@ while [[ $# -gt 0 ]]; do
             ;;
         --full) FULL_MODE=true; shift ;;
         --base)
-            BASE_BRANCH="$2"
+            BASE_BRANCH="${2:-}"
             if [[ -z "$BASE_BRANCH" ]]; then
                 print_error "--base requires a branch name"
                 exit 1
@@ -2187,7 +2189,7 @@ _worktree_handle_branch_conflict() {
     [[ "$JSON_OUTPUT" == "true" ]] && flags+=(--quiet)
     printf '%s' "$error_output" | "$_WT_DAEMON_BIN" worktree-branch-conflict \
         --branch "$branch" --default-branch "$DEFAULT_BRANCH" \
-        --issue "$ISSUE_NUMBER" --repo-root "$WORKTREE_REPO_ROOT" "${flags[@]}"
+        --issue "$ISSUE_NUMBER" --repo-root "$WORKTREE_REPO_ROOT" ${flags[@]+"${flags[@]}"}
     return $?
 }
 
@@ -2348,7 +2350,7 @@ if _try_worktree_add; then
     if [[ -n "${_WT_DAEMON_BIN:-}" ]]; then
         "$_WT_DAEMON_BIN" worktree-submodules --repo-root "$MAIN_WORKSPACE_DIR" \
             --worktree "$ABS_WORKTREE_PATH" --timeout "${LOOM_SUBMODULE_TIMEOUT:-300}" \
-            "${WT_QUIET_FLAGS[@]}" || true
+            ${WT_QUIET_FLAGS[@]+"${WT_QUIET_FLAGS[@]}"} || true
     elif [[ "$JSON_OUTPUT" != "true" ]]; then
         print_warning "No loom-daemon resolved - skipping submodule initialization (worktree still created)"
     fi
@@ -2394,7 +2396,7 @@ if _try_worktree_add; then
     # section above, which runs unconditionally and immediately before this.
     if [[ -n "${_WT_DAEMON_BIN:-}" ]]; then
         "$_WT_DAEMON_BIN" worktree-link --repo-root "$MAIN_WORKSPACE_DIR" \
-            --worktree "$ABS_WORKTREE_PATH" "${WT_QUIET_FLAGS[@]}" || true
+            --worktree "$ABS_WORKTREE_PATH" ${WT_QUIET_FLAGS[@]+"${WT_QUIET_FLAGS[@]}"} || true
     elif [[ "$JSON_OUTPUT" != "true" ]]; then
         print_warning "No loom-daemon resolved - skipping node_modules/.mcp.json/linkPaths symlinks (worktree still created)"
     fi

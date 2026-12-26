@@ -1,8 +1,13 @@
 """Surviving pad-to-wire pairs from the public ASAP7 UCIe slice."""
 
+import shutil
+from collections import Counter
+
 import klayout.db as kdb
 import pytest
 
+from klayout_tools.decks.asap7_rules import DECK_PATH
+from klayout_tools.drc import run_drc_klayout_engine
 from klayout_tools.place_and_route_via_pad import trim_via_pads
 
 
@@ -64,11 +69,7 @@ def test_pad_faces_wire_with_another_via_further_along_its_side(rotation, crowde
     assert (_region(layout, top, 19) ^ after).is_empty()
 
 
-@pytest.mark.parametrize("rotation", [0, 1])
-@pytest.mark.parametrize(
-    "obstruction", [None, "cut", "passive", "label", "inset", "nested", "separate"]
-)
-def test_routed_notch_opposite_exposed_part_of_via(rotation, obstruction):
+def _notch(rotation, obstruction):
     # Relative to (3042, 34864) nm on the public slice, the 27 nm routed lip
     # faces just 9 nm of a placed pad across a 27 nm notch in the CLK metal.
     layout = kdb.Layout()
@@ -100,6 +101,15 @@ def test_routed_notch_opposite_exposed_part_of_via(rotation, obstruction):
         top.shapes(layout.layer(19, 251)).insert(
             kdb.Text("OTHER", 46, 45).transformed(turn)
         )
+    return layout, top, route, turn, inset
+
+
+@pytest.mark.parametrize("rotation", [0, 1])
+@pytest.mark.parametrize(
+    "obstruction", [None, "cut", "passive", "label", "inset", "nested", "separate"]
+)
+def test_routed_notch_opposite_exposed_part_of_via(rotation, obstruction):
+    layout, top, route, turn, inset = _notch(rotation, obstruction)
     before, master, cuts = (
         _region(layout, top, 19),
         _region(layout, route, 19),
@@ -122,11 +132,46 @@ def test_routed_notch_opposite_exposed_part_of_via(rotation, obstruction):
         assert (((after - before) & wire_area) ^ extension).is_empty()
         assert (before - after).is_empty() and after.count() == before.count()
     else:
-        assert (after ^ before).is_empty()
+        # The lip is never extended.
+        wire_area = kdb.Region(kdb.Box(-20, -20, 80, 64).transformed(turn))
+        assert ((after - before) & wire_area).is_empty()
+        assert (before - after).is_empty()
+        added = kdb.Region()
+        if obstruction != "nested":
+            # No pass can change the notch, so its M1.S.5 marker stays; the
+            # fallback enclosure pass (issue #11085) still closes the cut's
+            # top side, an addition that creates no pair.
+            added = kdb.Region(kdb.Box(18, 103, 27 - inset, 106).transformed(turn))
+        assert ((after - before) ^ added).is_empty()
+    assert report["m1_v1_enclosures_repaired"] == int(obstruction != "nested")
+    # A nested via is not an eligible landing, so it is never counted.
+    assert report["m1_v1_enclosures_remaining"] == 0
     assert (_region(layout, route, 19) ^ master).is_empty()
     assert (_region(layout, top, 21) ^ cuts).is_empty()
     assert _repair(layout, top)["m1_landing_pad_wire_pairs_extended"] == 0
     assert (_region(layout, top, 19) ^ after).is_empty()
+
+
+@pytest.mark.skipif(
+    shutil.which("klayout") is None, reason="requires the KLayout binary"
+)
+def test_notch_obstruction_gains_its_enclosure_and_no_deck_marker(tmp_path):
+    """The fallback enclosure pass's 3 nm strip (issue #11085) removes
+    ``V1.M1.EN.1``, keeps the notch's ``M1.S.5`` and adds no marker."""
+    layout, top, _, _, _ = _notch(0, "cut")
+    path = tmp_path / "notch.gds"
+
+    def deck():
+        layout.write(str(path))
+        return Counter(
+            v["rule"]
+            for v in run_drc_klayout_engine(str(path), str(DECK_PATH))["violations"]
+        )
+
+    before = deck()
+    assert before["V1.M1.EN.1"] == before["M1.S.5"] == 1
+    assert _repair(layout, top)["m1_v1_enclosures_repaired"] == 1
+    assert deck() == before - Counter({"V1.M1.EN.1": 1})
 
 
 @pytest.mark.parametrize("reverse", [False, True])

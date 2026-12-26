@@ -127,11 +127,13 @@ def _case(tmp_path, block_markers, bare_markers, **block):
     }
 
 
-def _grade(report, exc):
+def _grade(report, *records):
     manifest = {
         "block": "b",
         "kind": "analog",
-        "evidence": {"3": {"file": str(report), "foundry_cell_exceptions": [exc]}},
+        "evidence": {
+            "3": {"file": str(report), "foundry_cell_exceptions": list(records)}
+        },
     }
     return next(i for i in build_tier_report(manifest)["items"] if i["id"] == 3)
 
@@ -281,6 +283,40 @@ def test_one_bare_marker_accounts_for_one_block_marker_per_placement(tmp_path):
         "once": ("unmet", [OUTSIDE_CELL]),
         "twice": ("met", []),
     }
+
+
+@pytest.mark.parametrize("form", ["instances", "records", "respelled_layout"])
+def test_listing_a_cell_for_two_placements_keeps_the_per_placement_limit(
+    tmp_path, form
+):
+    """A cell placed twice, listed either way issue #11091 allows, brings its
+    bare marker once per placement: a marker at each placement is covered, two
+    at one of them are not. Records of one cell that spell the block layout's
+    path differently count no placement twice."""
+    shift = kdb.Trans(kdb.Vector(2000, 0))
+    outcomes = {}
+    for name, second in (("each", _moved(shift)), ("duplicate", BARE)):
+        case = tmp_path / name
+        case.mkdir()
+        report, exc = _case(
+            case,
+            [_under_overlap(BARE)],
+            [_marker(BARE, "PAD")],
+            placed=[HOME, (shift, None, 1)],
+        )
+        markers = [_under_overlap(BARE), _under_overlap(second)]
+        report.write_text(json.dumps(_drc(exc["layout"], {"met4.2": 2}, markers)))
+        records = {
+            "instances": [{**exc, "instances": 2}],
+            "records": [exc, exc],
+            "respelled_layout": [exc, {**exc, "layout": f"{case}/./block.gds"}],
+        }[form]
+        item = _grade(report, *records)
+        outcomes[name] = (
+            item["status"],
+            _lapsed(item) if item["status"] == "unmet" else [],
+        )
+    assert outcomes == {"each": ("met", []), "duplicate": ("unmet", [OUTSIDE_CELL])}
 
 
 def test_bare_marker_reported_under_another_cell_is_no_match(tmp_path):
