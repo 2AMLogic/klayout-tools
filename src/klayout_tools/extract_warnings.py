@@ -385,21 +385,22 @@ def isolated_substrate_global_warning(
     substrate_pins_by_cell: Mapping[str, set[str]],
     report: Sequence[Mapping[str, Any]],
 ) -> list[str]:
-    """Aggregate warning for a LEF-merged substrate pin whose net carries no
-    other connection (issue #5632).
+    """Aggregate warning for a bound substrate-layer LEF pin whose net carries
+    no other connection (issue #5632).
 
-    ``substrate_pins_by_cell`` is ``{<cell type>: <LEF-merged substrate-role
-    pin names>}`` -- every ``--abstract-cells`` matched cell type's
+    ``substrate_pins_by_cell`` is ``{<cell type>: <substrate-layer LEF pin
+    names>}`` -- every ``--abstract-cells`` matched cell type's
     substrate-role pins (:func:`~klayout_tools.extract_abstract.
-    _substrate_pin_names`), which ``_wire_abstract_cells`` binds to the
+    _substrate_pin_names`), merged into labels or resolved from the LEF
+    alone, which ``_wire_abstract_cells`` binds to the
     deck's synthesized substrate global
     (:func:`~klayout_tools.extract_abstract._substrate_net`) without probing
-    (issue #4571). ``report`` is that function's own ``abstracted_cells[]``
-    accumulator, naming each cell type's instance count. The binding is
-    deterministic per pin name -- every instance of one cell type binds its
-    substrate pins the same way -- so the binding count is reconstructed
-    from these two inputs rather than accumulated per instance, which is
-    what keeps the wiring loop branch-free.
+    (issues #4571, #10972). ``report`` is that function's own
+    ``abstracted_cells[]`` accumulator, naming each cell type's instance
+    count. The binding is deterministic per pin name -- every instance of one
+    cell type binds its substrate pins the same way -- so the binding count is
+    reconstructed from these two inputs rather than accumulated per instance,
+    which is what keeps the wiring loop branch-free.
 
     Nothing downstream of the binding checks what else, if anything, is on
     that net: when the well/substrate tap cell is itself abstracted (its
