@@ -1185,7 +1185,9 @@ a compared circuit, say) still yields `mismatch`, and a run with a
   whose RF classes are `rfnmos`, `rfnmoshv`, `rfpmos` and `rfpmoshv`, all
   matched case-insensitively: an `rfmode` of 0.5 or more gives the RF class;
   a lower `rfmode` gives the base class, even on a card written with an `rf*`
-  name; without `rfmode`, an `rf*` name stays RF and a base name stays base.
+  name; without `rfmode`, or where its expression has no value (an undefined
+  name in `{...}`), an `rf*` name stays RF and a base name stays base. A word
+  or a comparison's boolean is read as 0.
   Cards that land in one class this way also fold together, whether `rfmode`
   was written or implied by the name. `sg13g2.lvs` keeps one class per model
   plus an `rfmode` parameter, so its census is keyed by the model as written.

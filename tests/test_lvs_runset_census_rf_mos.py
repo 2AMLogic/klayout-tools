@@ -61,6 +61,11 @@ def test_cmos5l_names_a_mos_card_by_the_class_the_deck_gives_it(
         ("sg13_lv_nmos", " rfmode=0.4", "SG13_LV_NMOS"),
         ("sg13_lv_nmos", " rfmode=500m", "RFNMOS"),
         ("sg13_lv_nmos", " rfmode = 1", "RFNMOS"),
+        # An expression with no value leaves the name to decide.
+        ("rfnmos", " rfmode={rf_default+0}", "RFNMOS"),
+        ("sg13_lv_nmos", " rfmode={rf_default+0}", "SG13_LV_NMOS"),
+        # A comparison is a boolean, which ``to_f`` reads as 0.
+        ("sg13_lv_nmos", " rfmode={1>=1}", "SG13_LV_NMOS"),
         ("sg13_lv_nmos", " rfmode={2*0.5}", "RFNMOS"),
         # A word is ``to_f``'d to 0 by the pinned reader.
         ("rfnmos", " rfmode=yes", "SG13_LV_NMOS"),
@@ -102,6 +107,36 @@ def test_cmos5l_folds_the_two_spellings_of_one_rf_card(tmp_path, deck_vars, expe
     counts = _census_of(tmp_path, cards, deck_vars=deck_vars)
 
     assert counts == {"CAP_CMIM": 1, "RFNMOS": expected}
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        " rfmode = 1",
+        " rfmode =1",
+        " rfmode= 1",
+        "\trfmode\t=\t1",
+        "\n+ rfmode\n+ = 1",
+        " rfmode={ 2 * 0.5 }",
+        " rfmode='2 * 0.5'",
+    ],
+)
+def test_cmos5l_folds_rf_cards_however_their_assignments_are_spaced(tmp_path, params):
+    cards = _card("rfnmos") + (f"M2 d g s b sg13_lv_nmos w = 3u l =0.13u{params}\n")
+
+    assert _census_of(tmp_path, cards) == {"RFNMOS": 1}
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [(" ng = 1", " ng = 2"), (" ng={1}*2", " ng={1}*3")],
+    ids=["spaced", "braced"],
+)
+def test_cmos5l_keeps_cards_apart_by_their_other_parameters(tmp_path, first, second):
+    """``ng`` is no parameter of the MOS class: only the card tells them apart."""
+    cards = _card("rfnmos", first) + _card("rfnmos", second, name="M2")
+
+    assert _census_of(tmp_path, cards) == {"RFNMOS": 2}
 
 
 def test_cmos5l_keeps_an_rf_card_apart_from_its_base_twin(tmp_path):

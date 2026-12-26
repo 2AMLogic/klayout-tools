@@ -32,18 +32,20 @@ def rf_mos_class(model: str, params: Mapping[str, Any]) -> str:
 
     ``params`` are the card's as KLayout parsed them. An ``rfmode`` of at least
     0.5 selects the RF class and a lower one the base class, whichever of the
-    two names the card carries; a word is left a string, which the reader's
-    ``to_f`` reads as ``0``. Without ``rfmode`` the name stands. Any model
-    other than the four MOS and their ``rf*`` names is returned unchanged."""
+    two names the card carries; the reader's ``to_f`` reads a word or a
+    comparison's boolean as ``0``. Without ``rfmode``, or where its expression
+    has no value (``None``), the name stands. Any model other than the four MOS
+    and their ``rf*`` names is returned unchanged."""
     name = sg13g2_model_name(model, "M")
     base = _BASE_OF_RF_MOS_CLASS.get(name, name)
     if base not in _RF_MOS_CLASS:
         return model
-    if "RFMODE" in params:
-        value = params["RFMODE"]
-        is_rf = isinstance(value, (int, float)) and value >= 0.5
-    else:
+    value = params.get("RFMODE")
+    if value is None:
         is_rf = name in _BASE_OF_RF_MOS_CLASS
+    else:
+        # Not ``isinstance``: a ``bool`` is an ``int`` here, but ``0`` to ``to_f``.
+        is_rf = type(value) in (int, float) and value >= 0.5
     return _RF_MOS_CLASS[base] if is_rf else base
 
 

@@ -4,6 +4,7 @@ file-size ratchet ceiling, issue #5407)."""
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
@@ -17,6 +18,12 @@ if TYPE_CHECKING:
     import klayout.db as kdb
 
 _CardSignature = tuple[str, tuple[str, ...]]
+
+#: One ``key=value`` assignment of a card, however its ``=`` is spaced; a braced
+#: or quoted stretch of the value keeps its spaces.
+_ASSIGNMENT = re.compile(
+    r"""([^\s=]+)\s*=\s*((?:\{[^}]*\}|'[^']*'|"[^"]*"|[^\s{'"]+)+)"""
+)
 
 
 def _class_census(
@@ -77,8 +84,9 @@ def _card_signatures(
     """Map each ``(circuit, card name)`` to the card's element letter
     and its sorted, lower-cased ``key=value`` tokens. Store ``None``
     where two cards share one name. With ``rfmode_in_class``
-    (:func:`.lvs_runset_rf_mos.names_rf_mos_by_class`) an ``M`` card's
-    ``rfmode`` is left out: the reader has put it in the device class.
+    (:func:`.lvs_runset_rf_mos.names_rf_mos_by_class`) an ``M`` card is read
+    as whole assignments (:data:`_ASSIGNMENT`) and its ``rfmode`` left out: the
+    reader has put it in the device class.
 
     The reader drops what a card carries beyond its class's parameters (a
     valueless ``C``/``R``/``L`` card keeps no ``w``/``l``/``m``, a generic RF
@@ -114,7 +122,14 @@ def _card_signatures(
             key = (scope, words[0].upper())
             tokens = tuple(sorted(w.lower() for w in words[1:] if "=" in w))
             if rfmode_in_class and head[0] == "m":
-                tokens = tuple(t for t in tokens if not t.startswith("rfmode="))
+                # Split on spaces, ``rfmode = 1`` would leave ``=`` behind.
+                tokens = tuple(
+                    sorted(
+                        f"{name}={value}".lower()
+                        for name, value in _ASSIGNMENT.findall(line)
+                        if name.lower() != "rfmode"
+                    )
+                )
             cards[key] = None if key in cards else (head[0].upper(), tokens)
     return cards
 
