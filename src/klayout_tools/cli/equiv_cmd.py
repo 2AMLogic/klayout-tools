@@ -6,10 +6,12 @@ every other ``klt`` subcommand -- see ``docs/json-contract.md``.
 
 Exit codes (see ``docs/cli/equiv.md`` for the full table):
     0 - proven equivalent (``status: "equivalent"``)
-    1 - failed to run at all (bad request, unresolvable/unreadable RTL
+    1 - failed to run at once (bad request, unresolvable/unreadable RTL
         source, unsupported engine, a sequential design in this
         combinational-only MVP's scope, a Yosys elaboration/miter error, or
-        a missing ``yosys`` binary) -- returned by ``emit_error`` as
+        a missing ``yosys`` binary), or after waiting for another run that
+        still owns the ``.klt/equiv/`` artifact directory (``error.code``
+        ``outdir_locked``, issue #11349) -- returned by ``emit_error`` as
         ``output.ERROR_EXIT_CODE``
     3 - ran successfully, proven non-equivalent (``status: "counterexample"``)
     4 - ran but the proof is inconclusive -- solver or process timeout
@@ -83,7 +85,7 @@ def run(args: argparse.Namespace) -> int:
             resume=args.resume,
         )
     except EquivError as exc:
-        return emit_error("equiv", str(exc), args.format)
+        return emit_error("equiv", str(exc), args.format, code=exc.code)
 
     emit_success(report, args.format, _print_text)
 
@@ -109,7 +111,7 @@ def _run_check(args: argparse.Namespace) -> int:
         else:
             result = check_equiv_report(args.check, args.request)
     except EquivError as exc:
-        return emit_error("equiv", str(exc), args.format)
+        return emit_error("equiv", str(exc), args.format, code=exc.code)
 
     emit_success(
         result, args.format, render_rerun_drift if args.rerun else render_check_text
