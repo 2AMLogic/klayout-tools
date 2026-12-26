@@ -144,3 +144,61 @@ def test_end_to_end_gate_level_resim_through_the_pdk_block_alone(tmp_path):
         hashlib.sha256(open(f, "rb").read()).hexdigest() for f in expected_files
     ]
     assert all(entry["scope"] == "external" for entry in echoed)
+
+
+FLOP_NETLIST = """module dut(input clk, input d, output q);
+  sky130_fd_sc_hd__dfxtp_1 _u0 (.CLK(clk), .D(d), .Q(q));
+endmodule
+"""
+
+FLOP_TESTBENCH = """import cocotb
+from cocotb.triggers import Timer
+
+
+@cocotb.test()
+async def flop_has_a_clock_to_q_delay(dut):
+    dut.clk.value = 0
+    dut.d.value = 1
+    await Timer(1, unit="ns")
+    dut.clk.value = 1
+    await Timer(1, unit="ps")
+    assert str(dut.q.value) != "1", "q updated with no clock-to-Q delay"
+    await Timer(100, unit="ps")
+    assert str(dut.q.value) == "1"
+"""
+
+
+@SKIP_NO_COCOTB
+@SKIP_NO_ICARUS
+@pytest.mark.skipif(
+    _REAL_SKY130 is None,
+    reason="no sky130A install with a sky130_fd_sc_hd verilog/ view",
+)
+def test_unit_delay_define_reaches_the_pdk_flop_models(tmp_path):
+    """Issue #11146, live: ``UNIT_DELAY`` from ``options.defines`` reaches the
+    ``pdk``-resolved models as written and gives the flop a clock-to-Q delay."""
+    (tmp_path / "flop.v").write_text(FLOP_NETLIST)
+    (tmp_path / "test_flop.py").write_text(FLOP_TESTBENCH)
+
+    report = fv.run_functional_verification(
+        _request(
+            tmp_path,
+            {
+                "hdl_toplevel": "dut",
+                "testbench": {"module": "test_flop"},
+                "sources": ["flop.v"],
+                "pdk": {
+                    "variant": "sky130A",
+                    "root": _REAL_SKY130["root"],
+                    "cell_library": "sky130_fd_sc_hd",
+                },
+                "options": {
+                    "defines": {"UNIT_DELAY": "#0.05"},
+                    "timescale": ["1ns", "1ps"],
+                },
+            },
+        )
+    )
+
+    assert report["status"] == "pass", report["tests"]
+    assert [t["status"] for t in report["tests"]] == ["passed"]
