@@ -4106,6 +4106,15 @@ interleaving artifacts:
 (issue #4692; additive): `owner_pid` and `owner_acquired_at` (`null` when
 unknown), `locked_directory` and `relation` (`same`/`ancestor`/`descendant`).
 
+`klt sim` appends its own remedy to `message` when the refused directory is
+the run's default artifacts directory, `<request dir>/.klt/sim`, which every
+request in that directory shares (issue #11323): `...; wait for it to finish
+and retry, or pass a distinct -o/--outdir per request (every request in one
+directory defaults to the same .klt/sim; --attach takes the same -o)`. A run
+refused on a directory it chose with `-o`, or on an ancestor or descendant of
+another run's, keeps the first sentence; `error.code` and the exit code are
+the same in every case, and no other command appends a remedy.
+
 - **Exit code and streams.** Contention is an application error without a
   report: exit `1`, stdout empty, the envelope above on stderr (`--format
   text`: `klt <command>: <message>`). The exit-code table is unchanged; tell

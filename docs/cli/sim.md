@@ -31,7 +31,14 @@ this document (and the code) win.
   remains the way to choose another path (`.gz` included) and wins outright
   when both are given; a path directly inside `<outdir>` gets the directory
   created the same way
-  ([#8908](https://github.com/2AMLogic/klayout-tools/issues/8908)).
+  ([#8908](https://github.com/2AMLogic/klayout-tools/issues/8908)). The
+  default belongs to the request's directory, not to the request: every
+  request beside it shares that one `.klt/sim/`, a single run owns a
+  directory at a time, and one batch job's receipt lives there. Give requests
+  run from one directory a distinct `-o` each, and pass that same `-o` to a
+  job's `--attach`
+  ([#11323](https://github.com/2AMLogic/klayout-tools/issues/11323); see
+  "Sibling requests in one directory" below).
 - `--backend` — execution backend for the corner matrix, overriding the
   request's own `backend` field when given. See "Execution backends" below.
 - `--max-workers` — worker-pool size for the `local-parallel` backend,
@@ -1986,6 +1993,52 @@ or `--plot`. Combining it with `--batch-set` is a usage error instead (exit
 `--hosts`/`remote.hosts` greater than the unit count is refused by name
 before any S3 write.
 
+**Sibling requests in one directory**
+([#11323](https://github.com/2AMLogic/klayout-tools/issues/11323)). Without
+`-o`, every request in a directory defaults to the same `.klt/sim`, and a
+corner request owns that directory until it exits — a `--submit-only` through
+its `--wait-for-capacity` wait included — because the submit writes its
+receipt there under a fixed name (`batch-receipt.json`; a sharded submit,
+`batch-shards.json`). Two sibling requests submitted at once from one
+directory therefore do not both go through:
+
+```bash
+klt sim a.json --backend batch --submit-only --wait-for-capacity 600   # accepted
+klt sim b.json --backend batch --submit-only --wait-for-capacity 600   # outdir_locked
+```
+
+The second exits `1` before any S3 write with `error.code: "outdir_locked"`
+and a message that names the remedy:
+
+```
+klt sim: output directory '/work/.klt/sim' is owned by another run (pid 4242 since 2026-10-12T10:00:00+00:00); wait for it to finish and retry, or pass a distinct -o/--outdir per request (every request in one directory defaults to the same .klt/sim; --attach takes the same -o)
+```
+
+Give each request its own `-o`, and pass the same `-o` when attaching it —
+`--attach` owns and collects into that directory too:
+
+```bash
+klt sim a.json --backend batch --submit-only -o out/a --format json
+klt sim b.json --backend batch --submit-only -o out/b --format json
+klt sim a.json --backend batch --attach <job_id of a> -o out/a --format json
+klt sim b.json --backend batch --attach <job_id of b> -o out/b --format json
+```
+
+Each directory then holds its own request's receipt, so `--attach <job_id>`
+checks the request digest as described under "Waiting, job id, and
+re-attaching", and a blocking run's `--resume` finds its checkpoint there.
+Submits made one after the other into the shared default are each accepted,
+but each overwrites the previous receipt, so an earlier job's
+`--attach <job_id>` finds a receipt for another job and proceeds without that
+check. To submit siblings in one invocation, use `--batch-set`: every member
+gets its own directory named after its request's stem (under `-o`, or beside
+the others under the default; see "Submitting a set of requests"). The same
+remedy is named when a blocking run or an `--attach`
+— of a corner, `decks` or `commands` request — is refused on the shared
+default; a run refused on a directory it chose with `-o`, or on an ancestor
+or descendant of another run's, keeps the plain message. `error.code` is
+`outdir_locked` in every case.
+
 **Sharded form** ([#4620](https://github.com/2AMLogic/klayout-tools/issues/4620),
 [#5281](https://github.com/2AMLogic/klayout-tools/issues/5281)).
 When the batch config splits the request (`--max-units-per-job N` /
@@ -2126,7 +2179,9 @@ or `--resume` bounds its no-`status.json` wait to 600 s,
 `batch-shards.json`, so each sharded request needs its own `-o` directory. A
 second, different `--submit-only` request into an occupied directory is
 refused (`resume_fingerprint_mismatch`, the first map is left untouched);
-give it a distinct `-o`, or finish or attach the first request first.
+give it a distinct `-o`, or finish or attach the first request first. An
+unsharded request owns its directory the same way; see "Sibling requests in
+one directory" above.
 
 *Attaching one shard.* `--attach <shard job_id>` with the same request and
 `-o` dir collects only that shard (found via the `batch-shards.json` there)
@@ -2478,7 +2533,11 @@ for the same job id. New corner receipts also record `netlist_sha256`, the
 SHA-256 of the top-level input deck before dispatch. Changing the request or
 the deck at the same path raises `resume_fingerprint_mismatch` before
 collection. Older receipts verify the request JSON only. No receipt, or a receipt for another job id, proceeds unchanged
-([#4971](https://github.com/2AMLogic/klayout-tools/issues/4971)).
+([#4971](https://github.com/2AMLogic/klayout-tools/issues/4971)). That is also
+what an `--attach` sees when sibling requests shared one artifacts directory
+and a later submit overwrote the receipt: give each request its own `-o` so
+its receipt survives
+([#11323](https://github.com/2AMLogic/klayout-tools/issues/11323)).
 
 The wait for a batch job is bounded by **`batch.poll_timeout_s`** (table
 above). Its default is the fully-serial worst case, so a many-unit request
@@ -16006,6 +16065,9 @@ not a directory -- a regular file, or a symlink whose target is missing --
 is refused for a deck-list or command-list request the same way (exit `1`,
 empty stdout, the error envelope naming the path, the path left untouched); a
 fresh path, or a symlink to an existing directory, is accepted (issue #9320).
+When the refused directory is the run's default, the message ends with the
+remedy — a distinct `-o` per request, since every request in that directory
+shares the default (issue #11323; see "Sibling requests in one directory").
 Full policy, library exceptions and platform scope:
 [json-contract.md](../json-contract.md) "Output-directory ownership".
 
