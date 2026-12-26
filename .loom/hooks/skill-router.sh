@@ -168,7 +168,7 @@ for (( i=0; i<ROUTE_COUNT; i++ )); do
     fi
 
     # Match pattern case-insensitively against prompt
-    if echo "$PROMPT_LOWER" | grep -qiE "$PATTERN" 2>/dev/null; then
+    if grep -qiE "$PATTERN" <<< "$PROMPT_LOWER" 2>/dev/null; then
         MATCHED_AGENT="$AGENT"
         MATCHED_DESC="$DESC"
         break

@@ -40,10 +40,8 @@ UNRUN_BATCH_CODES = frozenset(
 
 #: Every code that marks a unit that never started: the synthesized batch ones
 #: above plus the budget, orphan and fail-fast-probe ones, i.e. the "Units that
-#: never ran" block of ``sim.DIAGNOSTIC_CODES``. Deliberately not folded into
-#: ``UNRUN_BATCH_CODES``, which also decides what a checkpoint records and what
-#: counts as an attempted corner. ``timeout_budget_unreachable`` can arrive in a
-#: worker report adopted verbatim (``_BATCH_SIM_SUCCESS_EXIT_CODES`` holds 4).
+#: never ran" block of ``sim.DIAGNOSTIC_CODES``. Resume excludes all these
+#: codes. The lost-corner count uses only the synthesized batch codes above.
 NEVER_RAN_CODES = UNRUN_BATCH_CODES | frozenset(
     {"budget_exceeded", "orphaned", "timeout_budget_unreachable"}
 )
@@ -52,6 +50,11 @@ NEVER_RAN_CODES = UNRUN_BATCH_CODES | frozenset(
 def _is_unrun_batch_corner(corner: dict[str, Any]) -> bool:
     """True when a corner report is a synthesized batch one (never ran)."""
     return any(diag["code"] in UNRUN_BATCH_CODES for diag in corner["diagnostics"])
+
+
+def _corner_ran(corner: dict[str, Any]) -> bool:
+    """Whether the worker ran this corner, including a run that errored."""
+    return not any(diag["code"] in NEVER_RAN_CODES for diag in corner["diagnostics"])
 
 
 def _record_batch_checkpoint(
@@ -65,11 +68,9 @@ def _record_batch_checkpoint(
 
     Issue #3367: `_run_batch` collects a shard's reports in one
     ``report.json``, so there is nothing to record incrementally; record the
-    returned set after dispatch. A corner that never ran (``lost_shard``,
-    ``batch_launch_credentials``, ``batch_job_failed``, ``batch_job_timeout``,
-    ``batch_poll_timeout``, ``batch_job_interrupted``) is left out and stays
-    outstanding for the next ``--resume``; one that ran and genuinely errored
-    is recorded as locally. A no-op without a checkpoint or off ``batch``.
+    returned set after dispatch. A corner with a diagnostic in
+    ``NEVER_RAN_CODES`` stays out of the checkpoint. A corner that ran and
+    errored is recorded as locally. A no-op without a checkpoint or off ``batch``.
 
     The ran corners go into the checkpoint through one `record_many` call
     (issue #9507): the whole set is in hand, and each per-corner `record`
@@ -84,7 +85,7 @@ def _record_batch_checkpoint(
         [
             (corner["corner_id"], corner)
             for corner in corners_new
-            if not _is_unrun_batch_corner(corner)
+            if _corner_ran(corner)
         ],
         engine_version,
         sim_batch_reuse.worker_models_lib_by_corner(remote_environment),
@@ -213,7 +214,7 @@ def _report_harvest(
     counted nor named."""
     if not corners_out:
         return
-    ran = sum(1 for corner in corners_out if not _is_unrun_batch_corner(corner))
+    ran = sum(1 for corner in corners_out if _corner_ran(corner))
     if ran:
         print_diagnostic(
             f"klt sim: --resume harvested {ran} already-completed "
@@ -296,7 +297,7 @@ def harvest_resume_shards(
             continue
         corners, entry_engine_version, environment, index = outcome
         corners_out.extend(corners)
-        if any(not _is_unrun_batch_corner(corner) for corner in corners):
+        if any(_corner_ran(corner) for corner in corners):
             harvested_indexes.append(index)
             fleet.append(
                 sim_batch._mark_resumed(
@@ -366,11 +367,7 @@ def harvest_resume_shard_map(
         return None, None
     _record_batch_checkpoint(checkpoint, "batch", corners, engine_version, environment)
     pre_completed.update(
-        {
-            corner["corner_id"]: corner
-            for corner in corners
-            if not _is_unrun_batch_corner(corner)
-        }
+        {corner["corner_id"]: corner for corner in corners if _corner_ran(corner)}
     )
     return engine_version, environment
 

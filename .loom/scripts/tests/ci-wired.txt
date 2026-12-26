@@ -96,6 +96,7 @@ test-check-promotion-landed.sh
 test-check-quarantine-stashes.sh
 test-check-runtime-capabilities.sh
 test-check-shell-syntax.sh
+test-check-shutdown.sh
 test-check-verified-corrections-preserved.sh
 test-claim-staleness.sh
 test-classify-ac-verification.sh
@@ -264,6 +265,7 @@ test-spawn-sandbox-fallback.sh
 test-spawn-sandbox.sh
 test-stale-claim-standdown-suppression.sh
 test-stop-hook-subcommand-skew.sh
+test-strict-mode-entry-points.sh
 test-sweep-auto-stack.sh
 test-sweep-lease-convergence.sh
 test-sweep-experiment.sh
@@ -378,6 +380,7 @@ tests/install/test-hooks-preserve.sh
 tests/install/test-initial-commit-credential-exclusion.sh
 tests/install/test-linked-install.sh
 tests/install/test-lint-ignore-configs.sh
+tests/install/test-main-worktree-resolution.sh
 tests/install/test-manifest-freshness-after-hook-wiring.sh
 tests/install/test-no-old-owner-slug.sh
 tests/install/test-pnpm-runnable-check.sh

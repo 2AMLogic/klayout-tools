@@ -5,8 +5,9 @@ import os
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
-from klayout_tools import sim_set
+from klayout_tools import sim_set, sim_set_runtime
 from klayout_tools.sim_batch_observer import current_job_observer
 from test_sim_batch import _fake_report, _write_set
 
@@ -158,8 +159,24 @@ def _manifest_entry(tmp_path, index: int) -> dict:
 def test_replacement_waits_for_held_pending_job_then_admits(tmp_path, monkeypatch):
     """Issue #5849: the admission gate. While an abandoned member's job is
     last seen ``pending``, no replacement is admitted; once it leaves
-    ``pending``, the set resumes and runs the rest."""
+    ``pending``, the set resumes and runs the rest.
+
+    The set reads a clock only this test advances, so the grace window that
+    would end the unstarted members as ``not_launched`` cannot elapse
+    underneath the assertions on a slow runner (#10888)."""
     _fast_poll(monkeypatch)
+    budget_s = 0.2
+    now = 0.0
+
+    def clock() -> float:
+        return now
+
+    class ClockedTracker(sim_set_runtime._ShardTracker):
+        def __init__(self, *, inventory) -> None:
+            super().__init__(clock, inventory=inventory)
+
+    monkeypatch.setattr(sim_set_runtime, "_ShardTracker", ClockedTracker)
+    monkeypatch.setattr(sim_set_runtime, "time", SimpleNamespace(monotonic=clock))
     paths = _write_set(tmp_path, 3)
     held = threading.Event()
     proceed = threading.Event()
@@ -184,13 +201,14 @@ def test_replacement_waits_for_held_pending_job_then_admits(tmp_path, monkeypatc
             outdir=str(tmp_path / "out"),
             max_in_flight=1,
             run=fake_run,
-            capacity_wait_s=0.2,
+            capacity_wait_s=budget_s,
         )
 
     worker = threading.Thread(target=drive, daemon=True)
     worker.start()
     try:
         assert held.wait(5)
+        now = 2 * budget_s
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
             if (

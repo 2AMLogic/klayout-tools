@@ -401,16 +401,20 @@ fi
 # Rollback precondition #1: the stash entry must still exist. A conflicting pop
 # keeps it, but verify rather than assume — if it is gone for any reason, the
 # conflicted working tree is the ONLY copy of that work and must not be reset.
+# Each lookup counts only when git itself succeeded: a stack listing that
+# printed the SHA and then failed is not proof the entry survived.
 STASH_STILL_PRESENT=false
-if [[ "$(git -C "$REPO" rev-parse --verify --quiet "${STASH_REF}^{commit}" 2>/dev/null)" == "$STASH_SHA" ]]; then
+if CURRENT_STASH_SHA="$(git -C "$REPO" rev-parse --verify --quiet "${STASH_REF}^{commit}" 2>/dev/null)" \
+        && [[ "$CURRENT_STASH_SHA" == "$STASH_SHA" ]]; then
     STASH_STILL_PRESENT=true
-elif git -C "$REPO" stash list --format='%H' 2>/dev/null | grep -qxF "$STASH_SHA"; then
+elif STASH_LISTING="$(git -C "$REPO" stash list --format='%H' 2>/dev/null)" \
+        && grep -qxF "$STASH_SHA" <<< "$STASH_LISTING"; then
     STASH_STILL_PRESENT=true
 fi
 
 if [[ "$STASH_STILL_PRESENT" != true ]]; then
-    say_err "The stash entry $STASH_SHA is no longer on the stack after the conflicting pop."
-    say "  NOT rolling back: the conflicted working tree is now the only copy of that work."
+    say_err "Could not verify that stash entry $STASH_SHA is still on the stack after the conflicting pop."
+    say "  NOT rolling back: the conflicted working tree may be the only copy of that work."
     say "  Resolve the markers by hand, then commit or discard deliberately."
     [[ -n "$SNAPSHOT_REF" ]] && say "  Pre-pop snapshot preserved at ${BOLD}$SNAPSHOT_REF${NC}"
     finish "not_restored" 4

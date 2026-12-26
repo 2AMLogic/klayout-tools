@@ -1,6 +1,8 @@
 """``netlist_overrides.subckt`` when another ``.subckt`` of the same name comes
 first (issue #10626): a netlist ``.lib`` section can hold the definition ngspice
-uses. Tests marked ``requires_ngspice`` compare klt's verdict with the engine."""
+uses, and so can the library a corner selects (issue #10631), which the deck
+reads ahead of the netlist. Tests marked ``requires_ngspice`` compare klt's
+verdict with the engine."""
 
 import json
 import os
@@ -10,6 +12,7 @@ import pytest
 from helpers.tool_probes import requires_ngspice
 from klayout_tools import sim
 from klayout_tools import sim_subckt_override as ovr
+from klayout_tools import sim_subckt_precedence as prec
 
 NETLIST_DUT = ".subckt dut a b\nR1 a b 2k\n.ends\n"
 LIBRARY_DUT = ".subckt dut a b\nR1 a b 1k\n.ends\n"
@@ -308,3 +311,151 @@ def test_library_that_reads_itself_ends_the_walk(tmp_path):
     )
     _, (entry,) = _apply(tmp_path, f".lib loop.lib tt\n{NETLIST_DUT}{BENCH}")
     assert "not_scanned" not in entry
+
+
+# Issue #10631: the deck reads the corner's own cards ahead of the netlist, so
+# a definition there wins over the replacement in every corner selecting it.
+
+#: A netlist that selects no library itself.
+BODY = f"{NETLIST_DUT}{BENCH}"
+
+
+def _models_lib(section, lib="m.lib"):
+    """``models.lib`` and a bare-string process corner."""
+    return {"models": {"lib": lib}, "corners": {"process": [section]}}
+
+
+def _section_lib(section, lib="m.lib"):
+    """A ``corners.process`` bundle naming the library per section."""
+    return {
+        "corners": {
+            "process": [{"name": "c", "sections": [{"lib": lib, "section": section}]}]
+        }
+    }
+
+
+ROUTES = {"models.lib": _models_lib, "sections[].lib": _section_lib}
+
+#: The request's library -> whether its ``tt`` section holds the definition
+#: ngspice keeps (the ``LAYOUTS`` rows of the same names), and where.
+CORNER_LIBRARIES = {
+    "library": ("m.lib", True, r"m\.lib' line 3 \(\.lib section tt\)"),
+    "nested library": ("nested.lib", True, r"m\.lib' line 3 \(\.lib section tt\)"),
+    "include in a library": ("including.lib", True, r"dut\.inc' line 2"),
+    "local to a library cell": ("local.lib", False, None),
+    "outside any section": ("outside.lib", False, None),
+    "outside every section": ("after_endl.lib", False, None),
+}
+
+
+@pytest.mark.parametrize("select", ROUTES.values(), ids=ROUTES)
+def test_a_section_the_request_selects_is_judged_too(tmp_path, select):
+    with pytest.raises(sim.SimError) as refused:
+        _run(tmp_path, BODY, **select("tt"))
+    assert (
+        f".subckt dut in '{tmp_path / 'm.lib'}' line 3 (.lib section tt) comes "
+        "before the replacement" in str(refused.value)
+    )
+    assert "which would have no effect" in str(refused.value)
+
+
+@pytest.mark.parametrize("select", ROUTES.values(), ids=ROUTES)
+@requires_ngspice(min_major=47)
+def test_the_library_definition_is_the_one_ngspice_uses(tmp_path, select):
+    """Without the override the library's 1k is in effect, not the netlist's."""
+    _, current = _run(tmp_path, BODY, override=False, **select("tt"))
+    assert current == pytest.approx(-1e-3)
+
+
+@pytest.mark.parametrize("select", ROUTES.values(), ids=ROUTES)
+@requires_ngspice(min_major=47)
+def test_an_unselected_section_still_lets_the_replacement_run(tmp_path, select):
+    """``ss`` defines no ``dut``: the netlist's own 2k is in effect without the
+    override, and the replacement's 4k with it."""
+    _, current = _run(tmp_path, BODY, override=False, **select("ss"))
+    assert current == pytest.approx(-0.5e-3)
+    report, current = _run(tmp_path, BODY, **select("ss"))
+    assert current == pytest.approx(-0.25e-3)
+    (entry,) = report["environment"]["netlist_overrides"]["subckt"]
+    assert entry["name"] == "dut" and "not_scanned" not in entry
+
+
+@pytest.mark.parametrize(
+    "process", [["tt", "ss"], ["ss", "tt"]], ids=["tt first", "ss first"]
+)
+def test_one_corner_with_the_definition_refuses_the_request(tmp_path, process):
+    """The rewritten netlist is every corner's, so one selected section with
+    the definition would leave that corner on the original."""
+    with pytest.raises(sim.SimError, match=r"m\.lib' line 3 \(\.lib section tt\)"):
+        _run(tmp_path, BODY, models={"lib": "m.lib"}, corners={"process": process})
+
+
+@pytest.mark.parametrize(
+    "library, shadowed, where", CORNER_LIBRARIES.values(), ids=CORNER_LIBRARIES
+)
+def test_what_a_corner_library_holds_is_read_like_a_netlist_one(
+    tmp_path, library, shadowed, where
+):
+    if shadowed:
+        with pytest.raises(sim.SimError, match=where):
+            _run(tmp_path, BODY, **_models_lib("tt", library))
+        return
+    report, _ = _run(tmp_path, BODY, **_models_lib("tt", library))
+    (entry,) = report["environment"]["netlist_overrides"]["subckt"]
+    assert "not_scanned" not in entry
+
+
+@requires_ngspice(min_major=47)
+def test_parameter_file_definition_is_judged_too(tmp_path):
+    """``models.param_file`` is included ahead of every ``.lib`` card."""
+    (tmp_path / "params.cir").write_text(f"* params\n.param q=1\n{LIBRARY_DUT}")
+    fields = {"models": {"param_file": "params.cir"}}
+    _, current = _run(tmp_path, BODY, override=False, **fields)
+    assert current == pytest.approx(-1e-3)
+    with pytest.raises(sim.SimError) as refused:
+        _run(tmp_path, BODY, **fields)
+    assert (
+        f".subckt dut in '{tmp_path / 'params.cir'}' line 3 comes before the "
+        "replacement" in str(refused.value)
+    )
+
+
+def test_a_library_klt_cannot_resolve_is_left_to_the_model_resolution(tmp_path):
+    """The deck cannot be written without the library; that is the refusal."""
+    with pytest.raises(sim.SimError, match="model library not found"):
+        _run(tmp_path, BODY, **_models_lib("tt", "gone.lib"))
+
+
+@requires_ngspice(min_major=47)
+def test_a_card_only_ngspice_resolves_in_a_corner_library_is_disclosed(tmp_path):
+    """klt lists what it cannot resolve; ngspice finds the 1k definition."""
+    (tmp_path / "odd.lib").write_text(
+        "* lib\n.lib ss\n.lib m.lib'tt'x\n.param q=1\n.endl ss\n"
+    )
+    report, current = _run(tmp_path, BODY, **_models_lib("ss", "odd.lib"))
+    assert current == pytest.approx(-1e-3)
+    (entry,) = report["environment"]["netlist_overrides"]["subckt"]
+    assert entry["not_scanned"] == [{"target": "m.lib", "reason": "unresolved"}]
+
+
+def test_leading_cards_are_read_ahead_of_the_netlist(tmp_path):
+    _write(tmp_path, BODY)
+    netlist = str(tmp_path / "body.cir")
+    lib = str(tmp_path / "m.lib")
+
+    cards, deck = prec.read_definitions(netlist, leading=[(lib, "tt")])
+    assert [card.name for card in deck] == ["dut"]
+    assert cards[0] is deck[0] and cards[0].path == lib
+
+    cards, deck = prec.read_definitions(netlist, leading=[(lib, "ss")])
+    assert deck == [] and cards[0].name == "dut" and cards[0].path != lib
+
+
+def test_a_leading_file_klt_cannot_read_is_listed_not_raised(tmp_path):
+    _write(tmp_path, BODY)
+    gone = os.path.realpath(str(tmp_path / "gone.lib"))
+    cards, deck = prec.read_definitions(
+        str(tmp_path / "body.cir"), leading=[(gone, "tt")]
+    )
+    assert deck == [prec.Unread(gone, "unreadable", ())]
+    assert len(cards) == 2 and cards[1].name == "dut"
