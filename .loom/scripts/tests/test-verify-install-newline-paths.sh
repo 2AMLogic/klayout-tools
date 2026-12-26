@@ -174,13 +174,15 @@ EOF
 # make_bin <fixture-name> <tool>...: create a directory of symlinks holding
 # the named tools plus every utility verify-install.sh needs apart from jq
 # and python3, and print its path. A tool that is not installed is left out.
-# Exporting PATH to this directory hides everything else on the host.
+# Exporting PATH to this directory hides everything else on the host. git is
+# one of those utilities: the root is resolved through lib/repo-root.sh, which
+# asks git for the cwd's toplevel.
 make_bin() {
     local name="$1"
     shift
     local bin tool path
     bin=$(allocate_fixture "loom-vnewline-$name") || return 1
-    for tool in bash sh awk cat date dirname grep head mv printf rm sed sort tr wc mkdir find "$@"; do
+    for tool in bash sh awk cat date dirname git grep head mv printf rm sed sort tr wc mkdir find "$@"; do
         path=$(command -v "$tool" 2>/dev/null) || continue
         ln -s "$path" "$bin/$tool"
     done

@@ -3,13 +3,15 @@
 
 A check dict built by :mod:`.signoff_attest` carries only reproducible,
 host-independent facts, because the envelope -- and its content hash -- must
-be identical on every host. Four fields are therefore attached by the CLI to
+be identical on every host. Five fields are therefore attached by the CLI to
 the *live* result only, after any ``--output`` write and after the ``--check``
 diff: ``output_tail`` (a failing command's captured output, issue #4698),
 ``duration_s`` (every launched command's observed wall time, issue #5817),
 ``reused`` (which ledger entry served a command that was not launched,
-issue #8481) and ``hint`` (this module). None is ever written to an ``-o``
-file, appears in a ``--check`` diff, or is produced by an attestation builder.
+issue #8481), ``launched_again`` (why ``--retry-failed`` repeated a command
+an earlier run had passed, issue #11132) and ``hint`` (this module). None is
+ever written to an ``-o`` file, appears in a ``--check`` diff, or is produced
+by an attestation builder.
 """
 
 from __future__ import annotations
@@ -19,6 +21,7 @@ from typing import Any
 
 from .signoff_attest_command import (
     attach_durations,
+    attach_launched_again,
     attach_output_tails,
     attach_reuse,
 )
@@ -93,10 +96,13 @@ def attach_live_fields(result: Mapping[str, Any], *, hints: bool = True) -> None
     Call after the envelope has been written and after any ``--check`` diff
     was built, never before. ``hints=False`` is ``--attest --check``'s form:
     that mode mints nothing, so the circular-record advice does not apply and
-    only ``output_tail``, ``duration_s`` and ``reused`` are attached.
+    only ``output_tail``, ``duration_s`` and ``reused`` are attached (plus
+    ``launched_again``, which ``--check`` never has: it refuses
+    ``--retry-failed``).
     """
     attach_durations(result)
     attach_output_tails(result)
     attach_reuse(result)
+    attach_launched_again(result)
     if hints:
         attach_record_check_hints(result)
