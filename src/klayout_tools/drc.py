@@ -45,7 +45,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from . import env_provenance, env_provenance_repo
+from . import drc_operand, env_provenance, env_provenance_repo
 from ._drc_edge_pair_hull import _edge_pair_hull_points
 from ._layout import cells_in_hierarchy, load_layout
 from ._layout import select_top_cells as _select_top_cells
@@ -80,6 +80,7 @@ from .decks import (
 )
 from .decks.sky130_cuts import CUT_SELECTION_LAYERS
 from .decks.unmodeled_notes import unmodeled_coverage
+from .drc_antenna import run_antenna_check as _run_antenna_check
 from .drc_attribution import attribute_to_instance as _attribute_to_instance  # noqa: F401 -- re-exported
 from .drc_attribution import attribute_violation
 from .drc_butted_diffusion import butted_fields, select_not_butted, validate_butted
@@ -92,6 +93,7 @@ from .drc_check_kinds import (
     _GRID_CHECKS,
     _MASK_CHECKS,
     _MAX_BOUND_CHECKS,
+    _OPERAND_CHECKS,
     _SINGLE_LAYER_CHECKS,
     _TAP_DISTANCE_CHECKS,
     _TWO_LAYER_CHECKS,
@@ -469,6 +471,8 @@ def _vacuity_layers(rule: DrcRule) -> set[tuple[int, int]]:
     :data:`_ANTENNA_CHECKS` is excluded below, or it will report a real gap
     as inapplicable.
     """
+    if rule.check in _OPERAND_CHECKS:  # their cover can fault when absent
+        return drc_operand.required_layers(rule)
     if rule.require_containment and rule.other_layer is not None:
         # Required containment (#2726): only the cut layer's absence makes the
         # rule vacuous; an absent conductor is the very defect it reports.
@@ -1070,6 +1074,7 @@ def list_deck_rules(deck_name: str) -> dict[str, Any]:
                 **edge_band_fields(rule, nominal_dbu_um),
                 **butted_fields(rule),
                 **via_side_overlap_fields(rule, nominal_dbu_um),
+                **drc_operand.operand_fields(rule, nominal_dbu_um),
             }
         )
         if rule.layer_selection:
@@ -1743,6 +1748,7 @@ def _evaluate_rule(rule: DrcRule, setup: _DrcSetup, state: _DrcState) -> None:
     validate_edge_band(rule)
     validate_implant_extension(rule)
     validate_via_side_overlap(rule)
+    drc_operand.validate_operand_rule(rule)
 
     # Gates that skip a rule before any layer resolution below -- see
     # `_rule_skipped_before_evaluation` for each one and why. Like a missing
@@ -3280,6 +3286,9 @@ def _dispatch_region_rule(rule: DrcRule, setup: _DrcSetup, state: _DrcState) -> 
     if rule.check in _MASK_CHECKS:
         run_mask_rule(rule, setup, state, _record_violation)
         return True
+    if rule.check in _OPERAND_CHECKS:
+        drc_operand.run_operand_rule(rule, setup, state, _record_violation)
+        return True
     if rule.check not in _REGION_CHECKS:
         return False
     if setup.layout.find_layer(*rule.layer) is None:
@@ -3445,59 +3454,6 @@ def _run_tap_distance_check(
             violating = candidates.not_interacting(good)
         found.extend(_polygon_violations(rule, cell, violating, layer_label))
     return found if any_checked else None
-
-
-def _run_antenna_check(region: Any, other_region: Any | None, rule: DrcRule) -> Any:
-    """``check="antenna"`` (issue #812): a flat, connectivity-free
-    approximation of an antenna/process-antenna-area-ratio (PAAR) check.
-
-    **This is not a net-aware antenna check.** A real antenna/PAAR rule
-    accumulates conductor area *per net*, reset at each via level -- a
-    question this purely-geometric engine cannot answer without net
-    extraction (``extract.py``'s ``LayoutToNetlist`` machinery, a different
-    code path entirely, not wired into this module). Instead, this sums
-    ``region``'s and ``other_region``'s total merged area across the whole
-    checked cell (no per-net split) and reports at most one flat violation
-    per ``(rule, cell)`` when ``area(region) / area(other_region)`` exceeds
-    ``rule.antenna_ratio_max`` -- or when ``region`` has nonzero area but
-    ``other_region`` has none at all (an undefined/infinite ratio, treated
-    as a violation whenever ``region`` is present). Mirrors how
-    ``"enclosing"``/``"enclosed"`` already document their own approximation
-    of the official rule they check (see ``DrcRule``'s docstring); a future
-    golden-pair author must not assume more precision than this primitive
-    actually has.
-
-    Returns ``region``'s own bounding box (``kdb.Box``) as the violation's
-    reported location when the ratio is exceeded, or ``None`` when it is
-    not -- there is no single real polygon that "is" this flat, whole-cell
-    violation the way there is for ``"area"``, so the caller reports
-    ``polygon: null`` for it (see ``run_drc``'s ``_ANTENNA_CHECKS`` branch).
-
-    Raises :class:`DrcError` if ``rule.antenna_ratio_max`` is unset or
-    ``other_region`` is ``None`` (a two-layer check kind missing its second
-    layer, the same requirement ``_run_check`` enforces for
-    ``_TWO_LAYER_CHECKS``).
-    """
-    if other_region is None:
-        raise DrcError(f"rule '{rule.id}': check 'antenna' requires other_layer")
-    if rule.antenna_ratio_max is None:
-        raise DrcError(f"rule '{rule.id}': check 'antenna' requires antenna_ratio_max")
-
-    layer_area = sum(p.area() for p in region.each_merged())
-    if layer_area == 0:
-        return None
-
-    other_area = sum(p.area() for p in other_region.each_merged())
-    if other_area == 0:
-        # Nonzero antenna-layer area with zero protection-layer area
-        # anywhere in this cell -- an undefined ratio, always worse than any
-        # finite `antenna_ratio_max`.
-        return region.bbox()
-
-    ratio = layer_area / other_area
-    if ratio > rule.antenna_ratio_max:
-        return region.bbox()
-    return None
 
 
 #: Names that moved to :mod:`klayout_tools.drc_klayout_engine` (issue #3704).

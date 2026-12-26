@@ -5601,24 +5601,13 @@ def test_sky130_holes_area_rules_cite_pinned_sky130a_mr_drc():
 
 def test_sky130_deck_check_kind_breakdown():
     """Structural regression for the deck's own `docs/cli/drc.md` "Coverage"
-    kind-breakdown table (#1976, extending #1955's 52-rule baseline; #2321
-    adds `tap.width.1`/`tap.enclosing.licon.1`; #2594 adds
-    `licon1.width.1`/`mcon.width.1`, the minimum halves of the two fixed-size
-    cut rules `licon.1`/`ct.1`; #2642 adds the source deck's whole `OFFGRID`
-    group -- 38 `ongrid` + 37 `angle`, see `tests/test_drc_offgrid.py` for why
-    the angle count is one short of the grid count; #3030 adds
-    `rpm.width.1`/`urpm.width.1`; #2936 adds `poly.endcap.diff.1`, the first
-    `enclosed` rule; #3031 adds `nwell.enclosed.hvi.1`; #3316 adds the 4
-    `enclosing_adjacent` rules; #2934 adds npc/nsdm/psdm width + isolated
-    spacing; #4282 adds `poly.space.1`/`diff.space.1`/`tap.space.1`; #9037 adds
-    `tap.enclosed.nwell.1`; #10367 `rpm.separation.poly.1`
-    and `poly_rs.enclosed.rpm.1`): 156 rules total -- 23 `width`, 16 `space`,
-    4 `isolated`, 17 `enclosing`, 4 `enclosed`, 4 `enclosing_adjacent`,
-    3 `separation`, 10 `area`, 38 `ongrid`, 37 `angle`. Fails loudly if a rule
-    addition/removal drifts from that table without updating it."""
+    kind-breakdown table (#1976, extended by #2321, #2594, #2642, #2934,
+    #2936, #3030, #3031, #3316, #4282, #9037, #10367 and #11358 -- that
+    table's paragraph says which rule each issue added). Fails loudly if a
+    rule addition/removal drifts from it."""
     deck = get_deck("sky130")
 
-    assert len(deck) == 156
+    assert len(deck) == 163
     counts = Counter(rule.check for rule in deck)
     assert counts == {
         "width": 23,
@@ -5631,6 +5620,10 @@ def test_sky130_deck_check_kind_breakdown():
         "area": 10,
         "ongrid": 38,
         "angle": 37,
+        "operand_enclosed": 3,
+        "operand_separation": 2,
+        "edge_length_space": 1,
+        "edge_straddle": 1,
     }
 
 

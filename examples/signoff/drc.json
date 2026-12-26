@@ -109,6 +109,10 @@
       "hvtr.angle.1",
       "hvtr.ongrid.1",
       "li1.enclosing.licon1.1",
+      "licon.enclosed.npc.1",
+      "licon.slot.separation.1",
+      "licon.slot.separation.licon.1",
+      "licon.slot_edge.space.1",
       "licon1.angle.1",
       "licon1.ongrid.1",
       "licon1.width.1",
@@ -179,6 +183,8 @@
       "pad.angle.1",
       "pad.ongrid.1",
       "poly.enclosing.licon.1",
+      "poly_rs.enclosed.npc.1",
+      "poly_rs.enclosed.psdm.1",
       "poly_rs.enclosed.rpm.1",
       "psdm.angle.1",
       "psdm.ongrid.1",
@@ -193,6 +199,7 @@
       "rpm.angle.1",
       "rpm.ongrid.1",
       "rpm.separation.poly.1",
+      "rpm.straddle.poly.1",
       "rpm.width.1",
       "tap.angle.1",
       "tap.enclosed.nwell.1",
@@ -389,16 +396,12 @@
       "licon.13",
       "licon.13_a",
       "licon.14",
-      "licon.15",
       "licon.16",
       "licon.17",
       "licon.18",
       "licon.1_c",
       "licon.1b/c",
       "licon.2",
-      "licon.2b",
-      "licon.2c",
-      "licon.2d",
       "licon.4",
       "licon.6",
       "licon.7",
@@ -519,11 +522,10 @@
       "rfdiode.1",
       "rfdiode.2",
       "rpm.10",
+      "rpm.1h",
+      "rpm.1i",
       "rpm.2",
-      "rpm.4",
-      "rpm.5",
       "rpm.6",
-      "rpm.8",
       "rpm.9",
       "thkox.1",
       "thkox.2",
@@ -724,6 +726,22 @@
       },
       {
         "id": "li1.enclosing.licon1.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "licon.enclosed.npc.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "licon.slot.separation.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "licon.slot.separation.licon.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "licon.slot_edge.space.1",
         "reason": "no_applicable_geometry"
       },
       {
@@ -1007,6 +1025,14 @@
         "reason": "no_applicable_geometry"
       },
       {
+        "id": "poly_rs.enclosed.npc.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "poly_rs.enclosed.psdm.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
         "id": "poly_rs.enclosed.rpm.1",
         "reason": "no_applicable_geometry"
       },
@@ -1060,6 +1086,10 @@
       },
       {
         "id": "rpm.separation.poly.1",
+        "reason": "no_applicable_geometry"
+      },
+      {
+        "id": "rpm.straddle.poly.1",
         "reason": "no_applicable_geometry"
       },
       {
@@ -1225,7 +1255,7 @@
     "pdk": null,
     "deck": {
       "name": "sky130",
-      "content_hash": "sha256:c1d55ff7437322b77c477e7abe3ebcdba8886412b518cf2115ddaca9eab8860c",
+      "content_hash": "sha256:d0ce476ef639a1b4f8b194406c25843987e9c475abe89d3c0db7cf11107d27bc",
       "released": null
     },
     "input": {

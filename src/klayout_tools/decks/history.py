@@ -412,7 +412,7 @@ _NON_DISTANCE_CHECKS = frozenset(
         "comp_coverage",
         "tap_distance",
     }
-)
+) | {"edge_straddle"}
 
 
 def deck_rules(name: str, rule_id: str | None = None) -> dict[str, Any]:

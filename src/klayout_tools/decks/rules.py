@@ -830,7 +830,7 @@ class DrcRule:
     require_containment: bool = False
     other_layer_selection: str | None = None
     layer_selection: str | None = None
-    region_spec: CompCoverageSpec | TapDistanceSpec | None = None
+    region_spec: CompCoverageSpec | TapDistanceSpec | Any = None  # or OperandSpec
     net_spec: NetSpaceSpec | None = None
     report_escapes: bool = True
     # Issue #4520: how the PDK's own runset treats this rule, surfaced as

@@ -53,7 +53,7 @@ CORPUS = (
 #: disclosures were added, and on issue #10417 when they extended to poly
 #: and met1 to met5.
 SKY130_DECK_HASH = (
-    "sha256:c1d55ff7437322b77c477e7abe3ebcdba8886412b518cf2115ddaca9eab8860c"
+    "sha256:d0ce476ef639a1b4f8b194406c25843987e9c475abe89d3c0db7cf11107d27bc"
 )
 WRONG_HASH = "sha256:" + "0" * 64
 
