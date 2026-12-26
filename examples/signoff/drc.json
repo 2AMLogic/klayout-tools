@@ -109,7 +109,6 @@
       "hvtr.angle.1",
       "hvtr.ongrid.1",
       "li1.enclosing.licon1.1",
-      "licon.enclosed.npc.1",
       "licon.slot.separation.1",
       "licon.slot.separation.licon.1",
       "licon.slot_edge.space.1",
@@ -396,6 +395,7 @@
       "licon.13",
       "licon.13_a",
       "licon.14",
+      "licon.15",
       "licon.16",
       "licon.17",
       "licon.18",
@@ -726,10 +726,6 @@
       },
       {
         "id": "li1.enclosing.licon1.1",
-        "reason": "no_applicable_geometry"
-      },
-      {
-        "id": "licon.enclosed.npc.1",
         "reason": "no_applicable_geometry"
       },
       {
@@ -1255,7 +1251,7 @@
     "pdk": null,
     "deck": {
       "name": "sky130",
-      "content_hash": "sha256:d0ce476ef639a1b4f8b194406c25843987e9c475abe89d3c0db7cf11107d27bc",
+      "content_hash": "sha256:5f668a197b4fd77f51d9a2f189dd89e674c002d04466eaab85f3c0d00b7e572f",
       "released": null
     },
     "input": {

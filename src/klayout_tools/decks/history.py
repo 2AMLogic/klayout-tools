@@ -1080,8 +1080,8 @@ def _rule_pairs(rule: DrcRule) -> list[tuple[int, int]]:
     if rule.layer_selection:
         pairs.extend(CUT_SELECTION_LAYERS.get(rule.layer_selection, ()))
     for spec in (rule.region_spec, rule.net_spec):
-        if spec is not None:
-            pairs.extend(spec.layers())
+        for pair in spec.layers() if spec is not None else ():  # each listed once
+            pairs += [] if pair in pairs else [pair]
     return pairs
 
 

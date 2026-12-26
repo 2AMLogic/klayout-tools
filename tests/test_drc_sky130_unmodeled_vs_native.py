@@ -250,6 +250,7 @@ def test_run_drc_sky130_coverage_lists_unmodeled_rules(tmp_path):
         "licon.13",
         "licon.13_a",
         "licon.14",
+        "licon.15",
         "licon.16",
         "licon.17",
         "licon.18",

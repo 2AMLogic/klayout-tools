@@ -3060,8 +3060,7 @@ def test_res_array_series_ports_note_and_drc_clean(tmp_path, pdk_root, extra):
     assert f"{num - 1} joint jumper" in notes
     assert "combine_devices" in notes
     drc_report = run_drc(str(output), "sky130")
-    plain = set() if "flavor" in extra else {"licon.enclosed.npc.1"}  # licon.15
-    assert set(drc_report["rule_counts"]) <= plain, drc_report["violations"]
+    assert drc_report["status"] == "clean", drc_report["violations"]
 
 
 def test_res_array_series_num_1_has_no_jumpers(tmp_path, pdk_root):
@@ -3667,12 +3666,15 @@ def test_res_array_half_dbu_tie_length_draws_full_contact_and_is_drc_clean(
 ):
     """Issue #1551's exact repro: `res_array` at `length_um=1.4965` drew a
     219nm end contact, tripping gf180mcu's 220nm `contact.width.1` minimum.
-    The same 1dbu-short box was drawn on sky130 too (PDK-agnostic) -- assert
-    the drawn size directly, not just DRC status, since a looser rule can
-    mask it. The expected side is the generic contact budget *after* the
-    fixed-size clamp (issues #2585/#2594): sky130's `licon1` is a fixed-size
-    cut (`licon.1`, 0.17um) so its full-size box is 170dbu, gf180mcu's
-    `Contact` keeps 220dbu. Either way: a full-size box, never one short."""
+    The same 1dbu-short box was drawn on sky130 too (the mechanism is
+    PDK-agnostic) -- assert the drawn size directly, not just DRC status,
+    since a looser deck rule can mask it.
+
+    The expected side is the generic contact budget *after* the fixed-size
+    clamp (issues #2585/#2594), not the raw budget: sky130's `licon1` is a
+    fixed-size cut (`licon.1`, 0.17um), so the full-size box there is 170dbu
+    while gf180mcu's `Contact` keeps its 220dbu. What this test guards is
+    unchanged either way -- a full-size box, never one 1dbu short of it."""
     output = tmp_path / f"res_array_tie_{deck}.gds"
     generate(
         {
@@ -3698,8 +3700,6 @@ def test_res_array_half_dbu_tie_length_draws_full_contact_and_is_drc_clean(
     # centre -- issue #2648 snaps only the latter). Every other rule, and in
     # particular the licon1 cut and its `ongrid` rule, must stay clean.
     allowed = {"li1.ongrid.1", "poly.ongrid.1"}
-    if deck == "sky130":
-        allowed.add("licon.enclosed.npc.1")  # no npc drawn: licon.15, #11358
     if deck == "gf180mcu":
         # Same user-supplied-dimension reasoning for every gf180mcu body
         # layer, but never the Contact cut's own grid rule. The half-dbu

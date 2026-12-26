@@ -78,7 +78,6 @@
       "li1.ongrid.1",
       "li1.space.1",
       "li1.width.1",
-      "licon.enclosed.npc.1",
       "licon1.angle.1",
       "licon1.ongrid.1",
       "licon1.width.1",
@@ -397,6 +396,7 @@
       "licon.13",
       "licon.13_a",
       "licon.14",
+      "licon.15",
       "licon.16",
       "licon.17",
       "licon.18",
@@ -633,7 +633,6 @@
       "li1.ongrid.1",
       "li1.space.1",
       "li1.width.1",
-      "licon.enclosed.npc.1",
       "licon1.angle.1",
       "licon1.ongrid.1",
       "licon1.width.1",
@@ -1220,11 +1219,6 @@
         "rule": "li1.angle.1",
         "class": "edge_orientation",
         "description": "Only the 45-degree corner bound ran on li1 (67/20). sky130A_mr.drc uses polygon corner checks for x.3a across local interconnect. Magic sky130A.tech x.2 checks 90-degree edge directions (`angles *locali,rli 90`), which this rule leaves unchecked."
-      },
-      {
-        "rule": "licon.enclosed.npc.1",
-        "class": "source_operand",
-        "description": "the published poly_licon also drops a licon on diff or tap; this deck measures the legacy licon & poly, and a poly licon with no npc at all is reported (strict)"
       },
       {
         "rule": "poly.angle.1",

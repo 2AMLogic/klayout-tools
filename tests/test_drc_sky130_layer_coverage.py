@@ -13,6 +13,17 @@ _CUT_SELECTOR_PAIRS = {
     "sky130_ordinary_licon": [(86, 20), (79, 20), (94, 20), (66, 20), (66, 13)],
     "sky130_ordinary_mcon": [(81, 2)],
 }
+# A clipped-operand rule (#11358) appends its ``OperandSpec`` layers after its
+# own operands, each layer once. Spelled out for the same independence.
+_SLOT_PAIRS = [(66, 44), (66, 20), (86, 20), (66, 13)]
+_OPERAND_RULE_PAIRS = {
+    "poly_rs.enclosed.psdm.1": [(66, 13), (94, 20), (66, 20), (86, 20)],
+    "poly_rs.enclosed.npc.1": [(66, 13), (95, 20), (66, 20), (86, 20)],
+    "licon.slot_edge.space.1": _SLOT_PAIRS,
+    "licon.slot.separation.1": _SLOT_PAIRS,
+    # ``layer`` and ``other_layer`` are both licon1, as for any same-layer rule.
+    "licon.slot.separation.licon.1": [(66, 44), *_SLOT_PAIRS],
+}
 
 
 def test_contact_sizes_cite_the_pinned_mpw_precheck_runset():
@@ -35,6 +46,7 @@ def test_deck_rules_layer_refs_match_the_deck_pair_for_every_rule():
     for rule, entry in zip(get_deck("sky130"), report["rules"], strict=True):
         pairs = [rule.layer] + ([rule.other_layer] if rule.other_layer else [])
         pairs += _CUT_SELECTOR_PAIRS.get(rule.layer_selection, [])
+        pairs = _OPERAND_RULE_PAIRS.get(rule.id, pairs)
         assert [(r["layer"], r["datatype"]) for r in entry["layer_refs"]] == pairs
         if rule.layer_selection in _CUT_SELECTOR_PAIRS:
             selected.add(rule.id)

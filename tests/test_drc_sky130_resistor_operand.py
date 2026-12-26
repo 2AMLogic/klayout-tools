@@ -22,7 +22,6 @@ from helpers.sky130_resistor_fixtures import (
     NPC_RULE,
     OTHER_LICON_RULE,
     POLY,
-    POLY_LICON_RULE,
     POLY_RS,
     PSDM,
     PSDM_RULE,
@@ -204,7 +203,6 @@ def test_approximations_are_declared_for_the_checked_rules(tmp_path):
     assert body[PSDM_RULE] == body[NPC_RULE] == "source_operand"
     slots = declared(resistor([slot(0, 0)]))
     assert slots[SLOT_RULE] == "published_semantics"
-    assert slots[POLY_LICON_RULE] == "source_operand"
     assert {SHORT_EDGE_RULE, OTHER_LICON_RULE}.isdisjoint(slots)
 
 
@@ -218,7 +216,8 @@ def test_transcribed_rules_leave_the_unmodeled_list():
 
 
 @pytest.mark.parametrize(
-    "rule_id", ["rpm.1h", "rpm.1i", "licon.18", "licon.1b/c", "urpm.3", "urpm.7"]
+    "rule_id",
+    ["rpm.1h", "rpm.1i", "licon.15", "licon.18", "licon.1b/c", "urpm.3", "urpm.7"],
 )
 def test_not_enforced_rules_are_neither_checked_nor_cited(rule_id):
     cited = {r.provenance.rule_id for r in get_deck("sky130") if r.provenance}
@@ -242,7 +241,7 @@ def pdk_root(tmp_path):
 def test_generated_resistor_is_clean_under_the_new_rules(tmp_path, pdk_root, flavor):
     """`klt gen res_array` draws psdm 0.11um and npc 0.095um around body and
     heads and keeps its head slots at the unit pitch: a `high` cell (rpm) is
-    checked by all seven rules and an `xhigh` cell (urpm) by licon.15 alone,
+    checked by all six rules and an `xhigh` cell (urpm) by none of them,
     and neither reports a finding."""
     output = tmp_path / f"res_{flavor}.gds"
     generate(
@@ -259,5 +258,5 @@ def test_generated_resistor_is_clean_under_the_new_rules(tmp_path, pdk_root, fla
 
     assert report["status"] == "clean", report["rule_counts"]
     assert {rule for rule in NEW_RULES if rule in checked} == (
-        set(NEW_RULES) if flavor == "high" else {POLY_LICON_RULE}
+        set(NEW_RULES) if flavor == "high" else set()
     )

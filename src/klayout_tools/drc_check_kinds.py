@@ -69,7 +69,7 @@ _TAP_DISTANCE_CHECKS = {"tap_distance"}
 # resolve their own layers, and `threshold_dbu` is a spacing in all three.
 _MASK_CHECKS = {"same_mask_space", "diff_mask_space", "mask_split"}
 # Clipped-operand checks (issue #11358), run by `drc_operand.run_operand_rule`
-# on a boolean clip of two or three layers (`DrcRule.operand_spec`). The
+# on a boolean clip of two or three layers (`DrcRule.region_spec`). The
 # threshold is an enclosure or a spacing in all but `edge_straddle`, an edge
 # difference that reads no distance.
 OPERAND_ENCLOSED = "operand_enclosed"

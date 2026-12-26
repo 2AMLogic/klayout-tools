@@ -1,8 +1,8 @@
-"""sky130 ``licon.2b`` / ``licon.2c`` / ``licon.2d`` / ``licon.15`` (issue #11358).
+"""sky130 ``licon.2b`` / ``licon.2c`` / ``licon.2d`` (issue #11358).
 
-The precision-resistor slot spacing of ``sky130A.lydrc`` lines 364-366 and
-the npc enclosure of a poly licon on line 392 (open_pdks ``f6eeac7d``),
-through ``run_drc``. Each fixture names the source predicate it exercises.
+The precision-resistor slot spacing of ``sky130A.lydrc`` lines 364-366
+(open_pdks ``f6eeac7d``), through ``run_drc``. Each fixture names the source
+predicate it exercises.
 """
 
 from __future__ import annotations
@@ -12,12 +12,9 @@ import pytest
 
 from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
 from helpers.sky130_resistor_fixtures import (
-    DIFF,
     INAPPLICABLE,
-    NPC,
     OTHER_LICON_RULE,
     POLY,
-    POLY_LICON_RULE,
     POLY_RS,
     RPM,
     SHORT_EDGE_RULE,
@@ -26,7 +23,6 @@ from helpers.sky130_resistor_fixtures import (
     URPM,
     outcomes,
     resistor,
-    run_boxes,
     slot,
     square,
 )
@@ -166,74 +162,4 @@ def test_licon_2c_follows_the_published_text_over_the_legacy_line(tmp_path):
     side_by_side = resistor([slot(0, 0), slot(695, 0)])
     assert outcomes(tmp_path, "licon2c_side_by_side", side_by_side, [SLOT_RULE]) == {
         SLOT_RULE: ("checked", 1)
-    }
-
-
-# licon.15: npc.enclosing(licon.and(poly), 0.1, euclidian)
-
-
-@pytest.mark.parametrize(("by", "expected"), [(95, 4), (100, 0)])
-def test_npc_encloses_a_poly_licon_by_01um(tmp_path, by, expected):
-    boxes = [
-        square(0, 0),
-        (POLY, kdb.Box(-200, -200, 400, 400)),
-        (NPC, kdb.Box(-by, -by, 170 + by, 170 + by)),
-    ]
-
-    assert outcomes(tmp_path, f"licon15_{by}", boxes, [POLY_LICON_RULE]) == {
-        POLY_LICON_RULE: ("checked", expected)
-    }
-
-
-@pytest.mark.parametrize(
-    "npc", [None, kdb.Box(5000, 5000, 6000, 6000)], ids=["layer_absent", "elsewhere"]
-)
-def test_a_poly_licon_without_npc_is_reported(tmp_path, npc):
-    """A missing ``npc`` is the zero-margin ``licon.18`` ("Npc must enclose
-    poly_licon") and is reported whole under licon.15, which asks 0.1um."""
-    boxes = [square(0, 0), (POLY, kdb.Box(-200, -200, 400, 400))]
-    if npc is not None:
-        boxes.append((NPC, npc))
-    report = run_boxes(tmp_path, f"licon15_none_{npc is not None}", boxes)
-    findings = [v for v in report["violations"] if v["rule"] == POLY_LICON_RULE]
-
-    assert POLY_LICON_RULE in report["coverage"]["rules_checked"]
-    assert [v["polygon"] for v in findings] == [
-        [[0, 0], [0, 170], [170, 170], [170, 0]]
-    ]
-
-
-def test_partially_covered_poly_licon_is_reported(tmp_path):
-    boxes = [
-        square(0, 0),
-        (POLY, kdb.Box(-200, -200, 400, 400)),
-        (NPC, kdb.Box(-100, -100, 85, 270)),  # the left half alone
-    ]
-
-    outcome = outcomes(tmp_path, "licon15_half", boxes, [POLY_LICON_RULE])
-
-    assert outcome[POLY_LICON_RULE][0] == "checked"
-    assert outcome[POLY_LICON_RULE][1] >= 1
-
-
-def test_an_isolated_npc_and_a_diff_licon_are_not_poly_licon(tmp_path):
-    """The operand is ``licon & poly``: an ``npc`` over poly with no licon
-    (every transistor gate -- what the legacy ``licon.18`` line would report)
-    and a licon on ``diff`` alone are both outside it."""
-    isolated_npc = [
-        (POLY, kdb.Box(-200, -200, 400, 400)),
-        (NPC, kdb.Box(-100, -100, 270, 270)),
-    ]
-    diff_licon = [
-        square(0, 0),
-        (DIFF, kdb.Box(-200, -200, 400, 400)),
-        (POLY, kdb.Box(5000, 0, 6000, 1000)),  # poly elsewhere, not under it
-    ]
-    assert outcomes(
-        tmp_path, "licon15_isolated_npc", isolated_npc, [POLY_LICON_RULE]
-    ) == {
-        POLY_LICON_RULE: INAPPLICABLE  # no licon anywhere: nothing to enclose
-    }
-    assert outcomes(tmp_path, "licon15_diff_licon", diff_licon, [POLY_LICON_RULE]) == {
-        POLY_LICON_RULE: ("checked", 0)
     }

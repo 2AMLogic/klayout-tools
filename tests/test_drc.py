@@ -5607,7 +5607,7 @@ def test_sky130_deck_check_kind_breakdown():
     rule addition/removal drifts from it."""
     deck = get_deck("sky130")
 
-    assert len(deck) == 163
+    assert len(deck) == 162
     counts = Counter(rule.check for rule in deck)
     assert counts == {
         "width": 23,
@@ -5620,7 +5620,7 @@ def test_sky130_deck_check_kind_breakdown():
         "area": 10,
         "ongrid": 38,
         "angle": 37,
-        "operand_enclosed": 3,
+        "operand_enclosed": 2,
         "operand_separation": 2,
         "edge_length_space": 1,
         "edge_straddle": 1,

@@ -3,7 +3,7 @@
 sky130's precision-poly-resistor rules are written over an operand that is
 a boolean clip of two or three drawn layers -- ``poly.and(poly_rs).and(rpm)``
 (``rpm.4``/``rpm.5``), ``licon.and(poly.interacting(poly_rs).and(rpm))``
-(``licon.2b``/``.2c``/``.2d``), ``licon.and(poly)`` (``licon.15``) -- and
+(``licon.2b``/``.2c``/``.2d``) -- and
 ``rpm.8`` is an edge difference, ``(rpm.and(poly)).edges.not(poly.edges)``.
 ``DerivedLayer`` clips one layer to one other and otherwise selects whole
 polygons, and the two-layer checks skip when the enclosing layer is absent,
@@ -133,7 +133,7 @@ def required_layers(rule: Any) -> set[tuple[int, int]]:
     return layers
 
 
-#: Per kind, what else the declaration must carry: whether ``operand_spec``
+#: Per kind, what else the declaration must carry: whether ``region_spec``
 #: is required, forbidden or merely allowed, and which layer inputs.
 _DECLARATION = {
     OPERAND_ENCLOSED: (True, ("other_layer",)),
@@ -231,7 +231,8 @@ def _pair_markers(pairs: Any):
 
 def _straddle_findings(cell: Any, layout: Any, rule: Any, distance: int):
     """``"edge_straddle"``: each edge of ``layer & other_layer`` that is not
-    an edge of ``other_layer`` itself, as its own marker."""
+    an edge of ``other_layer`` itself, as its own marker. ``distance`` is
+    unused: it is part of the shared :data:`_FINDINGS` signature."""
     import klayout.db as kdb
 
     other = _merged(cell, layout, rule.other_layer)
@@ -244,7 +245,8 @@ def _straddle_findings(cell: Any, layout: Any, rule: Any, distance: int):
 def _enclosed_findings(cell: Any, layout: Any, rule: Any, distance: int):
     """``"operand_enclosed"``: the marginal shortfall edge pairs, then each
     part of the operand that escapes the cover (all of it when the cover is
-    absent)."""
+    absent). A partly covered operand can therefore be reported by both, as
+    an edge pair and as its uncovered polygon."""
     spec = spec_of(rule)
     assert spec is not None  # validated with the rule
     operand = operand_region(cell, layout, spec)
