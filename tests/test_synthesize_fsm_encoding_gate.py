@@ -212,10 +212,18 @@ _GENERATED_RTL = _SEQDET_RTL.replace(
     "  reg [1:0] state;\n",
 ).replace("endmodule", "  end endgenerate\nendmodule")
 _ESCAPED_RTL = _SEQDET_RTL.replace("state", "\\fsm-reg ")
+#: ``(* keep *)`` on the state register: the script's ``proc``/``setattr`` pair
+#: (issue #10908) marks its flops before ``synth``, which still recodes them.
+_KEEP_RTL = _SEQDET_RTL.replace("  reg [1:0] state;", "  (* keep *) reg [1:0] state;")
 
 
 @pytest.mark.parametrize(
-    ("rtl", "name"), [(_GENERATED_RTL, "g[0].state"), (_ESCAPED_RTL, "fsm-reg")]
+    ("rtl", "name"),
+    [
+        (_GENERATED_RTL, "g[0].state"),
+        (_ESCAPED_RTL, "fsm-reg"),
+        (_KEEP_RTL, "state"),
+    ],
 )
 def test_sequential_gate_reads_the_names_synth_writes(tmp_path, _pdk_env, rtl, name):
     request = _seqdet_request(tmp_path)

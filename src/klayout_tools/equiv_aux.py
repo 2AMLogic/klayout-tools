@@ -93,14 +93,14 @@ def _equiv_aux_check(
 ) -> tuple[list[dict[str, Any]], list[dict[str, str]] | None]:
     """The cheap-mode ``(checks, skipped)`` contribution of the aux digest.
 
-    A report carrying it is compared (``drifted`` once a file is gone,
-    ``actual: null``). One without it, against a request that names a
-    request-level file, is ``drifted`` (``expected: null``): every run that
-    read an ``fsm_encoding`` map recorded the digest, so this one proved
-    without it. One that predates it, against a request whose *sides* declare
-    an aux file, gets a ``skipped`` entry -- partial verification, not drift.
-    A request with no aux file and a report without the field contributes
-    nothing. ``request`` is ``(request document, request directory)``."""
+    A report carrying it is compared (``drifted`` once a side's file is gone,
+    ``actual: null``; a deleted request-level map is a request error instead).
+    One without it, against a request that names a request-level file, is
+    ``drifted`` (``expected: null``): every run that read an ``fsm_encoding``
+    map recorded the digest, so this one proved without it. One that predates
+    it, against a request whose *sides* declare an aux file, gets a ``skipped``
+    entry -- partial verification, not drift. With no aux file and no field,
+    nothing is contributed. ``request`` is ``(document, directory)``."""
     fsm_encoding_digest = None
     if request is not None:
         request_doc, request_dir = request

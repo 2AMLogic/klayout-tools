@@ -99,8 +99,10 @@ def add_netlist_parser(
         default=None,
         metavar="DIR",
         help=(
-            "extra xschem symbol directory (repeatable), exported to xschem "
-            "as XSCHEM_USER_LIBRARY_PATH ahead of any value already in the "
+            "extra xschem symbol directory (repeatable), added to xschem's "
+            "search path with or without an rc file; a directory an rc file "
+            "already places keeps its position. Also exported as "
+            "XSCHEM_USER_LIBRARY_PATH ahead of any value already in the "
             "environment. DIR must exist. With --backend batch each DIR must "
             "be under the batch root and hold git-tracked files, and is "
             "forwarded root-relative; the batch runner needs a klt that "
