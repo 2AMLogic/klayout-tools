@@ -1,7 +1,8 @@
 - **`klt lvs` inherits the deck that extracted a pre-extracted
   `layout.netlist`** (#11045, additive — `schema_version` unchanged). A new
   request key `layout.extract_report` (pre-extracted shape only) names the
-  `klt extract` report that wrote `layout.netlist`; once its `netlist_sha256`
+  curated-deck `klt extract` report that wrote `layout.netlist` (a runset
+  engine report or a malformed deck hash is refused); once its `netlist_sha256`
   is shown to be the netlist's digest, its `provenance.deck` is recorded
   under `provenance.extraction_deck` (`{name, content_hash, report}`), beside
   an unchanged `provenance.deck`. `klt lvs --check` compares that hash under

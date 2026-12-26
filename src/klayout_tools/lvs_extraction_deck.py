@@ -18,9 +18,11 @@ join holds:
   given only with ``layout.netlist``, resolved against the request
   document's directory.
 - :func:`read_extraction_deck` reads the report before the compare runs and
-  refuses one that cannot be read, is not an extract report, records no
-  ``netlist_sha256`` or no ``provenance.deck``, or whose ``netlist_sha256``
-  is not the layout netlist's digest.
+  refuses one that cannot be read, is not an extract report, was written by
+  an engine other than the curated-deck one, records no ``netlist_sha256``,
+  no ``provenance.deck`` or a ``content_hash`` that is not
+  ``sha256:<64 hex>``, or whose ``netlist_sha256`` is not the layout
+  netlist's digest.
 - :func:`extraction_deck_provenance` places the block in ``provenance``.
 - :func:`deck_hash_checks` gives ``klt lvs --check`` its rows for that block
   and for ``provenance.deck``, the same comparison ``klt signoff``'s
@@ -30,8 +32,13 @@ join holds:
 
 ``provenance.deck`` keeps its meaning -- the LVS-time deck a ``layout.deck``
 names -- and a request without ``layout.extract_report`` produces the report
-it always did. :data:`EXTRACT_REPORT_STATUS` is the ``status`` of every
-``klt extract`` report, curated and runset engines alike.
+it always did.
+
+Only a curated-deck report can be inherited. A runset-engine report's
+``provenance.deck.name`` is the runset's filename, which no deck module
+resolves, so ``--check`` could only ever read the inherited row
+``unverifiable``
+(:func:`~klayout_tools.extract_runset_flags.provenance_hash_check`).
 """
 
 from __future__ import annotations
@@ -46,7 +53,9 @@ from ._digest import sha256_file
 from ._jsongz import READ_ERRORS, open_text
 from ._paths import resolve_relative
 from ._report_verify import get_path, hash_check, resolve_committed_path
+from .deck_hash_assertion import EXPECTED_FORM
 from .decks import deck_content_hash
+from .extract_runset_flags import DEFAULT_ENGINE
 from .lvs_base import LvsError
 
 EXTRACT_REPORT_STATUS = "extracted"
@@ -126,6 +135,15 @@ def _load_extract_report(path: str) -> dict[str, Any]:
             f"report (status: {report.get('status')!r}, expected "
             f"{EXTRACT_REPORT_STATUS!r})"
         )
+    # The curated engine writes no ``engine`` key.
+    engine = report.get("engine", DEFAULT_ENGINE)
+    if engine != DEFAULT_ENGINE:
+        raise LvsError(
+            f"request.layout.extract_report: '{path}' was written with engine "
+            f"{engine!r}, whose provenance.deck names no deck klt ships, so "
+            "klt lvs --check could not verify an inherited hash. Extract with "
+            "klt extract --deck, or omit layout.extract_report"
+        )
     return report
 
 
@@ -140,6 +158,12 @@ def _deck_identity(path: str, report: Mapping[str, Any]) -> tuple[str, str]:
             "provenance.deck name and content_hash, so it names no deck to "
             "inherit"
         )
+    if not EXPECTED_FORM.fullmatch(content_hash):
+        raise LvsError(
+            f"request.layout.extract_report: '{path}' records "
+            f"provenance.deck.content_hash {content_hash!r}, which is not the "
+            "'sha256:<64 hex>' form klt extract writes"
+        )
     return name, content_hash
 
 
@@ -152,8 +176,9 @@ def read_extraction_deck(
     ``None`` when the request named no report.
 
     Raises :class:`LvsError`, naming ``request.layout.extract_report``, for a
-    report that cannot be read, is not an extract report, records no
-    ``netlist_sha256``, records no deck, or was written for another netlist
+    report that cannot be read, is not an extract report, came from another
+    engine than the curated-deck one, records no ``netlist_sha256``, records
+    no deck or a malformed deck hash, or was written for another netlist
     -- the inherited deck must be the one that extracted the netlist this
     compare reads, never one merely placed beside it.
     """

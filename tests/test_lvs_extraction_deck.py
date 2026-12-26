@@ -334,6 +334,31 @@ def test_extract_report_without_provenance_is_refused(tmp_path):
         run_lvs(request)
 
 
+@pytest.mark.parametrize(
+    "content_hash",
+    ["not-a-hash", "ab" * 32, "sha256:abcd", "sha256:" + "AB" * 32, RUNNING + "\n"],
+)
+def test_extract_report_with_a_malformed_deck_hash_is_refused(tmp_path, content_hash):
+    """The response schema constrains the inherited ``content_hash``, so a
+    value of another shape must never reach the report."""
+    request, _ = _flow(tmp_path, content_hash)
+
+    with pytest.raises(LvsError, match="request.layout.extract_report: .*sha256:<64"):
+        run_lvs(request)
+
+
+def test_runset_engine_extract_report_is_refused(tmp_path, capsys):
+    """Its deck name is the runset's filename, which ``--check`` could only
+    ever read as ``unverifiable``."""
+    request, _ = _flow(tmp_path, deck_name="sky130.lvs", engine="klayout-runset")
+
+    assert main(["lvs", request, "--format", "json"]) == 1
+
+    message = json.loads(capsys.readouterr().err)["error"]["message"]
+    assert message.startswith("request.layout.extract_report: ")
+    assert "engine 'klayout-runset'" in message
+
+
 def test_extract_report_for_another_netlist_is_refused(tmp_path):
     request, _ = _flow(tmp_path)
     _write(tmp_path / "layout.spice", _SPICE.replace("1k", "2k"))
