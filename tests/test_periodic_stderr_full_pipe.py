@@ -12,31 +12,71 @@ warnings ``--format json`` defers to the moment the report is due. Each now
 skips a line stderr cannot take at once, so a run keeps the report and the
 exit code it has when stderr is read.
 
+A pipe with some room left is no safer: a line longer than the room would
+still wait. So would the ``klt sim`` notice that a request is split into
+several batch jobs, and a progress line a full disk refused used to stay
+buffered and turn the exit code into ``120`` at shutdown.
+
 Only a process shows a write that never returns, so each command runs in a
 fresh interpreter twice: with its stderr read, and with a stderr nobody reads.
 """
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
+import socket
 import subprocess
 import sys
 import textwrap
+from collections.abc import Iterator
 from pathlib import Path
 
 import klayout.db as kdb
 import pytest
 
 from helpers.signoff_item9 import OK_ARGV, make_inventory, make_repo
-from klayout_tools._broken_pipe import accepts_line, print_progress
+from klayout_tools._broken_pipe import accepts_line, print_best_effort
 from test_erc_progress import _abandoned_pipe, _fill, _full_pipe
 from test_sim_batch import _batch_request, _write_body, _write_request
 
 TESTS_DIR = Path(__file__).resolve().parent
 
 posix_pipes = pytest.mark.skipif(sys.platform == "win32", reason="POSIX pipe semantics")
+
+
+@contextlib.contextmanager
+def _partly_full_pipe() -> Iterator[int]:
+    """The write end of a never-read pipe with ``_ROOM`` bytes left: it is
+    writable, but a longer line does not fit."""
+    read_end, write_end = os.pipe()
+    try:
+        _fill(write_end)
+        assert len(os.read(read_end, _ROOM)) == _ROOM
+        yield write_end
+    finally:
+        os.close(write_end)
+        os.close(read_end)
+
+
+@contextlib.contextmanager
+def _full_disk() -> Iterator[int]:
+    """A descriptor every write to fails with ``ENOSPC``."""
+    fd = os.open("/dev/full", os.O_WRONLY)
+    try:
+        yield fd
+    finally:
+        os.close(fd)
+
+
+_ROOM = 4096
+full_disk = pytest.param(
+    _full_disk,
+    id="disk",
+    marks=pytest.mark.skipif(not os.path.exists("/dev/full"), reason="needs /dev/full"),
+)
 
 
 def _child_env(**extra: str) -> dict[str, str]:
@@ -158,6 +198,61 @@ def test_klt_sim_batch_keeps_the_report_and_the_exit_code(tmp_path, unread):
     )
 
 
+# Two units and one unit per job: the request is split, which `klt sim`
+# announces before it submits anything.
+_SPLIT_CHILD = """
+    import sys
+    import pytest
+    from klayout_tools.cli import main
+    from test_sim_batch import _split_runner
+
+    _split_runner(pytest.MonkeyPatch())
+    sys.exit(main(["sim", *sys.argv[1:], "--backend", "batch", "--format", "json"]))
+"""
+
+
+@posix_pipes
+@pytest.mark.parametrize("unread", [_abandoned_pipe, _full_pipe], ids=["gone", "full"])
+def test_klt_sim_split_into_two_jobs_keeps_the_report_and_the_exit_code(
+    tmp_path, unread
+):
+    _write_body(tmp_path)
+    request = _batch_request(tmp_path, corners={"temperature_c": [27, 85]})
+    request["batch"]["max_units_per_job"] = 1
+    cmd = [
+        sys.executable,
+        "-c",
+        textwrap.dedent(_SPLIT_CHILD),
+        str(_write_request(tmp_path, request)),
+        "--outdir",
+    ]
+
+    # A run each in its own outdir, so neither sees the other's shard map.
+    read = subprocess.run(
+        [*cmd, "read"], capture_output=True, cwd=tmp_path, env=_child_env(), timeout=60
+    )
+    with unread() as stderr:
+        ignored = subprocess.run(
+            [*cmd, "ignored"],
+            stdout=subprocess.PIPE,
+            stderr=stderr,
+            cwd=tmp_path,
+            env=_child_env(),
+            timeout=60,
+        )
+
+    assert ignored.returncode == read.returncode == 4
+    reports = [json.loads(run.stdout) for run in (read, ignored)]
+    for report in reports:
+        assert [c["corner_id"] for c in report["corners"]] == [
+            "tt_1.800_27",
+            "tt_1.800_85",
+        ]
+        assert len(report["environment"]["remote"]["fleet"]) == 2
+    assert reports[0]["status"] == reports[1]["status"]
+    assert b"splitting 2 units into 2 batch jobs" in read.stderr
+
+
 # --- `klt drc` --------------------------------------------------------------- #
 
 
@@ -229,7 +324,14 @@ def _without_durations(stdout: bytes) -> dict:
 
 
 @posix_pipes
-@pytest.mark.parametrize("unread", [_abandoned_pipe, _full_pipe], ids=["gone", "full"])
+@pytest.mark.parametrize(
+    "unread",
+    [
+        pytest.param(_abandoned_pipe, id="gone"),
+        pytest.param(_full_pipe, id="full"),
+        full_disk,
+    ],
+)
 def test_klt_signoff_attest_item9_keeps_the_envelope_and_the_exit_code(
     tmp_path, unread
 ):
@@ -257,6 +359,8 @@ def test_klt_signoff_attest_item9_keeps_the_envelope_and_the_exit_code(
 
 # --- The writers themselves -------------------------------------------------- #
 
+_LONG = "klt: warning: " + "x" * (3 * _ROOM)
+
 _FLUSH_CHILD = """
     import sys
     from klayout_tools import _warn
@@ -264,37 +368,108 @@ _FLUSH_CHILD = """
 
     # What `klt <verb> --format json` does around a run that warns.
     _warn.arm()
-    _warn.warn("klt: warning: deferred until the report")
+    _warn.warn(sys.argv[1])
     output.emit_success({"status": "pass"}, "json", None)
     sys.exit(4)
 """
 
 
 @posix_pipes
-@pytest.mark.parametrize("unread", [_abandoned_pipe, _full_pipe], ids=["gone", "full"])
-def test_a_deferred_warning_never_holds_the_report_back(tmp_path, unread):
-    cmd = [sys.executable, "-c", textwrap.dedent(_FLUSH_CHILD)]
+@pytest.mark.parametrize(
+    "unread",
+    [
+        pytest.param(_abandoned_pipe, id="gone"),
+        pytest.param(_full_pipe, id="full"),
+        pytest.param(_partly_full_pipe, id="partly-full"),
+        full_disk,
+    ],
+)
+@pytest.mark.parametrize(
+    "warning",
+    ["klt: warning: deferred until the report", _LONG],
+    ids=["short", "long"],
+)
+def test_a_deferred_warning_never_holds_the_report_back(tmp_path, unread, warning):
+    cmd = [sys.executable, "-c", textwrap.dedent(_FLUSH_CHILD), warning]
 
     read, ignored = _twice(cmd, tmp_path, _child_env(), unread)
 
     assert ignored.returncode == read.returncode == 4
     assert ignored.stdout == read.stdout == b'{\n  "status": "pass"\n}\n'
-    assert read.stderr == b"klt: warning: deferred until the report\n"
+    assert read.stderr == f"{warning}\n".encode()
+
+
+def _without_procfs(monkeypatch) -> None:
+    """Refuse the procfs reopen, as a platform without ``/proc`` does."""
+    real_open = os.open
+
+    def refuse(path, *args, **kwargs):
+        if str(path).startswith("/proc/self/fd/"):
+            raise FileNotFoundError(path)
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", refuse)
 
 
 @posix_pipes
-def test_a_progress_line_is_skipped_while_stderr_is_full_and_resumes_once_read(
-    monkeypatch,
+@pytest.mark.parametrize("procfs", [True, False], ids=["procfs", "no-procfs"])
+def test_a_line_is_skipped_while_stderr_is_full_and_resumes_once_read(
+    monkeypatch, procfs
 ):
+    if not procfs:
+        _without_procfs(monkeypatch)
     read_end, write_end = os.pipe()
     with open(read_end, "rb") as reader, open(write_end, "w") as stream:
         monkeypatch.setattr(sys, "stderr", stream)
         filled = _fill(write_end)
 
         assert not accepts_line(stream)
-        print_progress("klt sim: skipped")
+        print_best_effort("klt sim: skipped")
         assert reader.read(filled) == b"x" * filled
 
         assert accepts_line(stream)
-        print_progress("klt sim: delivered")
+        print_best_effort("klt sim: delivered")
         assert reader.readline() == b"klt sim: delivered\n"
+        # The mode other descriptors share is left as it was.
+        assert os.get_blocking(write_end)
+
+
+@posix_pipes
+@pytest.mark.parametrize("procfs", [True, False], ids=["procfs", "no-procfs"])
+def test_a_line_too_long_for_the_room_left_is_cut_not_waited_for(monkeypatch, procfs):
+    if not procfs:
+        _without_procfs(monkeypatch)
+    read_end, write_end = os.pipe()
+    try:
+        with open(write_end, "w", closefd=False) as stream:
+            filled = _fill(write_end)
+            assert len(os.read(read_end, _ROOM)) == _ROOM
+            assert accepts_line(stream)
+
+            print_best_effort(_LONG, stream)
+
+            held = os.read(read_end, filled)
+            assert 0 < len(held.lstrip(b"x")) < len(_LONG)
+            # What follows a cut line starts on a line of its own.
+            print_best_effort("klt sim: next", stream)
+            print_best_effort("klt sim: last", stream)
+            assert os.read(read_end, filled) == b"\nklt sim: next\nklt sim: last\n"
+            assert os.get_blocking(write_end)
+    finally:
+        os.close(write_end)
+        os.close(read_end)
+
+
+@posix_pipes
+def test_a_line_is_skipped_while_a_stderr_socket_is_full():
+    reader, writer = socket.socketpair()
+    with reader, writer, open(writer.fileno(), "w", closefd=False) as stream:
+        writer.setblocking(False)
+        with contextlib.suppress(BlockingIOError):
+            while True:
+                writer.send(b"x" * _ROOM)
+        writer.setblocking(True)
+
+        print_best_effort("klt sim: skipped", stream)
+
+        assert os.get_blocking(writer.fileno())

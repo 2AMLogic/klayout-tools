@@ -24,12 +24,11 @@ so MCP/library consumers keep seeing warnings as they happen.
 
 from __future__ import annotations
 
-import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 
-from ._broken_pipe import accepts_line, print_diagnostic
+from ._broken_pipe import print_best_effort, print_diagnostic
 
 _deferred: list[str] | None = None
 _recorded: ContextVar[set[str] | None] = ContextVar(
@@ -74,13 +73,12 @@ def flush() -> None:
     report-producing outcome: the advisory is still delivered, and stderr
     carries no envelope it could pollute. A no-op when not armed.
 
-    The report follows at once, so a warning is never waited for (issue
-    #10881): one that a full, unread stderr cannot take now is dropped."""
+    The report follows at once, so a warning is never waited for and never
+    fails the run (issue #10881): one stderr cannot take now is dropped."""
     global _deferred
     if _deferred:
         for message in _deferred:
-            if accepts_line(sys.stderr):
-                print_diagnostic(message)
+            print_best_effort(message)
     _deferred = None
 
 

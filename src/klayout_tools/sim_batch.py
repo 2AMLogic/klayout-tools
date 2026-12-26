@@ -114,7 +114,7 @@ from . import (
     sim_staging,
 )
 from . import sim_batch_corner_recovery as corner_recovery
-from ._broken_pipe import print_diagnostic, print_progress
+from ._broken_pipe import print_best_effort, print_diagnostic
 from .pdk_families import family_subset, pdk_variant_family
 from .remote_launcher import (
     _signal_handlers_install,
@@ -2664,7 +2664,7 @@ def _run_batch_job(
     timestamps["client_launched_at"] = now()
     notify("launched")
     receipt = record.launched()  # before its id is printed, which can fail (#10562)
-    print_progress(
+    print_best_effort(
         f"klt sim: batch job {job_id} launched; "
         f"re-attach with `klt sim <request> --backend batch --attach {job_id}`"
     )
@@ -2851,7 +2851,7 @@ def _apply_job_split(
     if config.job_ceiling_check == "split" or config.max_units_per_job is not None:
         hosts = _plan_job_split(job_ceiling, config, hosts)
         if hosts > 1:
-            print_diagnostic(
+            print_best_effort(
                 f"klt sim: notice: splitting {job_ceiling['unit_count']} units "
                 f"into {hosts} batch jobs of at most "
                 f"{math.ceil(job_ceiling['unit_count'] / hosts)} units "
