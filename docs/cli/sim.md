@@ -1857,9 +1857,9 @@ Each shard has its own job ID, so three shards capped at two permit up to six
 paid launches. Resubmitting with a fresh job ID starts a new count. Track
 campaign-wide attempts, runtime and cost separately.
 
-If the client times out waiting for a paid launch, it reads the job's
-`status.json` and the fleet inventory once each. A readable status or an
-instance listed for that job confirms the launch. A blocking run then polls
+If the client times out waiting for a paid launch, it reads the fleet
+inventory and then the job's `status.json`, once each. An instance listed for
+that job or a readable status confirms the launch. A blocking run then polls
 and collects the same job, and `--submit-only` returns its usual receipt.
 
 If neither read confirms the launch, the job may still start. The client
@@ -1873,11 +1873,13 @@ the job with `--job-status`, collect it with `--attach`, or stop it with
 original job ID with `--attach` to collect its results. `--resume` without
 that record can submit a new job and pay twice.
 
-An unconfirmed shard stays `launching` in `batch-shards.json`. A split
-deck-list `--submit-only` can also report `batch_launch_unknown` when it
-reopens a map left in that state. When several shard launches are unknown,
-`error.job_id` names the first in shard order. The message lists the
-affected jobs and gives the attach command for the map.
+An unconfirmed shard stays `launching` in `batch-shards.json`. The attach
+command for a sharded `--submit-only` names that map, while the status and
+cancel commands and `error.job_id` name the affected job. A split deck-list
+`--submit-only` can also report `batch_launch_unknown` when it reopens a map
+left in that state. It reports that code whenever a shard launch is unknown,
+even if an earlier shard failed another way. `error.job_id` names the first
+unknown launch in shard order, and the message lists every unfinished job.
 
 ### On-demand capacity (`batch.capacity`, [#10198](https://github.com/2AMLogic/klayout-tools/issues/10198))
 

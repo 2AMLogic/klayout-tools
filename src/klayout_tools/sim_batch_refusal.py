@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import re
 import shlex
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import Any
 
 from .sim_batch_contract import (
@@ -118,6 +119,17 @@ class BatchLaunchUnknown(BatchError):
             f"or cancel with `{command} --cancel {job}`. "
             "Without a matching receipt or shard map, `--resume` can submit a new job."
         )
+
+
+@contextlib.contextmanager
+def attach_through(manifest_path: str) -> Iterator[None]:
+    """Have an unknown shard launch attach through the shard map: ``--attach``
+    refuses a bare job ID with ``--hosts`` above 1."""
+    try:
+        yield
+    except BatchLaunchUnknown as exc:
+        exc.attach_target = manifest_path
+        raise
 
 
 def refusal_fields(exc: BaseException) -> dict[str, Any]:

@@ -178,6 +178,7 @@ from .sim_batch_reattach import (
 )
 from .sim_batch_receipt import check_collected_netlist
 from .sim_batch_refusal import RETRYABLE_LAUNCH_CODES as _RETRYABLE_LAUNCH_CODES
+from .sim_batch_refusal import attach_through
 from .sim_batch_resume_map import (
     _mark_collected,
     _mark_resumed,
@@ -3679,12 +3680,13 @@ def _submit_batch_shards(
                 manifest.mark(index, "submitted")
                 state = "submitted"
             if state == "submitted":
-                launch_job(
-                    config,
-                    job_id,
-                    runner=runner,
-                    on_phase=partial(manifest.mark, index),
-                )
+                with attach_through(manifest.path):
+                    launch_job(
+                        config,
+                        job_id,
+                        runner=runner,
+                        on_phase=partial(manifest.mark, index),
+                    )
                 manifest.mark(index, "launched")
             elif state == "launching":
                 print_diagnostic(

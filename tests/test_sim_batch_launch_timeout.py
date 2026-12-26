@@ -1,6 +1,8 @@
 """Reconcile a paid launch timeout using only the recorded fleet transport."""
 
 import json
+import re
+import shlex
 import subprocess
 
 import pytest
@@ -13,10 +15,12 @@ from test_sim_batch import (
     _batch_request,
     _config,
     _FakeRunner,
+    _grade_shard_reports,
     _graded_report_document,
     _install_fake_batch_transport,
     _shard_resume_fixture,
     _sim_report,
+    _split_runner,
     _status,
     _unlaunch,
     _write_body,
@@ -283,3 +287,93 @@ def test_recovery_commands_escape_control_characters_on_the_text_line(
     assert "--job-status" in stderr and "a\\x1bb" in stderr
     assert "out\\nfolder" in stderr and "out\nfolder" not in stderr
     assert "\x1b" not in stderr
+
+
+def test_job_finishing_between_the_two_probes_is_still_confirmed(tmp_path):
+    runner = _FakeRunner()
+    runner.queue("--apply", timed_out())
+    listed = inventory(instance("i-fixture", "job-a", AT))
+    running = {
+        "status.json": fake_completed(returncode=1),
+        "status --json": fake_completed(json.dumps(listed)),
+    }
+    finished = {
+        "status.json": fake_completed(_status("done", job_id="job-a")),
+        "status --json": fake_completed(json.dumps(inventory())),
+    }
+    # The first probe sees the job running, the second sees it finished.
+    snapshots = iter([running, finished])
+
+    def fleet(argv, timeout_s):
+        line = " ".join(argv)
+        for probe in running:
+            if probe in line:
+                return next(snapshots)[probe]
+        return runner(argv, timeout_s)
+
+    assert sb.launch_job(_config(tmp_path), "job-a", runner=fleet).allocated
+
+
+def test_corner_shard_recovery_command_collects_from_the_map(
+    tmp_path, monkeypatch, capsys
+):
+    runner, _ = _split_runner(monkeypatch)
+    _grade_shard_reports(runner, monkeypatch)
+    jobs = iter(["klt-sim-first", "klt-sim-second"])
+    monkeypatch.setattr(sb, "new_job_id", lambda: next(jobs))
+    runner.queue("launch --job klt-sim-second --apply", timed_out())
+    runner.queue("klt-sim-second/status.json", fake_completed(returncode=1))
+    _write_body(tmp_path)
+    request = _batch_request(
+        tmp_path,
+        corners={"supply_v": {"vdd": [1.8]}, "temperature_c": [-40, 27]},
+        measurements=[_SET_MEASUREMENT],
+    )
+    path = _write_request(tmp_path, request)
+    outdir = tmp_path / "out"
+    args = ["sim", str(path), "--hosts", "2", "--submit-only", "-o", str(outdir)]
+
+    assert main([*args, "--format", "json"]) == 1
+    error = _stderr_json(capsys)["error"]
+    assert error["code"] == "batch_launch_unknown"
+    assert error["job_id"] == "klt-sim-second"
+    assert "--job-status klt-sim-second" in error["message"]
+    assert "--cancel klt-sim-second" in error["message"]
+    command = shlex.split(re.search(r"collect with `([^`]+)`", error["message"])[1])
+    assert command[:2] == ["klt", "sim"]
+    assert command[command.index("--attach") + 1] == str(outdir / "batch-shards.json")
+
+    assert main([*command[1:], "--format", "json"]) == 0
+    assert json.loads(capsys.readouterr().out)["passed"] == 2
+    assert len(runner.argvs_matching("--apply")) == 2
+
+
+@pytest.mark.parametrize("unknown", [0, 1])
+def test_unknown_shard_outranks_a_capacity_refusal_in_either_order(
+    tmp_path, monkeypatch, capsys, unknown
+):
+    runner = _install_fake_batch_transport(monkeypatch, runner=_FakeRunner())
+    names = ["klt-sim-first", "klt-sim-second"]
+    jobs = iter(names)
+    monkeypatch.setattr(sb, "new_job_id", lambda: next(jobs))
+    refused = names[1 - unknown]
+    runner.queue(f"launch --job {names[unknown]} --apply", timed_out())
+    runner.queue(
+        f"launch --job {refused} --apply",
+        fake_completed(returncode=75, stderr="no capacity in any of the pools"),
+    )
+    path = _write_request(tmp_path, _request(tmp_path, count=2, max_units_per_job=1))
+    outdir = tmp_path / "out"
+    args = ["sim", str(path), "-o", str(outdir), "--submit-only", "--format", "json"]
+
+    assert main([*args, "--wait-for-capacity", "0"]) == 1
+    error = _stderr_json(capsys)["error"]
+    assert error["code"] == "batch_launch_unknown"
+    assert error["job_id"] == names[unknown]
+    for flag in ("--job-status", "--cancel"):
+        assert f"{flag} {names[unknown]}" in error["message"]
+    assert f"--attach {outdir}/batch-shards.json" in error["message"]
+    assert f"job {refused}): submitted (" in error["message"]
+    shards = json.loads((outdir / "batch-shards.json").read_text())["shards"]
+    assert shards[unknown]["state"] == "launching"
+    assert shards[1 - unknown]["state"] == "submitted"

@@ -20,20 +20,23 @@ if TYPE_CHECKING:
 def _launch_evidence(
     config: BatchConfig, job_id: str, run: remote_transport.CommandRunner
 ) -> bool:
-    """Check each independent source once, including when the other is unreadable."""
+    """Check each independent source once, including when the other is unreadable.
+
+    The inventory is transient and the status object persists, so it is read
+    first: a job that finishes in between is then seen by its status.
+    """
     from .sim_batch_fleet_status import read_fleet_inventory
 
+    try:
+        jobs = read_fleet_inventory(config, runner=run)["jobs"]
+    except SimError:
+        jobs = []
+    listed = any(job["job_id"] == job_id for job in jobs)
     try:
         status = _read_status(config, job_id, run)
     except (BatchError, UnicodeError):
         status = None
-    try:
-        inventory = read_fleet_inventory(config, runner=run)
-    except SimError:
-        return status is not None
-    return status is not None or any(
-        job["job_id"] == job_id for job in inventory["jobs"]
-    )
+    return listed or status is not None
 
 
 def run_paid_launch(

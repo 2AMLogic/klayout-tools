@@ -4007,9 +4007,10 @@ attest`'s stream checks.
   See the [counting rule and example](cli/sim.md#capacity-refusal-and-batch_no_capacity).
 - For `batch_launch_unknown`, `error.job_id` is the string ID of the job
   whose paid launch could not be confirmed. A batch-set member carries the
-  same field in its error. For a split deck-list submit with several unknown
-  launches, the ID names the first affected shard in index order. The message
-  identifies all unfinished shards, including ones recorded by an earlier submit.
+  same field in its error. A split deck-list submit with any unknown launch
+  uses this code, even if an earlier shard failed another way, and the ID names
+  the first unknown launch in shard index order. The message identifies all
+  unfinished shards, including ones recorded by an earlier submit.
 - `error.code` — **optional**, a stable machine-readable classification of the
   failure, present **only** when the command classified it (absent — not
   `null` — otherwise). It lets a caller tell, e.g., a retryable infrastructure
