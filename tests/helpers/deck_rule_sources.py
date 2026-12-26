@@ -30,6 +30,7 @@ _NON_DRC = {
         "gf180mcu_unmodeled_beol",
         "gf180mcu_unmodeled_feol",
         "gf180mcu_untranscribed",
+        "variant_rules",
     },
     "sg13cmos5l": {"sg13cmos5l_unmodeled"},
     "sg13g2": {

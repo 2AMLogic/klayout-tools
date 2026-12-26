@@ -50,6 +50,7 @@ def _convert_layout_netlist(
     text: str,
     layout_spec: Mapping[str, Any],
     deck_options: Mapping[str, str] | None,
+    card_sources: dict[tuple[str, str], str | None] | None = None,
 ) -> tuple[str, str, dict[str, str]]:
     """Issue #8306: convert a simulation-form layout netlist to the
     plain-element form with the reference side's converter. Returns the
@@ -59,7 +60,8 @@ def _convert_layout_netlist(
     -- ``{"<device class>": "resistor"|"capacitor"}`` for every converted
     resistor/capacitor card whose value token is the literal ``0``
     placeholder, which ``run_lvs`` then excludes from the compare exactly as
-    it does a reference-side one (``lvs_placeholder_values``)."""
+    it does a reference-side one (``lvs_placeholder_values``).
+    ``card_sources`` collects each emitted card's source card (issue #10568)."""
     import tempfile
 
     from .lvs_runset_top import resolve_relative_includes
@@ -73,6 +75,7 @@ def _convert_layout_netlist(
             deck=layout_spec.get("deck"),
             device_map=layout_spec.get("device_map"),
             deck_options=deck_options,
+            card_sources=card_sources,
         )
     except NormalizeError as exc:
         raise LvsError(
@@ -113,13 +116,16 @@ def _prepare_layout_netlist(
     text: str,
     layout_spec: Mapping[str, Any],
     deck_options: Mapping[str, str] | None,
+    card_sources: dict[tuple[str, str], str | None] | None = None,
 ) -> tuple[str, str, dict[str, str]]:
     """``(text, read_path, placeholder_value_classes)`` of the layout netlist
     to hand the SPICE reader: converted (``read_path`` a temp file, see
     :func:`_discard_temp`) for ``form == "subckt-call"``, else the original
     after the #2972 refusal (and no placeholder classes)."""
     if form == "subckt-call":
-        return _convert_layout_netlist(path, text, layout_spec, deck_options)
+        return _convert_layout_netlist(
+            path, text, layout_spec, deck_options, card_sources
+        )
     _reject_subckt_call_layout_netlist(path, text)
     return text, path, {}
 
@@ -138,13 +144,14 @@ def _prepared_layout_netlist(
     text: str,
     layout_spec: Mapping[str, Any],
     deck_options: Mapping[str, str] | None,
+    card_sources: dict[tuple[str, str], str | None] | None = None,
 ) -> Iterator[tuple[str, str, dict[str, str]]]:
     """:func:`_prepare_layout_netlist`, owning the converted temp file's
     lifetime (issue #8352): it is removed when the ``with`` block exits, however
     the body leaves it, so a check the caller runs between the conversion and
     the SPICE read cannot leak it."""
     text, read_path, placeholder_value_classes = _prepare_layout_netlist(
-        form, path, text, layout_spec, deck_options
+        form, path, text, layout_spec, deck_options, card_sources
     )
     try:
         yield text, read_path, placeholder_value_classes

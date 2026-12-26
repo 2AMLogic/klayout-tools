@@ -33,7 +33,9 @@
 #      exactly as `hook-wiring.sh`'s rung 4 arranges.
 #   4. When `guard-destructive.sh` is wired, its sibling engine
 #      `guard-destructive-generic.sh` is readable (the dispatcher `exec bash`es
-#      it). Missing with no Repo Skills guard to cover is BROKEN (#8570).
+#      it). Missing is BROKEN (#8570) unless the repo's own Repo Skills guard
+#      passes the dispatcher's probes (lib/guard-probes.sh, #17668). One reached
+#      through a link covers this machine only: reported as LINK ONLY, exit 0.
 #
 # A repo that is NOT a Loom workspace (no `.loom/` directory and no
 # `.loom-project/project.json`) is a clean no-op: reported as "not a Loom
@@ -52,8 +54,8 @@
 #   0 - every wired hook is runnable (including "not a Loom workspace" and
 #       "no hook wiring in settings.json", both of which are legitimate).
 #   1 - usage error, or ROOT is not a directory.
-#   2 - one or more wired hooks are MISSING or NOT EXECUTABLE. Every offender
-#       is named, with the repair command.
+#   2 - one or more wired hooks are MISSING or NOT EXECUTABLE, or no generic
+#       guard can run. Every offender is named, with the repair command.
 #
 # Notes:
 #   - DEGRADED (running from the machine-level checkout) does not fail the
@@ -181,16 +183,39 @@ run_check() {
 
     # The generic engine is a sibling the guard-destructive.sh dispatcher
     # `exec bash`es, not a wired hook, so the loop above never sees it (#8570).
-    # Without it (and without a Repo Skills guard) the dispatcher fails open.
+    # Without it (and without a Repo Skills guard it accepts) the dispatcher
+    # denies every command.
     if grep -qx 'guard-destructive.sh' <<< "$names"; then
         local hooks_dir="$root/.loom/hooks"
         [[ -f "$hooks_dir/guard-destructive.sh" ]] || hooks_dir="$machine_hooks"
-        if [[ ! -r "$hooks_dir/guard-destructive-generic.sh" ]]; then
-            if [[ -f "$root/.claude/skills/repo/hooks/guard-destructive.sh" \
-                || -f "$HOME/.claude/skills/repo/hooks/guard-destructive.sh" ]]; then
+        local engine="$hooks_dir/guard-destructive-generic.sh"
+        # An empty file is no engine: it exits 0, which allows everything.
+        if [[ ! -f "$engine" || ! -r "$engine" || ! -s "$engine" ]]; then
+            local skills_guard=".claude/skills/repo/hooks/guard-destructive.sh" why
+            local repair="Repair: run .loom/scripts/resync-installed.sh (or re-run scripts/install-loom.sh), then commit the restored file if this repo tracks .loom/hooks/"
+            # The dispatcher's own probes decide what it would run (#17668).
+            # Without the library nothing is proven, so that is NO ENGINE too.
+            # shellcheck source=lib/guard-probes.sh
+            source "$(dirname "${BASH_SOURCE[0]}")/lib/guard-probes.sh" 2>/dev/null || true
+            if ! declare -F _canonical_guard_replaces_vendored >/dev/null; then
+                why="lib/guard-probes.sh is missing or outdated, so the Repo Skills guard cannot be checked"
+            elif _canonical_guard_replaces_vendored "$root"; then
+                why=""
                 say "  ${YELLOW}degraded${NC}  guard-destructive-generic.sh — no bundled fallback engine at $hooks_dir; only the Repo Skills guard decides"
+            elif _canonical_guard_compatible "$root/$skills_guard"; then
+                why=""
+                problem "  ${YELLOW}LINK ONLY${NC} guard-destructive-generic.sh — missing, empty or unreadable at $hooks_dir, and the Repo Skills guard is reached through a link. It works on this machine, but another machine's version may be missing or rejected, leaving no generic guard there. $repair"
+            elif [[ -e "$root/$skills_guard" ]]; then
+                why="the Repo Skills guard at $root/$skills_guard is unreadable or lacks a check guard-destructive.sh requires"
+            elif _canonical_guard_linked "$root"; then
+                why="the Repo Skills link under $root/.claude/skills leads to no guard on this machine"
+            elif [[ -f "$HOME/$skills_guard" ]]; then
+                why="guard-destructive.sh does not use the Repo Skills guard under $HOME, only one in the repo"
             else
-                problem "  ${RED}NO ENGINE${NC}  guard-destructive-generic.sh — missing or unreadable at $hooks_dir and no Repo Skills guard found, so guard-destructive.sh fails open. Repair: re-run scripts/install-loom.sh"
+                why="no Repo Skills guard found"
+            fi
+            if [[ -n "$why" ]]; then
+                problem "  ${RED}NO ENGINE${NC}  guard-destructive-generic.sh — missing, empty or unreadable at $hooks_dir, and $why. guard-destructive.sh denies every command. $repair"
                 rc=2
             fi
         fi
@@ -199,7 +224,7 @@ run_check() {
     if [[ "$rc" -eq 0 ]]; then
         say "check-guards-installed: ${GREEN}OK${NC} — every hook wired in $settings is runnable."
     else
-        problem "check-guards-installed: ${RED}BROKEN GUARD INSTALL${NC} in $root — see the offenders above. Until repaired, hook-wiring.sh DENIES PreToolUse tool calls in this workspace rather than allowing them unguarded (#7761)."
+        problem "check-guards-installed: ${RED}BROKEN GUARD INSTALL${NC} in $root — see the offenders above. Until repaired, PreToolUse tool calls in this workspace are DENIED rather than allowed unguarded (#7761)."
     fi
     return "$rc"
 }

@@ -127,7 +127,7 @@ LABELS_JSON="$(gh issue view "$ISSUE" --json labels 2>"$GH_STDERR")" || {
 }
 CURRENT_LABELS="$(jq -r '[.labels[].name] | join(",")' <<<"$LABELS_JSON" 2>/dev/null || true)"
 
-if ! echo ",$CURRENT_LABELS," | grep -q ",$LABEL,"; then
+if ! grep -q ",$LABEL," <<< ",$CURRENT_LABELS,"; then
   emit "NOT_PRESENT" "0" ""
   exit 10
 fi

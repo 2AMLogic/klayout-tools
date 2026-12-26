@@ -193,12 +193,13 @@ if [[ -z "$GUARD_BRIDGE" ]]; then
     exit 78
 fi
 
-# Resolve effective prompt profile (LOOM_PROMPT_PROFILE > runtimes.rolePromptProfiles > runtimes.promptProfile > stock)
-EFFECTIVE_PROMPT_PROFILE="${LOOM_PROMPT_PROFILE:-stock}"
+# Resolve effective prompt profile (LOOM_PROMPT_PROFILE > runtimes.rolePromptProfiles > runtimes.promptProfile > auto).
+# `auto` is `stock` unless PROMPT is a /loom:<role> launch whose role has a minimal contract (#17713).
+EFFECTIVE_PROMPT_PROFILE="${LOOM_PROMPT_PROFILE:-auto}"
 if declare -F loom_read_configured_prompt_profile >/dev/null 2>&1; then
     _fh_role="$(loom_extract_prompt_role "$PROMPT")"
     _fh_req="$(loom_read_configured_prompt_profile "$WORKSPACE" "$_fh_role")"
-    EFFECTIVE_PROMPT_PROFILE="$(loom_resolve_effective_prompt_profile "$_fh_req" "freehand" "$MODEL" "$PROMPT")"
+    EFFECTIVE_PROMPT_PROFILE="$(loom_resolve_effective_prompt_profile "$_fh_req" "freehand" "$MODEL" "$PROMPT" "$WORKSPACE")"
 fi
 if [[ "$HAS_PROMPT" == "true" ]] && declare -F loom_expand_role_prompt >/dev/null 2>&1; then
     PROMPT="$(loom_expand_role_prompt "$PROMPT" "$WORKSPACE" "$EFFECTIVE_PROMPT_PROFILE")"

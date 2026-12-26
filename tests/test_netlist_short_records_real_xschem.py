@@ -22,7 +22,9 @@ from klayout_tools import netlist as netlist_module
 from klayout_tools.cli import main
 from klayout_tools.netlist import NetlistError, run_netlist
 from klayout_tools.netlist_diagnostics import EMPTY_SYMBOL_REFERENCE_CODE
+from klayout_tools.netlist_dropped_instances import INCOMPLETE_INSTANCE_RECORD_CODE
 from klayout_tools.netlist_dropped_wires import INCOMPLETE_WIRE_RECORD_CODE
+from klayout_tools.netlist_record_braces import RECORD_WITHOUT_BRACES_CODE
 from test_netlist_short_records import (
     CASES,
     CONTROL,
@@ -46,6 +48,11 @@ _CHILD_SYMBOL = (
 #: ``CASES`` rows that another gate of ``klt netlist`` refuses, because the
 #: record is that gate's: its name in ``netlist`` and its ``error.code``.
 _OTHER_GATES = {
+    "complete-without-braces": (
+        "check_no_record_without_braces",
+        RECORD_WITHOUT_BRACES_CODE,
+    ),
+    "short-instance": ("check_no_dropped_instance", INCOMPLETE_INSTANCE_RECORD_CODE),
     "short-wire": ("check_no_dropped_wire", INCOMPLETE_WIRE_RECORD_CODE),
     "empty-symbol-reference": (
         "check_no_empty_symbol_reference",
