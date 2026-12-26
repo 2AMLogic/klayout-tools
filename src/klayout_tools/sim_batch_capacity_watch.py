@@ -14,6 +14,7 @@ from collections.abc import Callable, Collection
 from typing import TYPE_CHECKING, Any
 
 from ._broken_pipe import ignore_closed_stderr
+from .sim_batch_capacity import CapacityWaitLedger
 from .sim_batch_contract import BatchError
 from .sim_batch_observer import report_awaiting_retry
 from .sim_batch_refusal import RETRYABLE_LAUNCH_CODES as _RETRYABLE_LAUNCH_CODES
@@ -22,6 +23,7 @@ from .sim_batch_refusal import refusal_fields
 if TYPE_CHECKING:
     from .sim_batch import BatchConfig
     from .sim_batch_capacity import CapacityWaitObserved
+    from .sim_batch_capacity_retry import CapacityRetryPasses
 
 
 def _progress(line: str) -> None:
@@ -89,6 +91,8 @@ class _CapacityWatch:
         monotonic: Callable[[], float] = time.monotonic,
         emit: Callable[[str], None] | None = None,
     ) -> None:
+        self.passes: CapacityRetryPasses | None = None
+        self._history = CapacityWaitLedger()
         self._total = total
         self._monotonic = monotonic
         self._emit = emit if emit is not None else _progress
@@ -273,7 +277,11 @@ class _CapacityWatch:
 
         try:
             observed = launch_job(
-                config, job_id, on_refusal=on_refusal, on_phase=on_phase
+                config,
+                job_id,
+                on_refusal=on_refusal,
+                on_phase=on_phase,
+                history=self._history,
             )
         except BatchError as exc:
             if exc.code in _RETRYABLE_LAUNCH_CODES:
@@ -306,6 +314,7 @@ class _CapacityWatch:
                 f"klt sim: shard {index} ({job_id}): launch refused [{exc.code}]"
                 + (f" ({', '.join(evidence)})" if evidence else "")
                 + f" -- {reason}; shard left submitted, not launched"
+                + (self.passes.refusal_notice() if self.passes is not None else "")
             )
 
     def per_shard_budget(self, max_concurrent: int | None) -> bool:

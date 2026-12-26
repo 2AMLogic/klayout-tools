@@ -6,7 +6,14 @@ import json
 import os
 from typing import Any
 
-from . import sim_batch, sim_batch_shard_map, sim_batch_shards, sim_decks
+from . import (
+    sim_batch,
+    sim_batch_shard_map,
+    sim_batch_shards,
+    sim_batch_transport,
+    sim_decks,
+)
+from ._digest import sha256_file_required
 from .sim_errors import SimError
 
 SHARD_MAP_UNWRITABLE_CODE = "batch_shard_manifest_unwritable"
@@ -83,6 +90,28 @@ def load(
 ) -> dict[str, Any]:
     """Read and validate a deck-list shard map against ``request``; return its
     document, including its original location."""
+    document = read_document(manifest_path, action=action)
+    mismatch = sim_batch_shards.shard_map_mismatch(document, request)
+    if mismatch is not None:
+        raise SimError(
+            f"{action}: shard map {manifest_path} was submitted from a "
+            f"different request ({mismatch}); pass the request the shards "
+            "were submitted from",
+            code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
+        )
+    known = {d.get("id") for d in request[sim_decks.DECKS_FIELD]}
+    missing = sorted({i for ids in document[SLICES_KEY] for i in ids} - known)
+    if missing:
+        raise SimError(
+            f"{action}: shard map {manifest_path} names decks {missing} that "
+            "this request does not declare",
+            code="attach_request_mismatch",
+        )
+    return document
+
+
+def read_document(manifest_path: str, *, action: str) -> dict[str, Any]:
+    """Read the recorded groups and jobs before comparing the current request."""
     sim_batch_shards.check_shard_map_filename(manifest_path)
     try:
         with open(manifest_path, encoding="utf-8") as handle:
@@ -118,20 +147,42 @@ def load(
             f"or is unreadable ({exc})",
             code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
         ) from exc
-    mismatch = sim_batch_shards.shard_map_mismatch(document, request)
-    if mismatch is not None:
-        raise SimError(
-            f"{action}: shard map {manifest_path} was submitted from a "
-            f"different request ({mismatch}); pass the request the shards "
-            "were submitted from",
-            code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
-        )
-    known = {d.get("id") for d in request[sim_decks.DECKS_FIELD]}
-    missing = sorted({i for ids in slices for i in ids} - known)
-    if missing:
-        raise SimError(
-            f"{action}: shard map {manifest_path} names decks {missing} that "
-            "this request does not declare",
-            code="attach_request_mismatch",
-        )
     return document
+
+
+def stage_inputs(
+    spec: sim_batch.BatchJobSpec, index: int, staging: str
+) -> tuple[str, str]:
+    """Hash the private upload tree, including request.json, before dispatch."""
+    root = sim_batch_transport.stage_job_inputs(spec, os.path.join(staging, str(index)))
+    hashes = {
+        inp.name: sha256_file_required(os.path.join(root, inp.name))
+        for inp in spec.inputs
+    }
+    return root, sim_batch_shards._canonical_sha256(hashes)
+
+
+def job_location(config: sim_batch.BatchConfig) -> dict[str, Any]:
+    # The bucket name can contain the account number. Keep it out of the map.
+    return {
+        "jobs_prefix": config.jobs_prefix,
+        "region": config.region,
+        "profile": config.profile,
+        "bucket_sha256": sim_batch_shards._canonical_sha256(config.bucket),
+    }
+
+
+def location_mismatch(
+    document: dict[str, Any], config: sim_batch.BatchConfig, request: dict[str, Any]
+) -> str | None:
+    """Compare the resolved fleet, including a bucket omitted by an old map."""
+    location = job_location(config)
+    if "bucket_sha256" not in document:
+        del location["bucket_sha256"]
+        if not request.get("batch", {}).get("bucket") and not any(
+            sim_batch.job_exists(config, e["job_id"]) for e in document["shards"]
+        ):
+            return "cannot verify the bucket of this older map"
+    if any(k not in document or document[k] != v for k, v in location.items()):
+        return "the resolved batch job location differs from the map"
+    return None

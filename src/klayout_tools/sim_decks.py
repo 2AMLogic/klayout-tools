@@ -1567,58 +1567,6 @@ def _deck_dry_run_report(
     return report | batch_fields
 
 
-def _run_decks_batch_pending(
-    request: dict[str, Any],
-    pending: list[dict[str, Any]],
-    *,
-    request_dir: str,
-    backend: str,
-    outdir: str,
-    ngspice_binary: str,
-    capacity_wait_flag: float | None = None,
-) -> dict[str, Any]:
-    """Submit only the ``pending`` units as one batch job (an empty report
-    when a resume left nothing to run), or as one job per slice when the
-    split cap cuts them (issue #5378). ``capacity_wait_flag`` reaches every
-    launch's report (issue #9944)."""
-    if not pending:
-        return _build_deck_report(
-            units=[],
-            results=[],
-            backend=backend,
-            outdir=outdir,
-            ngspice_binary=ngspice_binary,
-            max_workers=1,
-        )
-    pending_ids = {unit["id"] for unit in pending}
-    pending_request = {
-        **request,
-        DECKS_FIELD: [
-            entry for entry in request[DECKS_FIELD] if entry.get("id") in pending_ids
-        ],
-    }
-    from . import sim_decks_batch, sim_decks_resume, sim_decks_split
-
-    slices = sim_decks_split.plan_slices(pending_request, pending)
-    if len(slices) > 1 or sim_decks_resume.retry_shards():
-        return sim_decks_split.run_split(
-            request,
-            pending_request,
-            slices,
-            request_dir=request_dir,
-            outdir=outdir,
-            capacity_wait_flag=capacity_wait_flag,
-        )
-    files, worker_request = stage_deck_job(pending_request, request_dir=request_dir)
-    return sim_decks_batch._run_decks_batch(
-        pending_request,
-        files,
-        worker_request,
-        outdir=outdir,
-        capacity_wait_flag=capacity_wait_flag,
-    )
-
-
 def _run_decks_offhost(
     request: dict[str, Any],
     units: list[dict[str, Any]],
@@ -1635,6 +1583,7 @@ def _run_decks_offhost(
     attach_job_id: str | None,
     collect_partial: bool = False,
     capacity_wait_flag: float | None = None,
+    capacity_retries: int | None = None,
     report_out: str | None = None,
 ) -> dict[str, Any]:
     """The ``remote`` / ``batch`` leg of :func:`run_deck_request`."""
@@ -1668,9 +1617,13 @@ def _run_decks_offhost(
             collect_partial=collect_partial,
         )
     else:
-        report = _run_decks_batch_pending(
+        from .sim_decks_split_plan import run_pending
+
+        report = run_pending(
             request,
             pending,
+            resume=resume,
+            capacity_retries=capacity_retries,
             request_dir=request_dir,
             backend=backend,
             outdir=outdir,
@@ -1703,6 +1656,7 @@ def run_deck_request(
     dry_run: bool = False,
     collect_partial: bool = False,
     capacity_wait_flag: float | None = None,
+    capacity_retries: int | None = None,
     report_out: str | None = None,
 ) -> dict[str, Any]:
     """Run a deck list and return the report emitted by ``klt sim``.
@@ -1789,6 +1743,7 @@ def run_deck_request(
             attach_job_id=attach_job_id,
             collect_partial=collect_partial,
             capacity_wait_flag=capacity_wait_flag,
+            capacity_retries=capacity_retries,
             report_out=report_out,
         )
 

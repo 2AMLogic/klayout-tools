@@ -1555,9 +1555,7 @@ def run_sim(
       checked against the shard map before launch. The caller writes it.
     - ``capacity_wait_s`` (``--wait-for-capacity``) /
       ``capacity_retries`` (``--capacity-retries``): ``batch`` capacity
-      refusals -- how long to keep re-launching, and how many passes to
-      recover lost shards of a sharded corner run. See the guide's
-      "Capacity refusal and `batch_no_capacity`".
+      refusals: launch wait budget and extra passes on sharded corner or deck runs.
     - ``command_approvals`` (``--command-approvals``): command lists only
       -- the trusted approvals file, else ``$KLT_SIM_COMMAND_APPROVALS``;
       refused on any other form.
@@ -1646,6 +1644,7 @@ def run_sim(
             submit_only=submit_only,
             attach_job_id=attach_job_id,
             capacity_wait_s=capacity_wait_s,
+            capacity_retries=capacity_retries,
             report_out=report_out,
             _ownership=_ownership,
         )
@@ -1756,6 +1755,7 @@ def _dispatch_deck_request(
     submit_only: bool = False,
     attach_job_id: str | None = None,
     capacity_wait_s: float | None = None,
+    capacity_retries: int | None = None,
     max_units_per_job: int | None = None,
     max_concurrent_jobs: int | None = None,
     collect_partial: bool = False,
@@ -1763,11 +1763,8 @@ def _dispatch_deck_request(
     _ownership: contextlib.ExitStack | None = None,
 ) -> dict[str, Any]:
     """Route a deck-list request to :mod:`klayout_tools.sim_decks`,
-    resolving the backend exactly as the corner path does (flag >
-    request field > ``$KLT_SIM_BACKEND``, host defaults stepping
-    aside) and refusing the corner-only flags by name: a deck request
-    has no corner machinery for them to act on, so silently ignoring
-    one would mislead the caller about what ran."""
+    resolving the backend as for corners (flag > request > host default)
+    and refusing corner-only flags by name."""
     resolved_backend, from_host_default = resolve_backend(backend, request)
     if resolved_backend not in SUPPORTED_BACKENDS:
         source = f" (from ${BACKEND_ENV})" if from_host_default else ""
@@ -1851,6 +1848,7 @@ def _dispatch_deck_request(
         dry_run=dry_run,
         collect_partial=collect_partial,
         capacity_wait_flag=capacity_wait_s,
+        capacity_retries=capacity_retries,
         report_out=report_out,
     )
     settle_deck_engine_version_pin(

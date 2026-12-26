@@ -27,7 +27,6 @@ from . import (
     sim_decks_shard_map,
     sim_decks_split,
 )
-from ._digest import sha256_file_required
 from .output_lock import hold_output_dir
 from .sim_errors import SimError
 
@@ -239,45 +238,14 @@ def _refuse_capped_concurrency(prepared: list[_Slice]) -> None:
         )
 
 
-def _stage_inputs(item: _Slice, staging: str) -> tuple[str, str]:
-    """Hash the private upload tree, including request.json, before dispatch."""
-    root = sim_batch_transport.stage_job_inputs(
-        item.spec, os.path.join(staging, str(item.index))
-    )
-    hashes = {
-        inp.name: sha256_file_required(os.path.join(root, inp.name))
-        for inp in item.spec.inputs
-    }
-    return root, sim_batch_shards._canonical_sha256(hashes)
-
-
-def _location(config: sim_batch.BatchConfig) -> dict[str, Any]:
-    # The bucket name can contain the account number. Keep it out of the map.
-    return {
-        "jobs_prefix": config.jobs_prefix,
-        "region": config.region,
-        "profile": config.profile,
-        "bucket_sha256": sim_batch_shards._canonical_sha256(config.bucket),
-    }
-
-
 def _verify_location(
     request: dict[str, Any],
     document: dict[str, Any],
     config: sim_batch.BatchConfig,
     path: str,
 ) -> None:
-    location = _location(config)
-    if "bucket_sha256" not in document:
-        # Older submit-only maps omitted the bucket. An explicit request pins
-        # it. Otherwise confirm an original job at the resolved location.
-        del location["bucket_sha256"]
-        if not request.get("batch", {}).get("bucket") and not any(
-            sim_batch.job_exists(config, e["job_id"]) for e in document["shards"]
-        ):
-            raise _mismatch(path, "cannot verify the bucket of this older map")
-    if any(k not in document or document[k] != v for k, v in location.items()):
-        raise _mismatch(path, "the resolved batch job location differs from the map")
+    if reason := sim_decks_shard_map.location_mismatch(document, config, request):
+        raise _mismatch(path, reason)
 
 
 def _record(
@@ -289,8 +257,11 @@ def _record(
 ) -> tuple[sim_decks_shard_map.DeckShardManifest, dict[int, str]]:
     """Verify every pending upload before allowing any shard to launch."""
     try:
-        location = _location(prepared[0].config)
-        if any(_location(item.config) != location for item in prepared):
+        location = sim_decks_shard_map.job_location(prepared[0].config)
+        if any(
+            sim_decks_shard_map.job_location(item.config) != location
+            for item in prepared
+        ):
             raise _mismatch(path, "shards resolved to different batch locations")
         if document is None:
             return _new_plan(request, prepared, path, location, staging)
@@ -302,7 +273,9 @@ def _record(
             if entry["state"] == "pending" and not sim_batch.job_exists(
                 item.config, entry["job_id"]
             ):
-                uploads[item.index], digest = _stage_inputs(item, staging)
+                uploads[item.index], digest = sim_decks_shard_map.stage_inputs(
+                    item.spec, item.index, staging
+                )
                 if digest != entry.get("inputs_sha256"):
                     raise _mismatch(
                         path, f"cannot verify the staged inputs for shard {item.index}"
@@ -332,7 +305,9 @@ def _new_plan(
     prior = {}
     uploads = {}
     for item in prepared:
-        uploads[item.index], digest = _stage_inputs(item, staging)
+        uploads[item.index], digest = sim_decks_shard_map.stage_inputs(
+            item.spec, item.index, staging
+        )
         prior[str(item.index)] = sim_batch_shard_map.pending_entry(
             item.index,
             sim_batch.new_job_id(),

@@ -2976,7 +2976,10 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   to `N` further passes with doubling backoff (5s, 10s, ...), each pass with a
   fresh `--wait-for-capacity` budget. The already-submitted job of each such
   shard is launched (nothing is submitted twice, so `batch-shards.json` and a
-  later `--resume` stay consistent). A recovered shard reports its real
+  later `--resume` stay consistent). This also applies when **every** shard of
+  a split deck list is refused. The client announces each pass on stderr.
+  The report's `environment.remote.capacity_retry_passes` gives the number of
+  extra passes for each shard index. A recovered corner shard reports its real
   corners in global order with no `lost_shard`; a shard still refused after
   `N` passes is reported exactly as before and stays resumable. Shards lost
   for any other reason are never retried, and an interrupt during a backoff
@@ -5726,7 +5729,15 @@ and the earlier run's recorded streams/outputs paths, and
 `environment.resume.resumed_units` counts them. On `batch`, only the
 non-skipped units are submitted; if every unit is skipped nothing is
 submitted. Units that never came back from the fleet (`lost_shard`, a failed
-job) have no record and re-run.
+job) have no completion record.
+
+On a split batch run, `--resume` also reads `batch-shards.json`. It launches
+a matching `submitted` shard under its recorded job ID, even if that shard is
+the only one left. New maps record a digest of each shard's staged inputs.
+For older maps without that digest, the request identity, recorded deck IDs
+and fleet location identify the original upload. When the request, grouping
+or recorded input digest changes, stderr names each superseded reservation,
+any replacement job IDs and the `klt sim --cancel <id>` command to release it.
 
 <a id="resume-deck-worker-files"></a>
 **Files only the worker can read are not checked on `batch`**

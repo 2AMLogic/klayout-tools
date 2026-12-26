@@ -1,0 +1,1 @@
+- **Batch simulation retries capacity-refused deck shards under their original job IDs** (#11287). Split deck and corner reports count each shard's retry passes. A deck `--resume` reuses matching submitted jobs and names superseded reservations and their replacements.

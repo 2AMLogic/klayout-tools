@@ -3206,7 +3206,14 @@ class _BatchFleetRun:
         #: (issue #5567): the set a ``--capacity-retries`` pass re-runs.
         self.capacity_refused: set[int] = set()
         self.capacity_history = CapacityWaitLedger()
+        from .sim_batch_capacity_retry import CapacityRetryPasses
+
+        self.passes = CapacityRetryPasses(
+            config.capacity_retries, self.shard_indexes.values()
+        )
         self.watch = _CapacityWatch(len(self.shard_indexes))
+        if not attach_only:
+            self.watch.passes = self.passes
         if manifest is not None:
             for index in self.shard_indexes.values():
                 prior = manifest.prior.get(str(index))
@@ -3334,13 +3341,6 @@ class _BatchFleetRun:
             code=exc.code,
             recovery_hint=exc.recovery_hint,
         ) from exc
-
-    def start_retry_pass(self) -> list[int]:
-        """Reset the wait budget and pending count for the capacity-refused shards."""
-        self.started = time.monotonic()
-        self.budget_spent.clear()
-        self.watch.start_retry_pass(self.capacity_refused)
-        return sorted(self.capacity_refused)
 
     def run_shard_points(self, shard_points: list[CornerPoint]) -> _ShardResult:
         return self._guarded(shard_points, self._run_one_shard)
@@ -3523,6 +3523,7 @@ def _run_batch_fleet(
     fresh shard's job is built from the bytes it captured.
     """
     from . import sim_batch_shard_map, sim_batch_shards
+    from .sim_batch_capacity_retry import retry_capacity_refused
 
     refuse_hosts_over_units(hosts, len(corner_points))
 
@@ -3575,16 +3576,9 @@ def _run_batch_fleet(
             on_interrupt=fleet.on_interrupt,
             shards=shards,
         )
-        if config.capacity_retries > 0 and fleet.capacity_refused:
-            from .sim_batch_capacity_retry import retry_capacity_refused
-
+        if not attach_only:
             corners, engine_version, environment = retry_capacity_refused(
-                fleet,
-                shards,
-                (corners, engine_version, environment),
-                retries=config.capacity_retries,
-                measurements_spec=measurements_spec,
-                max_concurrent=config.max_concurrent_jobs,
+                fleet, shards, (corners, engine_version, environment)
             )
         corners = sim_batch_shard_map.in_request_order(corners, corner_points, shards)
         if fleet.abort.is_set():
