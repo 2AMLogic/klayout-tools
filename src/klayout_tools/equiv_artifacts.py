@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import shutil
 import tempfile
@@ -12,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from .equiv_errors import EquivError
+from .equiv_stage import write_stage_record
 from .output_lock import CODE_LOCKED, OutputLockError, hold_output_dir
 
 LOCK_WAIT_S = 600.0
@@ -26,11 +28,22 @@ _STAGE1_EVIDENCE = (
 _RECORD = "stage1.commit.json"
 
 
-class ProofWorkspace:
-    """Engines see only a unique physical path, even if their CLI is killed.
+def _copy_atomically(source: Path, target: Path) -> None:
+    """Replace ``target`` with a copy of ``source``, sharing no inode with it."""
+    scratch = target.with_name(f".{target.name}.tmp")
+    shutil.copyfile(source, scratch)
+    os.replace(scratch, target)
 
-    The public names are relative links so saved reports keep their historical
-    paths and a directory copied back from a remote worker stays resumable.
+
+class ProofWorkspace:
+    """Engines write only into a unique attempt directory, even if their CLI
+    is killed. The flat names are plain files copied out when the run finishes:
+    nothing a later request or a consumer reads changes while engines run, and
+    a tree copied back from a remote worker holds no links.
+
+    The stage-1 record is authorized by the flat files beside it, except while
+    it names an ``evidence_dir``: then by the files in that private directory.
+    The flat files are only ever replaced in the second state.
     """
 
     def __init__(self, root: Path, engine: str) -> None:
@@ -39,83 +52,89 @@ class ProofWorkspace:
         runs = root / "runs"
         runs.mkdir(parents=True, exist_ok=True)
         self.path = Path(tempfile.mkdtemp(prefix="run-", dir=runs))
-        self.current = root / f"current-{engine}"
-        self._active = False
+        self.reference = f"runs/{self.path.name}"
+        if self.sequential:
+            try:
+                self._pin_checkpoint()
+            except OSError as exc:
+                raise EquivError(
+                    f"could not preserve the committed stage in '{root}': {exc}"
+                ) from exc
 
-    def _expose(self, name: str) -> None:
-        """Publish a flat compatibility name through the engine's current pointer."""
-        public = self.root / name
-        target = Path(self.current.name) / name
-        if public.is_symlink() and public.readlink() == target:
-            return
-        link = self.path / ".publish-link"
-        link.symlink_to(target)
-        link.replace(public)
-
-    def activate(self, *, reuse: bool = False) -> None:
-        """Publish a fresh attempt with one rename, including its stage-1 evidence."""
+    def _record(self) -> dict[str, Any]:
         try:
-            if self.sequential:
-                self._prepare_stage1(reuse)
-            else:
-                for name in ("equiv.ys", "equiv_netlist.v", "equiv.log"):
-                    self._expose(name)
-            link = self.path / ".publish-link"
-            link.symlink_to(self.path.relative_to(self.root))
-            link.replace(self.current)
-            self._active = True
+            record = json.loads((self.root / _RECORD).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return record if isinstance(record, dict) else {}
+
+    @property
+    def checkpoint(self) -> Path:
+        """The directory holding the files the stage-1 record describes."""
+        name = self._record().get("evidence_dir")
+        return self.root / name if isinstance(name, str) else self.root
+
+    def _copy_evidence(self, source: Path, target: Path) -> None:
+        for name in _STAGE1_EVIDENCE:
+            if (source / name).is_file():
+                shutil.copyfile(source / name, target / name)
+
+    def _point_record_at(self, record: dict[str, Any], reference: str) -> None:
+        path = self.root / _RECORD
+        write_stage_record(str(path), {**record, "evidence_dir": reference})
+        # That write is best-effort; a record it did not move must not survive
+        # the replacement of the flat files that authorize it.
+        if self._record().get("evidence_dir") != reference:
+            path.unlink(missing_ok=True)
+
+    def _pin_checkpoint(self) -> None:
+        """Move a committed flat checkpoint out of reach of this attempt, so it
+        stays resumable until a replacement stage 1 commits."""
+        record = self._record()
+        if record.get("partial") is not False or "evidence_dir" in record:
+            return
+        pinned = self.path / "checkpoint"
+        pinned.mkdir()
+        self._copy_evidence(self.root, pinned)
+        self._point_record_at(record, f"{self.reference}/checkpoint")
+
+    def adopt(self, record: dict[str, Any]) -> None:
+        """Bring a validated checkpoint into this attempt and commit it here."""
+        try:
+            self._copy_evidence(self.checkpoint, self.path)
+            self._point_record_at(record, self.reference)
         except OSError as exc:
             raise EquivError(
-                f"could not activate proof artifacts in '{self.root}': {exc}"
+                f"could not reuse the committed stage in '{self.root}': {exc}"
             ) from exc
 
-    def _prepare_stage1(self, reuse: bool) -> None:
-        names = (*_STAGE1_EVIDENCE, _RECORD)
-        if reuse:
-            for name in names:
-                public = self.root / name
-                if public.is_file():
-                    shutil.copyfile(public, self.path / name)
-
-        # Migrate a flat legacy checkpoint. Remove its record before changing
-        # any companion name, then expose the new record last. On subsequent
-        # runs all five aliases already follow the single atomic pointer.
-        record = self.root / _RECORD
-        if (
-            not record.is_symlink()
-            or record.readlink() != Path(self.current.name) / _RECORD
-        ):
-            record.unlink(missing_ok=True)
-        for name in names:
-            self._expose(name)
-
     def publish_files(self) -> None:
-        """Expose the files produced, including logs from a failed proof."""
-        # A preparation error leaves the previous public snapshot alone.
-        if not self._active:
-            return
+        """Copy this attempt's files, including a failed proof's logs, to the
+        flat names; then let those names authorize the record it committed."""
         try:
-            # Keep compiler scratch files and other engines' reserved names private.
+            produced = set()
+            # Keep compiler scratch files and other engines' names private.
             for entry in self.path.glob("equiv*"):
                 if (
                     entry.name.startswith("equiv_seq_") == self.sequential
                     and entry.is_file()
                 ):
-                    self._expose(entry.name)
-            for public in self.root.iterdir():
-                if (
-                    public.is_symlink()
-                    and public.readlink().parent == Path(self.current.name)
-                    and not public.exists()
-                ):
-                    public.unlink()
+                    _copy_atomically(entry, self.root / entry.name)
+                    produced.add(entry.name)
+            record = self._record()
+            if record.get("evidence_dir") == self.reference:
+                for name in set(_STAGE1_EVIDENCE) - produced:
+                    (self.root / name).unlink(missing_ok=True)
+                del record["evidence_dir"]
+                write_stage_record(str(self.root / _RECORD), record)
         except OSError as exc:
             raise EquivError(
                 f"could not publish proof artifacts in '{self.root}': {exc}"
             ) from exc
 
     def report(self, report: dict[str, Any]) -> dict[str, Any]:
-        """Use the published names in paths and in tool diagnostics about them."""
+        """Use the flat names in paths and in tool diagnostics about them, and
+        name the attempt directory, which no later run rewrites."""
         private = str(self.path) + os.sep
         public = str(self.root) + os.sep
         for name, value in report["artifacts"].items():
@@ -126,6 +145,7 @@ class ProofWorkspace:
         transition = report.get("transition_check")
         if transition and transition["reason"]:
             transition["reason"] = transition["reason"].replace(private, public)
+        report["artifacts"]["attempt_dir"] = str(self.path)
         return report
 
 

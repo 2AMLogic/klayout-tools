@@ -316,7 +316,6 @@ def run_equiv(
                 request_dir=request_dir,
             )
         else:
-            workspace.activate()
             report = _run_combinational(
                 engine=engine,
                 gold=gold,

@@ -248,7 +248,7 @@ def _run_sequential(
     netlist_path = os.path.join(output_dir, "equiv_seq_netlist.v")
     log1_path = os.path.join(output_dir, "equiv_seq_stage1.log")
     blacklist_path = os.path.join(output_dir, "equiv_seq_blacklist.txt")
-    record_path = stage_record_path(output_dir, 1)
+    record_path = stage_record_path(str(workspace.root), 1)
 
     int_timeout = max(1, round(effective_timeout_s))
     engine_version = yosys_version(yosys_binary)
@@ -280,12 +280,11 @@ def _run_sequential(
 
     stage1_record, resume_diagnostics = load_stage1_for_resume(
         resume_block,
-        stage_record_path(str(workspace.root), 1),
+        record_path,
         fingerprint,
-        log_path=str(workspace.root / "equiv_seq_stage1.log"),
-        netlist_path=str(workspace.root / "equiv_seq_netlist.v"),
+        log_path=str(workspace.checkpoint / "equiv_seq_stage1.log"),
+        netlist_path=str(workspace.checkpoint / "equiv_seq_netlist.v"),
     )
-    workspace.activate(reuse=stage1_record is not None)
 
     # Stage 1, run as a bounded cut-point refinement loop: each pass drops
     # the wrongly-paired *internal* wires the previous pass could not prove
@@ -302,6 +301,7 @@ def _run_sequential(
         # from the committed record. An `all_proven` record yields the
         # final envelope directly; an `unproven_cells` record falls
         # through to stage 2 with the reconstructed state.
+        workspace.adopt(stage1_record)
         (
             resumed_report,
             blacklisted,
@@ -424,6 +424,7 @@ def _run_sequential(
                 ),
                 "blacklist": sorted(blacklisted),
                 "refinements": refinements,
+                "evidence_dir": workspace.reference,
             },
         )
 

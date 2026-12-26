@@ -3764,7 +3764,7 @@ RERUN_BOOKKEEPING_KEYS: frozenset[str] = frozenset(
         "sensitivity",
         *ytimeout.RERUN_BOOKKEEPING_KEYS,  # host-level budget (#5773), not minted
     }
-)
+) | {"attempt_dir"}  # `equivalence.artifacts`: `klt equiv`'s per-run directory
 
 
 def _canonicalize_synthesize_report_for_rerun_diff(
