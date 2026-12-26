@@ -1869,6 +1869,7 @@
         "klayout_tools.synthesize_constrained_timing",
         "klayout_tools.synthesize_declaration_order",
         "klayout_tools.synthesize_driving_cell",
+        "klayout_tools.synthesize_elaborated",
         "klayout_tools.synthesize_equiv_declarations",
         "klayout_tools.synthesize_latch_map",
         "klayout_tools.synthesize_library_hint",
