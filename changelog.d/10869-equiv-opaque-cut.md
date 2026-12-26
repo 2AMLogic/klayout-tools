@@ -26,8 +26,9 @@
   Every proof stage uses the same flattened design with the selected pins
   checked after optimization. The run pins its source and auxiliary hashes
   to the validated revision before starting the proof, and records included
-  files in `provenance.input.opaque_cut_inputs`. An output-directory lock protects proof
-  artifacts and resume records from overlapping runs. Verilog macro ports
+  files in `provenance.input.opaque_cut_inputs`. An output-directory lock protects
+  proof artifacts and resume records from overlapping runs. The CLI reports
+  `outdir_locked` or `outdir_lock_unavailable` for lock failures. Verilog macro ports
   must use a scalar or a directly declared single packed range. Parameter validation uses the
   Verilog captured during planning, including transitive headers.
   A retained non-blackbox child or a parameter

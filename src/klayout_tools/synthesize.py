@@ -1750,14 +1750,9 @@ def _verify_synthesis_equivalence(
     run (:func:`_run_timing_restructuring`, checking a *different* netlist)
     use a distinct file rather than overwriting ``verify_equivalence``'s own.
 
-    Returns a small summary dict (attached to the response's
-    ``equivalence`` field) on an ``"equivalent"`` verdict. Raises
-    :class:`SynthesizeError` -- a hard failure, never a silent warning --
-    for every other outcome: a proven ``"counterexample"`` (the synthesized
-    netlist diverges from its own source RTL), an ``"inconclusive"`` verdict
-    (a solver/process timeout -- never treated as a pass), or an
-    :class:`~klayout_tools.equiv.EquivError` (e.g. a sequential design,
-    outside this MVP's combinational-only ``klt equiv`` scope).
+    Returns the summary for the response's ``equivalence`` field on an
+    ``"equivalent"`` verdict. A counterexample, an inconclusive verdict,
+    a proof error or an output lock failure raises :class:`SynthesizeError`.
     """
     equiv_request_path = os.path.join(
         synthesize_output_dir,
