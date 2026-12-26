@@ -3299,7 +3299,7 @@ class _BatchFleetRun:
                 attach=attach,
                 launch_if_unlaunched=launch_if_unlaunched,
                 on_phase=self._phase_hook(index, job_id, shard_points),
-                on_state=_interrupted_state_hook(self.manifest, index),
+                on_state=_interrupted_state_hook(self.manifest, index, job_id),
                 sleep=self.abortable_sleep,
                 launch_kwargs=self._launch_kwargs(shard_config, index),
                 admit_dispatch=self.version_refusal.admit,
@@ -3307,9 +3307,7 @@ class _BatchFleetRun:
             )
             return _require_shard_environment(result)
         except BatchError as exc:
-            # A fresh submit's launch phases are already its record (#10670).
-            observed = self.manifest if attach else None
-            self._raise_shard_error(exc, shard_config, job_id, index, observed)
+            self._raise_shard_error(exc, shard_config, job_id, index)
 
     def _raise_shard_error(
         self,
@@ -3317,7 +3315,6 @@ class _BatchFleetRun:
         shard_config: BatchConfig,
         job_id: str,
         index: int | None,
-        manifest: _ShardManifest | None,
     ) -> NoReturn:
         if exc.code == BATCH_LAUNCH_CREDENTIALS_CODE:
             prefix = f"shard {index}: " if index is not None else ""
@@ -3326,7 +3323,7 @@ class _BatchFleetRun:
             raise exc
         if index is not None and exc.code in _RETRYABLE_LAUNCH_CODES:
             self.watch.launch_abandoned(index, job_id, exc, self.config)
-        raise lost_shard_error(exc, shard_config, job_id, manifest, index) from exc
+        raise lost_shard_error(exc, shard_config, job_id, self.manifest, index) from exc
 
     def start_retry_pass(self) -> list[int]:
         """Reset the wait budget and pending count for the capacity-refused shards."""

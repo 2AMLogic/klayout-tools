@@ -146,7 +146,7 @@ def _check_interrupted_grace(
 
 
 def _interrupted_state_hook(
-    manifest: _ShardManifest | None, index: int | None
+    manifest: _ShardManifest | None, index: int | None, job_id: str
 ) -> Callable[[str], None] | None:
     """The poller's ``on_state`` for shard ``index``: stamp ``interrupted_at``
     into the shard map the first time the job is seen ``interrupted`` (issue
@@ -162,7 +162,7 @@ def _interrupted_state_hook(
 
     def _on_state(state: str) -> None:
         if state:  # a status.json with no state says nothing about the job
-            record_observed_launch(manifest, index)
+            record_observed_launch(manifest, index, job_id)
         if state == "interrupted":
             manifest.mark_interrupted(index)
 

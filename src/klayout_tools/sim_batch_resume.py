@@ -21,7 +21,7 @@ from typing import Any
 from . import sim_batch, sim_batch_resume_status, sim_batch_reuse, sim_batch_shard_map
 from ._broken_pipe import print_diagnostic
 from .sim_batch_launch_fields import set_shared_selection
-from .sim_batch_launch_seen import observed_state, publish_launch
+from .sim_batch_launch_seen import observed_state, publish_shard_map
 from .sim_batch_resume_map import _entry_index, _mark_map_collected
 from .sim_batch_shards import load_resume_shard_map
 
@@ -280,7 +280,7 @@ def harvest_resume_shards(
     )
     by_id = {point.corner_id: point for point in corner_points}
     probed: dict[str, str | None] = {}
-    publish_map = partial(publish_launch, path, document)
+    publish_map = partial(publish_shard_map, path, document)
     recovered = sim_batch_shard_map.recover_legacy_units(entries, corner_points, hosts)
     corners_out: list[dict[str, Any]] = []
     engine_version: str | None = None

@@ -15,6 +15,7 @@ or by the dispatch's own poll -- the entry is now ``launched``, which every
 from __future__ import annotations
 
 import os
+import subprocess
 
 import pytest
 
@@ -219,6 +220,100 @@ def _throttled():
         returncode=254,
         stderr="An error occurred (SlowDown) when calling the HeadObject operation",
     )
+
+
+@pytest.mark.parametrize("first_read", ["previous-resume", "poll"])
+def test_inconclusive_reattach_keeps_the_observed_job(
+    tmp_path, monkeypatch, first_read
+):
+    fleet, job, _sibling = _launching_shard(tmp_path, monkeypatch)
+    if first_read == "previous-resume":
+        fleet.scripts[job] = ["running"]
+        fleet.run(resume=True)
+        assert fleet.entry(job)["state"] == "launched"
+        fleet.scripts[job] = _UNREADABLE
+        fleet.runner.queue(f"/{job}/job.json", _throttled())
+    else:
+        # The poll sees running, then a stateless response. The diagnostic
+        # read fails, just like the harvest reads before the poll.
+        fleet.scripts[job] = [*_READ_BY_THE_POLL, "", UNREADABLE]
+
+    report = fleet.run(resume=True)
+
+    assert "lost_shard" in _codes(report)
+    _assert_launch_survives_unreadable_resumes(fleet, job)
+
+
+@pytest.mark.parametrize("failures", [1, 1000], ids=["transient", "persistent"])
+def test_dispatch_requires_published_harvest(tmp_path, monkeypatch, failures):
+    """With the sibling finished, a missing probe result splits the two
+    running units into two new jobs. Fail only the final harvest write."""
+    fleet, job, sibling = _launching_shard(tmp_path, monkeypatch)
+    fleet.scripts = {job: ["running"], sibling: ["done"]}
+    publish = sbm._publish_batch_json
+
+    def fail_handoff(path, document):
+        nonlocal failures
+        if failures and document.get("probed", {}).get(job) == "running":
+            failures -= 1
+            raise OSError("No space left on device")
+        publish(path, document)
+
+    monkeypatch.setattr(sbm, "_publish_batch_json", fail_handoff)
+    if failures == 1:
+        assert _codes(fleet.run(resume=True)) == {"batch_poll_timeout"}
+        assert failures == 0
+        assert fleet.entry(sibling)["state"] == "collected"
+    else:
+        with pytest.raises(sim.SimError, match="No space left on device"):
+            fleet.run(resume=True)
+        assert failures < 999
+
+    assert fleet.entry(job)["state"] == "launched"
+    assert len(_launches(fleet.runner)) == len(fleet.submitted) == 2
+
+
+@pytest.mark.parametrize("observed", [False, True])
+def test_applied_launch_timeout_records_the_diagnostic_status(
+    tmp_path, monkeypatch, capsys, observed
+):
+    fleet = _Fleet(tmp_path, monkeypatch, units=4, hosts=2)
+    fleet.runner.queue("--apply", subprocess.TimeoutExpired("launch", 60))
+    read_status = fleet._status
+
+    def status(job):
+        # Only the first launch times out, regardless of which worker runs first.
+        if not observed and job == _launches(fleet.runner)[0][3]:
+            return fake_completed(returncode=1)
+        return read_status(job)
+
+    monkeypatch.setattr(fleet, "_status", status)
+    assert _codes(fleet.run()) == {"lost_shard"}
+    timed_out, sibling = (argv[3] for argv in _launches(fleet.runner))
+    assert fleet.entry(timed_out)["state"] == ("launched" if observed else "launching")
+    assert fleet.entry(sibling)["state"] == "collected"
+    assert "never launched" not in capsys.readouterr().err
+
+
+def test_failed_replacement_launch_records_its_own_job(waited_shard):
+    fleet, old_job, _sibling = waited_shard
+    fleet.default = ["running"]
+    fleet.runner.queue(
+        "launch --job", fake_completed(returncode=1, stderr="Connection reset")
+    )
+
+    report = fleet.run(resume=True)
+
+    replacement = fleet.job(_unit(0), _unit(1))
+    assert replacement != old_job
+    assert "lost_shard" in _codes(report)
+    assert fleet.reads[replacement] == 1
+    assert fleet.entry(replacement)["state"] == "launched"
+    fleet.scripts[replacement] = _UNREADABLE
+    for _ in range(2):
+        assert _codes(fleet.run(resume=True)) == {"batch_poll_timeout"}
+        assert fleet.entry(replacement)["state"] == "launched"
+        assert len(_launches(fleet.runner)) == len(fleet.submitted) == 3
 
 
 def _fail_map_writes(monkeypatch, times):

@@ -3899,6 +3899,15 @@ a top-level object mapping each launched shard's `job_id` to what the harvest
 read of its `status.json` (`null` when it could not be read). It is what tells
 the dispatch which jobs may still be running, since `state: "launched"` means a
 running job and a failed one alike; the next rewrite of the map drops it.
+If saving the harvest fails, `--resume` retries the write and stops before
+dispatch if it still fails. Make the map writable and rerun `--resume`.
+
+If a launch command fails but the diagnostic probe reads a job state, the
+client records the launch under that job's ID, including for a replacement
+submitted during `--resume`. A later re-attach can fail with an unreadable
+status or a throttled `head-object`. In that case the client keeps a
+`launched` shard's job ID and reports the shard lost for this run. The next
+`--resume` tries the same job again.
 
 A client stopped mid-run (terminal timeout, session end) therefore leaves a
 durable record of which jobs were never launched; the end-of-run stderr line
@@ -3914,7 +3923,7 @@ again; a `launching` shard that never publishes `status.json` times out after
 600 s instead of `batch.poll_timeout_s`,
 [#9100](https://github.com/2AMLogic/klayout-tools/issues/9100), and is then
 stamped `unstarted_waited_at`, whereas one whose status *is* read, by the
-harvest or by that poll, becomes `launched` and is never given up,
+harvest, that poll or a diagnostic probe, becomes `launched` and is never given up,
 [#10670](https://github.com/2AMLogic/klayout-tools/issues/10670)) -- and only
 a shard with no usable job (never submitted, outputs gone, a terminally
 `failed` job, one still `interrupted`

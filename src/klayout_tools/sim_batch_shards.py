@@ -284,7 +284,7 @@ def gate_partial_shard(fleet: Any, index: int, prior: dict[str, Any]) -> None:
         seen = observed_state(status)
         state = seen or "unknown"
         if seen:
-            record_observed_launch(fleet.manifest, index)
+            record_observed_launch(fleet.manifest, index, job_id)
     if state in sim_batch.BATCH_TERMINAL_STATES:
         return
     fleet.unfinished[index] = {"index": index, "job_id": job_id, "state": state}

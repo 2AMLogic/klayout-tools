@@ -10,13 +10,13 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING, Any
 
-from .sim_batch_contract import BATCH_WAITING_STATES, BatchError
+from .sim_batch_contract import BATCH_TERMINAL_STATES, BATCH_WAITING_STATES, BatchError
 from .sim_errors import SimError
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from .sim_batch import BatchConfig, _ShardManifest
 
-#: Waits before each retry of a failed map write that records a launch.
+#: Waits before each retry of a map write needed for safe dispatch.
 _PUBLISH_BACKOFF_S = (0.1, 0.5)
 #: ``SimError.code`` when that write keeps failing.
 BATCH_LAUNCH_RECORD_CODE = "batch_launch_record_failed"
@@ -34,10 +34,11 @@ def observed_state(status: dict[str, Any] | None) -> str:
     return str((status or {}).get("state") or "")
 
 
-def publish_launch(path: str, document: dict[str, Any], job_id: str) -> None:
-    """Write the map that first records ``job_id`` as launched. A write that
-    keeps failing is an error, not a warning: the old map would let a later
-    ``--resume`` pay for the same units again."""
+def publish_shard_map(
+    path: str, document: dict[str, Any], job_id: str | None = None
+) -> None:
+    """Publish a launch observation or the final harvest plan. Dispatch
+    reopens this file, so continuing after a failed write can re-bill units."""
     from . import sim_batch_shard_map  # deferred: it imports sim_batch
 
     for delay in (*_PUBLISH_BACKOFF_S, None):
@@ -45,20 +46,26 @@ def publish_launch(path: str, document: dict[str, Any], job_id: str) -> None:
             sim_batch_shard_map._publish_batch_json(path, document)
             return
         except OSError as exc:
-            if delay is None:
+            if delay is not None:
+                time.sleep(delay)
+                continue
+            if job_id is None:
                 raise SimError(
-                    f"batch job {job_id} was observed, so it is paid for and "
-                    f"may still be running, but {path} could not record it as "
-                    f"launched: {exc}. Before any further --resume, make the "
-                    'file writable and, in this job\'s entry, set "state" to '
-                    f'"launched" and "{sim_batch_shard_map.UNSTARTED_WAITED_FIELD}"'
-                    " to null; an unedited map can submit its units again",
-                    code=BATCH_LAUNCH_RECORD_CODE,
+                    f"--resume: could not save the harvest to {path}: {exc}. "
+                    "Dispatch stopped. Make the map writable and retry --resume."
                 ) from exc
-            time.sleep(delay)
+            raise SimError(
+                f"batch job {job_id} was observed, so it is paid for and "
+                f"may still be running, but {path} could not record it as "
+                f"launched: {exc}. Before any further --resume, make the "
+                'file writable and, in this job\'s entry, set "state" to '
+                f'"launched" and "{sim_batch_shard_map.UNSTARTED_WAITED_FIELD}"'
+                " to null; an unedited map can submit its units again",
+                code=BATCH_LAUNCH_RECORD_CODE,
+            ) from exc
 
 
-def record_observed_launch(manifest: _ShardManifest, index: int) -> None:
+def record_observed_launch(manifest: _ShardManifest, index: int, job_id: str) -> None:
     """Move shard ``index`` to ``launched`` and make sure the map on disk says
     so. The transition is kept in memory only once it has been written."""
     from . import sim_batch_shard_map  # deferred: it imports sim_batch
@@ -66,14 +73,14 @@ def record_observed_launch(manifest: _ShardManifest, index: int) -> None:
     key = str(index)
     with manifest._lock:
         entry = manifest._entries.get(key, manifest.prior.get(key))
-        if entry is None:
+        if entry is None or entry["job_id"] != job_id:
             return
         advanced = sim_batch_shard_map.advance_entry(entry, "launched")
         if advanced is None and not manifest.unsaved:
             return  # already launched, and no write of the map has failed
         entries = {**manifest._entries, key: advanced or entry}
         document = sim_batch_shard_map.map_document(manifest, entries)
-        publish_launch(manifest.path, document, str(entry["job_id"]))
+        publish_shard_map(manifest.path, document, job_id)
         manifest._entries, manifest.unsaved = entries, False
 
 
@@ -101,6 +108,34 @@ def _remote_state_note(
     return f" [remote job {job_id}: {label}]"
 
 
+def _keep_job(
+    manifest: _ShardManifest, index: int, job_id: str, state: str, exc: BatchError
+) -> bool:
+    """Use the current job's record, including observations made before this
+    probe. A failed launch can have already replaced the prior job at this
+    index. A confirmed refusal leaves the new entry submitted."""
+    from .sim_batch import BATCH_UNKNOWN_JOB_CODE
+
+    key = str(index)
+    entry = manifest._entries.get(key, manifest.prior.get(key))
+    if entry is None or entry["job_id"] != job_id:
+        return False
+    if state and entry.get("state") not in ("pending", "submitted"):
+        record_observed_launch(manifest, index, job_id)
+        if state == "interrupted":
+            manifest.mark_interrupted(index)
+    seen = state or manifest.probed.get(job_id)
+    if seen in _AT_WORK_STATES:
+        return True
+    # A poll or an earlier resume may have recorded the launch even when
+    # neither the harvest nor this diagnostic could read the status.
+    return (
+        exc.code != BATCH_UNKNOWN_JOB_CODE
+        and seen not in BATCH_TERMINAL_STATES
+        and entry.get("state") == "launched"
+    )
+
+
 def lost_shard_error(
     exc: BatchError,
     config: BatchConfig,
@@ -108,19 +143,15 @@ def lost_shard_error(
     manifest: _ShardManifest | None,
     index: int | None,
 ) -> BatchError:
-    """The error a lost shard raises. ``manifest`` is the shard map of a
-    re-attach, ``None`` for a fresh submit. On a re-attach the state the probe
-    reads is recorded like any other, and a job that probe -- or, when it
-    reads nothing, the harvest -- saw at work makes the error
-    :class:`JobStillAtWork`."""
-    state = seen = _probe_state(config, job_id)
-    if manifest is not None and index is not None:
-        if state:
-            record_observed_launch(manifest, index)
-        if state == "interrupted":
-            manifest.mark_interrupted(index)
-        seen = state or str(manifest.probed.get(job_id) or "")
-    kind = JobStillAtWork if seen in _AT_WORK_STATES else BatchError
+    """Probe once for the diagnostic and the retry decision, including after
+    a fresh launch whose command failed before reporting success."""
+    state = _probe_state(config, job_id)
+    keep = (
+        manifest is not None
+        and index is not None
+        and _keep_job(manifest, index, job_id, state, exc)
+    )
+    kind = JobStillAtWork if keep else BatchError
     return kind(
         f"shard {index}: {exc.detail}{_remote_state_note(config, job_id, state)}",
         code=exc.code,
