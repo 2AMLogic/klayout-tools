@@ -136,7 +136,8 @@ def _check_aggregate_destination(aggregate_path: str | None, dirs: list[str]) ->
         ):
             raise SimError(
                 f"--report-out '{aggregate_path}' would overwrite "
-                f"member report '{member}'"
+                f"member report '{member}'",
+                carried=(aggregate_path, member),
             )
 
 

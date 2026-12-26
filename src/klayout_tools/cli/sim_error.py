@@ -1,4 +1,4 @@
-"""``klt sim``'s error for a request that could not be run (issue #10741).
+"""``klt sim``'s error for a request that could not be run (issues #10741, #10770).
 
 A :class:`~klayout_tools.sim_errors.SimError` names the caller's strings its
 message interpolates verbatim -- a ``--batch-set`` member's file name, a
@@ -10,14 +10,29 @@ one added a line a reader takes for ``klt``'s own. This hands them to
 control characters as an escape on the text line and leaves the rest of the
 message -- a line break ``klt`` wrote included -- and the JSON envelope as
 composed.
+
+An error raised deep in a request's validation names the request's values
+without carrying them, and there are hundreds of such raise sites: each
+names a measurement's name, an option's key, a library path. Rather than
+teach every one, the text line is also given every string of the requests
+the invocation reads -- kept by the loader as it reads each one
+(:func:`~klayout_tools.sim_errors.note_request`), never by opening the file
+again -- and a value the invocation passes itself, the request's own path. A
+string is only ever rewritten where the message holds it: one the message
+does not name changes nothing, and one with no control character replaces
+itself. What this cannot cover is a value the message names in a form the
+request does not spell it, a path with ``$VAR`` expanded; an error naming
+such a value carries it itself.
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from ..output_lock import OutputLockError
-from ..sim_errors import SimError
+from ..sim_errors import SimError, kept_request_strings
+from ._stdout_encoding import escaped
 from .output import emit_error
 
 
@@ -26,16 +41,43 @@ def emit_sim_error(
     format: str,
     *,
     details: dict[str, Any] | None = None,
+    requests: Sequence[str] = (),
 ) -> int:
     """Emit ``exc`` as ``klt sim``'s error envelope and return the exit code.
 
     ``details`` are the further ``error`` fields of the JSON envelope, as
-    :func:`~klayout_tools.cli.output.emit_error` takes them."""
+    :func:`~klayout_tools.cli.output.emit_error` takes them. ``requests`` are
+    the request files the invocation names: under ``--format text`` each such
+    path, and each string read from a request, that the message holds is
+    shown with its control characters as escapes, as the strings in
+    ``exc.carried`` are."""
     return emit_error(
         "sim",
         str(exc),
         format,
         code=exc.code,
         details=details,
-        carried=getattr(exc, "carried", ()),
+        carried=_carried(exc, format, requests),
     )
+
+
+def _carried(
+    exc: SimError | OutputLockError, format: str, requests: Sequence[str]
+) -> tuple[str, ...]:
+    """What ``exc`` carries, and under text the paths in ``requests`` and the
+    strings read from a request that the text line may have to fit."""
+    carried = tuple(getattr(exc, "carried", ()))
+    if format == "json":
+        return carried
+    named = (*requests, *kept_request_strings())
+    return (*carried, *filter(_needs_fitting, named))
+
+
+def _needs_fitting(value: str) -> bool:
+    """Whether the text line changes ``value``.
+
+    A string with no control character is left out: fitted, it would only
+    replace itself. One made of whitespace alone is left out too: it cannot
+    spell a forged row, and it is also what the ``--batch-set`` refusal
+    holds between its rows, which must stay the line breaks ``klt`` wrote."""
+    return bool(value.strip()) and escaped(value) != value
