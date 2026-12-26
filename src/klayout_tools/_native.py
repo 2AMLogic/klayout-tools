@@ -92,8 +92,12 @@ def load_yield_native(error_cls: type[Exception], docs_link: str) -> Any:
     # Only the imported binary can establish compatibility. The 0.1.0
     # wheel has no __version__, so use its metadata for diagnostics only.
     version = getattr(native, "__version__", None)
-    if isinstance(version, str) and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
-        parts = tuple(map(int, version.split(".")))
+    # The extra's range ignores a PEP 440 local label (`+local.1`) when it
+    # compares, so this check must too, or it rejects a build pip accepts.
+    pattern = r"([0-9]+\.[0-9]+\.[0-9]+)(\+[0-9A-Za-z]+([._-][0-9A-Za-z]+)*)?"
+    match = re.fullmatch(pattern, version) if isinstance(version, str) else None
+    if match:
+        parts = tuple(map(int, match[1].split(".")))
         if YIELD_NATIVE_MIN_VERSION <= parts < YIELD_NATIVE_MAX_VERSION:
             return native
 

@@ -137,8 +137,8 @@ def test_yield_verbs_refuse_legacy_module_before_analysis(
                 }
             )
         )
-        report = json.loads((EXAMPLES / "sim-report.json").read_text())
-        monkeypatch.setattr(sim, "run_sim", lambda *args, **kwargs: report)
+        # The refusal must come before a (possibly fleet-sized) dispatch.
+        monkeypatch.setattr(sim, "run_sim", lambda *a, **k: pytest.fail("dispatched"))
     else:
         path = (
             ROOT / "examples" / "yield-sensitivity" / "dominant-mismatch-samples.json"
@@ -153,9 +153,23 @@ def test_yield_verbs_refuse_legacy_module_before_analysis(
     assert found in error["message"]
     assert "pip install --upgrade" in error["message"]
     assert "uv sync --group yield" in error["message"]
+    assert not (tmp_path / ".klt").exists()
 
 
-@pytest.mark.parametrize("version", [None, "0.1.9", "0.2.0-rc.1", "unknown", "0.3.0"])
+@pytest.mark.parametrize(
+    "version",
+    [
+        None,
+        "0.1.9",
+        "0.2.0-rc.1",
+        "unknown",
+        "0.3.0",
+        "0.1.9+local.1",
+        "0.3.0+local.1",
+        "0.2.0-rc.1+local.1",
+        "0.2.0+",
+    ],
+)
 def test_yield_checks_loaded_binary_even_with_current_metadata(monkeypatch, version):
     _stub_yield_native(monkeypatch, SimpleNamespace(__version__=version), "0.2.0")
     with pytest.raises(yield_analysis.YieldError) as err:
@@ -163,14 +177,15 @@ def test_yield_checks_loaded_binary_even_with_current_metadata(monkeypatch, vers
     assert (version or "unversioned") in str(err.value)
 
 
-def test_yield_report_records_loaded_version_without_metadata(monkeypatch):
+@pytest.mark.parametrize("version", ["0.2.1", "0.2.0+local.1", "0.2.0+g1a2b-dirty"])
+def test_yield_report_records_loaded_version_without_metadata(monkeypatch, version):
     native = SimpleNamespace(
-        __version__="0.2.1",
+        __version__=version,
         analyze_yield_json=lambda request: '{"schema_version": 1, "measurements": []}',
     )
     _stub_yield_native(monkeypatch, native, None)
     report = yield_analysis.run_yield(str(EXAMPLES / "sim-report.json"))
     assert report["source"]["native"] == {
         "module": "klt_yield_native",
-        "version": "0.2.1",
+        "version": version,
     }

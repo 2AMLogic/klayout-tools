@@ -1787,6 +1787,8 @@ silently ignore count entries alongside samples or pool corners despite
 `target_sigma_scope: "per_corner"`. Re-run affected reports after upgrading.
 `klt yield`, `klt yield-campaign`, and `klt yield-sensitivity` reject an
 incompatible or unversioned extension before analysis with exit code `1`.
+`yield-campaign` checks before it dispatches the simulation. A local build
+label such as `0.2.0+local.1` is accepted when its release number is in range.
 With `--format json`, the error on stderr includes the required and found
 versions and upgrade instructions.
 
