@@ -30,6 +30,7 @@ from .extract import ExtractError
 from .extract_pdk_resolve import resolve_pdk_and_model_bindings
 from .extract_preflight import preflight_layout, require_declared_set_for_rename
 from .extract_validate import validate_run_extract_args
+from .parasitics_file import resolve_parasitics_file
 from .pex import (
     SCHEMA_VERSION,
     PexError,
@@ -41,6 +42,7 @@ from .pex import (
     _validate_measure_mode,
 )
 from .pex_device_delta import require_device_equivalence
+from .pex_dry_run_report import legs, not_checked
 from .pex_multi_top import _require_subckt_per_top
 from .pex_multi_top_flags import resolve_tops
 from .pex_resistance_graph import (
@@ -50,44 +52,6 @@ from .pex_resistance_graph import (
 from .pex_runset import PexExtractOptions, pin_control_fields
 from .sim import SimError, run_sim
 
-#: Codes a dry run always reports in ``not_checked[]`` -- what no amount of
-#: request validation can see without the extracted netlist. Documented in
-#: ``docs/cli/pex.md``.
-ALWAYS_NOT_CHECKED = (
-    # Anything needing the extracted netlist: net-name selectors
-    # (--critical-net, --mom-rlc-net) resolving to real nets, and whether the
-    # label roles a deck reads are actually present in the layout.
-    "extraction",
-    # pin_count_mismatch / pin_order_mismatch / flat_dut_mismatch /
-    # model_mismatch / instance_params_not_carried / device_delta -- all
-    # compare the extracted netlist's own text.
-    "netlist_diagnostics",
-    # The extracted-side `klt sim` staging, which runs against a DUT-swapped
-    # request pointing at a netlist that does not exist yet.
-    "extracted_leg_preflight",
-)
-
-
-def _not_checked(
-    *,
-    tie_nets: Sequence[tuple[str, str]] | None,
-    command: Sequence[str] | None,
-    flatten_schematic: bool,
-) -> list[str]:
-    """``not_checked[]``: the always-on codes plus one per flag whose effect
-    only exists downstream of the extraction this run did not do."""
-    codes = list(ALWAYS_NOT_CHECKED)
-    if tie_nets:
-        # --tie-net names a net of *this extraction's* body-bias report.
-        codes.append("tie_nets")
-    if command is not None:
-        # --measure-command is deliberately not executed by a dry run.
-        codes.append("measure_command")
-    if flatten_schematic:
-        # The flattener runs against the resolved schematic DUT at run time.
-        codes.append("flatten_schematic")
-    return codes
-
 
 def _extraction_preflight(
     layout_path: str,
@@ -95,10 +59,13 @@ def _extraction_preflight(
     *,
     options: PexExtractOptions,
     for_top: str | None = None,
+    file_out: dict[str, Any] | None = None,
 ) -> str:
     """Every engine-free check ``run_extract`` makes, in its own order, for
     the ``parasitics=True`` call ``klt pex`` always issues. Returns the
-    resolved top-cell name.
+    resolved top-cell name. ``file_out`` (the out-parameter idiom
+    ``extract_netlist_from_layout`` uses) receives ``"coefficient_file"``, the
+    validated ``--parasitics-file``, when one was given (issue #11236).
 
     :class:`~klayout_tools.extract.ExtractError` is re-raised as the same
     ``extraction failed: ...`` :class:`~klayout_tools.pex.PexError`
@@ -108,6 +75,7 @@ def _extraction_preflight(
     control characters as escapes (issue #10778).
     """
     device_options = device_deck_options(options.deck_options)
+    file_deck = None
     try:
         pdk_info, _model_bindings = resolve_pdk_and_model_bindings(
             deck_name=deck_name,
@@ -116,12 +84,24 @@ def _extraction_preflight(
             pdk_root=options.pdk_root,
             device_models=options.device_models,
         )
-        try:
-            resolve_parasitic_corner(
-                deck_name, get_parasitics_deck(deck_name), options.deck_options
+        if options.parasitics_file is not None:
+            # Issue #11236: the same file validation `run_extract` runs, and
+            # without --deck the deck the real preflight would extract with.
+            coefficient_file, file_deck = resolve_parasitics_file(
+                options.parasitics_file,
+                deck_name=deck_name,
+                deck_options=options.deck_options,
+                label_layers=options.label_layers,
             )
-        except (InvalidDeckOptionError, UnknownExtractionDeckError) as exc:
-            raise ExtractError(str(exc), carried=(deck_name,)) from exc
+            if file_out is not None:
+                file_out["coefficient_file"] = coefficient_file
+        else:
+            try:
+                resolve_parasitic_corner(
+                    deck_name, get_parasitics_deck(deck_name), options.deck_options
+                )
+            except (InvalidDeckOptionError, UnknownExtractionDeckError) as exc:
+                raise ExtractError(str(exc), carried=(deck_name,)) from exc
 
         _tie, critical_nets_set, parasitics_nets_set, _variants, net_selectors = (
             validate_run_extract_args(
@@ -163,6 +143,7 @@ def _extraction_preflight(
             top=options.top,
             deck_options=device_options,
             label_layers=options.label_layers,
+            deck=file_deck,
             refuse_options={
                 "--top-cell-pins": options.top_cell_pins_only,
                 "--abstract-cells": False,
@@ -210,10 +191,18 @@ def _preflight_tops(
     deck_name: str,
     tops: Sequence[str],
     options: PexExtractOptions,
+    file_out: dict[str, Any] | None = None,
 ) -> tuple[str, list[dict[str, str]] | None]:
-    """Resolve ``options.top`` once, or every ``--top`` in order (#5511)."""
+    """Resolve ``options.top`` once, or every ``--top`` in order (#5511). The
+    coefficient file is the same for every top, so only the first preflight
+    reports it into ``file_out``."""
     if len(tops) < 2:
-        return _extraction_preflight(layout_path, deck_name, options=options), None
+        return (
+            _extraction_preflight(
+                layout_path, deck_name, options=options, file_out=file_out
+            ),
+            None,
+        )
     resolved = [
         _extraction_preflight(
             layout_path, deck_name, options=replace(options, top=t), for_top=t
@@ -278,6 +267,7 @@ def run_pex_dry_run(
     mom_rlc_resistance_ohm: float | None = None,
     mom_rlc_capacitance_ff: float | None = None,
     mom_rlc_inductance_nh: float | None = None,
+    parasitics_file: str | None = None,
     measure_command: Sequence[str] | None = None,
     reference_netlist: str | None = None,
     measure_timeout_s: float | None = None,
@@ -405,8 +395,12 @@ def run_pex_dry_run(
         mom_rlc_resistance_ohm=mom_rlc_resistance_ohm,
         mom_rlc_capacitance_ff=mom_rlc_capacitance_ff,
         mom_rlc_inductance_nh=mom_rlc_inductance_nh,
+        parasitics_file=parasitics_file,
     )
-    resolved_top, tops_block = _preflight_tops(layout_path, deck_name, tops, options)
+    file_out: dict[str, Any] = {}
+    resolved_top, tops_block = _preflight_tops(
+        layout_path, deck_name, tops, options, file_out
+    )
     _dip.placement_count(layout_path, resolved_top, dip)
 
     body_paths = []
@@ -477,24 +471,22 @@ def run_pex_dry_run(
         "top": resolved_top,
         "tops": tops_block,
         "deck_options": _resolved_deck_options(deck_name, deck_options),
+        # Additive (issue #11236): present only with `--parasitics-file`.
+        **(
+            {"parasitics_file": file_out["coefficient_file"].report_block()}
+            if "coefficient_file" in file_out
+            else {}
+        ),
         "declared_pins": sorted(declared_pins) if declared_pins else None,
         # Issue #9556: one key per pin-promotion control given, none otherwise.
         **pin_control_fields(options),
         # `--extract-only` measures nothing at all, so it plans no leg.
-        "legs": [] if extract_only else _legs(device_only_leg),
+        "legs": [] if extract_only else legs(device_only_leg),
         "reference_netlist": env_provenance.repo_relative_path(
             reference_netlist_path or None, repo_root=repo_root
         ),
         "testbenches": testbenches,
-        "not_checked": _not_checked(
+        "not_checked": not_checked(
             tie_nets=tie_nets, command=command, flatten_schematic=flatten_schematic
         ),
     }
-
-
-def _legs(device_only_leg: bool) -> list[str]:
-    """The measurement legs this invocation would run. Every leg expands to
-    the same unit list -- the extracted and device-only requests are deep
-    copies of the testbench request with only the DUT netlist swapped (see
-    ``pex._prepare_dut_swapped_request``)."""
-    return ["schematic", "extracted"] + (["device-only"] if device_only_leg else [])

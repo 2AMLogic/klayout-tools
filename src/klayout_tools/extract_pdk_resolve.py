@@ -38,6 +38,7 @@ def resolve_pdk_and_model_bindings(
     from .extract_finfet import refuse_run_options
 
     refuse_run_options(deck_name, pdk_variant=pdk_variant, pdk_root=pdk_root)
+    _require_deck_for_pdk(deck_name, pdk_variant, pdk_root)
     pdk_info: dict[str, Any] | None = None
     # Populated only when a PDK resolves: `{<deck's device class name>:
     # DeviceBinding}` for every device class this deck extracts that has a
@@ -81,6 +82,19 @@ def resolve_pdk_and_model_bindings(
             primitive_resistor_bindings(deck_name, pdk_info["variant"])
         )
     return pdk_info, model_bindings
+
+
+def _require_deck_for_pdk(
+    deck_name: Any, pdk_variant: str | None, pdk_root: str | None
+) -> None:
+    """Issue #11236: a run with no curated deck (a ``--parasitics-file``
+    without ``--deck``) can bind no PDK device models -- the binding table is
+    keyed by deck family, so ``--pdk``/``--pdk-root`` is refused by name."""
+    if deck_name is None and (pdk_variant is not None or pdk_root is not None):
+        raise ExtractError(
+            "--pdk/--pdk-root requires --deck: PDK device models bind to a "
+            "curated deck, and a parasitics coefficient file names none"
+        )
 
 
 def _require_pdk_for_device_models(

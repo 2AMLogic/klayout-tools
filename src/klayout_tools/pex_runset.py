@@ -108,6 +108,8 @@ class PexExtractOptions:
     mom_rlc_resistance_ohm: float | None = None
     mom_rlc_capacitance_ff: float | None = None
     mom_rlc_inductance_nh: float | None = None
+    # Issue #11236: the `--parasitics-file` coefficient file, or `None`.
+    parasitics_file: str | None = None
 
     def run_extract_kwargs(self) -> dict[str, Any]:
         """The keyword arguments of the parasitics-path ``run_extract`` call
@@ -152,6 +154,7 @@ class PexExtractOptions:
             "mom_rlc_resistance_ohm": self.mom_rlc_resistance_ohm,
             "mom_rlc_capacitance_ff": self.mom_rlc_capacitance_ff,
             "mom_rlc_inductance_nh": self.mom_rlc_inductance_nh,
+            "parasitics_file": self.parasitics_file,
         }
 
     def device_only_kwargs(self) -> dict[str, Any]:
@@ -165,7 +168,9 @@ class PexExtractOptions:
         served: that leg is the testbench's DUT on another run, so it has to
         declare the same interface as the parasitic one -- an over-promoted
         device-only ``.SUBCKT`` would fail to bind exactly as the parasitic
-        one did before the controls were forwarded."""
+        one did before the controls were forwarded. So is the coefficient
+        file (issue #11236): without ``--deck`` it is the only source of
+        layers, so even a parasitic-free leg needs it."""
         from .decks.parasitics import device_deck_options
 
         return {
@@ -181,6 +186,7 @@ class PexExtractOptions:
             "pin_source_cells": self.pin_source_cells,
             "label_layers": self.label_layers,
             "device_models": self.device_models,
+            "parasitics_file": self.parasitics_file,
         }
 
 
@@ -393,19 +399,21 @@ def run_extract_leg(
       existed, and the exact call this module's callers made then.
     - ``runset is not None`` and no ``deck_name`` -- the runset engine's
       device-only leg (``extract_options(runset)``).
-    - ``runset is not None`` **and** ``deck_name`` -- the merged route
-      (issue #6606): :func:`klayout_tools.pex_merged_leg.merged_runset_extract`
-      runs the runset leg *and* a curated parasitic extraction, joins them
-      by the geometric net correspondence, and attaches the curated
-      parasitic network to the runset devices. ``deck_name`` and the
-      ``label_layers``/``device_models`` fields of ``options`` route to the
-      curated leg here; every other option only a richer curated parasitic
-      model could serve is refused by name in there.
+    - ``runset is not None`` **and** ``deck_name`` or
+      ``options.parasitics_file`` -- the merged route (issue #6606):
+      :func:`klayout_tools.pex_merged_leg.merged_runset_extract` runs the
+      runset leg *and* a parasitic extraction (the curated deck's, or the
+      coefficient file's own when no deck is named -- issue #11236), joins
+      them by the geometric net correspondence, and attaches that parasitic
+      network to the runset devices. ``deck_name``,
+      ``options.parasitics_file`` and the ``label_layers``/``device_models``
+      fields of ``options`` route to that leg here; every other option only
+      a richer parasitic model could serve is refused by name in there.
 
     Raises :class:`ExtractError` (the caller wraps it into a ``PexError``)
     for every extraction-side failure and usage refusal.
     """
-    if runset is not None and deck_name:
+    if runset is not None and (deck_name or options.parasitics_file):
         from .pex_merged_leg import merged_runset_extract
 
         return merged_runset_extract(

@@ -7,7 +7,7 @@ first-order lumped RC interconnect parasitics (see "Parasitic (RC)
 extraction" below).
 
 ```
-klt extract <file> [--engine klayout|klayout-runset] --deck sky130|gf180mcu|sg13g2|sg13cmos5l|asap7 [--deck-file <runset.lvs>] [--deck-var <name>=<value> ...] [--runset-timeout <s>] [-o|--output <netlist.spice>] [--top <cell>] [--pdk <variant>] [--pdk-root <root>] [--parasitics] [--substrate-tie-ohms <ohms>] [--top-cell-pins] [--pins <A,B,VDD,VSS>] [--rename-declared-pins] [--tie-declared-pins] [--safe-spice-names] [--deck-option <key>=<value> ...] [--label-layer <role>=<layer>/<datatype> ...] [--label-scope top] [--device-model <class>=<subckt> ...] [--device-param <class>:<param>=<name>[:<suffix>] ...] [--defer-resistor-fixed-offset] [--omit-dead-metal] [--abstract-cells <glob> ...] [--abstract-cell-lef <path> ...] [--subcircuit <cell>] [--subcircuit-output <path>] [--hierarchical-cells <cell>[,<cell>...]] [--progress|--no-progress] [--backend local|batch] [--timeout-s <s>] [--batch-root <dir>] [--batch-include <glob> ...] [--batch-exclude <glob> ...] [--format text|json]
+klt extract <file> [--engine klayout|klayout-runset] --deck sky130|gf180mcu|sg13g2|sg13cmos5l|asap7 [--deck-file <runset.lvs>] [--deck-var <name>=<value> ...] [--runset-timeout <s>] [-o|--output <netlist.spice>] [--top <cell>] [--pdk <variant>] [--pdk-root <root>] [--parasitics] [--parasitics-file <coeff.json>] [--substrate-tie-ohms <ohms>] [--top-cell-pins] [--pins <A,B,VDD,VSS>] [--rename-declared-pins] [--tie-declared-pins] [--safe-spice-names] [--deck-option <key>=<value> ...] [--label-layer <role>=<layer>/<datatype> ...] [--label-scope top] [--device-model <class>=<subckt> ...] [--device-param <class>:<param>=<name>[:<suffix>] ...] [--defer-resistor-fixed-offset] [--omit-dead-metal] [--abstract-cells <glob> ...] [--abstract-cell-lef <path> ...] [--subcircuit <cell>] [--subcircuit-output <path>] [--hierarchical-cells <cell>[,<cell>...]] [--progress|--no-progress] [--backend local|batch] [--timeout-s <s>] [--batch-root <dir>] [--batch-include <glob> ...] [--batch-exclude <glob> ...] [--format text|json]
 klt extract <request.json>|-|'{...}' [--backend local|batch] [--timeout-s <s>] [--format text|json]
 klt extract [<file>] --check <report.json> [--netlist <file> | --rerun] [--format text|json]
 ```
@@ -43,7 +43,10 @@ two disagree, this document (and the code) win.
   `--device-param sg13_hv_nmos:W=w:u`. Without it the call is parameter-free
   and the PDK subcircuit's defaults apply. `--engine klayout-runset` only (a
   clean error elsewhere). See "Carrying measured parameters" under "Engine".
-- `--deck` — required for `--engine klayout` (the default); refused by name
+- `--deck` — required for `--engine klayout` (the default), unless
+  `--parasitics-file` is given: a coefficient file without `--deck` brings
+  its own `layers` and is then the deck (issue #11236, "Parasitic
+  coefficients from a file" below); refused by name
   under `--engine klayout-runset`. The connectivity + device-extraction deck to run.
   Currently: `sky130`, `gf180mcu`, `sg13g2`, `sg13cmos5l`. `sg13g2`'s device
   coverage is MOS (thin-oxide `sg13_lv_*` plus, as of issue #1231, the
@@ -126,6 +129,15 @@ two disagree, this document (and the code) win.
   extra `R`/`C` cards in the written netlist and a `parasitics` block in the
   JSON. When omitted, the output is byte-identical to a schematic-equivalent
   extraction. See "Parasitic (RC) extraction" below.
+- `--parasitics-file` — optional, unset by default; requires `--parasitics`
+  (a usage error, exit `2`, otherwise); refused by name under
+  `--backend batch` and `--engine klayout-runset`. A JSON file whose R/C
+  coefficient tables replace the deck's curated ones, so a process with no
+  curated deck here extracts with its own numbers (issue #11236). Unknown or
+  missing keys, wrong list lengths and negative or non-numeric values are
+  errors naming the key. The report's `parasitics.coefficient_file` names
+  the file and its SHA-256, and `--check` verifies it. See "Parasitic
+  coefficients from a file" below.
 - `--top-cell-pins` — optional, off by default. Promote **only** labels drawn
   directly in the top cell to top-level pins. Because extraction is flat
   (`begin_shapes_rec`), the default behaviour promotes *every* named net to a
@@ -369,7 +381,10 @@ klt extract layout/top.gds --deck sky130 --pdk sky130A -o top.spice \
   whole. From the command line only the layout, `--deck`, `--top`, `--pdk`,
   `--parasitics`, `--no-netlist`, `--deck-option` and `-o` are forwarded; any
   other flag is refused (exit `1`) — put the run in a request document, which
-  is how a batch run asks for a SPEF (`spef`, below).
+  is how a batch run asks for a SPEF (`spef`, below). `--parasitics-file`
+  (and the request field `parasitics_file`) is refused in both forms by
+  name: the coefficient file would have to reach the executing host
+  (issue #11236).
   The batch backend refuses `pdk_root` because the runner uses its own PDK.
   It also refuses `subcircuit` and `subcircuit_output` because the runner
   does not return the sliced deck. Use `--backend local` for these fields.
@@ -473,6 +488,7 @@ Every field name is the flag's own `dest`, so the mapping is one-for-one:
 | `top` | string | `--top` |
 | `pdk` / `pdk_root` | string | `--pdk` / `--pdk-root` |
 | `parasitics` | bool | `--parasitics` |
+| `parasitics_file` | string | `--parasitics-file` (issue #11236); requires `parasitics` |
 | `mom_net` | string | `--mom-net` |
 | `spef` | string | `--spef` |
 | `report_parasitics` | string | `--report-parasitics` (issue #5816): `"full"` (the default) or `"slim"`; `"slim"` requires `spef` |
@@ -6818,6 +6834,105 @@ Other decks accept `nominal`. The resolved value is recorded in
 `provenance.deck.options.parasitic_corner`, and its `options_explicit` entry
 records whether it was requested. Simulation PVT settings are independent.
 
+### Parasitic coefficients from a file (`--parasitics-file`, issue #11236)
+
+`--parasitics` takes its R and C from the deck's curated
+`ParasiticsDeck` tables. `--parasitics-file <coeff.json>` replaces those
+tables with a JSON file, in one of two uses:
+
+- **With `--deck`:** the curated deck still supplies the devices and the
+  layers, and the file replaces its coefficients. The file must not carry
+  `layers`, and its metal lists must match the deck's stack (sky130: 6
+  metals, so `metals` has 6 entries, `metal_overlaps` and `cuts` 5).
+- **Without `--deck`:** the file's `layers` block binds each role to a
+  `layer/datatype`, and the file is the deck. The report's `deck` is `null`
+  and `provenance.deck` identifies the file (`name`, `content_hash`,
+  `released: null`), the way the runset engine pins its runset. The written
+  netlist's first line reads `extracted by klt extract --parasitics-file
+  <path>`. Devices are generic `nfet`/`pfet` once `active` and `nwell` are
+  bound; without them the netlist is wiring only. `--pdk`/`--pdk-root` and
+  `--substrate-spreading` need a curated deck and are refused by name.
+
+```
+klt extract side.gds --parasitics --parasitics-file coeff.json -o side.spice
+```
+
+A complete file for a made-up three-level stack (every value invented):
+
+```json
+{
+  "layers": {
+    "poly": "100/0", "contact": "101/0",
+    "metals": ["102/0", "103/0", "106/0"], "cuts": ["104/0", "105/0"],
+    "metal_labels": ["102/10", "103/10", null]
+  },
+  "diffusion": null,
+  "poly": {"sheet_res_ohm_sq": 10.0, "cap_area_ff_um2": 0.1, "cap_perim_ff_um": 0.05},
+  "metals": [
+    {"sheet_res_ohm_sq": 1.0, "cap_area_ff_um2": 0.05, "cap_perim_ff_um": 0.04},
+    {"sheet_res_ohm_sq": 0.5, "cap_area_ff_um2": 0.03, "cap_perim_ff_um": 0.03},
+    {"sheet_res_ohm_sq": 0.25, "cap_area_ff_um2": 0.02, "cap_perim_ff_um": 0.02}
+  ],
+  "metal_overlaps": [0.02, 0.01],
+  "metal_sidewalls": [0.06, 0.05, null],
+  "metal_sidewall_lookback_um": [0.2, 0.2, null],
+  "cuts": [{"name": "V1", "nominal_ohm": 5.0}, {"name": "V2", "nominal_ohm": 4.0}],
+  "poly_contact": {"name": "PC", "nominal_ohm": 2.0},
+  "diffusion_contacts": null
+}
+```
+
+**The coefficient keys** are the fields of `ParasiticsDeck`, and every one
+must be present — `null` is the one way to say a role is not modelled, and it
+then appears in `metals_without_coefficient` /
+`overlap_pairs_without_coefficient` and their `warnings[]` entries exactly as
+a curated gap does (the warning names the file):
+
+| Key | Shape | Length |
+| --- | --- | --- |
+| `poly`, `diffusion` | a conductor object, or `null` | — |
+| `metals` | array of conductor objects or `null` | one per metal |
+| `metal_overlaps` | array of numbers or `null` (fF/um²) | `len(metals) - 1` |
+| `metal_sidewalls` | array of numbers or `null` (fF/um) | one per metal |
+| `metal_sidewall_lookback_um` | array of numbers or `null` (um) | one per metal; each entry `null` exactly when its `metal_sidewalls` entry is |
+| `cuts` | array of cut objects or `null` | `len(metals) - 1`, index-aligned with the adjacent metal pairs; a written `lower_metal_index` must equal the entry's position |
+| `poly_contact` | a cut object, or `null` | — |
+| `diffusion_contacts` | `{"nfet_sd": cut, "pfet_sd": cut}` with either role `null` or absent, or `null` | — |
+
+A **conductor object** carries `sheet_res_ohm_sq`, `cap_area_ff_um2` and
+`cap_perim_ff_um` (required, numbers ≥ 0) and may carry the optional
+`sheet_res_high_ohm_sq` / `sheet_res_low_ohm_sq`. A **cut object** carries
+`name` (a non-empty string) and `nominal_ohm` (required), and may carry
+`high_ohm` / `low_ohm`. `--deck-option parasitic_corner=high|low` selects
+those corner resistances for every modelled role; a role that publishes none
+for the selected corner is an error naming it. The file has no capacitance
+corner, and no other deck option: without `--deck`, any other
+`--deck-option` key is refused.
+
+**The `layers` block** (deck-less runs only) carries `poly`, `contact`,
+`metals` and `cuts` (`layer/datatype` strings; `cuts` index-aligned with the
+adjacent metal pairs, one per pair) and optionally `metal_labels` (one per
+metal, `null` for none), `poly_label`, `substrate_net` (default `vsubs`) and
+`active` + `nwell` (both or neither). `diffusion` and `diffusion_contacts`
+measure MOS source/drain geometry, so without `active`/`nwell` they must be
+`null`. Two conductor roles on one `layer/datatype` is an error.
+
+**Strictness.** An unknown key, a missing key, a list of the wrong length, a
+negative or non-numeric value, a key written twice, a `layers` block beside
+`--deck`, and `diffusion` without `active`/`nwell` each exit `1` with
+`--parasitics-file '<path>': ...` naming the key — never a silent zero. A
+missing or unreadable file is the same exit `1`.
+
+**Report and `--check`.** A file run adds `parasitics.coefficient_file`
+(`{name, path, sha256}`; `path` is the usual `{path, scope}` envelope and
+`sha256` the bare hex digest `sha256sum` prints) and one header line to the
+written netlist naming the file and its digest. `--check` compares the
+recorded digest with the file's current one: a changed file is `drifted`
+(exit `3`), a missing one `unverifiable` (exit `4`), as for the input
+layout and the netlist. `--check --rerun` does not replay `--parasitics`
+(its documented limitation), and a deck-less report has no `deck` to rerun.
+A run without the flag writes the same report and netlist as before.
+
 ### Engine: a first-order lumped reduction (not a wrapped PEX engine)
 
 The addendum deferred the engine choice to this implementation. KLayout's pip
@@ -9431,6 +9546,11 @@ change got. Values of `nets[].capacitance_ff` and `total_capacitance_ff` move
 (crossover charge relocates to the new coupling term) without their
 definitions changing.
 
+**Additive field, no `schema_version` bump (issue #11236):**
+`coefficient_file` (`{name, path, sha256}`) is present only when
+`--parasitics-file` was given; it names the file whose tables produced every
+R and C in the block. See "Parasitic coefficients from a file" above.
+
 **Additive field, no `schema_version` bump (issue #798):** `mom_crosscheck`
 is new (`null` unless `--mom-net` was given). When `--mom-net` names a net,
 that net's `capacitance_ff` (in both `nets[]` and the written SPICE, and
@@ -11240,7 +11360,7 @@ numbering described in
 | ------------------ | -------------------------- | ------------------------------------------------------------------------------------------------------ |
 | `schema_version`   | integer                    | Version of this command's JSON shape (currently `8`, per `docs/json-contract.md`). The `{path, scope}` envelope applies to `file` since version 4 (#2659), `spef_path` since 5 (#9586), `netlist_path` and `abstracted_cells[].lef_path` since 6 (#9595), `subcircuit.path` since 7 (#9639), and both runset `deck_file` fields since 8 (#9677). |
 | `file`             | object                     | The input layout this run read and hashed, as the committable `{"path", "scope"}` envelope (issue #2659, `schema_version` 4 — it was the raw input path string through `schema_version` 3): `scope: "repo"` with a repo-relative POSIX `path` when the layout lives inside the repo the invocation resolved, `{"path": null, "scope": "external"}` when it does not. The producing host's absolute path is never echoed. This is the field `provenance.input.content_hash` covers, so it is also the one a consumer re-hashes to verify that hash against the artifact rather than against another claim — `klt signoff --manifest`'s `input_verified` gate resolves `scope: "repo"` against the repo root of the *evidence file's* own location, which is what lets a committed `klt extract` envelope be re-verified from any clone instead of only on the machine that wrote it. Same shape `klt sim`'s `netlist` and `klt pex`'s `layout` carry (issue #1261); see [`docs/json-contract.md`](../json-contract.md)'s "Path fields: envelope vs. plain string". |
-| `deck`             | string                     | Extraction deck used (`"sky130"` / `"gf180mcu"`).                                                      |
+| `deck`             | string \| `null`           | Extraction deck used (`"sky130"` / `"gf180mcu"`). `null` under `--engine klayout-runset` (the runset is the deck) and for a deck-less `--parasitics-file` run (issue #11236: the file is the deck, and `provenance.deck` pins it). |
 | `top`              | string                     | Top cell the netlist was extracted from.                                                               |
 | `dbu_um`           | number (float)             | Database unit in micrometres, same semantics as `klt layers`/`klt drc`.                                |
 | `netlist_path`     | object \| `null`           | The written SPICE netlist (`--output`, or the computed default beside the input) as a `{"path", "scope"}` envelope since `schema_version` 6 (issue #9595; a plain absolute path string in `schema_version` <= 5 reports): `scope: "repo"` with a repo-relative `path` inside the checkout containing the input layout, `{"path": null, "scope": "external"}` outside it or in a git-ignored directory. `null` — not `{"path": null, "scope": "absent"}` — only when `--no-netlist` was passed. Issue #2659 had left it a plain string because the envelope degrades to `path: null` for a netlist written outside the layout's checkout, leaving no handle on the file; that loss is bounded the way it is for `spef_path`: the caller chose `-o` (or knows it defaults beside the layout), `--format text` prints the repo-relative path, and `netlist_sha256`/`netlist_normalized_sha256` bind the report to the written bytes whatever the scope. A default `--spef` report therefore passes `klt env-provenance lint-envelope` without a hand-rolled root-strip. **A caller chaining on the written netlist** (`klt sim`, `klt lvs`) takes the path it passed as `-o`, or `netlist_path.path` resolved against the layout's checkout; the Python `run_extract` return keeps the real path and a library caller emitting it applies `klayout_tools.extract_output_paths.scope_output_paths(report, layout)`. See [`docs/json-contract.md`](../json-contract.md)'s "Path fields: envelope vs. plain string". |
@@ -11528,6 +11648,13 @@ signal issue #1149 was filed to add: it means the curated deck's own source
 changed since this report was committed, so the previously-recorded
 `devices`/`nets` (and any downstream `klt lvs` comparison against them) can
 no longer be trusted to still reproduce without re-running.
+
+A report made with `--parasitics-file` (issue #11236) carries a fourth row,
+`parasitics.coefficient_file.sha256`, comparing the recorded digest of the
+coefficient file with the file's current one: a changed file is `drifted`,
+a missing one `unverifiable`, like the layout and the netlist. When the run
+had no `--deck` (the file was the deck), the `provenance.deck.content_hash`
+row compares that same file instead of a curated deck's sources.
 
 For a `--engine klayout-runset` report, `--check` compares the hash of
 `deck_file` with `provenance.runset.content_hash`. It resolves a repo-scoped

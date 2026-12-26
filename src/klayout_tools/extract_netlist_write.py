@@ -157,6 +157,18 @@ def _write_nc_safe_netlist(
     _restore_nc_prefix(netlist_path, placeholder)
 
 
+def netlist_deck_description(deck_name: Any, coefficient_file: Any) -> str:
+    """The written deck's first line: the invocation that produced it (issue
+    #11236 names a ``--parasitics-file`` deck-less run by its file, since no
+    ``--deck`` was given)."""
+    parts = ["extracted by klt extract"]
+    if deck_name is not None:
+        parts.append(f"--deck {deck_name}")
+    if coefficient_file is not None:
+        parts.append(f"--parasitics-file {coefficient_file.path}")
+    return " ".join(parts)
+
+
 def write_flat_netlist(
     *,
     kdb: Any,
@@ -176,10 +188,15 @@ def write_flat_netlist(
     pin_order: Any = (),
     nwell_body_binding_lines: list[str] | None = None,
     safe_spice_names: bool = False,
+    coefficient_file: Any = None,
 ) -> tuple[Any, Any, Any, SafeSpiceRenames | None]:
     """Write the deck and return ``(reported_netlist_path, netlist_sha256,
     pin_ties, safe_spice_renames)`` -- the last ``None`` unless ``safe_spice_names``
-    was given (issue #9207). ``physical_nets``: the pre-injection ``nets[]``."""
+    was given (issue #9207). ``physical_nets``: the pre-injection ``nets[]``.
+
+    ``coefficient_file`` (issue #11236) is the loaded ``--parasitics-file``,
+    whose path and digest the header names so the written R/C cards trace
+    back to their coefficients; ``None`` writes the header as before."""
 
     # Issue #2761: a FinFET deck gets its own card writer (`L`/`W`/`NFIN`,
     # the PDK reference CDL's parameter set); every other deck keeps the
@@ -201,12 +218,17 @@ def write_flat_netlist(
         )
     )
     writer.use_net_names = True
-    netlist_description = f"extracted by klt extract --deck {deck_name}"
+    netlist_description = netlist_deck_description(deck_name, coefficient_file)
     # Issue #8319: per-(master, pin) provenance a two-step `klt lvs` reads to
     # trust exactly the n-well body pins this extraction bound.
     netlist_description += "".join(
         "\n* " + line for line in nwell_body_binding_lines or ()
     )
+    if coefficient_file is not None:
+        netlist_description += (
+            f"\n* parasitic coefficients from --parasitics-file "
+            f"{coefficient_file.path} (sha256 {coefficient_file.sha256})"
+        )
     if parasitics_report is not None:
         netlist_description += "\n" + _parasitic_model_header_comment(
             substrate_tie_requested

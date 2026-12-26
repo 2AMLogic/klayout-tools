@@ -31,7 +31,6 @@ docs/cli/sim.md's "Exit codes" section.)
 
 import argparse
 import os
-import shlex
 import sys
 
 from .. import pex_async, pex_runset
@@ -46,6 +45,7 @@ from ..pex_device_delta import (
     parse_device_equivalence,
 )
 from ..pex_dry_run import run_pex_dry_run
+from ..pex_measure_command import parse_measure_command
 from ..pex_progress_pipe import finish_progress_line
 from ._declared_pin_parsing import parse_def_pins, parse_pin_source_cells
 from ._parsing import (
@@ -97,6 +97,8 @@ _REQUEST_PATH_FIELDS = (
     "deck_file",
     # `--def-pins` (issue #9556): a DEF path, re-read on a bare `--attach`.
     "def_pins",
+    # `--parasitics-file` (issue #11236): the coefficient file, likewise.
+    "parasitics_file",
 )
 
 
@@ -228,10 +230,13 @@ def run(args: argparse.Namespace) -> int:
             )
         except ExtractError as exc:
             return _fail(args, str(exc), exit_code=EXIT_USAGE_ERROR)
+        # Issue #11236: `--parasitics-file` without `--deck` brings the deck
+        # (its `layers` block), so `--deck` is optional then too.
+        deck_optional = runset is not None or args.parasitics_file is not None
         missing = [
             flag
             for flag, value in (("layout", args.layout), ("--deck", args.deck))
-            if value is None and not (flag == "--deck" and runset is not None)
+            if value is None and not (flag == "--deck" and deck_optional)
         ]
         if missing:
             return _fail(
@@ -279,7 +284,7 @@ def run(args: argparse.Namespace) -> int:
         # here is the only place the string form exists. The command is
         # never handed to a shell, so quoting is resolved once, visibly,
         # rather than by whatever `/bin/sh` the host happens to have.
-        measure_command = _parse_measure_command(args.measure_command)
+        measure_command = parse_measure_command(args.measure_command)
         dry_run = getattr(args, "dry_run", False)
         if dry_run and runset is not None:
             raise PexError(
@@ -381,6 +386,9 @@ def run(args: argparse.Namespace) -> int:
             mom_rlc_resistance_ohm=args.mom_rlc_resistance_ohm,
             mom_rlc_capacitance_ff=args.mom_rlc_capacitance_ff,
             mom_rlc_inductance_nh=args.mom_rlc_inductance_nh,
+            # `--parasitics-file` (issue #11236): the JSON coefficient file
+            # the extracted leg's R/C come from. `None` when never given.
+            parasitics_file=args.parasitics_file,
             # `--measure-command`/`--reference-netlist`/
             # `--measure-timeout-s` (issue #2478): measure both legs with a
             # caller-supplied command instead of `klt sim` testbenches.
@@ -475,23 +483,3 @@ def _emit_report(args: argparse.Namespace, report: dict) -> int:
     if report["status"] == "fail":
         return EXIT_ROW_FAILED
     return EXIT_PASS
-
-
-def _parse_measure_command(raw: str | None) -> list[str] | None:
-    """``--measure-command``'s shell-quoted string as an argv list (issue
-    #2478), or ``None`` when the flag was never given.
-
-    A string that splits to nothing (empty, or only whitespace/quotes) is a
-    clean :class:`~klayout_tools.pex.PexError` -- the same exit-1 error
-    envelope every other malformed `klt pex` flag produces -- rather than an
-    argv list that would fail much later inside :func:`subprocess.run`.
-    """
-    if raw is None:
-        return None
-    try:
-        argv = shlex.split(raw)
-    except ValueError as exc:
-        raise PexError(f"--measure-command could not be parsed: {exc}") from exc
-    if not argv:
-        raise PexError("--measure-command is empty -- name the command to run")
-    return argv

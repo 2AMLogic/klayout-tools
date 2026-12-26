@@ -87,8 +87,11 @@ def assemble_extract_report(
     voltage_domain_warnings: Any,
     warnings: Any,
     lvs_net_names: Mapping[str, Any] | None = None,
+    coefficient_file: Any = None,
 ) -> dict[str, Any]:
-    """Build the ``run_extract`` result dict (byte-identical to the inline code)."""
+    """Build the ``run_extract`` result dict (byte-identical to the inline
+    code). ``coefficient_file`` (issue #11236) is the loaded
+    ``--parasitics-file``, or ``None``."""
     # Issue #2659: `file` -- the input layout `provenance.input.content_hash`
     # below covers -- is normalised against the repo root resolved from the
     # layout's own location, the same "walk up from the input" anchor
@@ -318,6 +321,21 @@ def assemble_extract_report(
         include_klayout_version_mismatch=True,
     )
 
+    # Issue #11236: a `--parasitics-file` run identifies its coefficients.
+    # Without `--deck` the file *is* the deck, so `provenance.deck` pins it
+    # (the runset engine's shape for its own runset) in place of the `null`
+    # `build_provenance` gives an unnamed deck; the additive
+    # `parasitics.coefficient_file` names the file either way.
+    if coefficient_file is not None:
+        if deck_name is None:
+            result["provenance"]["deck"] = coefficient_file.provenance_deck_block(
+                deck_options
+            )
+        if parasitics_report is not None:
+            parasitics_report["coefficient_file"] = coefficient_file.report_block(
+                repo_root=repo_root
+            )
+
     # Additive, independently-optional field (issue #216 addendum): `null`
     # unless `--parasitics` was given, a `parasitics` summary block otherwise.
     result["parasitics"] = parasitics_report
@@ -399,8 +417,9 @@ def _describe_label_layers(
     datatype]`` arrays, ``null`` for a cleared role), sorted by role, or
     ``None`` when no override was given.
 
-    The inverse of :func:`_label_layers_from_report`, which reads the same
-    shape back out of a committed report for ``--check --rerun``.
+    The inverse of :func:`klayout_tools.extract_rerun_replay.
+    _label_layers_from_report`, which reads the same shape back out of a
+    committed report for ``--check --rerun``.
     """
     if not label_layers:
         return None

@@ -35,8 +35,10 @@ from test_pex_multi_top import _make_two_top_resistor_layout, _two_top_request
 #: The parasitics-free ``run_extract`` options the ``--device-only-leg``
 #: extraction serves (issue #3298): the nine it always did plus the three
 #: pin-promotion controls (issue #9556), so that leg declares the interface
-#: the parasitic one does. Pinned by name -- a control added to the bundle
-#: but not here would leave the third leg over-promoted.
+#: the parasitic one does, plus the coefficient file (issue #11236) -- with
+#: no ``--deck`` it is that leg's only source of layers. Pinned by name -- a
+#: control added to the bundle but not here would leave the third leg
+#: over-promoted.
 DEVICE_ONLY_KEYS = {
     "top",
     "pdk_variant",
@@ -50,6 +52,7 @@ DEVICE_ONLY_KEYS = {
     "pin_source_cells",
     "label_layers",
     "device_models",
+    "parasitics_file",
 }
 
 #: The three ``extraction` echo fields, one per control.

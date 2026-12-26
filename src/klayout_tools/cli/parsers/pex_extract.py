@@ -380,6 +380,27 @@ def add_pex_extraction_args(
             "Requires --mom-rlc-net."
         ),
     )
+    add_shared_arg(
+        pex_parser,
+        "--parasitics-file",
+        help=(
+            "take every parasitic R/C coefficient of the extracted leg from "
+            "this JSON file instead of the deck's curated tables (issue "
+            "#11236), as `klt extract --parasitics-file`. With --deck the "
+            "curated deck still supplies devices and layers and the file's "
+            "lists must match its metal stack; without --deck (and without "
+            "--engine klayout-runset) the file's 'layers' block is the deck. "
+            "Under --engine klayout-runset, --deck or this flag selects the "
+            "merged route: the file's ground and overlap terms attach to "
+            "the runset devices (its sidewall terms do not apply -- "
+            "--critical-net* is refused there). Unknown or missing keys, "
+            "wrong list lengths and negative values are errors naming the "
+            "key; null says a role is not modelled. `extraction."
+            "coefficient_file` names the file and its SHA-256. See "
+            "docs/cli/pex.md, 'Runset engine' and docs/cli/extract.md, "
+            "'Parasitic coefficients from a file'"
+        ),
+    )
     _add_runset_engine_args(pex_parser)
 
 

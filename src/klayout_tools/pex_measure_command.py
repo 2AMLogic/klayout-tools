@@ -1,4 +1,9 @@
-"""Run a caller-supplied PEX measurement command for a single netlist."""
+"""A caller-supplied PEX measurement command: its ``--measure-command``
+argv parsing and the run of it for a single netlist.
+
+:func:`parse_measure_command` moved here verbatim from
+:mod:`klayout_tools.cli.pex_cmd` (file-size ratchet, issue #11236).
+"""
 
 from __future__ import annotations
 
@@ -304,3 +309,23 @@ def _stderr_tail(record: StderrRecord, *, lines: int = 10) -> str:
     if not tail:
         return ""
     return " -- stderr tail:\n" + "\n".join(tail)
+
+
+def parse_measure_command(raw: str | None) -> list[str] | None:
+    """``--measure-command``'s shell-quoted string as an argv list (issue
+    #2478), or ``None`` when the flag was never given.
+
+    A string that splits to nothing (empty, or only whitespace/quotes) is a
+    clean :class:`~klayout_tools.pex.PexError` -- the same exit-1 error
+    envelope every other malformed `klt pex` flag produces -- rather than an
+    argv list that would fail much later inside :func:`subprocess.run`.
+    """
+    if raw is None:
+        return None
+    try:
+        argv = shlex.split(raw)
+    except ValueError as exc:
+        raise PexError(f"--measure-command could not be parsed: {exc}") from exc
+    if not argv:
+        raise PexError("--measure-command is empty -- name the command to run")
+    return argv

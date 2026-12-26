@@ -209,6 +209,24 @@ def add_extract_parser(
             "schematic-equivalent extraction. See docs/cli/extract.md."
         ),
     )
+    add_shared_arg(
+        extract_parser,
+        "--parasitics-file",
+        help=(
+            "take every parasitic R/C coefficient from this JSON file "
+            "instead of the deck's curated tables (issue #11236); requires "
+            "--parasitics. With --deck the curated deck still supplies the "
+            "devices and layers and the file's lists must match its metal "
+            "stack. Without --deck the file's 'layers' block binds each role "
+            "to a layer/datatype and the file is the deck, so a process with "
+            "no curated deck extracts with its own numbers. Unknown or "
+            "missing keys, wrong list lengths and negative or non-numeric "
+            "values are errors naming the key; null says a role is not "
+            "modelled. The report's parasitics.coefficient_file names the "
+            "file and its SHA-256, and --check verifies it. See "
+            "docs/cli/extract.md, 'Parasitic coefficients from a file'"
+        ),
+    )
     extract_parser.add_argument(
         "--mom-net",
         dest="mom_net",

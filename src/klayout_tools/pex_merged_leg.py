@@ -20,9 +20,12 @@ listed in the envelope, never silently dropped or silently merged.
 :func:`merged_runset_extract` drives the whole route: the runset leg
 exactly as the parasitic-free one runs it, a second curated-deck extraction
 **with** parasitics, the join, the merge, and the report enrichment. It
-runs under ``klt pex`` only when the caller gave ``--deck`` under
-``--engine klayout-runset``; without it the runset route is byte-identical
-to before this module existed.
+runs under ``klt pex`` only when the caller gave ``--deck`` (or, since
+issue #11236, ``--parasitics-file``) under ``--engine klayout-runset``;
+without either the runset route is byte-identical to before this module
+existed. A coefficient file without ``--deck`` brings its own layers, so
+the parasitic leg needs no curated deck; its sidewall coefficients do not
+apply here, because this route refuses ``--critical-net*``.
 """
 
 from __future__ import annotations
@@ -139,11 +142,16 @@ def merge_parasitics(
     curated_nets: Sequence[Mapping[str, Any]],
     substrate: str,
     parasitics: Mapping[str, Any],
-    deck_name: str,
+    deck_name: str | None,
     report_block: dict[str, Any],
     renames: dict[str, str] | None = None,
+    coefficient_file: str | None = None,
 ) -> int:
-    """Attach the per-cluster lumped network to the selected runset circuit."""
+    """Attach the per-cluster lumped network to the selected runset circuit.
+
+    ``deck_name`` names the curated deck the cards came from, or is ``None``
+    when a ``--parasitics-file`` (``coefficient_file``, its name) supplied
+    the coefficients and the layers on its own."""
     matched = report_block["matched"]
     if renames is None:
         renames = preferred_renames(matched, all_runset_nets)
@@ -197,9 +205,25 @@ def merge_parasitics(
         report_block["substrate_return"] = ground
     if cards or renames or "declared_ports" in report_block:
         _rewrite_netlist(
-            path, lines, top, renames, cards, global_node, deck_name, report_block
+            path,
+            lines,
+            top,
+            renames,
+            cards,
+            global_node,
+            _attachment_source(deck_name, coefficient_file),
+            report_block,
         )
     return len(cards)
+
+
+def _attachment_source(deck_name: str | None, coefficient_file: str | None) -> str:
+    """How the netlist header names what the parasitic cards came from."""
+    if coefficient_file is None:
+        return f"curated deck '{deck_name}'"
+    if deck_name is None:
+        return f"parasitics coefficient file '{coefficient_file}'"
+    return f"curated deck '{deck_name}' with coefficients from '{coefficient_file}'"
 
 
 def _circuit_bounds(lines: Sequence[str], top: str) -> tuple[int, int]:
@@ -246,7 +270,7 @@ def _rewrite_netlist(
     renames: Mapping[str, str],
     cards: Sequence[str],
     global_node: str | None,
-    deck_name: str,
+    source: str,
     report: Mapping[str, Any],
 ) -> None:
     """Preserve other circuits byte-for-byte and insert cards at this circuit's end."""
@@ -267,7 +291,7 @@ def _rewrite_netlist(
         lines.insert(start, f".GLOBAL {global_node}\n")
     if cards:
         header = (
-            f"* parasitics attached from curated deck '{deck_name}' via "
+            f"* parasitics attached from {source} via "
             f"geometric net correspondence (issue #6606): {len(report['matched'])} "
             f"net(s) matched, {len(report['unmatched_runset_nets'])} unmatched "
             "runset net(s), "
@@ -307,13 +331,15 @@ def merged_runset_extract(
     layout_path: str,
     output: str | None,
     runset: Any,
-    deck_name: str,
+    deck_name: str | None,
     options: PexExtractOptions,
 ) -> dict[str, Any]:
     """``klt pex --engine klayout-runset --deck <curated>`` (issue #6606):
     run the runset leg exactly as the parasitic-free route does, run a
     second, curated-deck extraction **with** parasitics, join the two by
     geometry, and merge the curated parasitic network into the runset leg.
+    With ``--parasitics-file`` and no ``deck_name`` (issue #11236) the file
+    is instead both the layers and the coefficients of that second leg.
 
     Returns the runset extract report, enriched in memory with the
     ``net_correspondence`` block, the curated model name, and the final netlist hash.
@@ -337,6 +363,7 @@ def merged_runset_extract(
     accepting it would be the silent drop refusal exists to prevent."""
     from . import extract_runset
     from .extract_preflight import require_declared_set_for_rename
+    from .parasitics_file import resolve_parasitics_file
 
     require_declared_set_for_rename(
         options.rename_declared_pins, options.declared_pins, None
@@ -367,8 +394,18 @@ def merged_runset_extract(
         }
     )
 
+    coefficient_file, file_deck = resolve_parasitics_file(
+        options.parasitics_file,
+        deck_name=deck_name,
+        deck_options=None,
+        label_layers=options.label_layers,
+    )
     source = preflight_layout(
-        layout_path, deck_name, top=options.top, label_layers=options.label_layers
+        layout_path,
+        deck_name,
+        top=options.top,
+        label_layers=options.label_layers,
+        deck=file_deck,
     )
     target, _ = resolve_netlist_target(layout_path, output, False)
     with _staged_netlist(target) as staged:
@@ -400,6 +437,7 @@ def merged_runset_extract(
             declared_pins=options.declared_pins,
             rename_declared_pins=options.rename_declared_pins,
             no_netlist=True,
+            parasitics_file=options.parasitics_file,
         )
         report["provenance"]["curated_deck"] = curated["provenance"]["deck"]
 
@@ -435,12 +473,23 @@ def merged_runset_extract(
             deck_name=deck_name,
             report_block=corr,
             renames=renames,
+            coefficient_file=(
+                coefficient_file.name if coefficient_file is not None else None
+            ),
         )
         report["label_layers"] = curated["label_layers"]
         report["net_correspondence"] = corr
         # The curated integrity rows describe its own star, while this writer
-        # emits a lumped network over just the matched clusters.
-        report["parasitics"] = {"model": parasitics.get("model")}
+        # emits a lumped network over just the matched clusters. The file the
+        # coefficients came from (issue #11236) stays identified.
+        report["parasitics"] = {
+            "model": parasitics.get("model"),
+            **(
+                {"coefficient_file": parasitics["coefficient_file"]}
+                if "coefficient_file" in parasitics
+                else {}
+            ),
+        }
         report["netlist_sha256"] = sha256_file(str(staged))
         report["netlist_path"] = target
     return report
