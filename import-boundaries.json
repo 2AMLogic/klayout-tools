@@ -768,6 +768,7 @@
         "klayout_tools.cli.lef_abstract_cmd",
         "klayout_tools.lef_abstract",
         "klayout_tools.lef_abstract_antenna",
+        "klayout_tools.lef_abstract_antenna_trace",
         "klayout_tools.lef_abstract_no_layout",
         "klayout_tools.lef_abstract_pins",
         "klayout_tools.lef_abstract_resource",
@@ -2309,6 +2310,11 @@
       "consumer": "layout_plan",
       "exporter": "netlist",
       "reason": "Existing public cross-verb call at policy seed (issue #2767); review before adding more."
+    },
+    {
+      "consumer": "lef_abstract",
+      "exporter": "extract",
+      "reason": "`klt lef-abstract --antenna` separates device terminals with extraction's own resistor and capacitor-via rules (issue #11330)."
     },
     {
       "consumer": "lef_abstract",

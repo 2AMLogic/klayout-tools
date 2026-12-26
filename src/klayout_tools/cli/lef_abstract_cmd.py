@@ -310,9 +310,9 @@ def add_parser(
             "net through the layout and write its ANTENNAGATEAREA (gate "
             "area, poly over diffusion), ANTENNADIFFAREA (source/drain and "
             "diode diffusion, channel excluded) and ANTENNAPARTIALMETALAREA "
-            "(the net's metal area per routing layer), computed from the "
-            "PDK's device layers (sky130, gf180mcu); the report says per "
-            "pin what was written or why not"
+            "(the net's metal area beyond the PORT, per routing layer), "
+            "computed from the PDK's device layers (sky130, gf180mcu); the "
+            "report says per pin what was written or why not"
         ),
     )
     _add_format_arg(lef_abstract_parser)

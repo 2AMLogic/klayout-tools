@@ -499,9 +499,11 @@ def _resolve_pins(
                     [round(v * dbu_um, 6) for v in box] for box in local_boxes
                 ],
                 "rects_dbu": local_boxes,
-                # Issue #11330: the declared point (absolute dbu), where
-                # `--antenna` probes the pin's net on `lef_layer`.
+                # Issue #11330: the declared point and the PORT rectangles
+                # (absolute dbu), where `--antenna` probes the pin's net on
+                # `lef_layer` and which it leaves out of the metal area.
                 "point_dbu": (x_dbu, y_dbu),
+                "port_dbu": boxes_dbu,
             }
         )
 

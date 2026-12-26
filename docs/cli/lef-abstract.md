@@ -308,7 +308,7 @@ missing one) plus a `warnings[]` entry — never a guessed grid.
 | `cell_library` | string | Echo of `--cell-library`. |
 | `tech_lef` | string | The tech LEF this run's routing-layer/`SITE` header came from. Since issue #9155 a file inside the resolved PDK root is the `"$PDK_ROOT/<relative>"` token — e.g. `"$PDK_ROOT/sky130A/libs.ref/sky130_fd_sc_hd/techlef/sky130_fd_sc_hd__nom.tlef"` — the convention `klt drc` and `klt lvs` use for a deck inside the install (#8493), so the report does not move with the PDK's mount point. Expand `$PDK_ROOT` on the reading host against `$PDK_ROOT` when set, else the root [`klt pdk find`](pdk.md) resolves for `provenance.pdk.name`; the expanded path is the file this run read. A tech LEF outside the root is reported as given. `provenance.deck.content_hash` identifies the bytes either way. |
 | `pins` | array\<object\> | One entry per descriptor pin, in name-sorted order: `{name, direction, use, layer, gds_layer, geometry_source, rects_um, antenna}`. `layer` is the resolved LEF layer name, or `null` when unresolvable. `gds_layer` (issue #2839, additive) is the descriptor's declared `[layer, datatype]` for the pin, so a consumer can match the PIN to the same pin's `klt socket-check` port facts. `rects_um` is `[]` for `geometry_source: "none"`; otherwise it lists the rectangles retained for that entry -- one per distinct `RECT` statement in its `PORT` (issue #10113, see `duplicate_shapes_dropped`), in first-occurrence order. A name declared more than once keeps one entry per socket entry here, even though the LEF merges them into one `PIN` (issue #8336). `antenna` is the per-`PIN` antenna block below (issue #11330, additive): the same block on every entry of one name. |
-| `pins[].antenna` | object | Issue #11330 (additive). Either `{status: "computed", gate_area_um2, diff_area_um2, partial_metal_area_um2, lef_statements}` -- the areas traced for the `PIN` name and the `ANTENNA*` statements read back from the written file -- or `{status: "not_computed", reason}` with one of `opt_in_off`, `no_layout`, `unsupported_pdk`, `port_missing`, `port_synthesized`, `no_net`. See "Antenna areas" below. |
+| `pins[].antenna` | object | Issue #11330 (additive). Either `{status: "computed", gate_area_um2, diff_area_um2, gate_area_by_layer, diff_area_by_layer, partial_metal_area_um2, lef_statements}` -- the areas traced for the `PIN` name and the `ANTENNA*` statements read back from the written file -- or `{status: "not_computed", reason}` with one of `opt_in_off`, `no_layout`, `unsupported_pdk`, `port_missing`, `port_synthesized`, `no_net`. See "Antenna areas" below. |
 | `pin_count` | integer | `len(pins)` — one per socket entry, so it can exceed the number of `PIN` blocks in the LEF when a name is repeated. |
 | `unroutable_pins` | array\<object\> | `{name, layer: [gds_layer, gds_datatype]}` for every pin with `geometry_source: "none"` — a programmatically-checkable echo of the same condition (issue #464), so a caller composing this command's output into `klt place-and-route`'s `request.macros` can check it directly instead of grepping `warnings[]`. `[]` on a run with no such pins. |
 | `obs_mode` | string | `"detailed"` or `"coarse"` — echo of `--obs-mode` (issue #4283, additive). |
@@ -427,7 +427,6 @@ sky130 and gf180mcu LEFs carry theirs:
     USE ANALOG ;
     ANTENNAGATEAREA 0.240000 ;
     ANTENNAPARTIALMETALAREA 0.391000 LAYER li1 ;
-    ANTENNAPARTIALMETALAREA 0.500000 LAYER met1 ;
     PORT
       ...
 ```
@@ -436,30 +435,53 @@ sky130 and gf180mcu LEFs carry theirs:
 | --- | --- |
 | `ANTENNAGATEAREA <um^2>` | Gate oxide on the pin's net: the area of **poly over diffusion** (`poly ∩ diff`), summed over every gate the net reaches. Not the whole poly: a poly run over field adds nothing. |
 | `ANTENNADIFFAREA <um^2>` | Source/drain and diode diffusion on the net, **the transistor channel excluded**. Diffusion that no contact ties to the net is not on it, so the far side of a transistor whose gate the net drives stays out. |
-| `ANTENNAPARTIALMETALAREA <um^2> LAYER <name>` | Per routing LEF layer, the net's merged metal area inside the macro -- the portion of the net's antenna a router cannot change. Every GDS datatype that maps to the LEF layer counts, as for the `PORT` search. |
+| `ANTENNAPARTIALMETALAREA <um^2> LAYER <name>` | Per routing LEF layer, the net's merged metal area inside the macro **outside the pin's own `PORT` rectangles** on that layer. A reader already counts the `PORT` geometry, so declaring it again would count it twice; a bare pad writes no statement. |
 
 A zero area writes no statement (a reader treats an absent statement as
 zero), and areas are written to six decimals, as the shipped LEFs do.
 
-**How the net is traced.** One `klayout.db.LayoutToNetlist` graph is built
-over the top cell, child cells included, from the PDK's own extraction deck
-(the `sky130` / `gf180mcu` deck `klt extract` and `klt erc` read), not from a
-second layer table:
+**Fabrication order.** A connection made only through a higher metal does
+not exist while a lower layer is being etched, so a diode reached that way
+must not be credited below it. Gate and diffusion area are taken at every
+stage of the stack from the pin's lowest `PORT` layer up. When all stages
+agree (the usual case) the statement is unqualified and applies to every
+layer. When they differ, one `LAYER`-qualified statement is written per
+routing layer, and per cut layer above it (at the value of the metal below,
+since the metal above does not exist yet); a zero writes nothing:
+
+```
+    ANTENNAGATEAREA 0.240000 ;
+    ANTENNADIFFAREA 0.400000 LAYER met2 ;
+```
+
+Partial metal area on a layer is likewise the net's metal there as of that
+layer (for layers below the lowest `PORT`, as of the `PORT`'s stage).
+
+**How the net is traced.** A `klayout.db.LayoutToNetlist` graph per stage is
+built over the top cell, child cells included, from the electrical layers of
+the PDK's own extraction deck (the `sky130` / `gf180mcu` deck `klt extract`
+and `klt erc` read). The LEF layer map only *names* those layers: its
+obstruction, pin-purpose and label datatypes are not wires, and a deck metal
+it omits still conducts (its partial metal area cannot be named, which a
+`warnings[]` entry says).
 
 - poly and diffusion are conductors. Diffusion is the deck's active layer
   **minus every poly shape**, plus a separately drawn tap layer where the PDK
   has one (sky130 `tap`): the channel is not a wire, so the two sides of a
-  transistor are separate nets unless metal joins them. Resistor bodies the
-  deck declares (its marker on the body layer) are cut out of poly and metal,
-  so a resistor joins neither of its terminal nets.
+  transistor are separate nets unless metal joins them.
+- recognised devices keep their terminals apart by `klt extract`'s own
+  rules: resistor bodies and their enclosure bands leave the diffusion, poly
+  or metal they are drawn on, and a MiM capacitor's top-plate via does not
+  join it to the bottom plate. An inductor winding is a wire and stays
+  connected.
 - the deck's contact layer (sky130 `licon1`, gf180mcu `CONT`) joins poly,
   diffusion and the lowest metal; each deck via joins its two metals, which
   are the routing LEF layers the `PORT`s live on.
-- each `PIN` name is probed at every socket entry's declared point on its
-  `PORT` layer, and the distinct nets found are measured together. A name
+- each `PIN` name is probed at every drawn socket entry's declared point on
+  its `PORT` layer, and the distinct nets found are measured together. A name
   declared on several entries therefore gets **one set of values**, with
-  shared geometry counted once; so does a net that runs through several
-  metal levels and child cells.
+  shared geometry counted once. If **any** drawn entry probes no net, the
+  whole name is `not_computed` / `no_net`: partial totals are not reported.
 
 Nothing is clipped to the outline: the net is measured wherever the top
 cell's hierarchy draws it.
@@ -472,10 +494,16 @@ is never silent:
   "status": "computed",
   "gate_area_um2": 0.24,
   "diff_area_um2": 0.0,
-  "partial_metal_area_um2": [{"layer": "li1", "area_um2": 0.391}, {"layer": "met1", "area_um2": 0.5}],
-  "lef_statements": ["ANTENNAGATEAREA 0.240000", "ANTENNAPARTIALMETALAREA 0.391000 LAYER li1", "ANTENNAPARTIALMETALAREA 0.500000 LAYER met1"]
+  "gate_area_by_layer": [],
+  "diff_area_by_layer": [],
+  "partial_metal_area_um2": [{"layer": "li1", "area_um2": 0.391}],
+  "lef_statements": ["ANTENNAGATEAREA 0.240000", "ANTENNAPARTIALMETALAREA 0.391000 LAYER li1"]
 }
 ```
+
+`gate_area_um2` / `diff_area_um2` are the values with the whole stack built.
+`gate_area_by_layer` / `diff_area_by_layer` are empty when that value applies
+to every layer, and otherwise list `{layer, area_um2}` for each stage.
 
 `lef_statements` is read back from the **written file**, like `self_check`
 and `power_pins`; if it differs from the computed areas, a `warnings[]`
@@ -490,7 +518,7 @@ on a net with no device -- and is distinct from `"not_computed"`, whose
 | `unsupported_pdk` | The resolved PDK family has no checked device deck. Every pin, with one `warnings[]` entry naming the variant. |
 | `port_missing` | Every socket entry of the name resolved to no routing LEF layer (no `PORT`; see `unroutable_pins`). |
 | `port_synthesized` | Every entry with a `PORT` synthesized a placeholder -- nothing drawn to trace from. A name with one drawn entry is computed from it. |
-| `no_net` | A drawn `PORT` whose declared point probed no net, with a `warnings[]` entry. |
+| `no_net` | Any drawn `PORT` whose declared point probed no net on the deck's electrical layers, with a `warnings[]` entry. |
 
 Supply pins are traced like any other: their net's gate and diffusion area
 is whatever the layout connects.
@@ -501,8 +529,10 @@ pin statements before it is enabled for a family, and only those in
 
 | Family | Comparison |
 | --- | --- |
-| sky130 | Every `ANTENNAGATEAREA`/`ANTENNADIFFAREA` pin value in the shipped `sky130_fd_sc_hd.lef` (volare `f6eeac7`, 1761 values over every macro): 1759 exact. `diode_2/DIODE` differs (the shipped file gives the diode its diffusion area as *gate* area too; this model reports diffusion only), and `macro_sparecell/LO` could not be compared: its `LO` label sits on no met1 or li1 shape, so no net carries the name. |
-| gf180mcu | The shipped `gf180mcu_fd_sc_mcu9t5v0.lef` (836 values): all agree within the file's six decimals. |
+| sky130 | Every `ANTENNAGATEAREA`/`ANTENNADIFFAREA` pin value in the shipped `sky130_fd_sc_hd.lef` (volare `f6eeac7`, 1764 values over every macro, each pin probed at its shipped `PORT`): 1763 exact. `diode_2/DIODE` differs: the shipped file gives the diode its diffusion area as *gate* area too; this model reports diffusion only. |
+| gf180mcu | The shipped `gf180mcu_fd_sc_mcu9t5v0.lef` (837 values): all agree within 5e-6 um^2 (the file's own rounding). |
+
+No pin of either library needs a `LAYER`-qualified statement.
 
 **Readers.** KLayout's LEF reader (`klayout.db` `Layout.read`) and
 OpenROAD's LEF reader both accept the output; OpenROAD (26Q3) stores the

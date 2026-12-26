@@ -114,18 +114,26 @@ def antenna_statements(block: dict[str, Any] | None) -> list[str]:
     if not block or block.get("status") != "computed":
         return []
     statements: list[str] = []
-    for keyword, value in (
-        ("ANTENNAGATEAREA", block["gate_area_um2"]),
-        ("ANTENNADIFFAREA", block["diff_area_um2"]),
+    for keyword, total, by_layer in (
+        ("ANTENNAGATEAREA", "gate_area_um2", "gate_area_by_layer"),
+        ("ANTENNADIFFAREA", "diff_area_um2", "diff_area_by_layer"),
     ):
-        text = f"{value:.{ANTENNA_AREA_DECIMALS}f}"
-        if float(text) > 0:
-            statements.append(f"{keyword} {text}")
+        # An empty per-layer list: one unqualified value for every layer.
+        for entry in block[by_layer] or [{"area_um2": block[total]}]:
+            statements.extend(_antenna_statement(keyword, entry))
     for entry in block["partial_metal_area_um2"]:
-        text = f"{entry['area_um2']:.{ANTENNA_AREA_DECIMALS}f}"
-        if float(text) > 0:
-            statements.append(f"ANTENNAPARTIALMETALAREA {text} LAYER {entry['layer']}")
+        statements.extend(_antenna_statement("ANTENNAPARTIALMETALAREA", entry))
     return statements
+
+
+def _antenna_statement(keyword: str, entry: dict[str, Any]) -> list[str]:
+    """``[statement]`` for one area entry, ``LAYER``-qualified when the entry
+    names a layer; ``[]`` for an area that rounds to zero."""
+    text = f"{entry['area_um2']:.{ANTENNA_AREA_DECIMALS}f}"
+    if float(text) <= 0:
+        return []
+    layer = f" LAYER {entry['layer']}" if "layer" in entry else ""
+    return [f"{keyword} {text}{layer}"]
 
 
 def dedupe_emission(

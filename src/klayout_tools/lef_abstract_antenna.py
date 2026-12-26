@@ -8,30 +8,19 @@ router's antenna check needs for a net that reaches into the hard macro:
 routing layer). Without the flag no ``ANTENNA*`` statement is written and
 the LEF bytes are those of a run that predates this module.
 
-The areas come from one ``klayout.db.LayoutToNetlist`` graph over the top
-cell, built from the PDK's own extraction deck
-(:mod:`klayout_tools.decks`) rather than a second layer table:
-
-- **poly** and **diffusion** are conductors. Diffusion is the deck's active
-  layer minus every poly shape, plus its tap layer when it draws one
-  (sky130 ``tap``): the channel (``poly ∩ active``) is not a wire, so the
-  two sides of a transistor are separate nets. Resistor bodies the deck
-  declares (marker on the body layer) are cut out, so a poly resistor
-  joins neither of its terminal nets.
-- the deck's **contact** (sky130 ``licon1``) joins poly, diffusion and the
-  lowest metal; each deck **via** joins its two metals, which are the
-  routing LEF layers the pin ``PORT``s live on.
-
-Each ``PIN`` name is then probed at every socket entry's declared point on
-its ``PORT`` layer, and the distinct nets found are measured: gate area is
-``poly ∩ active`` of the net (not the whole poly), diffusion area is the
-net's diffusion conductor, and metal area is the net's merged region per
-routing LEF layer. Same-named socket entries therefore report one set of
-values with shared geometry counted once.
+The areas come from the net traced on the PDK extraction deck's electrical
+layers (:mod:`klayout_tools.lef_abstract_antenna_trace`). Each ``PIN`` name
+is probed at every drawn socket entry's declared point, so same-named entries
+report one set of values with shared geometry counted once. Gate and
+diffusion area are taken at every fabrication stage from the lowest ``PORT``
+layer up, and are ``LAYER``-qualified when the stages differ: a diode reached
+only through a higher metal must not be credited below it. The partial metal
+area of each layer is the net's metal there *excluding* the pin's own
+``PORT`` rectangles, which a LEF reader already counts.
 
 Validated against the shipped standard-cell LEFs of both supported
-families -- sky130_fd_sc_hd (1759 of 1761 pin values exact) and
-gf180mcu_fd_sc_mcu9t5v0 (836 of 836 within the LEF's six decimals); see
+families -- sky130_fd_sc_hd (1763 of 1764 pin values exact) and
+gf180mcu_fd_sc_mcu9t5v0 (837 of 837 within 5e-6 um^2); see
 ``docs/cli/lef-abstract.md``, "Antenna areas".
 """
 
@@ -40,10 +29,10 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from ._layout import ActiveIndex, region
 from .decks import UnknownExtractionDeckError, get_extraction_deck
 from .decks.extraction import ExtractionDeck
-from .lef_abstract_write import antenna_statements
+from .lef_abstract_antenna_trace import AntennaStack, StageAreas
+from .lef_abstract_write import ANTENNA_AREA_DECIMALS, antenna_statements
 from .pdk_families import pdk_variant_family
 
 #: PDK families whose extraction deck this model has been checked against
@@ -62,7 +51,8 @@ STATUS_NOT_COMPUTED = "not_computed"
 #: PDK family. ``port_missing``: every socket entry of the name resolved to
 #: no routing LEF layer (no ``PORT``). ``port_synthesized``: every entry
 #: with a ``PORT`` synthesized a placeholder -- nothing drawn to trace from.
-#: ``no_net``: a drawn ``PORT`` whose declared point probed no net.
+#: ``no_net``: any drawn ``PORT`` whose declared point probed no net on the
+#: deck's electrical layers (no partial totals are reported).
 REASON_OPT_IN_OFF = "opt_in_off"
 REASON_NO_LAYOUT = "no_layout"
 REASON_UNSUPPORTED_PDK = "unsupported_pdk"
@@ -135,189 +125,117 @@ def annotate_read_back(
             )
 
 
-def _resistor_body_cuts(
-    layout: Any, top_cell: Any, deck: ExtractionDeck
-) -> dict[tuple[int, int], Any]:
-    """``{body GDS layer: merged body region}`` for every resistor the deck
-    declares: its marker selecting bodies on the conductor layer, narrowed
-    by the deck's own ``requires``/``excludes`` marker layers."""
-    import klayout.db as kdb
-
-    cuts: dict[tuple[int, int], Any] = {}
-    for resistor in deck.resistors:
-        body = region(layout, top_cell, resistor.body) & region(
-            layout, top_cell, resistor.marker
+def _by_layer(stack: AntennaStack, values: dict[int, float]) -> list[dict[str, Any]]:
+    """``[]`` when every stage in ``values`` (``{metal index: um^2}``) has the
+    same written area; otherwise one ``{layer, area_um2}`` per stage for its
+    metal and for the cut above it, made before the next metal exists."""
+    if len({round(value, ANTENNA_AREA_DECIMALS) for value in values.values()}) == 1:
+        return []
+    entries: list[dict[str, Any]] = []
+    for level, area in values.items():
+        cut = stack.cut_names[level] if level < len(stack.cut_names) else None
+        entries.extend(
+            {"layer": name, "area_um2": area}
+            for name in (stack.metal_names[level], cut)
+            if name is not None
         )
-        for required in resistor.requires:
-            body = body & region(layout, top_cell, required)
-        for excluded in resistor.excludes:
-            body = body - region(layout, top_cell, excluded)
-        body = body.merged()
-        if not body.is_empty():
-            cuts[resistor.body] = cuts.get(resistor.body, kdb.Region()) + body
-    return cuts
+    return entries
 
 
-def _metal_conductors(
-    layout: Any,
-    top_cell: Any,
-    deck: ExtractionDeck,
-    gds_to_lef: dict[tuple[int, int], str],
-    routing_layers: dict[str, dict[str, Any]],
-    cuts: dict[tuple[int, int], Any],
-) -> dict[str, Any]:
-    """``{LEF layer: merged Region}`` for every routing LEF layer a deck
-    metal maps to -- the union over every GDS datatype that maps to that
-    LEF layer, the same sibling set the ``PORT`` search reads -- with the
-    resistor bodies drawn on the deck's own metal cut out."""
+def _port_metal(stack: AntennaStack, entries: list[dict[str, Any]]) -> dict[int, Any]:
+    """``{metal index: merged Region}`` of the ``PORT`` rectangles the LEF
+    emits for one pin name."""
     import klayout.db as kdb
 
-    conductors: dict[str, Any] = {}
-    for pair in deck.metals:
-        lef_layer = gds_to_lef.get(pair)
-        if lef_layer is None or lef_layer not in routing_layers:
+    ports: dict[int, Any] = {}
+    for entry in entries:
+        level = stack.level_of(entry["lef_layer"])
+        if level is not None:
+            boxes = ports.setdefault(level, kdb.Region())
+            for box in entry["port_dbu"]:
+                boxes.insert(kdb.Box(*box))
+    return {level: boxes.merged() for level, boxes in ports.items()}
+
+
+def _measure(
+    stack: AntennaStack,
+    name: str,
+    entries: list[dict[str, Any]],
+    probes: list[tuple[int, tuple[int, int]]],
+    warnings: list[str],
+) -> dict[str, Any]:
+    """The computed ``antenna`` block of a ``PIN`` whose every drawn entry is
+    traced by ``probes`` (``(metal index, point)``)."""
+    lowest = min(level for level, _ in probes)
+    stages: dict[int, StageAreas] = {
+        stage: stack.areas(stage, probes)
+        for stage in range(lowest, len(stack.metal_layers))
+    }
+    ports = _port_metal(stack, entries)
+    partial: list[dict[str, Any]] = []
+    for level, (layer, datatype) in enumerate(stack.metal_layers):
+        # Metal below the lowest PORT is on the net once that PORT exists.
+        shapes = stages[max(level, lowest)].metal.get(level)
+        if shapes is None:
             continue
-        merged = conductors.get(lef_layer, kdb.Region())
-        for (layer, datatype), lef_name in gds_to_lef.items():
-            if lef_name == lef_layer:
-                merged = merged + region(layout, top_cell, (layer, datatype))
-        if pair in cuts:
-            merged = merged - cuts[pair]
-        conductors[lef_layer] = merged.merged()
-    return conductors
-
-
-class _NetTracer:
-    """The ``LayoutToNetlist`` graph over the top cell plus the per-net
-    area measurements. Built once per run; every ``PIN`` name is probed on
-    it."""
-
-    def __init__(
-        self,
-        layout: Any,
-        top_cell: Any,
-        deck: ExtractionDeck,
-        gds_to_lef: dict[tuple[int, int], str],
-        routing_layers: dict[str, dict[str, Any]],
-        error: type[Exception],
-    ) -> None:
-        import klayout.db as kdb
-
-        cuts = _resistor_body_cuts(layout, top_cell, deck)
-        active = region(layout, top_cell, deck.active)
-        poly = (
-            region(layout, top_cell, deck.poly) - cuts.get(deck.poly, kdb.Region())
-        ).merged()
-        diffusion = active - poly
-        if deck.tap is not None:
-            diffusion = diffusion + (region(layout, top_cell, deck.tap) - poly)
-        conductors: dict[str, Any] = {
-            "poly": poly,
-            "diffusion": diffusion.merged(),
-            **_metal_conductors(
-                layout, top_cell, deck, gds_to_lef, routing_layers, cuts
-            ),
-        }
-
-        self._l2n = kdb.LayoutToNetlist(top_cell.name, layout.dbu)
-        self._index = {
-            name: self._l2n.register(conductor, name)
-            for name, conductor in conductors.items()
-        }
-        for conductor in conductors.values():
-            self._l2n.connect(conductor)
-        lef_of = [gds_to_lef.get(pair) for pair in deck.metals]
-        contact = region(layout, top_cell, deck.contact)
-        self._l2n.register(contact, "contact")
-        for name in ("poly", "diffusion", lef_of[0] if lef_of else None):
-            if name in conductors:
-                self._l2n.connect(conductors[name], contact)
-        for index, (via, lower, upper) in enumerate(
-            zip(deck.vias, lef_of, lef_of[1:], strict=False)
-        ):
-            if lower not in conductors or upper not in conductors:
-                continue
-            via_region = region(layout, top_cell, via)
-            self._l2n.register(via_region, f"via{index}")
-            self._l2n.connect(conductors[lower], via_region)
-            self._l2n.connect(via_region, conductors[upper])
-        try:
-            self._l2n.extract_netlist()
-        except Exception as exc:  # KLayout raises a bare RuntimeError
-            raise error(f"antenna connectivity extraction failed: {exc}") from exc
-
-        self._dbu2_um2 = layout.dbu * layout.dbu
-        self._active = ActiveIndex(active)
-        self._conductor_for_lef = {
-            gds_to_lef[pair]: conductors[gds_to_lef[pair]]
-            for pair in deck.metals
-            if gds_to_lef.get(pair) in conductors
-        }
-
-    def probe(self, lef_layer: str | None, point: tuple[int, int]) -> Any:
-        """The net at ``point`` (dbu) on routing LEF layer ``lef_layer``, or
-        ``None`` when the layer carries no conductor or the point is on no
-        drawn shape."""
-        import klayout.db as kdb
-
-        conductor = self._conductor_for_lef.get(lef_layer) if lef_layer else None
-        if conductor is None:
-            return None
-        return self._l2n.probe_net(conductor, kdb.Point(*point))
-
-    def areas(self, nets: list[Any]) -> dict[str, Any]:
-        """Gate, diffusion and per-layer metal areas (um^2) of the union of
-        ``nets`` -- distinct nets share no geometry, so the union of their
-        regions counts shared geometry once."""
-        import klayout.db as kdb
-
-        gate: Any = kdb.Region()
-        diffusion: Any = kdb.Region()
-        metal: dict[str, Any] = {}
-        for net in nets:
-            gate = gate + self._active.intersect(
-                self._l2n.polygons_of_net(net, self._index["poly"])
+        if level in ports:
+            shapes = shapes - ports[level]
+        area = stack.um2(shapes.merged())
+        if not area:
+            continue
+        if stack.metal_names[level] is None:
+            warnings.append(
+                f"pin '{name}': ANTENNAPARTIALMETALAREA on GDS layer "
+                f"{layer}/{datatype} is not reported -- the layer map names no "
+                "routing LEF layer for it"
             )
-            diffusion = diffusion + self._l2n.polygons_of_net(
-                net, self._index["diffusion"]
-            )
-            for lef_layer in self._conductor_for_lef:
-                shapes = self._l2n.polygons_of_net(net, self._index[lef_layer]).merged()
-                metal[lef_layer] = metal.get(lef_layer, kdb.Region()) + shapes
-        return {
-            "gate_area_um2": round(gate.merged().area() * self._dbu2_um2, 9),
-            "diff_area_um2": round(diffusion.merged().area() * self._dbu2_um2, 9),
-            "partial_metal_area_um2": [
-                {
-                    "layer": lef_layer,
-                    "area_um2": round(metal[lef_layer].area() * self._dbu2_um2, 9),
-                }
-                for lef_layer in sorted(metal)
-                if not metal[lef_layer].is_empty()
-            ],
-        }
+            continue
+        partial.append({"layer": stack.metal_names[level], "area_um2": area})
+    top = stages[len(stack.metal_layers) - 1]
+    gate = {stage: areas.gate_um2 for stage, areas in stages.items()}
+    diff = {stage: areas.diff_um2 for stage, areas in stages.items()}
+    return {
+        "status": STATUS_COMPUTED,
+        "gate_area_um2": top.gate_um2,
+        "diff_area_um2": top.diff_um2,
+        "gate_area_by_layer": _by_layer(stack, gate),
+        "diff_area_by_layer": _by_layer(stack, diff),
+        "partial_metal_area_um2": partial,
+    }
 
 
-def _pin_block(tracer: _NetTracer, entries: list[dict[str, Any]]) -> dict[str, Any]:
+def _pin_block(
+    stack: AntennaStack,
+    name: str,
+    entries: list[dict[str, Any]],
+    warnings: list[str],
+) -> dict[str, Any]:
     """The ``antenna`` block of one ``PIN`` name over its ``pins_report``
-    entries: the nets probed at every drawable entry's declared point,
-    measured once."""
+    entries. Every drawn entry must trace to a net: totals over only some of
+    a pin's ``PORT``s are withheld as ``no_net``."""
     sources = {entry["geometry_source"] for entry in entries}
     if sources == {"none"}:
         return not_computed(REASON_PORT_MISSING)
     if sources <= {"none", "synthesized"}:
         return not_computed(REASON_PORT_SYNTHESIZED)
-    nets: list[Any] = []
-    seen: set[int] = set()
+    probes: list[tuple[int, tuple[int, int]]] = []
+    untraced: list[str] = []
     for entry in entries:
-        point = entry.get("point_dbu")
-        net = tracer.probe(entry["lef_layer"], point) if point else None
-        if net is not None and net.cluster_id not in seen:
-            seen.add(net.cluster_id)
-            nets.append(net)
-    if not nets:
+        if entry["geometry_source"] != "drawn":
+            continue
+        level = stack.level_of(entry["lef_layer"])
+        point = entry["point_dbu"]
+        if level is None or stack.probe(level, level, point) is None:
+            untraced.append(entry["lef_layer"])
+        else:
+            probes.append((level, point))
+    if untraced:
+        warnings.append(
+            f"pin '{name}': ANTENNA areas not computed -- its drawn PORT on "
+            f"{', '.join(untraced)} probed no net on the PDK's electrical layers"
+        )
         return not_computed(REASON_NO_NET)
-    return {"status": STATUS_COMPUTED, **tracer.areas(nets)}
+    return _measure(stack, name, entries, probes, warnings)
 
 
 def pin_antenna(
@@ -339,10 +257,10 @@ def pin_antenna(
     Requested without a layout (``--no-layout``) or on a PDK family without
     a checked deck, every pin reports that reason and one ``warnings[]``
     entry names it -- the absence is never silent. Otherwise each name is
-    probed and measured (:class:`_NetTracer`); a name whose socket entries
+    probed and measured (:class:`AntennaStack`); a name whose socket entries
     all lack a drawn ``PORT`` reports ``port_missing`` or
-    ``port_synthesized``, and a drawn entry that probes no net reports
-    ``no_net`` with a ``warnings[]`` entry. Raises ``error`` (the caller's
+    ``port_synthesized``, and any drawn entry that probes no net makes the
+    name report ``no_net`` with a ``warnings[]`` entry. Raises ``error`` (the caller's
     exception class) when the connectivity extraction itself fails.
     """
     names = list(dict.fromkeys(pin["name"] for pin in pins_report))
@@ -364,14 +282,13 @@ def pin_antenna(
         )
         return {name: not_computed(REASON_UNSUPPORTED_PDK) for name in names}
 
-    tracer = _NetTracer(layout, top_cell, deck, gds_to_lef, routing_layers, error)
-    blocks: dict[str, dict[str, Any]] = {}
-    for name in names:
-        block = _pin_block(tracer, [pin for pin in pins_report if pin["name"] == name])
-        if block.get("reason") == REASON_NO_NET:
-            warnings.append(
-                f"pin '{name}': ANTENNA areas not computed -- its drawn PORT "
-                "probed no net on its routing layer"
-            )
-        blocks[name] = block
-    return blocks
+    stack = AntennaStack(layout, top_cell, deck, gds_to_lef, routing_layers, error)
+    return {
+        name: _pin_block(
+            stack,
+            name,
+            [pin for pin in pins_report if pin["name"] == name],
+            warnings,
+        )
+        for name in names
+    }
