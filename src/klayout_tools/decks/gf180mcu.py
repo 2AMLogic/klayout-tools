@@ -393,9 +393,9 @@ are always the real, unmodified DRM values:
   tails even when the plates themselves clear 1.2um. Each plate-bearing
   polygon is also measured against its own virtual plate (#10759), which
   catches a lead returning beside its plate. This unshielded check uses
-  the whole polygon to avoid a synthetic seam at the sizing cutoff. It
-  drops zero-distance pairs at a continuous metal join, including the
-  angled joins reported by the PDK deck.
+  the whole polygon to avoid a synthetic seam at the sizing cutoff. A pair
+  touching at the join is reported when it spans a wedge beside the plate
+  (#10796); a right-angle join is never paired, to within a degree.
 
 ``MIMTM.1`` (``mim.space.1``) and ``MIMTM.2`` (minimum MiM bottom-plate
 overlap of ``Via4``, 0.4um, ``mim.enclosing.via4.1``) use a
