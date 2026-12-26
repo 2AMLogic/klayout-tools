@@ -370,7 +370,9 @@ tracked `outputs.dir` chosen from an ignored request directory still reports
 `macros[]` entry whose file git ignores reports `external` even from a
 tracked request directory — both rules in
 [`docs/json-contract.md`](../json-contract.md#path-fields-envelope-vs-plain-string-issue-2073).
-In the third case the `run_id` advice below applies unchanged.
+In the third case the `run_id` advice below applies unchanged, and `klt`
+prints one `klt: warning:` line on stderr naming the ignored directory
+(#10993).
 
 To find the artifacts when paths are redacted, use the response's `run_id`:
 they are in `<request dir>/.klt/synthesize/<run_id>/`, where `<request dir>`
