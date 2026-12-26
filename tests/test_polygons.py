@@ -10,6 +10,7 @@ covers the CLI surface, the response schema and run-to-run determinism.
 
 from __future__ import annotations
 
+import klayout.db as kdb
 import pytest
 
 from helpers.polygons_fixture import (
@@ -26,7 +27,6 @@ from helpers.polygons_fixture import (
     area_dbu2,
     area_um2,
     build_fixture,
-    build_many_boxes_fixture,
     build_overlap_fixture,
     build_ring_fixture,
     layer_entry,
@@ -208,22 +208,22 @@ def test_loop_and_rotate_helpers():
     ]
 
 
-def test_polygons_are_sorted_by_box(tmp_path):
-    """A row of disjoint boxes stored in reverse comes back left to right."""
-    path = tmp_path / "many.gds"
-    build_many_boxes_fixture(path, 5)
+@pytest.mark.parametrize("max_polygons", [DEFAULT_MAX_POLYGONS, 0])
+def test_polygons_are_sorted_by_box(tmp_path, max_polygons):
+    """The leftmost box comes first even when the rightmost box is lower."""
+    path = tmp_path / "boxes.gds"
+    layout = kdb.Layout()
+    layout.dbu = DBU
+    shapes = layout.create_cell("TOP").shapes(layout.layer(*METAL))
+    shapes.insert(kdb.Box(5000, 0, 6000, 1000))
+    shapes.insert(kdb.Box(0, 5000, 1000, 6000))
+    layout.write(str(path))
 
-    entry = layer_entry(polygons_report(str(path)), METAL)
+    entry = layer_entry(polygons_report(str(path), max_polygons=max_polygons), METAL)
 
-    assert [p["hull_um"][0] for p in entry["polygons"]] == [
-        [0.0, 0.0],
-        [2.0, 0.0],
-        [4.0, 0.0],
-        [6.0, 0.0],
-        [8.0, 0.0],
-    ]
-    assert entry["polygon_count"] == 5
-    assert entry["vertex_count"] == 20
+    assert [p["hull_um"][0] for p in entry["polygons"]] == [[0.0, 5.0], [5.0, 0.0]]
+    assert entry["polygon_count"] == 2
+    assert entry["vertex_count"] == 8
 
 
 # --- Round trip, stream format, storage order -------------------------------

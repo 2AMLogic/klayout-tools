@@ -280,8 +280,8 @@ def _collect(
             continue
         keys.append(key)
         if max_polygons and len(keys) > 4 * max_polygons:
-            _cut(keys, max_polygons)
-    _cut(keys, max_polygons)
+            _sort_and_limit(keys, max_polygons)
+    _sort_and_limit(keys, max_polygons)
     return keys, vertex_count
 
 
@@ -312,9 +312,9 @@ def _key_vertex_count(key: _PolygonKey) -> int:
     return len(key[4]) + sum(len(hole) for hole in key[5])
 
 
-def _cut(keys: list[_PolygonKey], limit: int) -> None:
+def _sort_and_limit(keys: list[_PolygonKey], limit: int) -> None:
+    keys.sort()
     if limit:
-        keys.sort()
         del keys[limit:]
 
 
