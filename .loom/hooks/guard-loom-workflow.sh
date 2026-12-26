@@ -16,6 +16,7 @@
 #      Edit/Write denial in guard-worktree-paths.sh
 #   5. LOOM: Deny a cargo build whose target dir is under a root nothing owns
 #      (/tmp, $TMPDIR, ~, ~/.cache, .loom/target-*; issue #11582)
+#   6. LOOM: Deny an unbounded `find` from `/` or the home directory (#17847)
 #
 # The generic repository-hygiene guards (catastrophic denies, SQL/cloud toggles,
 # ASK patterns) live in guard-destructive.sh and are being migrated toward Repo
@@ -1951,6 +1952,25 @@ if [[ "$GH_PR_MERGE_SCAN_TEXT" == *cargo* || "$GH_PR_MERGE_SCAN_TEXT" == *CARGO_
         deny "$CTD_OUT" "loom:cargo-target-dir"
     elif [[ "$CTD_RC" -eq 1 && "$CTD_OUT" == "BLOCKED [cargo-shared-target]"* ]]; then
         deny "$CTD_OUT" "loom:cargo-shared-target"
+    fi
+fi
+
+# =============================================================================
+# LOOM: Deny an unbounded `find` from `/` or the home directory (#17847) — it
+# walks millions of files until the tool timeout. Here and not in the generic
+# guard: that one's read-only fast path admits a plain `find` before any deny
+# rule, and a consumer repo may run the Repo Skills engine in its place. Parsing
+# lives in `loom-daemon command-analysis disk-wide-find` (quote-aware, so prose
+# in a --body is never an invocation); it gets the RAW command. Deny only on
+# exit 0 with its prefix: this guards against slowness, not damage.
+# =============================================================================
+
+# requires-daemon: command-analysis optional   #17847 — `disk-wide-find`; a daemon without it exits 2, which this block treats as allow (rule inert).
+if [[ "$COMMAND" == *find* ]]; then
+    DWF_RC=0
+    DWF_OUT=$("${LOOM_DAEMON_SELF_BIN:-loom-daemon}" command-analysis disk-wide-find --command "$COMMAND" 2>/dev/null) || DWF_RC=$?
+    if [[ "$DWF_RC" -eq 0 && "$DWF_OUT" == "BLOCKED [disk-wide-find]"* ]]; then
+        deny "$DWF_OUT" "loom:disk-wide-find"
     fi
 fi
 

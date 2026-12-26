@@ -117,6 +117,11 @@ _loom_daemon_bin_mtime_human() {
 # as a single generator so loom_locate_daemon_bin()'s two repo-local probe
 # sites (steps 2 and 5 below) and loom_daemon_bin_search_paths() can never
 # drift apart on candidate ordering.
+#
+# Stderr is discarded for the whole function (#17844). Readers stop at their
+# first hit, so a later `echo` can find the pipe closed; where SIGPIPE is
+# ignored, bash then prints "write error: Broken pipe" on the caller's stderr.
+# This is a list of guesses with nothing of its own to report there.
 _loom_daemon_repo_candidates() {
     local root="$1"
 
@@ -150,7 +155,7 @@ _loom_daemon_repo_candidates() {
             echo "$meta_target_dir/debug/loom-daemon"
         fi
     fi
-}
+} 2>/dev/null
 
 # _loom_machine_install_path <binary-name> -- echo where the machine-level
 # install keeps <binary-name>: under $LOOM_DAEMON_BIN_DIR, else under

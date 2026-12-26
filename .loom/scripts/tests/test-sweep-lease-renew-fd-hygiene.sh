@@ -11,7 +11,11 @@
 #       returns -- pre-fix, `cat` waits out the loop's first 8s sleep
 #   (2) the loop is still running once the pipe has closed
 #   (3) none of fds 3-8 or 10-12 is open in the loop or its `sleep` child once
-#       it has parked in that sleep (fd 9 is its own log)
+#       it has parked in that sleep (fd 9 is its own log). With a binary that
+#       serves `lease renewer start` (#17629) the script execs the native verb,
+#       whose loop sleeps in-process and has no `sleep` child and opens its own
+#       runtime descriptors on low numbers: then the loop alone is sampled, for
+#       a caller's pipe specifically, after it is seen to be the native renewer.
 #
 # Bounded: a regression fails in ~8s instead of hanging. The watched PID dies
 # (4s) before the loop's first wake-up (8s), so the loop exits without ever
@@ -83,17 +87,26 @@ for _ in $(seq 1 30); do
     [[ -n "$SLEEP_PID" ]] && break
     sleep 0.1
 done
+NATIVE_LOOP=false
+ps -o args= -p "$LOOP_PID" 2>/dev/null | grep -q 'lease renewer loop' && NATIVE_LOOP=true
 HELD=""
-for pid in $LOOP_PID $SLEEP_PID; do
+for pid in $LOOP_PID ${SLEEP_PID:-}; do
     [[ "$LOOP_ALIVE" == true ]] || break
-    if [[ -d "/proc/$pid/fd" ]]; then
+    if [[ "$NATIVE_LOOP" == true && -d "/proc/$pid/fd" ]]; then
+        # The native loop opens its own runtime descriptors (eventpoll,
+        # eventfd, sockets) on low numbers; what it must never hold is a
+        # descriptor of the caller's -- the pipes handed to `start` are pipes.
+        for fd in 3 4 5 6 7 8 10 11 12; do
+            [[ -e "/proc/$pid/fd/$fd" && "$(readlink "/proc/$pid/fd/$fd")" == pipe:* ]] && HELD+="$pid:$fd "
+        done
+    elif [[ -d "/proc/$pid/fd" ]]; then
         for fd in 3 4 5 6 7 8 10 11 12; do [[ -e "/proc/$pid/fd/$fd" ]] && HELD+="$pid:$fd "; done
     elif command -v lsof > /dev/null 2>&1; then
         HELD+="$(lsof -a -p "$pid" -d 3-8,10-12 -F f 2> /dev/null | sed -n "s/^f\([0-9][0-9]*\)\$/$pid:\1/p" | tr '\n' ' ')"
     fi
 done
-check "$([[ -n "$SLEEP_PID" ]] && echo true || echo false)" \
-    "(3a) the loop reached its sleep before fds were sampled (sleep pid '${SLEEP_PID}')"
+check "$([[ -n "$SLEEP_PID" || "$NATIVE_LOOP" == true ]] && echo true || echo false)" \
+    "(3a) the loop reached its sleep before fds were sampled (sleep pid '${SLEEP_PID}', native loop: ${NATIVE_LOOP})"
 check "$([[ "$LOOP_ALIVE" == true && -z "$HELD" ]] && echo true || echo false)" \
     "(3) neither the loop nor its sleep holds any of fds 3-8 or 10-12 (held: '${HELD}')"
 

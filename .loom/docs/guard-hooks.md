@@ -782,8 +782,8 @@ You can also add project-specific guards to protect read-only directories from a
 ```
 
 - **Default:** unset. Any other value also leaves the probe-based choice above unchanged, so a repository that never sets the key is unaffected.
-- **Where it is read:** the main checkout's `.loom-project/project.json`, else its `.loom/config.json`. The first file that has `guards.genericGuard` decides; a file that is not valid JSON is skipped. There is no environment override. The project hook wiring resolves the main checkout, so a worktree's own copy is not read; anything that can write the main checkout's config can change the choice.
-- **Fail-safe:** when the vendored guard is missing or empty, or `jq` is not available, the key does nothing and the compatible Repo Skills guard still runs. In a copy-mode Loom install that does not track the vendored copy, resync removes it once a compatible *copied* guard is detected (table below), so the key has no effect there unless the copy is committed. A linked Loom install uses the copy in its shared payload.
+- **Where it is read:** the main checkout's `.loom-project/project.json`, else its `.loom/config.json`. The first file that has `guards.genericGuard` decides; a file that is not exactly one valid JSON document is skipped. Write the key literally: one spelled with JSON escapes (`"\u0067enericGuard"`) is not recognized, so the Repo Skills guard still runs. An escaped value is recognized. There is no environment override. The project hook wiring resolves the main checkout, so a worktree's own copy is not read; anything that can write the main checkout's config can change the choice.
+- **Fail-safe:** when the vendored guard is missing, empty, only comments, or cut short so that it fails any of the four probes above, or when `jq` is not available, the key does nothing and the compatible Repo Skills guard still runs. Without a compatible Repo Skills guard, a damaged but non-empty vendored guard still runs, and may allow everything. In a copy-mode Loom install that does not track the vendored copy, resync removes it once a compatible *copied* guard is detected (table below), so the key has no effect there unless the copy is committed. A linked Loom install uses the copy in its shared payload.
 - **Not equivalent:** the two guards have diverged, and each has rules the other lacks (for example, `tmpfs-scratch-dir` is only in Repo Skills). Expect some commands to be judged differently after changing it.
 
 Loom's own checkout sets it. The vendored guard is the one its hook suites test and the only one that records the `guard.verdict` and `guard.shadow` spans, so linking Repo Skills there must not change which guard runs. `loom-daemon/tests/guard_dispatcher_telemetry.rs` runs the project's real hook with the link resolved and checks this.
@@ -1714,6 +1714,8 @@ A TTY probe cannot make this call: a `Stop` hook's stdin is the pipe carrying it
 
 In interactive mode the hook emits `{"continue": true, "systemMessage": "…"}` — the stop proceeds, and the advisory carries the *same* accounting the block would have (counts plus the outstanding tool-use ids), stating that the stop was allowed and naming `LOOM_SESSION_MODE=headless` as the way to restore the hard block. It never says `STOP BLOCKED`, and it is emitted only when something is actually outstanding — a clean stop stays silent in both modes. The `stop_hook_active` loop guard is unaffected and still short-circuits *ahead* of mode detection, so a second stop in the same sequence is silent in both modes.
 
+**A finished daemon step is not held for background shells (#17837)**. A daemon step's log is written with `output_format=text`, so it holds only the session's final reply. A Judge posted its verdict, ended its reply with a correct `LOOM_STEP_OUTCOME` line, was blocked over a `wait-checks` watcher, and wrote a second reply without the line; the step closed `class=none`. When the session is a step (`LOOM_SWEEP_ID` of the form `step-<step>-<item>-<epoch>`, plus `-r<n>` after a roll resume) and the reply being stopped on (`last_assistant_message`, else the transcript's last assistant text) has a whole line naming that step's `LOOM_ROLE` and item, outstanding background Bash tasks (other than a job a subagent left behind, #9081) and timers do not block. An outstanding subagent, or such a job, still blocks, and the reason asks the session to end its next reply with the line again. A step whose reply has no such line is blocked as before.
+
 **Wiring note**: this hook only fires if a `Stop` hook entry is actually wired for the repo. Fresh consumer installs get this from the user-scope `provision-hooks.sh` wiring; a repo that also carries a per-repo `.loom/hooks/` copy (this repo included) must additionally wire `Stop` in its own project-scope `.claude/settings.json` — the user-scope entry defers to a project copy when one exists, so it silently no-ops otherwise (the #4389 wiring gap).
 
 The guard is **on by default**. It is resolved in this order (highest precedence first):
@@ -1981,6 +1983,21 @@ stay outside repositories; publish only non-secret references and aggregates.
 the canary key stays default-off. Turning the guard on for every installed
 workspace (making the consumer gate default-on, or dropping it) is a separate,
 explicitly approved follow-up that reviews the published canary results first.
+
+### Disk-Wide Find Deny (`loom:disk-wide-find`, #17847)
+
+`guard-loom-workflow.sh` **denies** an unbounded `find` that starts at the root or the home directory. On a dispatch host with tens of millions of files such a search walks for minutes, competes for disk I/O and often runs into the tool timeout.
+
+It denies when **both** hold:
+
+- **Any start path** is `/`, `~`, `$HOME`, `${HOME}` or the literal home directory (trailing `/` and `/.` included), also after `-H`/`-L`/`-P`/`-D`/`-O`. A path *below* one of them (`~/GitHub/repo`, a worktree under home) is not.
+- **Nothing bounds the walk**: no `-maxdepth` of **6 or less** and no `-prune`. `-xdev` alone does not count.
+
+The denial names the way through: search the repository or worktree path, add `-maxdepth`, or `-prune`.
+
+There is **no toggle**: those per-command forms are the way out. It is not a member of the ungated floor either: it protects time, not data, so **whatever cannot be resolved is allowed**: a start path built from a variable or substitution, a script file, `cd /` followed by `find .`, a command sent to another host, and other recursive scanners (`du`, `grep -r`). Quoted text (`echo`, `-m`, `--body`) and heredoc bodies that no local shell reads are never an invocation.
+
+**Where it lives.** The logic is `loom-daemon command-analysis disk-wide-find --command <cmd>` on the shared command lexer (`loom-daemon/src/role_tool_policy/command_match_find.rs`), so `sudo`, `timeout`, `bash -c`, `eval` and `$( … )` are seen through. It is not in `guard-destructive-generic.sh`, whose [read-only fast path](#read-only-fast-path-guard-toggle-guardsreadonlyfastpath--loom_guard_readonly_fastpath) admits a plain `find` before any deny rule. `guard-loom-workflow.sh` is Loom-owned, so the rule also applies where the Repo Skills guard is the generic engine, and it stays when `loom-guard` replaces the bash guard (#17177). A `loom-daemon` without the verb leaves the rule inert.
 
 ### Workspace Registry Guard (`guards.workspaceRegistry` / `LOOM_GUARD_WORKSPACE_REGISTRY`)
 
@@ -2325,7 +2342,10 @@ root and a config-tier root.
 
 By default `guard-destructive.sh` **asks** for confirmation on every `git push
 --force` / `-f` / `--force-with-lease` and `git reset --hard`, regardless of
-which branch is targeted. For an autonomous/background agent that cannot answer
+which branch is targeted — and, since #17809, on the forced pushes that carry
+no force flag at all: a `+` refspec, `f` inside a short-option cluster, and
+`--mirror` (see "What counts as a force op" below). For an
+autonomous/background agent that cannot answer
 an interactive prompt, that stalls the agent on *routine* work — force-pushing or
 hard-resetting its own single-owner working branch is a normal part of the
 rebase/amend/reset workflow. The genuinely dangerous case is a force op against a
@@ -2363,12 +2383,37 @@ this session's traffic, not a host-wide constant.
 Setting it in `.loom/config.json` closes the gap for every session shape at
 once. It changes nothing about the protected set: **no protected-branch force
 op moves from deny or ask to allow.** Note the precise tiers, since "still
-denies" would overstate it — only the six literal
-`git push --force|-f|--force-with-lease origin main|master` forms are
-`ALWAYS_BLOCK` hard denies; every other default-branch-targeting form
-(`HEAD:main`, `+main`, a flag after the refspec, `--force-with-lease=…`, and
-`git reset --hard` on `main`) **asks** via `force-op:protected`, in this mode
-as before.
+denies" would overstate it — the `ALWAYS_BLOCK` hard denies are the six
+literal `git push --force|-f|--force-with-lease origin main|master` forms,
+the same push with another option in the way or with `f` inside a
+short-option cluster (`git push -uf origin main`), and a `+` refspec that
+names `main`/`master` itself (`git push origin +main`, in any refspec
+position) (#17809); every other default-branch-targeting form
+(`HEAD:main`, `+HEAD:main`, `refs/heads/main`, a flag after the refspec, a
+protected branch in a later refspec, and `git reset --hard` on `main`)
+**asks** via `force-op:protected`, in this mode as before.
+
+**What counts as a force op** (#17809). Besides `--force`, `-f` and
+`--force-with-lease[=…]`, all of these are a forced push:
+
+- a refspec that starts with `+`, quoted or not — for that refspec only, so
+  `git push origin main +feature/x` forces `feature/x` and leaves `main`
+  alone. Each `+` refspec gets exactly the decision
+  `git push --force origin <same refspec>` gets in the mode in force:
+  `+feature/x` asks in `"all"` and passes in `"protected"`, `+HEAD` resolves
+  to the checked-out branch, `+HEAD:main` asks. The exception is `+main` /
+  `+master`, a hard deny in every mode including `"off"`.
+- `f` anywhere in a combined short-option cluster (`-uf`, `-fu`), which is
+  `-f`. It follows `-f` all the way: `git push -uf origin main` is the
+  literal force-push-to-main and denies.
+- `--mirror`, which force-updates and prunes every remote ref at once. It
+  asks in `"all"`, and in `"protected"` it asks from an own working branch
+  too because it can never be scoped to one. It is not one of the literal
+  `main`/`master` denies, so `"off"` still allows it.
+
+One neighbour is **not** a force op and is unchanged in every mode, as a
+stated decision: a delete (`git push origin :main`, `-d`, `--delete`) removes
+a ref without a non-fast-forward update, and the guard does not gate it.
 
 **Protected set & branch resolution**:
 - Protected branches = the repo default branch (detected offline via
@@ -2376,8 +2421,10 @@ as before.
   `LOOM_DEFAULT_BRANCH` override) plus the literals `main` and `master`.
 - The target branch is resolved from the push refspec — `<src>:<dst>` → `<dst>`,
   a bare ref → the ref with a leading `+` stripped, and `HEAD` / no refspec → the
-  **checked-out branch**. `git reset --hard` always resolves to the checked-out
-  branch. The checked-out branch is read at the command's effective cwd, honoring
+  **checked-out branch**. A leading `refs/heads/` is dropped first, so
+  `refs/heads/main` is judged as `main` in both the flagged and the `+` form
+  (#17809). `git reset --hard` always resolves to the checked-out branch. The
+  checked-out branch is read at the command's effective cwd, honoring
   a `git -C <path>` prefix, else the hook's `cwd`.
 - **Detached HEAD** (or any unresolved branch identity) is treated as ambiguous
   and **asks** — it is never silently allowed.
@@ -3142,18 +3189,45 @@ It never carries the command, a path from it, or the reason text. Outside a trac
 
 The Rust guard ([`2AMLogic/loom-guard`](https://github.com/2AMLogic/loom-guard), linked into `loom-daemon`, ADR 0028) runs in **shadow** beside `guard-destructive-generic.sh`: it judges the same Bash call and records what it found, and the bash guard stays the only enforcer. Inside a traced execution the bash guard installs an `EXIT` trap that, after its own decision is written, pipes the original hook JSON on stdin to `loom-daemon guard bash --shadow --bash-verdict <allow|ask|deny> --bash-rule <tag>`. That subcommand is dispatched in `main` before the tokio runtime starts, prints nothing, stops itself at its own deadline (`--deadline-ms`, 50 ms by default; no `timeout(1)` needed), and always exits 0. A missing, failing or slow binary never changes the bash verdict, its output or its exit status.
 
-It writes one `guard.shadow` instant span to the execution's trace journal **only when** the Rust decision is not allow, a log-mode rule fired (`would` set), the parse status is not `understood`, or the Rust decision differs from bash's. A clean allow both engines agree on (nearly every call) writes nothing. The span carries:
+It writes one `guard.shadow` instant span to the execution's trace journal **only when** the Rust decision is not allow, a log-mode rule fired (`would` set), the parse status is not `understood`, the Rust decision differs from bash's (together an *unusual* call), **or** the evaluation was selected by the sample described next. A clean allow both engines agree on (nearly every call) is written only when selected. The span carries:
 
 - the Rust side on `guard.verdict`'s keys: `loom.guard.verdict` (`allow`, `ask`, `deny`), `loom.guard.rule` and `loom.guard.category` when a rule fired, and `loom.guard.command_sha` (the same hash as the bash guard's `guard.verdict` span, so the two join);
 - `loom.guard.would` (what a `log`-mode rule would have done), `loom.guard.parse` (`understood`, `unresolved`, `failed`), `loom.guard.unresolved` (the crate's construct classes, comma-separated), `loom.guard.eval_us`;
 - `loom.guard.bash_verdict`, `loom.guard.bash_rule` (the bash tag through the same rule-id mapping), and `loom.guard.agree`: whether bash's verdict equals what the Rust guard would enforce if its firing rule were promoted (its decision when not allow, else `would`, else allow);
+- `loom.guard.sampled` (`true` when the evaluation is a member of the sample, `false` when only the four conditions above recorded it) and `loom.guard.sample_p` (the inclusion probability in force, a decimal such as `0.01`; `0` when none is configured);
 - `loom.role`, `loom.runtime`, `loom.repo`, `loom.sweep_id`.
 
 Never the command, a path or a reason text. Outside a traced execution the hook spawns nothing.
 
 Turn it off with `guards.rustShadow: false` (`.loom-project/project.json`, else `.loom/config.json`; read by the binary) or `LOOM_GUARD_RUST_SHADOW=0` (`0|false|no|off`; checked by the hook, which then spawns nothing). Default **on**. Without `--shadow`, `loom-daemon guard bash` is the enforcing hook contract (nothing on allow, the decision JSON on ask/deny, exit 0); nothing wires it as a hook yet.
 
-To read the two records — the four switch-over gates of [#17242](https://github.com/2AMLogic/loom/issues/17242) and the per-rule weekly review — use the saved query `defaults/observability/signoz/guard-soak.sql` in the Loom repository, documented in [the SigNoz README](https://github.com/2AMLogic/loom/blob/main/defaults/observability/signoz/README.md). Its header states what a hand-written query gets wrong: the false-deny gate is on the decision Rust **enforces** (`loom.guard.verdict`), while agreement and the missed-catastrophic gate are on the **effective** decision (enforced, else `loom.guard.would`), and the two spans join on the execution and the command hash, never on rule.
+#### Sample of completed evaluations (`guards.rustShadowSample`, #17568)
+
+Sampling makes clean allows and unusual calls equally likely to contribute to the completed-evaluation estimate. It is off by default.
+
+Set the inclusion probability `p` in `[0, 1]` with `LOOM_GUARD_RUST_SHADOW_SAMPLE`, or set `guards.rustShadowSample` to a number or numeric string in the repository configuration. A present environment override takes precedence. If it is absent, the binary reads the project setting in `.loom-project/project.json` and falls back to `.loom/config.json` when the project key is missing or null. A zero, malformed or out-of-range value at the selected tier disables sampling. The range is checked on the number as written, so `1.0000000000000001` is out of range although it rounds to `1`. A number that JSON allows but no float holds, such as `1e400`, also disables sampling; in `.loom/config.json` it additionally makes the file undecodable to the guard's config loader, so the evaluation runs on the default `guards` settings. The four conditions for recording unusual calls still apply.
+
+The cohort consists of completed Bash evaluations in traced, shadow-enabled executions while a given `p` was in force. Each evaluation gets an independent draw, including repeated invocations of the same command. An unusual call selected by the draw emits one record with `sampled = true`. For each positive `p`, `sampled / p` estimates the number of completed evaluations. The sample's parse-status shares and evaluator latency quantiles describe those completions.
+
+#### Deadline record
+
+When the deadline (`--deadline-ms`, 50 ms by default, at most 500 ms) ends an evaluation that is under way — the hook payload was read, the shadow is on and the evaluation has not completed — the process leaves one `guard.shadow` record marked `loom.guard.deadline = true`. It carries the command hash, the `p` in force and the identity (`loom.role`, `loom.runtime`, `loom.repo`, `loom.sweep_id`), and no verdict, rule, parse status or timing, because none was reached; the stdout stays empty and the exit is 0, as ever. One invocation writes a completed record or a deadline record, never both, whichever side of the deadline the completion lands on. Once the worker claims a completion, it has the existing 100 ms grace after the deadline to select, prepare and append its record. A deadline record gets the same bounded grace. A deadline before evaluation starts, such as while reading stdin, produces no record.
+
+Section 11 of `guard-soak.sql` counts deadline records beside estimated completions. A deadline can expire during configuration loading, before the evaluator timer starts. Its record supplies no `eval_us` value. Even a small deadline share can change the all-call p99. Section 6 measures evaluator latency conditional on completion. The #17242 gate requires a separate end-to-end measurement including process start.
+
+To read the records — the four switch-over gates of [#17242](https://github.com/2AMLogic/loom/issues/17242), the per-rule weekly review and the sample's figures — use the saved query `defaults/observability/signoz/guard-soak.sql` in the Loom repository, documented in [the SigNoz README](https://github.com/2AMLogic/loom/blob/main/defaults/observability/signoz/README.md). Its header states what a hand-written query gets wrong: the false-deny gate is on the decision Rust **enforces** (`loom.guard.verdict`), while agreement and the missed-catastrophic gate are on the **effective** decision (enforced, else `loom.guard.would`), the two spans join on the execution and the command hash, never on rule, and a shadow row is one of three kinds — unusual, a sample member (`loom.guard.sampled = true`), or a deadline record — of which the review sections read only the first, the latency and parse sections only the second, and the coverage section counts the second and the third.
+
+#### Rollout sizing (#17242)
+
+What is sized is the cohort, the fields and the deadline semantics of the three subsections above. The probability is a rollout setting, not a default: the build that added the sample sets no fleet value. Whoever runs the soak sizes it, from a session that holds the telemetry-reader credential (`loom-daemon telemetry-query`), before the 48-hour soak starts:
+
+- Take `V`, the expected Bash calls in the 48-hour cohort, from deduplicated `loom.tool_calls`. It approximates completed evaluations; it does not measure them.
+- Set `p = min(1, 4200 / V)`. About 4,200 sampled completions puts a 95 % Wilson interval of roughly 0.74 %–1.35 % around a 1 % parse-failure share (about ±0.3 points).
+- Check the added export load against current headroom, given the queue pressure in [#13538](https://github.com/2AMLogic/loom/issues/13538). The sample adds at most about 4,200 spans over 48 hours (roughly 90 an hour fleet-wide) when `V` is estimated well, plus the deadline records.
+- If that overruns the budget, the decision's fallback is bounded aggregate telemetry: reopen [#17568](https://github.com/2AMLogic/loom/issues/17568), or file a successor linking it.
+- After the soak, use the realized sample size (`guard-soak.sql` section 11's `sampled_completions`), not the number of rows in the store, and the deadline records beside it. An interval that crosses 1 % is inconclusive and needs a longer soak.
+
+If `p` changes during a soak, the store keeps both cohorts: sections 6, 7 and 11 report one row per `p`, so a figure is read per cohort and a pooled one is never quoted.
 
 ### Autonomous Guard Defaults + Standing Per-Trigger Review Policy (#3898)
 

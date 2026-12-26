@@ -57,6 +57,11 @@
 #   - Because the container is not `--rm`, its exit code survives this
 #     process's death and is retrievable later via `attach`/`status`. The
 #     container is removed only after its exit code has actually been read.
+#   - The job-timeout watchdog is owned by this process in the strongest sense:
+#     it is leased to this process's descriptors (`_rj_start_timeout`) and
+#     exits the moment this process does — handler or SIGKILL — so it can
+#     never outlive the stream it was armed for and stop a job the client has
+#     left.
 #
 # ## Exit codes
 #
@@ -524,6 +529,8 @@ _RJ_LOGS_PID=""
 _RJ_WAIT_PID=""
 _RJ_TIMEOUT_PID=""
 _RJ_JOB_ID=""
+# 1 while fd 8 is this executor's end of the watchdog lease (`_rj_start_timeout`).
+_RJ_LEASED=0
 
 # _rj_watchdog_sleep <seconds>
 #
@@ -556,15 +563,94 @@ _rj_watchdog_sleep() {
     sleep "$secs"
 }
 
+# _rj_watchdog_block <seconds>
+#
+# The job-timeout watchdog's timer, run INSIDE the watchdog subshell with fd 9
+# being its end of the lease (`_rj_start_timeout`). Returns 0 once the timer has
+# expired: the job outlived its timeout, act on it. Returns 1 the moment the
+# lease reaches EOF — this executor has gone away or cancelled the watchdog —
+# and the caller exits without touching the job. Like `_rj_watchdog_sleep`,
+# there is no child process here to orphan.
+_rj_watchdog_block() {
+    local rc=0
+    read -r -t "$1" -u 9 || rc=$?
+    ((rc > 128))
+}
+
+# _rj_start_timeout <seconds>
+#
+# Arm the job-timeout watchdog: a subshell that, once the job outlives
+# <seconds>, announces the timeout on stderr and stops the job gracefully.
+#
+# For as long as the watchdog lives it holds this executor's stderr, so its
+# lifetime must not depend on anyone killing it (#17814). It used to: the only
+# release was `kill "$_RJ_TIMEOUT_PID"`, and a drain signal falls through that
+# twice over. A trap firing between the fork and `$!` finds no PID to kill; and
+# a kill that lands in the subshell's first microseconds, before bash has reset
+# the inherited trap, is silently dropped. Either way the executor exited 75
+# with the watchdog still alive: the client's stderr pipe stayed open until the
+# timer ran out, and then a job it had been detached from was stopped.
+#
+# So the lease, not the PID, is what releases the watchdog. It is a FIFO opened
+# twice — fd 8 read-write (this executor's end, the ONLY writer) and fd 9
+# read-only (the watchdog's end) — and unlinked at once, so only these two
+# descriptors can reach it. The watchdog blocks in `read -t` on fd 9, which
+# returns EOF the instant the last fd 8 closes, and EVERY exit of this process
+# closes it — with or without a handler, PID recorded or not. On the normal
+# path (the job finished first) `_rj_cancel_timeout` closes it explicitly.
+#
+# The invariant that makes this hold: nothing that can outlive this executor
+# may keep fd 8, or it holds the watchdog open with it. The background
+# observers in `_rj_stream_and_wait` therefore close theirs (`8>&-`).
+#
+# Without `mkfifo` there is no lease; the watchdog then runs the plain
+# fork-free timer and the kill in `_rj_cancel_timeout` is its only release.
+_rj_start_timeout() {
+    local secs="$1" fifo=""
+    _rj_cancel_timeout
+
+    fifo="$(mktemp -u 2>/dev/null)" || fifo=""
+    if [[ -n "$fifo" ]] && mkfifo "$fifo" 2>/dev/null; then
+        # Opening fd 9 for reading cannot block: fd 8 is already a writer.
+        if exec 8<> "$fifo" 9< "$fifo"; then
+            _RJ_LEASED=1
+        else
+            exec 8>&- 9<&-
+        fi
+        rm -f "$fifo"
+    fi
+
+    (
+        # Never a writer on your own lease.
+        exec 8>&-
+        if ((_RJ_LEASED)); then
+            _rj_watchdog_block "$secs" || exit 0
+        else
+            _rj_watchdog_sleep "$secs"
+        fi
+        printf '# LOOM_RUN_JOB_TIMEOUT id=%s after=%ss\n' "$_RJ_JOB_ID" "$secs" >&2
+        _rj_docker_quiet stop --time "${LOOM_RUN_JOB_STOP_GRACE:-30}" "$(loom_job_container_name "$_RJ_JOB_ID")" || true
+    ) &
+    _RJ_TIMEOUT_PID=$!
+    # The watchdog forked with its copy; the executor keeps only its own end.
+    exec 9<&-
+}
+
 # _rj_cancel_timeout
 #
-# Stop the job-timeout watchdog. Called on BOTH exits from a streamed job — the
-# normal one (the job finished before its timeout) and the detach path in
+# Release the job-timeout watchdog. Called on BOTH exits from a streamed job —
+# the normal one (the job finished before its timeout) and the detach path in
 # `_rj_on_signal` — because either way the watchdog is now pointless and, until
 # it is gone, it holds this executor's stderr open (see `_rj_watchdog_sleep`).
+#
+# Closing the lease is the release (`_rj_start_timeout`). The kill comes first
+# only because it is the release on a host with no `mkfifo`; it must never be
+# load-bearing where the lease exists.
 _rj_cancel_timeout() {
     [[ -n "$_RJ_TIMEOUT_PID" ]] && kill "$_RJ_TIMEOUT_PID" 2>/dev/null
     _RJ_TIMEOUT_PID=""
+    exec 8>&-
+    _RJ_LEASED=0
     return 0
 }
 
@@ -614,7 +700,9 @@ _rj_stream_and_wait() {
         return 69
     fi
 
-    _rj_docker logs --follow "$name" &
+    # `8>&-`: these can be alive when the executor exits, so they must not carry
+    # the executor's end of the watchdog lease with them (`_rj_start_timeout`).
+    _rj_docker logs --follow "$name" 8>&- &
     _RJ_LOGS_PID=$!
 
     # `docker wait` runs in the BACKGROUND and is awaited with the `wait`
@@ -624,7 +712,7 @@ _rj_stream_and_wait() {
     # `wait` is interruptible, so the detach handler runs promptly.
     local code_file
     code_file="$(mktemp)"
-    _rj_docker wait "$name" >"$code_file" 2>/dev/null &
+    _rj_docker wait "$name" >"$code_file" 2>/dev/null 8>&- &
     _RJ_WAIT_PID=$!
     wait "$_RJ_WAIT_PID" 2>/dev/null
     _RJ_WAIT_PID=""
@@ -642,7 +730,7 @@ _rj_stream_and_wait() {
     (
         _rj_watchdog_sleep 10
         kill "$_RJ_LOGS_PID" 2>/dev/null || true
-    ) &
+    ) 8>&- &
     local watchdog=$!
     wait "$_RJ_LOGS_PID" 2>/dev/null || true
     kill "$watchdog" 2>/dev/null || true
@@ -696,14 +784,8 @@ _rj_verb_run() {
         return 69
     fi
 
-    _RJ_TIMEOUT_PID=""
     if [[ "$timeout" =~ ^[0-9]+$ ]] && ((timeout > 0)); then
-        (
-            _rj_watchdog_sleep "$timeout"
-            printf '# LOOM_RUN_JOB_TIMEOUT id=%s after=%ss\n' "$_RJ_JOB_ID" "$timeout" >&2
-            _rj_docker_quiet stop --time "${LOOM_RUN_JOB_STOP_GRACE:-30}" "$(loom_job_container_name "$_RJ_JOB_ID")" || true
-        ) &
-        _RJ_TIMEOUT_PID=$!
+        _rj_start_timeout "$timeout"
     fi
 
     local rc=0

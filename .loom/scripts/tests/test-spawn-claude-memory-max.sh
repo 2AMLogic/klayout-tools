@@ -63,7 +63,7 @@ chmod +x "$T/bin/loom-daemon"
 run() {
     : >"$SYSTEMD_RUN_LOG"
     : >"$DAEMON_LOG"
-    env -u LOOM_SWEEP_CPU_QUOTA -u LOOM_SWEEP_MEMORY_MAX -u LOOM_SWEEP_TASKS_MAX "$@" LOOM_WORKSPACE="$WS" LOOM_DAEMON_BIN="$T/bin/loom-daemon" \
+    env -u LOOM_SWEEP_CPU_QUOTA -u LOOM_SWEEP_MEMORY_MAX -u LOOM_SWEEP_TASKS_MAX "$@" LOOM_WORKSPACE="$WS" LOOM_DAEMON_BIN="$T/bin/loom-daemon" LOOM_DAEMON_SELF_BIN="$T/bin/loom-daemon" \
         LOOM_SPAWN_NO_EXPORT=1 CLAUDE_CODE_OAUTH_TOKEN=fake-caller-token LOOM_SWEEP_INFLIGHT_SWEEPS=1 \
         LOOM_SYSTEMD_FORCE=1 PATH="$T/bin:$PATH" \
         "$SCRIPTS_DIR/spawn-claude.sh" -p ping 2>&1

@@ -492,24 +492,23 @@ update_work_log() {
   # shape, plus an entry-count escape hatch WORK_PLAN has no equivalent of,
   # since a "diff" is binary for WORK_PLAN but WORK_LOG has a natural
   # "how much is pending" signal):
-  #   - `workLogMinEntries` (default 5): once the pending delta
-  #     reaches this size, write IMMEDIATELY, debounce window or not — this
-  #     is the "no starvation" guarantee for a large accumulated delta from
-  #     the acceptance criteria: a burst of activity must never sit
-  #     unrecorded for a full debounce window just because it arrived early
-  #     in the window.
-  #   - `LOOM_WORK_LOG_DEBOUNCE_SECS` (default 1800 = 30 min, roughly one
-  #     Guide tick at the documented 15-30 minute cadence): below the
+  #   - `workLogMinEntries` (default 1000): once the pending delta
+  #     reaches this size, write IMMEDIATELY, debounce window or not. The
+  #     default is a backstop for an extraordinary burst, not a routine
+  #     trigger: at the earlier default of 5 a busy repo reached it within
+  #     a tick or two, so the window below rarely applied (69 docs PRs in
+  #     7 days on Loom's own repo, 30% of its merges). No entry is lost by
+  #     waiting: the lookback is WORK_LOG_LOOKBACK_DAYS (30 days).
+  #   - `LOOM_WORK_LOG_DEBOUNCE_SECS` (default 86400 = 24h, so about one
+  #     docs PR per repo per day): below the
   #     min-entries threshold, a pending delta waits until at least this
   #     long has elapsed since WORK_LOG.md was last actually WRITTEN by a
   #     merged docs-maintenance PR, via `last_work_log_write_epoch()`
   #     (defined above) — the same forge-history anchor strategy as
   #     `last_work_plan_write_epoch()`, so nothing gitignored resets on a
-  #     fresh checkout. Deliberately shorter than
-  #     `LOOM_WORK_PLAN_DEBOUNCE_SECS`'s 3600s default: WORK_LOG entries are
-  #     individually small and cheap to batch, but a merge/close event
-  #     going unrecorded for a full hour is a worse staleness trade than for
-  #     WORK_PLAN's backlog snapshot, which is stale-tolerant by nature.
+  #     fresh checkout. The same length as
+  #     `LOOM_WORK_PLAN_DEBOUNCE_SECS`'s default, so both files normally
+  #     publish in one PR. The forge holds the live state meanwhile.
   # `LOOM_WORK_LOG_DEBOUNCE_NOW` is a test seam only (mirrors
   # `LOOM_WORK_PLAN_DEBOUNCE_NOW`) — never set it in normal operation.
   #
@@ -519,12 +518,12 @@ update_work_log() {
   # `poolPressureMaxDeferSecs` config-read pattern (#6141) below in Step 4b.
   # Precedence env var > config > default: `LOOM_WORK_LOG_DEBOUNCE_SECS`, if
   # set, always wins (preserves the existing test seam); otherwise the config
-  # value is used if present; otherwise the 1800s default. A fleet operator
+  # value is used if present; otherwise the 86400s default. A fleet operator
   # scaling dispatcher count up can widen this per-repo without hand-exporting
   # env vars into every host's role-runner environment.
   local debounce_secs min_entries
-  debounce_secs="${LOOM_WORK_LOG_DEBOUNCE_SECS:-$(jq -r '.guide.docsMaintenance.workLogDebounceSecs // 1800' .loom/config.json 2>/dev/null)}"
-  [ -n "$debounce_secs" ] || debounce_secs=1800
+  debounce_secs="${LOOM_WORK_LOG_DEBOUNCE_SECS:-$(jq -r '.guide.docsMaintenance.workLogDebounceSecs // 86400' .loom/config.json 2>/dev/null)}"
+  [ -n "$debounce_secs" ] || debounce_secs=86400
   min_entries="${LOOM_WORK_LOG_MIN_ENTRIES:-}"
   if [ -z "$min_entries" ]; then
     min_entries="$(jq -Rrs '
@@ -554,7 +553,7 @@ update_work_log() {
         end
     ' .loom/config.json 2>/dev/null)" || min_entries=""
     if ! [ "$min_entries" -gt 0 ] 2>/dev/null; then
-      min_entries=5
+      min_entries=1000
     fi
   fi
 
@@ -620,13 +619,14 @@ update_work_log() {
 
 Set `guide.docsMaintenance.workLogMinEntries` in `.loom/config.json` to a
 positive JSON integer that the shell can compare. An absent or invalid setting
-falls back to 5. A nonempty `LOOM_WORK_LOG_MIN_ENTRIES` still takes precedence.
+falls back to 1000. A nonempty `LOOM_WORK_LOG_MIN_ENTRIES` still takes precedence.
 
 For example, loom-ui could set `workLogMinEntries` to 12 and
 `workLogDebounceSecs` to 7200. Thirty minutes after a known Guide merge that
 touched WORK_LOG, six pending records would wait, and 12 would be eligible.
 A smaller delta becomes eligible two hours after that merge, on the next
-eligible Guide pass. WORK_PLAN keeps its independent publication window.
+eligible Guide pass. WORK_PLAN keeps its own window, except that a changed plan
+also publishes with any WORK_LOG write (see "WORK_PLAN debounce" in Step 3).
 
 **Entry format** (grouped by date, newest first):
 

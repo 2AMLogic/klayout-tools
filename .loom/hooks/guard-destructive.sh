@@ -98,11 +98,14 @@ VENDORED_GUARD="$SCRIPT_DIR/guard-destructive-generic.sh"
 # Skills there (a copy, or the committed linked-mode symlink) must not change
 # which Bash guard runs. Read from the guard root's .loom-project/project.json,
 # else .loom/config.json; the first file that has the key decides. Any other
-# value, no key, or a file that is not valid JSON leaves the selection below as
-# it was. Consulted only when there is a choice: a repo without Repo Skills
-# reads nothing, and a pinned repo whose vendored engine is missing or empty
-# (an empty script exits 0, allowing everything) still gets the canonical one.
-# The text match only saves the jq fork in repos that never name the key.
+# value, no key, or a file that is not exactly one valid JSON document leaves
+# the selection below as it was. Consulted only when there is a choice: a repo
+# without Repo Skills reads nothing. The text match only saves the jq fork in
+# repos that never name the key; a key spelled with JSON escapes is therefore
+# not recognized, which leaves the canonical guard running (#17680).
+#
+# `jq -s` prints nothing unless the whole file parses. /dev/null is its stdin
+# because the hook event on ours belongs to the engine.
 _generic_guard_pinned_vendored() {
     local cfg text value
     for cfg in "$CANONICAL_ROOT/.loom-project/project.json" "$CANONICAL_ROOT/.loom/config.json"; do
@@ -110,8 +113,9 @@ _generic_guard_pinned_vendored() {
         text=""
         { IFS= read -r -d '' text < "$cfg"; } 2>/dev/null || true
         [[ "$text" == *'"genericGuard"'* ]] || continue
-        value="$(jq -r '.guards | objects | select(has("genericGuard")) | .genericGuard | tojson' \
-            "$cfg" 2>/dev/null)" || continue
+        value="$(jq -rs 'select(length == 1) | .[0].guards | objects
+            | select(has("genericGuard")) | .genericGuard | tojson' \
+            "$cfg" </dev/null 2>/dev/null)" || continue
         [[ -n "$value" ]] || continue
         [[ "$value" == '"vendored"' ]]
         return
@@ -121,7 +125,11 @@ _generic_guard_pinned_vendored() {
 _vendored_guard_usable() {
     [[ -f "$VENDORED_GUARD" && -r "$VENDORED_GUARD" && -s "$VENDORED_GUARD" ]]
 }
-if [[ -r "$CANONICAL_GUARD" ]] && _vendored_guard_usable && _generic_guard_pinned_vendored; then
+# A vendored engine that is empty, only comments or cut short can exit 0 without
+# checking anything, so it must carry every marker to displace the canonical one.
+if [[ -r "$CANONICAL_GUARD" && -f "$VENDORED_GUARD" ]] \
+    && _generic_guard_pinned_vendored \
+    && _canonical_guard_compatible "$VENDORED_GUARD"; then
     exec bash "$VENDORED_GUARD"
 fi
 

@@ -118,5 +118,7 @@ if [[ -n "${LOOM_GENERIC_EFFORT_FLAG:-}" && -n "${LOOM_EFFORT:-}" ]]; then
     EXTRA_ARGV+=("$LOOM_GENERIC_EFFORT_FLAG" "${LOOM_GENERIC_EFFORT_VALUE_PREFIX:-}${LOOM_EFFORT}")
 fi
 
-LOOM_GENERIC_RUNTIME_NAME="$RUNTIME_NAME" \
+# Use the same project for the scope policy as for the manifest.
+# ram-scope-limit resolves linked worktrees to their owning checkout.
+LOOM_GENERIC_SCOPE_WORKSPACE="$REPO_ROOT" LOOM_GENERIC_RUNTIME_NAME="$RUNTIME_NAME" \
     exec "$SCRIPT_DIR/spawn-generic.sh" ${EXTRA_ARGV[@]+"${EXTRA_ARGV[@]}"} "$@"

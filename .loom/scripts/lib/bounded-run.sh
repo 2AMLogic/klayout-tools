@@ -69,7 +69,9 @@ bounded_run() { # <timeout_secs> <cmd> [args...]
         set -m
         restore_monitor=1
     fi
-    "$@" &
+    # Bash can give an async command /dev/null inside a command substitution.
+    # Forward the caller's stdin explicitly, as on the native timeout path.
+    "$@" <&0 &
     local cmd_pid=$!
     if (( restore_monitor )); then set +m; fi
     (

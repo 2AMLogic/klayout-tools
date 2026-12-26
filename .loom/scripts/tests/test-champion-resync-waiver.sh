@@ -9,7 +9,7 @@
 # this extracts the real resync_waiver_eval wrapper from it and runs it against
 # a stubbed `loom-daemon forge resync-waiver`: only an exit-0 ELIGIBLE answer
 # with a tag and a record passes, everything else fails closed. #15867: on a
-# hold, the proof's stderr reason (`not a resync PR`) reaches the hold text.
+# hold, the proof's public reason (`not a resync PR`) reaches the hold text.
 #
 # Usage:
 #   ./.loom/scripts/tests/test-champion-resync-waiver.sh
@@ -87,27 +87,30 @@ assert_eq "NOT ELIGIBLE" "$(result_of "$(run_eval "$WORK/no-such-daemon")")" "a 
 new_fx; echo 2 >"$FX/rc"
 assert_eq "NOT ELIGIBLE" "$(result_of "$(run_eval)")" "a daemon that predates the verb (clap exit 2) holds"
 
-echo "--- the hold text states the proof's reason (#15867) ---"
-# The proof prints WHY on stderr (`not a resync PR`, a file outside the install
-# set, a failed read). The wrapper sent it to /dev/null, so a `chore: resync
-# installed Loom surfaces` PR could only be held as "exit 1" and an operator
-# could not tell an ineligible title from an off-surface file.
-new_fx; printf 'RESYNC_WAIVER=NOT_ELIGIBLE\n' >"$FX/stdout"; printf 'not a resync PR\n' >"$FX/stderr"; echo 1 >"$FX/rc"
+echo "--- the hold text states the proof's public reason (#15867, #17470) ---"
+new_fx; printf 'RESYNC_WAIVER=NOT_ELIGIBLE\nRESYNC_WAIVER_REASON=not a resync PR\n' >"$FX/stdout"; echo 1 >"$FX/rc"
 out="$(run_eval)"
 assert_eq "NOT ELIGIBLE" "$(result_of "$out")" "a NOT_ELIGIBLE proof with a reason holds"
 assert_contains "$out" "waiver proof did not hold (exit 1)" "the exit is still reported"
-assert_contains "$out" "not a resync PR" "the proof's own stderr reason is kept"
-new_fx; printf 'RESYNC_WAIVER=NOT_ELIGIBLE\n' >"$FX/stdout"; printf '.github/labels.yml is outside the Loom install set\n' >"$FX/stderr"; echo 1 >"$FX/rc"
+assert_contains "$out" "not a resync PR" "the proof's public reason is kept"
+new_fx; printf 'RESYNC_WAIVER=NOT_ELIGIBLE\nRESYNC_WAIVER_REASON=.github/labels.yml is outside the Loom install set\n' >"$FX/stdout"; echo 1 >"$FX/rc"
 assert_contains "$(run_eval)" ".github/labels.yml is outside the Loom install set" "an off-install-set file is named in the reason"
 new_fx; echo 2 >"$FX/rc"; printf "error: unrecognized subcommand 'resync-waiver'\n\nUsage: loom-daemon forge <COMMAND> [OPTIONS]\n" >"$FX/stderr"
 out="$(run_eval)"
-assert_contains "$out" "unrecognized subcommand" "an older daemon's clap error is surfaced"
-assert_not_contains "$out" "Usage: loom-daemon" "only the first line of stderr is kept, not the usage text"
+assert_eq "waiver proof did not hold (exit 2)" "$(reason_of "$out")" "an older daemon gets a fixed fallback"
+assert_not_contains "$out" "unrecognized subcommand" "an older daemon's clap error stays out of the hold"
 new_fx; printf 'RESYNC_WAIVER=NOT_ELIGIBLE\n' >"$FX/stdout"; echo 1 >"$FX/rc"
-assert_eq "waiver proof did not hold (exit 1)" "$(reason_of "$(run_eval)")" "an empty stderr keeps the bare-exit reason"
-new_fx; printf 'RESYNC_WAIVER=NOT_ELIGIBLE\n' >"$FX/stdout"; printf '\n\nfirst non-empty line\n' >"$FX/stderr"; echo 1 >"$FX/rc"
-assert_contains "$(run_eval)" "first non-empty line" "leading blank stderr lines are skipped"
-assert_not_contains "$(cat "$SRC")" "2>/dev/null) || rc" "the proof's stderr is no longer discarded"
+assert_eq "waiver proof did not hold (exit 1)" "$(reason_of "$(run_eval)")" "a missing public reason keeps the bare-exit reason"
+new_fx; printf 'RESYNC_WAIVER=NOT_ELIGIBLE\nRESYNC_WAIVER_REASON=tag v1.2.3 lookup unresolved upstream: HTTP 503\n' >"$FX/stdout"; echo 1 >"$FX/rc"
+printf 'gh: HTTP 503 https://example.invalid/?access_token=fake-secret GH_CONFIG_DIR=/fake/home/gh\n' >"$FX/stderr"
+out="$(run_eval)"
+assert_eq "waiver proof did not hold (exit 1): tag v1.2.3 lookup unresolved upstream: HTTP 503" "$(reason_of "$out")" "an incomplete read reports the sanitized reason"
+assert_not_contains "$out" "fake-secret" "stderr credentials stay out of the hold"
+assert_not_contains "$out" "GH_CONFIG_DIR" "stderr environment and paths stay out of the hold"
+printf 'RESYNC_WAIVER=NOT_ELIGIBLE\n' >"$FX/stdout"
+assert_eq "waiver proof did not hold (exit 1)" "$(reason_of "$(run_eval)")" "an older daemon with raw diagnostics gets the safe fallback"
+echo 0 >"$FX/rc"
+assert_eq "no ELIGIBLE answer" "$(reason_of "$(run_eval)")" "unrecognized output ignores stderr too"
 
 # The #13486 (tests/ exemption) and #13435 (Repo Skills) cases now run against the native proof:
 # see fleet_sync/tests/workspace_resync_waiver.rs.
@@ -124,6 +127,13 @@ assert_doc "$CHAMPION_MD" "Step 3b: Close Superseded Resync PRs" "champion-pr-me
 assert_doc "$CHAMPION_MD" 'hold under the kept set and cite' "the hold bullet is told to cite the waiver reason"
 assert_doc "$CHAMPION_MD" '$RESYNC_WAIVER_REASON` verbatim in the hold bullet' "the reason is cited verbatim, not restated as a bare exit (#15867)"
 assert_doc "$CHAMPION_MD" "not a resync PR" "the doc names the reason an ineligible title gets (#15867)"
+# #17470: the Repo Skills waiver reads the canonical release source alone, and
+# a hold tells a tag the source lacks from a lookup that did not complete.
+assert_doc "$CHAMPION_MD" "canonical Repo Skills release source" "champion-pr-merge.md names the canonical Repo Skills release source (#17470)"
+assert_doc "$CHAMPION_REF_MD" 'the canonical Repo Skills release' "champion-reference.md names the canonical Repo Skills release source (#17470)"
+assert_not_contains "$(cat "$CHAMPION_MD")" "rjwalters/repo" "champion-pr-merge.md names no previous owner as the proof source (#17470)"
+assert_doc "$CHAMPION_MD" 'tag vX.Y.Z not found upstream' "the doc names the reason a tag the release source lacks gets (#17470)"
+assert_doc "$CHAMPION_MD" 'tag vX.Y.Z lookup unresolved upstream' "the doc names the reason a tag lookup that did not complete gets (#17470)"
 assert_doc "$CHAMPION_MD" '.agents/skills/repo/references/X   <- skills/repo/references/X' "the generated .agents reference directory maps to its .claude twin's source (#17467)"
 assert_doc "$CHAMPION_MD" "operator ruling on #17479" "a byte-identical reference guide keeps the protected review (#17479)"
 # A backticked `.md` path in prose is a link `verify-install.sh check-links` resolves in every
