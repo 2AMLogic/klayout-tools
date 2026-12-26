@@ -487,7 +487,7 @@ about an hour after the 16:49:39Z refusal, and the 5-hour `1308` reset
 (`19:09:58`) is 11:09:58Z, under three minutes after the 11:07:07Z refusal;
 read as UTC, each would have held the seat eight hours past its reset. The
 `1302` rate limit names no reset and keeps the **60 s** default — except
-on the proxy's Z.ai ladder below; **6 h** applies only to an exhaustion with
+on the Z.ai ladder below; **6 h** applies only to an exhaustion with
 neither a usable reset nor a configured window. The three Z.ai events are live captures; the other reset shapes
 (RFC 3339 instants, epoch fields, `retry-after`) are generic HTTP
 conventions whose tests are labelled synthetic. `--plan-token-limit <tokens>`
@@ -495,7 +495,7 @@ declares the plan's allowance per window; it is exported
 (`loom.pool.plan_token_limit`) for the dashboard's utilization figure and is
 not enforced.
 
-*Local backoff for a Z.ai key's rate limits (#16600, proxy path).* Through
+*Local backoff for a Z.ai key's rate limits (#16600).* Through
 the egress proxy, a Z.ai key's `1302`-class refusal — a rate limit with no
 provider deadline — no longer falls back to the flat 60 s. Each such refusal
 on the key advances that key's own ladder: 30, 60, 120, 240, … s nominal, ±20 %
@@ -536,7 +536,42 @@ later, so with refusals alone the result is unchanged. Only an admission
 that falls among refusals already let go — more than 64 refusals since the
 last admission, and that admission arriving after them — cannot rank them
 again; it keeps them and holds every refusal after them at the cap, never
-shorter than the exact answer. The streak lives in
+shorter than the exact answer.
+
+*The launch-log path.* A launch the egress proxy did not cover is **read**
+at exit instead, and the ladder is the same function of what its log says.
+The harness's own events are what it sees, each placed by the `timestamp`
+the harness stamps on it (Unix milliseconds; every OpenCode event carries
+one): a rate-limit error event is a refusal, and the model's own output —
+OpenCode's text, reasoning, tool and completed-step events, or Pi's
+completed assistant message that reports usage — is an admission, after
+every refusal it follows in the log. The exit pass reports them in the
+log's order as one pool update, so two distinct `1302` responses in one
+launch are two refusals, 30 s then 60 s, and refusals the harness then
+retried past — the provider admitting the next request — hold nothing: the
+run may still classify as rate-limited, and the key is not held. A log is
+read, not seen: the same lines reach the exit pass again whenever a pass
+re-reads them, so a refusal is known by its stamp and never by its text
+(two `1302` bodies are byte-identical). One already counted in that
+millisecond is the same response read again — asked for the hold it
+already has, with the jitter it drew when it was counted, never counted
+twice and never re-armed once that hold has lapsed. A refusal the log
+quotes without an instant — an error event with no `timestamp`, a raw
+error body, a retry banner in prose — cannot be told from a replay: it
+takes the 60 s default, leaves the ladder alone, and one such line keeps
+the whole log off the ladder. A launch whose log carries the proxy's usage
+line is the proxy's to observe and tells the ladder nothing, whether or
+not the proxy marked.
+
+Guard 3 stands: a run the harness completed is still never marked. Its log
+is read, though, for the admissions it reports, which restart the key's
+ladder as a proxy 2xx does — a failure, a day of successful runs, then a
+failure climbs from 30 s again, not from where the first failure left off.
+Only the streak and the ladder's own holds move: no mark is written for a
+completed run, a hold another writer set is not released, and the fleet
+hears nothing.
+
+The streak lives in
 `<provider>/.backoff_accounts.json`, beside the marks: a daemon from before
 the backoff ignores it and reads `.bad_accounts.json` exactly as before; a
 file in the earlier shape of this PR is read and migrated, its holds left to
@@ -556,9 +591,8 @@ with an empty name holds as a peer's, and a captain answer whose records lack
 the field does not parse, so selection falls back to the host's own marks as
 for any malformed read. A usable deadline the provider names
 (`retry-after`, the `1310`/`1308` resets) takes precedence over both the
-ladder and the 60 s fallback and keeps its own length. Every other provider,
-and a rate limit that only an unproxied launch's log reports, keep the 60 s
-default.
+ladder and the 60 s fallback and keeps its own length, on either path. Every
+other provider keeps the 60 s default.
 
 *Model-class scoping.* `--model-class <model-id>` (e.g. `glm-5.3-flash`, an
 `#effort` suffix is stripped) scopes a mark to one allowance, mirroring the

@@ -933,7 +933,7 @@ main() {
             # `matches` so callers can distinguish a real duplicate list from
             # noise instead of silently misreading one as the other.
             local degenerate=false
-            if echo "$result" | grep -q '^NON_DISCRIMINATIVE'; then
+            if grep -q '^NON_DISCRIMINATIVE' <<< "$result"; then
                 degenerate=true
             fi
 

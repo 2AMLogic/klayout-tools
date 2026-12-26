@@ -179,10 +179,21 @@ def _validate_run_inputs(
     ignore_comments: bool,
     timeout_s: float,
     rcfile: str | None,
+    *,
+    block: bool = False,
+    subckt: str | None = None,
 ) -> None:
     _validate_schematic(schematic)
     if ignore_comments and not check:
         raise NetlistError("--ignore-comments only applies with --check")
+    if subckt is not None and not (check and block):
+        raise NetlistError("--subckt only applies with --block --check")
+    if subckt is not None and not subckt:
+        raise NetlistError("--subckt requires a subcircuit name")
+    try:
+        (subckt or "").encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise NetlistError("--subckt name is not valid UTF-8") from exc
     if timeout_s <= 0:
         raise NetlistError(f"--timeout-s must be positive (got {timeout_s})")
     if rcfile is not None and not os.path.isfile(rcfile):
