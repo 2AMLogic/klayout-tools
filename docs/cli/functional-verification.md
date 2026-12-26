@@ -279,6 +279,37 @@ the reviewer-side check.
   missing `results.xml` whose transcript carries an embed marker is reported
   as a lead, not as proof that the wheel is wrong.
 
+### Verilator notes
+
+- **The build's `python3` is pinned to klt's own interpreter** (issue
+  #11192). cocotb exports its `PYTHONPATH` -- klt's `sys.path`, standard
+  library included -- to the `make` that ends a Verilator build, and
+  Verilator's `verilated.mk` runs `verilator_includer` under whichever
+  `python3` comes first on `$PATH`. With klt run from a virtual environment
+  by absolute path, without activating it, on a host whose `python3` belongs
+  to another CPython minor, that `python3` started with klt's standard
+  library and died before the includer ran (`Fatal Python error:
+  init_import_site`, then `SRE module mismatch`, in `build_verilator.log`).
+  klt now adds `PYTHON3=<sys.executable>` to `MAKEFLAGS` for the duration of
+  the build and restores the variable afterwards, whether the build succeeded
+  or failed. Your own `MAKEFLAGS` is kept ahead of that definition, and a
+  `PYTHON3` you put there yields to klt's, since matching cocotb's
+  `PYTHONPATH` is the point. A space in the interpreter's path is escaped. A
+  path holding a character `MAKEFLAGS` and the unquoted make recipe cannot
+  carry (`$`, quotes, a backslash) gets no pin, and the build proceeds as it
+  did before. Icarus has no such step and sees none of this.
+- **An earlier failed build does not poison the output directory.** The
+  failed step leaves an *empty* `sim_build_verilator/Vtop__ALL.cpp` behind,
+  `make` treats it as up to date, and a retry in the same directory failed
+  at link (`undefined reference to Vtop::Vtop(char const*)`) even with a
+  correct `PATH`. klt removes an empty `Vtop__ALL.cpp` before building; a
+  generated one is never empty and is left alone.
+- **A space in cocotb's install path breaks the build** independently of the
+  above: cocotb hands `verilator.cpp` to `make` by absolute, unquoted path,
+  so the make stops with `No rule to make target '<path up to the space>',
+  needed by 'verilator.o'` (measured on cocotb 2.1.0 and Verilator 5.050).
+  Install the environment klt runs from in a path without spaces.
+
 ### Requirements
 
 - **cocotb** (`pip install cocotb`, or `uv sync --extra
