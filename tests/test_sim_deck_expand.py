@@ -131,6 +131,118 @@ class TestCommentedDirectives:
         found = sde.closure_directive_target(".lib tt", where="w", library=True)
         assert found is None
 
+    @pytest.mark.parametrize(
+        "lines, found",
+        [
+            ([".lib tt // c"], None),
+            ([".lib tt //c"], None),
+            ([".lib tt $c"], None),
+            ([".lib tt $c dd"], None),
+            ([".lib 'tt' $c"], None),
+            ([".LIB tt // c"], None),
+            ([".lib", "+ tt"], None),
+            ([".lib", "+ tt ; c"], None),
+            ([".lib", "", "+ tt"], None),
+            ([".lib ; c", "+ tt"], None),
+            ([".lib tt //", "+ // c"], None),
+            ([".lib tt $c", "+ xx"], ("`.lib`", "tt")),
+            ([".lib y.lib $c"], None),
+            ([".lib tt c//d"], ("`.lib`", "tt")),
+            ([".lib tt /c"], ("`.lib`", "tt")),
+            ([".lib tt xx"], ("`.lib`", "tt")),
+            ([".lib x.lib tt // c"], ("`.lib`", "x.lib")),
+            ([".lib x.lib tt $c"], ("`.lib`", "x.lib")),
+            ([".lib x.lib tt", "+ xx"], ("`.lib`", "x.lib")),
+            ([".lib", "+ x.lib tt"], ("`.lib`", "x.lib")),
+            ([".lib ; c", "+ x.lib tt ; nested"], ("`.lib`", "x.lib")),
+            ([".lib x.lib", "+ tt"], ("`.lib`", "x.lib")),
+            (["  .lib", "+ tt", "+ xx"], ("`.lib`", "tt")),
+            ([".lib $PDK_ROOT/x.lib tt"], ("`.lib`", "$PDK_ROOT/x.lib")),
+            ([".lib", "+ $PDK_ROOT/x.lib tt"], ("`.lib`", "$PDK_ROOT/x.lib")),
+            ([".lib $PDK_ROOT/x.lib tt $c"], ("`.lib`", "$PDK_ROOT/x.lib")),
+            ([".include x.inc // c"], ("`.include`", "x.inc")),
+            ([".include", "+ x.inc"], None),
+        ],
+    )
+    def test_scan_reads_a_lib_card_inside_a_library_like_ngspice(self, lines, found):
+        read = sde.closure_directive_target(
+            lines[0], where="w", library=True, lines=lines, index=1
+        )
+        assert read == found
+
+    @pytest.mark.parametrize(
+        "lines, problem",
+        [
+            ([".lib"], "0 argument(s)"),
+            ([".lib", "* c"], "0 argument(s)"),
+            ([".lib", "+ ; c"], "0 argument(s)"),
+            ([".lib tt xx yy"], "3 argument(s)"),
+            ([".lib 'tt"], "No closing quotation"),
+            ([".lib", "+ 'tt"], "No closing quotation"),
+        ],
+    )
+    def test_scan_still_refuses_malformed_lib_cards_inside_a_library(
+        self, lines, problem
+    ):
+        with pytest.raises(sim.SimError) as refused:
+            sde.closure_directive_target(
+                lines[0], where="w", library=True, lines=lines, index=1
+            )
+        assert f"unsupported `.lib` directive form ({problem})" in str(refused.value)
+
+    @pytest.mark.parametrize(
+        "lines, problem",
+        [
+            ([".lib tt // c"], "3 argument(s)"),
+            ([".lib", "+ tt"], "0 argument(s)"),
+            ([".lib ; c", "+ tt"], "0 argument(s)"),
+            ([".lib", "+ x.lib tt"], "0 argument(s)"),
+        ],
+    )
+    def test_scan_joins_no_continuation_outside_a_library(self, lines, problem):
+        with pytest.raises(sim.SimError) as refused:
+            sde.closure_directive_target(lines[0], where="w", lines=lines, index=1)
+        assert f"unsupported `.lib` directive form ({problem})" in str(refused.value)
+
+    def test_scan_without_the_following_lines_reads_the_physical_line_alone(self):
+        with pytest.raises(sim.SimError, match="0 argument\\(s\\)"):
+            sde.closure_directive_target(".lib", where="w", library=True)
+        assert (
+            sde.closure_directive_target(".lib tt // c", where="w", library=True)
+            is None
+        )
+        assert sde.closure_directive_target(".lib tt $c", where="w") == ("`.lib`", "tt")
+
+    @pytest.mark.parametrize(
+        "header",
+        [
+            ".lib tt ; c\n",
+            ".lib tt $ c\n",
+            ".lib tt // c\n",
+            ".lib tt $c\n",
+            ".lib\n+ tt\n",
+            ".lib ; c\n+ tt\n",
+        ],
+    )
+    def test_runner_ships_each_header_form_as_written(
+        self, tmp_path, monkeypatch, header
+    ):
+        monkeypatch.setenv("PDK_ROOT", "/opt/pdk")
+        unit_dir = tmp_path / "unit"
+        unit_dir.mkdir()
+        (unit_dir / "deck.spice").write_text(
+            "* deck\n.lib x.lib tt\n", encoding="utf-8"
+        )
+        (unit_dir / "x.lib").write_text(
+            f"* lib\n{header}.include ${{PDK_ROOT}}/y.spice $ m\n.endl tt\n",
+            encoding="utf-8",
+        )
+        unit = {"deck": {"name": "deck.spice"}, "includes": [{"name": "x.lib"}]}
+        assert sde.prepare_run_deck(unit, unit_dir=str(unit_dir)) == "deck.spice"
+        assert (unit_dir / "x.lib").read_text(encoding="utf-8") == (
+            f"* lib\n{header}.include /opt/pdk/y.spice $ m\n.endl tt\n"
+        )
+
     @pytest.mark.parametrize("line", [".lib tt ; c", ".lib x.inc tt ; c"])
     def test_runner_leaves_a_lib_line_it_cannot_expand_alone(self, line):
         assert sde.expand_directive_line(line + "\n") == line + "\n"
