@@ -7499,7 +7499,7 @@ def test_route_stage_runs_post_route_antenna_repair(tmp_path, monkeypatch):
     repair_index = next(
         i for i, line in enumerate(route_lines) if line.startswith("repair_antennas")
     )
-    check_index = route_lines.index("check_antennas")
+    check_index = max(i for i, s in enumerate(route_lines) if "check_antennas" in s)
     write_def_index = next(
         i for i, line in enumerate(route_lines) if line.startswith("write_def")
     )
