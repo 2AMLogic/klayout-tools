@@ -3644,8 +3644,12 @@ klayout` DRC report carries a top-level `deck_output` object —
 the deck's own captured stdout (tail-capped at 500 lines, temp work-dir
 paths scrubbed to a placeholder; `line_count` counts the whole stdout).
 Like `coverage_assertion` it is additive and optional from a consumer's
-perspective, but unlike it the field is always present on a klayout-engine
-report that produced a verdict. It is execution evidence to cite, never a
+perspective, but unlike it the field is present on every klayout-engine
+report that produced a verdict, unless the caller passed
+`--omit-deck-output` (request field `omit_deck_output`, issue #11117), which
+leaves it out (from `reports.native` under `--engine both`) so that runs
+whose logs differ only in timing and memory values write identical reports.
+It is execution evidence to cite, never a
 status upgrade: a zero-finding, zero-category run stays `coverage_unknown`
 (exit 4) and `--expect-rule-categories 0` remains rejected. `--rerun`
 excludes `deck_output` from the drift diff.

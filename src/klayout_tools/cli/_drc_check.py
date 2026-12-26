@@ -38,6 +38,14 @@ def _reject_conflicting_args(args: argparse.Namespace) -> int | None:
         return emit_error(
             "drc", "--keep-deck-artifacts cannot be combined with --check", args.format
         )
+    if args.omit_deck_output:
+        return emit_error(
+            "drc",
+            "--omit-deck-output cannot be combined with --check: --check emits "
+            "no run report, and verifies a committed report with or without "
+            "deck_output",
+            args.format,
+        )
     if args.max_violations is not None:
         return emit_error(
             "drc",
