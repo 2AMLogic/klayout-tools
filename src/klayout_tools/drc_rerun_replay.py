@@ -7,7 +7,9 @@ The ``--top`` cell (issue #7000), selectors for a ``--rules`` subset (issue
 and PDK variant the report resolved into ``provenance.pdk`` are all choices
 the *committed report itself* carries, replayed by
 :func:`klayout_tools.drc.rerun_drc_report` so the fresh run reproduces the
-original invocation instead of re-deriving a different one. Split out of
+original invocation instead of re-deriving a different one. It also resolves
+the recorded input ``file`` on this host before either engine runs
+(:func:`rerun_input_path`, issue #11361). Split out of
 :mod:`klayout_tools.drc` (joining :mod:`.drc_report_check`) so that module
 stays under its per-file size ceiling; imported function-level there, the
 same deferred-import relation ``drc`` already has with
@@ -19,6 +21,7 @@ from __future__ import annotations
 from typing import Any
 
 from ._report_verify import get_path, resolve_committed_path
+from ._report_verify_hints import unplaced_repo_path_rerun_message
 from .drc import DrcError, parse_rule_selectors
 from .drc_portable import PORTABLE_PATHS_KEY, portable_report
 from .drc_report_check import drc_rerun_result, recorded_negative_control_kwargs
@@ -139,6 +142,32 @@ def shared_rerun_kwargs(
         "max_violations": _recorded_max_violations(committed),
         **recorded_negative_control_kwargs(committed, report_path),
     }
+
+
+def rerun_input_path(
+    committed: dict[str, Any], report_path: str, override: str | None = None
+) -> str:
+    """The committed report's own recorded ``file``, resolved on this host
+    for the fresh run (issue #11361), or :class:`DrcError`.
+
+    The error names what is actually missing. An echo that records no path
+    -- no ``file`` field, or ``scope: "external"``/``"absent"`` -- is the
+    report's "no ``file`` field to rerun". A ``scope: "repo"`` echo *with* a
+    path that resolved to nothing is another failure: the path joins to the
+    root discovered from the report's own directory, so it is the checkout
+    that is missing, and the error names the recorded path and says so
+    (:func:`~klayout_tools._report_verify_hints.unplaced_repo_path_rerun_message`).
+    ``override`` (the positional ``<file>``) is returned verbatim, as ever.
+    """
+    path = resolve_committed_path(
+        committed.get("file"), report_path=report_path, override=override
+    )
+    if path:
+        return path
+    raise DrcError(
+        unplaced_repo_path_rerun_message(committed.get("file"), report_path)
+        or f"committed report has no 'file' field to rerun: {report_path}"
+    )
 
 
 def recorded_waivers_file(

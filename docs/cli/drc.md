@@ -6767,6 +6767,21 @@ unverifiable `actual: null` an absent field gets, and `--rerun` as the same
 clean "no `'file'` field to rerun" error. A report predating #2659, whose
 `file` is a bare path string, keeps resolving exactly as it always did —
 verbatim if absolute, against the current working directory if relative.
+**Outside every checkout** (a source export, a tarball, a copied directory)
+a `scope: "repo"` entry has a path but no root to join it to, and the two
+modes say so differently (issue #11361). Cheap mode reports it as the
+missing input described above (issue #10218). `--rerun` exits `1` with the
+usual error envelope: `cannot resolve the input '<path>' recorded by
+committed report <report>: the recorded path is repo-scoped (scope: "repo")
+and resolves against the checkout containing the report, but no git checkout
+contains the report's directory (<dir>); run --rerun on a report kept inside
+the checkout`. It never reports the entry as a missing `'file'` field, which
+is reserved for an entry that names no path. Do not reach for the positional
+`<file>` here: outside a checkout the fresh run records that input as
+`external`, so the rerun ends in `status: "drifted"` on `file.path`
+(`'<path>'` vs `null`) and `file.scope` (`repo` vs `external`) instead of
+`match`. The remedy is the one the message names: keep the report inside the
+checkout, where `--rerun` is unchanged.
 
 **Explicit input (issue #2699).** When the report cannot locate its own
 input — a `scope: "external"` run, or a grading clone laid out differently
