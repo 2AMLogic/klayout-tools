@@ -224,7 +224,8 @@ def test_reference_source_census_folds_parallel_cards_as_the_runset_does(
         # A parameter that differs keeps the cards apart.
         ("C1 p m 74f cap_cmim\nC2 p m 80f cap_cmim\n", {"CAP_CMIM": 2}),
         ("R1 a b 1k\nR2 a b 2k\n", {"RES": 2}),
-        ("M1 d g s b nmod W=1u L=1u\nM2 d g s b nmod W=2u L=1u\n", {"NMOD": 2}),
+        # ...but not on a MOS card, which the deck merges at any ``W``.
+        ("M1 d g s b nmod W=1u L=1u\nM2 d g s b nmod W=2u L=1u\n", {"NMOD": 1}),
         # A directed device has no interchangeable terminals (antiparallel).
         ("D1 a b dmod\nD2 b a dmod\n", {"DMOD": 2}),
         ("D1 a b dmod\nD2 a b dmod\n", {"DMOD": 1}),
@@ -259,9 +260,9 @@ def test_reference_source_census_folds_parallel_cards_as_the_runset_does(
 )
 def test_only_identical_parallel_cards_fold(tmp_path, cards, expected):
     """The fold credits no more than the runset folds: it is narrower than
-    KLayout's own combiners, which would also merge series chains and cards
-    that differ in a parameter (the ``rhigh`` control then counted 88 source
-    cards against the runset's 89)."""
+    ``Netlist#combine_devices``, which would also merge series chains and
+    resistors that differ in value (the ``rhigh`` control then counted 88
+    source cards against the runset's 89)."""
     deck = _write_spice(tmp_path / "sg13g2.lvs", _DECK_TEXT)
     ref = _write_spice(tmp_path / "ref.spice", cards)
     if expected is None:  # the name-collision case: three cards, no fold
