@@ -49,14 +49,23 @@ def print_measurement_head(m: dict, corners: list[dict]) -> None:
 
 def _print_population_limits(mc: dict) -> None:
     """The dispersion-bound verdict, one line next to the sigma-window line
-    (issue #6967) -- a courtesy; the JSON contract is the API. A no-op when
-    the measurement declared no ``population_limits``."""
+    (issue #6967) -- a courtesy; the JSON contract is the API. Only the
+    declared bound(s) are shown (issue #11153). A no-op when the measurement
+    declared no ``population_limits``."""
     population = mc.get("population_limits")
     if population is None:
         return
+    bound = f"{population['k']:g}*sigma"
+    if population["max"] is not None:
+        bound += f" <= {population['max']!r}"
+    if "min" in population:
+        # `0.5 < 3*sigma <= 1.0` with both, `3*sigma > 0.5` with a floor alone.
+        if population["max"] is None:
+            bound += f" > {population['min']!r}"
+        else:
+            bound = f"{population['min']!r} < {bound}"
     print(
-        f"    mc: population {population['k']:g}*sigma <= "
-        f"{population['max']!r} [{population['status']}] "
+        f"    mc: population {bound} [{population['status']}] "
         f"(margin={population['margin']!r}, "
         f"worst_corner={population['worst_corner']!r})"
     )

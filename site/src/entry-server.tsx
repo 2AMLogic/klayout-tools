@@ -4,6 +4,7 @@ import { loadLayouts } from "./data/loadLayouts";
 import { getBuildSha, commitUrl } from "./data/buildInfo";
 import type { Layout } from "./data/types";
 import type { FooterProps } from "./components/Footer";
+import { cleanCopy } from "./lib/utils";
 
 /**
  * Server-only entry point (issue #92 migration from Astro).
@@ -37,9 +38,9 @@ export function renderPage(data: PageData): string {
 }
 
 export const INDEX_META = {
-  title: "klayout-tools — IC layout for AI agents",
+  title: "klayout-tools · IC layout for AI agents",
   description:
-    "Headless, JSON-first tools that let AI agents parse, check, generate and verify chip layouts on open PDKs: a klt CLI and an MCP server built on KLayout. The kicad-tools playbook, one layer down the stack.",
+    "Agent-native IC design on open PDKs: headless schematic, SPICE, GDSII layout, DRC/LVS, 3D PEX, and place-and-route via the klt CLI and MCP server.",
   canonicalUrl: `${SITE_ORIGIN}/`,
   ogImage: `${SITE_ORIGIN}/og.png`,
 };
@@ -57,8 +58,8 @@ export function detailMeta(layout: Layout): {
     : `${SITE_ORIGIN}/og.png`;
 
   return {
-    title: `${layout.name} — klayout-tools`,
-    description: layout.description,
+    title: `${layout.name} · klayout-tools`,
+    description: layout.description ? cleanCopy(layout.description) : undefined,
     canonicalUrl: `${SITE_ORIGIN}/${layout.slug}/`,
     ogImage,
   };
