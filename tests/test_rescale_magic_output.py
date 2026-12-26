@@ -7,7 +7,7 @@ that were deleted with the staging directory. Writing every cell file would
 not help: a Magic file does not store the database unit, so the copy could
 not carry the target. These tests pin the refusal for every name that selects
 KLayout's Magic writer, check that a refused run leaves the output directory
-as it was, and keep Magic *input* rescaling into GDSII and OASIS.
+as it was, and that Magic *input* is refused as well (issue #10749).
 """
 
 from __future__ import annotations
@@ -94,17 +94,6 @@ def _assert_names_the_alternatives(message):
     assert "GDSII" in message and "OASIS" in message
 
 
-def _bboxes_um(path):
-    """Each cell's bounding box in micrometres, and the layout's unit."""
-    layout = kdb.Layout()
-    layout.read(str(path))
-    boxes = {}
-    for cell in layout.each_cell():
-        box = cell.dbbox()
-        boxes[cell.name] = (box.left, box.bottom, box.right, box.top)
-    return layout.dbu, boxes
-
-
 # --- Library ------------------------------------------------------------------
 
 
@@ -131,24 +120,20 @@ def test_a_name_selecting_the_magic_writer_is_refused_and_nothing_changes(
 
 
 @pytest.mark.parametrize("name", ["out.gds", "out.oas"])
-def test_magic_input_is_rescaled_into_a_gdsii_or_oasis_output(tmp_path, name):
-    """Only Magic *output* is refused. The reproduction input still rescales
-    onto 0.002 um: both cells, at the same micrometre boxes."""
+def test_magic_input_is_refused_and_nothing_is_written(tmp_path, name):
+    """Magic input is refused like Magic output (issue #10749): a Magic file
+    does not state its unit, so the reproduction input, written at `lambda`
+    0.1, is not rescaled onto 0.002 um but refused, and no output is written."""
     source_path = _write_magic_input(tmp_path / "src")
-    source_dbu, source_boxes = _bboxes_um(source_path)
     output = tmp_path / name
 
-    report = run_rescale(str(source_path), str(output), target_dbu=0.002)
+    with pytest.raises(RescaleError) as excinfo:
+        run_rescale(str(source_path), str(output), target_dbu=0.002)
 
-    assert (report["source_dbu_um"], report["factor"]) == (source_dbu, 2)
-    assert (report["target_dbu_um"], report["cell_count"]) == (0.002, 2)
-    dbu, boxes = _bboxes_um(output)
-    assert dbu == pytest.approx(0.002, rel=1e-12, abs=0.0)
-    assert sorted(boxes) == ["SUB", "TOP"]
-    assert boxes == {
-        cell: pytest.approx(box, rel=1e-12, abs=1e-12)
-        for cell, box in source_boxes.items()
-    }
+    assert str(excinfo.value).startswith("Magic input is not supported: ")
+    assert str(source_path) in str(excinfo.value)
+    assert "export GDSII from Magic" in str(excinfo.value)
+    assert not output.exists()
 
 
 # --- CLI ----------------------------------------------------------------------
@@ -207,9 +192,10 @@ def test_cli_text_refusal_is_one_line(tmp_path, capfd, name):
     assert _contents(directory) == before
 
 
-def test_cli_magic_input_to_gdsii_keeps_working(tmp_path, capfd):
-    """`klt rescale src/TOP.mag --dbu 0.002 -o out.gds` on the reproduction
-    input: exit 0, and the output holds `TOP` and `SUB` at 0.002 um."""
+def test_cli_magic_input_is_one_envelope_and_nothing_is_written(tmp_path, capfd):
+    """`klt rescale src/TOP.mag --dbu 0.002 -o out.gds`: exit 1, empty
+    stdout, the whole of stderr is one envelope that names the cause and the
+    remedy, and no output file (issue #10749)."""
     source_path = _write_magic_input(tmp_path / "src")
     output = tmp_path / "out.gds"
 
@@ -226,10 +212,15 @@ def test_cli_magic_input_to_gdsii_keeps_working(tmp_path, capfd):
         ]
     )
 
-    assert code == 0
-    report = json.loads(capfd.readouterr().out)
-    assert (report["target_dbu_um"], report["factor"]) == (0.002, 2)
-    assert report["cell_count"] == 2
-    dbu, boxes = _bboxes_um(output)
-    assert dbu == pytest.approx(0.002, rel=1e-12, abs=0.0)
-    assert sorted(boxes) == ["SUB", "TOP"]
+    assert code == 1
+    captured = capfd.readouterr()
+    assert captured.out == ""
+    envelope = json.loads(captured.err)
+    assert envelope == {
+        "schema_version": 1,
+        "error": {"command": "rescale", "message": envelope["error"]["message"]},
+    }
+    assert envelope["error"]["message"].startswith("Magic input is not supported: ")
+    assert str(source_path) in envelope["error"]["message"]
+    assert "export GDSII from Magic" in envelope["error"]["message"]
+    assert not output.exists()

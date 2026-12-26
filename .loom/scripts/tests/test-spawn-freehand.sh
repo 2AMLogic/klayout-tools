@@ -203,15 +203,15 @@ assert_eq "config rolePromptProfiles.champion=auto" "$(LOOM_CONFIG_DEFAULTS_FILE
 assert_eq "config rolePromptProfiles.judge alias=slim-tools" "$(LOOM_CONFIG_DEFAULTS_FILE="" loom_read_configured_prompt_profile "$CFG_WS" "code-review-specialist")" "slim-tools"
 assert_eq "LOOM_PROMPT_PROFILE env overrides config" "$(LOOM_CONFIG_DEFAULTS_FILE="" LOOM_PROMPT_PROFILE=stock loom_read_configured_prompt_profile "$CFG_WS" "champion")" "stock"
 
-assert_eq "auto + claude + opus -> freehand" "$(loom_resolve_effective_prompt_profile "auto" "claude" "claude-opus-4-7" "/loom:builder 1")" "freehand"
-assert_eq "auto + claude + sonnet -> minimal" "$(loom_resolve_effective_prompt_profile "auto" "claude" "claude-sonnet-4-6" "/loom:builder 1")" "minimal"
-assert_eq "auto + codex + gpt-6.2-astra -> minimal" "$(loom_resolve_effective_prompt_profile "auto" "codex" "gpt-6.2-astra" "/loom:builder 1")" "minimal"
+assert_eq "auto + claude + opus -> freehand" "$(loom_resolve_effective_prompt_profile "auto" "claude" "claude-opus-4-7" "/loom:builder 1" "$REPO_ROOT")" "freehand"
+assert_eq "auto + claude + sonnet -> minimal" "$(loom_resolve_effective_prompt_profile "auto" "claude" "claude-sonnet-4-6" "/loom:builder 1" "$REPO_ROOT")" "minimal"
+assert_eq "auto + codex + gpt-6.2-astra -> minimal" "$(loom_resolve_effective_prompt_profile "auto" "codex" "gpt-6.2-astra" "/loom:builder 1" "$REPO_ROOT")" "minimal"
 assert_eq "classify gpt-6.3-astra -> frontier" "$(loom_classify_model_tier "gpt-6.3-astra")" "frontier"
-assert_eq "auto + freehand + gpt-6.3-astra -> freehand" "$(loom_resolve_effective_prompt_profile "auto" "freehand" "gpt-6.3-astra" "/loom:builder 1")" "freehand"
-assert_eq "auto + codex + gpt-6.3-astra -> minimal" "$(loom_resolve_effective_prompt_profile "auto" "codex" "gpt-6.3-astra" "/loom:builder 1")" "minimal"
-assert_eq "slim-tools + claude -> slim-tools" "$(loom_resolve_effective_prompt_profile "slim-tools" "claude" "opus" "/loom:judge 1")" "slim-tools"
-assert_eq "auto + /loom:sweep -> stock (protects Task subagents)" "$(loom_resolve_effective_prompt_profile "auto" "claude" "opus" "/loom:sweep 42")" "stock"
-assert_eq "auto + /loom:Sweep (mixed case) -> stock" "$(loom_resolve_effective_prompt_profile "auto" "claude" "opus" "/loom:Sweep 42")" "stock"
+assert_eq "auto + freehand + gpt-6.3-astra -> freehand" "$(loom_resolve_effective_prompt_profile "auto" "freehand" "gpt-6.3-astra" "/loom:builder 1" "$REPO_ROOT")" "freehand"
+assert_eq "auto + codex + gpt-6.3-astra -> minimal" "$(loom_resolve_effective_prompt_profile "auto" "codex" "gpt-6.3-astra" "/loom:builder 1" "$REPO_ROOT")" "minimal"
+assert_eq "slim-tools + claude -> slim-tools" "$(loom_resolve_effective_prompt_profile "slim-tools" "claude" "opus" "/loom:judge 1" "$REPO_ROOT")" "slim-tools"
+assert_eq "auto + /loom:sweep -> stock (protects Task subagents)" "$(loom_resolve_effective_prompt_profile "auto" "claude" "opus" "/loom:sweep 42" "$REPO_ROOT")" "stock"
+assert_eq "auto + /loom:Sweep (mixed case) -> stock" "$(loom_resolve_effective_prompt_profile "auto" "claude" "opus" "/loom:Sweep 42" "$REPO_ROOT")" "stock"
 assert_eq "/loom:sweep passes through unexpanded" "$(loom_expand_role_prompt "/loom:sweep 42" "$REPO_ROOT" "minimal")" "/loom:sweep 42"
 assert_eq "/loom:Sweep (mixed case) passes through unexpanded" "$(loom_expand_role_prompt "/loom:Sweep 42" "$REPO_ROOT" "minimal")" "/loom:Sweep 42"
 
@@ -261,8 +261,15 @@ done
 SH
 chmod +x "$CLAUDE_STUB_DIR/claude"
 
+# CLAUDE_TEST_PROFILE sets LOOM_PROMPT_PROFILE; set but empty (CLAUDE_TEST_PROFILE="")
+# launches with no profile in the environment. CLAUDE_TEST_MODEL pins the model tier.
 run_hermetic_spawn_claude() {
-    env -u LOOM_MODEL -u LOOM_EFFORT -u LOOM_SERVICE_TIER -u LOOM_DAEMON_SELF_BIN \
+    local _profile="${CLAUDE_TEST_PROFILE-slim-tools}"
+    local -a _profile_env=()
+    [[ -z "$_profile" ]] || _profile_env+=("LOOM_PROMPT_PROFILE=$_profile")
+    [[ -z "${CLAUDE_TEST_MODEL:-}" ]] || _profile_env+=("LOOM_MODEL=$CLAUDE_TEST_MODEL")
+    env -u LOOM_MODEL -u LOOM_EFFORT -u LOOM_SERVICE_TIER -u LOOM_DAEMON_SELF_BIN -u LOOM_PROMPT_PROFILE \
+        ${_profile_env[@]+"${_profile_env[@]}"} \
         PATH="$CLAUDE_STUB_DIR:$PATH" \
         CLAUDE_CODE_OAUTH_TOKEN="fake-oauth-token" \
         LOOM_SPAWN_NO_EXPORT=1 \
@@ -270,7 +277,6 @@ run_hermetic_spawn_claude() {
         LOOM_CLAUDE_SEAT_ROOT="" \
         LOOM_DAEMON_BIN=/bin/false \
         LOOM_WORKSPACE="$CLAUDE_TEST_WS" \
-        LOOM_PROMPT_PROFILE="${CLAUDE_TEST_PROFILE:-slim-tools}" \
         LOOM_SWEEP_CONTAINERIZED=0 \
         LOOM_SWEEP_CPU_QUOTA=0 \
         LOOM_SWEEP_NICE=0 \
@@ -372,10 +378,11 @@ assert_contains "spawn-generic auto expands minimal Judge contract for agy" "$_g
 assert_contains "spawn-generic auto injects Time budget header for agy" "$_gen_auto_out" "Time budget: 1200s hard timeout (deadline 2026-12-09T23:59:00Z)."
 assert_contains "spawn-generic auto includes LOOM_STEP_OUTCOME contract" "$_gen_auto_out" "LOOM_STEP_OUTCOME role=judge"
 
-# Verify leading-hyphen prompt safety in expand-role-prompt.sh / loom-daemon expand-prompt
+# Verify leading-hyphen prompt safety in expand-role-prompt.sh / loom-daemon expand-prompt.
+# A free-form launch has no contract, so `auto` leaves it on stock (#17713).
 assert_eq "leading-hyphen prompt resolves profile cleanly" \
-    "$(loom_resolve_effective_prompt_profile "auto" "claude" "opus" "- Fix leading hyphen")" \
-    "freehand"
+    "$(LOOM_DAEMON_BIN=/bin/false loom_resolve_effective_prompt_profile "auto" "claude" "opus" "- Fix leading hyphen" "$REPO_ROOT")" \
+    "stock"
 
 # Verify spawn-generic.sh worktree trust-root confinement (untrusted PR worktree must NOT override primary role contract)
 GEN_TRUST_REPO="$TMP_ROOT/gen-trust-primary"
@@ -629,6 +636,147 @@ BR_OK="$(WT="$SHA_WT" bash -c "$DOCTOR_BR_CMD")"
 BR_DET="$(WT="$SHA_DET" bash -c "$DOCTOR_BR_CMD")"
 assert_eq "branch check names the PR branch in the managed worktree" "$BR_OK" "feature/issue-8"
 assert_eq "branch check is empty for a detached review-only worktree" "$BR_DET" ""
+
+echo "=== 6. Unset everywhere means auto, which only changes a role launch that has a minimal contract (#17713) ==="
+# A workspace with no profile in any config tier. Its role tree is the shipped one, so
+# builder has a minimal contract and driver does not.
+DEFAULT_WS="$TMP_ROOT/default-profile-ws"
+mkdir -p "$DEFAULT_WS/.loom"
+ln -s "$SCRIPTS_DIR" "$DEFAULT_WS/.loom/scripts"
+ln -s "$SCRIPTS_DIR/../roles" "$DEFAULT_WS/.loom/roles"
+echo '{"runtimes":{"containment":{"enabled":false}}}' >"$DEFAULT_WS/.loom/config.json"
+
+# The shell implementation alone, as on a host with no locatable `loom-daemon`. The
+# daemon's half of the contract is `expand_prompt_cli`'s tests plus
+# tests/prompt_profile_default_shell_delegation.rs.
+# shellcheck disable=SC2030,SC2031
+fallback_profile() (
+    export LOOM_DAEMON_BIN=/bin/false
+    unset LOOM_DAEMON_SELF_BIN LOOM_PROMPT_PROFILE LOOM_ROLE LOOM_MODEL
+    _LOOM_EXPAND_PROMPT_BIN_STATE=""
+    loom_resolve_effective_prompt_profile "$@"
+)
+# shellcheck disable=SC2030,SC2031
+fallback_config() (
+    export LOOM_DAEMON_BIN=/bin/false LOOM_CONFIG_DEFAULTS_FILE=""
+    unset LOOM_DAEMON_SELF_BIN LOOM_PROMPT_PROFILE
+    _LOOM_EXPAND_PROMPT_BIN_STATE=""
+    loom_read_configured_prompt_profile "$@"
+)
+# shellcheck disable=SC2030,SC2031
+fallback_expand() (
+    export LOOM_DAEMON_BIN=/bin/false
+    unset LOOM_DAEMON_SELF_BIN LOOM_PROMPT_PROFILE
+    _LOOM_EXPAND_PROMPT_BIN_STATE=""
+    loom_expand_role_prompt "$@"
+)
+effective_auto() { fallback_profile auto "$1" "$2" "$3" "$DEFAULT_WS"; }
+
+assert_eq "unset: configured profile for a role with a contract is auto" \
+    "$(fallback_config "$DEFAULT_WS" builder)" "auto"
+assert_eq "unset: configured profile token is auto for any other launch too" \
+    "$(fallback_config "$DEFAULT_WS" "")" "auto"
+mkdir -p "$TMP_ROOT/role-only-ws/.loom"
+echo '{"runtimes":{"rolePromptProfiles":{"judge":"minimal"}}}' >"$TMP_ROOT/role-only-ws/.loom/config.json"
+assert_eq "unset: a tier naming only another role still leaves this role on auto" \
+    "$(fallback_config "$TMP_ROOT/role-only-ws" builder)" "auto"
+assert_eq "explicit: that tier's own role keeps its configured profile" \
+    "$(fallback_config "$TMP_ROOT/role-only-ws" code-review-specialist)" "minimal"
+assert_eq "auto + claude + opus + /loom:builder -> freehand" "$(effective_auto claude opus "/loom:builder 1")" "freehand"
+assert_eq "auto + claude + sonnet + /loom:builder -> minimal" "$(effective_auto claude sonnet "/loom:builder 1")" "minimal"
+assert_eq "auto + codex + astra + /loom:builder -> minimal" "$(effective_auto codex gpt-6.3-astra "/loom:builder 1")" "minimal"
+assert_eq "auto + freehand + astra + /loom:builder -> freehand" "$(effective_auto freehand gpt-6.3-astra "/loom:builder 1")" "freehand"
+for _keeps_stock in "fix the typo" "/loom:driver 1" "/loom:site-local 1" "/loom:loom 1" "/loom:sweep 1"; do
+    assert_eq "auto + claude + opus + '$_keeps_stock' keeps stock" "$(effective_auto claude opus "$_keeps_stock")" "stock"
+done
+assert_eq "auto + claude + opus + no prompt keeps stock" "$(effective_auto claude opus "")" "stock"
+assert_eq "auto + claude + sonnet + /loom:driver keeps stock" "$(effective_auto claude sonnet "/loom:driver 1")" "stock"
+assert_eq "auto + codex + astra + free-form keeps stock" "$(effective_auto codex gpt-6.3-astra "fix the typo")" "stock"
+assert_eq "auto + agy + /loom:driver keeps stock" "$(effective_auto agy "" "/loom:driver 1")" "stock"
+assert_eq "auto + agy + /loom:builder -> minimal" "$(effective_auto agy "" "/loom:builder 1")" "minimal"
+assert_eq "explicit stock + claude + opus + /loom:builder stays stock" \
+    "$(fallback_profile stock claude opus "/loom:builder 1" "$DEFAULT_WS")" "stock"
+assert_eq "explicit minimal + claude + opus + free-form is not second-guessed" \
+    "$(fallback_profile minimal claude opus "fix the typo" "$DEFAULT_WS")" "minimal"
+
+export LOOM_STEP_TIMEOUT_SECS=1800
+_default_auto_driver="$(fallback_expand "/loom:driver 1" "$DEFAULT_WS" auto)"
+_default_stock_driver="$(fallback_expand "/loom:driver 1" "$DEFAULT_WS" stock)"
+assert_eq "expand: auto with no contract to swap in equals stock byte for byte" "$_default_auto_driver" "$_default_stock_driver"
+assert_eq "expand: the unset default with no contract is stock too" "$(fallback_expand "/loom:driver 1" "$DEFAULT_WS")" "$_default_stock_driver"
+_default_builder="$(fallback_expand "/loom:builder 1" "$DEFAULT_WS")"
+unset LOOM_STEP_TIMEOUT_SECS
+assert_contains "expand: unset profile expands the minimal builder contract" "$_default_builder" "# Loom Builder (Minimal Contract)"
+assert_contains "expand: unset profile carries the time-budget header" "$_default_builder" "Time budget: 1800s hard timeout"
+
+# The contract must be found through every directory the adapters search.
+for _contract_dir in .loom-project/roles/minimal .loom-project/roles-minimal .loom/roles-minimal defaults/roles/minimal defaults/roles-minimal; do
+    _dir_ws="$TMP_ROOT/contract-dir-ws${_contract_dir//\//-}"
+    mkdir -p "$_dir_ws/$_contract_dir"
+    # shellcheck disable=SC2016
+    printf 'DOCTOR $ARGUMENTS\n' >"$_dir_ws/$_contract_dir/doctor.md"
+    assert_eq "auto finds a contract in $_contract_dir" "$(fallback_profile auto claude sonnet "/loom:doctor 1" "$_dir_ws")" "minimal"
+    assert_eq "auto leaves the other roles on stock beside $_contract_dir" "$(fallback_profile auto claude sonnet "/loom:judge 1" "$_dir_ws")" "stock"
+    assert_eq "expand finds the contract in $_contract_dir under the unset default" \
+        "$(LOOM_STEP_TIMEOUT_SECS=1800 fallback_expand "/loom:doctor 1" "$_dir_ws")" \
+        "$(LOOM_STEP_TIMEOUT_SECS=1800 fallback_expand "/loom:doctor 1" "$_dir_ws" minimal)"
+done
+# A repository may ship its own contract for a role of its own.
+assert_eq "auto keeps stock for a custom role without a contract" "$(effective_auto claude sonnet "/loom:site-local 1")" "stock"
+# shellcheck disable=SC2016
+printf 'SITE $ARGUMENTS\n' >"$_dir_ws/defaults/roles-minimal/site-local.md"
+assert_eq "auto runs a repository's own contract for a role of its own" "$(fallback_profile auto claude sonnet "/loom:site-local 1" "$_dir_ws")" "minimal"
+
+# spawn-claude.sh end to end, with no profile in the environment or the workspace config.
+count_arg() { grep -cFx "ARG:$1" <<<"$2" || true; }
+stock_flags_absent() {
+    local label="$1" out="$2"
+    assert_eq "$label keeps slash commands" "$(count_arg --disable-slash-commands "$out")" "0"
+    assert_eq "$label keeps the stock tool set" "$(count_arg --tools "$out")" "0"
+    assert_eq "$label keeps the stock system prompt" "$(count_arg --system-prompt "$out")" "0"
+}
+_claude_unset_driver="$(CLAUDE_TEST_PROFILE="" CLAUDE_TEST_WS="$DEFAULT_WS" run_hermetic_spawn_claude -p "/loom:driver 99")"
+assert_contains "spawn-claude unset: a role without a contract reaches Claude unchanged" "$_claude_unset_driver" "ARG:/loom:driver 99"
+stock_flags_absent "spawn-claude unset: /loom:driver" "$_claude_unset_driver"
+_claude_unset_freeform="$(CLAUDE_TEST_PROFILE="" CLAUDE_TEST_WS="$DEFAULT_WS" run_hermetic_spawn_claude -p "fix the typo")"
+assert_contains "spawn-claude unset: a free-form prompt reaches Claude unchanged" "$_claude_unset_freeform" "ARG:fix the typo"
+stock_flags_absent "spawn-claude unset: free-form" "$_claude_unset_freeform"
+_claude_unset_sweep="$(CLAUDE_TEST_PROFILE="" CLAUDE_TEST_WS="$DEFAULT_WS" run_hermetic_spawn_claude -p "/loom:sweep 1")"
+assert_contains "spawn-claude unset: /loom:sweep reaches Claude unchanged" "$_claude_unset_sweep" "ARG:/loom:sweep 1"
+stock_flags_absent "spawn-claude unset: /loom:sweep" "$_claude_unset_sweep"
+_claude_stock_builder="$(CLAUDE_TEST_PROFILE=stock CLAUDE_TEST_WS="$DEFAULT_WS" run_hermetic_spawn_claude -p "/loom:builder 99")"
+assert_contains "spawn-claude explicit stock: /loom:builder reaches Claude unchanged" "$_claude_stock_builder" "ARG:/loom:builder 99"
+stock_flags_absent "spawn-claude explicit stock: /loom:builder" "$_claude_stock_builder"
+_claude_unset_builder="$(CLAUDE_TEST_PROFILE="" CLAUDE_TEST_WS="$DEFAULT_WS" run_hermetic_spawn_claude -p "/loom:builder 99")"
+assert_contains "spawn-claude unset: /loom:builder runs the minimal contract" "$_claude_unset_builder" "# Loom Builder (Minimal Contract)"
+assert_eq "spawn-claude unset: a frontier model gets Bash only" "$(count_arg Bash "$_claude_unset_builder")" "1"
+assert_contains "spawn-claude unset: a frontier model gets the one-tool system prompt" "$_claude_unset_builder" "You are a coding agent running inside a minimal framework with one tool (Bash)."
+_claude_unset_builder_sonnet="$(CLAUDE_TEST_PROFILE="" CLAUDE_TEST_MODEL=sonnet CLAUDE_TEST_WS="$DEFAULT_WS" run_hermetic_spawn_claude -p "/loom:builder 99")"
+assert_contains "spawn-claude unset: an executor model runs the minimal contract too" "$_claude_unset_builder_sonnet" "# Loom Builder (Minimal Contract)"
+assert_contains "spawn-claude unset: an executor model keeps the six core tools" "$_claude_unset_builder_sonnet" "ARG:Bash,Read,Edit,Write,Grep,Glob"
+assert_eq "spawn-claude unset: an executor model keeps the stock system prompt" "$(count_arg --system-prompt "$_claude_unset_builder_sonnet")" "0"
+
+# spawn-freehand.sh resolves a profile even without a prompt, for its folder-trust default.
+set +e
+_fh_default_err="$(env -u LOOM_DAEMON_SELF_BIN LOOM_DAEMON_BIN=/bin/false LOOM_FREEHAND_BIN="$MOCK_BIN" "$SPAWN" -p "/loom:judge 99" 2>&1 >/dev/null </dev/null)"
+_fh_default_rc=$?
+_fh_noprompt_err="$(env -u LOOM_DAEMON_SELF_BIN LOOM_DAEMON_BIN=/bin/false LOOM_FREEHAND_BIN="$MOCK_BIN" "$SPAWN" </dev/null 2>&1 >/dev/null)"
+_fh_noprompt_rc=$?
+_fh_freeform_err="$(env -u LOOM_DAEMON_SELF_BIN LOOM_DAEMON_BIN=/bin/false LOOM_FREEHAND_BIN="$MOCK_BIN" "$SPAWN" -p "fix the typo" 2>&1 >/dev/null </dev/null)"
+_fh_freeform_rc=$?
+_fh_driver_err="$(env -u LOOM_DAEMON_SELF_BIN LOOM_DAEMON_BIN=/bin/false LOOM_FREEHAND_BIN="$MOCK_BIN" "$SPAWN" -p "/loom:driver 99" 2>&1 >/dev/null </dev/null)"
+_fh_driver_rc=$?
+set -e
+assert_eq "spawn-freehand unset: a role with a contract launches" "$_fh_default_rc" "0"
+assert_contains "spawn-freehand unset: /loom:judge runs freehand on the freehand runtime" "$_fh_default_err" "prompt_profile=freehand"
+assert_contains "spawn-freehand unset: /loom:judge keeps the untrusted folder default" "$_fh_default_err" "folder_trust=untrusted"
+assert_eq "spawn-freehand unset: no prompt launches" "$_fh_noprompt_rc" "0"
+assert_contains "spawn-freehand unset: no prompt keeps stock" "$_fh_noprompt_err" "prompt_profile=stock"
+assert_contains "spawn-freehand unset: no prompt keeps the trusted folder default" "$_fh_noprompt_err" "folder_trust=trusted"
+assert_eq "spawn-freehand unset: a free-form prompt launches" "$_fh_freeform_rc" "0"
+assert_contains "spawn-freehand unset: a free-form prompt keeps stock" "$_fh_freeform_err" "prompt_profile=stock"
+assert_eq "spawn-freehand unset: a role without a contract launches" "$_fh_driver_rc" "0"
+assert_contains "spawn-freehand unset: /loom:driver keeps stock" "$_fh_driver_err" "prompt_profile=stock"
 
 echo "=== Summary: $PASS passed, $FAIL failed ==="
 [[ "$FAIL" -eq 0 ]]
