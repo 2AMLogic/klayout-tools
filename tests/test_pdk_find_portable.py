@@ -157,19 +157,31 @@ def test_symlinked_variant_keeps_the_spelling_the_report_gives(capsys, tmp_path)
     assert find_absolute_path_fields(portable) == []
 
 
-def test_asset_symlinked_outside_the_root_keeps_its_in_root_spelling(capsys, tmp_path):
-    root = tmp_path / "store"
+@pytest.mark.parametrize(
+    ("destination", "expected"),
+    [("home/shared/xschem", "~/shared/xschem"), ("shared/xschem", None)],
+)
+def test_external_asset_uses_its_resolved_target(
+    capsys, tmp_path, destination, expected
+):
+    root = tmp_path / "home/store"
     variant = _install(root, "ngspice")
-    outside = tmp_path / "shared/xschem"
+    outside = tmp_path / destination
     outside.mkdir(parents=True)
+    (outside / "dangling.sym").symlink_to("missing.sym")
     (variant / "libs.tech/xschem").symlink_to(outside, target_is_directory=True)
     default, portable = _pair(capsys, "--pdk-root", str(root))
 
     assert default["assets"]["xschem"] == str(variant / "libs.tech/xschem")
-    assert tokenise_pdk_path(default["assets"]["xschem"], str(root)).startswith("/")
-    assert portable["assets"]["xschem"] == "$PDK_ROOT/sky130A/libs.tech/xschem"
-    assert str(outside) not in json.dumps(portable)
+    assert portable["assets"]["xschem"] == expected
+    assert portable["broken_symlinks"] == [
+        {"asset": "xschem", "path": f"{expected}/dangling.sym" if expected else None}
+    ]
     assert find_absolute_path_fields(portable) == []
+    code, text, _ = _find(
+        capsys, "--pdk-root", str(root), "--portable-paths", fmt="text"
+    )
+    assert code == 0 and f"  xschem: {expected or '-'}\n" in text
 
 
 def test_dangling_symlink_is_tokenised_like_its_asset(capsys, tmp_path):

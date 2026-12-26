@@ -1623,14 +1623,13 @@ Same field types, no `schema_version` bump. See
 [`docs/cli/drc.md`](cli/drc.md)'s "--check" and
 [`docs/cli/lvs.md`](cli/lvs.md)'s "klayout-runset".
 
-`klt pdk find --portable-paths` (issue #11261) writes the whole of the shared
-resolver's report in that token: `root` is `"$PDK_ROOT"` and every shipped
-`assets` entry and `broken_symlinks[].path` is `"$PDK_ROOT/<relative>"`, as
-the report spells them — a `{path, scope}` envelope would reduce each to
-`{"path": null, "scope": "external"}`, since a PDK install sits outside the
-repository. Any other path outside the root, an `ambiguous_roots[].root`
-among them, is `~/...` under `$HOME`, else `null`, and a `resolved_via` whose
-search root is an absolute path keeps its step alone. The report carries
+`klt pdk find --portable-paths` (issue #11261) writes `root` as `"$PDK_ROOT"`.
+Asset targets and dangling link locations inside the store use
+`"$PDK_ROOT/<relative>"`, preserving short in-store aliases. External targets,
+external link locations and competing install roots (`ambiguous_roots[].root`)
+use `~/...` under `$HOME` and `null` elsewhere. A `resolved_via` label uses
+the home-relative search root when available, or just the search step for
+an absolute location outside home. The report carries
 `portable_paths: true` and passes `klt env-provenance lint-envelope` with an
 empty allow-list; the default report is unchanged and `klt pdk env` keeps
 absolute paths. See [`docs/cli/pdk.md`](cli/pdk.md)'s "Committable paths".

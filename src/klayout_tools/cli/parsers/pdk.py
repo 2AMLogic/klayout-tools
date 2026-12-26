@@ -60,14 +60,9 @@ def add_pdk_parser(
         "--portable-paths",
         action="store_true",
         help=(
-            "rewrite the report's host paths to a committable form (issue "
-            "#11261, mirroring `klt drc --portable-paths`): root and every "
-            "shipped asset, and each broken_symlinks[].path, become "
-            "$PDK_ROOT and $PDK_ROOT/<relative>; any other path outside the "
-            "root becomes ~/... under $HOME or null. The report gains "
-            "portable_paths: true and passes `klt env-provenance "
-            "lint-envelope` with an empty allow-list. Default off: the "
-            "report is unchanged. See docs/cli/pdk.md"
+            "use $PDK_ROOT for the install root and paths inside it. "
+            "Asset links to external targets use ~/... under $HOME or null "
+            "elsewhere. See docs/cli/pdk.md"
         ),
     )
     _add_format_arg(find_parser)

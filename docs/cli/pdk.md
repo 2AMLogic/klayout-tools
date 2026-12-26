@@ -642,21 +642,17 @@ $ klt env-provenance lint-envelope pdk-stamp.json && echo committable
 | Field | Portable form |
 | ----- | ------------- |
 | `root` | `$PDK_ROOT` |
-| `assets.*` | `$PDK_ROOT/<relative>`; an asset the install does not ship stays `null` |
-| `broken_symlinks[].path` | `$PDK_ROOT/<relative>` — the dangling link's own location |
+| `assets.*` | `$PDK_ROOT/<relative>` for targets inside the store, `~/...` for external targets under `$HOME`, and `null` for other external or missing assets |
+| `broken_symlinks[].path` | The dangling link's own location, using the same rules for its containing directory |
 | `ambiguous_roots[].root` | `~/...` under `$HOME`, else `null`: another install's root, which `$PDK_ROOT` does not place; its `resolved_via` still names the search step |
 | `resolved_via` (top level and per `ambiguous_roots[]` entry) | Unchanged, unless its search root is spelled as an absolute path: then `~/...` under `$HOME`, else the step alone (`search root`) |
 
-A path is measured **as the report spells it**, relative to the reported
-root, so a symlink inside the root keeps its in-root spelling even where its
-target lies. On a `ciel` store `<root>/sky130A` is a symlink into
-`<root>/ciel/sky130/versions/<rev>/sky130A`, and `assets.ngspice` reads
-`$PDK_ROOT/sky130A/libs.tech/ngspice`, not the long target spelling — both
-name the same directory, and the short one is what `eval "$(klt pdk env)"`
-gives you. An asset directory symlinked to a target outside the root likewise
-keeps its in-root spelling, so `null` keeps meaning "not shipped". A path
-whose spelling is outside the root becomes `~/...` under `$HOME`, else
-`null`, like `ambiguous_roots[].root`.
+On a `ciel` store, `<root>/sky130A` links into
+`<root>/ciel/sky130/versions/<rev>/sky130A`. Both directories are inside
+the store, so `assets.ngspice` keeps the short spelling
+`$PDK_ROOT/sky130A/libs.tech/ngspice`. If `libs.tech/xschem` links to
+`$HOME/shared/xschem` outside the store, `assets.xschem` reads
+`~/shared/xschem`. A target outside both the store and home gives `null`.
 
 Nothing else changes: the identity fields (`variant`, `version`, `commit`,
 `install`, `store_layout`, `compatibility`, `version_expectation`) are

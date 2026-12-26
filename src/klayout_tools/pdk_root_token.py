@@ -50,25 +50,21 @@ def path_under_root(path: str, root: str) -> str | None:
 
 
 def pdk_root_relative(path: str, root: str) -> str | None:
-    """``path`` relative to ``root`` as the two are spelled -- POSIX, ``"."``
-    for the root itself -- or, when that spelling is not inside, the
-    symlink-resolved one :func:`path_under_root` measures; ``None`` when
-    neither is.
+    """Return a relative path if the target resolves inside the store.
 
-    The given spelling comes first because it is the one a report echoes and
-    the shorter of the two on a version-manager store: ``<root>/sky130A`` is
-    a symlink into ``<root>/ciel/sky130/versions/<rev>/sky130A``, so an asset
-    under it reads ``sky130A/libs.tech/ngspice`` rather than the long target
-    spelling (issue #11261). Both expand to the same directory, and so does
-    a path symlinked to a target outside the root, which keeps its in-root
-    spelling here where :func:`path_under_root` disowns it."""
+    Prefer the reported spelling when it is also inside the root. On a ciel
+    store this preserves the short ``sky130A/`` alias for a version directory.
+    """
+    resolved = path_under_root(path, root)
+    if resolved is None:
+        return None
     given = os.path.normpath(path)
     base = os.path.normpath(root)
     if given == base:
         return "."
     if given.startswith(base.rstrip(os.sep) + os.sep):
         return os.path.relpath(given, base).replace(os.sep, "/")
-    return path_under_root(path, root)
+    return resolved
 
 
 def is_pdk_root_token(value: Any) -> bool:
@@ -108,16 +104,26 @@ def _home_or_none(value: Any) -> Any:
 
 
 def _tokenised(value: Any, root: Any) -> Any:
-    """A path leaf as ``$PDK_ROOT/<relative>`` under ``root``, else whatever
-    :func:`_home_or_none` makes of it. A value that is not an absolute path
-    -- ``None`` for an asset the install does not ship, an already-tokenised
-    value -- is returned unchanged."""
+    """Place an absolute path's target under the store or home if possible."""
     if not isinstance(value, str) or not os.path.isabs(value):
         return value
     relative = pdk_root_relative(value, root) if root else None
     if relative is not None:
         return PDK_ROOT_TOKEN if relative == "." else f"{PDK_ROOT_TOKEN}/{relative}"
-    return _home_or_none(value)
+    home = (os.environ.get("HOME") or "").rstrip(os.sep)
+    relative = path_under_root(value, home) if home else None
+    if relative is None:
+        return None
+    return "~" if relative == "." else f"~/{relative}"
+
+
+def _portable_link_location(path: Any, root: Any) -> Any:
+    """Place a dangling link by its parent directory so its name survives."""
+    if not isinstance(path, str) or not os.path.isabs(path):
+        return path
+    parent, name = os.path.split(path)
+    location = _tokenised(parent, root)
+    return f"{location}/{name}" if location is not None else None
 
 
 def _portable_resolved_via(label: Any) -> Any:
@@ -139,14 +145,10 @@ def portable_pdk_report(report: dict[str, Any]) -> dict[str, Any]:
     """``find_pdk``'s ``report`` with every host path made committable
     (issue #11261), for ``klt pdk find --portable-paths``.
 
-    The root is ``$PDK_ROOT`` and every path under it -- each shipped
-    ``assets`` entry, each ``broken_symlinks[].path`` -- is
-    ``$PDK_ROOT/<relative>`` in the spelling the report gives
-    (:func:`pdk_root_relative`), so :func:`expand_pdk_root_token` against the
-    reported root returns the default report's value byte for byte. An
-    ``ambiguous_roots[].root`` is another install's root, which ``$PDK_ROOT``
-    does not place: it is ``~/...`` under ``$HOME``, else ``None``, and so is
-    any other path outside the root. A ``resolved_via`` label naming an
+    The root is ``$PDK_ROOT``. Asset targets and dangling link locations
+    inside the store use ``$PDK_ROOT/<relative>`` (:func:`pdk_root_relative`).
+    External targets and competing install roots use ``~/...`` under
+    ``$HOME`` and ``None`` elsewhere. A ``resolved_via`` label naming an
     absolute search root -- top level or in an ``ambiguous_roots`` entry --
     is rewritten the same way (:func:`_portable_resolved_via`), keeping its
     step. Every other field is carried unchanged; the result carries
@@ -167,7 +169,7 @@ def portable_pdk_report(report: dict[str, Any]) -> dict[str, Any]:
             for key, value in (report.get("assets") or {}).items()
         },
         "broken_symlinks": [
-            {**entry, "path": _tokenised(entry.get("path"), root)}
+            {**entry, "path": _portable_link_location(entry.get("path"), root)}
             for entry in report.get("broken_symlinks") or []
         ],
         "ambiguous_roots": [
