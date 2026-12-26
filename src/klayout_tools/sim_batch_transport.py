@@ -16,7 +16,6 @@ from typing import TYPE_CHECKING, Any
 from . import remote_transport
 from .sim_batch_contract import (
     _BATCH_AWS_TIMEOUT_S,
-    BATCH_REPORT_FILENAME,
     BatchClientInterrupted,
     BatchError,
 )
@@ -398,16 +397,16 @@ def _read_status(
     return status if isinstance(status, dict) else None
 
 
-def missing_output_code(stderr: str, _returncode: int) -> str | None:
+def missing_output_code(
+    stderr: str, _returncode: int, *, report_uri: str
+) -> str | None:
     """Only a missing report by itself proves a failed transfer is replaceable."""
     from .sim_batch_cancel import _status_object_missing
 
-    source, _, failure = stderr.partition(" to ")
-    _, marker, reason = failure.partition(" An error occurred (")
+    _, marker, reason = stderr.partition(" An error occurred (")
     if (
         "\n" not in stderr
-        and source.startswith("download failed: s3://")
-        and source.endswith(f"/outputs/{BATCH_REPORT_FILENAME}")
+        and stderr.startswith(f"download failed: {report_uri} to ")
         and _status_object_missing(marker.lstrip() + reason, "")
     ):
         return BATCH_OUTPUTS_MISSING_CODE

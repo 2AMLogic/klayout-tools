@@ -127,6 +127,7 @@ from .sim_batch_failure import (
     BATCH_JOB_FAILED_CODE as BATCH_JOB_FAILED_CODE,
 )
 from .sim_batch_failure import (
+    BATCH_REPORT_INVALID_CODE,
     _poll_status_reader,
     classify_collected_report,
     read_stderr_envelope,
@@ -1517,20 +1518,24 @@ def collect_outputs(
     with the job command's, and is not parsed here)."""
     run = runner if runner is not None else _run_subprocess
     os.makedirs(local_dir, exist_ok=True)
+    outputs_uri = f"{job_uri(config, job_id)}/outputs/"
     _run_checked(
         run,
         _aws_argv(
             config,
             "s3",
             "cp",
-            f"{job_uri(config, job_id)}/outputs/",
+            outputs_uri,
             local_dir,
             "--recursive",
             "--only-show-errors",
         ),
         _BATCH_AWS_TIMEOUT_S,
         "aws s3 cp (outputs)",
-        classify=sim_batch_transport.missing_output_code,
+        classify=partial(
+            sim_batch_transport.missing_output_code,
+            report_uri=outputs_uri + BATCH_REPORT_FILENAME,
+        ),
         aws_transfer=True,
         redact=config.bucket,
     )
@@ -2784,6 +2789,11 @@ def _poll_and_collect(
             collect_outputs(config, job_id, collected, runner=runner)
         environment["client_collected_at"] = now()
         report = read_collected_report(collected)
+        if corner_points and classify_collected_report(report)[0] == "unusable":
+            raise BatchError(
+                f"collected {BATCH_REPORT_FILENAME} has an unrecognized shape",
+                code=BATCH_REPORT_INVALID_CODE,
+            )
         check_runner_option_echoes(request, report)
         environment.update(check_collected_netlist(job_id, report, expected_inputs))
         identity = _read_job_identity(collected, request, report=report)

@@ -132,26 +132,38 @@ def test_unreadable_receipt_blocks_replacement(tmp_path, monkeypatch, contents):
     assert len(_launches(fixture.runner)) == 1
 
 
-def test_missing_log_does_not_confirm_a_throttled_report_is_gone(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "mixed", [True, False], ids=["throttled-report", "nested-file"]
+)
+def test_ambiguous_download_failure_preserves_a_terminal_job(
+    tmp_path, monkeypatch, mixed
+):
     fixture = _receipt_fleet_fixture(tmp_path, monkeypatch)
     job = _abandoned_first_run(fixture)
     fixture.states[job] = fixture.fleet.default_state = "done"
     receipt = fixture.artifacts / sb.BATCH_RECEIPT_FILENAME
     original = receipt.read_bytes()
-    source = f"s3://fake/jobs/{job}/outputs"
-    fixture.runner.queue(
-        f"/{job}/outputs/",
-        fake_completed(
-            "",
-            1,
+    source = f"s3://{fixture.request['batch']['bucket']}/jobs/{job}/outputs"
+    if mixed:
+        stderr = (
             f"download failed: {source}/report.json to ../../report.json "
             "An error occurred (SlowDown) when calling the GetObject operation\n"
             f"download failed: {source}/worker.log to ../../worker.log "
-            "An error occurred (NoSuchKey) when calling the GetObject operation",
-        ),
+            "An error occurred (NoSuchKey) when calling the GetObject operation"
+        )
+    else:
+        stderr = (
+            f"download failed: {source}/artifacts/outputs/report.json to artifact.json "
+            "An error occurred (NoSuchKey) when calling the GetObject operation"
+        )
+    fixture.runner.queue(
+        f"/{job}/outputs/",
+        fake_completed("", 1, stderr),
     )
 
-    with pytest.raises(sim.SimError, match=f"{job}.*SlowDown"):
+    with pytest.raises(
+        sim.SimError, match=f"{job}.*{'SlowDown' if mixed else 'NoSuchKey'}"
+    ):
         fixture.run(resume=True, hosts=2)
     assert set(fixture.uploads) == {job}
     assert [argv[3] for argv in _launches(fixture.runner)] == [job]
@@ -169,8 +181,9 @@ def test_missing_log_does_not_confirm_a_throttled_report_is_gone(tmp_path, monke
         (None, "NoSuchKey"),
         ('{"corners":', "not valid JSON"),
         ("[]", "not a JSON object"),
+        ("{}", "unrecognized shape"),
     ],
-    ids=["missing-object", "truncated", "shape"],
+    ids=["missing-object", "truncated", "non-object", "shape"],
 )
 def test_resume_replaces_an_unusable_terminal_report_once(
     tmp_path, monkeypatch, capsys, contents, detail
@@ -179,12 +192,13 @@ def test_resume_replaces_an_unusable_terminal_report_once(
     job = _abandoned_first_run(fixture)
     fixture.states[job] = fixture.fleet.default_state = "done"
     if contents is None:
+        bucket = fixture.request["batch"]["bucket"]
         fixture.runner.queue(
             f"/{job}/outputs/",
             fake_completed(
                 "",
                 1,
-                f"download failed: s3://fake/jobs/{job}/outputs/report.json "
+                f"download failed: s3://{bucket}/jobs/{job}/outputs/report.json "
                 "to report.json "
                 "An error occurred (NoSuchKey) when calling the GetObject operation",
             ),
