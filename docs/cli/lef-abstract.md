@@ -445,9 +445,10 @@ not exist while a lower layer is being etched, so a diode reached that way
 must not be credited below it. Gate and diffusion area are taken at every
 stage of the stack from the pin's lowest `PORT` layer up. When all stages
 agree (the usual case) the statement is unqualified and applies to every
-layer. When they differ, one `LAYER`-qualified statement is written per
-routing layer, and per cut layer above it (at the value of the metal below,
-since the metal above does not exist yet); a zero writes nothing:
+layer. When they differ, a `LAYER`-qualified statement can be written for each
+routing layer and cut layer declared in the technology LEF. The cut uses the
+value of the metal below it, since the metal above does not exist yet. A
+zero writes nothing:
 
 ```
     ANTENNAGATEAREA 0.240000 ;
@@ -468,12 +469,15 @@ it omits still conducts (its partial metal area cannot be named, which a
 - poly and diffusion are conductors. Diffusion is the deck's active layer
   **minus every poly shape**, plus a separately drawn tap layer where the PDK
   has one (sky130 `tap`): the channel is not a wire, so the two sides of a
-  transistor are separate nets unless metal joins them.
+  transistor are separate nets unless metal joins them. N-well pickups
+  connect through their shared well. GF180 derives the pickups from N+ COMP
+  inside N-well.
 - recognised devices keep their terminals apart by `klt extract`'s own
   rules: resistor bodies and their enclosure bands leave the diffusion, poly
-  or metal they are drawn on, and a MiM capacitor's top-plate via does not
-  join it to the bottom plate. An inductor winding is a wire and stays
-  connected.
+  or metal they are drawn on. A MiM capacitor's top plate connects its own
+  metal landings and stays isolated from its bottom plate. GF180 uses MiM
+  option A on `gf180mcuA` and option B on `gf180mcuB`, `gf180mcuC`, and
+  `gf180mcuD`. An inductor winding stays connected.
 - the deck's contact layer (sky130 `licon1`, gf180mcu `CONT`) joins poly,
   diffusion and the lowest metal; each deck via joins its two metals, which
   are the routing LEF layers the `PORT`s live on.
@@ -515,7 +519,7 @@ on a net with no device -- and is distinct from `"not_computed"`, whose
 | --- | --- |
 | `opt_in_off` | `--antenna` was not given. Every pin, on every run without the flag. |
 | `no_layout` | The layout-free mode: there is no layout to trace. The library reports it per pin with a `warnings[]` entry; the CLI rejects `--antenna` with `--no-layout` as a usage error (exit `2`). |
-| `unsupported_pdk` | The resolved PDK family has no checked device deck. Every pin, with one `warnings[]` entry naming the variant. |
+| `unsupported_pdk` | The resolved PDK variant has no supported device deck. Every pin, with one `warnings[]` entry naming the variant. |
 | `port_missing` | Every socket entry of the name resolved to no routing LEF layer (no `PORT`; see `unroutable_pins`). |
 | `port_synthesized` | Every entry with a `PORT` synthesized a placeholder -- nothing drawn to trace from. A name with one drawn entry is computed from it. |
 | `no_net` | Any drawn `PORT` whose declared point probed no net on the deck's electrical layers, with a `warnings[]` entry. |

@@ -173,6 +173,9 @@ def run_lef_abstract(
         pins_report=pins_report,
         gds_to_lef=gds_to_lef,
         routing_layers=routing_layers,
+        cut_layers={
+            layer["name"] for layer in tech_header["layers"] if layer["type"] == "CUT"
+        },
         pdk_variant=pdk_info["variant"],
         requested=antenna,
         error=LefAbstractError,

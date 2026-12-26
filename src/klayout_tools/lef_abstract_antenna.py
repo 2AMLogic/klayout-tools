@@ -27,6 +27,7 @@ gf180mcu_fd_sc_mcu9t5v0 (837 of 837 within 5e-6 um^2); see
 from __future__ import annotations
 
 import re
+from dataclasses import replace
 from typing import Any
 
 from .decks import UnknownExtractionDeckError, get_extraction_deck
@@ -71,9 +72,37 @@ def resolve_antenna_deck(pdk_variant: str | None) -> ExtractionDeck | None:
     if family not in ANTENNA_DECKS:
         return None
     try:
+        if family == "gf180mcu":
+            return _gf180_antenna_deck(pdk_variant)
         return get_extraction_deck(family)
     except UnknownExtractionDeckError:
         return None
+
+
+def _gf180_antenna_deck(variant: str | None) -> ExtractionDeck | None:
+    # The installed GF180 KLayout runset's options.rb selects option A for
+    # the three-metal variant and option B for the four- and five-metal ones.
+    if variant == "gf180mcuA":
+        return get_extraction_deck("gf180mcu", {"mim_option": "A"})
+    if variant not in ("gf180mcuB", "gf180mcuC", "gf180mcuD"):
+        return None
+    deck = get_extraction_deck("gf180mcu")
+    if variant != "gf180mcuB":
+        return deck
+    # Option B uses the top two metals. The registered deck describes 5LM;
+    # the 4LM runset places the same capacitor between Metal3 and Metal4.
+    return replace(
+        deck,
+        capacitors=tuple(
+            replace(
+                capacitor,
+                bottom_plate=deck.metals[2],
+                top_plate_via=deck.vias[2],
+                top_plate_via_metal=deck.metals[3],
+            )
+            for capacitor in deck.capacitors
+        ),
+    )
 
 
 def not_computed(reason: str) -> dict[str, Any]:
@@ -245,6 +274,7 @@ def pin_antenna(
     pins_report: list[dict[str, Any]],
     gds_to_lef: dict[tuple[int, int], str],
     routing_layers: dict[str, dict[str, Any]],
+    cut_layers: set[str],
     pdk_variant: str | None,
     requested: bool,
     error: type[Exception],
@@ -276,13 +306,14 @@ def pin_antenna(
     if deck is None:
         warnings.append(
             f"antenna areas not computed: PDK variant '{pdk_variant}' (family "
-            f"'{pdk_variant_family(pdk_variant or '')}') has no device deck "
-            f"among {', '.join(sorted(ANTENNA_DECKS))}; no ANTENNA statement "
-            "was written"
+            f"'{pdk_variant_family(pdk_variant or '')}') has no supported device "
+            "deck for antenna tracing; no ANTENNA statement was written"
         )
         return {name: not_computed(REASON_UNSUPPORTED_PDK) for name in names}
 
-    stack = AntennaStack(layout, top_cell, deck, gds_to_lef, routing_layers, error)
+    stack = AntennaStack(
+        layout, top_cell, deck, gds_to_lef, routing_layers, cut_layers, error
+    )
     return {
         name: _pin_block(
             stack,
