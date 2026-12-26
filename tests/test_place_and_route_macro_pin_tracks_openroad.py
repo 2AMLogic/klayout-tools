@@ -18,12 +18,16 @@ import os
 import re
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 
+from klayout_tools.macro_lef_binding import bind_macro_lefs
+from klayout_tools.place_and_route_base import PlaceAndRouteError
 from klayout_tools.place_and_route_macro_pin_tracks import (
     parse_pin_track_report,
     pin_track_probe_lines,
+    refuse_off_track,
 )
 from test_place_and_route_macro_pin_tracks import lef, macro
 
@@ -96,7 +100,7 @@ _PLACEMENTS = [
 ]
 
 
-def _design(tmp_path):
+def _design(tmp_path, *, tech=_TECH_LEF, netlist=_NETLIST):
     vias = "".join(
         f"VIA {name} DEFAULT\n"
         + "".join(
@@ -105,30 +109,44 @@ def _design(tmp_path):
         + f"END {name}\n"
         for name, layers in _VIAS.items()
     )
-    (tmp_path / "tech.lef").write_text(
-        _TECH_LEF + vias + "END LIBRARY\n", encoding="utf-8"
-    )
+    (tmp_path / "tech.lef").write_text(tech + vias + "END LIBRARY\n", encoding="utf-8")
     lef(tmp_path / "blk.lef")
-    (tmp_path / "top.v").write_text(_NETLIST, encoding="utf-8")
+    (tmp_path / "top.v").write_text(netlist, encoding="utf-8")
 
 
-def _route(tmp_path, x, y, orientation):
+def _route(
+    tmp_path,
+    x,
+    y,
+    orientation,
+    *,
+    cell="blk",
+    tracks="make_tracks",
+    off_grid=False,
+):
     """Place ``u0`` at ``(x, y)`` with ``orientation`` beside the probe, then
     run ``detailed_route``. Returns the report and the router's own verdict."""
     records = [
-        macro(tmp_path / "blk.lef", x=x, y=y, orientation=orientation),
-        macro(tmp_path / "blk.lef") | {"instance": "u1"},
+        macro(tmp_path / "blk.lef", x=x, y=y, orientation=orientation, cell_name=cell),
+        macro(tmp_path / "blk.lef", instance="u1", x=12, y=12, cell_name=cell),
     ]
+    bind_macro_lefs(
+        records,
+        str(tmp_path),
+        cell_key="cell_name",
+        repo_root=None,
+        error_cls=ValueError,
+    )
     script = [
         "read_lef tech.lef",
-        "read_lef blk.lef",
+        f"read_lef {Path(records[0]['lef']).name}",
         "read_verilog top.v",
         "link_design top",
         "initialize_floorplan -die_area {0 0 20 20} -core_area {0 0 20 20} -site unit",
         f"place_macro -macro_name u0 -location {{{x} {y}}} "
         f"-orientation {orientation} -exact",
         "place_macro -macro_name u1 -location {12.0 12.0} -orientation R0 -exact",
-        "make_tracks",
+        tracks,
         *pin_track_probe_lines(records),
         "global_route",
         "detailed_route",
@@ -142,9 +160,12 @@ def _route(tmp_path, x, y, orientation):
         text=True,
         timeout=600,
     )
-    assert "[ERROR" not in completed.stdout.replace("[ERROR DRT-0073]", ""), (
-        completed.stdout
-    )
+    errors = set(re.findall(r"\[ERROR ([^]]+)\]", completed.stdout))
+    if off_grid:
+        assert "DRT-0416" in errors, completed.stdout
+        errors.remove("DRT-0416")
+    assert errors <= {"DRT-0073"}, completed.stdout
+    assert completed.returncode == 0 or errors or off_grid, completed.stdout
     return parse_pin_track_report(completed.stdout, records), set(
         _WARNED.findall(completed.stdout)
     )
@@ -180,3 +201,83 @@ def test_the_reported_origin_puts_every_pin_on_a_track(
     assert warned == set()
     assert shifted["macros"][0]["off_track_pins"] == []
     assert shifted["macros"][0]["on_track_offset_um"] == [0.0, 0.0]
+
+
+@pytest.mark.parametrize(
+    "case,x,y,off",
+    [
+        ("lef_origin", 1.0, 1.0, ["C"]),
+        ("multi_mask", 1.075, 1.0, ["C", "D", "E"]),
+        ("rect_only", 1.075, 1.0, ["C", "D", "E"]),
+        ("block_soft", 1.075, 1.045, ["C"]),
+        ("block_blackbox", 1.075, 1.045, ["C"]),
+        ("bound_lef", 1.075, 1.045, ["C"]),
+    ],
+)
+def test_strict_check_and_suggestion_match_router(tmp_path, case, x, y, off):
+    tech = _TECH_LEF
+    metal = "TYPE ROUTING ; DIRECTION VERTICAL ; PITCH 0.92"
+    if case == "multi_mask":
+        tech = tech.replace(metal, metal.replace("DIRECTION", "MASK 2 ; DIRECTION"))
+    elif case == "rect_only":
+        tech = tech.replace(
+            "MANUFACTURINGGRID",
+            "PROPERTYDEFINITIONS\n  LAYER LEF58_RECTONLY STRING ;\n"
+            "END PROPERTYDEFINITIONS\nMANUFACTURINGGRID",
+        ).replace(
+            "SPACING 0.30 ; END met4",
+            'SPACING 0.30 ; PROPERTY LEF58_RECTONLY "RECTONLY ;" ; END met4',
+        )
+    cell = "netlist_blk" if case == "bound_lef" else "blk"
+    _design(tmp_path, tech=tech, netlist=_NETLIST.replace("blk u", f"{cell} u"))
+    path = tmp_path / "blk.lef"
+    declaration = {
+        "lef_origin": "CLASS BLOCK ;\n  ORIGIN 0.075 0.045 ;",
+        "block_soft": "CLASS BLOCK SOFT ;",
+        "block_blackbox": "CLASS BLOCK BLACKBOX ;",
+    }.get(case, "CLASS BLOCK ;")
+    path.write_text(path.read_text().replace("CLASS BLOCK ;", declaration))
+    block, warned = _route(tmp_path, x, y, "R0", cell=cell)
+    entry = block["macros"][0]
+    assert entry["cell"] == cell
+    assert entry["off_track_pins"] == sorted(warned) == off
+    with pytest.raises(PlaceAndRouteError, match="macro u0") as exc:
+        refuse_off_track(block, [{"instance": "u0", "require_pins_on_track": True}])
+    assert exc.value.code == "macro_pins_off_track"
+    shifted, warned = _route(tmp_path, *entry["on_track_origin_um"], "R0", cell=cell)
+    assert shifted["macros"][0]["off_track_pins"] == sorted(warned) == []
+
+
+def test_suggestion_snaps_the_final_origin_to_the_manufacturing_grid(tmp_path):
+    _design(tmp_path)
+    block, _ = _route(tmp_path, 1.075, 1.021, "R0", off_grid=True)
+    entry = block["macros"][0]
+    assert entry["on_track_offset_um"] == [0.0, -0.001]
+    assert entry["on_track_origin_um"] == [1.075, 1.020]
+    shifted, warned = _route(tmp_path, *entry["on_track_origin_um"], "R0")
+    assert shifted["macros"][0]["off_track_pins"] == sorted(warned) == []
+
+
+def test_sparse_tracks_can_require_a_shift_beyond_five_microns(tmp_path):
+    _design(
+        tmp_path,
+        # Keep the 10-um met4 track inside the global router's first gcell.
+        tech=_TECH_LEF.replace("PITCH 0.46 ;", "PITCH 0.8 ;"),
+        netlist="module top(); blk u0 (.C(n)); blk u1 (.C(n)); endmodule\n",
+    )
+    lef(tmp_path / "blk.lef", {"C": ("met4", ["RECT 0.1 0.1 0.48 0.48"])})
+    tracks = (
+        "foreach layer {li1 met1 met2 met3} {make_tracks $layer}\n"
+        "make_tracks met4 -x_offset 10 -x_pitch 20 -y_offset 10 -y_pitch 20"
+    )
+    block, warned = _route(tmp_path, 1, 1, "R0", tracks=tracks)
+    entry = block["macros"][0]
+    assert entry["off_track_pins"] == sorted(warned) == ["C"]
+    assert entry["on_track_origin_um"] == [1.0, 9.52]
+    shifted, warned = _route(
+        tmp_path,
+        *entry["on_track_origin_um"],
+        "R0",
+        tracks=tracks,
+    )
+    assert shifted["macros"][0]["off_track_pins"] == sorted(warned) == []

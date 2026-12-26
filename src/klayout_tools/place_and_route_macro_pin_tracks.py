@@ -46,10 +46,6 @@ from .place_and_route_pin_tracks import (
 
 _PREFIX = "KLT_PIN_TRACKS"
 
-#: How far from the requested origin, in each axis, the nearest origin with
-#: every pin on a track is searched.
-RADIUS_UM = 5.0
-
 #: Pins a warning or an error names before counting the rest.
 _NAMED = 8
 
@@ -103,8 +99,8 @@ def _grid(stdout: str) -> tuple[Tracks, tuple[int, int] | None, str | None]:
             failed = remainder.strip() or failed
         elif kind == "UNITS" and len(fields) == 2 and (numbers := _ints(fields)):
             units = (numbers[0], numbers[1])
-        elif kind == "LAYER" and len(fields) == 2:
-            tracks[fields[0]] = TrackLayer(fields[1])
+        elif kind == "LAYER" and len(fields) == 3:
+            tracks[fields[0]] = TrackLayer(fields[1], unidirectional=fields[2] == "1")
         elif kind == "PATTERN":
             numbers = _ints(fields[2:])
             # A pattern left out would read as a missing track.
@@ -133,11 +129,18 @@ def _terms(stdout: str) -> dict[str, dict[str, Any]]:
     for kind, _, fields in _lines(stdout):
         if kind == "MISSING" and len(fields) == 1:
             instances[fields[0]] = {"found": False}
-        elif kind == "INSTANCE" and len(fields) == 3:
+        elif kind == "INSTANCE" and len(fields) == 9:
+            coords = _ints(fields[4:6] + fields[7:])
+            if coords is None:
+                continue
             instances[fields[0]] = {
                 "found": True,
                 "master": fields[1],
                 "type": fields[2],
+                "is_block": fields[3] == "1",
+                "location": (coords[0], coords[1]),
+                "orientation": fields[6],
+                "origin": (coords[2], coords[3]),
                 "checked": set(),
             }
         elif kind == "TERM" and len(fields) == 3 and fields[0] in instances:
@@ -186,7 +189,7 @@ def _macro_record(
     }
     if failed is not None:
         return record
-    if units is None:
+    if units is None or units[0] <= 0 or units[1] < 0:
         record["reason"] = "the engine reported no track patterns"
         return record
     dbu, grid = units
@@ -197,30 +200,30 @@ def _macro_record(
         record["reason"] = "the instance is not in the design"
         return record
     record["cell"] = info["master"]
-    if info["type"] != "BLOCK":
+    if not info["is_block"]:
         record["status"] = "not_checked"
         record["reason"] = (
             f"master type {info['type']} is not BLOCK; the detailed router "
             "does not check its pins"
         )
         return record
-    figures = macro_pin_figures(macro, dbu)
+    figures = macro_pin_figures(
+        macro["lef"], info["master"], dbu, info["orientation"], info["origin"]
+    )
     if figures is None:
-        record["reason"] = (
-            f"the LEF pins of master '{macro['lef_master']}' cannot be read"
-        )
+        record["reason"] = f"the LEF pins of master '{info['master']}' cannot be read"
         return record
     unread = sorted(info["checked"] - figures.keys())
     if unread:
         record["reason"] = (
             f"the LEF geometry of pin(s) {_names(unread)} of master "
-            f"'{macro['lef_master']}' cannot be read"
+            f"'{info['master']}' cannot be read"
         )
         return record
     pins = {pin: figures[pin] for pin in sorted(info["checked"])}
     off = off_track_pins(pins, tracks)
     offset = nearest_on_track_offset(
-        pins, tracks, radius=round(RADIUS_UM * dbu), grid=grid or 1
+        pins, tracks, origin=info["location"], grid=grid or 1
     )
     shift = [_um(value, dbu) for value in offset] if offset is not None else None
     record.update(
@@ -232,10 +235,10 @@ def _macro_record(
         on_track_offset_um=shift,
         on_track_origin_um=(
             [
-                round(macro["x_um"] + shift[0], 6),
-                round(macro["y_um"] + shift[1], 6),
+                _um(info["location"][0] + offset[0], dbu),
+                _um(info["location"][1] + offset[1], dbu),
             ]
-            if shift is not None
+            if offset is not None
             else None
         ),
     )
@@ -273,7 +276,6 @@ def parse_pin_track_report(stdout: str, macros: list[dict[str, Any]]) -> dict[st
             if not unmeasured
             else None
         ),
-        "offset_search_radius_um": RADIUS_UM,
         "macros": records,
     }
 
@@ -290,10 +292,7 @@ def _signed(value: float) -> str:
 def _offset_text(record: dict[str, Any]) -> str:
     offset = record["on_track_offset_um"]
     if offset is None:
-        return (
-            f"no origin within {RADIUS_UM:g} um of the requested one puts "
-            "every pin on a track"
-        )
+        return "no manufacturing-grid origin puts every pin on a track"
     return (
         "the nearest origin with every pin on a track is offset by "
         f"({_signed(offset[0])}, {_signed(offset[1])}) um"

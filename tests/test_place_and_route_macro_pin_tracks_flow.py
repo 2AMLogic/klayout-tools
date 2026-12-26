@@ -56,7 +56,9 @@ _FAILURE = (
 def test_the_floorplan_stage_carries_the_report_and_announces_the_warning(
     tmp_path, capsys
 ):
-    completed = SimpleNamespace(stdout=stdout([checked(*_SIGNALS)]))
+    completed = SimpleNamespace(
+        stdout=stdout([checked(*_SIGNALS)], location=(1075, 1045))
+    )
     record = macro(lef(tmp_path / "blk.lef"), x=1.075, y=1.045)
 
     fields = pin_track_fields("floorplan", completed, [record])
@@ -68,7 +70,9 @@ def test_the_floorplan_stage_carries_the_report_and_announces_the_warning(
 
 
 def test_only_the_floorplan_stage_carries_the_field(capsys):
-    completed = SimpleNamespace(stdout=stdout([checked(*_SIGNALS)]))
+    completed = SimpleNamespace(
+        stdout=stdout([checked(*_SIGNALS)], location=(1075, 1045))
+    )
     assert pin_track_fields("place", completed, []) == {}
     assert pin_track_fields("floorplan", completed, []) == {"macro_pin_tracks": None}
     assert pin_track_fields("floorplan", SimpleNamespace(stdout=None), []) == {
@@ -78,7 +82,9 @@ def test_only_the_floorplan_stage_carries_the_field(capsys):
 
 
 def test_require_pins_on_track_fails_the_stage_naming_the_macro_and_pins(tmp_path):
-    completed = SimpleNamespace(stdout=stdout([checked(*_SIGNALS)]))
+    completed = SimpleNamespace(
+        stdout=stdout([checked(*_SIGNALS)], location=(1075, 1045))
+    )
     record = macro(
         lef(tmp_path / "blk.lef"), x=1.075, y=1.045, require_pins_on_track=True
     )
@@ -95,7 +101,9 @@ def test_require_pins_on_track_fails_the_stage_naming_the_macro_and_pins(tmp_pat
 
 
 def test_the_opt_in_fails_nothing_without_evidence(tmp_path, capsys):
-    completed = SimpleNamespace(stdout=stdout([checked(*_SIGNALS)]))
+    completed = SimpleNamespace(
+        stdout=stdout([checked(*_SIGNALS)], location=(1075, 1045))
+    )
     on_track = macro(lef(tmp_path / "blk.lef"), require_pins_on_track=True)
     lax = macro(lef(tmp_path / "lax.lef"), x=1.075, y=1.045)
     unmeasured = macro(
@@ -104,9 +112,11 @@ def test_the_opt_in_fails_nothing_without_evidence(tmp_path, capsys):
     blank = SimpleNamespace(stdout="[INFO DRT-0198] Annotate wires.")
 
     assert (
-        pin_track_fields("floorplan", completed, [on_track])["macro_pin_tracks"][
-            "off_track_pin_count"
-        ]
+        pin_track_fields(
+            "floorplan",
+            SimpleNamespace(stdout=stdout([checked(*_SIGNALS)])),
+            [on_track],
+        )["macro_pin_tracks"]["off_track_pin_count"]
         == 0
     )
     assert (
@@ -131,8 +141,10 @@ def test_many_off_track_pins_are_counted_after_eight_named(tmp_path):
     assert block["macros"][0]["off_track_pin_count"] == 10
     (warning,) = pin_track_warnings([{"macro_pin_tracks": block}])
     named = "(P[0], P[1], P[2], P[3], P[4], P[5], P[6], P[7] and 2 more)"
-    assert f"{named}; no origin within 5 um" in warning
-    with pytest.raises(PlaceAndRouteError, match=r"P\[7\] and 2 more\. No origin"):
+    assert f"{named}; no manufacturing-grid origin" in warning
+    with pytest.raises(
+        PlaceAndRouteError, match=r"P\[7\] and 2 more\. No manufacturing-grid origin"
+    ):
         pin_track_fields("floorplan", SimpleNamespace(stdout=stdout(terms)), [record])
 
 
@@ -209,7 +221,7 @@ def test_a_floorplan_only_run_reports_the_pins_and_the_opt_in_fails(
         script = Path(cmd[-1])
         if script.stem.endswith("_floorplan"):
             scripts["floorplan"] = script.read_text(encoding="utf-8").splitlines()
-            printed = stdout([checked(*_SIGNALS)]).splitlines()
+            printed = stdout([checked(*_SIGNALS)], location=(1075, 1045)).splitlines()
             return fake_completed(stdout="\n".join([*printed, completed.stdout]))
         return completed
 

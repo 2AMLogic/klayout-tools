@@ -3026,7 +3026,6 @@ at `(1.075, 1.045)` µm, `R0`:
   "reason": null,
   "off_track_pin_count": 1,
   "off_track_macro_count": 1,
-  "offset_search_radius_um": 5.0,
   "macros": [
     {
       "instance": "u0",
@@ -3047,12 +3046,11 @@ at `(1.075, 1.045)` µm, `R0`:
 |---|---|
 | `status`, `reason` | `"measured"` when every macro was evaluated. `"unmeasured"` names each macro that was not and why in `reason`; both totals are then `null`. |
 | `off_track_pin_count`, `off_track_macro_count` | Over the measured macros: the pins no track crosses, and the macros with at least one. |
-| `offset_search_radius_um` | How far from the requested origin, in each axis, `on_track_offset_um` was searched. |
 | `macros[].cell` | The master OpenDB placed: the LEF's `MACRO`. |
-| `macros[].status` | `"measured"`, `"not_checked"` or `"unmeasured"`. The router checks only masters of type `BLOCK`, so any other is `"not_checked"`, with the reason and `null` counts: never a clean zero. `"unmeasured"` is a macro that could not be evaluated (the probe failed, the engine reported nothing for the instance, or its LEF pins cannot be read). |
+| `macros[].status` | `"measured"`, `"not_checked"` or `"unmeasured"`. The router checks the OpenDB block family (`BLOCK`, `BLOCK SOFT`, and `BLOCK BLACKBOX`), so any other is `"not_checked"`, with the reason and `null` counts: never a clean zero. `"unmeasured"` is a macro that could not be evaluated (the probe failed, the engine reported nothing for the instance, or its LEF pins cannot be read). |
 | `macros[].checked_pin_count` | The terminals the router checks: those connected to a net that is not special, as OpenDB has them once the power grid exists. An unconnected pin and one on a power net are left out. |
 | `macros[].off_track_pin_count`, `off_track_pins` | The checked pins none of whose figures a track crosses, by name. |
-| `macros[].on_track_offset_um`, `on_track_origin_um` | The shift of the requested origin, on the manufacturing grid and within the radius, nearest to zero at which every checked pin is on a track, and the origin it gives. `null` when no shift in the radius does. A macro with no off-track pin reports `[0, 0]`. |
+| `macros[].on_track_offset_um`, `on_track_origin_um` | The offset from the placed lower-left location and the nearest manufacturing-grid location where every checked pin is on a track, by Euclidean distance. Both are `null` if the finite track patterns permit no such location. An already feasible location has offset `[0, 0]`. |
 
 The whole block is `null` when the request has no `macros`.
 
@@ -3065,9 +3063,8 @@ read at `26Q3-1510-g6cb3f2b704`), evaluated in database units as it is:
   figure's own layer: every pattern of it, each up to its own track count.
 - That build routes on non-preferred-direction tracks by default and
   `detailed_route` has no switch for it, so a line in either direction
-  counts. Only a layer made unidirectional with
-  `detailed_route_set_unidirectional_layer`, which this flow never calls,
-  would count its preferred direction.
+  counts on bidirectional layers. Multi-mask and LEF58 rect-only layers count
+  tracks in their preferred direction only.
 - A `POLYGON` counts where any of its rectangles does.
 - The router also reads pin shapes from a `PATH`, a `VIA` and every copy of an
   `ITERATE` statement. This check does not model those, so it does not judge a
@@ -3086,7 +3083,10 @@ squares.
 | `(1.0, 1.0)`, `MYR90` | `C`, `D`, `E` | `(1.0, 1.2)` | `u0/C`, `u0/D`, `u0/E` |
 | `(1.3, 2.1)`, `R270` | `B`, `C`, `D`, `E` | `(1.3, 2.13)` | the same four |
 
-At each nearest origin the router prints no `DRT-0418`.
+At each nearest origin the router prints no `DRT-0418`. With a single
+0.38 µm square pin and the nearest tracks at x = 10 µm and y = 10 µm,
+the engine test moves the macro from (1, 1) to (1, 9.52) µm. The pin edge
+then touches the horizontal track.
 
 The origin is never moved. To fail instead, set `macros[].require_pins_on_track`
 on the macros that must be clean. The `floorplan` stage then fails before
@@ -3121,19 +3121,16 @@ Limits:
 - It is the `DRT-0418` condition, not an access-point proof. A pin a track
   crosses can still get no access point (`DRT-0073`) when the via does not
   fit the figure or the layer above is obstructed.
-- The nearest origin is searched within 5 µm of the requested one in each
-  axis and on the manufacturing grid. A `null` means none there; it is not a
-  statement about origins further away. Nothing else is checked about that
-  origin: the caller moves the macro and confirms halos, keep-outs and the
-  die as for any other placement.
-- Only masters of type `BLOCK` are checked, as in the router.
-- LEF pin coordinates are read relative to the footprint's lower-left corner
-  (`ORIGIN 0 0`), and a `PORT` this reader cannot carve out makes its macro
-  `unmeasured`.
+- The suggested location accounts for the manufacturing grid and the routing
+  tracks. Confirm die bounds, halos, and keep-outs before moving the macro.
+- The check reads pin figures from the loaded master in the engine LEF,
+  including a derived vendor LEF. OpenDB supplies the placed orientation and
+  translation, which account for a nonzero LEF `ORIGIN`. A `PORT` the reader
+  cannot parse makes its macro `unmeasured`.
 - So does a checked pin with a `PATH`, `VIA` or `ITERATE` statement, a
   `POLYGON` with a 45-degree edge, a malformed geometry statement, or no
-  geometry at all. Such a macro reports no off-track pins and
-  `require_pins_on_track` does not fail it. A pin the router does not check,
+  geometry at all. Its pin counts are `null`. Strict mode fails a macro
+  only when a measured pin is off track. A pin the router does not check,
   such as a supply pin, may hold any of these.
 - Which terminals are checked is read at the floorplan stage, after the power
   grid exists. It is not read again at the route stage.

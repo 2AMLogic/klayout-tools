@@ -9,7 +9,8 @@ proc klt_pin_track_grid {} {
   foreach layer [$tech getLayers] {
     set grid [$block findTrackGrid $layer]
     if {$grid eq "NULL" || $grid eq ""} continue
-    puts "KLT_PIN_TRACKS LAYER [$layer getName] [$layer getDirection]"
+    set unidirectional [expr {[$layer getNumMasks] > 1 || [$layer isRectOnly]}]
+    puts "KLT_PIN_TRACKS LAYER [$layer getName] [$layer getDirection] $unidirectional"
     for {set i 0} {$i < [$grid getNumGridPatternsX]} {incr i} {
       lassign [$grid getGridPatternX $i] origin count step
       puts "KLT_PIN_TRACKS PATTERN [$layer getName] X $origin $count $step"
@@ -33,7 +34,9 @@ proc klt_pin_track_terms {instances} {
       continue
     }
     set master [$inst getMaster]
-    puts "KLT_PIN_TRACKS INSTANCE $instance [$master getName] [$master getType]"
+    # getLocation is the placed footprint's lower left. getOrigin is the
+    # translation of master-local geometry after orientation, including LEF ORIGIN.
+    puts "KLT_PIN_TRACKS INSTANCE $instance [$master getName] [$master getType] [$master isBlock] [$inst getLocation] [$inst getOrient] [$inst getOrigin]"
     foreach iterm [$inst getITerms] {
       set net [$iterm getNet]
       set checked 0

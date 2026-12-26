@@ -9,24 +9,21 @@ units as there:
 - The tracks are the block's patterns on the figure's own layer: those along
   y for a horizontal line, along x for a vertical one.
 - That build's ``USENONPREFTRACKS`` defaults to true and ``detailed_route``
-  has no switch for it, so a line in either direction counts. Only a layer
-  made unidirectional by ``detailed_route_set_unidirectional_layer``, which
-  this flow never calls, falls back to its preferred direction.
+  has no switch for it. Either direction counts on a bidirectional layer.
+  Multi-mask and LEF58 rect-only layers require the preferred direction.
 - A polygon counts where any of its rectangles does.
 - A terminal is off-grid when none of its figures is crossed.
 
 :mod:`klayout_tools.place_and_route_macro_pin_tracks` reads the patterns from
-OpenDB, applies this to a macro's LEF pins and reports it. LEF pin
-coordinates are read relative to the footprint's lower-left corner
-(``ORIGIN 0 0``), as everywhere else in this flow.
+OpenDB and applies this rule to the loaded master's LEF figures using
+the placed instance's orientation and translation.
 """
 
 from __future__ import annotations
 
-from bisect import bisect_right
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
-from typing import Any
+from math import lcm
 
 from .lef_pin_shapes import read_lef_macro_pin_shapes
 from .place_and_route_macro_gaps import _PLACE_POINT
@@ -60,6 +57,7 @@ class TrackLayer:
     direction: str
     x: tuple[Pattern, ...] = ()
     y: tuple[Pattern, ...] = ()
+    unidirectional: bool = False
 
 
 Tracks = dict[str, TrackLayer]
@@ -75,13 +73,15 @@ def _crossed(lo: int, hi: int, patterns: Sequence[Pattern]) -> bool:
     return False
 
 
-def _lines(lo: int, hi: int, patterns: Sequence[Pattern]) -> Iterator[int]:
+def _lines(
+    lo: int, hi: int, patterns: Sequence[Pattern], repeat: bool
+) -> Iterator[int]:
     for origin, count, step in patterns:
-        for index in range(max(0, -(-(lo - origin) // step)), count):
-            line = origin + index * step
-            if line > hi:
-                break
-            yield line
+        first, last = -(-(lo - origin) // step), (hi - origin) // step
+        if not repeat:
+            first, last = max(0, first), min(last, count - 1)
+        for index in range(first, last + 1):
+            yield origin + index * step
 
 
 def _along(
@@ -92,7 +92,9 @@ def _along(
     layer = tracks.get(fig.layer)
     if layer is None:
         return None
-    if not non_preferred and (layer.direction == "HORIZONTAL") != horizontal:
+    if (layer.unidirectional or not non_preferred) and (
+        layer.direction == "HORIZONTAL"
+    ) != horizontal:
         return None
     return (fig.y0, fig.y1, layer.y) if horizontal else (fig.x0, fig.x1, layer.x)
 
@@ -142,7 +144,7 @@ def _slabs(points: list[tuple[int, int]]) -> list[tuple[int, int, int, int]]:
 
 
 def macro_pin_figures(
-    macro: dict[str, Any], dbu: int
+    lef: str, master: str, dbu: int, orientation: str, origin: tuple[int, int]
 ) -> dict[str, list[Figure]] | None:
     """The placed figures of each LEF pin of a macro, in database units.
 
@@ -150,14 +152,12 @@ def macro_pin_figures(
     ``PORT`` that cannot be carved out. A pin without geometry, or with
     geometry the reader does not model, is left out: nothing is known about it.
     """
-    if macro["width_um"] is None or macro["height_um"] is None:
-        return None
-    shapes = read_lef_macro_pin_shapes(macro["lef"], macro["lef_master"])
+    shapes = read_lef_macro_pin_shapes(lef, master)
     if shapes is None:
         return None
-    size = [round(value * dbu) for value in (macro["width_um"], macro["height_um"])]
-    origin = [round(value * dbu) for value in (macro["x_um"], macro["y_um"])]
-    place = _PLACE_POINT[macro["orientation"]]
+    # OpenDB already includes the oriented footprint offset in getOrigin().
+    # Apply only the rotation/reflection to each master-local point.
+    place = _PLACE_POINT[orientation]
     pins: dict[str, list[Figure]] = {}
     for pin, pin_shapes in shapes.items():
         for layer, kind, coords in pin_shapes or []:
@@ -174,7 +174,7 @@ def macro_pin_figures(
             else:
                 rects = _slabs(list(zip(values[0::2], values[1::2], strict=True)))
             for x0, y0, x1, y1 in rects:
-                (xa, ya), (xb, yb) = place(x0, y0, *size), place(x1, y1, *size)
+                (xa, ya), (xb, yb) = place(x0, y0, 0, 0), place(x1, y1, 0, 0)
                 pins.setdefault(pin, []).append(
                     Figure(
                         layer,
@@ -200,92 +200,70 @@ def _merged(spans: Iterable[Span]) -> list[Span]:
     return merged
 
 
-def _shifts(
-    fig: Figure,
-    tracks: Tracks,
-    *,
-    horizontal: bool,
-    radius: int,
-    non_preferred: bool,
-) -> list[Span]:
-    """The shifts of the figure along one axis, within ``radius``, that put a
-    line of the given direction through it: a line at ``c`` lands in
-    ``[lo + s, hi + s]`` exactly for ``s`` in ``[c - hi, c - lo]``."""
-    along = _along(fig, tracks, horizontal, non_preferred)
-    if along is None:
-        return []
-    lo, hi, patterns = along
-    return _merged(
-        (max(line - hi, -radius), min(line - lo, radius))
-        for line in _lines(lo - radius, hi + radius, patterns)
-    )
+# For each pin, its figure extents and eligible patterns along one axis.
+AxisPins = list[list[tuple[int, int, Sequence[Pattern]]]]
 
 
-def _pin_spans(
-    pins: dict[str, list[Figure]],
-    tracks: Tracks,
-    *,
-    horizontal: bool,
-    radius: int,
-    non_preferred: bool,
-) -> list[list[Span]]:
-    """Per pin, the shifts that put a line through at least one of its figures."""
+def _axis_pins(
+    pins: dict[str, list[Figure]], tracks: Tracks, horizontal: bool, non_preferred: bool
+) -> AxisPins:
     return [
-        _merged(
-            span
+        [
+            along
             for fig in figures
-            for span in _shifts(
-                fig,
-                tracks,
-                horizontal=horizontal,
-                radius=radius,
-                non_preferred=non_preferred,
-            )
-        )
+            if (along := _along(fig, tracks, horizontal, non_preferred)) and along[2]
+        ]
         for figures in pins.values()
     ]
 
 
-def _holds(spans: Sequence[Span], value: int) -> bool:
-    index = bisect_right(spans, (value, float("inf"))) - 1
-    return index >= 0 and spans[index][1] >= value
+def _grid_spans(
+    figures: list[tuple[int, int, Sequence[Pattern]]],
+    origin: int,
+    grid: int,
+    radius: int,
+    repeat: bool,
+) -> Iterator[Span]:
+    """Grid indices of final origins at which any figure meets a track."""
+    for lo, hi, patterns in figures:
+        for line in _lines(lo - radius, hi + radius, patterns, repeat):
+            # A shift s crosses this line iff line - hi <= s <= line - lo.
+            low = origin + max(-radius, line - hi)
+            high = origin + min(radius, line - lo)
+            yield -(-low // grid), high // grid
 
 
-def _common(left: Sequence[Span], right: Sequence[Span]) -> list[Span]:
-    return [
-        (max(a, c), min(b, d))
-        for a, b in left
-        for c, d in right
-        if max(a, c) <= min(b, d)
-    ]
+def _axis_options(
+    pins: AxisPins, origin: int, grid: int, radius: int, repeat: bool
+) -> dict[int, int]:
+    """For each set of pins crossed along this axis, its nearest grid shift.
 
+    Sweep the inclusive grid intervals. Their membership only changes at the
+    start and one past the end. Merge a pin's overlapping figures first so
+    that toggling its bit enters or leaves the union exactly once.
+    """
+    first, last = -(-(origin - radius) // grid), (origin + radius) // grid
+    changes = {first: 0, last + 1: 0}
+    for index, figures in enumerate(pins):
+        bit = 1 << index
+        for lo, hi in _merged(_grid_spans(figures, origin, grid, radius, repeat)):
+            changes[lo] = changes.get(lo, 0) ^ bit
+            changes[hi + 1] = changes.get(hi + 1, 0) ^ bit
 
-def _first_multiple(lo: int, grid: int) -> int:
-    return -(-lo // grid) * grid
-
-
-def _nearest(spans: Sequence[Span], grid: int) -> int | None:
-    """The multiple of ``grid`` nearest zero among a span's points."""
-    best: int | None = None
-    for lo, hi in spans:
-        first = _first_multiple(lo, grid)
-        last = hi // grid * grid
-        if first > last:
-            continue
-        value = max(first, min(0, last))
-        if best is None or (abs(value), value) < (abs(best), best):
-            best = value
-    return best
-
-
-def _endpoints(spans: Sequence[Span], grid: int) -> set[int]:
-    """The first and last multiple of ``grid`` of each span."""
-    found: set[int] = set()
-    for lo, hi in spans:
-        first = _first_multiple(lo, grid)
-        if first <= hi:
-            found.update((first, hi // grid * grid))
-    return found
+    nearest = (origin + (grid - 1) // 2) // grid  # lower coordinate breaks ties
+    options: dict[int, int] = {}
+    mask = 0
+    for end in sorted(changes):
+        if first < end:
+            shift = max(first, min(nearest, end - 1)) * grid - origin
+            if mask not in options or (abs(shift), shift) < (
+                abs(options[mask]),
+                options[mask],
+            ):
+                options[mask] = shift
+        mask ^= changes[end]
+        first = end
+    return options
 
 
 def _key(shift: tuple[int, int]) -> tuple[int, int, int, int, int]:
@@ -293,45 +271,103 @@ def _key(shift: tuple[int, int]) -> tuple[int, int, int, int, int]:
     return x * x + y * y, abs(x), abs(y), x, y
 
 
+def _nearest_pair(
+    xs: dict[int, int], ys: dict[int, int], all_pins: int
+) -> tuple[int, int] | None:
+    """A pin needs a crossing on either axis. Equivalent pin sets can use
+    their nearest representative independently on each axis."""
+    y_options = sorted(ys.items(), key=lambda item: (abs(item[1]), item[1]))
+    best = None
+    for x_mask, dx in sorted(xs.items(), key=lambda item: abs(item[1])):
+        if best is not None and dx * dx > _key(best)[0]:
+            break
+        for y_mask, dy in y_options:
+            if x_mask | y_mask == all_pins:
+                if best is None or _key((dx, dy)) < _key(best):
+                    best = dx, dy
+                break
+    return best
+
+
+def _search(
+    xs: AxisPins,
+    ys: AxisPins,
+    origin: tuple[int, int],
+    grid: int,
+    limit: int,
+    *,
+    repeat: bool,
+) -> tuple[int, int] | None:
+    # Start locally so common near-track placements do not enumerate a chip's
+    # worth of tracks. A solution inside the inscribed circle is globally nearest.
+    radius = min(limit, 64 * grid)
+    while True:
+        best = _nearest_pair(
+            _axis_options(xs, origin[0], grid, radius, repeat),
+            _axis_options(ys, origin[1], grid, radius, repeat),
+            (1 << len(xs)) - 1,
+        )
+        if radius == limit or (best is not None and _key(best)[0] <= radius * radius):
+            return best
+        radius = min(limit, 2 * radius)
+
+
+def _repeat_radius(patterns: set[Pattern], grid: int) -> int | None:
+    """Radius covering every phase when the patterns extend in both directions.
+
+    Only use the periodic search when even the shortest finite pattern spans
+    a full common period. Sparse or incommensurate patterns cost less to
+    search directly with their actual endpoints.
+    """
+    shortest = min((count * step for _, count, step in patterns), default=0)
+    period = grid
+    for step in {step for _, _, step in patterns}:
+        period = lcm(period, step)
+        if period > shortest:
+            return None
+    return max(grid, period // 2)
+
+
+def _crossed_at(figures: list[tuple[int, int, Sequence[Pattern]]], shift: int) -> bool:
+    return any(
+        _crossed(lo + shift, hi + shift, patterns) for lo, hi, patterns in figures
+    )
+
+
 def nearest_on_track_offset(
     pins: dict[str, list[Figure]],
     tracks: Tracks,
     *,
-    radius: int,
+    origin: tuple[int, int],
     grid: int,
     non_preferred: bool = True,
 ) -> tuple[int, int] | None:
-    """The shift ``(dx, dy)`` of the macro origin, each within ``radius`` and
-    a multiple of ``grid``, nearest to zero at which every pin is on a
-    track. ``None`` when no shift in that window does it.
-
-    At the nearest such shift ``dx`` is 0 or an end of the shifts that put a
-    line through some figure: between two such ends, ``dx`` alone satisfies
-    the same pins, so moving it toward zero keeps the best ``dy`` for the
-    rest. Each candidate ``dx`` therefore takes the ``dy`` nearest zero among
-    the shifts that satisfy every remaining pin.
-    """
-    across = _pin_spans(
-        pins, tracks, horizontal=False, radius=radius, non_preferred=non_preferred
-    )
-    along = _pin_spans(
-        pins, tracks, horizontal=True, radius=radius, non_preferred=non_preferred
-    )
-    window: list[Span] = [(-radius, radius)]
-    candidates = {0}
-    for spans in across:
-        candidates |= _endpoints(spans, grid)
-    best: tuple[int, int] | None = None
-    for dx in sorted(candidates, key=abs):
-        if best is not None and dx * dx > _key(best)[0]:
-            break
-        common = window
-        for x_spans, y_spans in zip(across, along, strict=True):
-            if not _holds(x_spans, dx):
-                common = _common(common, y_spans)
-                if not common:
-                    break
-        dy = _nearest(common, grid)
-        if dy is not None and (best is None or _key((dx, dy)) < _key(best)):
-            best = dx, dy
-    return best
+    """Nearest shift from the placed location to a manufacturing-grid origin
+    at which every pin is crossed. Search the finite track patterns to exhaustion."""
+    xs = _axis_pins(pins, tracks, False, non_preferred)
+    ys = _axis_pins(pins, tracks, True, non_preferred)
+    if any(not x and not y for x, y in zip(xs, ys, strict=True)):
+        return None
+    # Outside these extrema no figure can meet any pattern on that axis.
+    # An unconstrained axis needs at most one grid step.
+    limit = grid
+    all_patterns: set[Pattern] = set()
+    for figures in (*xs, *ys):
+        for lo, hi, patterns in figures:
+            all_patterns.update(patterns)
+            for start, count, step in patterns:
+                limit = max(
+                    limit, abs(start - hi), abs(start + (count - 1) * step - lo)
+                )
+    # Extending each pattern gives a superset of feasible origins. One period
+    # per axis suffices for that problem, even on a die with millions of lines.
+    # Its optimum is exact if the *finite* patterns also cross there.
+    periodic = _repeat_radius(all_patterns, grid)
+    if periodic is not None:
+        trial = _search(xs, ys, origin, grid, periodic, repeat=True)
+        if trial is None or all(
+            _crossed_at(x, trial[0]) or _crossed_at(y, trial[1])
+            for x, y in zip(xs, ys, strict=True)
+        ):
+            return trial
+    return _search(xs, ys, origin, grid, limit, repeat=False)

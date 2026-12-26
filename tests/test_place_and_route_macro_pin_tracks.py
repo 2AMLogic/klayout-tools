@@ -24,7 +24,6 @@ from klayout_tools.place_and_route_pin_tracks import (
     Figure,
     TrackLayer,
     macro_pin_figures,
-    nearest_on_track_offset,
     off_track_pins,
 )
 
@@ -37,10 +36,10 @@ TRACKS = {
 }
 _GRID = [
     "KLT_PIN_TRACKS UNITS 1000 5",
-    "KLT_PIN_TRACKS LAYER met3 HORIZONTAL",
+    "KLT_PIN_TRACKS LAYER met3 HORIZONTAL 0",
     "KLT_PIN_TRACKS PATTERN met3 X 190 29 680",
     "KLT_PIN_TRACKS PATTERN met3 Y 190 29 680",
-    "KLT_PIN_TRACKS LAYER met4 VERTICAL",
+    "KLT_PIN_TRACKS LAYER met4 VERTICAL 0",
     "KLT_PIN_TRACKS PATTERN met4 X 200 22 920",
     "KLT_PIN_TRACKS PATTERN met4 Y 200 22 920",
 ]
@@ -94,11 +93,15 @@ def macro(lef_path, *, x=1.0, y=1.0, orientation="R0", **extra):
     }
 
 
-def stdout(terms, *, grid=_GRID, extra=()):
+def stdout(terms, *, grid=_GRID, extra=(), location=(1000, 1000)):
     """Probe output for ``(instance, master, type, {pin: checked})`` terms."""
     lines = []
     for name, master, kind, pins in terms:
-        lines.append(f"KLT_PIN_TRACKS INSTANCE {name} {master} {kind}")
+        x, y = location
+        block = int(kind in {"BLOCK", "BLOCK_SOFT", "BLOCK_BLACKBOX"})
+        lines.append(
+            f"KLT_PIN_TRACKS INSTANCE {name} {master} {kind} {block} {x} {y} R0 {x} {y}"
+        )
         lines += [
             f"KLT_PIN_TRACKS TERM {name} {pin} {int(on)}" for pin, on in pins.items()
         ]
@@ -178,31 +181,31 @@ def test_a_layer_without_tracks_leaves_its_pins_off_track():
 
 
 @pytest.mark.parametrize(
-    "orientation,box",
+    "orientation,origin,box",
     [
-        ("R0", (1190, 2000, 1570, 2380)),
-        ("R90", (3260, 1190, 3640, 1570)),
-        ("R180", (5030, 3260, 5410, 3640)),
-        ("R270", (2000, 5030, 2380, 5410)),
-        ("MX", (1190, 3260, 1570, 3640)),
-        ("MY", (5030, 2000, 5410, 2380)),
-        ("MXR90", (2000, 1190, 2380, 1570)),
-        ("MYR90", (3260, 5030, 3640, 5410)),
+        ("R0", (1000, 1000), (1190, 2000, 1570, 2380)),
+        ("R90", (4640, 1000), (3260, 1190, 3640, 1570)),
+        ("R180", (5600, 4640), (5030, 3260, 5410, 3640)),
+        ("R270", (1000, 5600), (2000, 5030, 2380, 5410)),
+        ("MX", (1000, 4640), (1190, 3260, 1570, 3640)),
+        ("MY", (5600, 1000), (5030, 2000, 5410, 2380)),
+        ("MXR90", (1000, 1000), (2000, 1190, 2380, 1570)),
+        ("MYR90", (4640, 5600), (3260, 5030, 3640, 5410)),
     ],
 )
 def test_each_orientation_places_the_figures_like_the_router(
-    tmp_path, orientation, box
+    tmp_path, orientation, origin, box
 ):
-    record = macro(lef(tmp_path / "blk.lef"), orientation=orientation)
-    (placed,) = macro_pin_figures(record, 1000)["A"]
+    path = lef(tmp_path / "blk.lef")
+    (placed,) = macro_pin_figures(str(path), "blk", 1000, orientation, origin)["A"]
     assert (placed.layer, placed.x0, placed.y0, placed.x1, placed.y1) == ("met3", *box)
 
 
 def test_a_polygon_counts_where_any_of_its_runs_does(tmp_path):
     """``P`` is an L: a 0.9 by 0.38 um foot with a 0.38 by 0.62 um leg on its
     west end."""
-    record = macro(lef(tmp_path / "blk.lef"))
-    runs = macro_pin_figures(record, 1000)["P"]
+    path = lef(tmp_path / "blk.lef")
+    runs = macro_pin_figures(str(path), "blk", 1000, "R0", (1000, 1000))["P"]
     assert [(run.x0, run.y0, run.x1, run.y1) for run in runs] == [
         (3900, 2600, 4800, 2980),
         (3900, 2980, 4280, 3600),
@@ -222,8 +225,11 @@ def test_a_port_this_reader_cannot_carve_out_is_not_evidence(tmp_path):
         " RECT 0.19 1.0 0.57 1.38 ; END\n  END A\nEND blk\n",
         encoding="utf-8",
     )
-    assert macro_pin_figures(macro(path), 1000) is None
-    assert macro_pin_figures(macro(tmp_path / "absent.lef"), 1000) is None
+    assert macro_pin_figures(str(path), "blk", 1000, "R0", (1000, 1000)) is None
+    assert (
+        macro_pin_figures(str(tmp_path / "absent.lef"), "blk", 1000, "R0", (1000, 1000))
+        is None
+    )
 
 
 _BETWEEN = "RECT 0.70 0.70 1.08 1.08"
@@ -280,61 +286,8 @@ def test_an_unmodelled_shape_on_a_pin_the_router_skips_voids_nothing(tmp_path):
 def test_a_mask_and_parenthesized_points_are_read(tmp_path):
     shape = "RECT MASK 1 ( 0.19 1.0 ) ( 0.57 1.38 )"
     path = lef(tmp_path / "blk.lef", {"A": ("met3", [shape])})
-    (placed,) = macro_pin_figures(macro(path), 1000)["A"]
+    (placed,) = macro_pin_figures(str(path), "blk", 1000, "R0", (1000, 1000))["A"]
     assert (placed.x0, placed.y0, placed.x1, placed.y1) == (1190, 2000, 1570, 2380)
-
-
-# -- the nearest origin with every pin on a track ---------------------------- #
-
-
-def test_the_nearest_offset_clears_the_off_track_pin_on_the_grid():
-    off = {"C": [figure("met4", 2075, 1145, 2455, 1525)]}
-    assert nearest_on_track_offset(off, TRACKS, radius=5000, grid=5) == (0, -25)
-    on = {"A": [figure("met3", 1190, 2000, 1570, 2380)]}
-    assert nearest_on_track_offset(on, TRACKS, radius=5000, grid=5) == (0, 0)
-
-
-def test_pins_on_different_layers_take_an_offset_on_both_axes():
-    pins = {
-        "by_x": [figure("vx", 2075, 1000, 2455, 2000)],
-        "by_y": [figure("hy", 2000, 1145, 3000, 1525)],
-    }
-    tracks = {
-        "vx": TrackLayer("VERTICAL", x=_MET4),
-        "hy": TrackLayer("VERTICAL", y=_MET4),
-    }
-    assert nearest_on_track_offset(pins, tracks, radius=5000, grid=5) == (-35, -25)
-
-
-@pytest.mark.parametrize(
-    "tracks, expected",
-    [
-        (only(y=[(3, 1, 10)]), None),
-        (only(y=[(-2, 1, 10)]), None),
-        (only(y=[(3, 2, 7)]), (0, 10)),
-        (only(x=[(-10, 2, 21)]), (-10, 0)),
-    ],
-)
-def test_nearest_offset_with_narrow_pin_and_coarse_grid(tracks, expected):
-    pins = {"A": [figure("met3", 0, 0, 1, 1)]}
-    assert nearest_on_track_offset(pins, tracks, radius=10, grid=5) == expected
-
-
-def test_no_offset_in_the_window_is_none():
-    far = {"A": [figure("met4", 50000, 50000, 50380, 50380)]}
-    assert nearest_on_track_offset(far, TRACKS, radius=5000, grid=5) is None
-
-
-@pytest.mark.parametrize(
-    "grid,offset", [(5, (0, -25)), (25, (0, -25)), (40, (0, -40)), (100, (0, -100))]
-)
-def test_the_offset_is_a_multiple_of_the_manufacturing_grid(grid, offset):
-    """A coarser grid moves the offset to the grid's nearest step; an equal
-    step on x loses the tie because the smaller |dx| is taken first."""
-    off = {"C": [figure("met4", 2075, 1145, 2455, 1525)]}
-    found = nearest_on_track_offset(off, TRACKS, radius=5000, grid=grid)
-    assert found == offset
-    assert all(value % grid == 0 for value in found)
 
 
 # -- the report --------------------------------------------------------------- #
@@ -342,10 +295,11 @@ def test_the_offset_is_a_multiple_of_the_manufacturing_grid(grid, offset):
 
 def test_the_report_counts_checked_pins_and_names_the_off_track_ones(tmp_path):
     record = macro(lef(tmp_path / "blk.lef"), x=1.075, y=1.045)
-    block = parse_pin_track_report(stdout([checked(*_SIGNALS)]), [record])
+    block = parse_pin_track_report(
+        stdout([checked(*_SIGNALS)], location=(1075, 1045)), [record]
+    )
     assert (block["status"], block["reason"]) == ("measured", None)
     assert (block["off_track_pin_count"], block["off_track_macro_count"]) == (1, 1)
-    assert block["offset_search_radius_um"] == 5.0
     assert block["macros"] == [
         {
             "instance": "u0",
@@ -363,7 +317,9 @@ def test_the_report_counts_checked_pins_and_names_the_off_track_ones(tmp_path):
 
 def test_unchecked_terminals_are_left_out_of_the_population(tmp_path):
     record = macro(lef(tmp_path / "blk.lef"), x=1.075, y=1.045)
-    block = parse_pin_track_report(stdout([checked("A", "VDD")]), [record])
+    block = parse_pin_track_report(
+        stdout([checked("A", "VDD")], location=(1075, 1045)), [record]
+    )
     entry = block["macros"][0]
     assert (entry["checked_pin_count"], entry["off_track_pins"]) == (2, ["VDD"])
     assert (block["off_track_pin_count"], block["off_track_macro_count"]) == (1, 1)
