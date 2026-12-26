@@ -171,17 +171,17 @@ A Magic layout cannot hold the copy `klt cut` promises:
 
 - It is one file per cell. KLayout writes each cell file beside `-o` under
   the cell's own name, so with `-o` beside the input those are the input's
-  own files. `klt cut src/TOP.mag -o src/CUT.mag` used to exit `0` with
-  `src/TOP.mag` cut and `src/SUB.mag` rewritten.
+  own files. `klt cut src/TOP.mag --remove-layer 1/0 -o src/CUT.mag` used
+  to exit `0` with `src/TOP.mag` cut and `src/SUB.mag` rewritten.
 - It is not a faithful copy in another directory either: the `tech` line of
   the input's cell files is dropped.
 
-Write GDSII or OASIS instead. Only the output is restricted: a Magic input
-is read like any other layout, with its sub-cell files, and written out as
-one stream.
+For a [Magic input](rescale.md#magic-input), export GDSII from Magic first
+so the layout has a known scale. Use the exported stream as input and write
+the result to GDSII or OASIS.
 
 ```bash
-klt cut src/TOP.mag --remove-layer 1/0 -o cut.gds
+klt cut src/TOP.gds --remove-layer 1/0 -o cut.gds
 ```
 
 ## Engine

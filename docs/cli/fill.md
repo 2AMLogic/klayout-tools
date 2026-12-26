@@ -34,13 +34,12 @@ klt fill <file> --pdk sky130|gf180mcu --layers <json> (--boundary prBoundary | -
 Fill goes into the top cell (`--top` if several).
 
 `-o` must not be `<file>` or resolve to it: the same path, another spelling
-(`./in.gds`), a symlink to it (a `.gds` link to a Magic input included), a
-hard link to it, a name that differs only in letter case on a file system
-that ignores case (the macOS default), a `~/` path, and a `file:` URL such as
-`file:in.gds` are all refused. `klt fill` writes a new layout and never
-modifies the input, so such a request exits `1` with `--output must differ
-from the input: klt fill writes a new layout, it never modifies the input`
-and the input keeps its bytes.
+(`./in.gds`), a symlink to it, a hard link to it, a name that differs only in
+letter case on a file system that ignores case (the macOS default), a `~/`
+path, and a `file:` URL such as `file:in.gds` are all refused. `klt fill`
+writes a new layout and never modifies the input, so such a request exits `1`
+with `--output must differ from the input: klt fill writes a new layout, it
+never modifies the input` and the input keeps its bytes.
 
 A hard link is refused as well, although replacing it would have left the
 input untouched: both names are the same file, and `klt rescale` refuses it
@@ -51,6 +50,9 @@ new file whose directory is spelled in other letter case.
 
 An `-o` whose own name selects Magic output is refused first, with the
 [Magic output](#magic-output) message, even when it is `<file>`.
+
+`<file>` is a GDSII or OASIS stream. A [Magic layout](rescale.md#magic-input)
+is refused, as it is in every verb.
 
 ## JSON
 
@@ -82,12 +84,12 @@ alone:
   coordinate grid, so squares written separately read back merged and some
   of them larger.
 
-Write GDSII or OASIS instead. Only the output is restricted: a Magic input
-is read like any other layout, with its sub-cell files, and written out as
-one stream.
+For a [Magic input](rescale.md#magic-input), export GDSII from Magic first
+so the layout has a known scale. Use the exported stream as input and write
+the result to GDSII or OASIS.
 
 ```bash
-klt fill src/TOP.mag --pdk sky130 --layers '[[68,20]]' --extent 0,0,60,60 --spacing 0.5 -o fill.gds
+klt fill src/TOP.gds --pdk sky130 --layers '[[68,20]]' --extent 0,0,60,60 --spacing 0.5 -o fill.gds
 ```
 
 ## What it does not do

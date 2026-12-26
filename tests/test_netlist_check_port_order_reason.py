@@ -8,8 +8,10 @@ pins are reordered. The old text sent a reader looking for a toolchain
 difference that need not exist.
 
 These cases pin the corrected wording. The comparison itself -- which cards
-drift, the status, the exit code -- is #4524's and is unchanged; the last
-case here says so.
+drift, the status, the exit code -- is #4524's and is unchanged; the
+third case here says so. The last carries the same diagnosis over to the
+`--subckt` selector (issue #10851), which narrows the scope of a check and
+must not narrow the cause.
 """
 
 from __future__ import annotations
@@ -105,3 +107,37 @@ def test_check_exit_contract_is_unchanged(tmp_path, argv_log, monkeypatch):
 
     assert report["status"] == "drifted"
     assert report["drift"]["subckt_port_order"][0]["subckt"] == "cell"
+
+
+def test_the_subckt_selector_gives_the_same_diagnosis_inside_a_deck(
+    tmp_path, argv_log, monkeypatch
+):
+    """Issue #10851: the same permutation, committed inside a multi-cell deck
+    and checked with `--subckt`, gets the diagnosis the whole-file check gives
+    it alone. The selector changes the scope, never the cause."""
+    alone = _check_reason(
+        tmp_path,
+        monkeypatch,
+        symbol=("vdda", "vssa"),
+        committed=_COMMITTED,
+        fresh=_FRESH,
+    )
+    deck = tmp_path / "library.spice"
+    deck.write_text(".subckt other p q\n.ends\n" + _COMMITTED, encoding="utf-8")
+
+    selected = run_netlist(
+        str(tmp_path / "cell.sch"),
+        str(deck),
+        check=True,
+        block=True,
+        xschem_binary=str(tmp_path / "xschem"),
+        subckt="cell",
+    )
+
+    assert selected["status"] == alone["status"] == "drifted"
+    assert selected["drift"]["subckt_port_order"] == alone["drift"]["subckt_port_order"]
+    assert selected["drift"]["reason"] == alone["drift"]["reason"]
+    assert selected["drift"]["selection"]["committed"] == {
+        "lines": [3, 4],
+        "problem": None,
+    }

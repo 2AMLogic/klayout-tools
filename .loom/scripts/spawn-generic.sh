@@ -230,7 +230,7 @@ if [[ "$HAS_PROMPT" == "true" && "$PROMPT" == /loom:* && -f "${_SCRIPT_DIR}/lib/
     _gen_ws="$(_resolve_generic_trusted_workspace)"
     _gen_role="$(loom_extract_prompt_role "$PROMPT")"
     _gen_req="$(loom_read_configured_prompt_profile "$_gen_ws" "$_gen_role")"
-    _gen_eff="$(loom_resolve_effective_prompt_profile "$_gen_req" "$RUNTIME_NAME" "${LOOM_MODEL:-}" "$PROMPT")"
+    _gen_eff="$(loom_resolve_effective_prompt_profile "$_gen_req" "$RUNTIME_NAME" "${LOOM_MODEL:-}" "$PROMPT" "$_gen_ws")"
     if [[ "$_gen_eff" == "minimal" || "$_gen_eff" == "freehand" ]]; then
         _gen_expanded="$(loom_expand_role_prompt "$PROMPT" "$_gen_ws" "$_gen_eff")"
         _gen_max_bytes="${LOOM_GENERIC_MAX_ARGV_PROMPT_BYTES:-100000}"

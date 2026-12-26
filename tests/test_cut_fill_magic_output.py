@@ -7,8 +7,8 @@ and left `src/TOP.mag` without the shapes the rule had removed, and `klt fill`
 rewrote both cell files, or overwrote its input outright when `-o` named one
 of its cell files. Both verbs now refuse every name that selects KLayout's
 Magic writer, before the input is read. These tests pin the refusal, check
-that a refused run leaves every file as it was, and keep Magic *input* flowing
-into GDSII and OASIS output.
+that a refused run leaves every file as it was, and distinguish the output
+error from the independent Magic input refusal (#10749).
 """
 
 from __future__ import annotations
@@ -200,12 +200,10 @@ def test_a_name_selecting_the_magic_writer_is_refused_and_nothing_changes(
 
 @pytest.mark.parametrize("name", ["out.gds", "out.oas"])
 @pytest.mark.parametrize("verb", sorted(_VERBS))
-def test_magic_input_is_written_to_gdsii_or_oasis(tmp_path, verb, name):
-    """Only Magic *output* is refused. The reproduction input is cut and
-    filled as a GDSII or OASIS stream holding both cells, and its own cell
-    files keep their bytes."""
+def test_gds_input_is_written_to_gdsii_or_oasis(tmp_path, verb, name):
+    """The copy keeps its hierarchy in either supported output format."""
     run, _, _ = _VERBS[verb]
-    source = _write_magic_input(tmp_path / "src")
+    source = _write_gds_input(tmp_path / "src")
     before = _tree(source.parent)
     output = tmp_path / name
 
@@ -232,7 +230,7 @@ def test_a_name_klayout_does_not_resolve_to_magic_is_written(tmp_path, verb, nam
     leaves unresolved is written, as the GDS2 stream the shared writer falls
     back to (#9578)."""
     run, _, _ = _VERBS[verb]
-    source = _write_magic_input(tmp_path / "src")
+    source = _write_gds_input(tmp_path / "src")
     output = tmp_path / name
 
     run(source, output)
@@ -323,17 +321,37 @@ def test_cli_text_refusal_is_one_line(tmp_path, capfd, verb, name):
 
 @pytest.mark.parametrize("name", ["out.gds", "out.oas"])
 @pytest.mark.parametrize("verb", sorted(_VERBS))
-def test_cli_writes_a_magic_input_to_gdsii_or_oasis(tmp_path, capfd, verb, name):
-    _, _, argv = _VERBS[verb]
+def test_magic_input_is_refused_for_stream_output(tmp_path, capfd, verb, name):
+    run, error, argv = _VERBS[verb]
     source = _write_magic_input(tmp_path / "src")
+    output = tmp_path / name
+    output.write_bytes(_SEED)
+    before = _tree(tmp_path)
+
+    with pytest.raises(error, match="Magic input is not supported") as excinfo:
+        run(source, output)
+    assert _tree(tmp_path) == before
+
+    assert main(argv(source, output, "--format", "json")) == 1
+
+    captured = capfd.readouterr()
+    assert captured.out == ""
+    envelope = json.loads(captured.err)
+    assert envelope["error"] == {"command": verb, "message": str(excinfo.value)}
+    assert _tree(tmp_path) == before
+
+
+@pytest.mark.parametrize("name", ["out.gds", "out.oas"])
+@pytest.mark.parametrize("verb", sorted(_VERBS))
+def test_cli_accepts_gds_input_named_mag(tmp_path, capfd, verb, name):
+    """The input format follows its content, while the output follows its name."""
+    _, _, argv = _VERBS[verb]
+    source = _write_gds_input(tmp_path / "src").rename(tmp_path / "src" / "TOP.mag")
     before = _tree(source.parent)
     output = tmp_path / name
 
-    code = main(argv(source, output, "--format", "json"))
+    assert main(argv(source, output, "--format", "json")) == 0
 
-    captured = capfd.readouterr()
-    assert code == 0
-    payload = json.loads(captured.out)
-    assert payload["output"] == str(output)
+    assert json.loads(capfd.readouterr().out)["output"] == str(output)
     assert sorted(_cells(output, _FILL)) == ["SUB", "TOP"]
     assert _tree(source.parent) == before

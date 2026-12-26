@@ -13,6 +13,6 @@
   directory, which exited `0`, now exits `1`, because that result was not a
   faithful copy either -- `klt cut` dropped the input's `tech` line, and
   `klt fill` moved its squares onto Magic's grid, where separate squares
-  read back merged. Magic input with GDSII or OASIS output is unchanged, and
-  an output name KLayout does not resolve still writes GDSII. No JSON field
+  read back merged. For a Magic input, export GDSII from Magic first (#10749).
+  An output name KLayout does not resolve still writes GDSII. No JSON field
   was added, renamed or retyped.

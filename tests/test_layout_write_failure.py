@@ -390,21 +390,18 @@ def test_cli_standard_output_is_refused(tmp_path, monkeypatch, capfd, name):
 
 
 def test_magic_output_keeps_every_cell_file(tmp_path, capfd):
-    """KLayout writes one Magic file per cell and names the top cell after the
-    output, so the stream cannot be staged under another name. Through the
-    shared writer: `klt cut` and `klt fill` refuse Magic output (#10748)."""
+    """The shared writer preserves every cell file when writing Magic output
+    from GDSII carrying the required lambda. Test it directly because cut
+    and fill refuse Magic output before calling the writer (#10748)."""
     layout = _layout()
     top, sub = layout.top_cell(), layout.create_cell("SUB")
     sub.shapes(layout.layer(1, 0)).insert(kdb.Box(0, 0, 1000, 1000))
     top.insert(kdb.CellInstArray(sub.cell_index(), kdb.Trans(5000, 0)))
-    options = kdb.SaveLayoutOptions()
-    options.format = "MAG"
-    options.mag_lambda = 0.1
-    options.mag_tech = "scmos"
-    source, output = tmp_path / "in" / "TOP.mag", tmp_path / "out" / "TOP.mag"
+    layout.add_meta_info(kdb.LayoutMetaInfo("lambda", "0.1", "", True))
+    source, output = tmp_path / "in" / "TOP.gds", tmp_path / "out" / "TOP.mag"
     source.parent.mkdir()
     output.parent.mkdir()
-    layout.write(str(source), options)
+    layout.write(str(source))
 
     loaded = kdb.Layout()
     loaded.read(str(source))  # carries the lambda the MAG writer needs
