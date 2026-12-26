@@ -1,14 +1,14 @@
 """Macro pin figures against the routing tracks that cross them (issue #10922).
 
-The detailed router gives a terminal an access point only where a routing
-track crosses one of its pin figures. A terminal with none ends in
+When no routing track crosses any pin figure of a terminal, the detailed
+router warns
 
     [WARNING DRT-0418] Term <instance>/<pin> has no pins on routing grid
 
-and its net stays open however long routing runs. OpenROAD prints that when
-the route stage starts, after floorplan, placement, CTS and global routing
-have been paid for, and only in its own log. The condition depends on the
-pin figures, the track patterns and the macro origin alone, so this module
+and may then fail to connect it; it can also succeed. OpenROAD prints that
+when the route stage starts, after floorplan, placement, CTS and global
+routing have been paid for, and only in its own log. The condition depends on
+the pin figures, the track patterns and the macro origin alone, so this module
 evaluates it in the floorplan stage, as soon as ``make_tracks`` has run:
 
 - :func:`pin_track_probe_lines` appends a read-only probe to the floorplan
@@ -324,9 +324,9 @@ def _macro_warning(record: dict[str, Any]) -> str:
         f"{_WARNING}{record['instance']} has {_failure_count(record)} of "
         f"{record['checked_pin_count']} checked pins that no routing track "
         f"crosses ({_names(pins)}); {_offset_text(record)}. The detailed "
-        "router gives such a pin no access point and leaves its net open "
-        "(DRT-0418); move the macro, or set macros[].require_pins_on_track "
-        "to fail here (stages[0].macro_pin_tracks)"
+        "router reports such a pin as DRT-0418 and may fail to connect it; "
+        "move the macro, or set macros[].require_pins_on_track to fail here "
+        "(stages[0].macro_pin_tracks)"
     )
 
 

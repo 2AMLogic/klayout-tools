@@ -42,7 +42,7 @@ _WARNING = (
     _PREFIX
     + "u0 has 1 of 6 checked pins that no routing track crosses (C); the nearest "
     "origin with every pin on a track is offset by (0, -0.025) um. The detailed "
-    "router gives such a pin no access point and leaves its net open (DRT-0418); "
+    "router reports such a pin as DRT-0418 and may fail to connect it; "
     "move the macro, or set macros[].require_pins_on_track to fail here "
     "(stages[0].macro_pin_tracks)"
 )

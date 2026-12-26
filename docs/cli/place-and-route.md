@@ -1572,7 +1572,7 @@ the request error.
 | `lib` (alias `liberty`) | object\<string, string\> \| omitted | Additive field (issue #2635), the same per-corner liberty map `klt synthesize`/`klt sta` accept: `{"<corner>": "<path>"}`, with a reserved `"default"` fallback key. `read_liberty`'d alongside the standard-cell liberty in every stage (the floorplan stage's own load, and every later stage's post-`read_db` reload) and in the `post_route_spef` session (issue #9322), at whichever corner each stage runs, and once per swept corner in the post-route multi-corner sweep (issue #9340) — a macro `lib` map with no entry for the corner a session runs at (and no `"default"`) is an error naming the macro, the corner, and the keys that are available: at request validation, for `pdk.corner` and for every corner the sweep covers, before any stage runs (issue #9346). Omitted leaves every stage script and the sweep script byte-identical to before this field existed; the instance is still placed and merged into the GDS exactly as it was. |
 | `halo` | number \| object \| omitted | Additive field (issue #2635). A keep-out margin around the macro, in micrometres: either one non-negative number (uniform on all four sides) or an object naming any of `left`/`right`/`top`/`bottom` (each defaulting to `0`). Honored two ways during `"floorplan"` — see "Macro halos" below. Omitted emits neither and leaves the floorplan/PDN Tcl byte-identical. |
 | `keepout` | number \| object \| omitted | Additive field (issue #5313). Same shape and validation as `halo`, but **placement-only**: it widens the `create_blockage` rectangle around the macro and never reaches `define_pdn_grid`, so it is not subject to pdngen's halo limit (`PDN-0008`), needs no `request.power`, and needs no power pin in the LEF. When a macro declares both, each side of the single blockage is `max(halo, keepout)`; the PDN halo stays `halo` alone. Omitted leaves the Tcl byte-identical. See "Macro keep-outs" below. |
-| `require_pins_on_track` | boolean \| omitted | Additive field (issue #10922). `true` fails the `floorplan` stage, before placement starts, when a routing track crosses none of the figures of any checked pin of this macro — the condition the detailed router reports as `DRT-0418`, for a pin it then leaves unconnected. The error names the macro and the pins and carries the report in `error.macro_pin_tracks` with code `macro_pins_off_track`. Omitted (`false`) reports the pins in `stages[0].macro_pin_tracks` and `warnings` and changes nothing else: the origin is never moved. See "Macro pins on routing tracks" below. |
+| `require_pins_on_track` | boolean \| omitted | Additive field (issue #10922). `true` fails the `floorplan` stage, before placement starts, when a routing track crosses none of the figures of any checked pin of this macro — the condition the detailed router reports as `DRT-0418`, for a pin it may then fail to connect. The error names the macro and the pins and carries the report in `error.macro_pin_tracks` with code `macro_pins_off_track`. Omitted (`false`) reports the pins in `stages[0].macro_pin_tracks` and `warnings` and changes nothing else: the origin is never moved. See "Macro pins on routing tracks" below. |
 
 `post_route_spef` consumes the same `lef`: its extraction abstracts every
 declared macro whose pins `klt extract` can resolve (issue #9312), so the GDS
@@ -3031,16 +3031,19 @@ See `tests/test_place_and_route_macro_gaps_live.py`.
 
 #### Macro pins on routing tracks (`stages[0].macro_pin_tracks`, issue #10922)
 
-The detailed router gives a terminal an access point only where a routing
-track crosses one of its pin figures. A terminal with none gets none:
+The detailed router warns about a terminal when no routing track crosses any
+of its pin figures:
 
 ```text
 [WARNING DRT-0418] Term u_sram/A[3] has no pins on routing grid
 ```
 
-and its net stays open however long detailed routing runs. OpenROAD prints
-that when the route stage starts, after placement, CTS and global routing
-have been paid for, and only in its log. A macro whose pins are narrower than
+Such a pin is a routing risk, not a proven open: the router may fail to
+connect it, leaving routing to fail or the net open, or it may reach the pin
+anyway. On the engine test design a net from one such pin to an on-track pin
+routes with zero violations. OpenROAD prints the warning when the route stage
+starts, after placement, CTS and global routing have been paid for, and only
+in its log. A macro whose pins are narrower than
 the pitch of their layer has a track through a pin only where its origin puts
 one there, so many of its terminals can sit between the tracks at one origin
 and none at an origin a fraction of a micrometre away.
@@ -3092,6 +3095,8 @@ read at `26Q3-1510-g6cb3f2b704`), evaluated in database units as it is:
   placed extent, edges included.
 - The tracks are the ones `make_tracks` wrote, read back from OpenDB for the
   figure's own layer: every pattern of it, each up to its own track count.
+- A `LEF58_BACKSIDE` layer counts for nothing: the router imports neither its
+  tracks nor its pin figures.
 - That build routes on non-preferred-direction tracks by default and
   `detailed_route` has no switch for it, so a line in either direction
   counts on bidirectional layers. Multi-mask and LEF58 rect-only layers count
@@ -3142,14 +3147,15 @@ record.
 ```text
 macro pins off routing tracks (issue #10922): u0 has 1 of 6 checked pins that
 no routing track crosses (C); the nearest origin with every pin on a track is
-offset by (0, -0.025) um. The detailed router gives such a pin no access point
-and leaves its net open (DRT-0418); move the macro, or set
+offset by (0, -0.025) um. The detailed router reports such a pin as DRT-0418
+and may fail to connect it; move the macro, or set
 macros[].require_pins_on_track to fail here (stages[0].macro_pin_tracks)
 ```
 
 Limits:
 
-- It is the `DRT-0418` condition, not an access-point proof. A pin a track
+- It is the `DRT-0418` condition, not an access-point proof. A pin no track
+  crosses can still be routed, and a pin a track
   crosses can still get no access point (`DRT-0073`) when the via does not
   fit the figure or the layer above is obstructed.
 - The suggested location accounts for the manufacturing grid and the routing

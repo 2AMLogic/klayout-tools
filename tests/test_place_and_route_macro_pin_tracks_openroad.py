@@ -124,6 +124,7 @@ def _route(
     tracks="make_tracks",
     off_grid=False,
     floorplan_only=False,
+    after=(),
 ):
     """Place ``u0`` at ``(x, y)`` with ``orientation`` beside the probe, then
     run ``detailed_route``. Returns the report and the router's own verdict."""
@@ -150,6 +151,7 @@ def _route(
         tracks,
         *pin_track_probe_lines(records),
         *([] if floorplan_only else ["global_route", "detailed_route"]),
+        *after,
     ]
     (tmp_path / "route.tcl").write_text("\n".join(script) + "\n", encoding="utf-8")
     completed = subprocess.run(
@@ -358,3 +360,54 @@ def test_via_enclosures_from_opendb_contribute_pin_figures(tmp_path):
     entry = block["macros"][0]
     assert entry["off_track_pins"] == []
     assert entry["on_track_offset_um"] == [0, 0]
+
+
+def test_backside_tracks_do_not_count_as_crossing_a_pin(tmp_path):
+    # The router imports neither the tracks nor the pin figures of a
+    # LEF58_BACKSIDE layer. ``C`` has a BM1 track here, and none on met4.
+    tech = _TECH_LEF.replace(
+        "MANUFACTURINGGRID",
+        "PROPERTYDEFINITIONS\n  LAYER LEF58_BACKSIDE STRING ;\n"
+        "END PROPERTYDEFINITIONS\nMANUFACTURINGGRID",
+    ).replace(
+        "LAYER li1\n",
+        "LAYER BM1\n"
+        "  TYPE ROUTING ; DIRECTION HORIZONTAL ; PITCH 0.68 ; OFFSET 0.19 ;\n"
+        "  WIDTH 0.30 ; SPACING 0.30 ;\n"
+        '  PROPERTY LEF58_BACKSIDE "BACKSIDE ;" ; END BM1\n'
+        "LAYER li1\n",
+    )
+    _design(
+        tmp_path,
+        tech=tech,
+        netlist="module top(); blk u0 (.C(n)); blk u1 (.C(n)); endmodule\n",
+    )
+    shapes = ["RECT 1.0 0.10 1.38 0.48", "LAYER BM1", "RECT 0.19 1.0 0.57 1.38"]
+    lef(tmp_path / "blk.lef", {"C": ("met4", shapes)})
+    tracks = "make_tracks\nset_routing_layers -signal li1-met4"
+    block, warned = _route(tmp_path, 1.075, 1.045, "R0", tracks=tracks)
+    entry = block["macros"][0]
+    assert entry["off_track_pins"] == sorted(warned) == ["C"]
+    with pytest.raises(PlaceAndRouteError, match="DRT-0418"):
+        refuse_off_track(block, [{"instance": "u0", "require_pins_on_track": True}])
+    shifted, warned = _route(
+        tmp_path, *entry["on_track_origin_um"], "R0", tracks=tracks
+    )
+    assert shifted["macros"][0]["off_track_pins"] == sorted(warned) == []
+
+
+def test_a_drt_0418_pin_can_still_be_routed(tmp_path):
+    # Why the warning says "may fail to connect", not "leaves its net open".
+    _design(
+        tmp_path, netlist="module top(); blk u0 (.C(n)); blk u1 (.C(n)); endmodule\n"
+    )
+    lef(tmp_path / "blk.lef", {"C": ("met4", ["RECT 1.0 0.10 1.38 0.48"])})
+    block, warned = _route(
+        tmp_path,
+        1.075,
+        1.045,
+        "R0",
+        after=["if {[design_is_routed]} {write_def routed.def}"],
+    )
+    assert block["macros"][0]["off_track_pins"] == sorted(warned) == ["C"]
+    assert (tmp_path / "routed.def").exists()

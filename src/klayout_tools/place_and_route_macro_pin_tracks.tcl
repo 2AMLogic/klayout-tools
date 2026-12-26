@@ -7,6 +7,10 @@ proc klt_pin_track_grid {} {
   set tech [ord::get_db_tech]
   puts "KLT_PIN_TRACKS UNITS [$block getDbUnitsPerMicron] [$tech getManufacturingGrid]"
   foreach layer [$tech getLayers] {
+    # The router imports neither the tracks nor the pin figures of a
+    # LEF58_BACKSIDE layer (`setTracks`, `setMasters`, io.cpp). A build
+    # without `isBackside` has no such notion.
+    if {![catch {$layer isBackside} backside] && $backside} continue
     set grid [$block findTrackGrid $layer]
     if {$grid eq "NULL" || $grid eq ""} continue
     set unidirectional [expr {[$layer getNumMasks] > 1 || [$layer isRectOnly]}]
