@@ -2288,7 +2288,7 @@ the other nine sg13g2 layouts were unchanged.
 ### Sized/derived-layer rules (`DerivedLayer`)
 
 Some DRM rules are defined against a derived geometry rather than a single
-drawn `(layer, datatype)` — e.g. gf180mcu's `MIMTM.2` scopes to the MiM
+drawn `(layer, datatype)` — e.g. gf180mcu's `MIMTM.1` is measured to the MiM
 stack's "virtual bottom plate": its purpose-drawn top-plate layer (`FuseTop`)
 oversized by a fixed margin, restricted to wherever the bottom-plate
 conductor (`Metal4`) already comes near it. `DrcRule`'s optional
@@ -2297,13 +2297,16 @@ mode)`, issue #345) expresses exactly this: the checked region becomes a
 computed combination of two drawn layers instead of `layer`'s own raw drawn
 shapes. `layer` stays required and continues to name the rule's reporting
 identity (`violations[].layer`, `coverage`), independent of
-`derived_layer`'s two input layers.
+`derived_layer`'s two input layers — except in `"scope_other"` mode, where
+the raw `layer` is what the selected `other_layer` shapes are measured
+against.
 
 `mode` selects which combination:
 
 | `mode` | Checked region | Used by |
 | --- | --- | --- |
-| `"sized_intersection"` (default) | `intersect_with.interacting(base) & base.sized(sized_by_um)` — only shapes of `intersect_with` that already touch the *unsized* `base` region somewhere, clipped to `base`'s outline oversized by `sized_by_um` | gf180mcu `mim.enclosing.via4.1`, `mim.space.1` |
+| `"sized_intersection"` (default) | `intersect_with.interacting(base) & base.sized(sized_by_um)` — only shapes of `intersect_with` that already touch the *unsized* `base` region somewhere, clipped to `base`'s outline oversized by `sized_by_um` | gf180mcu `mim.space.1` |
+| `"scope_other"` | the same zone, used only to *select*: the `other_layer` polygons **overlapping** it (sharing area; a mere boundary touch is not) are checked against the raw `layer` shapes; `other_layer` is required (issue #11285) | gf180mcu `mim.enclosing.via4.1` |
 | `"overlapping"` | `base.overlapping(intersect_with.sized(sized_by_um))` — whole `base` polygons that share **area** with the (optionally guard-banded) second layer | gf180mcu `comp.width.mv.1`, `comp.space.mv.1` |
 | `"not_interacting"` | `base.not_interacting(intersect_with.sized(sized_by_um))` — whole `base` polygons that do not touch it at all | gf180mcu `comp.width.1`, `comp.space.1` |
 | `"union"` | `base + intersect_with` — the boolean join of both layers (`sized_by_um` unused); the rule is skipped only when **both** inputs are absent, so geometry on either layer alone is still checked | sg13g2 `activ.enclosing.cont.1` |
@@ -2360,14 +2363,14 @@ its 0.07 µm enclosure threshold. A rule that subtracts without naming an
 
 This exists because an *unscoped* version of some rules would be actively
 wrong, not merely conservative: gf180mcu's `mim.enclosing.via4.1`
-(`MIMTM.2`) checks a `Metal4`-derived region's enclosure of `Via4` by
-0.4um — a blanket "`Metal4` must enclose every `Via4` by 0.4um" check with
-no scoping would flag ordinary `Metal4`-`Via4`-`Metal5` routing throughout
-*any* layout using that stack, since routing vias use a much smaller
-enclosure than a MiM cap's virtual bottom plate requires. Scoping the
-checked region to `Metal4` that already overlaps a `FuseTop` shape keeps
-ordinary routing (no MiM structure nearby) out of the derived region
-entirely, so it never trips the rule — see
+(`MIMTM.2`) holds a `Via4` to 0.4um of raw `Metal4` enclosure — a blanket
+"`Metal4` must enclose every `Via4` by 0.4um" check with no scoping would
+flag ordinary `Metal4`-`Via4`-`Metal5` routing throughout *any* layout
+using that stack, since routing vias use a much smaller enclosure than a
+MiM cap's bottom plate requires. Scoping the rule to the `Via4` that
+overlap the virtual bottom plate (`Metal4` that already overlaps a
+`FuseTop` shape) keeps ordinary routing (no MiM structure nearby) out of
+the rule entirely, so it never trips — see
 `test_run_drc_gf180mcu_mim_enclosing_via4_ordinary_routing_clean` in
 `tests/test_drc.py` for the regression fixture proving this, and
 `DerivedLayer`'s own docstring (`src/klayout_tools/decks/__init__.py`) for
@@ -4036,7 +4039,9 @@ The DRM's two MiM capacitor rules scoped to the "virtual bottom plate" —
 metal, transcribed as `mim.space.1`) and `MIMTM.2` (minimum bottom-plate
 overlap of `Via4`, transcribed as `mim.enclosing.via4.1`, issue #345) — both
 use the `derived_layer` primitive described above rather than being
-approximated against raw `Metal4`, so a design with **zero** recognised MiM
+approximated against raw `Metal4` at large (`MIMTM.2` selects the `Via4`
+overlapping the plate with it, then measures their enclosure by raw
+`Metal4`, issue #11285), so a design with **zero** recognised MiM
 structures (no `FuseTop` shapes at all) produces zero violations for either
 rule, not the false positives an unscoped whole-`Metal4` check would
 produce against ordinary routing or PDN power-stripe geometry. `mim.space.1`

@@ -103,6 +103,7 @@ from .drc_implant_extension import run_implant_extension, validate_implant_exten
 from .drc_layer_selection import (
     cell_other_region,
     cell_primary_region,
+    scope_other,
     select_other_region,
     selection_empties_every_top_cell,
 )
@@ -163,6 +164,7 @@ _DERIVED_LAYER_MODES = {
     "holes",
     "union",
     "gate_endcap",
+    "scope_other",
 }
 
 # Every `DerivedLayer.context` value (issue #3484); `None` = no partition.
@@ -452,15 +454,15 @@ def _vacuity_layers(rule: DrcRule) -> set[tuple[int, int]]:
 
     The checked region's own source layers are ``rule.layer``, or -- for a
     ``derived_layer`` rule -- the layers the derivation actually reads:
-    ``base`` always, plus ``intersect_with`` for the two modes that *scope*
-    the region by intersecting it (``"sized_intersection"``,
-    ``"overlapping"``). ``"not_interacting"`` and ``"holes"`` derive from
+    ``base`` always, plus ``intersect_with`` for the modes that *scope* the
+    region by intersecting it (``"sized_intersection"``, ``"overlapping"``,
+    ``"gate_endcap"``); ``"scope_other"`` (#11285) also reads the raw
+    ``layer`` its selected ``other_layer`` shapes are measured against.
+    ``"not_interacting"`` and ``"holes"`` derive from
     ``base`` alone and are never skipped for an absent marker in the first
-    place (see :class:`~klayout_tools.decks.DerivedLayer`). ``"union"``
-    (issue #2688) contributes *neither* input here: its region is empty
-    only when **both** are absent, an "all absent" condition a set of
-    "any absent" layers cannot express -- :func:`_union_inputs_all_absent`
-    answers it instead.
+    place (see :class:`~klayout_tools.decks.DerivedLayer`). ``"union"`` (#2688)
+    contributes *neither* input: its region is empty only when **both** are
+    absent, which :func:`_union_inputs_all_absent` answers instead.
 
     A new check kind must decide its own entry here deliberately: the
     fallthrough treats ``other_layer`` as vacuity-forcing, matching every
@@ -479,9 +481,11 @@ def _vacuity_layers(rule: DrcRule) -> set[tuple[int, int]]:
         layers = {rule.derived_layer.base}
         if rule.derived_layer.intersect_with is not None and (
             rule.derived_layer.mode
-            in ("sized_intersection", "overlapping", "gate_endcap")
+            in ("sized_intersection", "scope_other", "overlapping", "gate_endcap")
         ):
             layers.add(rule.derived_layer.intersect_with)
+        if rule.derived_layer.mode == "scope_other":
+            layers.add(rule.layer)
     else:
         layers = {rule.layer}
     if rule.other_layer is not None and rule.check not in _ANTENNA_CHECKS:
@@ -505,13 +509,13 @@ def _union_inputs_all_absent(rule: DrcRule, layout: Any) -> bool:
 
 
 def _derived_inputs_absent(
-    rule: DrcRule, base_index: int | None, intersect_index: int | None
+    rule: DrcRule, base: int | None, intersect: int | None, layer: int | None
 ) -> bool:
     """Whether a ``derived_layer`` rule's resolved inputs make its checked
     region provably empty, so :func:`run_drc` skips it like any other
-    missing-layer rule. ``base_index``/``intersect_index`` are the
-    ``layout.find_layer`` results for ``derived_layer.base`` /
-    ``derived_layer.intersect_with`` (``None`` = absent from the stream).
+    missing-layer rule. ``base``/``intersect``/``layer`` are the
+    ``layout.find_layer`` results for ``derived_layer.base``/``intersect_with``
+    / ``rule.layer`` (``None`` = absent); ``"scope_other"`` alone reads ``layer``.
 
     - ``"union"`` (#2688) joins its two inputs: either one alone is a
       complete enclosing region (a mask-only HBT contact window draws no
@@ -519,23 +523,23 @@ def _derived_inputs_absent(
       absent. An absent input contributes an empty region instead.
     - Every other mode: an absent ``base`` means the derived region's own
       source shapes are missing -> no violations possible, skip.
-    - An absent second input empties both the ``"sized_intersection"`` and
-      ``"overlapping"`` derivations, so there is nothing to check.
+    - An absent second input empties the ``"sized_intersection"``,
+      ``"overlapping"`` and ``"scope_other"`` derivations: nothing to check.
       ``"not_interacting"`` is the exception: "base polygons that touch no
       marker" is every base polygon when the marker layer was never drawn,
       so that rule must still run against the full base region (see
       ``DerivedLayer``'s docstring) -- the ordinary thin-oxide-only layout,
       which must stay checked against the unmarked column. ``"holes"`` is
       the other exception: it never reads a second layer at all
-      (``intersect_with`` is always ``None`` for it), so ``intersect_index``
-      being ``None`` is expected, not a missing-layer condition.
+      (``intersect_with`` is always ``None`` for it), so ``intersect`` being
+      ``None`` is expected, not a missing-layer condition.
     """
     mode = rule.derived_layer.mode
     if mode == "union":
-        return base_index is None and intersect_index is None
-    if base_index is None:
+        return base is None and intersect is None
+    if base is None or (mode == "scope_other" and layer is None):
         return True
-    return intersect_index is None and mode not in ("not_interacting", "holes")
+    return intersect is None and mode not in ("not_interacting", "holes")
 
 
 def _cell_region_or_empty(cell: Any, layer_index: int | None) -> Any:
@@ -678,9 +682,9 @@ def _derived_region_unscoped(
         # Whole `base` polygons touching no marker geometry at all -- the
         # unmarked ("_LV") half of the pair.
         return base_region.not_interacting(marker_region)
-    # "sized_intersection" (the default, issue #345): shapes of
-    # `intersect_with` that already touch the *unsized* `base` region
-    # somewhere, clipped to `base`'s outline oversized by `sized_by_um`.
+    # "sized_intersection" (the default, issue #345; also the zone
+    # "scope_other" only selects with, #11285): shapes of `intersect_with`
+    # that already touch the *unsized* `base` region, clipped to `base` oversized.
     return intersect_region.interacting(base_region) & (base_region.sized(size_dbu))
 
 
@@ -1519,12 +1523,9 @@ def _cell_check_regions(
 
     base_region = None
     if rule.derived_layer is not None:
-        # Virtual/derived region (#345, marker-scoped modes #1110) -- see
-        # `DerivedLayer`'s docstring for each mode's full derivation and why an
-        # unscoped check against either raw input layer would be wrong, not just
-        # conservative. `sized_by_um` is a real micrometre distance, rescaled against
-        # this layout's own `dbu` directly (unlike `rule.threshold_dbu`, which is
-        # rescaled via `dbu_scale` against the deck's nominal dbu).
+        # Virtual/derived region (#345, #1110): see `DerivedLayer`'s docstring for
+        # each mode's derivation. `sized_by_um` is a real micrometre distance,
+        # rescaled against this layout's own `dbu`, unlike `rule.threshold_dbu`.
         base_region = _cell_region_or_empty(cell, base_index)
         region = _derived_region(
             rule,
@@ -1543,15 +1544,15 @@ def _cell_check_regions(
     )
     if rule.other_layer_selection == "not_butted":
         other_region = select_not_butted(rule, cell, layout, other_region, base_region)
+    region, other_region = scope_other(rule, cell, layer_index, region, other_region)
 
     # Issue #5442: whole checked polygons interacting with a text-recognised
     # device drop out here, as the PDK runset's own operand drops them.
     region = text_exempt(rule, cell, region)
 
     # Supplementary edge pairs reported under the same rule id, alongside whatever
-    # `_run_check` returns -- the same additive pattern `_run_check`'s own
-    # `outside_region` escape term already uses (#318). Only ever set for the
-    # derived+`"separation"` same-drawn-layer case (issue #1033).
+    # `_run_check` returns -- the additive pattern its own `outside_region` escape
+    # term uses (#318); only for the derived+`"separation"` same-layer case (#1033).
     peer_edge_pairs: Any | None = None
 
     if (
@@ -1752,17 +1753,14 @@ def _evaluate_rule(rule: DrcRule, setup: _DrcSetup, state: _DrcState) -> None:
         state.rules_skipped.append(rule.id)
         return
 
-    # For a `derived_layer` rule (#345), the region actually checked is computed from
-    # two *different* drawn layers (`derived_layer.base`/`intersect_with`) rather than
-    # `rule.layer`'s own raw shapes -- see `DerivedLayer`'s docstring. `rule.layer`
-    # itself is resolved only for `coverage`/`layer_label` reporting below, never used
-    # to build the checked region in this branch.
+    # A `derived_layer` rule (#345) is checked on `base`/`intersect_with`, not the
+    # raw `rule.layer` shapes -- which `"scope_other"` (#11285) measures against.
     if _dispatch_region_rule(rule, setup, state):
         return
 
     base_index: int | None = None
     intersect_index: int | None = None
-    layer_index: int | None = None
+    layer_index = layout.find_layer(*rule.layer)
 
     if rule.derived_layer is not None:
         _validate_derived_layer(rule)
@@ -1772,12 +1770,11 @@ def _evaluate_rule(rule: DrcRule, setup: _DrcSetup, state: _DrcState) -> None:
             if rule.derived_layer.intersect_with is not None
             else None
         )
-        if _derived_inputs_absent(rule, base_index, intersect_index):
+        if _derived_inputs_absent(rule, base_index, intersect_index, layer_index):
             # See `_derived_inputs_absent` for each mode's skip condition.
             state.rules_skipped.append(rule.id)
             return
     else:
-        layer_index = layout.find_layer(*rule.layer)
         if layer_index is None and not (
             rule.require_containment
             and _containment_layers(rule)[1] == rule.layer
@@ -2850,8 +2847,8 @@ def _validate_derived_layer(rule: DrcRule) -> None:
     derivation and quietly check a completely different region than the deck
     author asked for.
 
-    Also rejects a ``"union"`` derivation with no ``intersect_with``
-    (issue #2688), which would silently degrade to a plain ``base`` check.
+    Also rejects ``"union"`` without ``intersect_with`` (#2688) and
+    ``"scope_other"`` without ``other_layer`` (#11285): unscoped fallbacks.
     """
     derived = rule.derived_layer
     if derived is not None and derived.mode not in _DERIVED_LAYER_MODES:
@@ -2867,6 +2864,9 @@ def _validate_derived_layer(rule: DrcRule) -> None:
         raise DrcError(
             f"rule '{rule.id}': derived_layer mode 'union' requires intersect_with"
         )
+    scoped = derived is not None and derived.mode == "scope_other"
+    if scoped and rule.other_layer is None:
+        raise DrcError(f"rule '{rule.id}': 'scope_other' mode requires other_layer")
     if derived is not None and derived.context not in _DERIVED_CONTEXTS:
         raise DrcError(
             f"rule '{rule.id}': unknown derived_layer context "

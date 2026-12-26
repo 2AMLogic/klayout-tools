@@ -15,6 +15,10 @@ verdict never names a rule that measured zero polygons (#5435).
 ``other_layer_subtract`` (#7954) is the geometric counterpart on the
 ``other_layer`` side: :func:`cell_other_region` carves the rule's marker
 layers out of that region before anything measures it.
+
+:func:`scope_other` (issue #11285) narrows the ``other_layer`` side to the
+polygons overlapping a rule's ``DerivedLayer`` zone, which then encloses
+nothing itself: the threshold is measured against the raw ``layer``.
 """
 
 from __future__ import annotations
@@ -95,6 +99,31 @@ def select_other_region(rule: DrcRule, other_region: Any) -> Any:
     return other_region
 
 
+def scope_other(
+    rule: DrcRule,
+    cell: Any,
+    layer_index: int | None,
+    region: Any,
+    other_region: Any,
+) -> tuple[Any, Any]:
+    """``(region, other_region)`` of a ``"scope_other"`` derived rule (issue
+    #11285); any other rule is returned unchanged.
+
+    The derived region is a zone that only *selects* which ``other_layer``
+    polygons are held to the rule -- those **overlapping** it (sharing area,
+    as ``Region.overlapping`` selects; one that merely touches its boundary
+    is not) -- and they are measured against the raw ``rule.layer`` shapes
+    instead of against the zone. gf180mcu's ``MIMTM.2`` reads
+    ``top_via.overlapping(mimtm_virtual).enclosed(topmin1_metal, 0.4.um)`` in
+    ``rule_decks/mim_b.rb``: the zone decides *which* ``Via4`` owe 0.4um of
+    bottom-plate enclosure, and raw ``Metal4`` provides it.
+    """
+    if rule.derived_layer is None or rule.derived_layer.mode != "scope_other":
+        return region, other_region
+    selected = other_region.overlapping(region)
+    return cell_primary_region(rule, cell, layer_index), selected
+
+
 def cell_other_region(rule: DrcRule, cell: Any, layout: Any, other_index: int) -> Any:
     """``rule``'s ``other_layer`` region in one top ``cell``, with every
     :attr:`DrcRule.other_layer_subtract` layer (issue #7954) carved out.
@@ -155,10 +184,13 @@ def cell_primary_region(rule: DrcRule, cell: Any, layer_index: int | None) -> An
     The one place this region is built, shared by ``drc._cell_check_regions``
     (which measures it) and :func:`selection_empties_every_top_cell` (which
     grades coverage from it, issue #5435) so the two can never disagree about
-    what a rule's selected input actually is. Only for a non-``derived_layer``
-    rule; a derived region is built by ``drc._derived_region`` instead, and
-    ``layer_selection`` cannot be combined with ``derived_layer``
-    (``drc._validate_layer_selection``).
+    what a rule's selected input actually is. For a rule without a
+    ``derived_layer``, and for the raw ``layer`` region a ``"scope_other"``
+    derived rule measures its selected ``other_layer`` polygons against
+    (issue #11285); every other derived region is built by
+    ``drc._derived_region`` instead. ``layer_selection`` cannot be combined
+    with ``derived_layer`` (``drc._validate_layer_selection``), so the
+    selection branches below are inert on that path.
 
     ``layer_index`` is ``None`` for an absent conductor (#2726), which reads
     as an empty region rather than a skip.

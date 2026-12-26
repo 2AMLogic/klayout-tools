@@ -415,22 +415,20 @@ def _separation_pair(
 #: Hand-authored fixtures for rules whose checked region is not the plain
 #: `(layer, other_layer)` pair `_enclosing_pair`/`_separation_pair` above
 #: assume -- see the module docstring's "documented exception" note.
-#: gf180mcu's `mim.enclosing.via4.1` scopes its "enclosing" side to a
-#: `DerivedLayer` (`FuseTop.sized(1.06um) & Metal4.interacting(FuseTop)`,
-#: `decks/gf180mcu.py`'s own `derived_layer` field): drawing a
-#: comfortably-oversized `Metal4` box (`(46, 0)`) fully covering a `FuseTop`
-#: box (`(75, 0)`) makes the derived region exactly `FuseTop.sized(1.06um)`
-#: (`[-1060, -1060, 7060, 7060]` for a `[0, 0, 6000, 6000]` FuseTop box);
-#: `Via4` (`(41, 0)`) is then placed well inside that derived region (far
-#: above the `threshold_dbu(400) + _margin_dbu(400)(100) = 500` dbu margin
-#: the rule needs) for `"clean"`, or straddling its right edge (an
-#: `outside_region` escape, the same mechanism `_enclosing_pair` uses) for
-#: `"violate"`. Both Via4 boxes are exactly 260x260 dbu -- `Vn.1`'s fixed
-#: size, whose maximum half is enforced as of issue #2370, so the larger
-#: Via4 boxes this fixture used before that would now trip `via4.width.1`
-#: on their own. Both fixtures also draw a Metal5 landing over the Via4
-#: (`metal5.enclosing.via4.1` is `require_containment`, issue #5915); no other
-#: gf180mcu `DrcRule` trips.
+#: gf180mcu's `mim.enclosing.via4.1` checks only the `Via4` overlapping its
+#: `DerivedLayer` zone (`FuseTop.sized(1.06um) & Metal4.interacting(FuseTop)`,
+#: `decks/gf180mcu.py`'s own `derived_layer` field, mode `"scope_other"` --
+#: issue #11285) and measures their enclosure by raw `Metal4`: drawing a
+#: `Metal4` box (`(46, 0)`) over a `FuseTop` box (`(75, 0)`) makes the zone
+#: exactly `FuseTop.sized(1.06um)` (`[-1060, -1060, 7060, 7060]` for a
+#: `[0, 0, 6000, 6000]` FuseTop box), and the `Via4` (`(41, 0)`) at
+#: `[6900, 0, 7160, 260]` sits inside it, with `Metal4` ending 140 dbu past it
+#: (< `threshold_dbu(400)`) for `"violate"` or far past it for `"clean"`.
+#: Both Via4 boxes are exactly 260x260 dbu -- `Vn.1`'s fixed size, whose
+#: maximum half is enforced as of issue #2370, so the larger Via4 boxes this
+#: fixture used before that would now trip `via4.width.1` on their own. Both
+#: fixtures also draw a Metal5 landing over the Via4 (`metal5.enclosing.via4.1`
+#: is `require_containment`, issue #5915); no other gf180mcu `DrcRule` trips.
 #: gf180mcu's `mim.space.1` (issue #1033) scopes its "separation" check's
 #: `region` side the same way, but its `other_layer` is *also* `Metal4` --
 #: `run_drc()` additionally excludes any `Metal4` polygon that itself
@@ -446,15 +444,15 @@ def _separation_pair(
 #: that rule too.
 _DERIVED_LAYER_FIXTURES: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {
     "mim.enclosing.via4.1": (
-        {  # violate: Via4 straddles the derived region's right edge (x=7060)
+        {  # violate: in the zone, Metal4 ends 140 dbu (< 400) past the Via4
             "shapes": [
                 {"layer": [75, 0], "box": [0, 0, 6000, 6000]},  # FuseTop
-                {"layer": [46, 0], "box": [-3000, -3000, 9000, 9000]},  # Metal4
-                {"layer": [41, 0], "box": [6900, 0, 7160, 260]},  # Via4 (escapes)
+                {"layer": [46, 0], "box": [-3000, -3000, 7300, 9000]},  # Metal4
+                {"layer": [41, 0], "box": [6900, 0, 7160, 260]},  # Via4
                 {"layer": [81, 0], "box": [-3000, -3000, 9000, 9000]},  # M5
             ]
         },
-        {  # clean: Via4 sits >= 500 dbu inside the derived region on every side
+        {  # clean: Via4 in the zone, raw Metal4 far past it on every side
             "shapes": [
                 {"layer": [75, 0], "box": [0, 0, 6000, 6000]},  # FuseTop
                 {"layer": [46, 0], "box": [-3000, -3000, 9000, 9000]},  # Metal4
