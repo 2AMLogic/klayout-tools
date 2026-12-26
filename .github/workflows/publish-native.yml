@@ -1,11 +1,13 @@
 name: Publish native wheels to PyPI
 
-# Issue #2531 (operator ruling 2026-10-02): the Rust pyo3 extensions are
-# published as prebuilt wheels, one PyPI package per crate. Today only
-# `klt-yield-native` (native/yield/) is enabled; see docs/releasing-native.md
-# for the release order, the one-time operator setup, and how to add a crate
-# (mom / congestion / statime) -- it is one entry in `SUPPORTED` below plus a
-# PyPI project + trusted publisher, and nothing else.
+# Issue #2531 (operator ruling 2026-10-02): the Rust native crates are
+# published as prebuilt wheels, one PyPI package per crate. Enabled today:
+# `klt-yield-native` (native/yield/, a pyo3 extension) and `klt-wave-native`
+# (native/wave/, a standalone binary -- maturin `bindings = "bin"`, so its
+# wheel installs the `klt-wave` executable and has no module to import; issue
+# #11114). See docs/releasing-native.md for the release order, the one-time
+# operator setup, and how to add a crate (mom / congestion / statime) -- it
+# is one entry in `SUPPORTED` below plus a PyPI project + trusted publisher.
 #
 # Trigger: push a tag `klt-<crate>-native-v<X.Y.Z>` (e.g.
 # `klt-yield-native-v0.1.0`). It must NOT start with `v`, so it never fires
@@ -47,7 +49,7 @@ jobs:
           set -euo pipefail
           # Crates cleared for PyPI publication. Add a crate here only when it
           # is asked for (and its PyPI project + trusted publisher exist).
-          SUPPORTED="yield"
+          SUPPORTED="yield wave"
           if [ "$EVENT" = "push" ]; then
             crate="$(printf '%s' "$REF_NAME" | sed -nE 's/^klt-(.+)-native-v[0-9].*$/\1/p')"
             tag_version="$(printf '%s' "$REF_NAME" | sed -nE 's/^klt-.+-native-v(.+)$/\1/p')"
@@ -68,8 +70,19 @@ jobs:
             echo "::error::tag version $tag_version != native/$crate/pyproject.toml version $version"
             exit 1
           fi
+          # How the crate is packaged, which the build and test legs key on.
+          case "$crate" in
+            # pyo3 extension: abi3, so one wheel per platform covers every
+            # CPython >= 3.10 (the project's `requires-python`).
+            yield) bindings="pyo3"; maturin_args="--features pyo3/abi3-py310" ;;
+            # Standalone binary (`bindings = "bin"` in native/wave/
+            # pyproject.toml): no pyo3 feature to pass, no module to import.
+            wave) bindings="bin"; maturin_args="" ;;
+          esac
           echo "crate=$crate" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "bindings=$bindings" >> "$GITHUB_OUTPUT"
+          echo "maturin_args=$maturin_args" >> "$GITHUB_OUTPUT"
 
   build:
     name: Build wheel (${{ matrix.target }})
@@ -94,17 +107,18 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      # abi3: one wheel per platform covers every CPython >= 3.10 (the
-      # project's `requires-python`), instead of a wheel per interpreter. The
-      # feature is passed here, not in `[tool.maturin]`, so the checkout's
-      # from-source dev build is unchanged.
+      # pyo3 crates: abi3, so one wheel per platform covers every CPython >=
+      # 3.10 (the project's `requires-python`), instead of a wheel per
+      # interpreter. The feature is passed here (from the plan job's
+      # `maturin_args`), not in `[tool.maturin]`, so the checkout's
+      # from-source dev build is unchanged; a bin crate passes none.
       - name: Build wheel
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1
         with:
           working-directory: native/${{ needs.plan.outputs.crate }}
           target: ${{ matrix.target == 'macos-arm64' && 'aarch64-apple-darwin' || 'x86_64-unknown-linux-gnu' }}
           manylinux: ${{ matrix.manylinux }}
-          args: --release --out dist --features pyo3/abi3-py310
+          args: --release --out dist ${{ needs.plan.outputs.maturin_args }}
 
       - uses: actions/upload-artifact@v7
         with:
@@ -169,18 +183,41 @@ jobs:
       - name: Test the installed wheel
         env:
           CRATE: ${{ needs.plan.outputs.crate }}
+          BINDINGS: ${{ needs.plan.outputs.bindings }}
+          # tests/conftest.py's import-origin tripwire (issue #8502) fails the
+          # session unless `klayout_tools` imports from this checkout's src/ --
+          # which is also the point of this leg: the checkout's Python layer
+          # against the wheel's installed native artifact.
+          PYTHONPATH: ${{ github.workspace }}/src
         run: |
           set -euo pipefail
           . .wheel-venv/bin/activate
-          # Run from a scratch dir so `import klt_<crate>_native` can only
-          # resolve to the installed wheel, never a checkout build.
-          mod="klt_${CRATE}_native"
-          (cd "$RUNNER_TEMP" && python -c "import $mod, sys; print($mod.__file__); assert 'site-packages' in $mod.__file__")
-          # Crate tests: tests/test_<crate>*.py. A skip means the extension
-          # was not picked up -- fail instead of passing vacuously.
-          python -m pytest -q -rs -p no:cacheprovider tests/test_${CRATE}*.py | tee "$RUNNER_TEMP/pytest.out"
+          if [ "$BINDINGS" = "bin" ]; then
+            # A `bindings = "bin"` wheel has no module to import: it installs
+            # the crate's executable into the venv's scripts directory. Only
+            # the tests that run that executable are selected, so a checkout
+            # `cargo build` can never stand in for the wheel's binary.
+            exe="$(command -v "klt-${CRATE}")"
+            case "$exe" in
+              "$PWD"/.wheel-venv/*) ;;
+              *) echo "::error::klt-${CRATE} resolved outside .wheel-venv: $exe"; exit 1;;
+            esac
+            select="-k installed_wheel"
+          else
+            # Run from a scratch dir so `import klt_<crate>_native` can only
+            # resolve to the installed wheel, never a checkout build.
+            mod="klt_${CRATE}_native"
+            (cd "$RUNNER_TEMP" && python -c "import $mod, sys; print($mod.__file__); assert 'site-packages' in $mod.__file__")
+            select=""
+          fi
+          # Crate tests: tests/test_<crate>*.py. A skip means the native
+          # artifact was not picked up -- fail instead of passing vacuously.
+          # (`${arr[@]+...}` keeps an empty selection legal under `set -u` on
+          # macOS's bash 3.2.)
+          read -r -a pytest_args <<< "$select"
+          python -m pytest -q -rs -p no:cacheprovider tests/test_${CRATE}*.py ${pytest_args[@]+"${pytest_args[@]}"} | tee "$RUNNER_TEMP/pytest.out"
           if grep -Eq "SKIPPED|skipped" "$RUNNER_TEMP/pytest.out"; then
-            echo "::error::tests were skipped against the installed wheel -- it did not provide $mod"
+            echo "::error::tests were skipped against the installed wheel -- it did not provide klt-${CRATE}'s native artifact"
             exit 1
           fi
 

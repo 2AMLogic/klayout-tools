@@ -28,11 +28,11 @@ klt wave query <request> [--format text|json]
 ```
 
 This command is a thin Python wrapper (`klayout_tools/wave.py`): it invokes
-the standalone `klt-wave` binary (`native/wave/`, issues #1599/#1600, built
-via `cargo build --release` inside that directory) as a subprocess and
-never re-implements the FST/VCD engine. Like `klt lvs`/`klt sim`/`klt
-techmap`, both subcommands take a **request document** path, not
-positional trace/store file args:
+the standalone `klt-wave` binary (`native/wave/`, issues #1599/#1600 -- prebuilt
+through the `klayout-tools[wave]` extra, or built with `cargo build --release`
+inside that directory) as a subprocess and never re-implements the FST/VCD
+engine. Like `klt lvs`/`klt sim`/`klt techmap`, both subcommands take a
+**request document** path, not positional trace/store file args:
 
 - `<request>` — a path to a `klt.wave_build.request/1` (for `build`) or
   `klt.wave_query.request/1` (for `query`) JSON file. Relative paths inside
@@ -41,22 +41,43 @@ positional trace/store file args:
 
 ## Building the native binary
 
-`klt-wave-native` (`native/wave/`) is a plain `cargo build`/`cargo test`
-binary crate — no `pyo3`/`maturin` wiring, and **no entry in
-`pyproject.toml`** at all (neither a required dependency nor an optional
-group), the same "deliberately a plain binary crate" shape
-[`klt techmap`](techmap.md) already uses. There is nothing for `uv`/`pip`
-to resolve; build it directly:
+`klt-wave-native` (`native/wave/`) is a standalone `cargo build`/`cargo
+test` binary crate — no `pyo3` extension module, the same
+"deliberately a plain binary crate" shape [`klt techmap`](techmap.md) uses
+— and it ships prebuilt (issue #11114). There are two ways to get the
+binary, and `klt wave` looks for them in this order:
 
-```sh
-cd native/wave && cargo build --release
-```
+1. **The `wave` extra (no Rust toolchain needed).** The crate is packaged
+   with maturin `bindings = "bin"` and published to PyPI as
+   `klt-wave-native`; the wheel simply installs the `klt-wave` executable
+   into the environment's scripts directory:
 
-On a checkout without a built binary, `klt wave build`/`klt wave query`
-fail with a clear, actionable message naming this exact command (exit 1),
-never an opaque stack trace or an install-time break — mirroring
-`klt techmap`'s `klayout_tools.techmap._binary_path()` degrade-cleanly
-convention (`docs/design/waveform-query-contract-spike.md` section 14).
+   ```sh
+   pip install 'klayout-tools[wave]'                        # installed tool
+   uvx --from "klayout-tools[wave]" klt wave build req.json  # one-off run
+   ```
+
+   Prebuilt wheels exist for **Linux x86_64 (manylinux_2_28) and macOS
+   arm64** only. On any other platform the extra has nothing to install,
+   so use a checkout and build from source. The base `klayout-tools`
+   install never pulls this in, so a plain `pip install klayout-tools`
+   stays pure-Python.
+2. **A checkout `cargo build`.** From a `klayout-tools` source checkout:
+
+   ```sh
+   cd native/wave && cargo build --release
+   ```
+
+   A checkout build always wins over the installed wheel, so a developer's
+   own build is the one that runs. (`uv sync --extra wave` in a checkout
+   builds the same wheel from source instead.)
+
+With neither — no built binary and no `klt-wave-native` wheel — `klt wave
+build`/`klt wave query` fail with a clear, actionable message naming both
+remedies (exit 1), never an opaque stack trace or an install-time break —
+mirroring `klt techmap`'s `klayout_tools.techmap._binary_path()`
+degrade-cleanly convention
+(`docs/design/waveform-query-contract-spike.md` section 14).
 
 ## `klt wave build`
 

@@ -11,7 +11,10 @@ import importlib.metadata
 import json
 import os
 import shutil
+import site
 import subprocess
+import sysconfig
+from collections.abc import Iterator
 from typing import Any
 
 
@@ -145,6 +148,61 @@ def find_cargo_binary(crate_dir: str, name: str) -> str | None:
     reported = _cargo_reported_target_dir(crate_dir)
     if reported is not None and os.path.normpath(reported) not in seen:
         return _binary_in(reported, name)
+    return None
+
+
+# --------------------------------------------------------------------------- #
+# Wheel-installed native binaries (the `klt-wave-native` bin wheel) -- #11114
+# --------------------------------------------------------------------------- #
+
+
+def _script_dirs() -> list[str]:
+    """Candidate script install directories, as an installer sees them: the
+    running interpreter's own, then the user scheme's (a `pip install
+    --user` target -- only reachable when user site-packages are enabled)."""
+    dirs = [sysconfig.get_path("scripts")]
+    if site.ENABLE_USER_SITE:
+        dirs.append(
+            sysconfig.get_path(
+                "scripts", scheme="nt_user" if os.name == "nt" else "posix_user"
+            )
+        )
+    return [d for d in dirs if d]
+
+
+def find_installed_binary(dist_name: str, name: str) -> str | None:
+    """The ``name`` executable the ``dist_name`` wheel installed, or ``None``
+    when that distribution is not installed.
+
+    A maturin ``bindings = "bin"`` wheel (the prebuilt form of a
+    cargo-built binary such as ``klt-wave``) is the executable and nothing
+    else: no importable module, just a file the installer puts in the
+    environment's scripts directory -- which is where this looks, never on
+    ``PATH`` alone (under ``uvx``/``uv tool install`` a dependency's scripts
+    are installed but not linked onto ``PATH``). The installed RECORD gives
+    the exact location first (installers rewrite it there: ``uv`` records
+    ``../../../bin/<name>``, ``pip`` a relative or absolute path), then the
+    interpreter's own scripts directory, then the user scheme's for a ``pip
+    install --user`` -- which ``importlib.metadata`` only sees when the user
+    site itself is enabled, so the two agree.
+    """
+    try:
+        dist = importlib.metadata.distribution(dist_name)
+    except importlib.metadata.PackageNotFoundError:
+        return None
+    exe = f"{name}.exe" if os.name == "nt" else name
+
+    def _candidates() -> Iterator[str]:
+        for path in dist.files or ():
+            if os.path.basename(str(path)) == exe:
+                yield os.path.normpath(str(dist.locate_file(path)))
+        # Only reached when the recorded location is no help.
+        for scripts_dir in _script_dirs():
+            yield os.path.join(scripts_dir, exe)
+
+    for candidate in _candidates():
+        if os.path.isfile(candidate):
+            return candidate
     return None
 
 

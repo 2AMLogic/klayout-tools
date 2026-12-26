@@ -153,9 +153,14 @@ uv tool install git+https://github.com/2AMLogic/klayout-tools
 > `uvx --from "klayout-tools[yield]" klt yield ...`. Platforms without a
 > prebuilt wheel need a repo checkout plus a Rust toolchain; see
 > [`docs/cli/yield.md#building-the-native-extension`](docs/cli/yield.md#building-the-native-extension).
-> `klt mom` and `klt synthesize --restructure-timing` have the same
-> from-source gap for their own Rust extensions; every other verb works
-> from the commands above alone.
+> `klt wave build`/`klt wave query` likewise need an extra, `wave`, which
+> installs the native `klt-wave` binary (`pip install 'klayout-tools[wave]'`
+> or `uvx --from "klayout-tools[wave]" klt wave ...`; Linux x86_64 and macOS
+> arm64, other platforms build `native/wave/` from a checkout — see
+> [`docs/cli/wave.md`](docs/cli/wave.md#building-the-native-binary)).
+> `klt mom`, `klt techmap` and `klt synthesize --restructure-timing` have
+> the same from-source gap for their own Rust code and no wheel yet; every
+> other verb works from the commands above alone.
 >
 > As of 2026-11-06 the prebuilt `klt-yield-native` 0.1.0 wheel (Linux
 > x86_64, macOS arm64) is on PyPI, so `[yield]` resolves for klayout-tools

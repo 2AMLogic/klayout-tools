@@ -1,23 +1,34 @@
 # Releasing prebuilt native wheels
 
-Issue #2531 (operator ruling 2026-10-02): the Rust pyo3 extensions behind
-`klt` verbs are published to PyPI as prebuilt wheels, one package per crate,
-so a plain `pip install 'klayout-tools[<extra>]'` needs no Rust toolchain.
+Issue #2531 (operator ruling 2026-10-02): the Rust native crates behind `klt`
+verbs are published to PyPI as prebuilt wheels, one package per crate, so a
+plain `pip install 'klayout-tools[<extra>]'` needs no Rust toolchain.
 
-| Crate | PyPI package | Extra | Status |
-|---|---|---|---|
-| `native/yield/` | `klt-yield-native` | `klayout-tools[yield]` | enabled |
-| `native/mom/`, `native/statime/` | `klt-<crate>-native` | — | not yet (add when asked, see below) |
+| Crate | PyPI package | Extra | Ships | Status |
+|---|---|---|---|---|
+| `native/yield/` | `klt-yield-native` | `klayout-tools[yield]` | `pyo3` extension module `klt_yield_native` | enabled |
+| `native/wave/` | `klt-wave-native` | `klayout-tools[wave]` | the `klt-wave` executable (maturin `bindings = "bin"`, no module to import) | enabled (issue #11114) |
+| `native/mom/`, `native/statime/` | `klt-<crate>-native` | — | — | not yet (add when asked, see below) |
 
-Platforms: Linux x86_64 (manylinux_2_28) and macOS arm64 (GitHub-hosted
-`macos-15` runner). Wheels are `abi3` (`cp310-abi3`), so one wheel per platform
-covers CPython 3.10+. Other platforms fall back to the from-source build
-(`docs/cli/yield.md#building-the-native-extension`).
+Platforms, for both crates: Linux x86_64 (manylinux_2_28) and macOS arm64
+(GitHub-hosted `macos-15` runner). The `yield` wheel is `abi3` (`cp310-abi3`),
+so one wheel per platform covers CPython 3.10+. The `wave` wheel is tagged
+`py3-none-<platform>`: it holds only the executable, which the installer puts
+in the environment's scripts directory (`klt wave` finds it through the
+installed distribution, not `PATH`). Other platforms fall back to the
+from-source build (`docs/cli/yield.md#building-the-native-extension`,
+`docs/cli/wave.md#building-the-native-binary`).
+
+The `wave` wheel and its sdist carry `LICENSE` (MIT), `LICENSE-APACHE` and
+`NOTICE` from `native/wave/` (maturin includes those file names
+automatically), because the crate ports Apache-2.0 code; keep the three in
+step with the repository-root `LICENSE` and `NOTICE`.
 
 ## One-time operator setup (not automatable by an agent)
 
-1. Create the PyPI project `klt-yield-native` (public), e.g. by registering a
-   *pending* trusted publisher at <https://pypi.org/manage/account/publishing/>.
+1. Create the PyPI project for the crate (`klt-yield-native`,
+   `klt-wave-native`, ...; public), e.g. by registering a *pending* trusted
+   publisher at <https://pypi.org/manage/account/publishing/>.
 2. Trusted publisher binding: owner `2AMLogic`, repository `klayout-tools`,
    workflow `publish-native.yml`, environment `pypi` (the same GitHub
    environment `publish.yml` uses).
@@ -25,10 +36,11 @@ covers CPython 3.10+. Other platforms fall back to the from-source build
 
 ## Release sequence
 
-Order matters: the `yield` extra pins `klt-yield-native>=0.1.0,<0.2`, so a
-klayout-tools release that carries the extra must come **after** the matching
-`klt-yield-native` publication; otherwise `pip install 'klayout-tools[yield]'`
-fails with "no matching distribution" (a bare install is unaffected).
+Order matters: each extra pins its wheel line (`yield` pins
+`klt-yield-native>=0.1.0,<0.2`, `wave` pins `klt-wave-native>=0.1.0,<0.2`), so
+a klayout-tools release that carries the extra must come **after** the matching
+native publication; otherwise `pip install 'klayout-tools[<extra>]'` fails with
+"no matching distribution" (a bare install is unaffected).
 
 1. Bump `version` in `native/<crate>/pyproject.toml` (and `Cargo.toml`) when
    the crate changed.
@@ -39,12 +51,18 @@ fails with "no matching distribution" (a bare install is unaffected).
    `.github/workflows/publish-native.yml` builds wheels + sdist, installs each
    built wheel into a clean venv next to klayout-tools and runs
    `tests/test_<crate>*.py` against it (skips count as failure), then
-   publishes with trusted publishing. The tag must not start with `v`, so it
-   never fires `publish.yml`.
+   publishes with trusted publishing. For a `pyo3` crate the tests import the
+   installed extension module; for `wave` they select the tests whose name
+   contains `installed_wheel`, which run a real `klt wave build` + `query`
+   through the wheel's `klt-wave` executable with no `cargo build` involved.
+   The tag must not start with `v`, so it never fires `publish.yml`.
 4. Then follow `RELEASING.md` for the klayout-tools `v*` tag.
 
-Until the first `klt-yield-native` tag has been published, the `[yield]` extra
-resolves to nothing on PyPI and the from-source path remains the only one.
+The same holds for any crate whose first tag is still pending: until the
+`klt-wave-native` PyPI project and its `klt-wave-native-v0.1.0` publication
+exist, the `[wave]` extra resolves to nothing on PyPI and a klayout-tools
+release is held back by the guard below (the checkout `cargo build` path
+still works).
 
 **Guard (issue #2900).** `publish.yml` runs `scripts/check_native_extras.py`
 before `uv publish`: every `klt-*-native` pin in `pyproject.toml`'s extras must
@@ -60,10 +78,13 @@ publication.
 
 ## From-source development is unchanged
 
-`[tool.uv.sources]` still maps `klt-yield-native` to `native/yield`, and the
-`yield` dependency group (`uv sync --group yield`, used by CI's `native`
-job) still builds the checkout's Rust source. `uv sync --extra yield` in a
-checkout likewise builds from the path source, never from PyPI.
+`[tool.uv.sources]` still maps `klt-yield-native` to `native/yield` and
+`klt-wave-native` to `native/wave`, and the `yield` dependency group
+(`uv sync --group yield`, used by CI's `native` job) still builds the
+checkout's Rust source. `uv sync --extra yield` / `--extra wave` in a
+checkout likewise builds from the path source, never from PyPI. `wave` has
+no dependency group: CI exercises its Rust source through `cargo build`
+directly (`tests/test_wave.py`).
 
 ## Adding another crate
 
@@ -73,5 +94,13 @@ checkout likewise builds from the path source, never from PyPI.
    tests need more than `tests/test_<crate>*.py` selects (e.g. external
    binaries), adjust the `test-wheel` step.
 3. Add `[project.optional-dependencies] <crate> = ["klt-<crate>-native>=X,<Y"]`
-   and refresh `uv.lock`.
-4. Operator creates the PyPI project and trusted publisher (above).
+   plus a `[tool.uv.sources]` entry for the checkout path, and refresh
+   `uv.lock`.
+4. In `publish-native.yml`'s `plan` job, give the crate a `case` branch that
+   sets `bindings` (`pyo3`, or `bin` for a standalone-binary crate whose
+   `pyproject.toml` sets `[tool.maturin] bindings = "bin"`) and its
+   `maturin_args` (empty for `bin` -- there is no `pyo3/abi3` feature to
+   pass). A `bin` crate's installed-wheel test must have `installed_wheel`
+   in its name and skip only when the wheel is absent, so the leg's
+   no-skips check stays honest.
+5. Operator creates the PyPI project and trusted publisher (above).
