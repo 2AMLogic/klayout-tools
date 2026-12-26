@@ -1,9 +1,11 @@
-"""How each bit of the ``klt equiv`` opaque cut's instance is fed, on each side
+"""How each bit the ``klt equiv`` opaque cut compares is fed, on each side
 (issue #10869).
 
 ``expose -evert`` turns the instance's inputs into outputs the two-state proof
-compares. Inspect the elaborated design before the cut can hide an open pin,
-a conditional high-impedance or unknown value, or a second driver.
+compares, beside the design's own outputs, and its outputs into shared binary
+inputs. Inspect the elaborated design before the cut can hide an open bit, a
+conditional high-impedance or unknown value, a second driver, or logic that
+tells a released macro output from a 0 or 1.
 """
 
 from __future__ import annotations
@@ -13,6 +15,7 @@ from collections.abc import Iterator
 from typing import Any
 
 from .equiv_errors import EquivError
+from .equiv_opaque_decode import deciding_ports, is_register, mux_defined
 from .equiv_opaque_parameters import CUT_FIELD
 
 #: Cells that drive their output only while enabled.
@@ -28,9 +31,7 @@ _BINARY_CELLS = frozenset(
     $reduce_xor $reduce_xnor $reduce_bool $shl $shr $sshl $sshr $shift
     $lt $le $eq $ne $eqx $nex $ge $gt $add $sub $mul $logic_not
     $logic_and $logic_or $concat $mux $bmux $bwmux $bweqx $demux
-    $ff $dff $dffe $adff $adffe $aldff $aldffe $sdff $sdffe $sdffce
-    $dlatch $adlatch
-    $_FF_ $_DFF_N_ $_DFF_P_ $_AOI3_ $_OAI3_ $_AOI4_ $_OAI4_
+    $_AOI3_ $_OAI3_ $_AOI4_ $_OAI4_
     $_BUF_ $_NOT_ $_AND_ $_NAND_ $_OR_ $_NOR_ $_XOR_ $_XNOR_ $_ANDNOT_
     $_ORNOT_ $_MUX_ $_NMUX_ $_MUX4_ $_MUX8_ $_MUX16_
     """.split()
@@ -112,7 +113,9 @@ def pin_states(
     raw_cells = list(top_module.get("cells", {}).values())
     roots = _wire_sources(raw_cells)
     inputs = set(_top_inputs(top_module))
-    cells = [_cell_bits(cell, roots) for cell in raw_cells if cell["type"] != "$_BUF_"]
+    logic = [cell for cell in raw_cells if cell["type"] != "$_BUF_"]
+    decoders = _decoders(logic, roots)
+    cells = [_cell_bits(cell, roots, decoders) for cell in logic]
     driven = {bit for _, _, outputs in cells for bit in outputs}
     transparent = [cell for cell in cells if cell[0] not in opaque]
     sourced = driven | inputs
@@ -173,15 +176,39 @@ def _wire_sources(cells: list[dict[str, Any]]) -> dict[Any, Any]:
     return roots
 
 
-def _cell_bits(cell: dict[str, Any], roots: dict[Any, Any]) -> _Cell:
-    """A cell's ``(type, input bits, driven bits)``; constants drive nothing."""
-    directions = cell.get("port_directions", {})
-    connections = {
+def _resolved(cell: dict[str, Any], roots: dict[Any, Any]) -> dict[str, list[Any]]:
+    return {
         name: [roots.get(bit, bit) for bit in bits]
         for name, bits in cell.get("connections", {}).items()
     }
+
+
+def _decoders(cells: list[dict[str, Any]], roots: dict[Any, Any]) -> dict[Any, _Cell]:
+    """``{bit: (type, A, B)}`` for the compares that can drive a mux select."""
+    decoders: dict[Any, _Cell] = {}
+    for cell in cells:
+        if cell["type"] in ("$eq", "$eqx", "$logic_not", "$logic_or") or cell[
+            "type"
+        ] in ("$reduce_or", "$reduce_bool"):
+            ports = _resolved(cell, roots)
+            decoded = (cell["type"], ports["A"], ports.get("B", []))
+            decoders[ports["Y"][0]] = decoded
+    return decoders
+
+
+def _cell_bits(
+    cell: dict[str, Any], roots: dict[Any, Any], decoders: dict[Any, _Cell]
+) -> _Cell:
+    """A cell's ``(type, input bits, driven bits)``; constants drive nothing."""
+    directions = cell.get("port_directions", {})
+    connections = _resolved(cell, roots)
     parameters = cell.get("parameters", {})
     kind = str(cell.get("type"))
+    one_hot = False
+    if kind in ("$mux", "$pmux"):
+        one_hot, exhaustive = mux_defined(connections.get("S", []), decoders)
+        if exhaustive:  # A full 'case' leaves an 'x' default nothing selects.
+            connections["A"] = [bit for bit in connections["A"] if bit != "x"]
     read: list[Any] = []
     written: list[Any] = []
     for name, bits in connections.items():
@@ -196,6 +223,8 @@ def _cell_bits(cell: dict[str, Any], roots: dict[Any, Any]) -> _Cell:
         read = _memory_inputs(connections, directions, parameters)
     elif kind in _TRISTATE_CELLS:
         read.append("z")
+    elif kind == "$pmux":
+        read.extend([] if one_hot else ["x"])
     elif not _binary_output(kind, connections, parameters):
         read.append("x")
     stored = parameters.get("ARST_VALUE", "") + parameters.get("SRST_VALUE", "")
@@ -209,7 +238,7 @@ def _binary_output(
     if kind in ("$div", "$divfloor", "$mod", "$modfloor"):
         return "1" in connections["B"]  # At least one set bit excludes zero.
     if kind != "$shiftx":
-        return kind in _BINARY_CELLS
+        return kind in _BINARY_CELLS or is_register(kind)
     # A variable part-select fills out-of-bounds bits with X. Bound its
     # highest selected bit, including the width of a multi-bit result.
     index = connections["B"]
@@ -314,6 +343,70 @@ def _downstream(cells: list[_Cell], sources: set[Any]) -> set[Any]:
     return affected
 
 
+def check_released(
+    top_module: dict[str, Any],
+    instance: str,
+    ports: dict[str, Any],
+    connections: dict[str, list[Any]],
+    opaque: frozenset[str],
+    label: str,
+) -> None:
+    """The proof shares each macro output as a 0 or 1, but a macro may release
+    it (``z``) or leave it unknown. Refuse logic fed by one that would then
+    give a result no 0 or 1 gives (:func:`deciding_ports`); elsewhere the
+    value only stays unknown, so the sides never differ in two defined values.
+    """
+    cells = top_module["cells"]
+    roots = _wire_sources(list(cells.values()))
+    resolved = {name: _resolved(cell, roots) for name, cell in cells.items()}
+    transparent: list[_Cell] = []
+    for cell_name, cell in cells.items():
+        if cell["type"] != "$_BUF_" and cell["type"] not in opaque:
+            read: list[Any] = []
+            written: list[Any] = []
+            for name, bits in resolved[cell_name].items():
+                (read if cell["port_directions"][name] == "input" else written).extend(
+                    bits
+                )
+            transparent.append((str(cell["type"]), read, written))
+    released = _downstream(
+        transparent,
+        {
+            roots.get(bit, bit)
+            for name, port in ports.items()
+            if port["direction"] == "output"
+            for bit in connections.get(name, ())
+        },
+    )
+    for cell_name, cell in cells.items():
+        what, decides = deciding_ports(cell_name, cell)
+        used = resolved[cell_name]
+        if any(bit in released for name in decides for bit in used.get(name, ())):
+            source = cell.get("attributes", {}).get("src", "")
+            raise EquivError(
+                f"{CUT_FIELD} '{instance}': on {label}, a macro output reaches "
+                f"{what}{f' at {source}' if source else ''}. A released ('z') or "
+                "unknown macro output can decide it differently from any 0 or "
+                "1, which the two-state proof cannot model. Use logic "
+                "operators, '==' or '?:' on the macro's outputs instead"
+            )
+
+
+def _refuse_undefined(where: str, label: str, state: str) -> None:
+    if state == "floating":
+        raise EquivError(
+            f"{where} is fed on {label} through a tristate, 'z' or undriven net "
+            "-- the two-state proof cannot tell when it floats, so it cannot "
+            "compare it. Drive it with logic that always has a value"
+        )
+    if state == "unknown":
+        raise EquivError(
+            f"{where} is fed on {label} through logic that can produce an "
+            "unknown 'x' -- the two-state proof cannot compare it. Drive it "
+            "with a defined value"
+        )
+
+
 def match_pins(
     instance: str,
     ports: dict[str, tuple[str, int]],
@@ -327,24 +420,34 @@ def match_pins(
         states = zip(gold[name][:width], gate[name][:width], strict=True)
         for bit, (gold_state, gate_state) in enumerate(states):
             where = f"{CUT_FIELD} '{instance}': input '{name}' bit {bit}"
-            for label, state in (("gold", gold_state), ("gate", gate_state)):
-                if state == "floating":
-                    raise EquivError(
-                        f"{where} is fed on {label} through a tristate, 'z' or "
-                        "undriven net -- the two-state proof cannot tell when "
-                        "it floats, so it cannot compare the pin. Drive it "
-                        "with logic that always has a value"
-                    )
-                if state == "unknown":
-                    raise EquivError(
-                        f"{where} is fed on {label} through logic that can "
-                        "produce an unknown 'x' -- the two-state proof cannot "
-                        "compare the pin. Drive it with a defined value"
-                    )
+            _refuse_undefined(where, "gold", gold_state)
+            _refuse_undefined(where, "gate", gate_state)
             if gold_state != gate_state:
                 raise EquivError(
                     f"{where} is {gold_state} on gold but {gate_state} on gate "
                     "-- the cut would tie an open or x input to a constant and "
                     "hide the difference. Connect the pin the same way on both "
                     "sides"
+                )
+
+
+def match_outputs(
+    instance: str,
+    gold: dict[str, tuple[str, ...]],
+    gate: dict[str, tuple[str, ...]],
+) -> None:
+    """The same rule for the design's own outputs, which the proof compares
+    beside the macro's inputs. Differing widths are the proof's own error."""
+    for name in sorted(gold.keys() | gate.keys()):
+        for label, side in (("gold", gold), ("gate", gate)):
+            for bit, state in enumerate(side.get(name, ())):
+                where = f"{CUT_FIELD} '{instance}': design output '{name}' bit {bit}"
+                _refuse_undefined(where, label, state)
+        states = zip(gold.get(name, ()), gate.get(name, ()), strict=False)
+        for bit, (gold_state, gate_state) in enumerate(states):
+            if gold_state != gate_state:
+                raise EquivError(
+                    f"{CUT_FIELD} '{instance}': design output '{name}' bit {bit} "
+                    f"is {gold_state} on gold but {gate_state} on gate -- the cut "
+                    "cannot compare an open or x bit with a driven one"
                 )

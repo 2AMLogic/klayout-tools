@@ -17,13 +17,16 @@
   direction or elaborated width mismatch, a differing elaborated parameter
   value, an input open on one side only, an instance port wider than its
   declaration, differently numbered port bits, a net with conflicting
-  drivers, logic that can feed a macro input `x` or `z`, a `port_map`
+  drivers, logic that can feed a macro input or a design output `x` or `z`,
+  a macro output reaching logic that can tell a released value from 0 or 1
+  (`===`, a procedural `if`/`case`, a clock or reset), a `port_map`
   entry that is not a top-level port, an explicit
   `null`, an `inout` port and the `"yosys"` engine are each refused (exit `1`)
   naming `request.opaque_cut`.
   Every proof stage uses the same flattened design with the selected pins
   checked after optimization. The run pins its source and auxiliary hashes
-  to the validated revision before starting the proof. An output-directory lock protects proof
+  to the validated revision before starting the proof, and records included
+  files in `provenance.input.opaque_cut_inputs`. An output-directory lock protects proof
   artifacts and resume records from overlapping runs. Verilog macro ports
   must use a scalar or a directly declared single packed range. Parameter validation uses the
   Verilog captured during planning, including transitive headers.

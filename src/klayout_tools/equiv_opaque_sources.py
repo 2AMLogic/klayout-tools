@@ -7,16 +7,21 @@ consume the same preprocessed Verilog compilation units as the flattened design.
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Iterator
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, TextIO
 
+from ._provenance import content_hash
+from ._report_verify import get_path, hash_check
 from .equiv_errors import EquivError
 from .equiv_opaque_parameters import CUT_FIELD, check_parameter_declarations
 
 VERILOG_ATTRIBUTE = "klt_opaque_cut_verilog"
+#: ``provenance.input`` key listing the files a cut read beyond the request's.
+_INPUTS_KEY = "opaque_cut_inputs"
 _PP_START = "-- Verilog code after preprocessor --\n"
 _PP_END = "-- END OF DUMP --\n"
 _AST_MODULE = re.compile(r"^    AST_MODULE <[^\n]*> str='(?:\$abstract)?\\([^'\n]+)'")
@@ -175,7 +180,22 @@ class PlanningInputs:
             for key in ("liberty", "liberty_fallback"):
                 if side.get(key):
                     paths.add(Path(side[key]))
+        self.declared = frozenset(p.absolute() for p in paths)
         self.states = {p: _file_state(p) for p in paths}
+
+    def provenance(self, request_dir: str) -> dict[str, list[dict[str, str | None]]]:
+        """Digests of the included headers and data files Yosys opened, which
+        no request field names, so cheap ``--check`` can re-hash them. Paths
+        are relative to the request, to survive a moved checkout."""
+        found = [
+            {
+                "path": os.path.relpath(path, request_dir),
+                "content_hash": content_hash(str(path)),
+            }
+            for path in sorted(self.states)
+            if path.absolute() not in self.declared
+        ]
+        return {_INPUTS_KEY: found} if found else {}
 
     def _external_inputs(self, name: str) -> set[Path]:
         try:
@@ -218,6 +238,20 @@ class PlanningInputs:
                     f"{CUT_FIELD}: input '{path}' changed during planning; "
                     "rerun with stable inputs"
                 )
+
+
+def recorded_input_checks(
+    committed: dict[str, Any], request_dir: str
+) -> list[dict[str, Any]]:
+    """One cheap-mode entry per file :meth:`PlanningInputs.provenance` recorded;
+    a file that has since gone reads as drift (``actual: null``)."""
+    checks = []
+    for entry in get_path(committed, ("provenance", "input", _INPUTS_KEY)) or []:
+        path = os.path.join(request_dir, str(entry.get("path")))
+        actual = content_hash(path) if os.path.isfile(path) else None
+        field = f"provenance.input.{_INPUTS_KEY}[{entry.get('path')}]"
+        checks.append(hash_check(field, entry.get("content_hash"), actual))
+    return checks
 
 
 def _file_state(path: Path) -> tuple[int, ...]:

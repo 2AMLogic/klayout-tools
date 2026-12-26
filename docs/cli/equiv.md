@@ -1070,7 +1070,13 @@ constructed, so none of them can end `"equivalent"`:
   missing bit and produce an unknown value even inside a case equality.
   The planner also checks whether a divisor can be zero. Other operations
   whose outputs it cannot establish as defined are refused in the input cone. The check is conservative
-  about which branches can be reached;
+  about which branches can be reached. A `case` that lists every value needs
+  no `default`, but a memory without a full initial value reads as unknown;
+- the same holds for every bit of the design's own outputs, which the proof
+  compares beside the macro inputs;
+- logic fed by a macro output could turn a released (`z`) or unknown value
+  into a result that neither 0 nor 1 gives (see "What a macro output may be"
+  below);
 - `port_map` names something that is not a top-level port. Without a cut
   `port_map` can rename any object; with one, renaming an instance could
   supply the name that is missing;
@@ -1086,6 +1092,25 @@ constructed, so none of them can end `"equivalent"`:
 - an `inout` port on either side — it has no shared-input or
   compared-output counterpart, so such a macro is refused.
 
+#### What a macro output may be
+
+The proof shares each macro output as an unconstrained 0 or 1. A real macro
+may also release it (`z`) or leave it unknown. So the planner follows each
+macro output, through logic and registers, and refuses the cut if it reaches:
+
+- a case equality (`===`, `!==`);
+- the condition of a procedural `if` or `case`;
+- the index of a variable bit-write;
+- a memory write address or enable, or a memory control;
+- a flip-flop or latch clock, enable, reset or set.
+
+Logic and arithmetic operators, `==`, `!=`, `?:`, variable reads and data
+paths are accepted. With only those, an unknown stays unknown, so the two
+sides cannot show two different defined values. What the cut does **not**
+compare is *where* a value is unknown: for a released `q`, `q | ~q` is `x`
+while `1'b1` is `1`, and the two are reported `"equivalent"`, as they are for
+a top-level input in any two-state proof.
+
 The value itself must be a non-empty instance name made of simple
 identifiers joined by `.`; anything else (a wildcard, a leading or trailing
 dot, a non-string, `null`) is rejected the same way, as is `opaque_cut` on the
@@ -1100,7 +1125,11 @@ identities and repeats that read within the planning timeout. A changed input
 during validation stops the run with exit `1`. The report captures the source,
 auxiliary, and selected PDK deck hashes before the solver starts. If a source
 or declaration changes during the proof, cheap `--check` reports drift
-against the saved report. The planner's scripts, logs
+against the saved report. Files that no request field names (included headers,
+memory images) are listed in `provenance.input.opaque_cut_inputs` as
+`{path, content_hash}`, with the path relative to the request's directory, and
+cheap `--check` re-hashes each one as
+`provenance.input.opaque_cut_inputs[<path>]`. The planner's scripts, logs
 and design dumps are written to a temporary directory under `.klt/equiv/`
 that is private to the run and removed afterwards. What stays is the checked
 design of each side, `equiv_opaque_cut_ready_{gold,gate}_<digest>.il`, which

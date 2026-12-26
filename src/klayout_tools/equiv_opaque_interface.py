@@ -25,7 +25,13 @@ from typing import Any
 
 from .equiv_errors import EquivError
 from .equiv_opaque_parameters import CUT_FIELD, rtlil_parameters
-from .equiv_opaque_pins import check_drivers, match_pins, pin_states
+from .equiv_opaque_pins import (
+    check_drivers,
+    check_released,
+    match_outputs,
+    match_pins,
+    pin_states,
+)
 from .equiv_opaque_sources import VERILOG_ATTRIBUTE
 
 #: The one-cell module the planning pass derives the macro under.
@@ -53,6 +59,8 @@ class Interface:
     parameters: dict[str, str]
     #: Drive states for each port bit, over the declared width.
     pins: dict[str, tuple[str, ...]]
+    #: The same states for each bit of the design's own outputs.
+    outputs: dict[str, tuple[str, ...]]
     #: The instance's RTLIL cell (header and parameter lines) when it sets
     #: or declares parameters and needs a type-preserving probe, else empty.
     probe: tuple[str, ...]
@@ -118,6 +126,13 @@ def read_side(
     connections = cell.get("connections", {})
     _refuse_wider(instance, label, module, declared, _widths(connections))
     check_drivers(top_module, instance, ports, connections, label)
+    opaque = frozenset(n for n in modules if _blackbox_ports(modules, n) is not None)
+    check_released(top_module, instance, ports, connections, opaque, label)
+    outputs = {
+        name: port["bits"]
+        for name, port in top_module.get("ports", {}).items()
+        if port["direction"] != "input"
+    }
     rtlil = _load_text(rtlil_path, label)
     block = _rtlil_cell(_rtlil_module(rtlil, top), instance)
     parameters = rtlil_parameters(_rtlil_module(rtlil, module), 2)
@@ -127,12 +142,8 @@ def read_side(
         declared=declared,
         ports=_port_shapes(ports),
         parameters=parameters,
-        pins=pin_states(
-            top_module,
-            connections,
-            declared,
-            frozenset(n for n in modules if _blackbox_ports(modules, n) is not None),
-        ),
+        pins=pin_states(top_module, connections, declared, opaque),
+        outputs=pin_states(top_module, outputs, _widths(outputs), opaque),
         probe=block if len(block) > 1 or parameters else (),
         from_verilog=VERILOG_ATTRIBUTE in modules[module]["attributes"],
         declared_indices=_port_indices(ports),
@@ -238,6 +249,7 @@ def matching_interface(
     _match_parameters(instance, gold, gate)
     _match_indices(instance, gold, gate)
     match_pins(instance, gold.ports, gold.pins, gate.pins)
+    match_outputs(instance, gold.outputs, gate.outputs)
     return gold.ports
 
 

@@ -2520,6 +2520,10 @@ stability statement, concrete precedents, and drift-detection guidance, and
     `skipped[]` when the report predates it (the `skipped[]` paragraph
     below). Additive; no `schema_version` bump. See
     [`cli/equiv.md`](cli/equiv.md)'s "`--check` / `--rerun`".
+  - `opaque_cut_inputs` (issue #10869, `klt equiv` with `opaque_cut` only) —
+    present **only** when Yosys opened a file no request field names (an
+    included header, a memory image): an array of `{path, content_hash}`, the
+    path relative to the request's directory. Cheap `--check` re-hashes each.
 
 Fields that can't be resolved are `null` per the envelope convention — never
 silently fabricated. The block is built once in

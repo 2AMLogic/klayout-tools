@@ -255,11 +255,11 @@ def _run_sequential(
         sim_backend=sim_backend,
     )
 
-    # Bind the report and stage record to the files used to elaborate the cut.
-    # Once verified, proof and report can both use their snapshots through a live edit.
+    # Bind report and stage record to the files that elaborated the cut.
     provenance = None
     if planning_inputs is not None:
         provenance = _equiv_provenance(gold, gate, pdk_liberty)
+        provenance["input"].update(planning_inputs.provenance(request_dir))
         planning_inputs.check_revision()
     report_ctx = _SequentialReportContext(
         engine=engine,

@@ -447,7 +447,7 @@ def check_equiv_report_with(
             checks.append(_side_value_check(committed, label, field, side[field]))
     aux_checks, skipped = _equiv_aux_check(committed, gold, gate)
     checks.extend(aux_checks)
-    checks.extend(opaque_cut_checks(committed, request_doc))
+    checks.extend(opaque_cut_checks(committed, request_doc, request_dir))
     return build_check_result(report_path=report_path, checks=checks, skipped=skipped)
 
 

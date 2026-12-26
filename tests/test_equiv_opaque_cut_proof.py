@@ -251,9 +251,9 @@ def test_macro_input_survives_constant_rom_folding(tmp_path):
 module seq(input clk, input [3:0] d, output reg [3:0] y);
   wire [3:0] q;
   sram_256x32 u_sram(.A(d), .clk(clk), .Q(q));
-  reg [3:0] rom [0:0];
-  initial rom[0] = 7;
-  always @(posedge clk) y <= rom[q];
+  reg [3:0] rom [0:1];
+  initial begin rom[0] = 7; rom[1] = 7; end
+  always @(posedge clk) y <= rom[q[0]];
 endmodule
 """
     report = equiv.run_equiv(
