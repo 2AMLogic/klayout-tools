@@ -120,7 +120,7 @@ def test_record_batch_checkpoint_writes_the_whole_collected_set_once(
     assert checkpoint.engine_version == "46"
 
 
-@pytest.mark.parametrize("code", sorted(sbr.UNRUN_BATCH_CODES))
+@pytest.mark.parametrize("code", sorted(sbr.NEVER_RAN_CODES))
 def test_record_batch_checkpoint_still_leaves_every_unrun_code_out(
     tmp_path, monkeypatch, code
 ):

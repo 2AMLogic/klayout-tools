@@ -17,6 +17,7 @@ from ._em_geometry import ConductorLayer
 from ._geode import EmError
 from ._jsonnum import is_finite_number
 from ._layout import clip_box, load_layout, resolve_top_cell
+from .build_identity import require_supported_klayout
 from .decks import get_extraction_deck
 from .pdk_stackup import PdkNotFoundError, PdkStackupError, stackup
 
@@ -188,6 +189,11 @@ def _conductors(
 
 
 def prepare_layout(request: dict[str, Any], request_dir: str) -> LayoutInput:
+    """Translate the labelled conductors of ``request``'s layout region into
+    a Geode document. Raises :class:`EmError` for a malformed request, an
+    unreadable layout or stack, and for an imported ``klayout`` module below
+    the supported floor (issue #10842: the per-net geometry read here is
+    0.30 API, which a supplied mesh never touches)."""
     for key in ("layout", "stackup"):
         if not isinstance(request.get(key), str) or not request[key].strip():
             raise EmError(f"layout requests require a non-empty '{key}' string")
@@ -197,6 +203,7 @@ def prepare_layout(request: dict[str, Any], request_dir: str) -> LayoutInput:
     cell_name = region.get("cell")
     if cell_name is not None and (not isinstance(cell_name, str) or not cell_name):
         raise EmError("region.cell must name a cell")
+    require_supported_klayout(EmError)
     path = str(Path(request_dir) / request["layout"])
     layout = load_layout(path, EmError)
     cell = resolve_top_cell(layout, cell_name, EmError, path=path)

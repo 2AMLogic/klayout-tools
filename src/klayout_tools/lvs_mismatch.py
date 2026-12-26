@@ -138,6 +138,7 @@ def _make_compare_logger(
             super().__init__()
             self.net_mismatches: list[tuple[Any, Any]] = []
             self.device_mismatches: list[tuple[Any, Any]] = []
+            self.device_matches: list[tuple[Any, Any]] = []
             self.param_mismatches: list[tuple[Any, Any]] = []
             self.class_mismatches: list[tuple[Any, Any]] = []
             self.pin_mismatches: list[tuple[Any, Any]] = []
@@ -185,7 +186,6 @@ def _make_compare_logger(
             #: Parallel to ``device_mismatches``: the scope each was seen in.
             self.device_mismatch_scopes: list[int] = []
             self.matched_nets = 0
-            self.matched_devices = 0
             self.matched_pins = 0
             #: The ``scope`` value in effect while the top circuit pair is
             #: being compared, or ``None`` if that pair was never handed to
@@ -237,10 +237,10 @@ def _make_compare_logger(
             self.net_mismatch_keys.append((self._net_key(a), self._net_key(b)))
 
         def match_devices(self, a: Any, b: Any) -> None:
-            self.matched_devices += 1
+            self.device_matches.append((a, b))
 
         def match_devices_with_different_parameters(self, a: Any, b: Any) -> None:
-            # Not counted in `matched_devices` -- see counts.devices.matched's
+            # Not in `device_matches` -- see counts.devices.matched's
             # "strictly successful matches only" semantics in run_lvs.
             self.param_mismatches.append((a, b))
 

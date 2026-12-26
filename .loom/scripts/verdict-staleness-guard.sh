@@ -419,7 +419,7 @@ if [[ -z "$HEAD_SHA" ]]; then
 fi
 
 LABELS="$(jq -r '[.labels[].name] | join("\n")' <<<"$PR_JSON" 2>/dev/null || true)"
-has_label() { printf '%s\n' "$LABELS" | grep -qx -- "$1"; }
+has_label() { grep -qx -- "$1" <<< "$LABELS"; }
 
 # The explicit-hold labels: a PR an operator (or Champion's capped-PR recovery
 # pass) deliberately took out of automated flow. The list is the registry's
