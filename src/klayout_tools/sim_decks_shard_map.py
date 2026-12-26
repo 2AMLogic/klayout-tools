@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
+from pathlib import Path
 from typing import Any
 
 from . import (
@@ -121,10 +123,12 @@ def read_document(manifest_path: str, *, action: str) -> dict[str, Any]:
         if any(type(i) is not int for i in entries):
             raise ValueError("invalid shard index")
         if (
-            not slices
+            not isinstance(slices, list)
+            or not slices
             or len(entries) != len(document["shards"])
             or len(entries) != len(slices)
             or len(entries) != document["hosts"]
+            or type(document["schema_version"]) is not int
             or document["schema_version"] != 1
             or type(document["hosts"]) is not int
             or not isinstance(document["fingerprint"], str)
@@ -155,11 +159,40 @@ def stage_inputs(
 ) -> tuple[str, str]:
     """Hash the private upload tree, including request.json, before dispatch."""
     root = sim_batch_transport.stage_job_inputs(spec, os.path.join(staging, str(index)))
-    hashes = {
-        inp.name: sha256_file_required(os.path.join(root, inp.name))
-        for inp in spec.inputs
-    }
-    return root, sim_batch_shards._canonical_sha256(hashes)
+    return root, _inputs_digest(Path(root))
+
+
+def _inputs_digest(root: Path) -> str:
+    """Include every relative filename and its bytes, including request.json."""
+    return sim_batch_shards._canonical_sha256(
+        {
+            path.relative_to(root).as_posix(): sha256_file_required(str(path))
+            for path in root.rglob("*")
+            if path.is_file()
+        }
+    )
+
+
+def uploaded_inputs_digest(config: sim_batch.BatchConfig, job_id: str) -> str | None:
+    """Read the original upload of a legacy shard that recorded no digest."""
+    with tempfile.TemporaryDirectory(prefix="klt-deck-upload-") as copy:
+        uri = f"{sim_batch.job_uri(config, job_id)}/inputs/"
+        try:
+            sim_batch._run_checked(
+                sim_batch._run_subprocess,
+                sim_batch._aws_argv(
+                    config, "s3", "cp", uri, copy, "--recursive", "--only-show-errors"
+                ),
+                sim_batch._BATCH_INPUTS_TIMEOUT_S,
+                "aws s3 cp (submitted deck inputs)",
+                aws_transfer=True,
+                redact=config.bucket,
+            )
+        except sim_batch.BatchClientInterrupted:
+            raise
+        except sim_batch.BatchError:
+            return None
+        return _inputs_digest(Path(copy))
 
 
 def job_location(config: sim_batch.BatchConfig) -> dict[str, Any]:

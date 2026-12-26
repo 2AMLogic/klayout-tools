@@ -393,7 +393,7 @@ def _launch_shard(
                     item.config, job_id, item.spec, staged_inputs_root=uploads[index]
                 )
             manifest.mark(index, "submitted")
-            observed = watch.launch(
+            _, observed = watch.launch(
                 item.config, job_id, index, on_phase=partial(manifest.mark, index)
             )
         manifest.mark(index, "launched")

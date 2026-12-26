@@ -59,10 +59,7 @@ class _Launcher(_FakeRunner):
 
 
 class _Fleet(_MultiFleet):
-    """``_MultiFleet`` under the real ``launch_job``: launch commands go to
-    ``launcher``, every other read to the deck fakes. ``reported[index]`` is
-    set once the run's watch reported that shard's refusal, ``settled[index]``
-    once it reported the shard finished."""
+    """Run the real launch with fake status and events for refused or settled shards."""
 
     def __init__(self, status: dict | None = None) -> None:
         super().__init__(status)
@@ -71,6 +68,9 @@ class _Fleet(_MultiFleet):
         self.settled: dict[int, Event] = defaultdict(Event)
 
     def read(self, argv, timeout_s):
+        if argv[-2].endswith("/status.json"):
+            status = self.statuses.get(argv[-2].split("/")[-2])
+            return fake_completed(json.dumps(status), returncode=0 if status else 1)
         if "launch" in argv:
             return self.launcher(argv, timeout_s)
         return deck_fleet_read(argv, self.specs)

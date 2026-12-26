@@ -1,28 +1,11 @@
-"""Splitting one deck list into several batch jobs (issue #5378).
+"""Dispatch and collect split batch deck runs (issue #5378).
 
-A ``decks`` request on the batch backend normally runs as one job, so a long
-list can hit the fleet's whole-job ceiling and lose every completed unit.
-With a unit cap or ``batch.job_ceiling_check: "split"`` the list is cut
-into balanced contiguous slices (the corner path's own
-:func:`~klayout_tools.sim_remote._shard_corner_points` arithmetic), one job
-per slice, at most ``batch.max_concurrent_jobs`` in flight. The slices are
-recorded in the corner path's shard map (``batch-shards.json``, one
-``units_sha256`` per shard), the per-slice reports are merged back into the
-single deck-report shape in request order, and
-``--attach <shard map> [--collect-partial]`` collects them later.
-
-Imports :mod:`sim_decks`, :mod:`sim_decks_batch` and
-:mod:`sim_decks_collect` at load time; :mod:`sim_decks` imports this module
-lazily, inside the functions that use it. Each slice is collected by
-:func:`sim_decks_collect.collect` under the submitter's PDK policy, so every
-shard is graded against its own worker and the merged report keeps each
-shard's stamp (issue #9399), for a shard this client launched its
-``capacity_wait`` (issue #9944), each shard's own thread pin and generated
-init (issue #9908), its own ``environment.remote`` block under ``remote``
-(issue #10200) and one warning for on-demand slices run on Spot (issue #10282).
-
-``--submit-only`` on a split list is :mod:`sim_decks_split_submit`: the
-same map, launched without the wait, for a fresh client's ``--attach``.
+Each group in batch-shards.json has its own job, capacity wait, and worker
+provenance. Blocking dispatch limits concurrency across groups and retries
+capacity refusals after their siblings settle. Both blocking dispatch and
+``--attach`` collect under the submitter's PDK policy and merge the reports
+in request order. :mod:`sim_decks_split_submit` writes the same map for
+detached submissions.
 """
 
 from __future__ import annotations
@@ -30,7 +13,7 @@ from __future__ import annotations
 import os
 import tempfile
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from functools import partial
 from threading import Event
 from typing import Any
@@ -167,16 +150,19 @@ def run_split(
     ``capacity_wait.source`` says ``flag`` (issue #9944)."""
     os.makedirs(outdir, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="klt-deck-shards-") as staging:
-        manifest, prepared = sim_decks_split_plan.prepare(
-            request,
-            pending_request,
-            slices,
-            request_dir,
-            outdir,
-            capacity_wait_flag,
-            recorded,
-            staging,
-        )
+        try:
+            manifest, prepared = sim_decks_split_plan.prepare(
+                request,
+                pending_request,
+                slices,
+                request_dir,
+                outdir,
+                capacity_wait_flag,
+                recorded,
+                staging,
+            )
+        except sim_batch.BatchError as exc:
+            raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
         return _run_prepared(request, prepared, manifest, outdir)
 
 
@@ -246,6 +232,7 @@ def _run_prepared(
                     code=sim_batch.BATCH_INTERRUPTED_CODE,
                 )
             with sim_batch_transport.scope_sharded_metadata_env():
+                attached = manifest if job.upload_root is None else None
                 if job.upload_root is not None:
                     job.submitted_at = timestamps.client_submitted_at = (
                         sim_batch._utc_now()
@@ -256,11 +243,14 @@ def _run_prepared(
                     manifest.mark(index, "submitted")
                     job.upload_root = None
                 launching = True
-                observed = watch.launch(
-                    config, job_id, index, on_phase=partial(manifest.mark, index)
+                timestamps.client_launched_at, observed = watch.launch(
+                    config,
+                    job_id,
+                    index,
+                    on_phase=partial(manifest.mark, index),
+                    attached=attached,
                 )
                 launching = False
-                timestamps.client_launched_at = sim_batch._utc_now()
             manifest.mark(index, "launched")
             report = sim_decks_collect.collect(
                 config,
@@ -334,12 +324,23 @@ def _run_waves(
             if not retry:
                 break
             indices = [j.index for j in retry]
+            futures: dict[int, Future[ShardOutcome]] = {}
             try:
                 passes.begin(indices, sim_batch.time.sleep)
                 watch.start_retry_pass(indices)
-                results.update(zip(indices, pool.map(run_one, retry), strict=True))
+                for job in retry:
+                    futures[job.index] = pool.submit(run_one, job)
+                for index, future in futures.items():
+                    results[index] = future.result()
             except (KeyboardInterrupt, sim_batch.BatchClientInterrupted):
                 interrupted.set()
+                # Keep results from workers already collecting, including the one
+                # whose result wait was interrupted. Leave queued jobs submitted.
+                for future in futures.values():
+                    future.cancel()
+                for index, future in futures.items():
+                    if not future.cancelled():
+                        results[index] = future.result()
                 break
     return results
 

@@ -5769,13 +5769,17 @@ non-skipped units are submitted; if every unit is skipped nothing is
 submitted. Units that never came back from the fleet (`lost_shard`, a failed
 job) have no completion record.
 
-On a split batch run, `--resume` also reads `batch-shards.json`. It launches
-a matching `submitted` shard under its recorded job ID, even if that shard is
-the only one left. New maps record a digest of each shard's staged inputs.
-For older maps without that digest, the request identity, recorded deck IDs
-and fleet location identify the original upload. When the request, grouping
-or recorded input digest changes, stderr names each superseded reservation,
-any replacement job IDs and the `klt sim --cancel <id>` command to release it.
+On a split batch run, `--resume` also reads `batch-shards.json`. It checks
+each pending group's current job ceiling and verifies its staged inputs
+against the recorded digest. For an older map without a digest, it downloads
+the original inputs for comparison. A matching submitted shard keeps its job
+ID even when it is the only one left. Remote status or confirmed allocation
+means the client can collect that job without issuing another launch.
+
+If a group needs a new job, stderr names the superseded reservation, its
+replacement job IDs and the `klt sim --cancel <id>` command to release it.
+An unreadable or unsupported map stops resume before dispatch and remains
+available for recovery. Omit `--resume` to start a fresh run.
 
 <a id="resume-deck-worker-files"></a>
 **Files only the worker can read are not checked on `batch`**

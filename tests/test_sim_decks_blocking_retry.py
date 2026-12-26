@@ -1,10 +1,13 @@
 """Capacity recovery through a blocking split deck request and a later resume."""
 
 import json
+import shutil
+from dataclasses import replace
 from unittest.mock import Mock
 
 import pytest
 
+from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim_batch as sb
 from klayout_tools.cli import main
 from test_sim_batch import _CAP_REFUSAL
@@ -12,6 +15,34 @@ from test_sim_batch_capacity_retry import _NO_CAPACITY
 from test_sim_decks import write_request
 from test_sim_decks_batch_split import _request, _run, _staged_ids
 from test_sim_decks_split_capacity import _fleet, _shards
+
+
+@pytest.fixture
+def archived_fleet(tmp_path, monkeypatch):
+    """Keep the bytes originally uploaded for both the worker and legacy resume."""
+    fleet, _ = _fleet(monkeypatch)
+    archive = tmp_path / "fleet"
+
+    def submit(config, job_id, spec, *, staged_inputs_root):
+        root = archive / job_id
+        shutil.copytree(staged_inputs_root, root)
+        inputs = tuple(
+            replace(item, local_path=str(root / item.name)) if item.local_path else item
+            for item in spec.inputs
+        )
+        fleet.submit(config, job_id, replace(spec, inputs=inputs))
+
+    def read(argv, timeout_s):
+        if "--recursive" in argv and "cp" in argv:
+            src, dest = argv[argv.index("cp") + 1 :][:2]
+            job_id = src.rstrip("/").split("/")[-2]
+            shutil.copytree(archive / job_id, dest, dirs_exist_ok=True)
+            return fake_completed()
+        return fleet.read(argv, timeout_s)
+
+    monkeypatch.setattr(sb, "submit_job", submit)
+    monkeypatch.setattr(sb, "_run_subprocess", read)
+    return fleet
 
 
 @pytest.mark.parametrize("all_refused", [True, False])
@@ -50,9 +81,9 @@ def test_deck_pass_relaunches_only_refused_jobs(
 
 @pytest.mark.parametrize("pending", [1, 2])
 def test_resume_launches_submitted_ids_and_keeps_completed_rows(
-    tmp_path, monkeypatch, pending
+    tmp_path, monkeypatch, pending, archived_fleet
 ):
-    fleet, _ = _fleet(monkeypatch)
+    fleet = archived_fleet
     request = _request(
         tmp_path,
         count=5,
@@ -224,3 +255,190 @@ def test_runner_version_refusal_prevents_a_new_wave(tmp_path, monkeypatch):
     assert report["status"] == "error" and clock.sleeps == []
     assert report["environment"]["remote"]["capacity_retry_passes"] == {"0": 0, "1": 0}
     assert list(fleet.launcher.attempts.values()) == [1, 1]
+
+
+def _refused_map(tmp_path, fleet, request):
+    fleet.launcher.refuse = lambda job, attempt: _NO_CAPACITY
+    assert _run(tmp_path, request)["passed"] == 0
+    path = tmp_path / "out" / sb.BATCH_SHARDS_FILENAME
+    fleet.launcher.refuse = lambda job, attempt: None
+    return path, json.loads(path.read_bytes())
+
+
+@pytest.mark.parametrize("match", ["changed", "missing"])
+def test_legacy_resume_verifies_original_upload(
+    tmp_path, archived_fleet, capsys, match
+):
+    fleet = archived_fleet
+    request = _request(tmp_path, count=2, max_units_per_job=1, capacity_retries=0)
+    deck = tmp_path / "other.spice"
+    deck.write_text("* stub-exit: 0\n")
+    request["decks"][0]["deck"] = deck.name
+    path, doc = _refused_map(tmp_path, fleet, request)
+    old, unchanged = [row["job_id"] for row in doc["shards"]]
+    del doc["bucket_sha256"]
+    for row in doc["shards"]:
+        del row["inputs_sha256"]
+    path.write_text(json.dumps(doc))
+    if match == "changed":
+        deck.write_text("* stub-exit: 3\n")
+    else:
+        (tmp_path / "fleet" / old / "request.json").unlink()
+    capsys.readouterr()
+    report = _run(tmp_path, request, resume=True)
+    first, second = _shards(report)
+    assert first["job_id"] != old
+    assert second["job_id"] == unchanged
+    assert len(fleet.specs) == 3 and fleet.launcher.attempts[old] == 1
+    assert report["units"][0]["status"] == ("error" if match == "changed" else "pass")
+    assert first["job_id"] in (notice := capsys.readouterr().err)
+    assert f"klt sim --cancel {old}" in notice
+
+
+@pytest.mark.parametrize("evidence", ["status", "allocation"])
+def test_submitted_row_with_launch_evidence_collects_without_launch(
+    tmp_path, monkeypatch, evidence
+):
+    fleet, _ = _fleet(monkeypatch)
+    request = _request(tmp_path, count=2, max_units_per_job=1, capacity_retries=0)
+    path, doc = _refused_map(tmp_path, fleet, request)
+    first, second = doc["shards"]
+    if evidence == "status":
+        fleet.statuses[first["job_id"]] = {"state": "done", "exit_code": "0"}
+    else:
+        first["allocation_confirmed"] = True
+        path.write_text(json.dumps(doc))
+    report = _run(tmp_path, request, resume=True)
+    assert report["passed"] == 2 and len(fleet.specs) == 2
+    assert fleet.launcher.attempts == {first["job_id"]: 1, second["job_id"]: 2}
+    assert _shards(report)[0]["remote"]["client_launched_at"] is None
+    assert [r["state"] for r in json.loads(path.read_bytes())["shards"]] == [
+        "collected",
+        "collected",
+    ]
+
+
+def test_resume_replans_groups_above_current_ceiling(tmp_path, monkeypatch, capsys):
+    fleet, _ = _fleet(monkeypatch)
+    request = _request(tmp_path, count=4, job_ceiling_check="split", capacity_retries=0)
+    monkeypatch.setenv(sb.MAX_JOB_SECONDS_ENV, "180")
+    path, doc = _refused_map(tmp_path, fleet, request)
+    assert doc["deck_slices"] == [["d0", "d1"], ["d2", "d3"]]
+    monkeypatch.setenv(sb.MAX_JOB_SECONDS_ENV, "150")
+    capsys.readouterr()
+    report = _run(tmp_path, request, resume=True)
+    assert report["passed"] == 4
+    replacements = json.loads(path.read_bytes())
+    assert replacements["deck_slices"] == [[f"d{i}"] for i in range(4)]
+    notices = capsys.readouterr().err.splitlines()
+    for i, row in enumerate(doc["shards"]):
+        line = next(
+            line for line in notices if f"klt sim --cancel {row['job_id']}" in line
+        )
+        assert all(
+            r["job_id"] in line for r in replacements["shards"][i * 2 : i * 2 + 2]
+        )
+
+
+def test_lower_ceiling_keeps_completed_and_still_fitting_groups(tmp_path, monkeypatch):
+    fleet, _ = _fleet(monkeypatch)
+    request = _request(tmp_path, count=5, job_ceiling_check="split", capacity_retries=0)
+    monkeypatch.setenv(sb.MAX_JOB_SECONDS_ENV, "180")
+    fleet.launcher.refuse = lambda job, attempt: (
+        None if "d2" in _staged_ids(fleet.specs[job]) else _NO_CAPACITY
+    )
+    assert _run(tmp_path, request)["passed"] == 2
+    path = tmp_path / "out" / sb.BATCH_SHARDS_FILENAME
+    original = json.loads(path.read_bytes())["shards"]
+    fleet.launcher.refuse = lambda job, attempt: None
+    monkeypatch.setenv(sb.MAX_JOB_SECONDS_ENV, "150")
+    assert _run(tmp_path, request, resume=True)["passed"] == 5
+    doc = json.loads(path.read_bytes())
+    assert doc["deck_slices"] == [["d0"], ["d1"], ["d2", "d3"], ["d4"]]
+    assert doc["shards"][2] == {**original[1], "index": 2}
+    assert doc["shards"][3]["job_id"] == original[2]["job_id"]
+    assert len(fleet.specs) == 5
+
+
+def test_interrupt_collecting_retry_reports_settled_shard(tmp_path, monkeypatch):
+    from concurrent.futures import Future
+    from threading import Event, current_thread, main_thread
+
+    fleet, _ = _fleet(monkeypatch)
+    request = _request(tmp_path, count=2, max_units_per_job=1, max_concurrent_jobs=1)
+    fleet.launcher.refuse = lambda job, attempt: (
+        _NO_CAPACITY
+        if attempt == 1 and _staged_ids(fleet.specs[job]) == ["d0"]
+        else None
+    )
+    retry_polled = Event()
+    poll = fleet.poll
+
+    def poll_job(config, job, **kwargs):
+        if fleet.launcher.attempts[job] == 2:
+            retry_polled.set()
+        return poll(config, job, **kwargs)
+
+    monkeypatch.setattr(sb, "poll_status", poll_job)
+    future_result = Future.result
+
+    def interrupt_once(future, *args, **kwargs):
+        result = future_result(future, *args, **kwargs)
+        if current_thread() is main_thread() and retry_polled.is_set():
+            retry_polled.clear()
+            raise KeyboardInterrupt
+        return result
+
+    monkeypatch.setattr(Future, "result", interrupt_once)
+    report = _run(tmp_path, request)
+    assert report["environment"]["remote"]["interrupted"]
+    assert report["passed"] == 2
+    assert all(row["state"] == "collected" for row in _shards(report))
+
+
+@pytest.mark.parametrize(
+    "invalid", ["schema", "json", "job_id", "state", "bucket_probe"]
+)
+def test_resume_refusal_preserves_map_and_submits_nothing(
+    tmp_path, monkeypatch, capsys, invalid
+):
+    fleet, _ = _fleet(monkeypatch)
+    request = _request(tmp_path, count=2, max_units_per_job=1, capacity_retries=0)
+    monkeypatch.setenv(sb.BUCKET_ENV, request["batch"].pop("bucket"))
+    path, doc = _refused_map(tmp_path, fleet, request)
+    if invalid == "schema":
+        doc["schema_version"] = 2
+    elif invalid == "job_id":
+        doc["shards"][1]["job_id"] = doc["shards"][0]["job_id"]
+    elif invalid == "state":
+        doc["shards"][0]["state"] = "unknown"
+    elif invalid == "bucket_probe":
+        del doc["bucket_sha256"]
+        monkeypatch.setattr(
+            sb, "job_exists", Mock(side_effect=sb.BatchError("AccessDenied"))
+        )
+    path.write_text("{" if invalid == "json" else json.dumps(doc))
+    before = path.read_bytes()
+    attempts = fleet.launcher.attempts.copy()
+    capsys.readouterr()
+    code = main(
+        [
+            "sim",
+            str(write_request(tmp_path, request)),
+            "--backend",
+            "batch",
+            "--resume",
+            "-o",
+            str(path.parent),
+            "--format",
+            "json",
+        ]
+    )
+    assert code == 1
+    error = json.loads(capsys.readouterr().err)["error"]
+    if invalid == "bucket_probe":
+        assert "AccessDenied" in error["message"]
+    else:
+        assert error["code"] == sb.BATCH_SHARD_MANIFEST_CODE
+    assert path.read_bytes() == before
+    assert len(fleet.specs) == 2 and fleet.launcher.attempts == attempts

@@ -21,7 +21,7 @@ from .sim_batch_refusal import RETRYABLE_LAUNCH_CODES as _RETRYABLE_LAUNCH_CODES
 from .sim_batch_refusal import refusal_fields
 
 if TYPE_CHECKING:
-    from .sim_batch import BatchConfig
+    from .sim_batch import BatchConfig, _ShardManifest
     from .sim_batch_capacity import CapacityWaitObserved
     from .sim_batch_capacity_retry import CapacityRetryPasses
 
@@ -259,16 +259,11 @@ class _CapacityWatch:
         index: int,
         *,
         on_phase: Callable[[str], None],
-    ) -> CapacityWaitObserved:
-        """:func:`sim_batch.launch_job` for shard ``index`` of job ``job_id``,
-        with this watch's capacity reporting wired in (issue #9976).
-
-        A refusal the launch waits out feeds :meth:`refused`, which names the
-        shard, its job, the code and the ``capacity_wait_s`` its launch draws
-        on; one that ends the launch prints :meth:`launch_abandoned`; a
-        launch clears the shard's waiting membership. Any other failure
-        raises as it is, with neither capacity message."""
-        from .sim_batch import launch_job
+        attached: _ShardManifest | None = None,
+    ) -> tuple[str | None, CapacityWaitObserved | None]:
+        """Track capacity and return the launch time and wait. A retained job
+        with status or allocation evidence needs neither."""
+        from . import sim_batch
 
         def on_refusal(exc: BatchError, _attempts: int) -> None:
             self.refused(
@@ -276,19 +271,31 @@ class _CapacityWatch:
             )
 
         try:
-            observed = launch_job(
-                config,
-                job_id,
-                on_refusal=on_refusal,
-                on_phase=on_phase,
-                history=self._history,
-            )
+            kwargs: dict[str, Any] = {
+                "on_refusal": on_refusal,
+                "history": self._history,
+            }
+            if attached is not None:
+                launched_at, observed = sim_batch._launch_attached_if_unlaunched(
+                    config,
+                    job_id,
+                    runner=None,
+                    now=sim_batch._utc_now,
+                    notify=on_phase,
+                    record=(attached.path, (attached, index)),
+                    launch_kwargs=kwargs,
+                )
+            else:
+                observed = sim_batch.launch_job(
+                    config, job_id, on_phase=on_phase, **kwargs
+                )
+                launched_at = sim_batch._utc_now()
         except BatchError as exc:
             if exc.code in _RETRYABLE_LAUNCH_CODES:
                 self.launch_abandoned(index, job_id, exc, config)
             raise
         self.launched(index)
-        return observed
+        return launched_at, observed
 
     def launch_abandoned(
         self, index: int, job_id: str, exc: BatchError, config: BatchConfig

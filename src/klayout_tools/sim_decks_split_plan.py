@@ -59,13 +59,14 @@ class RecordedJobs:
     @classmethod
     def read(cls, request: dict[str, Any], outdir: str) -> RecordedJobs | None:
         path = os.path.join(outdir, sim_batch.BATCH_SHARDS_FILENAME)
-        if not os.path.isfile(path):
+        if not os.path.lexists(path):
             return None
-        try:
-            doc = sim_decks_shard_map.read_document(path, action="--resume")
-        except SimError as exc:
-            print_diagnostic(f"klt sim: {exc}. Planning fresh jobs.")
-            return None
+        if os.path.islink(path) or not os.path.isfile(path):
+            raise SimError(
+                f"--resume: {path} is not a regular shard map",
+                code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
+            )
+        doc = sim_decks_shard_map.read_document(path, action="--resume")
         ids = [unit for chunk in doc[SLICES_KEY] for unit in chunk]
         jobs = [e["job_id"] for e in doc["shards"]]
         if (
@@ -73,18 +74,28 @@ class RecordedJobs:
             or len(set(ids)) != len(ids)
             or len(set(jobs)) != len(jobs)
             or not all(sim_batch_async._JOB_ID_RE.fullmatch(j) for j in jobs)
-        ):
-            print_diagnostic(
-                f"klt sim: --resume: invalid deck jobs in {path}. Planning fresh jobs."
+            or any(
+                e.get("state")
+                not in ("pending", "failed", *sim_batch._ShardManifest._STATE_FIELDS)
+                for e in doc["shards"]
             )
-            return None
+        ):
+            raise SimError(
+                f"--resume: invalid deck jobs in {path}",
+                code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
+            )
         matches = doc["fingerprint"] == sim_batch_shards.request_sha256(request)
+        if matches and set(ids).difference(d["id"] for d in request["decks"]):
+            raise SimError(
+                f"--resume: {path} records a deck outside its request",
+                code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
+            )
         return cls(
             doc, matches and sim_batch_shards.shard_map_mismatch(doc, request) is None
         )
 
     def pending_slices(
-        self, pending: list[dict[str, Any]]
+        self, request: dict[str, Any], pending: list[dict[str, Any]]
     ) -> list[list[dict[str, Any]]]:
         """Keep recorded groups when skipping units would rebalance the shards."""
         by_id = {u["id"]: u for u in pending}
@@ -100,7 +111,18 @@ class RecordedJobs:
         groups = [group for group in groups if group]
         if [u["id"] for group in groups for u in group] != list(by_id):
             return []
-        return groups
+        # A group that still fits keeps its reservation even when a sibling splits.
+        config = sim_batch.resolve_batch_config(
+            request,
+            corner_count=1,
+            timeout_s=sim_batch_plan.deck_serial_worst_s(pending),
+            check_runner=False,
+        )
+        return [
+            chunk
+            for group in groups
+            for chunk in sim_decks_batch.balanced_slices(config, group)
+        ]
 
     def warn_superseded(self, dispatch: dict[str, list[str]]) -> None:
         for row in self.document["shards"]:
@@ -131,6 +153,20 @@ class DeckJob:
     upload_root: str | None = None
     submitted_at: str | None = None
 
+    def can_reuse(self, old: dict[str, Any]) -> bool:
+        if old.get("state") != "submitted":
+            return False
+        digest = old.get("inputs_sha256")
+        if digest is not None and digest != self.inputs_sha256:
+            return False
+        if not sim_batch.job_exists(self.config, old["job_id"]):
+            return False
+        if digest is None:
+            digest = sim_decks_shard_map.uploaded_inputs_digest(
+                self.config, old["job_id"]
+            )
+        return bool(digest == self.inputs_sha256)
+
 
 def _stage_jobs(
     pending_request: dict[str, Any],
@@ -145,13 +181,10 @@ def _stage_jobs(
     for index, ids in enumerate(groups):
         sub = _slice_request(pending_request, ids)
         files, worker = sim_decks.stage_deck_job(sub, request_dir=request_dir)
-        try:
-            config, spec, ceiling = sim_decks_batch._prepare_decks_batch(
-                sub, files, worker, capacity_wait_flag=wait
-            )
-            root, digest = sim_decks_shard_map.stage_inputs(spec, index, staging)
-        except sim_batch.BatchError as exc:
-            raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
+        config, spec, ceiling = sim_decks_batch._prepare_decks_batch(
+            sub, files, worker, capacity_wait_flag=wait
+        )
+        root, digest = sim_decks_shard_map.stage_inputs(spec, index, staging)
         prepared.append(
             DeckJob(index, ids, config, spec, worker, ceiling, digest, upload_root=root)
         )
@@ -185,31 +218,37 @@ def prepare(
         is None
     ):
         document = recorded.document
-    # Keep original indexes and completed rows when each pending group is intact.
+    # Keep completed rows even if a new ceiling splits one of their siblings.
     old_rows = (
         {tuple(document[SLICES_KEY][e["index"]]): e for e in document["shards"]}
         if document
         else {}
     )
-    map_groups = groups
-    prior: dict[str, dict[str, Any]] = {}
-    if document and all(tuple(group) in old_rows for group in groups):
-        map_groups = document[SLICES_KEY]
-        prior = {str(e["index"]): e for e in document["shards"]}
+    map_groups = list(groups)
+    pending_ids = {unit for group in groups for unit in group}
+    map_groups.extend(
+        list(group) for group in old_rows if pending_ids.isdisjoint(group)
+    )
+    order = {unit["id"]: i for i, unit in enumerate(request[sim_decks.DECKS_FIELD])}
+    map_groups.sort(key=lambda group: order[group[0]])
     indexes = {tuple(group): i for i, group in enumerate(map_groups)}
+    prior = {
+        str(indexes[group]): {**entry, "index": indexes[group]}
+        for group, entry in old_rows.items()
+        if group in indexes
+    }
     for job in prepared:
         key = tuple(job.ids)
         job.index = indexes[key]
         old = old_rows.get(key)
-        if (
-            recorded
-            and old
-            and old.get("state") == "submitted"
-            and old.get("inputs_sha256", job.inputs_sha256) == job.inputs_sha256
-        ):
+        if recorded and old and job.can_reuse(old):
             job.job_id = old["job_id"]
             job.upload_root = None
-            prior[str(job.index)] = {**old, "index": job.index}
+            prior[str(job.index)] = {
+                **old,
+                "index": job.index,
+                "inputs_sha256": job.inputs_sha256,
+            }
         else:
             job.job_id = sim_batch.new_job_id()
             prior[str(job.index)] = sim_batch_shard_map.pending_entry(
@@ -273,7 +312,7 @@ def run_pending(
     pending_request = _slice_request(request, [u["id"] for u in pending])
     # Apply the launch flag to the dispatch, preserving older maps' request identity.
     pending_request = _with_capacity_retries_override(pending_request, capacity_retries)
-    retained = recorded.pending_slices(pending) if recorded else []
+    retained = recorded.pending_slices(pending_request, pending) if recorded else []
     slices = retained or sim_decks_split.plan_slices(pending_request, pending)
     if len(slices) > 1 or retained or sim_decks_resume.retry_shards():
         return sim_decks_split.run_split(
