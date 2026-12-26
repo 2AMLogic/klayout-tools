@@ -1939,8 +1939,89 @@ Two details are deliberate:
 Omitting both fields emits neither line and leaves the generated Tcl
 byte-identical to before this field existed.
 
-Per-port delay maps and full caller-supplied SDC remain follow-on work to
-issue #1865. For multicycle exceptions, use `constraints.multicycle_paths`.
+Full caller-supplied SDC remains follow-on work to issue #1865. For per-port
+delays, see the next section; for multicycle exceptions, use
+`constraints.multicycle_paths`.
+
+### Per-port delays (`input_delays` / `output_delays`, issue #10678)
+
+The two scalars give every non-clock input, and every output, the same
+arrival time against the first clock. A design whose inputs arrive at
+different times could not be given the constraints `klt sta` signs it off
+with: a reset that settles early in the cycle beside data that arrives late,
+or a port launched by a second clock. Omitting the scalar left those paths
+untimed, so `repair_design` and `repair_timing` never saw them; one scalar
+timed every input with the earliest arrival.
+
+The two maps take `klt sta`'s shape and go through its validator, so a
+request one command accepts the other accepts, with the same request errors:
+
+```json
+"constraints": {
+  "clocks": [{"port": "clk_slow", "period_ns": 40}, {"port": "clk_fast", "period_ns": 10}],
+  "input_delay_ns": 3.0,
+  "output_delay_ns": 2.0,
+  "input_delays": {
+    "rst_n": {"max_ns": 0.3, "clock": "clk_slow"},
+    "data":  {"clock": "clk_fast", "min_ns": 0.2, "max_ns": 1.5}
+  },
+  "output_delays": {"q": {"max_ns": 0.4}}
+}
+```
+
+Every generated session — the four stages, the corner sweep and the
+`post_route_spef` pass — emits the port check `klt sta` runs and then the
+delays, right after the clock declarations. For the inputs of the request
+above:
+
+```tcl
+set klt_input_excluded [list clk_slow clk_fast rst_n data]
+set klt_input_default_ports {}
+foreach klt_port [all_inputs] {
+    if {[lsearch -exact $klt_input_excluded [get_full_name $klt_port]] < 0} {
+        lappend klt_input_default_ports $klt_port
+    }
+}
+if {[llength $klt_input_default_ports] > 0} {
+    set_input_delay 3.0 -clock clk_slow $klt_input_default_ports
+}
+set_input_delay -max 0.3 -clock clk_slow [dict get $klt_ports_by_name rst_n]
+set_input_delay -min 0.2 -clock clk_fast [dict get $klt_ports_by_name data]
+set_input_delay -max 1.5 -clock clk_fast [dict get $klt_ports_by_name data]
+```
+
+The output side follows the same shape. Details that are deliberate:
+
+- **A scalar is the default for the ports its map leaves out.** `3.0` above
+  reaches every input that is neither `rst_n` nor `data` nor a clock port. A
+  mapped port never receives the scalar, not even on the side its entry
+  omits: an entry with only `min_ns` leaves that port's setup arrival
+  unconstrained. Without a scalar, the unmapped ports stay unconstrained.
+- **All declared clock ports stay out of the input default**, as without a
+  map.
+- **An entry's `clock` picks the clock its arrival is measured from.** It
+  may name any `constraints.clocks` port or `constraints.generated_clocks`
+  name; `data` is timed against `clk_fast`. Without `clock` the entry uses
+  the clock the scalars use: the first clock, or `klt_virtual_clk` on a
+  port-less run. An entry with `clock` but no bound is a request error, and
+  a map on a run with no clock at all is one too, as the scalars are.
+- **Keys are literal port names, checked in the session.** Each key must
+  name exactly one port of a direction its map allows (`input`/`inout` for
+  `input_delays`, `output`/`inout` for `output_delays`). A key that does not
+  stops the first session, `floorplan`, before any stage work, as a request
+  error in `klt sta`'s wording:
+
+  ```text
+  per-port I/O delay constraint(s) rejected: constraints.input_delays['nope']: no port with exactly this name in the design
+  ```
+
+- **The response echoes what was applied.** `input_delays` and
+  `output_delays` appear only when the request gave them, each port with the
+  bounds and `clock` its entry gave, so a caller can compare this request
+  with the `klt sta` request it is signed off under.
+- **A request without the maps is unchanged.** With both fields omitted or
+  `{}`, the generated Tcl is byte-identical to the scalar-only Tcl above and
+  the response carries neither echo.
 
 ### Multicycle paths
 
@@ -2224,6 +2305,36 @@ router ranks nets by slack; it was not tested. In the SDF, 858 of 3,821 lines
 changed. `route` and the sweep differ at the same corner because the two
 sessions estimate different loads on the clock's root net, which only counts
 once the clock is propagated.
+
+**A reset port shows the mode in hold.** The removal check on a register's
+asynchronous reset compares the reset's release with the clock edge as it
+reaches that register. An ideal clock delivers the edge at time zero; a
+propagated one delivers it after the tree's delay, so the same release has
+that much less slack. `nominal_hold_slack_ns` and `worst_hold_slack_ns`
+include the check, as `worst_slack_ns`, `total_negative_slack_ns` and
+`worst_setup_slack_ns` include recovery (issue #10910). Measured on
+2026-12-24 on 201 `dfxtp_1` flops in a chain and one `dfrtp_1` whose
+`RESET_B` is the input port `rst_n` with `input_delay_ns: 0.3` (10 ns
+clock, no hold margin, `tt_025C_1v80`, the same OpenROAD build;
+`tests/test_place_and_route_clock_mode.py` keeps the fixture), hold slack
+in ns:
+
+| Session | Removal check | Worst data path | Reported worst hold slack |
+|---|---:|---:|---:|
+| `klt sta`, ideal clocks | 0.52664 | 0.31595 | 0.31595 |
+| `route` stage, `nominal_hold_slack_ns` | | | 0.05356 |
+| corner sweep, `worst_hold_slack_ns` | | | 0.06238 |
+| `klt sta`, propagated clocks | 0.07315 | 0.32760 | 0.07315 |
+
+The in-flow sessions report one number per side and do not split it by
+check. Each is within 0.05 ns of the sign-off removal slack, which `klt sta`
+with `propagated_clock: true` reports as `worst_hold_path.check_type` on
+the routed DEF and SPEF. Read with ideal clocks, the same reset is 0.45 ns
+better than it is, and the worst hold check is a data path. Hold repair at
+`cts` had buffered the reset net, so the check is met: `repair_timing -hold`
+fixes removal too, with `constraints.hold_margin_ns` as its target there as
+on a data path. No margin was requested, and the removal check is the one
+left with the least slack.
 
 No request field selects the mode. For ideal numbers on a routed design, run
 `klt sta` on `def_path`, whose default is ideal.
@@ -4136,6 +4247,7 @@ live re-measurement above.
 | `constraints.power_activity` | object \| omitted | Additive field (issue #4914). `{"activity"?: number >= 0, "duty"?: number in [0, 1]}`, at least one key; validation, errors and semantics are `klt sta`'s (issue #3744). Emitted as `set_power_activity -global ...` before the power report in each stage that reports power, so `estimated_power_mw` is computed under it; echoed in `power_basis`. Global activity/duty only (no VCD/SAIF, and no `klt sta`-style `constraints.power_activity_pins` per-pin form, issue #9590). Omitted, the generated Tcl and every number are unchanged. |
 | `constraints.input_delay_ns` | number \| omitted | Additive field (issue #1865) → `set_input_delay <ns> -clock <clock_port>` on every **non-clock** input port. Non-negative number when given (`0` is valid and meaningful — "the port is valid exactly at the clock edge"); **requires** a real or virtual clock, since `set_input_delay` is defined relative to a named clock. Omitted (the default) emits no `set_input_delay` line, byte-identical to this command's behavior before this field existed. Without it, a design whose only timing paths run *input port → register* has no constrained startpoint and every slack field degrades to the unconstrained sentinel — see "I/O timing constraints" below. |
 | `constraints.output_delay_ns` | number \| omitted | Additive field (issue #1865) → `set_output_delay <ns> -clock <clock_port> [all_outputs]`. Same validation, same clock requirement, and same omitted-default behavior as `input_delay_ns` above; the two are independently optional (either alone is valid). Covers the *register → output port* half of the same gap. |
+| `constraints.input_delays` / `.output_delays` | object \| omitted | Additive fields (issue #10678), per-port I/O delays in `klt sta`'s shape and through its validator: `{"<port>": {"min_ns": n, "max_ns": n, "clock": "<declared clock>"}}` → `set_input_delay -min/-max` / `set_output_delay -min/-max` on exactly that port. Each bound is independently optional (at least one per entry) and a bound an entry omits stays unconstrained; values are finite numbers and may be negative, with `min_ns <= max_ns` when both are given. Keys are literal names of one scalar port or one bus bit (`data[3]`), never a wildcard, a whole bus or Tcl. `clock` may name any `constraints.clocks` port or `constraints.generated_clocks` name; without it the entry uses the clock the scalars use, the first clock or `klt_virtual_clk` on a port-less run. The scalars become the default for the ports absent from the map, and every declared clock port still stays out of the scalar input default. Omitted or `{}` emits nothing, byte-identical to before the fields existed. Requires a clock, as the scalars do. Echoed as `input_delays` / `output_delays`, only when given. See [Per-port delays](#per-port-delays-input_delays--output_delays-issue-10678). |
 | `constraints.setup_margin_ns` / `.hold_margin_ns` | number \| omitted | Additive field (issue #8464) → `repair_timing -setup_margin <ns>` / `-hold_margin <ns>`, appended to the `place` stage's `repair_timing` and to both `cts` repairs (`repair_timing`, then `repair_timing -hold`; issue #10098). Each is independently optional; a finite number `>= 0` when given (`0` is valid and explicit — the flag is still emitted). Booleans, negative numbers, NaN/infinity and non-numbers are request errors naming the field. **Requires** a real or virtual clock: on an unconstrained run `repair_timing` is skipped, so a margin there is an error. The margin is the slack `repair_timing` *targets* at the repair corner (`pdk.corner`), against that stage's `estimate_parasitics -placement` basis — the lever for the in-flow → extracted-SPEF slack gap, without distorting `clock_period_ns` (which shifts every reported slack, `fmax_mhz`, `corners[]` and `spef_sta`). Reported slack is unchanged by it: the corner sweep and `post_route_spef` STA still measure true slack against `clock_period_ns`. Omitted, the generated Tcl is byte-identical to before this field existed. Echoed in `timing_repair`. See [Timing-repair margins](#timing-repair-margins). |
 | `seed` | integer | Placement/routing seed. **Required** — P&R is genuinely stochastic; a stored result must be reproducible. Echoed unchanged in the response. |
 | `target_stage` | string | One of `"floorplan"`, `"place"`, `"cts"`, `"route"` (default) — how far this run is asked to go. See "Partial completion" below. |
@@ -4812,6 +4924,8 @@ uncapped.
 | `clock_roots` | array of objects | OpenSTA's real root clocks at the last completed stage, in request order. Each entry gives the linked `port`, measured `period_ns`, and number of sequential cells clocked by it (`clocked_registers`). Each `stages[]` entry carries its own inventory. Virtual and unconstrained runs report an empty array. |
 | `generated_clocks` | array of objects | Additive field (issue #10034). The request's `constraints.generated_clocks` at the last completed stage, each with its `index`, generated `name`, `source`, `pin`, `divide_by` or `edges`, measured `period_ns` and number of sequential cells clocked by it (`clocked_registers`) — the same evidence `klt sta` reports for a generated clock. Each `stages[]` entry carries its own inventory; `[]` when none were declared. |
 | `timing_coverage` | object | Additive field (issue #10034). `{unclocked_registers, corner_sweep_excludes_unclocked_registers}`: how many sequential cells have no in-flow clock reaching their clock pin at the last completed stage (also on each `stages[]` entry), and whether the post-route sweep therefore leaves them out. When no clocks are declared the count includes all linked registers. Both fields are `null` when the engine omits the measurement. See [Timing coverage](#timing-coverage-timing_coverage-issue-10034). |
+| `input_delays` | object | Additive field (issue #10678), present only when the request gave `constraints.input_delays`: the applied map in the request's shape, each port with the bounds and `clock` its entry gave and an omitted bound still omitted. Absent for a request without the map or with `{}`, which then also generates the previous Tcl byte for byte. See [Per-port delays](#per-port-delays-input_delays--output_delays-issue-10678). |
+| `output_delays` | object | Additive field (issue #10678): the same echo of `constraints.output_delays`, under the same rule. |
 | `stage_reached` | string | The last stage this run actually completed. Always equal to or beyond the request's own `target_stage` in a successful response. |
 | `seed` | integer | Echo of the request. |
 | `netlist` | `{path, scope}` | Additive field (issue #3751). The gate-level netlist the run placed — the file `request.netlist` names — as the `{path, scope}` envelope (`docs/json-contract.md`): `{"path": "<repo-relative POSIX path>", "scope": "repo"}`, or `{"path": null, "scope": "external"}` when it lies outside the repo (an absolute path is never emitted). `provenance.input.content_hash` is the `sha256:` digest of the **raw bytes of this file**, with no transform, concatenation or temp copy, so `sha256sum <path>` reproduces it offline. In a `--backend batch` report each `corner_runs[]` entry carries the field as the runner emitted it (that unit's own netlist). |
@@ -4820,14 +4934,14 @@ uncapped.
 | `timing_repair` | object | Additive field (issue #8464); no `schema_version` bump. `{"setup_margin_ns": number\|null, "hold_margin_ns": number\|null, "parasitic_basis": "placement"\|null}` — the `constraints.setup_margin_ns`/`hold_margin_ns` actually passed to `repair_timing` (`null` when omitted), next to the parasitic basis that repair decision was made against. `parasitic_basis` is `"placement"` whenever `repair_timing` ran — a constrained run whose `stage_reached` is `place` or later, where every repair pass runs right after `estimate_parasitics -placement` — and `null` when no repair ran (`target_stage: "floorplan"`, or an unconstrained run). It names the basis, never a different one: no repair runs at `route` or against the `post_route_spef` SPEF, so `corners[]` and `spef_sta` slacks can read worse than this basis by the estimate's own optimism. Each rebuilt corner carries its own block. See [Timing-repair margins](#timing-repair-margins). |
 | `die_area_um2` / `core_area_um2` / `utilization_pct` | number | From `initialize_floorplan`/`report_design_area_metrics`, at `stage_reached`. |
 | `wirelength_um` | number \| null | HPWL at `stage_reached`; `null` before placement. |
-| `worst_slack_ns` / `total_negative_slack_ns` | number | WNS/TNS at `stage_reached`. Negative values are expected, not an error — a caller wanting a pass/fail gate on timing composes this contract into `klt eval`. A `target_stage: "floorplan"` request with no `constraints` (a clock is not required until `"place"`, see below) reports OpenROAD's own unconstrained-design sentinel (`1e+39`/`0`) rather than a real number — a `constraints`-less floorplan-only run has no clock to measure slack against, and this field is never fabricated to hide that. **That sentinel is not the only way to reach it** — a fully-constrained, fully-routed run of a design with no register-to-register path reports the identical `1e+39`/`0`. Check `timing_status` below before treating this number as a measurement. |
+| `worst_slack_ns` / `total_negative_slack_ns` | number | WNS/TNS at `stage_reached`, over every setup-side check: data setup, asynchronous **recovery** and clock-gating setup (issue #2741), so a reset released too close to the clock edge can be the check that sets both. Negative values are expected, not an error — a caller wanting a pass/fail gate on timing composes this contract into `klt eval`. A `target_stage: "floorplan"` request with no `constraints` (a clock is not required until `"place"`, see below) reports OpenROAD's own unconstrained-design sentinel (`1e+39`/`0`) rather than a real number — a `constraints`-less floorplan-only run has no clock to measure slack against, and this field is never fabricated to hide that. **That sentinel is not the only way to reach it** — a fully-constrained, fully-routed run of a design with no register-to-register path reports the identical `1e+39`/`0`. Check `timing_status` below before treating this number as a measurement. |
 | `timing_status` | string \| null | Additive field (issue #1865). `"constrained"` \| `"unconstrained"` \| `null` — whether the slack fields in this response are *measurements* at all, or OpenSTA's unconstrained-design sentinel (`1e+39`) restated. `"unconstrained"` whenever **any** slack field in scope carries the sentinel; `null` when the stage reported no slack metric at all (nothing to classify — not a claim either way). **A pass/fail gate on timing must require `timing_status == "constrained"` before reading any slack number**: `1e+39` is a positive value, so `worst_slack_ns >= 0` on its own reports "timing closed with maximum confidence" on a design that was never timed. The sentinel values themselves are reported verbatim and unchanged — this field is additive and retypes nothing. Restated per stage in `stages[]` and per corner in `corners[]` (and inside `spef_sta`), each computed from that entry's own slack values. See "I/O timing constraints" below for the most common way to *fix* an `"unconstrained"` result rather than merely detect it. |
 | `fmax_mhz` | number \| null | `null` before placement (floorplan-stage ideal-clock STA reports no `fmax`). Also `null` (issue #4914) wherever the same entry's `timing_status` is `"unconstrained"` (top level and each `stages[]` entry): with no timed path it is not an achievable clock. Check `timing_status` first; `"constrained"` and `null` statuses leave the number as reported. The number is the same OpenROAD `timing__fmax` metric `klt sta` reports, whose eligible clock paths exclude opposite-edge (rise-to-fall / fall-to-rise) paths — it can therefore overstate achievable frequency; see [`docs/cli/sta.md`](sta.md)'s `fmax_mhz` row and "Frequency estimate" note for the full basis (issue #7522; the `--format text` output carries the same qualification). |
 | `setup_violation_count` / `hold_violation_count` | integer \| null | `null` at the floorplan stage (no placement-aware timing yet). Nominal-corner count of **violating endpoints** (one `report_check_types -violators -format end` row per failing endpoint per path group, not every enumerated path) over the same timing-check families as the nominal setup/hold WNS/TNS: setup = data setup + asynchronous **recovery** + clock-gating setup (`-max_delay -recovery -clock_gating_setup`); hold = data hold + asynchronous **removal** + clock-gating hold (`-min_delay -removal -clock_gating_hold`) (issue #2741). Not swept: the corner-swept `worst_setup_slack_ns`/`worst_hold_slack_ns` below have no count counterpart. See [`docs/cli/sta.md`](sta.md)'s "Violation counts: check families" for the engine evidence and the gating caveats. |
-| `nominal_hold_slack_ns` | number \| null | Additive field (issue #1826). The single, nominal-corner hold WNS (`report_worst_slack_metric -hold`), mirroring `worst_slack_ns` above's setup-side value — a real slack-in-ns margin, not just the pass/fail count `hold_violation_count` already provides. `null` at the floorplan stage, matching `hold_violation_count`'s own gating. Named `nominal_hold_slack_ns` (not `worst_hold_slack_ns`) specifically to avoid colliding with the corner-swept `worst_hold_slack_ns` aggregate below — the two are independent fields that never replace one another, the same way `worst_slack_ns` and `worst_setup_slack_ns` already coexist (issue #949). |
+| `nominal_hold_slack_ns` | number \| null | Additive field (issue #1826). The single, nominal-corner hold WNS (`report_worst_slack_metric -hold`), mirroring `worst_slack_ns` above's setup-side value — a real slack-in-ns margin, not just the pass/fail count `hold_violation_count` already provides. Like that value it covers every check on its side: data hold, asynchronous **removal** and clock-gating hold, the same population `hold_violation_count` counts (issue #2741). Removal compares the release of an asynchronous reset with the clock edge as it reaches that register, so with [propagated clocks](#clock-mode-clock_mode-issue-10681) the tree's delay counts against it, and the check can be the worst hold check in a design whose data paths all have margin (issue #10910; see "A reset port" under "Clock mode"). `null` at the floorplan stage, matching `hold_violation_count`'s own gating. Named `nominal_hold_slack_ns` (not `worst_hold_slack_ns`) specifically to avoid colliding with the corner-swept `worst_hold_slack_ns` aggregate below — the two are independent fields that never replace one another, the same way `worst_slack_ns` and `worst_setup_slack_ns` already coexist (issue #949). |
 | `antenna_violation_count` | integer \| null | The post-repair antenna-*violating-net* count from `check_antennas`, run right after `repair_antennas`'s own reroute pass. `null` before the `"route"` stage — this is a DRC-signoff concern (`klt drc` on the merged GDS is the gate this metric tracks), not a connectivity one; `klt lvs` is unaffected by antenna repair. |
 | `route_drc_violation_count` | integer \| null | The violation count from `detailed_route -output_drc <rpt>`'s own report (TritonRoute's routing-legality check — short/spacing/via/etc. violations, distinct from the antenna check above), counting distinct complete `(type, sources, bbox, layer)` records from the **final** routing pass. Identical repeated records count once; incomplete records count individually. `0` for a DRC-clean route (a real `-output_drc` report is a 0-byte file in that case, not absent). `null` before the `"route"` stage — no `detailed_route` call has run yet (issue #938). |
-| `worst_setup_slack_ns` / `worst_hold_slack_ns` | number \| null | The corner-swept worst-case setup/hold slack, the lowest `setup_slack_ns`/`hold_slack_ns` in `corners` — see "Multi-corner setup/hold sweep" below. `null` before the `"route"` stage, or when a swept corner did not report the value; distinct from (and does not replace) `worst_slack_ns`, which stays the single nominal-corner value it has always been (issue #949). |
+| `worst_setup_slack_ns` / `worst_hold_slack_ns` | number \| null | The corner-swept worst-case setup/hold slack, the lowest `setup_slack_ns`/`hold_slack_ns` in `corners` — see "Multi-corner setup/hold sweep" below. Each covers every check on its side, as do the per-corner values it is the lowest of: `worst_setup_slack_ns` includes asynchronous **recovery** and `worst_hold_slack_ns` includes asynchronous **removal** (issue #10910). `null` before the `"route"` stage, or when a swept corner did not report the value; distinct from (and does not replace) `worst_slack_ns`, which stays the single nominal-corner value it has always been (issue #949). |
 | `max_transition_violation_count` / `max_capacitance_violation_count` | integer \| null | Additive fields (issue #1709). The **effective design-rule-check verdict** at the same swept corners as `worst_setup_slack_ns`/`worst_hold_slack_ns` above — how many pins violate whichever of the max-transition (OpenSTA `-max_slew`)/max-capacitance limit ends up tighter at those decks: the caller's own `constraints.max_transition_ns`/`.max_capacitance_pf` when given, or the loaded liberty deck's own per-pin limit otherwise — from `report_check_types ... -violators` run inside the sweep's own already-paid-for invocation. `0` on a design-rule-clean run (present-but-zero, like `route_drc_violation_count`); `null` before the `"route"` stage, and `null` when `pdk.sweep_corners` explicitly sweeps zero corners. Reported whether or not `constraints.max_transition_ns`/`.max_capacitance_pf` were given. There is deliberately **no** `max_fanout_violation_count` — see "Design-rule-check verdict" below. |
 | `library_limit_report_path` | string \| null | Per-pin slew and capacitance rows from the combined library-only route sweep. Also available on the route stage and for each swept corner. The path is null before route, with no library violations, or if report retention failed. |
 | `max_transition_violation_count_vs_library` / `max_capacitance_violation_count_vs_library` | integer \| null | Additive fields (issue #2357). The **library-only** counterpart of the pair above — the same check, run a second time in the same invocation *before* any caller-stated `constraints.max_transition_ns`/`.max_capacitance_pf` override is applied, so it reflects only what the loaded liberty decks themselves declare. Same `null`-before-`"route"`/present-but-zero-when-clean gating as the pair above. Lets a caller tell a guard-band overrun (this pair `0`, the effective pair above nonzero) apart from a genuine library violation (both pairs nonzero) directly from the report — see "Library-only counterpart" below. Identical to the pair above whenever the caller sets neither constraint field. |
