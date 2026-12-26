@@ -79,6 +79,10 @@ def user_deck_run(
                     return func(*bound.args, **bound.kwargs)
             except UserDeckError as exc:
                 raise ExtractError(str(exc)) from exc
+        if bound.arguments.get("_deck_pin") is not None and (
+            _argument(bound, "engine") == extract_runset.DEFAULT_ENGINE
+        ):
+            raise ExtractError("a deck module replay pin requires --deck-file")
         return func(*args, **kwargs)
 
     return wrapper

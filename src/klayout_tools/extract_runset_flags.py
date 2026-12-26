@@ -129,6 +129,8 @@ def parse_device_params(
 #: only the flags actually given are refused.
 REFUSED_FLAG_BY_PARAM: dict[str, str | dict[str, str]] = {
     "deck_name": "--deck",
+    # Internal replay evidence applies only to an executable Python deck module.
+    "_deck_pin": "a Python deck module replay pin",
     "pdk_variant": "--pdk",
     "pdk_root": "--pdk-root",
     "parasitics": "--parasitics",

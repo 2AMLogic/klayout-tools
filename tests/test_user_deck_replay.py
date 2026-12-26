@@ -11,7 +11,8 @@ from pathlib import Path
 import pytest
 
 from klayout_tools.cli import main
-from klayout_tools.extract import run_extract
+from klayout_tools.decks.user_deck import DeckPin
+from klayout_tools.extract import ExtractError, run_extract
 from klayout_tools.lvs import run_lvs
 from test_user_deck import _checkout, _finfet_inputs
 
@@ -112,3 +113,14 @@ def test_replay_opens_the_source_once_in_the_executor(tmp_path, verb):
     pid, path = opened.split("\t")
     assert path == source
     assert (int(pid) == proc.pid) == (verb == "extract")
+
+
+@pytest.mark.parametrize("engine", ["klayout", "klayout-runset"])
+def test_python_module_pin_cannot_be_ignored_by_another_deck(tmp_path, engine):
+    kwargs = {"engine": engine, "_deck_pin": DeckPin("current", "sha256:" + "0" * 64)}
+    if engine == "klayout-runset":
+        runset = tmp_path / "process.lvs"
+        runset.touch()
+        kwargs["deck_file"] = str(runset)
+    with pytest.raises(ExtractError, match="deck module replay pin"):
+        run_extract(str(tmp_path / "layout.gds"), None, **kwargs)
