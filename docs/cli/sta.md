@@ -172,6 +172,7 @@ primary clock’s ideal slew during analysis.
 | `constraints.report_ports` | list of strings \| omitted | Additive field (issue #3042). Literal port names (one scalar port or one bus bit such as `data[3]`) whose **own** worst setup and hold path is reported as `port_paths`, alongside the global `worst_*_path`. Same key rules as the per-port delay maps: no wildcards, whole buses or Tcl. Entries must be unique non-empty strings; the clock port, unknown and ambiguous names are request errors. Any direction is allowed. Omitted or `[]` emits nothing. See "Per-port path queries" below. |
 | `constraints.report_paths` | array\<object\> \| omitted | Additive field (issue #10679). List of `{from, to, through?}` selections whose **own** worst setup and hold path is reported as `selected_paths`: the path between two named ends, even when other paths are worse at both. Takes the selector keys of `constraints.multicycle_paths` below — per side exactly one of `from` / `from_port` (resp. `to` / `to_port`), optional `through`, `from_edge`, `to_edge` — and no `setup` / `hold`: it is read-only, declares no exception and adds no engine session. A malformed entry, an unknown key, a selector that matches nothing and an unclocked register are request errors naming `constraints.report_paths[<i>]`; a selection with no timed path is reported as `no_paths`. Omitted or `[]` emits nothing. See "Selected path queries" below. |
 | `constraints.report_path_stages` | boolean \| omitted | Additive field (issue #5783). `true` makes each `worst_setup_path` / `worst_hold_path` record also carry a `stages` block — that one path's own per-stage `{pin, cell, incr_ns, path_ns}` table (launch-to-capture order), so a failing path can be split for retiming from the committed record instead of endpoints-and-a-total. Works in both `def` and `verilog` modes, per corner on a `pdk.corners` response. Omitted or `false` emits no Tcl and leaves the response byte-identical. Any non-boolean value is a request error. See "Per-stage delay breakdown" below. |
+| `constraints.report_reg_to_reg` | boolean \| omitted | Additive field (issue #10955). `true` adds `reg_to_reg` to the single-corner response and to every `corners[]` entry: per path group, the worst setup-side and hold-side path among the paths that **start and end at a register**. A hard macro counts when its Liberty has a clocked output arc; a path into a macro with only setup/hold arcs, or into a clock gate, is not reported. This is the figure `worst_slack_ns` and `worst_paths_by_group` mix with port paths, so it is the one to read when port budgets are assumed rather than known. A path an input port launches or an output port captures is never a row of its own, but time borrowed through a transparent latch carries a port's input delay into the latch's row. Works in both `def` and `verilog` modes, per corner on a `pdk.corners` response, and is measured in the same session as every other path record: after `read_spef`, with the request's exceptions applied. Omitted or `false` emits no Tcl and leaves the generated script and the response byte-identical. A supplied value that is not a boolean, `null` included, is a request error. See "Register-to-register paths" below. |
 | `constraints.max_violating_endpoints` | integer \| omitted | Additive field (issue #7418). Positive integer capping each side of the `violating_endpoints` response field — the bounded list of violating endpoints (startpoint, endpoint, slack, path group) that `setup_violation_count` / `hold_violation_count` only count, so a consumer can characterise the *rest* of the violators (shared startpoint, clock-domain class) instead of scraping the retained engine log. The engine is asked for cap+1 rows per path group so `*_truncated` needs no second query. Works in both `def` and `verilog` modes, per corner on a `pdk.corners` response. Omitted emits no Tcl and leaves the response byte-identical. A boolean, float, zero or negative value is a request error. See "Response: `violating_endpoints`" below. |
 | `constraints.false_path_from` | list of strings \| omitted | Additive field (issue #2968). Literal **input** port names (one scalar port or one bus bit such as `cfg[3]`) excluded from timing with `set_false_path -from [get_ports <port>]`, emitted after the I/O-delay lines in every analysed corner. Use it for quasi-static configuration inputs whose paths are not real datapaths and would otherwise dominate WNS/TNS and the `worst_*_path` records. Same key rules as the per-port delay maps: no wildcards, whole buses or Tcl. Entries must be unique non-empty strings; the clock port, unknown, ambiguous and output-only names are request errors (`constraints.false_path_from rejected: ...`). `inout` ports are allowed. Omitted or `[]` emits nothing and the generated Tcl is byte-identical to before. The applied list is echoed as `false_path_from`. To cut only one edge of a port — the clock port included — use `false_path_edges` below. See "Timing exceptions" below. |
 | `constraints.false_path_edges` | array\<{port, edge}\> \| omitted | Additive field (issue #10036). List of `{"port": "<name>", "edge": "rise" \| "fall"}` entries, each cutting only the paths that **one edge** of that top-level port launches: `set_false_path -rise_from` / `-fall_from` on the checked literal port object, in request order, after the `false_path_from` cuts in every analyzed corner. Use it for a clock-as-data sampler captured by a clock whose edge coincides with one polarity of the sampled clock: the coincident sample is a functional don't-care that violates by construction, and a plain `false_path_from` on the port would also cut the real opposite-edge check. Same literal-port rules as `false_path_from` (one scalar port or bus bit, no wildcards or Tcl; unknown, ambiguous and output-only names are request errors, `constraints.false_path_edges rejected: ...`) and **the clock port is allowed** — one cut edge leaves the other timed. `edge` must be the string `rise` or `fall`; a port may appear once per edge (both edges cut equals a plain `false_path_from` on it); a repeated port+edge pair, an unknown key or a missing key is a request error (exit 1) naming the entry index. Omitted or `[]` emits nothing and the generated Tcl is byte-identical to before. The applied list is echoed as `false_path_edges`; an older `klt` silently ignores the field (`constraints` keys are not checked), so confirm the cut through that echo. It is `from`-only: `-rise_to`/`-fall_to` exist on `multicycle_paths` (`to_edge`). |
@@ -356,6 +357,7 @@ bump. Reports without the field still verify, and `--check` treats
 | `port_paths` | object \| omitted | Additive field (issue #3042), present only when `constraints.report_ports` is given — on the single-corner response and on every `corners[]` entry. `{"<port>": {"direction", "setup", "hold"}}` in request order; `setup`/`hold` are path records of the `worst_*_path` shape. See "Per-port path queries" below. |
 | `instance_paths` | object \| omitted | Additive field (issue #5754), present only when `constraints.report_instances` is given — on the single-corner response and on every `corners[]` entry. `{"<instance>": {"into": {"setup", "hold"}, "out_of": {"setup", "hold"}}}` in request order; the four records per instance are path records of the `worst_*_path` shape (`consistent_with_aggregate` always `null`). `into` is the worst path arriving at the instance's input pins; `out_of` is the worst path launching from its output pins. Output size is bounded by `entries × 4` records, never by design size or the instance's pin count. See "Per-instance path queries" below. |
 | `selected_paths` | array \| omitted | Additive field (issue #10679), present only when non-empty `constraints.report_paths` is given — on the single-corner response and on every `corners[]` entry. One record per request entry, in request order: `{index, from, through, to, setup, hold}`, the selector keys spelled as requested (`from_port`, `from_edge`, ... where the entry used them) and `setup`/`hold` path records of the `worst_*_path` shape (`consistent_with_aggregate` always `null`). See "Selected path queries" below. |
+| `reg_to_reg` | object \| omitted | Additive field (issue #10955), present only when `constraints.report_reg_to_reg` is `true` — on the single-corner response and on every `corners[]` entry. The shape of `worst_paths_by_group`: `{status, reason, setup, hold}`, each side a list of the same `{check_type, engine_check_role, startpoint, endpoint, startpoint_register_net, endpoint_register_net, slack_ns}` rows sorted worst-slack-first (engine order kept on ties), over the paths that start and end at a register. A hard macro counts when its Liberty has a clocked output arc; a path into a macro with only setup/hold arcs, or into a clock gate, is not reported. `status` is `"ok"` — the query ran, and a side on which it found no path is an empty list — or `"unavailable"` with both lists empty and a `reason`. A path an input port launches or an output port captures is never a row of its own (latch time borrowing aside). See "Register-to-register paths" below. |
 | `false_path_from` | array \| omitted | Additive field (issue #2968), present only when `constraints.false_path_from` is given: the exclusion list that was applied, in request order. On a multi-corner response it is hoisted to the top level (it is the same for every corner), not repeated in `corners[]`. |
 | `false_path_edges` | array \| omitted | Additive field (issue #10036), present only when `constraints.false_path_edges` is given: the edge cuts that were applied, `[{port, edge}]` in request order, hoisted like `false_path_from`. |
 | `multicycle_engine_sessions` | integer, omitted without exceptions | Number of OpenROAD timing sessions used for this corner's multicycle analysis. A single-corner report carries it beside `multicycle_paths`; multi-corner reports carry it on each `corners[]` entry. |
@@ -2658,6 +2660,129 @@ the two `*_register_net` fields are also present in each record, omitted here):
 - **Omitted means unchanged.** Without `report_paths` the generated Tcl and the
   response are byte-identical to before; there is no `selected_paths` key.
 
+### Register-to-register paths: `constraints.report_reg_to_reg` (issue #10955)
+
+`worst_slack_ns`, `worst_setup_path` and `worst_paths_by_group` reduce over
+every constrained path, port paths included. When a block's input and output
+budgets are assumed rather than known, the figure that does not depend on
+the assumptions is the slack between its registers alone — what a
+hand-written OpenSTA session reads with `report_checks -from [all_registers]
+-to [all_registers]`. Ask for it:
+
+```json
+"constraints": { "...": "...", "report_reg_to_reg": true }
+```
+
+Each corner then carries `reg_to_reg`, in the shape of
+`worst_paths_by_group`. Measured at `tt_025C_1v80` on
+`tests/fixtures/sta_reg_to_reg/reg_to_reg.v`, a 2 ns clock with a 1.6 ns
+arrival on `slow_in`:
+
+```json
+"reg_to_reg": {
+  "status": "ok",
+  "reason": null,
+  "setup": [
+    { "check_type": "setup", "engine_check_role": "setup",
+      "startpoint": "ff2/Q", "endpoint": "u_mac/D",
+      "startpoint_register_net": "n2", "endpoint_register_net": "mac_q",
+      "slack_ns": 1.52265 },
+    { "check_type": "recovery", "engine_check_role": "recovery",
+      "startpoint": "ff5/Q", "endpoint": "ff_rst/RESET_B",
+      "startpoint_register_net": "rst_q", "endpoint_register_net": "q_rst",
+      "slack_ns": 1.92641 }
+  ],
+  "hold": [
+    { "check_type": "removal", "engine_check_role": "removal",
+      "startpoint": "ff5/Q", "endpoint": "ff_rst/RESET_B",
+      "startpoint_register_net": "rst_q", "endpoint_register_net": "q_rst",
+      "slack_ns": -0.02014 },
+    { "check_type": "hold", "engine_check_role": "hold",
+      "startpoint": "ff2/Q", "endpoint": "u_mac/D",
+      "startpoint_register_net": "n2", "endpoint_register_net": "mac_q",
+      "slack_ns": 0.2202 }
+  ]
+}
+```
+
+The same session's `worst_setup_path` is `slow_in → ff3/D` at `0.29875` ns,
+a port path. Between registers the worst data setup path has `1.52265` ns of
+slack, and it ends at `u_mac`, a hard macro whose Liberty has a clocked
+output arc and a setup arc on its input.
+
+- **What is queried.** Per side, one
+  `find_timing_paths -from [all_registers] -to [all_registers] -path_delay
+  max|min -group_path_count 1 -endpoint_path_count 1`. It returns the worst
+  path end of every path group among the paths that launch from a listed
+  register and capture at one, so output grows with the number of path
+  groups, never with design size. `all_registers` lists flip-flops and
+  latches. A hard macro is listed when its Liberty has a clocked output arc
+  (`rising_edge` / `falling_edge`), with or without an `ff` group. A macro
+  with only setup/hold arcs is not listed, and neither is an integrated
+  clock gate nor a gating AND.
+- **What is left out.** A path that a register launches into an instance
+  outside that list is not a row, however small its slack: into a macro
+  with only setup/hold arcs (a DAC with registered digital inputs, say),
+  into the enable of an integrated clock gate, or into the enable of a
+  plain gating cell (the `clock_gating_setup` / `clock_gating_hold` checks).
+  Name those instances in
+  [`constraints.report_instances`](#per-instance-path-queries-constraintsreport_instances-issue-5754)
+  to read the worst path into each. That record can be a port path, so check
+  its `startpoint`.
+- **Rows.** The same fields and ordering as `worst_paths_by_group`, each
+  labelled by its own `check_type`. An asynchronous reset that a register
+  launches (`ff5/Q` above) is a `recovery` / `removal` row of its own path
+  group, so it cannot hide the data setup figure. Filter by `check_type` to
+  read one family:
+
+  ```python
+  rows = response["reg_to_reg"]["setup"]
+  data_setup = next(
+      (row["slack_ns"] for row in rows if row["check_type"] == "setup"), None
+  )  # None => no register-to-register data path in this session, not "0 slack"
+  ```
+
+- **No port rows.** `-from` and `-to` both select registers, so a path an
+  input port launches or an output port captures is never a row. Above,
+  `slow_in → ff3/D` and the port-driven reset `rst_n → ff_prst/RESET_B` are
+  in `worst_paths_by_group` and not here.
+- **Latch time borrowing.** A transparent latch can still carry a port
+  budget into a row. When data that a port launches borrows time through a
+  latch, the setup-side row that starts at the latch (`lat/Q`) includes the
+  borrowed time, so its slack depends on that port's input delay. Measured
+  on a port, latch, flip-flop chain: 0.4 ns more input delay, 0.4 ns less
+  slack on the `lat/Q` row.
+- **Status.** `"ok"` means the query ran. It does not mean that every
+  register-to-register path was covered: an empty side says the engine found
+  no path between the instances it lists, and the paths under "What is left
+  out" can still exist. A design with no listed register reports two empty
+  lists: the engine refuses an empty `-from`/`-to`, so
+  nothing is queried, and that is an empty result, not a failure.
+  `"unavailable"` with both lists empty and a `reason` means the query
+  failed or its rows were missing or malformed; rows are never partially
+  reported. No aggregate is measured over these paths, so the rows carry no
+  `consistent_with_aggregate`.
+- **Same session.** The query runs beside every other path record, after
+  `read_spef` and after the request's `multicycle_paths` and
+  `false_path_*` exceptions, so a row is the slack that session measured. A
+  path that is also its group's global worst carries the same `slack_ns` in
+  `worst_paths_by_group`, and a 2× setup multicycle on a
+  register-to-register path adds exactly one clock period to its row
+  (measured live).
+- **Omitted means unchanged.** Without the field the generated Tcl and the
+  response are byte-identical to before; there is no `reg_to_reg` key. A
+  missing key therefore means the query did not run, not that no path was
+  found.
+- **Text output.** One line per row, worst first, or the status and reason
+  when no row was read. A side with no path prints no line:
+
+  ```
+  reg_to_reg.setup[0]: setup ff2/Q -> u_mac/D slack_ns=1.52265
+  reg_to_reg.setup[1]: recovery ff5/Q -> ff_rst/RESET_B slack_ns=1.92641
+  reg_to_reg.hold[0]: removal ff5/Q -> ff_rst/RESET_B slack_ns=-0.02014
+  reg_to_reg.hold[1]: hold ff2/Q -> u_mac/D slack_ns=0.2202
+  ```
+
 ### What this is not
 
 - **Not a general path query.** `report_ports` returns one worst setup and one
@@ -2667,6 +2792,12 @@ the two `*_register_net` fields are also present in each record, omitted here):
   between two named ends. Only `report_paths` takes wildcards and pins.
   Top-N paths per port, instance or selection, selections by net,
   list-valued selectors and full path reports are not supported.
+- **Not every register-to-register path.** `reg_to_reg` (issue #10955)
+  returns the worst setup-side and the worst hold-side path end of each
+  path group among the paths that start and end at a register: one row
+  per group per side, never a top-N list, and a row names neither its
+  path group nor its clock edges. Paths into a macro with only setup/hold
+  arcs, or into a clock gate, are not among them.
 - **Not a completeness proof.** A port left out of a map with no scalar
   default stays unconstrained, and a `min_ns`-only entry leaves the setup
   side unconstrained. Neither produces a path record, so a clean

@@ -342,7 +342,6 @@ from ._sta_request_diag import (
     SPEF_NAME_MISMATCH_HINT,
     SPEF_NO_PIN_ATTACH_HINT,
     SPEF_SKIP_DRIVER_ONLY,
-    validate_name_list,
 )
 from ._sta_request_diag import SPEF_MISSING_NETS_BEGIN as _SPEF_MISSING_NETS_BEGIN
 from ._sta_request_diag import SPEF_MISSING_NETS_END as _SPEF_MISSING_NETS_END
@@ -412,11 +411,18 @@ from .post_route_sta_path_groups import (  # noqa: F401 -- re-exported names
     _WORST_PATHS_END,
     _empty_path_record,
     _port_paths,
+    _validate_report_ports,
     _worst_paths,
     _worst_paths_by_group,
 )
+from .post_route_sta_reg_to_reg import (
+    _reg_to_reg_corner_field,
+    _reg_to_reg_lines,
+    _validate_report_reg_to_reg,
+)
 from .post_route_sta_stages import (
     _attach_worst_path_stages,
+    _validate_report_path_stages,
     _worst_path_lines,
     _worst_path_stage_lines,
 )
@@ -673,6 +679,7 @@ def run_sta(
         ),
         report_ports=_validate_report_ports(request["constraints"], clock_port),
         report_path_stages=_validate_report_path_stages(request["constraints"]),
+        report_reg_to_reg=_validate_report_reg_to_reg(request["constraints"]),
         max_violating_endpoints=_validate_max_violating_endpoints(
             request["constraints"]
         ),
@@ -969,6 +976,7 @@ class _StaConstraints:
     boundary: dict[str, Any] | None
     report_ports: list[str] | None
     report_path_stages: bool
+    report_reg_to_reg: bool
     max_violating_endpoints: int | None
     false_path_from: list[str] | None
     false_path_edges: list[dict[str, str]] | None
@@ -1178,6 +1186,7 @@ def _dispatch_sta(
         "port_paths",
         "instance_paths",
         "selected_paths",
+        "reg_to_reg",
         "generated_clocks",
         "violating_endpoints",
     ):
@@ -1335,6 +1344,7 @@ def _run_corner_session(
         boundary=constraints.boundary,
         report_ports=constraints.report_ports,
         report_path_stages=constraints.report_path_stages,
+        report_reg_to_reg=constraints.report_reg_to_reg,
         max_violating_endpoints=constraints.max_violating_endpoints,
         false_path_from=constraints.false_path_from,
         report_instances=constraints.report_instances,
@@ -1449,6 +1459,9 @@ def _run_corner_session(
     )
     corner_fields.update(
         _selected.selected_paths_corner_field(stdout, constraints.selected_paths)
+    )
+    corner_fields.update(
+        _reg_to_reg_corner_field(stdout, constraints.report_reg_to_reg)
     )
     corner_fields.update(
         _violating_endpoints_corner_field(
@@ -2163,37 +2176,6 @@ def _validate_port_delay_maps(
     return _validate_delay_maps(constraints, clock_port, declared_clocks)
 
 
-def _validate_report_ports(
-    constraints: dict[str, Any], clock_port: str
-) -> list[str] | None:
-    """``constraints.report_ports`` (issue #3042): optional list of unique
-    literal port names (one scalar port or one bus bit, e.g. ``data[3]`` --
-    the same key rules as the :func:`_validate_port_delay_maps` maps) whose
-    own worst setup/hold path is reported as ``port_paths``. Returns the
-    list, or ``None`` when the field is omitted *or* empty (nothing is
-    emitted, so the generated Tcl is byte-identical to a request without
-    it). Existence and direction are verified inside the engine session
-    (:func:`_port_check_lines`); the clock port is rejected here."""
-    return validate_name_list(
-        constraints,
-        "report_ports",
-        clock_port=clock_port,
-        clock_reason="it has no data path of its own",
-    )
-
-
-def _validate_report_path_stages(constraints: dict[str, Any]) -> bool:
-    """``constraints.report_path_stages`` (issue #5783): optional boolean;
-    ``False`` when omitted, so an unrequested session is byte-identical."""
-    field = "request.constraints.report_path_stages"
-    value = constraints.get("report_path_stages")
-    if value is None:
-        return False
-    if not isinstance(value, bool):
-        raise PostRouteStaError(f"{field} must be a boolean")
-    return value
-
-
 def _resolve_pdk_selection(
     request: dict[str, Any],
 ) -> tuple[str, str | None, list[str] | None]:
@@ -2821,6 +2803,7 @@ def _build_sta_session_lines(
     boundary: dict[str, Any] | None = None,
     report_ports: list[str] | None = None,
     report_path_stages: bool = False,
+    report_reg_to_reg: bool = False,
     max_violating_endpoints: int | None = None,
     false_path_from: list[str] | None = None,
     report_instances: list[str] | None = None,
@@ -2888,6 +2871,7 @@ def _build_sta_session_lines(
     lines += _violation_count_lines()
     lines += _register_nets.path_pin_note_setup_lines()  # issue #10689
     lines += _worst_path_lines()
+    lines += _reg_to_reg_lines(report_reg_to_reg)  # issue #10955
     lines += _worst_path_stage_lines(report_path_stages)  # issue #5783
     lines += _violating_endpoint_lines(max_violating_endpoints)  # issue #7418
     lines += _port_path_lines(report_ports)

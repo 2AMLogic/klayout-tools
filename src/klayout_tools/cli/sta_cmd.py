@@ -237,6 +237,7 @@ def _print_slack_fields(fields: dict, *, indent: str) -> None:
             _print_path_record(f"{indent}port_paths[{port}].{side}", entry[side])
     _print_instance_paths(fields, indent=indent)
     _print_selected_paths(fields, indent=indent)
+    _print_reg_to_reg(fields.get("reg_to_reg"), indent=indent)
     print(f"{indent}clock_skew_ns: {fields['clock_skew_ns']}")
     _print_clock_propagation(fields.get("clock_propagation"), indent=indent)
     print(f"{indent}estimated_power_mw: {fields['estimated_power_mw']}")
@@ -300,6 +301,25 @@ def _print_selected_paths(fields: dict, *, indent: str) -> None:
         print(f"{label}: {selection}")
         for side in ("setup", "hold"):
             _print_path_record(f"{label}.{side}", entry[side])
+
+
+def _print_reg_to_reg(block: dict | None, *, indent: str) -> None:
+    """Issue #10955: one line per register-to-register path, worst first, or
+    the block's status and reason when the query did not run. Nothing is
+    printed for a request without ``report_reg_to_reg``, and a side with no
+    such path prints no line."""
+    if not block:
+        return
+    if block["status"] != "ok":
+        print(f"{indent}reg_to_reg: {block['status']} ({block['reason']})")
+        return
+    for side in ("setup", "hold"):
+        for index, row in enumerate(block[side]):
+            print(
+                f"{indent}reg_to_reg.{side}[{index}]: {row['check_type']} "
+                f"{row['startpoint']} -> {row['endpoint']} "
+                f"slack_ns={row['slack_ns']}"
+            )
 
 
 def _print_constraint_completeness(block: dict | None, *, indent: str) -> None:
