@@ -31,8 +31,9 @@ this document (and the code) win.
   remains the way to choose another path (`.gz` included) and wins outright
   when both are given; a path directly inside `<outdir>` gets the directory
   created the same way
-  ([#8908](https://github.com/2AMLogic/klayout-tools/issues/8908)). A launch
-  the batch fleet refused saves its error envelope to the same destinations
+  ([#8908](https://github.com/2AMLogic/klayout-tools/issues/8908)). A run
+  the batch backend ends in an error saves the error envelope to the same
+  destinations
   ([#11288](https://github.com/2AMLogic/klayout-tools/issues/11288)); see
   `--report-out` below.
 - `--backend` — execution backend for the corner matrix, overriding the
@@ -217,16 +218,19 @@ this document (and the code) win.
   behind a write error. Any other parent directory must already exist. The
   report is staged as a sibling temporary file and renamed into
   place, so the path's parent directory must be writable; a failed write
-  preserves the previous file. A launch the batch fleet refused
-  ([#11288](https://github.com/2AMLogic/klayout-tools/issues/11288)) ends the
-  run in a top-level error envelope, and that envelope is saved to the same
-  destinations under the same rule — byte-identical to the JSON document on
-  stderr, with exit 1 and both streams unchanged — so a `batch_no_capacity`
-  refusal leaves its `code`, `limit` and `pool_error_counts` on disk. That
-  save is best effort: a destination that cannot be written is not reported
-  in place of the refusal. Any other error refused the run before it started
-  (a bad request, a `--report-out` aimed at the shard map, an outdir another
-  run owns) and creates nothing.
+  preserves the previous file. A run the batch backend ends in an error
+  ([#11288](https://github.com/2AMLogic/klayout-tools/issues/11288)) — a
+  refused or unconfirmed launch, an exhausted launch ceiling, a failed
+  upload or collection — saves its error envelope to the same destinations
+  under the same rule. The file is byte-identical to the JSON document on
+  stderr, so a `batch_no_capacity` refusal leaves its `code`, `limit` and
+  `pool_error_counts` on disk; exit 1 is unchanged. The run holds its
+  output-directory lock until the file is written. A destination that cannot
+  be written keeps what was there, and `error.message` then ends in `could
+  not write report to '<path>': <reason>`, with `code` and the other fields
+  as they were. No envelope is saved for an error `klt` raises itself (a bad
+  request, a `--report-out` aimed at the shard map, an outdir another run
+  owns), for a `local` or `remote` backend error, or over a shard map.
 - `--portable-paths` — keep the submitting machine's engine path out of the
   report
   ([#10937](https://github.com/2AMLogic/klayout-tools/issues/10937)). On

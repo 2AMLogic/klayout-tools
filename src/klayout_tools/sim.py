@@ -1834,7 +1834,7 @@ def _dispatch_deck_request(
         )
     # Attach may update a map outside the collected trees. Own outermost first.
     outdir = sim_decks.resolve_deck_outdir(artifacts_dir, request_dir)
-    if _ownership is not None and not submit_only and not dry_run:
+    if _ownership is not None and not dry_run:
         map_dir = None
         if attach_job_id and attach_job_id.endswith(".json"):
             map_dir = os.path.dirname(os.path.realpath(attach_job_id))

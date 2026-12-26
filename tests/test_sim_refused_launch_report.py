@@ -1,38 +1,53 @@
-"""Report destinations and error envelopes for refused single-request simulations."""
+"""Report destinations and error envelopes for single-request simulations the
+batch backend ends in an error."""
 
 from __future__ import annotations
 
 import gzip
 import json
+import threading
 
 import pytest
 
+from helpers.subprocess_fakes import fake_completed
 from klayout_tools import output_lock
-from klayout_tools.cli import main
+from klayout_tools.cli import main, sim_report_out
+from klayout_tools.sim_batch_contract import BatchError
 from klayout_tools.sim_errors import SimError
 from test_output_lock import _assert_locked_envelope, _sim_request, _snapshot
 from test_output_lock import _lock_registry as _lock_registry
 from test_output_lock import holder_factory as holder_factory
 from test_output_lock import stub_ngspice as stub_ngspice
+from test_sim_batch import _VCPU_REFUSAL, _FakeRunner, _install_fake_batch_transport
+from test_sim_batch_launch_retry import _RESERVATION_REFUSAL
+from test_sim_decks import write_request
+from test_sim_decks_batch_split import _request
 from test_sim_report_out import _run
 
 
 def _refuse(monkeypatch, exc):
-    """A sweep that raises before producing a report."""
+    """A sweep that takes its output directory, then raises before producing
+    a report."""
 
-    def run(*args, **kwargs):
+    def run(*args, _ownership, **kwargs):
+        root = kwargs["artifacts_dir"] or "owned"
+        _ownership.enter_context(output_lock.hold_output_dir(root))
         raise exc
 
     monkeypatch.setattr("klayout_tools.cli.sim_cmd.run_sim", run)
 
 
-_NO_CAPACITY = dict(code="batch_no_capacity")
+def _no_capacity(message):
+    """The batch backend's refusal, wrapped as ``run_sim`` raises it."""
+    exc = SimError(message, code="batch_no_capacity")
+    exc.__cause__ = BatchError(message, code="batch_no_capacity")
+    return exc
 
 
 def test_refused_launch_saves_error_envelope_byte_identical_to_stderr(
     tmp_path, capsys, monkeypatch
 ):
-    _refuse(monkeypatch, SimError("batch backend failed: no capacity", **_NO_CAPACITY))
+    _refuse(monkeypatch, _no_capacity("batch backend failed: no capacity"))
     code, out = _run(tmp_path, capsys, "--report-out", str(tmp_path / "r.json"))
     assert code == 1
     assert out.out == ""
@@ -45,7 +60,7 @@ def test_refused_launch_saves_error_envelope_byte_identical_to_stderr(
 
 
 def test_refused_launch_saves_gzip_error_envelope(tmp_path, capsys, monkeypatch):
-    _refuse(monkeypatch, SimError("no capacity", **_NO_CAPACITY))
+    _refuse(monkeypatch, _no_capacity("no capacity"))
     code, out = _run(tmp_path, capsys, "--report-out", str(tmp_path / "r.json.gz"))
     assert code == 1
     assert gzip.decompress((tmp_path / "r.json.gz").read_bytes()) == out.err.encode()
@@ -76,7 +91,7 @@ def test_refused_launch_saves_to_the_completed_run_destinations(
     sits directly inside; neither writes nothing."""
     monkeypatch.chdir(tmp_path)
     (tmp_path / "req.json").write_text("{}")
-    _refuse(monkeypatch, SimError("no capacity", **_NO_CAPACITY))
+    _refuse(monkeypatch, _no_capacity("no capacity"))
     code = main(["sim", "req.json", "--format", "json", *options])
     document = capsys.readouterr().err
     assert code == 1
@@ -95,7 +110,7 @@ def test_refused_launch_saves_json_envelope_under_text_format(
     request = "deck\tlist.json"
     (tmp_path / request).write_text("{}")
     message = f"no capacity for {request}"
-    _refuse(monkeypatch, SimError(message, **_NO_CAPACITY))
+    _refuse(monkeypatch, _no_capacity(message))
     path = tmp_path / "r.json"
     assert main(["sim", request, "--report-out", str(path), "--format", "text"]) == 1
     out = capsys.readouterr()
@@ -109,23 +124,49 @@ def test_refused_launch_saves_json_envelope_under_text_format(
 def test_refused_launch_keeps_its_error_when_the_save_fails(
     tmp_path, capsys, monkeypatch
 ):
-    """As ``klt pex --envelope-out``: the refusal is what the caller must
-    see, and an unwritable destination is not raised in its place."""
+    """The refusal keeps its code and message, and the destination that could
+    not be written is named after it with the reason."""
     bad = tmp_path / "missing-dir" / "r.json"
-    _refuse(monkeypatch, SimError("no capacity", **_NO_CAPACITY))
+    _refuse(monkeypatch, _no_capacity("no capacity"))
     code, out = _run(tmp_path, capsys, "--report-out", str(bad))
     assert code == 1
     assert out.out == ""
-    assert json.loads(out.err)["error"]["code"] == "batch_no_capacity"
+    error = json.loads(out.err)["error"]
+    assert error["code"] == "batch_no_capacity"
+    assert error["message"].startswith(
+        f"no capacity; could not write report to '{bad}': "
+    )
+    assert "No such file or directory" in error["message"]
     assert not bad.parent.exists()
+
+
+@pytest.mark.parametrize("fmt", ["json", "text"])
+def test_a_failed_save_leaves_the_previous_report_and_says_so(
+    tmp_path, capsys, monkeypatch, fmt
+):
+    previous = tmp_path / "out" / "report.json"
+    previous.parent.mkdir()
+    previous.write_text('{"status": "pass"}')
+
+    def deny(report, path):
+        raise PermissionError(13, "Permission denied", path)
+
+    monkeypatch.setattr(sim_report_out, "write_json_file", deny)
+    _refuse(monkeypatch, _no_capacity("no capacity"))
+    code, out = _run(tmp_path, capsys, "-o", str(previous.parent), "--format", fmt)
+    assert code == 1
+    assert out.out == ""
+    assert f"no capacity; could not write report to '{previous}': " in out.err
+    assert "Permission denied" in out.err
+    assert previous.read_text() == '{"status": "pass"}'
 
 
 @pytest.mark.parametrize("fmt", ["json", "text"])
 def test_an_error_that_is_not_a_refused_launch_writes_no_report(
     tmp_path, capsys, monkeypatch, fmt
 ):
-    """A run refused before it started owns no destination: a bad request
-    creates no ``-o`` and overwrites no ``--report-out``."""
+    """An error ``klt`` raises itself, not the batch backend, overwrites
+    nothing, the run holding its output directory included."""
     outdir = tmp_path / "run"
     outdir.mkdir()
     (outdir / "report.json").write_text("previous report")
@@ -146,6 +187,125 @@ def test_an_error_that_is_not_a_refused_launch_writes_no_report(
     assert "netlist 'tb.spice' not found" in out.err
     assert (outdir / "report.json").read_text() == "previous report"
     assert (outdir / "summary.json").read_text() == "previous summary"
+
+
+def test_a_run_refused_before_it_owns_a_destination_writes_no_report(
+    tmp_path, capsys, monkeypatch
+):
+    def run(*args, **kwargs):
+        raise _no_capacity("no capacity")
+
+    monkeypatch.setattr("klayout_tools.cli.sim_cmd.run_sim", run)
+    outdir = tmp_path / "run"
+    code, _out = _run(tmp_path, capsys, "-o", str(outdir))
+    assert code == 1
+    assert not outdir.exists()
+
+
+@pytest.mark.parametrize("destination", ["out/batch-shards.json", "map.json"])
+def test_an_error_envelope_never_replaces_a_shard_map(
+    tmp_path, capsys, monkeypatch, destination
+):
+    """``--attach`` needs the map: neither the file of that name nor the one
+    ``--attach`` was given is overwritten."""
+    path = tmp_path / destination
+    path.parent.mkdir(exist_ok=True)
+    path.write_text("the shard map")
+    _refuse(monkeypatch, _no_capacity("no capacity"))
+    attach = ["--attach", str(path)] if destination == "map.json" else []
+    code, _out = _run(tmp_path, capsys, "--report-out", str(path), *attach)
+    assert code == 1
+    assert path.read_text() == "the shard map"
+
+
+_TERMINAL_LAUNCHES = {
+    "batch_no_capacity": fake_completed(stderr=_VCPU_REFUSAL, returncode=1),
+    "batch_reservation_unconfirmed": fake_completed(
+        stderr=_RESERVATION_REFUSAL, returncode=1
+    ),
+    "batch_launch_attempts_exhausted": fake_completed(
+        stderr="job has used its launch ceiling", returncode=76
+    ),
+}
+
+
+def _locked_to_others(directory):
+    """True when another thread is refused ``directory``'s output lock."""
+    refused = []
+
+    def contend():
+        try:
+            with output_lock.hold_output_dir(directory):
+                pass
+        except output_lock.OutputDirLockedError:
+            refused.append(True)
+
+    thread = threading.Thread(target=contend)
+    thread.start()
+    thread.join()
+    return bool(refused)
+
+
+@pytest.mark.skipif(
+    output_lock.fcntl is None, reason="output-directory locking needs fcntl.flock"
+)
+@pytest.mark.parametrize(
+    "mode",
+    [(), ("--submit-only", "--max-units-per-job", "1")],
+    ids=["blocking", "split-submit"],
+)
+@pytest.mark.parametrize("error_code", _TERMINAL_LAUNCHES)
+def test_a_launch_that_ends_the_run_is_saved_under_the_output_lock(
+    tmp_path, monkeypatch, capsys, error_code, mode
+):
+    """Every launch failure leaves the CLI's document at the destination, and
+    another run cannot take the directory until it is written."""
+    runner = _install_fake_batch_transport(monkeypatch, runner=_FakeRunner())
+    for _ in range(3 if mode else 1):
+        runner.queue("launch", _TERMINAL_LAUNCHES[error_code])
+    request = write_request(tmp_path, _request(tmp_path, count=3))
+    outdir = tmp_path / "out"
+    write = sim_report_out.write_json_file
+    locked = []
+
+    def write_and_probe(report, path):
+        locked.append(_locked_to_others(outdir))
+        write(report, path)
+
+    monkeypatch.setattr(sim_report_out, "write_json_file", write_and_probe)
+
+    argv = ["sim", str(request), "-o", str(outdir), "--wait-for-capacity", "0"]
+    assert main([*argv, "--format", "json", *mode]) == 1
+    document = capsys.readouterr().err
+    saved = (outdir / "report.json").read_text()
+    assert saved == document[document.index("{\n") :]
+    assert json.loads(saved)["error"]["code"] == error_code
+    assert locked == [True]
+    assert not _locked_to_others(outdir)
+
+
+@pytest.mark.skipif(
+    output_lock.fcntl is None, reason="output-directory locking needs fcntl.flock"
+)
+def test_a_completed_report_is_written_under_the_output_lock(
+    tmp_path, monkeypatch, capsys
+):
+    outdir = tmp_path / "out"
+    locked = []
+
+    def run(*args, _ownership, **kwargs):
+        _ownership.enter_context(output_lock.hold_output_dir(outdir))
+        return {"dry_run": True, "units": [], "staged_files": [], "warnings": []}
+
+    monkeypatch.setattr("klayout_tools.cli.sim_cmd.run_sim", run)
+    monkeypatch.setattr(
+        sim_report_out,
+        "write_json_file",
+        lambda report, path: locked.append(_locked_to_others(outdir)),
+    )
+    code, _out = _run(tmp_path, capsys, "--report-out", str(tmp_path / "r.json"))
+    assert code == 0
+    assert locked == [True]
 
 
 @pytest.mark.skipif(
