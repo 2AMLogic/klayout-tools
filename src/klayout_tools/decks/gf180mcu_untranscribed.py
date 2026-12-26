@@ -13,7 +13,6 @@ from __future__ import annotations
 #: ids) as `coverage.unmodeled_rules` (informational, not graded, so `status` stays
 #: `clean`). Remove an id when its rule is added.
 UNTRANSCRIBED_RULES: dict[str, str] = {
-    "ESD.3a": "measured to NCOMP, a derived layer (COMP inside Nplus), not a drawn one",
     "ESD.3b": (
         "`esd.not_outside(pcomp)`: PCOMP is derived and the rule is a "
         "min/max-space polygon selector"
@@ -23,7 +22,10 @@ UNTRANSCRIBED_RULES: dict[str, str] = {
     ),
     "ESD.6": "needs `tgate` edges (MOS gate recognition) and a projection check",
     "ESD.7": "`esd.not_outside(pcomp)`: PCOMP is derived",
-    "ESD.9": "`esd.not_overlapping(dualgate)`: no polygon-selector check kind",
+    "ESD.9": (
+        "`esd.not_overlapping(dualgate)`: the `not_interacting` mode differs on "
+        "shapes that only touch Dualgate"
+    ),
     "ESD.10": "needs LVS_IO (119/5) and a COMP & ESD derivation",
     "ESD.pl": "needs `tgate` edges (MOS gate recognition) on Dualgate poly",
     "GR.1": (
@@ -31,9 +33,6 @@ UNTRANSCRIBED_RULES: dict[str, str] = {
         "polygon-selector check kind"
     ),
     "GR.3": "`guard_ring_comp.not_in(pplus)`: no polygon-selector check kind",
-    "GR.4": "metal width restricted to `not_outside(guard_ring_mk)` shapes",
-    "GR.6": "COMP width restricted to `not_outside(guard_ring_mk)` shapes",
-    "GR.11": "`guard_ring_mk.not_interacting(pad)`: no polygon-selector check kind",
     # `ldnmos.rb` / `ldpmos.rb` (issue #4569); transcribed: MDN.1, MDN.14, MDP.6
     "MDN.2a": "connectivity-aware `conn_space` (same-potential MVSD space)",
     "MDN.2b": "connectivity-aware `conn_space` (different-potential MVSD space)",
