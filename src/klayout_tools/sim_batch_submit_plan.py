@@ -14,11 +14,26 @@ from .sim_batch_shards import (
     SUBMIT_ONLY_UNSUPPORTED_CODE,
     ShardFingerprint,
     _canonical_sha256,
+    corner_request_sha256,
     refuse_capped_submit,
     resolve_fingerprint,
+    shard_map_request_fields,
 )
 from .sim_corner_point import CornerPoint
 from .sim_errors import SimError
+
+#: Shard map field a blocking run records for the jobs it dispatched itself.
+#: Only a submit-only retry reads it. A ``--resume`` or ``--attach`` rewrite
+#: drops it: the map may then list jobs from more than one dispatch.
+DISPATCH_DIGEST_FIELD = "dispatch_request_sha256"
+
+
+def record_dispatch_identity(
+    manifest: sim_batch._ShardManifest | None, request: dict[str, Any]
+) -> None:
+    """Let a later submit-only retry verify a map whose jobs are all new."""
+    if manifest is not None and not manifest.prior:
+        manifest._location[DISPATCH_DIGEST_FIELD] = corner_request_sha256(request)
 
 
 def job_location(config: sim_batch.BatchConfig) -> dict[str, Any]:
@@ -66,14 +81,18 @@ def _verify_recorded_map(
     at this location. Reads only; the map stays as it was for attach or resume."""
     with open(path, encoding="utf-8") as handle:
         document = json.load(handle)
-    if "request_sha256" not in document:
-        # The fingerprint omits some execution settings (options.ngspice_init),
-        # and a blocking run's map records nothing else to compare them with.
+    # The fingerprint omits some execution settings (options.ngspice_init), so a
+    # map is adopted only when a request digest shows they are unchanged. A
+    # submit's own request_sha256 was already compared when the map was opened.
+    if "request_sha256" not in document and document.get(
+        DISPATCH_DIGEST_FIELD
+    ) != corner_request_sha256(request):
         raise SimError(
-            f"--submit-only: shard map {path} records no request_sha256, so the "
-            "settings its jobs were submitted with cannot be verified; collect "
-            "it with --attach or finish it with --resume using the request it "
-            "was run with, or use a distinct -o directory for this request",
+            f"--submit-only: cannot verify that the jobs in shard map {path} were "
+            "submitted with this request's settings (it records no matching "
+            "request digest); collect it with --attach or finish it with "
+            "--resume using the request it was run with, or use a distinct -o "
+            "directory for this request",
             code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
         )
     try:
@@ -123,6 +142,8 @@ def open_submit_manifest(
     assert manifest is not None
     if recorded:
         _verify_recorded_map(manifest.path, request, config, runner)
+    if "request_sha256" not in manifest._location:  # a verified blocking map
+        manifest._location.update(shard_map_request_fields(request))
     manifest._location["bucket_sha256"] = job_location(config)["bucket_sha256"]
     return manifest
 

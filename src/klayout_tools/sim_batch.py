@@ -3548,6 +3548,9 @@ def _run_batch_fleet(
     manifest = _open_shard_manifest(
         artifacts_dir, shard_fingerprint, hosts, resume=resume, config=config
     )
+    from . import sim_batch_submit_plan
+
+    sim_batch_submit_plan.record_dispatch_identity(manifest, request)
     shards = sim_batch_shard_map.fleet_shards(
         manifest, corner_points, hosts, attach_only
     )

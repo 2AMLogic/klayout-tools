@@ -184,24 +184,29 @@ def test_submit_refuses_a_resumed_job_that_spans_disjoint_ranges(tmp_path, monke
     assert all("get-object" in argv for argv in world.runner.calls[calls:])
 
 
-@pytest.mark.parametrize(
-    "init", [None, ["set wnflag=1"]], ids=["same-request", "changed-setting"]
-)
-def test_submit_refuses_a_map_that_records_no_request_identity(
-    tmp_path, monkeypatch, init
+@pytest.mark.parametrize("case", ["changed-setting", "resumed", "older-client"])
+def test_submit_refuses_a_map_whose_job_settings_it_cannot_verify(
+    tmp_path, monkeypatch, case
 ):
-    """A blocking run's map cannot show which worker settings its jobs got."""
+    """Worker settings are outside the fingerprint, so a digest must match."""
     world = _fleet(tmp_path, monkeypatch)
     world.failing = _shard_units(1)
     assert _unfinished(world.run()) == world.failing
     assert "request_sha256" not in world.read_map()
-    if init is not None:
+    if case == "changed-setting":
         request = json.loads(world.request_path.read_text())
-        request.setdefault("options", {})["ngspice_init"] = init
+        request.setdefault("options", {})["ngspice_init"] = ["set wnflag=1"]
         world.request_path.write_text(json.dumps(request))
+    elif case == "resumed":
+        world.run(resume=True)
+        assert "dispatch_request_sha256" not in world.read_map()
+    else:
+        document = world.read_map()
+        del document["dispatch_request_sha256"]
+        world.map_path.write_text(json.dumps(document))
     before, calls = world.map_path.read_bytes(), len(world.runner.calls)
 
-    with pytest.raises(sim.SimError, match="records no request_sha256") as err:
+    with pytest.raises(sim.SimError, match="cannot verify that the jobs") as err:
         world.run(submit_only=True)
 
     assert err.value.code == sb.BATCH_SHARD_MANIFEST_CODE
