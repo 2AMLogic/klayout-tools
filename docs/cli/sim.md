@@ -2795,12 +2795,15 @@ made. Things worth knowing:
 
 ### Submit receipt and client termination ([#3065](https://github.com/2AMLogic/klayout-tools/issues/3065))
 
-Right after `launch` succeeds — before the `launched; re-attach with ...`
-stderr line and the first poll — the client writes
+Before each paid `launch` command of an unsharded job, the client writes
 `batch-receipt.json` into the artifacts directory (`options.artifacts_dir`,
-default `<request dir>/.klt/sim`; a sharded run writes
-`batch-receipt-<job-id>.json` per shard). It holds `job_id`,
-`jobs_prefix`, `region`, `profile`, `launched_at` (UTC),
+default `<request dir>/.klt/sim`), and updates it once the launch succeeds —
+before the `launched; re-attach with ...` stderr line and the first poll. A
+sharded run records its launches in `batch-shards.json` instead and writes
+`batch-receipt-<job-id>.json` per shard after each one. The receipt holds
+`job_id`, `jobs_prefix`, `region`, `profile`, `launch_started_at` (UTC, when
+the `launch` command was started; unsharded only), `launched_at` (UTC; absent
+until the launch succeeded),
 `allocation_confirmed` (present as `true` when the launch summary or the
 fleet inventory confirmed an instance for this job;
 [#9993](https://github.com/2AMLogic/klayout-tools/issues/9993)),
@@ -2813,16 +2816,37 @@ dispatched units ([#5350](https://github.com/2AMLogic/klayout-tools/issues/5350)
 `units_sha256` is the ordered digest over the dispatched units' corner ids,
 present only when every dispatched point carries one
 ([#7208](https://github.com/2AMLogic/klayout-tools/issues/7208)). `state` is
+`launching` from before the `launch` command until its outcome is known, then
 `null` until the job reaches a terminal state, so a receipt
 that still has `state: null` means the client died (or timed out polling) while
 the job was in flight — the job id there is the one to look up before
-resubmitting. Because the receipt is written before the `launched` line, a
-stderr write that fails there (stderr redirected to a file on a full disk)
-still leaves the job recorded, and `--resume` re-attaches to it instead of
-launching a second one
-([#10562](https://github.com/2AMLogic/klayout-tools/issues/10562)). A receipt
-that cannot be written is a stderr warning, not a failed sweep.
-`--format json` stdout is unchanged.
+resubmitting. `--format json` stdout is unchanged.
+
+**A job that cannot be recorded is not launched**
+([#10567](https://github.com/2AMLogic/klayout-tools/issues/10567)). If the
+receipt cannot be written before the launch (a full disk, a read-only artifacts
+directory), an unsharded run fails with
+`error.code: "batch_receipt_unwritable"` and nothing is spent. Without that
+record a later `--resume` would launch a second job for the same corners. Any
+receipt already in the directory is left as it was. Once the job is launched,
+an update that cannot be written is a stderr warning, not a failed sweep: the
+client keeps polling and collects the job. So is a per-shard receipt that
+cannot be written, and the receipt of `--submit-only`, which still writes it
+only after the launch.
+
+Because the receipt is updated before the `launched` line, a stderr write
+that fails there (stderr redirected to a file on a full disk) still leaves
+the job recorded, and `--resume` re-attaches to it instead of launching a
+second one
+([#10562](https://github.com/2AMLogic/klayout-tools/issues/10562)).
+
+What the receipt says after a launch that did not succeed:
+
+| Outcome of `launch` | Receipt | Next `--resume` |
+| --- | --- | --- |
+| Refused for capacity or for an unconfirmed reservation (also between the attempts of `batch.capacity_wait_s`), or the command could not be started | As it was before: the earlier receipt, or none | As if this run had not been made |
+| Failed any other way, timed out, or the client was interrupted | `state: "launching"` with `launch_ended_at` (UTC). The fleet may have started an instance before the failure | Settles whether the job runs, see below |
+| The client was killed | `state: "launching"`, no `launch_ended_at` | The same, allowing for a `launch` command that outlived the client |
 
 **`--resume` re-attaches through the receipt, and resubmits a spent job.** On
 an unsharded request, `--resume` re-attaches to the `job_id` the receipt
@@ -2853,6 +2877,38 @@ past the (full) grace, the run ends with `batch_job_interrupted` naming the
 twice should the fleet's `reconcile` later re-launch the old one; the exposure
 is bounded by the grace the first run already waited. A `batch_poll_timeout`
 job is never resubmitted -- it may still be running on the fleet.
+
+**`--resume` of a receipt in `launching`** first settles whether that job was
+launched ([#10567](https://github.com/2AMLogic/klayout-tools/issues/10567)). A
+job with a `status.json`, or with an instance in the fleet's inventory
+(`klt sim --list-jobs`), was: it is re-attached to and never launched again. A
+job whose `status.json` is confirmed missing is launched under its own id, with
+nothing uploaded again, once its first launch can no longer produce an instance:
+
+- 30 s after `launch_ended_at`, since a new instance takes a moment to be
+  listed;
+- without `launch_ended_at`, 600 s after `launch_started_at`;
+- when the inventory cannot be read, or lists an instance without a job tag,
+  1800 s after `launch_started_at`, the age at which any job without a
+  `status.json` counts as never started.
+
+A resume that comes later than that does not wait at all. One that comes sooner
+says so on stderr and checks again every 30 s; this wait is not charged to
+`batch.poll_timeout_s`. Once launched, the job is treated like a fresh one: if
+the launch or the job itself fails, the run reports that instead of submitting a
+second job.
+`--attach <job_id>` never launches the job, whatever its receipt says.
+A deck with a worker-read `.include` is not launched or re-attached from any
+receipt; [its own rule](#resume-worker-read-include) applies instead.
+
+A `status.json` that cannot be read (throttling, a network failure, expired
+credentials) is not a missing one: the job may be running or finished, so its
+age decides nothing. Unless the inventory lists the job, the resume looks again
+after 30 s, or for as long as it was waiting anyway, and then stops with
+`error.code: "batch_job_status_unreadable"` (`batch_launch_credentials` for a
+credential failure). Nothing is launched and the receipt is left as it was, so a
+later `--resume` decides once the status reads; `--attach <job_id>` collects the
+job without that decision.
 
 <a id="resume-worker-read-include"></a>
 **`--resume` never starts a second job beside a deck with a worker-read
@@ -11895,12 +11951,16 @@ them with the job
   `batch` backend, where the worker capture observes a stamp, the claim is
   also **checked** (issue #5593): `environment.pdk_revision_comparison`
   records `{status, worker_stamp}` — `match` when the asserted value equals
-  the worker's `stamp_sha256` or its `SOURCES` revision token
-  (`open_pdks <token>`), both compared case-insensitively (issue #6362) but
-  otherwise exactly, so an abbreviated revision such as a 7-character prefix
-  is not a match; `mismatch` (with a `warning`, and the
-  `worker_stamp` it differs from) when both are readable and neither matches,
-  `not_comparable` with `reason: worker_stamp_unavailable` otherwise. Under
+  the worker's `stamp_sha256` or its `SOURCES` revision token, or is that
+  token's `SOURCES` revision line, `open_pdks <token>` (issue #10978), all
+  compared case-insensitively (issue #6362) but otherwise exactly, so an
+  abbreviated revision such as a 7-character prefix is not a match. The line
+  form is the line on its own — surrounding whitespace and the number of
+  spaces or tabs between the two words do not matter; the multi-line
+  `SOURCES` text itself, or other text beside the line, is not a match.
+  `mismatch` (with a `warning`, and the `worker_stamp` it differs from) when
+  both sides are readable and none of these forms matches, `not_comparable`
+  with `reason: worker_stamp_unavailable` otherwise. Under
   sharding each `fleet[]` member is compared independently (`fleet[]` array
   of per-job results; the top-level `status` is the worst). The field is
   advisory: it never fails the run, and under `stamp_scope: "image"` the
@@ -15590,7 +15650,7 @@ the *response* echoes back.
 | `options.fail_on_diagnostic` | array\<string\> | Issue #2492. Diagnostic `code`s whose presence makes a corner `status: "inconclusive"` rather than `pass`/`fail` — matched on the code *before* the recovered-stepping severity downgrade, so it is how a caller says they do not trust a solve that needed gmin/source stepping to converge. Defaults to unset/`[]` (no behavior change: every count, status and statistic is exactly as before). An unrecognized code is an application error (exit 1), and so is any code marked **Emitted, never selectable** in the classification table above (issue #8552); a valid code this run never emits is a no-op. Repeatable `--fail-on-diagnostic <code>` CLI flag overrides it. See "Grading a recovered diagnostic as inconclusive" above. |
 | `options.osdi_preload`   | array\<string or {pdk_relative}\>   | Issue #2513. Compiled OSDI (Verilog-A) shared libraries to load with `pre_osdi`, emitted in declared order at the top of the generated `.control` block. `$VAR`/`~` expand; relative paths resolve against the request file's directory. Each must exist (checked before any corner runs; exit 1 otherwise). Refused for `backend: "remote"`/`"batch"` unless `options.stage_model_inputs` is `true` — except runner-resolved entries (literal `$PDK_ROOT/<rel>` or under `models.pdk_root`, issue #3819), which are forwarded unchecked — and always for `engine: "xyce"`. Defaults to unset (no `pre_osdi` lines — the deck is unchanged). See "OSDI (Verilog-A) model preload" above. |
 | `options.stage_model_inputs` | boolean       | Issue #2668. For `backend: "remote"`/`"batch"`, upload `models.lib`, per-section corner libraries and `options.osdi_preload` binaries — with their full `.include`/file-bearing `.lib` closure — and point the worker request at the staged copies. Defaults to `false` (models resolve on the runner image, unchanged). A non-boolean is an application error (exit 1); no effect on `local`/`local-parallel`. See "Staging the request's model inputs" above. |
-| `options.pdk_revision`   | string            | Issue #5325. Caller-asserted PDK revision/stamp for a run with `options.stage_model_inputs` on an off-host backend; echoed as `environment.pdk_revision_asserted` (`{value, scope: "caller-asserted"}`), separate from the worker-observed `worker_environment.pdk`. The value is **validated on every run** — a non-string, empty or whitespace-only value is an application error (exit 1) whatever the backend and whether or not staging is on — but it is only *echoed* by a run that actually stages model inputs off-host; on any other run (staging off, or a `local`/`local-parallel` backend) a valid value is **accepted and ignored**, exactly as `options.stage_model_inputs` itself is a no-op on-host, and the report carries no `pdk_revision_asserted` field. Unset: no field. Issue #5593: on the `batch` backend, a declared value additionally yields the advisory `environment.pdk_revision_comparison` (see "Staging the request's model inputs" above) whenever a worker stamp is readable — matched by `stamp_sha256` or the `SOURCES` revision token, `mismatch` otherwise, `not_comparable` without a readable stamp; it never changes the run's outcome. |
+| `options.pdk_revision`   | string            | Issue #5325. Caller-asserted PDK revision/stamp for a run with `options.stage_model_inputs` on an off-host backend; echoed as `environment.pdk_revision_asserted` (`{value, scope: "caller-asserted"}`), separate from the worker-observed `worker_environment.pdk`. The value is **validated on every run** — a non-string, empty or whitespace-only value is an application error (exit 1) whatever the backend and whether or not staging is on — but it is only *echoed* by a run that actually stages model inputs off-host; on any other run (staging off, or a `local`/`local-parallel` backend) a valid value is **accepted and ignored**, exactly as `options.stage_model_inputs` itself is a no-op on-host, and the report carries no `pdk_revision_asserted` field. Unset: no field. Issue #5593: on the `batch` backend, a declared value additionally yields the advisory `environment.pdk_revision_comparison` (see "Staging the request's model inputs" above) whenever a worker stamp is readable — matched by `stamp_sha256`, the `SOURCES` revision token or the `open_pdks <token>` revision line carrying it when it is the whole value (issue #10978), `mismatch` otherwise, `not_comparable` without a readable stamp; it never changes the run's outcome. |
 | `options.ngspice_binary` | string            | Issue #2423. Explicit `ngspice` binary name or path, overriding `$KLT_NGSPICE_BINARY` and the bare `ngspice` name on `$PATH`. A path containing a separator resolves relative to the request file's own directory. Only read for `engine: "ngspice"` (the default) — see "Which ngspice binary is run" above. |
 | `options.save_mode`      | string            | Issue #2732. `"all"` (default; omitted means the same) keeps the generated `save all`; `"netlist"` suppresses it so the netlist's own `.save` cards decide the resident vector set, and the caller owns measurement/waveform coverage. Any other value (including `null`) is an application error (exit 1); an explicit value is refused for `engine: "xyce"`. Off-host workers must include this implementation. See "Opting out: `options.save_mode`" above. |
 | `options.waveform_vectors` | array\<string\> | Issue #8317. The vectors the waveform artifact carries (the ngspice `write` operands); the saved set and every measurement are unchanged, and `options.waveform_max_bytes` is judged on the subset. A device current saved as `.save @dev[param]` is accepted as `i(@dev[param])` (its artifact name) or `@dev[param]` (issue #10026). Needs `options.waveforms` (or `--plot`) and `engine: "ngspice"`. Absent: every vector of the plot, decks byte-identical. See "Exporting a subset: `options.waveform_vectors`" above. |
