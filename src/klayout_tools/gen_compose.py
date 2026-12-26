@@ -3413,7 +3413,7 @@ def compose(
             net_label=net_label,
             routed=accepted_route_regions,
             block_geometry=_own_block_layer_geometry,
-            block_ids={block for block, _port in label_pins[net_label]},
+            block_ids={block for block, _port in label_pins.get(net_label, ())},
         )
 
         def _leg_conflict(
