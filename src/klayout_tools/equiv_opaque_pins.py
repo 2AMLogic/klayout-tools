@@ -2,13 +2,13 @@
 (issue #10869).
 
 ``expose -evert`` turns the instance's inputs into outputs the two-state proof
-compares, so anything it cannot tell apart from a driven value -- an open pin,
-or a pin that floats only under some condition -- has to be established here,
-on the design as elaborated, before the cut.
+compares. Inspect the elaborated design before the cut can hide an open pin,
+a conditional high-impedance or unknown value, or a second driver.
 """
 
 from __future__ import annotations
 
+from collections import Counter
 from typing import Any
 
 from .equiv_errors import EquivError
@@ -16,6 +16,42 @@ from .equiv_opaque_parameters import CUT_FIELD
 
 #: Cells that drive their output only while enabled.
 _TRISTATE_CELLS = ("$tribuf", "$_TBUF_")
+
+
+def check_output_drivers(
+    top_module: dict[str, Any],
+    instance: str,
+    ports: dict[str, Any],
+    connections: dict[str, list[Any]],
+    label: str,
+) -> None:
+    """Each connected macro output must be the sole driver of its net."""
+    drivers = Counter(
+        bit
+        for cell in top_module.get("cells", {}).values()
+        for bit in _cell_bits(cell)[2]
+    )
+    drivers.update(_top_inputs(top_module))
+    for name, port in ports.items():
+        if port["direction"] == "output":
+            for index, bit in enumerate(connections.get(name, ())):
+                # JSON shares bit IDs for aliases and uses strings for
+                # constants. Count before expose or opt can lose a driver.
+                if isinstance(bit, str) or drivers[bit] > 1:
+                    raise EquivError(
+                        f"{CUT_FIELD} '{instance}': output '{name}' bit {index} "
+                        f"on {label} shares its net with another driver; "
+                        "the cut needs the macro to drive this net alone"
+                    )
+
+
+def _top_inputs(top_module: dict[str, Any]) -> set[Any]:
+    return {
+        bit
+        for port in top_module.get("ports", {}).values()
+        if port.get("direction") != "output"
+        for bit in port["bits"]
+    }
 
 
 def pin_states(
@@ -26,29 +62,27 @@ def pin_states(
 ) -> dict[str, tuple[str, ...]]:
     """How each declared bit of the instance is fed: ``"driven"`` (a constant
     0/1, a top input or some cell's output), ``"x"``, ``"open"`` (not
-    connected, ``z``, or a net nothing drives), or ``"floating"`` (logic that
-    a ``z``, an undriven net or a tristate buffer feeds).
+    connected, ``z``, or a net nothing drives), ``"floating"`` (logic that
+    a ``z``, an undriven net or a tristate buffer feeds), or ``"unknown"``
+    (logic that can receive an ``x``).
 
     ``opaque`` names the blackbox module types, which neither float nor pass
     floating on: their outputs are not functions of anything known.
     """
-    inputs: set[Any] = set()
-    for port in top_module.get("ports", {}).values():
-        if port.get("direction") != "output":
-            inputs.update(port["bits"])
+    inputs = _top_inputs(top_module)
     cells = [_cell_bits(cell) for cell in top_module.get("cells", {}).values()]
     driven = {bit for _, _, outputs in cells for bit in outputs}
-    floating = _floating_bits(
-        [cell for cell in cells if cell[0] not in opaque],
-        driven | inputs,
-        _initially_floating(top_module),
-    )
+    transparent = [cell for cell in cells if cell[0] not in opaque]
+    floating = _affected_bits(transparent, driven | inputs, top_module, "z")
+    unknown = _affected_bits(transparent, driven | inputs, top_module, "x")
 
     def state(bit: Any) -> str:
         if bit in ("0", "1"):
             return "driven"
         if bit in floating:
             return "floating"
+        if bit in unknown:
+            return "unknown"
         if bit in driven or bit in inputs:
             return "driven"
         return "x" if bit == "x" else "open"
@@ -63,31 +97,62 @@ def pin_states(
 def _cell_bits(cell: dict[str, Any]) -> tuple[str, list[Any], list[Any]]:
     """A cell's ``(type, input bits, driven bits)``; constants drive nothing."""
     directions = cell.get("port_directions", {})
+    connections = cell.get("connections", {})
+    parameters = cell.get("parameters", {})
+    kind = str(cell.get("type"))
     read: list[Any] = []
     written: list[Any] = []
-    for name, bits in cell.get("connections", {}).items():
+    for name, bits in connections.items():
         if directions.get(name) == "input":
             read += bits
         else:
             written += [bit for bit in bits if isinstance(bit, int)]
-    kind = str(cell.get("type"))
-    # memory_collect joins reads and writes in one cell. Initial contents
-    # and clocked read/reset values also feed its outputs, as do the reset
-    # values on flops when the frontend expands a memory into registers.
-    stored = (
-        "INIT",
-        "RD_INIT_VALUE",
-        "RD_ARST_VALUE",
-        "RD_SRST_VALUE",
-        "ARST_VALUE",
-        "SRST_VALUE",
-    )
-    if any("z" in cell.get("parameters", {}).get(key, "") for key in stored):
-        read.append("z")
+    # Memory read clocks and their stored reset/init words may contain
+    # placeholders for inactive features. Ordinary flop reset values are
+    # treated conservatively as possible data.
+    if kind == "$mem_v2":
+        read = _memory_inputs(connections, directions, parameters)
+    stored = parameters.get("ARST_VALUE", "") + parameters.get("SRST_VALUE", "")
+    read.extend(value for value in ("x", "z") if value in stored)
     return kind, read, written
 
 
-def _initially_floating(module: dict[str, Any]) -> set[Any]:
+def _memory_inputs(
+    connections: dict[str, list[Any]],
+    directions: dict[str, str],
+    parameters: dict[str, str],
+) -> list[Any]:
+    """Include memory contents and the values of active clock and reset ports."""
+    clocks = {
+        "RD_CLK": parameters["RD_CLK_ENABLE"],
+        "WR_CLK": parameters["WR_CLK_ENABLE"],
+    }
+    read = [
+        bit
+        for name, bits in connections.items()
+        if directions[name] == "input"
+        for index, bit in enumerate(bits)
+        if name not in clocks or clocks[name][-1 - index] == "1"
+    ]
+    width = int(parameters["WIDTH"], 2)
+    stored = parameters["INIT"]
+    for name, enables in (
+        ("RD_INIT_VALUE", reversed(clocks["RD_CLK"])),
+        ("RD_ARST_VALUE", connections["RD_ARST"]),
+        ("RD_SRST_VALUE", connections["RD_SRST"]),
+    ):
+        words = parameters[name]
+        for index, enable in enumerate(enables, start=1):
+            if enable != "0":
+                end = len(words) - (index - 1) * width
+                stored += words[end - width : end]
+    read.extend(value for value in ("x", "z") if value in stored)
+    if "1" in parameters["RD_COLLISION_X_MASK"]:
+        read.append("x")
+    return read
+
+
+def _initial_bits(module: dict[str, Any], state: str) -> set[Any]:
     """Yosys puts a register's initial value on its Q net, MSB first."""
     return {
         bit
@@ -97,23 +162,25 @@ def _initially_floating(module: dict[str, Any]) -> set[Any]:
             reversed(net.get("attributes", {}).get("init", "")),
             strict=False,
         )
-        if value == "z"
+        if value == state
     }
 
 
-def _floating_bits(
-    cells: list[tuple[str, list[Any], list[Any]]], sourced: set[Any], floating: set[Any]
+def _affected_bits(
+    cells: list[tuple[str, list[Any], list[Any]]],
+    sourced: set[Any],
+    top_module: dict[str, Any],
+    state: str,
 ) -> set[Any]:
-    """The bits driven by logic that may float: every output of a tristate
-    buffer, of a cell reading ``z`` or a net nothing sources, and of any cell
-    reading one of those."""
+    """Propagate possible high impedance or unknown values through logic."""
+    affected = _initial_bits(top_module, state)
     readers: dict[Any, list[int]] = {}
     pending: list[int] = []
     for index, (kind, read, _) in enumerate(cells):
-        if kind in _TRISTATE_CELLS or any(
-            bit == "z"
-            or bit in floating
-            or (isinstance(bit, int) and bit not in sourced)
+        if (state == "z" and kind in _TRISTATE_CELLS) or any(
+            bit == state
+            or bit in affected
+            or (state == "z" and isinstance(bit, int) and bit not in sourced)
             for bit in read
         ):
             pending.append(index)
@@ -121,10 +188,10 @@ def _floating_bits(
             readers.setdefault(bit, []).append(index)
     while pending:
         for bit in cells[pending.pop()][2]:
-            if bit not in floating:
-                floating.add(bit)
+            if bit not in affected:
+                affected.add(bit)
                 pending += readers.get(bit, ())
-    return floating
+    return affected
 
 
 def match_pins(
@@ -133,9 +200,7 @@ def match_pins(
     gold: dict[str, tuple[str, ...]],
     gate: dict[str, tuple[str, ...]],
 ) -> None:
-    """Refuse an input pin that floats under some condition on either side, or
-    is open (or ``x``) on one side only: the proof has no value for "not
-    driven", so either would hide a difference."""
+    """Refuse conditional floating or unknown pins and mismatched static drives."""
     for name, (direction, width) in sorted(ports.items()):
         if direction != "input":
             continue
@@ -149,6 +214,12 @@ def match_pins(
                         "undriven net -- the two-state proof cannot tell when "
                         "it floats, so it cannot compare the pin. Drive it "
                         "with logic that always has a value"
+                    )
+                if state == "unknown":
+                    raise EquivError(
+                        f"{where} is fed on {label} through logic that can "
+                        "produce an unknown 'x' -- the two-state proof cannot "
+                        "compare the pin. Drive it with a defined value"
                     )
             if gold_state != gate_state:
                 raise EquivError(

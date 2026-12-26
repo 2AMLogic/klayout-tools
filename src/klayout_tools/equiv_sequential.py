@@ -58,6 +58,7 @@ from .equiv_stage import (
     EQUIV_ALL_PROVEN_RE,
     STAGE1_ALL_PROVEN,
     STAGE1_UNPROVEN_CELLS,
+    begin_stage1_record,
     load_stage1_for_resume,
     stage1_refinement_diagnostics,
     stage_fingerprint,
@@ -276,12 +277,8 @@ def _run_sequential(
         sim_backend=sim_backend,
     )
 
-    # `resumed_stage` is upgraded to 1 inside
-    # `_resume_report_from_committed_stage1` iff a committed record was
-    # actually adopted; a discarded record keeps it at 0, with the
-    # `resume_stage_record_discarded` warning explaining why. The loader
-    # only runs when `resume_block` is not None, so a default run neither
-    # reads nor writes stage records.
+    # Only --resume tries to adopt a previous commit. A fresh stage 1 always
+    # replaces it before changing the evidence, then publishes its own record.
     stage1_record, resume_diagnostics = load_stage1_for_resume(
         resume_block,
         record_path,
@@ -319,6 +316,7 @@ def _run_sequential(
         if resumed_report is not None:
             return resumed_report
     else:
+        begin_stage1_record(record_path, fingerprint)
         (
             stage1,
             blacklisted,

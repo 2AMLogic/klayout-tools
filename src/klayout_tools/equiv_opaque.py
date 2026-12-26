@@ -204,10 +204,9 @@ def plan_opaque_cut(
     cleanup. Derive a parameterized macro separately to check its effective
     interface. Evert exactly that cell in each validated snapshot, then check
     the exported proof ports after optimization. Every proof stage consumes
-    the resulting RTLIL, named by its content so that another run sharing
-    ``output_dir`` cannot replace it; all other planning files are written in
-    a directory private to this call. Return the Yosys time charged to the
-    planning budget.
+    the resulting RTLIL, named by content and fingerprinted for resume.
+    Other planning files stay private to this call. Return the time charged
+    to the Yosys planning budget.
     """
     if "opaque_cut" not in request_doc:
         return 0.0

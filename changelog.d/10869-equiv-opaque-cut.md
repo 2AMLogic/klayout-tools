@@ -16,14 +16,15 @@
   module whose `blackbox` attribute is false, a port one side lacks, a
   direction or elaborated width mismatch, a differing elaborated parameter
   value, an input open on one side only, an instance port wider than its
-  declaration, differently numbered port bits, an input that logic can leave
-  floating, a `port_map` entry that is not a top-level port, an explicit
+  declaration, differently numbered port bits, a macro output with a
+  second driver, logic that can feed a macro input `x` or `z`, a `port_map`
+  entry that is not a top-level port, an explicit
   `null`, an `inout` port and the `"yosys"` engine are each refused (exit `1`)
   naming `request.opaque_cut`.
   Every proof stage uses the same flattened design with the selected pins
-  checked after optimization. The check follows memory initializers and
-  writes that can leave an input floating. Verilog macro ports must use a scalar
-  or a directly declared single packed range. Parameter validation uses the
+  checked after optimization. An output-directory lock protects proof
+  artifacts and resume records from overlapping runs. Verilog macro ports
+  must use a scalar or a directly declared single packed range. Parameter validation uses the
   Verilog captured during planning, including transitive headers.
   A retained non-blackbox child or a parameter
   whose type or value cannot be established also prevents the proof.

@@ -47,18 +47,15 @@ Invariants that live only in code, and must be preserved:
   (see ``equiv_stage.load_committed_stage1``); a discarded record emits a
   ``resume_stage_record_discarded`` warning. An envelope is never partial.
 
-Layout (#8630): the Yosys runner and SAT-output parsing live in
-``equiv_yosys``; side resolution -- with the top-level ``pdk`` selector
-applied first (``equiv_pdk``, #10194) -- the report envelope and the
-``--check``/``--rerun`` helpers live in ``equiv_report``. Both are acyclic
-leaves whose names are re-exported here, keeping this module's import surface
-(including the helpers tests and ``evidence_canonicalize`` look up) intact.
+Yosys execution lives in ``equiv_yosys``; report and verification helpers
+live in ``equiv_report``. Names used by callers are re-exported here.
 """
 
 from __future__ import annotations
 
 import os
 import subprocess  # noqa: F401 -- tests patch ``equiv.subprocess.run``
+from contextlib import ExitStack
 from typing import Any
 
 from . import equiv_sequential
@@ -104,6 +101,7 @@ from .equiv_yosys import (  # noqa: F401 -- re-exported: test-accessed helpers
     _write_yosys_log,
     _YosysRunResult,
 )
+from .output_lock import OutputLockError, hold_output_dir, owns_run
 
 #: ``"yosys"`` (combinational, Phase 0/1) and ``"yosys-sequential"``
 #: (register-correspondence sequential, Phase 2) -- see this module's
@@ -202,10 +200,13 @@ def _validate_port_map(request_doc: dict[str, Any]) -> dict[str, str] | None:
     return port_map
 
 
-def _make_output_dir(request_dir: str) -> str:
-    """Create (if needed) and return ``<request_dir>/.klt/equiv``, where every
-    generated artifact of a run is written and kept."""
+def _make_output_dir(request_dir: str, ownership: ExitStack) -> str:
+    """Own the shared proof artifacts until the verdict and record are built."""
     output_dir = os.path.join(request_dir, ".klt", "equiv")
+    try:
+        ownership.enter_context(hold_output_dir(output_dir))
+    except OutputLockError as exc:
+        raise EquivError(str(exc)) from exc
     try:
         os.makedirs(output_dir, exist_ok=True)
     except OSError as exc:
@@ -215,12 +216,14 @@ def _make_output_dir(request_dir: str) -> str:
     return output_dir
 
 
+@owns_run
 def run_equiv(
     request: str,
     *,
     timeout_s: float | None = None,
     sim_backend: str | None = None,
     resume: bool = False,
+    _ownership: ExitStack,
 ) -> dict[str, Any]:
     """Run the ``klt equiv`` equivalence check declared by ``request`` (a
     path, ``-`` for stdin, or an inline JSON object string -- see
@@ -262,13 +265,8 @@ def run_equiv(
     returned dict (this module's own scope requires a timeout is never
     silently reported as ``"equivalent"``).
 
-    Generated artifacts (the ``.ys`` script, the flattened combined
-    netlist, the raw Yosys log, and -- on a counterexample -- the
-    confirmation testbench) are written to ``.klt/equiv/`` next to the
-    request file (or the current working directory for the stdin/inline
-    forms) and kept as debuggable artifacts, never deleted -- the same
-    convention ``klt synthesize``'s ``.klt/synthesize/`` and ``klt sim``'s
-    ``.klt/sim/`` already use.
+    A run owns ``.klt/equiv/`` next to the request (or in the current
+    directory for stdin/inline requests) while writing its proof artifacts.
     """
     request_doc, request_dir = load_request_arg(request)
 
@@ -296,7 +294,7 @@ def run_equiv(
     )
     port_map = _validate_port_map(request_doc)
 
-    output_dir = _make_output_dir(request_dir)
+    output_dir = _make_output_dir(request_dir, _ownership)
 
     plan_elapsed = plan_opaque_cut(
         request_doc, gold, gate, port_map, output_dir, effective_timeout_s, yosys_binary

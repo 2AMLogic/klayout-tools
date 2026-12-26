@@ -690,8 +690,16 @@ already has. The full operations context — running the verb on a remote
 host, retrieving the envelope, and the checkpoint-push convention — is in
 [`guides/remote-evidence-runs.md`](../guides/remote-evidence-runs.md).
 
+A proof holds the output-directory lock on `.klt/equiv/` through stage
+publication. A concurrent proof sharing that directory exits with code
+`1` and identifies the owner. Retry when that run finishes.
+
 **What commits, what resumes:**
 
+- A fresh stage 1 replaces the previous commit with a partial marker before
+  writing its script, netlist or log. An interruption during stage 1 therefore
+  causes the next resume to run it again. A stage-1 commit survives an
+  interruption during stage 2.
 - When stage 1 (the `equiv_make`/`equiv_induct` induction proof, including
   its bounded cut-point refinement loop) reaches a classified outcome, the
   run commits `.klt/equiv/stage1.commit.json` **atomically** (temp file +
@@ -1048,12 +1056,14 @@ constructed, so none of them can end `"equivalent"`:
   range directly. For a multidimensional port such as `[1:0][1:0] A`, or a
   port declared through a typedef, the flattened bit count omits information
   needed to pair the physical pins. The planner rejects those layouts;
-- an input bit is fed, on either side, by logic that can float: a tristate
-  buffer, a `z` arm (`sel ? d : 4'bz`) or an undriven net anywhere behind the
-  pin, up to another opaque instance. This includes a memory that starts
-  with a high-impedance word or can receive one on a write. The two-state
-  proof cannot tell when
-  such a pin is driven, so this holds even when both sides are written alike;
+- a macro output shares a net with another driver. The proof replaces that
+  output with a single free input, so each connected output bit must drive
+  its net alone, including on a bus with complementary tristate enables;
+- on either side, a macro input is fed by a cone containing a tristate
+  buffer, an undriven net, or a `z` or `x` that can reach the pin through
+  logic. This includes mux arms (`sel ? d : 4'bx`), memory contents, and
+  write data. The check is conservative about which branches can be reached.
+  Drive the pin with defined values for a two-state proof;
 - `port_map` names something that is not a top-level port. Without a cut
   `port_map` can rename any object; with one, renaming an instance could
   supply the name that is missing;
