@@ -34,8 +34,6 @@ takes.
 
 from __future__ import annotations
 
-from .functional_verification_python_runtime import _interpreter_mismatch_hint
-
 #: Lower-cased fragments of the lines cocotb's GPI logs when the dynamic
 #: loader refuses a library inside the simulator (issue #11266). A line is
 #: compared case-insensitively: the third spelling is taken from the issue,
@@ -113,6 +111,6 @@ def _missing_results_hint(engine: str, *log_paths: str) -> str | None:
     return _interpreter_mismatch_hint(engine, diagnostic)
 
 
-# Imported last so that whichever module is imported first, the other finds
-# every name it needs already defined (no load-time cycle).
+# Both imports can load functional_verification, which imports _missing_results_hint.
 from . import functional_verification as _fv  # noqa: E402
+from .functional_verification_python_runtime import _interpreter_mismatch_hint  # noqa: E402

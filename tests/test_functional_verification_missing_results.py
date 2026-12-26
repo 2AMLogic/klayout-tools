@@ -14,6 +14,9 @@ No OSS CAD Suite is needed.
 
 from __future__ import annotations
 
+import subprocess
+import sys
+
 import pytest
 
 from klayout_tools import functional_verification_python_runtime as rt
@@ -49,6 +52,18 @@ BENIGN_BANNER = (
     "'<venv>/bin/python', got '.../vvp')\n"
 )
 LOADER_TRANSCRIPT = BANNER + BENIGN_BANNER + "".join(LOADER_LINES)
+
+
+def test_missing_results_module_imports_first():
+    subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-c",
+            "import klayout_tools.functional_verification_missing_results",
+        ],
+        check=True,
+    )
 
 
 def _quoted(*lines: str) -> list[str]:

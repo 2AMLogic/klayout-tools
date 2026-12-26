@@ -505,6 +505,7 @@
         "klayout_tools.functional_verification_command",
         "klayout_tools.functional_verification_from_synthesize",
         "klayout_tools.functional_verification_initial_state",
+        "klayout_tools.functional_verification_missing_results",
         "klayout_tools.functional_verification_mutation",
         "klayout_tools.functional_verification_mutation_proposals",
         "klayout_tools.functional_verification_mutation_variant",
