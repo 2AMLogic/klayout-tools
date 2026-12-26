@@ -1,13 +1,20 @@
-"""Per-entry clock references for ``klt sta`` I/O delays (issue #7399).
+"""Per-entry clock references and derived delays for ``klt sta`` I/O delays.
 
 ``constraints.input_delays``/``.output_delays`` entries gain an optional
 ``clock`` key naming which declared clock the delay is relative to
-(``{"<port>": {"clock": "dqs", "min_ns": ..}}``), so a source-synchronous
-capture path can be constrained against a secondary strobe clock (issue
-#4241's ``constraints.clocks``) instead of only the primary. Omitted, the
-primary clock is used and the generated Tcl is byte-identical. Split out of
-``post_route_sta.py`` (per-file size ratchet); validation raises the shared
-``PostRouteStaError``.
+(``{"<port>": {"clock": "dqs", "min_ns": ..}}``, issue #7399), so a
+source-synchronous capture path can be constrained against a secondary strobe
+clock (issue #4241's ``constraints.clocks``) instead of only the primary.
+Omitted, the primary clock is used and the generated Tcl is byte-identical.
+
+Issue #10952 adds a second form, for ``input_delays`` only:
+``{"<in>": {"after_port": "<out>", "delay_ns": n, "clock": c}}`` derives the
+input's delay from the output port's own data arrival in each corner's
+session (:mod:`.post_route_sta_derived_input_delay`), so it names no literal
+bound and the two forms are exclusive.
+
+Split out of ``post_route_sta.py`` (per-file size ratchet); validation raises
+the shared ``PostRouteStaError``.
 """
 
 from __future__ import annotations
@@ -18,7 +25,8 @@ from ._jsonnum import is_finite_number
 from .post_route_sta_errors import PostRouteStaError
 
 #: One validated ``input_delays``/``.output_delays`` entry: the two optional
-#: bounds plus (issue #7399) the optional literal declared-clock name.
+#: bounds, (issue #7399) the optional literal declared-clock name, and
+#: (issue #10952) the derived ``after_port``/``delay_ns`` pair.
 IoDelayEntry = dict[str, float | str]
 #: One validated per-port I/O delay map (literal port name -> entry).
 IoDelayMap = dict[str, IoDelayEntry]
@@ -31,6 +39,30 @@ def entry_clock(entry: IoDelayEntry | None, clock_port: str) -> str:
     return value if isinstance(value, str) else clock_port
 
 
+def entry_after_port(entry: IoDelayEntry | None) -> str | None:
+    """The ``after_port`` a derived entry follows (issue #10952), else
+    ``None`` for an entry with literal bounds."""
+    value = (entry or {}).get("after_port")
+    return value if isinstance(value, str) else None
+
+
+def derived_not_compared(input_delays: IoDelayMap | None) -> list[dict[str, str]]:
+    """One ``sdc_check`` ``not_compared`` record per derived entry (issue
+    #10952). A derived delay has no literal request value to hold against an
+    SDC line -- its applied value is per corner, in ``derived_input_delays``
+    -- so :mod:`._sta_sdc_check` names the entry instead of comparing it."""
+    return [
+        {
+            "command": "set_input_delay",
+            "subject": port,
+            "after_port": after,
+            "reason": "derived input delay: applied per corner, never compared",
+        }
+        for port, entry in (input_delays or {}).items()
+        if (after := entry_after_port(entry)) is not None
+    ]
+
+
 def entry_bound(entry: IoDelayEntry, side: str) -> float | None:
     """The entry's ``min_ns``/``max_ns`` bound (``None`` when omitted)."""
     value = entry.get(f"{side}_ns")
@@ -41,6 +73,8 @@ def validate_port_delay_maps(
     constraints: dict[str, Any],
     clock_port: str,
     declared_clocks: set[str] | None = None,
+    *,
+    derived_inputs: bool = False,
 ) -> tuple[IoDelayMap | None, IoDelayMap | None]:
     """``constraints.input_delays``/``.output_delays`` (issue #2740):
     optional per-port, per-bound I/O delay maps. Returns ``(input_delays,
@@ -73,10 +107,20 @@ def validate_port_delay_maps(
     the primary). The entry's ``set_input_delay``/``set_output_delay`` lines
     are then emitted ``-clock`` that clock instead of the primary. ``clock``
     alone (no bound) is an error: it constrains nothing.
+
+    Issue #10952: with ``derived_inputs`` an ``input_delays`` entry may
+    instead derive its delay from an output port -- ``{"after_port": "<out>",
+    "delay_ns": n}`` with no bound; :func:`_derived_entry` owns that form's
+    rules. Opt-in, for a caller that emits the derivation: anywhere else such
+    an entry would take its port out of the scalar default and constrain
+    nothing, so without it (and always for ``output_delays``) the two keys are
+    unknown ones.
     """
     declared = {clock_port} if declared_clocks is None else declared_clocks
     return (
-        validate_port_delay_map(constraints, "input", clock_port, declared),
+        validate_port_delay_map(
+            constraints, "input", clock_port, declared, allow_after_port=derived_inputs
+        ),
         validate_port_delay_map(constraints, "output", clock_port, declared),
     )
 
@@ -86,6 +130,8 @@ def validate_port_delay_map(
     which: str,
     clock_port: str,
     declared_clocks: set[str],
+    *,
+    allow_after_port: bool = False,
 ) -> IoDelayMap | None:
     """Validate one of ``constraints.{input,output}_delays`` (see
     :func:`validate_port_delay_maps`)."""
@@ -101,7 +147,9 @@ def validate_port_delay_map(
     parsed: IoDelayMap = {}
     for port, entry in value.items():
         check_port_delay_key(field, which, port, clock_port)
-        parsed[port] = parse_port_delay_entry(field, port, entry, declared_clocks)
+        parsed[port] = parse_port_delay_entry(
+            field, port, entry, declared_clocks, allow_after_port=allow_after_port
+        )
     return parsed or None
 
 
@@ -141,27 +189,52 @@ def _declared_entry_clock(
     return given
 
 
-def parse_port_delay_entry(
-    field: str, port: str, entry: Any, declared_clocks: set[str]
-) -> IoDelayEntry:
-    """Validate one ``{"min_ns": n, "max_ns": n, "clock": c}`` entry of an
-    I/O delay map (issue #7399 added the optional ``clock``)."""
+def _checked_entry(
+    field: str, port: str, entry: Any, allow_after_port: bool
+) -> dict[str, Any]:
+    """The entry as a non-empty object over the keys this caller accepts."""
     if not isinstance(entry, dict):
         raise PostRouteStaError(
             f"{field}[{port!r}] must be a JSON object with 'min_ns' and/or "
             "'max_ns' (optionally 'clock')"
+            + (", or 'after_port' with 'delay_ns'" if allow_after_port else "")
         )
-    unknown = sorted(set(entry) - {"min_ns", "max_ns", "clock"})
+    known = ["min_ns", "max_ns", "clock"]
+    if allow_after_port:
+        known += ["after_port", "delay_ns"]
+    unknown = sorted(set(entry) - set(known))
     if unknown:
         raise PostRouteStaError(
             f"{field}[{port!r}] has unknown key(s) "
             + ", ".join(repr(k) for k in unknown)
-            + " -- only 'min_ns', 'max_ns' and 'clock' are accepted"
+            + " -- only "
+            + ", ".join(repr(k) for k in known[:-1])
+            + f" and {known[-1]!r} are accepted"
         )
     if not entry:
         raise PostRouteStaError(
             f"{field}[{port!r}] is empty -- give 'min_ns', 'max_ns', or both"
         )
+    return entry
+
+
+def parse_port_delay_entry(
+    field: str,
+    port: str,
+    entry: Any,
+    declared_clocks: set[str],
+    *,
+    allow_after_port: bool = False,
+) -> IoDelayEntry:
+    """Validate one ``{"min_ns": n, "max_ns": n, "clock": c}`` entry of an
+    I/O delay map (issue #7399 added the optional ``clock``), or -- only with
+    ``allow_after_port`` -- the derived form ``{"after_port": p,
+    "delay_ns": n, "clock": c}`` (issue #10952): either ``after_port`` with a
+    required finite ``delay_ns``, or at least one literal bound, never both."""
+    entry = _checked_entry(field, port, entry, allow_after_port)
+    if set(entry) & {"after_port", "delay_ns"}:
+        clock = _declared_entry_clock(field, port, entry, declared_clocks)
+        return _derived_entry(field, port, entry, clock)
     values: dict[str, float] = {}
     for bound in ("min_ns", "max_ns"):
         if bound not in entry:
@@ -192,3 +265,51 @@ def parse_port_delay_entry(
     if clock is not None:
         bounds["clock"] = clock
     return bounds
+
+
+def _derived_entry(
+    field: str, port: str, entry: dict[str, Any], clock: str | None
+) -> IoDelayEntry:
+    """The ``after_port`` form of an ``input_delays`` entry (issue #10952):
+    ``{"after_port": p, "delay_ns": n}`` plus the optional ``clock``, with no
+    literal bound. Existence and direction of ``p`` are checked in the engine
+    session; everything else is refused here, naming the entry."""
+    if "after_port" not in entry:
+        raise PostRouteStaError(
+            f"{field}[{port!r}].delay_ns is only valid together with 'after_port'"
+        )
+    mixed = sorted(set(entry) & {"min_ns", "max_ns"})
+    if mixed:
+        raise PostRouteStaError(
+            f"{field}[{port!r}] with 'after_port' must not also give "
+            + " or ".join(repr(key) for key in mixed)
+            + " -- a derived delay has no literal bound"
+        )
+    after = _literal_port_name(f"{field}[{port!r}].after_port", entry["after_port"])
+    if "delay_ns" not in entry:
+        raise PostRouteStaError(
+            f"{field}[{port!r}].delay_ns is required with 'after_port'"
+        )
+    if not is_finite_number(entry["delay_ns"]):
+        raise PostRouteStaError(
+            f"{field}[{port!r}].delay_ns must be a finite number "
+            f"(got {entry['delay_ns']!r})"
+        )
+    derived: IoDelayEntry = {"after_port": after, "delay_ns": float(entry["delay_ns"])}
+    if clock is not None:
+        derived["clock"] = clock
+    return derived
+
+
+def _literal_port_name(field: str, value: Any) -> str:
+    """A port named by a request value: a non-empty string with no surrounding
+    whitespace or control character -- :func:`check_port_delay_key`'s name
+    rules, for ``after_port`` rather than for a map key."""
+    if not isinstance(value, str) or not value or value != value.strip():
+        raise PostRouteStaError(
+            f"{field} must be a non-empty port name without leading/trailing "
+            f"whitespace (got {value!r})"
+        )
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value):
+        raise PostRouteStaError(f"{field} {value!r} contains a control character")
+    return value

@@ -273,6 +273,7 @@ from . import _sta_generated_clocks as _generated
 from . import _sta_timing_derate as _derate
 from . import macros as macro_spec
 from . import post_route_sta_clock_propagation as _propagation
+from . import post_route_sta_derived_input_delay as _derived
 from . import post_route_sta_multicycle as _multicycle
 from . import post_route_sta_register_nets as _register_nets
 from . import post_route_sta_selected_paths as _selected
@@ -327,7 +328,6 @@ from ._sta_io_delay_clock import (
     validate_port_delay_maps as _validate_delay_maps,
 )
 from ._sta_multicycle import multicycle_lines as _multicycle_lines
-from ._sta_multicycle import multicycle_session_lines as _mcp_session_lines
 from ._sta_multicycle import (
     validate_multicycle_paths as _validate_multicycle_paths,
 )
@@ -1180,6 +1180,7 @@ def _dispatch_sta(
         "selected_paths",
         "generated_clocks",
         "violating_endpoints",
+        "derived_input_delays",
     ):
         if field in corner_fields:
             response[field] = corner_fields[field]
@@ -1212,8 +1213,7 @@ def _run_corner_session(
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Run one complete, fresh OpenSTA session (``read_lef`` x2, ``read_def``
     or ``read_verilog``/``link_design``, ``read_liberty``, ``create_clock``,
-    optionally ``read_spef``) at ``corner_name`` (the nominal corner when
-    ``None``), exactly like :func:`run_sta`'s single-corner path always has.
+    optionally ``read_spef``) at ``corner_name`` (``None`` is the nominal corner).
 
     ``run`` (issue #7712) carries every corner-invariant request field; the
     unqualified names below (``propagated_clock``, ``macros``,
@@ -1229,43 +1229,39 @@ def _run_corner_session(
     ``corner_fields``; ``False`` leaves the emitted Tcl and every derived field
     byte-identical to the pre-#2739 session, with ``clock_propagation: None``.
 
-    Both the original scalar (``request.pdk.corner``) path and issue #1871's
-    additive multi-corner (``request.pdk.corners``) path call this once per
-    corner -- this is the extraction point that lets the latter reuse the
-    former's exact engine-invocation/metrics-parsing logic instead of a
-    second, independently-drifting copy.
+    The scalar (``pdk.corner``) and multi-corner (``pdk.corners``, #1871) paths
+    both call this once per corner, so they share engine and metrics logic.
+
+    An ``after_port`` input delay (issue #10952) is measured and applied after
+    the parasitics by :mod:`.post_route_sta_derived_input_delay`.
 
     Returns ``(corner_fields, resolution)``:
 
-    - ``corner_fields`` -- every field this command's response has always
-      reported *per corner* (``worst_slack_ns``, ..., ``spef_annotation``) --
-      the exact dict this module built inline before this refactor, now
-      returned instead of assembled directly into ``response``.
+    - ``corner_fields`` -- every field this command's response reports *per
+      corner* (``worst_slack_ns``, ..., ``spef_annotation``), returned rather
+      than assembled directly into ``response``.
     - ``resolution`` -- ``{"corner": str, "liberty_path": str, "pdk_info": dict}``,
-      everything the caller needs to build its own ``provenance``/``deck`` block(s);
-      kept separate from ``corner_fields`` because the multi-corner caller hoists
-      ``pdk_info`` to the top-level response once (shared across every corner)
-      while nesting only ``deck`` per corner (see :func:`_run_multi_corner`).
+      what the caller needs for its ``provenance``/``deck`` block(s); kept
+      separate because the multi-corner caller hoists ``pdk_info`` to the top
+      level once while nesting only ``deck`` per corner (:func:`_run_multi_corner`).
 
-    ``macros`` (issue #2635) adds one ``read_lef`` per declared hard macro
-    -- which is what makes a macro-bearing ``def``/``verilog`` load at all
-    instead of failing ``[ERROR ORD-2013] instance <inst> LEF master <cell>
-    not found`` -- plus one ``read_liberty`` per macro that declared a
-    liberty for *this* corner (:func:`macro_blackbox.macro_liberty_paths`).
-    ``[]`` (the default for pre-#2635 requests) emits neither, script byte-identical.
-    ``sdf_stem`` (issue #2886) -- when given (only ever for a ``def``-mode
-    request with a ``spef``; :func:`validate_sdf_request` enforces both) -- makes this
+    ``macros`` (issue #2635) adds one ``read_lef`` per declared hard macro --
+    without which a macro-bearing load fails ``[ERROR ORD-2013] instance
+    <inst> LEF master <cell> not found`` -- and one ``read_liberty`` per macro
+    with a liberty for *this* corner (:func:`macro_blackbox.macro_liberty_paths`);
+    ``[]`` (the default) emits neither, script byte-identical.
+    ``sdf_stem`` (issue #2886) -- when given (only for a ``def``-mode request
+    with a ``spef``; :func:`validate_sdf_request` enforces both) -- makes this
     session write ``<output_dir>/<sdf_stem>.<corner>.sdf`` right after ``read_spef``
-    and adds its ``{path, scope, content_hash}`` identity to ``corner_fields["sdf"]``
-    (``report_paths`` supplies the ``{path, scope}`` resolution). Any previous file
-    at that path is removed first, so a missing or empty file after the run is
-    this session's own failure, raised, never reported. ``None`` leaves the
-    emitted Tcl byte-identical to the pre-#2886 session, with ``sdf: None``.
+    and add its ``{path, scope, content_hash}`` identity to ``corner_fields["sdf"]``
+    (``report_paths`` supplies the ``{path, scope}`` resolution). A previous file
+    there is removed first: one missing or empty after the run is raised. ``None``
+    leaves the Tcl byte-identical to the pre-#2886 session, with ``sdf: None``.
 
     Raises :class:`PostRouteStaError` for an unresolvable
     ``cell_library``/``corner_name``/LEF, a macro liberty with no entry for
-    this corner, or an OpenROAD engine failure -- otherwise identical to
-    this command's pre-#1871 single-corner behaviour."""
+    this corner, an ``after_port`` input delay the session could not time, or
+    an OpenROAD engine failure -- otherwise identical to the pre-#1871 behaviour."""
     constraints = run.constraints
     has_def = run.has_def
     report_paths = run.report_paths
@@ -1356,17 +1352,19 @@ def _run_corner_session(
         repo_root=report_paths._repo_root,
     )
     with completed.diagnostics(PostRouteStaError):
+        stdout, stderr = completed.stdout or "", completed.stderr or ""
         # Issue #2740: a rejected per-port map key stops the session before
         # any timing is reported -- surface that as the actionable request
         # error it is, ahead of the generic engine-failure message.
-        port_errors = _parse_port_check_errors(completed.stdout or "")
+        port_errors = _parse_port_check_errors(stdout)
         if port_errors:
             raise PostRouteStaError(
                 _generated.link_error(port_errors)
                 or _port_check_error_message(port_errors)
             )
-        _selected.check_selected_path_errors(completed.stdout or "")
-        _multicycle.check_multicycle_errors(completed.stdout or "", run.multicycle)
+        _selected.check_selected_path_errors(stdout)
+        _multicycle.check_multicycle_errors(stdout, run.multicycle)
+        _derived.check(stdout)
         if completed.returncode != 0:
             raise PostRouteStaError(
                 _engine_error_message(
@@ -1390,9 +1388,8 @@ def _run_corner_session(
     power_w = metrics.get("power__total")
     clock_skew = metrics.get("clock__skew__setup")
     worst_setup_path, worst_hold_path = _worst_paths(
-        completed.stdout or "", worst_slack, worst_hold_slack
+        stdout, worst_slack, worst_hold_slack
     )
-    stdout, stderr = completed.stdout or "", completed.stderr or ""
     worst_setup_path, worst_hold_path = _attach_worst_path_stages(  # issue #5783
         stdout,
         worst_setup_path,
@@ -1500,6 +1497,7 @@ def _run_corner_session(
     resolution = {"corner": corner, "liberty_path": liberty_path, "pdk_info": pdk_info}
     corner_fields.update(_generated.response(clock_extras, stdout, stderr))
     _register_nets.fill_register_nets(corner_fields, stdout)
+    corner_fields.update(_derived.corner_field(stdout))
     return corner_fields, resolution
 
 
@@ -2154,13 +2152,12 @@ def _validate_port_delay_maps(
     clock_port: str,
     declared_clocks: set[str] | None = None,
 ) -> tuple[IoDelayMap | None, IoDelayMap | None]:
-    """``constraints.input_delays``/``.output_delays`` (issue #2740):
-    optional per-port, per-bound I/O delay maps -- validated by
-    :mod:`._sta_io_delay_clock`, which owns the entry rules (bounds, key
-    form, and issue #7399's optional per-entry ``clock`` naming a declared
-    clock; the primary clock when omitted, so a ``clock``-free request
-    parses identically)."""
-    return _validate_delay_maps(constraints, clock_port, declared_clocks)
+    """``constraints.input_delays``/``.output_delays`` (issue #2740), validated
+    by :mod:`._sta_io_delay_clock`, which owns the entry rules (bounds, key
+    form, optional ``clock``, and the ``after_port`` form this verb opts into)."""
+    return _validate_delay_maps(
+        constraints, clock_port, declared_clocks, derived_inputs=True
+    )
 
 
 def _validate_report_ports(
@@ -2872,7 +2869,9 @@ def _build_sta_session_lines(
     )
     lines += _selected.selected_path_resolution_lines(selected_paths)
     # Issue #6921: after the port check and I/O exceptions, before every report.
-    lines += _mcp_session_lines(multicycle_lines, design.parasitic_lines(ports))
+    parasitics = design.parasitic_lines(ports)
+    delays = (input_delays, output_delay_ns, output_delays)
+    lines += _derived.session(multicycle_lines, parasitics, delays, clock_port)
     lines += [
         "report_worst_slack_metric -setup",
         "report_worst_slack_metric -hold",

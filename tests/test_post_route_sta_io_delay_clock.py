@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import pytest
 
+from klayout_tools import _sta_io_delay_clock as io_delay_clock
 from klayout_tools import post_route_sta
 from klayout_tools._sta_sdc_check import sdc_drift_block
 from klayout_tools.post_route_sta import PostRouteStaError, run_sta
@@ -431,3 +432,29 @@ def test_sdc_primary_clock_on_clockless_entry_is_match(tmp_path):
         input_delays={"d0": {"min_ns": 0.1, "max_ns": 0.1}},
     )
     assert out["status"] == "match"
+
+
+# -- the derived form is opt-in (issue #10952) ------------------------------- #
+
+_AFTER = {"after_port": "d_out", "delay_ns": 0.25}
+
+
+@pytest.mark.parametrize("entry", [_AFTER, {"delay_ns": 0.3}])
+def test_the_derived_form_is_refused_unless_the_caller_opts_in(entry):
+    """The validator is shared: a caller that emits no derivation would take
+    the port out of its scalar default and constrain nothing."""
+    with pytest.raises(PostRouteStaError, match="unknown key") as exc:
+        io_delay_clock.validate_port_delay_maps(
+            {"input_delays": {"d_in": dict(entry)}}, "clk"
+        )
+    assert str(exc.value).endswith(
+        "-- only 'min_ns', 'max_ns' and 'clock' are accepted"
+    )
+
+
+def test_an_output_delay_never_takes_the_derived_form():
+    with pytest.raises(PostRouteStaError, match="unknown key.*'after_port'") as exc:
+        post_route_sta._validate_port_delay_maps(
+            {"output_delays": {"d_out": dict(_AFTER)}}, "clk"
+        )
+    assert "request.constraints.output_delays['d_out']" in str(exc.value)

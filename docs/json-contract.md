@@ -177,6 +177,17 @@ found (that is `status: "no_paths"`). See
 [`docs/cli/sta.md`](cli/sta.md#selected-path-queries-constraintsreport_paths-issue-10679)'s
 "Selected path queries".
 
+`klt sta`'s `after_port` input delays are a fifth case (issue #10952). An
+`input_delays` entry may take `{"after_port": "<out>", "delay_ns": n,
+"clock": c}` in place of `min_ns`/`max_ns`, with no `schema_version` bump.
+Every request without one generates byte-identical Tcl and an unchanged
+response. A request with one reports `derived_input_delays` per corner,
+since the applied value follows that corner's arrival at the output port.
+If the request also uses `sdc_check`, `sdc_drift` lists the derived entry
+under `not_compared`. Older versions with per-port delay validation reject
+`after_port` and `delay_ns` as unknown entry keys.
+[Derived input delays](cli/sta.md#derived-input-delays-after_port-issue-10952)
+
 `klt lvs` rejects unknown request fields at the top level and directly
 inside `layout`, `reference`, `options`, and `hints` (issue #9675). A request
 using a field introduced in a newer release receives an application error
