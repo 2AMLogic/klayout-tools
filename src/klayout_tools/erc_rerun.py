@@ -19,12 +19,13 @@ class ErcRerunError(ErcError):
     the committed report recorded (issue #10771).
 
     ``carried`` is those strings -- the layout, the spec, the top cell and
-    the deck -- for the CLI's ``--format text`` error line to show each of
-    their control characters as an escape: a report is a committed file a
-    contributor's PR can shape, and printed raw an ESC in a recorded path
-    drove the terminal and a line break in it split the line. ``str(exc)``,
-    which a library caller and the JSON envelope's ``error.message`` read,
-    is the message as composed.
+    the deck, then whatever the run's own error carried (issue #10784) --
+    for the CLI's ``--format text`` error line to show each of their control
+    characters as an escape: a report is a committed file a contributor's PR
+    can shape, and printed raw an ESC in a recorded path drove the terminal
+    and a line break in it split the line. ``str(exc)``, which a library
+    caller and the JSON envelope's ``error.message`` read, is the message as
+    composed.
     """
 
     def __init__(self, message: str, *carried: str) -> None:
@@ -53,5 +54,7 @@ def rerun_recorded_inputs(committed: dict[str, Any], file_path: str) -> dict[str
     except ErcError as exc:
         recorded = (file_path, committed["spec"], committed.get("top"), deck_name)
         raise ErcRerunError(
-            str(exc), *(value for value in recorded if isinstance(value, str) and value)
+            str(exc),
+            *(value for value in recorded if isinstance(value, str) and value),
+            *exc.carried,
         ) from exc

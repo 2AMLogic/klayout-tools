@@ -33,6 +33,7 @@ import klayout_tools
 from klayout_tools import (
     _openroad_io,
     _version_scheme,
+    equiv_transition_budget,
     sim_batch_image,
     sim_batch_runner_version,
 )
@@ -99,6 +100,38 @@ def bare_name_ngspice_resolution(monkeypatch):
         return cmd if cmd == "ngspice" else real_which(cmd, *args, **kwargs)
 
     monkeypatch.setattr(paths_module.shutil, "which", fake_which)
+
+
+class _FrozenClock:
+    """A ``time.monotonic`` stand-in that moves only when a test says so."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def advance(self, seconds: float) -> None:
+        self.now += seconds
+
+    def __call__(self) -> float:
+        return self.now
+
+
+@pytest.fixture
+def frozen_transition_clock(monkeypatch) -> _FrozenClock:
+    """Freeze the register-transition check's post-processing clock (#10996).
+
+    ``klt equiv``'s ``"yosys-sequential"`` engine charges the Python work
+    between the check's two Yosys runs -- the design JSON load, the register
+    map, the comparison circuit -- against the check's own ``timeout_s`` and
+    reports it in ``transition_check.elapsed_s``, measured on
+    ``equiv_transition_budget._clock``. Frozen, that time is exactly what a
+    test advances with :meth:`_FrozenClock.advance`, so a fake Yosys's claimed
+    elapsed time is all an exact ``elapsed_s`` shows. Opt in per module with
+    ``pytestmark = pytest.mark.usefixtures("frozen_transition_clock")``.
+    """
+
+    clock = _FrozenClock()
+    monkeypatch.setattr(equiv_transition_budget, "_clock", clock)
+    return clock
 
 
 @pytest.fixture

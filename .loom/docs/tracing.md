@@ -353,6 +353,17 @@ instead, from what the launch site observed:
 | `no-usable-account`, `account-exhausted:<signature>`, `execution-error`, `self-kill:background-wait`, `exit-<code>` | the sweep crash classifier; `exit-<code>` is its last resort |
 | `unclassified:after-launch` | explicit fallback: the tick failed after launch and no site recorded why |
 
+A `loom.runtime.run` that closes on an observed non-zero exit reads the same
+table (#17686), for a step and a role tick alike: a Claude or Codex run takes
+its class from the launch's own log section, else `exit-<code>`. It keeps
+`unclassified:after-launch` only when the close names nothing: no exit code,
+and no log section with a recognized signature. An OpenCode run takes its class
+from its own session's last event instead. The run closes before the scope's
+memory facts are read, so a kill at the ceiling is `exit-137` on the run and
+`memory-ceiling` on the attempt or step above it. Only the class and a fixed
+status message go on the span; the error text of a failed step is its
+[`step.stderr`](telemetry-schema.md#stepstderr) record.
+
 The adapter's `RECOVERABLE` category is its catch-all for an exit it did not
 recognize, so it yields no class of its own; the status message still quotes
 it (`role child exited with code 1; runtime adapter reported RECOVERABLE`).
