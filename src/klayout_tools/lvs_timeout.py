@@ -23,20 +23,25 @@ The budget is one per compare pass and covers the pass's
 the guarded compare, so it observes the same deadline between its phases
 (:class:`CompareBudget`) and the compare gets what is left.
 
-The deadline preflight returns only a boolean. Because the logger retains
-native KLayout objects, a successful preflight is followed by a second
-compare to populate the logger in the process building the report. For a
-CLI request that process is the supervised worker.
+The deadline preflight tells the caller whether the compare finished in time.
+Its logger holds native KLayout objects, so after a successful preflight the
+process building the report repeats the compare to populate its own logger.
+For a CLI request that process is the supervised worker.
 """
 
 from __future__ import annotations
 
 import contextlib
 import multiprocessing
+import os
+import signal
 import sys
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from functools import partial
+from multiprocessing.connection import Connection, Pipe
+from multiprocessing.connection import wait as wait_any
 from typing import Any
 
 from ._broken_pipe import accepts_line, print_best_effort
@@ -50,7 +55,7 @@ HEARTBEAT_INTERVAL_S = 30.0
 #: Maximum time to wait for a heartbeat still writing to stderr on context exit.
 _HEARTBEAT_JOIN_TIMEOUT_S = 0.25
 
-#: Grace period between ``terminate()`` and ``kill()`` of a timed-out child.
+#: How long a child told to stop gets before it is killed itself.
 _TERMINATE_GRACE_S = 5.0
 
 COMPARE_TIMEOUT_CODE = "compare_timeout"
@@ -197,13 +202,72 @@ class heartbeat:
         self._stage_heartbeat.close()
 
 
-def _child(conn: Any, run: Callable[[], bool]) -> None:
+def _send_result(conn: Connection, run: Callable[[], bool]) -> None:
+    """The caller needs to know whether the native call finished or failed."""
+    with conn:
+        try:
+            run()
+        except BaseException as exc:  # relayed to the parent
+            conn.send(
+                "KLayout's netlist comparer failed internally "
+                f"({type(exc).__name__}: {exc}); no LVS verdict was reached"
+            )
+        else:
+            conn.send(None)
+
+
+@contextlib.contextmanager
+def _fork_child(run: Callable[[], None], *, grace_s: float = 0) -> Iterator[Connection]:
+    """Yield a child-exit sentinel, then kill (after any grace) and reap.
+
+    Own the pipe before forking so startup failure closes both ends. A raw
+    fork also keeps multiprocessing's shutdown hook from joining a compare
+    launched on a daemon thread before the supervisor can observe caller death.
+    """
+    done, exiting = Pipe(duplex=False)
+    with done, exiting:
+        pid = os.fork()
+        if pid == 0:
+            try:
+                done.close()
+                run()
+                # A concurrent fork in the host may have inherited the writer.
+                exiting.send_bytes(b"")
+            finally:
+                os._exit(0)  # never resume or flush the caller's interpreter
+        try:
+            exiting.close()
+            yield done
+        finally:
+            if not done.poll(grace_s):
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(pid, signal.SIGKILL)
+            with contextlib.suppress(ChildProcessError):  # host may reap SIGCHLD
+                os.waitpid(pid, 0)
+
+
+def _child(
+    conn: Connection, caller: Connection, caller_pid: int, run: Callable[[], bool]
+) -> None:
+    """Run ``run`` in a process of its own and kill that process as soon as
+    the caller says so or is gone, however it died (issue #10604).
+
+    The comparer holds the GIL for the whole call, so no thread or Python
+    signal handler of the comparing process could do this. ``caller`` is this
+    process's copy of the caller's end of the pipe. A sibling may inherit that
+    end too, so also check for reparenting while waiting for a stop or exit.
+    """
+    caller.close()
     try:
-        conn.send(("ok", run()))
-    except BaseException as exc:  # - relayed to the parent
-        conn.send(("error", f"{type(exc).__name__}: {exc}"))
-    finally:
-        conn.close()
+        # Let the caller handle signals to its process group. The supervisor
+        # must survive group cancellation long enough to reap its worker.
+        os.setsid()
+        with _fork_child(partial(_send_result, conn, run)) as worker_done:
+            while os.getppid() == caller_pid:
+                if wait_any([conn, worker_done], timeout=0.25):
+                    break
+    except OSError as exc:
+        conn.send(f"could not run the netlist compare worker ({exc})")
 
 
 def run_with_deadline(
@@ -225,6 +289,11 @@ def run_with_deadline(
             "options.compare_timeout_s needs the 'fork' start method, which "
             "this platform does not provide"
         ) from exc
+    if multiprocessing.current_process().daemon:
+        raise LvsError(
+            "a netlist compare with a time limit needs a child process, which "
+            "a daemonic multiprocessing worker may not start"
+        )
     # Issue #10074: the wait writes the compare's heartbeat itself, so the
     # open stage's own is stopped until the child is reaped (and its thread
     # is not running when the child is forked).
@@ -236,44 +305,54 @@ def _wait_for_child(
     mp: Any, run: Callable[[], bool], timeout_s: float, context: Mapping[str, Any]
 ) -> None:
     """The forked child and the parent's wait of :func:`run_with_deadline`."""
-    parent_conn, child_conn = mp.Pipe(duplex=False)
-    proc = mp.Process(target=_child, args=(child_conn, run), daemon=True)
-    started = time.monotonic()
-    proc.start()
-    child_conn.close()
-    try:
-        deadline = started + timeout_s
-        next_beat = started + HEARTBEAT_INTERVAL_S
-        while True:
-            now = time.monotonic()
-            if now >= deadline:
-                raise CompareTimeout(timeout_s, now - started)
-            wait = min(deadline, next_beat) - now
-            if parent_conn.poll(wait):
-                try:
-                    kind, payload = parent_conn.recv()
-                except EOFError:
-                    raise CompareProcessExited(
-                        "the netlist compare process exited without a result; "
-                        "no LVS verdict was reached"
-                    ) from None
-                if kind == "error":
-                    raise LvsError(
-                        "KLayout's netlist comparer failed internally "
-                        f"({payload}); no LVS verdict was reached"
-                    )
-                return None
-            if time.monotonic() >= next_beat:
-                _beat(started, context)
-                next_beat += HEARTBEAT_INTERVAL_S
-    finally:
-        parent_conn.close()
-        if proc.is_alive():
-            proc.terminate()
-            proc.join(_TERMINATE_GRACE_S)
-            if proc.is_alive():
-                proc.kill()
-        proc.join()
+    with contextlib.ExitStack() as resources:
+        try:
+            parent_conn, child_conn = mp.Pipe()
+            resources.enter_context(parent_conn)
+            resources.enter_context(child_conn)
+            supervise = partial(_child, child_conn, parent_conn, os.getpid(), run)
+            started = time.monotonic()
+            resources.enter_context(_fork_child(supervise, grace_s=_TERMINATE_GRACE_S))
+        except TimeoutError:
+            # Pipe creation and fork have no timeout. A deadline here is the caller's.
+            raise
+        except OSError as exc:
+            raise LvsError(
+                f"could not start the netlist compare process ({exc})"
+            ) from exc
+
+        child_conn.close()
+        try:
+            _wait_for_result(parent_conn, started, timeout_s, context)
+        finally:
+            # Another thread's fork may still hold a copy of this end.
+            with contextlib.suppress(OSError):
+                parent_conn.send("stop")
+
+
+def _wait_for_result(
+    conn: Connection, started: float, timeout_s: float, context: Mapping[str, Any]
+) -> None:
+    deadline = started + timeout_s
+    next_beat = started + HEARTBEAT_INTERVAL_S
+    while True:
+        now = time.monotonic()
+        if now >= deadline:
+            raise CompareTimeout(timeout_s, now - started)
+        if conn.poll(min(deadline, next_beat) - now):
+            try:
+                error = conn.recv()
+            except EOFError:
+                raise CompareProcessExited(
+                    "the netlist compare process exited without a result; "
+                    "no LVS verdict was reached"
+                ) from None
+            if error is not None:
+                raise LvsError(error)
+            return
+        if time.monotonic() >= next_beat:
+            _beat(started, context)
+            next_beat += HEARTBEAT_INTERVAL_S
 
 
 def _compare_netlists(
