@@ -58,17 +58,20 @@ from ._layout import load_layout, require_known_cells, validate_cells
 from ._layout import select_top_cells as _select_top_cells_shared
 from ._provenance import build_provenance
 from .env_provenance import repo_relative_path
-from .ring_check_enclosed import _partition_enclosed
+from .ring_check_enclosed import (
+    _CHECK_KIND,
+    _RULE_ID,
+    _boxes_to_dbu,
+    _check_enclosures,
+    _hole_count_violation,
+    _partition_enclosed,
+    _validate_modes,
+    _violation,
+)
 
-#: Stable rule id carried by every ring-continuity violation this module
-#: emits -- the same contract guarantee a ``klt drc`` rule id or a ``klt lvs``
-#: category id carries (never renumbered/repurposed once shipped).
-RULE_ID = "ring.continuity"
-
-#: Stable ``check`` kind, mirroring ``klt drc``'s ``check`` field on each
-#: violation entry so a ``violations[]``-consuming tool (``klt report``) can
-#: render this envelope with no ring-check-specific code.
-CHECK_KIND = "ring_continuity"
+#: Public aliases of the stable ``violations[]`` ``rule`` / ``check`` ids.
+RULE_ID = _RULE_ID
+CHECK_KIND = _CHECK_KIND
 
 
 class RingCheckError(Exception):
@@ -89,6 +92,8 @@ def run_ring_check(
     top: str | None = None,
     ignore_enclosed: bool = False,
     cells: list[str] | None = None,
+    holes: int | None = None,
+    enclose: list | None = None,
 ) -> dict[str, Any]:
     """Assert that ``layers``' shapes form one closed annulus per top cell.
 
@@ -119,6 +124,14 @@ def run_ring_check(
     :class:`RingCheckError`; a selected cell with no reachable geometry in a
     root yields an ``"empty"`` violation for that root.
 
+    ``holes`` (issue #11140; default ``None``, meaning 1) is the number of
+    holes the one merged polygon must have, e.g. 2 for a ring with a tie bar.
+    It counts holes; it does not check which edges are closed. ``enclose``, a
+    list of ``[left, bottom, right, top]`` boxes in micrometres, *replaces* the
+    one-polygon assertion: each box must lie inside a hole of some merged
+    polygon (see :func:`_check_enclosures`). It needs a single top cell and
+    excludes ``holes`` and ``ignore_enclosed``.
+
     Returns a dict matching the documented JSON schema (see
     ``docs/cli/ring-check.md``)::
 
@@ -129,6 +142,8 @@ def run_ring_check(
             "layers": [[layer, datatype], ...],
             "region_um": [left, bottom, right, top] | None,
             "cells": ["<name>", ...] | None,  # the effective --cells scope
+            "holes": <int> | None,  # expected hole count; None with enclose
+            "enclosures": [{...}, ...] | None,  # one per enclose box
             "dbu_um": <database unit in micrometres, float>,
             "status": "continuous" | "broken",
             "violation_count": <int>,
@@ -138,7 +153,7 @@ def run_ring_check(
                     "description": str,
                     "check": "ring_continuity",
                     "kind": "empty" | "fragmented" | "gap" | "no_hole"
-                            | "extra_holes",
+                            | "extra_holes" | "missing_holes" | "not_enclosed",
                     "layer": "<l>/<d>+<l>/<d>...",  # the merged layer set
                     "cell": <top cell name>,
                     "polygon_count": <int>,   # polygons after the merge
@@ -176,6 +191,8 @@ def run_ring_check(
         raise RingCheckError("layer set is empty: at least one layer required")
 
     selected_cells = validate_cells(cells, RingCheckError)
+    boxes_um = _validate_modes(holes, enclose, ignore_enclosed, RingCheckError)
+    expected_holes = 1 if holes is None else holes
 
     layout = load_layout(layout_path, RingCheckError)
     require_known_cells(layout, selected_cells, RingCheckError)
@@ -190,6 +207,14 @@ def run_ring_check(
 
     dbu = layout.dbu
     clip_box = _clip_box(kdb, region_um, dbu) if region_um is not None else None
+    if boxes_um is not None:
+        if len(top_cells) != 1:
+            raise RingCheckError(
+                f"--enclose needs exactly one top cell, this stream has "
+                f"{len(top_cells)}: pass --top"
+            )
+        boxes = _boxes_to_dbu(kdb, boxes_um, dbu, RingCheckError)
+    enclosures = None
 
     violations: list[dict[str, Any]] = []
     cache: dict[tuple[int, int], Any] = {}
@@ -214,11 +239,15 @@ def run_ring_check(
 
         region.merge()
 
-        violations.extend(
-            _assert_annulus(
-                kdb, region, cell.name, layer_label, ignore_enclosed=ignore_enclosed
+        if boxes_um is None:
+            found = _assert_annulus(
+                kdb, region, cell.name, layer_label, ignore_enclosed, expected_holes
             )
-        )
+        else:
+            enclosures, found = _check_enclosures(
+                kdb, region, boxes_um, boxes, cell.name, layer_label
+            )
+        violations.extend(found)
 
     # Deterministic, diff-clean ordering (mirrors drc.py): the engine's
     # per-polygon enumeration order is not guaranteed stable across builds.
@@ -242,6 +271,8 @@ def run_ring_check(
         "layers": [[layer, datatype] for layer, datatype in layers],
         "region_um": list(region_um) if region_um is not None else None,
         "cells": list(selected_cells) if selected_cells is not None else None,
+        "holes": expected_holes if boxes_um is None else None,
+        "enclosures": enclosures,
         "dbu_um": dbu,
         "status": "broken" if violations else "continuous",
         "violation_count": len(violations),
@@ -315,8 +346,9 @@ def _assert_annulus(
     cell_name: str,
     layer_label: str,
     ignore_enclosed: bool = False,
+    holes: int = 1,
 ) -> list[dict[str, Any]]:
-    """Assert ``region`` (already merged) is one polygon with exactly one hole.
+    """Assert ``region`` (already merged) is one polygon with ``holes`` holes.
 
     Returns an empty list when the assertion holds (a proper closed annulus),
     or one or more violation entries describing how it failed. The failure
@@ -331,8 +363,10 @@ def _assert_annulus(
       the re-bridged gap.
     - ``"no_hole"`` -- one polygon, no enclosed hole, and no closing re-forms
       one: a solid, hole-less region (not a broken ring but a non-ring).
-    - ``"extra_holes"`` -- one polygon with more than one hole: not a simple
-      annulus (e.g. two separate holes punched through a plate).
+    - ``"extra_holes"`` -- one polygon with more than ``holes`` holes (by
+      default: not a simple annulus).
+    - ``"missing_holes"`` -- one polygon with at least one hole but fewer than
+      ``holes``.
 
     When ``ignore_enclosed`` is set and there is more than one polygon, every
     polygon that lies strictly inside another polygon's hole is dropped
@@ -348,7 +382,7 @@ def _assert_annulus(
     polygon_count = len(polygons)
     hole_count = sum(polygon.holes() for polygon in polygons)
 
-    if polygon_count == 1 and hole_count == 1:
+    if polygon_count == 1 and hole_count == holes:
         return []  # a proper closed annulus -- the only passing shape.
 
     if polygon_count == 0:
@@ -387,7 +421,7 @@ def _assert_annulus(
             for polygon in polygons
         ]
 
-    # Exactly one polygon, but not exactly one hole.
+    # Exactly one polygon, but not the expected hole count.
     (polygon,) = polygons
     if hole_count == 0:
         breaks = _locate_gaps(region)
@@ -425,22 +459,7 @@ def _assert_annulus(
             )
         ]
 
-    # hole_count > 1
-    return [
-        _violation(
-            kind="extra_holes",
-            description=(
-                f"ring encloses {hole_count} separate holes, not one: this is "
-                "not a simple annulus"
-            ),
-            cell_name=cell_name,
-            layer_label=layer_label,
-            polygon_count=1,
-            hole_count=hole_count,
-            bbox=polygon.bbox(),
-            polygon=polygon,
-        )
-    ]
+    return [_hole_count_violation(polygon, hole_count, holes, cell_name, layer_label)]
 
 
 def _locate_gaps(region: Any) -> list[Any]:
@@ -482,45 +501,3 @@ def _locate_gaps(region: Any) -> list[Any]:
         radius *= 2
 
     return []
-
-
-def _violation(
-    *,
-    kind: str,
-    description: str,
-    cell_name: str,
-    layer_label: str,
-    polygon_count: int,
-    hole_count: int,
-    bbox: Any,
-    polygon: Any | None,
-) -> dict[str, Any]:
-    """Build one violation entry in ``klt drc``'s ``violations[]`` shape.
-
-    ``rule``/``description``/``check``/``layer``/``cell``/``bbox``/``polygon``
-    match ``klt drc`` exactly (so ``klt report`` renders this envelope with no
-    ring-check-specific code), plus ring-specific ``kind``/``polygon_count``/
-    ``hole_count`` fields. ``polygon`` is the shape's hull points, or ``None``
-    when there is no associated polygon (the ``empty`` case).
-    """
-    points = None
-    if polygon is not None:
-        points = [[point.x, point.y] for point in polygon.each_point_hull()]
-
-    return {
-        "rule": RULE_ID,
-        "description": description,
-        "check": CHECK_KIND,
-        "kind": kind,
-        "layer": layer_label,
-        "cell": cell_name,
-        "polygon_count": polygon_count,
-        "hole_count": hole_count,
-        "bbox": {
-            "left": bbox.left,
-            "bottom": bbox.bottom,
-            "right": bbox.right,
-            "top": bbox.top,
-        },
-        "polygon": points,
-    }

@@ -1,5 +1,5 @@
-"""``klt ring-check`` command: assert a layer set forms a closed annulus and
-serialise the result as text or JSON.
+"""``klt ring-check`` command: assert a layer set forms a closed annulus (or
+encloses given boxes) and serialise the result as text or JSON.
 
 Output goes through the shared envelope helpers in :mod:`.output`, as with
 every other ``klt`` subcommand -- see ``docs/json-contract.md``.
@@ -7,8 +7,8 @@ every other ``klt`` subcommand -- see ``docs/json-contract.md``.
 Exit codes (see ``docs/cli/ring-check.md`` for the full table):
     0 - ring is continuous (one closed annulus per checked top cell)
     1 - failed to run (bad file, empty/invalid --layers, unknown --top,
-        empty/unknown --cells, malformed --region) -- returned by ``emit_error`` as
-        ``output.ERROR_EXIT_CODE``
+        empty/unknown --cells, malformed --region, invalid --holes/--enclose)
+        -- returned by ``emit_error`` as ``output.ERROR_EXIT_CODE``
     3 - ran successfully, the ring is broken
     4 - ran successfully but nothing could be checked (``--pdk`` for a PDK
         with no published seal-ring rules: ``status: "not_checked"``)
@@ -38,6 +38,7 @@ def run(args: argparse.Namespace) -> int:
             raise RingCheckError("one of --layers or --pdk is required")
         layers = _load_layers(args.layers)
         region_um = _load_region(args.region)
+        enclose = _load_enclose(args.enclose)
         report = run_ring_check(
             args.file,
             layers,
@@ -45,6 +46,8 @@ def run(args: argparse.Namespace) -> int:
             top=args.top,
             ignore_enclosed=args.ignore_enclosed,
             cells=args.cells,
+            holes=args.holes,
+            enclose=enclose,
         )
     except RingCheckError as exc:
         return emit_error("ring-check", str(exc), args.format)
@@ -58,9 +61,11 @@ def _run_pdk(args: argparse.Namespace) -> int:
     try:
         if args.layers is not None:
             raise RingCheckError("--pdk and --layers are mutually exclusive")
-        if args.region is not None or args.cells is not None or args.ignore_enclosed:
+        layers_only = (args.region, args.cells, args.holes, args.enclose)
+        if args.ignore_enclosed or any(value is not None for value in layers_only):
             raise RingCheckError(
-                "--region, --cells and --ignore-enclosed apply to --layers mode only"
+                "--region, --cells, --ignore-enclosed, --holes and --enclose apply "
+                "to --layers mode only"
             )
         report = run_seal_ring_check(args.file, args.pdk, top=args.top)
     except RingCheckError as exc:
@@ -107,6 +112,21 @@ def _load_layers(value: str) -> list[tuple[int, int]]:
     return parse_layer_pairs(data, "--layers", RingCheckError)
 
 
+def _load_enclose(value: str | None) -> list | None:
+    """Resolve an optional ``--enclose`` path-or-inline-JSON array of boxes.
+
+    The boxes themselves are validated by :func:`run_ring_check`.
+    """
+    if value is None:
+        return None
+    return load_json_path_or_inline(
+        value,
+        "--enclose",
+        RingCheckError,
+        inline_hint="an inline JSON array of [left, bottom, right, top] boxes",
+    )
+
+
 def _load_region(value: str | None) -> tuple[float, float, float, float] | None:
     """Resolve an optional ``--region`` value into a micrometre
     ``(left, bottom, right, top)`` clip window, or ``None`` when omitted.
@@ -126,6 +146,17 @@ def _print_text(report: dict) -> None:
         print(f"region_um: ({left},{bottom})-({right},{top})")
     if report.get("cells") is not None:
         print(f"cells: {', '.join(report['cells'])}")
+    if report.get("holes") not in (None, 1):
+        print(f"holes: {report['holes']}")
+    for entry in report.get("enclosures") or []:
+        hole = entry["hole_bbox"]
+        verdict = "not enclosed"
+        if hole is not None:
+            verdict = (
+                f"enclosed by hole ({hole['left']},{hole['bottom']})-"
+                f"({hole['right']},{hole['top']})"
+            )
+        print(f"box_um {entry['box_um']}: {verdict}")
     print(f"dbu_um: {report['dbu_um']}")
     print(f"status: {report['status']}")
     print(f"violations: {report['violation_count']}")

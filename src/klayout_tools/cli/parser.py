@@ -73,12 +73,12 @@ from .parsers.physical_checks import (
     add_interface_check_parser,
     add_power_intent_parser,
     add_reset_coverage_parser,
-    add_ring_check_parser,
     add_seam_check_parser,
     add_socket_check_parser,
     add_tap_distance_parser,
 )
 from .parsers.rescale import add_rescale_parser
+from .parsers.ring_check import add_ring_check_parser
 from .parsers.signoff import add_signoff_parser
 from .parsers.sim import add_sim_parser
 from .parsers.sim_shards import add_sim_merge_parser, add_sim_plan_parser
