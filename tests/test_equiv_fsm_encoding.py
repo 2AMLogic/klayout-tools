@@ -278,7 +278,9 @@ def test_fingerprint_follows_the_map_contents(tmp_path):
 
 
 def test_cut_point_refinement_never_drops_a_mapped_register(tmp_path):
-    netlist = _write(tmp_path / "netlist.v", "module gold(input clk);\nendmodule\n")
+    netlist = _write(
+        tmp_path / "netlist.v", "module gold(clk);\n  input clk;\nendmodule\n"
+    )
     stdout = (
         "Found 2 $equiv cells in equiv:\n"
         "  Unproven $equiv $x: \\state_gold \\state_decoded\n"
