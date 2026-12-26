@@ -441,10 +441,11 @@ Fast mapping reduces effort on both passes. On builds without the native
 With Liberty timing constraints it retains the buffer, sizing and `stime -p`
 steps — and widens the report to `stime -pd` so the run's statistics dump is
 recoverable (issue #7010). A custom script applies only to standard-cell
-mapping so it can refer to the target library. Use `--verify-equivalence` to
-check the resulting gate-level netlist against the source RTL. To populate
-ABC timing with a custom script, include `stime -p` and enable the
-appropriate ABC constraints.
+mapping so it can refer to the target library, and is the supported way to
+choose a delay-oriented mapper (see "Delay-oriented mapping script" below).
+Use `--verify-equivalence` to check the resulting gate-level netlist against
+the source RTL. To populate ABC timing with a custom script, include `stime -p`
+and enable the appropriate ABC constraints.
 
 `abc_fast` accepts a boolean. `abc_script` names a file relative to the
 request directory (the working directory for stdin). A leading `+` is a
@@ -462,6 +463,109 @@ If a custom script leaves generic combinational cells such as `$lut` in the
 netlist, synthesis fails and names the unmapped cell types. Signoff also checks
 these counts when grading a saved custom-mapping report. Declared hard macros
 and expected latches retain their usual grading.
+
+#### Delay-oriented mapping script (issue #10909)
+
+The default Liberty script can share one gate between two registers with
+complementary D inputs and hang an inverter on the other output. If the shared
+gate sits on a register's own Q, that register's feedback path is two cells
+deep, and `constraints.clock_period_ns` does not steer the choice: for the
+design below the default gave the same two cones at 0.2, 1.0 and 10.0 ns and
+with no period. `synthesis.abc_script` is the supported way to choose a
+different mapper.
+
+`toggle.v` has one register whose D is built from its own Q, and a second
+whose D is the complement of the first:
+
+```
+module toggle(input clk, input rst_n, output reg q, output reg qn);
+  always @(posedge clk) begin
+    q <= rst_n & ~q;
+    qn <= ~(rst_n & ~q);
+  end
+endmodule
+```
+
+`delay_map.abc` runs ABC's `map` instead of the `&nf` mapper the default
+script uses, and gives it no delay target:
+
+```
+strash
+dch -f
+map -p
+buffer
+upsize
+dnsize
+stime -p
+```
+
+`request.json`:
+
+```json
+{
+  "schema": "klt.synthesize.request/1",
+  "engine": "yosys",
+  "sources": ["toggle.v"],
+  "hdl_toplevel": "toggle",
+  "pdk": {"cell_library": "gf180mcu_fd_sc_mcu7t5v0", "corner": "tt_025C_3v30"},
+  "constraints": {"clock_period_ns": 1.0},
+  "synthesis": {"abc_script": "delay_map.abc"}
+}
+```
+
+```console
+$ klt synthesize request.json --verify-equivalence --equiv-engine yosys-sequential
+```
+
+Measured on Yosys 0.67+post with gf180mcuD `tt_025C_3v30`, with the drive
+suffix left off the cell names:
+
+| Mapping | `q`'s D | `qn`'s D |
+| --- | --- | --- |
+| Default script | `and2(clkinv(q), rst_n)`: two cells from Q | `nand2(clkinv(q), rst_n)` |
+| `delay_map.abc` | `nor2(inv(rst_n), q)`: one cell from Q | `nand2(inv(q), rst_n)` |
+
+The default put the inverter on `q` at each of the install's other 14 corners
+as well, and `delay_map.abc` kept `q`'s D one cell from Q at all 15. The
+script costs a fourth combinational cell. `--equiv-engine yosys-sequential`
+proved its netlist equivalent to the RTL (see "Equivalence gate" for why a
+design with registers needs that engine).
+`tests/test_synthesize_abc_delay_recipe.py` runs this request.
+
+`map` is the step that differs from the default script: on this design it
+gave the same cells without `-p` and without `dch -f` (`-p` is ABC's power
+option, `yosys-abc -c 'map -h'`). What the recipe relies on is that `map`
+runs with no delay target.
+
+The recipe has four limits.
+
+- **It replaces the whole Liberty script.** Keep the last four lines of
+  `delay_map.abc`. `buffer; upsize; dnsize` is the buffering and sizing the
+  default script runs under `-constr`; without them the cells keep the drive
+  strengths `map` picked (`nor2_1` and `clkinv_1` here, instead of `nor2_2`
+  and `inv_2`). Without `stime -p` the ABC log carries no timing summary, so
+  `timing` is `null` and the report adds a `timing_unavailable` warning. The
+  script also leaves out the default's `&fraig -x; scorr; dc2; dretime`
+  optimisation and retiming steps, so compare area on your own design before
+  adopting it.
+- **`constraints.clock_period_ns` does not reach a custom script, and `map`
+  should not be given a target by hand.** Yosys substitutes `{D}` only into
+  its own built-in scripts. A custom script is `source`d as written, and
+  ABC rejects a literal `{D}`, so `map -D {D}` fails the run. The run above
+  still passed `-D 1000` to `abc` and echoed `timing.delay_target_ps: 1000`,
+  but no line of `delay_map.abc` saw a target. That is what keeps `q`'s D one
+  cell from Q. With a literal target the design meets, `map` shared one gate
+  between the two outputs and hung the inverter on one of them, as the
+  default script did here: on `qn` with `-D 1000` at `tt_025C_3v30`, and back
+  on `q` with `-D 400` at `ff_125C_5v50`.
+- **It cannot name a path.** `map` and `&nf` each take one global `-D`, and
+  nothing in the request or the script says which path must stay shortest.
+  The recipe kept `q`'s D one cell from Q on this design only; another design
+  may still get the inverter, and the script cannot be told which register to
+  protect.
+- **It did not give `qn` a single-cell D here.** `qn`'s D is
+  `nand2(inv(q), rst_n)`: the inverter on `q` moved from `q`'s own path to
+  `qn`'s.
 
 ### Generic ABC timeout and pre-ABC checkpoint
 
