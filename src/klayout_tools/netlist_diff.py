@@ -11,6 +11,15 @@ optionally to every comment line (issue #4525), and it names a changed
 Split out of :mod:`klayout_tools.netlist` (issue #5743 for ``unified_diff``,
 completed by issue #8678) so that module stays under its file-size ratchet;
 the behaviour is unchanged.
+
+``--subckt NAME`` (issue #10851) narrows all of it to one top-level
+``.subckt NAME`` definition, for a deck that concatenates several
+independently exported ``--block`` cells: :mod:`klayout_tools.netlist_subckt`
+locates the definition on each side, and the same normalization and verdict
+(:func:`_compare_bodies`) apply to that definition alone
+(:func:`_check_selected`). Nothing outside it is compared -- other blocks,
+deck-level cards and comments are the caller's to keep complete, one
+``--subckt`` invocation per cell.
 """
 
 from __future__ import annotations
@@ -24,6 +33,14 @@ from ._provenance import content_hash_bytes
 from .netlist_inputs import inputs_drift, split_inputs_record
 from .netlist_paths import _PATH_COMMENT_RE, fold_continuations
 from .netlist_port_order import port_order_drift_reason
+from .netlist_subckt import (
+    _named_definitions,
+    _preceding_record,
+    _selected_span,
+    _selection_block,
+    _selection_reason,
+    _span_bytes,
+)
 
 #: Cap on the number of unified-diff lines carried in a ``--check`` payload.
 #: A drifted netlist can differ by thousands of lines; the payload's job is
@@ -205,6 +222,178 @@ def _match_drift_block(
     }
 
 
+def _uncompared_drift(
+    committed_raw: bytes | None,
+    *,
+    reason: str,
+    inputs_block: dict[str, Any],
+    selection: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """The ``drift`` payload when nothing was compared: no committed file, or
+    -- under ``--subckt`` -- no single closed definition on one of the sides."""
+    drift: dict[str, Any] = {
+        "committed_present": committed_raw is not None,
+        "committed_bytes": len(committed_raw) if committed_raw is not None else None,
+        "committed_content_hash": (
+            content_hash_bytes(committed_raw) if committed_raw is not None else None
+        ),
+        "compared_content_hash": None,
+        "path_comments_differ": False,
+        "layout_differs": False,
+        "comments_differ": False,
+        "subckt_port_order": [],
+        "diff": [],
+        "diff_truncated": False,
+        "reason": reason,
+        "inputs": inputs_block,
+    }
+    if selection is not None:
+        drift["selection"] = selection
+    return drift
+
+
+def _compare_bodies(
+    output: str,
+    committed_raw: bytes,
+    committed: bytes,
+    fresh: bytes,
+    *,
+    subject: str,
+    ignore_comments: bool,
+    inputs_block: dict[str, Any],
+    inputs_reason: str,
+    xschem_version: str | None = None,
+    sibling_symbol: str | None = None,
+) -> tuple[str, dict[str, Any]]:
+    """The verdict over two bodies compared whole: the committed ``committed``
+    against the regenerated ``fresh``, both before any normalization.
+
+    The same ladder serves the whole-file check (both files) and ``--subckt``
+    (the two selected definitions). ``subject`` names what drifted in
+    ``reason``: ``netlist``, or the selected ``'.subckt NAME' definition``.
+    """
+    committed_paths = _normalize_path_comments(committed)
+    fresh_paths = _normalize_path_comments(fresh)
+    compared = _normalize_layout(committed_paths)
+    if compared == _normalize_layout(fresh_paths):
+        return STATUS_MATCH, _match_drift_block(
+            committed_raw,
+            compared=compared,
+            inputs_block=inputs_block,
+            path_comments_differ=_normalize_layout(committed)
+            != _normalize_layout(fresh),
+            layout_differs=committed_paths != fresh_paths,
+        )
+
+    if ignore_comments:
+        compared = _normalize_layout(committed, True)
+        if compared == _normalize_layout(fresh, True):
+            return STATUS_MATCH, _match_drift_block(
+                committed_raw,
+                compared=compared,
+                inputs_block=inputs_block,
+                comments_differ=True,
+            )
+
+    diff, truncated = unified_diff(committed, fresh, output)
+    port_order = _subckt_port_order_drift(committed, fresh, ignore_comments)
+    if port_order:
+        reason = port_order_drift_reason(port_order, xschem_version, sibling_symbol)
+    else:
+        reason = (
+            f"the committed {subject} differs from the one the schematics "
+            "produce now -- re-run without --check to refresh it"
+        )
+    return STATUS_DRIFTED, {
+        "committed_present": True,
+        "committed_bytes": len(committed_raw),
+        "committed_content_hash": content_hash_bytes(committed_raw),
+        "compared_content_hash": None,
+        "path_comments_differ": False,
+        "layout_differs": False,
+        "comments_differ": False,
+        "subckt_port_order": port_order,
+        "diff": diff,
+        "diff_truncated": truncated,
+        "reason": f"{reason}; {inputs_reason}",
+        "inputs": inputs_block,
+    }
+
+
+def _check_selected(
+    output: str,
+    fresh_data: bytes,
+    name: str,
+    *,
+    ignore_comments: bool,
+    xschem_version: str | None,
+    inputs: dict[str, str | None] | None,
+    sibling_symbol: str | None,
+) -> tuple[str, dict[str, Any]]:
+    """``--subckt name``'s verdict (issue #10851): does the committed deck's
+    top-level ``.subckt name`` definition still match the one the schematic
+    produces?
+
+    Only that definition is compared, through the same normalization as the
+    whole-file check; every other block, deck-level card and comment is
+    outside the comparison, whatever they say. Each side must hold exactly
+    one closed definition, or the verdict is ``"drifted"`` naming the side
+    and the reason in ``drift.selection``: a definition that cannot be
+    located on both sides cannot be shown to match. The committed side is
+    reported first when both fail.
+
+    ``committed_bytes`` and ``committed_content_hash`` stay those of the
+    whole ``-o`` file, as for a whole-file check; ``compared_content_hash``
+    is the normalized *definition*, so two decks that agree on the selected
+    cell report the same value whatever else they hold.
+    """
+    regenerated = _selected_span(_named_definitions(fresh_data, name))
+    if not os.path.isfile(output):
+        return STATUS_DRIFTED, _uncompared_drift(
+            None,
+            reason=_selection_reason("committed", "missing_file", name, []),
+            inputs_block={"committed": None, "fresh": inputs, "changed": None},
+            selection=_selection_block(name, "missing_file", regenerated),
+        )
+    with open(output, "rb") as handle:
+        committed_raw = handle.read()
+    committed_definitions = _named_definitions(committed_raw, name)
+    committed = _selected_span(committed_definitions)
+    selection = _selection_block(name, committed, regenerated)
+    record = _preceding_record(committed_raw, committed_definitions)
+    inputs_block, inputs_reason = inputs_drift(record, inputs or {})
+    if isinstance(committed, str):
+        return STATUS_DRIFTED, _uncompared_drift(
+            committed_raw,
+            reason=_selection_reason(
+                "committed", committed, name, committed_definitions
+            ),
+            inputs_block=inputs_block,
+            selection=selection,
+        )
+    if isinstance(regenerated, str):
+        return STATUS_DRIFTED, _uncompared_drift(
+            committed_raw,
+            reason=_selection_reason("regenerated", regenerated, name, []),
+            inputs_block=inputs_block,
+            selection=selection,
+        )
+    status, drift = _compare_bodies(
+        output,
+        committed_raw,
+        _span_bytes(committed_raw, committed),
+        _span_bytes(fresh_data, regenerated),
+        subject=f"'.subckt {name}' definition",
+        ignore_comments=ignore_comments,
+        inputs_block=inputs_block,
+        inputs_reason=inputs_reason,
+        xschem_version=xschem_version,
+        sibling_symbol=sibling_symbol,
+    )
+    drift["selection"] = selection
+    return status, drift
+
+
 def _check_result(
     output: str,
     fresh_data: bytes,
@@ -212,6 +401,7 @@ def _check_result(
     xschem_version: str | None = None,
     inputs: dict[str, str | None] | None = None,
     sibling_symbol: str | None = None,
+    subckt: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """``check=True``'s verdict: does the committed netlist at ``output``
     still match what the schematics produce?
@@ -254,72 +444,40 @@ def _check_result(
     side's record is the ``** klt-netlist-inputs:`` line :func:`run_netlist`
     wrote, which is excluded from the comparison. ``drift.inputs`` compares
     the two and ``reason`` says whether they changed.
-    """
-    if not os.path.isfile(output):
-        return STATUS_DRIFTED, {
-            "committed_present": False,
-            "committed_bytes": None,
-            "committed_content_hash": None,
-            "compared_content_hash": None,
-            "path_comments_differ": False,
-            "layout_differs": False,
-            "comments_differ": False,
-            "subckt_port_order": [],
-            "diff": [],
-            "diff_truncated": False,
-            "reason": "no committed netlist at the output path",
-            "inputs": {"committed": None, "fresh": inputs, "changed": None},
-        }
 
+    ``subckt`` (issue #10851) narrows all of this to the top-level
+    ``.subckt subckt`` definition of each side of a multi-cell deck, and adds
+    ``drift.selection``: :func:`_check_selected`.
+    """
+    if subckt is not None:
+        return _check_selected(
+            output,
+            fresh_data,
+            subckt,
+            ignore_comments=ignore_comments,
+            xschem_version=xschem_version,
+            inputs=inputs,
+            sibling_symbol=sibling_symbol,
+        )
+    if not os.path.isfile(output):
+        return STATUS_DRIFTED, _uncompared_drift(
+            None,
+            reason="no committed netlist at the output path",
+            inputs_block={"committed": None, "fresh": inputs, "changed": None},
+        )
     with open(output, "rb") as handle:
         committed_raw = handle.read()
     committed, record = split_inputs_record(committed_raw)
     inputs_block, inputs_reason = inputs_drift(record, inputs or {})
-    committed_paths = _normalize_path_comments(committed)
-    fresh_paths = _normalize_path_comments(fresh_data)
-    compared = _normalize_layout(committed_paths)
-    if compared == _normalize_layout(fresh_paths):
-        return STATUS_MATCH, _match_drift_block(
-            committed_raw,
-            compared=compared,
-            inputs_block=inputs_block,
-            path_comments_differ=_normalize_layout(committed)
-            != _normalize_layout(fresh_data),
-            layout_differs=committed_paths != fresh_paths,
-        )
-
-    if ignore_comments:
-        compared = _normalize_layout(committed, True)
-        if compared == _normalize_layout(fresh_data, True):
-            return STATUS_MATCH, _match_drift_block(
-                committed_raw,
-                compared=compared,
-                inputs_block=inputs_block,
-                comments_differ=True,
-            )
-
-    diff, truncated = unified_diff(committed, fresh_data, output)
-    port_order = _subckt_port_order_drift(committed, fresh_data, ignore_comments)
-    if port_order:
-        reason = port_order_drift_reason(port_order, xschem_version, sibling_symbol)
-        reason += f"; {inputs_reason}"
-    else:
-        reason = (
-            "the committed netlist differs from the one the schematics "
-            "produce now -- re-run without --check to refresh it"
-        )
-        reason += f"; {inputs_reason}"
-    return STATUS_DRIFTED, {
-        "committed_present": True,
-        "committed_bytes": len(committed_raw),
-        "committed_content_hash": content_hash_bytes(committed_raw),
-        "compared_content_hash": None,
-        "path_comments_differ": False,
-        "layout_differs": False,
-        "comments_differ": False,
-        "subckt_port_order": port_order,
-        "diff": diff,
-        "diff_truncated": truncated,
-        "reason": reason,
-        "inputs": inputs_block,
-    }
+    return _compare_bodies(
+        output,
+        committed_raw,
+        committed,
+        fresh_data,
+        subject="netlist",
+        ignore_comments=ignore_comments,
+        inputs_block=inputs_block,
+        inputs_reason=inputs_reason,
+        xschem_version=xschem_version,
+        sibling_symbol=sibling_symbol,
+    )

@@ -137,6 +137,32 @@ def test_an_unreadable_reference_pin_is_not_compared_never_match(tmp_path, line)
     assert out["unchecked_supported_count"] == 1
 
 
+def test_unreadable_reference_pin_keeps_missing_secondary_clock_uncertainty(tmp_path):
+    aux = {"port": "aux", "period_ns": 4.0}
+    out = _drift(
+        tmp_path,
+        _BASE_SDC + "create_clock -period 4 [get_ports aux]\n"
+        "set_clock_uncertainty -setup 0.1 [get_clocks clk]\n"
+        "set_input_delay 0.5 -clock aux -reference_pin $ref [get_ports d0]\n",
+        clocks=[*_SDC_CLOCKS, aux],
+        clock_extras={"clocks": [aux]},
+        input_delays={"d0": {**_ENTRY, "clock": "aux"}},
+        clock_uncertainty={"setup_ns": 0.1},
+    )
+    assert out["status"] == "drift"
+    (unread,) = out["not_compared"]
+    assert (unread["command"], unread["line"]) == ("set_input_delay", 4)
+    assert out["mismatches"] == [
+        {
+            "command": "set_clock_uncertainty",
+            "subject": "aux",
+            "bound": "setup",
+            "sdc_value": None,
+            "request_value": 0.1,
+        }
+    ]
+
+
 @pytest.mark.parametrize(
     "line",
     [

@@ -6,9 +6,9 @@ import math
 from collections.abc import Callable
 from typing import Any, TypeGuard
 
-from ._c_stdout import output_dbu_problem
 from ._jsonnum import is_int
 from ._region_limits import BOOLEAN_COORD_MAX, BOOLEAN_COORD_MIN, BOOLEAN_SPAN_MAX
+from ._stream_dbu import stream_dbu_problem
 
 #: Prefix reserved for caller annotations. JSON has no comment syntax, so a
 #: request file checked into a repository (the motivating case: a known-bad DRC
@@ -182,7 +182,7 @@ def _erase_window_box(
 
 
 def _require_writable_dbu(
-    params: dict[str, Any], dbu_um: float, output_path: str
+    params: dict[str, Any], dbu_um: float, output_format: str
 ) -> None:
     """Refuse an explicit ``params.dbu_um`` the output's stream format cannot
     carry: one the GDS2 ``UNITS`` record cannot encode (issue #10312), or one
@@ -197,6 +197,105 @@ def _require_writable_dbu(
     """
     if params.get("dbu_um") is None:
         return
-    problem = output_dbu_problem(output_path, dbu_um)
+    problem = stream_dbu_problem(dbu_um, output_format)
     if problem:
         raise DrawError(f"params.dbu_um ({dbu_um!r}) {problem}")
+
+
+_OASIS_MAX_SPAN = 2**31 - 1
+
+
+class _OasisBounds:
+    """Keep absolute positions, dimensions and relative offsets within INT_MAX."""
+
+    def __init__(self) -> None:
+        # OASIS can encode the first position relative to the cell origin.
+        self.left = self.bottom = self.right = self.top = 0
+
+    def include(
+        self, left: int, bottom: int, right: int, top: int, source: str
+    ) -> None:
+        self.left = min(self.left, left)
+        self.bottom = min(self.bottom, bottom)
+        self.right = max(self.right, right)
+        self.top = max(self.top, top)
+        # KLayout Box.width()/height() would wrap here. Subtract Python ints.
+        for axis, span in (
+            ("x", self.right - self.left),
+            ("y", self.top - self.bottom),
+        ):
+            if span > _OASIS_MAX_SPAN:
+                raise DrawError(
+                    f"{source} makes the OASIS {axis} span {span} database units "
+                    f"(maximum {_OASIS_MAX_SPAN}, including the cell origin)"
+                )
+
+    def include_geometry(self, box, source: str, dx: int = 0, dy: int = 0) -> None:
+        """Include every copy in an axis-aligned array, before native translation."""
+        if not box.empty():
+            self.include(
+                box.left + min(0, dx),
+                box.bottom + min(0, dy),
+                box.right + max(0, dx),
+                box.top + max(0, dy),
+                source,
+            )
+
+
+def _oasis_bounds(output_format: str, layout, top) -> _OasisBounds | None:
+    """Seed cell-local span checks from the surviving base geometry."""
+    if output_format != "OASIS":
+        return None
+    top_bounds = _OasisBounds()
+    for cell in layout.each_cell():
+        bounds = top_bounds if cell == top else _OasisBounds()
+        source = f"base cell '{cell.name}'"
+        for layer in layout.layer_indexes():
+            layer_source = f"{source} layer {layout.get_info(layer)}"
+            for i, shape in enumerate(cell.shapes(layer).each()):
+                shape_source = f"{layer_source} shape[{i}]"
+                if shape.is_path():
+                    # OASIS stores centerline points. A negative end extension
+                    # puts the end point outside the physical bounding box.
+                    for point in shape.each_point():
+                        bounds.include(point.x, point.y, point.x, point.y, shape_source)
+                bounds.include_geometry(shape.bbox(), shape_source)
+        for i, inst in enumerate(cell.each_inst()):
+            # Placement records encode origins, even for an off-centre child.
+            anchor = inst.cplx_trans.disp
+            ax, ay = inst.a.x * (inst.na - 1), inst.a.y * (inst.na - 1)
+            bx, by = inst.b.x * (inst.nb - 1), inst.b.y * (inst.nb - 1)
+            bounds.include(
+                anchor.x + min(0, ax) + min(0, bx),
+                anchor.y + min(0, ay) + min(0, by),
+                anchor.x + max(0, ax) + max(0, bx),
+                anchor.y + max(0, ay) + max(0, by),
+                f"{source} instance[{i}]",
+            )
+    return top_bounds
+
+
+def _insert_shape(target, geom, array_spec, index, bounds, kdb) -> int:
+    """Check one shape's placed extent, then insert it; return the copy count.
+
+    Every refusal comes first: the int32 range of an array's instances, then
+    the OASIS span when ``bounds`` is set.
+    """
+    if array_spec is not None:
+        _require_array_within_int32(geom, array_spec, index)
+    (pitch_x, pitch_y), (count_x, count_y) = array_spec or ((0, 0), (1, 1))
+    if bounds is not None:
+        bounds.include_geometry(
+            geom.bbox(),
+            f"shape[{index}]",
+            (count_x - 1) * pitch_x,
+            (count_y - 1) * pitch_y,
+        )
+    if array_spec is None:
+        target.insert(geom)
+        return 1
+    for xi in range(count_x):
+        for yi in range(count_y):
+            offset = kdb.Vector(xi * pitch_x, yi * pitch_y)
+            target.insert(geom.moved(offset))
+    return count_x * count_y

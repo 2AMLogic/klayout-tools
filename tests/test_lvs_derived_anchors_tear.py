@@ -170,11 +170,11 @@ def test_derived_anchors_keep_a_cut_wire_s_tear_local_on_a_hub_fixture(
     exit_code, intact = _hub_buffer_lvs(tmp_path, capsys, intact_gds)
     assert exit_code == lvs_cmd.EXIT_MATCH == 0
     assert _derived_block(intact)["pair_count"] == 7
-    assert len(extractions) == 1
+    assert extractions.value == 1
 
     exit_code, cut = _hub_buffer_lvs(tmp_path, capsys, cut_gds)
 
-    assert len(extractions) == 2
+    assert extractions.value == 2
     assert exit_code == lvs_cmd.EXIT_MISMATCH == 3
     assert cut["status"] == "mismatch"
     assert cut["error_count"] >= 1
@@ -219,7 +219,7 @@ def test_derived_anchors_leave_a_symmetric_pair_unequal_after_a_cut_unasserted(
         extra_options=_DERIVE,
     )
 
-    assert len(extractions) == 1
+    assert extractions.value == 1
     assert exit_code == lvs_cmd.EXIT_MISMATCH == 3
     assert report["status"] == "mismatch"
     assert report["error_count"] >= 1
