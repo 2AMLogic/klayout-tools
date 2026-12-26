@@ -140,11 +140,14 @@ walls, axis along x, `εr = 1`, lengths 4 and 8 µm.
 
 | `panel_size_um` | panels (both lengths) | measured `dC/dL` | vs closed form |
 | --------------- | --------------------- | ---------------- | -------------- |
-| 2.00 µm         | 204                   | 0.04927575 fF/µm | −10.67%        |
-| 1.00 µm         | 540                   | 0.05235736 fF/µm | −5.08%         |
+| 2.00 µm         | 204                   | 0.05027580 fF/µm | −8.85%         |
+| 1.00 µm         | 540                   | 0.05235424 fF/µm | −5.09%         |
 | 0.50 µm         | 1760                  | 0.05390826 fF/µm | −2.27%         |
 
-Measured 2026-09-22 with the near-field quadrature kernel (#2061).
+Measured 2026-09-22 with the near-field quadrature kernel (#2061); the 2 µm
+and 1 µm rows re-measured 2026-12-24 with the rectangular panel self term
+([#10895](https://github.com/2AMLogic/klayout-tools/issues/10895)), which
+the 0.5 µm row's all-square mesh is insensitive to.
 
 Closed form: **0.05515975 fF/µm**. **Stated tolerance**: 3% at
 `panel_size_um = 0.5` (measured: 2.27%). An independent finer run at
@@ -984,7 +987,7 @@ The production fill uses the full complex layered kernel at the existing
 near-field quadrature and far-field centroids. At a horizontal interface
 the direct charge and any zero-length images share the panel self term.
 Horizontal panels integrate finite-height image charges analytically over
-the same equivalent-area square as the homogeneous self term.
+the same rectangle as the homogeneous self term (#10895).
 Elevation pairs and radial separations are memoized at each frequency
 using their exact floating-point keys. The cache uses no interpolation. A
 translated, rotated and reversed lossy cross-interface pair agrees with
@@ -1005,11 +1008,11 @@ On a layer far thinner than a panel the ground plane, or a conducting
 substrate, is seen through that layer: its image sits in the numerically
 integrated remainder of the kernel and is only as wide as the layer. The
 horizontal self term integrates the remainder in polar coordinates over
-the equivalent square, bisecting each of the arc's two analytic pieces
-(order-8 Gauss–Legendre) until the halves agree with the whole to `1e-10`
-of the singular self term, within a budget of 256 bisections; a 1 µm
-panel on the 0.02 µm oxide takes 17. The order-4 tensor rule it replaces
-stepped over that image. The references are closed-form image series of
+the panel's own rectangle, bisecting each of the arc's three analytic
+pieces (order-8 Gauss–Legendre) until the halves agree with the whole to
+`1e-10` of the singular self term, within a budget of 256 bisections; a
+1 µm panel on the 0.02 µm oxide takes 17, a 0.5 × 2 µm one 28. The order-4
+tensor rule it replaces stepped over that image. The references are closed-form image series of
 each stack — the grounded slab seen from above and from inside, the single
 complex image over a lossy half-space — with the self term as an exact
 radial average and the mutual terms in the production discretisation
@@ -1045,10 +1048,10 @@ with
 PEC plane inside material of εr = 6 and σ = 0.12 S/m. The upper surface
 of the dielectric is at z = 10,000 µm, with εr = 3.9 above it. For
 uniform normal current, Y = (σ + jωε₀εr) A/d. The one-panel pad gives
-2.43095 + j3.38099 mS at 0.5 GHz and 2.43095 + j13.52396 mS at 2 GHz.
+2.43465 + j3.38614 mS at 0.5 GHz and 2.43465 + j13.54456 mS at 2 GHz.
 The infinite-plate predictions are 2.40000 + j3.33795 mS and
 2.40000 + j13.35180 mS. On this finite pad the component differences
-are 1.29% with one panel, 2.20% with eight and 2.87% with 32 as the
+are 1.44% with one panel, 2.20% with eight and 2.87% with 32 as the
 mesh resolves more edge charge. The 3% band tests the dominant bulk
 current on this fixture. The independent finite-plate calculation below
 checks the smaller mutual terms and uses lateral open boundaries.
