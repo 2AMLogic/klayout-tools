@@ -134,3 +134,23 @@ def test_collection_refuses_a_moved_bucket_before_using_the_shard_map(
     assert main(submit) == 0
     assert json.loads(capsys.readouterr().out)["shards"] == receipt["shards"]
     assert all("get-object" in argv for argv in runner.calls[calls:])
+
+
+def test_resume_cannot_pin_a_legacy_maps_bucket_with_an_unverified_request(
+    tmp_path, capsys, monkeypatch
+):
+    request, cli = _cli_request(tmp_path)
+    assert main([*cli, "--hosts", "2", "--submit-only"]) == 0
+    path = Path(json.loads(capsys.readouterr().out)["manifest_path"])
+    document = json.loads(path.read_bytes())
+    for key in ("request_sha256", "request_sections", "bucket_sha256"):
+        del document[key]
+    path.write_text(json.dumps(document))
+    before = path.read_bytes()
+
+    request["batch"]["bucket"] = "replacement-bucket"
+    Path(cli[1]).write_text(json.dumps(request))
+    monkeypatch.setattr(sb, "job_exists", lambda config, job, *, runner=None: False)
+    assert main([*cli, "--hosts", "2", "--resume"]) == 1
+    assert "cannot verify the bucket" in _cli_error(capsys)["message"]
+    assert path.read_bytes() == before

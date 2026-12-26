@@ -2045,8 +2045,8 @@ original job IDs. If a map has no verifiable digest, collect it with
 `--attach`, finish it with `--resume`, or give the new submission its own
 `-o` directory. Submit, attach and resume all check the resolved jobs prefix,
 region, profile and bucket before using recorded jobs. An older map
-without `bucket_sha256` needs `batch.bucket` in the request, or one of its jobs
-to be found at the resolved location.
+without `bucket_sha256` needs `batch.bucket` in a request that matches its
+recorded digest, or one of its jobs must be found at the resolved location.
 
 `klt sim request.json --backend batch --attach <manifest_path>` waits for all
 shards and merges them exactly as the blocking sharded run does. The shard

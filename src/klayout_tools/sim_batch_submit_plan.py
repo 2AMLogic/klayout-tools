@@ -45,10 +45,12 @@ def location_mismatch(
     location ``config`` resolves to, or ``None`` when they can."""
     location = job_location(config)
     if "bucket_sha256" not in document:
-        # Older submit-only maps omitted the bucket. An explicit request pins
-        # it. Otherwise confirm an original job at the resolved location.
+        # Only the original request can pin a legacy map to an explicit bucket.
         del location["bucket_sha256"]
-        if not (request.get("batch") or {}).get("bucket") and not any(
+        pinned = (request.get("batch") or {}).get("bucket") and (
+            shard_map_mismatch(document, request, require_digest=True) is None
+        )
+        if not pinned and not any(
             sim_batch.job_exists(config, entry["job_id"], runner=runner)
             for entry in document["shards"]
         ):
