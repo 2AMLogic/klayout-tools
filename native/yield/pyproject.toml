@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "klt-yield-native"
-version = "0.1.0"
+version = "0.2.0"
 description = "Compiled pyo3 extension backing `klt yield` (2AMLogic/klayout-tools): distribution fit, yield estimates with confidence intervals, Cpk, sample-size verdict. Install via `pip install 'klayout-tools[yield]'`."
 readme = "README.md"
 requires-python = ">=3.10"

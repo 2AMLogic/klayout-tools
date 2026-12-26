@@ -35,6 +35,7 @@ from klayout_tools import (
     _version_scheme,
     sim_batch_image,
     sim_batch_runner_version,
+    yield_campaign,
 )
 from klayout_tools import _paths as paths_module
 
@@ -78,6 +79,15 @@ def real_build_identity_git(monkeypatch):
     # #2823), and ``build_identity``'s as well, through its ``_git``
     # (issue #9049).
     monkeypatch.setattr(_version_scheme, "subprocess", real)
+
+
+@pytest.fixture
+def skip_yield_preflight(monkeypatch):
+    """Let mocked `yield-campaign` tests run without the native extension.
+
+    Only the pre-dispatch check is stubbed; a real `run_yield` still checks.
+    """
+    monkeypatch.setattr(yield_campaign, "load_yield_native", lambda *a, **k: None)
 
 
 @pytest.fixture

@@ -8,7 +8,7 @@ name: Publish native wheels to PyPI
 # PyPI project + trusted publisher, and nothing else.
 #
 # Trigger: push a tag `klt-<crate>-native-v<X.Y.Z>` (e.g.
-# `klt-yield-native-v0.1.0`). It must NOT start with `v`, so it never fires
+# `klt-yield-native-v0.2.0`). It must NOT start with `v`, so it never fires
 # `publish.yml` (the klayout-tools release, tags `v*`). The tag version must
 # equal `native/<crate>/pyproject.toml`'s `version`.
 #
@@ -164,7 +164,9 @@ jobs:
           uv venv --python "${{ matrix.python }}" .wheel-venv
           . .wheel-venv/bin/activate
           uv pip install dist/*.whl
-          uv pip install . pytest
+          # tests/conftest.py requires klayout_tools from this checkout.
+          # Keep the native module installed from the wheel above.
+          uv pip install -e . pytest
 
       - name: Test the installed wheel
         env:
