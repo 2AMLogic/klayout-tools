@@ -7,6 +7,8 @@ live there, and this module reuses them. See c23cf8451 for the refusal itself.
 
 from __future__ import annotations
 
+import pytest
+
 from klayout_tools.equiv_transition import (
     ANALYSIS_JSON,
     ANALYSIS_LOG,
@@ -16,6 +18,8 @@ from klayout_tools.equiv_transition import (
     PROOF_SCRIPT,
 )
 from test_equiv_transition import _FakeYosys, _run_outcome
+
+pytestmark = pytest.mark.usefixtures("frozen_transition_clock")
 
 _EMPTY_DESIGN = {
     "modules": {

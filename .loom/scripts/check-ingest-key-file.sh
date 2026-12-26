@@ -17,10 +17,11 @@
 # Usage:
 #   ./defaults/scripts/check-ingest-key-file.sh [repo_root]
 #
-#   repo_root defaults to the nearest ancestor of $PWD containing a `.loom/`
-#   directory (falls back to $PWD when none is found — matching every other
-#   config-resolver.sh caller's soft-fail-to-`{}` contract for a repo with no
-#   config at all).
+#   An explicit repo_root wins. Without one it is resolved through
+#   lib/repo-root.sh: $LOOM_PROJECT_ROOT, else the cwd's git root, else the
+#   nearest non-git `.loom/` workspace above $PWD (falls back to $PWD when none
+#   is found — matching every other config-resolver.sh caller's
+#   soft-fail-to-`{}` contract for a repo with no config at all).
 #
 # Resolution precedence (highest first), mirroring the daemon exactly:
 #   1. $LOOM_OBSERVABILITY_INGEST_KEY_FILE
@@ -61,19 +62,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/config-resolver.sh
 source "$SCRIPT_DIR/lib/config-resolver.sh"
 
-find_repo_root() {
-    local dir="$PWD"
-    while [[ "$dir" != "/" ]]; do
-        if [[ -d "$dir/.loom" ]]; then
-            echo "$dir"
-            return 0
-        fi
-        dir="$(dirname "$dir")"
-    done
-    echo "$PWD"
-}
+# shellcheck source=lib/repo-root.sh
+source "$SCRIPT_DIR/lib/repo-root.sh"
 
-REPO_ROOT="${1:-$(find_repo_root)}"
+REPO_ROOT="${1:-$(_find_repo_root 2>/dev/null || _find_workspace_root_from || echo "$PWD")}"
 
 # --- 1. Resolve ingestKeyFile: env > config > $HOME-relative default -------
 resolved=""

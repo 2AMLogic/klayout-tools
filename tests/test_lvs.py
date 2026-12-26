@@ -25691,9 +25691,7 @@ def test_compare_timeout_invalid_value_rejected_issue_4165(tmp_path, value):
         run_lvs(path)
 
 
-def test_compare_heartbeat_goes_to_stderr_only_issue_4165(
-    tmp_path, monkeypatch, capsys
-):
+def test_compare_heartbeat_goes_to_stderr_only_issue_4165(tmp_path, monkeypatch, capfd):
     import klayout.db as kdb
 
     from klayout_tools import lvs_timeout
@@ -25704,7 +25702,7 @@ def test_compare_heartbeat_goes_to_stderr_only_issue_4165(
 
     main(["lvs", path, "--format", "json"])
 
-    captured = capsys.readouterr()
+    captured = capfd.readouterr()
     assert "comparing netlists" in captured.err
     assert json.loads(captured.out)["status"] == "inconclusive"
 
