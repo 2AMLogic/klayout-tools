@@ -21,6 +21,7 @@ from . import (
     sim_batch_plan,
     sim_batch_shard_map,
     sim_batch_shards,
+    sim_batch_submit_plan,
     sim_batch_transport,
     sim_decks,
     sim_decks_batch,
@@ -242,35 +243,6 @@ def _stage_inputs(item: _Slice, staging: str) -> tuple[str, str]:
     return root, sim_batch_shards._canonical_sha256(hashes)
 
 
-def _location(config: sim_batch.BatchConfig) -> dict[str, Any]:
-    # The bucket name can contain the account number. Keep it out of the map.
-    return {
-        "jobs_prefix": config.jobs_prefix,
-        "region": config.region,
-        "profile": config.profile,
-        "bucket_sha256": sim_batch_shards._canonical_sha256(config.bucket),
-    }
-
-
-def _verify_location(
-    request: dict[str, Any],
-    document: dict[str, Any],
-    config: sim_batch.BatchConfig,
-    path: str,
-) -> None:
-    location = _location(config)
-    if "bucket_sha256" not in document:
-        # Older submit-only maps omitted the bucket. An explicit request pins
-        # it. Otherwise confirm an original job at the resolved location.
-        del location["bucket_sha256"]
-        if not request.get("batch", {}).get("bucket") and not any(
-            sim_batch.job_exists(config, e["job_id"]) for e in document["shards"]
-        ):
-            raise _mismatch(path, "cannot verify the bucket of this older map")
-    if any(k not in document or document[k] != v for k, v in location.items()):
-        raise _mismatch(path, "the resolved batch job location differs from the map")
-
-
 def _record(
     request: dict[str, Any],
     prepared: list[_Slice],
@@ -280,13 +252,20 @@ def _record(
 ) -> tuple[sim_decks_shard_map.DeckShardManifest, dict[int, str]]:
     """Verify every pending upload before allowing any shard to launch."""
     try:
-        location = _location(prepared[0].config)
-        if any(_location(item.config) != location for item in prepared):
+        location = sim_batch_submit_plan.job_location(prepared[0].config)
+        if any(
+            sim_batch_submit_plan.job_location(item.config) != location
+            for item in prepared
+        ):
             raise _mismatch(path, "shards resolved to different batch locations")
         if document is None:
             return _new_plan(request, prepared, path, location, staging)
         manifest = sim_decks_shard_map.DeckShardManifest.from_document(path, document)
-        _verify_location(request, document, prepared[0].config, path)
+        reason = sim_batch_submit_plan.location_mismatch(
+            request, document, prepared[0].config
+        )
+        if reason is not None:
+            raise _mismatch(path, reason)
         uploads = {}
         for item in prepared:
             entry = manifest.prior[str(item.index)]

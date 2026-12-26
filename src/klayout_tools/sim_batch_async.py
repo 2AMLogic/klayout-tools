@@ -150,7 +150,9 @@ def submit_only(
     config = resolve_batch_config(
         request, corner_count=len(corner_points), timeout_s=timeout_s, for_launch=True
     )
-    manifest = open_submit_manifest(artifacts_dir, shard_fingerprint, config, request)
+    manifest = open_submit_manifest(
+        artifacts_dir, shard_fingerprint, config, request, runner=runner
+    )
     shards: list[list[Any]] = []
     if manifest is not None:
         shards = recorded_submit_shards(

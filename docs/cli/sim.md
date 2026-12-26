@@ -2035,6 +2035,16 @@ If a single job spans disjoint ranges, use `--attach` on the map or
 `--resume`. A submit-only refusal leaves the map untouched.
 `--attach <manifest_path>` ignores the cap.
 
+A retry reuses a recorded job only when the map shows it is this request's, at
+this location; both refusals use `error.code: "resume_fingerprint_mismatch"`
+and happen before any upload or launch. A map that records no `request_sha256`
+(a blocking run writes none) cannot show which execution settings its jobs
+got, so collect it with `--attach` or finish it with `--resume`, or give the
+retry its own `-o` directory. The resolved jobs prefix, region, profile and
+bucket (recorded only as `bucket_sha256`) must match the map's. An older map
+without `bucket_sha256` needs `batch.bucket` in the request, or one of its jobs
+to be found at the resolved location.
+
 `klt sim request.json --backend batch --attach <manifest_path>` waits for all
 shards and merges them exactly as the blocking sharded run does. The shard
 map's basename must be exactly `batch-shards.json` — the fixed name the

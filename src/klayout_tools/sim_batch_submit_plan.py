@@ -1,19 +1,93 @@
-"""Recover a corner submit-only plan and locate its jobs in the original request."""
+"""Recover a corner submit-only plan and locate its jobs in the original request.
+
+A retry reuses a recorded job only for the request and batch job location it was
+submitted to; the location check is shared with the split deck-list retry."""
 
 from __future__ import annotations
 
+import json
 import os
 from typing import Any
 
-from . import sim_batch, sim_batch_shard_map
+from . import remote_transport, sim_batch, sim_batch_shard_map
 from .sim_batch_shards import (
     SUBMIT_ONLY_UNSUPPORTED_CODE,
     ShardFingerprint,
+    _canonical_sha256,
     refuse_capped_submit,
     resolve_fingerprint,
 )
 from .sim_corner_point import CornerPoint
 from .sim_errors import SimError
+
+
+def job_location(config: sim_batch.BatchConfig) -> dict[str, Any]:
+    """Where a request's batch jobs live, as a shard map records it."""
+    # The bucket name can contain the account number. Keep it out of the map.
+    return {
+        "jobs_prefix": config.jobs_prefix,
+        "region": config.region,
+        "profile": config.profile,
+        "bucket_sha256": _canonical_sha256(config.bucket),
+    }
+
+
+def location_mismatch(
+    request: dict[str, Any],
+    document: dict[str, Any],
+    config: sim_batch.BatchConfig,
+    *,
+    runner: remote_transport.CommandRunner | None = None,
+) -> str | None:
+    """Why the jobs ``document`` (a shard map) records cannot be reused at the
+    location ``config`` resolves to, or ``None`` when they can."""
+    location = job_location(config)
+    if "bucket_sha256" not in document:
+        # Older submit-only maps omitted the bucket. An explicit request pins
+        # it. Otherwise confirm an original job at the resolved location.
+        del location["bucket_sha256"]
+        if not (request.get("batch") or {}).get("bucket") and not any(
+            sim_batch.job_exists(config, entry["job_id"], runner=runner)
+            for entry in document["shards"]
+        ):
+            return "cannot verify the bucket of this older map"
+    if any(k not in document or document[k] != v for k, v in location.items()):
+        return "the resolved batch job location differs from the map"
+    return None
+
+
+def _verify_recorded_map(
+    path: str,
+    request: dict[str, Any],
+    config: sim_batch.BatchConfig,
+    runner: remote_transport.CommandRunner | None,
+) -> None:
+    """Refuse a retry whose recorded jobs cannot be shown to be this request's,
+    at this location. Reads only; the map stays as it was for attach or resume."""
+    with open(path, encoding="utf-8") as handle:
+        document = json.load(handle)
+    if "request_sha256" not in document:
+        # The fingerprint omits some execution settings (options.ngspice_init),
+        # and a blocking run's map records nothing else to compare them with.
+        raise SimError(
+            f"--submit-only: shard map {path} records no request_sha256, so the "
+            "settings its jobs were submitted with cannot be verified; collect "
+            "it with --attach or finish it with --resume using the request it "
+            "was run with, or use a distinct -o directory for this request",
+            code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
+        )
+    try:
+        reason = location_mismatch(request, document, config, runner=runner)
+    except sim_batch.BatchError as exc:
+        raise SimError(
+            f"--submit-only: cannot verify jobs in {path}: {exc}", code=exc.code
+        ) from exc
+    if reason is not None:
+        raise SimError(
+            f"--submit-only: shard map {path}: {reason}; restore the location "
+            "it records, or use a distinct -o directory for this request",
+            code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
+        )
 
 
 def open_submit_manifest(
@@ -23,14 +97,13 @@ def open_submit_manifest(
     request: dict[str, Any],
     *,
     hosts: int | None = None,
+    runner: remote_transport.CommandRunner | None = None,
 ) -> sim_batch._ShardManifest | None:
     """Read a retry's plan before dispatch, or prepare a fresh map for ``hosts``."""
-    if hosts is None and (
-        artifacts_dir is None
-        or not os.path.isfile(
-            os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
-        )
-    ):
+    recorded = artifacts_dir is not None and os.path.isfile(
+        os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
+    )
+    if hosts is None and not recorded:
         return None
     fingerprint = resolve_fingerprint(shard_fingerprint)
     if artifacts_dir is None or fingerprint is None:
@@ -39,7 +112,7 @@ def open_submit_manifest(
             "request fingerprint to write the shard map",
             code=SUBMIT_ONLY_UNSUPPORTED_CODE,
         )
-    return sim_batch._open_shard_manifest(
+    manifest = sim_batch._open_shard_manifest(
         artifacts_dir,
         fingerprint,
         hosts or 1,
@@ -47,6 +120,11 @@ def open_submit_manifest(
         config=config,
         submit_request=request,
     )
+    assert manifest is not None
+    if recorded:
+        _verify_recorded_map(manifest.path, request, config, runner)
+    manifest._location["bucket_sha256"] = job_location(config)["bucket_sha256"]
+    return manifest
 
 
 def recorded_submit_shards(

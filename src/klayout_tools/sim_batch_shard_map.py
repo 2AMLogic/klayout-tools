@@ -119,8 +119,8 @@ def active_entries(document: dict[str, Any], hosts: int) -> list[dict[str, Any]]
 
 
 #: The fields recording which request a shard map's shards were submitted
-#: from (issue #4878).
-IDENTITY_FIELDS = ("request_sha256", "request_sections")
+#: from (issue #4878), and to which bucket (issue #11253).
+IDENTITY_FIELDS = ("request_sha256", "request_sections", "bucket_sha256")
 
 
 def retained_identity(

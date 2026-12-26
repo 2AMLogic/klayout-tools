@@ -17,4 +17,8 @@
   being no part of the request fingerprint, and `--attach` of a shard map
   ignores the cap. `klt pex --submit-only --max-concurrent-jobs N` passes the
   cap to each leg, so a leg that splits into more than `N` shards now fails
-  that submit.
+  that submit. A corner retry over an existing shard map also refuses, before any upload or
+  launch, when the map records no `request_sha256` (a blocking run's map), or
+  when the resolved jobs prefix, region, profile or bucket differs from the
+  one the jobs were submitted to; maps now record the bucket as
+  `bucket_sha256`.
