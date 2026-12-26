@@ -129,6 +129,22 @@ def add_netlist_parser(
         ),
     )
     netlist_parser.add_argument(
+        "--subckt",
+        metavar="NAME",
+        default=None,
+        help=(
+            "with --block --check: compare only the top-level '.subckt NAME' "
+            "definition (whole tokens, case-insensitive) of the committed "
+            "--output deck against the regenerated block, for a deck that "
+            "concatenates several independently exported cells. Nothing "
+            "else in the deck is compared -- other blocks, deck-level cards "
+            "and comments -- so check each cell with its own invocation and "
+            "keep the deck complete yourself. A missing, duplicate or "
+            "unterminated definition on either side is 'drifted' (exit 3). "
+            "Local backend only (issue #10851)"
+        ),
+    )
+    netlist_parser.add_argument(
         "--ignore-comments",
         action="store_true",
         default=False,

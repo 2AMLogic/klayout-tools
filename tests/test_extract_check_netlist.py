@@ -55,16 +55,21 @@ def test_check_hashes_published_bytes(tmp_path, capsys, monkeypatch, location):
 
 
 @pytest.mark.parametrize(
-    ("kind", "code", "explanation"),
+    ("kind", "code", "explanation", "override"),
     [
-        ("missing", 4, "missing.spice"),
-        ("external", 4, "--netlist"),
-        ("no-netlist", 0, "--no-netlist"),
-        ("legacy", 0, "no netlist_sha256"),
+        ("missing", 4, "missing.spice", None),
+        ("external", 4, "--netlist", None),
+        ("no-netlist", 0, "--no-netlist", None),
+        ("legacy", 0, "no netlist_sha256", None),
+        # A file the caller named is never left compared against nothing (#10849).
+        ("no-netlist", 4, "--no-netlist", "present"),
+        ("no-netlist", 4, "--no-netlist", "absent"),
+        ("legacy", 4, "no netlist_sha256", "present"),
+        ("legacy", 4, "no netlist_sha256", "absent"),
     ],
 )
 def test_unchecked_netlist_explained_in_both_formats(
-    tmp_path, capsys, kind, code, explanation
+    tmp_path, capsys, kind, code, explanation, override
 ):
     root = _repo(tmp_path / "checkout")
     gds = _layout(root)
@@ -79,6 +84,12 @@ def test_unchecked_netlist_explained_in_both_formats(
     args = ["extract", "--check", str(saved)]
     if kind == "missing":
         args += ["--netlist", str(root / "missing.spice")]
+    named = None
+    if override:
+        named = root / "published.spice"
+        if override == "present":
+            named.write_text("* published netlist\n")
+        args += ["--netlist", str(named)]
 
     assert main([*args, "--format", "json"]) == code
     result = json.loads(capsys.readouterr().out)
@@ -89,6 +100,8 @@ def test_unchecked_netlist_explained_in_both_formats(
     assert row["expected"] == report.get("netlist_sha256")
     assert row["actual"] is None and row["match"] is False
     assert explanation in row["reason"]
+    if named is not None:
+        assert f"no recorded digest to compare {named} against" in row["reason"]
     assert main([*args, "--format", "text"]) == code
     output = capsys.readouterr().out
     assert "[NOT CHECKED] netlist_sha256" in output
@@ -99,6 +112,22 @@ def test_unchecked_netlist_explained_in_both_formats(
     result = json.loads(capsys.readouterr().out)
     assert result["status"] == "drifted"
     assert result["checks"][2] == row
+
+
+def test_deck_drift_wins_over_an_uncompared_netlist_override(
+    tmp_path, capsys, monkeypatch
+):
+    root = _repo(tmp_path / "checkout")
+    saved = _commit_report(root, capsys, _layout(root), "--no-netlist")
+    monkeypatch.setattr(extract, "deck_content_hash", lambda name: "sha256:" + "0" * 64)
+    args = ["extract", "--check", str(saved), "--netlist", "published.spice"]
+
+    assert main([*args, "--format", "json"]) == 3
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "drifted"
+    assert result["checks"][1]["match"] is False
+    assert main([*args, "--format", "text"]) == 3
+    assert "status: drifted" in capsys.readouterr().out
 
 
 def test_unreadable_netlist_preserves_the_recorded_digest(
