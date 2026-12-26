@@ -1353,7 +1353,6 @@
         "klayout_tools.evidence_canonicalize",
         "klayout_tools.evidence_record",
         "klayout_tools.lef_header",
-        "klayout_tools.lef_pin_shapes",
         "klayout_tools.liberty_parse",
         "klayout_tools.macro_blackbox",
         "klayout_tools.macro_lef_binding",

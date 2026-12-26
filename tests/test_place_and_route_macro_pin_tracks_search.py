@@ -1,14 +1,18 @@
 """Nearest manufacturing-grid origins for finite routing track patterns."""
 
+from random import Random
+from time import process_time
+
 import pytest
 
+from klayout_tools.place_and_route_macro_pin_tracks import parse_pin_track_report
 from klayout_tools.place_and_route_pin_tracks import (
     Figure,
     TrackLayer,
     nearest_on_track_offset,
     off_track_pins,
 )
-from test_place_and_route_macro_pin_tracks import _MET4, TRACKS, figure, only
+from test_place_and_route_macro_pin_tracks import _MET4, TRACKS, figure, only, stdout
 
 
 def test_the_nearest_offset_clears_the_off_track_pin_on_the_grid():
@@ -121,3 +125,40 @@ def test_periodic_optimum_must_be_crossed_by_a_finite_track(origin, expected):
     pins = {"A": [Figure("m", x, y, x, y)]}
     tracks = {"m": TrackLayer("VERTICAL", x=((2, 3, 5),))}
     assert nearest_on_track_offset(pins, tracks, origin=origin, grid=2) == expected
+
+
+@pytest.mark.parametrize("count,layers,off", [(300, 2, 67), (100, 3, 35)])
+def test_many_phase_infeasible_report(count, layers, off, record_property):
+    """Time the report after OpenROAD exits. The three-layer fixture has
+    thousands of distinct pin sets on each axis at the full common period."""
+    rng = Random(10922)
+    patterns = [(190, 1471, 680), (200, 1087, 920), (3600, 293, 3400)]
+    grid = ["KLT_PIN_TRACKS UNITS 1000 5"]
+    for index, (start, lines, step) in enumerate(patterns[:layers]):
+        direction = "VERTICAL" if index == 1 else "HORIZONTAL"
+        grid.append(f"KLT_PIN_TRACKS LAYER met{index + 3} {direction} 0")
+        for axis in ("X", "Y"):
+            grid.append(
+                f"KLT_PIN_TRACKS PATTERN met{index + 3} {axis} {start} {lines} {step}"
+            )
+    figures = {}
+    for index in range(count):
+        layer = index % layers
+        x = 5000 * (index % 20) + 5 * rng.randrange(620)
+        y = 5000 * (index // 20) + 5 * rng.randrange(620)
+        side = 1600 if layer == 2 else 380
+        figures[f"P{index}"] = f"met{layer + 3} {x} {y} {x + side} {y + side}"
+    text = stdout(
+        [("u0", "blk", "BLOCK", dict.fromkeys(figures, True))],
+        grid=grid,
+        location=(200000, 200000),
+        figures=figures,
+    )
+    start_time = process_time()
+    block = parse_pin_track_report(text, [{"instance": "u0"}])
+    elapsed = process_time() - start_time
+    record_property("report_cpu_ms", elapsed * 1000)
+    assert block["off_track_pin_count"] == off
+    assert block["macros"][0]["on_track_origin_um"] is None
+    # Generous CPU budget for instrumented CI. A Cartesian scan took 1–7 s.
+    assert elapsed < 0.5

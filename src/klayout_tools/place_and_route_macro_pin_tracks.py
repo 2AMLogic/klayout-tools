@@ -13,9 +13,8 @@ evaluates it in the floorplan stage, as soon as ``make_tracks`` has run:
 
 - :func:`pin_track_probe_lines` appends a read-only probe to the floorplan
   script. It asks OpenDB for every track pattern, and for which terminals of
-  the requested macros the router checks.
-- :func:`parse_pin_track_report` joins that with the pin figures read from
-  the macro LEF, applies the rule of
+  the requested macros the router checks, including their integer pin figures.
+- :func:`parse_pin_track_report` places those figures, applies the rule of
   :mod:`klayout_tools.place_and_route_pin_tracks`, and searches for the
   nearest origin at which every checked pin is on a track.
 - :func:`pin_track_fields` puts the block into the floorplan stage entry's
@@ -37,11 +36,12 @@ from . import _warn
 from ._tcl import tcl_literal
 from .place_and_route_base import PlaceAndRouteError, format_warning_line
 from .place_and_route_pin_tracks import (
+    Figure,
     TrackLayer,
     Tracks,
-    macro_pin_figures,
     nearest_on_track_offset,
     off_track_pins,
+    placed_figure,
 )
 
 _PREFIX = "KLT_PIN_TRACKS"
@@ -122,6 +122,21 @@ def _grid(stdout: str) -> tuple[Tracks, tuple[int, int] | None, str | None]:
     return tracks, units, failed
 
 
+def _placed_figures(fields: list[str], info: dict[str, Any]) -> list[Figure] | None:
+    """Decode one complete pin. An incomplete group is missing evidence."""
+    if len(fields) % 5:
+        return None
+    figures = []
+    for index in range(0, len(fields), 5):
+        coords = _ints(fields[index + 1 : index + 5])
+        if coords is None:
+            return None
+        figures.append(
+            placed_figure(fields[index], coords, info["orientation"], info["origin"])
+        )
+    return figures
+
+
 def _terms(stdout: str) -> dict[str, dict[str, Any]]:
     """Per instance: whether it was found, its master and type, and the
     terminals the router checks."""
@@ -141,11 +156,17 @@ def _terms(stdout: str) -> dict[str, dict[str, Any]]:
                 "location": (coords[0], coords[1]),
                 "orientation": fields[6],
                 "origin": (coords[2], coords[3]),
-                "checked": set(),
+                "pins": {},
+                "unread": set(),
             }
-        elif kind == "TERM" and len(fields) == 3 and fields[0] in instances:
-            if fields[2] == "1":
-                instances[fields[0]]["checked"].add(fields[1])
+        elif kind in ("PIN", "UNREAD") and len(fields) >= 2:
+            info = instances.get(fields[0])
+            if info and info["found"]:
+                figures = _placed_figures(fields[2:], info) if kind == "PIN" else None
+                if figures is None:
+                    info["unread"].add(fields[1])
+                else:
+                    info["pins"][fields[1]] = figures
     return instances
 
 
@@ -207,21 +228,14 @@ def _macro_record(
             "does not check its pins"
         )
         return record
-    figures = macro_pin_figures(
-        macro["lef"], info["master"], dbu, info["orientation"], info["origin"]
-    )
-    if figures is None:
-        record["reason"] = f"the LEF pins of master '{info['master']}' cannot be read"
-        return record
-    unread = sorted(info["checked"] - figures.keys())
-    if unread:
-        record["reason"] = (
-            f"the LEF geometry of pin(s) {_names(unread)} of master "
-            f"'{info['master']}' cannot be read"
-        )
-        return record
-    pins = {pin: figures[pin] for pin in sorted(info["checked"])}
+    pins = info["pins"]
     off = off_track_pins(pins, tracks)
+    unread = sorted(info["unread"])
+    record.update(checked_pin_count=len(pins) + len(unread), off_track_pins=off)
+    if unread:
+        record["unmeasured_pins"] = unread
+        record["reason"] = f"OpenDB geometry unavailable for pin(s) {_names(unread)}"
+        return record
     offset = nearest_on_track_offset(
         pins, tracks, origin=info["location"], grid=grid or 1
     )
@@ -229,9 +243,7 @@ def _macro_record(
     record.update(
         status="measured",
         reason=None,
-        checked_pin_count=len(pins),
         off_track_pin_count=len(off),
-        off_track_pins=off,
         on_track_offset_um=shift,
         on_track_origin_um=(
             [
@@ -291,6 +303,8 @@ def _signed(value: float) -> str:
 
 def _offset_text(record: dict[str, Any]) -> str:
     offset = record["on_track_offset_um"]
+    if record["status"] == "unmeasured":
+        return "the nearest on-track origin is unknown"
     if offset is None:
         return "no manufacturing-grid origin puts every pin on a track"
     return (
@@ -299,10 +313,15 @@ def _offset_text(record: dict[str, Any]) -> str:
     )
 
 
+def _failure_count(record: dict[str, Any]) -> str:
+    count = len(record["off_track_pins"])
+    return f"at least {count}" if record["status"] == "unmeasured" else str(count)
+
+
 def _macro_warning(record: dict[str, Any]) -> str:
     pins = record["off_track_pins"]
     return (
-        f"{_WARNING}{record['instance']} has {len(pins)} of "
+        f"{_WARNING}{record['instance']} has {_failure_count(record)} of "
         f"{record['checked_pin_count']} checked pins that no routing track "
         f"crosses ({_names(pins)}); {_offset_text(record)}. The detailed "
         "router gives such a pin no access point and leaves its net open "
@@ -315,9 +334,7 @@ def _block_warnings(block: dict[str, Any] | None) -> list[str]:
     if block is None:
         return []
     warnings = [
-        _macro_warning(record)
-        for record in block["macros"]
-        if record["off_track_pin_count"]
+        _macro_warning(record) for record in block["macros"] if record["off_track_pins"]
     ]
     if block["status"] == "unmeasured":
         warnings.append(
@@ -351,7 +368,7 @@ def refuse_off_track(
 ) -> None:
     """Fail the floorplan stage when a macro with ``require_pins_on_track``
     has a checked pin no track crosses, naming the macro and the pins
-    (issue #10922). An unmeasured macro fails nothing: it is not evidence.
+    (issue #10922). Only pins with proven failures trigger the opt-in.
     """
     strict = [
         macro["instance"] for macro in macros if macro.get("require_pins_on_track")
@@ -359,12 +376,12 @@ def refuse_off_track(
     flagged = [
         record
         for record in (block or {}).get("macros", [])
-        if record["instance"] in strict and record["off_track_pin_count"]
+        if record["instance"] in strict and record["off_track_pins"]
     ]
     if not flagged:
         return
     clauses = [
-        f"macro {record['instance']} has {len(record['off_track_pins'])} checked "
+        f"macro {record['instance']} has {_failure_count(record)} checked "
         f"pin(s) that no routing track crosses (DRT-0418): "
         f"{_names(record['off_track_pins'])}. {_offset_text(record).capitalize()}"
         for record in flagged

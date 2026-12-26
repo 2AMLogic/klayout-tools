@@ -123,6 +123,7 @@ def _route(
     cell="blk",
     tracks="make_tracks",
     off_grid=False,
+    floorplan_only=False,
 ):
     """Place ``u0`` at ``(x, y)`` with ``orientation`` beside the probe, then
     run ``detailed_route``. Returns the report and the router's own verdict."""
@@ -148,8 +149,7 @@ def _route(
         "place_macro -macro_name u1 -location {12.0 12.0} -orientation R0 -exact",
         tracks,
         *pin_track_probe_lines(records),
-        "global_route",
-        "detailed_route",
+        *([] if floorplan_only else ["global_route", "detailed_route"]),
     ]
     (tmp_path / "route.tcl").write_text("\n".join(script) + "\n", encoding="utf-8")
     completed = subprocess.run(
@@ -281,3 +281,80 @@ def test_sparse_tracks_can_require_a_shift_beyond_five_microns(tmp_path):
         tracks=tracks,
     )
     assert shifted["macros"][0]["off_track_pins"] == sorted(warned) == []
+
+
+@pytest.mark.parametrize(
+    "grid,x,rect,expected",
+    [
+        ("0.001", 1, "0.1205 0.40 0.4 0.5", ["C"]),
+        ("0.005", 1.015, "0.3 0.4 1.0245 0.5", []),
+    ],
+)
+def test_strict_mode_uses_imported_half_dbu_edges(tmp_path, grid, x, rect, expected):
+    _design(
+        tmp_path,
+        tech=_TECH_LEF.replace("GRID 0.005", f"GRID {grid}"),
+        netlist="module top(); blk u0 (.C(n)); blk u1 (.C(n)); endmodule\n",
+    )
+    lef(tmp_path / "blk.lef", {"C": ("met4", [f"RECT {rect}"])})
+    block, warned = _route(tmp_path, x, 1, "R0")
+    assert block["macros"][0]["off_track_pins"] == sorted(warned) == expected
+    strict = [{"instance": "u0", "require_pins_on_track": True}]
+    if expected:
+        with pytest.raises(PlaceAndRouteError, match="DRT-0418"):
+            refuse_off_track(block, strict)
+    else:
+        refuse_off_track(block, strict)
+
+
+def test_imported_path_does_not_hide_an_off_track_sibling(tmp_path):
+    _design(
+        tmp_path,
+        netlist=(
+            "module top(); blk u0 (.C(n), .A(a)); blk u1 (.C(n), .A(a)); endmodule\n"
+        ),
+    )
+    lef(
+        tmp_path / "blk.lef",
+        {
+            "C": ("met4", ["RECT 1.0 0.10 1.38 0.48"]),
+            "A": ("met3", ["WIDTH 0.3", "PATH 0.4 1.1 0.8 1.1"]),
+        },
+    )
+    block, warned = _route(tmp_path, 1.075, 1.045, "R0")
+    entry = block["macros"][0]
+    assert entry["status"] == "measured"
+    assert entry["checked_pin_count"] == 2
+    assert entry["off_track_pins"] == sorted(warned) == ["C"]
+    with pytest.raises(PlaceAndRouteError, match="DRT-0418"):
+        refuse_off_track(block, [{"instance": "u0", "require_pins_on_track": True}])
+    shifted, warned = _route(tmp_path, *entry["on_track_origin_um"], "R0")
+    assert shifted["macros"][0]["off_track_pins"] == sorted(warned) == []
+
+
+def test_imported_iterated_rectangle_copies(tmp_path):
+    _design(
+        tmp_path, netlist="module top(); blk u0 (.C(n)); blk u1 (.C(n)); endmodule\n"
+    )
+    lef(
+        tmp_path / "blk.lef",
+        {"C": ("met4", ["RECT ITERATE 0.70 0.70 1.08 1.08 DO 2 BY 1 STEP 0.40 0"])},
+    )
+    block, warned = _route(tmp_path, 1, 1, "R0")
+    assert block["macros"][0]["off_track_pins"] == sorted(warned) == []
+
+
+def test_via_enclosures_from_opendb_contribute_pin_figures(tmp_path):
+    _design(
+        tmp_path, netlist="module top(); blk u0 (.C(n)); blk u1 (.C(n)); endmodule\n"
+    )
+    # The met4 rectangle misses both axes. The via's met4 enclosure spans
+    # x=1940..2140 at u0, crossing the 2040 DBU track on its upper layer.
+    lef(
+        tmp_path / "blk.lef",
+        {"C": ("met4", ["RECT 0.7 0.7 0.8 0.8", "VIA 1.04 0.4 via3"])},
+    )
+    block, _ = _route(tmp_path, 1, 1, "R0", floorplan_only=True)
+    entry = block["macros"][0]
+    assert entry["off_track_pins"] == []
+    assert entry["on_track_offset_um"] == [0, 0]

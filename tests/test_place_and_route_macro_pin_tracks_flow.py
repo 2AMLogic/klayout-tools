@@ -136,7 +136,8 @@ def test_many_off_track_pins_are_counted_after_eight_named(tmp_path):
     pins = {f"P[{i}]": ("met8", ["RECT 0 0 0.1 0.1"]) for i in range(10)}
     record = macro(lef(tmp_path / "blk.lef", pins), require_pins_on_track=True)
     terms = [("u0", "blk", "BLOCK", {pin: True for pin in pins})]
-    block = parse_pin_track_report(stdout(terms), [record])
+    text = stdout(terms, figures=dict.fromkeys(pins, "met8 0 0 100 100"))
+    block = parse_pin_track_report(text, [record])
 
     assert block["macros"][0]["off_track_pin_count"] == 10
     (warning,) = pin_track_warnings([{"macro_pin_tracks": block}])
@@ -145,7 +146,7 @@ def test_many_off_track_pins_are_counted_after_eight_named(tmp_path):
     with pytest.raises(
         PlaceAndRouteError, match=r"P\[7\] and 2 more\. No manufacturing-grid origin"
     ):
-        pin_track_fields("floorplan", SimpleNamespace(stdout=stdout(terms)), [record])
+        pin_track_fields("floorplan", SimpleNamespace(stdout=text), [record])
 
 
 @pytest.mark.parametrize("value", [1, "yes", "false", [True], None])

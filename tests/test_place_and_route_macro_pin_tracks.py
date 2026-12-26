@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import pytest
 
+from klayout_tools.place_and_route_base import PlaceAndRouteError
 from klayout_tools.place_and_route_macro_pin_tracks import (
     parse_pin_track_report,
     pin_track_warnings,
@@ -23,8 +24,8 @@ from klayout_tools.place_and_route_macro_pin_tracks import (
 from klayout_tools.place_and_route_pin_tracks import (
     Figure,
     TrackLayer,
-    macro_pin_figures,
     off_track_pins,
+    placed_figure,
 )
 
 _SIZE = (4.6, 3.64)
@@ -93,7 +94,19 @@ def macro(lef_path, *, x=1.0, y=1.0, orientation="R0", **extra):
     }
 
 
-def stdout(terms, *, grid=_GRID, extra=(), location=(1000, 1000)):
+# Master-local integer figures as emitted by OpenDB for the LEF fixture.
+_DB_FIGURES = {
+    "A": "met3 190 1000 570 1380",
+    "B": "met3 1100 1000 1480 1380",
+    "C": "met4 1000 100 1380 480",
+    "D": "met4 1000 930 1380 1310",
+    "E": "met4 1000 930 1380 1310 met4 2000 930 2380 1310",
+    "P": "met3 2900 1600 3800 1980 met3 2900 1980 3280 2600",
+    "VDD": "met4 3900 100 4300 500",
+}
+
+
+def stdout(terms, *, grid=_GRID, extra=(), location=(1000, 1000), figures=_DB_FIGURES):
     """Probe output for ``(instance, master, type, {pin: checked})`` terms."""
     lines = []
     for name, master, kind, pins in terms:
@@ -102,9 +115,13 @@ def stdout(terms, *, grid=_GRID, extra=(), location=(1000, 1000)):
         lines.append(
             f"KLT_PIN_TRACKS INSTANCE {name} {master} {kind} {block} {x} {y} R0 {x} {y}"
         )
-        lines += [
-            f"KLT_PIN_TRACKS TERM {name} {pin} {int(on)}" for pin, on in pins.items()
-        ]
+        for pin, on in pins.items():
+            if not on:
+                continue
+            if pin in figures:
+                lines.append(f"KLT_PIN_TRACKS PIN {name} {pin} {figures[pin]}")
+            else:
+                lines.append(f"KLT_PIN_TRACKS UNREAD {name} {pin}")
     return "\n".join([*grid, *lines, *extra, "[INFO DRT-0198] Annotate wires."])
 
 
@@ -193,101 +210,9 @@ def test_a_layer_without_tracks_leaves_its_pins_off_track():
         ("MYR90", (4640, 5600), (3260, 5030, 3640, 5410)),
     ],
 )
-def test_each_orientation_places_the_figures_like_the_router(
-    tmp_path, orientation, origin, box
-):
-    path = lef(tmp_path / "blk.lef")
-    (placed,) = macro_pin_figures(str(path), "blk", 1000, orientation, origin)["A"]
+def test_each_orientation_places_the_figures_like_the_router(orientation, origin, box):
+    placed = placed_figure("met3", (190, 1000, 570, 1380), orientation, origin)
     assert (placed.layer, placed.x0, placed.y0, placed.x1, placed.y1) == ("met3", *box)
-
-
-def test_a_polygon_counts_where_any_of_its_runs_does(tmp_path):
-    """``P`` is an L: a 0.9 by 0.38 um foot with a 0.38 by 0.62 um leg on its
-    west end."""
-    path = lef(tmp_path / "blk.lef")
-    runs = macro_pin_figures(str(path), "blk", 1000, "R0", (1000, 1000))["P"]
-    assert [(run.x0, run.y0, run.x1, run.y1) for run in runs] == [
-        (3900, 2600, 4800, 2980),
-        (3900, 2980, 4280, 3600),
-    ]
-    pins = {"P": runs}
-    assert off_track_pins(pins, only(y=[(2980, 1, 1)])) == []  # the edge they share
-    assert off_track_pins(pins, only(x=[(4700, 1, 1)])) == []  # the foot alone
-    assert off_track_pins(pins, only(y=[(3300, 1, 1)])) == []  # the leg alone
-    assert off_track_pins(pins, only(y=[(3700, 1, 1)])) == ["P"]  # past the leg
-    assert off_track_pins(pins, only(x=[(4900, 1, 1)])) == ["P"]  # past the foot
-
-
-def test_a_port_this_reader_cannot_carve_out_is_not_evidence(tmp_path):
-    path = tmp_path / "blk.lef"
-    path.write_text(
-        "MACRO blk\n  SIZE 4.6 BY 3.64 ;\n  PIN A\n    PORT LAYER met3 ;"
-        " RECT 0.19 1.0 0.57 1.38 ; END\n  END A\nEND blk\n",
-        encoding="utf-8",
-    )
-    assert macro_pin_figures(str(path), "blk", 1000, "R0", (1000, 1000)) is None
-    assert (
-        macro_pin_figures(str(tmp_path / "absent.lef"), "blk", 1000, "R0", (1000, 1000))
-        is None
-    )
-
-
-_BETWEEN = "RECT 0.70 0.70 1.08 1.08"
-
-
-@pytest.mark.parametrize(
-    "shapes",
-    [
-        ["WIDTH 0.3", "PATH 2.0 1.0 2.0 3.0"],
-        # The second copy, at x = 1.10 to 1.48, is crossed.
-        ["RECT ITERATE 0.70 0.70 1.08 1.08 DO 2 BY 1 STEP 0.40 0"],
-        [
-            "POLYGON ITERATE 0.70 0.70 1.08 0.70 1.08 1.08 0.70 1.08"
-            " DO 2 BY 1 STEP 0.40 0"
-        ],
-        [_BETWEEN, "VIA 2.25 1.0 via3"],
-        [_BETWEEN, "VIA ITERATE 2.25 1.0 via3 DO 2 BY 1 STEP 0.40 0"],
-        ["POLYGON 0.70 0.70 1.40 0.70 1.40 1.40"],
-        ["RECT 0.70 0.70 1.08"],
-        [],
-    ],
-    ids=[
-        "path",
-        "rect-iterate",
-        "polygon-iterate",
-        "via",
-        "via-iterate",
-        "45-degree",
-        "short-rect",
-        "no-geometry",
-    ],
-)
-def test_a_pin_with_geometry_this_check_does_not_model_is_unmeasured(tmp_path, shapes):
-    path = lef(tmp_path / "blk.lef", {"A": ("met3", shapes)})
-    record = macro(path, require_pins_on_track=True)
-    block = parse_pin_track_report(
-        stdout([("u0", "blk", "BLOCK", {"A": True})]), [record]
-    )
-    entry = block["macros"][0]
-    assert (entry["status"], entry["off_track_pins"]) == ("unmeasured", None)
-    assert (
-        entry["reason"] == "the LEF geometry of pin(s) A of master 'blk' cannot be read"
-    )
-    refuse_off_track(block, [record])  # not evidence, so nothing is refused
-
-
-def test_an_unmodelled_shape_on_a_pin_the_router_skips_voids_nothing(tmp_path):
-    supply = ("met4", ["RECT 3.90 0.10 4.30 0.50", "VIA 4.10 0.30 via3"])
-    record = macro(lef(tmp_path / "blk.lef", _PINS | {"VDD": supply}))
-    block = parse_pin_track_report(stdout([checked(*_SIGNALS)]), [record])
-    assert (block["status"], block["off_track_pin_count"]) == ("measured", 0)
-
-
-def test_a_mask_and_parenthesized_points_are_read(tmp_path):
-    shape = "RECT MASK 1 ( 0.19 1.0 ) ( 0.57 1.38 )"
-    path = lef(tmp_path / "blk.lef", {"A": ("met3", [shape])})
-    (placed,) = macro_pin_figures(str(path), "blk", 1000, "R0", (1000, 1000))["A"]
-    assert (placed.x0, placed.y0, placed.x1, placed.y1) == (1190, 2000, 1570, 2380)
 
 
 # -- the report --------------------------------------------------------------- #
@@ -384,13 +309,44 @@ def test_a_check_that_cannot_run_is_unmeasured_never_zero_off_track(
     ]
 
 
-def test_an_unreadable_lef_is_unmeasured_and_voids_the_totals(tmp_path):
-    good = macro(lef(tmp_path / "blk.lef")) | {"instance": "u0"}
-    bad = macro(tmp_path / "gone.lef") | {"instance": "u1"}
-    block = parse_pin_track_report(
-        stdout([checked(*_SIGNALS), ("u1", "blk", "BLOCK", {"A": True})]), [good, bad]
+@pytest.mark.parametrize(
+    "unread", ["UNREAD u0 A", "PIN u0 A met3 1 2 3", "PIN u0 A met3 bad 2 3 4"]
+)
+def test_an_unread_pin_preserves_proven_sibling_failures(unread):
+    text = stdout(
+        [checked("C")], location=(1075, 1045), extra=["KLT_PIN_TRACKS " + unread]
     )
+    record = {"instance": "u0", "require_pins_on_track": True}
+    block = parse_pin_track_report(text, [record])
     assert block["status"] == "unmeasured"
-    assert block["reason"] == "u1: the LEF pins of master 'blk' cannot be read"
-    assert [entry["status"] for entry in block["macros"]] == ["measured", "unmeasured"]
-    assert block["off_track_pin_count"] is None
+    assert (
+        block["off_track_pin_count"] is None and block["off_track_macro_count"] is None
+    )
+    entry = block["macros"][0]
+    assert entry["unmeasured_pins"] == ["A"]
+    assert entry["checked_pin_count"] == 2
+    assert entry["off_track_pins"] == ["C"]
+    assert entry["off_track_pin_count"] is entry["on_track_origin_um"] is None
+    assert (
+        "nearest on-track origin is unknown"
+        in pin_track_warnings([{"macro_pin_tracks": block}])[0]
+    )
+    with pytest.raises(PlaceAndRouteError, match=r"DRT-0418\): C\."):
+        refuse_off_track(block, [record])
+
+
+def test_an_unread_pin_alone_has_no_proven_failure():
+    text = stdout([checked("A")], figures={})
+    record = {"instance": "u0", "require_pins_on_track": True}
+    block = parse_pin_track_report(text, [record])
+    assert block["macros"][0]["unmeasured_pins"] == ["A"]
+    assert block["macros"][0]["off_track_pins"] == []
+    refuse_off_track(block, [record])
+
+
+def test_successfully_read_empty_pin_has_no_crossing():
+    block = parse_pin_track_report(
+        stdout([checked("A")], figures={"A": ""}), [{"instance": "u0"}]
+    )
+    assert block["status"] == "measured"
+    assert block["macros"][0]["off_track_pins"] == ["A"]

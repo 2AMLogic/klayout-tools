@@ -21,11 +21,11 @@ the placed instance's orientation and translation.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Sequence, Set
 from dataclasses import dataclass
+from functools import cache
 from math import lcm
 
-from .lef_pin_shapes import read_lef_macro_pin_shapes
 from .place_and_route_macro_gaps import _PLACE_POINT
 
 #: One track pattern: lines at ``origin + k * step`` for ``k < count``.
@@ -121,70 +121,17 @@ def off_track_pins(
     )
 
 
-def _slabs(points: list[tuple[int, int]]) -> list[tuple[int, int, int, int]]:
-    """Rectangles covering a rectilinear polygon: between each pair of
-    consecutive y coordinates, one per run of its cross-section. Their union
-    is the polygon, so a line crosses one of them exactly where it crosses
-    the polygon."""
-    ys = sorted({y for _, y in points})
-    if len(ys) < 2:
-        return []
-    rects = []
-    for low, high in zip(ys, ys[1:], strict=False):
-        crossings = sorted(
-            xa
-            for (xa, ya), (_, yb) in zip(points, points[1:] + points[:1], strict=True)
-            if (ya <= low) != (yb <= low)  # vertical edges only, never at a vertex
-        )
-        rects += [
-            (left, low, right, high)
-            for left, right in zip(crossings[::2], crossings[1::2], strict=True)
-        ]
-    return rects
-
-
-def macro_pin_figures(
-    lef: str, master: str, dbu: int, orientation: str, origin: tuple[int, int]
-) -> dict[str, list[Figure]] | None:
-    """The placed figures of each LEF pin of a macro, in database units.
-
-    ``None`` when the LEF cannot be read, has no such ``MACRO``, or holds a
-    ``PORT`` that cannot be carved out. A pin without geometry, or with
-    geometry the reader does not model, is left out: nothing is known about it.
-    """
-    shapes = read_lef_macro_pin_shapes(lef, master)
-    if shapes is None:
-        return None
-    # OpenDB already includes the oriented footprint offset in getOrigin().
-    # Apply only the rotation/reflection to each master-local point.
+def placed_figure(
+    layer: str, rect: Sequence[int], orientation: str, origin: tuple[int, int]
+) -> Figure:
+    """Place a master-local OpenDB rectangle using the instance's DBU transform."""
     place = _PLACE_POINT[orientation]
-    pins: dict[str, list[Figure]] = {}
-    for pin, pin_shapes in shapes.items():
-        for layer, kind, coords in pin_shapes or []:
-            values = [round(value * dbu) for value in coords]
-            if kind == "RECT":
-                rects = [
-                    (
-                        min(values[0], values[2]),
-                        min(values[1], values[3]),
-                        max(values[0], values[2]),
-                        max(values[1], values[3]),
-                    )
-                ]
-            else:
-                rects = _slabs(list(zip(values[0::2], values[1::2], strict=True)))
-            for x0, y0, x1, y1 in rects:
-                (xa, ya), (xb, yb) = place(x0, y0, 0, 0), place(x1, y1, 0, 0)
-                pins.setdefault(pin, []).append(
-                    Figure(
-                        layer,
-                        origin[0] + min(xa, xb),
-                        origin[1] + min(ya, yb),
-                        origin[0] + max(xa, xb),
-                        origin[1] + max(ya, yb),
-                    )
-                )
-    return pins
+    xa, ya = place(rect[0], rect[1], 0, 0)
+    xb, yb = place(rect[2], rect[3], 0, 0)
+    x, y = origin
+    return Figure(
+        layer, x + min(xa, xb), y + min(ya, yb), x + max(xa, xb), y + max(ya, yb)
+    )
 
 
 def _merged(spans: Iterable[Span]) -> list[Span]:
@@ -274,18 +221,35 @@ def _key(shift: tuple[int, int]) -> tuple[int, int, int, int, int]:
 def _nearest_pair(
     xs: dict[int, int], ys: dict[int, int], all_pins: int
 ) -> tuple[int, int] | None:
-    """A pin needs a crossing on either axis. Equivalent pin sets can use
-    their nearest representative independently on each axis."""
-    y_options = sorted(ys.items(), key=lambda item: (abs(item[1]), item[1]))
+    """Index Y shifts by the pins they cross, nearest first. Intersect the
+    indexes for pins that X misses. The lowest surviving bit is the best Y
+    for this X, including the lower-coordinate tie break."""
+    y_options = sorted(ys, key=lambda mask: (abs(ys[mask]), ys[mask]))
+    all_options = (1 << len(y_options)) - 1
+
+    @cache
+    def crossings(pin: int) -> int:
+        packed = bytearray((len(y_options) + 7) // 8)
+        for index, mask in enumerate(y_options):
+            if mask & pin:
+                packed[index // 8] |= 1 << (index % 8)
+        return int.from_bytes(packed, "little")
+
     best = None
     for x_mask, dx in sorted(xs.items(), key=lambda item: abs(item[1])):
         if best is not None and dx * dx > _key(best)[0]:
             break
-        for y_mask, dy in y_options:
-            if x_mask | y_mask == all_pins:
-                if best is None or _key((dx, dy)) < _key(best):
-                    best = dx, dy
-                break
+        missing = all_pins ^ x_mask
+        candidates = all_options
+        while missing and candidates:
+            pin = missing & -missing
+            candidates &= crossings(pin)
+            missing ^= pin
+        if candidates:
+            index = (candidates & -candidates).bit_length() - 1
+            dy = ys[y_options[index]]
+            if best is None or _key((dx, dy)) < _key(best):
+                best = dx, dy
     return best
 
 
@@ -312,7 +276,7 @@ def _search(
         radius = min(limit, 2 * radius)
 
 
-def _repeat_radius(patterns: set[Pattern], grid: int) -> int | None:
+def _repeat_radius(patterns: Set[Pattern], grid: int) -> int | None:
     """Radius covering every phase when the patterns extend in both directions.
 
     Only use the periodic search when even the shortest finite pattern spans
@@ -326,6 +290,33 @@ def _repeat_radius(patterns: set[Pattern], grid: int) -> int | None:
         if period > shortest:
             return None
     return max(grid, period // 2)
+
+
+def _incompatible_group(
+    xs: AxisPins,
+    ys: AxisPins,
+    origin: tuple[int, int],
+    grid: int,
+    all_patterns: set[Pattern],
+) -> bool:
+    """Check pins sharing track patterns over their own period first. If a
+    subset cannot fit even on infinite tracks, adding pins or clipping the
+    tracks to the die cannot produce a solution."""
+    groups: dict[frozenset[Pattern], list[int]] = {}
+    for index, (x, y) in enumerate(zip(xs, ys, strict=True)):
+        patterns = frozenset(pattern for _, _, pats in (*x, *y) for pattern in pats)
+        groups.setdefault(patterns, []).append(index)
+    for patterns, indices in groups.items():
+        if len(indices) < 2 or patterns == all_patterns:
+            continue
+        radius = _repeat_radius(patterns, grid)
+        if radius is None:
+            continue
+        group_x = [xs[i] for i in indices]
+        group_y = [ys[i] for i in indices]
+        if _search(group_x, group_y, origin, grid, radius, repeat=True) is None:
+            return True
+    return False
 
 
 def _crossed_at(figures: list[tuple[int, int, Sequence[Pattern]]], shift: int) -> bool:
@@ -362,6 +353,10 @@ def nearest_on_track_offset(
     # Extending each pattern gives a superset of feasible origins. One period
     # per axis suffices for that problem, even on a die with millions of lines.
     # Its optimum is exact if the *finite* patterns also cross there.
+    if len(all_patterns) > 1 and _incompatible_group(
+        xs, ys, origin, grid, all_patterns
+    ):
+        return None
     periodic = _repeat_radius(all_patterns, grid)
     if periodic is not None:
         trial = _search(xs, ys, origin, grid, periodic, repeat=True)

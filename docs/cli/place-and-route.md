@@ -3047,9 +3047,10 @@ at `(1.075, 1.045)` µm, `R0`:
 | `status`, `reason` | `"measured"` when every macro was evaluated. `"unmeasured"` names each macro that was not and why in `reason`; both totals are then `null`. |
 | `off_track_pin_count`, `off_track_macro_count` | Over the measured macros: the pins no track crosses, and the macros with at least one. |
 | `macros[].cell` | The master OpenDB placed: the LEF's `MACRO`. |
-| `macros[].status` | `"measured"`, `"not_checked"` or `"unmeasured"`. The router checks the OpenDB block family (`BLOCK`, `BLOCK SOFT`, and `BLOCK BLACKBOX`), so any other is `"not_checked"`, with the reason and `null` counts: never a clean zero. `"unmeasured"` is a macro that could not be evaluated (the probe failed, the engine reported nothing for the instance, or its LEF pins cannot be read). |
+| `macros[].status` | `"measured"`, `"not_checked"` or `"unmeasured"`. The router checks the OpenDB block family (`BLOCK`, `BLOCK SOFT`, and `BLOCK BLACKBOX`), so any other is `"not_checked"`, with the reason and `null` counts: never a clean zero. `"unmeasured"` is a macro that could not be evaluated (the probe failed, the engine reported nothing for the instance, or OpenDB could not report all its pin figures). |
 | `macros[].checked_pin_count` | The terminals the router checks: those connected to a net that is not special, as OpenDB has them once the power grid exists. An unconnected pin and one on a power net are left out. |
-| `macros[].off_track_pin_count`, `off_track_pins` | The checked pins none of whose figures a track crosses, by name. |
+| `macros[].off_track_pin_count`, `off_track_pins` | The count and names of checked pins whose figures all miss the tracks. If only some pins could be read, the count is `null` and the list names the confirmed failures. |
+| `macros[].unmeasured_pins` | Present when OpenDB could not report individual checked pins. Lists their names. The macro’s off-track count and suggested placement are then `null`. |
 | `macros[].on_track_offset_um`, `on_track_origin_um` | The offset from the placed lower-left location and the nearest manufacturing-grid location where every checked pin is on a track, by Euclidean distance. Both are `null` if the finite track patterns permit no such location. An already feasible location has offset `[0, 0]`. |
 
 The whole block is `null` when the request has no `macros`.
@@ -3065,10 +3066,10 @@ read at `26Q3-1510-g6cb3f2b704`), evaluated in database units as it is:
   `detailed_route` has no switch for it, so a line in either direction
   counts on bidirectional layers. Multi-mask and LEF58 rect-only layers count
   tracks in their preferred direction only.
-- A `POLYGON` counts where any of its rectangles does.
-- The router also reads pin shapes from a `PATH`, a `VIA` and every copy of an
-  `ITERATE` statement. This check does not model those, so it does not judge a
-  pin that has one: the macro is `unmeasured` (see "Limits").
+- The check reads integer pin figures from the same OpenDB master as the
+  router. These include decomposed polygons, rectangles imported from a
+  `PATH`, each imported `ITERATE` copy, and the per-layer bounds of a via.
+  Edges that fell between database units use the coordinates OpenDB stored.
 - A terminal is off-grid when none of its figures is crossed.
 
 Measured on that build with the test design: `met3` horizontal with a 0.68 µm
@@ -3100,8 +3101,8 @@ every pin on a track is offset by (0, -0.025) um (macros[].require_pins_on_track
 
 Under `--format json` the envelope carries `error.code`
 `macro_pins_off_track` and the block above as `error.macro_pin_tracks`. A
-macro whose check could not run fails nothing: an unmeasured macro is not
-evidence.
+confirmed off-track pin triggers strict mode even when a sibling pin could
+not be read. An unread pin alone does not trigger it.
 
 Without the opt-in, each macro with off-track pins adds one entry to
 `warnings`, also written to stderr when the floorplan stage finishes. A
@@ -3123,15 +3124,10 @@ Limits:
   fit the figure or the layer above is obstructed.
 - The suggested location accounts for the manufacturing grid and the routing
   tracks. Confirm die bounds, halos, and keep-outs before moving the macro.
-- The check reads pin figures from the loaded master in the engine LEF,
-  including a derived vendor LEF. OpenDB supplies the placed orientation and
-  translation, which account for a nonzero LEF `ORIGIN`. A `PORT` the reader
-  cannot parse makes its macro `unmeasured`.
-- So does a checked pin with a `PATH`, `VIA` or `ITERATE` statement, a
-  `POLYGON` with a 45-degree edge, a malformed geometry statement, or no
-  geometry at all. Its pin counts are `null`. Strict mode fails a macro
-  only when a measured pin is off track. A pin the router does not check,
-  such as a supply pin, may hold any of these.
+- OpenDB supplies the loaded master, the placed orientation and the
+  translation, including any nonzero LEF `ORIGIN`. When OpenDB cannot
+  return the figures of a checked pin, `unmeasured_pins` identifies it.
+  `off_track_pins` still lists proven failures on the other checked pins.
 - Which terminals are checked is read at the floorplan stage, after the power
   grid exists. It is not read again at the route stage.
 - The probe runs inside a Tcl `catch` and only reads. It precedes the macro

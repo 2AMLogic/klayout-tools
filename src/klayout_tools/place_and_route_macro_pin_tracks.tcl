@@ -22,6 +22,44 @@ proc klt_pin_track_grid {} {
   }
 }
 
+# The router expands a tech via to the bounding box on each of its layers
+# at the via's origin (io.cpp, readLib). All coordinates stay in master DBU.
+proc klt_pin_track_via {box} {
+  lassign [$box getViaXY] x y
+  set bounds {}
+  foreach part [[$box getTechVia] getBoxes] {
+    set layer [[$part getTechLayer] getName]
+    set rect [list [expr {$x + [$part xMin]}] [expr {$y + [$part yMin]}] \
+                   [expr {$x + [$part xMax]}] [expr {$y + [$part yMax]}]]
+    if {[dict exists $bounds $layer]} {
+      lassign [dict get $bounds $layer] xl yl xh yh
+      lassign $rect a b c d
+      set rect [list [expr {min($xl,$a)}] [expr {min($yl,$b)}] \
+                     [expr {max($xh,$c)}] [expr {max($yh,$d)}]]
+    }
+    dict set bounds $layer $rect
+  }
+  set figures {}
+  dict for {layer rect} $bounds { lappend figures $layer {*}$rect }
+  return $figures
+}
+
+proc klt_pin_track_figures {mterm} {
+  set figures {}
+  foreach mpin [$mterm getMPins] {
+    # getGeometry includes OpenDB's decomposed polygons and imported paths.
+    foreach box [$mpin getGeometry] {
+      if {[$box isVia]} {
+        lappend figures {*}[klt_pin_track_via $box]
+      } else {
+        lappend figures [[$box getTechLayer] getName] \
+          [$box xMin] [$box yMin] [$box xMax] [$box yMax]
+      }
+    }
+  }
+  return $figures
+}
+
 # The detailed router checks a terminal only when its master is a BLOCK and
 # its net is not special (`checkPins`, io_parser_helper.cpp). OpenDB is asked
 # for both, so the report's population is the router's own.
@@ -37,11 +75,17 @@ proc klt_pin_track_terms {instances} {
     # getLocation is the placed footprint's lower left. getOrigin is the
     # translation of master-local geometry after orientation, including LEF ORIGIN.
     puts "KLT_PIN_TRACKS INSTANCE $instance [$master getName] [$master getType] [$master isBlock] [$inst getLocation] [$inst getOrient] [$inst getOrigin]"
+    if {![$master isBlock]} continue
     foreach iterm [$inst getITerms] {
       set net [$iterm getNet]
-      set checked 0
-      if {$net ne "NULL" && $net ne "" && ![$net isSpecial]} { set checked 1 }
-      puts "KLT_PIN_TRACKS TERM $instance [[$iterm getMTerm] getName] $checked"
+      if {$net eq "NULL" || $net eq "" || [$net isSpecial]} continue
+      set mterm [$iterm getMTerm]
+      set name [$mterm getName]
+      if {[catch {klt_pin_track_figures $mterm} figures]} {
+        puts "KLT_PIN_TRACKS UNREAD $instance $name"
+      } else {
+        puts "KLT_PIN_TRACKS PIN $instance $name $figures"
+      }
     }
   }
 }
