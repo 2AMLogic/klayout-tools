@@ -319,7 +319,8 @@ from .place_and_route_stage_output import (
     _extract_stage_metrics,
     _placement_routability_after,
 )
-from .place_and_route_stage_root import preflight_output_dir
+from .place_and_route_stage_root import _stage_root, preflight_output_dir
+from .place_and_route_tap_gap import preflight_tap_gap
 from .place_and_route_threads import observed_threads, validate_threads
 from .place_and_route_verilog import audit_verilog_port_bindings
 from .place_and_route_warnings import (
@@ -495,16 +496,6 @@ def _validate_outputs(request: dict[str, Any], request_path: str) -> None:
         out_dir = outputs["dir"]
         if not isinstance(out_dir, str) or not out_dir.strip():
             raise PlaceAndRouteError("request.outputs.dir must be a non-empty string")
-
-
-def _stage_root(request_dir: str, request: dict[str, Any]) -> str:
-    """The directory every artifact of this request is written under: the
-    request's ``outputs.dir`` (relative to the request file's directory
-    unless absolute) or, by default, ``.klt/place-and-route/`` (#4231)."""
-    out_dir = request.get("outputs", {}).get("dir")
-    if out_dir is None:
-        return os.path.join(request_dir, ".klt", "place-and-route")
-    return os.path.normpath(os.path.join(request_dir, out_dir))
 
 
 def _validate_pdn_core_fit(
@@ -1018,6 +1009,9 @@ def _run_single_corner(
     pin_access = preflight_pin_access(
         cell_library, library, cell_lef, target_stage, corner_override
     )
+    tap_gap = preflight_tap_gap(
+        cell_library, library, power, cell_lef, tech_lef, corner_override
+    )
 
     placement_routability: dict[str, Any] = {}
     stages: list[dict[str, Any]] = []
@@ -1446,7 +1440,7 @@ def _run_single_corner(
     warnings.extend(split_cuts_warnings)
     warnings.extend(deck_warnings(cell_library, power, power_info))
     warnings.extend(well_overlap_warnings(well_overlap_info))  # issue #10203
-    warnings.extend([*pin_access, *_route_overflow.gap_warnings(stages)])
+    warnings.extend([*pin_access, *tap_gap, *_route_overflow.gap_warnings(stages)])
     # Additive producer (issue #7411): one entry when any stage's Liberty read
     # discarded a timing model (STA-1253/STA-1311); a clean deck adds nothing.
     warnings.extend(
