@@ -14,6 +14,9 @@ names the subcircuit and the file holding its replacement; this module
 4. re-points the ``.include`` chain from the netlist down to that file at the
    copies.
 
+A netlist's ``.lib`` sections are not searched for the definition to replace,
+but an override that one of them would defeat is refused (issue #10626).
+
 The caller's own files are never edited. Matching is lexical (``.subckt`` /
 ``.ends`` with nesting depth), not a SPICE parse. Includes left to the
 executing host (``$VAR`` targets, PDK-root files) are not scanned.
@@ -29,7 +32,7 @@ import tempfile
 from dataclasses import dataclass
 from typing import Any
 
-from . import sim_staging
+from . import sim_staging, sim_subckt_precedence
 from ._provenance import sha256_file
 from .sim_echo_checks import OFFHOST_BACKENDS
 from .sim_errors import SimError
@@ -284,10 +287,12 @@ def apply_overrides(
     work_dir: str,
     roots: tuple[str, ...] = (),
     repo_root: str | None = None,
+    pdk_root: str | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
     """Return ``(netlist_to_dispatch, report_entries)``; raises
     :class:`OverrideError` before anything is written for an unknown or
-    ambiguous name or a replacement that does not define the subcircuit."""
+    ambiguous name or a replacement that does not define the subcircuit, and
+    after writing the copies for a replacement ngspice would not use."""
     files, texts = read_closure(netlist_path, roots)
     edits, report = _collect_edits(files, texts, overrides, repo_root=repo_root)
     copy_of = write_closure_copies(
@@ -301,7 +306,54 @@ def apply_overrides(
     for entry in report:
         entry["stripped_sha256"] = sha256_file(copy_of[entry.pop("_path")])
     top = os.path.abspath(netlist_path)
-    return copy_of.get(top, top), report
+    dispatched = copy_of.get(top, top)
+    _check_in_effect(dispatched, overrides, report, pdk_root)
+    return dispatched, report
+
+
+def _check_in_effect(
+    dispatched: str,
+    overrides: list[SubcktOverride],
+    report: list[dict[str, Any]],
+    pdk_root: str | None,
+) -> None:
+    """Refuse a replacement that is not the definition ngspice uses (issue
+    #10626). A file that could hold an earlier one but cannot be read here is
+    listed in the report entry's ``not_scanned``."""
+    cards = sim_subckt_precedence.read_definitions(dispatched, pdk_root)
+    for item, entry in zip(overrides, report, strict=True):
+        used = min(  # the outermost, should the file also nest one of that name
+            (
+                card
+                for card in cards
+                if isinstance(card, sim_subckt_precedence.Definition)
+                and card.name == item.name.lower()
+                and os.path.realpath(card.path) == os.path.realpath(item.replacement)
+            ),
+            key=lambda card: len(card.scope),
+            default=None,
+        )
+        if used is None:
+            raise OverrideError(
+                f"replacement '{item.replacement}' for .subckt {item.name} is not "
+                "read by the rewritten netlist (the definition it replaces is "
+                "inside another replaced .subckt, or ngspice's include search "
+                "finds another file first)"
+            )
+        winner = sim_subckt_precedence.shadowing(cards, used)
+        if winner is not None:
+            section = f" (.lib section {winner.section})" if winner.section else ""
+            raise OverrideError(
+                f".subckt {item.name} is ambiguous: ngspice keeps the first "
+                f"definition it reads, and .subckt {winner.name} in "
+                f"'{winner.path}' line {winner.line}{section} comes before the "
+                f"replacement '{item.replacement}', which would have no effect. "
+                "Move that .lib or .include below the definition being replaced, "
+                "or remove one of the two definitions"
+            )
+        not_scanned = sim_subckt_precedence.unread_before(cards, used)
+        if not_scanned:
+            entry["not_scanned"] = not_scanned
 
 
 def read_closure(
@@ -369,10 +421,12 @@ def maybe_apply(
     backend: str,
     explicit_points: bool,
     repo_root: str | None,
+    pdk_root: str | None = None,
 ) -> tuple[str, dict[str, Any] | None]:
     """Apply ``request.netlist_overrides`` (issue #3919): returns
     ``(netlist_to_dispatch, environment_entry)``; unchanged and ``None`` when
-    absent. Raises :class:`SimError` before any corner is dispatched."""
+    absent. ``pdk_root`` is what the corners expand a body ``$PDK_ROOT``
+    include with. Raises :class:`SimError` before any corner is dispatched."""
     if "netlist_overrides" not in request:
         return netlist_path, None
     if backend in OFFHOST_BACKENDS or explicit_points:
@@ -389,6 +443,7 @@ def maybe_apply(
             work_dir=scratch_dir(),
             roots=sim_staging.host_resolved_roots(request),
             repo_root=repo_root,
+            pdk_root=pdk_root or sim_staging.client_pdk_root(),
         )
     except OverrideError as exc:
         raise SimError(str(exc)) from exc

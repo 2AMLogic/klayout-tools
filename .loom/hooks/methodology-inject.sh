@@ -289,7 +289,7 @@ if [[ "$INJECT_TOPICS" == "true" ]] && [[ -d "${CONTEXT_DIR}/topics" ]]; then
         fi
 
         # Match pattern case-insensitively against prompt
-        if echo "$PROMPT_LOWER" | grep -qiE "$PATTERN" 2>/dev/null; then
+        if grep -qiE "$PATTERN" <<< "$PROMPT_LOWER" 2>/dev/null; then
             TOPIC_CONTENT=$(cat "$topic_file" 2>/dev/null) || TOPIC_CONTENT=""
             append_context "Topic: ${TOPIC_NAME}" "$TOPIC_CONTENT"
         fi

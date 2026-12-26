@@ -145,7 +145,9 @@ def test_cli_rejects_a_def_with_a_stray_statement_terminator(
 
     assert code == 1
     assert captured.out == ""
-    err_payload = json.loads(captured.err)
+    # The merge's own pass lines precede the envelope (issue #10927); the
+    # envelope is the last object on stderr that starts at column 0.
+    err_payload = json.loads(captured.err[captured.err.rindex("\n{") + 1 :])
     assert err_payload["schema_version"] == 1
     assert err_payload["error"]["command"] == "place-and-route"
     assert err_payload["error"]["message"] == (

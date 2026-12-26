@@ -365,3 +365,29 @@ def in_plane_resistances(
                 squares = half(piece, piece.box.height(), w)
                 squares += half(above, above.box.height(), w)
                 yield piece.node_id, above.node_id, rs * squares
+
+
+def boundary_sides(box: kdb.Box, region: kdb.Region) -> list[kdb.Box]:
+    """The sides of ``box`` (as zero-width boxes, longest first, ties
+    left/right/bottom/top) that lie entirely on ``region``'s outline.
+
+    A contact/via with such a side shared by all its roles attaches along it
+    (Stage 3.D4's end-edge ports, issue #2982); one with none is attached by
+    its full bounding box instead (issue #4061)."""
+    import klayout.db as kdb
+
+    outline = region.merged().edges()
+    sides = [
+        kdb.Box(box.left, box.bottom, box.left, box.top),
+        kdb.Box(box.right, box.bottom, box.right, box.top),
+        kdb.Box(box.left, box.bottom, box.right, box.bottom),
+        kdb.Box(box.left, box.top, box.right, box.top),
+    ]
+    on_outline = [
+        side
+        for side in sides
+        if (side.width() or side.height())
+        and (kdb.Edges(kdb.Edge(side.p1, side.p2)) & outline).length()
+        == max(side.width(), side.height())
+    ]
+    return sorted(on_outline, key=lambda side: -max(side.width(), side.height()))

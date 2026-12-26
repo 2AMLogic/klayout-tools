@@ -37,6 +37,7 @@ if TYPE_CHECKING:
 
     from .decks import ExtractionDeck, ParasiticsDeck
     from .extract_graph_mos import GraphRole
+    from .extract_pin_split import PinLabelScope
 
 FLAG = "--resistance-port"
 EDGES = ("left", "right", "bottom", "top")
@@ -372,6 +373,7 @@ class DeclaredPortCollector(ResistanceGraphCollector):
         caps: Mapping[str, int] | None = None,
         ports: Sequence[ResistancePort] = (),
         drawn: Mapping[str, kdb.Region] | None = None,
+        pin_labels: PinLabelScope | None = None,
     ) -> None:
         import klayout.db as kdb
 
@@ -382,6 +384,7 @@ class DeclaredPortCollector(ResistanceGraphCollector):
             deck,
             extraction_deck=extraction_deck,
             caps=caps,
+            pin_labels=pin_labels,
         )
         self._ports: dict[str, list[ResistancePort]] = {}
         for port in ports:

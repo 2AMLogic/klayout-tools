@@ -1043,7 +1043,7 @@ def load_request(request_path: str) -> dict[str, Any]:
     validated in :func:`run_sim`, only for a ``corners.process`` axis (see
     ``resolve_models_lib``). No ``schema`` field is required.
     """
-    request = load_request_json(request_path, SimError)
+    request = sim_errors.note_request(load_request_json(request_path, SimError))
     if not isinstance(request, dict):  # #7720: guard before membership tests
         raise SimError("request file must contain a JSON object")
     if sim_commands.COMMANDS_FIELD in request or "decks" in request:
@@ -2453,8 +2453,7 @@ def _prepare_sim_request(
         host_probe=backend_from_host_default and not resume and len(corner_points) == 1,
     )
 
-    # Issue #3919: `.subckt` override of the include closure. Applied on top of
-    # the (possibly gated) netlist; refused up front on an off-host backend.
+    # Issue #3919: `.subckt` override of the (possibly gated) include closure.
     dispatch_netlist_path, netlist_overrides_report = sim_subckt_override.maybe_apply(
         request,
         dispatch_netlist_path,
@@ -2466,6 +2465,7 @@ def _prepare_sim_request(
         ),
         explicit_points=explicit_points_wire is not None,
         repo_root=repo_root,
+        pdk_root=(provenance_pdk or {}).get("root"),
     )
 
     # Issue #2706: fail fast (before any probe or backend dispatch) when a
@@ -3914,7 +3914,7 @@ def resolve_models_lib(models: dict[str, Any], request_dir: str) -> str:
 
     resolved = _resolve_lib_ref(lib, models, request_dir)
     if not os.path.isfile(resolved):
-        raise SimError(f"model library not found: {resolved}")
+        sim_errors.refuse_missing("model library", resolved)
     return resolved
 
 
@@ -3954,7 +3954,7 @@ def resolve_corner_section_libs(
             if ref not in resolved_by_ref:
                 path = _resolve_lib_ref(ref, models, request_dir)
                 if not os.path.isfile(path):
-                    raise SimError(f"corner section library not found: {path}")
+                    sim_errors.refuse_missing("corner section library", path)
                 resolved_by_ref[ref] = path
             resolved.append(resolved_by_ref[ref])
         point.process_section_libs_resolved = resolved
