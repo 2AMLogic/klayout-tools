@@ -342,6 +342,62 @@ valid GDS. Automated as
 `tests/test_place_and_route.py::test_integration_real_openroad_gcd_worked_example`,
 which is skipped unless both halves of the toolchain are present.
 
+<!-- loom:live-11291 begin -->
+### Density-frontier search (`utilization_search`, issue #11291)
+
+Run 2026-12-26 with `openroad 26Q3-1510-g6cb3f2b704` on the host `PATH` against
+a real `sky130A` install under `$PDK_ROOT`. The fixture is the Sky130 GCD
+worked example above, synthesized once with `klt synthesize`
+(`sky130_fd_sc_hd`, 347 mapped cells) and held fixed across every run.
+**Clock and corners:** `constraints.clock_period_ns: 10.0` on `clk`,
+`pdk.corner: "tt_025C_1v80"`, `pdk.sweep_corners: ["tt_025C_1v80",
+"ss_100C_1v60", "ff_n40C_1v95"]`, `seed: 1`, `floorplan.aspect_ratio: 1.0`.
+The worked example's own 1.1 ns target is far from closing at the slowest
+shipped corner (`ss_n40C_1v28` reads −22 ns there), so a 10 ns period and
+the three-corner sweep above were chosen as a setting GCD genuinely closes;
+the gates were left at their defaults (zero violations and overflow, 0 ns
+setup and hold). Each trial is one full floorplan→route flow plus the corner
+sweep, 60–170 s each, run serially.
+
+**Baseline.** The same request at `utilization_pct: 38` with no
+`utilization_search` measures core **8257.92 µm²**, die
+9275.62 µm², realized utilization 39.24%,
+worst setup slack 2.78 ns, worst hold slack
+0.32 ns, 0 route DRC, 0 global-route overflow —
+and **1 max-capacitance violation**. Under the
+default gates the baseline itself does not pass.
+
+**Search `[35, 85]`, `step_pct: 2`** (26 grid points, `tolerance_pct` default,
+no budget). Requested and realized utilization are kept apart; the last two
+count columns are the corner-swept design-rule verdicts.
+
+| Requested % | Core µm² | Die µm² | Realized % | Setup ns | Hold ns | Route DRC | GRT overflow | Max trans. | Max cap. | Verdict |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 35 | 9108.74 | 10037.00 | 35.34 | 2.84 | 0.31 | 0 | 0 | 0 | 0 | **pass** |
+| 37 | 8593.24 | 9516.00 | 37.74 | 2.71 | 0.30 | 0 | 0 | 0 | 1 | fail (`max_capacitance`) |
+| 39 | 8134.05 | 9047.81 | 40.21 | 2.82 | 0.30 | 0 | 0 | 16 | 2 | fail (`max_transition`, `max_capacitance`) |
+| 41 | 7687.37 | 8624.84 | 42.04 | 2.72 | 0.31 | 0 | 0 | 16 | 2 | fail (`max_transition`, `max_capacitance`) |
+| 43 | 7291.99 | 8241.01 | 44.44 | 2.75 | 0.32 | 0 | 0 | 0 | 1 | fail (`max_capacitance`) |
+| 45 | 6869.09 | 7890.77 | 46.89 | 2.84 | 0.31 | 0 | 0 | 0 | 0 | **pass** |
+| 47 | 6718.94 | 7569.87 | 47.95 | 2.93 | 0.31 | 0 | 0 | 0 | 0 | **pass** |
+| 49 | 6386.12 | 7274.38 | 50.37 | 2.88 | 0.31 | 0 | 0 | 16 | 1 | fail (`max_transition`, `max_capacitance`) |
+| 51 | 6240.99 | 7002.34 | 51.64 | 2.88 | 0.31 | 0 | 0 | 0 | 1 | fail (`max_capacitance`) |
+| 53 | 5920.68 | 6751.09 | 54.42 | 2.82 | 0.31 | 0 | 0 | 0 | 0 | **pass** |
+| 55 | 5607.88 | 6517.33 | 57.94 | 2.83 | 0.31 | 0 | 0 | 0 | 0 | **pass** |
+| 57 | 5506.53 | 6299.60 | 58.53 | 2.81 | 0.30 | 0 | 0 | 0 | 1 | fail (`max_capacitance`) |
+| 59 | 5204.99 | 6097.27 | 61.97 | 2.78 | 0.32 | 0 | 0 | 0 | 1 | fail (`max_capacitance`) |
+| 61 | 5107.40 | 5907.46 | 63.01 | 2.58 | 0.31 | 0 | 0 | 0 | 0 | **pass** |
+| 63 | 5042.34 | 5728.98 | 64.44 | 2.70 | 0.32 | 0 | 0 | 0 | 0 | **pass** |
+| 65 | 4754.56 | 5562.18 | 68.39 | 2.74 | 0.30 | 0 | 0 | 1 | 1 | fail (`max_transition`, `max_capacitance`) |
+| 67 | 4692.00 | 5405.19 | 68.75 | 2.75 | 0.31 | 0 | 0 | 0 | 0 | **pass** |
+| 69 | 4444.26 | 5256.98 | 72.33 | 2.88 | 0.31 | 0 | 0 | 18 | 1 | fail (`max_transition`, `max_capacitance`) |
+| 71 | 4384.20 | 5117.26 | 73.49 | 2.83 | 0.32 | 0 | 0 | 0 | 0 | **pass** |
+| 73 | 4324.15 | 4984.36 | 75.17 | 2.76 | 0.32 | 0 | 0 | 0 | 0 | **pass** |
+| 75 | 4086.42 | 4858.79 | 78.81 | 2.88 | 0.31 | 0 | 0 | 18 | 1 | fail (`max_transition`, `max_capacitance`) |
+
+(The run was still in progress when this was written: trials 77 pending. Frontier so far 73%.)
+<!-- loom:live-11291 end -->
+
 ### `gf180mcu_fd_sc_mcu9t5v0` (issues #637, #1331)
 
 Run 2026-08-22 with `openroad 26Q3-1080-gab6fd26351` (from
@@ -7003,6 +7059,7 @@ the **winner** — `def_path`/`gds_path`/`verilog_path`, `layer_map`,
 | `frontiers[].stopped` | object | `reason` (`grid_exhausted` / `hard_stage_failure` / `budget_exhausted`), `at_trial` (the failing or first skipped trial, or `null`) and `failed_stage`. |
 | `utilization_search.winner` | object \| null | The overall winner, or `null`. |
 | `winner.trial` / `.aspect_index` / `.aspect_ratio` / `.requested_utilization_pct` | | |
+| `winner.utilization_pct` / `.core_area_um2` / `.die_area_um2` / … | number \| null | The winner's own measurements, the same fields its `trials[]` entry carries (realized utilization, areas, wirelength, slacks, DRC and overflow counts, transition and capacitance counts, `timing_status`). |
 | `winner.at_bound` | boolean | The winner sits at `max_pct` for its aspect ratio. |
 | `winner.trial_output_dir` | string | Where the winner's full trial artifacts remain. |
 | `winner.next_denser_grid_point` | object | The grid point one step denser than the winner: `requested_utilization_pct`, `status` (`"evaluated"` / `"skipped"` / `"not_evaluated"` / `"out_of_bounds"`), `first_failed_gate` (gate order; only for an evaluated failure) and `skip_reason`. |

@@ -456,6 +456,8 @@ def run_search(
             "aspect_ratio": winner["aspect_ratio"],
             "requested_utilization_pct": winner["requested_utilization_pct"],
             "at_bound": winner["requested_utilization_pct"] >= spec.max_pct,
+            # The winner's own measurements, as its `trials[]` entry carries them.
+            **gates.measurements(winner_report),
             "trial_output_dir": winner["output_dir"],
             "next_denser_grid_point": gates.next_denser_grid_point(
                 trials, grid, winner["aspect_index"], winner

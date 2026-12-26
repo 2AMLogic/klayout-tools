@@ -72,6 +72,10 @@ def test_search_reports_every_trial_and_publishes_the_winner(tmp_path, monkeypat
     winner = search["winner"]
     assert winner["trial"] == "ar0_u40"
     assert winner["at_bound"] is False
+    # The winner carries its own measurements, not just a pointer to the trial.
+    assert winner["core_area_um2"] == winner_trial["core_area_um2"]
+    assert winner["die_area_um2"] == winner_trial["die_area_um2"]
+    assert winner["utilization_pct"] == winner_trial["utilization_pct"]
     assert winner["next_denser_grid_point"] == {
         "requested_utilization_pct": 45.0,
         "status": "evaluated",
