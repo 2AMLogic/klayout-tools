@@ -398,6 +398,7 @@ from .post_route_sta_io_constraints import (  # noqa: F401 -- re-exported names
     _PORT_CHECK_EXIT_CODE,
     _boundary_lines,
     _input_transition_lines,
+    _io_constraints_block,
     _io_delay_lines,
     _parse_port_check_errors,
     _port_check_error_message,
@@ -1031,7 +1032,7 @@ def _response_header(
     clock_period_ns: float | dict[str, float],
     clock_extras: dict[str, Any] | None,
 ) -> dict[str, Any]:
-    """The eighteen top-level response keys shared, in this order and with
+    """The nineteen top-level response keys shared, in this order and with
     these values, by the single-corner response (:func:`_dispatch_sta`) and
     the ``corners[]`` response (:func:`_run_multi_corner`) -- every
     request-level field that cannot vary across corners, hoisted to the top
@@ -1082,6 +1083,7 @@ def _response_header(
         ),
         "clock_transition": _transition.transition_block(run.clock_transition),
         "timing_derate": _derate.timing_derate_block(run.timing_derate),
+        "io_constraints": _io_constraints_block(run.constraints),
         "spef_path": report_paths.spef_path,
     }
 
@@ -1627,9 +1629,7 @@ def _run_multi_corner(
     )
 
     response: dict[str, Any] = {
-        # Every request-level field that cannot vary across corners is hoisted
-        # to the top level -- the same header the single-corner response opens
-        # with (see `_response_header`).
+        # The same hoisted header the single-corner response opens with.
         **_response_header(
             run,
             engine_version=engine_version,
