@@ -85,12 +85,17 @@ def _parse_command(spec: Any, request_dir: str) -> ScoringCommand:
         raise FunctionalVerificationError(
             "testbench.command.cwd must be a non-empty path"
         )
-    cwd = resolve_request_path(
-        cwd, request_dir, FunctionalVerificationError, "testbench.command.cwd"
-    )
+    given_cwd = cwd
+    try:
+        cwd = resolve_request_path(
+            cwd, request_dir, FunctionalVerificationError, "testbench.command.cwd"
+        )
+    except FunctionalVerificationError as exc:
+        exc.carried = (given_cwd,)
+        raise
     if not os.path.isdir(cwd):
         raise FunctionalVerificationError(
-            f"testbench.command.cwd is not a directory: {cwd}"
+            f"testbench.command.cwd is not a directory: {cwd}", carried=(cwd,)
         )
     timeout = spec.get("timeout_s", 600)
     if not is_finite_number(timeout) or timeout <= 0:
@@ -106,13 +111,17 @@ def _parse_command(spec: Any, request_dir: str) -> ScoringCommand:
         raise FunctionalVerificationError(
             "testbench.command.inputs must be a non-empty array of file paths"
         )
-    files = resolve_readable_files(
-        inputs,
-        request_dir,
-        FunctionalVerificationError,
-        field="testbench.command.inputs",
-        noun="command input",
-    )
+    try:
+        files = resolve_readable_files(
+            inputs,
+            request_dir,
+            FunctionalVerificationError,
+            field="testbench.command.inputs",
+            noun="command input",
+        )
+    except FunctionalVerificationError as exc:
+        exc.carried = tuple(inputs)
+        raise
     return ScoringCommand(argv, cwd, timeout, files)
 
 
