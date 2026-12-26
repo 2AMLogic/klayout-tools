@@ -40,7 +40,7 @@ def resolve_obs_regions(
     top_cell: Any,
     gds_to_lef: dict[tuple[int, int], str],
     routing_layers: dict[str, dict[str, Any]],
-    pin_boxes_by_layer: dict[str, list[tuple[int, int, int, int]]],
+    pin_shapes_by_layer: dict[str, list[Any]],
     origin_x_dbu: int,
     origin_y_dbu: int,
     width_dbu: int,
@@ -102,11 +102,11 @@ def resolve_obs_regions(
             # subtraction below keeps declared ports unblocked.
             region = kdb.Region(region.bbox())
 
-        pin_boxes = pin_boxes_by_layer.get(lef_layer)
-        if pin_boxes:
+        pin_shapes = pin_shapes_by_layer.get(lef_layer)
+        if pin_shapes:
             pin_region = kdb.Region()
-            for box in pin_boxes:
-                pin_region.insert(kdb.Box(*box))
+            for shape in pin_shapes:
+                pin_region.insert(shape)
             region = region - pin_region
         region.merge()
         region &= kdb.Region(local_outline_box)
