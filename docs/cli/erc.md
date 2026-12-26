@@ -3723,6 +3723,17 @@ violation fix guidance` section for a golden case of each remedy type
 cascading-violation `diode_insertion` case where no neighbour has margin
 anywhere in the stack).
 
+**Locating the gate.** Every violating row carries `bbox` (issue #11326):
+the raw-database-unit extent of the net's gate-role geometry in the
+analyzed top cell — the same box its `erc.floating_gate` finding would
+report, on labelled and unlabelled nets alike — so a violation with
+`net: null` can still be opened in a viewer instead of being known only by
+its run-local `gate_id`. The box bounds the gate, not the conductor that
+violates: the `remedy.layer` route can run far outside it, and the box is
+not narrowed to `poly ∩ diff` when `active_layer` is set. It is identical
+in a `--pdk --omit-antenna-tables` projection. See `gates[].bbox` in the
+field table.
+
 ## Two verdicts: `status` (antenna) vs. `erc_status` (connectivity)
 
 `klt erc` answers **two independent questions** in one envelope, and since
@@ -3845,7 +3856,7 @@ the first role that carries area rather than measuring every role, so the
 answer is the same and the work is strictly less. `erc_findings`,
 `erc_finding_count`, `erc_status`, and `erc_coverage` are therefore all
 byte-identical to a full run, as are `gate_count` and every
-`gates[].gate_id`/`gates[].gate_area_um2`.
+`gates[].gate_id`/`gates[].gate_area_um2`/`gates[].bbox`.
 
 **What changes.** Only the antenna half, and only to say honestly that it
 did not run:
@@ -3937,6 +3948,8 @@ klt erc routed.gds block.erc.json --pdk sky130 --omit-antenna-tables --format js
   or `pass_partial`: `violate`, `unchecked` and exempt gates (those carrying
   `antenna_exemption`). `pass` and `pass_partial` gates are dropped.
   `gate_count` stays the real total, so `len(gates)` is at most `gate_count`.
+  A retained violation's `bbox` is the same box the full run reports
+  (issue #11326), so a committed projection still locates it.
 - `antenna_summary` is added (see the field table): gate-wide counts per
   `antenna_verdict`, with `pass_partial` counted beside them and `exempt`
   counting the gates carrying `antenna_exemption`, and one entry per non-gate
@@ -4011,6 +4024,7 @@ the shared envelope (`schema_version`, error shape, exit codes).
     {
       "gate_id": "gate0",
       "net": "GATE_A",
+      "bbox": {"left": 0, "bottom": 0, "right": 1000, "top": 2000},
       "gate_area_um2": 2.0,
       "antenna_verdict": "pass",
       "levels": [
@@ -4201,6 +4215,7 @@ forward regardless (a `diode_insertion` remedy):
 | `gates`          | array\<object\> | One entry per net with nonzero area on the gate-role layer — see below.                          |
 | `gates[].gate_id`| string          | `"gate<index>"`, ascending in internal net-id order (stable within one run, not guaranteed stable across `klt`/KLayout versions). |
 | `gates[].net`    | string \| null  | The net's own label text, if any `stackup` role's `label_layer` carries one; `null` if unlabelled. |
+| `gates[].bbox`   | object          | (issue #11326) `{"left", "bottom", "right", "top"}`, integers in raw database units — the `erc_findings[].bbox` convention — bounding **all of this net's gate-role geometry** in the analyzed top cell: the merged `stackup[0]` polygons the connectivity graph assigns to the net, and nothing else. It is the gate, not the route: conductor on `stackup[1:]` and the `vias[]` cuts lie outside it however far they run, and it is **not** cut down to the `poly ∩ diff` overlap when `stackup[0].active_layer` is supplied (that smaller area is `gate_area_um2`), so the same drawn gate reports the same box with or without `active_layer`. On **every** `gates[]` row — labelled or unlabelled, `violate`, `pass`, `unchecked` or exempt, under `--findings-only` too — so a `violate` row whose `net` is `null` can still be located in a viewer; for a floating gate it is the same box that gate's `erc.floating_gate` finding reports. A graded `--omit-antenna-tables` projection keeps it verbatim on every retained row. |
 | `gates[].gate_area_um2` | number   | This net's own merged area on the gate-role layer, in µm² — or, when `stackup[0].active_layer` is supplied, that area intersected with the active/diffusion layer (`poly ∩ diff`, issue #1979). Identical to `levels[0].cumulative_area_um2` only when `active_layer` is omitted. |
 | `gates[].antenna_verdict` | string | `"violate"` if any *graded* `levels[1:]` entry (excludes `levels[0]`, the gate role, which is always `"unchecked"`) violates; else `"pass_partial"` if at least one graded level passed but at least one other graded level is `"unchecked"` (issue #1997 — a genuine coverage gap, e.g. met3-5 on a full sky130 stack); else `"pass"` if every graded level passed; else `"unchecked"` — also the verdict of an exempt declared-supply gate (issue #9453, see `antenna_exemption`). |
 | `gates[].antenna_exemption` | object | (issue #9453) Present **only** on a gate net that is a declared supply — a `nets[]` entry with `kind: "supply"`, or a name tied to one by `same_net_as` — in a run that accumulates (absent under `--findings-only`): `{"reason", "nets"}`. Such a gate is exempt from antenna grading: `antenna_verdict` is `"unchecked"`, every `levels[]` quantity is `null` (the `--findings-only` shape), and its levels are one `coverage.inapplicable` record (`antenna:["<gate_id>"]`, reason `supply_net`), never skipped. See "Declared-supply gate nets are exempt" above. |
