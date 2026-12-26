@@ -228,6 +228,107 @@ def test_pdk_revision_token_arm_stays_exact_apart_from_case():
         assert comparison["status"] == "mismatch", value
 
 
+# A caller may assert the `SOURCES` revision line itself (issue #10978): the
+# worker capture reports the whole normalised file, here with further lines.
+_SOURCES_TEXT = (
+    f"open_pdks {_TOKEN}\nsky130_fd_pr v0.1.0_a3b663f\nsky130_fd_io v0.2.1_26e32ff\n"
+)
+_SOURCES_LINE = f"open_pdks {_TOKEN}"
+
+
+@pytest.mark.parametrize(
+    "stamp_text", [f"{_SOURCES_LINE}\n", _SOURCES_TEXT], ids=["one-line", "multi-line"]
+)
+@pytest.mark.parametrize(
+    "value",
+    [
+        _SOURCES_LINE,
+        # Surrounding whitespace, a trailing newline included, is ignored.
+        f"{_SOURCES_LINE}\n",
+        # Ignoring case throughout, and the run of spaces or tabs between
+        # the label and the token.
+        f"  OPEN_PDks\t{_TOKEN[:20].upper()}{_TOKEN[20:]}  ",
+        f"open_pdks   {_TOKEN.upper()}",
+    ],
+    ids=["line", "trailing-newline", "case-tab-space", "case-spaces"],
+)
+def test_pdk_revision_given_as_the_sources_line_is_a_match(value, stamp_text):
+    """Issue #10978: `open_pdks <token>`, the line a caller copies from the
+    PDK's `SOURCES` file, names the same revision as the bare token, so a
+    worker at that revision reports the same `match` the bare token gets."""
+    remote = {"worker_environment": _worker_block(stamp_text=stamp_text)}
+    comparison = _comparison(value, remote)
+    assert comparison["status"] == "match"
+    assert "warning" not in comparison
+    assert comparison == _comparison(_TOKEN, remote)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        f"open_pdks {_TOKEN[:7]}",
+        f"open_pdks {_TOKEN[:-1]}0",
+        f"pdk: {_SOURCES_LINE}",
+        f"{_SOURCES_LINE} (pinned)",
+        f"{_SOURCES_LINE} {_SOURCES_LINE}",
+        f"open_pdks{_TOKEN}",
+        _SOURCES_TEXT,
+        f"{_SOURCES_TEXT}{_SOURCES_LINE}\n",
+        "open_pdks",
+        "open_pdks ",
+    ],
+    ids=[
+        "abbreviated-token",
+        "other-token",
+        "text-before",
+        "text-after",
+        "twice",
+        "no-separator",
+        "whole-sources",
+        "line-last",
+        "label-only",
+        "label-only-space",
+    ],
+)
+def test_pdk_revision_sources_line_form_stays_exact(value):
+    """Only the line on its own names the revision: an abbreviated or other
+    token, other text beside the line, or a multi-line value is still an
+    advisory `mismatch` that carries the observed stamp."""
+    comparison = _comparison(
+        value, {"worker_environment": _worker_block(stamp_text=_SOURCES_TEXT)}
+    )
+    assert comparison["status"] == "mismatch", value
+    assert comparison["worker_stamp"]["revision_token"] == _TOKEN
+    assert "does not fail the run" in comparison["warning"]
+
+
+def test_pdk_revision_sources_line_without_a_worker_token_is_a_mismatch():
+    """A line form has nothing to name when the worker stamp parses to no
+    token (a store-version stamp); the `stamp_sha256` arm is untouched."""
+    comparison = _comparison(
+        _SOURCES_LINE, {"worker_environment": _worker_block(stamp_text="store:1.2.3\n")}
+    )
+    assert comparison["status"] == "mismatch"
+    assert "revision_token" not in comparison["worker_stamp"]
+
+
+def test_pdk_revision_sources_line_without_readable_stamp_is_not_comparable():
+    comparison = _comparison(
+        _SOURCES_LINE, {"worker_environment": _worker_block(stamp_sha256=None)}
+    )
+    assert comparison == {
+        "status": "not_comparable",
+        "reason": "worker_stamp_unavailable",
+        "worker_stamp": {
+            "variant": "sky130A",
+            "stamp_scheme": "sources-sha256",
+            "stamp_sha256": None,
+            "revision_token": _TOKEN,
+            "stamp_scope": "image",
+        },
+    }
+
+
 def test_pdk_revision_differing_from_stamp_is_an_advisory_mismatch():
     comparison = _comparison(
         "f6eeac7bf3e04b1c", {"worker_environment": _worker_block()}
@@ -301,13 +402,15 @@ def test_pdk_revision_fleet_members_stay_individually_visible():
     assert comparison["fleet"][0]["job_id"] == "j1"
 
 
+@pytest.mark.parametrize("value", [_TOKEN, _SOURCES_LINE], ids=["token", "line"])
 def test_pdk_revision_on_staged_batch_run_records_comparison_and_keeps_outcome(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, value
 ):
     """Issue #5593 AC: a declared `options.pdk_revision` on a staged batch
     run whose (fake) worker stamp is readable records the comparison beside
     `environment.pdk_revision_asserted`, and the run's outcome is unchanged
-    by it -- the same request without the option grades identically."""
+    by it -- the same request without the option grades identically. The
+    `SOURCES` line form (issue #10978) is echoed as written and matches."""
     src = tmp_path / "src"
     src.mkdir()
     request = _staged_model_fixture(src)
@@ -331,13 +434,13 @@ def test_pdk_revision_on_staged_batch_run_records_comparison_and_keeps_outcome(
 
     monkeypatch.setitem(sim._BACKENDS, "batch", fake_backend)
     control = sim.run_sim(str(_write_request(src, request)), backend="batch")
-    request["options"]["pdk_revision"] = _TOKEN
+    request["options"]["pdk_revision"] = value
     reported = sim.run_sim(str(_write_request(src, request)), backend="batch")
 
     assert reported["status"] == control["status"]
     assert reported["corners"] == control["corners"]
     assert reported["environment"]["pdk_revision_asserted"] == {
-        "value": _TOKEN,
+        "value": value,
         "scope": "caller-asserted",
     }
     comparison = reported["environment"]["pdk_revision_comparison"]

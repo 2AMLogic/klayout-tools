@@ -2798,6 +2798,95 @@ net_spec=NetSpaceSpec(tap_and=..., chain=...))`. sg13cmos5l's `nwell.space.2`
   `nwell.space.1` (geometric, same- and different-net) is unchanged and still
   over-flags same-net pairs between 0.62 um and its threshold.
 
+### Two-mask check kinds (`same_mask_space`, `diff_mask_space`, `mask_split`, issue #10984)
+
+Checks for a layer printed with two masks (double patterning), where two
+shapes on **one** mask need more space than shapes on **different** masks.
+`threshold_dbu` is a spacing in all three, two shapes violate it only when
+they are strictly closer (Euclidean), and `--list-rules` reports it as
+`threshold_um`. No shipped PDK deck declares these rules; a deck opts in with
+ordinary `DrcRule` rows. For an invented process needing 80 nm on one mask and
+40 nm between masks, on a 1 nm database unit:
+
+```python
+# Layout already split: mask A on 10/1, mask B on 10/2.
+DrcRule(
+    id="m1.same.1",
+    description="Same-mask M1 spacing",
+    check="same_mask_space",
+    layer=(10, 1),
+    other_layer=(10, 2),
+    threshold_dbu=80,
+)
+DrcRule(
+    id="m1.diff.1",
+    description="Different-mask M1 spacing",
+    check="diff_mask_space",
+    layer=(10, 1),
+    other_layer=(10, 2),
+    threshold_dbu=40,
+)
+# Layout not yet split: one layer, 10/0.
+DrcRule(
+    id="m1.split.1",
+    description="M1 must split into two masks",
+    check="mask_split",
+    layer=(10, 0),
+    threshold_dbu=80,
+)
+```
+
+A **shape** is one polygon of the merged layer, flattened per top cell:
+drawn shapes that touch or overlap are one shape on one mask, and close pairs
+are found across instance boundaries.
+
+**`same_mask_space`** measures each mask against itself, exactly as `"space"`
+would (notches included). The violation's `layer` names the mask at fault. It
+runs when **either** mask is drawn, and is `inapplicable` only when neither is.
+
+**`diff_mask_space`** measures the gap between the two masks. It also reports
+every area where the masks **overlap**, as a polygon violation, which
+`"separation"` does not do. It needs both masks and is `inapplicable` when
+either is absent. Its violations carry mask A (`layer`) as their `layer`.
+
+**`mask_split`** takes one unsplit layer and joins every two shapes closer
+than the threshold: they must go on different masks. It measures the exact
+distance between shapes, at any edge angle. The other two kinds, and the notch
+report below, measure as `"space"`, `"separation"` and `"notch"` do, and
+KLayout's angle limit there can skip some 45-degree or any-angle pairs that
+`mask_split` finds. It reports:
+
+- **One violation per group of joined shapes that cannot be two-coloured**,
+  naming the shapes of one odd cycle in it. `bbox` covers those shapes,
+  `polygon` is `null`, and `cycle_shapes` lists them in cycle order: each is
+  too close to the next, and the last to the first. A group holding several
+  odd cycles is reported once, so fix it and run again.
+- **One violation per notch** narrower than the threshold within one shape,
+  since a polygon is on one mask. `bbox`/`polygon` mark the notch, and
+  `cycle_shapes` holds the one shape.
+
+An additive field, on `mask_split` violations only:
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `cycle_shapes` | array\<object\> | The shapes involved, each `{"bbox": {"left", "bottom", "right", "top"}, "polygon": [[x, y], ...]}` in database units (`polygon` is the outer outline; holes are not listed). |
+
+Limits:
+
+- `mask_split` is **refused under `--tile`** (exit `1`; `1x1` is allowed).
+  A chain of close shapes can run through any number of instances, so a finite
+  array filtered to its centre instance cannot say whether the placed layout
+  splits. Check the assembled layout untiled, or leave the rule out with
+  `--rules`. The two split-layout kinds are local spacing checks and tile like
+  any other.
+- `mask_split` does not check the different-mask minimum. Shapes closer than
+  that can go on neither mask: add an ordinary `"space"` rule on the unsplit
+  layer for it.
+- No mask assignment is output, a polygon is never cut across two masks
+  (stitching), and more than two masks are not supported.
+- `derived_layer`, `layer_selection` and the other region-reshaping `DrcRule`
+  fields are rejected with the rule id.
+
 ### `"ongrid"` / `"angle"` check kinds (issue #2642)
 
 Two single-layer **vertex** check kinds, as opposed to the distance checks
@@ -5405,7 +5494,8 @@ the cell draws one, else the cell bbox. Counts must be positive odd integers.
   checked untiled. Whole-region rules (density, area) see the array's
   extent, not the cell's; only markers overlapping the centre instance count.
 - Refused (exit `1`) with `--engine klayout`, `--engine both` and `--check`
-  (`--check --rerun` replays the report's recorded `tile`).
+  (`--check --rerun` replays the report's recorded `tile`), and, other than
+  `1x1`, when a `mask_split` rule is selected (see "Two-mask check kinds").
 
 ## Waivers
 
@@ -5742,6 +5832,7 @@ zero-violation case (where `drc__error__count` is `0`).
 | `source_path` | array\<string\> \| null | The instance chain from the top cell's direct child down to `source_cell` (inclusive), e.g. `["block_a", "sky130_fd_sc_hd__inv_2"]`; a single-element list for a directly-placed leaf. `null` exactly when `source_cell` is `null`. |
 | `bbox`        | object (dbu ints)    | `{"left", "bottom", "right", "top"}`, in database units.                     |
 | `polygon`     | array\<[x,y]\> \| null | Vertices in database units, or `null` if the check produced a degenerate edge pair that could not be converted to a polygon. A two-dimensional edge-pair marker lists its outline vertices in perimeter order. Connect the last vertex to the first to close the ring. Parallel edges form a quadrilateral. At a chamfer or where the measured edges double back, the outline can be a triangle with an intermediate collinear point omitted. The starting vertex and winding are unspecified. A marker whose hull is zero-area — every vertex collinear on the failing edge, which a total-deficit edge pair produces (e.g. an `enclosing` violation where the enclosed edge is exactly coincident with the enclosing edge, zero extension) — is reported as a 2-point segment `[min, max]` spanning the failing edge's full extent, not as the self-touching quad the hull literally is. |
+| `cycle_shapes` | array\<object\>, optional | The shapes of an unsplittable group; present on `mask_split` violations only. See "Two-mask check kinds" above. |
 
 `violations` is sorted by
 `(rule, cell, bbox.left, bbox.bottom, bbox.right, bbox.top)` so repeated runs
