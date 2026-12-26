@@ -389,18 +389,19 @@ def _load_modules(path: str, label: str) -> dict[str, Any]:
 
 def _rtlil_module(rtlil: str, name: str) -> list[str]:
     """The body lines of the module ``name`` (its design-JSON spelling) in an
-    RTLIL dump."""
+    RTLIL dump. A module that is not there is an error: reading it as one
+    without parameters would let two sides match unexamined."""
     header = f"module {name if name.startswith('$') else chr(92) + name}"
     lines = rtlil.split("\n")
     if header not in lines:
-        return []
+        raise EquivError(f"{CUT_FIELD} planning pass dumped no '{header}'")
     body = lines[lines.index(header) + 1 :]
     return body[: body.index("end")] if "end" in body else body
 
 
 def _rtlil_cell(module: list[str], instance: str) -> tuple[str, ...]:
     """The header and ``parameter`` lines of the cell ``instance`` in an RTLIL
-    module body."""
+    module body; a cell that is not there is an error, as above."""
     block: list[str] = []
     for line in module:
         if line.startswith("  cell ") and line.split()[-1] == f"\\{instance}":
@@ -410,6 +411,8 @@ def _rtlil_cell(module: list[str], instance: str) -> tuple[str, ...]:
                 break
             if line.startswith("    parameter "):
                 block.append(line)
+    if not block:
+        raise EquivError(f"{CUT_FIELD} planning pass dumped no cell '{instance}'")
     return tuple(block)
 
 

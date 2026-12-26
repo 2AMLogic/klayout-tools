@@ -8,11 +8,13 @@ parameter default, a parameter's or port's effective width, an open pin.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
 
 from klayout_tools import equiv, equiv_opaque
+from klayout_tools.equiv_opaque_interface import read_side
 from test_equiv_opaque_cut import (
     _BASE_PORTS,
     _SEQ,
@@ -207,3 +209,27 @@ def test_check_reports_an_empty_object_as_drift(tmp_path):
     result = equiv.check_equiv_report(report, request)
 
     assert result["status"] == "drifted"
+
+
+@pytest.mark.parametrize(
+    ("rtlil", "message"),
+    [
+        ("", "dumped no 'module"),
+        ("module \\seq\nend\n", "dumped no cell 'u_sram'"),
+    ],
+    ids=["module", "cell"],
+)
+def test_a_parameter_dump_that_cannot_be_read_is_refused(tmp_path, rtlil, message):
+    """Never read as "no parameters", which two sides would match on."""
+    modules = {
+        "seq": {"cells": {"u_sram": {"type": "bb"}}},
+        "bb": {
+            "attributes": {"blackbox": "1"},
+            "ports": {"A": {"direction": "input", "bits": [2]}},
+        },
+    }
+    plan = _write(tmp_path / "plan.json", json.dumps({"modules": modules}))
+    dump = _write(tmp_path / "plan.il", rtlil)
+
+    with pytest.raises(equiv.EquivError, match=message):
+        read_side(plan, dump, "seq", "u_sram", "gold")
