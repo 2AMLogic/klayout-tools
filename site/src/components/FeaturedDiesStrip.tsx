@@ -28,7 +28,7 @@ export function FeaturedDiesStrip({ layouts }: FeaturedDiesStripProps) {
     <div
       data-testid="featured-dies-strip"
       aria-label="Featured Dies & Macros"
-      className="mt-5 mb-7 rounded-xl border border-border bg-panel p-4"
+      className="mt-5 mb-7 rounded-[3px] border border-border bg-panel p-4"
     >
       <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
         <h3 className="font-mono text-[0.95rem] text-orange">
@@ -50,7 +50,7 @@ export function FeaturedDiesStrip({ layouts }: FeaturedDiesStripProps) {
           return (
             <div
               key={layout.slug}
-              className="flex flex-col justify-between overflow-hidden rounded-lg border border-border bg-night hover:border-cyan"
+              className="flex flex-col justify-between overflow-hidden rounded-[3px] border border-border bg-night hover:border-cyan"
             >
               <a
                 href={`/${layout.slug}/`}

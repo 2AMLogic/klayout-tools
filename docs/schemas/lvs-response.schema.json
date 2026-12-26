@@ -76,7 +76,7 @@
     "reference_top": {"type": "string", "description": "Reference side's resolved top circuit name."},
     "reference_conversion": {
       "type": "object",
-      "description": "Present for reference.form 'subckt-call' or 'gate-level-verilog'. For 'plain-element', present when the report records source_cards, device_bulk, ideal_passives, or net_ties. `source_cards` records the applied policy with element letters normalised to upper case. `device_bulk` and `ideal_passives` echo the request maps as given. The klayout-runset engine accepts an open-only source_cards policy on either SPICE form (issue #9316). For SG13G2, it applies ideal_passives before net ties. `net_ties` records the node renames from hints.short_nets.nets on either SPICE form (issue #9731) and can appear alongside ideal_passives. --check --rerun replays the echoed settings and recomputes net_ties from the top-level hints.",
+      "description": "Present for reference.form 'subckt-call' or 'gate-level-verilog'. For 'plain-element', present when the report records source_cards, device_bulk, ideal_passives, or net_ties. `source_cards` records the applied policy with element letters normalised to upper case. `device_bulk` and `ideal_passives` echo the request maps as given; an ideal_passives entry may drop a card (issue #11087), which --check --rerun re-applies and whose reference.ideal_passive_dropped warning it recomputes. The klayout-runset engine accepts an open-only source_cards policy on either SPICE form (issue #9316). For SG13G2, it applies ideal_passives (bindings and drops) before net ties. `net_ties` records the node renames from hints.short_nets.nets on either SPICE form (issue #9731) and can appear alongside ideal_passives. --check --rerun replays the echoed settings and recomputes net_ties from the top-level hints.",
       "oneOf": [
         {
           "required": ["form", "deck", "device_map"],
@@ -296,6 +296,11 @@
       "type": "array",
       "description": "Layout-to-reference net pairing; always [] for the netgen engine.",
       "items": {"$ref": "#/$defs/net_correspondence_entry"}
+    },
+    "device_correspondence": {
+      "type": ["array", "null"],
+      "description": "Issue #10568. One row per device pair the klayout engine's comparer matched (len == counts.devices.matched, whatever the status), sorted by the reference device, then the layout device, each by (circuit, name, class). Null for the netgen and klayout-runset engines, which do not record it; [] means the klayout engine matched no device. Absent from reports made before the field existed.",
+      "items": {"$ref": "#/$defs/device_correspondence_entry"}
     }
   },
   "additionalProperties": true,
@@ -309,22 +314,50 @@
     "ideal_passives": {
       "type": "object",
       "minProperties": 1,
-      "description": "SG13G2 circuit names mapped to instance bindings as supplied. Each binding replaces an ideal R or C scalar with native geometry. --check --rerun re-applies these bindings to the original reference.",
+      "description": "SG13G2 circuit names mapped to instance entries as supplied. An entry either binds an ideal R or C card to native w/l geometry, binds an ideal L to inductor or inductor3 (w, s, d, nr_r; issue #11087), or drops the card ({\"drop\": \"open\" | \"short\"}, issue #11087; each is one reference.ideal_passive_dropped warning). --check --rerun re-applies these entries to the original reference.",
       "additionalProperties": {
         "type": "object",
         "minProperties": 1,
         "additionalProperties": {
-          "type": "object",
-          "required": ["model", "w", "l"],
-          "properties": {
-            "model": {"type": "string", "minLength": 1},
-            "w": {"type": "string", "minLength": 1},
-            "l": {"type": "string", "minLength": 1},
-            "substrate": {"type": "string", "minLength": 1, "description": "Third terminal of a native SG13G2 poly resistor."},
-            "b": {"type": "string", "minLength": 1},
-            "ps": {"type": "string", "minLength": 1}
-          },
-          "additionalProperties": false
+          "oneOf": [
+            {
+              "type": "object",
+              "required": ["model", "w", "l"],
+              "properties": {
+                "model": {"type": "string", "minLength": 1},
+                "w": {"type": "string", "minLength": 1},
+                "l": {"type": "string", "minLength": 1},
+                "substrate": {"type": "string", "minLength": 1, "description": "Third terminal of a native SG13G2 poly resistor."},
+                "b": {"type": "string", "minLength": 1},
+                "ps": {"type": "string", "minLength": 1}
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": ["model", "w", "s", "d", "nr_r", "substrate"],
+              "description": "An ideal L bound to inductor or inductor3 (issue #11087): the reader's w, s, d and nr_r replace the inductance.",
+              "properties": {
+                "model": {"type": "string", "minLength": 1, "description": "inductor or inductor3, in any case."},
+                "w": {"type": "string", "minLength": 1},
+                "s": {"type": "string", "minLength": 1},
+                "d": {"type": "string", "minLength": 1},
+                "nr_r": {"type": "string", "minLength": 1},
+                "substrate": {"type": "string", "minLength": 1, "description": "The inductor's substrate terminal."},
+                "tap": {"type": "string", "minLength": 1, "description": "inductor3's tap, written between the card's two nodes; required for inductor3, refused for inductor."}
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "required": ["drop"],
+              "description": "A value-only R, C or L card with no layout counterpart, removed from the reference (issue #11087).",
+              "properties": {
+                "drop": {"enum": ["open", "short"], "description": "open leaves the card's two nets distinct; short joins them in the circuit that owns the card, keeping a port or global name."}
+              },
+              "additionalProperties": false
+            }
+          ]
         }
       }
     },
@@ -1005,6 +1038,68 @@
             },
             "additionalProperties": true
           }
+        }
+      },
+      "additionalProperties": true
+    },
+    "device_correspondence_entry": {
+      "type": "object",
+      "required": ["reference", "layout"],
+      "properties": {
+        "reference": {"$ref": "#/$defs/device_correspondence_side"},
+        "layout": {"$ref": "#/$defs/device_correspondence_side"}
+      },
+      "additionalProperties": true
+    },
+    "device_correspondence_side": {
+      "type": "object",
+      "description": "One side of a matched pair: the device the comparer compared, and the input devices it stands for.",
+      "required": ["circuit", "class", "name", "members"],
+      "properties": {
+        "circuit": {"type": "string", "description": "Compared circuit the device is in: the top circuit after options.flatten_*, and one circuit per parameter set of a parametrized subckt, e.g. LEAF(W=2U)."},
+        "class": {"type": "string", "description": "Device class as compared."},
+        "name": {"type": "string", "description": "Name of the compared device, a fold's survivor under its own pre-fold name. Not backslash-escaped, unlike mismatches[].device."},
+        "members": {
+          "type": ["array", "null"],
+          "minItems": 1,
+          "description": "Input devices the compared one stands for, sorted by name: one unless a fold (options.combine_devices, options.combine_devices_per_circuit, a FinFET finger merge) combined several. Null when a fold may be behind the device and its membership could not be verified.",
+          "items": {"$ref": "#/$defs/device_correspondence_member"}
+        }
+      },
+      "additionalProperties": true
+    },
+    "device_correspondence_member": {
+      "type": "object",
+      "required": ["name", "class", "source", "placement"],
+      "properties": {
+        "name": {"type": "string", "description": "Name in the compared netlist before any fold; for an inline extraction, klt extract's devices[].name. Differs from source.device only by the instance prefix options.flatten_* adds, e.g. 1.1B."},
+        "class": {"type": "string", "description": "Device class as read or extracted; for an inline extraction, klt extract's devices[].class."},
+        "source": {
+          "type": "object",
+          "description": "The device in its own input, before flattening.",
+          "required": ["circuit", "device", "instance"],
+          "properties": {
+            "circuit": {"type": "string", "description": "The .subckt the card is in, or the extracted circuit."},
+            "device": {"type": "string", "description": "Device name in that circuit. A SPICE card's element letter is dropped, so M1 and R1 are both 1."},
+            "instance": {"type": ["string", "null"], "description": "Upper-cased card name in the netlist file, e.g. XM1, before any subckt-call conversion or m= expansion. Null for an extracted device, and when two source cards were converted to one name."}
+          },
+          "additionalProperties": true
+        },
+        "placement": {
+          "type": ["object", "null"],
+          "description": "Where the device is drawn. Null for a device read from a netlist: every reference device, and every layout device of a layout.netlist request.",
+          "required": ["cell", "instance_path", "x_um", "y_um"],
+          "properties": {
+            "cell": {"type": "string", "description": "Leaf cell the device is drawn in."},
+            "instance_path": {
+              "type": ["array", "null"],
+              "description": "klt extract's devices[].instance_path; [] is drawn directly in the top cell. Null for a device of a child circuit of a hierarchical (FinFET) extraction, which stands for every placement of its cell.",
+              "items": {"type": "object", "additionalProperties": true}
+            },
+            "x_um": {"type": "number", "description": "Extracted device position in top-cell micrometres; in the cell's own coordinates when instance_path is null."},
+            "y_um": {"type": "number"}
+          },
+          "additionalProperties": true
         }
       },
       "additionalProperties": true

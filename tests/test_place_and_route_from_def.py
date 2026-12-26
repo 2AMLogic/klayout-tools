@@ -137,8 +137,13 @@ def test_cli_merge_only_runs_no_openroad_and_reports_repairs(
     assert report["gds_path"] == str(artifacts / "top_from_def.gds")
     assert os.path.isfile(report["gds_path"])
     # No stage artifact of any kind: no ODB, no commit record, no Tcl, no
-    # metrics -- only the merged GDS beside the committed evidence.
-    assert sorted(os.listdir(artifacts)) == ["top.gds", "top_from_def.gds"]
+    # metrics -- only the merged GDS beside the committed evidence, with the
+    # pass record every merge keeps next to its GDS (issue #10927).
+    assert sorted(os.listdir(artifacts)) == [
+        "top.gds",
+        "top_from_def.gds",
+        "top_from_def_post_route_progress.json",
+    ]
 
     # Repair/scan reports, same fields a route-stage run reports.
     tip = report["via_pad_trim"]["tip_check"]
