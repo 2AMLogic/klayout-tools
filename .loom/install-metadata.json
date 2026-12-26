@@ -1,6 +1,6 @@
 {
-  "loom_version": "0.20.165",
-  "loom_commit": "c69784f4429dde66b1d65e44baf66565c73b1e34",
+  "loom_version": "0.20.176",
+  "loom_commit": "9365bd4a9619b16d3c4233b5de83d551db5b5b6c",
   "install_date": "2026-08-02",
   "installed_files": [
     ".claude/agents/loom-architect.md",
@@ -996,9 +996,18 @@
     ".loom/scripts/tests/test-verify-install-check-links-fds.sh",
     ".loom/docs/prompt-prefix-cache-ordering.md",
     ".loom/scripts/tests/test-resync-installed-source.sh",
-    ".loom/scripts/tests/test-spawn-codex-sealed.sh"
+    ".loom/scripts/tests/test-spawn-codex-sealed.sh",
+    ".loom/scripts/tests/test-check-shutdown.sh",
+    ".loom/scripts/tests/test-script-invocation-record.sh",
+    ".loom/scripts/tests/test-strict-mode-entry-points.sh",
+    ".loom/scripts/check-defaults-version-bump.sh",
+    ".loom/scripts/check-ingest-key-file.sh",
+    ".loom/scripts/docs-worktree.sh",
+    ".loom/scripts/lib/body-repo-affinity.sh",
+    ".loom/scripts/safe-stash-pop.sh",
+    ".loom/scripts/tests/test-safe-stash-pop.sh"
   ],
-  "last_resync": "2026-12-22",
+  "last_resync": "2026-12-24",
   "loom_source_remote": "https://github.com/2AMLogic/loom.git",
-  "requires_daemon": "0.20.152"
+  "requires_daemon": "0.20.176"
 }

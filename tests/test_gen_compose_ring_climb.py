@@ -261,7 +261,7 @@ def test_compose_climbs_into_a_collector_ringed_bjt_array_without_a_gap(
     # emitter and the ring's collector node apart, which a merge would not.
     bjt = _gen_block(tmp_path, pdk_root, "bjt_array", "bjt_closed")
     ring = _gen_block(tmp_path, pdk_root, "guard_ring", "bjt_closed_partner")
-    output = tmp_path / "bjt_closed.gds"
+    output = tmp_path / "bjt_closed_top.gds"
     report = compose(
         {
             "pdk": {"variant": "sky130A", "root": str(pdk_root)},
