@@ -1909,9 +1909,10 @@ def _accumulate_gates(
     supply_nets: dict[str, tuple[str, ...]],
 ) -> tuple[list[dict[str, Any]], list[Any], list[bool]]:
     """The antenna half of the report: one ``gates[]`` entry per net carrying
-    geometry on the gate role, in ``cluster_id`` order. Returns
-    ``(gates, gate_regions, gate_floating)`` -- parallel lists, the last two
-    read only by the ``erc.floating_gate`` rule.
+    geometry on the gate role, in ``cluster_id`` order, each with a ``bbox``
+    (issue #11326) over its whole gate-role region. Returns ``(gates,
+    gate_regions, gate_floating)`` -- parallel lists, the last two read only
+    by the ``erc.floating_gate`` rule.
 
     ``supply_nets`` (issue #9453, see
     :func:`~klayout_tools.erc_antenna_supply._supply_nets`) names the declared
@@ -1953,11 +1954,9 @@ def _accumulate_gates(
     )
 
     gates: list[dict[str, Any]] = []
-    # Parallel to `gates` (same order/length) -- each gate's own merged
-    # gate-role region, kept only for `_floating_gate_findings`'s `bbox`
-    # (not part of the `gates[]` JSON schema itself). Always the *raw* poly
-    # region regardless of `active_layer` -- only the area used for
-    # membership/the antenna-ratio denominator below changes with the fix.
+    # Parallel to `gates` -- each gate's merged gate-role region, for the
+    # `erc.floating_gate` rule's `bbox`; the row's own `bbox` (issue #11326)
+    # is the same region's raw-poly extent, never narrowed by `active_layer`.
     gate_regions: list[Any] = []
     # Parallel to `gates` too -- the `erc.floating_gate` predicate for each
     # gate, computed from the accumulated `levels[]` on the normal path and
@@ -2019,6 +2018,7 @@ def _accumulate_gates(
         gate = {
             "gate_id": f"gate{len(gates)}",
             "net": net.name or None,
+            "bbox": _bbox_dict(gate_poly_region.bbox()),
             "gate_area_um2": round(gate_area_um2, 9),
             "antenna_verdict": _antenna_verdict(levels),
             "levels": levels,
