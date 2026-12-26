@@ -2,12 +2,20 @@
 
 Split out of ``sim.py`` (issue #4746) to keep that module under its per-file
 size ceiling; the names still referenced through ``sim`` are re-exported there.
+:func:`write_corner_manifest` moved here from ``sim.py`` for the same reason
+(issue #11324): it writes the ``corner.json`` a bounded slug is recovered from.
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
+import os
 import re
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .sim_corner_point import CornerPoint
 
 
 def _slugify_label(label: str) -> str:
@@ -80,3 +88,16 @@ _NON_FILENAME_CHARS_RE = re.compile(r"[^0-9A-Za-z_]+")
 
 def _slugify_signal(signal_name: str) -> str:
     return _NON_FILENAME_CHARS_RE.sub("_", signal_name.lower()).strip("_") or "signal"
+
+
+def write_corner_manifest(corner_dir: str, point: CornerPoint) -> None:
+    """Record the full ``corner_id`` in ``corner.json`` when the directory
+    slug is not the readable form (bounded or parameter-axis slugs)."""
+    if point.slug == point.readable_slug:
+        return
+    with open(os.path.join(corner_dir, "corner.json"), "w", encoding="utf-8") as handle:
+        json.dump(
+            {"corner_id": point.corner_id, "readable_slug": point.readable_slug},
+            handle,
+            indent=2,
+        )

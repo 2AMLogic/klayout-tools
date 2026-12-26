@@ -233,8 +233,9 @@ this document (and the code) win.
   **The flag does not make every report safe to commit.** On a `local` or
   `local-parallel` single-request report the engine path is the only field it
   rewrites. Other fields keep absolute paths, among them:
-  - `corners[].artifacts.*` (log, deck, rawfile, waveform) when artifacts are
-    kept, by `options.keep_artifacts` or by `--plot`, which forces it.
+  - `corners[].artifacts.*` (log, deck, rawfile, waveform, values) when
+    artifacts are kept, by `options.keep_artifacts` or by `--plot`, which
+    forces it.
     `options.portable_artifacts` rewrites paths inside the deck and log
     files, not these report fields.
   - `environment.netlist_closure_error` and
@@ -1025,6 +1026,90 @@ When a step result needs more than seven significant digits:
   reduction also expands to a `.meas` card and is refused inside a step.
 - Build a derived figure that has to resolve a small difference from `expr`
   results, not from cards.
+
+### Values artifact (`artifacts.values`, [#11324](https://github.com/2AMLogic/klayout-tools/issues/11324))
+
+**The bytes of `ngspice.log` / `xyce.log` depend on the runner's `klt`
+version, not only on the circuit and the engine.** 0.10.0 frames every `expr`
+measurement with `klt_expr_begin <name>` / `klt_expr_end` lines
+([#7794](https://github.com/2AMLogic/klayout-tools/issues/7794)); the report
+behind #11324 counted 16 more log lines from 8 `expr` measurements on a
+0.10.0 runner than on 0.9.0 -- same request, ngspice, model library and PDK
+stamp -- while all 256 sampled values stayed identical. A manifest that pins
+a log by sha256 therefore stops reproducing, and once the original object is
+gone verifying, at the next runner upgrade. An engine log is the diagnostic
+read of a run; do not make it the only long-term pinned evidence.
+
+**Pin `values.json` instead.** With `options.keep_artifacts`, every corner
+that has measurements writes `values.json` beside its log and lists it under
+`corners[].artifacts.values` (an additive key like `log` or `deck`). It is
+the corner's measurement table reduced to names and values, taken from the
+graded results and never from the log, so the same values give the same
+bytes however the log was framed:
+
+```json
+{
+  "format": "klt_sim_values",
+  "format_version": 1,
+  "values": {
+    "vddq": 2.5e-06,
+    "vout": 0.5,
+    "vss_q": null
+  }
+}
+```
+
+Format 1 is fixed byte for byte:
+
+- UTF-8 JSON: one object, two-space indent, keys sorted by Unicode code point
+  (so measurements are sorted by name, upper case before lower case), ASCII
+  escapes only, one trailing newline and no other whitespace.
+- `values` maps each measurement's `name`, spelled as the report spells it,
+  to its `value`. A finite number is written exactly as the report writes it
+  (the shortest decimal that reads back as the same double, e.g.
+  `0.09999999999999998`), so no digit the report carries is lost and none is
+  added. `null` marks a measurement with no value. A non-finite float, which
+  strict JSON cannot hold, becomes the report's own token as a string:
+  `"NaN"`, `"Infinity"` or `"-Infinity"`.
+- Nothing else is written: no unit, status or margin, no path, pid,
+  timestamp, runtime, hostname, `klt` or engine version, no banner text.
+- `format_version` changes whenever anything above does, and the bytes under
+  an existing version never change; a reader should refuse a version it does
+  not know.
+
+The artifact is stable only as far as the engine's numbers are. Another
+ngspice build, PDK revision, model library or machine can change a value, and
+the bytes then change with it, as they should. It records what was measured,
+not what it means: `status`, limits and diagnostics stay in the report.
+
+A kept corner with no measurement gets no `values.json` and no `values` key.
+When the file cannot be written, the corner reports `artifacts.values: null`
+and one `values_artifact_failed` warning after grading, so its `status` is
+unaffected.
+
+**Reproducing a pinned run.** Before hashing anything, compare the runner's
+`klt` version with the one recorded beside the pinned evidence:
+`environment.remote.runner_klt_version` on `batch` and `remote` (per
+`fleet[]` member when sharded), `provenance.klt_version` for a run on this
+host. A different version explains differing log bytes on its own. Equal `values.json` bytes with unequal log bytes is a framing
+change; unequal `values.json` bytes is a value change, and only then is the
+log worth reading for the cause.
+
+**Batch and `remote`.** The file is written into the corner directory on the
+worker and comes home with the rest of `outputs/artifacts/`, so after a
+blocking collection, `--attach` or a `--resume` harvest `artifacts.values`
+points at the local copy, like `artifacts.log`. It is not a runner-gated
+request feature: a runner image that predates it (it first ships after
+`v0.10.12`) accepts the request and writes none, and the report then carries
+no `values` key -- compare `runner_klt_version` when the key is missing from
+a kept corner that has measurements. On `batch` the report never lists a
+file that is not there: `artifacts.values` is kept only when the job's own
+collection copied the file (a file an earlier job left at the same path does
+not count), and otherwise the corner reports `artifacts.values: null`. On
+`remote`, which pulls the job's whole artifact tree in one copy, the path is
+rewritten like every other artifact's. A unit recovered from its completion
+record after a whole-job timeout brings its hash-verified `values.json` with
+it.
 
 ## Xyce engine
 
@@ -5229,7 +5314,8 @@ including failed corners and exit-3/4 jobs.
 
 What comes back for a kept corner, per corner directory: `corner.cir`, the
 engine log (`ngspice.log` / `xyce.log`) and, when the request needs them,
-`.spiceinit`, a generated netlist and the waveform files. Two things are made usable on
+`.spiceinit`, a generated netlist, the waveform files and, for a corner
+with measurements, `values.json` (see "Values artifact"). Two things are made usable on
 the submitting host ([#7905](https://github.com/2AMLogic/klayout-tools/issues/7905)):
 
 - **The deck's netlist include.** A kept `corner.cir` points to the submitted
@@ -14709,6 +14795,7 @@ command — see the spike's "Failure signalling" survey row). Every corner's
 | `inconclusive` | **Emitted, never selectable.** The marker this command attaches to a corner it graded `status: "inconclusive"` because `options.fail_on_diagnostic` named a code the corner emitted (issue #2492) — the message names those code(s), so the report says *why* a corner whose numbers look fine is not being reported as a pass. `severity: "warning"`. See "Grading a recovered diagnostic as inconclusive" below. |
 | `implausible_solution` | **Emitted, never selectable.** A measurement was graded `inconclusive` because its value fell outside its declared `options.node_voltage_bounds`/`measurements[].plausible_range` (issue #2493); see "Plausibility bounds" above. `severity: "warning"`, never `"error"`. |
 | `margin_ambiguous` | **Emitted, never selectable.** A third route to `status: "inconclusive"` (issue #3088): a `measurements[].transfer` margin metric met its limit but the AC band cannot support a pass (`ambiguity[]` in the entry's `transfer.margins`); see "Margins at every crossing". `severity: "warning"`, never `"error"`. |
+| `values_artifact_failed` | **Emitted, never selectable.** With `options.keep_artifacts`, the corner's `values.json` could not be written, so `artifacts.values` is `null` ([#11324](https://github.com/2AMLogic/klayout-tools/issues/11324)). The message carries the operating system error. `severity: "warning"`; measurements and `status` are unaffected. See "Values artifact" above. |
 | `engine_log_not_retained` | **Emitted, never selectable.** With `--backend batch` and `options.keep_artifacts`, the corner reported no log or its reported log was absent from this job's collected files ([#7905](https://github.com/2AMLogic/klayout-tools/issues/7905)). Added by the client after collection, so it never reaches `options.fail_on_diagnostic` matching. `severity: "info"`, never regrades the corner; additive `job_id` names the job (one per shard) whose `outputs/` prefix to inspect. Not emitted for a unit that never started an engine. See "Getting the per-corner deck and ngspice log through klt". |
 
 **The `measurement` code's lookup is case-insensitive** (issue #2546): a
@@ -14730,7 +14817,7 @@ are already inconclusive when corner grading begins. Grading adds
 The recovery, retry and waveform records marked **Emitted, never selectable**
 arrive after the corner's status is settled (`dc_homotopy_recovery`,
 `convergence_retry`, `waveform_too_large`, `waveform_vectors_missing`,
-`waveform_vectors_unsupported_worker`). Naming any of these records or the
+`waveform_vectors_unsupported_worker`, `values_artifact_failed`). Naming any of these records or the
 three grading markers in `options.fail_on_diagnostic` raises an application
 error (exit 1). The message identifies the selected code and lists the
 emitted-only vocabulary (issue #8552).

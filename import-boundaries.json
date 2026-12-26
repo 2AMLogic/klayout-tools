@@ -1734,6 +1734,7 @@
         "klayout_tools.sim_transition",
         "klayout_tools.sim_twoport",
         "klayout_tools.sim_validate",
+        "klayout_tools.sim_values_artifact",
         "klayout_tools.sim_waveform_artifact",
         "klayout_tools.sim_waveform_opts",
         "klayout_tools.sim_window",
