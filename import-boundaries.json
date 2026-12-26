@@ -1162,6 +1162,7 @@
         "klayout_tools.place_and_route_sta",
         "klayout_tools.place_and_route_stage_root",
         "klayout_tools.place_and_route_stage_output",
+        "klayout_tools.place_and_route_antenna",
         "klayout_tools.place_and_route_tap_gap",
         "klayout_tools.place_and_route_timing_repair",
         "klayout_tools.place_and_route_warnings",

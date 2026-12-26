@@ -727,7 +727,8 @@ changes that net's own routing, so this mirrors ORFS's own
 `flow/scripts/detail_route.tcl`, which re-runs `detailed_route` right after
 `repair_antennas` to route/legalize each newly inserted diode. `check_antennas`
 then reports the post-repair violation count (`antenna_violation_count`)
-before `write_def`.
+before `write_def`, and writes the per-pin detail behind it (see "Which pins
+violate" below).
 
 ## Resuming an interrupted run (`--resume`, issue #4411)
 
@@ -1695,6 +1696,55 @@ both builds (`status: ok`, `route_drc_violation_count: 0`,
 `antenna_violation_count: 1`, left unrepaired). A 1 um macro `halo` on the
 same request lets the repair succeed instead: the candidates block names
 `n1`, `repair_antennas` inserts one diode, and the post-repair count is `0`.
+
+### Which pins violate: `antenna_violations` (issue #11119)
+
+`antenna_violation_count` counts violating **nets**. The same post-repair
+`check_antennas` run also writes `-report_file
+<output_dir>/<hdl_toplevel>_route_antenna.rpt`, and the response reads it:
+
+```json
+"antenna_violation_count": 1,
+"antenna_violations": [
+  {"net": "n1", "instance": "u_t", "pin": "A", "layer": "met2",
+   "check": "partial_side_area", "ratio": 503.94, "limit": 400.0},
+  {"net": "n1", "instance": "u_t", "pin": "A", "layer": "met1",
+   "check": "partial_side_area", "ratio": 491.07, "limit": 400.0}
+],
+"antenna_violation_entry_count": 2,
+"antenna_report_path": "/abs/path/.klt/place-and-route/top_route_antenna.rpt"
+```
+
+All three appear at top level and in the `route` entry of `stages[]`; before
+`"route"` they are `null` at top level and absent from the earlier entries,
+like `antenna_violation_count`.
+
+| `antenna_violations[]` field | Type | Meaning |
+| --- | --- | --- |
+| `net` | string | Violating net, named as OpenROAD names it. |
+| `instance` / `pin` | string | The gate pin the ratio was computed for, as OpenROAD names them. |
+| `layer` | string | Routing or cut layer the ratio belongs to. |
+| `check` | string | Which ratio failed: `partial_area`, `partial_side_area`, `cumulative_area` or `cumulative_side_area` (the engine's "Gate area", "Side area", "Cumulative area" and "Cumulative side area"). |
+| `ratio` / `limit` | number | The computed ratio and the ratio required by the PDK rule, to the engine's two decimals. `limit` is the diffusion-credited limit where the engine applies one. |
+
+One net can yield several entries (one per pin, layer and check). Entries are
+ordered worst first (largest `ratio / limit`) and the list holds at most 100;
+`antenna_violation_entry_count` is the total, so the list is truncated exactly
+when it is larger than the list's length. The report file holds every entry.
+The engine does not evaluate a layer's cumulative-area ratio for a pin whose
+partial-area ratio on that layer already failed, so no such entry appears.
+
+A route with no violations reports `[]` and `0`. When the list cannot be
+trusted, both it and `antenna_violation_entry_count` are `null`, never `[]` or
+a partial list: `antenna_violation_count` is `null`, the report is missing or
+unreadable, a line of it is not in the format this `klt` knows, or the nets it
+names do not number `antenna_violation_count`. `antenna_report_path` is `null`
+only when no report was written.
+
+With `--backend batch` the report is collected with the other artifacts and
+`antenna_report_path` points at the local copy; the runner's `klt` must itself
+report these fields. With `portable_paths: true` the path is rewritten like the
+other path fields, while the names in `antenna_violations` are left as they are.
 
 ## I/O timing constraints (`input_delay_ns`, `output_delay_ns`) and `timing_status` (issue #1865)
 
@@ -4412,6 +4462,9 @@ be within the target `--deck`'s own label-layer coverage (cross-check with
   "hold_violation_count": 1,
   "nominal_hold_slack_ns": 0.22011,
   "antenna_violation_count": 0,
+  "antenna_violations": [],
+  "antenna_violation_entry_count": 0,
+  "antenna_report_path": "/abs/path/.klt/place-and-route/gcd_route_antenna.rpt",
   "route_drc_violation_count": 0,
   "worst_setup_slack_ns": -4.02163,
   "worst_hold_slack_ns": 0.08421,
@@ -4656,6 +4709,9 @@ uncapped.
 | `setup_violation_count` / `hold_violation_count` | integer \| null | `null` at the floorplan stage (no placement-aware timing yet). Nominal-corner count of **violating endpoints** (one `report_check_types -violators -format end` row per failing endpoint per path group, not every enumerated path) over the same timing-check families as the nominal setup/hold WNS/TNS: setup = data setup + asynchronous **recovery** + clock-gating setup (`-max_delay -recovery -clock_gating_setup`); hold = data hold + asynchronous **removal** + clock-gating hold (`-min_delay -removal -clock_gating_hold`) (issue #2741). Not swept: the corner-swept `worst_setup_slack_ns`/`worst_hold_slack_ns` below have no count counterpart. See [`docs/cli/sta.md`](sta.md)'s "Violation counts: check families" for the engine evidence and the gating caveats. |
 | `nominal_hold_slack_ns` | number \| null | Additive field (issue #1826). The single, nominal-corner hold WNS (`report_worst_slack_metric -hold`), mirroring `worst_slack_ns` above's setup-side value — a real slack-in-ns margin, not just the pass/fail count `hold_violation_count` already provides. `null` at the floorplan stage, matching `hold_violation_count`'s own gating. Named `nominal_hold_slack_ns` (not `worst_hold_slack_ns`) specifically to avoid colliding with the corner-swept `worst_hold_slack_ns` aggregate below — the two are independent fields that never replace one another, the same way `worst_slack_ns` and `worst_setup_slack_ns` already coexist (issue #949). |
 | `antenna_violation_count` | integer \| null | The post-repair antenna-*violating-net* count from `check_antennas`, run right after `repair_antennas`'s own reroute pass. `null` before the `"route"` stage — this is a DRC-signoff concern (`klt drc` on the merged GDS is the gate this metric tracks), not a connectivity one; `klt lvs` is unaffected by antenna repair. |
+| `antenna_violations` | array\<object\> \| null | Additive field (issue #11119). The violating pins behind `antenna_violation_count`, worst first, at most 100: `{net, instance, pin, layer, check, ratio, limit}`. `[]` on a clean route; `null` before the `"route"` stage and whenever the list cannot be trusted. See "Which pins violate" above. |
+| `antenna_violation_entry_count` | integer \| null | Additive field (issue #11119). Total entries in the report; larger than the length of `antenna_violations` when that list was truncated. `null` exactly when the list is. |
+| `antenna_report_path` | string \| null | Additive field (issue #11119). The full post-repair `check_antennas` report, in the output directory. `null` before the `"route"` stage, or if no report was written. |
 | `route_drc_violation_count` | integer \| null | The violation count from `detailed_route -output_drc <rpt>`'s own report (TritonRoute's routing-legality check — short/spacing/via/etc. violations, distinct from the antenna check above), counting distinct complete `(type, sources, bbox, layer)` records from the **final** routing pass. Identical repeated records count once; incomplete records count individually. `0` for a DRC-clean route (a real `-output_drc` report is a 0-byte file in that case, not absent). `null` before the `"route"` stage — no `detailed_route` call has run yet (issue #938). |
 | `worst_setup_slack_ns` / `worst_hold_slack_ns` | number \| null | The corner-swept worst-case setup/hold slack, the lowest `setup_slack_ns`/`hold_slack_ns` in `corners` — see "Multi-corner setup/hold sweep" below. `null` before the `"route"` stage, or when a swept corner did not report the value; distinct from (and does not replace) `worst_slack_ns`, which stays the single nominal-corner value it has always been (issue #949). |
 | `max_transition_violation_count` / `max_capacitance_violation_count` | integer \| null | Additive fields (issue #1709). The **effective design-rule-check verdict** at the same swept corners as `worst_setup_slack_ns`/`worst_hold_slack_ns` above — how many pins violate whichever of the max-transition (OpenSTA `-max_slew`)/max-capacitance limit ends up tighter at those decks: the caller's own `constraints.max_transition_ns`/`.max_capacitance_pf` when given, or the loaded liberty deck's own per-pin limit otherwise — from `report_check_types ... -violators` run inside the sweep's own already-paid-for invocation. `0` on a design-rule-clean run (present-but-zero, like `route_drc_violation_count`); `null` before the `"route"` stage, and `null` when `pdk.sweep_corners` explicitly sweeps zero corners. Reported whether or not `constraints.max_transition_ns`/`.max_capacitance_pf` were given. There is deliberately **no** `max_fanout_violation_count` — see "Design-rule-check verdict" below. |

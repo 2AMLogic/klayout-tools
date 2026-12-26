@@ -67,6 +67,7 @@ RERUN_PATH_FIELD_KEYS: frozenset[str] = frozenset(
         "spef_path",
         "sdf_path",
         "library_limit_report_path",
+        "antenna_report_path",
     }
 )
 

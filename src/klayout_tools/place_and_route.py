@@ -39,6 +39,7 @@ import subprocess  # noqa: F401 -- tests patch place_and_route.subprocess.run
 from typing import Any
 
 from . import env_provenance_repo, output_lock
+from . import place_and_route_antenna as _antenna  # issue #11119
 from . import place_and_route_library_limits as _library_limits
 from . import place_and_route_multicycle as _multicycle
 from . import place_and_route_rerun as _place_and_route_rerun
@@ -391,21 +392,16 @@ _TOP_LEVEL_METRIC_KEYS = (
     "fmax_mhz",
     "setup_violation_count",
     "hold_violation_count",
-    # Issue #1826: the single, nominal-corner hold WNS -- `null` before the
-    # `"place"` stage, matching `hold_violation_count`'s own gating just
-    # above. Distinct from `worst_hold_slack_ns` below (the corner-swept,
-    # `"route"`-stage-only aggregate); this one exists specifically so a
-    # pre-route caller can get a hold slack *number*, not just a violation
-    # count.
+    # Issue #1826: the nominal-corner hold WNS, `null` before `"place"`; see
+    # `_POST_FLOORPLAN_SCALED_METRICS` for how it differs from the swept one.
     "nominal_hold_slack_ns",
     "antenna_violation_count",
-    # Additive (issue #938, native-routing survey #935 section 4.5) --
-    # never replaces an existing field; `null` on any stage before
-    # `"route"` (only the `"route"` stage runs `detailed_route`).
+    *_antenna.RESPONSE_KEYS,  # issue #11119: violating pins; `null` pre-route
+    # Additive (issue #938, native-routing survey #935 section 4.5); `null`
+    # before `"route"` (only that stage runs `detailed_route`).
     "route_drc_violation_count",
     "estimated_power_mw",
-    # Additive (issue #783, P&R survey #735 section 3.4) -- never replaces an
-    # existing field; `null` on any stage that hasn't run CTS yet.
+    # Additive (issue #783, P&R survey #735 section 3.4); `null` before CTS.
     "clock_skew_ns",
     # Additive (issue #949, post-route-sta-survey #944/#945 section 4.2) --
     # never replaces `worst_slack_ns` (which stays the nominal-corner-only
@@ -1168,6 +1164,7 @@ def _run_single_corner(
         )
         congestion: dict[str, Any] | None = None
         antenna_count = None
+        antenna: dict[str, Any] | None = None
         route_drc_count = None
         worst_setup_slack_ns = None
         worst_hold_slack_ns = None
@@ -1180,6 +1177,7 @@ def _run_single_corner(
         library_limit_report_path: str | None = None
         if stage == "route":
             antenna_count = _count_antenna_violations(completed.stdout)
+            antenna = _antenna.antenna_fields(output_dir, hdl_toplevel, antenna_count)
             # Same deterministic path `_stage_script_lines` built for
             # `detailed_route -output_drc` -- recomputed here (not threaded
             # back out) as the naming is a fixed convention (issue #938).
@@ -1259,6 +1257,7 @@ def _run_single_corner(
                 ),
                 library_limit_report_path=library_limit_report_path,
                 congestion=congestion,
+                antenna=antenna,
             )
         )
         stages[-1]["threads"] = actual_threads
@@ -1271,7 +1270,8 @@ def _run_single_corner(
             stage,
             input_hash=stage_hash,
             artifacts=stage_artifacts
-            + _library_limits.retained_artifacts(output_dir, stages[-1]),
+            + _library_limits.retained_artifacts(output_dir, stages[-1])
+            + _antenna.retained_artifacts(output_dir, stages[-1]),
             stage_entry=stages[-1],
             engine_logs=engine_logs[logs_before:],
             placement_routability=placement_routability,
