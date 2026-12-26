@@ -1,6 +1,7 @@
 """Placed ASAP7 V1s share a master, while each M1 repair belongs to one route."""
 
 import shutil
+from collections import Counter
 
 import klayout.db as kdb
 import pytest
@@ -199,3 +200,203 @@ def test_packaged_deck_removes_only_the_routed_v1_marker(tmp_path):
     assert markers() == {routed, bare}
     assert _repair(layout, top) == (1, 1)
     assert markers() == {bare}
+
+
+def _overhang():
+    """Issue #11085's reproduction at the deck's own dbu (coordinates in
+    0.25 nm): a ``VIA_VIA12`` landing whose cut overhangs its pin's right
+    edge by 5 nm, so that side is 2 nm short, above an ``M1.S.2`` pair between
+    two pins of one master. Neither edge of that pair is a landing side or a
+    wire end, so no merge-time pass can change it."""
+    layout = kdb.Layout()
+    layout.dbu = 0.00025
+    top, cell, via = (layout.create_cell(n) for n in ("top", "CELL", "VIA_VIA12"))
+    metal, cut, upper = layout.layer(19, 0), layout.layer(21, 0), layout.layer(20, 0)
+    for box in (kdb.Box(224, 240, 372, 756), kdb.Box(368, -160, 536, 168)):
+        cell.shapes(metal).insert(box)
+    top.insert(kdb.CellInstArray(cell.cell_index(), kdb.Trans()))
+    # Landing metal merged into the lower pin: its exposed top edge is 20 nm
+    # long, facing the upper pin's long edge across 18 nm.
+    top.shapes(metal).insert(kdb.Box(448, -80, 520, 200))
+    via.shapes(metal).insert(kdb.Box(-36, -44, 36, 44))
+    via.shapes(cut).insert(kdb.Box(-36, -36, 36, 36))
+    via.shapes(upper).insert(kdb.Box(-56, -36, 56, 36))
+    top.insert(kdb.CellInstArray(via.cell_index(), kdb.Trans(356, 436)))
+    return layout, top
+
+
+_ADDED = kdb.Box(392, 400, 400, 472)
+
+
+def test_a_tip_marker_no_pass_can_change_no_longer_blocks_the_enclosure():
+    layout, top = _overhang()
+    metal, cut = layout.layer(19, 0), layout.layer(21, 0)
+    before, cuts = _region(top, metal), _region(top, cut)
+    master = _region(layout.cell("CELL"), metal)
+    # The strict pass still refuses the landing: that is the signal the wire
+    # tip pass of issue #9335 relies on.
+    assert repair_m1_v1_enclosures(kdb, layout, top, {"M1": (19, 0)})[:2] == (0, 1)
+    report = trim_via_pads(
+        kdb, layout=layout, top_cell=top, variant="asap7A", lef_to_gds={"M1": (19, 0)}
+    )
+    assert (
+        report["m1_v1_enclosures_repaired"],
+        report["m1_v1_enclosures_remaining"],
+    ) == (
+        1,
+        0,
+    )
+    assert report["m1_landing_wire_tips_retracted"] == 0
+    after = _region(top, metal)
+    assert ((after - before) ^ kdb.Region(_ADDED)).is_empty()
+    assert (before - after).is_empty()
+    assert (_region(top, cut) ^ cuts).is_empty()
+    assert (_region(layout.cell("CELL"), metal) ^ master).is_empty()
+    assert [
+        (row["rule"], row["violations"]) for row in report["tip_check"]["rules"]
+    ] == [("M1.S.2", 1)]
+    assert _repair(layout, top) == (0, 0)
+    assert (_region(top, metal) ^ after).is_empty()
+
+
+@pytest.mark.skipif(
+    shutil.which("klayout") is None, reason="requires the KLayout binary"
+)
+def test_packaged_deck_drops_only_the_enclosure_marker_above_a_tip_marker(
+    tmp_path,
+):
+    layout, top = _overhang()
+    path = tmp_path / "overhang.gds"
+
+    def deck():
+        layout.write(str(path))
+        return Counter(
+            v["rule"]
+            for v in run_drc_klayout_engine(str(path), str(DECK_PATH))["violations"]
+        )
+
+    assert deck() == {"M1.S.2": 1, "V1.M1.EN.1": 1}
+    assert _repair(layout, top) == (1, 0)
+    assert deck() == {"M1.S.2": 1}
+
+
+def _deck_layout():
+    """An empty layout at the deck's own dbu with a ``VIA_VIA12`` master whose
+    M1 pad is 22 nm tall around an 18 nm cut, flush on the left and right."""
+    layout = kdb.Layout()
+    layout.dbu = 0.00025
+    layout.create_cell("top")
+    via = layout.create_cell("VIA_VIA12")
+    via.shapes(layout.layer(19, 0)).insert(kdb.Box(-36, -44, 36, 44))
+    via.shapes(layout.layer(21, 0)).insert(kdb.Box(-36, -36, 36, 36))
+    return layout
+
+
+def _nm(layout, box, origin=(0, 0)):
+    """``box`` and ``origin``, in nm, as one Box in the layout's dbu."""
+    per_nm = round(1 / layout.dbu / 1000)
+    x1, y1, x2, y2 = (round(value * per_nm) for value in box)
+    x, y = (round(value * per_nm) for value in origin)
+    return kdb.Box(x1 + x, y1 + y, x2 + x, y2 + y)
+
+
+def _scene(top, origin, metal=(), conductors=(), markers=()):
+    """Place the master at ``origin`` (nm) with a route leaving to the left
+    and nothing else within reach. ``metal`` extends the landing's conductor,
+    ``conductors`` are separate M1 and ``markers`` passive boxes, in nm."""
+    layout = top.layout()
+    at = _nm(layout, (0, 0, 0, 0), origin)
+    top.insert(
+        kdb.CellInstArray(
+            layout.cell("VIA_VIA12").cell_index(), kdb.Trans(at.left, at.bottom)
+        )
+    )
+    metal_index, passive = layout.layer(19, 0), layout.layer(112, 0)
+    top.shapes(metal_index).insert(_nm(layout, (-200, -9, -9, 9), origin))
+    for box in (*metal, *conductors):
+        top.shapes(metal_index).insert(_nm(layout, box, origin))
+    for box in markers:
+        top.shapes(passive).insert(_nm(layout, box, origin))
+
+
+#: Landings whose every admissible enclosure addition creates or changes the
+#: named pair, as ``(conductor metal, other conductors, passive markers, the
+#: addition the packaged deck flags)``, in nm around the cut.
+_REFUSED = {
+    # The 2 nm right end would face a long wire 13 nm away.
+    "M1.S.2": ((), ((24, -100, 42, 100),), (), ((9, -9, 11, 9),)),
+    # A 26 nm end (a tip) faces the landing's 22 nm right edge: M1.S.5. A 5 nm
+    # top side makes that edge 25 nm, a tip too, and the pair becomes M1.S.3.
+    "M1.S.3": ((), ((26, -13, 44, 13),), (), ((-9, 11, 9, 14),)),
+    # Two L-shaped wires whose corners are 21 and 22 nm from the pad's own
+    # corners: every candidate's new corner lands within 20 nm of one.
+    "M1.S.6": (
+        (),
+        ((30, 13, 70, 60), (20, 30, 70, 60), (30, -60, 70, -13), (20, -60, 70, -30)),
+        (),
+        ((9, -9, 11, 9),),
+    ),
+    # An 8 nm arm on the top edge is an M1.W.1 arm. The markers leave only the
+    # top side's candidates admissible, and each widens the arm's base.
+    "M1.W.1": (
+        ((-4, 11, 4, 23),),
+        (),
+        ((9, -8, 11, 8), (-8, -13, -1, -12)),
+        ((-9, 11, -4, 14), (4, 11, 9, 14)),
+    ),
+}
+
+
+@pytest.mark.parametrize("rule", sorted(_REFUSED))
+def test_an_addition_that_creates_or_changes_a_pair_is_still_refused(rule):
+    """The fallback guard drops only the pairs already in the window. What an
+    addition creates or changes still refuses it, check by check: separation
+    (``M1.S.2``), a changed edge class (``M1.S.3``), the corner check
+    (``M1.S.6``) and width (``M1.W.1``)."""
+    layout = _deck_layout()
+    top, metal = layout.cell("top"), layout.layer(19, 0)
+    _scene(top, (0, 0), *_REFUSED[rule][:3])
+    before = _region(top, metal)
+    assert _repair(layout, top) == (0, 1)
+    relaxed = repair_m1_v1_enclosures(
+        kdb, layout, top, {"M1": (19, 0)}, created_only=True
+    )
+    assert relaxed[:2] == (0, 1)
+    assert (_region(top, metal) ^ before).is_empty()
+
+
+@pytest.mark.skipif(
+    shutil.which("klayout") is None, reason="requires the KLayout binary"
+)
+def test_the_refused_additions_are_deck_markers(tmp_path):
+    """Drawn by hand, each fixture's addition changes what the packaged deck
+    reports on M1 around its landing, so those refusals are not vacuous. The
+    scenes sit 1 um apart, far outside every pass's window."""
+    layout = _deck_layout()
+    top, metal = layout.cell("top"), layout.layer(19, 0)
+    rules = sorted(_REFUSED)
+    for index, rule in enumerate(rules):
+        _scene(top, (index * 1000, 0), *_REFUSED[rule][:3])
+    path = tmp_path / "refused.gds"
+
+    def deck():
+        """The M1 markers around each scene, as ``(rule, left, bottom)``."""
+        layout.write(str(path))
+        violations = run_drc_klayout_engine(str(path), str(DECK_PATH))["violations"]
+        return [
+            {
+                (v["rule"], v["bbox"]["left"], v["bbox"]["bottom"])
+                for v in violations
+                if v["rule"].startswith("M1.")
+                and (index - 0.5) * 4000 < v["bbox"]["left"] < (index + 0.5) * 4000
+            }
+            for index in range(len(rules))
+        ]
+
+    before = deck()
+    for index, rule in enumerate(rules):
+        for box in _REFUSED[rule][3]:
+            top.shapes(metal).insert(_nm(layout, box, (index * 1000, 0)))
+    for rule, was, markers in zip(rules, before, deck(), strict=True):
+        assert markers != was, rule
+        assert rule in {marker[0] for marker in markers}

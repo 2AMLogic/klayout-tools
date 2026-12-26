@@ -360,6 +360,23 @@ pub struct FullWavePoint {
     /// "Ports and de-embedding" module docs.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub s_parameters: Option<SParameters>,
+    /// Substrate eddy-current correction to the real part of the same
+    /// matrix, ohms (issue #10060): what the induced currents of a
+    /// conductive layer, or the image current of a ground plane, add to
+    /// conductor `j`'s partial self impedance (`j == k`) or to the partial
+    /// mutual impedance between conductors `j` and `k`. Add it to
+    /// `impedance_matrix_real_ohm` for the layered series impedance; the
+    /// substrate-induced series resistance of a closed loop is the signed
+    /// sum of its entries. `Some` at every point only when the request
+    /// carried a `dielectric_stack` (all zeros if it has no ground plane
+    /// and no conductive layer); omitted otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub substrate_impedance_real_ohm: Option<Vec<Vec<f64>>>,
+    /// Imaginary part of the substrate correction, ohms. Divided by
+    /// `2 pi frequency_hz` it is the inductance shift in henries (negative
+    /// over a ground plane: the image current reduces the flux).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub substrate_impedance_imag_ohm: Option<Vec<Vec<f64>>>,
 }
 
 /// One frequency point's de-embedded 2-port S-parameters (issue #894). Each

@@ -65,9 +65,8 @@ LEF_NWELL_BODY_ROLE = "nwell_body"
 
 
 #: Probe role of a ``--abstract-cell-lef`` ``PORT`` box on a substrate layer
-#: (issue #10174): a standard cell's p-well body pin (sky130 ``VNB``). No probe
-#: layer carries the name, so the box takes the cross-layer metal fallback to
-#: bind its pin but never lands: the conductor under it is another pin's.
+#: (issues #10174, #10972): a p-well body pin (sky130 ``VNB``). A pin whose every
+#: box is one is bound unprobed; a probed box falls back to metal but never lands.
 LEF_SUBSTRATE_BODY_ROLE = "substrate_body"
 
 

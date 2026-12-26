@@ -58,6 +58,7 @@ use crate::contract::{ConductorRequest, DielectricStackRequest};
 use crate::geometry::Panel;
 use crate::solver::EPS0_SI;
 
+pub(crate) mod eddy;
 #[cfg(test)]
 mod fd_cross_check;
 mod sommerfeld;
