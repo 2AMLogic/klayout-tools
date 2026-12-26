@@ -510,7 +510,7 @@ before `equiv_make` runs.
 | `yosys_binary` | string | Issue #2423. The absolute path of the `yosys` executable that produced this verdict, as resolved from `request.yosys_binary` / `$KLT_YOSYS_BINARY` / `yosys` on `$PATH` — see "Engine" above. Always present (both engines always invoke Yosys). A host-local path, so it is excluded from `klt equiv --check --rerun`'s drift diff — see "`--check` / `--rerun`" below. |
 | `sim_backend` | string | Echo of the effective counterexample-replay backend (`"iverilog"`, `"verilator"`, or `"both"`) — the request field, or `--sim-backend`, or the `"iverilog"` default. Always present; which backend actually produced a replay is never left implicit. See "Replay backend" above. |
 | `status` | string | `"equivalent"`, `"counterexample"` (proven non-equivalent **and** independently reproduced by simulation), or `"inconclusive"` (solver/process timeout, a solver-reported counterexample that simulation did *not* reproduce, or — under `sim_backend: "both"` — a disagreement between the two replay backends; **never** `"equivalent"`). See "Timeout and the inconclusive verdict" below, "Backend agreement policy" above, and "Counterexample shape" for the simulation-confirmation downgrade. |
-| `gold` / `gate` | object | Echo of the resolved request side: `{top, sources, liberty, parameters, defines}` (absolute paths; `liberty` is `null` when not given, `parameters` and `defines` are `{}` when not given), plus `liberty_fallback` / `blackbox_verilog` / `blackbox_liberty` (issue #9652) **only when the request gave them** — a request that does not use them echoes exactly as before -- and, likewise only when the request gave it, `opaque_cut` (issue #10869): `{instance, module, ports, assumes_same_macro}`, the matched instance, the module **both** sides instantiate, its declared `ports` as `{name: {direction, width}}` (the macro's own directions, as declared), and `assumes_same_macro: true`, the assumption the verdict rests on (see "Proving around one macro"). A side whose `liberty` came from the request's `pdk` selector (issue #10194) echoes that resolved absolute path, indistinguishable from an explicit one. Cheap-mode `--check` compares the echoed `parameters`/`defines` against the request — see "`--check` / `--rerun`" below. |
+| `gold` / `gate` | object | Echo of the resolved request side: `{top, sources, liberty, parameters, defines}` (absolute paths; `liberty` is `null` when not given, `parameters` and `defines` are `{}` when not given), plus `liberty_fallback` / `blackbox_verilog` / `blackbox_liberty` (issue #9652) **only when the request gave them** — a request that does not use them echoes exactly as before -- and, likewise only when the request gave it, `opaque_cut` (issue #10869): `{instance, module, ports, assumes_same_macro}`, the matched instance, the module **both** sides instantiate, its `ports` at the instance's parameter values as `{name: {direction, width}}` (the macro's own directions, as declared), and `assumes_same_macro: true`, the assumption the verdict rests on (see "Proving around one macro"). A side whose `liberty` came from the request's `pdk` selector (issue #10194) echoes that resolved absolute path, indistinguishable from an explicit one. Cheap-mode `--check` compares the echoed `parameters`/`defines` against the request — see "`--check` / `--rerun`" below. |
 | `port_map` | object \| null | Echo of the request field. |
 | `timeout_s` | number | The effective timeout used (request field, or `--timeout-s`, or the `60` default). |
 | `elapsed_s` | number | Wall-clock time the Yosys subprocesses actually ran, in seconds: the proof's own stages, plus the `opaque_cut` planning pass (issue #10869) when the request gave one. |
@@ -1011,7 +1011,10 @@ alike.
 
 **What is checked first.** The selection is validated before any proof is
 built: each side is elaborated the way the proof will elaborate it, and the
-instance is read out of the result. Each of the following is an application
+instance is read out of the result. An instance that sets parameters is then
+elaborated once more on its own, so the sides are compared on what the macro
+*becomes* -- dependent parameter defaults and parameterized port widths
+included -- not on its default declaration. Each of the following is an application
 error (exit `1`) whose message names `request.opaque_cut`; no proof is
 constructed, so none of them can end `"equivalent"`:
 
@@ -1020,13 +1023,21 @@ constructed, so none of them can end `"equivalent"`:
   instance is named by its flattened path (`u_a.u_sram`); an instance of a
   module that has logic has already been inlined and cannot be cut;
 - the two sides instantiate different modules;
-- the module is not a declared blackbox;
-- the two declarations disagree: a port only one side has, or a port whose
-  direction or width differs;
-- the two instances differ in a parameter value (`#(...)` or `defparam`). A
-  parameter an instance does not set counts at its declared default, so
-  writing the default out is no difference. Numbers are compared as unsigned
-  bits, ignoring width; write a negative value the same way on both sides;
+- the module is not a declared blackbox. The `blackbox` attribute's value
+  counts: `(* blackbox = 0 *)` is a module with logic;
+- the two interfaces disagree: a port only one side has, or a port whose
+  direction or width differs at the instances' parameter values (`[W-1:0]` on
+  one side and `[3:0]` on the other, instantiated with `#(.W(2))`);
+- the two instances differ in an elaborated parameter value, whether it was
+  set (`#(...)`, `defparam`) or follows from another (`parameter MODE =
+  WIDTH`). A macro can observe a value's width and signedness, so both are
+  compared: `.MODE(1'b1)` differs from `.MODE(8'b1)` on an untyped parameter,
+  and `-1` from `32'hffffffff`. Writing a default out is no difference when it
+  elaborates to the same value;
+- an input bit is open (unconnected, `z`, or on a net nothing drives) or `x`
+  on one side and not the same on the other. The cut would tie it to a
+  constant before the solver sees it, hiding the difference. A pin left open
+  on both sides is accepted;
 - an instance port is wider than the blackbox declares it, which happens
   with a parameterized width (`[W-1:0]` declared with `W = 4`, instantiated
   with `#(.W(8))`): the cut exposes the declared bits only, so the rest would
@@ -1042,7 +1053,8 @@ dot, a non-string) is rejected the same way, as is `opaque_cut` on the
 
 The planning pass keeps its own script, log and one design dump per side
 (`equiv_opaque_cut.ys`, `equiv_opaque_cut.log`,
-`equiv_opaque_cut_gold.json` / `equiv_opaque_cut_gate.json`) under
+`equiv_opaque_cut_gold.json` / `.il` and `equiv_opaque_cut_gate.json` / `.il`,
+plus `equiv_opaque_cut_probe*` when an instance sets parameters) under
 `.klt/equiv/`, like every other artifact of a run.
 
 **Engines, and other macros.** Only `"yosys-sequential"` supports the cut. It

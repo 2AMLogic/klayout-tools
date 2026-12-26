@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from klayout_tools import equiv, equiv_opaque
+from klayout_tools.equiv_opaque_interface import read_side
 from klayout_tools.equiv_stage import stage_fingerprint
 from klayout_tools.equiv_yosys import _side_prep_lines, _YosysRunResult
 from test_synthesize_equiv_gate import _write, _write_request
@@ -171,8 +172,8 @@ def test_check_compares_the_echoed_selection(recorded, selected, expected):
         return
     [gold_check, gate_check] = checks
     assert gold_check["field"] == "gold.opaque_cut"
-    assert gold_check["expected"] == ({} if expected is None else expected)
-    assert gold_check["actual"] == ({} if selected is None else selected)
+    assert gold_check["expected"] == expected
+    assert gold_check["actual"] == selected
     assert gold_check["match"] == (expected == selected)
     assert gate_check == {**gold_check, "field": "gate.opaque_cut"}
 
@@ -204,7 +205,7 @@ def test_check_compares_the_echoed_selection(recorded, selected, expected):
 def test_unusable_plan_json_is_a_request_error(tmp_path, document):
     path = _write(tmp_path / "plan.json", json.dumps(document))
     with pytest.raises(equiv.EquivError, match="request.opaque_cut 'u_sram'"):
-        equiv_opaque._side_interface(path, "seq", "u_sram", "gold")
+        read_side(path, str(tmp_path / "plan.il"), "seq", "u_sram", "gold")
 
 
 # --- request validation --------------------------------------------------------
@@ -356,7 +357,7 @@ def _parameterized_request(
             "",
             "",
             _PARAMETERIZED_MACRO.replace("INIT = 5", "INIT = 6"),
-            "parameter 'INIT' of 'sram_256x32' is 5 on gold but 6 on gate",
+            "'INIT' of 'sram_256x32' is 8'b00000101 on gold but 8'b00000110 on gate",
         ),
     ],
     ids=["overridden", "positional", "declared-default"],
@@ -373,7 +374,7 @@ def test_different_macro_parameters_are_rejected(
 
 @needs_yosys
 def test_a_written_out_default_parameter_is_the_default(tmp_path):
-    request = _parameterized_request(tmp_path, "", "#(.W(4), .MODE(1'b0), .INIT(5))")
+    request = _parameterized_request(tmp_path, "", "#(.W(4), .MODE(0), .INIT(5))")
 
     assert equiv.run_equiv(request)["status"] == "equivalent"
 
@@ -412,11 +413,13 @@ def test_an_instance_port_narrower_than_declared_is_proven(tmp_path):
 
 
 @needs_yosys
-def test_a_kept_module_with_logic_cannot_be_cut(tmp_path):
+@pytest.mark.parametrize("attributes", ["keep_hierarchy", "keep_hierarchy, blackbox=0"])
+def test_a_kept_module_with_logic_cannot_be_cut(tmp_path, attributes):
     """Only a blackbox may be cut: a ``keep_hierarchy`` module survives
-    ``flatten`` as an instance too, and cutting it would drop its logic."""
-    kept = """\
-(* keep_hierarchy *)
+    ``flatten`` as an instance too, and cutting it would drop its logic --
+    whether it lacks the ``blackbox`` attribute or sets it false."""
+    kept = f"""\
+(* {attributes} *)
 module sram_256x32 (input wire [3:0] A, input wire clk, output wire [3:0] Q);
   assign Q = A;
 endmodule

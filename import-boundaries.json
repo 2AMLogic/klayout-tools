@@ -305,6 +305,7 @@
         "klayout_tools.equiv_counterexample",
         "klayout_tools.equiv_errors",
         "klayout_tools.equiv_opaque",
+        "klayout_tools.equiv_opaque_interface",
         "klayout_tools.equiv_pdk",
         "klayout_tools.equiv_replay",
         "klayout_tools.equiv_replay_backends",

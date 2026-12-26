@@ -13,9 +13,10 @@
   `assumes_same_macro`), and `--format text` states the same next to the
   status. The selection is validated against both elaborated
   sides before any proof is built: a missing instance, a different module, a
-  port one side lacks, a direction or width mismatch, a differing parameter
-  value, an instance port wider than its declaration, an `inout` port and the
-  `"yosys"` engine are each refused (exit `1`) naming `request.opaque_cut`.
+  module whose `blackbox` attribute is false, a port one side lacks, a
+  direction or elaborated width mismatch, a differing elaborated parameter
+  value, an input open on one side only, an instance port wider than its
+  declaration, an `inout` port and the `"yosys"` engine are each refused (exit `1`) naming `request.opaque_cut`.
   Other opaque instances keep the `"inconclusive"` result. Cheap `--check`
   reports a changed selection as `drifted`, and the `--resume` fingerprint
   includes it. For a `klt synthesize` netlist, run `klt equiv` on the request
