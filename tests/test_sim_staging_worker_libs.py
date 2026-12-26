@@ -133,15 +133,28 @@ def test_unterminated_library_continuation_is_unverifiable():
     )
 
 
-def test_ngspice_init_can_select_inline_libraries():
+@pytest.mark.parametrize(
+    ("init", "inline"),
+    [
+        (("set ngbehavior=ps",), True),
+        (("* set ngbehavior=ps",), False),
+        (("set ngbehavior=ps", "set ngbehavior=hsa"), False),
+        (("set ngbehavior=hsa\nset ngbehavior = 'LTA'",), True),
+        (("set ngbehavior=ps; set ngbehavior=hsa",), False),
+        (("set ngbehavior=ps", "unset ngbehavior"), False),
+        (("set ngbehavior=ps", "unset *"), False),
+        (("set ngbehavior=ps", "set ngbehavior"), False),
+        (("set numdgt=7 ngbehavior=ps",), True),
+        (("set ngbehavior=hsa ngbehavior=ps",), False),
+        (("set ngbehavior=ps", "echo 'set ngbehavior=hsa'"), True),
+        (("echo 'set ngbehavior=ps'",), False),
+    ],
+)
+def test_ngspice_init_can_select_inline_libraries(init, inline):
     files = {"top": [".lib local.lib tt"], "local.lib": [".param rload=1k"]}
-    in_compat_mode = unverified_libraries(
-        "top", files, include_limit=100, ngspice_init=("set ngbehavior=ps",)
+    assert unverified_libraries("top", files, include_limit=100, ngspice_init=init) == (
+        () if inline else ("local.lib (cannot verify section 'tt')",)
     )
-    assert in_compat_mode == ()
-    assert unverified_libraries(
-        "top", files, include_limit=100, ngspice_init=("* set ngbehavior=ps",)
-    ) == ("local.lib (cannot verify section 'tt')",)
 
 
 def _write_worker_dependency_deck(root, form):
@@ -200,6 +213,24 @@ def test_relative_alias_of_shipped_library_resumes_finished_run(tmp_path, monkey
         ".lib tt\n.param rload=1k\n.endl tt\n"
     )
     assert _finished(run())
+    submitted.clear()
+    runner.calls.clear()
+    assert _reused(run(resume=True)) == 4
+    assert submitted == [] and runner.calls == []
+
+
+def test_effective_init_preserves_shipped_library_resume(tmp_path, monkeypatch):
+    runner, run, submitted, _, _ = _fleet(
+        tmp_path, monkeypatch, "shipped", cut_off=True
+    )
+    request_path = tmp_path / "request.json"
+    request = json.loads(request_path.read_text())
+    request["options"] = {"ngspice_init": ["set ngbehavior=ps", "set ngbehavior=hsa"]}
+    request_path.write_text(json.dumps(request))
+
+    assert run()["environment"]["remote"]["unrun_units"] == 2
+    assert _reused(run(resume=True)) == 2
+
     submitted.clear()
     runner.calls.clear()
     assert _reused(run(resume=True)) == 4

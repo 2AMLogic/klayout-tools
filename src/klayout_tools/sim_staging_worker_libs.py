@@ -20,7 +20,12 @@ _INCLUDE = re.compile(rf"^\ufeff?\s*\.inc[^{SPICE_WS}]*", re.IGNORECASE)
 _END = re.compile(r"^\ufeff?\s*\.endl", re.IGNORECASE)
 _Call = tuple[str, str | None]
 _LEADING_DOTS = re.compile(r"^(?:\./+)+")
-_INLINE_LIB_MODE = re.compile(r"\bngbehavior[ \t]*=[ \t'\"]*[a-z]*(?:ps|lt)", re.I)
+_INIT_COMMAND = re.compile(r"""(?:[^;'"]|'[^']*'|"[^"]*")+""")
+_INIT_ASSIGNMENT = re.compile(
+    r"""([^\s=]+)(?:\s*=\s*("[^"]*"|'[^']*'|\([^)]*\)|[^\s,]+))?"""
+)
+_SET_COMMAND = re.compile(r"\s*(set|unset)\s+(.+)", re.IGNORECASE)
+_INLINE_LIB_MODE = re.compile(r"^[^(,]*(?:ps|lt)", re.IGNORECASE)
 
 
 class _IncompleteScan(Exception):
@@ -112,8 +117,11 @@ def _library_calls(lines: list[str], *, library: bool) -> dict[str | None, list[
                 raise _IncompleteScan(f"cannot parse library {line.strip()!r}")
             target = args[0][1].group()
             if library and len(args) == 1:
-                scope = spice_lib_section(target)
-                calls.setdefault(scope, [])
+                # A one-argument card can occur in a disabled conditional
+                # inside the selected section. Only .endl closes that section.
+                if scope is None:
+                    scope = spice_lib_section(target)
+                    calls.setdefault(scope, [])
             else:
                 section = (
                     spice_lib_section(args[1][1].group()) if len(args) > 1 else None
@@ -124,6 +132,30 @@ def _library_calls(lines: list[str], *, library: bool) -> dict[str | None, list[
         elif _END.match(line):
             scope = None
     return calls
+
+
+def _inline_library_mode(ngspice_init: Sequence[str]) -> bool:
+    """Read direct .spiceinit settings in the order ngspice executes them."""
+    mode = ""
+    lines = (
+        line
+        for entry in ngspice_init
+        for line in entry.splitlines()
+        if not line.lstrip().startswith("*")
+    )
+    for line in lines:
+        for text in _INIT_COMMAND.findall(line):
+            command = _SET_COMMAND.match(text)
+            if command is None:
+                continue
+            verb, args = command.groups()
+            names = ("ngbehavior", "*") if verb.lower() == "unset" else ("ngbehavior",)
+            # ngspice takes the first assignment to a variable on one set command.
+            for name, value in _INIT_ASSIGNMENT.findall(args):
+                if name.lower() in names:
+                    mode = "" if verb.lower() == "unset" else value
+                    break
+    return _INLINE_LIB_MODE.match(mode) is not None
 
 
 def unverified_libraries(
@@ -142,12 +174,7 @@ def unverified_libraries(
     """
     # PSpice and LTspice compatibility read .lib as an inline include,
     # even if the card supplies an argument where a section would normally go.
-    inline_libraries = any(
-        _INLINE_LIB_MODE.search(line)
-        for entry in ngspice_init
-        for line in entry.splitlines()
-        if not line.lstrip().startswith("*")
-    )
+    inline_libraries = _inline_library_mode(ngspice_init)
     sizes = {name: sum(map(len, lines)) for name, lines in files.items()}
 
     @cache

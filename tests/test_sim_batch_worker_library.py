@@ -46,6 +46,7 @@ WORKER = [
     "adjacent_comment",
     "library_header",
     "library_call",
+    "conditional",
 ]
 NESTED = {
     "quoted_section",
@@ -53,6 +54,7 @@ NESTED = {
     "included_continuation",
     "adjacent_comment",
     "library_header",
+    "conditional",
 }
 #: Decks this host can verify in full.
 VERIFIED = ["shipped", "no_library"]
@@ -89,6 +91,8 @@ def _write_deck(tmp_path: Path, monkeypatch, form: str) -> tuple[dict, str | Non
         if form == "included_continuation":
             (tmp_path / "group.inc").write_text(card)
             card = '.include "group.inc"\n'
+        if form == "conditional":
+            card = '.if (0)\n.lib "legacy.lib"\n.endif\n' + card
         (tmp_path / "local.lib").write_text(
             f"* library\n{header.get(form, '.lib tt')}\n{card}.endl tt\n"
         )
