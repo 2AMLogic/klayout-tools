@@ -172,8 +172,9 @@ this document (and the code) win.
   `mismatch_seed` -- the values the real run derives), `monte_carlo`,
   `staged_files[]` (the staged model inputs, as in
   `environment.staged_model_inputs`), and `warnings[]` (unknown top-level
-  request keys and unknown keys under `corners`; a warning only, never an
-  error). On `batch`, when this host can resolve a batch configuration, the
+  request keys). Both dry runs and real runs reject unknown keys under
+  [`corners`](#corner-axes) before any simulation starts.
+  On `batch`, when this host can resolve a batch configuration, the
   report also carries `job_ceiling` -- the submit path's own whole-job
   ceiling assessment, under the `environment.remote.job_ceiling` name and
   shape, including `split` / `effective_hosts` when a split mode is active
@@ -182,9 +183,7 @@ this document (and the code) win.
   shard's, [#8011](https://github.com/2AMLogic/klayout-tools/issues/8011)); the planned job count it
   reports never redefines `hosts` (still the request's `remote.hosts`), and
   a `--format text` dry run prints a `batch plan:` line with the unit count
-  and planned job count. `exclude` is a top-level request key, not a `corners` key: nested
-  under `corners` it is ignored (and warned about), so the full crossed
-  matrix runs.
+  and planned job count.
 - `--fail-on-diagnostic` — grade any corner that emitted this diagnostic
   `code` as `status: "inconclusive"` rather than `pass`/`fail` ("the solve
   did not convincingly converge", reported as a distinct claim from "the
@@ -12251,6 +12250,12 @@ a corner grid. A stock ngspice without the module still produces the
 
 ## Corner axes
 
+An unknown key under `corners` stops both `--dry-run` and a real run with
+exit code 1, including when the request uses `corners.units`. The error
+names every unknown key, lists the supported keys and suggests close
+matches. For example, change `corners.temperature` to `corners.temperature_c`.
+Put `exclude` at the top level of the request, alongside `corners`.
+
 - **`corners.process`** (`array<string | {"name": string, "sections":
   (string | {"lib": string, "section": string})[]}>`, optional) —
   process-corner axis. Each entry is either:
@@ -12263,7 +12268,7 @@ a corner grid. A stock ngspice without the module still produces the
     card per entry in `sections`, **in declaration
     order** (ordering matters when the section set has interdependent
     global switch params — see gf180mcu below). `name` is what shows up as
-    `corner_id`/the response's `process` field and what `corners.exclude[].process`
+    `corner_id`/the response's `process` field and what `exclude[].process`
     matches against; it need not equal any of the section strings.
 
     Each `sections[]` entry is itself either a **bare string** (that section
@@ -12729,7 +12734,7 @@ a corner grid. A stock ngspice without the module still produces the
     and `options`, otherwise the request fails with error code
     `options_unsupported_worker`. `engine: "xyce"` fails before execution, and
     `--op-lint` refuses a corner that carries options.
-- **`exclude`** (`array<object>`, optional) — partial corner specs
+- **`exclude`** (`array<object>`, optional, top level) — partial corner specs
   (`process`, `temperature_c`, `supply_v`, `params`, and/or `options`) dropped
   from the expansion, for sparse matrices. `exclude[].params` is an exact-match
   subset of a point's `params` map (names case-insensitive, values compared

@@ -29,6 +29,7 @@ from .sim_corner_axes import (
     _validate_corner_option_value,
     _validate_exclude_numeric_axis,
 )
+from .sim_corner_keys import validate_corner_keys
 from .sim_corner_point import (
     CornerPoint,
     _bind_temperature_param,
@@ -240,6 +241,7 @@ def expand_corners(
     mis-attributed to every one of them.
     """
     sim_echo_messages.require_corners_object(corners_spec)
+    validate_corner_keys(corners_spec)
     if "units" in corners_spec:
         return _expand_corner_units(corners_spec, exclude_spec)
     raw_processes: list[Any] = corners_spec.get("process") or [None]

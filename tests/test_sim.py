@@ -1163,9 +1163,7 @@ def test_expand_corners_bundle_process_entry_validation(entry, match):
 
 
 def test_expand_corners_exclude_matches_bundle_corner_by_name():
-    """`corners.exclude[].process` compares against the bundle's `name`, not
-    the raw `{"name", "sections"}` object -- an object `!=` a bare string
-    would silently never match without this."""
+    """The top-level `exclude[].process` selector matches the bundle's `name`."""
     points = sim.expand_corners(
         {
             "process": [
@@ -14956,7 +14954,7 @@ def _engine_build_request(tmp_path, **extra):
 
 
 def test_engine_build_records_version_banner_once_per_sweep(tmp_path, monkeypatch):
-    request = _engine_build_request(tmp_path, corners={"temperature": [0, 27, 85]})
+    request = _engine_build_request(tmp_path, corners={"temperature_c": [0, 27, 85]})
     probes: list = []
     inner = None
 
@@ -14975,6 +14973,7 @@ def test_engine_build_records_version_banner_once_per_sweep(tmp_path, monkeypatc
     build = report["environment"]["engine_build"]
     assert build["version_banner"] == _STUB_VERSION_BANNER.strip()
     assert build["probe"] == "ok" and build["reason"] is None
+    assert [c["temperature_c"] for c in report["corners"]] == [0, 27, 85]
     assert len(probes) == 1  # once per sweep, not per corner
     assert report["environment"]["engine_version"] == "99"  # unchanged
 
