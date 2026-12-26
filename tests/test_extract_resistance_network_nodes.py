@@ -14,7 +14,9 @@ import klayout.db as kdb
 import pytest
 
 from klayout_tools.extract import run_extract
+from klayout_tools.extract_network_mapping import TerminalMapping
 from klayout_tools.extract_resistance_network import reduced_network_plan
+from klayout_tools.extract_terminal_topology import _node_holders
 from klayout_tools.pex import run_pex
 from test_extract_resistance_graph_gate_terminals import _gate_bus
 from test_extract_resistance_network import _nodal_pair_resistances, _run_pex_trunk
@@ -461,3 +463,12 @@ def test_matrix_singular_for_another_reason_is_refused(pairs):
     network, _, written = _plan(FACES[:3], pairs, (0, 1, 2), 3)
     assert network is None
     assert written["fallback_reason"] == "singular_system"
+
+
+def test_a_pin_holds_the_node_it_shares_with_a_device_leg():
+    # Device legs on ports 0 and 1, then two pins (#10720): port 3 is 0 ohm
+    # from port 1.
+    mapping = TerminalMapping(((0,), (1,)), 2, (3,), ("AIN", "PAD"))
+    graph_of_leg, holders = _node_holders(mapping, ((1, 3),), hub_index=2)
+    # The second pin, not the device leg: its net would connect to nothing.
+    assert holders[graph_of_leg[1]] == holders[graph_of_leg[3]] == 3

@@ -36,10 +36,11 @@ Design notes:
   or an untrustworthy ``COMPONENTS`` section, or when the cell LEF cannot be
   read, does not declare an instanced master, or declares it without a
   ``SIZE``: no footprint, no measurement, never a fabricated ``0``.
-- **One rectangle, two consumers.** The audit measures against
-  ``macro_blockage_regions`` (in :mod:`klayout_tools.place_and_route_macro_halo`),
-  the same rectangles ``_macro_blockage_lines`` writes into the floorplan Tcl
-  (:mod:`klayout_tools.place_and_route_script`).
+- **One rectangle, shared with the run.** The audit measures against
+  ``_macro_blockage_regions`` (in
+  :mod:`klayout_tools.place_and_route_macro_halo`), the same rectangles
+  ``_macro_blockage_lines`` writes into the floorplan Tcl and
+  ``_filler_blockage_lines`` drops around the filler pass.
 - **Integer database units.** Every edge -- the blockage's, from microns,
   and each cell's -- is rounded onto the DEF's own ``UNITS DISTANCE
   MICRONS`` grid before the comparison, so a cell that merely abuts the

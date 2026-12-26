@@ -147,7 +147,7 @@ from .place_and_route_layers import _ROUTING_LAYER_RANGE as _ROUTING_LAYER_RANGE
 from .place_and_route_layers import _ROUTING_LAYER_STACK as _ROUTING_LAYER_STACK
 from .place_and_route_layers import _signal_layer_range
 from .place_and_route_layers import _signal_routing_layers as _signal_routing_layers
-from .place_and_route_macro_halo import macro_blockage_regions
+from .place_and_route_macro_halo import _macro_blockage_regions
 
 # The joint preflight compares the PDN strap minimum with the requested core.
 from .place_and_route_pdn_fit import check_request as check_pdn_core_fit
@@ -1424,7 +1424,7 @@ def _run_single_corner(
         # `"cts"` DEF legitimately has no fillers, and grading it for them
         # would be a false alarm.
         expect_fillers=target_stage == "route",
-        blockages=macro_blockage_regions(macros),
+        blockages=_macro_blockage_regions(macros),
         cell_lef=cell_lef,
     )
     _split_cuts.attach(power_info, cell_library, power, gds_path, hdl_toplevel)

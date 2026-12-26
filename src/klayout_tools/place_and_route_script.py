@@ -52,7 +52,10 @@ from .place_and_route_hints import global_route_lines as _global_route_lines
 from .place_and_route_hints import make_tracks_lines as _make_tracks_lines
 from .place_and_route_layers import _ROUTING_LAYER_RANGE, RouteLayerSettings
 from .place_and_route_macro_gaps import gap_probe_lines, pin_net_dump_lines
-from .place_and_route_macro_halo import macro_blockage_regions
+from .place_and_route_macro_halo import _filler_blockage_lines
+from .place_and_route_macro_halo import (
+    _macro_blockage_lines as _macro_blockage_lines,
+)
 from .place_and_route_pdn_script import _pdn_connects_applied as _pdn_connects_applied
 from .place_and_route_pdn_script import _standard_cell_pdn_lines
 from .place_and_route_pin_access import PinAccessSettings
@@ -442,48 +445,6 @@ def _power_delivery_lines(
     lines += _macro_pdn_grid_lines(macros or [], power)
     lines.append("pdngen")
     return lines
-
-
-def _macro_blockage_lines(macros: list[dict[str, Any]]) -> list[str]:
-    """``create_blockage`` Tcl for every macro that declared a ``halo``
-    (issue #2635) or a ``keepout`` (issue #5313) -- one hard placement
-    blockage per macro: the rectangle ``macro_blockage_regions`` (in
-    :mod:`klayout_tools.place_and_route_macro_halo`) returns, its own
-    footprint expanded by the per-side ``max(halo, keepout)`` margin.
-
-    This is the *placement* half of a macro halo, and the half that means
-    what a caller means by the word: standard cells (and therefore the
-    detailed placer's legalization) are kept out of the ring around the
-    macro, so the macro's own pins stay reachable and its edges do not end
-    up abutted by logic. ``create_blockage -region {x1 y1 x2 y2}`` takes
-    microns and was live-verified against OpenROAD 26Q3 on a real sky130A
-    floorplan with a placed macro.
-
-    Covering the macro's own footprint as well as the ring (rather than
-    emitting four thin ring rectangles) is deliberate: a blockage only
-    constrains *movable* instance placement, so overlapping the already-
-    fixed macro costs nothing and one rectangle is far easier to read in the
-    generated Tcl than four.
-
-    **The blockage does not restrict** :func:`_tapcell_lines`' ``tapcell``
-    call (issue #10925), for ``halo`` exactly as for ``keepout``.
-    ``tapcell`` reads neither field: it cuts only the rows that meet the
-    macro, at OpenROAD's own distance or by ``library.tapcell.row_cut_halo``,
-    and fills every other row at its pitch straight through the blockage.
-    Tap cells along those rows, and the end caps at the cut row ends,
-    therefore land inside this rectangle: it is a keep-out for logic only,
-    and ``power.placed.tapcells_in_blockage`` counts what sits in it. The
-    row-cut halo is the control that empties the band, by cutting every row
-    in it -- a row cut, not a placement-only keep-out.
-
-    Raises :class:`PlaceAndRouteError` when the macro's LEF declared no
-    ``SIZE`` -- there is no footprint to expand, and silently skipping the
-    blockage would honor the halo in the response and not in the run.
-    """
-    return [
-        f"create_blockage -region {{{x1} {y1} {x2} {y2}}}"
-        for x1, y1, x2, y2 in macro_blockage_regions(macros)
-    ]
 
 
 def _layer_number(layer: str) -> int | None:
@@ -974,9 +935,22 @@ def _stage_script_lines(
         # `filler_placement` closes them (0 `klt drc` violations) with
         # zero `klt extract` `merged_net_labels[]` power/signal shorts
         # either way.
+        #
+        # Issue #10894: the macro placement blockages are dropped for this
+        # one call and restored right after it (`_filler_blockage_lines`'s
+        # own docstring has the mechanism). `tapcell` places its end caps
+        # and tap cells without regard to a blockage, `filler_placement`
+        # honors it, so a row piece beside a keep-out carried its last
+        # sites empty -- one of them a single site between a tap cell and
+        # an end cap, 0.16 um between their implants under the stock
+        # gf180mcu deck. Fillers are physical-only, which is not what the
+        # blockage is there to keep out, and nothing movable is placed
+        # after this point.
         if power is not None or row_rail_active:
             filler_masters = " ".join(_filler_masters(cell_library, library))
+            lines += _filler_blockage_lines(macros)
             lines += [f"filler_placement {{{filler_masters}}}", "global_connect"]
+            lines += _macro_blockage_lines(macros)
         lines += ["estimate_parasitics -global_routing"]
     lines += check_fixed
     # Apply any requested switching activity before reporting power (#4914).

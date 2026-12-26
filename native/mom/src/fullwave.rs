@@ -214,16 +214,14 @@ const MU0_H_PER_M: f64 = 4.0 * std::f64::consts::PI * 1e-7;
 const C0_M_PER_S: f64 = 299_792_458.0;
 
 /// Upper bound on the *total* axial segment count across every conductor.
-/// The retarded-kernel fill is `O(n^2)` per frequency point (a dense sum
-/// over every segment pair, mirroring `solver.rs`'s dense potential-
-/// coefficient fill), recomputed independently for every entry in
-/// `frequencies_hz` -- unlike the panel/filament counts this mirrors
-/// (`geometry::MAX_PANELS`/`MAX_FILAMENTS`), there is no `O(n^2)` *memory*
-/// allocation risk here (the accumulation is a running sum, not a stored
-/// matrix), but an unbounded segment count times an unbounded frequency
-/// count is still an unbounded amount of CPU work; this cap keeps a single
-/// request's cost bounded and fails fast with a clear message (name the knob
-/// to change) rather than hanging.
+/// The retarded-kernel fill is `O(n^2)` per frequency point (a dense sum over
+/// every segment pair, mirroring `solver.rs`'s dense potential-coefficient fill),
+/// recomputed independently for every entry in `frequencies_hz` -- unlike the
+/// panel/filament counts this mirrors (`geometry::MAX_PANELS`/`MAX_FILAMENTS`), there
+/// is no `O(n^2)` *memory* allocation risk here (the accumulation is a running sum,
+/// not a stored matrix), but an unbounded segment count times an unbounded frequency
+/// count is still an unbounded amount of CPU work; this cap keeps a single request's
+/// cost bounded and fails fast with a clear message (name the knob) rather than hanging.
 const MAX_TOTAL_SEGMENTS: usize = 4000;
 
 fn retarded_phase(k_r: f64) -> Complex64 {
@@ -250,21 +248,21 @@ fn distance_um(a: [f64; 3], b: [f64; 3]) -> f64 {
 /// #2730) -- whose legs differ in direction, length and cross-section -- share
 /// one fill with the straight bars: a straight bar is simply every cell
 /// carrying the same values.
-struct Cell {
+pub(crate) struct Cell {
     /// Which straight run of its conductor the cell belongs to (always 0 for
     /// a straight bar, the leg's traversal index for a winding): the
     /// thin-wire reduced kernel regularises only pairs inside one run.
-    run: usize,
-    center_um: [f64; 3],
-    direction: [f64; 3],
-    delta_um: f64,
-    a_eff_um: f64,
+    pub(crate) run: usize,
+    pub(crate) center_um: [f64; 3],
+    pub(crate) direction: [f64; 3],
+    pub(crate) delta_um: f64,
+    pub(crate) a_eff_um: f64,
 }
 
 /// One conductor's mesh: a straight equivalent wire (one run), or a series
 /// winding's legs in traversal order (one run per leg).
-struct ConductorMesh {
-    cells: Vec<Cell>,
+pub(crate) struct ConductorMesh {
+    pub(crate) cells: Vec<Cell>,
 }
 
 /// Append the cells of one straight run from `start_um` to `end_um`
@@ -312,7 +310,7 @@ fn mesh_run(
     Ok(())
 }
 
-fn build_mesh(
+pub(crate) fn build_mesh(
     layout: &FullWaveBarLayout,
     segment_size_um: f64,
 ) -> Result<Vec<ConductorMesh>, String> {
@@ -782,6 +780,8 @@ pub fn solve_full_wave_sweep(
             attenuation_np_per_m: two_conductor_line.map(|(_, gamma)| gamma.re),
             phase_rad_per_m: two_conductor_line.map(|(_, gamma)| gamma.im),
             s_parameters,
+            substrate_impedance_real_ohm: None,
+            substrate_impedance_imag_ohm: None,
         });
     }
 

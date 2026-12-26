@@ -39,6 +39,7 @@ reuses this exact 0/1/2/3 trichotomy: exit 3 means "ran fine, found
 """
 
 import argparse
+import os
 import re
 
 from .._text import inline_excerpt
@@ -117,16 +118,22 @@ def run(args: argparse.Namespace) -> int:
     return EXIT_TESTS_FAILED if report["status"] == "fail" else EXIT_PASS
 
 
+#: The path options an error message may name: as the CLI was given them
+#: and as the absolute path the run resolved them to.
+_PATH_OPTIONS = ("check", "mutations", "base_dir", "outdir", "pdk_root")
+
+
 def _carried(
     args: argparse.Namespace, exc: FunctionalVerificationError
 ) -> tuple[str, ...]:
     """The caller's strings an error message may name, for the ``--format
     text`` line to show each of their control characters as an escape
-    (issue #10824): the ``request`` and ``--check`` paths as the CLI was
-    given them, and the request-file values the error carries. A request
-    path is carried as the excerpt a missing-request message quotes it
-    through as well, since a path longer than that excerpt is not in the
-    message whole. The JSON envelope keeps the message as composed."""
+    (issues #10824, #10926): the ``request``, ``--check``, ``--mutations``,
+    ``--base-dir``, ``--outdir`` and ``--pdk-root`` paths, the ``--pdk``
+    variant, and the request-file values the error carries. A request path
+    is carried as the excerpt a missing-request message quotes it through
+    as well, since a path longer than that excerpt is not in the message
+    whole. The JSON envelope keeps the message as composed."""
     request = getattr(args, "request", None)
     return tuple(
         value
@@ -134,10 +141,24 @@ def _carried(
             *getattr(exc, "carried", ()),
             request,
             inline_excerpt(request) if request else None,
-            getattr(args, "check", None),
+            *(
+                form
+                for name in _PATH_OPTIONS
+                for form in _path_forms(getattr(args, name, None))
+            ),
+            getattr(args, "pdk", None),
         )
         if value
     )
+
+
+def _path_forms(path: str | None) -> tuple[str, ...]:
+    """``path`` as the CLI was given it and as an absolute path: a message
+    names a missing ``--mutations`` file or ``--base-dir`` as given, and
+    ``--outdir`` and ``--pdk-root`` resolved."""
+    if not path:
+        return ()
+    return path, os.path.abspath(os.path.expanduser(path))
 
 
 def _print_initial_state(initial_state: dict | None) -> None:
