@@ -192,7 +192,11 @@ def _no_host_sim_backend_default(monkeypatch):
     it themselves.
     """
     # Unit tests resolve fleet configs without accessing a host's live AWS profile.
-    monkeypatch.setattr(sim_batch_image, "read_batch_runner_images", lambda *args: [])
+    monkeypatch.setattr(
+        sim_batch_image,
+        "read_batch_runner_pointer",
+        lambda *args, **kwargs: sim_batch_image.PointerRead([], None),
+    )
     # That stand-in publishes no runner image, which under the default
     # `runner_version_check: "enforce"` raises the unknown-runner advisory
     # (issue #9009) in every batch test -- the fixture's artifact, not the

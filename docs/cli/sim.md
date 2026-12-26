@@ -1829,6 +1829,7 @@ fails before the simulator writes a report, inspect the per-corner
 | `batch.poll_timeout_s` | number ≥ 0 | Wall-clock budget waiting for a terminal `status.json`. Defaults to the fully-serial worst case (`options.timeout_s × corner count + 120`) plus 1800s of Spot-acquisition/boot slack -- or, when `batch.job_timeout_s` states the whole-job wall bound ([#5544](https://github.com/2AMLogic/klayout-tools/issues/5544)), to that stated bound plus the same 1800s; `0` is accepted (give up on the first poll). On overrun every unit is reported with a `batch_poll_timeout` diagnostic (the job may still be running on the fleet — see "Failure classification" below). A negative, non-finite, non-numeric or `bool` value is rejected before any S3 write with `error.code: "batch_poll_knob_invalid"` ([#7543](https://github.com/2AMLogic/klayout-tools/issues/7543)). |
 | `batch.interrupted_grace_s` | number ≥ 0 | How long a job may stay **continuously** `interrupted` (Spot-reclaimed, waiting for 2am's scheduled `reconcile` to re-launch it) before polling stops early ([#2992](https://github.com/2AMLogic/klayout-tools/issues/2992)). Defaults to `1800`; `0` disables the fail-fast, so an interrupted job is waited on until `poll_timeout_s`. Seeing `running` again resets the clock; an unreadable `status.json` neither starts nor resets it. On expiry every unit is reported with a `batch_job_interrupted` diagnostic (not `batch_poll_timeout`), and `environment.remote` carries `job_id`, `state: "interrupted"` and `interrupted_s`. The job may still be recoverable on the fleet — the client does not re-launch it (that would double-spend the shared fleet budget). The diagnostic `message` names the recovery command (re-run with the same `-o` and `--resume`, which also harvests the retained shard map; for the non-blocking form, `--attach <batch-shards.json> --collect-partial`, then `--resume`); the run exits 4 when every unit ended this way. A grace longer than `poll_timeout_s` never fires. A negative, non-finite, or non-numeric value is rejected before any S3 write. **Under `max_concurrent_jobs` the default is `300`** ([#8518](https://github.com/2AMLogic/klayout-tools/issues/8518)): a capped run's interrupted shard holds its member's only dispatch slot for the whole grace while its unlaunched shards wait, so a fresh dispatch waits 300 s and then gives the slot to the next shard. The trade-off is that a relaunch the fleet completes between 300 s and 1800 s is no longer collected in that session -- it is harvested by a later `--resume` (the shard map keeps the job id and stamps `interrupted_at`), and the shard's units read `batch_job_interrupted` meanwhile. The 300 s is a starting point, not a measured `reconcile` latency: set the key explicitly to tune it. An explicit value (including `0`) is kept as written; an uncapped run, a single-job run, `--attach <batch-shards.json>` and the `--resume` re-attach are unchanged. |
 | `batch.runner_version_check` | `"enforce"` \| `"warn"` | Runner/client `klt` version-skew policy (default `"enforce"`), applied both to the pre-launch check against the batch image pointer's published runner version and to the runner-side preflight; see "Runner/client `klt` version skew" below. Any other value is rejected before any S3 write. |
+| `batch.image_pointer_timeout_s` | number > 0 | The budget, in seconds, for each attempt to read the published batch image pointer (`images/eda-batch-runner/current.json`) ahead of the pre-launch checks ([#11336](https://github.com/2AMLogic/klayout-tools/issues/11336)). Resolution order: this field, then `$KLT_BATCH_IMAGE_POINTER_TIMEOUT_S` (a host-wide default for a busy shared client), else `5`. A read that outlasts the budget is tried once more, so the read is bounded by twice the budget, before the runner is reported `unknown` with `published_runner.status_reason: "timeout"`; raise it on a loaded client host where the `aws` CLI child is slow to answer. A present but not positive-finite number -- a `bool`, zero, negative, non-numeric or non-finite -- is rejected before any S3 write with a message naming its source; on `--dry-run` the request field is refused the same way on a host without fleet configuration. |
 | `batch.capacity_wait_s` | number ≥ 0 | Wall-clock budget, per `launch` call, for waiting out a Spot capacity, vCPU budget, or fleet concurrency-cap refusal ([#2721](https://github.com/2AMLogic/klayout-tools/issues/2721)), or a launch refused for an unconfirmed reservation (at most 3 re-launches, [#10485](https://github.com/2AMLogic/klayout-tools/issues/10485)). Per `launch` call for a single job. For a sharded run: under a `batch.max_concurrent_jobs` cap below the shard count the budget applies to **each shard's launch from when that shard starts launching** ([#8558](https://github.com/2AMLogic/klayout-tools/issues/8558)); with every shard in flight at once (no cap, or a cap ≥ the shard count) it is one run-wide deadline instead ([#4018](https://github.com/2AMLogic/klayout-tools/issues/4018)). Defaults to `0`: one launch attempt, exactly as before. Resolution order: `--wait-for-capacity` (which wins, even at `0`; a command-list request refuses the flag, so this field decides there), this field, then `$KLT_BATCH_CAPACITY_WAIT_S` (an environment-wide default for `klt sim` launches, [#9930](https://github.com/2AMLogic/klayout-tools/issues/9930)), else `0`. See "Capacity refusal and `batch_no_capacity`" below. A negative, non-finite, or non-numeric value from any of the three is rejected before any S3 write. |
 | `batch.image_profile` | `"sim"` or `"simlong"` | Selects the fleet profile for this simulation. Omitting it or selecting `"sim"` preserves default job selection. With `"simlong"`, the fleet runs the sim image with its longer whole-job ceiling. The client requires `BATCH_SIMLONG_MAX_JOB_SECONDS` in the provision script’s adjacent `batch-fleet.env` and sends `image_profile` in every job. |
 | `batch.max_job_seconds` | number > 0 | The **whole-job ceiling** the pre-submit check compares the job's bound against ([#2833](https://github.com/2AMLogic/klayout-tools/issues/2833)). Resolution order: this field, then `$KLT_BATCH_MAX_JOB_SECONDS`, then the selected profile’s fleet setting (`BATCH_SIMLONG_MAX_JOB_SECONDS` for `simlong`, otherwise `BATCH_MAX_JOB_SECONDS`) in the `batch-fleet.env` beside the provision script, else `3600` (the harness's own fallback when its `MaxJobSeconds` tag is absent). The value used and its source are reported; see "Three budgets, and the fleet's whole-job ceiling" below. **This field is the client's pre-submit budget, not the fleet's kill** ([#10328](https://github.com/2AMLogic/klayout-tools/issues/10328)): the harness kills the job at the selected `image_profile`'s `MaxJobSeconds`, which the fleet sets from that profile's `batch-fleet.env` key, so a value above it never raises the ceiling. A request value above the selected profile's configured limit is therefore refused before any S3 write or launch, under every `job_ceiling_check`, with `error.code: "batch_image_profile_invalid"` and a message naming the request value, the profile and its limit; a `--dry-run` on a host with the fleet config refuses the same way. An equal or lower value is accepted and is the budget the bound is compared with. Only the request field is held to the profile's limit: `$KLT_BATCH_MAX_JOB_SECONDS`, the other batch verbs and a host without the fleet config (which assumes no limit) are unchanged. The budget from the selected source must be a positive, finite number. When the request supplies the budget, the client compares it with the profile’s fleet setting only if that setting gives a positive, finite number. The `simlong` profile still requires its fleet key to be present and nonblank. |
@@ -4602,6 +4603,22 @@ template publishes the `eda-batch-image/1` record, including its AMI ID
 and region. A separate image profile, such as `ihp-sg13cmos5l`, has its
 own runner and reports unknown here.
 
+**Reading the pointer on a loaded client host
+([#11336](https://github.com/2AMLogic/klayout-tools/issues/11336)).** The
+`aws s3api get-object` child that serves that read resolves its own
+profile and credentials before it answers, and on a busy client host it can
+outlast a short budget. Each attempt therefore gets
+`batch.image_pointer_timeout_s` seconds
+(default `5`; `$KLT_BATCH_IMAGE_POINTER_TIMEOUT_S` sets a host-wide
+default), and a read that outlasts it is tried once more before the runner
+is reported unknown -- so the read is bounded by twice the budget in all,
+a slow first attempt still yields `match`/`mismatch`, and a pointer that
+never answers still degrades to `unknown` with the request proceeding as
+before. When the read itself failed, `published_runner` carries
+`status_reason` (`timeout`, `read_failed` or `invalid`; see "Unknown"
+below) and the `enforce` warning names that cause: a timeout says to
+re-run the request or raise the budget rather than to update the image.
+
 - **Source.** `tools.klt_build` supplies the runner version, with
   `tools.klt` as fallback. `tools.ngspice` supplies the engine version.
   `pdk.variants` lists the installed variants. For sky130 and gf180mcu,
@@ -4622,7 +4639,9 @@ own runner and reports unknown here.
   without a submit ([#4675](https://github.com/2AMLogic/klayout-tools/issues/4675)).
   Each `images[]` entry also carries the image's engine identity as
   published (`ngspice_version`, `pdk_snapshot`), `null` for a legacy
-  manifest entry (issue #5851, additive).
+  manifest entry (issue #5851, additive). When the pointer read itself
+  failed, `published_runner` also carries `status_reason` (issue #11336,
+  additive; see "Unknown" below).
   A `mismatch` under the default `enforce` is refused as
   `batch_runner_version_mismatch` instead, with no `published_runner`; the
   client and published runner versions are in the error message
@@ -4640,7 +4659,9 @@ own runner and reports unknown here.
   checks `job_ceiling_check`, `max_concurrent_jobs`, `runner_version_check`,
   `max_job_seconds`, `capacity_wait_s`, `capacity_retries` (default `3`,
   on since [#9725](https://github.com/2AMLogic/klayout-tools/issues/9725)), `job_timeout_s`
-  and `interrupted_grace_s` before resolving fleet configuration. An invalid
+  and `interrupted_grace_s` before resolving fleet configuration, and
+  `image_pointer_timeout_s` ([#11336](https://github.com/2AMLogic/klayout-tools/issues/11336))
+  when the request supplies it. An invalid
   value produces the submit path's error even without a bucket or provision
   script (for example, `batch_max_concurrent_jobs_invalid`)
   ([#6437](https://github.com/2AMLogic/klayout-tools/issues/6437)).
@@ -4667,9 +4688,16 @@ own runner and reports unknown here.
   `87` after the instance launches; submit from a client of the runner's
   major.minor or update the runner image. The request is still submitted
   or dry-run as before (no new refusal or exit code), a separate image
-  profile such as `ihp-sg13cmos5l` (unknown by design) does not warn,
-  `match`/`mismatch` and `warn` are unchanged, and no JSON field is added
-  or changed.
+  profile such as `ihp-sg13cmos5l` (unknown by design) does not warn, and
+  `match`/`mismatch` and `warn` are unchanged. #9009 itself added no JSON
+  field; since [#11336](https://github.com/2AMLogic/klayout-tools/issues/11336)
+  the warning names why the pointer could not be read and leads with that
+  cause's remedy, and the dry run's `published_runner` carries
+  `status_reason` for it (see "Unknown" below): a timed-out read says to
+  re-run the request or raise `batch.image_pointer_timeout_s` (the budget
+  is named), a failed read command says to check the submit profile, region
+  and credentials, and only an invalid record leads with updating the
+  runner image.
 - **`engine_version` pin (#5851).** Beside the version/feature checks, a
   request `engine_version` pin is compared with the `ngspice_version` each
   candidate image publishes, using the same dotted-version rule as the
@@ -4700,6 +4728,16 @@ own runner and reports unknown here.
   different region yields `published_runner.status: "unknown"`. Submission
   proceeds to the existing runner-side checks. A pointer whose klt
   version cannot be parsed also yields an unknown version assessment.
+  When the read itself is why
+  ([#11336](https://github.com/2AMLogic/klayout-tools/issues/11336)), the
+  dry run's `published_runner` carries `status_reason`:
+  `"timeout"` (every attempt outlasted `batch.image_pointer_timeout_s`),
+  `"read_failed"` (the read command exited non-zero or could not start --
+  credentials, profile and access errors included, so it is never read as
+  proof that no pointer is published) or `"invalid"` (a record was fetched
+  but is not a usable `eda-batch-image/1`). The key is absent for `match`
+  and `mismatch`, for a separate image profile (nothing was read), and
+  when images were read but no version could be compared.
 - <a id="gf180mcu-image-variants"></a>**PDK variants (#3251).** A valid
   inventory lets preflight refuse a requested variant missing from that image
   before uploading a job. For example, the gf180mcu family alone does not

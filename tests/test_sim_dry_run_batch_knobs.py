@@ -23,6 +23,7 @@ import pytest
 from klayout_tools import sim
 from klayout_tools import sim_batch as sb
 from klayout_tools.cli import main
+from klayout_tools.sim_batch_image import IMAGE_POINTER_TIMEOUT_ENV
 from klayout_tools.sim_batch_knobs import CAPACITY_WAIT_ENV
 from klayout_tools.sim_batch_plan import preflight_batch_request
 
@@ -39,6 +40,7 @@ def _batch_env(monkeypatch):
     monkeypatch.delenv(sb.PROVISION_SCRIPT_ENV, raising=False)
     monkeypatch.delenv(sb.BUCKET_ENV, raising=False)
     monkeypatch.delenv(CAPACITY_WAIT_ENV, raising=False)
+    monkeypatch.delenv(IMAGE_POINTER_TIMEOUT_ENV, raising=False)
     monkeypatch.delenv(sim.BACKEND_ENV, raising=False)
 
 
@@ -107,6 +109,7 @@ KNOB_ROWS = [
     ("interrupted_grace_s", -5),
     ("job_timeout_s", -1),
     ("capacity_retries", -1),
+    ("image_pointer_timeout_s", 0),
 ]
 KNOB_IDS = [f"{knob}={value!r}" for knob, value in KNOB_ROWS]
 
@@ -202,6 +205,30 @@ def test_the_capacity_wait_environment_default_is_host_config_not_a_request_knob
 
     assert sim.run_sim(path, backend="batch", dry_run=True)["status"] == "valid"
     with pytest.raises(sim.SimError, match=r"\$KLT_BATCH_CAPACITY_WAIT_S must be"):
+        preflight_batch_request(path)
+
+
+@pytest.mark.parametrize("value", [-1, 0, "x", True, float("inf")])
+def test_pointer_budget_knob_refuses_every_non_positive_or_non_numeric_value(
+    tmp_path, value
+):
+    # Issue #11336: the pointer-read budget is a positive finite number of
+    # seconds; a blank string alone reads as unset, like max_job_seconds.
+    path = _configless_batch_request(tmp_path, {"image_pointer_timeout_s": value})
+    with pytest.raises(sim.SimError, match="request.batch.image_pointer_timeout_s"):
+        sim.run_sim(path, backend="batch", dry_run=True)
+
+
+def test_pointer_budget_environment_default_is_host_config_not_a_request_knob(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv(IMAGE_POINTER_TIMEOUT_ENV, "not-a-number")
+    path = _write_request(tmp_path)
+
+    assert sim.run_sim(path, backend="batch", dry_run=True)["status"] == "valid"
+    with pytest.raises(
+        sim.SimError, match=r"\$KLT_BATCH_IMAGE_POINTER_TIMEOUT_S must be"
+    ):
         preflight_batch_request(path)
 
 
