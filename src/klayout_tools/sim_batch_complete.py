@@ -55,7 +55,6 @@ from . import (
     sim_closure_paths,
 )
 from ._broken_pipe import print_diagnostic
-from .sim_batch_knobs import _resolve_capacity
 from .sim_checkpoint import _checkpoint_path
 from .sim_errors import SimError
 
@@ -314,8 +313,10 @@ def finish(
 def _discard(path: str) -> None:
     try:
         os.remove(path)
-    except OSError:
+    except FileNotFoundError:
         pass
+    except OSError as exc:
+        raise SimError(f"cannot remove batch completion record {path}: {exc}") from exc
 
 
 def reuse_or_harvest(
@@ -332,20 +333,18 @@ def reuse_or_harvest(
     netlist_sha: str | None,
     **harvest_kwargs: Any,
 ) -> tuple[str | None, dict[str, Any] | None, dict[str, Any] | None]:
-    """``_run_sim_corners``'s resume step: ``(engine version, harvested
-    environment, record history)``. A matching completion record covers the
-    whole request locally (no remote probe, nothing dispatched): its stored
-    ``environment.remote`` is the harvested environment, so the re-reported
-    run keeps the shard jobs its units came from, and its stored history is
-    for :func:`sim_batch_history.begin` (issue #9356). Otherwise
-    :func:`sim_batch_resume.maybe_harvest_resume_shards` runs as before and
-    the history is ``None``. A batch run that is not resuming discards a
-    stale record before it dispatches. ``--attach`` and ``--dry-run`` leave
-    the record alone."""
+    """Return the engine version, remote environment and history on resume.
+
+    A completion record supplies all three offline. Otherwise a retained
+    shard map can supply the first two. A fresh batch run must discard the
+    old record before dispatch. Attach and dry-run leave it alone."""
     if resume and backend == "batch":
-        # A fully cached resume launches nothing, so nothing later would
-        # refuse a bad selection (issue #10198).
-        _resolve_capacity(harvest_kwargs["request"].get("batch") or {})
+        batch = harvest_kwargs["request"].get("batch") or {}
+        sim_batch._validate_batch_request_knobs(batch)
+        if not dry_run:
+            # A cache hit never polls, but explicit poll settings must be valid.
+            sim_batch.resolve_poll_interval_s(batch)
+            sim_batch.resolve_poll_timeout_s(batch, default=0.0)
     if backend == "batch" and attach_job_id is None and not dry_run:
         previous = sim_batch_observer.capacity_retry_report()
         if previous is not None and checkpoint is not None:
@@ -394,7 +393,9 @@ def reuse_or_harvest(
             if not os.path.isfile(
                 os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
             ):
-                sim_batch_shards.drop_stopped_corners(pre_completed, checkpoint)
+                sim_batch_shards.prepare_unsharded_checkpoint(
+                    pre_completed, checkpoint, corner_points
+                )
         elif not resume:
             _discard(path)
     version, environment = sim_batch_resume.maybe_harvest_resume_shards(

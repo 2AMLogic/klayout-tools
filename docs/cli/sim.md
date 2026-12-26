@@ -4022,8 +4022,9 @@ because the checkpoint does not record the limits it ran under.
 
 A checkpoint from an earlier version that omits the request identity is
 reused, but leaves no completion record, so the next resume runs the sweep
-again. After a whole-job timeout, a subsequent resume reports the same corner
-results, timeout status and exit code 4 even if every corner passed.
+again. If a single job graded every corner and left a full checkpoint during
+cleanup, `--resume` uses the submit receipt to collect that job. A whole-job
+timeout still gives exit code 4 even if every corner passed.
 
 The client writes the record atomically (schema_version 1). It contains the
 resume `fingerprint`, a `request_sha256` of the request fields the corners
@@ -4047,7 +4048,9 @@ corners cannot be tied to a request (only a `--submit-only` shard map names
 one), and a record without it is matched on the other fields. It leaves out
 `options.keep_artifacts` too, so turning that on after the record is written
 re-reports the sweep without new artifacts; drop `--resume` to produce them.
-Reusing a record never rewrites it. A later `--resume` with the same `-o`
+Replay validates request fields such as `batch.image_profile` and
+`batch.poll_timeout_s` locally. Reusing a record never rewrites it.
+A later `--resume` with the same `-o`
 reads it first,
 before any remote probe: the whole report is rebuilt locally (same `status`
 and exit code, `environment.resume.resumed_corners` equal to the unit count)
@@ -4068,8 +4071,9 @@ drop `--resume`. An include only the executing host holds (under
 `models.pdk_root`, recorded with `sha256: null`) cannot be verified here:
 the fresh run executes and writes its record, but that record is refused on
 reuse — the client cannot see an edit to a file it does not have.
-A `batch` run without `--resume` deletes it before
-dispatching; `--dry-run` and `--attach` leave it alone. The record is written
+A fresh `batch` run deletes the old record before dispatch. If deletion fails,
+the command reports the path and exits before submitting a job.
+`--dry-run` and `--attach` leave the record alone. The record is written
 before the map is removed, so a client killed in between leaves both and
 `--resume` uses the record. If the write fails, a sharded run keeps its
 map for the harvest. An unsharded resume keeps its previous checkpoint and

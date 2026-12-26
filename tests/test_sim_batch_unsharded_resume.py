@@ -5,11 +5,21 @@ must hold the whole sweep, and only for the request that produced it.
 """
 
 import json
+import os
+from pathlib import Path
 
 import pytest
 
-from klayout_tools import sim, sim_batch_complete, sim_batch_shards, sim_checkpoint
+from helpers.subprocess_fakes import fake_completed
+from klayout_tools import (
+    sim,
+    sim_batch,
+    sim_batch_complete,
+    sim_batch_shards,
+    sim_checkpoint,
+)
 from klayout_tools.cli import main
+from test_sim_batch import _status
 from test_sim_batch_corner_recovery import setup_job
 from test_sim_batch_resume_models_lib import _FORMS, _IDS, _NEW, _OLD, _cut_off_run
 
@@ -63,6 +73,106 @@ def test_resume_rereports_unsharded_timeout_without_a_third_job(
     assert resumed["status"] == completed["status"]
     assert resumed["environment"]["remote"] == completed["environment"]["remote"]
     assert resumed["environment"]["resume"]["resumed_corners"] == 4
+
+
+def _deny_removal(monkeypatch, target):
+    remove = os.remove
+
+    def deny(path, *args, **kwargs):
+        if Path(path) == target:
+            raise PermissionError(f"cannot remove {target.name}")
+        return remove(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "remove", deny)
+
+
+def test_fresh_run_requires_old_completion_record_to_be_removed(
+    tmp_path, monkeypatch, capsys
+):
+    fleet, request = setup_job(tmp_path, monkeypatch, temps=range(24, 28))
+    local = tmp_path / "client"
+    argv = ["sim", str(request), "-o", str(local)]
+    fleet.keep_report = True
+    fleet.default = fake_completed(_status("done"))
+    assert main([*argv, "--hosts", "2"]) == 0
+    record = local / sim_batch_complete.COMPLETE_FILENAME
+    before = record.read_bytes()
+    capsys.readouterr()
+
+    fleet.keep_report = False
+    fleet.default = fake_completed(_status("timeout", exit_code="124"))
+    with monkeypatch.context() as patch:
+        _deny_removal(patch, record)
+        assert main(argv) == 1
+    assert str(record) in capsys.readouterr().err
+    assert record.read_bytes() == before
+    assert len(fleet.argvs_matching("launch", "--apply")) == 2
+
+    assert main(argv) == 4
+    assert not record.exists()
+    assert main([*argv, "--resume"]) == 4
+    assert len(fleet.argvs_matching("launch", "--apply")) == 3
+
+
+def test_full_checkpoint_recovers_whole_job_timeout_on_every_resume(
+    tmp_path, monkeypatch
+):
+    fleet, request = setup_job(tmp_path, monkeypatch, temps=range(24, 28))
+    local = tmp_path / "client"
+    argv = ["sim", str(request), "--resume", "-o", str(local)]
+    checkpoint = local / "checkpoint.json"
+    with monkeypatch.context() as patch:
+        _deny_removal(patch, checkpoint)
+        assert main(argv) == 4
+    first = json.loads((local / "report.json").read_text())
+    assert first["passed"] == len(json.loads(checkpoint.read_text())["completed"]) == 4
+    job = first["environment"]["remote"]["job_id"]
+    fleet.grades.clear()
+
+    for _ in range(2):
+        assert main(argv) == 4
+        again = json.loads((local / "report.json").read_text())
+        assert again["environment"]["remote"]["state"] == "timeout"
+        assert again["environment"]["remote"]["job_id"] == job
+        assert again["corners"] == first["corners"]
+        assert not (local / sim_batch_complete.COMPLETE_FILENAME).exists()
+    assert not fleet.grades
+    assert len(fleet.argvs_matching("launch", "--apply")) == 1
+
+
+@pytest.mark.parametrize(
+    ("field", "invalid"),
+    [
+        ("image_profile", "typo"),
+        ("max_launch_attempts", 0),
+        ("poll_interval_s", -1),
+        ("poll_timeout_s", -1),
+    ],
+)
+def test_cached_run_validates_batch_request_offline(
+    partial_unsharded_resume, monkeypatch, capsys, field, invalid
+):
+    fleet, request, local, _ = partial_unsharded_resume
+    fleet.default = fake_completed(_status("done"))
+    fleet.keep_report = True
+    argv = ["sim", str(request), "--resume", "-o", str(local)]
+    assert main(argv) == 0
+    record = local / sim_batch_complete.COMPLETE_FILENAME
+    before = record.read_bytes()
+    monkeypatch.setattr(
+        sim_batch,
+        "resolve_batch_config",
+        lambda *a, **kw: pytest.fail("offline replay resolved fleet configuration"),
+    )
+    assert main(argv) == 0
+    spec = json.loads(request.read_text())
+    spec["batch"][field] = invalid
+    request.write_text(json.dumps(spec))
+    capsys.readouterr()
+    assert main(argv) == 1
+    assert f"batch.{field}" in capsys.readouterr().err
+    assert record.read_bytes() == before
+    assert len(fleet.argvs_matching("launch", "--apply")) == 2
 
 
 @pytest.mark.parametrize("change", ["request", "netlist"])
@@ -190,11 +300,13 @@ def test_completion_record_keeps_the_library_of_every_job(tmp_path, monkeypatch)
 def test_a_stopped_corner_is_dropped_with_its_library(tmp_path):
     """A retried corner must not inherit the library of the stopped attempt."""
     checkpoint = sim_checkpoint._Checkpoint(str(tmp_path / "checkpoint.json"), "fp")
-    completed = {"c0": {"corner_id": "c0", "diagnostics": [{"code": "timeout"}]}}
+    points = [sim.CornerPoint(None, {}, temp) for temp in (24, 27)]
+    unit = points[0].corner_id
+    completed = {unit: {"corner_id": unit, "diagnostics": [{"code": "timeout"}]}}
     checkpoint.completed = dict(completed)
-    checkpoint.worker_models_lib = {"c0": _OLD}
+    checkpoint.worker_models_lib = {unit: _OLD}
 
-    sim_batch_shards.drop_stopped_corners(completed, checkpoint)
+    sim_batch_shards.prepare_unsharded_checkpoint(completed, checkpoint, points)
 
     assert not completed
     assert not checkpoint.completed

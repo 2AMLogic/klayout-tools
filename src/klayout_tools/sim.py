@@ -2779,9 +2779,8 @@ def _run_sim_corners(
         request_dir=request_dir,
         pre_completed=pre_completed,
     )
-    if loaded_engine_version is None:
-        # An all-harvested rerun dispatches nothing, so the harvested jobs'
-        # engine version is the only one this report can carry.
+    if loaded_engine_version is None or not pre_completed:
+        # A checkpoint can vouch for an engine only if we use its corners.
         loaded_engine_version = harvested_version
 
     dispatch_points = (
@@ -3061,7 +3060,9 @@ def _run_sim_corners(
         "probe_abort": probe_abort,
         **local_engine_kwargs,
     }
-    resume_subset = len(dispatch_points) < len(corner_points) and attach_job_id is None
+    resume_subset = (
+        0 < len(dispatch_points) < len(corner_points) and attach_job_id is None
+    )
     if not dispatch_points and backend in OFFHOST_BACKENDS and attach_job_id is None:
         # An all-covered resume dispatches nothing (#5775).
         corners_new, backend_engine_version, remote_environment = [], None, None

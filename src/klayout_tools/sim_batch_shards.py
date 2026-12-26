@@ -110,9 +110,19 @@ def stopped_by_limit(corner: dict[str, Any]) -> bool:
     return any(d.get("code") in _LIMIT_CODES for d in corner.get("diagnostics") or [])
 
 
-def drop_stopped_corners(completed: dict[str, dict[str, Any]], checkpoint: Any) -> None:
-    """Retry a stopped corner with the outstanding set: a partial checkpoint
-    does not record the limits its corners ran under."""
+def prepare_unsharded_checkpoint(
+    completed: dict[str, dict[str, Any]], checkpoint: Any, corner_points: list[Any]
+) -> None:
+    """Keep reusable corners of a partial job. A full checkpoint can survive
+    interrupted cleanup and lacks the job's terminal state. In that case
+    send the whole grid through ordinary receipt matching and collection."""
+    if completed and all(point.corner_id in completed for point in corner_points):
+        completed.clear()
+        checkpoint.completed.clear()
+        checkpoint.worker_models_lib.clear()
+        checkpoint.engine_version = None
+        return
+    # A partial checkpoint does not record the limits its corners ran under.
     for unit, corner in list(completed.items()):
         if stopped_by_limit(corner):
             del completed[unit]
