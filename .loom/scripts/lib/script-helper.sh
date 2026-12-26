@@ -174,3 +174,50 @@ loom_exec_script_helper() {
     fi
     exit "${LOOM_SCRIPT_HELPER_MISSING_RC:-1}"
 }
+
+# requires-daemon: script-invocation optional   a binary without it records nothing; the calling script is unaffected
+#
+# loom_record_script_invocation <script-basename> -- leave one usage record
+# for this run of a script that has no in-repo caller (#17622).
+#
+# A few shipped scripts are operator-manual surfaces. Nothing in this repo
+# calls them, so nothing here can say whether anyone still runs them. Each of
+# them calls this once, before it can exit, and `loom-daemon script-invocation
+# record` appends one line to a host-local journal (the Rust side,
+# loom-daemon/src/script_invocation.rs, owns the record: its fields, its
+# closed set of script names and where it is stored).
+#
+# This function only reaches the daemon, and it is built so the calling script
+# cannot tell whether it did:
+#
+#   * It writes nothing to stdout or stderr and always returns 0, whatever the
+#     binary printed or exited with. An old binary without the subcommand, a
+#     journal that cannot be written and a name the daemon does not record all
+#     look the same to the caller: nothing happened.
+#   * No daemon is not an error. check-shutdown.sh and validate-roles.sh are
+#     kept precisely because they work without one.
+#   * It resolves the INSTALLED daemon only (loom_locate_installed_daemon_bin),
+#     after the $LOOM_DAEMON_SELF_BIN pin every stub honours, and never probes
+#     a repo-local build: that probe can run cargo, and a usage record is not
+#     worth a network wait.
+#   * The subcommand makes no network call. It runs in the foreground, so the
+#     record exists when the script exits.
+#
+# The name is passed as a literal by each caller, never derived from $0: a
+# renamed copy or a symlink would otherwise put an arbitrary string, or a path,
+# into the record.
+loom_record_script_invocation() {
+    local name="${1:-}" bin="" locator
+    [[ -n "$name" ]] || return 0
+    # Readable first, then sourced: a caller under `set -e` on bash 3.2 exits on
+    # a `source` of a missing file even with `|| return 0` after it, so a
+    # partial install without the locator must never reach the `source`.
+    locator="$(dirname "${BASH_SOURCE[0]}")/locate-daemon-bin.sh"
+    [[ -r "$locator" ]] || return 0
+    # shellcheck source=/dev/null
+    source "$locator" 2>/dev/null || return 0
+    bin="$({ loom_daemon_self_bin_override || loom_locate_installed_daemon_bin; } 2>/dev/null)" || bin=""
+    [[ -n "$bin" ]] || return 0
+    "$bin" script-invocation record --script "$name" >/dev/null 2>&1 </dev/null || true
+    return 0
+}
