@@ -2047,6 +2047,9 @@ original job IDs. If a map has no verifiable digest, collect it with
 region, profile and bucket before using recorded jobs. An older map
 without `bucket_sha256` needs `batch.bucket` in a request that matches its
 recorded digest, or one of its jobs must be found at the resolved location.
+A map with a recorded job ID that is not a non-empty string of
+`[A-Za-z0-9._-]` is refused with `error.code: "resume_fingerprint_mismatch"`, before
+anything is launched or the map rewritten.
 
 `klt sim request.json --backend batch --attach <manifest_path>` waits for all
 shards and merges them exactly as the blocking sharded run does. The shard
@@ -4079,7 +4082,9 @@ drop `--resume`. An include only the executing host holds (under
 the fresh run executes and writes its record, but that record is refused on
 reuse — the client cannot see an edit to a file it does not have.
 A `batch` run without `--resume` deletes it before
-dispatching; `--dry-run` and `--attach` leave it alone. The record is written
+dispatching; `--dry-run` and `--attach` leave it alone. A `--submit-only`
+deletes it only once admitted and staged, just before its uploads, so a refused
+one (the concurrency cap, the job ceiling) keeps it. The record is written
 before the map is removed, so a client killed in between leaves both and
 `--resume` uses the record; if the record cannot be written the map is kept
 for the harvest. A record written before #9356 (no `remote` / `history`) is

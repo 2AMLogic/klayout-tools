@@ -269,7 +269,6 @@ def read_shard_manifest(
         if data.get("schema_version") != 1:
             raise ValueError("unsupported schema_version")
         for entry in shards.values():
-            str(entry["job_id"])
             str(entry["units_sha256"])
     except (OSError, ValueError, KeyError, TypeError) as exc:
         raise SimError(

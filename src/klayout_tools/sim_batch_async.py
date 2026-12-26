@@ -32,6 +32,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from . import remote_transport, sim_batch, sim_batch_receipt
+from ._batch_common import JOB_ID_RE as _JOB_ID_RE
 from .sim_batch import (
     BATCH_RECEIPT_FILENAME,
     BATCH_TERMINAL_STATES,
@@ -52,7 +53,8 @@ from .sim_batch import (
     refuse_hosts_over_units as refuse_hosts_over_units,
 )
 from .sim_batch_capacity_watch import launch_single_job
-from .sim_batch_netlist import BatchNetlist, job_netlist
+from .sim_batch_complete import discard_record
+from .sim_batch_netlist import BatchNetlist, fleet_netlist, job_netlist
 from .sim_batch_plan import plan_batch_job, prelaunch_diagnostics_field
 from .sim_batch_shards import (  # noqa: F401
     SUBMIT_ONLY_UNSUPPORTED_CODE,
@@ -110,9 +112,6 @@ _STATUS_INSTANCE_FIELDS = (
     "vcpus",
 )
 
-#: ``new_job_id``'s alphabet -- what ``batch-fleet-provision.sh launch``
-#: accepts, and therefore the only ids that can name a job.
-_JOB_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 _MISSING_HEAD_CODES = {"404", "404 Not Found", "Not Found", "NotFound", "NoSuchKey"}
 _MISSING_HEAD_ERROR = re.compile(
     r"^(?:aws: \[ERROR\]: )?An error occurred \((?:404|NotFound|NoSuchKey)\)"
@@ -176,11 +175,17 @@ def submit_only(
         )
         assert manifest is not None
     if manifest is not None:
+        unit_starts = receipt_unit_starts(corner_points, shards)
+        # Staging is the last refusal before an upload, so it precedes the discard.
+        # One captured netlist serves both, keeping one walk per request (#8947).
+        batch_netlist = job_netlist(request, netlist_path, batch_netlist, None)
+        fleet_netlist(request, netlist_path, request_dir, batch_netlist)
+        discard_record(artifacts_dir)
         return _submit_sharded(
             request=request,
             config=config,
             shards=shards,
-            unit_starts=receipt_unit_starts(corner_points, shards),
+            unit_starts=unit_starts,
             netlist_path=netlist_path,
             timeout_s=timeout_s,
             keep_artifacts=keep_artifacts,
@@ -208,6 +213,7 @@ def submit_only(
         )
     except BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
+    discard_record(artifacts_dir)
     return launch_prepared_job(
         job_id=job_id,
         request=request,

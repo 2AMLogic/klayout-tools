@@ -23,3 +23,8 @@
   Submit, attach and resume verify the jobs prefix, region, profile and
   bucket before using recorded jobs. The map stores the bucket as
   `bucket_sha256`.
+  A refused `--submit-only` leaves the finished run's `batch-complete.json` in
+  place, so the next `--resume` still submits nothing; the record is dropped
+  only once the new jobs are about to be uploaded. A shard map whose recorded
+  job ID is not a non-empty string of `[A-Za-z0-9._-]` is refused as
+  unreadable, before anything is launched or the map rewritten.

@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from . import sim_batch
+from ._batch_common import is_job_id
 
 #: Top-level key the ``--resume`` harvest writes (issue #10613): what its
 #: probe read of each launched shard's ``status.json`` -- the state, or
@@ -108,14 +109,14 @@ def resumed_shards(
 
 
 def active_entries(document: dict[str, Any], hosts: int) -> list[dict[str, Any]]:
-    """Ignore the stale tail older clients left beyond the stored host count."""
+    """Ignore the stale tail older clients left beyond the stored host count,
+    and refuse a row within it whose job ID cannot name a job."""
     from .sim_batch_observer import is_retired_job
 
-    return [
-        entry
-        for entry in document["shards"]
-        if 0 <= int(entry["index"]) < hosts and not is_retired_job(entry["job_id"])
-    ]
+    entries = [e for e in document["shards"] if 0 <= int(e["index"]) < hosts]
+    if not all(is_job_id(e["job_id"]) for e in entries):
+        raise ValueError("invalid recorded job ID")
+    return [e for e in entries if not is_retired_job(e["job_id"])]
 
 
 DISPATCH_DIGEST_FIELD = "dispatch_request_sha256"
