@@ -1,13 +1,13 @@
 //! Complex Maxwell capacitance for a layered dielectric. All kernel values
 //! below omit 1/(4 pi eps0), applied once to the solved charges.
 use std::collections::HashMap;
-use std::f64::consts::{PI, SQRT_2, TAU};
+use std::f64::consts::{PI, TAU};
 
 use nalgebra::DMatrix;
 use num_complex::Complex64;
 
 use super::{
-    build_rhs, distance, panels_are_near_field, point_on_panel, self_term_ln1p_sqrt2,
+    build_rhs, distance, panels_are_near_field, point_on_panel, rectangle,
     solve_capacitance_matrix_ff, EPS0_SI, GL4_NODES, GL4_WEIGHTS,
 };
 use crate::contract::ShuntPoint;
@@ -44,8 +44,8 @@ pub(super) const GL8_WEIGHTS: [f64; 8] = [
 const RADIAL_TOLERANCE: f64 = 1e-10;
 
 /// Bisections the radial self-term quadrature may spend on one panel. A
-/// 1 um panel on a 0.02 um oxide takes 17; the budget only bounds a kernel
-/// the tolerance never satisfies.
+/// 1 um panel on a 0.02 um oxide takes 17, a 0.5 x 2 um one 28; the budget
+/// only bounds a kernel the tolerance never satisfies.
 const RADIAL_MAX_SPLITS: usize = 256;
 
 struct Kernel<'a> {
@@ -85,24 +85,16 @@ impl Kernel<'_> {
             .filter(|(_, h)| *h == 0.0)
             .map(|(c, _)| c)
             .sum();
-        let direct = singular * (4.0 * self_term_ln1p_sqrt2() / panel.area_um2.sqrt());
+        let (a, b) = rectangle::half_sides(panel);
+        let direct = singular * rectangle::kernel_average(a, b, 0.0);
         if panel.side_vectors.iter().all(|v| v[2] == 0.0) {
-            // Keep the same equivalent-area square for the charge and its
-            // images. With a rectangular panel, mixing the legacy square
-            // self term and a rectangular image would leave a spurious
-            // finite potential as the charge approaches a PEC plane.
-            let side = panel.area_um2.sqrt();
-            let half = side * 0.5;
+            // Keep the same rectangle for the charge and its images. Mixing
+            // two shapes would leave a spurious finite potential as the
+            // charge approaches a PEC plane, where the two must cancel.
             let reflected: Complex64 = images
                 .iter()
                 .filter(|(_, h)| *h > 0.0)
-                .map(|(c, h)| {
-                    // Area average of 1/sqrt(x²+y²+h²) on the square.
-                    let r = half.hypot(half).hypot(*h);
-                    c * (2.0 * half * (half / half.hypot(*h)).asinh()
-                        - h * (half * half).atan2(h * r))
-                        / (half * half)
-                })
+                .map(|(c, h)| c * rectangle::kernel_average(a, b, *h))
                 .sum();
             // What reaches the panel through an adjacent layer (a ground
             // plane or a conducting substrate under a thin oxide) is only
@@ -112,7 +104,7 @@ impl Kernel<'_> {
                 |rho: f64| self.at([rho, 0.0, z], [0.0, 0.0, z]).map(|g| g.remainder);
             let tail = radial_average(
                 &mut remainder,
-                half,
+                (a, b),
                 RADIAL_TOLERANCE * direct.norm() * panel.area_um2,
             )?;
             Ok(direct + reflected + tail)
@@ -141,37 +133,28 @@ fn panel_average(
     Ok(total / 4.0)
 }
 
-/// Area average over the square of half side `half` of a kernel that is
-/// radial about its centre: `Int kernel(rho) l(rho) d rho / area`, `l` the
-/// arc of the circle of radius `rho` inside the square. `l` is analytic on
-/// `(0, half)` and `(half, half sqrt 2)` with a corner at `half`, so each
-/// piece is bisected until its halves agree with it within `tolerance`. The
-/// kernel is bounded but keeps every feature of the layer stack, and one
-/// narrower than the panel -- a ground plane seen through a thin layer --
-/// is invisible to a fixed tensor rule on the panel.
-fn radial_average(
+/// Area average over the rectangle of half sides `a <= b` of a kernel that
+/// is radial about its centre: `Int kernel(rho) l(rho) d rho / area`, `l`
+/// the arc ([`rectangle::arc`]) of the circle of radius `rho` inside the
+/// rectangle. `l` is analytic on `(0, a)`, `(a, b)` and
+/// `(b, hypot(a, b))` with a corner at `a` and at `b`, so each of the
+/// three pieces is bisected until its halves agree with it within
+/// `tolerance`. The kernel is bounded but keeps every feature of the layer
+/// stack, and one narrower than the panel -- a ground plane seen through a
+/// thin layer -- is invisible to a fixed tensor rule on the panel.
+pub(super) fn radial_average(
     kernel: &mut impl FnMut(f64) -> Result<Complex64, String>,
-    half: f64,
+    (a, b): (f64, f64),
     tolerance: f64,
 ) -> Result<Complex64, String> {
-    let mut integrand = |rho: f64| -> Result<Complex64, String> {
-        let arc = if rho <= half {
-            TAU * rho
-        } else {
-            TAU * rho - 8.0 * rho * (half / rho).acos()
-        };
-        Ok(arc * kernel(rho)?)
-    };
+    let mut integrand =
+        |rho: f64| -> Result<Complex64, String> { Ok(rectangle::arc(a, b, rho) * kernel(rho)?) };
     let mut splits = RADIAL_MAX_SPLITS;
-    let total = bisect(&mut integrand, 0.0, half, 0.5 * tolerance, &mut splits)?
-        + bisect(
-            &mut integrand,
-            half,
-            half * SQRT_2,
-            0.5 * tolerance,
-            &mut splits,
-        )?;
-    Ok(total / (4.0 * half * half))
+    let mut total = Complex64::default();
+    for (lo, hi) in [(0.0, a), (a, b), (b, a.hypot(b))] {
+        total += bisect(&mut integrand, lo, hi, tolerance / 3.0, &mut splits)?;
+    }
+    Ok(total / (4.0 * a * b))
 }
 
 /// The order-8 Gauss-Legendre integral of `f` over `[a, b]`, or the sum of
@@ -360,7 +343,7 @@ mod tests {
                     evaluations += 1;
                     Ok(Complex64::new(1.0 / rho.hypot(l), 0.0))
                 },
-                half,
+                (half, half),
                 1e-11 * closed * (4.0 * half * half),
             )
             .unwrap()
@@ -394,7 +377,7 @@ mod tests {
     fn radial_average_stops_at_its_split_budget() {
         // A kernel whose halves never agree (here: noise) must still
         // terminate, at the budget: three order-8 rules per bisection node
-        // and two roots.
+        // and three pieces.
         let mut evaluations = 0;
         let mut state = 0_u64;
         let average = radial_average(
@@ -408,12 +391,12 @@ mod tests {
                     0.0,
                 ))
             },
-            0.5,
+            (0.5, 0.5),
             0.0,
         )
         .unwrap();
         assert!(average.is_finite());
-        assert_eq!(evaluations, 24 * (2 + 2 * RADIAL_MAX_SPLITS));
+        assert_eq!(evaluations, 24 * (3 + 2 * RADIAL_MAX_SPLITS));
     }
 
     #[test]
