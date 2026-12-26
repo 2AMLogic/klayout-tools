@@ -2958,6 +2958,9 @@ def test_stubbed_full_route_success(tmp_path, monkeypatch):
         "filler_masters": [],
         "straps": [],
         "connects": [],
+        "global_connections": [],
+        "unconnected_supplies": None,
+        "crossed_supplies": None,
         "split_cuts_drc": None,
         "row_rail": {
             "emitted": True,
@@ -2978,13 +2981,7 @@ def test_stubbed_full_route_success(tmp_path, monkeypatch):
     assert report["power"]["placed"]["evidence"] == "unavailable"
     assert report["power"]["placed"]["status"] == "unknown"
     assert report["power"]["placed"]["tapcells"] is None
-    floorplan_script = os.path.join(
-        os.path.dirname(request_path),
-        ".klt",
-        "place-and-route",
-        "pnr_gcd_floorplan.tcl",
-    )
-    floorplan_lines = _script_lines(floorplan_script)
+    floorplan_lines = _script_lines(_stage_script(request_path, "floorplan"))
     assert not any(
         line.startswith(("tapcell", "add_global_connection", "pdngen"))
         for line in floorplan_lines
@@ -3210,6 +3207,9 @@ def test_stubbed_full_route_with_power_emits_pdn_tapcell_and_filler_tcl(
             },
         ],
         "split_cuts_drc": None,
+        "global_connections": [],
+        "unconnected_supplies": None,
+        "crossed_supplies": None,
         # Issue #1442: a `request.power`-bearing run's own `straps[]`
         # already carries a `met1` `-followpins` entry (`_BASE_STRAPS`
         # below) -- the row-rail fallback below is `request.power`'s own
@@ -3234,13 +3234,7 @@ def test_stubbed_full_route_with_power_emits_pdn_tapcell_and_filler_tcl(
     assert len(report["warnings"]) == 2
     assert "KLayout LEF/DEF layer map" in report["warnings"][1]
 
-    floorplan_script = os.path.join(
-        os.path.dirname(request_path),
-        ".klt",
-        "place-and-route",
-        "pnr_gcd_floorplan.tcl",
-    )
-    floorplan_lines = _script_lines(floorplan_script)
+    floorplan_lines = _script_lines(_stage_script(request_path, "floorplan"))
     # `tapcell` -- well/substrate ties, before the PDN grid Tcl.
     assert (
         "tapcell -distance 14 -tapcell_master sky130_fd_sc_hd__tapvpwrvgnd_1"
