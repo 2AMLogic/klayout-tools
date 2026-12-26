@@ -2200,6 +2200,19 @@ stability statement, concrete precedents, and drift-detection guidance, and
     `key`, and nothing is inferred from directory names or tools on `PATH`.
     Excluded from `--rerun` drift comparison like `source`: it records how
     this host came by the tree.
+    `synced` is **host-local** (issue #11286): the local PDK store's own sync
+    or install timestamp, the marker's own string. It says when *this* host
+    received the tree, not which tree ran — two hosts that resolved the same
+    pinned install (`sha256`, `version`, `via`) with the same KLayout binary
+    produce reports that differ in that one value alone, and the difference
+    never stabilises on a given host pair. `version` and `sha256` already pin
+    the tree the deck ran against, so the timestamp is not evidence about the
+    run. A consumer that regenerates a report and compares it with a
+    committed one must not byte-compare the raw reports: compare the
+    canonical view instead (`klt evidence canonicalize --kind drc REPORT`),
+    or let `klt drc --check REPORT --rerun` do it — both drop the whole
+    `install` object. See [Run-specific
+    fields](#run-specific-fields-issue-5182).
   - `store_layout` (issue #8007) — the layout the tree was found in:
     `manager_family`, `legacy_manager` or `flat`, or `null` when it cannot be
     established (see [`cli/pdk.md`](cli/pdk.md) → "Install provenance").
@@ -3247,13 +3260,28 @@ a test keeps this table equal to it). Dotted paths:
 | `provenance.pdk.linked_trees` | host PDK install layout |
 | `provenance.pdk.ambiguous_sources` | other PDK roots on this machine (issue #2564) |
 | `provenance.pdk.source` | how the PDK was resolved — search roots vs `$PDK_ROOT` vs `--pdk-root` (issue #5863) |
-| `provenance.pdk.install` | store marker's record of what placed the PDK tree on this host (issue #8007) |
+| `provenance.pdk.install` | store marker's record of what placed the PDK tree on this host (issue #8007); its `synced` is that host's own install time, so the object differs across hosts at one pinned PDK (issue #11286) |
 | `provenance.pdk.store_layout` | layout the PDK tree was found in on this host (issue #8007) |
 <!-- run-specific-fields:end -->
 
 No field is added or removed by this list; `schema_version` is unchanged.
 Verb-specific extras (e.g. `engine_version` for the flow verbs) are
 documented with their verb.
+
+**`provenance.pdk.install.synced` is host-local, not run evidence (issue
+#11286).** It is the local PDK store's own sync or install timestamp — when
+*this* host received the tree — so two hosts that resolved the same pinned
+PDK (`install.sha256`, `install.version`, `install.via`) with the same KLayout
+binary write reports that differ in that one value alone, on an unchanged
+stream, deck and verdict, and the difference never stabilises on a given host
+pair. The exclusion above covers the whole `install` object, not just
+`synced`: `klt drc --check REPORT --rerun` reports `match` on such a pair
+with no drift, and `klt evidence canonicalize --kind drc REPORT` emits the
+document without the object. A consumer that regenerates a report and
+compares it against a committed one should therefore diff the canonical view,
+never the raw report. This is a different source of raw-report variation from
+`deck_output` (excluded by `klt drc`'s own rerun set because the deck log is
+run-dependent): `synced` varies per host.
 
 **Do not copy this table into a consumer.** `klt evidence canonicalize
 --kind <verb> REPORT` emits the report with these paths (and the verb's own
