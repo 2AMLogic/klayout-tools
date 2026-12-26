@@ -439,7 +439,7 @@ _worktree_resolve_origin_branch_reuse() {
     origin_fetch_result="ok"
     if ! origin_fetch_output="$(git fetch origin -- "$branch" 2>&1)"; then
         origin_fetch_result="fetch-failed"
-        echo "$origin_fetch_output" | grep -qi "couldn't find remote ref" && origin_fetch_result="no-such-ref"
+        grep -qi "couldn't find remote ref" <<< "$origin_fetch_output" && origin_fetch_result="no-such-ref"
     fi
     _WT_REUSE_REMOTE_BRANCH=false
     if git show-ref --verify --quiet "refs/remotes/origin/$branch"; then

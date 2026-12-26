@@ -11,6 +11,11 @@
 # could only ever produce `No module named loom_tools.cleanup`. A stale binary
 # now fails loudly with a rebuild remedy instead (#4384).
 #
+# Not in `loom_exec_script_helper` form (lib/script-helper.sh) on purpose
+# (#17624): the helper does not probe, and its refusals are different text.
+# tests/test-clean-stale-binary.sh pins the probe and both refusals below (it
+# stages only lib/locate-daemon-bin.sh and lib/repo-root.sh).
+#
 # History: this script was previously named daemon-cleanup.sh and dispatched
 # event-driven cleanup for the Loom daemon (shepherd-complete, daemon-startup,
 # daemon-shutdown, periodic, prune-sessions).  Those events were removed in

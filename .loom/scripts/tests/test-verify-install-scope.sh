@@ -762,8 +762,9 @@ JSON_OUT=$( cd "$REPO" && bash "$VERIFY_SCRIPT" verify --json 2>&1 )
 assert_eq "0" "$?" "Case 7j: verify --json exits 0 on intact Loom [stable] links"
 assert_eq "ok" "$(printf '%s' "$JSON_OUT" | jq -r '.status' 2>/dev/null || echo '?')" "Case 7j: verify --json status is ok"
 # Also exercise the pure-awk structural parser fallback (neither jq nor python3 on PATH).
+# git stays on it: the root is resolved through lib/repo-root.sh, which asks git.
 NOJQ_BIN=$(allocate_fixture loom-vlinked-nojq) || exit 1
-for tool in bash sh awk cat date dirname grep head mv printf rm sed sha256sum shasum sort tr wc mkdir find; do
+for tool in bash sh awk cat date dirname git grep head mv printf rm sed sha256sum shasum sort tr wc mkdir find; do
     p=$(command -v "$tool" 2>/dev/null || true)
     [[ -n "$p" ]] && ln -s "$p" "$NOJQ_BIN/$tool"
 done

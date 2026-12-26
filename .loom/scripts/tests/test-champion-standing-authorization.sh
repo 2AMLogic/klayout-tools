@@ -36,6 +36,9 @@
 
 set -uo pipefail
 
+# This test can itself run in a Codex seat; the seat cases set this themselves (#17695).
+unset LOOM_PRIVATE_WORKSPACE
+
 TEST_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SCRIPTS_DIR="$(cd "$TEST_DIR/.." && pwd)"
 
@@ -1205,6 +1208,48 @@ assert_eq '["fleet"]' "$(load_ids '{"found":true,"value":[{"id":"fleet"}],"tier"
 assert_eq '["committed"]' "$(load_ids '' 2)" "resolver failure falls back to the committed file"
 assert_eq '["committed"]' "$(load_ids 'not json' 0)" "unparseable verb output falls back to the committed file"
 assert_eq '[]' "$(load_ids '{"found":true,"value":"oops","tier":"fleet-repo"}' 0)" "malformed (non-array) value fails closed"
+
+echo
+echo "--- Private-clone seat (#17695): only the dispatching host's set counts ---"
+# A PR whose one file every class below covers, so an authorized class shows.
+SEAT_CLASS='[{"id":"ID","filePatterns":["*"],"conditions":["judgeApproval"],"coversCriticalFiles":true}]'
+echo "{\"champion\":{\"standingAuthorizations\":${SEAT_CLASS/ID/committed}}}" >"$COMMITTED_DIR/.loom/config.json"
+# $1 = stub stdout, $2 = stub exit code. Runs the shipped loader and evaluator in the committed
+# clone; prints <loader output>|<result>:<class id>|<the evaluator's reason>
+seat_eval() {
+    printf '#!/usr/bin/env bash\nprintf "%%s" %q\nexit %s\n' "$1" "$2" >"$STUB_DIR/loom-daemon"
+    (
+        cd "$COMMITTED_DIR" || exit 1
+        PATH="$STUB_DIR:$PATH"
+        # shellcheck source=/dev/null
+        source "$LOADER_SRC"
+        # shellcheck source=/dev/null
+        source "$EVAL_SRC"
+        # shellcheck disable=SC2034  # read by the sourced evaluator
+        PR_NUMBER=1 LABELS="loom:pr" FAST_PATH_FILES="docs/a.md"
+        said=$(standing_auth_load_config)
+        standing_auth_load_config >/dev/null
+        standing_auth_eval any
+        printf '%s|%s:%s|%s' "$said" "$STANDING_AUTH_RESULT" "$STANDING_AUTH_ID" "$STANDING_AUTH_WHY"
+    )
+}
+COMMITTED_ANSWER="{\"found\":true,\"value\":${SEAT_CLASS/ID/committed},\"tier\":\"committed\"}"
+assert_eq "|ELIGIBLE:committed|" "$(seat_eval "$COMMITTED_ANSWER" 0)" "bare metal: a committed class still authorizes"
+export LOOM_PRIVATE_WORKSPACE=1
+assert_eq "|ELIGIBLE:fleet|" "$(seat_eval "{\"found\":true,\"value\":${SEAT_CLASS/ID/fleet},\"tier\":\"dispatcher\"}" 0)" \
+    "the dispatching host's class authorizes in a seat"
+assert_eq "|NOT ELIGIBLE:|" "$(seat_eval '{"found":true,"value":[],"tier":"dispatcher"}' 0)" \
+    "a class only the clone commits authorizes nothing when the host's set lacks it"
+for answer in "$COMMITTED_ANSWER 0" '{"found":false,"value":null,"tier":null} 1' ' 2' 'not-json 0' \
+    '{"found":true,"value":null,"tier":"unresolved","reason":"host-did-not-pass-it"} 0'; do
+    out="$(seat_eval "${answer% *}" "${answer##* }")"
+    assert_contains "$out" "UNRESOLVED (#17695)" "seat answer '${answer:0:40}': the loader says the set is unresolved"
+    assert_contains "$out" "|NOT ELIGIBLE:|the effective set is unresolved" "seat answer '${answer:0:40}': no class applies and the reason is quoted"
+done
+assert_contains "$out" "host-did-not-pass-it" "the daemon's own reason is printed"
+unset LOOM_PRIVATE_WORKSPACE
+assert_contains "$(seat_eval '{"found":true,"value":null,"tier":"unresolved","reason":"r"}' 0)" "UNRESOLVED" \
+    "a seat recognised only by its daemon is unresolved too"
 rm -rf "$STUB_DIR" "$COMMITTED_DIR"
 
 echo
