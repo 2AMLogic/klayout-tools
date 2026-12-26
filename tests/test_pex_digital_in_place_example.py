@@ -1,10 +1,10 @@
 """`klt pex --digital-in-place` through the entry points and the committed
 example (issue #10244): the refusals `run_pex`/`run_pex_dry_run` raise
 before anything extracts or simulates, then `examples/signoff/digital-in-place/`
-end to end -- one request over both blocks, one report, and `klt signoff`
-grading the manifest that cites it. The unit tests are
-`tests/test_pex_digital_in_place.py`; the signoff side of the opt-in is
-`tests/test_signoff_digital_in_place.py`.
+end to end -- one request over both blocks, one report, and `klt signoff` grading
+the manifest that cites it. The unit tests are `tests/test_pex_digital_in_place.py`,
+the #10445 transient rule `tests/test_digital_in_place_transient_benches.py`, the
+signoff side of the opt-in `tests/test_signoff_digital_in_place.py`.
 """
 
 from __future__ import annotations
@@ -171,12 +171,12 @@ def test_dry_run_checks_the_declaration_like_the_real_run(example):
 # --- End to end: one request over both blocks, one report ------------------ #
 
 
-def _pex(example, capsys, *extra, pins="A,VPWR,VGND,VOUT"):
+def _pex(example, capsys, *extra, pins="A,VPWR,VGND,VOUT", request=None):
     exit_code = main(
         [
             "pex",
             str(example / "mixed-signal.gds"),
-            str(example / "pex.request.json"),
+            request or str(example / "pex.request.json"),
             "--deck",
             "sky130",
             "--pins",

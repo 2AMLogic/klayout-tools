@@ -88,6 +88,7 @@ _RECORD_RUN_EXCLUSIVE_FLAGS = (
     ("--skip-local-only", "skip_local_only"),
     ("--offline", "offline"),
     ("--require-grading-ruleset", "require_grading_ruleset"),
+    ("--bound-by", "bound_by"),
 )
 
 

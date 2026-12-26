@@ -10,13 +10,13 @@ from __future__ import annotations
 
 import math
 import os
-import sys
 import tarfile
 import uuid
 from collections.abc import Sequence
 from typing import Any, TypeVar
 
 from . import env_provenance
+from ._broken_pipe import print_diagnostic
 from .sim_errors import SimError
 
 # ``ExtractError``/``NetlistError`` share a ``code``/``job_id``/``details``
@@ -239,11 +239,10 @@ def apply_unrun_signal(
     state = manifest if os.path.exists(manifest) else checkpoint_path
     environment, hint = with_unrun_signal(environment, unrun, state)
     if hint:
-        print(
+        print_diagnostic(
             f"klt sim: {unrun} unit(s) never ran (lost or interrupted batch "
             f"shard); rerun with --resume and the same outdir to finish them "
-            f"(state: {state})",
-            file=sys.stderr,
+            f"(state: {state})"
         )
     return environment
 

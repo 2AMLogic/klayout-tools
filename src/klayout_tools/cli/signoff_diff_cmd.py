@@ -55,6 +55,7 @@ _DIFF_REPORTS_EXCLUSIVE_FLAGS = (
     ("--generator-approvals", "generator_approvals"),
     ("--reproducible", "reproducible"),
     ("--record-run", "record_run"),
+    ("--bound-by", "bound_by"),
     ("-o/--output", "output"),
 )
 

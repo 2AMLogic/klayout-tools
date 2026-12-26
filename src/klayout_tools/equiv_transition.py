@@ -48,6 +48,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from ._yosys_error_messages import yosys_error_message
+from .equiv_transition_budget import Budget
 from .equiv_transition_map import plan
 from .equiv_transition_miter import MODULE, Comparison, Plan, Register, build_miter
 from .equiv_yosys import (
@@ -207,6 +208,7 @@ def _outcome(
 ) -> TransitionOutcome:
     # The stage's own elapsed time rides on every block (#8204), so a report
     # can be split between its stages: the envelope's `elapsed_s` is the sum.
+    elapsed_s = round(elapsed_s, 3)
     block["elapsed_s"] = elapsed_s
     return TransitionOutcome(
         status,
@@ -269,9 +271,12 @@ def _analyze(
     timeout_s: float,
     yosys_binary: str,
     run_yosys: Callable[..., Any],
+    budget: Budget,
 ) -> _Outcome:
     """Run the analysis script and map the registers:
-    ``("planned", plan, elapsed)`` or ``(status, reason, elapsed)``."""
+    ``("planned", plan, elapsed)`` or ``(status, reason, elapsed)``. The
+    design JSON load and the register map are charged against ``budget``
+    as they end."""
 
     script = os.path.join(output_dir, ANALYSIS_SCRIPT)
     try:
@@ -286,26 +291,31 @@ def _analyze(
         return "inconclusive", f"could not write the analysis script ({exc})", 0.0
     analysis = run_yosys(script, timeout_s, yosys_binary)
     _write_yosys_log(os.path.join(output_dir, ANALYSIS_LOG), analysis)
-    elapsed = analysis.elapsed_s
+    budget.ran(analysis)
     if analysis.timed_out:
         return (
             "inconclusive",
             f"the analysis did not complete within {timeout_s}s (process killed)",
-            elapsed,
+            budget.elapsed,
         )
     if analysis.returncode != 0:
         return (
             "unsupported",
             yosys_error_message(analysis.stdout, analysis.stderr, analysis.returncode),
-            elapsed,
+            budget.elapsed,
         )
     document, problem = _load_analysis(os.path.join(output_dir, ANALYSIS_JSON))
+    expired = budget.spent("loading the analysis design JSON")
+    problem = problem or expired
     if problem:
-        return "inconclusive", problem, elapsed
+        return "inconclusive", problem, budget.elapsed
     mapped = plan(document)
+    expired = budget.spent("mapping the registers")
     if isinstance(mapped, str):
-        return "unsupported", mapped, elapsed
-    return "planned", mapped, elapsed
+        return "unsupported", mapped, budget.elapsed
+    if expired:
+        return "inconclusive", expired, budget.elapsed
+    return "planned", mapped, budget.elapsed
 
 
 def _classify(
@@ -345,23 +355,30 @@ def _prove(
     mapped: Plan,
     *,
     output_dir: str,
-    timeout_s: float,
     yosys_binary: str,
     run_yosys: Callable[..., Any],
-    elapsed: float,
+    budget: Budget,
     paths: dict[str, str | None],
 ) -> TransitionOutcome:
     """Write the comparison circuit and script, run ``sat`` and classify its
     verdict. A circuit with nothing to assert proves nothing, so an empty
     comparison list is ``unsupported`` before any proof artifact is written.
+    Building and writing the circuit are charged against ``budget``, and the
+    proof run gets only what is left: with none left it does not start.
     Never raises: every failure is an outcome to fall back from."""
 
     gold, gate, pairs = mapped
     miter, comparisons = build_miter(gold, gate, pairs)
+    expired = budget.spent("building the comparison circuit")
     if not comparisons:
         return _fallback(
-            "unsupported", "the comparison circuit asserts nothing", elapsed, paths
+            "unsupported",
+            "the comparison circuit asserts nothing",
+            budget.elapsed,
+            paths,
         )
+    if expired:
+        return _fallback("inconclusive", expired, budget.elapsed, paths)
     miter_path = os.path.join(output_dir, MITER_JSON)
     script_path = os.path.join(output_dir, PROOF_SCRIPT)
     paths["miter_path"], paths["script_path"] = miter_path, script_path
@@ -369,24 +386,31 @@ def _prove(
         with open(miter_path, "w", encoding="utf-8") as handle:
             json.dump({"creator": "klt equiv transition", "modules": miter}, handle)
         _write_proof_script(
-            script_path, miter_path=miter_path, sat_timeout_s=max(1, round(timeout_s))
+            script_path,
+            miter_path=miter_path,
+            sat_timeout_s=max(1, round(budget.remaining)),
         )
     except OSError as exc:
         return _fallback(
             "inconclusive",
             f"could not write the proof artifacts ({exc})",
-            elapsed,
+            budget.elapsed,
             paths,
         )
-    proof = run_yosys(script_path, max(timeout_s, 0.001), yosys_binary)
+    expired = budget.spent("writing the proof artifacts")
+    if expired:
+        return _fallback("inconclusive", expired, budget.elapsed, paths)
+    proof_timeout = max(round(budget.remaining, 3), 0.001)
+    proof = run_yosys(script_path, proof_timeout, yosys_binary)
     log_path = os.path.join(output_dir, PROOF_LOG)
     paths["log_path"] = log_path
     _write_yosys_log(log_path, proof)
-    elapsed = round(elapsed + proof.elapsed_s, 3)
+    budget.ran(proof)
+    elapsed = budget.elapsed
     if proof.timed_out:
         return _fallback(
             "inconclusive",
-            f"the proof did not complete within {timeout_s}s (process killed)",
+            f"the proof did not complete within {proof_timeout}s (process killed)",
             elapsed,
             paths,
         )
@@ -430,14 +454,20 @@ def run_transition_check(
 ) -> TransitionOutcome:
     """Run the register-transition correspondence proof for one pair; never
     raises, since every failure is an outcome the caller falls back from.
-    ``timeout_s`` is the stage's own budget, shared by its two Yosys runs the
-    way stage 1's refinement passes share theirs."""
+    ``timeout_s`` is the stage's own budget (#10996): each Yosys run is
+    bounded by what is left of it, and the post-processing between the runs
+    -- the design JSON load, the register map, the comparison circuit build
+    and write -- is charged against it too, so a large design ends
+    ``inconclusive`` with a report instead of running past the budget. The
+    budget is checked between phases, so one uninterruptible phase can
+    overshoot it."""
 
     paths: dict[str, str | None] = {
         "miter_path": None,
         "script_path": None,
         "log_path": None,
     }
+    budget = Budget(timeout_s)
     status, mapped, elapsed = _analyze(
         gold=gold,
         gate=gate,
@@ -446,15 +476,15 @@ def run_transition_check(
         timeout_s=timeout_s,
         yosys_binary=yosys_binary,
         run_yosys=run_yosys,
+        budget=budget,
     )
     if isinstance(mapped, str):
         return _fallback(status, mapped, elapsed, paths)
     return _prove(
         mapped,
         output_dir=output_dir,
-        timeout_s=timeout_s - elapsed,
         yosys_binary=yosys_binary,
         run_yosys=run_yosys,
-        elapsed=elapsed,
+        budget=budget,
         paths=paths,
     )

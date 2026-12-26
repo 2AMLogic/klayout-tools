@@ -673,13 +673,12 @@ def test_json_contract(tmp_path, capsys):
         "marker_blind_layers_in_stream",
         "deck_scope",
         "unmodeled_rules",
-        # Issue #1996: the shared vacuous-verdict convention
-        # (`klayout_tools.coverage`), emitted alongside the pre-existing
-        # layer/rule-level fields.
+        "approximated_rules",
+        # Issue #1996: the shared vacuous-verdict convention, emitted alongside the
+        # pre-existing layer/rule-level fields by `klayout_tools.coverage`.
         "nothing_checked",
         "nothing_checked_reasons",
     }
-    assert isinstance(coverage["nothing_checked"], bool)
     for key, field in coverage.items():
         if key in {
             "nothing_checked",
@@ -697,9 +696,10 @@ def test_json_contract(tmp_path, capsys):
                 assert set(entry.keys()) == {"marker", "description"}
                 assert isinstance(entry["marker"], str)
                 assert isinstance(entry["description"], str)
-        elif key == "unchecked_rules":
+        elif key in {"unchecked_rules", "approximated_rules"}:
+            third = "layer" if key == "unchecked_rules" else "class"
             for entry in field:
-                assert set(entry.keys()) == {"rule", "layer", "description"}
+                assert set(entry.keys()) == {"rule", third, "description"}
                 assert all(isinstance(v, str) for v in entry.values())
         else:
             assert all(isinstance(v, str) for v in field)

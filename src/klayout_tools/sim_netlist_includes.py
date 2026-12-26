@@ -16,7 +16,7 @@ import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 
-from ._spice_text import SPICE_WS, spice_lib_tokens
+from ._spice_text import SPICE_WS, spice_lib_section, spice_lib_tokens
 
 _PDK_ROOT_VAR = re.compile(r"\$(?:\{PDK_ROOT\}|PDK_ROOT(?![a-zA-Z0-9_]))")
 
@@ -60,6 +60,8 @@ class IncludeSearchPath:
 
     def __init__(self) -> None:
         self.dirs: list[str] = []
+        #: The file each relative target found, by its spelling.
+        self.hits: dict[str, str] = {}
 
     def visit(self, path: str) -> None:
         """The file ``path`` is being read: its directory joins the list."""
@@ -72,15 +74,12 @@ class IncludeSearchPath:
         expanded = os.path.expanduser(target)
         if os.path.isabs(expanded):
             return os.path.abspath(expanded)
-        own = os.path.dirname(os.path.abspath(origin))
-        candidates = [
-            os.path.abspath(os.path.join(directory, expanded))
-            for directory in (*self.dirs, own)
-        ]
-        for candidate in candidates:
+        for directory in (*self.dirs, os.path.dirname(os.path.abspath(origin))):
+            candidate = os.path.abspath(os.path.join(directory, expanded))
             if os.path.isfile(candidate):
-                return candidate
-        return candidates[-1]
+                self.hits[expanded] = candidate
+                break
+        return candidate
 
 
 def _unset_include_diagnostic(
@@ -273,12 +272,12 @@ class _ClosureWalk:
                             row,
                             index,
                             target.span(),
-                            tokens[1][1].group().lower(),
+                            spice_lib_section(tokens[1][1].group()),
                             section,
                         )
                     )
                 elif library and len(tokens) == 1:
-                    section = tokens[0][1].group().lower()
+                    section = spice_lib_section(tokens[0][1].group())
             elif library and re.match(r"^\s*\.endl\b", line, re.IGNORECASE):
                 section = None
 

@@ -1,0 +1,1 @@
+- `klt extract --check` verifies the written SPICE bytes against the report’s `netlist_sha256`. Use `--netlist FILE` for a moved or external netlist. The check reports why it skipped a netlist and exits 4 when a file with a recorded digest is unavailable and the inputs match (#10569).

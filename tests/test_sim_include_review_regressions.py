@@ -4,13 +4,19 @@ from pathlib import Path
 
 import pytest
 
-from helpers.sim_include_search_fixtures import _materialize, _op_current, _write
+from helpers.sim_include_search_fixtures import (
+    _currents,
+    _deck,
+    _materialize,
+    _model_job,
+    _op_current,
+    _staged_deck,
+    _write,
+)
 from helpers.tool_probes import requires_ngspice
 from klayout_tools import sim, sim_checkpoint
 from klayout_tools import sim_netlist_includes as ni
 from klayout_tools import sim_staging as st
-from klayout_tools.sim_batch_contract import BATCH_NETLIST_FILENAME
-from klayout_tools.sim_batch_netlist import BatchNetlist
 
 LOAD = "Vd d 0 1\nXR1 d 0 load\n.subckt load a b\nR1 a b {RVAL}\n.ends\n"
 
@@ -100,34 +106,6 @@ def test_library_section_dependencies_survive_deck_copy(
     assert _op_current(deck, tmp_path / "relocated", 1) == original
 
 
-def _model_job(body, root, *, captured):
-    request = {
-        "models": {"lib": "models/top.lib"},
-        "corners": {"process": ["tt"]},
-        "options": {"stage_model_inputs": True},
-    }
-    snapshot = (
-        BatchNetlist.capture(request, str(body)).require_staged() if captured else None
-    )
-    job = st.stage_sim_job(
-        request,
-        str(body),
-        request_dir=str(body.parent),
-        netlist_staged_name=BATCH_NETLIST_FILENAME,
-        backend="batch",
-        captured_netlist=snapshot,
-    )
-    root.mkdir()
-    _materialize(job.files, root)
-    staged = root / job.netlist.netlist.staged_name
-    # The generated corner references the request's model library. The library
-    # is expanded after the complete body include has been read.
-    staged.write_text(
-        staged.read_text() + f'\n.lib "{root / job.request["models"]["lib"]}" tt\n'
-    )
-    return staged
-
-
 @requires_ngspice(min_major=46)
 @pytest.mark.parametrize("captured", [False, True])
 @pytest.mark.parametrize("nested", [False, True])
@@ -148,7 +126,8 @@ def test_model_dependencies_keep_netlist_search_path(tmp_path, captured, nested)
     _write(tmp_path, "models/top.lib", ".lib tt\n.include common.cir\n.endl tt\n")
     _write(tmp_path, "models/common.cir", ".param RVAL=2k\n")
     raw = _write(tmp_path, "raw.cir", text + ".lib models/top.lib tt\n")
-    staged = _model_job(body, tmp_path / "job", captured=captured)
+    root, job = _model_job(body, tmp_path / "job", captured=captured)
+    staged = _staged_deck(root, job, ["tt"])
     assert _op_current(str(raw), tmp_path / "raw", 1) == pytest.approx(-1e-3)
     assert _op_current(str(staged), tmp_path / "staged", 1) == pytest.approx(-1e-3)
 
@@ -166,7 +145,8 @@ def test_model_library_expansion_follows_inline_includes(tmp_path):
     _write(tmp_path, "models/x/inner.cir", ".param RVAL=1k\n")
     _write(tmp_path, "models/a/inner.cir", ".param RVAL=2k\n")
     raw = _write(tmp_path, "raw.cir", LOAD + ".lib models/top.lib tt\n")
-    staged = _model_job(body, tmp_path / "job", captured=False)
+    root, job = _model_job(body, tmp_path / "job", captured=False)
+    staged = _staged_deck(root, job, ["tt"])
     assert _op_current(str(raw), tmp_path / "raw", 1) == pytest.approx(-0.5e-3)
     assert _op_current(str(staged), tmp_path / "staged", 1) == pytest.approx(-0.5e-3)
     relocated_dir = tmp_path / "relocated"
@@ -177,6 +157,290 @@ def test_model_library_expansion_follows_inline_includes(tmp_path):
     assert _op_current(relocated, tmp_path / "relocated-op", 1) == pytest.approx(
         -0.5e-3
     )
+
+
+# --- issue #10324: each corner's sections resolve in their own context --------
+
+
+def _section_tree(tmp_path, *, ss_includes=False):
+    """The issue's tree: ``top.lib`` selects ``x/other.lib`` for ``ss`` and
+    ``y/active.lib`` for ``tt``; an ``inner.cir`` sits beside each (1k in
+    ``x/``, 2k in ``y/``). Only ``active.lib`` names it, unless
+    ``ss_includes`` gives ``other.lib`` the same line."""
+    body = _write(tmp_path, "body.cir", LOAD)
+    _write(
+        tmp_path,
+        "models/top.lib",
+        ".lib ss\n.lib x/other.lib ss\n.endl ss\n"
+        ".lib tt\n.lib y/active.lib tt\n.endl tt\n",
+    )
+    _write(
+        tmp_path,
+        "models/x/other.lib",
+        ".lib ss\n"
+        + (".include inner.cir\n" if ss_includes else "* unused\n")
+        + ".endl ss\n",
+    )
+    _write(tmp_path, "models/x/inner.cir", ".param RVAL=1k\n")
+    _write(tmp_path, "models/y/active.lib", ".lib tt\n.include inner.cir\n.endl tt\n")
+    _write(tmp_path, "models/y/inner.cir", ".param RVAL=2k\n")
+    return body
+
+
+def _shared_tree(tmp_path):
+    """Both sections select ``common`` of ``shared.lib``, whose one
+    ``.include inner.cir`` reads ``x/inner.cir`` after ``ss`` (``x/`` is on
+    the search list) and ``y/inner.cir`` after ``tt``."""
+    body = _write(tmp_path, "body.cir", LOAD)
+    _write(
+        tmp_path,
+        "models/top.lib",
+        ".lib ss\n.lib x/other.lib ss\n.lib shared.lib common\n.endl ss\n"
+        ".lib tt\n.lib y/active.lib tt\n.lib shared.lib common\n.endl tt\n",
+    )
+    _write(tmp_path, "models/x/other.lib", ".lib ss\n* ss\n.endl ss\n")
+    _write(tmp_path, "models/y/active.lib", ".lib tt\n* tt\n.endl tt\n")
+    _write(
+        tmp_path, "models/shared.lib", ".lib common\n.include inner.cir\n.endl common\n"
+    )
+    _write(tmp_path, "models/x/inner.cir", ".param RVAL=1k\n")
+    _write(tmp_path, "models/y/inner.cir", ".param RVAL=2k\n")
+    return body
+
+
+def _cards(corner):
+    """The sections one ``corners.process`` entry's deck selects."""
+    return list(corner["sections"]) if isinstance(corner, dict) else [corner]
+
+
+@requires_ngspice(min_major=46)
+@pytest.mark.parametrize("captured", [False, True])
+def test_unused_library_section_cannot_move_a_selected_dependency(tmp_path, captured):
+    """Only ``tt`` is selected, but the ``ss`` section's library used to be
+    read first, putting ``x/`` ahead of ``y/`` on the search list."""
+    body = _section_tree(tmp_path)
+    root, job = _model_job(body, tmp_path / "job", captured=captured)
+    staged = _staged_deck(root, job, ["tt"])
+    raw = _deck(tmp_path, "raw.cir", ["tt"], "models/top.lib")
+    assert _currents(tmp_path, [raw], "raw") == pytest.approx([-0.5e-3])
+    assert _currents(tmp_path, [staged], "staged") == pytest.approx([-0.5e-3])
+
+
+@requires_ngspice(min_major=46)
+@pytest.mark.parametrize("captured", [False, True])
+@pytest.mark.parametrize(
+    "layout", ["unused-section", "top-level", "nested", "only-in-x"]
+)
+def test_library_reads_all_includes_before_expanding_selected_cards(
+    tmp_path, captured, layout
+):
+    body = _write(tmp_path, "body.cir", "Vd d 0 1\nR0 d 0 1meg\n")
+    early = ".include x/u.cir\n"
+    if layout != "top-level":
+        early = ".lib ss\n" + early + ".endl ss\n"
+    _write(tmp_path, "models/x/u.cir", "Ru d 0 3k\n")
+    _write(tmp_path, "models/x/inner.cir", "Rx d 0 1k\n")
+    active = ".include inner.cir\n"
+    expected = -1.001e-3
+    if layout != "only-in-x":
+        _write(tmp_path, "models/y/f.cir", "Rf d 0 1k\n")
+        _write(tmp_path, "models/y/inner.cir", "Ry d 0 2k\n")
+        active = ".include y/f.cir\n" + active
+        expected = -2.001e-3
+    library = early + ".lib tt\n" + active + ".endl tt\n"
+    if layout == "nested":
+        _write(tmp_path, "models/nested.lib", library)
+        library = ".lib tt\n.lib nested.lib tt\n.endl tt\n"
+    _write(tmp_path, "models/top.lib", library)
+    raw = _deck(tmp_path, "raw.cir", ["tt"], "models/top.lib")
+    assert _op_current(str(raw), tmp_path / "raw", 1) == pytest.approx(expected)
+    root, job = _model_job(body, tmp_path / "job", captured=captured)
+    staged = _staged_deck(root, job, ["tt"])
+    assert _op_current(str(staged), tmp_path / "staged", 1) == pytest.approx(expected)
+
+
+@requires_ngspice(min_major=46)
+def test_library_cards_in_included_fragments_inherit_the_calling_section(tmp_path):
+    body = _section_tree(tmp_path)
+    _write(
+        tmp_path,
+        "models/top.lib",
+        ".lib ss\n.include unused.inc\n.endl ss\n"
+        ".lib tt\n.include selected.inc\n.endl tt\n",
+    )
+    _write(tmp_path, "models/unused.inc", ".lib x/other.lib ss\n")
+    _write(tmp_path, "models/selected.inc", ".lib y/active.lib tt\n")
+    raw = _deck(tmp_path, "raw.cir", ["tt"], "models/top.lib")
+    current = _op_current(str(raw), tmp_path / "raw", 1)
+    assert current == pytest.approx(-0.5e-3)
+    root, job = _model_job(body, tmp_path / "job", captured=False)
+    assert _op_current(
+        str(_staged_deck(root, job, ["tt"])), tmp_path / "staged", 1
+    ) == pytest.approx(current)
+
+
+@requires_ngspice(min_major=46)
+@pytest.mark.parametrize("process", [["tt", "ss"], ["ss", "tt"]])
+@pytest.mark.parametrize("active_in_ss", [False, True])
+def test_inactive_include_resolution_does_not_bind_another_corner(
+    tmp_path, process, active_in_ss
+):
+    body = _write(tmp_path, "body.cir", "Vd d 0 1\nR0 d 0 1meg\n")
+    section = "use" if active_in_ss else "empty"
+    _write(
+        tmp_path,
+        "models/top.lib",
+        ".lib tt\n.lib x/seed.lib tt\n.lib shared.lib empty\n.lib tt.lib tt\n.endl tt\n"
+        f".lib ss\n.lib y/seed.lib ss\n.lib shared.lib {section}\n"
+        ".lib ss.lib ss\n.endl ss\n",
+    )
+    _write(tmp_path, "models/x/seed.lib", ".lib tt\n* seed\n.endl tt\n")
+    _write(tmp_path, "models/y/seed.lib", ".lib ss\n* seed\n.endl ss\n")
+    _write(
+        tmp_path,
+        "models/shared.lib",
+        ".lib use\n.include spare/inner.cir\n.endl use\n"
+        ".lib empty\n* empty\n.endl empty\n",
+    )
+    _write(tmp_path, "models/x/spare/inner.cir", "Rx d 0 1k\n")
+    _write(tmp_path, "models/y/spare/inner.cir", "Ry d 0 2k\n")
+    # Even a discarded include must visit the actual directory for this corner.
+    _write(tmp_path, "models/x/spare/load.cir", "Rload d 0 1k\n")
+    _write(tmp_path, "models/y/spare/load.cir", "Rload d 0 2k\n")
+    for corner in process:
+        _write(
+            tmp_path,
+            f"models/{corner}.lib",
+            f".lib {corner}\n.include load.cir\n.endl\n",
+        )
+    raw = [
+        _deck(tmp_path, f"raw{n}.cir", [corner], "models/top.lib")
+        for n, corner in enumerate(process)
+    ]
+    currents = {"tt": -1.001e-3, "ss": -1.001e-3 if active_in_ss else -0.501e-3}
+    expected = [currents[corner] for corner in process]
+    assert _currents(tmp_path, raw, "raw") == pytest.approx(expected)
+    root, job = _model_job(body, tmp_path / "job", captured=False, process=process)
+    staged = [
+        _staged_deck(root, job, [corner], f"corner{n}.cir")
+        for n, corner in enumerate(process)
+    ]
+    assert _currents(tmp_path, staged, "staged") == pytest.approx(expected)
+
+
+_CORNERS = [
+    # (corners.process, the current each corner's deck measures raw)
+    (["ss"], (-1e-3,)),
+    (["tt", "ss"], (-0.5e-3, -1e-3)),
+    (["ss", "tt"], (-1e-3, -0.5e-3)),
+    ([{"name": "ss_tt", "sections": ["ss", "tt"]}], (-1e-3,)),
+    ([{"name": "tt_ss", "sections": ["tt", "ss"]}], (-0.5e-3,)),
+    (["tt", {"name": "tt_ss", "sections": ["tt", "ss"]}], (-0.5e-3, -0.5e-3)),
+]
+
+
+@requires_ngspice(min_major=46)
+@pytest.mark.parametrize("captured", [False, True])
+@pytest.mark.parametrize("process, expected", _CORNERS)
+def test_each_corner_resolves_models_like_its_own_deck(
+    tmp_path, captured, process, expected
+):
+    """The alternate corner, separate corners and one ordered bundle each
+    measure what the engine measures for the same deck: a section's search
+    state never leaks into another corner's selection."""
+    body = _section_tree(tmp_path, ss_includes=True)
+    raw = [
+        _deck(tmp_path, f"raw{n}.cir", _cards(corner), "models/top.lib")
+        for n, corner in enumerate(process)
+    ]
+    assert _currents(tmp_path, raw, "raw") == pytest.approx(list(expected))
+    root, job = _model_job(body, tmp_path / "job", captured=captured, process=process)
+    staged = [
+        _staged_deck(root, job, _cards(corner), f"corner{n}.cir")
+        for n, corner in enumerate(process)
+    ]
+    assert _currents(tmp_path, staged, "staged") == pytest.approx(
+        _currents(tmp_path, raw, "again")
+    )
+
+
+@requires_ngspice(min_major=46)
+@pytest.mark.parametrize("captured", [False, True])
+def test_netlist_library_directory_follows_the_corner_models(tmp_path, captured):
+    """The netlist's own ``.lib`` cards expand after the corner's model
+    cards, so a file beside such a library cannot be found ahead of the
+    model's own."""
+    body = _write(tmp_path, "body.cir", ".lib nb/body.lib tt\n" + LOAD)
+    _write(tmp_path, "nb/body.lib", ".lib tt\n* body library\n.endl tt\n")
+    _write(tmp_path, "models/top.lib", ".lib tt\n.lib y/active.lib tt\n.endl tt\n")
+    _write(tmp_path, "models/y/active.lib", ".lib tt\n.include inner.cir\n.endl tt\n")
+    _write(tmp_path, "nb/inner.cir", ".param RVAL=1k\n")
+    _write(tmp_path, "models/y/inner.cir", ".param RVAL=2k\n")
+    root, job = _model_job(body, tmp_path / "job", captured=captured)
+    raw = _deck(tmp_path, "raw.cir", ["tt"], "models/top.lib")
+    staged = _staged_deck(root, job, ["tt"])
+    assert _currents(tmp_path, [raw], "raw") == pytest.approx([-0.5e-3])
+    assert _currents(tmp_path, [staged], "staged") == pytest.approx([-0.5e-3])
+
+
+def _included_section_tree(tmp_path):
+    body = _shared_tree(tmp_path)
+    _write(
+        tmp_path, "models/shared.lib", "* sections defined inline\n.include inner.cir\n"
+    )
+    for directory, resistance in [("x", "1k"), ("y", "2k")]:
+        _write(
+            tmp_path,
+            f"models/{directory}/inner.cir",
+            f".lib common\n.param RVAL={resistance}\n.endl common\n",
+        )
+    return body
+
+
+_AMBIGUOUS = [
+    # (tree, corners.process, raw current per deck, conflicting file, section)
+    (_shared_tree, ["tt", "ss"], (-0.5e-3, -1e-3), "shared.lib", "ss"),
+    (_included_section_tree, ["tt", "ss"], (-0.5e-3, -1e-3), "shared.lib", "ss"),
+    (
+        lambda tmp_path: _section_tree(tmp_path, ss_includes=True),
+        ["tt", {"name": "ss_tt", "sections": ["ss", "tt"]}],
+        (-0.5e-3, -1e-3),
+        "y/active.lib",
+        "tt",
+    ),
+]
+
+
+@requires_ngspice(min_major=46)
+@pytest.mark.parametrize("captured", [False, True])
+@pytest.mark.parametrize(
+    "tree, process, expected, carrier, section",
+    _AMBIGUOUS,
+    ids=["shared-library", "included-section", "corner-and-bundle"],
+)
+def test_dependency_resolving_differently_per_corner_is_refused(
+    tmp_path, captured, tree, process, expected, carrier, section
+):
+    """One staged copy of a file cannot read two files: the engine reads
+    another ``inner.cir`` for the second corner, so staging refuses by name
+    rather than measure the wrong circuit for one of them."""
+    body = tree(tmp_path)
+    raw = [
+        _deck(tmp_path, f"raw{n}.cir", _cards(corner), "models/top.lib")
+        for n, corner in enumerate(process)
+    ]
+    assert _currents(tmp_path, raw, "raw") == pytest.approx(list(expected))
+    with pytest.raises(sim.SimError) as excinfo:
+        _model_job(body, tmp_path / "job", captured=captured, process=process)
+    message = str(excinfo.value)
+    assert message.startswith(
+        "backend 'batch': models.lib: `.include` 'inner.cir' in "
+        f"'{tmp_path / 'models' / carrier}' line 2 resolves to "
+    )
+    assert f"section {section!r} of library '{tmp_path / 'models/top.lib'}'" in message
+    assert f"'{tmp_path / 'models/x/inner.cir'}'" in message
+    assert f"'{tmp_path / 'models/y/inner.cir'}'" in message
+    assert "one staged copy of the file cannot read both" in message
 
 
 def test_deep_include_chain_can_resume_and_relocate(tmp_path):

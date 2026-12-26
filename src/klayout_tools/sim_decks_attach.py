@@ -24,7 +24,17 @@ import json
 from functools import partial
 from typing import Any
 
-from . import remote_transport, sim_batch, sim_batch_plan, sim_decks, sim_decks_collect
+from . import (
+    remote_transport,
+    sim_batch,
+    sim_batch_observer,
+    sim_batch_plan,
+    sim_decks,
+    sim_decks_collect,
+)
+from .sim_batch_cancel import terminal_or_cancelled
+from .sim_decks_batch import ClientTimestamps
+from .sim_decks_shard_map import DeckShardManifest
 from .sim_errors import SimError
 
 ATTACH_MISMATCH_CODE = "attach_request_mismatch"
@@ -138,3 +148,34 @@ def attach_single_job(
         )
     except sim_batch.BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
+
+
+def partial_state(
+    config: sim_batch.BatchConfig,
+    manifest: DeckShardManifest,
+    entry: dict[str, Any],
+    timestamps: ClientTimestamps,
+) -> tuple[str, dict[str, Any] | None]:
+    """Read one shard status for partial attach and record any terminal observation."""
+    job_id = str(entry["job_id"])
+    try:
+        status = sim_batch._read_status(config, job_id, sim_batch._run_subprocess)
+    except Exception:  # An unreadable status is "unknown".
+        status = None
+    # Record terminal IDs even when cancellation ends collection before polling.
+    state = str((status or {}).get("state") or "unknown")
+    on_state = sim_batch_observer.observed_state_hook(job_id)
+    if state in sim_batch.BATCH_TERMINAL_STATES:
+        timestamps.observe_terminal()
+        if on_state is not None:
+            on_state(state)
+    terminal_or_cancelled(job_id, status or {})
+    if (
+        state in sim_batch.BATCH_WAITING_STATES
+        or state in sim_batch.BATCH_TERMINAL_STATES
+    ):
+        # The worker ran. Even if collection fails, a submit retry must skip it.
+        manifest.mark(entry["index"], "launched")
+    elif entry.get("state") == "submitted":
+        return "unlaunched", status
+    return state, status
