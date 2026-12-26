@@ -163,8 +163,9 @@ Every run is bounded by `--timeout-s`. xschem is launched in its **own
 session** (and therefore its own process group), and on timeout:
 
 1. SIGTERM is sent to the whole process group;
-2. if anything is still alive after a short grace window, **SIGKILL** is sent
-   to the whole process group.
+2. if anything in the group is still alive after a short grace window, even
+   when xschem itself has already exited, **SIGKILL** is sent to the whole
+   process group.
 
 Neither half is boilerplate. SIGTERM alone is not sufficient — a wedged xschem
 routes SIGTERM straight back into the re-entered handler it is stuck in and
@@ -200,8 +201,9 @@ env -u DISPLAY -u WAYLAND_DISPLAY \
     klt netlist tests/data/netlist/shorted_pins.sch --render shorted_pins.svg
 ```
 
-Parent directories are created as needed, and a symlink destination is written
-through to its target, as for `-o`.
+Parent directories are created as needed. A symlink destination is written
+through to its target; an existing image must be writable and keeps its access
+bits; a new one gets the caller's umask.
 
 **SVG is the format, and the only one.** The destination must end in `.svg`
 (case-insensitive) or the command exits `1` before xschem is launched. xschem
@@ -226,18 +228,27 @@ recorded and not trusted: for a schematic that does not exist it exits `0` and
 draws an empty sheet (which is why the schematic is checked before the
 launch). xschem draws into a private temp directory, removed before the
 command returns. klt reads the image there, requires it to be well-formed XML
-with an `<svg>` root and no document type declaration, and only then moves it
-over the destination **in one step**. A run that hangs, draws nothing or draws
-something broken exits `1`, puts nothing on stdout under `--format json`, and
+with an `<svg>` root in the SVG namespace and no document type declaration, and
+only then moves it over the destination **in one step**. A run that hangs,
+draws nothing or draws something broken exits `1`, puts nothing on stdout under `--format json`, and
 leaves whatever was already at the destination untouched: a file from an
 earlier run is never mistaken for this one's output, and no partial image is
 ever published.
+
+**A file xschem could not read in full is a failure.** Given a truncated or
+damaged schematic or symbol, xschem 3.4.7 exits `0` and draws the records it
+did read. When it reports that (`EOF reached, malformed {...} string input`,
+`missing fields`, `premature end of ascii block` or `SKIP RECORD`), the run
+exits `1`, quotes those lines and leaves the destination untouched. A valid
+empty schematic still renders.
 
 The run is bounded by `--timeout-s` with the same
 [escalation as a netlist](#timeout-and-sigkill-escalation), on the renderer's
 whole process group: a stuck renderer, and anything it spawned, is gone
 within the bound plus a bounded cleanup, and the message ends `No image was
-written to <destination>: a file already there is untouched.`
+written to <destination>: a file already there is untouched.` Under
+`--render`, `--timeout-s` must be positive, finite and at most `2000000`; any
+other value exits `1` before xschem is launched.
 
 **A symbol xschem cannot load is drawn as a box, and reported.** The instance
 appears as a `---MISSING SYMBOL---` placeholder, exactly as in the editor, so
@@ -295,7 +306,8 @@ abridged here):
 
 `output`, `netlist`, `instances`, `block` and `drift` are absent in a render.
 
-Verification status: pinned by `tests/test_netlist_render.py` and
+Verification status: pinned by `tests/test_netlist_render.py`,
+`tests/test_netlist_render_publish.py` and
 `tests/test_netlist_render_cli.py` against a stub `xschem` (the forced flags,
 the private directory, a renderer that draws nothing, one that hangs after a
 partial write while ignoring SIGTERM, a destination holding known bytes, the
@@ -1632,7 +1644,7 @@ $ klt netlist <sch> -o <spice> --block --format json \
 | Code | Meaning |
 | --- | --- |
 | `0` | The netlist was exported (`status: "generated"`), `--check` found the committed netlist still matches (`"match"`), or `--render` drew the image (`"rendered"`). |
-| `1` | Failed to run — unreadable schematic, missing `--rcfile`, xschem not found or unlaunchable, xschem hung (timeout, after SIGTERM→SIGKILL escalation), disk-undo failure, no fresh output file, or an unwritable `--output`. Under `--backend batch`, also every batch failure (see [Batch backend](#batch-backend)), with `error.code` set, and `--subckt` under `--backend batch`. Under `--render`: a destination that is not `.svg`, no fresh or no well-formed image, an unwritable destination, or `--backend batch`. |
+| `1` | Failed to run — unreadable schematic, missing `--rcfile`, xschem not found or unlaunchable, xschem hung (timeout, after SIGTERM→SIGKILL escalation), disk-undo failure, no fresh output file, or an unwritable `--output`. Under `--backend batch`, also every batch failure (see [Batch backend](#batch-backend)), with `error.code` set, and `--subckt` under `--backend batch`. Under `--render`: a destination that is not `.svg`, a `--timeout-s` that is not positive, finite and at most `2000000`, no fresh or no well-formed image, a schematic or symbol xschem could not read in full, an unwritable destination, or `--backend batch`. |
 | `2` | Usage error (missing destination, bad `--format` value) — from argparse. `--ignore-comments` without `--check`, `--subckt` without `--block --check`, and a flag that shapes the export given with `--render`, are reported through the [error envelope](../json-contract.md#exit-codes) instead. |
 | `3` | `--check` found the committed netlist drifted (or is absent). |
 

@@ -23,7 +23,8 @@ not the verdict: for a schematic that does not exist it exits 0 and still
 writes an empty sheet. xschem draws into a private temp directory; the image
 is read, parsed as XML, and only then moved over ``PATH`` in one step, so a
 run that hangs, writes nothing or writes something broken leaves whatever was
-at ``PATH`` untouched and exits 1.
+at ``PATH`` untouched and exits 1. So does a run in which xschem says it could
+not read part of a file: it exits 0 and draws what it did read.
 
 The run is bounded like a netlist:
 :func:`klayout_tools.netlist_xschem._launch_xschem` gives xschem its own
@@ -41,7 +42,7 @@ fails on the same schematic. See ``docs/cli/netlist.md``.
 
 from __future__ import annotations
 
-import contextlib
+import math
 import os
 import re
 import shutil
@@ -51,7 +52,6 @@ import xml.etree.ElementTree as ET
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
-from uuid import uuid4
 
 from ._provenance import content_hash_bytes
 from .netlist import _pdk_consistency, _resolve_symbol_path
@@ -95,10 +95,20 @@ MISSING_SYMBOLS_CODE = "missing_symbols"
 #: What xschem draws in place of an instance whose symbol it could not load.
 _MISSING_SYMBOL_MARKER = b"---MISSING SYMBOL---"
 
-#: A document type or entity declaration. xschem's SVG carries neither, and
-#: text from the schematic's labels reaches the file, so one here is refused
-#: before any XML parser sees it rather than expanded by one.
-_DTD_RE = re.compile(rb"<!\s*(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
+#: The namespaced tag of an SVG document's root element.
+_SVG_ROOT_TAG = "{http://www.w3.org/2000/svg}svg"
+
+#: The lines in which xschem 3.4.7 says it could not read part of a schematic
+#: or symbol (a truncated, short or unknown record). It then draws the rest.
+_INCOMPLETE_LOAD_RE = re.compile(
+    r"^.*(?:EOF reached, malformed|[Ww](?:ARNING|arning):\s+missing fields"
+    r"|premature end of ascii block|^SKIP RECORD).*$",
+    re.MULTILINE,
+)
+
+#: The longest accepted ``--timeout-s``. The OS wait behind it counts
+#: milliseconds in a C ``int``, and overflows a little above this.
+MAX_TIMEOUT_S = 2_000_000.0
 
 #: Payload schema version (``docs/json-contract.md``; versioned per command,
 #: the same value as ``klt netlist``'s).
@@ -141,8 +151,11 @@ def _validate_render_inputs(
             f"{IMAGE_SUFFIX}: got {output!r}. xschem draws a PNG only with an X "
             "server, which a headless run does not have"
         )
-    if timeout_s <= 0:
-        raise NetlistError(f"--timeout-s must be positive (got {timeout_s})")
+    if not (math.isfinite(timeout_s) and 0 < timeout_s <= MAX_TIMEOUT_S):
+        raise NetlistError(
+            "--timeout-s must be positive and finite, at most "
+            f"{MAX_TIMEOUT_S:.0f} (got {timeout_s})"
+        )
     if rcfile is not None and not os.path.isfile(rcfile):
         raise NetlistError(f"xschemrc file not found: {rcfile}")
 
@@ -175,27 +188,49 @@ def _resolve_produced_image(
     )
 
 
-def _parse_image(data: bytes) -> ET.Element:
-    """The parsed ``<svg>`` root; an image that is not well-formed XML with
-    an ``svg`` root is not an image klt will publish."""
-    if _DTD_RE.search(data):
+class _NoDtdBuilder(ET.TreeBuilder):
+    """Refuses a document type declaration as the parser reports it, so in
+    every encoding it reads. Entities can only be declared inside one, and
+    text from the schematic's labels reaches the file."""
+
+    def doctype(self, name: str, pubid: str | None, system: str | None) -> None:
         raise NetlistError(
             "xschem wrote an image carrying a document type or entity "
             "declaration, which its SVG never does, so it was not published"
         )
+
+
+def _parse_image(data: bytes) -> ET.Element:
+    """The parsed ``<svg>`` root; an image that is not well-formed XML with
+    an SVG-namespace ``svg`` root is not an image klt will publish."""
+    parser = ET.XMLParser(target=_NoDtdBuilder())  # noqa: S314 - DTDs refused
     try:
-        root = ET.fromstring(data)  # noqa: S314 - xschem-written SVG in the run's private temp dir; a DTD is refused above
-    except ET.ParseError as exc:
+        parser.feed(data)
+        root = parser.close()
+    except (ET.ParseError, LookupError, ValueError) as exc:  # the last two: encoding
         raise NetlistError(
             f"xschem wrote an image that is not well-formed XML ({exc}), so it "
             "was not published"
         ) from exc
-    if root.tag.rsplit("}", 1)[-1] != IMAGE_FORMAT:
+    if root.tag != _SVG_ROOT_TAG:
         raise NetlistError(
             f"xschem wrote a file whose root element is {root.tag!r}, not "
-            f"<{IMAGE_FORMAT}>, so it was not published"
+            f"<{IMAGE_FORMAT}> in the SVG namespace, so it was not published"
         )
     return root
+
+
+def _require_complete_load(output: str, stdout: str, stderr: str) -> None:
+    """Refuse the image when xschem reported a record it could not read."""
+    found = _INCOMPLETE_LOAD_RE.findall(f"{stderr}\n{stdout}")
+    if found:
+        listed = "\n".join(dict.fromkeys(line.strip() for line in found))
+        raise NetlistError(
+            "xschem could not read all of the schematic or a symbol it uses, so "
+            "the image it drew is incomplete and was not published. Nothing was "
+            f"written to {output}: a file already there is untouched. xschem "
+            f"reported:\n{listed}"
+        )
 
 
 def _pixels(value: str | None) -> int | None:
@@ -240,27 +275,22 @@ def missing_symbols_warning(
 def _publish(output: str, data: bytes) -> None:
     """Replace ``output`` with ``data`` in one step, or leave it as it was.
 
-    A symlink is written through to its target, as ``-o`` writes a netlist.
-    The image is staged in that target's directory and renamed onto the
-    target, so the ``os.replace`` is atomic, never crosses a filesystem and
-    never exposes a partial file. A new file gets the caller's umask, like
-    any artifact klt writes.
+    Written by the report writer ``-o`` reports use: a symlink is written
+    through to its target; the image is staged beside that target and renamed
+    onto it; an existing file must be writable and keeps its access bits; a
+    new one gets the caller's umask.
     """
+    from .cli.output import report_destination
+
     target = Path(os.path.realpath(output))
-    staged = target.parent / f".klt-{uuid4().hex}.tmp"
     try:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        # Still a link after realpath means a symlink loop.
+        # The writer streams straight into a FIFO or device, which is not one
+        # step, so those are refused. Still a link after realpath: a loop.
         if target.is_symlink() or target.exists() and not target.is_file():
             raise NetlistError(f"cannot replace non-regular output: {output}")
-        handle = os.open(staged, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666)
-        try:
-            with os.fdopen(handle, "wb") as stream:
-                stream.write(data)
-            os.replace(staged, target)
-        finally:
-            with contextlib.suppress(OSError):
-                os.unlink(staged)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with report_destination(output) as stream:
+            stream.write(data)
     except OSError as exc:
         raise NetlistError(f"could not write image to {output}: {exc}") from exc
 
@@ -316,8 +346,8 @@ def run_render(
     :class:`NetlistError` for every failure mode -- unreadable schematic, a
     destination that is not ``.svg``, missing/unlaunchable xschem, the
     timeout (after SIGTERM->SIGKILL escalation), no fresh image, an image
-    that is not well-formed, or an unwritable ``output`` -- and in each case
-    writes nothing to ``output``.
+    that is not well-formed, a file xschem could not read in full, or an
+    unwritable ``output`` -- and in each case writes nothing to ``output``.
     """
     _validate_render_inputs(schematic, output, timeout_s, rcfile)
     resolved_symbol_path = _resolve_symbol_path(symbol_path)
@@ -354,6 +384,7 @@ def run_render(
         with open(produced, "rb") as handle:
             data = handle.read()
         root = _parse_image(data)
+        _require_complete_load(output, stdout, stderr)
         _publish(output, data)
 
         warnings: list[dict[str, Any]] = []

@@ -129,7 +129,7 @@ def emit_success(
 
 
 @contextlib.contextmanager
-def _report_destination(path: str) -> Iterator[BinaryIO]:
+def report_destination(path: str) -> Iterator[BinaryIO]:
     """Stage regular files next to their target. Keep symlinks and streams usable.
 
     A failed write re-raises :class:`OSError` carrying the errno text but not
@@ -182,7 +182,7 @@ def write_json_file(payload: dict, path: str) -> None:
     ``json.dump`` rather than building a second in-memory copy. Raises
     :class:`OSError` if ``path`` cannot be written.
     """
-    with _report_destination(path) as raw:
+    with report_destination(path) as raw:
         stream = (
             gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0)
             if path.endswith(".gz")

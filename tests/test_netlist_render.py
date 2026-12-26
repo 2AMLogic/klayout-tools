@@ -14,8 +14,9 @@ not an image, and hanging -- after a partial write, ignoring SIGTERM, with a
 background grandchild an un-grouped kill would orphan. In every case the
 destination must end exactly as it began.
 
-The CLI surface and the units are in ``test_netlist_render_cli.py``; the live
-cases against real xschem are in ``test_netlist_render_real_xschem.py``.
+The CLI surface and the units are in ``test_netlist_render_cli.py``; what may
+replace the destination, and how, in ``test_netlist_render_publish.py``; the
+live cases against real xschem in ``test_netlist_render_real_xschem.py``.
 """
 
 from __future__ import annotations

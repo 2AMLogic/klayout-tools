@@ -168,3 +168,28 @@ def test_a_png_destination_is_refused_before_real_xschem_runs(display_free, caps
     error = json.loads(capsys.readouterr().err)["error"]
     assert "must end in .svg" in error["message"]
     assert not (display_free / "shorted_pins.png").exists()
+
+
+def test_real_xschem_truncated_schematic_is_refused_and_an_empty_one_draws(
+    display_free, stock_library, capsys
+):
+    """Real xschem exits 0 on a schematic cut off inside its last pin and
+    draws the rest; that must not replace a good image. A valid empty sheet
+    is a complete load and still renders."""
+    whole = (_FIXTURES / "shorted_pins.sch").read_text(encoding="utf-8").rstrip()
+    truncated = display_free / "truncated.sch"
+    truncated.write_text(whole[:-8], encoding="utf-8")
+    image = display_free / "sheet.svg"
+    image.write_bytes(b"an image from an earlier run")
+
+    assert main(["netlist", str(truncated), "--render", str(image)]) == 1
+
+    assert "missing close brace" in capsys.readouterr().err
+    assert image.read_bytes() == b"an image from an earlier run"
+
+    empty = display_free / "empty.sch"
+    empty.write_text(whole.split("\nN ")[0] + "\n", encoding="utf-8")
+
+    assert main(["netlist", str(empty), "--render", str(image)]) == 0
+
+    assert "A" not in _texts(image)

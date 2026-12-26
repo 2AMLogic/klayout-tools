@@ -78,6 +78,9 @@ DEFAULT_TIMEOUT_S = 120.0
 #: delays the error.
 SIGTERM_GRACE_S = 2.0
 
+#: How often the grace period checks whether the process group has emptied.
+_GROUP_POLL_S = 0.02
+
 #: Seconds the ``xschem --version`` probe may take. Short on purpose: the probe
 #: is a courtesy, and a version that cannot be read quickly is reported as
 #: ``null`` rather than waited for.
@@ -116,8 +119,10 @@ def _signal_group(proc: subprocess.Popen, sig: int) -> None:
         try:
             pgid = os.getpgid(proc.pid)
         except OSError:
-            pgid = None
-        if pgid is not None and pgid == os.getpgrp():
+            # The leader is already reaped. Its group, fixed at launch by
+            # ``start_new_session=True``, is still its pid.
+            pgid = proc.pid
+        if pgid == os.getpgrp():
             pgid = None
     if pgid is not None:
         try:
@@ -131,9 +136,38 @@ def _signal_group(proc: subprocess.Popen, sig: int) -> None:
         pass
 
 
+def _group_exists(pgid: int) -> bool:
+    """Whether any process is left in group ``pgid`` (never our own group)."""
+    if not hasattr(os, "killpg") or pgid == os.getpgrp():
+        return False
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True  # It exists, even if it cannot be signalled.
+    return True
+
+
+def _stopped_within_grace(proc: subprocess.Popen) -> bool:
+    """Wait up to :data:`SIGTERM_GRACE_S` for ``proc`` *and every member of its
+    group* to be gone. The group id is ``proc.pid``, fixed at launch."""
+    deadline = time.monotonic() + SIGTERM_GRACE_S
+    while True:
+        # poll() reaps an exited leader, which would otherwise keep its group.
+        if proc.poll() is not None and not _group_exists(proc.pid):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(_GROUP_POLL_S)
+
+
 def _terminate_escalating(proc: subprocess.Popen) -> bool:
-    """SIGTERM ``proc``'s group, then SIGKILL it if it is still alive after
-    :data:`SIGTERM_GRACE_S`. Returns ``True`` if SIGKILL was needed.
+    """SIGTERM ``proc``'s group, then SIGKILL it if any member is still alive
+    after :data:`SIGTERM_GRACE_S`. Returns ``True`` if SIGKILL was needed.
+
+    The group is judged, not only its leader: xschem can exit on SIGTERM while
+    a helper it spawned ignores it.
 
     The escalation is not defensive boilerplate: issue #55 documents xschem
     wedged inside its own re-entered ``sig_handler``, where SIGTERM routes
@@ -142,16 +176,10 @@ def _terminate_escalating(proc: subprocess.Popen) -> bool:
     leave the hung process behind and report success at having stopped it.
     """
     _signal_group(proc, signal.SIGTERM)
-    try:
-        proc.wait(timeout=SIGTERM_GRACE_S)
+    if _stopped_within_grace(proc):
         return False
-    except subprocess.TimeoutExpired:
-        pass
     _signal_group(proc, signal.SIGKILL)
-    try:
-        proc.wait(timeout=SIGTERM_GRACE_S)
-    except subprocess.TimeoutExpired:  # pragma: no cover - SIGKILL is uncatchable
-        pass
+    _stopped_within_grace(proc)  # reaps the leader; SIGKILL is uncatchable
     return True
 
 
