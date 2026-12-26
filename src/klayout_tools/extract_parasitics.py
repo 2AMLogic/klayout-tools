@@ -575,7 +575,8 @@ def _measure_metal_roles(
     ``Region`` (``metal_regions``, for the coupling pass) and its graph
     role. The metal *capacitance* is deliberately not totalled here: it
     still needs the coupling deduction, so Pass 3 derives it from the raw
-    area recorded here.
+    area recorded here. A level with no coefficient records its ``Region``
+    and nothing else.
 
     Returns the running top-cell accumulators ``top_c_ff``/``top_r_ohm``
     (which :func:`_measure_non_metal_roles` started) with this net's metal
@@ -584,14 +585,13 @@ def _measure_metal_roles(
         layer_rc = parasitics_deck.metals[i]
         if i >= len(metal_index):
             continue
-        if layer_rc is None and not _level_couples(parasitics_deck, i):
-            continue
         region = l2n.polygons_of_net(net, metal_index[i])
         if region.is_empty():
             continue
         if layer_rc is None:
             # Issue #11236: a `null` level has no ground C or series R, but
-            # its geometry still feeds the coupling term it takes part in.
+            # it is still a plate for the coupling terms and for the
+            # non-adjacent-overlap diagnostic.
             state.metal_regions[i][net] = region
             continue
         area_um2 = region.area() * dbu * dbu
@@ -633,15 +633,6 @@ def _measure_metal_roles(
                     drawn_region=metal_drawn,
                 )
     return top_c_ff, top_r_ohm
-
-
-def _level_couples(parasitics_deck: ParasiticsDeck, level: int) -> bool:
-    """Whether a modelled overlap or sidewall coefficient reads ``level``."""
-    overlaps = parasitics_deck.metal_overlaps
-    sidewalls = parasitics_deck.metal_sidewalls
-    return any(
-        overlaps[i] is not None for i in (level - 1, level) if 0 <= i < len(overlaps)
-    ) or (level < len(sidewalls) and sidewalls[level] is not None)
 
 
 def _measure_ground_roles(
@@ -1131,24 +1122,21 @@ def _build_ground_entries(
         raw_c_ff, c_ff, metal_c_ff = _finalize_net_ground_c(
             net, parasitics_deck, state, deduction_um2
         )
-        if raw_c_ff <= 0.0 and net.cluster_id not in coupled_ids:
-            # `raw_c_ff` is exactly the pre-#760 ground capacitance (every
-            # role's full area *and* perimeter term, no coupling deduction),
-            # so this net-inclusion test is bit-for-bit the one `_compute_parasitics`
-            # applied before coupling existed: which nets appear in the
-            # output cannot change, only how much of each net's charge sits
-            # on the ground term vs. a coupling term.
+        if (
+            raw_c_ff <= 0.0
+            and state.base_r_ohm.get(net, 0.0) <= 0.0
+            and net.cluster_id not in coupled_ids
+        ):
+            # Nothing is modelled on the net: no ground C (`raw_c_ff`, every
+            # role's full area *and* perimeter term, before any coupling
+            # deduction), no series R and no coupling term. A net whose
+            # capacitance was *entirely* claimed by coupling still has
+            # `raw_c_ff > 0`, so it keeps a hub for its coupling `C` card.
             #
-            # No ground-eligible geometry at all (before any coupling
-            # deduction) means no load to hang a series R off of -- a bare
-            # series R to nothing is meaningless, so skip the net. A net
-            # whose geometry exists but was *entirely* claimed by coupling
-            # still reaches here (raw_c_ff > 0), so it still gets a
-            # star/hub for a coupling `C` card to attach to, even though its
-            # own reported `capacitance_ff` can be `0.0`.
-            # An endpoint of a coupling term stays even with all-zero or
-            # `null` ground coefficients (issue #11236), or the capacitor
-            # would be lost; curated decks never reach that case.
+            # A coefficient file (issue #11236) can zero any of the three
+            # independently, so each keeps the net on its own. Curated decks
+            # publish capacitance for every role that has resistance, so for
+            # them this is the pre-#760 `raw_c_ff > 0` test.
             continue
 
         results.append(

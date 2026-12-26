@@ -14,9 +14,15 @@ import json
 import os
 import subprocess
 
+import klayout.db as kdb
 import pytest
 
 from helpers.parasitics_file_fixtures import (
+    LABEL,
+    METAL0,
+    METAL1,
+    METAL2,
+    curated_document,
     document,
     make_wiring_layout,
     nets,
@@ -25,7 +31,10 @@ from helpers.parasitics_file_fixtures import (
     write_file,
 )
 from klayout_tools.cli import main
+from klayout_tools.decks import get_extraction_deck
+from klayout_tools.env_provenance_repo import checkout_root_for
 from klayout_tools.extract import (
+    ExtractError,
     check_extract_report,
     extract_netlist_from_layout,
     rerun_extract_report,
@@ -40,6 +49,7 @@ from klayout_tools.parasitics_file import (
 )
 from klayout_tools.pex import run_pex
 from klayout_tools.pex_dry_run import run_pex_dry_run
+from test_asap7_finfet import _draw_device
 from test_extract import _make_inverter_layout, _write_gds
 from test_parasitics_file_pex import devices_document, make_nmos_layout
 from test_pex import (
@@ -113,6 +123,153 @@ def test_new_parameters_keep_the_positional_slots():
     assert inner.index("lvs_net_names") == 42
 
 
+def _device_cards(path) -> list[str]:
+    return [
+        line for line in path.read_text().splitlines() if line.startswith(("M", "R"))
+    ]
+
+
+def test_zero_ground_capacitance_keeps_the_terminal_resistors(tmp_path):
+    gds = _write_gds(make_nmos_layout(), tmp_path / "nmos.gds")
+
+    def run(name: str, doc: dict) -> tuple[dict, list[str]]:
+        out = tmp_path / f"{name}.spice"
+        file = str(write_file(tmp_path, doc, f"{name}.json"))
+        report = run_extract(
+            gds, None, output=str(out), parasitics=True, parasitics_file=file
+        )
+        return report["parasitics"], _device_cards(out)
+
+    control, control_cards = run("control", devices_document())
+    doc = devices_document()
+    _no_ground(doc)
+    zeroed, zeroed_cards = run("zeroed", doc)
+
+    assert control["total_resistance_ohm"] > 0.0
+    assert sum(card.startswith("R") for card in control_cards) >= 3
+    assert zeroed_cards == control_cards
+    assert zeroed["total_resistance_ohm"] == control["total_resistance_ohm"]
+    assert zeroed["total_capacitance_ff"] == 0.0
+
+
+def test_a_null_level_is_still_a_plate_for_the_overlap_diagnostic(tmp_path):
+    """10 x 10 um plates on metal0 and metal2, metal1 drawn elsewhere."""
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+    top = layout.create_cell("TOP")
+    for name, layer, x0 in (("A", METAL0, 0), ("B", METAL2, 0), ("C", METAL1, 20000)):
+        box = kdb.Box(x0, 0, x0 + 10000, 10000)
+        top.shapes(layout.layer(layer, 0)).insert(box)
+        text = kdb.Text(name, kdb.Trans(box.center().x, box.center().y))
+        top.shapes(layout.layer(layer, LABEL)).insert(text)
+    doc = document()
+    doc["layers"]["metal_labels"][2] = f"{METAL2}/{LABEL}"
+    doc["metals"][0] = doc["metal_overlaps"][0] = None
+    doc["metal_sidewalls"][0] = doc["metal_sidewall_lookback_um"][0] = None
+
+    report = run_extract(
+        _write_gds(layout, tmp_path / "p.gds"),
+        None,
+        parasitics=True,
+        parasitics_file=str(write_file(tmp_path, doc)),
+    )
+
+    assert report["parasitics"]["unmodelled_overlap_by_layer_pair"] == {
+        "0/2": {"count": 1, "area_um2": pytest.approx(100.0)}
+    }
+
+
+# --------------------------------------------------------------------------- #
+# A FinFET deck extracts the metal stack only
+# --------------------------------------------------------------------------- #
+
+_CONDUCTOR = {"sheet_res_ohm_sq": 1.0, "cap_area_ff_um2": 0.1, "cap_perim_ff_um": 0.1}
+_CUT = {"name": "X", "nominal_ohm": 1.0}
+
+
+@pytest.mark.parametrize(
+    "key, value",
+    [
+        ("poly", _CONDUCTOR),
+        ("diffusion", _CONDUCTOR),
+        ("poly_contact", _CUT),
+        ("diffusion_contacts", {"nfet_sd": _CUT, "pfet_sd": None}),
+    ],
+)
+def test_finfet_deck_refuses_roles_it_cannot_extract(tmp_path, key, value):
+    file = str(write_file(tmp_path, curated_document("asap7", **{key: value})))
+    with pytest.raises(ParasiticsFileError, match=f"'{key}'.*FinFET"):
+        load_parasitics_file(file, deck=get_extraction_deck("asap7"))
+    path = _write_gds(_draw_device(fins=2), tmp_path / "fin.gds")
+    with pytest.raises(ExtractError, match=f"'{key}'.*FinFET"):
+        run_extract(path, "asap7", parasitics=True, parasitics_file=file)
+
+
+# --------------------------------------------------------------------------- #
+# A linked coefficient file is one input: recorded, checked and replayed
+# --------------------------------------------------------------------------- #
+
+
+def _linked_report(repo, target) -> tuple[dict, str]:
+    """A report of a run that selected ``repo/current.json -> target``."""
+    link = repo / "current.json"
+    link.symlink_to(target)
+    gds = str(repo / "w.gds")
+    make_wiring_layout().write(gds)
+    report = run_extract(
+        gds,
+        None,
+        output=str(repo / "w.spice"),
+        parasitics=True,
+        parasitics_file=str(link),
+    )
+    path = repo / "report.json"
+    path.write_text(json.dumps(report))
+    return report, str(path)
+
+
+def test_a_linked_file_is_recorded_and_checked_as_the_link(tmp_path):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    write_file(tmp_path, document(), "a.json")
+    report, path = _linked_report(tmp_path, "a.json")
+    record = report["parasitics"]["coefficient_file"]
+    assert record["name"] == "current.json"
+    assert record["path"] == {"path": "current.json", "scope": "repo"}
+    assert check_extract_report(path)["status"] == "match"
+    assert rerun_extract_report(path)["status"] == "match"
+
+    changed = document()
+    changed["metals"][0]["sheet_res_ohm_sq"] = 4.0
+    write_file(tmp_path, changed, "b.json")
+    (tmp_path / "current.json").unlink()
+    (tmp_path / "current.json").symlink_to("b.json")
+    assert check_extract_report(path)["status"] == "drifted"
+    assert rerun_extract_report(path)["status"] == "drifted"
+
+
+def test_a_link_leaving_the_checkout_is_external(tmp_path):
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    target = write_file(tmp_path, document(), "outside.json")
+    report, _path = _linked_report(repo, target)
+    record = report["parasitics"]["coefficient_file"]
+    assert record["path"] == {"path": None, "scope": "external"}
+
+
+def test_a_link_no_clone_would_hold_is_external(tmp_path):
+    """A tracked target reached from outside, or through an ignored directory."""
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    (repo / ".gitignore").write_text("scratch/\n")
+    (repo / "scratch").mkdir()
+    target = write_file(repo, document(), "a.json")
+    root = checkout_root_for(str(repo / "w.gds"))
+    for link in (tmp_path / "outside.json", repo / "scratch" / "ignored.json"):
+        link.symlink_to(target)
+        record = load_parasitics_file(str(link), deck=None).report_block(repo_root=root)
+        assert record["path"] == {"path": None, "scope": "external"}
+
+
 # --------------------------------------------------------------------------- #
 # Loader diagnostics and names
 # --------------------------------------------------------------------------- #
@@ -133,6 +290,13 @@ def test_diffusion_contacts_object_needs_both_roles(tmp_path):
     doc["layers"].update(active="9/0", nwell="10/0")
     doc["diffusion_contacts"] = {"nfet_sd": {"name": "ND", "nominal_ohm": 1.0}}
     with pytest.raises(ParasiticsFileError, match="pfet_sd"):
+        load_parasitics_file(str(write_file(tmp_path, doc)), deck=None)
+
+
+def test_a_written_null_lower_metal_index_is_refused(tmp_path):
+    doc = document()
+    doc["cuts"][0]["lower_metal_index"] = None
+    with pytest.raises(ParasiticsFileError, match="lower_metal_index must be 0"):
         load_parasitics_file(str(write_file(tmp_path, doc)), deck=None)
 
 

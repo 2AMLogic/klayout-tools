@@ -44,6 +44,7 @@ from .decks import (
     RESISTANCE_CORNERS,
     CutRC,
     ExtractionDeck,
+    FinFETExtractionDeck,
     InvalidLabelLayerError,
     LayerRC,
     ParasiticsDeck,
@@ -52,7 +53,8 @@ from .decks import (
     resolve_deck_option_values,
 )
 from .decks.parasitics import device_deck_options
-from .env_provenance import repo_relative_path
+from .env_provenance import find_repo_root, repo_relative_path
+from .env_provenance_repo import CheckoutRoot
 from .extract_spef import ExtractError
 from .parasitics_file_schema import (
     FILE_DECK_OPTIONS as FILE_DECK_OPTIONS,
@@ -64,6 +66,7 @@ from .parasitics_file_schema import ParasiticsFileError as ParasiticsFileError
 from .parasitics_file_schema import (
     coefficient_deck,
     layer_deck,
+    require_beol_roles,
     require_devices,
     resolve_layers,
 )
@@ -100,7 +103,7 @@ class ParasiticsFile:
         """The additive ``parasitics.coefficient_file`` report field."""
         return {
             "name": self.name,
-            "path": repo_relative_path(self.path, repo_root=repo_root),
+            "path": _selected_path_field(self.path, repo_root),
             "sha256": self.sha256,
         }
 
@@ -119,6 +122,33 @@ class ParasiticsFile:
         if deck_options:
             block["options"] = dict(deck_options)
         return block
+
+
+def _selected_path_field(selected: str, repo_root: str | None) -> dict[str, Any]:
+    """:func:`repo_relative_path` for the file the caller selected. A link
+    below the repository root is recorded as itself, not as its target, so
+    ``name``, ``path`` and a ``--check --rerun`` all mean one input, and
+    ``--check`` sees a retargeted link. Scope is still judged on the target: a
+    link that leaves the repository, or sits outside it, is ``external``."""
+    target = repo_relative_path(selected, repo_root=repo_root)
+    if target["scope"] != "repo":
+        return target
+    external = {"path": None, "scope": "external"}
+    # A ``repo`` scope means a root was found: `str` never sees ``None``.
+    root = os.path.realpath(
+        repo_root or str(find_repo_root(os.path.dirname(os.path.realpath(selected))))
+    )
+    head = selected
+    parts: list[str] = []
+    while os.path.realpath(head) != root:
+        head, tail = os.path.split(head)
+        if not tail:
+            return external
+        parts.insert(0, tail)
+    parent = os.path.join(root, *parts[:-1])
+    if isinstance(repo_root, CheckoutRoot) and repo_root.excludes(parent):
+        return external
+    return {"path": "/".join(parts), "scope": "repo"}
 
 
 # --------------------------------------------------------------------------- #
@@ -326,6 +356,8 @@ def load_parasitics_file(
     parasitics = _at_corner(
         coefficient_deck(document, n_metals), _selected_corner(deck_options)
     )
+    if isinstance(deck, FinFETExtractionDeck):
+        require_beol_roles(parasitics)
     extraction_deck = None
     if layers is not None:
         extraction_deck = layer_deck(layers)

@@ -6914,7 +6914,13 @@ then appears in `metals_without_coefficient` /
 `overlap_pairs_without_coefficient` and their `warnings[]` entries exactly as
 a curated gap does (the warning names the file). A `null` or all-zero metal
 level still supplies the geometry of any `metal_overlaps` or `metal_sidewalls`
-term that reads it:
+term that reads it, and of the `unmodelled_overlaps` diagnostic. A net is
+reported if it has ground capacitance, series resistance or a coupling term,
+so zeroing capacitance keeps its resistors. With a FinFET `--deck` (asap7)
+only the metal stack is extracted: `diffusion`, `poly`, `poly_contact` and
+`diffusion_contacts` must model nothing.
+
+The keys and their shapes:
 
 | Key | Shape | Length |
 | --- | --- | --- |
@@ -6944,8 +6950,8 @@ metal, `null` for none), `poly_label`, `substrate_net` (default `vsubs`; one
 SPICE node name: letters, digits and `_.!<>[]:#-`, starting with a letter,
 digit or `_`) and
 `active` + `nwell` (both or neither). `diffusion` and `diffusion_contacts`
-measure MOS source/drain geometry, so without `active`/`nwell` they must be
-`null`. Two conductor roles on one `layer/datatype` is an error.
+measure MOS source/drain geometry, so without `active`/`nwell` they must model
+nothing (`null`, or for `diffusion_contacts` both roles `null`). Two conductor roles on one `layer/datatype` is an error.
 
 **Strictness.** An unknown key, a missing key, a list of the wrong length, a
 negative or non-numeric value, a key written twice, a `layers` block beside
@@ -6955,7 +6961,9 @@ missing or unreadable file is the same exit `1`.
 
 **Report and `--check`.** A file run adds `parasitics.coefficient_file`
 (`{name, path, sha256}`; `path` is the usual `{path, scope}` envelope and
-`sha256` the bare hex digest `sha256sum` prints) and one header line to the
+`sha256` the bare hex digest `sha256sum` prints; a symlink inside the checkout
+is recorded as the link, so `--check` follows it to its current target, while a
+link leaving the checkout is `external`) and one header line to the
 written netlist naming the file's basename and its digest. `--check` compares the
 recorded digest with the file's current one: a changed file is `drifted`
 (exit `3`), a missing or unreadable one `unverifiable` (exit `4`), as for the input

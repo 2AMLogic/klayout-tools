@@ -208,8 +208,10 @@ def _layer_rc(where: str, value: Any) -> LayerRC | None:
 
 
 def _check_lower_index(where: str, entry: Mapping[str, Any], index: int) -> None:
-    value = entry.get("lower_metal_index")
-    if value is not None and (not is_int(value) or value != index):
+    if "lower_metal_index" not in entry:
+        return
+    value = entry["lower_metal_index"]
+    if not is_int(value) or value != index:
         raise ParasiticsFileError(
             f"{where}.lower_metal_index must be {index}, the position this "
             f"entry occupies in cuts (got {value!r})"
@@ -421,6 +423,26 @@ def require_devices(parasitics: ParasiticsDeck, deck: ExtractionDeck) -> None:
         raise ParasiticsFileError(
             f"{', '.join(map(repr, bound))} need(s) MOS source/drain geometry: "
             "bind layers.active and layers.nwell, or write null"
+        )
+
+
+def require_beol_roles(parasitics: ParasiticsDeck) -> None:
+    """The FinFET engine registers no poly or diffusion geometry, so it can
+    apply coefficients to the metal stack only."""
+    bound = [
+        key
+        for key, modelled in (
+            ("diffusion", parasitics.diffusion is not None),
+            ("poly", parasitics.poly is not None),
+            ("poly_contact", parasitics.poly_contact is not None),
+            ("diffusion_contacts", bool(parasitics.diffusion_contacts)),
+        )
+        if modelled
+    ]
+    if bound:
+        raise ParasiticsFileError(
+            f"{', '.join(map(repr, bound))} cannot be applied with a FinFET "
+            "--deck, which extracts metal-stack parasitics only: write null"
         )
 
 
