@@ -1207,7 +1207,7 @@ class TestBatchDispatch:
             assert unit["status"] == "error"
             diagnostic = unit["diagnostics"][0]
             assert diagnostic["code"] == "batch_job_failed"
-            assert "finished 'failed' (boom)" in diagnostic["message"]
+            assert "boom; job command exited 1" in diagnostic["message"]
             assert "output recovery" in diagnostic["message"]
 
     def test_failed_job_prefers_a_collected_deck_report(self, tmp_path, monkeypatch):

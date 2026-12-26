@@ -34,6 +34,7 @@ import pytest
 
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim, sim_pin_settle
+from klayout_tools.cli import main
 from test_sim_batch import (
     _batch_request,
     _envelope,
@@ -44,6 +45,7 @@ from test_sim_batch import (
     _write_body,
     _write_request,
 )
+from test_sim_batch_async import _stderr_json
 from test_sim_decks import _FakeFleet, write_request, write_stub_engine
 from test_sim_decks_engine_pin_async import RUNNER_VERSION, _cli, _install, _pinned
 
@@ -142,9 +144,7 @@ def test_a_recovered_envelope_names_its_code_in_the_pin_error(
     ``engine_version_unmet``; a client/runner ``klt`` skew its gate refused
     (#9649) left no version for another reason, and the error says so."""
     runner = _FakeRunner()
-    runner.default = fake_completed(
-        _status("failed", exit_code="87", detail="job command exited 87")
-    )
+    runner.default = fake_completed(_status("failed", exit_code="87"))
     runner.outputs = {"report.json": _envelope(quoted, code=runner_code)}
     corners, engine_version, _ = _run_failed_job(tmp_path, monkeypatch, runner)
 
@@ -159,6 +159,27 @@ def test_a_recovered_envelope_names_its_code_in_the_pin_error(
         "'failed' (job command exited 87): the job's klt reported: " + quoted
     )
     assert message.endswith(f" (runner_code: {runner_code})")
+
+
+@pytest.mark.parametrize(
+    "runner_code", ["engine_version_unmet", "batch_runner_version_mismatch"]
+)
+def test_remote_cause_is_one_text_line_and_verbatim_in_json(
+    tmp_path, monkeypatch, capsys, runner_code
+):
+    message = "runner probe failed\nengine log follows"
+    runner = _exit_87_runner()
+    runner.outputs = {"report.json": _envelope(message, code=runner_code)}
+    _install_fake_batch_transport(monkeypatch, runner=runner)
+    _write_body(tmp_path)
+    path = str(_write_request(tmp_path, _batch_request(tmp_path, engine_version="44")))
+
+    code, _, error = _cli(capsys, path, fmt="text")
+    assert code == 1
+    assert r"runner probe failed\nengine log follows" in error.splitlines()[-1]
+
+    assert main(["sim", path, "--format", "json"]) == 1
+    assert message in _stderr_json(capsys)["error"]["message"]
 
 
 def test_a_reported_mismatching_version_keeps_the_cause_off():
@@ -200,9 +221,14 @@ def test_the_local_probe_without_a_version_keeps_engine_version_unmet():
         ["not a unit"],
         [{"diagnostics": "not a list"}],
         [{"diagnostics": ["not a diagnostic"]}],
+        [{"diagnostics": [{"code": []}]}],
+        [{"diagnostics": [{"code": {}}]}],
         [{"diagnostics": [{"code": "batch_poll_timeout", "message": "polling"}]}],
     ],
-    ids="none empty undiagnosed bad-unit bad-diagnostics bad-diagnostic other".split(),
+    ids=(
+        "none empty undiagnosed bad-unit bad-diagnostics bad-diagnostic "
+        "list-code object-code other"
+    ).split(),
 )
 def test_nothing_naming_a_failed_job_leaves_the_cause_off(units):
     """Only a job that ended without a report is a cause. A row that is
@@ -268,9 +294,7 @@ def test_a_failed_deck_job_names_the_runner_exit(tmp_path, monkeypatch, capsys):
     envelope recovered reports no version. The CLI's one error says the
     version went unreported and carries the cause the units recorded."""
     write_stub_engine(tmp_path)
-    fleet = _FakeFleet(
-        {"state": "failed", "exit_code": "87", "detail": "job command exited 87"}
-    )
+    fleet = _FakeFleet({"state": "failed", "exit_code": "87"})
     fleet.fail_collect = True
     _install(monkeypatch, fleet)
     path = str(write_request(tmp_path, _pinned(tmp_path)))

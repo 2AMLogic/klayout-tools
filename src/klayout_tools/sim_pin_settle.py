@@ -120,42 +120,44 @@ def check_offhost_engine_version_pin(
         sim._check_engine_version_pin(pin, engine_version, engine, where=where)
         return
     required = ".".join(str(part) for part in pin)
-    runner_code, cause = _failed_job_cause(units)
-    detail = f"{where} reported no {engine} version" + (f"; {cause}" if cause else "")
+    failure = _failed_job_diagnostic(units, sim.ENGINE_VERSION_UNMET_CODE)
+    runner_code = failure.get("runner_code")
+    cause = str(failure.get("message") or failure.get("code") or "")
+    if runner_code:
+        cause += f" (runner_code: {runner_code})"
     if runner_code == sim.ENGINE_VERSION_UNMET_CODE:
-        raise SimError(
-            f"pinned simulator unavailable: request requires {engine} {required}; "
-            f"{detail}",
-            code=sim.ENGINE_VERSION_UNMET_CODE,
-        )
+        state, code = "unavailable", sim.ENGINE_VERSION_UNMET_CODE
+    else:
+        state, code = "unverified", sim.ENGINE_VERSION_UNREPORTED_CODE
+    detail = f"{where} reported no {engine} version"
     raise SimError(
-        f"pinned simulator unverified: request requires {engine} {required}; {detail}",
-        code=sim.ENGINE_VERSION_UNREPORTED_CODE,
+        f"pinned simulator {state}: request requires {engine} {required}; {detail}"
+        + (f"; {cause}" if cause else ""),
+        code=code,
+        carried=(cause,),
     )
 
 
-def _failed_job_cause(
-    units: Sequence[dict[str, Any]] | None,
-) -> tuple[str | None, str]:
-    """Why an off-host job that reports no engine version left no report:
-    the ``runner_code`` (``None`` when the runner's error envelope was not
-    recovered) and the message of the first unit's job-failure diagnostic,
-    which names the job's state and the runner's exit code. ``(None, "")``
-    when no unit reports one."""
+def _failed_job_diagnostic(
+    units: Sequence[dict[str, Any]] | None, pin_refusal_code: str
+) -> dict[str, Any]:
+    """Prefer an explicit pin refusal from any shard, then the first job failure."""
+    first: dict[str, Any] = {}
     for unit in units or ():
         diagnostics = unit.get("diagnostics") if isinstance(unit, dict) else None
-        for diagnostic in diagnostics if isinstance(diagnostics, list) else ():
-            if (
-                not isinstance(diagnostic, dict)
-                or diagnostic.get("code") not in _FAILED_JOB_CODES
-            ):
+        if not isinstance(diagnostics, list):
+            continue
+        for diagnostic in diagnostics:
+            if not isinstance(diagnostic, dict):
                 continue
-            runner_code = diagnostic.get("runner_code")
-            message = str(diagnostic.get("message") or diagnostic["code"])
-            return runner_code, message + (
-                f" (runner_code: {runner_code})" if runner_code else ""
-            )
-    return None, ""
+            code = diagnostic.get("code")
+            if not isinstance(code, str) or code not in _FAILED_JOB_CODES:
+                continue
+            if diagnostic.get("runner_code") == pin_refusal_code:
+                return diagnostic
+            if not first:
+                first = diagnostic
+    return first
 
 
 def settle_deck_engine_version_pin(

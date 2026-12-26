@@ -517,7 +517,7 @@ which of two things happened, and both exit 1:
 
 - `engine_version_unmet` — the pin was checked and failed, or the job's own
   `klt` refused *the pin* on the runner. In the second case its error
-  envelope was recovered and each unit's `batch_job_failed` carries
+  envelope was recovered and a unit's `batch_job_failed` carries
   `runner_code: "engine_version_unmet"`; a version the pin excludes says
   `found ngspice <version>` instead.
 - `engine_version_unreported` — nothing reported a version, and no unit
@@ -527,11 +527,12 @@ which of two things happened, and both exit 1:
   A runner too old to know the field finishing normally lands here too.
   The pin could not be checked; it is not known to be unmet.
 
-When a job failed, `error.message` ends with the cause the units recorded —
-the job's state and the runner's exit code, and, when a runner error
-envelope was recovered, its message and `runner_code`
-(`(runner_code: <code>)`). Under `--batch-set` that is the member's
-`error.message` and `error.code`. The per-unit diagnostics themselves stay
+When a job failed, `error.message` includes the job state, the exit code
+when the harness supplied one, and any recovered runner message and
+`runner_code` (`(runner_code: <code>)`). If several shards failed, the
+error names the first recovered pin refusal on any shard. Otherwise it
+names the first job failure in report order. Under `--batch-set` that is the
+member's `error.message` and `error.code`. The per-unit diagnostics themselves stay
 in the collected job outputs: if recovery found a runner error envelope,
 each unit's `batch_job_failed` includes the message and exposes the
 envelope's `error.code` as `runner_code` when present. Look for the envelope
@@ -3106,8 +3107,8 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   verified. Against a provisioner whose parser answers `unknown argument:
   cancel-queued` (error code `batch_cancel_unsupported`) a member whose run
   raised a capacity refusal is still re-submitted, as before this verb, and
-  the refused job stays queued for `klt sim --cancel <job id>`. Cleanup of
-  that earlier job does not consume or veto a later retry. A returned
+  the refused job stays queued for `klt sim <request> --cancel <job id>`.
+  Cleanup of that earlier job does not consume or veto a later retry. A returned
   report that carried a refusal or a poll timeout ends the pass instead. Either
   way a notice on stderr names the jobs left queued, and the member retains
   the outstanding IDs. A re-submit there *adds* a job; it does not replace
@@ -3117,7 +3118,8 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   job, saying it is still queued (pending) and may still hold a launch
   reservation, and giving the command that clears it:
   `klt sim: notice: <request>: batch job <id> is still queued (pending) and
-  may still hold a launch reservation -- clear it with klt sim --cancel <id>`.
+  may still hold a launch reservation -- clear it with klt sim <request> --cancel <id>`.
+  The member request selects the fleet profile and region for cancellation.
   On a fleet whose launch reservations are already over-subscribed, each
   retry adds another; cancel the jobs named, or run without
   `--capacity-retries` until the provisioner supports the verb.

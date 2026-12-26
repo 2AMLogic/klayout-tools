@@ -166,20 +166,20 @@ def test_batch_set_surfaces_failed_shards_without_status(
         assert all(_CAUSE in line for line in sim_set.shard_text_lines(entry))
 
 
-def test_a_pinned_member_whose_job_exited_87_reports_the_version_as_unreported(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize("pin_refusal", [None, "job-first", "job-second"])
+def test_pinned_member_prioritizes_a_recovered_pin_refusal_on_either_shard(
+    tmp_path, monkeypatch, pin_refusal
 ):
-    """Issue #11029: every shard is refused by the runner preflight (exit 87)
-    and no envelope comes back, so no version does. The member's error used
-    to be ``engine_version_unmet`` as if the engine had failed the pin; it
-    now says the version went unreported and carries the runner's exit code.
-    The control is the test above, where the runner's own pin refusal is
-    recovered and the member keeps ``engine_version_unmet``."""
     out = tmp_path / "out"
     runner = _FakeRunner()
-    runner.default = fake_completed(
-        _status("failed", exit_code="87", detail="job command exited 87")
+    runner.default = fake_completed(_status("failed", exit_code="87"))
+    monkeypatch.setattr(
+        sim_batch, "new_job_id", iter(["job-first", "job-second"]).__next__
     )
+    if pin_refusal:
+        runner.outputs_by_job[pin_refusal] = {
+            "report.json": _envelope(_CAUSE, code="engine_version_unmet")
+        }
     _install_fake_batch_transport(monkeypatch, runner=runner)
     monkeypatch.setattr(sim_set, "SET_POLL_INTERVAL_S", 0.01)
     _write_body(tmp_path)
@@ -193,18 +193,23 @@ def test_a_pinned_member_whose_job_exited_87_reports_the_version_as_unreported(
     )
 
     (entry,) = envelope["requests"]
-    assert entry["status"] == "error" and entry["error"]["code"] == (
-        "engine_version_unreported"
-    )
-    message = entry["error"]["message"]
-    assert message.startswith(
-        "pinned simulator unverified: request requires ngspice 47; the batch "
-        "runner's report reported no ngspice version; batch job "
-    )
-    assert "finished 'failed' without a usable report: job command exited 87" in message
-    assert "[exit 87 is the runner preflight reject" in message
-    assert "runner_code" not in message
+    assert entry["status"] == "error"
     assert {shard["last_state"] for shard in entry["shards"]} == {"failed"}
+    message = entry["error"]["message"]
+    if pin_refusal:
+        assert entry["error"]["code"] == "engine_version_unmet"
+        assert f"batch job {pin_refusal} finished 'failed'" in message
+        assert _CAUSE in message and message.endswith(
+            "(runner_code: engine_version_unmet)"
+        )
+    else:
+        assert entry["error"]["code"] == "engine_version_unreported"
+        assert (
+            "batch job job-first finished 'failed' without a usable report" in message
+        )
+        assert "[exit 87 is the runner preflight reject" in message
+        assert "runner_code" not in message
+    assert "job command exited 87" in message
 
 
 def test_absent_status_and_outputs_keep_scheduler_and_worker_timeouts(

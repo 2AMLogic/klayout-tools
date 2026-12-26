@@ -75,6 +75,7 @@ from .sim_batch_contract import BATCH_JOB_CANCELLED_CODE
 from .sim_batch_launch_fields import annotate as _annotate_capacity
 from .sim_decks_batch import ClientTimestamps
 from .sim_errors import request_options
+from .sim_exit_reason import failed_job_detail
 
 #: What a report without a collected worker capture grades as: no observed
 #: stamp, so nothing to compare.
@@ -257,7 +258,7 @@ def recover_failed(
     units = worker_request[sim_decks.DECKS_FIELD]
     state = str(status.get("state") or "")
     code = "batch_job_timeout" if state == "timeout" else "batch_job_failed"
-    detail = str(status.get("detail") or "").strip()
+    detail = failed_job_detail(status)
     base_message = f"batch job {job_id} finished {state!r}" + (
         f" ({detail})" if detail else ""
     )

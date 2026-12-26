@@ -322,15 +322,15 @@ def test_the_withdrawal_notice_stays_one_line(
     )  # fmt: skip
 
     member = f"{tmp_path}/{_SHOWN}.json"
+    job_arg = shown_job if job_id == "job-one" else f"$'{shown_job}'"
     assert code == 0
     assert err == _lines(
         f"klt sim: notice: {member}: the fleet's provisioner does not support "
         "cancel-queued (2AMLogic/klayout-tools#10053); re-submitting without "
-        f"withdrawing {shown_job}; cancel a job that stays queued with "
-        "klt sim --cancel <job id>",
+        f"withdrawing {shown_job}",
         f"klt sim: notice: {member}: batch job {shown_job} is still queued (pending) "
         "and may still hold a launch reservation -- clear it with "
-        f"klt sim --cancel {shown_job}",
+        f"klt sim $'{member}' --cancel {job_arg}",
         f"klt sim: {member}: launch refused (batch_no_capacity); "
         "re-submitting the member (retry 1 of 1) in 5s",
     )

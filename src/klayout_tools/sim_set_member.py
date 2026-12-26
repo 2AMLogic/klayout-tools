@@ -24,7 +24,9 @@ the unfinished units again, up to N more times with doubling backoff.
 
 from __future__ import annotations
 
+import codecs
 import os
+import shlex
 from collections.abc import Callable
 from typing import Any
 
@@ -202,6 +204,16 @@ def _escaped(value: object) -> str:
     from .cli._stdout_encoding import escaped
 
     return escaped(value)
+
+
+def _shell_arg(value: str) -> str:
+    """Quote a recovery command's argument on one physical terminal line."""
+    if _escaped(value) == value:
+        return shlex.quote(value)
+    # Dollar-single quotes let the shell restore control bytes without
+    # printing them literally or changing the file name given to klt.
+    literal = codecs.escape_encode(os.fsencode(value))[0].decode("ascii")
+    return f"$'{literal}'"
 
 
 def _ids(job_ids: list[str]) -> str:
@@ -396,32 +408,24 @@ def _without_withdrawal(
     index: int,
     number: int,
 ) -> tuple[list[str], int | None]:
-    """The member's provisioner has no queued-only withdrawal (issue #10053).
+    """Handle a provisioner without queued-only withdrawal (#10053).
 
-    A launch refusal raised by the run keeps the retry it always had: submit
-    the request again and leave the refused job queued, since the manual
-    ``cancel`` verb would also terminate a job that started meanwhile. The
-    scan then ignores the left job, which no later launch of this member
-    waits on. A returned report (a reported refusal or a poll timeout) was
-    never retried before the stall retry existed, so it ends the pass and
-    keeps the outstanding job IDs. Either way each job left is named again
-    on stderr as still pending and possibly holding a launch reservation
-    (issue #11029): a re-submit adds a job, it does not replace one."""
+    Retry a raised capacity refusal and exclude its queued jobs from later
+    scans. A returned report ends the pass with its pending IDs. In either
+    case, show how to cancel each job on the member's fleet (#11029).
+    """
     left = pending[index:]
     refused = signal == "launch_refusal"
     action = "re-submitting without withdrawing" if refused else "not re-submitting"
     print_diagnostic(
         f"klt sim: notice: {_escaped(path)}: the fleet's provisioner does not support "
-        f"cancel-queued (2AMLogic/klayout-tools#10053); {action} "
-        f"{_ids(left)}; cancel a job that stays queued with "
-        "klt sim --cancel <job id>"
+        f"cancel-queued (2AMLogic/klayout-tools#10053); {action} {_ids(left)}"
     )
     for job_id in left:
-        job_id = _escaped(job_id)
         print_diagnostic(
-            f"klt sim: notice: {_escaped(path)}: batch job {job_id} is still "
-            f"queued (pending) and may still hold a launch reservation -- clear "
-            f"it with klt sim --cancel {job_id}"
+            f"klt sim: notice: {_escaped(path)}: batch job {_escaped(job_id)} is still "
+            "queued (pending) and may still hold a launch reservation -- clear "
+            f"it with klt sim {_shell_arg(path)} --cancel {_shell_arg(job_id)}"
         )
     if not refused:
         tracker.hold_pending(left)

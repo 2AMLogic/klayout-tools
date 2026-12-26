@@ -4,6 +4,7 @@ launch gated on the job's allocation evidence before every attempt."""
 from __future__ import annotations
 
 import json
+import shlex
 import threading
 import time
 from pathlib import Path
@@ -18,6 +19,7 @@ from klayout_tools import (
     sim_set_member,
     sim_set_runtime,
 )
+from klayout_tools.cli import main
 from klayout_tools.sim_batch_observer import (
     FleetAllocations,
     current_job_observer,
@@ -96,7 +98,10 @@ def test_a_launch_refusal_keeps_its_retry_against_a_provisioner_without_the_verb
     runner = _OldProvisioner()
     _install_fake_batch_transport(monkeypatch, runner=runner)
     _write_body(tmp_path)
-    path = _write_request(tmp_path, _batch_request(tmp_path))
+    request = _batch_request(tmp_path)
+    request["batch"].update(profile="fleet-west", region="us-west-2")
+    path = tmp_path / "west fleet's request.json"
+    path.write_text(json.dumps(request))
     _fleet_job_store(tmp_path)
 
     envelope = sim_set.run_sim_set(
@@ -121,17 +126,31 @@ def test_a_launch_refusal_keeps_its_retry_against_a_provisioner_without_the_verb
     assert (
         f"klt sim: notice: {path}: the fleet's provisioner does not support "
         f"cancel-queued (2AMLogic/klayout-tools#10053); re-submitting without "
-        f"withdrawing {stuck}; cancel a job that stays queued with "
-        "klt sim --cancel <job id>"
+        f"withdrawing {stuck}"
     ) in err
     # Issue #11029: the job the retry left behind is named as still live,
     # one stderr line per job id, with the command that clears it.
-    assert (
+    (line,) = [line for line in err.splitlines() if "is still queued (pending)" in line]
+    notice, command = line.split(" -- clear it with ")
+    assert notice == (
         f"klt sim: notice: {path}: batch job {stuck} is still queued (pending) "
-        f"and may still hold a launch reservation -- clear it with "
-        f"klt sim --cancel {stuck}"
-    ) in err
+        "and may still hold a launch reservation"
+    )
     assert "cancelled" not in err
+
+    # Follow the printed command through the CLI, using the recording transport.
+    argv = shlex.split(command)
+    assert argv == ["klt", "sim", str(path), "--cancel", stuck]
+    assert main(argv[1:]) == 0
+    (cancel,) = [call for call in runner.calls if call[1:2] == ["cancel"]]
+    assert cancel[2:] == [
+        stuck,
+        "--apply",
+        "--profile",
+        "fleet-west",
+        "--region",
+        "us-west-2",
+    ]
 
 
 def test_the_unknown_verb_is_its_own_error_code(tmp_path, monkeypatch):
@@ -201,7 +220,7 @@ def test_every_retry_pass_without_the_verb_re_submits_and_ignores_the_queued_job
     ] == [
         f"klt sim: notice: {paths[0]}: batch job {job} is still queued (pending) "
         f"and may still hold a launch reservation -- clear it with "
-        f"klt sim --cancel {job}"
+        f"klt sim {paths[0]} --cancel {job}"
         for job in ("job-one", "job-two")
     ]
 
@@ -270,7 +289,7 @@ def test_a_returned_report_is_kept_and_its_job_left_queued_without_the_verb(
     assert (
         f"klt sim: notice: {paths[0]}: batch job job-queued is still queued "
         "(pending) and may still hold a launch reservation -- clear it with "
-        "klt sim --cancel job-queued"
+        f"klt sim {paths[0]} --cancel job-queued"
     ) in err
 
 
