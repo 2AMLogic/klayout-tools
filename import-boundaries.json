@@ -680,6 +680,15 @@
         "klayout_tools.stream_inspect"
       ]
     },
+    "polygons": {
+      "kind": "verb",
+      "description": "`klt polygons` implementation: core module plus CLI adapter. The merge rule it reports the polygons of is `_merged_region.merged_region()`, shared with `klt stats`.",
+      "modules": [
+        "klayout_tools.cli.polygons_cmd",
+        "klayout_tools.cli.parsers.polygons",
+        "klayout_tools.polygons"
+      ]
+    },
     "interface_check": {
       "kind": "verb",
       "description": "`klt interface_check` implementation: core modules plus CLI adapter.",
@@ -906,6 +915,7 @@
       "description": "`klt mom` implementation: core modules plus CLI adapter.",
       "modules": [
         "klayout_tools.cli.mom_cmd",
+        "klayout_tools.cli.parsers.mom",
         "klayout_tools.mom",
         "klayout_tools.mom_outline",
         "klayout_tools.mom_spec"
@@ -1303,6 +1313,7 @@
         "klayout_tools._layout",
         "klayout_tools._macros_blackbox",
         "klayout_tools._magic_input",
+        "klayout_tools._merged_region",
         "klayout_tools._native",
         "klayout_tools._netlist_purge",
         "klayout_tools._openroad_engine",
@@ -2238,6 +2249,11 @@
       "consumer": "inspect",
       "exporter": "cli-infra",
       "reason": "Issue #9529: the verb's adapter uses the shared output envelope and --region parser, as every verb does."
+    },
+    {
+      "consumer": "polygons",
+      "exporter": "cli-infra",
+      "reason": "Issue #11108: the verb's adapter uses the shared output envelope and --region parser, as every verb does."
     },
     {
       "consumer": "interface_check",

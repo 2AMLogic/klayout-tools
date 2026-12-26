@@ -213,8 +213,9 @@ the same whether the stream is GDSII or OASIS.
   context is the caller's call: narrow it with `--layer`/`--window`, or lower
   `--max-items`, first.
 - **Not reported.** Polygon vertices, shape properties, a label's size and
-  orientation, and which cell a flattened record was drawn in. Connectivity
-  is out of scope: `klt extract` and `klt components` own that.
+  orientation, and which cell a flattened record was drawn in. The merged
+  polygons of a layer, as vertex lists, are [`klt polygons`](polygons.md).
+  Connectivity is out of scope: `klt extract` and `klt components` own that.
 
 ## Text format
 
@@ -274,6 +275,8 @@ descriptor 1 as it reads. This verb forwards them to **stderr**, so under
   and bounding boxes, without per-record geometry.
 - [`klt layers --flattened`](layers.md) — per-layer totals of the instantiated
   content, without per-record geometry.
+- [`klt polygons`](polygons.md) — the merged geometry of a layer as
+  hull-plus-hole vertex lists, where this verb lists the drawn records' boxes.
 - [`klt clip`](clip.md) — writes a window or a cell's subtree out as its own
   stream.
 - [`klt cut`](cut.md) — writes a copy of a stream with selected shapes
