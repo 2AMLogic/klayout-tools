@@ -298,18 +298,22 @@ def test_capacity_retry_after_resuming_queued_corner(
     """A verified receipt identifies the queued job even before its first status."""
     from test_sim_batch import (
         _batch_request,
+        _FakeClock,
         _FakeRunner,
         _install_fake_batch_transport,
         _sim_report,
         _status,
         _write_body,
     )
+    from test_sim_set_withdrawal_races import _clocked_polls
 
     runner = _FakeRunner()
     runner.default = fake_completed(_status("done"))
     runner.outputs = {"report.json": _sim_report(corner_ids=("default/novdd/27C",))}
     _install_fake_batch_transport(monkeypatch, runner=runner)
-    monkeypatch.setattr(sim_set, "SET_POLL_INTERVAL_S", 0.01)
+    # Only polling the queued job should spend the budget. A slow CI worker
+    # can otherwise exhaust it between submitting and launching the replacement.
+    _clocked_polls(monkeypatch, _FakeClock())
     _write_body(tmp_path)
     _fleet_job_store(tmp_path)
     request = _batch_request(tmp_path)
