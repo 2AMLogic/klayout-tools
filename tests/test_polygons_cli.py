@@ -21,6 +21,7 @@ from helpers.polygons_fixture import (
     VIA,
     build_fixture,
     build_two_top_fixture,
+    layer_entry,
 )
 from klayout_tools.cli import main
 from klayout_tools.polygons import (
@@ -71,10 +72,6 @@ def _json(capsys, argv: list[str]) -> tuple[int, dict]:
     return code, json.loads(captured.err)
 
 
-def _layer(payload: dict, pair: tuple[int, int]) -> dict:
-    return next(e for e in payload["layers"] if (e["layer"], e["datatype"]) == pair)
-
-
 # --- Envelope and selectors -------------------------------------------------
 
 
@@ -108,7 +105,7 @@ def test_cli_region_takes_both_spellings(fixture, capsys):
 
     assert commas == inline
     assert commas["region_um"] == [0.0, 0.0, 2.5, 2.5]
-    assert _layer(commas, VIA)["polygons"][0]["holes_um"] == []
+    assert layer_entry(commas, VIA)["polygons"][0]["holes_um"] == []
 
 
 def test_cli_caps_are_passed_through(fixture, capsys):
@@ -274,7 +271,7 @@ def test_two_runs_give_byte_identical_json(fixture):
     assert json.loads(outs[0])["layers"] == polygons_report(fixture)["layers"]
 
 
-def test_text_format_lists_each_layer(fixture, capsys):
+def test_text_format_lists_eachlayer_entry(fixture, capsys):
     assert main(["polygons", fixture]) == 0
     lines = capsys.readouterr().out.splitlines()
 
