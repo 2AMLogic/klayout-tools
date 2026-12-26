@@ -9,11 +9,8 @@ from typing import TYPE_CHECKING, Any
 
 from ._c_stdout import read_netlist
 from .coverage import build_check_coverage
-from .lvs_runset_sg13g2_cards import (
-    folds_in_parallel,
-    is_esd_clamp,
-    names_rf_mos_by_class,
-)
+from .lvs_runset_rf_mos import names_rf_mos_by_class
+from .lvs_runset_sg13g2_cards import folds_in_parallel, is_esd_clamp
 from .lvs_runset_sg13g2_cards import sg13g2_model_name as _device_class_key
 
 if TYPE_CHECKING:
@@ -77,19 +74,20 @@ def _deck_combines_reference_devices(
 def _card_signatures(
     reference_path: str, *, rfmode_in_class: bool = False
 ) -> dict[tuple[str, str], _CardSignature | None]:
-    """Map each ``(circuit, device name)`` to the card's element letter
+    """Map each ``(circuit, card name)`` to the card's element letter
     and its sorted, lower-cased ``key=value`` tokens. Store ``None``
-    where two cards would read under one name. With ``rfmode_in_class``
-    (:func:`.lvs_runset_sg13g2_cards.names_rf_mos_by_class`) an ``M`` card's
+    where two cards share one name. With ``rfmode_in_class``
+    (:func:`.lvs_runset_rf_mos.names_rf_mos_by_class`) an ``M`` card's
     ``rfmode`` is left out: the reader has put it in the device class.
 
     The reader drops what a card carries beyond its class's parameters (a
     valueless ``C``/``R``/``L`` card keeps no ``w``/``l``/``m``, a generic RF
     class none at all), so the netlist alone cannot tell two unit cards from
-    two different ones. KLayout names a device after its card minus the
-    element letter (``C1a`` -> ``1A``) and a flat file's circuit ``.TOP``.
-    A card read some other way is simply absent, and an absent card is never
-    folded: this lookup can only make the census stricter, never looser."""
+    two different ones. The census reader names a device after its whole card,
+    element letter included (``C1a`` -> ``C1A``), so ``M1`` and ``C1`` stay
+    apart (issue #11168), and a flat file's circuit ``.TOP``. A card read some
+    other way is simply absent, and an absent card is never folded: this
+    lookup can only make the census stricter, never looser."""
     try:
         with open(reference_path, encoding="utf-8", errors="replace") as handle:
             text = handle.read()
@@ -113,7 +111,7 @@ def _card_signatures(
         elif head.startswith(".ends"):
             scope = outer.pop() if outer else ".TOP"
         elif head[0].isalpha() and head[0] != "x":
-            key = (scope, words[0][1:].upper())
+            key = (scope, words[0].upper())
             tokens = tuple(sorted(w.lower() for w in words[1:] if "=" in w))
             if rfmode_in_class and head[0] == "m":
                 tokens = tuple(t for t in tokens if not t.startswith("rfmode="))
@@ -233,7 +231,7 @@ def _reference_source_census(
       that is the model string, as written, a CDL ``$[model]`` wrapper
       folded into the model (:func:`_device_class_key`). The exception is an
       ``sg13cmos5l.lvs`` MOS card, keyed by the class the deck gives it
-      (:func:`.lvs_runset_sg13g2_cards.rf_mos_class`, issue #11169).
+      (:func:`.lvs_runset_rf_mos.rf_mos_class`, issue #11169).
 
     ``None`` when the reference cannot be re-read: a report without this
     evidence cannot prove the delegate kept every reference device, and the
@@ -247,7 +245,8 @@ def _reference_source_census(
 
     netlist = kdb.Netlist()
     try:
-        read_netlist(netlist, reference_path, reference_spice_reader(deck_file))
+        reader = reference_spice_reader(deck_file, card_names=True)
+        read_netlist(netlist, reference_path, reader)
     except Exception:
         return None
     fold = _deck_combines_reference_devices(deck_file, deck_vars)

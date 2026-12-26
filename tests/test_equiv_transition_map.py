@@ -166,6 +166,142 @@ def test_plan_accepts_matching_initial_values():
     assert not isinstance(plan(_document(gold, gate)), str)
 
 
+def _aliased_inits(module: dict, base: int, inits: dict[str, str]) -> dict:
+    """``module`` with one more name per ``inits`` entry, each an alias of
+    bit ``base`` carrying that ``init``; a ``$``-prefixed one is private."""
+
+    for name, init in inits.items():
+        module["netnames"][name] = {
+            "hide_name": 1 if name.startswith("$") else 0,
+            "bits": [base],
+            "attributes": {"init": init},
+        }
+    return module
+
+
+def test_plan_accepts_agreeing_inits_on_every_alias():
+    gold = _aliased_inits(
+        _dut({"state": [10]}, 10, 11, 2),
+        10,
+        {"state": "0", "mirror": "0", "$0\\q": "0"},
+    )
+    gate = _aliased_inits(_dut({"state": [70]}, 70, 71, 62), 70, {"state": "0"})
+
+    assert not isinstance(plan(_document(gold, gate)), str)
+
+
+@pytest.mark.parametrize(
+    ("gold_inits", "gate_inits", "label", "after"),
+    [
+        # Aliases disagree on one side: refused like a gold/gate difference,
+        # under the name the pair shares.
+        ({"state": "0", "mirror": "1"}, {"state": "0"}, "state", "['0']"),
+        # A private name identifies nothing across netlists, but its `init`
+        # is still a value the net carries.
+        ({"state": "0", "$0\\q": "1"}, {"state": "0"}, "state", "['0']"),
+        # The same conflict on both sides is still not one initial value.
+        (
+            {"state": "0", "mirror": "1"},
+            {"state": "0", "mirror": "1"},
+            "mirror",
+            "['0', '1']",
+        ),
+    ],
+)
+def test_plan_refuses_conflicting_inits_on_aliased_names(
+    gold_inits, gate_inits, label, after
+):
+    """More than one ``init`` on a Q net's names is refused whatever the
+    other side says, under the pair's own label."""
+
+    gold = _aliased_inits(_dut({}, 10, 11, 2), 10, gold_inits)
+    gate = _aliased_inits(_dut({}, 70, 71, 62), 70, gate_inits)
+
+    assert plan(_document(gold, gate)) == (
+        f"register {label}[0] has initial value ['0', '1'] in gold but {after} in gate"
+    )
+
+
+def test_plan_reads_one_bit_of_a_bus_alias_init():
+    """A register's Q bit of a bus alias reads its own character of the
+    bus's ``init`` (MSB first), beside whatever its other names say."""
+
+    gold = _dut({"state": [10]}, 10, 11, 2)
+    gold["netnames"]["bus"] = {
+        "hide_name": 0,
+        "bits": [9, 10],
+        "attributes": {"init": "01"},
+    }
+    gate = _dut({"state": [70]}, 70, 71, 62)
+
+    gate["netnames"]["state"]["attributes"] = {"init": "0"}
+    assert not isinstance(plan(_document(gold, gate)), str)
+    gate["netnames"]["state"]["attributes"] = {"init": "1"}
+    assert plan(_document(gold, gate)) == (
+        "register state[0] has initial value ['0'] in gold but ['1'] in gate"
+    )
+    # A bus ``init`` shorter than the bus leaves its high bits without one.
+    gold["netnames"]["bus"]["attributes"] = {"init": "1"}
+    assert plan(_document(gold, gate)) == (
+        "register state[0] has initial value none in gold but ['1'] in gate"
+    )
+
+
+class _CountedNetnames(dict):
+    """A ``netnames`` mapping that counts how often it is scanned."""
+
+    def __init__(self, names: dict) -> None:
+        super().__init__(names)
+        self.scans = 0
+
+    def items(self):
+        self.scans += 1
+        return super().items()
+
+    def values(self):
+        self.scans += 1
+        return super().values()
+
+
+def _netname_scans(count: int) -> tuple[int, int]:
+    """``(gold scans, gate scans)`` of a ``plan`` over ``count`` register
+    pairs, every register named on both sides and carrying an ``init``."""
+
+    def module(base: int) -> tuple[dict, _CountedNetnames]:
+        q_bits = [base + 2 * index for index in range(count)]
+        netnames = _CountedNetnames(
+            {
+                f"r{index}": {
+                    "hide_name": 0,
+                    "bits": [bit],
+                    "attributes": {"init": "0"},
+                }
+                for index, bit in enumerate(q_bits)
+            }
+        )
+        cells = {
+            f"r{index}": _flip_flop("$_DFF_P_", bit, bit + 1, 2)
+            for index, bit in enumerate(q_bits)
+        }
+        return {"ports": {"clk": _CLK}, "cells": cells, "netnames": netnames}, netnames
+
+    gold, gold_names = module(10)
+    gate, gate_names = module(70)
+    mapped = plan(_document(gold, gate))
+
+    assert not isinstance(mapped, str), mapped
+    assert len(mapped[2]) == count
+    return gold_names.scans, gate_names.scans
+
+
+def test_plan_indexes_init_values_once_per_module():
+    """``netnames`` is scanned a fixed number of times per module however
+    many register pairs there are (#10996): rescanning it for every pair
+    made ``plan`` quadratic in the register count."""
+
+    assert _netname_scans(2) == _netname_scans(50) == (2, 2)
+
+
 def _two_registers(names: dict, base: int) -> dict:
     """Two ``$_DFF_P_`` cells with Q nets ``base`` and ``base + 2``, aliased
     by ``names``."""

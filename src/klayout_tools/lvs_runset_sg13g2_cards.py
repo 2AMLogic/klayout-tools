@@ -22,6 +22,14 @@ LVS (``ihp-sg13g2/libs.tech/xschem/sg13g2_pr/<model>.sym``, ``lvs_format``;
 
 ``El`` is in micrometres, so the symbol's ``El * 1e-6`` is the ``u`` suffix.
 
+An ideal ``L`` bound through ``reference.ideal_passives`` (issue #11087) is
+written by :func:`inductor_card`, the symbols' ``lvs_format`` for the two
+inductor models (an ``X`` call to either is :func:`rf_card`'s):
+
+* ``inductor``: ``L<n> A B SUB inductor w= s= d= nr_r= m=``; ``inductor3``:
+  ``L<n> A TAP B SUB inductor3 w= s= d= nr_r= m=`` (the tap sits between the
+  two signal terminals, as the symbol numbers its pins)
+
 The lateral ``pnpMPA`` is a three-terminal device whose reader takes
 ``a``/``p``/``m`` in metres (``map_bjt_params``), not ``le``/``we``. Its
 symbol emits ``a=[ev7 {@w * @l}] p=[ev7 {(@w + @l) * 2}]``, and an xschem
@@ -51,9 +59,8 @@ from the generic conversion as well (issue #8983)."""
 
 from __future__ import annotations
 
-import os
 import re
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from .lvs_base import LvsError
@@ -72,16 +79,6 @@ _PNP = frozenset({"PNPMPA"})
 
 #: The MOS classes ``rule_decks/mos_extraction.lvs`` extracts.
 _MOS = frozenset({"SG13_LV_NMOS", "SG13_LV_PMOS", "SG13_HV_NMOS", "SG13_HV_PMOS"})
-
-#: The class of each MOS model in RF mode: ``RF_TO_BASE_MOS_MODEL`` of
-#: ``sg13cmos5l.lvs`` (``rule_decks/globals.lvs``), inverted and upper-cased.
-_RF_MOS_CLASS = {
-    "SG13_LV_NMOS": "RFNMOS",
-    "SG13_HV_NMOS": "RFNMOSHV",
-    "SG13_LV_PMOS": "RFPMOS",
-    "SG13_HV_PMOS": "RFPMOSHV",
-}
-_BASE_OF_RF_MOS_CLASS = {rf: base for base, rf in _RF_MOS_CLASS.items()}
 
 #: Passive callee (upper-cased) -> ``(card prefix, terminal count,
 #: optional parameters carried when the call gives them)``. ``w``/``l`` are
@@ -255,42 +252,14 @@ def with_esd_clamps(
     return _EsdClamps
 
 
-def names_rf_mos_by_class(deck_file: str | None) -> bool:
-    """Whether the runset's reader turns a MOS card's ``rfmode`` into a device
-    class of its own: ``sg13cmos5l.lvs`` does (``rfnmos``, ...), while
-    ``sg13g2.lvs`` keeps one class per model plus an ``rfmode`` parameter."""
-    return bool(deck_file) and os.path.basename(str(deck_file)) == "sg13cmos5l.lvs"
-
-
-def rf_mos_class(model: str, params: Mapping[str, Any]) -> str:
-    """The class ``sg13cmos5l.lvs`` gives an ``M`` card of ``model``
-    (``CustomReader#map_mos_model``, issue #11169).
-
-    ``params`` are the card's as KLayout parsed them. An ``rfmode`` of at least
-    0.5 selects the RF class and a lower one the base class, whichever of the
-    two names the card carries; a word is left a string, which the reader's
-    ``to_f`` reads as ``0``. Without ``rfmode`` the name stands. Any model
-    other than the four MOS and their ``rf*`` names is returned unchanged."""
-    name = sg13g2_model_name(model, "M")
-    base = _BASE_OF_RF_MOS_CLASS.get(name, name)
-    if base not in _RF_MOS_CLASS:
-        return model
-    if "RFMODE" in params:
-        value = params["RFMODE"]
-        is_rf = isinstance(value, (int, float)) and value >= 0.5
-    else:
-        is_rf = name in _BASE_OF_RF_MOS_CLASS
-    return _RF_MOS_CLASS[base] if is_rf else base
-
-
-def with_rf_mos_classes(delegate: Any, deck_file: str | None) -> Any:
+def with_card_names(delegate: Any) -> Any:
     """``delegate`` (a ``NetlistSpiceReaderDelegate`` class) extended to name
-    each ``M`` card by :func:`rf_mos_class`, where the deck's reader does
-    (:func:`names_rf_mos_by_class`); for any other deck, ``delegate`` itself."""
-    if not names_rf_mos_by_class(deck_file):
-        return delegate
+    each device after its whole card, element letter included: KLayout drops
+    the letter, so ``M1`` and ``C1`` would both be ``1`` to the source census's
+    card lookup (issue #11168). Wrap it outermost, so it names every device
+    the wrapped delegates create."""
 
-    class _RfMosClasses(delegate):
+    class _CardNames(delegate):
         def element(
             self,
             circuit: Any,
@@ -301,11 +270,10 @@ def with_rf_mos_classes(delegate: Any, deck_file: str | None) -> Any:
             nets: Sequence[Any],
             params: dict[str, Any],
         ) -> bool:
-            if element == "M":
-                model = rf_mos_class(model, params)
-            return super().element(circuit, element, name, model, value, nets, params)
+            card = element + name
+            return super().element(circuit, element, card, model, value, nets, params)
 
-    return _RfMosClasses
+    return _CardNames
 
 
 def native_primitive_names() -> frozenset[str]:
@@ -354,6 +322,41 @@ def passive_card(
         "m": params.get("m", "1"),
         **{key: params[key] for key in optional if key in params},
     }
+    return " ".join(
+        [
+            instance,
+            *nodes,
+            callee,
+            *(f"{key}={value}" for key, value in written.items()),
+        ]
+    )
+
+
+#: The geometry ``CustomReader#map_inductor_params`` reads, in the pinned
+#: symbols' ``lvs_format`` order (``rule_decks/custom_reader.lvs``). It takes
+#: no ``l``: ``w``, ``s`` and ``d`` are the winding width, spacing and outer
+#: diameter, ``nr_r`` the number of turns.
+_INDUCTOR_GEOMETRY = ("w", "s", "d", "nr_r")
+
+
+def inductor_card(
+    instance: str, nodes: list[str], callee: str, params: dict[str, str]
+) -> str | None:
+    """Write a supported native ``inductor``/``inductor3`` card for a bound
+    ideal ``L`` (issue #11087), or ``None`` when ``callee`` is not one of the
+    two models, ``instance`` is not an ``L``, ``nodes`` is not the shape's
+    terminal count or a geometry value is missing.
+
+    The pinned symbols' ``lvs_format``: the ideal inductance is replaced, and
+    the card's own ``m`` is carried as written (default ``1``), as the R/C
+    cards do. The reader ignores ``m`` for an inductor."""
+    shape = PASSIVE_CARD_SHAPES.get(callee.upper())
+    if shape is None or shape[0] != "L" or instance[:1].upper() != "L":
+        return None
+    if len(nodes) != shape[1] or any(not params.get(key) for key in _INDUCTOR_GEOMETRY):
+        return None
+    written = {key: params[key] for key in _INDUCTOR_GEOMETRY}
+    written["m"] = params.get("m", "1")
     return " ".join(
         [
             instance,

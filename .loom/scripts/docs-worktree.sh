@@ -52,7 +52,7 @@
 #   1 = failure (error printed to stderr)
 #   2 = invalid arguments
 
-set -e
+set -euo pipefail
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -177,7 +177,8 @@ fi
 if [[ -d "$WORKTREE_PATH" ]]; then
     # `git worktree list` prints "<path> <sha> [branch]"; match the path field
     # exactly so a similarly-prefixed sibling never counts as a hit.
-    if git -C "$REPO_ROOT" worktree list --porcelain | grep -qxF "worktree $WORKTREE_PATH"; then
+    if WORKTREE_LISTING="$(git -C "$REPO_ROOT" worktree list --porcelain)" \
+        && grep -qxF "worktree $WORKTREE_PATH" <<< "$WORKTREE_LISTING"; then
         print_info "Reusing docs worktree at $WORKTREE_PATH"
         write_sentinel
         # Discard whatever a previous tick left behind: this slot is scratch
