@@ -251,13 +251,11 @@ from .functional_verification_initial_state import (
     build_initial_state_verilog,
     count_d_nets,
 )
+from .functional_verification_missing_results import _missing_results_hint
 from .functional_verification_pdk import (
     _resolve_defines,
 )
-from .functional_verification_python_runtime import (
-    _check_icarus_python_runtime,
-    _interpreter_mismatch_hint,
-)
+from .functional_verification_python_runtime import _check_icarus_python_runtime
 from .functional_verification_results import (  # noqa: F401 -- preserve earlier import paths
     _SIM_TIME_UNIT_NS_EXPONENT,
     _executed_result_counts,
@@ -722,8 +720,9 @@ def _initial_state_run_specs(
 def _parse_run_results(
     spec: dict[str, Any], *, engine: str, build_log: str
 ) -> list[dict[str, Any]]:
-    """``parse_results_xml`` for one run, with the ABI-mismatch augmentation
-    (issue #1103) on a missing results file."""
+    """``parse_results_xml`` for one run, with the transcript lead on a missing
+    results file: a library the simulator could not load (issue #11266), else
+    an ABI-mismatch marker (issue #1103)."""
     spec_xml = spec["results_xml"]
     try:
         return parse_results_xml(spec_xml)
@@ -731,16 +730,12 @@ def _parse_run_results(
         # Fallback for what the pre-flights (wheel-tag check, Icarus runtime
         # probe) leave open; only when `results.xml` is confirmed missing, so
         # a genuinely unparseable results file keeps its own message.
-        diagnostic = None
+        hint = None
         if not os.path.isfile(spec_xml):
-            diagnostic = _scan_interpreter_mismatch_diagnostics(
-                build_log, spec["test_log"]
-            )
-        if diagnostic is None:
+            hint = _missing_results_hint(engine, build_log, spec["test_log"])
+        if hint is None:
             raise
-        raise FunctionalVerificationError(
-            f"{exc} -- {_interpreter_mismatch_hint(engine, diagnostic)}"
-        ) from exc
+        raise FunctionalVerificationError(f"{exc} -- {hint}") from exc
 
 
 def _run_spec_test(engine_runner, spec: dict[str, Any], **kwargs: Any) -> None:
