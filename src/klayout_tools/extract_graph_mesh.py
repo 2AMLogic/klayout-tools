@@ -31,8 +31,9 @@ if TYPE_CHECKING:
     import klayout.db as kdb
 
 #: Grading may add this many mesh cells to a net, divided by its terminal
-#: count: the pair matrix takes one solve per terminal, so the division bounds
-#: the added solve time.
+#: count. The division dates from one iterative solve per terminal (issue
+#: #10682); it stays, so graphs do not change now that one factorisation
+#: serves every terminal (issue #11174).
 SPREAD_CELLS = 32768
 
 #: The most cells grading may add however few terminals a net has.
@@ -162,17 +163,31 @@ def contact_factor(piece: kdb.Box, patch: kdb.Box) -> float | None:
     return None
 
 
-def scope_region(box: kdb.Box) -> kdb.Region | kdb.Edges | None:
-    """The shape a landing/patch box presents to ``rails_under_via``: a
-    region when it has area, an edge when it is a zero-width/height line, and
-    ``None`` for a point."""
-    import klayout.db as kdb
+class PieceIndex:
+    """One role's mesh pieces, looked up by the patch that reaches them.
 
-    if box.width() > 0 and box.height() > 0:
-        return kdb.Region(box)
-    if box.width() == 0 and box.height() == 0:
-        return None
-    return kdb.Edges(kdb.Edge(box.p1, box.p2))
+    KLayout's box tree answers which piece boxes overlap or touch a box, so a
+    port or landing costs the pieces around it rather than every piece of the
+    conductor (issue #11174). Pieces of one role never overlap, so a piece's
+    box identifies it."""
+
+    def __init__(self, boxes: Sequence[kdb.Box]) -> None:
+        import klayout.db as kdb
+
+        self._layout = kdb.Layout()
+        cell = self._layout.create_cell("PIECES")
+        self._shapes = cell.shapes(self._layout.layer())
+        for box in boxes:
+            self._shapes.insert(box)
+        self._position = {box: i for i, box in enumerate(boxes)}
+
+    def touching(self, box: kdb.Box) -> list[int]:
+        """The positions in ``boxes`` of those that overlap or touch ``box``
+        (a side or a corner is enough), in no particular order."""
+        import klayout.db as kdb
+
+        found = self._shapes.each_touching(kdb.Shapes.SBoxes, box)
+        return [self._position[shape.box] for shape in found]
 
 
 def polygon_sort_key(polygon: kdb.Polygon) -> tuple[int, int, int, int, float]:
@@ -311,3 +326,29 @@ def net_meshes(polygons: Sequence[PolygonMeshes], terminals: int) -> Iterator[Ne
         less = [m for m, p in zip(lines, polygons, strict=True) if m != p.wanted]
         ungraded = sum(mesh.scale is None for mesh in less)
         yield NetMesh(lines, len(less) - ungraded, ungraded, limits, budget)
+
+
+def boundary_sides(box: kdb.Box, region: kdb.Region) -> list[kdb.Box]:
+    """The sides of ``box`` (as zero-width boxes, longest first, ties
+    left/right/bottom/top) that lie entirely on ``region``'s outline.
+
+    A contact/via with such a side shared by all its roles attaches along it
+    (Stage 3.D4's end-edge ports, issue #2982); one with none is attached by
+    its full bounding box instead (issue #4061)."""
+    import klayout.db as kdb
+
+    outline = region.merged().edges()
+    sides = [
+        kdb.Box(box.left, box.bottom, box.left, box.top),
+        kdb.Box(box.right, box.bottom, box.right, box.top),
+        kdb.Box(box.left, box.bottom, box.right, box.bottom),
+        kdb.Box(box.left, box.top, box.right, box.top),
+    ]
+    on_outline = [
+        side
+        for side in sides
+        if (side.width() or side.height())
+        and (kdb.Edges(kdb.Edge(side.p1, side.p2)) & outline).length()
+        == max(side.width(), side.height())
+    ]
+    return sorted(on_outline, key=lambda side: -max(side.width(), side.height()))

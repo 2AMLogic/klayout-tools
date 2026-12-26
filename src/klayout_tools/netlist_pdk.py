@@ -66,6 +66,9 @@ def _with_symbol_path_env(
 
     Explicit ``--symbol-path`` dirs go first, ahead of any value the caller
     already exported. Returns ``xschem_env`` unchanged when ``resolved`` is empty.
+    This is for an rc file that places them itself; the forced ``--tcl``
+    appends whatever it leaves out
+    (:data:`klayout_tools.netlist_xschem.SYMBOL_PATH_TCL`, issue #11138).
     """
     if not resolved:
         return xschem_env
