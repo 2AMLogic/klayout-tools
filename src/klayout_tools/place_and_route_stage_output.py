@@ -40,6 +40,7 @@ from .place_and_route_hints import (
     null_unconstrained_fmax,
     pin_access_hint,
 )
+from .place_and_route_io_delays import io_delay_port_error
 from .place_and_route_multicycle import MulticycleConstraintError
 from .place_and_route_pins import slot_shortage_hint
 from .place_and_route_reports import parse_placement_routability
@@ -72,16 +73,22 @@ def _check_multicycle_error(completed: OpenRoadResult) -> None:
 def _check_request_errors(completed: OpenRoadResult) -> None:
     """The request errors a session's own script can stop it on before it
     does any work: a rejected multicycle selector
-    (:func:`_check_multicycle_error`) and a ``constraints.generated_clocks``
+    (:func:`_check_multicycle_error`), a ``constraints.generated_clocks``
     entry whose source or pin named no -- or several -- linked objects (issue
-    #10034). Each surfaces as the request error it is, naming the entry,
-    ahead of the stage's generic engine-failure message."""
+    #10034), and an ``input_delays``/``output_delays`` key that named no port
+    of a suitable direction (issue #10678). Each surfaces as the request
+    error it is, naming the entry, ahead of the stage's generic
+    engine-failure message."""
     _check_multicycle_error(completed)
-    if completed.returncode and (
-        message := generated_clock_link_error(completed.stdout or "")
+    if not completed.returncode:
+        return
+    for message in (
+        generated_clock_link_error(completed.stdout or ""),
+        io_delay_port_error(completed.stdout or ""),
     ):
-        with completed.diagnostics(PlaceAndRouteError):
-            raise PlaceAndRouteError(message)
+        if message:
+            with completed.diagnostics(PlaceAndRouteError):
+                raise PlaceAndRouteError(message)
 
 
 def _check_detailed_placement(stage: str, completed: OpenRoadResult) -> None:

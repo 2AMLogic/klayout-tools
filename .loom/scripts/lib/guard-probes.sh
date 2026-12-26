@@ -28,6 +28,25 @@ _canonical_guard_compatible() {
     return 0
 }
 
+# True when <root>'s Repo Skills guard is reached through a symlink. Linked mode
+# commits `.claude/skills/repo` as a link, so which guard it reaches, if any, is
+# a property of the machine and not of the commit (#17668).
+_canonical_guard_linked() {
+    local path="$1" part
+    for part in .claude skills repo hooks guard-destructive.sh; do
+        path+="/$part"
+        [[ -L "$path" ]] && return 0
+    done
+    return 1
+}
+
+# True when an installer may leave the vendored guard out of <root>: the Repo
+# Skills guard there is compatible, and is a copy rather than a link.
+_canonical_guard_replaces_vendored() {
+    ! _canonical_guard_linked "$1" &&
+        _canonical_guard_compatible "$1/.claude/skills/repo/hooks/guard-destructive.sh"
+}
+
 # When sourced from the extracted library, verify an incoming dispatcher
 # carries these exact rules without executing any of its code.
 _guard_dispatcher_matches_probes() {
