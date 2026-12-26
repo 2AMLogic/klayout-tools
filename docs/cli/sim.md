@@ -1976,7 +1976,7 @@ collects:
 | `launched_at` | UTC time the launch returned |
 | `request_sha256` | Digest of the request document, to tie a later read back to it |
 | `unit_count` | Corners × Monte Carlo samples in the job (the number of `decks` for a deck-list request) |
-| `job_ceiling` | The pre-submit whole-job-ceiling assessment (same object as `environment.remote.job_ceiling`), sized by the largest shard of the run's *effective* job count: when `remote.hosts` / `--hosts` shards the request ([#8011](https://github.com/2AMLogic/klayout-tools/issues/8011)), and equally when `batch.max_units_per_job` or `job_ceiling_check: "split"` splits it into more jobs than `remote.hosts` asked for ([#9355](https://github.com/2AMLogic/klayout-tools/issues/9355)). For a deck-list request it is the assessment of its one job — `unit_count: 1`, bound = the serial worst case of the decks' `timeout_s` (or the stated `batch.job_timeout_s`), the one the blocking run reports; before [#8243](https://github.com/2AMLogic/klayout-tools/issues/8243) it was `null` |
+| `job_ceiling` | The pre-submit whole-job-ceiling assessment (same object as `environment.remote.job_ceiling`), sized by the largest shard of the run's *effective* job count: when `remote.hosts` / `--hosts` shards the request ([#8011](https://github.com/2AMLogic/klayout-tools/issues/8011)), and equally when `batch.max_units_per_job` or `job_ceiling_check: "split"` splits it into more jobs than `remote.hosts` asked for ([#9355](https://github.com/2AMLogic/klayout-tools/issues/9355)). For a deck-list request it is the assessment of its one job — bound = the serial worst case of the decks' `timeout_s` (or the stated `batch.job_timeout_s`), `unit_count` / `job_unit_count` the decks in that job (see "Deck-list jobs and the fleet's whole-job ceiling"), the one the blocking run reports; before [#8243](https://github.com/2AMLogic/klayout-tools/issues/8243) it was `null` |
 | `diagnostics[]` | Present only when the pre-launch check under `batch.runner_version_check: "warn"` finds the fleet runner predates a request feature the request uses (additive, [#9040](https://github.com/2AMLogic/klayout-tools/issues/9040)): one `batch_runner_request_feature_predated` entry with `source: "manifest"`, the entry a `--dry-run` report carries. Absent when there is nothing to report, so a submit without a finding keeps the payload above unchanged; the sharded form below carries it the same way. |
 
 Anything it cannot represent fails **before any S3 write** with
@@ -2151,8 +2151,9 @@ the **sharded form** instead ([#9978](https://github.com/2AMLogic/klayout-tools/
 `batch-shards.json` the blocking split run writes (the request digest, the job
 location and `deck_slices[]`), under the deck output directory: `-o`, else
 `.klt/sim` beside the request. `job_ceiling` is the assessment of the slice with
-the greatest time bound, as a sharded corner receipt reports its largest shard.
-Nothing is polled or downloaded, and `--job-status <job_id>` reads each slice's
+the greatest time bound, as a sharded corner receipt reports its largest shard,
+and it describes that slice's decks (see "Deck-list jobs and the fleet's
+whole-job ceiling"). Nothing is polled or downloaded, and `--job-status <job_id>` reads each slice's
 state. A fresh client — a new process, holding nothing of the submitting one —
 then runs the original request with `--attach <manifest_path>` and gets the
 merged deck report in request order; repeat the overrides that were given at
@@ -3673,7 +3674,7 @@ every field defined by the stated bound, which is unit-count-independent:
 | --- | --- |
 | `basis` | `"caller_job_timeout"` |
 | `job_bound_s` | the stated `batch.job_timeout_s` |
-| `per_unit_timeout_s` | unchanged: `options.timeout_s`, the per-unit engine timeout |
+| `per_unit_timeout_s` | unchanged: `options.timeout_s`, the per-unit engine timeout (for a deck list, the largest `decks[].timeout_s` in the job) |
 | `overhead_s` | `0` (the stated bound includes whatever slack the caller chose) |
 | `unit_count`, `max_job_seconds`, `max_job_seconds_source`, `check`, `exceeds_ceiling` | unchanged in meaning; `exceeds_ceiling` is `job_bound_s > max_job_seconds` (equal passes) |
 | `max_units_per_job` | `unit_count` when the bound fits, `0` when it exceeds -- every shard carries the same stated bound, so the largest fitting shard is the whole run |
@@ -5919,9 +5920,10 @@ worker/fleet-spec change outside this repository.
 A deck list on `batch` defaults to **one job**, and before any S3 write it gets the same
 whole-job-ceiling assessment a corner request does (see "Three budgets, and the
 fleet's whole-job ceiling") — the one `--batch-set` already ran for a deck-list
-member: `unit_count: 1`, bound = `sum(decks[].timeout_s)` + 120 s (a fully
-serial upper bound, never a runtime estimate), or the stated
-`batch.job_timeout_s` when given. `batch.job_ceiling_check` means what it means
+member: bound = `sum(decks[].timeout_s)` + 120 s (a fully serial upper bound,
+never a runtime estimate), or the stated `batch.job_timeout_s` when given, and
+the decks in the job at their own timeouts ("What the block says for a deck
+list" below). `batch.job_ceiling_check` means what it means
 for corners: `"enforce"` refuses an over-ceiling list before anything is
 uploaded with `error.code: "batch_job_ceiling_exceeded"`; the default `"warn"`
 prints the stderr warning and submits. The assessment rides the blocking
@@ -5949,12 +5951,41 @@ timeout plus startup overhead exceeds the ceiling. A stated
 usual `status: "valid"` on success and carries a top-level `job_ceiling`:
 the assessment of the planned slice with the greatest bound, in the shape
 the `--submit-only` payload reports
-([#10488](https://github.com/2AMLogic/klayout-tools/issues/10488)). Its
-`unit_count` is `1` whatever the deck count, the job being assessed as one
-unit, so a `--format text` deck dry run prints no `batch plan:` line. Under
-the default `"warn"` an over-ceiling list stays `valid`, with the stderr
+([#10488](https://github.com/2AMLogic/klayout-tools/issues/10488)). A
+`--format text` deck dry run prints no `batch plan:` line: the assessment is
+one slice's, and deck slicing is not its `effective_hosts`. Under the default
+`"warn"` an over-ceiling list stays `valid`, with the stderr
 warning's text at `job_ceiling.warning`; the stderr line and `warnings[]`
 are unchanged.
+
+**What the block says for a deck list**
+([#11342](https://github.com/2AMLogic/klayout-tools/issues/11342)). The verdict
+is decided on the job as a whole — its bound, `exceeds_ceiling`, the warning,
+`recommended_hosts` and the refusals are what they were — and a deck list is
+never sharded by `remote.hosts`: `recommended_hosts` is `1` when the assessed
+job's bound fits the ceiling and `null` when it does not, and `split` /
+`effective_hosts` (present under a split mode, as for corners) read `false` /
+`1`, because the slices a capped or `"split"` list submits are planned
+separately (`deck_slices[]` in the shard map, `shard_count` in the report).
+What describes the units names the decks the assessed job holds — the whole
+list, or the slice for a split list: the greatest-bound slice in a dry-run
+report or `--submit-only` receipt, each shard's own slice in its block (the
+shard map's `shards[].job_ceiling` and `remote.shards[].remote.job_ceiling`):
+
+| Field | Value for a deck-list job |
+| --- | --- |
+| `unit_count`, `job_unit_count` | the decks in the assessed job |
+| `per_unit_timeout_s` | the largest `decks[].timeout_s` among them — never the sum, which is no deck's timeout. For decks that all state the same `timeout_s`, that value |
+| `max_units_per_job` | the corner meaning at that count and timeout: under the serial basis `floor((max_job_seconds - 120) / per_unit_timeout_s)`, the decks that fit a job even at the largest budget; under `batch.job_timeout_s`, `unit_count` when the stated bound fits and `0` when it exceeds (`job_unit_count` is then absent, as for corners) |
+| `job_bound_s` | unchanged: `sum(decks[].timeout_s)` + 120, the decks one after another — so for mixed timeouts it can be less than `unit_count x per_unit_timeout_s + 120` — or the stated `batch.job_timeout_s` |
+
+For example, 45 decks at `timeout_s: 60` under the default 3600 s ceiling report
+`unit_count: 45`, `job_unit_count: 45`, `per_unit_timeout_s: 60`,
+`job_bound_s: 2820`, `max_units_per_job: 58` and `recommended_hosts: 1`; the
+same list at `timeout_s: 100` keeps `job_bound_s: 4620`,
+`exceeds_ceiling: true` and `recommended_hosts: null`, and reports
+`max_units_per_job: 34`. Shard maps written before #11342 keep the values
+recorded at their submit.
 
 When `batch.job_timeout_s` states the bound, a deck whose own `timeout_s` is
 above it cannot use its budget: a job still running at the bound is killed and

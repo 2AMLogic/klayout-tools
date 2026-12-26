@@ -250,7 +250,15 @@ def plan_deck_job(
     :func:`deck_unit_over_bound_warning`) unless ``quiet``. Advisory under
     every ``job_ceiling_check`` mode: it never refuses, and never reaches
     the ``job_ceiling`` assessment. A dry run counts these units across the
-    whole list (``advisory_units``), even when the ceiling is per slice."""
+    whole list (``advisory_units``), even when the ceiling is per slice.
+
+    The one-unit model is what the policy is read off -- the split planner
+    takes ``unit_count`` / ``max_units_per_job`` from the assessment, deck
+    slicing is ``sim_decks_batch.balanced_slices``' -- so it stays; only the
+    returned description names the job's real units (issue #11342,
+    :func:`~klayout_tools.sim_decks_batch.describe_deck_units`)."""
+    from .sim_decks_batch import describe_deck_units
+
     if not quiet:
         warning = deck_unit_over_bound_warning(advisory_units or units, config)
         if warning is not None:
@@ -263,7 +271,7 @@ def plan_deck_job(
         request=request,
         quiet=quiet,
     )
-    return job_ceiling
+    return describe_deck_units(job_ceiling, units, config)
 
 
 def plan_explicit_batch_fleet(
@@ -354,8 +362,9 @@ def print_dry_run_plan_line(report: dict[str, Any]) -> None:
     the planned job count, read from the report's ``job_ceiling``
     assessment. No-op when none was made (non-batch backend,
     command-list request, unresolvable batch configuration), and for a deck
-    list: its assessment sizes the whole job as one unit (issue #10488), so
-    the counts here would misstate the list."""
+    list: its assessment is one slice's, and deck slicing is not its
+    ``effective_hosts`` (issue #10488), so the counts here would misstate
+    the list."""
     ceiling = report.get("job_ceiling")
     if not ceiling or report.get("mode") == "decks":
         return

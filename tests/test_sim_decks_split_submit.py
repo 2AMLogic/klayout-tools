@@ -433,7 +433,7 @@ def test_the_receipt_reports_the_largest_shards_ceiling(tmp_path, monkeypatch, s
     """One slice holds the 300 s deck: its serial bound (330 s of decks plus
     the overhead) is the greatest -- the other slice's is 60 s plus the
     overhead -- so the receipt carries that slice's assessment, whichever
-    of the two it is."""
+    of the two it is, described at the slice's larger timeout (#11342)."""
     _fleet, _calls = _install(monkeypatch)
     request = _request(tmp_path)
     request["decks"][slow]["timeout_s"] = 300
@@ -441,7 +441,7 @@ def test_the_receipt_reports_the_largest_shards_ceiling(tmp_path, monkeypatch, s
     receipt = _submit(tmp_path, request)
 
     ceiling = receipt["job_ceiling"]
-    assert ceiling["per_unit_timeout_s"] == 30 + 300
+    assert ceiling["per_unit_timeout_s"] == 300
     assert ceiling["job_bound_s"] == 30 + 300 + 120
     assert ceiling["basis"] == sb.JOB_CEILING_BASIS
 
