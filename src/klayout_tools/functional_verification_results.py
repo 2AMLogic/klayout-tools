@@ -47,6 +47,32 @@ def parse_results_xml(results_xml: str) -> list[dict[str, Any]]:
     Raises :class:`FunctionalVerificationError` if the file is missing or
     unparseable -- either means the run produced no trustworthy evidence.
     """
+    tests: list[dict[str, Any]] = []
+    for testcase in _testcases(results_xml):
+        entry: dict[str, Any] = {
+            "name": testcase.get("name"),
+            "status": "passed",
+            "sim_time_ns": _testcase_sim_time_ns(testcase),
+            "real_time_s": _maybe_float(testcase.get("time")),
+        }
+        failure = testcase.find("failure")
+        skipped = testcase.find("skipped")
+        if failure is not None:
+            entry["status"] = "failed"
+            entry["error_type"] = failure.get("error_type") or failure.get("type")
+            entry["error_message"] = (
+                failure.get("error_msg")
+                or failure.get("message")
+                or (failure.text or "").strip()
+                or None
+            )
+        elif skipped is not None:
+            entry["status"] = "skipped"
+        tests.append(entry)
+    return tests
+
+
+def _testcases(results_xml: str) -> list[ElementTree.Element]:
     if not os.path.isfile(results_xml):
         raise FunctionalVerificationError(
             f"simulation produced no results file '{results_xml}' -- the "
@@ -63,30 +89,7 @@ def parse_results_xml(results_xml: str) -> list[dict[str, Any]]:
             f"could not read results file '{results_xml}': {exc}"
         ) from exc
 
-    tests: list[dict[str, Any]] = []
-    for testsuite in tree.iter("testsuite"):
-        for testcase in testsuite.iter("testcase"):
-            entry: dict[str, Any] = {
-                "name": testcase.get("name"),
-                "status": "passed",
-                "sim_time_ns": _testcase_sim_time_ns(testcase),
-                "real_time_s": _maybe_float(testcase.get("time")),
-            }
-            failure = testcase.find("failure")
-            skipped = testcase.find("skipped")
-            if failure is not None:
-                entry["status"] = "failed"
-                entry["error_type"] = failure.get("error_type") or failure.get("type")
-                entry["error_message"] = (
-                    failure.get("error_msg")
-                    or failure.get("message")
-                    or (failure.text or "").strip()
-                    or None
-                )
-            elif skipped is not None:
-                entry["status"] = "skipped"
-            tests.append(entry)
-    return tests
+    return [case for suite in tree.iter("testsuite") for case in suite.iter("testcase")]
 
 
 def _executed_result_counts(
@@ -155,6 +158,22 @@ def _testcase_properties(testcase: ElementTree.Element) -> dict[str, str]:
         if name is not None and value is not None:
             properties[name] = value
     return properties
+
+
+def testcase_intervals_ns(results_xml: str | None) -> list[tuple[float, float, str]]:
+    """Named intervals from cocotb's absolute start and stop properties."""
+    intervals = []
+    for case in _testcases(results_xml) if results_xml is not None else ():
+        if case.find("skipped") is not None:
+            continue
+        props = _testcase_properties(case)
+        exponent = _SIM_TIME_UNIT_NS_EXPONENT.get(props.get("sim_time_unit", ""))
+        start = _maybe_float(props.get("sim_time_start"))
+        stop = _maybe_float(props.get("sim_time_stop"))
+        name = case.get("name")
+        if name and exponent is not None and start is not None and stop is not None:
+            intervals.append((start * 10.0**exponent, stop * 10.0**exponent, name))
+    return intervals
 
 
 def _testcase_sim_time_ns(testcase: ElementTree.Element) -> float | None:

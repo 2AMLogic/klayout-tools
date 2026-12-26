@@ -62,13 +62,12 @@ def _report(tmp_path: Path, log: str):
     }, report
 
 
-def _verdict(sdf, report, specs=(("seed", None),)):
-    specs = [dict([spec]) for spec in specs]
+def _verdict(sdf, report, specs=({"seed": None},)):
     return sdf_timing_checks_verdict(sdf, report, specs, bench="tb", repo_root=None)
 
 
 def test_verdict_fails_the_run_on_a_violation(tmp_path: Path) -> None:
-    sdf, report = _report(tmp_path, "RUN -1\nE 1 5000000\nV 1 0 400000 15000000\n")
+    sdf, report = _report(tmp_path, "RUN 0\nE 1 5000000\nV 1 0 400000 15000000\n")
     assert _verdict(sdf, report)
     assert (report["status"], report["test_count"], report["failed_count"]) == (
         "fail",
@@ -102,7 +101,7 @@ def test_verdict_fails_the_run_on_a_violation(tmp_path: Path) -> None:
 
 
 def test_verdict_without_violations_only_adds_the_block(tmp_path: Path) -> None:
-    sdf, report = _report(tmp_path, "RUN -1\nE 1 5000000\n")
+    sdf, report = _report(tmp_path, "RUN 0\nE 1 5000000\n")
     assert not _verdict(sdf, report)
     assert (report["status"], report["failed_count"], len(report["tests"])) == (
         "pass",
@@ -115,7 +114,7 @@ def test_verdict_without_violations_only_adds_the_block(tmp_path: Path) -> None:
 def test_a_check_whose_events_never_meet_is_unevaluated_not_clean(
     tmp_path: Path,
 ) -> None:
-    sdf, report = _report(tmp_path, "RUN -1\n")
+    sdf, report = _report(tmp_path, "RUN 0\n")
     _verdict(sdf, report)
     block = _timing(report)
     assert (block["declared"], block["evaluated"], block["violation_count"]) == (
@@ -147,30 +146,38 @@ def test_a_missing_log_is_an_error(tmp_path: Path) -> None:
 
 
 def test_seed_runs_are_attributed_by_their_run_line(tmp_path: Path) -> None:
-    log = "RUN 3\nV 1 0 100000 1000000\nRUN 5\nE 1 2000000\nV 1 0 200000 3000000\n"
+    log = "RUN 0\nV 1 0 100000 1000000\nRUN 1\nE 1 2000000\nV 1 0 200000 3000000\n"
     sdf, report = _report(tmp_path, log)
     report["tests"] += [
         {"name": "tb", "status": "passed", "initial_state_seed": 3},
         {"name": "tb", "status": "passed", "initial_state_seed": 5},
     ]
-    _verdict(sdf, report, (("seed", 3), ("seed", 5)))
+    _verdict(sdf, report, ({"seed": 3}, {"seed": 5}))
     violations = _timing(report)["violations"]
     assert [v["seed"] for v in violations] == [3, 5]
     assert [v["time_ns"] for v in violations] == [1.0, 3.0]
 
 
-def test_cocotb_violations_name_the_test_they_fell_in(tmp_path: Path) -> None:
-    sdf, report = _report(tmp_path, "RUN -1\nV 1 0 100000 1500000000\n")
-    report["tests"] = [
-        {"name": "test_a", "status": "passed", "sim_time_ns": 1000.0},
-        {"name": "test_b", "status": "passed", "sim_time_ns": 2500.0},
-    ]
-    _verdict(sdf, report)
-    assert _timing(report)["violations"][0]["test"] == "test_b"
+@pytest.mark.parametrize(
+    ("log", "message"),
+    [
+        ("RUN 0\n", "expected evidence for 2 simulation run"),
+        ("RUN 0\nRUN 9\n", "unrecognized run evidence"),
+        ("RUN 0\nRUN 0\n", "unrecognized run evidence"),
+        ("V 1 0 10 10\nRUN 0\n", "record before first RUN"),
+        ("RUN 0\nV 1 0 10\nRUN 1\n", "invalid record"),
+    ],
+)
+def test_incomplete_or_unrecognized_run_evidence_is_an_error(
+    tmp_path: Path, log: str, message: str
+) -> None:
+    sdf, report = _report(tmp_path, log)
+    with pytest.raises(FunctionalVerificationError, match=message):
+        _verdict(sdf, report, ({"seed": 3}, {"seed": 5}))
 
 
 def test_long_violation_lists_are_capped_with_a_flag(tmp_path: Path) -> None:
-    sdf, report = _report(tmp_path, "RUN -1\n" + "V 1 0 1 1\n" * 60)
+    sdf, report = _report(tmp_path, "RUN 0\n" + "V 1 0 1 1\n" * 60)
     _verdict(sdf, report)
     block = _timing(report)
     assert (
@@ -200,8 +207,16 @@ class _LoggingRunner(FakeCocotbRunner):
         super().__init__(results_xml_text)
         self.log = log
 
+    def build(self, **kwargs):
+        super().build(**kwargs)
+        (Path(kwargs["build_dir"]) / "sim.vvp").write_text(
+            ":vpi_time_precision - 12;\n"
+        )
+
     def test(self, **kwargs):
         super().test(**kwargs)
+        if "+klt_sdf_timing_run=0" not in kwargs["plusargs"]:
+            return
         with open(
             os.path.join(kwargs["test_dir"], TIMING_CHECKS_LOG), "a", encoding="utf-8"
         ) as handle:
@@ -210,7 +225,12 @@ class _LoggingRunner(FakeCocotbRunner):
 
 _PASSING_XML = """\
 <testsuites name="results"><testsuite name="all" package="all">
-<testcase name="test_gcd_known_pairs" classname="test_top" sim_time_ns="520.0" />
+<testcase name="test_gcd_known_pairs" classname="test_top"><properties>
+<property name="sim_time_unit" value="ns" />
+<property name="sim_time_start" value="0.0" />
+<property name="sim_time_stop" value="520.0" />
+<property name="sim_time_duration" value="520.0" />
+</properties></testcase>
 </testsuite></testsuites>
 """
 
@@ -232,10 +252,14 @@ def test_cocotb_path_builds_the_monitor_root_and_fails_on_violation(
     tmp_path: Path, monkeypatch
 ) -> None:
     runner, report = _stubbed(
-        tmp_path, monkeypatch, "RUN -1\nV 1 0 0 100000\n", timing_checks=True
+        tmp_path, monkeypatch, "RUN 0\nV 1 0 0 100000\n", timing_checks=True
     )
     assert runner.build_kwargs["sources"][-1].endswith(f"{TIMING_CHECKS_MODULE}.v")
     assert runner.build_kwargs["hdl_toplevel"] == "klt_sdf_dut_wrapper"
+    assert runner.test_kwargs["plusargs"] == [
+        "+klt_sdf_timing_run=0",
+        "+klt_sdf_timing_tick_fs=1000",
+    ]
     monitor = Path(runner.build_kwargs["sources"][-1]).read_text(encoding="utf-8")
     assert "always @(posedge klt_sdf_dut_wrapper.klt_sdf_dut.D) begin" in monitor
     assert report["status"] == "fail"

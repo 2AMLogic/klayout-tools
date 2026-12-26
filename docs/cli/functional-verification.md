@@ -1175,7 +1175,8 @@ With the opt-in on, the verb reads the same `TIMINGCHECK` entries from the
 files `$sdf_annotate` reads, writes one Verilog monitor per check into a
 further elaboration root (`klt_sdf_timing_checks.v`, compiled beside the
 bench on both the cocotb and the Verilog-bench path), and after the run
-reports what they saw:
+reports what they saw. The monitors measure events using the elaborated
+design's existing simulation precision.
 
 ```json
 "options": { "sdf": { "file": "gcd_route.sdf", "timing_checks": true } }
@@ -1226,9 +1227,11 @@ reports what they saw:
   `recovery`, `removal` or `width`), the `options.sdf.corner` limit and the
   observed separation in ns, the simulation `time_ns`, the `seed` of the
   run (`null` unless `options.initial_state` ran several) and the `test` it
-  fell in — the bench on the Verilog-bench path; on cocotb, the test whose
-  recorded end time first follows the violation. `violations` lists the
-  first 50 (`violations_truncated`); `violation_count` is the total.
+  fell in. On cocotb, the simulator time is matched to the test's recorded
+  start and stop times in that run. The bench name is used for Verilog
+  benches and for times outside the recorded cocotb test intervals.
+  `violations` lists the first 50 (`violations_truncated`);
+  `violation_count` is the total.
 - **Any violation fails the run (`status: "fail"`, exit 3) even when every
   test passed**: `tests` gains one failed `sdf_timing_checks` entry with the
   count and the first violations, and the counts follow. The bench's own

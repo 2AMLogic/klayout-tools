@@ -26,7 +26,12 @@ from typing import Any
 
 from . import sdf_syntax
 from ._text import read_text
+from ._verilog_text import split_top_level, strip_verilog_comments
 from .functional_verification_base import FunctionalVerificationError
+from .functional_verification_hdl_units import (
+    _ModuleTimeUnits,
+    _verilog_time_units,
+)
 from .functional_verification_sdf_rename import _sdf_divider, _split_sdf_path
 from .functional_verification_sdf_unit_syntax import (
     _SDF_CELL_RE,
@@ -40,7 +45,8 @@ TIMING_CHECKS_LOG = "klt_sdf_timing_checks.log"
 #: The ``tests`` entry a run with violations gains, so the verdict and its
 #: counts stay consistent while every bench test still shows ``passed``.
 TIMING_CHECKS_TEST = "sdf_timing_checks"
-TIMING_CHECKS_PLUSARG = "klt_sdf_timing_checks"
+TIMING_RUN_PLUSARG = "klt_sdf_timing_run"
+TIMING_TICK_PLUSARG = "klt_sdf_timing_tick_fs"
 
 #: ``TIMINGCHECK`` kinds the monitors evaluate, each with the sub-checks its
 #: limits belong to, in the order the SDF writes them.
@@ -70,6 +76,10 @@ _CLAUSE_KEYWORD_RE = re.compile(r"\s*([A-Za-z]+)")
 _BARE_TOKEN_RE = re.compile(r"\S+")
 _NUMBER_RE = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?$")
 _PIN_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_$]*)(?:\[(\d+)\])?")
+_PORT_DIRECTION = re.compile(r"\s*(?:input|output|inout)\b")
+_PORT_NAME = re.compile(r"(?:\\\S+|[A-Za-z_$][\w$]*)$")
+_PORT_RANGE = re.compile(r"\[\s*(-?\d+)\s*:\s*(-?\d+)\s*\]")
+_PortShape = tuple[str, tuple[int, int] | None]
 
 
 @dataclass(frozen=True)
@@ -266,39 +276,74 @@ def _declare_timing_checks(sdf_paths: Sequence[str], corner: str) -> list[_Decla
     return declared
 
 
-def _verilog_spellings(component: str) -> list[tuple[bool, str]]:
-    """``(is an escaped identifier, Verilog spelling)`` for the forms an SDF
-    instance component can take, most likely first: the plain name, and --
-    unless its only escapes are brackets, which name a generate scope -- the
-    escaped identifier of the same name (``\\_647_ ``)."""
+def _instance_component(component: str) -> tuple[str, str]:
+    """The identifier for lookup and its Verilog reference spelling."""
     plain = re.sub(r"\\(.)", r"\1", component)
-    if "\\" not in component or re.search(r"\\[\[\]]", component):
-        return [(False, plain)]
-    escaped = (True, plain)
-    return [escaped, (False, plain)] if _PIN_RE.fullmatch(plain) else [escaped]
+    escaped = "\\" in component and not re.search(r"\\[\[\]]", component)
+    return plain, f"\\{plain} " if escaped else plain
 
 
-def _module_ports(source_paths: list[str], module: str) -> set[str] | None:
-    """The port names of ``module``'s declaration, ANSI or not, or ``None``
-    when no source declares it with a parenthesised port list."""
-    from .functional_verification_sdf import _find_toplevel_header
+def _port_declarations(items: list[str]) -> dict[str, _PortShape]:
+    """Port spelling and literal packed bounds, including comma continuations."""
+    ports: dict[str, _PortShape] = {}
+    bounds = None
+    for item in items:
+        token = item.partition("=")[0].strip()
+        if match := _PORT_NAME.search(token):
+            name = match[0]
+            if _PORT_DIRECTION.match(token):
+                prefix = token[: match.start()]
+                vector = _PORT_RANGE.search(prefix) if prefix.count("[") == 1 else None
+                bounds = (int(vector[1]), int(vector[2])) if vector else None
+            spelling = f"{name} " if name.startswith("\\") else name
+            ports[name.removeprefix("\\")] = spelling, bounds
+    return ports
+
+
+def _module_ports(
+    source_paths: list[str], source_texts: list[str], module: str
+) -> dict[str, _PortShape]:
+    """Find the ports declared by this module, ANSI or non-ANSI."""
+    from .functional_verification_sdf import _find_toplevel_header, _module_body
 
     _, header = _find_toplevel_header(source_paths, module)
     if header is None:
+        return {}
+    items = split_top_level(strip_verilog_comments(header[1]))
+    if any(_PORT_DIRECTION.match(item) for item in items):
+        return _port_declarations(items)
+    # Bare names in the header take their ranges from the body.
+    body = _module_body(source_texts, module) or ""
+    ports = _port_declarations(
+        [
+            item
+            for decl in body.split(";")
+            if _PORT_DIRECTION.match(decl)
+            for item in split_top_level(decl)
+        ]
+    )
+    names = _port_declarations(items)
+    return {name: shape for name, shape in ports.items() if name in names}
+
+
+def _pin_reference(name: str, ports: dict[str, _PortShape]) -> str | None:
+    """Resolve either a literal port name or an in-range bit of a packed port."""
+    if name in ports:
+        return ports[name][0]
+    base, _, bit = name.partition("[")
+    if not bit or base not in ports:
         return None
-    names = set()
-    for item in header[1].split(","):
-        words = item.split("=")[0].replace("[", " [").split()
-        if words:
-            names.add(
-                words[-1] if words[0] in ("input", "output", "inout") else words[0]
-            )
-    return names
+    spelling, bounds = ports[base]
+    index = int(bit.removesuffix("]"))
+    if bounds is not None and min(bounds) <= index <= max(bounds):
+        return f"{spelling}[{index}]"
+    return None
 
 
 def _resolve_check(
     source_paths: list[str],
     source_texts: list[str],
+    units: _ModuleTimeUnits,
     scope_module: str | None,
     divider: str,
     check: _Declared,
@@ -307,47 +352,34 @@ def _resolve_check(
     ``unresolved``: each component of its ``INSTANCE`` path must be an
     instance in the module the previous component's cell names, and its
     pins ports of the last. A check already unevaluated is returned as is."""
-    from .functional_verification_sdf import _module_body
-
     if check.reason or not check.pins:
         return check
-    module = scope_module
-    prefix: list[str] = []
-    for component in _split_sdf_path(check.instance, divider) if check.instance else []:
-        body = _module_body(source_texts, module) if module else None
-        found = None
-        for escaped, spelling in _verilog_spellings(component):
-            # `<module> <instance> (`; an escaped identifier keeps its
-            # backslash and needs the terminating space before the paren.
-            name = (
-                r"\\" + re.escape(spelling) + r"\s+\("
-                if escaped
-                else r"(?<![\w$])" + re.escape(spelling) + r"\s*\("
-            )
-            match = re.search(
-                r"([A-Za-z_][\w$]*)\s*(?:#\s*\([^;]*?\)\s*)?" + name, body or ""
-            )
-            if match:
-                found = match[1], f"\\{spelling} " if escaped else spelling
-                break
-        if found is None:
-            return replace(
-                check,
-                reason=UNRESOLVED,
-                detail=f"instance {check.instance} is not an instance path of "
-                f"module {module or scope_module!r}",
-            )
-        module, spelling = found
-        prefix.append(spelling)
-    ports = _module_ports(source_paths, module) if module else None
-    if ports is None or any(pin.name.split("[")[0] not in ports for pin in check.pins):
+    components = [
+        _instance_component(part)
+        for part in (_split_sdf_path(check.instance, divider) if check.instance else [])
+    ]
+    module = units.follow(
+        units.top.get(scope_module or ""), (part for part, _ in components)
+    )
+    if module is None:
         return replace(
             check,
             reason=UNRESOLVED,
-            detail=f"its pins are not all ports of module {module!r}",
+            detail=f"instance {check.instance!r} is not an instance path of "
+            f"module {scope_module!r}",
         )
+    ports = _module_ports(source_paths, source_texts, module.name)
+    refs = [_pin_reference(pin.name, ports) for pin in check.pins]
+    if None in refs:
+        return replace(
+            check,
+            reason=UNRESOLVED,
+            detail=f"its pins are not all ports of module {module.name!r} "
+            "or in-range selections of those ports",
+        )
+    prefix = [spelling for _, spelling in components]
     return replace(
-        check, refs=tuple(".".join([*prefix, pin.name]) for pin in check.pins)
+        check, refs=tuple(".".join([*prefix, ref]) for ref in refs if ref is not None)
     )
 
 
@@ -400,12 +432,13 @@ def prepare_timing_checks(
     annotated: list[str] = sdf.get("annotate_paths") or []
     declared = _declare_timing_checks(annotated, sdf["corner"])
     source_texts = _read_verilog_source_texts(sources)
+    units = _verilog_time_units(source_texts, None)
     scope_module = _resolve_sdf_scope_module(
         source_texts, hdl_toplevel, sdf.get("scope")
     )
     divider = _sdf_divider(read_text(annotated[0]) or "") if annotated else "."
     checks = [
-        _resolve_check(sources, source_texts, scope_module, divider, check)
+        _resolve_check(sources, source_texts, units, scope_module, divider, check)
         for check in declared
     ]
     prefix = _sdf_annotate_scope(verilog_tb, sdf.get("scope"))

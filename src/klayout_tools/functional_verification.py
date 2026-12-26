@@ -298,7 +298,10 @@ from .functional_verification_sdf_steps import (
     _sdf_refusal_error,  # noqa: F401 -- tests reach it as fv._sdf_refusal_error
 )
 from .functional_verification_sdf_timing_monitors import prepare_timing_checks
-from .functional_verification_sdf_timing_report import sdf_timing_checks_verdict
+from .functional_verification_sdf_timing_report import (
+    sdf_timing_checks_verdict,
+    timing_check_runs,
+)
 from .functional_verification_sdf_units import (
     _check_sdf_time_units,
     _reject_sdf_option_conflicts,
@@ -711,8 +714,10 @@ def _initial_state_run_specs(
     return [
         {
             "seed": seed,
-            "results_xml": os.path.join(
-                output_dir, f"results_{engine}_init_seed{seed}.xml"
+            "results_xml": (
+                os.path.join(output_dir, f"results_{engine}_init_seed{seed}.xml")
+                if results_xml is not None
+                else None
             ),
             "test_log": os.path.join(output_dir, f"test_{engine}_init_seed{seed}.log"),
             "plusargs": [*plusargs, f"+{SEED_PLUSARG}={seed}"],
@@ -1923,7 +1928,7 @@ def run_functional_verification(
         results_xml=results_xml,
         test_log=test_log,
     )
-    for spec in run_specs:
+    for spec in timing_check_runs(sdf, build_dir, run_specs):
         _run_spec_test(
             engine_runner,
             spec,
@@ -2020,18 +2025,12 @@ def run_functional_verification(
                 "initial_state": _initial_state_echo(
                     initial_state, initial_state_info, run_reports, repo_root
                 ),
-                # Additive (issue #1002, spike §4.2 item 5): `null` on an
-                # ordinary run, an object on an SDF-annotated one, so the JSON
-                # alone tells them apart. `annotated: true` is load-bearing:
-                # the diagnostic scan above found nothing *actionable*. Alone
-                # it cannot distinguish "every delay and timing check applied"
-                # from "every IOPATH applied and every TIMINGCHECK section was
-                # dropped" -- the normal case on Icarus, which has no SDF
-                # TIMINGCHECK support at all (issue #1102). `partial`/`dropped`
-                # make that distinction machine-readable: `partial` is true
-                # whenever any benign class was filtered out of the gate above,
-                # and `dropped` names each class with its filtered-line count
-                # and reason (:data:`SDF_BENIGN_DIAGNOSTIC_REASONS`).
+                # `null` identifies an unannotated run (issue #1002).
+                # `annotated: true` means there were no actionable diagnostics.
+                # `partial` flags benign exclusions such as Icarus dropping
+                # TIMINGCHECK sections (#1102), even when every IOPATH applied.
+                # `dropped` gives each filtered class's count and reason
+                # (:data:`SDF_BENIGN_DIAGNOSTIC_REASONS`).
                 "sdf": (
                     None
                     if sdf is None

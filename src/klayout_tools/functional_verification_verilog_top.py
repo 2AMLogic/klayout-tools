@@ -390,7 +390,7 @@ def _run_verilog_top(
         test_log=test_log,
     )
     tests = []
-    for spec in run_specs:
+    for spec in _fv.timing_check_runs(sdf, build_dir, run_specs):
         returncode, transcript = _run_bench(vvp_path, spec, build_dir)
         tests.append(
             _verilog_top_entry(

@@ -22,6 +22,7 @@ from klayout_tools.functional_verification import (
     FunctionalVerificationError,
     run_functional_verification,
 )
+from klayout_tools.functional_verification_hdl_units import _verilog_time_units
 from klayout_tools.functional_verification_sdf import _read_verilog_source_texts
 from klayout_tools.functional_verification_sdf_timing_monitors import (
     TIMING_CHECKS_LOG,
@@ -354,8 +355,9 @@ def test_bit_selected_pins_and_several_entries_in_one_section(tmp_path: Path) ->
 def _resolve(tmp_path: Path, sdf_text: str, sources: list[str]) -> list:
     path = _write(tmp_path / "u.sdf", sdf_text)
     texts = _read_verilog_source_texts(sources)
+    units = _verilog_time_units(texts, None)
     return [
-        _resolve_check(sources, texts, "top", ".", check)
+        _resolve_check(sources, texts, units, "top", ".", check)
         for check in _declare_timing_checks([path], "typ")
     ]
 
@@ -393,6 +395,34 @@ def test_escaped_instance_names_resolve_to_their_verilog_spelling(
     assert resolved.refs == ("\\_647_ .D", "\\_647_ .CLK")
 
 
+@pytest.mark.parametrize(
+    ("declaration", "ref"),
+    [
+        ("module dfxr(input [4:5] A, D, input CLK); endmodule", "D[4]"),
+        ("module dfxr(A, D, CLK); input CLK; input [5:4] A, D; endmodule", "D[4]"),
+        (r"module dfxr(input \D[4] , input CLK); endmodule", r"\D[4] "),
+    ],
+)
+def test_port_shape_and_spelling_follow_the_declaration(
+    tmp_path: Path, declaration: str, ref: str
+) -> None:
+    _stage(tmp_path)
+    model = _write(tmp_path / "dfxr.v", declaration)
+    (check,) = _resolve(
+        tmp_path,
+        _SDF
+        % (
+            "1ns",
+            r"""
+  (CELL (CELLTYPE "dfxr") (INSTANCE u2)
+    (TIMINGCHECK (HOLD (posedge D\[4\]) (posedge CLK) (0.5))))
+""",
+        ),
+        [model, str(tmp_path / "top.v")],
+    )
+    assert check.refs == (f"u2.{ref}", "u2.CLK")
+
+
 def _plan(tmp_path: Path, checks: str, **sdf_options):
     _stage(tmp_path, checks=checks)
     doc = json.loads((tmp_path / "request.json").read_text())
@@ -425,7 +455,7 @@ def test_prepare_appends_the_monitor_root_and_stashes_the_plan(tmp_path: Path) -
     assert sources[-1].endswith(f"{TIMING_CHECKS_MODULE}.v")
     assert build_args == ["-gspecify", "-s", TIMING_CHECKS_MODULE]
     text = Path(sources[-1]).read_text(encoding="utf-8")
-    assert "timeunit 1fs;" in text and "`timescale" not in text
+    assert "timeunit 100s / 100s;" in text and "$simtime()" in text
     assert "always @(posedge tb.dut.D) begin" in text
     assert "always @(posedge tb.dut.CLK) begin" in text
     assert "500000" in text and str(tmp_path / "out" / TIMING_CHECKS_LOG) in text

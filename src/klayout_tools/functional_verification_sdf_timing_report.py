@@ -12,17 +12,21 @@ bench test passed, through one ``sdf_timing_checks`` entry in ``tests``.
 from __future__ import annotations
 
 import os
-from collections.abc import Sequence
+import re
+from collections.abc import Iterator, Sequence
 from typing import Any
 
 from ._artifact_envelope import RepoRoot
 from ._artifact_envelope import hashed_path_envelope as _hashed_path_envelope
 from .env_provenance_repo import output_root
 from .functional_verification_base import FunctionalVerificationError
+from .functional_verification_results import testcase_intervals_ns
 from .functional_verification_sdf_timing_monitors import (
     _EVALUATED_KINDS,
     EVENTS_NEVER_SEEN,
     TIMING_CHECKS_TEST,
+    TIMING_RUN_PLUSARG,
+    TIMING_TICK_PLUSARG,
     _Declared,
 )
 
@@ -30,6 +34,46 @@ _FS_PER_NS = 10**6
 #: Violations, and unevaluated checks per reason, listed in the report before
 #: the count alone stands: a large post-route SDF violates in the thousands.
 _MAX_LISTED = 50
+_VVP_PRECISION = re.compile(rb":vpi_time_precision ([+-])\s*(\d+);")
+
+
+def _tick_fs(build_dir: str) -> int:
+    """Read the elaborated Icarus design's global time precision."""
+    path = os.path.join(build_dir, "sim.vvp")
+    try:
+        with open(path, "rb") as handle:
+            # The precision is a VVP header directive, before the first scope.
+            for line in handle:
+                if match := _VVP_PRECISION.fullmatch(line.strip()):
+                    exponent = int(match[1] + match[2])
+                    if -15 <= exponent <= 2:
+                        return 10 ** (15 + exponent)
+                    break
+                if line.startswith(b"S_"):
+                    break
+    except OSError as exc:
+        raise FunctionalVerificationError(
+            f"options.sdf.timing_checks: cannot read Icarus precision from {path!r}"
+        ) from exc
+    raise FunctionalVerificationError(
+        f"options.sdf.timing_checks: no supported Icarus precision in {path!r}"
+    )
+
+
+def timing_check_runs(
+    sdf: dict[str, Any] | None, build_dir: str, run_specs: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Pass the simulator tick and a run ordinal to each timing monitor."""
+    if not (sdf or {}).get("timing_checks_plan"):
+        return run_specs
+    tick = f"+{TIMING_TICK_PLUSARG}={_tick_fs(build_dir)}"
+    return [
+        {
+            **spec,
+            "plusargs": [f"+{TIMING_RUN_PLUSARG}={index}", tick, *spec["plusargs"]],
+        }
+        for index, spec in enumerate(run_specs)
+    ]
 
 
 def _entry(check: _Declared, **extra: Any) -> dict[str, Any]:
@@ -43,46 +87,75 @@ def _entry(check: _Declared, **extra: Any) -> dict[str, Any]:
     }
 
 
-def _test_at(tests: Sequence[dict[str, Any]], time_ns: float) -> str | None:
-    """The first of ``tests`` whose recorded end time is at or after
-    ``time_ns`` -- a cocotb module's tests share one simulation, so its
-    clock runs on across them -- or ``None`` when the end times are not
-    numbers in non-decreasing order, or all lie before the violation."""
-    ends: list[float] = []
-    for test in tests:
-        end = test.get("sim_time_ns")
-        if not isinstance(end, (int, float)):
-            return None
-        ends.append(end)
-    if any(later < earlier for earlier, later in zip(ends, ends[1:], strict=False)):
-        return None
-    later = [index for index, end in enumerate(ends) if end >= time_ns]
-    return tests[later[0]]["name"] if later else None
+def _read_log(path: str, expected_runs: int) -> Iterator[tuple[int, list[str]]]:
+    """Yield each record with its run ordinal and require evidence for every run."""
+    run = -1
+    with open(path, encoding="utf-8") as handle:
+        for line in handle:
+            words = line.split()
+            if not words:
+                continue
+            if words[0] == "RUN":
+                run += 1
+                if words != ["RUN", str(run)] or run >= expected_runs:
+                    raise FunctionalVerificationError(
+                        f"options.sdf.timing_checks: unrecognized run evidence "
+                        f"{line.strip()!r} in {path!r}"
+                    )
+            elif run >= 0:
+                yield run, words
+            else:
+                raise FunctionalVerificationError(
+                    f"options.sdf.timing_checks: record before first RUN in {path!r}"
+                )
+    if run + 1 != expected_runs:
+        raise FunctionalVerificationError(
+            f"options.sdf.timing_checks: expected evidence for {expected_runs} "
+            f"simulation run(s), found {run + 1} in {path!r}"
+        )
 
 
-def _read_log(path: str) -> list[list[str]]:
-    """The monitor log's rows, each split into words."""
-    with open(path, encoding="utf-8", errors="replace") as handle:
-        return [words for line in handle if (words := line.split())]
+def _record(
+    words: list[str], checks: dict[int, _Declared], log_path: str
+) -> tuple[_Declared, tuple[int, ...]]:
+    """Validate a comparison or violation record from the monitor."""
+    kind, *tokens = words
+    try:
+        ident, *fields = (int(token) for token in tokens)
+        check = checks[ident]
+        if check.refs and kind == "E" and len(fields) == 1 and fields[0] >= 0:
+            return check, ()
+        if check.refs and kind == "V" and len(fields) == 3:
+            sub, separation, time = fields
+            if 0 <= sub < len(check.limits_fs) and min(separation, time) >= 0:
+                return check, (sub, separation, time)
+    except (KeyError, ValueError):
+        pass
+    raise FunctionalVerificationError(
+        f"options.sdf.timing_checks: invalid record {' '.join(words)!r} in {log_path!r}"
+    )
 
 
 def _violation(
     check: _Declared,
-    words: list[str],
+    fields: tuple[int, ...],
     spec: dict[str, Any],
-    run_tests: list,
+    intervals: Sequence[tuple[float, float, str]],
     bench: str,
 ) -> dict[str, Any]:
     """One ``V`` row as the report lists it."""
-    sub, time_ns = int(words[2]), int(words[4]) / _FS_PER_NS
+    sub, separation_fs, time_fs = fields
+    time_ns = time_fs / _FS_PER_NS
     return _entry(
         check,
         violation=_EVALUATED_KINDS[check.kind][sub],
         limit_ns=check.limits_fs[sub] / _FS_PER_NS,
-        observed_ns=int(words[3]) / _FS_PER_NS,
+        observed_ns=separation_fs / _FS_PER_NS,
         time_ns=time_ns,
         seed=spec["seed"],
-        test=_test_at(run_tests, time_ns) or bench,
+        test=next(
+            (name for start, stop, name in intervals if start <= time_ns <= stop), bench
+        ),
     )
 
 
@@ -90,7 +163,6 @@ def timing_checks_report(
     checks: Sequence[_Declared],
     log_path: str,
     run_specs: Sequence[dict[str, Any]],
-    tests: Sequence[dict[str, Any]],
     bench: str,
     repo_root: RepoRoot,
 ) -> dict[str, Any]:
@@ -98,31 +170,18 @@ def timing_checks_report(
     violated counts, the violations (the first ``_MAX_LISTED``), and each
     unevaluated check under its reason (as many each). One ``vvp`` run
     appends to the log from its ``RUN`` line; a row belongs to the run whose
-    seed that line names, or to the only run there was."""
+    ordinal that line names."""
     by_ident = {check.ident: check for check in checks}
-    spec_of_seed = {
-        spec["seed"]: spec for spec in run_specs if spec["seed"] is not None
-    }
-    single = run_specs[0] if len(run_specs) == 1 else None
     evaluated: set[int] = set()
     violations: list[dict[str, Any]] = []
-    spec = single
-    for words in _read_log(log_path):
-        if words[0] == "RUN":
-            spec = single or spec_of_seed.get(int(words[1]))
-            continue
-        check = by_ident.get(int(words[1])) if len(words) > 1 else None
-        if spec is None or check is None or not check.refs:
-            continue
-        if words[0] == "E":
-            evaluated.add(check.ident)
-        elif words[0] == "V" and len(words) == 5:
-            run_tests = [
-                test
-                for test in tests
-                if single or test.get("initial_state_seed") == spec["seed"]
-            ]
-            violations.append(_violation(check, words, spec, run_tests, bench))
+    intervals = [testcase_intervals_ns(spec.get("results_xml")) for spec in run_specs]
+    for run, words in _read_log(log_path, len(run_specs)):
+        check, fields = _record(words, by_ident, log_path)
+        evaluated.add(check.ident)
+        if fields:
+            violations.append(
+                _violation(check, fields, run_specs[run], intervals[run], bench)
+            )
     unevaluated: dict[str, dict[str, Any]] = {}
     for check in checks:
         if check.ident in evaluated:
@@ -189,9 +248,7 @@ def sdf_timing_checks_verdict(
             f"{log_path!r}, so this run has no evidence for the SDF's timing "
             "checks and cannot report them"
         )
-    block = timing_checks_report(
-        checks, log_path, run_specs, report["tests"], bench, repo_root
-    )
+    block = timing_checks_report(checks, log_path, run_specs, bench, repo_root)
     assert report["environment"]["sdf"] is not None
     report["environment"]["sdf"]["timing_checks"] = block
     if not block["violation_count"]:

@@ -19,6 +19,11 @@ from klayout_tools.functional_verification_sdf_timing_monitors import (
     UNSUPPORTED_CHECK,
 )
 from klayout_tools.functional_verification_sdf_timing_report import TIMING_CHECKS_TEST
+from test_functional_verification_initial_state_sdf import (
+    TB_DELAY,
+    _stage_bench,
+    _state,
+)
 from test_functional_verification_sdf_timing_monitors import (
     _CLEAN_ENTRY,
     _KIND_CASES,
@@ -58,7 +63,7 @@ def test_invented_example_reports_one_hold_violation_and_fails(tmp_path: Path) -
     }
     assert report["tests"][-1]["name"] == TIMING_CHECKS_TEST
     assert (tmp_path / "out" / TIMING_CHECKS_LOG).read_text().splitlines() == [
-        "RUN -1",
+        "RUN 0",
         "E 1 15400000",
         "V 1 0 400000 15400000",
     ]
@@ -78,6 +83,96 @@ def test_invented_example_is_clean_when_the_data_lands_outside_the_window(
         0,
         {},
     )
+
+
+@SKIP_NO_ICARUS
+def test_monitor_preserves_interconnect_delay_and_global_precision(
+    tmp_path: Path,
+) -> None:
+    # The source changes at the 25 ns clock edge. The bench samples the
+    # receiving pin before and after the 3 ns annotated interconnect delay.
+    request = Path(
+        _stage_bench(
+            tmp_path, _state(seeds=[1]), bench=TB_DELAY.replace("#22;", "#25;")
+        )
+    )
+    for name in ("models.v", "tb.v"):
+        source = tmp_path / name
+        source.write_text(source.read_text().replace("1ns/1ps", "1ns/1ns"))
+    sdf = tmp_path / "route.sdf"
+    sdf.write_text(
+        sdf.read_text().removesuffix(")")
+        + """
+  (CELL (CELLTYPE "sky130_fd_sc_hd__dfxtp_1") (INSTANCE f_free)
+    (TIMINGCHECK (HOLD (posedge D) (posedge CLK) (1))))
+)"""
+    )
+    for enabled in (False, True):
+        report = _run(request, timing_checks=enabled)
+        transcript = (tmp_path / "out" / "test_icarus_init_seed1.log").read_text()
+        assert "tb: PASS delayed" in transcript
+        with (tmp_path / "out" / "sim_build_icarus" / "sim.vvp").open() as compiled:
+            assert ":vpi_time_precision - 9;" in [
+                next(compiled).strip() for _ in range(4)
+            ]
+        assert report["status"] == "pass"
+    block = _timing(report)
+    assert (block["evaluated"], block["violation_count"]) == (1, 0)
+
+
+@SKIP_NO_ICARUS
+def test_violation_seeds_are_lossless(tmp_path: Path) -> None:
+    seeds = [2147483648, 2147483649]
+    request = Path(_stage_bench(tmp_path, _state(seeds=seeds)))
+    sdf = tmp_path / "route.sdf"
+    sdf.write_text(
+        sdf.read_text().replace(
+            "(INSTANCE) (DELAY",
+            "(INSTANCE) (TIMINGCHECK (WIDTH (posedge clk) (6))) (DELAY",
+        )
+    )
+    report = _run(request, timing_checks=True)
+    assert report["status"] == "fail"
+    violations = _timing(report)["violations"]
+    assert sorted({v["seed"] for v in violations}) == seeds
+    assert {v["observed_ns"] for v in violations} == {5.0}
+
+
+@SKIP_NO_ICARUS
+def test_second_instance_in_one_declaration_is_monitored(tmp_path: Path) -> None:
+    request = _stage(tmp_path, path_delay="0.4")
+    top = tmp_path / "top.v"
+    top.write_text(top.read_text().replace("));\n  dfxr u2(", ")), u2("))
+    report = _run(request, timing_checks=True)
+    assert report["status"] == "fail"
+    (violation,) = _timing(report)["violations"]
+    assert (violation["instance"], violation["observed_ns"]) == ("u2", 0.4)
+
+
+@SKIP_NO_ICARUS
+@pytest.mark.parametrize(
+    ("vector", "bit", "evaluated"),
+    [
+        ("", 4, False),
+        ("[5:4]", 3, False),
+        ("[5:4]", 4, True),
+    ],
+)
+def test_bit_select_must_exist_on_the_cell_port(
+    tmp_path: Path, vector: str, bit: int, evaluated: bool
+) -> None:
+    request = _stage(tmp_path, path_delay="0.4")
+    cell = tmp_path / "dfxr.v"
+    cell.write_text(cell.read_text().replace("input D", f"input {vector} D"))
+    sdf = tmp_path / "t.sdf"
+    sdf.write_text(sdf.read_text().replace("posedge D", rf"posedge D\[{bit}\]"))
+    block = _timing(_run(request, timing_checks=True))
+    assert (block["evaluated"], block["violation_count"]) == (
+        int(evaluated),
+        int(evaluated),
+    )
+    if not evaluated:
+        assert block["unevaluated"][UNRESOLVED]["count"] == 1
 
 
 @SKIP_NO_ICARUS
@@ -220,3 +315,35 @@ def test_cocotb_bench_is_clean_outside_the_window(tmp_path: Path) -> None:
     )
     assert report["status"] == "pass"
     assert (_timing(report)["violation_count"], _timing(report)["evaluated"]) == (0, 1)
+
+
+@SKIP_NO_ICARUS
+@SKIP_NO_COCOTB
+def test_cocotb_violation_names_a_later_shorter_test(tmp_path: Path) -> None:
+    request = _stage(
+        tmp_path, bench="cocotb", checks="(HOLD (posedge D) (posedge CLK) (0.5))"
+    )
+    (tmp_path / "test_top.py").write_text("""\
+import cocotb
+from cocotb.triggers import Timer
+
+@cocotb.test()
+async def first_idle(dut):
+    dut.CLK.value = 0
+    dut.D.value = 0
+    dut.RN.value = 0
+    await Timer(100, unit="ns")
+
+@cocotb.test()
+async def second_drives(dut):
+    await Timer(2, unit="ns")
+    dut.CLK.value = 1
+    await Timer(0.1, unit="ns")
+    dut.D.value = 1
+    await Timer(2, unit="ns")
+""")
+    report = _run(request, timing_checks=True)
+    first, second, _ = report["tests"]
+    assert first["sim_time_ns"] > second["sim_time_ns"]
+    (violation,) = _timing(report)["violations"]
+    assert violation["test"] == "second_drives"
