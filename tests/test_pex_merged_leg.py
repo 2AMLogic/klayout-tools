@@ -1,6 +1,15 @@
-"""SPICE card placement and cluster identity in the merged runset leg."""
+"""SPICE card placement and cluster identity in the merged runset leg, and
+its ``body_bias`` (issue #11088).
 
-from klayout_tools.pex_merged_leg import merge_parasitics
+The end-to-end merged-route fixtures live in ``tests/test_pex_net_correspondence.py``
+and are imported from there; everything here else is a hand-built report.
+"""
+
+from klayout_tools.pex_body_bias import _body_bias_report
+from klayout_tools.pex_merged_leg import _adopt_written_names, merge_parasitics
+from klayout_tools.pex_merged_pins import _record_ports
+from test_pex_net_correspondence import _merged
+from test_pex_net_correspondence import fake_klayout as fake_klayout
 
 
 def test_merge_writer_preserves_pin_order_and_untouched_nets(tmp_path):
@@ -125,3 +134,112 @@ def test_writer_uses_cluster_rc_and_only_unambiguous_couplings(tmp_path):
     assert corr["substrate_return"]["runset"] == "body"
     assert "Rbody_dctie body 0 1e+12" in text
     assert ".GLOBAL" not in text
+
+
+# --------------------------------------------------------------------------- #
+# Device-body bias on the merged route (issue #11088)
+# --------------------------------------------------------------------------- #
+
+BIASED = {
+    "status": "biased",
+    "unbiased_device_count": 0,
+    "unbiased_nets": [],
+    "unbiased_pmos_body_nets": [],
+}
+
+
+def _runset_report(body="\\$4"):
+    """One MOS over ``body`` in the shape ``merged_runset_extract`` receives
+    from ``run_extract_klayout_runset``: every net anonymous."""
+    nets = {"s": "\\$1", "g": "\\$2", "d": "\\$3", "b": body}
+    return {
+        "engine": "klayout-runset",
+        "devices": [{"name": "$1", "class": "NMOS", "nets": nets, "params": {}}],
+        "nets": [
+            {
+                "name": name,
+                "pin": False,
+                "device_count": 1,
+                "structural_id": "$anon<$1." + terminal + ">",
+                "net_id": index,
+                "pin_index": None,
+            }
+            for index, (terminal, name) in enumerate(nets.items(), start=1)
+        ],
+        "device_class_kinds": {"NMOS": "mos4"},
+        "extra_circuits": [],
+        "netlist_normalized_sha256": None,
+    }
+
+
+def test_adopted_names_follow_the_written_netlist():
+    report = _runset_report()
+
+    _adopt_written_names(report, {"\\$1": "VDD"})
+
+    assert report["devices"][0]["nets"] == {
+        "s": "VDD",
+        "g": "\\$2",
+        "d": "\\$3",
+        "b": "\\$4",
+    }
+    assert [net["name"] for net in report["nets"]] == sorted(
+        ["\\$2", "\\$3", "\\$4", "VDD"]
+    )
+    # The well no match adopted stays anonymous, and is reported as written.
+    assert _body_bias_report(report) == {
+        "status": "unbiased",
+        "unbiased_device_count": 1,
+        "unbiased_nets": ["\\$4"],
+        "unbiased_pmos_body_nets": [{"device": "$1", "net": "\\$4"}],
+    }
+
+
+def test_a_body_whose_well_adopted_a_curated_label_is_biased():
+    """The curated deck labelled the well the runset left anonymous, and the
+    merged netlist names the node after that label: the body sits on a named
+    net, exactly as the curated engine would read the same layout."""
+    report = _runset_report()
+
+    _adopt_written_names(report, {"\\$4": "VDD"})
+
+    assert report["devices"][0]["nets"]["b"] == "VDD"
+    assert _body_bias_report(report) == BIASED
+
+
+def test_a_body_net_bound_to_a_declared_port_is_biased():
+    """The ``--pins`` route names the node through ``_record_ports`` instead;
+    the verdict follows the written name the same way."""
+    report = _runset_report()
+    well = report["nets"][-1]
+    port = {"runset": "\\$4", "runset_cluster_id": well["net_id"], "curated": "VDD"}
+
+    _record_ports(report, [port], {"\\$4": "VDD"})
+
+    assert well["pin"] is True and well["pin_index"] == 0
+    assert report["devices"][0]["nets"]["b"] == "VDD"
+    assert _body_bias_report(report) == BIASED
+
+
+def test_merged_leg_reads_body_bias_off_its_own_devices(tmp_path, fake_klayout):
+    """Issue #11088: the merged route is assessed from the runset's devices,
+    never from the curated leg's floating-body array (which does not see
+    them), and it names nets as the written netlist spells them."""
+    report = _merged(tmp_path, fake_klayout)
+
+    body = _body_bias_report(report)
+    assert body["status"] == "unbiased"
+    assert body["unbiased_device_count"] == 2
+    # Both bodies share the one anonymous net no curated cluster matched.
+    assert body["unbiased_nets"] == ["\\$6"]
+    assert body["unbiased_pmos_body_nets"] == [
+        {"device": "$1", "net": "\\$6"},
+        {"device": "$2", "net": "\\$6"},
+    ]
+    text = (tmp_path / "leg.spice").read_text()
+    for device in report["devices"]:
+        card = next(
+            line for line in text.splitlines() if line.startswith("X" + device["name"])
+        )
+        for net in device["nets"].values():
+            assert net in card.split()

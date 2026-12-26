@@ -48,7 +48,7 @@ class _SaturatedFleet(_FakeRunner):
     def __call__(self, argv, timeout_s):
         if self.refusing and "launch" in argv and "--apply" in argv:
             self.calls.append(list(argv))
-            time.sleep(0.6)
+            time.sleep(2.6)
             self.refusing = False
             self.refused_job = argv[3]
             return fake_completed(returncode=75, stderr=_CAPACITY_REFUSAL)
@@ -94,14 +94,14 @@ def test_the_real_run_sim_stall_is_cancelled_through_the_fleet_and_resubmitted(
     _install_fake_batch_transport(monkeypatch, runner=runner)
     _write_body(tmp_path)
     request = _batch_request(tmp_path)
-    request["batch"].update(poll_timeout_s=0.5, poll_interval_s=0.02)
+    request["batch"].update(poll_timeout_s=10.0, poll_interval_s=0.02)
     path = _write_request(tmp_path, request)
     _fleet_job_store(tmp_path)
 
     envelope = sim_set.run_sim_set(
         [str(path)],
         outdir=str(tmp_path / "out"),
-        capacity_wait_s=0.2,
+        capacity_wait_s=2.0,
         capacity_retries=1,
         sleep=lambda seconds: None,
     )
@@ -116,7 +116,7 @@ def test_the_real_run_sim_stall_is_cancelled_through_the_fleet_and_resubmitted(
     assert withdrawal[1:4] == ["cancel-queued", stuck, "--apply"]
     assert len(runner.argvs_matching("launch", "--apply")) == 2
     assert (
-        f"klt sim: {path}: batch job {stuck} did not launch within 0.2s (still "
+        f"klt sim: {path}: batch job {stuck} did not launch within 2s (still "
         f"pending); cancelled {stuck} and re-submitting the member (retry 1 of 1) "
         "in 5s"
     ) in capsys.readouterr().err

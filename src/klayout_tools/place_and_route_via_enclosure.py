@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 from .place_and_route_via_tip import _nm_to_dbu_ceil
-from .place_and_route_via_tip_repair import _m1_spacing_clear, _merge_repair
+from .place_and_route_via_tip_repair import (
+    _m1_spacing_clear,
+    _m1_spacing_created,
+    _m1_spacing_pairs,
+    _merge_repair,
+)
 
 
 def _placed_landings(kdb, top, metal_index, cut_index):
@@ -69,9 +74,15 @@ def _missing_enclosures(kdb, cut, source, dbu):
     return candidates
 
 
-def _extension(kdb, cut, pad, source, candidates, metal, dbu, protected):
+def _extension(kdb, cut, pad, source, candidates, metal, dbu, protected, created_only):
     """``(added metal or ``None``, whether local M1 spacing refused a candidate
-    that met every other guard)``."""
+    that met every other guard)``.
+
+    With ``created_only`` the local M1 spacing refuses an addition only for
+    the pair it creates or changes; a tip marker already in the window, which
+    no merge-time pass can change, then no longer blocks a legal addition
+    (issue #11085).
+    """
     # A bare via pad carries no evidence of attached cell or route metal.
     if source.count() != 1 or (source - kdb.Region(pad)).is_empty():
         return None, False
@@ -79,20 +90,26 @@ def _extension(kdb, cut, pad, source, candidates, metal, dbu, protected):
     # polygons because M1 spacing depends on the length of the facing edges.
     window = kdb.Region(cut.enlarged(_nm_to_dbu_ceil(75, dbu)))
     search = window.bbox().enlarged(_nm_to_dbu_ceil(40, dbu))
-    nearby = kdb.Region([s.polygon for s in metal.each_touching(search)])
+    nearby = kdb.Region([s.polygon for s in metal.each_touching(search)]).merged()
+    held = list(_m1_spacing_pairs(kdb, nearby, dbu, window)) if created_only else None
     spacing = False
     for box, extra in candidates:
         trial = kdb.Region(box)
         if nearby.interacting(trial).count() != 1 or protected(cut, extra):
             continue
-        if _m1_spacing_clear(kdb, (nearby + trial).merged(), dbu, window):
+        after = (nearby + trial).merged()
+        if created_only:
+            clear = not _m1_spacing_created(kdb, held, after, dbu, window)
+        else:
+            clear = _m1_spacing_clear(kdb, after, dbu, window)
+        if clear:
             return extra, False
         spacing = True
     return None, spacing
 
 
 def repair_m1_v1_enclosures(
-    kdb, layout, top, lef_to_gds
+    kdb, layout, top, lef_to_gds, *, created_only=False
 ) -> tuple[int, int, list[tuple]]:
     """Add only top-cell M1, preserving the shared masters and non-target cuts.
 
@@ -103,6 +120,13 @@ def repair_m1_v1_enclosures(
     refusals a tip marker in the window can cause, which
     :func:`~klayout_tools.place_and_route_via_tip_repair.repair_m1_landing_wire_tips`
     revisits.
+
+    With ``created_only`` the local M1 spacing refuses an addition only for
+    the ``M1.W.1`` or ``M1.S.1``–``S.6`` pair it creates or changes, so a tip
+    marker already in the window -- one no merge-time pass can change -- no
+    longer blocks a legal addition (issue #11085). That marker is what puts a
+    landing in ``blocked`` for the tip pass to revisit, so this is a fallback
+    for once the strict pass and the tip pass have both settled.
     """
     if lef_to_gds.get("M1") != (19, 0) or lef_to_gds.get("V1", (21, 0)) != (21, 0):
         return 0, 0, []
@@ -121,6 +145,7 @@ def repair_m1_v1_enclosures(
 
     metal = kdb.Shapes()
     metal.insert(kdb.Region(top.begin_shapes_rec(metal_index)).merged())
+    dbu = layout.dbu
     repaired = 0
     pending = list(_placed_landings(kdb, top, metal_index, cut_index))
     while True:
@@ -128,11 +153,11 @@ def repair_m1_v1_enclosures(
         progress = False
         for cut, pad in pending:
             source = _source(kdb, metal, cut)
-            candidates = _missing_enclosures(kdb, cut, source, layout.dbu)
+            candidates = _missing_enclosures(kdb, cut, source, dbu)
             if not candidates:
                 continue
             extra, spacing_refused = _extension(
-                kdb, cut, pad, source, candidates, metal, layout.dbu, protected
+                kdb, cut, pad, source, candidates, metal, dbu, protected, created_only
             )
             if extra is None:
                 refused.append((cut, pad))

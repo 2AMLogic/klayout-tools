@@ -21,10 +21,12 @@ class ErcError(Exception):
 
     ``carried`` names the strings ``message`` interpolates that ``klt`` did
     not write itself -- the ``stackup`` names an unknown
-    ``antenna_limits[].layer`` is listed against (issue #10784) -- for the
-    ``--format text`` error line to show each of their control characters as
-    an escape. Printed raw, a line break in one of them split the error line
-    and an escape code reached the terminal. Empty for every other error.
+    ``antenna_limits[].layer`` is listed against (issue #10784), and the top
+    cell name and KLayout message of a failed connectivity extraction (issue
+    #10801) -- for the ``--format text`` error line to show each of their
+    control characters as an escape. Printed raw, a line break in one of them
+    split the error line and an escape code reached the terminal. Empty for
+    every other error.
     ``str(exc)``, which a library caller and the JSON envelope's
     ``error.message`` read, is the message as composed.
     """
