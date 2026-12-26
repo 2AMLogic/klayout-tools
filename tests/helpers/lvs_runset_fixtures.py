@@ -152,3 +152,72 @@ def assert_nmos_reference_census(report, *, expected_layout):
         "reference_source": {"NMOS": 1},
         "reference_source_subcircuits": {},
     }
+
+
+# --- Issue #11284: a gate-level Verilog reference against a runset that
+# --- keeps named cells (and their supply pins) as subcircuits.
+
+#: A signal-only top: one inverter, no power ports (OpenROAD writes no
+#: ``-include_pwr_gnd`` netlist), in the non-ANSI style the converter reads.
+GATE_LEVEL_VERILOG = """module top (a, y);
+  input a;
+  output y;
+  INV u_inv (.A(a), .Y(y));
+endmodule
+"""
+
+#: The same design with one signal connection changed: the inverter's output
+#: lands on its input net, a net the layout does not have.
+GATE_LEVEL_VERILOG_CHANGED = GATE_LEVEL_VERILOG.replace(".Y(y)", ".Y(a)")
+
+#: The cell's full pin order, supply pins included: the Verilog carries the
+#: signal subset, the layout's extracted cell every pin.
+GATE_LEVEL_PIN_ORDERS = ".subckt INV A Y VPWR VGND\n.ends\n"
+
+
+def shape_abstract_cell(layout, reference, wrong_rail=False, cell="INV"):
+    """``fake_klayout["netlist_options"]["configure_netlists"]``: give the
+    extracted netlist a named ``INV`` circuit with supply pins and one
+    instance, the shape a runset that keeps cells hierarchical produces.
+    ``wrong_rail`` lands the instance's ``VPWR`` on ``VGND``; ``cell`` names
+    the circuit something else (a library cell spelled as SPICE reads it)."""
+    top = layout.top_circuit()
+    cell_circuit = kdb.Circuit()
+    cell_circuit.name = cell
+    layout.add(cell_circuit)
+    pins = {}
+    for name in ("A", "Y", "VPWR", "VGND"):
+        pins[name] = cell_circuit.create_pin(name)
+        cell_circuit.connect_pin(pins[name], cell_circuit.create_net(name))
+    nets = {name: top.create_net(name) for name in ("a", "y", "VPWR", "VGND")}
+    for name in ("a", "y"):
+        top.connect_pin(top.create_pin(name), nets[name])
+    sub = top.create_subcircuit(cell_circuit, "U_INV")
+    sub.connect_pin(pins["A"], nets["a"])
+    sub.connect_pin(pins["Y"], nets["y"])
+    sub.connect_pin(pins["VPWR"], nets["VGND" if wrong_rail else "VPWR"])
+    sub.connect_pin(pins["VGND"], nets["VGND"])
+
+
+def gate_level_request(tmp_path, *, verilog=GATE_LEVEL_VERILOG, **extra) -> str:
+    """A ``klayout-runset`` request whose reference is ``top.v`` (issue
+    #11284), the cell pin order read from ``cells.sp``."""
+    gds = tmp_path / "l.gds"
+    make_gds(str(gds), 1)
+    (tmp_path / "top.v").write_text(verilog)
+    (tmp_path / "cells.sp").write_text(GATE_LEVEL_PIN_ORDERS)
+    deck = tmp_path / "pdk.lvs"
+    deck.write_text("# runset\n")
+    return json.dumps(
+        {
+            "engine": "klayout-runset",
+            "layout": {"file": str(gds)},
+            "reference": {
+                "netlist": str(tmp_path / "top.v"),
+                "form": "gate-level-verilog",
+                "pin_order_files": [str(tmp_path / "cells.sp")],
+            },
+            "deck_file": str(deck),
+            **extra,
+        }
+    )

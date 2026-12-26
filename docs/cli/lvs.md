@@ -417,10 +417,10 @@ A pattern matching no instance keeps the stock path
 runset does its own extraction and the reference must be in the runset's SPICE
 dialect), and so is every `hints` entry except `hints.short_nets.nets` (issue
 #9731, "Reference net ties" below), which is applied to the reference *text*.
-`reference.form` accepts `plain-element` (the default) and
-`subckt-call`, which converts the reference into that dialect first (issue
-#4805), and refuses any other value, `gate-level-verilog` included; no field is
-silently ignored.
+`reference.form` accepts `plain-element` (the default), `subckt-call`, which
+converts the reference into that dialect first (issue #4805), and
+`gate-level-verilog`, converted as the `"klayout"` engine converts it (issue
+#11284, next); any other value is refused, and no field is silently ignored.
 
 **Independent source cards: `reference.source_cards` (issue #9316).** Both
 SPICE reference forms accept the opt-in with `"open"` only —
@@ -546,6 +546,65 @@ a PDK runset's own SPICE reader takes it literally (as an extra net, losing
 `sky130A` `sky130.lvs` (`c6d73a35f524`) on a `klt gen cap_array` 10x5 um MIM
 cap with `a`/`b` labels on met3 (70/5) and met4 (71/5): with the `0` the compare
 was `mismatch` (`device.property`, net `0` unmatched); without it, `match`.
+
+**Gate-level Verilog reference (issue #11284).** `reference.form:
+"gate-level-verilog"` converts `reference.netlist` -- a `klt place-and-route`
+`verilog_path` netlist, or any structural gate-level Verilog -- exactly as the
+`"klayout"` engine does ("Digital gate-level LVS" below): every instantiated
+library cell becomes a pin-only `.SUBCKT` stub carrying the *signal* pins the
+Verilog connects, in the PDK's declared order, and the staged copy the runset
+reads (`reference_converted.sp` in the work dir) is plain SPICE. The pin order
+resolves through the same inputs as on the `"klayout"` engine:
+`reference.library` (the standard-cell library whose `libs.ref/<library>/...`
+declaration gives each cell's pin order; `reference.pdk`/`reference.pdk_root`
+select the install), `reference.pin_order_files` naming those `.spice`/`.cdl`
+files directly, or both. `reference.source_cards`, `reference.ideal_passives`,
+`reference.deck`, `reference.device_map` and `hints.short_nets.nets` are
+refused with this form (Verilog has no element cards); any other `reference.*`
+key is refused as before. A file the converter rejects fails with the same
+`could not convert gate-level-verilog reference netlist ... to plain-element
+form` application error (exit 1) before the runset is launched. `reference.top`
+names the Verilog module; when `layout.top` differs, the converted top is
+renamed to the layout's, as for a SPICE reference. The report records the
+resolved pin-order sources in `reference_conversion` (`form`, `library`, `pdk`,
+`pdk_root`, `pin_order_files`) and `provenance.pin_order_sources` -- the echo
+the `"klayout"` engine writes -- so `--check` re-hashes each source and
+`--check --rerun` re-converts the original Verilog, the power option replayed
+with it. `environment` records no `reference_netlist_closure` for this form.
+
+**The runset must preserve named cell instances and their supply pins.** The
+converted reference has no devices and no power pins: the compare pairs *cell
+instances*, and `power_connectivity` walks the instances of the runset's own
+extracted netlist. The stream and the runset must therefore present each
+library cell as a subcircuit with named pins:
+
+- every instantiated cell is a cell of the stream, kept hierarchical by the
+  runset (in a KLayout LVS script, `deep` mode with `align`), and each pin
+  access carries its pin name as a text on a layer the runset connects
+  (`connect(metal, labels(<pin layer>))`), so the extracted circuit declares a
+  named pin for every label that reaches the parent;
+- the supply pins carry the names the walk recognizes (`VPWR`, `VGND`, `VDD`,
+  `VSS`, ...). A cell whose pins the runset leaves unnamed compares cleanly
+  but reports `power_connectivity.status: "unchecked"` with a reason saying so;
+- the rails are labelled in the parent (`VPWR`, `VGND`, ...): those names are
+  what `options.power_connectivity.expected_nets` grades against.
+
+With that, a matching design reports `status: "match"` and
+`power_connectivity.status: "match"`; a changed Verilog signal connection is a
+comparison `mismatch`; an instance's supply pin on the wrong rail is a
+`power_connectivity` `mismatch` (`power.unexpected_pin_net`, naming the pin,
+its instance and cell) while the compare stays `match`, since the reference
+carries no supply net to contradict it. The layout-only supply nets and pins
+the comparer tolerates are disclosed as `warning` `net.unmatched` and
+`pin.unmatched` entries. Neither side has a device, so `coverage.checked`
+lists the cell types whose instances were paired (again under
+`coverage.compared_cell_types`), `device_census` is empty on both sides, and a
+database that paired no cell instance reports `coverage.nothing_checked: true`
+with `coverage.no_devices_recognized` (exit 4): an empty compare is not a
+verdict. Regression tests: `tests/test_lvs_runset_gate_level.py` (the fake
+runset) and `tests/test_lvs_runset_gate_level_runset.py` (a real KLayout LVS
+script over a stream of abstract `INV`/`NAND2` cells, run with the standalone
+`klayout`).
 
 **IHP SG13G2 RF devices.** With `sg13g2.lvs` and `reference.form: "subckt-call"`,
 the native reader receives a three-terminal `L` card for `inductor` and a
@@ -1171,7 +1230,10 @@ a compared circuit, say) still yields `mismatch`, and a run with a
 netlist (`LayoutVsSchematic.netlist()`) with the same walk the `klayout` engine
 uses: every extracted subcircuit instance's power/ground pins must reach one
 consistent net, else `status: "mismatch"` with a finding per offending pin
-name. The runset carries no library pin-order data, so power/ground pins are
+name. It is graded the same way for a `gate-level-verilog` reference (issue
+#11284), whose signal-only conversion leaves the supply pins to the runset's
+extraction -- the one route to an instance-level verdict on a process with no
+curated extraction deck. The runset carries no library pin-order data, so power/ground pins are
 recognized **by name** (`power_pins_derivation.rule:
 "named-power-ground-pin-of-extracted-subcircuit"`, always `corroborated:
 false`). It stays `unchecked`, with a `reason`, when the database holds no
@@ -5428,7 +5490,7 @@ are unknown fields like any other.
 | `layout.ignore_devices_in_cells` | string \| array\<string\> | Optional, issue #9874. Case-sensitive `fnmatch` cell-name glob(s) (a bare string is a one-element list) whose extracted devices are dropped before pin promotion, net purge, and comparison while keeping those cells' wiring, power rails, wells, and taps intact — intended for decap fill cells (`["*fill*"]`) that carry decoupling transistors absent from a transistor-level SPICE reference. Because connectivity extraction runs unmodified before the devices are dropped, a short between a signal and a rail inside a matched cell is still reported, and internal nets that only connected to dropped devices are purged automatically. **Inline extraction only**: a non-empty value on the pre-extracted `layout.netlist` shape, or on engine `klayout-runset`, is an application error (exit 1). Omitting it, or giving `null` or `[]`, leaves the report unchanged. Echoed as the response's top-level `ignore_devices_in_cells`, with the per-cell matched/dropped tally as `ignored_device_cells` (and a `device.ignored_in_cells` warning when at least one device is dropped), and replayed by `--check --rerun`. |
 | `reference.netlist` | string, required | Path to the reference (schematic/golden) SPICE netlist, parsed via `NetlistSpiceReader`. Relative paths resolve against the request file's directory (or the current working directory for the `-`/inline-JSON request forms — see the `<request>` bullet above). |
 | `reference.top` | string | The subcircuit in the reference netlist to compare. Omit when the reference file has exactly one top-level circuit (auto-selected, same convention as `layout.top`/`klt extract`'s `--top`). |
-| `reference.form` | string | `"plain-element"` (default), `"subckt-call"`, or `"gate-level-verilog"` (issue #1336). `"plain-element"` reads the reference as the schematic-equivalent form `klt lvs` requires, and detects/errors on a misfiled simulation-form netlist — including a plain-element reference whose `M` cards name PDK model names against a deck extraction (issue #5676). `"subckt-call"` converts a PDK schematic flow's simulation-form netlist to the plain-element form first — the top-level file and every file its `.include`/`.inc` lines reach (issue #9542) — see "Netlist form" above; with `reference.deck` set it also rewrites a plain `M` card's model token to the deck's device class, so it is the correct form for a reference that carries PDK model names (issues #3882, #5676). `"gate-level-verilog"` reads `reference.netlist` as a `klt place-and-route` `verilog_path` gate-level Verilog netlist instead of SPICE and converts it to plain-element-shaped SPICE first — see "Digital gate-level LVS" above. |
+| `reference.form` | string | `"plain-element"` (default), `"subckt-call"`, or `"gate-level-verilog"` (issue #1336). `"plain-element"` reads the reference as the schematic-equivalent form `klt lvs` requires, and detects/errors on a misfiled simulation-form netlist — including a plain-element reference whose `M` cards name PDK model names against a deck extraction (issue #5676). `"subckt-call"` converts a PDK schematic flow's simulation-form netlist to the plain-element form first — the top-level file and every file its `.include`/`.inc` lines reach (issue #9542) — see "Netlist form" above; with `reference.deck` set it also rewrites a plain `M` card's model token to the deck's device class, so it is the correct form for a reference that carries PDK model names (issues #3882, #5676). `"gate-level-verilog"` reads `reference.netlist` as a `klt place-and-route` `verilog_path` gate-level Verilog netlist instead of SPICE and converts it to plain-element-shaped SPICE first — see "Digital gate-level LVS" above. Accepted by `"engine": "klayout-runset"` as well, with the same pin-order inputs (issue #11284; see "klayout-runset" above for the runset it needs). |
 | `reference.deck` | string | The conversion use is only for `form: "subckt-call"`; on any `reference.form` the field is also consulted by the layout-side resistor `X`-card pre-flight guard (issue #3078), and on `plain-element` by the sim-model pre-flight guard that refuses a reference whose `M` cards name the deck's PDK simulation models (issue #5676). `"sky130"`/`"gf180mcu"`/`"sg13g2"`/`"sg13cmos5l"` — selects that deck's device-name map for the conversion (and validates device names against it). That map is the curated subcircuit-name tables plus, for a resistor/capacitor family those tables do not cover for this deck, one assumed-identity binding per class the deck's own `ExtractionDeck` declares (issue #1464) — see "Per-deck coverage" above. Omit to auto-resolve each device subcircuit name against the whole curated table (curated names only — the per-deck derived bindings are not part of that cross-deck table, so a deck-declared class it does not cover needs `reference.deck` or `reference.device_map`). |
 | `reference.device_map` | object\<string, string \| object\> | Only used with `form: "subckt-call"`. Explicit `{ "<subckt-name>": <override> }` overrides, merged on top of `reference.deck`'s map — for a device subcircuit name the curated table does not cover. Two `<override>` shapes (issue #1271): a bare string (`"<nfet\|pfet>"`, e.g. `"nfet"`) always means a 4-terminal MOS (`d g s b`) `l`/`w` binding — the original shape, unchanged, so every existing caller's `device_map` keeps working exactly as before. An object `{ "kind": "mos"\|"resistor"\|"capacitor"\|"bipolar"\|"inductor"\|"varactor", "class": "<device-class>", "length_param": "<param>", "width_param": "<param>", "length_um": <number>, "width_um": <number>, "emitter_area_um2": <number>, "emitter_perimeter_um": <number> }` opts into an explicit non-MOS (or MOS) binding: `kind` and `class` (the plain-element device-class label, e.g. `"res_generic_po"`) are required; `length_param`/`width_param` (the real subcircuit's own call-site geometry parameter spellings, e.g. gf180mcu's `"r_length"`/`"r_width"`) default to `"l"`/`"w"` and are ignored for `kind: "bipolar"` (no geometry call-site parameter at all) and `kind: "mos"` (the MOS conversion always reads the literal `l`/`w` parameter keys). `length_um`/`width_um` (issue #2459, `kind: "resistor"`/`"capacitor"` only) state a constant micrometre value for the dimension a fixed-geometry wrapper subcircuit bakes into its *name* rather than a call-site parameter (e.g. sky130's `res_high_po_0p35` fixes `w=0.35`, only `l` is a real call-site parameter) — a call-site value for that dimension still wins when the reference netlist happens to supply one; omitted (the default) means both dimensions must come from the call site exactly as before this issue. `emitter_area_um2` (square micrometres; issue #8242, `kind: "bipolar"` only) states the nominal emitter area a `device_map` bipolar's subcircuit name does not encode, so its converted `Q` card carries `AE=`/`PE=` exactly as a curated sky130 `pnp_05v5` cell's does — `AE` is a *compared* parameter, so an entry that states no area converts to a card comparing as `0` against the layout's extracted emitter area, and the caller must then scope `options.compare_parameters` to reach `match` (leaving the emitter area unverified, disclosed as `device.parameter_excluded`). `PE` is derived as `4 * sqrt(AE)` (a square emitter); the optional `emitter_perimeter_um` (micrometres, requires `emitter_area_um2`) states a non-square emitter's real perimeter instead — `PE` is a secondary parameter, so it refines the card's stated geometry, not the verdict. Omitting both keys leaves a bipolar entry converted exactly as before. `kind: "inductor"` (3 terminals: `p1 p2 sub`) and `kind: "varactor"` (4 terminals: `p1 p2 well sub`) (issue #3206) cover devices with no native SPICE element letter. They normalize to a subcircuit-call card with the model name rewritten to the device class — `XL1 p1 p2 sub ind_sub` becomes `XL1 p1 p2 sub inductor3` — after validating the terminal count; call-site parameters are not carried and `length_um`/`width_um` are refused. The element form and terminal order were chosen offline (the standalone KLayout binary and an IHP runset are not available to CI): confirm the class label matches the one the runset writes into the `.lvsdb`. When the conversion meets several unknown subcircuits it refuses once, listing all of them. A malformed object entry (an unrecognised `kind`, a missing/empty `class`, an empty `length_param`/`width_param`, a non-numeric/non-positive `length_um`/`width_um`, `length_um`/`width_um` on `kind: "mos"`/`"bipolar"`, a non-numeric/non-positive `emitter_area_um2`/`emitter_perimeter_um`, `emitter_perimeter_um` without `emitter_area_um2`, or an emitter key on any `kind` other than `"bipolar"`) is an application error (exit 1) naming the offending entry, never a silent fallback. A bare-string entry naming a subcircuit that is not actually MOS-shaped (wrong terminal count) still fails with the original `device_map only supports MOS-shaped ...` error — pass the object form naming the real `kind` instead, or `reference.deck` when the device is one of a registered deck's curated classes. |
 | `reference.library` | string \| array\<string\> | Required with `form: "gate-level-verilog"` (issue #1336) unless `reference.pin_order_files` is given instead; ignored otherwise. Names the standard-cell library (e.g. `"sky130_fd_sc_hd"`, `"gf180mcu_fd_sc_mcu9t5v0"`) whose real `libs.ref/<library>/spice/<library>.spice` (falling back to `.../cdl/<library>.cdl`) file resolves each instantiated cell type's pin order. **An array (issue #2693) names several libraries, resolved left to right** — a macro-backed design instantiates cells from at least two (the standard cells plus each hard macro's own), and a macro library ships one file *per macro* with no aggregate `<library>.spice` at all, so each named library falls back to reading every `.spice` (then every `.cdl`) file in its asset directory when no aggregate exists. Duplicate names are collapsed; a non-string or empty entry is an application error (exit 1), as is naming neither this nor `reference.pin_order_files`, or a named library that ships no pin-order source (the error names every candidate path tried). A cell type declared by two sources with **different** pin lists is an application error naming both sources and both pin lists — never a silent "first wins"; an identical redeclaration is accepted. |

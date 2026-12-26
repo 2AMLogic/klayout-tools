@@ -120,6 +120,26 @@ def _pair_counts(xref: Any) -> dict[str, dict[str, int]]:
     return counts
 
 
+def paired_subcircuit_cells(xref: Any) -> list[str]:
+    """Issue #11284: the sorted cell types (circuit names) of every subcircuit
+    pair the compare matched -- the work a gate-level Verilog reference has
+    the runset compare, since both sides describe each library cell as a
+    pin-only stub and neither carries a device. ``[]`` when no instance was
+    paired."""
+    cells: set[str] = set()
+    for cp in xref.each_circuit_pair():
+        for pair in xref.each_subcircuit_pair(cp):
+            first = pair.first()
+            if first is None or not _paired_ok(pair):
+                continue
+            # ``circuit_ref`` is a method in some bindings, a property in others.
+            ref = first.circuit_ref
+            name = _name(ref() if callable(ref) else ref)
+            if name:
+                cells.add(name)
+    return sorted(cells)
+
+
 def _first_circuit_name(xref: Any, side: str) -> str | None:
     """Name of the first top circuit on the given side of the comparison.
     Moved from :mod:`klayout_tools.lvs_runset` for issue #9438 -- the same
@@ -227,7 +247,14 @@ def _device_findings(xref: Any, cp: Any, cname: dict[str, Any]) -> list[dict[str
     return out
 
 
-def _net_findings(xref: Any, cp: Any, cname: dict[str, Any]) -> list[dict[str, Any]]:
+def _net_findings(
+    xref: Any, cp: Any, cname: dict[str, Any], signal_only: bool = False
+) -> list[dict[str, Any]]:
+    """``net.unmatched`` findings for one circuit pair. ``signal_only`` (a
+    gate-level Verilog reference, issue #11284) discloses as a *warning* a
+    one-sided net pair the runset's own compare graded matched -- the layout's
+    supply rails, which a signal-only reference never carries -- instead of
+    letting it veto the runset's verdict, as #5664 does for pins."""
     out = []
     for np_ in xref.each_net_pair(cp):
         n1, n2 = np_.first(), np_.second()
@@ -238,16 +265,24 @@ def _net_findings(xref: Any, cp: Any, cname: dict[str, Any]) -> list[dict[str, A
             if n1 is not None and n2 is not None
             else ("reference" if n1 is None else "layout")
         )
+        tolerated = signal_only and side != "both" and np_.status() in _ok_statuses()
+        label = _net_label(n2 if n1 is None else n1)
         what = (
-            f"{side} net '{_net_label(n2 if n1 is None else n1)}' has no counterpart"
-            if side != "both"
-            else f"nets '{_net_label(n1)}' / '{_net_label(n2)}' were paired but "
+            f"nets '{_net_label(n1)}' / '{_net_label(n2)}' were paired but "
             "their connectivity differs"
+            if side == "both"
+            else f"{side} net '{label}' has no counterpart"
         )
+        if tolerated:
+            what += (
+                f", but the runset's own compare graded the net pair matched "
+                f"({_status_name(np_.status())}): a signal-only reference "
+                "carries no supply net"
+            )
         out.append(
             _mismatch(
                 "net.unmatched",
-                "error",
+                "warning" if tolerated else "error",
                 what,
                 side,
                 net={"layout": _net_label(n1), "reference": _net_label(n2)},
@@ -337,10 +372,14 @@ def _pin_findings(
 
 
 def _circuit_findings(
-    xref: Any, cp: Any, pin_reference_path: str | None = None
+    xref: Any,
+    cp: Any,
+    pin_reference_path: str | None = None,
+    signal_only: bool = False,
 ) -> tuple[list[dict[str, Any]], bool]:
     """Findings for one circuit pair and whether the runset left it
-    uncompared."""
+    uncompared. ``signal_only`` grades a gate-level reference's one-sided
+    net pairs (:func:`_net_findings`)."""
     import klayout.db as kdb
 
     from .lvs_runset import CATEGORY_RUNSET_INCOMPLETE
@@ -376,7 +415,7 @@ def _circuit_findings(
     )
     found = (
         _device_findings(xref, cp, cname)
-        + _net_findings(xref, cp, cname)
+        + _net_findings(xref, cp, cname, signal_only)
         + _pin_findings(xref, cp, cname, required)
     )
     if (
@@ -403,9 +442,11 @@ def _classify(
     xref: kdb.NetlistCrossReference,
     layout_top: str | None = None,
     pin_reference_path: str | None = None,
+    signal_only: bool = False,
 ) -> tuple[list[dict[str, Any]], bool, bool]:
     """Walk the cross-reference. Returns ``(mismatches, any_error,
-    any_not_compared)``."""
+    any_not_compared)``; ``signal_only`` grades a gate-level reference's
+    one-sided net pairs as warnings."""
     from .lvs_runset import CATEGORY_RUNSET_INCOMPLETE
 
     mismatches: list[dict[str, Any]] = []
@@ -413,7 +454,7 @@ def _classify(
     for cp in xref.each_circuit_pair():
         check_top = pin_reference_path and _name(cp.first()) == layout_top
         found, skipped = _circuit_findings(
-            xref, cp, pin_reference_path if check_top else None
+            xref, cp, pin_reference_path if check_top else None, signal_only
         )
         mismatches.extend(found)
         not_compared = not_compared or skipped

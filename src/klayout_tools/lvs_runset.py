@@ -14,7 +14,6 @@ empty compare is inconclusive (exit 4, ``coverage.nothing_checked``).
 from __future__ import annotations
 
 import os
-import re
 import shutil
 import tempfile
 from collections import Counter
@@ -22,10 +21,16 @@ from typing import Any
 
 from . import runset_launch
 from ._c_stdout import read_netlist
-from .env_provenance_repo import checkout_root_for, repo_relative_path
+from .env_provenance_repo import repo_relative_path
 from .lvs_base import LvsError
 from .lvs_mismatch import _mismatch
-from .lvs_runset_census import _attach_reference_source, _build_coverage, _class_census
+from .lvs_runset_census import (
+    _attach_reference_source,
+    _build_coverage,
+    _class_census,
+    nothing_compared,
+)
+from .lvs_runset_census import _deck_device_list as _deck_device_list
 from .lvs_runset_environment import runset_environment
 from .lvs_runset_findings import (
     _classify,
@@ -33,6 +38,12 @@ from .lvs_runset_findings import (
     _first_circuit_name,
     _net_correspondence,
     _pair_counts,
+    paired_subcircuit_cells,
+)
+from .lvs_runset_gate_level import (
+    gate_provenance,
+    module_names_echo,
+    pin_order_files_echo,
 )
 from .lvs_runset_label_scope import prepare_label_scope
 from .lvs_runset_name_binding import (
@@ -240,6 +251,7 @@ def read_lvsdb_verdict(
     sg13g2: bool = False,
     pin_reference_path: str | None = None,
     power: PowerConnectivityOptions = POWER_CONNECTIVITY_DEFAULT,
+    hierarchical: bool = False,
 ) -> dict[str, Any]:
     """Read ``lvsdb_path`` and derive the verdict, mismatches, census and
     coverage from its cross-reference. Raises ``LvsError`` when the
@@ -250,7 +262,9 @@ def read_lvsdb_verdict(
     SPICE, used when the db does not carry the reference netlist. When given,
     ``pin_reference_path`` declares the required interface before deck transforms.
     ``power`` is ``options.power_connectivity`` resolved (issues #9021, #9022)
-    and shapes the ``power_connectivity`` block."""
+    and shapes the ``power_connectivity`` block. ``hierarchical`` (issue
+    #11284) grades a gate-level Verilog reference, whose cells are pin-only
+    stubs: the cell instances the compare paired are its work."""
     import klayout.db as kdb
 
     l2n = kdb.LayoutVsSchematic()
@@ -275,21 +289,14 @@ def read_lvsdb_verdict(
 
     layout_top = _first_circuit_name(xref, "first")
     mismatches, any_error, not_compared = _classify(
-        xref, layout_top, pin_reference_path
+        xref, layout_top, pin_reference_path, signal_only=hierarchical
     )
     layout_declared, layout_counts, layout_unnamed = _class_census(xref.netlist_a())
     ref_declared, ref_counts, ref_unnamed = _class_census(xref.netlist_b())
-    nothing = not (layout_counts or ref_counts)
+    compared_cells = paired_subcircuit_cells(xref) if hierarchical else []
+    nothing = not (layout_counts or ref_counts) and not compared_cells
     if nothing:
-        mismatches.append(
-            _mismatch(
-                CATEGORY_NO_DEVICES,
-                "error",
-                "the runset recognized no devices on either side -- an "
-                "empty compare is not a verdict",
-                "both",
-            )
-        )
+        mismatches.append(nothing_compared(hierarchical))
     if any_error:
         status = STATUS_MISMATCH
     elif not_compared or nothing:
@@ -316,6 +323,7 @@ def read_lvsdb_verdict(
             layout_counts,
             ref_counts,
             layout_unnamed + ref_unnamed,
+            compared_cells,
         ),
         "device_census": {"layout": layout_counts, "reference": ref_counts},
         "counts": counts,
@@ -323,27 +331,6 @@ def read_lvsdb_verdict(
         "top": layout_top,
         "reference_top": _first_circuit_name(xref, "second"),
     }
-
-
-_DEVICE_LIST_RE = re.compile(r"^\s*DEVICE_LIST\s*=\s*\[(.*?)\]", re.S | re.M)
-_DEVICE_LIST_ITEM_RE = re.compile(r"""["']([^"']+)["']""")
-
-
-def _deck_device_list(deck_file: str) -> set[str]:
-    """Upper-cased names in the runset's ``DEVICE_LIST = [...]`` -- the
-    subcircuits its SPICE reader delegate converts to devices, including ones
-    it renames (sky130 ``special_nfet_01v8`` -> ``nfet_01v8``). ``set()`` when
-    the deck has no such list or cannot be read."""
-    try:
-        with open(deck_file, encoding="utf-8", errors="replace") as handle:
-            text = handle.read()
-    except OSError:
-        return set()
-    match = _DEVICE_LIST_RE.search(text)
-    if match is None:
-        return set()
-    body = re.sub(r"#[^\n]*", "", match.group(1))
-    return {n.upper() for n in _DEVICE_LIST_ITEM_RE.findall(body)}
 
 
 def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[str, Any]:
@@ -377,8 +364,10 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
 
     work_dir = tempfile.mkdtemp(prefix="klt-lvs-runset-")
     try:
-        prepared = prepare_reference(reference, request, work_dir, deck_file)
-        ref_sp, scan_top, source_top, passthrough, source_cards, net_ties = prepared
+        prepared = prepare_reference(
+            reference, request, work_dir, deck_file, request_dir
+        )
+        ref_sp, scan_top, source_top, passthrough, cards, net_ties, gate = prepared
         pin_reference_path = (
             ref_sp if deck_vars.get("top_lvl_pins", "").lower() == "true" else None
         )
@@ -415,6 +404,7 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
                 sg13g2=diagnose_passives,
                 pin_reference_path=pin_reference_path,
                 power=power,
+                hierarchical=gate is not None,
             )
         except LvsError as exc:
             if completed.returncode == 0:
@@ -447,9 +437,7 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
 
     # Issue #9316: source-card disclosures are warnings, never the status decision.
     mismatches = (
-        verdict["mismatches"]
-        + unresolved
-        + open_source_card_disclosures(source_cards.removed)
+        verdict["mismatches"] + unresolved + open_source_card_disclosures(cards.removed)
     )
     if unresolved:
         verdict["status"] = STATUS_MISMATCH
@@ -459,7 +447,7 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
     )
 
     application_version = runset_launch.application_version(binary)
-    provenance = runset_launch.runset_provenance(layout, application_version)
+    provenance, repo_root = gate_provenance(layout, application_version, gate)
     provenance["deck"] = {
         "name": os.path.basename(deck_file),
         "content_hash": runset_launch.sha_prefixed(deck_file),
@@ -486,10 +474,16 @@ def run_lvs_klayout_runset(request: dict[str, Any], request_dir: str) -> dict[st
         **abstract_echo,
         **scope.echo,
         **reference_conversion_echo(
-            request["reference"], passthrough, source_cards.policy, deck_file, net_ties
+            request["reference"],
+            passthrough,
+            pin_order_files_echo(gate, repo_root) if gate else None,
+            cards.policy,
+            deck_file,
+            net_ties,
         ),
         **net_ties.echo,
-        "layout": repo_relative_path(layout, repo_root=checkout_root_for(layout)),
+        **module_names_echo(gate),
+        "layout": repo_relative_path(layout, repo_root=repo_root),
         "reference": request["reference"]["netlist"],
         "top": shown_top,
         "reference_top": source_top or verdict["reference_top"],
