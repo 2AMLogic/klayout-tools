@@ -160,7 +160,10 @@ def test_loader_error_hint_is_worded_for_a_load_failure(engine):
         "simulator process could not load: "
     )
     assert "; ".join(repr(line) for line in _quoted(*LOADER_LINES)) in hint
-    assert "embedded Python never started and no test ran" in hint
+    assert (
+        "If the simulator failed to load libpython during initialization, "
+        "cocotb may have been unable to start."
+    ) in hint
     assert "OSS CAD Suite" in hint
     assert "embed layer" not in hint
 
@@ -187,6 +190,36 @@ def test_missing_results_xml_quotes_the_loader_error(tmp_path, monkeypatch, engi
         assert repr(quoted) in message
     assert LIBPYTHON in message
     assert "XML_SetHashSalt16Bytes" in message
+
+
+@pytest.mark.parametrize(
+    "log_context",
+    [
+        "Traceback (most recent call last):\n",
+        "INFO cocotb.regression running test_reference_model (1/1)\n",
+    ],
+    ids=["testbench-import", "running-test"],
+)
+def test_post_start_loader_error_preserves_missing_results(
+    tmp_path, monkeypatch, log_context
+):
+    runner = ProbingRunner(None, results_xml_text=None)
+    loader_error = "ImportError: Error loading library: libreference_model_missing.so"
+    runner.extra_test_log = (
+        f"INFO cocotb Initialized cocotb v2.1.0\n{log_context}{loader_error}\n"
+    )
+    request = _stage_over_transcript(tmp_path, monkeypatch, runner)
+
+    with pytest.raises(FunctionalVerificationError) as excinfo:
+        run_functional_verification(request)
+
+    message = str(excinfo.value)
+    assert "produced no results file" in message
+    assert repr(loader_error) in message
+    assert "libpython" not in message
+    assert "OSS CAD Suite" not in message
+    assert "Python never started" not in message
+    assert "no test ran" not in message
 
 
 def test_the_benign_banner_is_not_the_lead_over_a_loader_error(tmp_path, monkeypatch):

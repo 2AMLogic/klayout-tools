@@ -8,15 +8,12 @@ its plain message. Two leads, in this order:
 
 1. **A library the simulator could not load** (issue #11266). cocotb's GPI
    logs ``utils_dyn_open`` failing and then ``gpi_load_users`` giving up
-   when the dynamic loader refuses ``libpython``, so embedded Python never
-   starts and no test runs. Neither pre-flight reports it: the wheel tag
-   only asks what cocotb was built for, and the runtime probe is
-   inconclusive by design when ``vvp`` cannot start Python (finding 4 in
-   ``functional_verification_python_runtime``) -- its own transcript dies
-   with its scratch directory. Each line is kept whole, because it names
-   the library and, when the loader gave one, the unresolved symbol: that
-   is what tells a libpython whose dependencies did not resolve from one
-   that is missing.
+   when the dynamic loader refuses ``libpython`` at startup. Loader errors
+   can also come from Python testbench code after startup. The wheel tag
+   describes what cocotb was built for, and the runtime probe is inconclusive
+   when ``vvp`` cannot start Python (finding 4 in
+   ``functional_verification_python_runtime``). Each quoted line can name
+   the library and the unresolved symbol, when the loader reports one.
 2. **An interpreter-mismatch marker** (issue #1103): ``_fv``'s own scan and
    wording, unchanged.
 
@@ -34,18 +31,15 @@ takes.
 
 from __future__ import annotations
 
-#: Lower-cased fragments of the lines cocotb's GPI logs when the dynamic
-#: loader refuses a library inside the simulator (issue #11266). A line is
-#: compared case-insensitively: the third spelling is taken from the issue,
-#: not from a transcript.
+#: Case-insensitive fragments of library load errors (issue #11266).
+#: The third spelling comes from the issue's description.
 LIBRARY_LOAD_FAILURE_MARKERS = (
     "unable to open lib",
     "error loading library",
     "failed to open using dlopen",
 )
 
-#: How many distinct loader-error lines one error message quotes. The quote
-#: is a lead, not the transcript; cocotb loads a handful of libraries at most.
+#: Maximum number of distinct loader-error lines to quote.
 LIBRARY_LOAD_FAILURE_QUOTE_LIMIT = 6
 
 
@@ -65,9 +59,11 @@ def _scan_library_load_failures(*log_paths: str) -> list[str]:
                         and stripped not in failures
                     ):
                         failures.append(stripped)
+                        if len(failures) == LIBRARY_LOAD_FAILURE_QUOTE_LIMIT:
+                            return failures
         except OSError:
             continue
-    return failures[:LIBRARY_LOAD_FAILURE_QUOTE_LIMIT]
+    return failures
 
 
 def _library_load_failure_hint(engine: str, failures: list[str]) -> str:
@@ -75,27 +71,25 @@ def _library_load_failure_hint(engine: str, failures: list[str]) -> str:
     when a transcript reports a library the simulator could not load: those
     lines, quoted, as the lead.
 
-    Its own wording, not :func:`_interpreter_mismatch_hint`: nothing here is
-    about *which* CPython was loaded. The loader refused a library cocotb
-    asked for inside the simulator, so embedded Python never started and no
-    test ran. The lines carry the evidence -- the library path, and the
-    ``undefined symbol`` when the loader gave one -- so klt adds only what a
-    wrapper launcher does to the library search path.
+    The quoted lines can come from simulator startup or testbench code.
+    Quotes that mention ``libpython`` get conditional startup advice.
     """
     quoted = "; ".join(repr(line) for line in failures)
-    return (
+    hint = (
         f"probable cause: the {engine} transcript reports a library the "
-        f"simulator process could not load: {quoted} -- the dynamic loader "
-        "refused a library cocotb asked for inside the simulator, so embedded "
-        "Python never started and no test ran. An 'undefined symbol' in a "
-        "quoted line means the library was found but one of its dependencies "
-        "did not resolve: a launcher that is a wrapper script (OSS CAD "
-        "Suite's bin/vvp, for one) puts its own lib/ ahead of the system "
-        "libraries for everything the simulator loads afterwards, so a system "
-        "libpython can pick up an older libexpat. Check that the quoted "
-        "library exists and that its dependencies resolve inside the "
-        "simulator's process."
+        f"simulator process could not load: {quoted}. An 'undefined symbol' in a "
+        "quoted line means the loader found the library but could not resolve a "
+        "symbol. Check that the quoted library exists and that its dependencies "
+        "resolve inside the simulator process."
     )
+    if any("libpython" in line.casefold() for line in failures):
+        hint += (
+            " If the simulator failed to load libpython during initialization, "
+            "cocotb may have been unable to start. OSS CAD Suite's bin/vvp puts "
+            "its own lib/ ahead of the system libraries, so a system libpython "
+            "can pick up an older libexpat."
+        )
+    return hint
 
 
 def _missing_results_hint(engine: str, *log_paths: str) -> str | None:
