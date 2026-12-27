@@ -171,11 +171,18 @@ allocating the score table. A pinned strip of length `L` contributes
 `L + 1` comparison states. The default
 `DEFAULT_MAX_NODES` is `100000`. Small cells take a few states each; an 11-input
 NAND, whose P strip has thousands of Euler layouts, needs about 98000 nodes and
-plans in roughly 0.2 s, while a 12-input NAND or a strip with eight or more
-devices fanning out from one net exceeds the default. Reaching the limit raises
-`search_limit` and returns no plan, because the optimum is no longer proven;
-raise `max_nodes` to continue. Any `max_nodes` that is not a non-negative `int`
-raises `invalid_limit`.
+plans in roughly 0.2 s, while a 12-input NAND exceeds the default. Cost depends
+on the topology of both strips, since the comparison multiplies their state
+counts. Take strips whose devices each run from one shared net to a separate
+leaf net: eight such NMOS opposite a single PMOS need 4267 nodes, six in each
+strip need 17489, and seven in each strip need 334256, which exceeds the
+default. Reaching the limit raises `search_limit` and returns no plan, because
+the optimum is no longer proven; raise `max_nodes` to continue. Any `max_nodes`
+that is not a non-negative `int` raises `invalid_limit`.
+
+Every pinned strip is checked for a consistent orientation before any unpinned
+strip is searched, so `pinned_adjacency_conflict` is reported whatever
+`max_nodes` allows.
 
 ## Errors and reusable fixtures
 

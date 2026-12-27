@@ -431,13 +431,16 @@ def plan_row(row: RowInput, *, max_nodes: int = DEFAULT_MAX_NODES) -> RowPlan:
     if type(max_nodes) is not int or max_nodes < 0:
         raise RowPlanError("invalid_limit", "max_nodes must be a non-negative integer")
     strips, names = _strips(row)
+    # Orient every pinned strip before searching either unpinned one, so that
+    # an impossible pin is never reported as an exhausted search budget.
+    automata = {
+        pol: _chain(strip, _pinned(strip))
+        for pol, strip in strips.items()
+        if strip.pinned
+    }
     budget = _Budget(max_nodes)
-    automata = {}
-    for polarity in _POLARITIES:
-        strip = strips[polarity]
-        if strip.pinned:
-            automata[polarity] = _chain(strip, _pinned(strip))
-        else:
+    for polarity, strip in strips.items():
+        if not strip.pinned:
             automata[polarity] = _explore(strip, budget)
     n, p = automata["n"], automata["p"]
     # Either strip can advance alone, so every pair of live states is reachable.

@@ -16,13 +16,13 @@ NAND2 = [
     "MN1 Z A N1 VSS nfet",
     "MN2 N1 B VSS VSS nfet",
 ]
-AOI21 = [
-    "MP1 Z A VDD VDD pfet",
-    "MP2 Z B VDD VDD pfet",
-    "MP3 Z C VDD VDD pfet",
+AOI21 = [  # Z = not (A and B or C)
+    "MP1 X A VDD VDD pfet",
+    "MP2 X B VDD VDD pfet",
+    "MP3 Z C X VDD pfet",
     "MN1 Z A N1 VSS nfet",
-    "MN2 N1 B N2 VSS nfet",
-    "MN3 N2 C VSS VSS nfet",
+    "MN2 N1 B VSS VSS nfet",
+    "MN3 Z C VSS VSS nfet",
 ]
 MUX = [
     "MP1 I1 SB Z VDD pfet",
@@ -58,8 +58,8 @@ def pairs(*entries):
         (
             AOI21,
             {
-                "n": "MN1[Z-N1] MN2[N1-N2] MN3[N2-VSS]",
-                "p": "MP1[VDD-Z] MP2[Z-VDD] MP3[VDD-Z]",
+                "n": "MN1[Z-N1] MN2[N1-VSS] MN3[VSS-Z]",
+                "p": "MP1[X-VDD] MP2[VDD-X] MP3[X-Z]",
             },
             {"n": [], "p": []},
             pairs(("MN1", "MP1", "A"), ("MN2", "MP2", "B"), ("MN3", "MP3", "C")),
@@ -119,6 +119,31 @@ def test_repeated_gate_nets_and_ties(tmp_path):
         "p": "MP1[X-VDD] MP2[VDD-Y]",
     }
     assert plan["gate_pairs"] == pairs(("MN1", "MP1", "A"), ("MN3", "MP2", "B"))
+
+
+def conducts(row, polarity, on, start, end):
+    """Whether the switched-on devices of one polarity join two nets."""
+    reached = {start}
+    for _ in row["devices"]:
+        for device in row["devices"]:
+            terminals = device["terminals"]
+            ends = {terminals["D"], terminals["S"]}
+            if (
+                device["polarity"] == polarity
+                and terminals["G"] in on
+                and ends & reached
+            ):
+                reached |= ends
+    return end in reached
+
+
+@pytest.mark.parametrize("bits", range(8))
+def test_aoi21_witness_function(tmp_path, bits):
+    row = circuit(tmp_path, AOI21)
+    high = {net for i, net in enumerate("ABC") if bits >> i & 1}
+    pulled_down = {"A", "B"} <= high or "C" in high
+    assert conducts(row, "n", high, "Z", "VSS") == pulled_down
+    assert conducts(row, "p", set("ABC") - high, "Z", "VDD") != pulled_down
 
 
 @pytest.mark.parametrize("pdk,prefix", [("sky130", "X"), ("gf180mcu", "M")])
@@ -226,6 +251,20 @@ def test_pinned_middle_device_cannot_face_both_sides(
         f"{polarity} strip: pinned neighbors {named[0]} and {named[1]} "
         "cannot share diffusion"
     )
+
+
+@pytest.mark.parametrize("polarity", ["n", "p"])
+def test_impossible_pin_precedes_search_limit(polarity):
+    free = {f"F{i}": ("a", "A", "b") for i in range(16)}
+    bad = {"M1": ("Z", "A", "VDD"), "M2": ("U", "A", "V")}
+    strips = (bad, free) if polarity == "n" else (free, bad)
+    with pytest.raises(RowPlanError) as exc:
+        plan_row(cell(*strips), max_nodes=0)
+    assert exc.value.code == "search_limit"
+    with pytest.raises(RowPlanError) as exc:
+        plan_row(cell(*strips, {polarity: ["M1", "M2"]}), max_nodes=0)
+    assert exc.value.code == "pinned_adjacency_conflict"
+    assert str(exc.value).startswith(f"{polarity} strip: pinned neighbors M1 and M2")
 
 
 def star(cards_per_polarity):
