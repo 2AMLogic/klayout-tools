@@ -382,7 +382,7 @@ def test_an_unreadable_shard_map_refuses_the_resume(tmp_path, fleet):
 
 
 @pytest.mark.parametrize("changed", [False, True])
-def test_a_map_from_before_the_deck_digests_counts_for_the_same_request(
+def test_a_map_from_before_the_deck_digests_counts_whatever_the_request_hash(
     tmp_path, fleet, changed
 ):
     """Older maps say ``collected`` for a job the client only stopped polling."""
@@ -399,11 +399,11 @@ def test_a_map_from_before_the_deck_digests_counts_for_the_same_request(
         document["request_sha256"] = "0" * 64
     _map(path).write_text(json.dumps(document))
     _run(path)
-    assert fleet.new_jobs() == ([IDS[2:]] if changed else [])
+    assert fleet.new_jobs() == []  # the uploaded inputs decide
 
 
 @pytest.mark.parametrize("changed", [False, True])
-def test_a_receipt_from_before_the_deck_digests_counts_for_the_same_request(
+def test_a_receipt_from_before_the_deck_digests_counts_whatever_the_request_hash(
     tmp_path, fleet, changed
 ):
     path = _request(tmp_path)
@@ -416,7 +416,7 @@ def test_a_receipt_from_before_the_deck_digests_counts_for_the_same_request(
         receipt["request_sha256"] = "0" * 64
     (tmp_path / "out" / sb.BATCH_RECEIPT_FILENAME).write_text(json.dumps(receipt))
     _run(path)
-    assert fleet.new_jobs() == ([IDS] if changed else [])
+    assert fleet.new_jobs() == []  # the uploaded inputs decide
 
 
 def test_a_failure_collected_by_attach_is_not_collected_again(tmp_path, fleet):
