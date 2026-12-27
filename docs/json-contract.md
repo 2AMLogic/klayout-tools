@@ -1139,7 +1139,10 @@ consumer of the `--check`/`--rerun` machinery below should apply, not just
 top-level `timing` object (issue #3181: per-stage wall seconds, `total_seconds`,
 `unattributed_seconds`) is new and optional-to-read; no existing field changed,
 so no `schema_version` bump. It varies run to run by nature, so `--check
---rerun` excludes it (`VOLATILE_PROVENANCE_PATHS`). Progress lines for the same
+--rerun` excludes it (`VOLATILE_PROVENANCE_PATHS`). `klt lvs` reports carry
+the same object (issue #11432: the run's stages, with the inline extraction
+credited as `extract_layout` and its own sub-stages under
+`timing.extract_layout`), under the same rule. Progress lines for the same
 run go to stderr only; stdout stays the envelope.
 
 **`klt pex --engine klayout-runset` adds fields, never changes one** (issue

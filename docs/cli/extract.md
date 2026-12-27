@@ -1613,7 +1613,11 @@ two things let a caller tell a slow run from a hang and budget the step:
   terminal orientation, top-level pin promotion and reconciliation, dead-metal
   and passive-region work; issue #10075) with `abstract_cell_wiring` inside it
   (probing and binding every `--abstract-cells` instance's pins; present only
-  when cells were abstracted; issue #10075, see below), and also inside it
+  when cells were abstracted; issue #10075, see below), and inside that, once
+  the last instance is wired, `abstract_cell_pin_joins` (joining the routed
+  pads of one pin that resolved to several nets) and
+  `abstract_cell_tied_pin_check` (the tied-pin and substrate-global warnings
+  read off the wired instances; issue #11432, see below), and also inside it
   `parasitics_compute` (the per-net R/C accumulation and coupling-pair search,
   run while the `LayoutToNetlist` is still live; issue #5716; present only with
   `--parasitics`), `diagnostics` (voltage-domain and flavour-marker checks),
@@ -1669,7 +1673,10 @@ stage inside the latter, carrying a count:
 klt extract: netlist_postprocess started (791s total)
 klt extract: abstract_cell_wiring started (791s total)
 klt extract: abstract_cell_wiring still running (30s in stage, 821s total) -- 123456/470000 instances
-klt extract: abstract_cell_wiring finished in 5460.0s (6251s total) -- 470000/470000 instances
+klt extract: abstract_cell_pin_joins started (1121s total)
+klt extract: abstract_cell_tied_pin_check started (1124s total)
+klt extract: abstract_cell_tied_pin_check still running (30s in stage, 1154s total)
+klt extract: abstract_cell_wiring finished in 363.0s (1154s total) -- 470000/470000 instances
 ```
 
 The count is one across every matched cell type, each repeated placement
@@ -1687,6 +1694,23 @@ outside these stages, so the scaling table below predates the split. `klt
 lvs`'s inline extraction narrates the same lines under its own `extract_layout`
 stage; the FinFET (`asap7`) extractor keeps the single `device_extraction`
 stage.
+
+**The passes after the last instance are their own stages** (issue #11432).
+Once every instance is wired, two more passes run before the wiring stage
+closes: the routed pads of a pin whose access points resolved to several nets
+are joined (`joins.read_def_names`/`apply`), and every wired instance is read
+back for the tied-pin and substrate-global warnings. On a 495k-instance block
+the count sat at `495098/495098` for eleven minutes while the heartbeat kept
+naming `abstract_cell_wiring`, which read as finished. Both passes now open
+their own stage inside it, `abstract_cell_pin_joins` and
+`abstract_cell_tied_pin_check`, so the heartbeat names the pass that is
+running and carries no instance count while it does; the `abstract_cell_wiring`
+`finished` line, which is wall time inside the stage, still comes last and
+includes them, while `timing.stages.abstract_cell_wiring` is the probing and
+binding alone. On the generated block of `benchmarks/abstract-cells/README.md`
+both passes are a small, linear share of the run (measured there, 2026-12-27);
+the time after the count fills on a real block is attributable from these two
+stages and the enclosing `netlist_postprocess` one.
 
 Before issue #5716 the `--parasitics` compute was folded into
 `device_extraction` and the injection was in no stage at all, so a long

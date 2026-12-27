@@ -442,6 +442,8 @@ def test_batch_report_matches_local(tmp_path, monkeypatch, capsys, fake):
 
     assert (local_rc, batch_rc) == (0, 0), batch
     assert batch["environment"].pop("remote")["state"] == "done"
+    # Wall seconds are each run's own (issue #11432); nothing else differs.
+    batch.pop("timing"), local.pop("timing")
     assert batch == local
     (root / "report.json").write_text(json.dumps(batch))
     assert rerun_lvs_report("report.json")["status"] == "match"
