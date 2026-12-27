@@ -106,6 +106,7 @@ from . import (
     sim_complex_vectors,
     sim_crossings,
     sim_cycle_mean,
+    sim_dc_waveform,
     sim_decks,
     sim_decks_resume,
     sim_derive,
@@ -6978,7 +6979,7 @@ def _recovered_from_stepping(
     classification stays fatal.
 
     For a capture-only request, the original waveform can establish that the
-    transient reached its stop time or ngspice completed the AC sweep.
+    transient reached its stop time or ngspice completed the AC or DC sweep.
     """
     if not measurements_spec:
         return waveform_complete and not aborted_re.search(log_text)
@@ -7034,17 +7035,14 @@ def _capture_only_waveform_complete(
     log_text: str,
 ) -> bool:
     """Check the original waveform only when it could explain stepping recovery."""
-    if (
-        measurements_spec
-        or raw_path is None
-        or not any(
-            d["code"] in sim_stepping_narration.STEPPING_CODES for d in diagnostics
-        )
-        or not os.path.isfile(raw_path)
-    ):
+    if measurements_spec or raw_path is None or not os.path.isfile(raw_path):
+        return False
+    if not any(d["code"] in sim_stepping_narration.STEPPING_CODES for d in diagnostics):
         return False
     if analysis["kind"] == "ac" and engine == "ngspice":
         return sim_ac_waveform.complete(raw_path, analysis.get("args", ""), log_text)
+    if str(analysis["kind"]).lower() == "dc" and engine == "ngspice":
+        return sim_dc_waveform.complete(raw_path, analysis.get("args", ""), log_text)
     try:
         waveform = parse_ascii_rawfile(raw_path)
     except (SimError, ValueError):
@@ -7062,8 +7060,8 @@ def _downgrade_stepping_diagnostics(
             diagnostic["severity"] = "warning"
             if not has_measurements:
                 reached = (
-                    "completed the AC sweep"
-                    if analysis_kind == "ac"
+                    f"completed the {analysis_kind.upper()} sweep"
+                    if analysis_kind.lower() in ("ac", "dc")
                     else "reached the transient stop time"
                 )
                 diagnostic["message"] += (
