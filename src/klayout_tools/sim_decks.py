@@ -1,19 +1,9 @@
 """Pre-composed deck transport for ``klt sim`` (issue #2804).
 
-`klt sim`'s ``remote`` and ``batch`` backends only accept a `klt sim`
-*request* -- klt composes the corner wrapper itself from ``corners.*``,
-``analysis`` and ``measurements[]``. This module is the other half of the
-contract: a caller whose own harness has **already composed** its per-corner
-decks (PDK ``.lib`` section selection, derived ``.meas`` expressions,
-per-point ``.param`` s, ``.save`` retention lists) hands klt the deck list
-and gets back each deck's raw stdout/stderr and declared output files from
-the same off-host capacity. klt supplies the *transport*, never the corner
-engine: decks are executed verbatim -- no corner expansion, no deck
-composition, no measurement parsing, no pass/fail grading of the circuit.
-
-A request carrying a ``decks`` list is a **deck-list request**; every other
-`klt sim` request keeps its corner meaning unchanged (see ``sim.py``'s
-detection in ``run_sim``). The same four backends accept it:
+A request with a ``decks`` list supplies complete decks for execution. klt
+runs them verbatim and returns the raw streams and declared output files.
+Corner requests instead use the wrapper composed by :mod:`sim`. Deck lists
+support the same four backends:
 
 - ``local`` runs the units sequentially in this process;
 - ``local-parallel`` runs them across a bounded worker pool (the same
@@ -21,7 +11,7 @@ detection in ``run_sim``). The same four backends accept it:
   ``$KLT_SIM_MAX_WORKERS`` cap);
 - ``remote`` provisions one EC2 instance (``models.pdk`` selects the AMI,
   exactly as for corners) and pushes the deck closure over SSH/SCP;
-- ``batch`` submits one S3 job contract to 2am's EDA fleet.
+- ``batch`` submits one or more jobs to 2am's EDA fleet.
 
 The off-host dispatch is the same "the worker runs a plain ``klt sim
 ... --backend local-parallel`` invocation" shape the corner backends use --
@@ -1517,41 +1507,6 @@ def _deck_dry_run_report(
     return report | batch_fields
 
 
-def _run_decks_batch_pending(
-    request: dict[str, Any],
-    pending: list[dict[str, Any]],
-    *,
-    request_dir: str,
-    backend: str,
-    outdir: str,
-    ngspice_binary: str,
-    capacity_wait_flag: float | None = None,
-    resume: bool = False,
-) -> dict[str, Any]:
-    """The report of the ``pending`` units' batch jobs
-    (:func:`sim_decks_batch.run_pending`), empty when a resume left nothing to
-    run."""
-    if not pending:
-        return _build_deck_report(
-            units=[],
-            results=[],
-            backend=backend,
-            outdir=outdir,
-            ngspice_binary=ngspice_binary,
-            max_workers=1,
-        )
-    from . import sim_decks_batch
-
-    return sim_decks_batch.run_pending(
-        request,
-        pending,
-        request_dir=request_dir,
-        outdir=outdir,
-        capacity_wait_flag=capacity_wait_flag,
-        resume=resume,
-    )
-
-
 def _run_decks_offhost(
     request: dict[str, Any],
     units: list[dict[str, Any]],
@@ -1568,6 +1523,7 @@ def _run_decks_offhost(
     attach_job_id: str | None,
     collect_partial: bool = False,
     capacity_wait_flag: float | None = None,
+    capacity_retries: int | None = None,
     report_out: str | None = None,
 ) -> dict[str, Any]:
     """The ``remote`` / ``batch`` leg of :func:`run_deck_request`."""
@@ -1608,9 +1564,12 @@ def _run_decks_offhost(
             collect_partial=collect_partial,
         )
     else:
-        report = _run_decks_batch_pending(
+        from .sim_decks_split_plan import run_pending
+
+        report = run_pending(
             request,
             pending,
+            capacity_retries=capacity_retries,
             request_dir=request_dir,
             backend=backend,
             outdir=outdir,
@@ -1644,6 +1603,7 @@ def run_deck_request(
     dry_run: bool = False,
     collect_partial: bool = False,
     capacity_wait_flag: float | None = None,
+    capacity_retries: int | None = None,
     report_out: str | None = None,
 ) -> dict[str, Any]:
     """Run a deck list and return the report emitted by ``klt sim``.
@@ -1732,6 +1692,7 @@ def run_deck_request(
             attach_job_id=attach_job_id,
             collect_partial=collect_partial,
             capacity_wait_flag=capacity_wait_flag,
+            capacity_retries=capacity_retries,
             report_out=report_out,
         )
 

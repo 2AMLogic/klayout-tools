@@ -123,7 +123,6 @@ def keeps_slot(
     config: sim_batch.BatchConfig,
     manifest: sim_batch._ShardManifest | DeckShardManifest,
     index: int,
-    job_id: str,
     followed: bool,
     settled: bool,
     error: BaseException | None,
@@ -133,9 +132,9 @@ def keeps_slot(
     it has ended."""
     if settled or config.max_concurrent_jobs is None:
         return False  # no slot to keep, so no status to read
+    with manifest._lock:
+        entry = manifest._entries.get(str(index), manifest.prior[str(index)])
     if not followed:
-        with manifest._lock:
-            entry = manifest._entries.get(str(index), {})
         # A refused or skipped launch is back at "submitted". "launching" stays
         # after a failed launch command: only one that never answered counts.
         unanswered = isinstance(
@@ -144,7 +143,7 @@ def keeps_slot(
         state = entry.get("state")
         if state != "launched" and not (state == "launching" and unanswered):
             return False
-    return may_still_run(config, job_id)
+    return may_still_run(config, entry["job_id"])
 
 
 def is_settled(report: dict[str, Any], state: str) -> bool:
@@ -191,9 +190,7 @@ def _outlast_interruption(config: sim_batch.BatchConfig, job_id: str) -> str | N
     return str(status.get("state") or "unknown")
 
 
-def _state_to_follow(
-    request: dict[str, Any], config: sim_batch.BatchConfig, job: RecordedJob
-) -> str | None:
+def _state_to_follow(config: sim_batch.BatchConfig, job: RecordedJob) -> str | None:
     """The state of a job that may still answer for its decks, ``None`` when
     they have to be submitted. Only evidence that the job cannot return them
     gives ``None``: an unreadable status is ``unknown``, not absence."""
@@ -201,7 +198,7 @@ def _state_to_follow(
         return None
     if job.reported and None not in job.inputs.values():
         return None  # older maps also say "collected" after a poll timeout
-    sim_decks_jobs.verify_location(request, config, job)
+    sim_decks_jobs.verify_location(config, job)
     status = sim_batch._read_status(config, job.job_id, sim_batch._run_subprocess)
     if status is None:
         gone = not sim_batch.job_exists(config, job.job_id)
@@ -252,7 +249,7 @@ def plan(
             continue
         try:
             config = config or _collect_config(request, pending)
-            state = _state_to_follow(request, config, job)
+            state = _state_to_follow(config, job)
             if state == _REPLACE_INTERRUPTED:
                 _replace_interrupted(request, outdir, job.job_id)
                 state = None

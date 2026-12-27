@@ -7,15 +7,16 @@ record was threaded through the submit (issue #9944), the way
 imports :mod:`sim_decks` at load time; :mod:`sim_decks` imports it lazily,
 inside the functions that use it, and :mod:`sim_decks_split` at load time.
 
-**What to submit.** :func:`run_pending` decides between collecting recorded
-jobs, one job and one job per slice.
+**What to submit.** :func:`sim_decks_split_plan.run_pending` selects jobs to
+collect and slices to submit.
 
 **One submit.** :func:`_prepare_decks_batch` resolves the launch config,
 assesses the deck ceiling and builds the job spec around
 :func:`_deck_batch_command` -- the job's shell, kept here beside its only
 caller. Every slice of a split run goes through it too.
 :func:`assess_deck_list` checks the planned slices for dry runs and batch-set
-preflight, and :func:`dry_run_fields` is what the dry-run report adds on top
+preflight, :func:`describe_deck_units` gives the assessment its unit
+description, and :func:`dry_run_fields` is what the dry-run report adds on top
 of that preflight. :func:`_run_decks_batch` submits, launches and
 collects the one job under the request's PDK policy (issue #9399), handing
 :func:`sim_decks_collect.collect` what :func:`sim_batch.launch_job` waited
@@ -162,12 +163,18 @@ def assess_deck_list(
     sim_batch._assess_deck_support(request, config)
     sim_deck_init_provenance.from_config(request, config)
     slices = balanced_slices(config, units)
-    # The ceiling and memory policy are common to all slices. The greatest
-    # bound decides the result. A stated timeout gives every slice the same bound.
+    # Ceiling and memory policy are common to all slices. Match the receipt:
+    # take the first slice with the greatest job_bound_s. Adding startup slack
+    # can make different serial sums tie, and a stated timeout ties every slice.
     largest = (
         slices[0]
         if config.job_timeout_s is not None
-        else max(slices, key=sim_batch_plan.deck_serial_worst_s)
+        else max(
+            slices,
+            key=lambda chunk: sim_batch.default_batch_job_timeout_s(
+                1, sim_batch_plan.deck_serial_worst_s(chunk)
+            ),
+        )
     )
     return config, sim_batch_plan.plan_deck_job(
         config,
@@ -206,6 +213,36 @@ def preflight_deck_member(
     if plan_out is not None:
         plan_out.update(deck_plan(units, config, largest))
     return largest
+
+
+def describe_deck_units(
+    job_ceiling: dict[str, Any],
+    units: list[dict[str, Any]],
+    config: sim_batch.BatchConfig,
+) -> dict[str, Any]:
+    """A deck job's ceiling assessment that describes the units the job
+    holds (issue #11342). :func:`sim_batch_plan.plan_deck_job` assesses a
+    deck job as one unit whose timeout is the list's serial worst case, and
+    the policy is read off that -- the bound, the verdict,
+    ``recommended_hosts``, ``split`` / ``effective_hosts`` and the refusals
+    -- because the split planner takes ``unit_count`` and
+    ``max_units_per_job`` from the assessment while deck slicing is
+    :func:`balanced_slices`'. Those fields are kept as they are. Only the
+    description is replaced, with what :func:`sim_batch.assess_job_ceiling`
+    says of the real units at their largest ``timeout_s`` -- the corner
+    meaning: ``unit_count`` and ``job_unit_count`` are the decks in the job,
+    ``per_unit_timeout_s`` the largest ``timeout_s`` among them (never the
+    sum, which is no unit's timeout) and ``max_units_per_job`` the number of
+    such units that fit the ceiling. Under a stated ``batch.job_timeout_s``
+    the last is the unit count, or ``0`` over the ceiling, and
+    ``job_unit_count`` stays absent, as it does for a corner request."""
+    described = sim_batch.assess_job_ceiling(
+        unit_count=len(units),
+        per_unit_timeout_s=max(unit["timeout_s"] for unit in units),
+        config=config,
+    )
+    fields = ("unit_count", "job_unit_count", "per_unit_timeout_s", "max_units_per_job")
+    return job_ceiling | {key: described[key] for key in fields if key in described}
 
 
 def _job_input(item: sim_staging.StagedFile, expected: dict[str, str]) -> Any:
@@ -305,61 +342,6 @@ def dry_run_fields(
         "batch": dry_run_batch_fields(request.get("batch") or {}),
         "job_ceiling": job_ceiling,
     }
-
-
-def run_pending(
-    request: dict[str, Any],
-    pending: list[dict[str, Any]],
-    *,
-    request_dir: str,
-    outdir: str,
-    capacity_wait_flag: float | None = None,
-    resume: bool = False,
-) -> dict[str, Any]:
-    """Run the ``pending`` units of ``request`` as one batch job, or as one
-    job per slice when the split cap cuts them (issue #5378). A ``resume``
-    first gives units to the recorded jobs that may still be running them and
-    submits only the rest (issue #10669). ``capacity_wait_flag`` reaches every
-    launch's report (issue #9944)."""
-    from . import (
-        sim_decks_reattach,
-        sim_decks_shard_map,
-        sim_decks_split,
-    )
-
-    follow: list[sim_decks_reattach.RecordedJob] = []
-    if resume:
-        follow, pending = sim_decks_reattach.plan(
-            request, pending, request_dir=request_dir, outdir=outdir
-        )
-    pending_request = sim_decks_shard_map.slice_request(
-        request, [unit["id"] for unit in pending]
-    )
-    slices = sim_decks_split.plan_slices(pending_request, pending) if pending else []
-    if len(follow) + len(slices) > 1 or sim_decks_resume.retry_shards():
-        return sim_decks_split.run_split(
-            request,
-            pending_request,
-            slices,
-            request_dir=request_dir,
-            outdir=outdir,
-            capacity_wait_flag=capacity_wait_flag,
-            follow=follow,
-        )
-    if follow:
-        return sim_decks_reattach.collect_job(
-            request, follow[0], request_dir=request_dir, outdir=outdir
-        )
-    files, worker_request = sim_decks.stage_deck_job(
-        pending_request, request_dir=request_dir
-    )
-    return _run_decks_batch(
-        pending_request,
-        files,
-        worker_request,
-        outdir=outdir,
-        capacity_wait_flag=capacity_wait_flag,
-    )
 
 
 def _run_decks_batch(

@@ -92,6 +92,10 @@ _STRAP_MCON_SIZE_UM = 0.17
 #: (official ``m1.4``, 0.03um). Applied on every side of every strap mcon.
 _STRAP_MET1_MCON_ENCLOSURE_UM = 0.03
 
+#: m1.5 needs 0.06 um on one opposite pair. Extend the free rail end in x
+#: so both horizontal margins meet it, keeping the rail height and pitch.
+_STRAP_RAIL_END_INSET_UM = _STRAP_MCON_SIZE_UM / 2 + 0.06
+
 #: li1 enclosure of mcon assumed for the pad-side half of the same stack.
 #: The curated deck checks met1's enclosure of mcon but no li1-side rule;
 #: holding the strap to the same 0.03um keeps the drawn stack inside the
@@ -127,10 +131,8 @@ _STRAP_GATE_BLOCK_UM = _STRAP_TRACK_PITCH_UM + _STRAP_RAIL_H_UM
 
 #: Minimum ``w_um`` for the *centred* S/D placement: the S/D rail block
 #: plus the mcon inset on both pad edges. At or above it the four tracks
-#: sit centred inside the S/D pads (the placement every width supported
-#: before issue #8610 keeps, byte for byte); below it the block moves into
-#: the channel under the pads -- see :data:`STRAP_CHANNEL_MIN_W_UM` for the
-#: floor of that placement, which is the one a request is refused against.
+#: sit centred inside the S/D pads. Below it the block moves into the
+#: channel under the pads, down to :data:`STRAP_CHANNEL_MIN_W_UM`.
 STRAP_MIN_W_UM = _STRAP_SD_BLOCK_UM + 2 * _STRAP_EDGE_INSET_UM
 
 #: Height of the S/D channel (issue #8610): the four-track block itself,
@@ -181,19 +183,16 @@ _STRAP_SD_LANE_DISTANCES_UM = tuple(
     _STRAP_SD_FIRST_LANE_UM + index * _STRAP_LANE_PITCH_UM for index in range(4)
 )
 
-#: How far left of the pad-zone edge an S/D rail reaches: the first
-#: column's S pad centre sits ``CONTACT_SIZE_UM/2 + ENCLOSURE_MARGIN_UM``
-#: (= 0.21um) inside the zone and each rail overhangs its leftmost mcon by
-#: :data:`_STRAP_EDGE_INSET_UM`, so the reach is ``0.21 - 0.115 = 0.095um``
-#: past the zone edge.
-_STRAP_SD_RAIL_OVERHANG_UM = round(0.21 - _STRAP_EDGE_INSET_UM, 6)
+#: Distance inside the pad zone to the leftmost S/D rail end. The first
+#: S pad centre is 0.21 um inside the zone.
+_STRAP_SD_RAIL_INSET_UM = round(0.21 - _STRAP_RAIL_END_INSET_UM, 6)
 
 #: Lane distance for the nearest (Q2_G) gate trunk on the left margin. The
 #: gate trunks' y-spans cross every S/D rail row, so the nearest trunk must
 #: hold the module same-layer clearance (0.4um) from that reach:
-#: ``d >= trunk_half + clearance - overhang``.
+#: ``d >= trunk_half + clearance - rail_inset``.
 _STRAP_GATE_FIRST_LANE_UM = round(
-    _STRAP_EDGE_INSET_UM + 0.4 - _STRAP_SD_RAIL_OVERHANG_UM, 6
+    _STRAP_EDGE_INSET_UM + 0.4 - _STRAP_SD_RAIL_INSET_UM, 6
 )
 
 #: Lane distances for the left (gate) margin: Q2_G nearest, Q1_G outer.
@@ -404,7 +403,7 @@ def _strap_layout_um(
             if side == "right":
                 metal_boxes.append(
                     (
-                        min(pad_xs) - rail_half,
+                        min(pad_xs) - _STRAP_RAIL_END_INSET_UM,
                         track_y - rail_half,
                         lane_x + rail_half,
                         track_y + rail_half,
@@ -415,7 +414,7 @@ def _strap_layout_um(
                     (
                         lane_x - rail_half,
                         track_y - rail_half,
-                        max(pad_xs) + rail_half,
+                        max(pad_xs) + _STRAP_RAIL_END_INSET_UM,
                         track_y + rail_half,
                     )
                 )

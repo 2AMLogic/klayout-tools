@@ -35,7 +35,12 @@ from . import (
 )
 from ._broken_pipe import print_diagnostic
 from .sim_batch_launch_record import RECEIPT_UNWRITABLE_CODE
-from .sim_decks_shard_map import SLICES_KEY, DeckShardManifest, units_digest
+from .sim_decks_shard_map import (
+    SLICES_KEY,
+    DeckShardManifest,
+    job_location,
+    units_digest,
+)
 from .sim_errors import SimError
 
 #: Key of a map entry or receipt holding deck id -> digest of its inputs.
@@ -92,7 +97,7 @@ class RecordedJob:
         lacks taken from the inputs it uploaded: a deck may have been edited
         since. Inputs that cannot tell hold the decks of a job that has not
         ``ended``; one that has ended returns none of them."""
-        job = replace(self, entry={**self.entry, LOCATION_KEY: location(config)})
+        job = replace(self, entry={**self.entry, LOCATION_KEY: job_location(config)})
         if None not in job.inputs.values():
             return job
         ran = sim_decks_inputs.submitted_digests(config, job.job_id, left)
@@ -120,17 +125,9 @@ class RecordedJob:
         return replace(self, entry=entry, only=tuple(ids), reported=False)
 
 
-def location(config: Any) -> dict[str, Any]:
-    """Where ``config`` puts a job. The bucket name can contain the account
-    number, so only its digest is recorded."""
-    fields = {key: getattr(config, key, None) for key in _LOCATION_FIELDS[:3]}
-    bucket = getattr(config, "bucket", None)
-    return {**fields, "bucket_sha256": sim_batch_shards._canonical_sha256(bucket)}
-
-
 def job_fields(config: Any, deck_inputs: dict[str, str]) -> dict[str, Any]:
     """What a map entry or receipt records about the job it is submitting."""
-    return {DECK_INPUTS_KEY: deck_inputs, LOCATION_KEY: location(config)}
+    return {DECK_INPUTS_KEY: deck_inputs, LOCATION_KEY: job_location(config)}
 
 
 def _recorded_location(record: dict[str, Any], entry: dict[str, Any]) -> dict[str, Any]:
@@ -142,17 +139,14 @@ def _recorded_location(record: dict[str, Any], entry: dict[str, Any]) -> dict[st
     return dict(recorded)
 
 
-def verify_location(request: dict[str, Any], config: Any, job: RecordedJob) -> None:
+def verify_location(config: Any, job: RecordedJob) -> None:
     """Refuse unless ``config`` looks for ``job`` where it was submitted. Only
     there does a missing object mean that the job is gone. A record that does
     not state the whole location needs the job to be found."""
     recorded = job.entry.get(LOCATION_KEY) or {}
-    resolved = location(config)
+    resolved = job_location(config)
     differ = sorted(k for k, v in recorded.items() if resolved.get(k) != v)
-    bucket_known = "bucket_sha256" in recorded or (request.get("batch") or {}).get(
-        "bucket"
-    )
-    complete = "jobs_prefix" in recorded and bucket_known
+    complete = "jobs_prefix" in recorded and "bucket_sha256" in recorded
     if not differ and (complete or sim_batch.job_exists(config, job.job_id)):
         return
     reason = (
@@ -206,21 +200,6 @@ def publish_before_launch(path: str, document: dict[str, Any]) -> None:
             "same decks",
             code=RECEIPT_UNWRITABLE_CODE,
         ) from exc
-
-
-def mark_shard(
-    manifest: sim_batch._ShardManifest | DeckShardManifest, index: int, phase: str
-) -> None:
-    """``manifest.mark``, refusing a launch the map cannot record."""
-    manifest.mark(index, phase)
-    if phase == "launching":
-        try:
-            with manifest._lock:
-                document = sim_batch_shard_map.map_document(manifest)
-                publish_before_launch(manifest.path, document)
-        except sim_batch.BatchError:
-            manifest.mark(index, "launch_skipped")  # no launch to wait for
-            raise
 
 
 class JobReceipt:

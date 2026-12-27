@@ -1,36 +1,13 @@
-"""Splitting one deck list into several batch jobs (issue #5378).
-
-A ``decks`` request on the batch backend normally runs as one job, so a long
-list can hit the fleet's whole-job ceiling and lose every completed unit.
-With a unit cap or ``batch.job_ceiling_check: "split"`` the list is cut
-into balanced contiguous slices (the corner path's own
-:func:`~klayout_tools.sim_remote._shard_corner_points` arithmetic), one job
-per slice, at most ``batch.max_concurrent_jobs`` in flight. The slices are
-recorded in the corner path's shard map (``batch-shards.json``, one
-``units_sha256`` per shard), the per-slice reports are merged back into the
-single deck-report shape in request order, and
-``--attach <shard map> [--collect-partial]`` collects them later.
-
-Imports :mod:`sim_decks`, :mod:`sim_decks_batch` and
-:mod:`sim_decks_collect` at load time; :mod:`sim_decks` imports this module
-lazily, inside the functions that use it. Each slice is collected by
-:func:`sim_decks_collect.collect` under the submitter's PDK policy, so every
-shard is graded against its own worker and the merged report keeps each
-shard's stamp (issue #9399), for a shard this client launched its
-``capacity_wait`` (issue #9944), each shard's own thread pin and generated
-init (issue #9908), its own ``environment.remote`` block under ``remote``
-(issue #10200) and one warning for on-demand slices run on Spot (issue #10282).
-
-``--submit-only`` on a split list is :mod:`sim_decks_split_submit`: the
-same map, launched without the wait, for a fresh client's ``--attach``.
-"""
+"""Dispatch, retry and collect split batch deck runs in request order (#5378)."""
 
 from __future__ import annotations
 
 import os
-from collections.abc import Sequence
-from concurrent.futures import ThreadPoolExecutor
+import tempfile
+from collections.abc import Callable, Sequence
+from concurrent.futures import Future, ThreadPoolExecutor
 from functools import partial
+from threading import Event
 from typing import Any
 
 from . import (
@@ -47,45 +24,32 @@ from . import (
     sim_decks_attach,
     sim_decks_batch,
     sim_decks_collect,
-    sim_decks_inputs,
-    sim_decks_jobs,
     sim_decks_pool,
     sim_decks_pool_width,
     sim_decks_reattach,
-    sim_decks_resume,
+    sim_decks_split_plan,
 )
-from ._broken_pipe import print_diagnostic
 from .output_lock import hold_output_dir
+from .sim_batch_capacity_retry import CapacityRetryPasses
+from .sim_batch_launch_record import RECEIPT_UNWRITABLE_CODE
+from .sim_batch_refusal import RETRYABLE_LAUNCH_CODES
 from .sim_decks_shard_map import (
     SLICES_KEY,
     DeckShardManifest,
     annotate,
     launch_facts,
-    units_digest,
 )
 from .sim_decks_shard_map import load as _load_shard_map
 from .sim_decks_shard_map import slice_request as _slice_request
+from .sim_decks_shard_map import units_digest as units_digest
 from .sim_decks_split_failure import (
     RunnerVersionRefusal,
     failure_report,
     held_back_report,
 )
+from .sim_decks_split_plan import DeckJob
+from .sim_decks_split_plan import plan_slices as plan_slices
 from .sim_errors import SimError
-
-
-def plan_slices(
-    request: dict[str, Any], units: list[dict[str, Any]]
-) -> list[list[dict[str, Any]]]:
-    """Keep recorded retry slices, or plan the jobs for a fresh submission."""
-    if previous_shards := sim_decks_resume.retry_shards():
-        return sim_decks_resume.retry_slices(previous_shards, units)
-    config = sim_batch.resolve_batch_config(
-        request,
-        corner_count=1,
-        timeout_s=sim_batch_plan.deck_serial_worst_s(units),
-        check_runner=False,
-    )
-    return sim_decks_batch.balanced_slices(config, units)
 
 
 def _shard_summary(
@@ -155,88 +119,6 @@ def merge_reports(
     }
 
 
-def _prepare_shards(
-    request: dict[str, Any],
-    pending_request: dict[str, Any],
-    slices: list[list[dict[str, Any]]],
-    follow: Sequence[sim_decks_reattach.RecordedJob],
-    *,
-    request_dir: str,
-    capacity_wait_flag: float | None,
-) -> list[tuple[Any, ...]]:
-    """``(index, ids, config, spec, worker, ceiling)`` of every shard, the
-    ``follow`` jobs first (they have no spec to submit), then one per slice."""
-    prepared: list[tuple[Any, ...]] = []
-    try:
-        for job in follow:
-            config, worker = sim_decks_reattach.prepare_job(request, job, request_dir)
-            prepared.append((len(prepared), job.ids, config, None, worker, None))
-        for chunk in slices:
-            ids = [unit["id"] for unit in chunk]
-            sub = _slice_request(pending_request, ids)
-            files, worker = sim_decks.stage_deck_job(sub, request_dir=request_dir)
-            config, spec, ceiling = sim_decks_batch._prepare_decks_batch(
-                sub, files, worker, capacity_wait_flag=capacity_wait_flag
-            )
-            prepared.append((len(prepared), ids, config, spec, worker, ceiling))
-    except sim_batch.BatchError as exc:
-        raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
-    return prepared
-
-
-def _open_map(
-    request: dict[str, Any],
-    prepared: list[tuple[Any, ...]],
-    follow: Sequence[sim_decks_reattach.RecordedJob],
-    outdir: str,
-) -> sim_batch._ShardManifest:
-    """The new shard map of ``prepared``, holding the ``follow`` jobs' entries."""
-    config = prepared[-1][2]
-    os.makedirs(outdir, exist_ok=True)
-    manifest = sim_batch._ShardManifest.open(
-        outdir,
-        sim_batch_shards.request_sha256(request),
-        len(prepared),
-        resume=False,
-        location={
-            "jobs_prefix": getattr(config, "jobs_prefix", None),
-            "region": getattr(config, "region", None),
-            "profile": getattr(config, "profile", None),
-            **sim_batch_shards.shard_map_request_fields(request),
-            "mode": sim_decks.DECK_MODE,
-            SLICES_KEY: [ids for _i, ids, *_rest in prepared],
-        },
-    )
-    manifest.prior.update(
-        (str(index), {**job.entry, "index": index}) for index, job in enumerate(follow)
-    )
-    return manifest
-
-
-def _record_slices(
-    manifest: sim_batch._ShardManifest | DeckShardManifest,
-    fresh: list[tuple[Any, ...]],
-    *,
-    followed: bool,
-) -> None:
-    """Record a new job id per slice, before the first submit, and say how
-    the decks were split."""
-    for index, ids, *_rest, ceiling in fresh:
-        manifest.record(
-            index,
-            sim_batch.new_job_id(),
-            units_digest(ids),
-            job_ceiling=ceiling,  # per-shard ceiling (#10200)
-        )
-    if len(fresh) > 1 or not followed:
-        sizes = [len(ids) for _index, ids, *_rest in fresh]
-        print_diagnostic(
-            f"klt sim: notice: splitting {sum(sizes)} decks into "
-            f"{len(sizes)} batch jobs of at most {max(sizes)} decks each "
-            f"(shard map: {manifest.path})",
-        )
-
-
 def _order(request: dict[str, Any]) -> list[str]:
     return [deck["id"] for deck in request[sim_decks.DECKS_FIELD]]
 
@@ -249,102 +131,146 @@ def run_split(
     request_dir: str,
     outdir: str,
     capacity_wait_flag: float | None = None,
+    recorded: sim_decks_split_plan.RecordedJobs | None = None,
     follow: Sequence[sim_decks_reattach.RecordedJob] = (),
 ) -> dict[str, Any]:
-    """Submit one batch job per slice of ``pending_request`` and merge the
-    reports. ``request`` is the whole (pre-resume) request: its digest is the
-    shard map's identity, so ``--attach`` can be given the original file.
+    """Stage pending slices, collect followed jobs and merge in request order."""
+    os.makedirs(outdir, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="klt-deck-shards-") as staging:
+        try:
+            manifest, prepared = sim_decks_split_plan.prepare(
+                request,
+                pending_request,
+                slices,
+                request_dir,
+                outdir,
+                capacity_wait_flag,
+                recorded,
+                follow,
+                staging,
+            )
+        except sim_batch.BatchError as exc:
+            raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
+        return _run_prepared(request, prepared, manifest, outdir)
 
-    Every slice is staged and validated before the first S3 write. A shard
-    that fails (transport error, failed or timed-out job) is reported on its
-    own units and in ``environment.remote.shards[]``; the other shards'
-    units are kept. A slice waiting out a capacity refusal, or lost to one,
-    is named on stderr (issue #9976). ``capacity_wait_flag`` is
-    ``--wait-for-capacity`` as the CLI gave it, so each launched shard's
-    ``capacity_wait.source`` says ``flag`` (issue #9944).
 
-    ``follow`` are the jobs of an earlier run that ``--resume`` collects rather
-    than submits again (issue #10669). They come first, keep their job ids in
-    the new map, and count toward ``batch.max_concurrent_jobs``."""
-    prepared = _prepare_shards(
-        request,
-        pending_request,
-        slices,
-        follow,
-        request_dir=request_dir,
-        capacity_wait_flag=capacity_wait_flag,
-    )
-    config0 = prepared[-1][2]
-    sim_decks_jobs.keep_records(request, outdir)
-    manifest: Any = _open_map(request, prepared, follow, outdir)
-    if sim_decks_resume.retry_shards():
-        # Preserve the completed rows and replace only the refused slices. The
-        # new indexes cannot shift ``follow[index]`` below: ``plan`` follows no
-        # job during a capacity retry.
-        document = _load_shard_map(request, manifest.path)
-        manifest = DeckShardManifest.from_document(manifest.path, document)
-        indexes = {tuple(ids): i for i, ids in enumerate(document[SLICES_KEY])}
-        prepared = [
-            (indexes[tuple(ids)], ids, *rest) for _index, ids, *rest in prepared
-        ]
-    _record_slices(manifest, prepared[len(follow) :], followed=bool(follow))
+ShardOutcome = tuple[dict[str, Any], dict[str, Any], bool]
 
+
+def _mark_settled(
+    manifest: DeckShardManifest, index: int, report: dict[str, Any], state: str
+) -> bool:
+    if not sim_decks_reattach.is_settled(report, state):
+        return False
+    manifest.mark(index, "collected")
+    return True
+
+
+def _mark_launch(manifest: DeckShardManifest, index: int, phase: str) -> None:
+    """A blocking launch must leave a durable job ID before paying for it."""
+    try:
+        manifest.mark(index, phase)
+    except SimError as exc:
+        if phase != "launching":
+            raise
+        raise sim_batch.BatchError(str(exc), code=RECEIPT_UNWRITABLE_CODE) from exc
+
+
+def _check_dispatch(
+    refusal: RunnerVersionRefusal,
+    interrupted: Event,
+    manifest: DeckShardManifest,
+    index: int,
+) -> None:
+    """Recheck both stop signals at every launch, including after backoff."""
+    if (message := refusal.message) is not None:
+        manifest.mark(index, "launch_skipped")
+        raise sim_batch.BatchError(message, code=sim_batch.BATCH_RUNNER_MISMATCH_CODE)
+    if interrupted.is_set():
+        manifest.mark(index, "launch_skipped")
+        raise sim_batch.BatchError(
+            "client interrupted before dispatch", code=sim_batch.BATCH_INTERRUPTED_CODE
+        )
+
+
+def _run_prepared(
+    request: dict[str, Any],
+    prepared: list[DeckJob],
+    manifest: DeckShardManifest,
+    outdir: str,
+) -> dict[str, Any]:
+    config0 = prepared[0].config
     refusal = RunnerVersionRefusal()
+    interrupted = Event()
     watch = sim_batch._CapacityWatch(len(prepared))
-    slots = sim_decks_reattach.JobSlots(config0.max_concurrent_jobs, len(follow))
+    slots = sim_decks_reattach.JobSlots(
+        config0.max_concurrent_jobs, sum(job.follow is not None for job in prepared)
+    )
 
-    @sim_batch_observer.observe_batch_jobs(sim_batch_observer.current_job_observer())
-    def run_one(item: tuple[Any, ...]) -> tuple[dict[str, Any], dict[str, Any]]:
-        index, ids, config, spec, worker, ceiling = item
-        recorded = follow[index] if index < len(follow) else None
-        job_id = recorded.job_id if recorded else manifest.planned_job_id(index)
-        job_id = job_id or sim_batch.new_job_id()
+    observer = sim_batch_observer.current_job_observer()
+    # Batch-set members leave withdrawal and re-submission to the set scheduler.
+    passes = CapacityRetryPasses(
+        config0.capacity_retries if observer is None else 0,
+        (job.index for job in prepared),
+    )
+    watch.passes = passes if observer is None else None
+
+    @sim_batch_observer.observe_batch_jobs(observer)
+    def run_one(job: DeckJob) -> ShardOutcome:
+        if job.follow is None and not slots.acquire():
+            watch.finished(job.index)
+            report = sim_decks_reattach.cap_held_report(job.worker, config0, outdir)
+            return (
+                report,
+                _shard_summary(job.index, job.ids, job.job_id, "pending"),
+                False,
+            )
+        index, ids, config = job.index, job.ids, job.config
+        job_id, worker, ceiling = job.job_id, job.worker, job.ceiling
         sim_batch_receipt.bind_allocation_record(
             config, job_id, manifest.path, (manifest, index)
         )
-        if recorded is None and not slots.acquire():
-            watch.finished(index)
-            report = sim_decks_reattach.cap_held_report(worker, config0, outdir)
-            return report, _shard_summary(index, ids, job_id, "pending")
-        if recorded is None and (message := refusal.message) is not None:
-            slots.release()
-            manifest.record(
-                index,
-                job_id,
-                units_digest(ids),
-                state="failed",
-                runner_version_refusal=message,
-            )
-            watch.finished(index)
-            return held_back_report(worker, message, outdir), _shard_summary(
-                index, ids, job_id, "failed"
-            )
-        timestamps = sim_decks_batch.ClientTimestamps()
-        settled, error = False, None
+        timestamps = sim_decks_batch.ClientTimestamps(
+            client_submitted_at=job.submitted_at
+        )
+        launching = settled = retryable = False
+        error = None
+
+        check_dispatch = partial(_check_dispatch, refusal, interrupted, manifest, index)
         try:
-            if recorded is not None:
+            if job.follow is not None:
                 report, state = sim_decks_reattach.follow_job(
-                    config, manifest, recorded, worker, outdir, request
+                    config, manifest, job.follow, worker, outdir, request
                 )
-                settled = sim_decks_reattach.is_settled(report, state)
-                if settled:
-                    manifest.mark(index, "collected")
-                return report, _shard_summary(index, ids, job_id, state)
-            with sim_batch_transport.scope_sharded_metadata_env():
-                with sim_decks_inputs.upload_snapshot(spec) as (root, digests):
-                    annotate(
-                        manifest, index, **sim_decks_jobs.job_fields(config, digests)
+                settled = _mark_settled(manifest, index, report, state)
+                return report, _shard_summary(index, ids, job_id, state), False
+            if (message := refusal.message) is not None:
+                if job.upload_root is not None:
+                    manifest.record(
+                        index,
+                        job_id,
+                        units_digest(ids),
+                        state="failed",
+                        runner_version_refusal=message,
                     )
-                    timestamps.client_submitted_at = sim_batch._utc_now()
-                    sim_batch.submit_job(config, job_id, spec, staged_inputs_root=root)
-                manifest.mark(index, "submitted")
-                observed = watch.launch(
+                report = held_back_report(worker, message, outdir)
+                return report, _shard_summary(index, ids, job_id, "failed"), False
+            check_dispatch()
+            with (
+                sim_batch_transport.scope_sharded_metadata_env(),
+                sim_batch_observer.guard_attached_launch(check_dispatch),
+            ):
+                attached = manifest if job.upload_root is None else None
+                job.submit_if_needed(manifest, timestamps)
+                launching = True
+                timestamps.client_launched_at, observed = watch.launch(
                     config,
                     job_id,
                     index,
-                    on_phase=partial(sim_decks_jobs.mark_shard, manifest, index),
+                    on_phase=partial(_mark_launch, manifest, index),
+                    attached=attached,
                 )
-                timestamps.client_launched_at = sim_batch._utc_now()
+                launching = False
             manifest.mark(index, "launched")
             report = sim_decks_collect.collect(
                 config,
@@ -362,10 +288,12 @@ def run_split(
             annotate(manifest, index, **sim_batch.capacity_wait_field(config, observed))
             refusal.observe(index, report)
             state = "collected" if report.get("status") == "pass" else "failed"
-            if settled := sim_decks_reattach.is_settled(report, state):
-                manifest.mark(index, "collected")
+            settled = _mark_settled(manifest, index, report, state)
         except sim_batch.BatchError as exc:
             error = exc
+            if isinstance(exc, sim_batch.BatchClientInterrupted):
+                interrupted.set()
+            retryable = launching and exc.code in RETRYABLE_LAUNCH_CODES
             report = failure_report(
                 worker,
                 code=exc.code or "batch_error",
@@ -378,24 +306,100 @@ def run_split(
             state = "failed"
         finally:
             watch.finished(index)
-            # A job that may still be running keeps its slot past this wait.
             check = partial(sim_decks_reattach.keeps_slot, config, manifest, index)
-            slots.release(partial(check, job_id, recorded is not None, settled, error))
-        return report, _shard_summary(index, ids, job_id, state)
+            slots.release(partial(check, job.follow is not None, settled, error))
+        return report, _shard_summary(index, ids, job_id, state), retryable
 
-    cap = (config0.max_concurrent_jobs or len(prepared)) if prepared else 1
-    with ThreadPoolExecutor(max_workers=max(1, min(cap, len(prepared)))) as pool:
-        results = list(pool.map(run_one, prepared))
+    results = _run_waves(prepared, run_one, passes, refusal, watch, interrupted)
     manifest.flush()
-    reports = [report for report, _s in results]
+    return _merge_outcomes(
+        request, manifest, outdir, results, config0, watch, interrupted
+    )
+
+
+def _merge_outcomes(
+    request: dict[str, Any],
+    manifest: DeckShardManifest,
+    outdir: str,
+    results: dict[int, ShardOutcome],
+    config: sim_batch.BatchConfig,
+    watch: sim_batch._CapacityWatch,
+    interrupted: Event,
+) -> dict[str, Any]:
+    extra_remote = {
+        **config.launch_environment(),
+        **(
+            {"capacity_retry_passes": watch.passes.counts}
+            if watch.passes is not None
+            else {}
+        ),
+        **({"interrupted": True} if interrupted.is_set() else {}),
+    }
+    if manifest.hosts == 1 and results[0][1]["state"] == "collected":
+        # A split-to-single replacement still has a single-job report.
+        report = results[0][0]
+        report["environment"]["remote"].update(extra_remote)
+        return report
     return merge_reports(
-        reports,
-        [summary for _r, summary in results],
+        [report for report, _, _ in results.values()],
+        [summary for _, summary, _ in results.values()],
         outdir=outdir,
         shard_map=_batch_common.repo_relative_str(manifest.path),
         order=_order(request),
-        extra_remote=config0.launch_environment(),
+        extra_remote=extra_remote,
     )
+
+
+def _settle_interrupted_wave(
+    wave: list[DeckJob],
+    futures: dict[int, Future[ShardOutcome]],
+    results: dict[int, ShardOutcome],
+    run_one: Callable[[DeckJob], ShardOutcome],
+) -> None:
+    """Drain active collectors and retain prior outcomes for unstarted retries."""
+    for queued in futures.values():
+        queued.cancel()
+    for job in wave:
+        future = futures.get(job.index)
+        if future is not None and not future.cancelled():
+            results[job.index] = future.result()
+        elif job.index not in results:
+            # The dispatch guard produces an interrupted outcome without uploading.
+            results[job.index] = run_one(job)
+
+
+def _run_waves(
+    prepared: list[DeckJob],
+    run_one: Callable[[DeckJob], ShardOutcome],
+    passes: CapacityRetryPasses,
+    refusal: RunnerVersionRefusal,
+    watch: sim_batch._CapacityWatch,
+    interrupted: Event,
+) -> dict[int, ShardOutcome]:
+    """Finish a wave before retrying its refused launches under fresh budgets."""
+    cap = prepared[0].config.max_concurrent_jobs or len(prepared)
+    with ThreadPoolExecutor(max_workers=max(1, min(cap, len(prepared)))) as pool:
+        results: dict[int, ShardOutcome] = {}
+        wave = prepared
+        while wave:
+            futures: dict[int, Future[ShardOutcome]] = {}
+            try:
+                if results:
+                    indices = [j.index for j in wave]
+                    passes.begin(indices, sim_batch.time.sleep)
+                    watch.start_retry_pass(indices)
+                for job in wave:
+                    futures[job.index] = pool.submit(run_one, job)
+                for index, future in futures.items():
+                    results[index] = future.result()
+            except (KeyboardInterrupt, sim_batch.BatchClientInterrupted):
+                interrupted.set()
+                _settle_interrupted_wave(wave, futures, results, run_one)
+                break
+            if passes.number >= passes.limit or refusal.message or interrupted.is_set():
+                break
+            wave = [j for j in prepared if results[j.index][2]]
+    return results
 
 
 def attach_split(
@@ -452,8 +456,7 @@ def attach_split(
         reports.append(report)
         summary = _shard_summary(index, ids, job_id, state)
         remote = report["environment"]["remote"]
-        if sim_decks_reattach.is_settled(report, state):
-            manifest.mark(index, "collected")
+        _mark_settled(manifest, index, report, state)
         if "max_launch_attempts" in remote:
             summary["max_launch_attempts"] = remote["max_launch_attempts"]
         summary["capacity"] = remote.get("capacity")

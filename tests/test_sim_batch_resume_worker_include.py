@@ -137,6 +137,22 @@ def test_resume_refuses_beside_a_submit_only_job(tmp_path, monkeypatch):
     assert fleet.launched == [_receipt(path, out)["job_id"]]
 
 
+def test_legacy_receipt_cannot_reuse_an_unshipped_include(tmp_path, monkeypatch):
+    fleet, path = _deck(tmp_path, monkeypatch, "done")
+    out = tmp_path / "out"
+    assert _invoke(path, out, as_set=False, submit_only=True) is None
+    receipt = _receipt(path, out)
+    del receipt["netlist_closure"]
+    (out / path.stem / sb.BATCH_RECEIPT_FILENAME).write_text(json.dumps(receipt))
+
+    fleet.calls.clear()
+    error = _invoke(path, out, as_set=False, resume=True)
+
+    assert error is not None and error["code"] == REFUSED
+    assert TARGET in error["message"] and receipt["job_id"] in error["message"]
+    assert fleet.calls == []
+
+
 @pytest.mark.parametrize("state", ["done", "failed"])
 def test_resume_still_submits_once_the_recorded_job_has_finished(
     tmp_path, monkeypatch, state

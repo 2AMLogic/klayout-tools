@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from klayout_tools import cli, sim, sim_batch_async, sim_set
+from klayout_tools import cli, sim, sim_batch_async, sim_batch_fleet_status, sim_set
 from klayout_tools import sim_batch as sb
 from klayout_tools.sim_batch_contract import BATCH_JOB_CANCELLED_CODE
 from test_sim_decks import batch_deck_request, install_fake_batch, write_request
@@ -49,9 +49,11 @@ class _Fleet(_MultiFleet):
                 item = replace(item, local_path=str(copy))
             inputs.append(item)
         super().submit(config, job_id, replace(spec, inputs=tuple(inputs)), **kwargs)
+        self.jobs[job_id] = "pending"
 
     def launch(self, config, job_id, *, on_phase=lambda state: None, **kwargs):
         on_phase("launching")
+        self.jobs.pop(job_id, None)
         self.launched.append(job_id)
 
     def state(self, job_id: str) -> str | None:
@@ -85,6 +87,10 @@ def install_fleet(monkeypatch, uploads: Path) -> _Fleet:
     install_fake_batch(monkeypatch, fake)
     monkeypatch.setattr(
         sb, "job_exists", lambda c, job: job in fake.specs and job not in fake.gone
+    )
+    # A reservation without a launch has no instance in the fleet inventory.
+    monkeypatch.setattr(
+        sim_batch_fleet_status, "read_fleet_inventory", lambda *a, **kw: {"jobs": []}
     )
     # bound at import by --submit-only
     monkeypatch.setattr(sim_batch_async, "submit_job", sb.submit_job)

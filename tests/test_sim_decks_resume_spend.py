@@ -90,8 +90,14 @@ def test_a_first_run_stays_under_the_cap_after_the_wait_ends(tmp_path, fleet):
     assert _codes(report) == {"batch_concurrency_held", "batch_poll_timeout"}
 
 
-def test_a_refused_launch_gives_its_slot_back(tmp_path, fleet, monkeypatch):
-    path = _request(tmp_path, max_units_per_job=1, max_concurrent_jobs=1)
+@pytest.mark.parametrize("retries", [0, 1])
+def test_a_refused_launch_gives_its_slot_back(tmp_path, fleet, monkeypatch, retries):
+    path = _request(
+        tmp_path, max_units_per_job=1, max_concurrent_jobs=1, capacity_retries=retries
+    )
+    if retries:
+        fleet.decks["d1"] = "running"
+        monkeypatch.setattr(sb.time, "sleep", lambda _: None)
     launch = sb.launch_job
     refused: list[str] = []
 
@@ -105,8 +111,21 @@ def test_a_refused_launch_gives_its_slot_back(tmp_path, fleet, monkeypatch):
 
     monkeypatch.setattr(sb, "launch_job", refuse_first)
     report = _run(path, resume=False)
-    assert len(fleet.new_jobs()) == 3
-    assert sorted(_statuses(report).values()) == ["error"] + ["pass"] * 3
+    if retries:
+        # The retry must respect the slot d1 kept after its poll timed out.
+        assert fleet.new_jobs() == [["d1"]]
+        assert _codes(report) == {"batch_concurrency_held", "batch_poll_timeout"}
+        assert report["environment"]["remote"]["capacity_retry_passes"]["0"] == 1
+        # A later resume follows d1 and keeps the refused reservation for d0.
+        assert _codes(_run(path)) == {"batch_concurrency_held", "batch_poll_timeout"}
+        assert fleet.new_jobs() == []
+        fleet.decks.clear()
+        assert _statuses(_run(path)) == dict.fromkeys(IDS, "pass")
+        assert refused[0] in fleet.launched
+        assert fleet.new_jobs() == [["d0"], ["d2"], ["d3"]]
+    else:
+        assert len(fleet.new_jobs()) == 3
+        assert sorted(_statuses(report).values()) == ["error"] + ["pass"] * 3
 
 
 def test_a_launch_that_never_answered_keeps_its_slot(tmp_path, fleet, monkeypatch):

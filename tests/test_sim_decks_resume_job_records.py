@@ -170,7 +170,9 @@ def test_a_split_job_whose_map_cannot_be_written_is_not_launched(
         report = _run(path, resume=False)
     assert _codes(report) == {"batch_receipt_unwritable"}
     assert fleet.new_jobs() == []
+    reserved = set(fleet.specs)
     assert _statuses(_run(path)) == dict.fromkeys(IDS, "pass")
+    assert set(fleet.launched) == reserved
     assert fleet.new_jobs() == [IDS[:2], IDS[2:]]
 
 

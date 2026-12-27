@@ -18,6 +18,7 @@ from test_sim_decks import write_request
 from test_sim_decks_batch_split import _staged_ids
 from test_sim_decks_resume_running_job import (
     IDS,
+    _map,
     _receipt,
     _request,
     _run,
@@ -64,6 +65,30 @@ def test_a_job_submitted_somewhere_else_is_not_replaced(
     path.write_text(original)
     fleet.decks = {}
     assert _statuses(_run(path)) == dict.fromkeys(IDS, "pass")
+    assert fleet.new_jobs() == []
+
+
+@SPLITS
+def test_a_legacy_job_missing_from_a_new_bucket_blocks_resume(
+    tmp_path, fleet, monkeypatch, batch
+):
+    path = _request(tmp_path, **batch)
+    fleet.decks = {"d0": "running", "d3": "running"}
+    _run(path, resume=False)
+    fleet.new_jobs()
+    record = _map(path) if batch else tmp_path / "out" / sb.BATCH_RECEIPT_FILENAME
+    document = json.loads(record.read_text())
+    for entry in (document, *document.get("shards", ())):
+        entry.pop("location", None)
+        entry.pop("bucket_sha256", None)
+        entry.pop("deck_inputs", None)
+    record.write_text(json.dumps(document))
+    request = json.loads(path.read_text())
+    request["batch"]["bucket"] = "elsewhere"
+    write_request(tmp_path, request)
+    monkeypatch.setattr(sb, "job_exists", lambda config, job_id: False)
+    with pytest.raises(sim.SimError, match="record does not say where"):
+        _run(path)
     assert fleet.new_jobs() == []
 
 
