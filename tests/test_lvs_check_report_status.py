@@ -311,6 +311,54 @@ def test_report_verdict_text_survives_an_ascii_surrogateescape_stdout(
     )
 
 
+@pytest.mark.parametrize(("rerun", "expected_code"), [(False, 0), (True, 3)])
+def test_report_verdict_text_escapes_unpaired_surrogates(
+    tmp_path, monkeypatch, rerun, expected_code
+):
+    """A JSON string can hold an unpaired surrogate, and a ``surrogateescape``
+    stdout writes U+DCFF back as the raw byte ``0xff``. Both echoed values show
+    it escaped, so the whole response still decodes as UTF-8."""
+    report_path = _commit_report(tmp_path, mismatch=True)
+    committed = json.loads(report_path.read_text())
+    committed["status"] = "\udcff"
+    committed["error_count"] = "é\udc80\ud800"
+    report_path.write_text(json.dumps(committed))
+    raw = io.BytesIO()
+    stdout = io.TextIOWrapper(
+        raw, encoding="utf-8", errors="surrogateescape", write_through=True
+    )
+    monkeypatch.setattr(sys, "stdout", stdout)
+    argv = ["lvs", "--check", str(report_path), "--format", "text"]
+
+    code = main([*argv, "--rerun"] if rerun else argv)
+
+    assert code == expected_code
+    check_status = "drifted" if rerun else "match"
+    assert (
+        raw.getvalue()
+        .decode("utf-8")
+        .startswith(
+            f"report: {report_path}\n"
+            + _verdict_lines(check_status, "\\udcff", "é\\udc80\\ud800")
+        )
+    )
+
+
+def test_a_rerun_that_mismatches_differently_is_drifted(tmp_path, capsys):
+    """Two ``mismatch`` verdicts do not make the check a match: the re-run has
+    to reproduce the compared fields. Here the reference width moves again."""
+    report_path = _commit_report(tmp_path, mismatch=True)
+    (tmp_path / "ref.spice").write_text(_INVERTER_SPICE.replace("W=0.65U", "W=0.75U"))
+
+    code, out = _run(capsys, report_path, rerun=True, fmt="json")
+
+    assert code == 3
+    data = json.loads(out)
+    assert data["status"] == "drifted"
+    assert data["report_status"] == "mismatch"
+    assert data["fresh"]["status"] == "mismatch"
+
+
 def test_other_verbs_check_text_is_unchanged_without_the_verdict_keys(capsys):
     """``render_check_text``/``render_rerun_drift`` are shared, so a payload
     without the new keys -- every other verb's -- renders exactly as before."""

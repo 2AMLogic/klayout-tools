@@ -39,7 +39,12 @@ def print_report_verdict(result: dict) -> None:
     each is escaped like every other report-derived string, and fitted to
     what stdout can encode: a value must not turn the check's exit code into
     a ``UnicodeEncodeError``.
+
+    An unpaired surrogate, which a JSON string can hold, is always shown as
+    its ``\\udcff`` escape: a ``surrogateescape`` stdout would otherwise write
+    it as a raw byte that no UTF-8 reader can decode.
     """
     for key in ("report_status", "report_error_count"):
         if key in result:
-            print(f"{key}: {encodable_on_stdout(escaped(result[key]))}")
+            value = escaped(result[key]).encode("utf-8", "backslashreplace")
+            print(f"{key}: {encodable_on_stdout(value.decode('utf-8'))}")

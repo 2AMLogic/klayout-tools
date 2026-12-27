@@ -3602,7 +3602,9 @@ All eight share one contract:
   gating on the LVS verdict reads `report_status`, never `status`. Cheap mode
   checks the recorded input digests and copies the stored verdict without
   recomputing it; only a completed `--rerun` compares a fresh LVS result,
-  whose verdict stays in `fresh.status`, as before. No
+  whose verdict stays in `fresh.status`, as before. A gate that requires a
+  reproduced clean result needs both a successful `--rerun` (`status:
+  "match"`) and `report_status: "match"`. No
   other verb carries the keys, so every other `--check` payload — and every
   text render — is byte-identical. Additive by the envelope rules above; no
   `schema_version` bump. See [`cli/lvs.md`](cli/lvs.md)'s "`--check` /

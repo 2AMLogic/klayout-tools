@@ -2053,9 +2053,9 @@ def rerun_lvs_report(
     response is ``status: "drifted"`` on that field with a ``not_rerun`` reason.
 
     ``status`` is the check's own verdict here too (issue #11112): a committed
-    ``mismatch`` report whose re-run mismatches again is ``"match"``, the fresh
-    verdict being only inside ``fresh``. The *committed* report's own verdict is
-    echoed beside it as ``report_status``/``report_error_count``.
+    ``mismatch`` report is ``"match"`` only if its re-run reproduces every
+    compared field (mismatching again is not enough); the fresh verdict is in
+    ``fresh``, the committed one in ``report_status``/``report_error_count``.
 
     Raises :class:`LvsError` for a missing/unparseable committed report, a
     report with no layout/reference to rerun (both sides tested

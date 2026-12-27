@@ -10602,11 +10602,15 @@ and the raw report keeps its handles, which `klt extract
 `report_status`/`report_error_count` are the **committed** report's own
 `status`/`error_count` (issue #11112), exactly as in cheap mode: the echo is
 the record's verdict, not the fresh run's and not the check's. The fresh
-run's verdict is in `fresh.status`. So a committed `mismatch` report whose
-re-run mismatches again is `status: "match"` (exit 0) with
-`report_status: "mismatch"` and `fresh.status: "mismatch"` — three fields,
-and only `report_status` and `fresh.status` are LVS verdicts. `status` and
-the exit code answer one question: did the committed report reproduce?
+run's verdict is in `fresh.status`. So when the re-run of a committed
+`mismatch` report reproduces every compared field, the result is
+`status: "match"` (exit 0) with `report_status: "mismatch"` and
+`fresh.status: "mismatch"` — three fields, and only `report_status` and
+`fresh.status` are LVS verdicts. `status` and the exit code answer one
+question: did the committed report reproduce? Mismatching again is not
+enough: if a compared field differs (an input digest, a device property in
+`mismatches[]`), the result is `status: "drifted"` (exit 3) even though both
+verdicts read `mismatch`.
 A changed deck module stops the re-run before any compare: `status: "drifted"`
 (exit 3) with a `not_rerun` reason and no `fresh`, the committed verdict still
 echoed.
@@ -10732,16 +10736,19 @@ pin-order digests are checked (see "Cheap mode" above); an invalid
 
 The exit code, like `status`, is about the *check*, never the LVS verdict:
 exit 0 does not depend on whether the report recorded `match` or `mismatch`
-(issue #11112). A gate that must fail on a mismatching layout reads
-`report_status` — in JSON, or the `report_status:` line in text. What exit 0
-vouches for depends on the mode:
+(issue #11112). The verdict the report recorded is `report_status` — in JSON,
+or the `report_status:` line in text. What exit 0 vouches for depends on the
+mode:
 
 - **Cheap mode:** the recorded inputs are unchanged. `report_status` is the
   stored verdict and was not recomputed.
 - **`--rerun`:** a fresh compare reproduced the committed report (apart from
   the fields full mode excludes from its diff), `report_status` included.
 
-Neither means "the layout is clean"; that is `report_status: "match"`.
+Neither means "the layout is clean". `report_status: "match"` says only that
+the *stored* verdict is a match. A gate that requires a reproduced clean
+result needs both a successful `--rerun` (`status: "match"`, exit 0) and a
+stored `report_status: "match"`.
 
 ## Exit codes
 
