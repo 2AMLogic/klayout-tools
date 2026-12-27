@@ -52,12 +52,17 @@ NGSPICE_SOLVER_OPTIONS = (
 _NGSPICE_OPTION_TOKEN = re.compile(r"[A-Za-z0-9_.+-]+")
 
 
-def _validate_ngspice_options(value: Any) -> dict[str, Any]:
+def validate_ngspice_options(value: Any) -> dict[str, Any]:
     """Validate ``options.ngspice_options`` (issue #3111).
 
     Returns the declared map unchanged (``{}`` when omitted or ``null``).
     Keys must come from :data:`NGSPICE_SOLVER_OPTIONS`; values must be a
     finite number, a bool or a bare-token string.
+
+    Public (issue #11270) so another verb that forwards the option into its
+    own generated ``klt sim`` requests -- ``klt characterize`` -- refuses the
+    same values by the same rule, up front; ``sim`` binds it as
+    ``_validate_ngspice_options``.
     """
     if value is None:
         return {}
@@ -153,18 +158,20 @@ def _refuse_swept_seed_with_monte_carlo(points: list[CornerPoint]) -> None:
     ``corners.options.seed`` (issue #9014), before any corner runs.
 
     The Monte Carlo deck writes its own ``.options seed=<rndseed>`` ahead of
-    the swept card and ngspice honors the first card that sets a name, so the
-    swept value would be silently ignored while the corner's ``options.seed``
-    echo claimed otherwise. A client with its own seed list puts the samples
-    on the seed axis *instead of* ``monte_carlo``.
+    the swept card, and ngspice seeds the random stream from the FIRST
+    ``.options seed=`` card (measured on ngspice-47 -- unlike the numeric
+    tolerances, which the last card sets, issue #11398), so the swept value
+    would be silently ignored while the corner's ``options.seed`` echo
+    claimed otherwise. A client with its own seed list puts the samples on
+    the seed axis *instead of* ``monte_carlo``.
     """
     if any("seed" in point.options for point in points):
         raise SimError(
             "corners.options.seed cannot be combined with monte_carlo: the "
             "Monte Carlo deck writes its own .options seed= first and ngspice "
-            "honors the first card that sets a name, so the swept seed would "
-            "be ignored; put the samples on the seed axis instead of "
-            "monte_carlo, or drop the seed axis"
+            "seeds the random stream from the first .options seed= card, so "
+            "the swept seed would be ignored; put the samples on the seed "
+            "axis instead of monte_carlo, or drop the seed axis"
         )
 
 

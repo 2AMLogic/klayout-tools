@@ -2737,8 +2737,8 @@ def compose(
     Raises :class:`GenComposeError` for an unresolvable PDK, an unrecognised
     ``request.pdk`` key, a malformed request, an unsupported
     ``placement.strategy``, a ``connectivity[]`` reference to a nonexistent
-    block ``id``/port, an ``options.output`` that names a block's stream
-    (issue #10962), or a GDS read/write failure.
+    block ``id``/port, an ``options.output`` that selects Magic output or
+    names a block's stream (issues #10753, #10962), or a GDS read/write failure.
     """
     if not isinstance(request, dict):
         raise GenComposeError("request must be a JSON object")

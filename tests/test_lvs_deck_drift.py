@@ -189,6 +189,23 @@ def test_both_deck_rows_drifted_is_flagged(tmp_path, capsys):
     assert _failing(result) == [DECK_FIELD, CHECK_FIELD]
 
 
+def test_inherited_deck_drift_with_a_user_deck_file(tmp_path, capsys):
+    request, _ = _flow(tmp_path, OTHER)
+    deck_file = tmp_path / "local_deck.py"
+    deck_file.write_text("from klayout_tools.decks.sky130 import EXTRACTION_DECK\n")
+    report = _commit(tmp_path, run_lvs(request, deck_file=str(deck_file)))
+
+    result = _check(capsys, report)
+    assert _failing(result) == [CHECK_FIELD]
+    assert result[KEY] is True
+
+    deck_file.write_text(deck_file.read_text() + "# locally edited\n")
+    result = _check(capsys, report)
+    assert result["status"] == "drifted"
+    assert _failing(result) == [DECK_FIELD, CHECK_FIELD]
+    assert KEY not in result
+
+
 @pytest.mark.parametrize("baseline", [None, "", {}, False, "sha256:abc"])
 def test_deck_row_without_a_valid_baseline_hash_is_not_deck_only(
     tmp_path, capsys, baseline
@@ -303,7 +320,7 @@ def _row(field: str, match: bool, expected=OTHER, actual=RUNNING) -> dict:
 def test_mark_adds_the_key_to_the_same_object():
     result = _result(_row(LAYOUT_FIELD, True), _row(DECK_FIELD, False))
 
-    assert mark_deck_only_drift(result) is result
+    assert mark_deck_only_drift(result, {}) is result
     assert result[KEY] is True
 
 
@@ -318,7 +335,7 @@ def test_mark_adds_the_key_to_the_same_object():
 def test_any_other_check_that_did_not_match_leaves_the_result_alone(check):
     result = _result(check, _row(DECK_FIELD, False))
 
-    assert mark_deck_only_drift(result) is result and KEY not in result
+    assert mark_deck_only_drift(result, {}) is result and KEY not in result
 
 
 @pytest.mark.parametrize(
@@ -333,4 +350,4 @@ def test_any_other_check_that_did_not_match_leaves_the_result_alone(check):
 def test_only_a_known_deck_hash_that_moved_counts(deck):
     result = _result(_row(LAYOUT_FIELD, True), deck)
 
-    assert KEY not in mark_deck_only_drift(result)
+    assert KEY not in mark_deck_only_drift(result, {})
