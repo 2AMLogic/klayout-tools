@@ -75,8 +75,13 @@ def run_check(lvs_file, sws):
 
 def main(arguments):
     switches = build_switches(arguments, arguments["--layout"], arguments["--netlist"])
-    run_check("gf180mcu.lvs", switches)
+    run_check(os.path.join(os.path.dirname(__file__), "gf180mcu.lvs"), switches)
 '''
+
+#: ``RUNNER``'s launch, anchored on ``__file__`` as the installed runner's is.
+LAUNCH_CALL = (
+    'run_check(os.path.join(os.path.dirname(__file__), "gf180mcu.lvs"), switches)'
+)
 
 #: The deck driver: the option constants with their ``-rd`` defaults, and the
 #: KLayout ``# %include`` lines that splice the rule decks in. ``{poly}`` /

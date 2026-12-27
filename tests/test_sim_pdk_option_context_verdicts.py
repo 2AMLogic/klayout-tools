@@ -10,7 +10,12 @@ from __future__ import annotations
 import pytest
 
 from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
-from helpers.pdk_option_fixtures import DECK, deck_with, runner_with
+from helpers.pdk_option_fixtures import (
+    DECK,
+    LAUNCH_CALL,
+    deck_with,
+    runner_with,
+)
 from helpers.pdk_option_sim_fixtures import body, request, store
 from klayout_tools import sim
 from klayout_tools.pdk_option_devices import option_device_families
@@ -151,9 +156,7 @@ def _sibling(tmp_path, monkeypatch, runner):
     "runner",
     [
         runner_with(),
-        runner_with().replace(
-            'run_check("gf180mcu.lvs", switches)', "run_check(DECK, switches)"
-        ),
+        runner_with().replace(LAUNCH_CALL, "run_check(DECK, switches)"),
         runner_with().replace('"gf180mcu.lvs"', 'f"{arguments}.lvs"'),
     ],
 )

@@ -9,8 +9,10 @@ The argument is read after a ``-r`` in a command string (literal or f-string)
 or as the element after ``"-r"`` in an argument list, and followed through the
 path spellings a runner uses: literals, ``os.path`` and ``pathlib`` joins
 anchored on ``__file__``, a name assigned once, and a parameter, at every call
-of its function. A relative path is taken as beside the runner. Anything else
-is unresolved, and the pairing is then unknown.
+of its function. Only a path anchored on ``__file__`` names a deck: a relative
+one is read from the child process's working directory, which the launch need
+not leave at the runner's. Anything else is unresolved, and the pairing is then
+unknown.
 """
 
 from __future__ import annotations
@@ -20,13 +22,14 @@ import itertools
 import posixpath
 import re
 
-#: Stands for the runner's own directory while a path is being built.
-_HERE = "/<runner-dir>"
+#: Stands for the runner's own directory while a path is being built, deep
+#: enough that a path climbing out of it does not stop at the root.
+_HERE = "/<up>" * 16 + "/<runner-dir>"
 #: Bounds on the names followed and the alternatives kept.
 _MAX_HOPS = 8
 _MAX_VALUES = 16
 #: Calls that leave the path they are given unchanged.
-_SAME_PATH = frozenset({"abspath", "realpath", "normpath", "fspath", "str", "Path"})
+_SAME_PATH = frozenset({"normpath", "fspath", "str", "Path"})
 
 _Function = (ast.FunctionDef, ast.AsyncFunctionDef)
 
@@ -39,11 +42,9 @@ def launched_runsets(tree: ast.Module) -> frozenset[str] | None:
     found: set[str] = set()
     for node, parts in reader.arguments():
         values = None if parts is None else reader.join(parts, node, "", 0)
-        if values is None:
+        if values is None or not all(v.startswith(f"{_HERE}/") for v in values):
             return None
-        found.update(
-            posixpath.relpath(posixpath.join(_HERE, value), _HERE) for value in values
-        )
+        found.update(posixpath.relpath(value, _HERE) for value in values)
     return frozenset(found)
 
 
@@ -133,7 +134,7 @@ class _Reader:
             separator = "/" if isinstance(node.op, ast.Div) else ""
             return self.join([node.left, node.right], at, separator, hops)
         if isinstance(node, ast.Attribute) and node.attr == "parent":
-            return self._parents(node.value, at, hops)
+            return self._parents(node.value, at, hops, pure=True)
         if isinstance(node, ast.Call) and not node.keywords:
             return self._call(node, at, hops)
         return None
@@ -143,10 +144,12 @@ class _Reader:
         if name in ("resolve", "absolute") and not args:
             func = node.func
             return (
-                self.values(func.value, at, hops + 1)
+                self._absolute(func.value, at, hops)
                 if isinstance(func, ast.Attribute)
                 else None
             )
+        if name in ("abspath", "realpath") and len(args) == 1:
+            return self._absolute(args[0], at, hops)
         if name == "dirname" and len(args) == 1:
             return self._parents(args[0], at, hops)
         if name == "joinpath" and isinstance(node.func, ast.Attribute):
@@ -157,9 +160,28 @@ class _Reader:
             return self.values(args[0], at, hops + 1)
         return None
 
-    def _parents(self, node: ast.expr, at: ast.AST, hops: int) -> set[str] | None:
+    def _absolute(self, node: ast.expr, at: ast.AST, hops: int) -> set[str] | None:
+        """``node`` made absolute: unchanged when it is, else not shown, since
+        the working directory would anchor it."""
         values = self.values(node, at, hops + 1)
-        return None if values is None else {posixpath.dirname(v) for v in values}
+        if values is None or not all(map(posixpath.isabs, values)):
+            return None
+        return values
+
+    def _parents(
+        self, node: ast.expr, at: ast.AST, hops: int, *, pure: bool = False
+    ) -> set[str] | None:
+        """``os.path.dirname``, or with ``pure`` pathlib's ``.parent``. Written
+        as ``..`` so a path above the runner's directory stays anchored."""
+        values = self.values(node, at, hops + 1)
+        if values is None:
+            return None
+        return {
+            v.rstrip("/")
+            if v.endswith("/") and not pure
+            else posixpath.join(v.rstrip("/"), "..")
+            for v in values
+        }
 
     def _bound(self, name: str, scope: ast.AST, hops: int) -> set[str] | None:
         """The values of ``name`` as read in ``scope``."""

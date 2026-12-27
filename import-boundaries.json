@@ -1848,6 +1848,7 @@
         "klayout_tools.sim_pdk_ambiguity",
         "klayout_tools.sim_pdk_option_check",
         "klayout_tools.sim_pdk_option_netlist",
+        "klayout_tools.sim_pdk_option_params",
         "klayout_tools.sim_pin_settle",
         "klayout_tools.sim_memory_cap",
         "klayout_tools.sim_memory_kill",

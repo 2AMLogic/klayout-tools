@@ -16002,10 +16002,12 @@ both statically — parsed or matched, never imported, executed or evaluated:
    the runner must resolve to that file. It is read after a `-r` in a command
    string or f-string, or as the element after `"-r"` in an argument list, and
    followed through literals, `os.path` and `pathlib` joins anchored on
-   `__file__`, a name assigned once and a parameter at each call. A relative
-   path is taken as beside the runner. A same-named deck in another directory,
-   an argument built any other way, or a runner with no `-r` to read is not
-   paired.
+   `__file__`, a name assigned once and a parameter at each call. Only an
+   anchored path pairs: a relative one is read from KLayout's working
+   directory, which the launch may set anywhere (`cwd=`), and `abspath` or
+   `resolve` of a relative path depends on it too. A same-named deck in another
+   directory, a relative or literal path, an argument built any other way, or a
+   runner with no `-r` to read is not paired.
 
 Every `extract_devices` in the closure must have the
 `extract_devices(constructor('<model>', ...` shape; any other may declare any
@@ -16071,7 +16073,14 @@ visible `.model` does not settle that: ngspice takes the parameter). In a
 request, the same holds when no value precedes it and every corner's deck
 declares it as a top-level `.param`, in `models.param_file` or in a `models.lib`
 section that corner selects; one corner that leaves it undeclared instantiates
-the model, and the finding stands. A `.csparam` is a control-language constant
+the model, and the finding stands. Each deck is read in ngspice's include
+order (parameter file, netlist directory, then library sections), so a relative
+`.include` opens the first match among the directories already searched, not
+merely the one beside its card. A deck that cannot be read to its end (a
+missing or unresolved include, an unsupported directory name, more than 32
+levels or 512 files) settles nothing: it neither declares a name nor leaves one
+undeclared, and if no corner's deck can be read the identifier is left
+unjudged. A `.csparam` is a control-language constant
 that no card reads, so it never makes an identifier a value. The
 parentheses and commas around a primitive card's nodes are not part of them
 (`R1 (in 0) model`).

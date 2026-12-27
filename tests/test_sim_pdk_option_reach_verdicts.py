@@ -203,7 +203,7 @@ _KEEPING = {
         "check_call(cmd, shell=True)",
     ),
     "shlex": _launching(
-        f'cmd = "klayout -b -r gf180mcu.lvs " + {_FLAGS}',
+        f'cmd = f"klayout -b -r {{lvs_file}} " + {_FLAGS}',
         "check_call(shlex.split(cmd))",
     ),
     "list": _launching(

@@ -11,6 +11,7 @@ from __future__ import annotations
 import pytest
 
 from helpers.pdk_option_fixtures import (
+    LAUNCH_CALL,
     RES_EXTRACTION,
     VARIANT,
     deck_with,
@@ -85,10 +86,10 @@ def test_a_dictionary_that_is_only_reported_selects_nothing(tmp_path, monkeypatc
 @pytest.mark.parametrize(
     "old, new",
     [
-        ('run_check("gf180mcu.lvs", switches)', "print(switches)"),
+        (LAUNCH_CALL, "print(switches)"),
         (
-            'run_check("gf180mcu.lvs", switches)',
-            'tweak(switches)\n    run_check("gf180mcu.lvs", switches)',
+            LAUNCH_CALL,
+            f"tweak(switches)\n    {LAUNCH_CALL}",
         ),
         (
             "    check_call(f",
@@ -102,8 +103,8 @@ def test_a_dictionary_that_is_only_reported_selects_nothing(tmp_path, monkeypatc
             '    cmd = "klayout"\n    check_call(cmd)\n    print(f',
         ),
         (
-            'run_check("gf180mcu.lvs", switches)',
-            'run_check("gf180mcu.lvs", other)',
+            LAUNCH_CALL,
+            LAUNCH_CALL.replace("switches)", "other)"),
         ),
     ],
     ids=[

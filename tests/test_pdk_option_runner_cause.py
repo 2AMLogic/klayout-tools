@@ -11,7 +11,12 @@ import ast
 import pytest
 
 from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
-from helpers.pdk_option_fixtures import VARIANT, make_option_pdk, runner_with
+from helpers.pdk_option_fixtures import (
+    LAUNCH_CALL,
+    VARIANT,
+    make_option_pdk,
+    runner_with,
+)
 from klayout_tools import pdk
 from klayout_tools.cli import main
 from klayout_tools.pdk_option_devices import option_device_families
@@ -19,7 +24,7 @@ from klayout_tools.pdk_option_runner import read_runner
 
 pytestmark = pytest.mark.usefixtures("pdk_isolation")
 
-_CALL = 'run_check("gf180mcu.lvs", switches)'
+_CALL = LAUNCH_CALL
 _D_POLY = 'switches["poly_res"] = "1k"\n        switches["mim_cap"] = "2"\n    else'
 
 

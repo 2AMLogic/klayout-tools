@@ -12,7 +12,7 @@ import ast
 import pytest
 
 from helpers.pdk_install_fixtures import pdk_isolation as pdk_isolation
-from helpers.pdk_option_fixtures import deck_with, runner_with
+from helpers.pdk_option_fixtures import LAUNCH_CALL, deck_with, runner_with
 from helpers.pdk_option_sim_fixtures import body, request, store
 from klayout_tools import sim
 from klayout_tools.pdk_option_devices import option_device_families
@@ -75,7 +75,7 @@ def test_a_control_constant_in_the_netlist_hides_nothing(tmp_path, monkeypatch):
         _dry_run(tmp_path, ["resistor"], netlist=f".csparam {_MODEL}=1k\n{_PASSIVE}")
 
 
-_CALL = 'run_check("gf180mcu.lvs", switches)'
+_CALL = LAUNCH_CALL
 _HERE = "os.path.dirname(os.path.abspath(__file__))"
 
 
@@ -95,7 +95,7 @@ def _launching(*lines):
         ],
         ['run_check(Path(__file__).resolve().parent / "gf180mcu.lvs", switches)'],
         ['run_check(f"{Path(__file__).parent}/gf180mcu.lvs", switches)'],
-        ["run_check(sws=switches, lvs_file='./gf180mcu.lvs')"],
+        [f'run_check(sws=switches, lvs_file={_HERE} + "/./gf180mcu.lvs")'],
     ],
 )
 def test_the_runset_beside_the_runner_is_paired(tmp_path, monkeypatch, lines):
@@ -118,6 +118,12 @@ def test_the_runset_beside_the_runner_is_paired(tmp_path, monkeypatch, lines):
             'run_check(os.path.join(folder, "gf180mcu.lvs"), switches)',
         ],
         ['run_check("/opt/pdk/gf180mcu.lvs", switches)'],
+        # A relative path is read from the child's working directory, which
+        # `cwd=` or the caller's shell may put anywhere.
+        ['run_check("gf180mcu.lvs", switches)'],
+        ["run_check(sws=switches, lvs_file='./gf180mcu.lvs')"],
+        ['run_check(os.path.abspath("gf180mcu.lvs"), switches)'],
+        [f'run_check(os.path.join({_HERE}, Path("x.lvs").resolve()), switches)'],
         ['deck = "gf180mcu.lvs"', 'deck = "x.lvs"', "run_check(deck, switches)"],
     ],
 )
@@ -136,31 +142,57 @@ def test_a_runset_at_another_or_unresolved_path_is_not_paired(
     assert preflight(netlist, info, _PROMOTE) == []
 
 
+def test_a_bare_name_launched_from_another_directory_is_not_paired(
+    tmp_path, monkeypatch
+):
+    launch = 'check_call(f"klayout -b -r {lvs_file} {build_switches_string(sws)}", '
+    elsewhere = (
+        'check_call(f"klayout -b -r gf180mcu.lvs {build_switches_string(sws)}", '
+        'cwd=Path(__file__).parent / "qualified", '
+    )
+    assert launch in runner_with()
+    info = store(tmp_path, monkeypatch, runner=runner_with().replace(launch, elsewhere))
+
+    capability = option_device_families(info)
+
+    assert capability["reason"] == "runset_not_paired"
+
+
 @pytest.mark.parametrize(
     "source, expected",
     [
-        ('call("klayout -b -r a.lvs -rd x=1")', {"a.lvs"}),
+        ('call(f"klayout -b -r {D}/a.lvs -rd x=1")', {"a.lvs"}),
         ("call(f\"klayout -r '{__file__}'\")", {"run_lvs.py"}),
-        ('call(["klayout", "-r", "a.lvs"])', {"a.lvs"}),
-        ('call("klayout\\t-r\\nb.lvs")', {"b.lvs"}),
+        ('call(["klayout", "-r", os.path.join(D, "a.lvs")])', {"a.lvs"}),
+        ('call(f"klayout\\t-r\\n{D}/b.lvs")', {"b.lvs"}),
+        ('call(f"-r {D.parent}/o/a.lvs")', {"../o/a.lvs"}),
+        ("call(f\"-r {D.parent.parent / 'a.lvs'}\")", {"../../a.lvs"}),
+        ("call(f\"-r {os.path.dirname(str(D) + '/q/')}/a.lvs\")", {"q/a.lvs"}),
         ('"""Usage: run -r <dir>"""\np.add_argument("-r", "--run")', set()),
+        ('call("klayout -b -r a.lvs -rd x=1")', None),
+        ('call(["klayout", "-r", "a.lvs"])', None),
+        ('call("klayout -r /<runner-dir>.lvs")', None),
         ('call(["klayout", "-r"])', None),
         ('cmd.append("-r")', None),
         ('call("klayout -b -r " + deck)', None),
         ('call(f"klayout -r {deck!r}")', None),
         ('def f(deck):\n    call(["klayout", "-r", deck])', None),
-        ('DECK = "a.lvs"\ndef f():\n    global DECK\ncall(f"-r {DECK}")', None),
+        ('DECK = D\ndef f():\n    global DECK\ncall(f"-r {DECK}/a.lvs")', None),
         ('from x import DECK\ncall(f"-r {DECK}")', None),
-        ('def f(d):\n    call(["-r", d])\nf("a.lvs")\nlater(f)', None),
-        ('def f(d):\n    call(["-r", d])\nf("a.lvs")\nf("b.lvs")', {"a.lvs", "b.lvs"}),
+        ('def f(d):\n    call(["-r", d])\nf(__file__)\nlater(f)', None),
         (
-            'D = Path(__file__).parent.joinpath("d")\ncall(f"-r {str(D)}/a.lvs")',
-            {"d/a.lvs"},
+            'def f(d):\n    call(["-r", d])\nf(D / "a.lvs")\nf(D / "b.lvs")',
+            {"a.lvs", "b.lvs"},
         ),
+        ('def f(d):\n    call(["-r", d])\nf(D / "a.lvs")\nf("b.lvs")', None),
+        ("call(f\"-r {str(D.joinpath('d'))}/a.lvs\")", {"d/a.lvs"}),
     ],
 )
 def test_the_launch_argument_is_resolved_or_reported_unresolved(source, expected):
-    found = launched_runsets(ast.parse(source))
+    # `D` is the runner's own directory, assigned once and ahead of any use.
+    preamble = "D = Path(__file__).parent\n"
+
+    found = launched_runsets(ast.parse(preamble + source))
 
     assert found == (None if expected is None else frozenset(expected))
 

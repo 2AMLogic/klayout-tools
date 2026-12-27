@@ -9,7 +9,7 @@ scope at that card, and left ambiguous when the netlist alone cannot tell.
 from __future__ import annotations
 
 import re
-from collections.abc import Collection, Sequence
+from collections.abc import Container, Sequence
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
@@ -75,7 +75,7 @@ class _Names:
     #: An ``.include``/``.lib`` file, not followed, may declare parameters.
     includes: bool = False
     #: Parameters the deck composed around the netlist declares.
-    outer: Collection[str] = ()
+    outer: Container[str] = ()
 
     def reading(self, token: str, scope: _Scope, *, value_given: bool) -> str:
         """``value``, ``model`` or ``ambiguous`` for a bare identifier."""
@@ -110,11 +110,11 @@ def instance_models(text: str) -> list[tuple[str, str]]:
     return scan_instances(text).active
 
 
-def scan_instances(text: str, outer: Collection[str] = ()) -> Scan:
+def scan_instances(text: str, outer: Container[str] = ()) -> Scan:
     """:func:`instance_models` with the cards it leaves out: those inside an
     ``.if`` block and those whose model cannot be told from a value.
-    ``outer`` names the parameters declared around ``text``
-    (:func:`declared_names`)."""
+    ``outer`` holds the names that may be parameters declared around
+    ``text``."""
     names = _Names(outer=outer)
     cards = _scoped_cards(text, names)
     scan = Scan([], [], [])
