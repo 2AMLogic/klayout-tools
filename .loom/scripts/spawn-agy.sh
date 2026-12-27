@@ -687,6 +687,7 @@ if [[ "${LOOM_GH_SHIM:-1}" != "0" && -x "$_AGY_WORKER_BIN" ]]; then
 fi
 
 export LOOM_GENERIC_EXTRA_ARGS=""
+export LOOM_GENERIC_SCOPE_HOME="$_AGY_ORIG_HOME"
 export HOME="$AGY_HOME"
 
 # _agy_has_prompt <arg>... -- status 0 when spawn-generic.sh will treat this
@@ -717,12 +718,24 @@ _agy_is_model_id() {
 }
 
 _agy_emit_resolved_model_alias() {
-    local log_dir log_file line trimmed rest req res found=""
+    local line_limit=8192
+    local log_dir log_file line trimmed rest req res oversized found=""
     for log_dir in "$AGY_HOME/.gemini/antigravity-cli/log" "$AGY_HOME/log"; do
         [[ -d "$log_dir" && ! -L "$log_dir" ]] || continue
         for log_file in "$log_dir"/cli-*.log; do
             [[ -f "$log_file" && ! -L "$log_file" && -r "$log_file" ]] || continue
-            while IFS= read -r line || [[ -n "$line" ]]; do
+            oversized=0
+            # A diagnostic record can be arbitrarily large. Discard all
+            # chunks of an oversized record before trying the next line.
+            while IFS= read -r -n "$line_limit" line || [[ -n "$line" ]]; do
+                if (( ${#line} == line_limit )); then
+                    oversized=1
+                    continue
+                fi
+                if (( oversized )); then
+                    oversized=0
+                    continue
+                fi
                 line="${line%$'\r'}"
                 trimmed="${line#"${line%%[![:space:]]*}"}"
                 [[ "$trimmed" != \{* && "$trimmed" == *'model alias "'* ]] || continue

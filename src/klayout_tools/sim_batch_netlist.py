@@ -92,6 +92,74 @@ def unverifiable_closure_details(recorded: Any) -> list[str]:
     return details
 
 
+def nonce_blind(closure: Sequence[Any]) -> list[Any]:
+    """``closure`` with every entry's ``nonce`` ignored, so two keys of the
+    same files compare equal even though each run keyed its worker-read
+    entries afresh (:func:`sim_checkpoint.offhost_closure_key`)."""
+    return [
+        {**entry, "nonce": None} if isinstance(entry, dict) else entry
+        for entry in closure
+    ]
+
+
+def nonce_only_entries(
+    recorded: Any, supplied: Sequence[Any] | None
+) -> list[Any] | None:
+    """The entries of a receipt's ``netlist_closure`` that carry a nonce, when
+    only those nonces keep it from this run's key ``supplied`` (issue
+    #11346); ``None`` when the keys differ in something this host can read, or
+    ``supplied`` is no key."""
+    if supplied is None or not isinstance(recorded, list):
+        return None
+    if nonce_blind(recorded) != nonce_blind(supplied):
+        return None
+    return [entry for entry in recorded if isinstance(entry, dict) and "nonce" in entry]
+
+
+def check_recorded_closure(
+    recorded: Any,
+    supplied: Sequence[dict[str, Any]] | None,
+    *,
+    job_id: str,
+    path: str,
+) -> tuple[dict[str, str], ...]:
+    """What an ``--attach`` may collect of a receipt's ``netlist_closure``
+    that is not this run's key ``supplied`` (issues #8400, #8697, #11346).
+
+    Raises ``resume_fingerprint_mismatch`` when the keys differ in anything
+    this host can read -- an edited include, another set of worker-read
+    targets; restoring the files is the remedy -- or when the receipt recorded
+    an ``unresolved`` closure, whose nonce no restored file satisfies. When
+    only the nonces of the directives the worker reads for itself keep the
+    keys apart, the job is collectable, and those entries are returned as
+    ``{target, unhashed_reason}``: to be reported as unverified, never
+    vouched for. ``job_id`` and ``path`` name the job and the receipt.
+    """
+    from . import sim_batch
+
+    nonced = nonce_only_entries(recorded, supplied)
+    if nonced and all("host_resolved" in entry for entry in nonced):
+        return tuple(
+            {"target": e["host_resolved"], "unhashed_reason": e.get("reason")}
+            for e in nonced
+        )
+    if nonced is None:
+        detail = (
+            "the netlist's include closure differs from the submitted one "
+            f"(receipt {path} records netlist_closure {recorded}); supply the "
+            "original include files"
+        )
+    else:
+        detail = (
+            "cannot verify the submitted include closure on this host (receipt "
+            f"{path} recorded an unresolved include closure, keyed to never "
+            f"match a later run): {'; '.join(unverifiable_closure_details(recorded))}"
+        )
+    raise SimError(
+        f"--attach {job_id}: {detail}", code=sim_batch.BATCH_SHARD_MANIFEST_CODE
+    )
+
+
 def resume_blockers(
     receipt: dict[str, Any], supplied: Sequence[dict[str, Any]] | None
 ) -> tuple[str, ...] | None:
@@ -103,12 +171,6 @@ def resume_blockers(
     the entries neither run can verify differ, by their nonces, and those are
     returned. A set retrying a job it submitted itself has none of them."""
 
-    def visible(closure: Sequence[Any]) -> list[Any]:
-        return [
-            {**entry, "nonce": None} if isinstance(entry, dict) else entry
-            for entry in closure
-        ]
-
     if "netlist_closure" not in receipt:
         return ()
     if supplied is None:
@@ -117,7 +179,7 @@ def resume_blockers(
     if recorded == list(supplied):
         return ()
     details = unverifiable_closure_details(recorded)
-    if not details or visible(recorded) != visible(supplied):
+    if not details or nonce_blind(recorded) != nonce_blind(supplied):
         return None
     observer = sim_batch_observer.current_job_observer()
     return () if observer and observer.same_run_retry else tuple(details)
