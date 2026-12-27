@@ -105,47 +105,48 @@ def _delay_only_output_arcs(library: Group, path: str) -> list[str]:
     for cell in library.children("cell"):
         if not cell.args:
             continue
-        for host, direction, within in _timing_hosts(cell):
+        for host, direction, within, timing in _timing_arcs(cell):
             if direction != "output":
                 continue
+            stated, missing = _missing_transitions(timing)
+            if not missing:
+                continue
             name = _named(host)
-            for timing in host.children("timing"):
-                stated, missing = _missing_transitions(timing)
-                if not missing:
-                    continue
-                related = timing.attributes.get("related_pin", "?")
-                findings.append(
-                    f"  '{path}' cell '{cell.args[0]}' output "
-                    f"{_described(host, name, within)}, "
-                    f"arc '{related} -> {name}': "
-                    f"{', '.join(stated)} stated; {', '.join(missing)} missing"
-                )
+            related = timing.attributes.get("related_pin", "?")
+            findings.append(
+                f"  '{path}' cell '{cell.args[0]}' output "
+                f"{_described(host, name, within)}, "
+                f"arc '{related} -> {name}': "
+                f"{', '.join(stated)} stated; {', '.join(missing)} missing"
+            )
     return findings
 
 
-def _timing_hosts(cell: Group) -> Iterator[tuple[Group, str, Group | None]]:
-    """``(group, direction, enclosing group)`` for every group of ``cell``
-    whose ``timing()`` children are one pin's arcs, in file order: each
-    ``pin`` group, and each ``bus`` / ``bundle`` group followed by its
-    member ``pin`` groups. A member's direction is its own ``direction`` or,
-    when it states none, its enclosing group's; the enclosing group is
-    ``None`` for one directly under the cell. A nameless group is skipped
-    together with its members."""
+def _timing_arcs(cell: Group) -> Iterator[tuple[Group, str, Group | None, Group]]:
+    """``(host, direction, enclosing group, timing)`` for every ``timing()``
+    group of ``cell`` that belongs to one pin, in file order. The host is a
+    ``pin`` group, a ``bus`` / ``bundle`` group, or a member ``pin`` of one of
+    those. A nameless group is skipped together with its members."""
     for group in cell.groups:
-        if not group.args:
-            continue
-        if group.kind == "pin":
-            yield group, group.attributes.get("direction", ""), None
-        elif group.kind in _MEMBER_HOSTS:
-            direction = group.attributes.get("direction", "")
-            yield group, direction, None
-            for member in group.children("pin"):
-                if member.args:
-                    yield (
-                        member,
-                        member.attributes.get("direction", direction),
-                        group,
-                    )
+        if group.args and (group.kind == "pin" or group.kind in _MEMBER_HOSTS):
+            yield from _host_arcs(group, group.attributes.get("direction", ""), None)
+
+
+def _host_arcs(
+    host: Group, direction: str, within: Group | None
+) -> Iterator[tuple[Group, str, Group | None, Group]]:
+    """:func:`_timing_arcs` for one host. A ``bus`` / ``bundle`` states its
+    own arcs and its member pins in any order, so both are read in one pass
+    over its children. A member's direction is its own ``direction`` or, when
+    it states none, its enclosing group's; the enclosing group is ``None``
+    for a host directly under the cell."""
+    for child in host.groups:
+        if child.kind == "timing":
+            yield host, direction, within, child
+        elif child.kind == "pin" and child.args and host.kind in _MEMBER_HOSTS:
+            yield from _host_arcs(
+                child, child.attributes.get("direction", direction), host
+            )
 
 
 def _described(host: Group, name: str, within: Group | None) -> str:
