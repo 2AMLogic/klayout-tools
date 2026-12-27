@@ -236,7 +236,7 @@ from .lvs_combine import (
 from .lvs_combine_lineage import FoldLineage
 from .lvs_compare_parameters import apply_compare_parameters  # noqa: F401
 from .lvs_composite_reference import read_netlist
-from .lvs_coverage import _coverage_kind, _geometry_disclosure_kind
+from .lvs_coverage import _coverage_kind, _geometry_disclosure_kind, _warning_absent
 from .lvs_deck_defaults import apply_deck_ignored_parameters  # noqa: F401
 from .lvs_deck_x_cards import _reject_bare_deck_x_cards, deck_missing_x_card_findings
 from .lvs_device_bulk_replay import _require_echoed_device_bulk
@@ -4480,9 +4480,9 @@ def _device_parameter_coverage(
       report stops implying the geometry was checked;
     * the machine-checkable ``device_parameter_coverage`` block, built from
       the same per-parameter determination so the two renderings cannot
-      disagree on a class both cover (the same
-      one-source-of-truth discipline ``body_verification``/
-      ``device.body_unverified`` follow, issue #1983).
+      disagree on a class both cover (the ``body_verification`` discipline,
+      issue #1983) -- plus, for a class with *secondary* parameters but no
+      warning, ``warning_absent_reason`` (issue #11267, ``_warning_absent``).
 
     **The gap.** ``kdb.DeviceClassResistor`` declares ``R``, ``L``, ``W``,
     ``A``, ``P`` and marks only ``R`` primary; ``kdb.DeviceClassCapacitor``
@@ -4501,9 +4501,8 @@ def _device_parameter_coverage(
     *primary* ``W`` by the time this runs and is correctly reported as
     comparing it.
 
-    **Never duplicates another disclosure.** A parameter in
-    any of the three exclusion sets already has a ``device.placeholder_value``
-    or ``device.parameter_excluded`` disclosure. Coverage records its source.
+    **Never duplicates another disclosure.** A parameter in any of the three
+    exclusion sets already has its own entry; coverage records its source.
 
     ``compare_scoped_narrowed`` is :func:`apply_compare_parameters`'
     *narrowed* set, not its full excluded set (issue #2654): a parameter that
@@ -4564,6 +4563,7 @@ def _device_parameter_coverage(
                 "reference_devices": reference_entry[1] if reference_entry else 0,
                 "compared": compared,
                 "not_compared": not_compared,
+                **_warning_absent(kind, compared, secondary, warns),
             }
         )
 
