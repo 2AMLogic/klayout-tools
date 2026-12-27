@@ -1147,10 +1147,10 @@ def launch_job(
     immediately. Every launch gets the AWS metadata timeout/attempt defaults.
     ``on_phase`` records ``launching`` before each paid command, ``launch_refused``
     on such a refusal, and ``allocated`` when the fleet confirms an instance.
-
     Once a launch in this process is refused for the shared vCPU budget, paid
-    launches run one at a time until one succeeds (#11274); ``abort`` raises
-    while a launch queued there belongs to a client that was interrupted.
+    launches run one at a time until one succeeds (#11274), and its backoff ends
+    early once a fleet status reading fits the hold it names (#11399); ``abort``
+    raises before a retry, or while queued there, once the client is interrupted.
     """
     run = runner if runner is not None else _run_subprocess
     sleep = sleep if sleep is not None else time.sleep
@@ -1163,7 +1163,7 @@ def launch_job(
     needs_report = config.max_launch_attempts is not None
     argv = [*launch, "--apply", *options]
     tally = (CapacityWaitLedger() if history is None else history).tally(job_id)
-    wait = RefusalWait(config, monotonic, on_phase)
+    wait = RefusalWait(config, monotonic, on_phase, run, sleep, abort)
     attempts = 0
     while True:
         attempts += 1
@@ -1190,9 +1190,8 @@ def launch_job(
             remaining = wait.remaining_s(exc, attempts)  # raises to end the launch
             if on_refusal is not None:
                 on_refusal(exc, attempts)
-            before = monotonic()
-            sleep(min(_capacity_backoff_s(attempts - 1, jitter), remaining))
-            tally.slept(monotonic() - before)
+            delay = min(_capacity_backoff_s(attempts - 1, jitter), remaining)
+            tally.slept(wait.backoff(exc, delay))
 
 
 #: Coarse cadence of the stderr heartbeat :func:`poll_status` prints while a
@@ -2204,9 +2203,9 @@ class _ShardManifest:
     }
 
     def mark(self, index: int, state: str, *, job_id: str | None = None) -> None:
-        """Advance shard ``index`` to ``state`` and stamp its timestamp. A
-        field already stamped is preserved. A capacity refusal returns an
-        attempted launch to submitted so it can safely be retried."""
+        """Advance shard ``index`` to ``state`` and stamp its timestamp, keeping
+        an earlier stamp except ``launch_started_at``. A capacity refusal returns
+        an attempted launch to submitted so it can safely be retried."""
         from . import sim_batch_shard_map
 
         key = str(index)

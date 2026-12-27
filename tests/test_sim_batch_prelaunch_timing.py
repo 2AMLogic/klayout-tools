@@ -160,12 +160,19 @@ def test_a_split_deck_list_prints_the_line_once(
     monkeypatch.setattr(sb, "submit_job", submit)
     monkeypatch.setattr(sba, "submit_job", submit)
 
+    request = _request(tmp_path) | {"engine_version": ">=46"}
     report = _run(
         tmp_path,
-        _request(tmp_path) | {"engine_version": ">=46"},
+        request,
         max_units_per_job=2,
         submit_only=submit_only,
+        resume=not submit_only,
     )
 
     assert _entries(report, LACKS)
     assert capsys.readouterr().err.count("is a minimum") == 1
+
+    if not submit_only:
+        resumed = _run(tmp_path, request, max_units_per_job=2, resume=True)
+        assert all(unit["resumed"] for unit in resumed["units"])
+        assert "is a minimum" not in capsys.readouterr().err

@@ -23,20 +23,19 @@ from . import (
     sim_batch_transport,
     sim_decks,
     sim_decks_batch,
+    sim_decks_inputs,
+    sim_decks_jobs,
     sim_decks_shard_map,
     sim_decks_split,
     sim_outdir,
 )
 from .output_lock import hold_output_dir
+from .sim_decks_jobs import DECK_DIRECTORY_COLLISION_CODE, REPORT_OUT_COLLISION_CODE
 from .sim_errors import SimError
 
 #: ``error.code`` of a submit whose effective concurrency cap is below its
 #: shard count.
 CONCURRENCY_CAP_CODE = "submit_only_concurrency_cap"
-#: ``error.code`` when the receipt or implicit attach report would replace the map.
-REPORT_OUT_COLLISION_CODE = "batch_shard_manifest_report_out"
-#: A submit output would occupy a directory needed to collect a deck.
-DECK_DIRECTORY_COLLISION_CODE = "batch_deck_directory_collision"
 #: ``error.code`` of an output directory that already holds a shard map.
 SHARD_MAP_EXISTS_CODE = "batch_shard_manifest_exists"
 #: ``error.code`` of a shard map that could not be written.
@@ -80,14 +79,13 @@ def submit(
         else:
             slices = sim_decks_split.plan_slices(request, units)
             if len(slices) == 1:
+                # No map of its own, but --resume reads that name as one.
+                sim_decks_jobs.refuse_record_collisions(outdir, units, report_out)
                 files, worker = sim_decks.stage_deck_job(
                     request, request_dir=request_dir
                 )
                 return sim_decks_batch._submit_decks_batch_only(
-                    request,
-                    files,
-                    worker,
-                    artifacts_dir=outdir if artifacts_dir is not None else None,
+                    request, files, worker, outdir=outdir
                 )
             slice_ids = [[unit["id"] for unit in chunk] for chunk in slices]
         _refuse_report_out(report_out, map_path)
@@ -343,6 +341,8 @@ def _new_plan(
             sim_decks_split.units_digest(item.ids),
             inputs_sha256=digest,
             job_ceiling=item.ceiling,
+            deck_inputs=sim_decks_inputs.staged_digests(uploads[item.index]),
+            location=location,
         )
     manifest = sim_decks_shard_map.DeckShardManifest(
         path,
