@@ -72,6 +72,11 @@ ATTESTABLE_ITEMS: tuple[int, ...] = tuple(
 #: the stream itself, so there is no inventory to hand-write.
 STREAM_ATTESTABLE_ITEM = 2
 
+#: The envelope ``kind`` of a record-format attestation (issue #5945). Graded
+#: as ``generic``, but spelled differently on purpose: a grader that predates
+#: records files must refuse it, not verify the inventory alone.
+RECORDS_ENVELOPE_KIND = "generic-records"
+
 #: The primary input expected by each generic attestation producer.
 ATTESTATION_INPUT_FLAGS = {
     **dict.fromkeys(ATTESTABLE_ITEMS, "--inventory"),

@@ -63,6 +63,7 @@ def merged_region(
     *,
     recursive: bool,
     layer_indexes: Sequence[int] | None = None,
+    trans: Any = None,
 ) -> Any:
     """Merged ``Region`` of every non-annotation-layer shape under
     ``shapes_source`` (a ``Cell``), flattened (``recursive=True``, via
@@ -72,6 +73,11 @@ def merged_region(
     ``layer_indexes`` restricts the union to those layer indexes (the
     ``--content-layers`` selection); ``None`` takes every layer the layout
     defines.
+
+    ``trans`` (an ``ICplxTrans``, ``recursive`` only) maps the flattened
+    shapes into a parent's coordinates, composed with the hierarchy below
+    ``shapes_source`` so each vertex is rounded to database units once, as
+    flattening from the parent does.
     """
     region = kdb.Region()
     indexes = layout.layer_indexes() if layer_indexes is None else layer_indexes
@@ -80,7 +86,8 @@ def merged_region(
         if (info.layer, info.datatype) in annotation_pairs:
             continue
         if recursive:
-            region += kdb.Region(shapes_source.begin_shapes_rec(li))
+            shapes = shapes_source.begin_shapes_rec(li)
+            region += kdb.Region(shapes, *(() if trans is None else (trans,)))
         else:
             region += kdb.Region(shapes_source.shapes(li))
     return region.merged()
