@@ -1,6 +1,7 @@
 """The lexical layer under :mod:`klayout_tools.lef_header`: which text of a LEF
-file is a comment or a quoted value, which ``KEYWORD name ... END name`` blocks
-sit at its top level, and where its statements start (issue #11123).
+file is a comment, a quoted value or a property, which ``KEYWORD name ... END
+name`` blocks sit at its top level, and where its statements start (issue
+#11123).
 
 LEF treats a newline like any other whitespace, and its keywords ignore case
 while its identifiers do not. Nothing here is line-based.
@@ -21,6 +22,19 @@ _NOT_A_STATEMENT_RE = re.compile(
     r'("[^"\\]*(?:\\[\s\S][^"\\]*)*")'
     r"|#.*"
     r"|[Bb](?<![^\s;].)(?i:EGINEXT)(?!\S)[\s\S]*?(?<!\S)(?i:ENDEXT)(?!\S)"
+)
+
+#: A ``PROPERTY name value ... ;`` statement, through its terminator. The names
+#: and values are the LEF author's own words: an ``END``, ``PORT`` or ``use``
+#: among them closes, opens and declares nothing.
+_PROPERTY_RE = re.compile(
+    r"([Pp](?<![^\s;].)(?i:ROPERTY))(?=\s+[^\s;]+\s+[^\s;])[^;]*;"
+)
+
+#: After one of these keywords comes a name, even one spelled ``property``.
+_NAME_FOLLOWS = (
+    *("SITE", "LAYER", "MACRO", "PIN", "VIA", "VIARULE", "NONDEFAULTRULE"),
+    "FOREIGN",
 )
 
 #: The opening of a top-level block. ``VIA``, ``VIARULE``, ``NONDEFAULTRULE``,
@@ -51,11 +65,43 @@ _NESTED = {
 _STATEMENT_FOLLOWS = (";", "PORT", "OBS", "UNITS")
 
 
+def _is_name(text: str, match: re.Match[str], names: set[str]) -> bool:
+    """Whether this ``property`` names a block, after ``LAYER`` and the like or
+    after their ``END``, instead of opening a statement."""
+    tokens = [token.upper() for token in _tokens_before(text, match.start())]
+    third, second, last = ["", "", "", *tokens][-3:]
+    if last == "END":
+        return match[1] in names
+    if last not in _NAME_FOLLOWS:
+        return False
+    # In ``LAYER via``, or ``END via``, ``via`` is a name and takes none itself.
+    return third == "END" or second not in (*_NAME_FOLLOWS, "END")
+
+
+def _without_properties(text: str) -> str:
+    """``text`` without its ``PROPERTY`` statements. Their line breaks stay,
+    because ``PIN`` and ``PORT`` blocks are still matched line by line."""
+    kept: list[str] = []
+    names: set[str] = set()  # of blocks spelled like the keyword
+    copied = position = 0
+    while match := _PROPERTY_RE.search(text, position):
+        if _is_name(text, match, names):
+            names.add(match[1])
+            position = match.end(1)
+            continue
+        kept += text[copied : match.start()], "\n" * match[0].count("\n")
+        copied = position = match.end()
+    return "".join(kept) + text[copied:]
+
+
 def lef_statements(text: str) -> str:
-    """``text`` without comments or extensions, and with every quoted string
-    emptied: whatever a value says, it declares nothing."""
-    return _NOT_A_STATEMENT_RE.sub(
-        lambda match: '""' if match[1] else "", "\n".join(text.splitlines())
+    """``text`` without comments, extensions or ``PROPERTY`` statements, and
+    with every quoted string emptied: whatever a value says, it declares
+    nothing."""
+    return _without_properties(
+        _NOT_A_STATEMENT_RE.sub(
+            lambda match: '""' if match[1] else "", "\n".join(text.splitlines())
+        )
     )
 
 
@@ -142,8 +188,8 @@ def _starts_statement(text: str, index: int) -> bool:
 
 class Statement:
     """A pattern beginning with a keyword, matched only where a statement starts
-    with it: ``TYPE`` is not found in a property named ``wire-type``, or in one
-    named ``type``. Ignores case, as LEF keywords do."""
+    with it: the layer's ``WIDTH`` is not read from ``MINIMUMCUT 2 WIDTH 0.7 ;``.
+    Ignores case, as LEF keywords do."""
 
     def __init__(self, pattern: str) -> None:
         self._pattern = re.compile(pattern, re.IGNORECASE)

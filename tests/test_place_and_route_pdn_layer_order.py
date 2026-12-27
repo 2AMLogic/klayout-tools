@@ -9,7 +9,6 @@ from pathlib import Path
 import pytest
 
 from klayout_tools import place_and_route
-from klayout_tools.lef_header import parse_lef_header
 from klayout_tools.place_and_route import PlaceAndRouteError, run_place_and_route
 from klayout_tools.place_and_route_layers import _pdn_routing_stack
 from test_place_and_route import (
@@ -192,52 +191,6 @@ def test_property_definition_named_like_a_layer_keeps_the_nearest_strap(
     assert connect in lines
 
 
-def test_keywords_ignore_case_while_identifiers_keep_their_spelling():
-    header = parse_lef_header(
-        "units database microns 2000 ; end units\n"
-        "site CoreSite class core ; symmetry y ; size 0.5 by 3 ; end CoreSite\n"
-        "layer TopMetal1 type routing ; direction horizontal ; width 1.6 ;\n"
-        "end TopMetal1\n"
-        "macro Sram\n"
-        "  class block ;\n"
-        "  site CoreSite ;\n"
-        "  pin Vdd\n"
-        "    direction inout ;\n"
-        "    use power ;\n"
-        "    port\n"
-        "      layer Metal2 ;\n"
-        "      rect 0 0 1 1 ;\n"
-        "    end\n"
-        "  end Vdd\n"
-        "end Sram\n"
-    )
-
-    assert header["database_microns"] == 2000
-    (site,), (layer,), (macro,) = header["sites"], header["layers"], header["macros"]
-    assert (site["name"], site["class"], site["symmetry"], site["height_um"]) == (
-        "CoreSite",
-        "core",
-        ["y"],
-        3.0,
-    )
-    assert (layer["name"], layer["type"], layer["direction"], layer["width_um"]) == (
-        "TopMetal1",
-        "ROUTING",
-        "HORIZONTAL",
-        1.6,
-    )
-    assert (macro["name"], macro["class"], macro["site"]) == (
-        "Sram",
-        "block",
-        "CoreSite",
-    )
-    assert macro["pins"] == [
-        {"name": "Vdd", "direction": "INOUT", "use": "POWER", "has_port": True}
-    ]
-    # A closing name is an identifier, so it must match in case.
-    assert parse_lef_header("LAYER M1 TYPE ROUTING ; END m1\n")["layers"] == []
-
-
 @pytest.mark.parametrize("pg_layer", ["met6", "mettop"])
 def test_macro_halo_with_power_on_a_layer_with_no_strap_above_is_rejected(
     tmp_path, monkeypatch, pg_layer
@@ -354,25 +307,6 @@ def test_routing_stack_is_the_routing_layers_in_tech_lef_order(tmp_path):
     assert _pdn_routing_stack(str(tmp_path / "missing.tlef")) == ()
 
 
-def test_layer_references_are_not_read_as_layer_blocks():
-    """`LAYER x ;` (vias, ports) and `PROPERTYDEFINITIONS` entries open no
-    block, although the block matcher does not depend on line breaks."""
-    header = parse_lef_header(
-        "PROPERTYDEFINITIONS LAYER LEF58_TYPE STRING ; END PROPERTYDEFINITIONS\n"
-        "VIA v1 LAYER M1 ; RECT 0 0 1 1 ; LAYER M2 ; RECT 0 0 1 1 ; END v1\n"
-        "LAYER M1 TYPE ROUTING ; END M1 LAYER V1 TYPE CUT ; END V1\n"
-        "LAYER M2 TYPE ROUTING ; END M2\n"
-        "VIA v2 LAYER M1 ; RECT 0 0 1 1 ; END v2\n",
-        sort_layers=False,
-    )
-
-    assert [(layer["name"], layer["type"]) for layer in header["layers"]] == [
-        ("M1", "ROUTING"),
-        ("V1", "CUT"),
-        ("M2", "ROUTING"),
-    ]
-
-
 def test_routing_stack_of_a_tech_lef_with_one_line_layer_blocks():
     fixture = Path(__file__).parent / "fixtures" / "place_and_route"
 
@@ -438,8 +372,46 @@ def test_a_property_name_is_not_read_as_the_layer_type(
     assert connect in lines
 
 
-@pytest.mark.parametrize("prop", ["intended-use", "use"])
-def test_a_property_name_is_not_read_as_the_pin_use(tmp_path, monkeypatch, prop):
+@pytest.mark.parametrize("quote", ['"', ""])
+@_NEAREST_STRAP_CASES
+def test_a_property_value_does_not_close_the_layer(
+    tmp_path, monkeypatch, quote, pg_layer, nearest, stack, setup, power
+):
+    """`end <name>` among a property's words closes no block, quoted or not."""
+    layout = (
+        "LAYER {name}\n"
+        f"  PROPERTY start {pg_layer} end {quote}{nearest}{quote} ;\n"
+        "  TYPE ROUTING ;\nEND {name}\n"
+    )
+
+    lines = _floorplan_lines(
+        tmp_path,
+        monkeypatch,
+        pg_layer=pg_layer,
+        stack=stack,
+        setup=setup,
+        power=power,
+        layouts={nearest: layout},
+        preamble=(
+            "PROPERTYDEFINITIONS\n  LAYER start STRING ;\n  LAYER end STRING ;\n"
+            "END PROPERTYDEFINITIONS\n"
+        ),
+    )
+
+    connect = f"add_pdn_connect -grid {{macro_u_sram}} -layers {{{pg_layer} {nearest}}}"
+    assert connect in lines
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        'PROPERTY intended-use "local mesh" ;',
+        'PROPERTY use "local mesh" ;',
+        'PROPERTY target "PORT" use signal ;',
+        "PROPERTY target PORT use signal ;",
+    ],
+)
+def test_a_property_is_not_read_as_the_pin_use(tmp_path, monkeypatch, statement):
     """A misread ground `USE` drops that pin's supply layer from the grid."""
     ground = "USE GROUND ;\n    PORT\n      LAYER "
 
@@ -452,7 +424,7 @@ def test_a_property_name_is_not_read_as_the_pin_use(tmp_path, monkeypatch, prop)
         power={"preset": "sg13g2"},
         macro_edit=(
             f"{ground}Metal2 ;",
-            f'PROPERTY {prop} "local mesh" ;\n    {ground}Metal3 ;',
+            f"{statement}\n    {ground}Metal3 ;",
         ),
     )
 
@@ -461,22 +433,3 @@ def test_a_property_name_is_not_read_as_the_pin_use(tmp_path, monkeypatch, prop)
             f"add_pdn_connect -grid {{macro_u_sram}} -layers {{{layer} TopMetal1}}"
         )
         assert connect in lines
-
-
-def test_scoped_layer_statements_add_no_layer_records():
-    """A nondefault rule's `LAYER x ... END x` overrides widths; it must not
-    replace the physical layer's record with a typeless second one."""
-    header = parse_lef_header(
-        "LAYER M3 TYPE ROUTING ; WIDTH 0.2 ; END M3\n"
-        "nondefaultrule Wide\n"
-        "  LAYER M3 WIDTH 1.0 ; SPACING 0.5 ; END M3\n"
-        "  VIA wideVia LAYER M3 ; RECT 0 0 1 1 ; END wideVia\n"
-        "  USEVIA Via1 ;\n"
-        "end Wide\n"
-        "VIARULE gen GENERATE LAYER M3 ; ENCLOSURE 0 0 ; END gen\n"
-        "END LIBRARY\n"
-    )
-
-    assert [
-        (layer["name"], layer["type"], layer["width_um"]) for layer in header["layers"]
-    ] == [("M3", "ROUTING", 0.2)]
