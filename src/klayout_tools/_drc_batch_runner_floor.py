@@ -22,6 +22,7 @@ which lets ``klayout`` start:
 
 from __future__ import annotations
 
+import re
 import shlex
 from collections.abc import Mapping
 from typing import Any, NamedTuple
@@ -29,7 +30,19 @@ from typing import Any, NamedTuple
 from . import sim_batch
 from .pdk_native_drc import OPT_IN_OFF_VALUES, OPT_IN_SIBLING_DECKS
 from .sim_batch import BATCH_RUNNER_FEATURE_CODE
-from .sim_batch_contract_spec import _release_key, _release_segment
+
+#: The release segment of a klt version string: ``major.minor[.patch]``.
+_RELEASE = re.compile(r"(\d+)\.(\d+)(?:\.(\d+))?")
+
+
+def _release(version: object) -> tuple[int, int, int] | None:
+    """``(major, minor, patch)`` of ``version``, or ``None`` when it does not
+    start with a release segment (unreadable, or no major.minor at all)."""
+    match = _RELEASE.match(version) if isinstance(version, str) else None
+    if match is None:
+        return None
+    major, minor, patch = (int(part) if part else 0 for part in match.groups())
+    return (major, minor, patch)
 
 
 class Floor(NamedTuple):
@@ -41,8 +54,10 @@ class Floor(NamedTuple):
     sibling: str
 
     @property
-    def key(self) -> int:
-        return _release_key(self.since)  # type: ignore[return-value]
+    def key(self) -> tuple[int, int, int]:
+        release = _release(self.since)
+        assert release is not None, self.since
+        return release
 
 
 #: Stands for the runner's ``klt --version`` string, which only the runner's
@@ -102,10 +117,10 @@ def submit_refusal(
     floors = request_floors(request)
     if not floors or not images:
         return None
+    needed = max(floor.key for floor in floors)
     for image in images:
-        release = _release_segment(str(image.get("klt_version") or ""))
-        key = _release_key(release) if release else None
-        if key is None or key >= max(floor.key for floor in floors):
+        key = _release(image.get("klt_version"))
+        if key is None or key >= needed:
             return None
     published = "; ".join(
         f"pdk {image.get('pdk')}, region {image.get('region')} running klt "
@@ -158,7 +173,8 @@ def preflight_script(request: Mapping[str, Any]) -> str:
     )
     report = f'"$EDA_OUTPUT_DIR/{sim_batch.BATCH_REPORT_FILENAME}"'
     close = '"}}'
-    needed = max(floor.key for floor in floors)
+    major, minor, patch = max(floor.key for floor in floors)
+    needed = (major * 10**6 + minor) * 10**6 + patch
     return (
         "rk=; fmsg=; "
         'if [ -z "$rfull" ]; then fmsg=' + unreadable + "; "

@@ -19,7 +19,6 @@ from .._paths import looks_like_request_document
 from .._provenance import UnknownProvenanceDeckError, deck_block, deck_identity
 from ..drc import DrcError
 from . import _drc_native as native_deck
-from .deck_cmd import _print_hash_text
 from .output import emit_error, emit_success
 
 #: The modes that read no deck the way a run does.
@@ -43,8 +42,16 @@ def maybe_run(args: argparse.Namespace) -> int | None:
         return emit_error("drc", str(exc), args.format, **vars(exc))
     except (pdk.PdkNotFoundError, UnknownProvenanceDeckError) as exc:
         return emit_error("drc", str(exc), args.format)
-    emit_success(payload, args.format, _print_hash_text)
+    emit_success(payload, args.format, _print_text)
     return 0
+
+
+def _print_text(payload: dict) -> None:
+    """The lines ``klt deck hash`` prints for the same payload."""
+    released = payload["released"]
+    print(f"deck: {payload['deck']}")
+    print(f"content_hash: {payload['content_hash']}")
+    print(f"released: {released if released is not None else 'unknown'}")
 
 
 def _resolve(args: argparse.Namespace) -> dict:
