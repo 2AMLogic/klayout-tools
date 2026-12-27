@@ -13,8 +13,11 @@ extraction device domain (``extraction.py``).
 
 The registry/lookup functions that use these types
 (:func:`get_extraction_deck`, :func:`get_parasitics_deck`, etc.) stay in
-``decks/__init__.py``, which re-exports every public name below so existing
-``from klayout_tools.decks import X`` call sites are unaffected.
+``decks/__init__.py``, which re-exports the deck types below so existing
+``from klayout_tools.decks import X`` call sites are unaffected. The helpers
+added since -- ``device_deck_options``, ``resolve_parasitic_corner``,
+:data:`POLY_ROLE` and :func:`cross_layer_role_order` -- are imported from
+this module by their callers.
 """
 
 from __future__ import annotations
@@ -122,6 +125,73 @@ class CutRC:
         return _corner_value(corner, self.nominal_ohm, self.high_ohm, self.low_ohm)
 
 
+#: The one non-metal conductor role a :class:`CrossLayerRC` pair can name.
+#: Every other role is an ``int``: a :class:`ParasiticsDeck` ``metals`` index.
+POLY_ROLE = "poly"
+
+#: A conductor role in a :class:`CrossLayerRC` pair: ``"poly"`` or a
+#: ``metals`` index (``0`` is ``metals[0]``, sky130's ``li1``).
+CrossLayerRole = str | int
+
+
+def cross_layer_role_order(role: CrossLayerRole) -> int:
+    """Sort key for a cross-layer coupling role: ``"poly"`` sorts before
+    every metal level (it is the lowest conductor in the stack), then each
+    ``metals`` index ascending. Two roles are a canonical, unordered pair
+    once sorted by this key."""
+    return -1 if role == POLY_ROLE else int(role)
+
+
+@dataclass(frozen=True)
+class CrossLayerRC:
+    """Lateral (sidewall) coupling between two conductors on *different*
+    layers (issue #11237).
+
+    ``role_a``/``role_b`` name the pair's two conductor roles, unordered:
+    ``"poly"`` is the poly role and an ``int`` a ``ParasiticsDeck.metals``
+    index, the same index convention ``metal_overlaps``/``metal_sidewalls``
+    use. The two must differ -- coupling between two nets on one layer is
+    what ``metal_sidewalls`` curates.
+
+    ``cap_ff_um`` is femtofarads per micrometre of facing-edge length
+    between two *distinct* nets' conductors on the two roles.
+    ``lookback_um`` is how far apart (edge to edge, in micrometres) the two
+    shapes may be and still couple: only edges strictly closer than it are
+    charged. Unlike ``metal_overlaps`` this term is additive: it is not
+    deducted from either net's ground capacitance, like ``metal_sidewalls``.
+
+    The poly side is the gate-subtracted poly region the ground pass
+    measures (issue #226), so a poly edge running along a transistor's gate
+    over diffusion is not a facing edge here -- only field poly is.
+
+    **No built-in deck curates a row.** The decks transcribe magic's
+    ``defaultsidewall`` (same plane) and ``defaultoverlap``; no verified
+    public value exists for the side-by-side term between two planes, so
+    ``klt extract --critical-net`` reports every uncurated role pair in
+    ``parasitics.cross_layer_pairs_without_coefficient`` instead of letting
+    it read as zero.
+    """
+
+    role_a: CrossLayerRole
+    role_b: CrossLayerRole
+    cap_ff_um: float
+    lookback_um: float
+
+    def __post_init__(self) -> None:
+        if self.role_a == self.role_b:
+            raise ValueError(
+                "CrossLayerRC role_a and role_b must differ: coupling between "
+                "two nets on one layer belongs in metal_sidewalls"
+            )
+
+    @property
+    def roles(self) -> tuple[CrossLayerRole, CrossLayerRole]:
+        """The pair's two roles in canonical order (see
+        :func:`cross_layer_role_order`)."""
+        role_a, role_b = sorted((self.role_a, self.role_b), key=cross_layer_role_order)
+        return role_a, role_b
+
+
 @dataclass(frozen=True)
 class ParasiticsDeck:
     """Per-PDK-family first-order lumped-RC coefficient set for
@@ -191,6 +261,20 @@ class ParasiticsDeck:
     so a deck that never populates them (or a run that never names a
     ``critical_nets`` entry) behaves exactly as before this field existed.
 
+    ``cross_layer_sidewalls`` (issue #11237) curates the same lateral term
+    between two conductor roles on *different* layers that run side by side
+    without overlapping -- a gate poly line beside a local-interconnect
+    line, which neither ``metal_overlaps`` (overlap area only) nor
+    ``metal_sidewalls`` (one layer at a time) sees. One :class:`CrossLayerRC`
+    row per unordered role pair (``"poly"`` or a ``metals`` index against
+    another), each with its own fF/um coefficient and lookback in um. The
+    pass runs under the same ``critical_nets`` restriction as
+    ``metal_sidewalls`` and is likewise additive (no ground deduction), so a
+    pair that also couples vertically or on one layer gets one capacitor
+    with the sum. Empty by default: no built-in deck curates a value, and
+    every uncurated pair is listed in
+    ``parasitics.cross_layer_pairs_without_coefficient`` instead.
+
     ``cuts`` (issue #3053) curates the per-cut resistance of each via/contact
     layer between adjacent ``metals`` levels, as :class:`CutRC` rows with
     nominal/high/low corners where the PDK publishes them. Cut resistances
@@ -222,6 +306,7 @@ class ParasiticsDeck:
     metal_overlaps: tuple[float | None, ...] = ()
     metal_sidewalls: tuple[float | None, ...] = ()
     metal_sidewall_lookback_um: tuple[float | None, ...] = ()
+    cross_layer_sidewalls: tuple[CrossLayerRC, ...] = ()
     cuts: tuple[CutRC, ...] = ()
     poly_contact: CutRC | None = None
     diffusion_contacts: tuple[tuple[str, CutRC], ...] = ()
