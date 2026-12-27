@@ -167,9 +167,14 @@ application error (exit 1) and writes no file.
   absent from the layer map (e.g. a label purpose such as sky130 `met3.label`
   70/5), the LEF layer is resolved through the other datatypes of the same GDS
   layer number that map to a routing layer (drawing datatype 20 preferred,
-  else the lowest). When the pin declares `width_um`/`height_um` and a
-  matched drawn rect exceeds them, a warning names the pin and rect (geometry
-  is kept). Otherwise a **synthesized** placeholder
+  else the lowest). Apart from the declared pair itself, which is searched
+  even when the map does not list it, the candidates come from the map alone
+  (no other unmapped datatype of that GDS layer number is searched), and
+  `pins[].metal_layer` is not read. That is not the set `klt socket-check`
+  searches for a `conductor_only` entry (see `conductor_only` below). When
+  the pin declares `width_um`/`height_um` and a matched drawn rect exceeds
+  them, a warning names the pin and rect (geometry is kept). Otherwise a
+  **synthesized** placeholder
   box, centered at `(x, y)`, sized from the descriptor's own
   `width_um`/`height_um` when given, else the resolved tech-LEF routing
   layer's own `WIDTH`. Each pin's response entry reports which
@@ -209,8 +214,32 @@ application error (exit 1) and writes no file.
   a long rail. This command does not read it: the entry is resolved like any
   other and the LEF is byte-identical with and without the flag. It only
   tells [`klt socket-check`](socket-check.md#pins) to grade that entry
-  against the conductor found here instead of a text label, so one
-  descriptor can pass both verbs. The descriptor is refused (exit 1, no
+  against drawn conductor at its position instead of a text label.
+  Both verbs test whether the entry's exact `(x, y)` lies inside or on
+  the edge of a polygon. A bounding-box hit alone is insufficient.
+  `lef-abstract` tests each placed shape individually. For a resolved
+  routing LEF layer, it searches the declared pair and every GDS pair
+  the PDK map assigns to that LEF layer, ignoring `metal_layer`.
+  `socket-check` merges the conductor geometry on each candidate layer
+  before testing the point. It searches only `metal_layer` when declared,
+  otherwise the declared pair and every other datatype of that GDS layer
+  number present in the layout, without consulting the map.
+
+  In a layout-backed run with a resolved routing layer and no explicit
+  `metal_layer`, both verbs search the declared pair, even if the map
+  omits it. They can still disagree there. For example, rounding an
+  intersection to the database grid when polygons merge can leave a pin
+  on an original edge outside the merged polygon (issue #11190).
+
+  Suppose the only conductor at the point is a rectangle on another pair.
+  If it is on an unmapped datatype of the same GDS layer number,
+  `socket-check` finds it. `lef-abstract` reports `geometry_source: "synthesized"`
+  and names the layers searched in `warnings[]`. If the rectangle is on a
+  different GDS layer number mapped to the same LEF layer, `lef-abstract` reports
+  `geometry_source: "drawn"` and `socket-check` reports `no_drawn_geometry`.
+  Read `geometry_source` for what the `PORT` was built from.
+
+  The descriptor is refused (exit 1, no
   file written) when the entry also declares a `label`, a non-zero
   `tolerance_um`, a `metal_layer` on another GDS layer than `layer` (this
   command searches from `layer` and would synthesize the `PORT`), or when
