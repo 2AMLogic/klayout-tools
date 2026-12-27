@@ -36,6 +36,10 @@ collection and compares only a collected report (issue #9181). A collected
 report it refuses is kept rather than thrown away with the error
 (:func:`refused_report_error`, issue #10833).
 
+An off-host report without a version fails closed with
+``engine_version_unreported`` unless a unit carries the runner's own pin
+refusal. The error includes the recorded job failure (issue #11029).
+
 The pin's value forms (exact, or a ``>=`` minimum) and the one comparison
 every check here shares are :mod:`klayout_tools.sim_engine_version`'s.
 ``sim`` keeps the backend vocabulary (``OFFHOST_BACKENDS``) and the local
@@ -47,11 +51,13 @@ keeps ``sim._probe_engine_version`` patchable, which is how it is tested.
 from __future__ import annotations
 
 import os
+from collections.abc import Sequence
 from typing import Any
 
 from .pdk import PdkNotFoundError, find_pdk
 from .sim_engine_version import (
     ENGINE_VERSION_UNMET_CODE,
+    ENGINE_VERSION_UNREPORTED_CODE,
     EngineVersionPin,
     check_engine_version_pin,
     format_pin,
@@ -59,6 +65,11 @@ from .sim_engine_version import (
     version_satisfies_pin,
 )
 from .sim_errors import SimError
+
+#: Per-unit diagnostics of an off-host job that ended without a usable report.
+#: A corner report and a deck-list report both use them, so one reading of
+#: either serves :func:`check_offhost_engine_version_pin` (issue #11029).
+_FAILED_JOB_CODES = frozenset({"batch_job_failed", "batch_job_timeout"})
 
 #: Where a collected deck report its ``engine_version`` pin refused is kept
 #: (issue #10833): under the client's output directory, beside the unit trees
@@ -93,6 +104,7 @@ def check_offhost_engine_version_pin(
     backend: str,
     engine: str,
     engine_version: str | None,
+    units: Sequence[dict[str, Any]] | None = None,
 ) -> None:
     """Enforce the pin for off-host backends.
 
@@ -108,14 +120,63 @@ def check_offhost_engine_version_pin(
     what fails closed for a runner too old to know the field (its reports
     carry no version) and what raises the submitter's own
     ``engine_version_unmet`` when a runner-side refusal means the recovered
-    report is an error envelope carrying no ``environment.engine_version``."""
+    report is an error envelope carrying no ``environment.engine_version``.
+
+    ``units`` are that report's per-unit rows (``corners[]``, or ``units[]``
+    of a deck list). A report that carries no version is not a mismatch, and
+    since issue #11029 is not called one: the code is
+    ``engine_version_unreported`` unless a unit's job-failure diagnostic
+    carries the runner's own ``engine_version_unmet`` as its ``runner_code``,
+    which keeps that code. Either way the error ends with the cause the units
+    recorded -- the runner's exit code, and with a recovered envelope its
+    ``runner_code`` and message -- so a runner preflight reject (exit 87) no
+    longer reads as an engine mismatch without saying why it happened. Every
+    case fails closed."""
     from . import sim
 
     if pin is None or backend not in sim.OFFHOST_BACKENDS:
         return
-    check_engine_version_pin(
-        pin, engine_version, engine, where=f"the {backend} runner's report"
+    where = f"the {backend} runner's report"
+    if engine_version is not None:
+        check_engine_version_pin(pin, engine_version, engine, where=where)
+        return
+    failure = _failed_job_diagnostic(units)
+    runner_code = failure.get("runner_code")
+    cause = str(failure.get("message") or failure.get("code") or "")
+    if runner_code:
+        cause += f" (runner_code: {runner_code})"
+    if runner_code == ENGINE_VERSION_UNMET_CODE:
+        state, code = "unavailable", ENGINE_VERSION_UNMET_CODE
+    else:
+        state, code = "unverified", ENGINE_VERSION_UNREPORTED_CODE
+    required = format_pin(pin)
+    detail = f"{where} reported no {engine} version"
+    raise SimError(
+        f"pinned simulator {state}: request requires {engine} {required}; {detail}"
+        + (f"; {cause}" if cause else ""),
+        code=code,
+        carried=(cause,),
     )
+
+
+def _failed_job_diagnostic(units: Sequence[dict[str, Any]] | None) -> dict[str, Any]:
+    """Prefer an explicit pin refusal from any shard, then the first job failure."""
+    first: dict[str, Any] = {}
+    for unit in units or ():
+        diagnostics = unit.get("diagnostics") if isinstance(unit, dict) else None
+        if not isinstance(diagnostics, list):
+            continue
+        for diagnostic in diagnostics:
+            if not isinstance(diagnostic, dict):
+                continue
+            code = diagnostic.get("code")
+            if not isinstance(code, str) or code not in _FAILED_JOB_CODES:
+                continue
+            if diagnostic.get("runner_code") == ENGINE_VERSION_UNMET_CODE:
+                return diagnostic
+            if not first:
+                first = diagnostic
+    return first
 
 
 def settle_deck_engine_version_pin(
@@ -145,7 +206,10 @@ def settle_deck_engine_version_pin(
     mode; the receipt keeps its format. Everything a submit or a dry run can
     refuse before any launch -- a malformed pin, a local probe, the pre-submit
     manifest check (:func:`_enforce_published_engine_version_pin`) -- has
-    already run by the time the dispatcher calls this.
+    already run by the time the dispatcher calls this. A collected report
+    with no version is refused under the code
+    :func:`check_offhost_engine_version_pin` gives it, with the cause a
+    failed job's units recorded (issue #11029).
 
     A collected report the comparison refuses is kept rather than discarded
     with the error (issue #10833): by then the job is collected and its unit
@@ -171,7 +235,8 @@ def settle_deck_engine_version_pin(
                 f"collected, not by this dry run: {collector} compares the "
                 f"{backend} runner's reported ngspice version with the pin "
                 f"and fails closed with {ENGINE_VERSION_UNMET_CODE} on a "
-                "mismatch or a missing version"
+                "mismatch or runner pin refusal, and with "
+                f"{ENGINE_VERSION_UNREPORTED_CODE} for a missing version alone"
             )
         return
     try:
@@ -180,6 +245,7 @@ def settle_deck_engine_version_pin(
             backend,
             "ngspice",
             (report.get("environment") or {}).get("engine_version"),
+            report.get("units"),
         )
     except SimError as exc:
         outdir = report.get("outdir")

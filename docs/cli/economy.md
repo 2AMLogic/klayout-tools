@@ -20,6 +20,7 @@ klt economy <file> [--top <cell>] [--grid-cols N] [--grid-rows N]
                     [--device-classes (--deck <name> | --device-class-map <classes.json>)]
                     [--footprint-boundary X0,Y0,X1,Y1 --footprint-select <selector>]
                     [--leases <leases.json>]
+                    [--critical-paths]
                     [--format text|json]
 ```
 
@@ -73,6 +74,12 @@ klt economy <file> [--top <cell>] [--grid-cols N] [--grid-rows N]
   #8992) and the band the clearance between them must fall in. When given,
   adds a `leases` block with one measured, judged row per lease. See
   "Named-clearance leases" below.
+- `--critical-paths` — add a `critical_paths` block accounting for
+  `tight_bbox_um`'s width and height: ordered chains of the direct child
+  placements' selected footprints, the top cell's own drawn pieces and the
+  gaps between them, plus each contributor's X/Y slack (issue #11305). Read
+  on the content layers, like `tight_bbox_um`. See "Critical paths block"
+  below.
 - `--format` — `text` (default, a human-readable summary + per-cell table) or
   `json`.
 
@@ -157,7 +164,8 @@ With `--budget-um2`/`--reference-area-um2`, `budget`/`reference` blocks are
 additionally present (see "Budget and reference blocks" below); with
 `--leases`, a `leases` block (see "Named-clearance leases" below); with
 `--footprint-boundary`/`--footprint-select`, a `footprint_utilization` block
-(see "Footprint utilization block" below).
+(see "Footprint utilization block" below); with `--critical-paths`, a
+`critical_paths` block (see "Critical paths block" below).
 
 ### Top-level fields
 
@@ -193,6 +201,7 @@ additionally present (see "Budget and reference blocks" below); with
 | `reference`                     | object (optional)        | Present only with `--reference-area-um2`. See below. |
 | `area_eff`                      | object (optional)        | Present only when at least one `--area-eff-*` flag is given. See "AREA-EFF bounds-check block" below. |
 | `device_classes`                | object (optional)        | Present only with `--device-classes`: the top bbox split disjointly into MOS, resistor, capacitor, tap, routing and spacing area. See "Device-class block" below. |
+| `critical_paths`                | object \| null (optional) | Present only with `--critical-paths`: X and Y chains of contributors — child placements' selected footprints and the top cell's drawn pieces — whose spans and gaps account for `tight_bbox_um`, with per-contributor `slack_x_um`/`slack_y_um`; `null` when `tight_bbox_um` is. See "Critical paths block" below. |
 
 ### `whitespace_grid`
 
@@ -518,6 +527,169 @@ follow the `cell_footprint` table:
 footprint_utilization: 2 placement(s)  utilization=0.3000  inside=120.000 um2  outside=30.000 um2  union=150.000 um2  boundary=400.000 um2
   WRAP[0]/LEAF[1]: (8, 5) - (18, 15)  inside=100.000 um2  outside=0.000 um2
   WRAP[0]/LEAF[2]: (13, 5) - (23, 15)  inside=70.000 um2  outside=30.000 um2
+```
+
+### Critical paths block (`--critical-paths`)
+
+Opt-in (issue #11305). `tight_bbox_um` says how wide and tall the selected
+content is, and `dead_margins_um` and `largest_empty_regions` say where it is
+empty; neither says **which placements hold each extent open** — the chain of
+footprints and clearances a compaction step would have to close. With
+`--critical-paths` the report gains an additive top-level `critical_paths`
+object that accounts for `tight_bbox_um.width` on X and `tight_bbox_um.height`
+on Y, read-only, on the same top cell and content layers as `tight_bbox_um`
+(no `schema_version` bump; without the flag the output is unchanged). It
+needs neither `--attribute` nor `--flatten-wrappers`.
+
+```
+klt economy block.gds --top TOP --critical-paths --format json
+```
+
+**Contributors.** Two kinds of geometry take part, and nothing else does:
+
+- every direct child placement of the top cell, **one per array member**,
+  named as `attribution.children[].name` names it (`A[0]`, `LEAF[2]`; the
+  ordinal is by position among same-cell instances, so repeated placements
+  get distinct, stable IDs). Its footprint is the bounding box of the
+  child's **selected** geometry — the merged recursive region
+  `tight_bbox_um` is taken from — after transforming that geometry into
+  top-cell coordinates, never the child's full bbox: a shape on an unselected
+  layer, a zero-area shape, or a child that draws nothing selected
+  contributes nothing. The geometry is transformed first and boxed second, so
+  a magnified placement, or one rotated off the 90° grid, gets the box of its
+  rotated shapes rather than the larger box of a rotated box;
+- each merged piece of the geometry the top cell draws **itself** on the
+  selected layers, named `<top>.drawn[<n>]` by position. A perimeter ring
+  drawn in the top cell is one piece whose projection covers a whole axis.
+
+Their union is exactly the selected content, so each chain runs from one
+tight bound to the other. The block is `null` when `tight_bbox_um` is
+`null` (a `--content-layers` selection that draws nothing).
+
+**Rules, per axis.** Every contributor projects to one interval, in integer
+database units.
+
+- *Overlap.* Projections that share more than a point form one **span**.
+  Its length is the union of its members' projections, so coverage shared
+  by footprints on different rows or columns is counted once — the first
+  span below is A and B's 15 µm union, not 20 µm — and it lists every
+  member. Two footprints that merely touch are separate spans.
+- *Visibility.* Consecutive spans are joined by an **edge** whose `gap_um`
+  is the distance from the left span's end to the right span's start: the
+  empty interval between them, `0` for abutting footprints, never negative.
+  `from` is the member ending the left span and `to` the member starting the
+  right one — the two footprints that face each other across the gap.
+- *Ties.* When several members end (or start) a span — the same extent on
+  different rows — the first in list order is the representative.
+  Contributors are ordered by footprint position (left, bottom, right, top,
+  then name), and every list in the block keeps that order. The other tied
+  members have the same geometry and the same slack, so a zero-slack
+  contributor can sit on a tied chain the printed edge does not name.
+
+**Reconstructing the extent.** `spans[]` is ordered along the axis and
+`edges[i]` joins `spans[i]` to `spans[i+1]`. `spans[0].low_um` is the lower
+bound, `spans[i].high_um` is `spans[i+1].low_um - edges[i].gap_um`, and the
+last `high_um` is the upper bound; each `span_um` is `high_um - low_um`, the
+union of its `contributors[]` projected footprints (`contributors[]` at the
+block level gives each one's `bbox_um`). In integer dbu,
+`covered_um + gap_um == span_um` exactly; in JSON, allow for rounding within
+`dbu_um`.
+
+**Slack.** `contributors[]` carries one row per contributor with
+`slack_x_um` and `slack_y_um`. On an axis a contributor can move toward the
+lower bound by some room and toward the upper bound by another; its slack is
+the **smaller** of the two — the largest distance it can travel in *either*
+direction, so it is `0` as soon as one side is blocked. Between a 5 µm gap
+and a 3 µm gap a footprint has slack `3`, although it can move `-5` or `+3`:
+the signed movement in both directions is summarized by that one minimum.
+Each room ends at the first of two things it meets:
+
+1. the **fixed bound** — `tight_bbox_um`'s edge on that axis;
+2. **abutment** with the nearest contributor it does not overlap — touching
+   it is zero room.
+
+A contributor that overlaps it in projection (the same span, typically
+another row or column) does not limit it. Abutment is the only clearance
+this model knows: no process spacing rule, `--leases` band or `what_if`
+overlap is applied. A footprint at either bound therefore has zero slack on
+that axis — it *is* the bound.
+
+```json
+"critical_paths": {
+  "critical_path_x": {
+    "span_um": 30.0, "covered_um": 25.0, "gap_um": 5.0,
+    "spans": [
+      {"low_um": 0.0, "high_um": 15.0, "span_um": 15.0,
+       "contributors": ["A[0]", "B[0]"]},
+      {"low_um": 20.0, "high_um": 30.0, "span_um": 10.0, "contributors": ["C[0]"]}
+    ],
+    "edges": [{"from": "B[0]", "to": "C[0]", "gap_um": 5.0}]
+  },
+  "critical_path_y": {
+    "span_um": 15.0, "covered_um": 10.0, "gap_um": 5.0,
+    "spans": [
+      {"low_um": 0.0, "high_um": 5.0, "span_um": 5.0,
+       "contributors": ["A[0]", "C[0]"]},
+      {"low_um": 10.0, "high_um": 15.0, "span_um": 5.0, "contributors": ["B[0]"]}
+    ],
+    "edges": [{"from": "A[0]", "to": "B[0]", "gap_um": 5.0}]
+  },
+  "contributors": [
+    {"name": "A[0]", "kind": "instance", "cell": "A",
+     "bbox_um": {"left": 0.0, "bottom": 0.0, "right": 10.0, "top": 5.0,
+                 "width": 10.0, "height": 5.0},
+     "slack_x_um": 0.0, "slack_y_um": 0.0},
+    {"name": "B[0]", "kind": "instance", "cell": "B",
+     "bbox_um": {"left": 5.0, "bottom": 10.0, "right": 15.0, "top": 15.0,
+                 "width": 10.0, "height": 5.0},
+     "slack_x_um": 5.0, "slack_y_um": 0.0},
+    {"name": "C[0]", "kind": "instance", "cell": "C",
+     "bbox_um": {"left": 20.0, "bottom": 0.0, "right": 30.0, "top": 5.0,
+                 "width": 10.0, "height": 5.0},
+     "slack_x_um": 0.0, "slack_y_um": 0.0}
+  ]
+}
+```
+
+Three 10 × 5 µm cells: `A` at x 0–10 and `C` at x 20–30 on one row, `B` at
+x 5–15 on the row above. On X, `A` and `B` overlap on [5, 10] although no
+row holds both, so they share the 15 µm span and `B` — its member ending at
+15 — faces `C` across the 5 µm gap. `B` overlaps `A`, so `A` does not limit
+it: it has 5 µm of room each way on X, while `A` and `C` hold the bounds.
+On Y, `A` is the first-listed member ending the lower span, so it is the
+edge's `from` although `C` ends there too; every contributor touches a bound.
+
+| Field | Meaning |
+| ----- | ------- |
+| `critical_path_x`, `critical_path_y` | The chain on that axis: `span_um` (the tight extent, `tight_bbox_um.width` / `.height`), `covered_um` (the sum of `spans[].span_um`), `gap_um` (the sum of `edges[].gap_um`), `spans[]` and `edges[]`. |
+| `spans[]` | `{low_um, high_um, span_um, contributors[]}` — one per covered interval, ordered along the axis; `contributors[]` names its members in list order. |
+| `edges[]` | `{from, to, gap_um}` — `edges[i]` joins `spans[i]` to `spans[i+1]`: the two facing members and the empty gap between them. `[]` when the axis is one span (for example under a perimeter ring). |
+| `contributors[]` | `{name, kind, cell, bbox_um, slack_x_um, slack_y_um}` — every contributor in list order. `kind` is `instance` or `drawn`; `cell` is the child cell, or the top cell for a drawn piece; `bbox_um` is the footprint in top-cell coordinates. |
+
+**Composition.** The block follows `--content-layers` and the reserved
+annotation-layer exclusion exactly as `tight_bbox_um` does, and `--what-if`
+edits are applied before contributors are collected, so the chain measures
+the hypothetical placement. The names are the ones `--attribute` gives the
+same placements; combine the flags to cross-reference.
+
+In `text` format a `critical_path_x:` / `critical_path_y:` line each, one
+line per span and edge, and a `slack_um:` list follow the other optional
+sections; with no selected content the single line `critical_paths: null`
+is printed instead:
+
+```
+critical_path_x: span=30.000 um  covered=25.000 um  gap=5.000 um
+  [0, 15]  A[0], B[0]
+  B[0] -> C[0]  gap=5.000 um
+  [20, 30]  C[0]
+critical_path_y: span=15.000 um  covered=10.000 um  gap=5.000 um
+  [0, 5]  A[0], C[0]
+  A[0] -> B[0]  gap=5.000 um
+  [10, 15]  B[0]
+slack_um:
+  A[0]: x=0.000  y=0.000
+  B[0]: x=5.000  y=0.000
+  C[0]: x=0.000  y=0.000
 ```
 
 ### Device-class block (`--device-classes`)
@@ -962,10 +1134,10 @@ on the content layers — see "Content layers" below.
 The top-level figures — `drawn_area_um2`, `utilization`, `tight_bbox_um`,
 `bbox_tightness`, `dead_margins_um`, `whitespace_area_um2`,
 `whitespace_fraction`, `whitespace_grid`, `largest_empty_regions` and
-`empty_region_count` — and the `area_eff` checks built on them all describe
-one merged region: the union of the **content layers** under `top`. By
-default that is every layer of the stream outside the reserved 990-999
-annotation range.
+`empty_region_count` — the `area_eff` checks built on them and the opt-in
+`critical_paths` block all describe one merged region: the union of the
+**content layers** under `top`. By default that is every layer of the stream
+outside the reserved 990-999 annotation range.
 
 That default saturates for a macro that carries a boundary or `areaid`
 rectangle over its whole bounding box, or a blanket well/implant layer
@@ -1027,13 +1199,16 @@ the input's own geometry; the same input always produces the same output
 `largest_empty_regions` by descending `area_um2`; `rows[]` within
 `row_utilization` by ascending `bbox_um.bottom`; `content_layers.layers` by
 `(layer, datatype)`; `footprint_utilization.placements[]` by hierarchy
-(each level by cell name, then position), whatever the selector order.
+(each level by cell name, then position), whatever the selector order;
+`critical_paths` spans and edges along each axis, and its contributors by
+footprint position (left, bottom, right, top, then name).
 
 ## Text format
 
 The default `text` format prints a summary, the largest empty regions,
 `row_utilization`/`budget`/`leases`/`reference`/`area_eff` (when present),
-`footprint_utilization` (when present), and a per-cell utilization table.
+`footprint_utilization` and `critical_paths` (when present), and a per-cell
+utilization table.
 It is intended for human eyes and its exact layout is **not** part of the
 contract — parse the JSON instead.
 

@@ -135,8 +135,10 @@ def test_fitting_deck_list_gains_only_the_preflights_own_assessment(
     report = run_local(tmp_path, _deck_batch(tmp_path), outdir="out")
     remote = report["environment"]["remote"]
     ceiling = remote["job_ceiling"]
-    assert ceiling["unit_count"] == 1
-    assert ceiling["per_unit_timeout_s"] == 150
+    # Issue #11342: the block describes the list's two decks at the larger
+    # timeout, not one unit carrying the list's serial worst case.
+    assert ceiling["unit_count"] == ceiling["job_unit_count"] == 2
+    assert ceiling["per_unit_timeout_s"] == 120
     assert ceiling["job_bound_s"] == _BOUND_S
     assert ceiling["exceeds_ceiling"] is False
     assert ceiling["image_profile"] == "sim"

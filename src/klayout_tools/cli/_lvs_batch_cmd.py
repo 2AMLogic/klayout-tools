@@ -17,8 +17,9 @@ from typing import Any
 
 from .. import lvs_batch
 from ..deck_hash_assertion import assert_deck_hash
-from ..lvs import _merge_layout_deck, load_request_arg
+from ..lvs import load_request_arg
 from ..lvs_base import LvsError
+from ..lvs_deck_module import merge_layout_deck
 from ..lvs_portable import portable_lvs_response
 from ..lvs_replay import _validate_omit_mismatches
 from ..lvs_run_options import _validate_portable_paths, _validate_request_fields
@@ -60,8 +61,10 @@ def maybe_run(args: argparse.Namespace) -> int | None:
             return emit_error("lvs", refusal, args.format)
         if args.deck_file is not None or args.deck_var:
             raise lvs_batch.LvsBatchError(
-                "--deck-file/--deck-var apply to engine 'klayout-runset', "
-                "which --backend batch does not support; use --backend local"
+                "--deck-file/--deck-var cannot be forwarded by --backend "
+                "batch: a --deck-var needs engine 'klayout-runset', which the "
+                "runner does not support, and a --deck-file deck module must "
+                "be imported on the executing host; use --backend local"
             )
         report = _run(args)
     except LvsError as exc:
@@ -93,8 +96,15 @@ def _run(args: argparse.Namespace) -> dict[str, Any]:
     request, base_dir = load_request_arg(args.request)
     batch_spec = request.pop("batch", None)
     _validate_request_fields(request)
+    if request.get("deck_file") is not None:
+        raise lvs_batch.LvsBatchError(
+            "deck_file cannot be forwarded by --backend batch: a "
+            "klayout-runset deck needs the standalone klayout application "
+            "and a klayout deck module must be imported on the executing "
+            "host; use --backend local"
+        )
     portable = _validate_portable_paths(request.get("portable_paths"))
-    _merge_layout_deck(request, args.deck)
+    merge_layout_deck(request, args.deck)
     _validate_omit_mismatches(request.get("omit_mismatches"))
     if getattr(args, "omit_mismatches", False):
         request["omit_mismatches"] = True

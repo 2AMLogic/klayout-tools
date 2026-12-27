@@ -10,6 +10,7 @@ provision script, or the network.
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 from helpers.subprocess_fakes import fake_completed, read_job_contract
 
@@ -124,6 +125,36 @@ def deck_fleet_read(argv, specs):
     return read_job_contract(argv, specs)
 
 
+def _status_read(fleet, job_id):
+    """One ``status.json`` read: the state the fleet's poll would see, absent
+    for a job it never got."""
+    from klayout_tools import sim_batch as sb
+
+    if job_id not in fleet.specs:
+        return fake_completed(returncode=1, stderr="NoSuchKey")
+    try:
+        status = fleet.poll(None, job_id)
+    except sb.BatchJobInterrupted:
+        status = {"state": "interrupted"}
+    except sb.BatchPollTimeout as exc:
+        if exc.last_state is None:
+            return fake_completed(returncode=1, stderr="NoSuchKey")
+        status = {"state": exc.last_state}
+    return fake_completed(json.dumps(status))
+
+
+def _inputs_read(fleet, job_id, local_dir):
+    """A download of the ``inputs/`` a job uploaded. A job that has none
+    leaves the directory empty and still succeeds, as the real CLI does."""
+    spec = fleet.specs.get(job_id)
+    for item in spec.inputs if spec else ():
+        content = item.content
+        if item.local_path is not None:
+            content = Path(item.local_path).read_text(encoding="utf-8")
+        (Path(local_dir) / item.name).write_text(content, encoding="utf-8")
+    return fake_completed()
+
+
 def install_fake_batch(monkeypatch, fleet):
     from klayout_tools import sim_batch as sb
 
@@ -131,9 +162,16 @@ def install_fake_batch(monkeypatch, fleet):
         with sb.sim_batch_observer.publication(job_id):
             fleet.submit(config, job_id, spec, **kwargs)
 
-    monkeypatch.setattr(
-        sb, "_run_subprocess", lambda argv, _: deck_fleet_read(argv, fleet.specs)
-    )
+    def run(argv, _timeout_s):
+        if str(argv[-2]).endswith("/status.json"):
+            return _status_read(fleet, argv[-2].split("/")[-2])
+        if "--recursive" in argv:
+            source, local_dir = argv[argv.index("cp") + 1 :][:2]
+            assert source.endswith("/inputs/")
+            return _inputs_read(fleet, source.split("/")[-3], local_dir)
+        return deck_fleet_read(argv, fleet.specs)
+
+    monkeypatch.setattr(sb, "_run_subprocess", run)
     monkeypatch.setattr(sb, "submit_job", submit)
     monkeypatch.setattr(sb, "launch_job", fleet.launch)
     monkeypatch.setattr(sb, "poll_status", fleet.poll)

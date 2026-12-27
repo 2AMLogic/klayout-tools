@@ -341,8 +341,9 @@ class TestDeckPdkMatchSplit:
         _install(monkeypatch, fleet)
         request = _gated_split_request(tmp_path)
         _run(tmp_path, request, max_units_per_job=2)
-        jobs = list(fleet.specs)
-        fleet.statuses[jobs[1]] = {"state": "running"}
+        # Shards submit in parallel, so find the second one's job by its decks.
+        second_job = next(j for j in fleet.specs if "d2" in _staged_ids(fleet.specs[j]))
+        fleet.statuses[second_job] = {"state": "running"}
         monkeypatch.setattr(
             sb,
             "_read_status",

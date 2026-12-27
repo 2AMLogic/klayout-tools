@@ -12,6 +12,7 @@ import re
 
 import pytest
 
+from _place_and_route_macro_lib_support import _one_arc_lib
 from helpers import place_and_route_search_fakes as fakes
 from helpers.place_and_route_search_fakes import (
     _setup,
@@ -33,7 +34,6 @@ from klayout_tools.place_and_route_search import REPORT_FILENAME, TRIALS_DIRNAME
 from test_place_and_route import _write, _write_macro_lef
 from test_place_and_route_batch import fake
 from test_place_and_route_batch_single import _single
-from test_place_and_route_macro_lib import _one_arc_lib
 from test_place_and_route_macro_views import _stub_view_writers
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")

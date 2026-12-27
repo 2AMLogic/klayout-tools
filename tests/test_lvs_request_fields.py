@@ -70,13 +70,16 @@ def test_comment_annotation_is_accepted_and_changes_nothing(
     args = ["lvs", str(path), "--format", "json"]
 
     assert main(args) == 0
-    without = capsys.readouterr().out
-    assert json.loads(without)["status"] == "match"
+    without = json.loads(capsys.readouterr().out)
+    assert without["status"] == "match"
 
     resistor_request["_comment"] = value
     path.write_text(json.dumps(resistor_request))
     assert main(args) == 0
-    assert capsys.readouterr().out == without
+    annotated = json.loads(capsys.readouterr().out)
+    # Only each run's wall seconds differ (issue #11432).
+    annotated.pop("timing"), without.pop("timing")
+    assert annotated == without
 
 
 def test_known_short_nets_changes_verdict(tmp_path, capsys, resistor_request):

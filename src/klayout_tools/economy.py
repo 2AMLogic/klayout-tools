@@ -44,8 +44,9 @@ acceptance criteria:
   "whitespace fraction by quadrant/grid" as a separate, coarser-granularity
   view a reviewer can scan at a glance.
 - **Per-cell utilization** (own local geometry only, not flattened -- see
-  :func:`_per_cell_utilization`), so a revision can tell *which library
-  cell* is the sparse one, not just that the assembled top is sparse.
+  :func:`klayout_tools.economy_cells.per_cell_utilization`), so a revision
+  can tell *which library cell* is the sparse one, not just that the
+  assembled top is sparse.
 - **Row utilization** for digital-looking blocks (:func:`row_utilization`):
   a best-effort clustering of the top cell's direct placed instances into
   std-cell-style rows, purely from GDS instance geometry (no DEF ``ROW``
@@ -62,14 +63,16 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-from ._layout import bbox_um_dict, cells_in_hierarchy, load_layout, resolve_top_cell
+from ._layout import bbox_um_dict, load_layout, resolve_top_cell
 from ._provenance import build_provenance
 from .economy_bands import leaf_bands
+from .economy_cells import per_cell_utilization
 from .economy_content import (
     content_selection,
     merged_region,
     reserved_annotation_pairs,
 )
+from .economy_critical_paths import attach_critical_paths
 from .economy_device_classes import (
     attach_device_classes,
     check_device_class_args,
@@ -110,52 +113,6 @@ class EconomyError(Exception):
     The CLI turns this into a clean stderr message + exit code 1, never a
     traceback.
     """
-
-
-def _per_cell_utilization(
-    kdb: Any,
-    layout: Any,
-    top_cell: Any,
-    dbu: float,
-    annotation_pairs: set[tuple[int, int]],
-) -> list[dict[str, Any]]:
-    """Utilization of each cell definition's own *local* geometry (not
-    flattened/recursive) over its own local drawn extent, for every cell in
-    ``top_cell``'s hierarchy that draws at least one non-annotation shape.
-
-    This is deliberately local-only (mirroring ``cells_report``'s own
-    ``shapes`` field convention), not the recursive/flattened figure the
-    top-level report already gives: a pure-assembly cell with no local
-    shapes of its own would otherwise report a meaningless 0-over-huge-bbox
-    number, and recursive per-cell computation is O(cells x layers x
-    hierarchy depth) -- worth avoiding when the top-level number already
-    covers "how dense is the whole design". Cells with no local drawn
-    geometry at all are omitted (utilization is undefined for a pure
-    wrapper cell), sorted by name for deterministic output.
-    """
-    entries: list[dict[str, Any]] = []
-    for cell in cells_in_hierarchy(layout, top_cell):
-        local_drawn = merged_region(
-            kdb, layout, cell, annotation_pairs, recursive=False
-        )
-        if local_drawn.is_empty():
-            continue
-        local_bbox = local_drawn.bbox()
-        local_bbox_area_um2 = local_bbox.area() * dbu * dbu
-        drawn_area_um2 = local_drawn.area() * dbu * dbu
-        entries.append(
-            {
-                "name": cell.name,
-                "bbox_um": bbox_um_dict(local_bbox, dbu),
-                "bbox_area_um2": local_bbox_area_um2,
-                "drawn_area_um2": drawn_area_um2,
-                "utilization": (
-                    drawn_area_um2 / local_bbox_area_um2 if local_bbox_area_um2 else 0.0
-                ),
-            }
-        )
-    entries.sort(key=lambda e: e["name"])
-    return entries
 
 
 def _attribution_block(
@@ -268,6 +225,7 @@ def economy_report(
     *,
     content_layers: Sequence[Sequence[int]] | None = None,
     footprint: FootprintRequest | None = None,
+    critical_paths: bool = False,
 ) -> dict[str, Any]:
     """Compute the layout-economy report for one top cell of a GDSII/OASIS
     stream.
@@ -336,6 +294,12 @@ def economy_report(
     ``footprint`` (issue #10496) adds a ``footprint_utilization`` block: the
     merged bounding boxes of the selected placements, clipped to a declared
     boundary. See :mod:`klayout_tools.economy_footprint_utilization`.
+
+    ``critical_paths`` (issue #11305) adds a ``critical_paths`` block
+    attributing ``tight_bbox_um``'s width and height to ordered chains of
+    child footprints, top-level drawn pieces and the gaps between them,
+    with per-contributor X/Y slack; ``None`` when ``tight_bbox_um`` is.
+    See :mod:`klayout_tools.economy_critical_paths`.
     """
     check_pnr_args(pnr_report, attribute)
     check_device_class_args(deck, device_class_map, device_classes)
@@ -400,7 +364,7 @@ def economy_report(
     empty_regions, empty_region_count = largest_empty_regions(
         kdb, drawn, bbox, dbu, max_empty_regions
     )
-    cells = _per_cell_utilization(kdb, layout, top_cell, dbu, annotation_pairs)
+    cells = per_cell_utilization(kdb, layout, top_cell, dbu, annotation_pairs)
 
     report: dict[str, Any] = {
         "schema_version": SCHEMA_VERSION,
@@ -491,6 +455,9 @@ def economy_report(
         device_class_map,
     )
     attach_footprint_union(report, kdb, top_cell, dbu, footprint, EconomyError)
+    attach_critical_paths(
+        report, kdb, layout, top_cell, dbu, annotation_pairs, selection, critical_paths
+    )
 
     report["provenance"] = build_provenance(input_path=path)
 
