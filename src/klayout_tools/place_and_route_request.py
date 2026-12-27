@@ -29,7 +29,7 @@ from functools import partial
 from typing import Any
 
 from . import macros as macro_spec
-from . import place_and_route_clock as _clock
+from . import place_and_route_clock_request as _clock_request
 from . import place_and_route_groups as groups_spec
 from ._dont_use import validate_patterns
 from ._jsonnum import is_finite_number, is_int, is_number
@@ -49,7 +49,7 @@ from .pdk_root_token import PdkRootSource
 from .place_and_route_asap7 import RVT_LIBRARIES, RVT_LIBRARY_DEFAULTS
 from .place_and_route_base import STAGE_ORDER
 from .place_and_route_base import PlaceAndRouteError as PlaceAndRouteError
-from .place_and_route_clock import ClockConstraints, validate_clock_constraints
+from .place_and_route_clock import ClockConstraints
 from .place_and_route_hints import NETLIST_HINT
 from .place_and_route_layers import (
     _ROUTING_LAYER_STACK as _ROUTING_LAYER_STACK,
@@ -729,7 +729,7 @@ def _reject_wired_port_less_pins(
 
 
 _CONSTRAINT_KEYS = {
-    *_clock.CLOCK_CONSTRAINT_KEYS,
+    *_clock_request.CLOCK_CONSTRAINT_KEYS,
     "max_transition_ns",
     "max_capacitance_pf",
     "max_fanout",
@@ -761,7 +761,7 @@ def _validate_constraints(
         raise PlaceAndRouteError(
             "request.constraints has unknown field(s): " + ", ".join(sorted(unknown))
         )
-    clocks = validate_clock_constraints(constraints)
+    clocks = _clock_request.validate_clock_constraints(constraints)
 
     max_transition_ns = _optional_positive_constraint(constraints, "max_transition_ns")
     max_capacitance_pf = _optional_positive_constraint(
