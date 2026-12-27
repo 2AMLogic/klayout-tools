@@ -33,18 +33,56 @@ _STRING_BREAK_RE = re.compile(rb"\\\r*[^\r]|\}")
 _EMPTY_STRING_RE = re.compile(rb"\{\r*(?:\}|(?:\\\r*)?\x00)")
 #: Where an unknown record can end: at a newline, unless a string opens first.
 _UNKNOWN_BREAK_RE = re.compile(rb"[{\n]")
-#: What ``fscanf`` converts for ``%d`` and ``%hd``.
-_INT_RE = re.compile(_WS + rb"[+-]?\d+")
+# The two patterns below match what one ``fscanf`` conversion takes off the
+# stream, which is not only the numbers it accepts. A match always succeeds
+# and ends where the stream is left; its ``ok`` group is ``None`` when the
+# conversion failed. After a failure xschem discards the rest of the line it
+# is then on, so one byte more or less can decide whether a line is lost.
+#: ``%d`` and ``%hd``. A sign with no digit after it stays consumed.
+_INT_RE = re.compile(_WS + rb"[+-]?(?P<ok>\d+)?")
 
 
-def _double_re(allow_bare_exponent: bool) -> re.Pattern[bytes]:
-    """What ``fscanf`` converts for ``%lf``. glibc converts a dangling
-    exponent such as ``1e+``; macOS rejects it."""
-    digits = rb"\d*" if allow_bare_exponent else rb"\d+"
+def _double_re(glibc: bool) -> re.Pattern[bytes]:
+    """``%lf``.
+
+    glibc converts a dangling exponent (``1e+``) and ``0x.``, and takes
+    ``nan`` without a ``(...)`` suffix. When a word such as ``inf`` or
+    ``nan`` stops short, it also consumes the character that did not continue
+    it, so ``+N`` at the end of a line leaves xschem on the next line. The
+    other branch is for C libraries klt has not measured: the standard forms,
+    with the same failures as glibc, which over-reports on a record that is
+    short either way if the library puts more back.
+    """
+    if glibc:
+        words = rb"nan|infinity|inf(?!i)"
+        exponent = rb"[+-]?\d*"
+        hexadecimal = (
+            rb"0x(?:[0-9a-f]+(?:\.[0-9a-f]*)?(?:p" + exponent + rb")?"
+            rb"|\.(?:[0-9a-f]+(?:p" + exponent + rb")?)?)"
+        )
+        decimal = rb"(?!0x)"
+    else:
+        words = rb"inf(?:inity)?|nan(?:\(\w*\))?"
+        exponent = rb"[+-]?\d+"
+        hexadecimal = (
+            rb"0x(?:[0-9a-f]+(?:\.[0-9a-f]*)?|\.[0-9a-f]+)(?:p" + exponent + rb")?"
+        )
+        decimal = b""
+    decimal += rb"(?:\d+\.?\d*|\.\d+)(?:e" + exponent + rb")?"
+    # What a failed conversion keeps: a word cut short and the byte that cut
+    # it, a bare ``0x`` or dot, or nothing past the sign.
+    cut_word = rb"(?:n(?:an?)?|i(?:n(?:f(?:i(?:n(?:i(?:ty?)?)?)?)?)?)?)(?s:.)?"
     return re.compile(
-        _WS + rb"[+-]?(?:inf(?:inity)?|nan(?:\(\w*\))?"
-        rb"|0x(?:[0-9a-f]+(?:\.[0-9a-f]*)?|\.[0-9a-f]+)(?:p[+-]?" + digits + rb")?"
-        rb"|(?:\d+\.?\d*|\.\d+)(?:e[+-]?" + digits + rb")?)",
+        _WS
+        + rb"[+-]?(?:(?P<ok>"
+        + words
+        + rb"|"
+        + hexadecimal
+        + rb"|"
+        + decimal
+        + rb")|"
+        + cut_word
+        + rb"|0x|\.|)",
         re.ASCII | re.IGNORECASE,
     )
 
@@ -161,43 +199,13 @@ class RecordReader:
 
     def number(self, step: str) -> re.Match[bytes] | None:
         pattern = _DOUBLE_RE if step == "f" else _INT_RE
-        converted = pattern.match(self.data, self.pos)
-        if converted is None:
-            landing = self._stopped(pattern)
-            self.failure = NumberFailure(self.pos, landing, step)
-            self.pos = landing
-        else:
-            self.pos = converted.end()
-        return converted
-
-    def _stopped(self, pattern: re.Pattern[bytes]) -> int:
-        """Where glibc's ``fscanf`` leaves the stream once ``pattern`` failed.
-
-        It skips white space, then reads what could begin the number and
-        keeps it: a sign or a dot, and for a double the start of ``inf`` or
-        ``nan`` together with the first character that does not continue the
-        word. A character that cannot begin a number is put back. So after
-        ``N`` and a line break, xschem is on the next line already. Measured
-        on glibc; another C library may put more back, which klt then
-        over-reports on a record that is short either way.
-        """
-        found = TAG_RE.search(self.data, self.pos)
-        if found is None:
-            return len(self.data)
-        start = found.start()
-        first = self.data[start : start + 1]
-        if first in b"+-" or (first == b"." and pattern is not _INT_RE):
-            return start + 1
-        if pattern is not _INT_RE and first in b"iInN":
-            word = b"inf" if first in b"iI" else b"nan"
-            kept = 1
-            while kept < len(word) and (
-                self.data[start + kept : start + kept + 1].lower()
-                == word[kept : kept + 1]
-            ):
-                kept += 1
-            return min(start + kept + (kept < len(word)), len(self.data))
-        return start
+        read = pattern.match(self.data, self.pos)
+        assert read is not None  # both patterns also match an empty field
+        before, self.pos = self.pos, read.end()
+        if read["ok"] is None:
+            self.failure = NumberFailure(before, self.pos, step)
+            return None
+        return read
 
     def fields(self, kind: bytes, layer_count: int | None) -> Iterable[str]:
         """Read any drawing header and return the fields its loader attempts next."""

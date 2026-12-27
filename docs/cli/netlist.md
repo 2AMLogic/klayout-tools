@@ -781,16 +781,22 @@ names in a `** sch_path:` comment. These are not read:
   complete record, and so is `T {note} 0 0 0 0` then `0.4 0.4 {}`.
 - A record that runs out at the end of the file, or whose next line is a
   comment, discards nothing xschem would have kept, and passes.
-- glibc keeps the characters it read while looking for the missing number
-  and puts back only the last: a sign or a dot, and the start of `inf` or
-  `nan` with the first character that does not continue the word. So
-  `L 4 0 0 10 N` on its line, then an instance on the next, loses that
-  instance as well, and the error names the instance's line as discarded.
-  A line that is only `-`, `.`, `inx` or `NN` has nothing left to discard,
-  and passes.
-  On macOS xschem stays on the stray letter's line and keeps the next one, but
-  klt follows glibc there: it still fails the run on the short record and
-  names the kept line as discarded.
+- glibc keeps the characters it read while looking for a number. After a
+  sign or a dot it puts the next character back. When a word such as `inf` or
+  `nan` stops short, it keeps the character that did not continue the word
+  too. So `L 4 0 0 10 N` or `L 4 0 0 10 +N` on its line, then an instance on
+  the next, loses that instance as well, and the error names the instance's
+  line as discarded. A line that is only `-`, `.`, `inx` or `NN` has nothing
+  left to discard, and passes.
+- A conversion can also succeed on characters that are not all part of the
+  value. glibc converts `0x.` whole, so `L 4 0 0 0x.` is still short of its
+  fourth coordinate. It takes `nan` without the `(...)`, so
+  `L 4 0 0 nan(0)` stops at `(0)` on its own line: the run passes with both
+  resistors.
+- The three items above are what glibc does. A C library that puts more back
+  keeps lines that glibc discards. With `L 4 0 0 10 N`, klt on macOS still
+  fails the run on the short record and names a line that xschem kept as
+  discarded.
 - Two short records in a row: the first discards the second. One record is
   reported, and `discarded` is the second.
 - `L 9999 0 0`, whose layer xschem rejects: xschem stops at the layer and

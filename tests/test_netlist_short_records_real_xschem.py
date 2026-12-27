@@ -29,8 +29,10 @@ from test_netlist_short_records import (
     CASES,
     CONTROL,
     CONTROL_CARDS,
+    GLIBC_READING,
     HEADER,
     LINE,
+    LINE_WARNING,
     R1,
     R2,
     _schematic,
@@ -59,9 +61,12 @@ _OTHER_GATES = {
         EMPTY_SYMBOL_REFERENCE_CODE,
     ),
 }
-#: ``CASES`` rows that rest on glibc's ``fscanf`` keeping the start of ``inf``
-#: or ``nan``. macOS's C library does not, so xschem keeps the next line there.
-_GLIBC_ONLY = {
+#: ``CASES`` rows that rest on what glibc's ``fscanf`` keeps of a number. For
+#: the start of ``inf`` or ``nan``, macOS's C library keeps nothing, so xschem
+#: keeps the next line there.
+_GLIBC_ONLY = GLIBC_READING | {
+    "sign-and-nan-start",
+    "sign-and-inf-start",
     "inf-start-on-the-record's-line",
     "nan-start-line",
     "nan-start-and-a-letter",
@@ -121,6 +126,19 @@ _SHORT_RECORDS = [
         id="layer-converts-to-four",
     ),
     "P 9999 2\nB 5 0 0 10",
+    *(
+        pytest.param(
+            record,
+            marks=pytest.mark.skipif(
+                platform.libc_ver()[0] != "glibc", reason="glibc %lf consumption"
+            ),
+            id=name,
+        )
+        for name, record in {
+            "sign-and-nan-start": LINE + " +N",
+            "hex-prefix-and-dot": "L 4 0 0 0x.",
+        }.items()
+    ),
 ]
 
 
@@ -134,7 +152,8 @@ def test_generate_and_check_reject_the_deck_missing_r1(
     finding = {
         "schematic": schematic,
         "line": line,
-        "record": records.splitlines()[-1],
+        # A record is shown up to its last number.
+        "record": records.splitlines()[-1].removesuffix(" +N"),
         "discarded_line": line + 1,
         "discarded": R1,
     }
@@ -206,6 +225,22 @@ def test_the_control_still_generates_both_resistors(tmp_path, rcfile, capsys):
         "missing fields for TEXT object, ignoring" in document["diagnostics"]["stderr"]
     )
     assert _cards(output) == CONTROL_CARDS.splitlines()
+
+
+@pytest.mark.skipif(platform.libc_ver()[0] != "glibc", reason="glibc %lf consumption")
+def test_nan_with_parentheses_keeps_both_resistors(tmp_path, rcfile, capsys):
+    """xschem warns and discards ``(0)``, on the record's own line."""
+    schematic = _schematic(tmp_path, HEADER + _then_resistors("L 4 0 0 nan(0)"))
+    output = tmp_path / "block.spice"
+
+    assert main(_argv(schematic, output, rcfile)) == 0
+
+    document = json.loads(capsys.readouterr().out)
+    assert document["status"] == "generated"
+    assert LINE_WARNING in document["diagnostics"]["stderr"]
+    assert _cards(output) == CONTROL_CARDS.splitlines()
+    assert main(_argv(schematic, output, rcfile, "--check")) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "match"
 
 
 @pytest.mark.parametrize(

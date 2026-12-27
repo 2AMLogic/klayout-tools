@@ -12,6 +12,7 @@ and keeps ``R1``. So the warning triggers the gate and klt's own reading of
 the schematic decides. The stub cases extend ``test_netlist.py``'s
 stub-xschem contract (see its module docstring): the stub writes the deck
 and the stderr text that real xschem 3.4.7 produced for the same schematic.
+The cases for klt's reading alone are in ``test_netlist_short_records_scan.py``.
 The live cases, which run real xschem, are in
 ``test_netlist_short_records_real_xschem.py``. ``CASES`` is one table for
 both: what the scan reports has to agree with what xschem discards.
@@ -30,9 +31,7 @@ import pytest
 from klayout_tools import netlist_short_records as short_records
 from klayout_tools.cli import main
 from klayout_tools.netlist import NetlistError, run_netlist
-from klayout_tools.netlist_schematic_records import RECORD_SHAPES
 from klayout_tools.netlist_short_records import (
-    _short_records,
     check_no_short_record,
 )
 from test_netlist import (  # noqa: F401  (argv_log is a fixture)
@@ -135,6 +134,14 @@ CASES: dict[str, Case] = {
     "inf-start-on-the-record's-line": Case(f"{LINE} N\n{R1}\n{R2}\n", [(7, 8)], {"R1"}),
     "nan-start-line": Case(f"{LINE}\ni\n{R1}\n{R2}\n", [(7, 9)], {"R1"}),
     "nan-start-and-a-letter": Case(f"{LINE}\nin\n{R1}\n{R2}\n", [(7, 9)], {"R1"}),
+    # A sign in front of the word changes nothing: the line break still goes.
+    "sign-and-nan-start": Case(_then_resistors(f"{LINE} +N"), [(7, 8)], {"R1"}),
+    "sign-and-inf-start": Case(_then_resistors(f"{LINE} -in"), [(7, 8)], {"R1"}),
+    "infinity-cut-short": Case(_then_resistors(f"{LINE} infi"), [(7, 8)], {"R1"}),
+    # ``0x.`` converts whole, so the fourth number is sought on the next line.
+    "hex-prefix-and-dot": Case(_then_resistors("L 4 0 0 0x."), [(7, 8)], {"R1"}),
+    # glibc takes ``nan`` and leaves ``(0)`` for the next field to fail on.
+    "nan-with-parentheses": Case(_then_resistors("L 4 0 0 nan(0)"), [], set()),
     "discards-a-wire": Case(f"{LINE}\nN 0 0 10 0 {{}}\n{R1}\n{R2}\n", [(7, 8)], set()),
     "letter-on-its-own-line": Case(f"{LINE}\nx\n{R1}\n{R2}\n", [(7, 8)], set()),
     "two-reported": Case(
@@ -194,6 +201,9 @@ CASES: dict[str, Case] = {
         _then_resistors("C {} 0 0 0 0 {name=X1}"), [], set()
     ),
 }
+
+#: ``CASES`` rows that klt itself reads differently under another C library.
+GLIBC_READING = {"infinity-cut-short", "hex-prefix-and-dot", "nan-with-parentheses"}
 
 
 def _schematic(tmp_path: Path, text: str, name: str = "block.sch") -> str:
@@ -256,83 +266,6 @@ def lost_deck(tmp_path, argv_log, monkeypatch) -> Path:
 # --------------------------------------------------------------------------- #
 # The scan
 # --------------------------------------------------------------------------- #
-
-
-def test_an_unclosed_string_reads_to_the_end_and_is_not_reported():
-    """xschem reads the rest of the file as the string, so nothing follows
-    the record that could be discarded."""
-    for tail in ("L 4 0 0 10 20 {a\nT\n", "Z {a\nT\n", "[\nG {}\nT\n"):
-        data = (HEADER + f"{R1}\n{R2}\n" + tail).encode("utf-8")
-
-        assert _short_records(data) == []
-
-
-@pytest.mark.parametrize("case", CASES.values(), ids=CASES.keys())
-def test_scan_reports_each_record_that_takes_a_line(case):
-    data = (HEADER + case.text).encode("utf-8")
-
-    found = _short_records(data)
-
-    assert [
-        (data.count(b"\n", 0, start) + 1, data.count(b"\n", 0, discarded) + 1)
-        for start, _, discarded, _, _ in found
-    ] == case.reported
-
-
-@pytest.mark.parametrize(("count", "record"), [(18, b"B 5 0 0 10"), (19, b"L 18")])
-def test_layer_rejection_resumes_on_the_correct_record(count, record):
-    data = _then_resistors("L 18\nB 5 0 0 10").encode()
-
-    [(start, end, *_)] = _short_records(data, count)
-
-    assert data[start:end] == record
-
-
-def test_a_finding_carries_the_record_and_what_it_discarded():
-    data = (HEADER + _then_resistors(LINE)).encode("utf-8")
-
-    [(start, end, discarded, resume, report)] = _short_records(data)
-
-    assert (data[start:end], data[discarded:resume]) == (LINE.encode(), R1.encode())
-    assert report == LINE_WARNING
-
-
-def test_what_glibc_keeps_of_a_number_is_not_part_of_the_discard():
-    """glibc keeps ``N`` and the character after it when ``nan`` does not
-    follow, so xschem's discard starts two characters on."""
-    data = (HEADER + f"{LINE}\nN 0 0 10 0 {{}}\n" + R1 + "\n").encode("utf-8")
-
-    [(_, _, discarded, resume, *_)] = _short_records(data)
-
-    assert data[discarded:resume] == b"0 0 10 0 {}"
-
-
-def test_a_record_may_read_its_numbers_from_several_lines():
-    data = (HEADER + "L\n4\n0\n0\n10\n" + R1 + "\n").encode("utf-8")
-
-    [(_, end, *_)] = _short_records(data)
-
-    assert data[:end].endswith(b"L\n4\n0\n0\n10")
-
-
-def test_a_large_polygon_point_count_is_followed_not_looped_through():
-    """A million points are asked for and three numbers follow. The scan
-    stops at the first one that is missing, as xschem does."""
-    data = f"P 4 1000000\n0 0\n{R1}\n".encode()
-
-    [(_, _, _, resume, *_)] = _short_records(data)
-
-    assert data[:resume].endswith(R1.encode())
-
-
-@pytest.mark.parametrize("kind", sorted(short_records._REPORTS))
-def test_every_number_of_a_reported_record_has_its_report(kind):
-    """A record is reported only through the report its failure prints, so
-    each of its number steps has to name one. A step without an entry could
-    never be attributed, and its record would be lost in silence."""
-    steps = set(RECORD_SHAPES[kind]) & set("lpdf")
-
-    assert steps <= short_records._REPORTS[kind].keys()
 
 
 def test_long_text_is_cut(tmp_path):
