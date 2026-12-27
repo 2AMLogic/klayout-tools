@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import re
+import shutil
 import sys
 from collections.abc import Iterator
 from decimal import Decimal, InvalidOperation
@@ -30,10 +32,12 @@ TIMESCALE_RE = re.compile(r"\(\s*TIMESCALE\b([^)]*)\)", re.IGNORECASE)
 _SDF_DELAYFILE_RE = re.compile(r"\(\s*DELAYFILE\b", re.IGNORECASE)
 
 
-#: An SDF real number: signed, decimal or exponent form, as ``rvalue`` and
-#: ``rtriple`` members are written.
-NUMBER = r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?"
-_NUMBER_RE = re.compile(NUMBER)
+#: An SDF real number's digits, decimal or exponent form.
+_MAGNITUDE = r"(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?"
+_MAGNITUDE_RE = re.compile(_MAGNITUDE)
+#: ``rvalue`` and ``rtriple`` members as written. The sign is its own token,
+#: so Icarus accepts ``+ 4`` as it does ``+4``.
+NUMBER = rf"(?:[+-]\s*)?{_MAGNITUDE}"
 #: An ``rvalue`` or ``rtriple`` body: ``()``, ``(4.4)``, ``(1:2:3)``, ``(::)``.
 VALUE_BODY_RE = re.compile(
     rf"\s*({NUMBER})?\s*(?::\s*({NUMBER})?\s*:\s*({NUMBER})?\s*)?"
@@ -69,13 +73,32 @@ def delay_is_zero(delay_text: str) -> bool:
     that carries no number at all annotates nothing and is zero by the same
     reasoning.
     """
-    return all(Decimal(value) == 0 for value in _NUMBER_RE.findall(delay_text))
+    # A sign cannot change whether a number is zero, so only digits are read.
+    return all(Decimal(value) == 0 for value in _MAGNITUDE_RE.findall(delay_text))
 
 
-def interconnect_delay_counts(text: str) -> tuple[int, int]:
-    """``(total, non_zero)`` over the ``INTERCONNECT`` delay entries of
-    ``text``: how many the file carries, and how many of those carry a
-    non-zero delay at any corner (:func:`delay_is_zero` inverted).
+def _entry_is_delayed(syntax: str, entry: int, entry_end: int) -> bool | None:
+    """Whether the ``INTERCONNECT`` entry at ``syntax[entry:entry_end]``
+    carries a non-zero delay, or ``None`` when it is not the two port names
+    followed by value lists and nothing else: an entry this module cannot
+    read is never taken for a zero one."""
+    values = list(child_clauses(syntax, entry + 1))
+    if not values or not all(is_value_list(syntax, *value) for value in values):
+        return None
+    head = syntax[entry + 1 : values[0][0]].split()
+    ends = [end for _, end in values]
+    starts = [start for start, _ in values[1:]] + [entry_end - 1]
+    stray = any(syntax[lo:hi].strip() for lo, hi in zip(ends, starts, strict=True))
+    if len(head) != 3 or stray:
+        return None
+    return not delay_is_zero(syntax[values[0][0] : entry_end - 1])
+
+
+def interconnect_delay_counts(text: str) -> tuple[int, int, int]:
+    """``(total, non_zero, unclassified)`` over the ``INTERCONNECT`` delay
+    entries of ``text``: how many the file carries, how many of those carry a
+    non-zero delay at any corner (:func:`delay_is_zero` inverted), and how
+    many could not be read either way.
 
     Walks ``(DELAY ...)`` -> ``(ABSOLUTE|INCREMENT ...)`` structurally on the
     masked text -- inside each ``CELL`` and at the annotation root, the two
@@ -95,40 +118,50 @@ def interconnect_delay_counts(text: str) -> tuple[int, int]:
             )
         elif _DELAY_RE.match(syntax, start):
             delays.append(start)
-    total = non_zero = 0
+    found: list[bool | None] = []
     for delay in delays:
         for group, _ in child_clauses(syntax, delay + 1):
-            for entry, entry_end in child_clauses(syntax, group + 1):
-                if not _INTERCONNECT_RE.match(syntax, entry):
-                    continue
-                first_value = next(
-                    (
-                        child
-                        for child, child_end in child_clauses(syntax, entry + 1)
-                        if is_value_list(syntax, child, child_end)
-                    ),
-                    entry_end - 1,
-                )
-                total += 1
-                if not delay_is_zero(syntax[first_value : entry_end - 1]):
-                    non_zero += 1
-    return total, non_zero
+            found.extend(
+                _entry_is_delayed(syntax, entry, entry_end)
+                for entry, entry_end in child_clauses(syntax, group + 1)
+                if _INTERCONNECT_RE.match(syntax, entry)
+            )
+    return len(found), found.count(True), found.count(None)
 
 
-def interconnect_delays(paths: list[str]) -> dict[str, int]:
+def interconnect_delays(paths: list[str]) -> dict[str, int] | None:
     """:func:`interconnect_delay_counts` summed over the files ``paths``, as
-    the ``{"total", "non_zero"}`` object both reports carry (issue #11383).
-    An all-zero population is timing-empty however many entries it has, and
-    this is what makes ``0 of N`` visible in the JSON. An unreadable file
-    adds nothing: the simulator reports that itself."""
-    total = non_zero = 0
+    the ``{"total", "non_zero", "unclassified"}`` object both reports carry
+    (issue #11383). An all-zero population is timing-empty however many
+    entries it has, and this is what makes ``0 of N`` visible in the JSON.
+    ``None`` when a file cannot be read: a partial sum would pass for a
+    whole one."""
+    counts = [0, 0, 0]
     for path in paths:
         text = read_text(path)
-        if text is not None:
-            entries, delayed = interconnect_delay_counts(text)
-            total += entries
-            non_zero += delayed
-    return {"total": total, "non_zero": non_zero}
+        if text is None:
+            return None
+        counts = [
+            a + b for a, b in zip(counts, interconnect_delay_counts(text), strict=True)
+        ]
+    return dict(zip(("total", "non_zero", "unclassified"), counts, strict=True))
+
+
+def freeze_annotation_files(
+    paths: list[str], request_path: str, output_dir: str
+) -> tuple[list[str], dict[str, int] | None]:
+    """The files ``$sdf_annotate`` is to read, and their
+    :func:`interconnect_delays` taken before the run. An SDF no pipeline step
+    rewrote is the request's own, which an upstream run or the bench may
+    replace during a long simulation, so it is annotated from a copy in
+    ``output_dir``. Counts are ``None`` when that copy cannot be made."""
+    if paths == [request_path]:
+        frozen = os.path.join(output_dir, "klt_sdf_snapshot.sdf")
+        try:
+            paths = [shutil.copyfile(request_path, frozen)]
+        except OSError:
+            return paths, None
+    return paths, interconnect_delays(paths)
 
 
 def mask_comments(text: str) -> str:

@@ -26,6 +26,7 @@ from klayout_tools.functional_verification_sdf import (
 from klayout_tools.place_and_route import run_place_and_route
 from klayout_tools.sdf_syntax import (
     delay_is_zero,
+    freeze_annotation_files,
     interconnect_delay_counts,
     interconnect_delays,
     mask_comments,
@@ -46,10 +47,10 @@ _SDF = """\
       (INTERCONNECT b0.Z b1.A (0.000:0.000:0.000))
       (INTERCONNECT ui_in[3] u1.A (0.1:0.2:0.3) (0:0:0))
       (INTERCONNECT a[2] b[10] ())
-      (INTERCONNECT (p) (q) ((1:2:3) (0:0:0)))
-      (INTERCONNECT (p) (q) ((0:0:0) (0:0:0)))
+      (INTERCONNECT p q ((1:2:3) (0:0:0)))
+      (INTERCONNECT r s ((0:0:0) (0:0:0)))
       // (INTERCONNECT in_a_comment y (1:1:1))
-      (INTERCONNECT /* (INTERCONNECT x y (1:1:1)) */ m n (0.0,0.0))
+      (INTERCONNECT /* (INTERCONNECT x y (1:1:1)) */ m n (0.0))
       (IOPATH a y (1:2:3))
       (INTERCONNECT min_only n2 (0.001:0:0))
     ))
@@ -65,13 +66,13 @@ _SDF = """\
 
 
 def test_counts_every_entry_and_the_non_zero_ones():
-    assert interconnect_delay_counts(_SDF) == (8, 3)
+    assert interconnect_delay_counts(_SDF) == (8, 3, 0)
 
 
 def test_real_opensta_output_with_an_all_zero_population():
     """The committed ASAP7 ``write_sdf`` fixture: 23 net entries, every
     triplet zero -- the shape the issue reports, ``0 of 23``."""
-    assert interconnect_delay_counts(_FIXTURE.read_text(encoding="utf-8")) == (23, 0)
+    assert interconnect_delay_counts(_FIXTURE.read_text(encoding="utf-8")) == (23, 0, 0)
 
 
 def test_root_level_delay_and_empty_text():
@@ -79,9 +80,31 @@ def test_root_level_delay_and_empty_text():
         "(DELAYFILE (TIMESCALE 1ns) (DELAY (ABSOLUTE"
         " (INTERCONNECT a b (0.5:0.5:0.5)))))"
     )
-    assert interconnect_delay_counts(root) == (1, 1)
-    assert interconnect_delay_counts("") == (0, 0)
-    assert interconnect_delay_counts('(DELAYFILE (SDFVERSION "3.0")') == (0, 0)
+    assert interconnect_delay_counts(root) == (1, 1, 0)
+    assert interconnect_delay_counts("") == (0, 0, 0)
+    assert interconnect_delay_counts('(DELAYFILE (SDFVERSION "3.0")') == (0, 0, 0)
+
+
+@pytest.mark.parametrize(
+    ("values", "expected"),
+    [
+        # A sign is its own token to Icarus, so space may follow it.
+        ("(+ 4 : + 4 : + 4)", (1, 1, 0)),
+        ("(- 0 : + 0 : 0)", (1, 0, 0)),
+        ("((+ 0) (+\n4))", (1, 1, 0)),
+        ("(+ /* c */ 4)", (1, 1, 0)),
+        # What cannot be read is neither zero nor non-zero.
+        ("", (1, 0, 1)),
+        ("(4 4)", (1, 0, 1)),
+        ("(1_000)", (1, 0, 1)),
+        ("(0) 4", (1, 0, 1)),
+        ("4 (0)", (1, 0, 1)),
+        ("(0) (four)", (1, 0, 1)),
+    ],
+)
+def test_an_unreadable_value_is_never_counted_as_zero(values, expected):
+    sdf = f"(DELAYFILE (DELAY (ABSOLUTE (INTERCONNECT a b {values}))))"
+    assert interconnect_delay_counts(sdf) == expected
 
 
 @pytest.mark.parametrize(
@@ -151,11 +174,32 @@ def test_mask_comments_keeps_offsets_strings_and_escapes():
     assert masked == 'a         "// c" d\\/\\/e     \ng'
 
 
-def test_interconnect_delays_sums_the_readable_files(tmp_path):
+def test_interconnect_delays_sums_every_file_or_none(tmp_path):
     sdf = tmp_path / "x.sdf"
     sdf.write_text(_SDF, encoding="utf-8")
-    paths = [str(sdf), str(tmp_path / "nope.sdf"), str(sdf)]
-    assert interconnect_delays(paths) == {"total": 16, "non_zero": 6}
+    assert interconnect_delays([str(sdf), str(sdf)]) == {
+        "total": 16,
+        "non_zero": 6,
+        "unclassified": 0,
+    }
+    assert interconnect_delays([str(sdf), str(tmp_path / "nope.sdf")]) is None
+
+
+def test_the_requests_own_sdf_is_frozen_before_it_is_counted(tmp_path):
+    sdf = tmp_path / "x.sdf"
+    sdf.write_text(_SDF, encoding="utf-8")
+
+    paths, counts = freeze_annotation_files([str(sdf)], str(sdf), str(tmp_path))
+    sdf.unlink()
+
+    assert paths == [str(tmp_path / "klt_sdf_snapshot.sdf")]
+    assert Path(paths[0]).read_text(encoding="utf-8") == _SDF
+    assert counts == {"total": 8, "non_zero": 3, "unclassified": 0}
+    # Nothing to copy: no count rather than a count of some other bytes.
+    assert freeze_annotation_files([str(sdf)], str(sdf), str(tmp_path)) == (
+        [str(sdf)],
+        None,
+    )
 
 
 # -- `klt place-and-route`: spef_sta.sdf_interconnect_delays ------------------
@@ -168,7 +212,11 @@ def test_par_reports_the_written_sdfs_interconnect_counts(tmp_path, monkeypatch)
 
     spef_sta = run_place_and_route(request_path)["spef_sta"]
 
-    assert spef_sta["sdf_interconnect_delays"] == {"total": 23, "non_zero": 0}
+    assert spef_sta["sdf_interconnect_delays"] == {
+        "total": 23,
+        "non_zero": 0,
+        "unclassified": 0,
+    }
 
 
 def test_par_sdf_interconnect_delays_follow_a_rewrite(tmp_path, monkeypatch):
@@ -194,7 +242,11 @@ def test_par_sdf_interconnect_delays_follow_a_rewrite(tmp_path, monkeypatch):
     monkeypatch.setattr(place_and_route_sta, "run_openroad", run)
     spef_sta = run_place_and_route(request_path)["spef_sta"]
     assert spef_sta["sdf_time_unit"] == "1ns"
-    assert spef_sta["sdf_interconnect_delays"] == {"total": 23, "non_zero": 1}
+    assert spef_sta["sdf_interconnect_delays"] == {
+        "total": 23,
+        "non_zero": 1,
+        "unclassified": 0,
+    }
 
 
 def test_par_without_sdf_adds_no_field(tmp_path, monkeypatch):
@@ -222,5 +274,5 @@ def test_spef_sta_fields_without_a_time_unit(tmp_path):
     sdf = tmp_path / "x.sdf"
     sdf.write_text(_SDF, encoding="utf-8")
     assert deliver_for_spef_sta(str(sdf), None, ValueError) == {
-        "sdf_interconnect_delays": {"total": 8, "non_zero": 3}
+        "sdf_interconnect_delays": {"total": 8, "non_zero": 3, "unclassified": 0}
     }

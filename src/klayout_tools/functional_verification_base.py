@@ -39,21 +39,25 @@ SDF_WRAPPER_DUT_INSTANCE = "klt_sdf_dut"
 SDF_BUILD_ARGS = ("-gspecify", "-ginterconnect", "-s", SDF_ANNOTATE_MODULE)
 
 
-def sdf_trailing_build_args(sdf: dict[str, Any] | None) -> list[str]:
-    """``iverilog`` flags that must follow the caller's ``build_args``.
+def model_path_delays_in_force(
+    sdf: dict[str, Any], build_args: list[str]
+) -> bool | None:
+    """``environment.sdf.model_path_delays_in_force`` (issue #11383): whether
+    the cell models' own ``specify`` path delays apply to the arcs that
+    ``entries: "interconnect"`` leaves unannotated; ``None`` in any other
+    mode.
 
-    Under ``entries: "interconnect"`` no ``IOPATH`` is left to override the
-    cell models' own ``specify`` path delays (issue #11383: gf180mcu's are
-    ``(1.0,1.0)`` per arc), so ``-gno-specify`` turns them off. The last
-    ``-g[no-]specify`` wins, hence the position. ``-ginterconnect`` keeps
-    ``$sdf_annotate`` and its net delays in force, and Icarus still copies
-    the delayed timing-check signals flip-flop models read (both verified
-    live on 13.0). No source is rewritten, so defines, includes and file
-    identity are those of any other run.
+    They do unless the caller's ``build_args`` end in ``-gno-specify`` (the
+    last ``-g[no-]specify`` wins). ``klt`` does not add that flag itself:
+    ``iverilog`` applies it to the whole compile, which would also change the
+    timing of logic outside the annotation scope, such as a testbench's.
     """
-    if sdf is not None and sdf["entries"] == "interconnect":
-        return ["-gno-specify"]
-    return []
+    if sdf["entries"] != "interconnect":
+        return None
+    # `-g specify` is accepted as two arguments too.
+    joined = "\0".join(build_args).replace("-g\0", "-g").split("\0")
+    flags = [arg for arg in joined if arg in ("-gspecify", "-gno-specify")]
+    return flags[-1:] != ["-gno-specify"]
 
 
 #: ``options.sdf.corner`` values, mapping 1:1 onto ``iverilog -T``. Corner
@@ -79,8 +83,8 @@ DEFAULT_SDF_CORNER = "typ"
 #: carrying ``IOPATH`` entries kills the design even at a 10x-relaxed clock
 #: period -- an annotation-mechanism kill, not a timing outcome. With no
 #: ``IOPATH`` to override them, the cell models' own ``specify`` path delays
-#: would then be the only cell delay in force, so the mode also turns those
-#: off (:func:`sdf_trailing_build_args`, issue #11383).
+#: stay in force, which the report discloses
+#: (:func:`model_path_delays_in_force`, issue #11383).
 SDF_ENTRIES_MODES = ("all", "interconnect")
 
 #: See :data:`SDF_ENTRIES_MODES`; the explicit default keeps the response's

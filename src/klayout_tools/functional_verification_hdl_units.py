@@ -93,6 +93,7 @@ _UNIT_NEUTRAL_SWITCHES = {
     "-v",
     "-tvvp",
     "-gspecify",
+    "-gno-specify",
     "-ginterconnect",
     "-gsupported-assertions",
     "-Tmin",

@@ -83,7 +83,6 @@ from .functional_verification_sdf_unit_syntax import (
     _Target,
     _unit_fs,
 )
-from .sdf_syntax import interconnect_delays
 
 
 def _target_declaration(
@@ -347,10 +346,8 @@ def _sdf_annotation_report(
     when the SDF carries no delay entry (issue #7983). Both are ``None`` when
     the preflight could not read the SDF, which cannot produce this report.
 
-    ``interconnect_delays`` (issue #11383) counts, over the files
-    ``$sdf_annotate`` reads (so after the zero-delay drops), the
-    ``INTERCONNECT`` entries and how many of them carry a non-zero delay at
-    any corner.
+    ``interconnect_delays`` and ``model_path_delays_in_force`` (issue #11383)
+    are both settled before the run; neither is re-read from disk here.
     """
     return {
         "file": _hashed_path_envelope(sdf["file"], repo_root=repo_root),
@@ -363,7 +360,8 @@ def _sdf_annotation_report(
         **_sdf_renamed_report(renamed),
         # The rewritten sources are outputs: they follow the request's directory.
         **_sdf_output_concat_report(output_concat or [], output_root(repo_root)),
-        "interconnect_delays": interconnect_delays(sdf.get("annotate_paths") or []),
+        "interconnect_delays": sdf.get("interconnect_delays"),
+        "model_path_delays_in_force": sdf.get("model_path_delays_in_force"),
         "timescale": sdf.get("timescale"),
         "time_unit": sdf.get("time_unit"),
     }

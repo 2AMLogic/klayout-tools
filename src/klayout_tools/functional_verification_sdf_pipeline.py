@@ -80,6 +80,7 @@ from .functional_verification_sdf_steps import (
     _write_sdf_drop_step,
 )
 from .functional_verification_sdf_timingcheck import _reconcile_sdf_dropped
+from .sdf_syntax import freeze_annotation_files
 
 #: A human-readable reason per dropped class, surfaced in
 #: ``environment.sdf.dropped`` (issue #1102) so a caller can explain *why* a
@@ -136,10 +137,10 @@ SDF_BENIGN_DIAGNOSTIC_REASONS: dict[str, str] = {
         "the SDF's own corner) IOPATH annotation on the sky130 "
         "specify-branch models kills the design in Icarus even at a "
         "10x-relaxed clock period, while INTERCONNECT-only annotation "
-        "simulates correctly (issue #2364). The build also passes "
-        "-gno-specify, so the cell models' own specify path delays do not "
-        "stand in for the removed entries (issue #11383). A run that did "
-        "not select the mode never carries this class"
+        "simulates correctly (issue #2364). The cell models' own specify "
+        "path delays then stay in force unless options.build_args carries "
+        "-gno-specify; model_path_delays_in_force says which (issue "
+        "#11383). A run that did not select the mode never carries this class"
     ),
     SDF_IFNONE_EDGE_MODPATH_DROPPED_CLASS: (
         "The cell's own Verilog model declares this arc only through "
@@ -297,17 +298,15 @@ def _write_annotation_shim(
 ) -> tuple[list[str], str]:
     """Write what ``$sdf_annotate`` reads and the module calling it; return
     ``(sdf_paths, shim_path)``. ``ports`` are those of the SDF's root module
-    (the scope's module under ``hdl_toplevel``, issue #8380), which is what
-    its paths resolve against.
+    (the scope's module under ``hdl_toplevel``, #8380), which its paths use.
 
     Issue #1619: a bit-selected top-level-port ``INTERCONNECT`` entry can
     poison a sibling entry on its own net within one ``$sdf_annotate`` call,
     so those entries are deferred to their own, later call
     (:func:`_split_sdf_bus_port_interconnects`; the scalar-ports-only no-op
-    of #1069 keeps ``sdf_paths`` single-element). Issue #5769: those files are
-    stashed into ``sdf`` (internal keys, never reported), so a later refusal
-    resolves its intermodpath locators against what Icarus reads, not the request's SDF.
-    """
+    of #1069 keeps ``sdf_paths`` single-element). The files are frozen and
+    their net delays counted before the run (#11383), then stashed into
+    ``sdf``, so a later refusal resolves against what Icarus reads (#5769)."""
     vector_ports = {name for _, width, name in ports if width}
     split = _split_sdf_bus_port_interconnects(annotate_source_path, vector_ports)
     if split is None:
@@ -321,7 +320,8 @@ def _write_annotation_shim(
         with open(deferred_path, "w", encoding="utf-8") as handle:
             handle.write(deferred_text)
         sdf_paths = [safe_path, deferred_path]
-    sdf.update(_sdf_refusal_attribution(sdf_paths, ports))
+    sdf_paths, delays = freeze_annotation_files(sdf_paths, sdf["file"], output_dir)
+    sdf.update(_sdf_refusal_attribution(sdf_paths, ports), interconnect_delays=delays)
     shim_path = os.path.join(output_dir, f"{SDF_ANNOTATE_MODULE}.v")
     _write_sdf_annotate_shim(
         shim_path,

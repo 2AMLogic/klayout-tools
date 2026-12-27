@@ -240,7 +240,7 @@ from .functional_verification_base import (  # noqa: F401 - public re-exports
     SDF_WRAPPER_MODULE,
     FunctionalVerificationError,
     _InitialStateError,
-    sdf_trailing_build_args,
+    model_path_delays_in_force,
 )
 from .functional_verification_command import resolve_command, run_command
 from .functional_verification_from_synthesize import (  # noqa: F401
@@ -501,7 +501,7 @@ def _resolve_options(
     dict[str, str | None],
     list[str],
     list[str],
-    dict[str, str] | None,
+    dict[str, Any] | None,
     bool,
 ]:
     """Validate ``request.options`` and return
@@ -1810,8 +1810,7 @@ def run_functional_verification(
     if coverage_requested:
         build_args += list(COVERAGE_BUILD_ARGS)
     if sdf is not None:
-        # Probed on the SDF branch only, so a monkeypatch of `_engine_version`
-        # still takes effect; `prepare_sdf_annotation` receives the value.
+        # Probed only here, so a monkeypatched `_engine_version` still applies.
         prepared = prepare_sdf_annotation(
             sdf,
             engine_version=_engine_version(engine),
@@ -1853,8 +1852,9 @@ def run_functional_verification(
         )
         sources = [*sources, shim_path]
         build_args += ["-s", INITIAL_STATE_MODULE]
-    build_args += [*user_build_args, *sdf_trailing_build_args(sdf)]
+    build_args += user_build_args
     if sdf is not None:
+        sdf["model_path_delays_in_force"] = model_path_delays_in_force(sdf, build_args)
         _check_sdf_time_units(
             sdf,
             sdf_paths,

@@ -19,7 +19,12 @@ def annotated_1ns(total: int, non_zero: int) -> dict[str, Any]:
         "annotated": True,
         "partial": False,
         "dropped": {},
-        "interconnect_delays": {"total": total, "non_zero": non_zero},
+        "interconnect_delays": {
+            "total": total,
+            "non_zero": non_zero,
+            "unclassified": 0,
+        },
+        "model_path_delays_in_force": None,
         "timescale": "1ns",
         "time_unit": "1ns",
     }

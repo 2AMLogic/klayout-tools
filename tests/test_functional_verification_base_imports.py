@@ -27,7 +27,7 @@ _BASE_PUBLIC_NAMES = (
     "SDF_WRAPPER_MODULE",
     "DEFAULT_SDF_CORNER",
     "DEFAULT_SDF_ENTRIES",
-    "sdf_trailing_build_args",
+    "model_path_delays_in_force",
 )
 
 # Imported into the base module for its own use, not part of the re-export

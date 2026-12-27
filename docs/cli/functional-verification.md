@@ -1011,9 +1011,11 @@ gains `-gspecify -ginterconnect -s klt_sdf_annotate -T <corner>` plus a second
 wrapper) — `-gspecify`/`-ginterconnect` are both mandatory (without
 `-gspecify`, Icarus discards the annotation call itself and runs at zero
 delay; without `-ginterconnect`, every `INTERCONNECT` entry — which is exactly
-what a post-route SDF carries — fails at run time). `entries:
-"interconnect"` also appends `-gno-specify`, after `options.build_args` (see
-"Net-delay back-annotation only" below).
+what a post-route SDF carries — fails at run time). `$sdf_annotate` always
+reads a file under `.klt/functional-verification/`: a rewritten SDF, or, when
+no step rewrote yours, a byte-identical copy named `klt_sdf_snapshot.sdf`, so
+that replacing the original during a long run changes neither the annotation
+nor what the report says about it. Simulator diagnostics name that file.
 
 **Not with `request.parameters`.** cocotb's own Icarus parameter-override
 syntax is always `-P<hdl_toplevel>.<name>=<value>`; once `hdl_toplevel`
@@ -1738,9 +1740,10 @@ things, in order:
    same `CELL`, because a conditional arc with none is refused before the
    build instead (issue #9513, see the class table). Under `entries:
    "interconnect"` the `iopath_interconnect_only` class also means the cell
-   arcs ran with no `specify` path delay at all (issue #11383, below); with
-   `interconnect_delays.non_zero` at `0` the run applied no net delay
-   either. A genuinely failed
+   arcs ran with the models' own `specify` delays, or with none, as
+   `model_path_delays_in_force` says (issue #11383, below); with
+   `interconnect_delays.non_zero` and `.unclassified` both `0` the run applied
+   no net delay. A genuinely failed
    annotation exits 1 with the offending transcript line. `klt signoff`
    does not grade this distinction by default — item 7 takes
    `annotated: true` alone — but an evidence entry that sets
@@ -1814,28 +1817,39 @@ artifact, `.klt/functional-verification/klt_sdf_interconnect_only.sdf`,
 while `environment.sdf.file` keeps naming the caller's own SDF (as its
 envelope, #5784).
 
-**The models' own path delays are off** (issue #11383). Dropping every
-`IOPATH` leaves nothing to override the placeholder delays a cell library's
-Verilog models carry in their own `specify` blocks, and those placeholders
-are not zero everywhere: sky130's arcs are `(0:0:0,0:0:0)`, but the
-gf180mcu timing models give every arc `(A1 => Z) = (1.0,1.0);` and declare
-no `` `timescale ``, so an interconnect-only run on that library simulated
-one compile-default unit of delay per cell arc — 2 ns through two buffers —
-while its report described a net-delay-only annotation. Under `entries:
-"interconnect"` the build therefore adds `-gno-specify`, **after**
-`options.build_args`, so that no caller flag turns `specify` blocks back on:
-no cell arc adds a delay, however its path is written (a literal, a macro,
-an `` `include ``, an expression), and the `INTERCONNECT` entries are the
-whole of the SDF timing. `-ginterconnect` keeps `$sdf_annotate` and those
-net delays in force. No source is rewritten or copied, so per-file
-`source_defines` and include resolution are those of any other run, and
-neither the caller's files nor the PDK are written. Delays written outside
-`specify` blocks (`assign #1`, gate delays, a `specparam` used by one) are
-ordinary Verilog and still apply. Icarus still copies the delayed
-timing-check signals that flip-flop models read (the `$setuphold`
-`D_delayed`/`CLK_delayed` arguments), so those models keep capturing
-(measured on Icarus 13.0 with the sky130 and gf180mcu flip-flops).
-`entries: "all"` and runs without `options.sdf` compile as before.
+**The models' own path delays stay in force** (issue #11383). Dropping every
+`IOPATH` leaves nothing to override the delays a cell library's Verilog models
+carry in their own `specify` blocks, and those placeholders are not zero
+everywhere: sky130's arcs are `(0:0:0,0:0:0)`, but the gf180mcu timing models
+give every arc `(A1 => Z) = (1.0,1.0);` and declare no `` `timescale ``, so an
+interconnect-only run on that library simulates one compile-default unit of
+delay per cell arc — 2 ns through two buffers. The report states it:
+
+```json
+"model_path_delays_in_force": true
+```
+
+`true` means the compile kept `specify` path delays, whether or not the ones in
+your models are zero; `false` means `options.build_args` turned them off; the
+field is `null` under `entries: "all"`. `klt` does not turn them off itself,
+because `iverilog` can only do so for the whole compile, which would also
+change the timing of logic outside the annotation scope (a testbench's clock
+path, say). When nothing outside your cell models relies on `specify` delays,
+ask for it:
+
+```json
+"options": { "build_args": ["-gno-specify"],
+             "sdf": { "file": "gcd_route.sdf", "entries": "interconnect" } }
+```
+
+Then no `specify` path adds a delay anywhere in the compile, and the
+`INTERCONNECT` entries are the whole of the SDF timing. `-ginterconnect` keeps
+`$sdf_annotate` and those net delays in force, and Icarus still copies the
+delayed timing-check signals that flip-flop models read (the `$setuphold`
+`D_delayed`/`CLK_delayed` arguments), so those models keep capturing (measured
+on Icarus 13.0 with the sky130 and gf180mcu flip-flops). Delays written outside
+`specify` blocks (`assign #1`, gate delays) are ordinary Verilog and still
+apply.
 
 **How many net delays carried a delay** (issue #11383). `klt
 place-and-route`'s `post_route_spef` pass models every net as one lumped
@@ -1844,10 +1858,11 @@ output can carry an `INTERCONNECT` population whose every `min:typ:max`
 triplet is zero — 700 of 700 on the reporter's block — and `entries:
 "interconnect"` on such a file annotates no delay at all while
 `annotated: true`. Both verbs now say so. `environment.sdf.interconnect_delays`
-is reported on every annotated run, over the files `$sdf_annotate` reads:
+is reported on every annotated run, over the files `$sdf_annotate` reads,
+counted before the simulation starts:
 
 ```json
-"interconnect_delays": { "total": 700, "non_zero": 0 }
+"interconnect_delays": { "total": 700, "non_zero": 0, "unclassified": 0 }
 ```
 
 `total` is the number of `INTERCONNECT` entries in those files — after the
@@ -1858,11 +1873,14 @@ non-zero, whatever corner this run selected: `0 of N` therefore means the
 population is timing-empty at every corner, not merely at the requested
 one, and an entry such as `(0.000:0.200:0.400)` counts as non-zero even
 under `corner: "min"`. A value list that carries no number at all
-annotates nothing and is zero by the same rule. With `entries:
-"interconnect"`, `non_zero: 0` means the run simulated no net delay: its
-verdict is the zero-delay verdict, whatever `annotated: true` says.
+annotates nothing and is zero by the same rule. `unclassified` counts the
+entries that are not two port names followed by readable value lists; they
+are in `total` and not in `non_zero`, and are not known to be zero. The whole
+object is `null` if a file could not be read. With `entries:
+"interconnect"`, `non_zero: 0` and `unclassified: 0` mean the run simulated no
+net delay, whatever `annotated: true` says.
 [`klt place-and-route`](place-and-route.md)'s `spef_sta` reports the same
-pair as `sdf_interconnect_delays` for the SDF it wrote, so an all-zero
+object as `sdf_interconnect_delays` for the SDF it wrote, so an all-zero
 population is visible before the simulation is launched.
 
 An annotated run is identifiable from the JSON alone: `environment.sdf` is
@@ -1929,7 +1947,7 @@ the run and identify the affected cell arcs in `arcs`.
 | `zero_delay_physical_only_interconnect` | SDF-text normalization (issue #2363) | An `INTERCONNECT` entry from a bit-selected top-level input port onto a physical-only instance was removed before annotation. Icarus can annotate only the last-declared load on the port bit's net. Zero delay at every corner makes the removal timing-neutral even when the physical-only instance is that load. |
 | `zero_delay_bus_port_source_interconnect` | SDF-text normalization (issue #2984) | An `INTERCONNECT` entry whose source is a bit-selected top-level **input** port (`ui_in[3] u1.A`), whatever its destination, carrying zero delay at every corner, was removed before annotation because Icarus can fail to insert an intermodpath from such a source (`Could not find intermodpath!`). Entries the `zero_delay_physical_only_interconnect` pass already removed are not counted again. A non-zero entry of the same shape is left in place and still fails the run. |
 | `zero_delay_internal_bus_net_interconnect` | SDF-text normalization (issue #6075) | An `INTERCONNECT` entry running across a bit-select of an **internal** wire — both endpoints ordinary instance pins whose parsed netlist connections resolve to the same bit-select of a wire that is not a top-level port — carrying zero delay at every corner, was removed before annotation. Measured live on Icarus 13.0: Icarus inserts **no** intermodpath for *every* entry on such a net (0-of-N at any fanout, unlike a port bit's last-declared-survivor rule), and the entry text is byte-identical to an entry on a scalar net that annotates cleanly, so the decision is made from the same gate-level parse the run already compiles, not from the SDF text. A non-zero entry on the identical net is left in place and still fails the run. |
-| `iopath_interconnect_only` | Requested mode (issue #2364) | The request selected `options.sdf.entries: "interconnect"`, so every non-`INTERCONNECT` delay entry — on a real `write_sdf` output, the `IOPATH` module-path delays — was removed before annotation and counted here. Only ever present on a run that selected the mode. So that the cell models' own `specify` placeholders do not stand in for them, the same mode builds with `-gno-specify` (issue #11383). |
+| `iopath_interconnect_only` | Requested mode (issue #2364) | The request selected `options.sdf.entries: "interconnect"`, so every non-`INTERCONNECT` delay entry — on a real `write_sdf` output, the `IOPATH` module-path delays — was removed before annotation and counted here. Only ever present on a run that selected the mode. The cell models' own `specify` delays then apply unless `options.build_args` carries `-gno-specify`; see `model_path_delays_in_force` (issue #11383). |
 | `iopath_ifnone_edge_modpath` | SDF-text normalization (issue #2885) | An `IOPATH` entry onto a cell arc whose only module paths in the cell's own Verilog model are `ifnone` + edge-sensitive (gf180mcu XOR/XNOR/MUX-select/half-adder-sum arcs) was removed before annotation, because Icarus discards those paths at elaboration and no `IOPATH` can match them. Carries an additional `arcs` list — `{celltype, from, to}` per distinct dropped arc, sorted — naming every arc that ran with no module-path delay. |
 | `iopath_bus_bit_modpath` | SDF-text normalization (issue #2958) | A bit-selected `IOPATH` entry (`IOPATH A_CLK A_DOUT[0]`) onto a bus output that the cell's own Verilog model reaches only through a whole-vector module path (a hard macro's `(A_CLK *> A_DOUT)`) was removed before annotation, because Icarus registers no per-bit modpath. Carries an additional `arcs` list — `{celltype, from, to}` per distinct dropped arc (`to` is the bus, bit-select dropped), sorted. |
 | `iopath_cond_expression` | SDF-text normalization (issue #5296) | `count` is the number of `COND`-wrapped `IOPATH` entries removed before annotation. The `reason` explains that Icarus's SDF parser rejects operator expressions such as `~D` with `Invalid/malformed COND`, which aborts annotation. `arcs` lists distinct `{celltype, from, to}` objects sorted by those fields. This pass keeps unconditional `IOPATH` entries and leaves the simple conditions such as `COND D` or `COND D==1'b1`, and `CONDELSE`, in place (counted as `iopath_cond_unsupported`, issue #9917). The run omits the state-dependent SDF delays from the removed entries. **Refusal (issue #9513, extended by #9917):** an arc is covered only when the same `CELL` (one instance) holds a bare, unconditional `IOPATH` with delay operands on the same `from`/`to`, compared with the edge qualifier and bit-select removed. If any delay-bearing conditional entry has no such twin, the arc would simulate at zero delay in a run reported as annotated, so the verb refuses before building (exit 1, the standard error envelope). `error.sdf.dropped` then carries, per conditional class, `count` (the twinless entries only), `reason` and `arcs` (only the twinless `{celltype, from, to}` arcs, sorted), beside the accounting of the earlier pre-annotation steps. A twin in another instance of the same cell type does not count, nor does one an earlier pass removed (`iopath_ifnone_edge_modpath`, `iopath_bus_bit_modpath`). A bare `IOPATH` with no delay operands is not a twin either (issue #9644): the `iopath_empty_delay` pass removes it too, so it supplies no delay, and an arc with no other bare entry is refused; a conditional entry with no delay operands is not refused for, since it carries none. There is no option to waive the refusal; add an unconditional `IOPATH` with delay operands to the SDF. |

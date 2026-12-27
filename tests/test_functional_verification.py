@@ -2494,7 +2494,7 @@ def test_stubbed_sdf_generates_the_annotate_shim_with_an_absolute_path(
     text = shim.read_text()
     assert "module klt_sdf_annotate();" in text
     assert (
-        f'$sdf_annotate("{tmp_path / "route.sdf"}", '
+        f'$sdf_annotate("{shim.parent / "klt_sdf_snapshot.sdf"}", '
         "klt_sdf_dut_wrapper.klt_sdf_dut);" in text
     )
 
@@ -2550,7 +2550,8 @@ def test_stubbed_sdf_defaults_to_the_typ_corner(tmp_path, monkeypatch):
         "partial": False,
         "dropped": {},
         # Issue #11383: no INTERCONNECT entry, so nothing to count.
-        "interconnect_delays": {"total": 0, "non_zero": 0},
+        "interconnect_delays": {"total": 0, "non_zero": 0, "unclassified": 0},
+        "model_path_delays_in_force": None,
         # Issue #7983: a header-only SDF states a unit but applies no delay.
         "timescale": "1ns",
         "time_unit": None,

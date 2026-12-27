@@ -1,14 +1,13 @@
-"""Issue #11383: ``entries: "interconnect"`` turns the cell models' own
-``specify`` path delays off with ``-gno-specify``.
+"""Issue #11383: what ``entries: "interconnect"`` leaves in force, and what
+it reports about it.
 
 With every ``IOPATH`` removed from the SDF, nothing overrides the placeholder
-delays a cell library's Verilog models carry in their ``specify`` blocks. The
-gf180mcu timing models give every arc ``(A1 => Z) = (1.0,1.0);``, so an
-interconnect-only run on that library simulated a placeholder delay per cell
-arc while its report described a net-delay-only annotation. These tests run
-the reporter's two-buffer case on real Icarus through the Verilog-bench path,
-which needs no cocotb, over every model shape that must not bring the
-placeholder back or change what the model compiles to.
+delays a cell library's Verilog models carry in their ``specify`` blocks (the
+gf180mcu timing models give every arc ``(A1 => Z) = (1.0,1.0);``). ``klt``
+discloses that rather than turning ``specify`` off, which ``iverilog`` can
+only do for the whole compile, testbench included. These tests run the
+reporter's two-buffer case on real Icarus through the Verilog-bench path,
+which needs no cocotb.
 """
 
 from __future__ import annotations
@@ -21,8 +20,10 @@ import pytest
 from helpers.tool_probes import SKIP_NO_ICARUS as needs_icarus
 from klayout_tools import functional_verification as fv
 from klayout_tools import functional_verification_sdf_pipeline as pipeline
-from klayout_tools.functional_verification_base import sdf_trailing_build_args
-from klayout_tools.sdf_syntax import interconnect_delays
+from klayout_tools.functional_verification_base import (
+    SDF_BUILD_ARGS,
+    model_path_delays_in_force,
+)
 
 _ARC = "(A => Z) = (1.0,1.0);"
 
@@ -120,98 +121,125 @@ def _transcript(report) -> str:
     return Path(report.local_paths["test_log"]).read_text(encoding="utf-8")
 
 
-def test_the_flag_is_added_for_the_interconnect_mode_only():
-    assert sdf_trailing_build_args(None) == []
-    assert sdf_trailing_build_args({"entries": "all"}) == []
-    assert sdf_trailing_build_args({"entries": "interconnect"}) == ["-gno-specify"]
+@pytest.mark.parametrize(
+    ("entries", "build_args", "expected"),
+    [
+        ("all", [], None),
+        ("all", ["-gno-specify"], None),
+        ("interconnect", [], True),
+        ("interconnect", ["-gno-specify"], False),
+        ("interconnect", ["-g", "no-specify"], False),
+        ("interconnect", ["-gno-specify", "-gspecify"], True),
+    ],
+)
+def test_the_last_specify_flag_decides_the_disclosure(entries, build_args, expected):
+    args = [*SDF_BUILD_ARGS, *build_args]
+    assert model_path_delays_in_force({"entries": entries}, args) is expected
 
 
 @needs_icarus
-def test_integration_interconnect_mode_switches_at_the_inputs_time(tmp_path):
-    """The reporter's case. The models are compiled as they are: the caller's
-    file is untouched and no copy of it is written."""
+def test_integration_interconnect_mode_discloses_the_placeholders(tmp_path):
+    """The reporter's case: the two placeholder arcs still apply, and the
+    report says so."""
     _stage(tmp_path)
-    original = (tmp_path / "gf_buf.v").read_bytes()
-
-    report = fv.run_functional_verification(_write_request(tmp_path, "interconnect"))
-
-    assert report["status"] == "pass", _transcript(report)
-    sdf = report["environment"]["sdf"]
-    assert sdf["entries"] == "interconnect"
-    assert sdf["interconnect_delays"] == {"total": 1, "non_zero": 0}
-    assert sdf["dropped"]["iopath_interconnect_only"]["count"] == 2
-    assert "-gno-specify" in sdf["dropped"]["iopath_interconnect_only"]["reason"]
-    assert (tmp_path / "gf_buf.v").read_bytes() == original
-    assert [p.name for p in tmp_path.rglob("gf_buf.v")] == ["gf_buf.v"]
-
-
-#: ``(model, extra files, request options)``: shapes a text-level rewrite of
-#: the models got wrong, and the flip-flop shape that must keep working with
-#: ``specify`` off.
-_SHAPES = {
-    "scoped_define_and_sibling_include": (
-        _model(body='`include "func.vh"'),
-        {
-            "func.vh": "`ifdef PASS_A\n  assign Z = A;\n"
-            "`else\n  assign Z = 1'b0;\n`endif\n"
-        },
-        {
-            "source_defines": {"gf_buf.v": {"PASS_A": None}},
-            "build_args": ["-grelative-include"],
-        },
-    ),
-    "path_from_a_macro": (
-        "`define ARC " + _ARC + "\n" + _model(specify="`ARC"),
-        {},
-        {},
-    ),
-    "path_from_an_include": (
-        _model(specify='\n`include "arc.vh"\n'),
-        {"arc.vh": _ARC + "\n"},
-        {"includes": ["."]},
-    ),
-    "path_delay_expression": (_model(specify="(A => Z) = (!0);"), {}, {}),
-    "callers_gspecify": (_model(), {}, {"build_args": ["-gspecify"]}),
-    # The sky130 flip-flop shape: logic reads a net only the timing check's
-    # delayed-signal argument drives.
-    "delayed_timing_check_signal": (
-        _model(
-            body="wire A_delayed;\n  reg notifier;\n  assign Z = A_delayed;",
-            specify=f"{_ARC}\n    $setuphold(posedge A, posedge Z, 0.0, 0.0,"
-            " notifier, , , A_delayed);",
-        ),
-        {},
-        {},
-    ),
-}
-
-
-@needs_icarus
-@pytest.mark.parametrize("shape", _SHAPES)
-def test_integration_no_model_shape_brings_the_placeholder_back(tmp_path, shape):
-    model, files, options = _SHAPES[shape]
-    _stage(tmp_path, model)
-    for name, text in files.items():
-        _write(tmp_path / name, text)
-
-    report = fv.run_functional_verification(
-        _write_request(tmp_path, "interconnect", **options)
-    )
-
-    assert report["status"] == "pass", _transcript(report)
-
-
-@needs_icarus
-def test_integration_without_the_flag_the_placeholder_stays(tmp_path, monkeypatch):
-    """The control: the same bench, SDF and request with the flag withheld
-    fail on the two placeholders, so the flag is what moved the output."""
-    _stage(tmp_path)
-    monkeypatch.setattr(fv, "sdf_trailing_build_args", lambda sdf: [])
 
     report = fv.run_functional_verification(_write_request(tmp_path, "interconnect"))
 
     assert report["status"] == "fail"
     assert _transcript(report).count("FAIL: y moved at 7.000, the input at 5.000") == 1
+    sdf = report["environment"]["sdf"]
+    assert sdf["model_path_delays_in_force"] is True
+    assert sdf["interconnect_delays"] == {
+        "total": 1,
+        "non_zero": 0,
+        "unclassified": 0,
+    }
+    reason = sdf["dropped"]["iopath_interconnect_only"]["reason"]
+    assert "model_path_delays_in_force" in reason
+
+
+@needs_icarus
+@pytest.mark.parametrize(
+    "model",
+    [
+        _model(),
+        # The sky130 flip-flop shape: logic reads a net only the timing
+        # check's delayed-signal argument drives.
+        _model(
+            body="wire A_delayed;\n  reg notifier;\n  assign Z = A_delayed;",
+            specify=f"{_ARC}\n    $setuphold(posedge A, posedge Z, 0.0, 0.0,"
+            " notifier, , , A_delayed);",
+        ),
+    ],
+    ids=["buffer", "delayed_timing_check_signal"],
+)
+def test_integration_a_caller_can_turn_the_placeholders_off(tmp_path, model):
+    _stage(tmp_path, model)
+
+    report = fv.run_functional_verification(
+        _write_request(tmp_path, "interconnect", build_args=["-gno-specify"])
+    )
+
+    assert report["status"] == "pass", _transcript(report)
+    assert report["environment"]["sdf"]["model_path_delays_in_force"] is False
+
+
+@needs_icarus
+@pytest.mark.parametrize("entries", [None, "all", "interconnect"])
+def test_integration_timing_outside_the_annotation_scope_is_kept(tmp_path, entries):
+    """A testbench buffer with its own 3 ns path, beside the annotated DUT:
+    no mode turns it off."""
+    _stage(tmp_path)
+    _write(
+        tmp_path / "tb.v",
+        "`timescale 1ns/1ps\n"
+        "module clk_buf(input a, output z);\n  assign z = a;\n"
+        "  specify (a => z) = (3,3); endspecify\nendmodule\n"
+        "module tb;\n  reg a = 0;\n  wire y, clk;\n"
+        "  two_buf dut(.a(a), .y(y));\n  clk_buf clk_path(.a(a), .z(clk));\n"
+        "  initial begin\n    #5 a = 1;\n    #1;\n"
+        '    if (clk !== 1\'b0) $display("FAIL: clk=%b at 6 ns", clk);\n'
+        '    else $display("PASS");\n    $finish;\n  end\nendmodule\n',
+    )
+
+    report = fv.run_functional_verification(_write_request(tmp_path, entries))
+
+    # Without options.sdf the build has no -gspecify, so there is no 3 ns path.
+    expected = "fail" if entries is None else "pass"
+    assert report["status"] == expected, _transcript(report)
+
+
+@needs_icarus
+def test_integration_the_count_is_of_the_bytes_that_were_annotated(tmp_path):
+    """A 4 ns net written with separated signs. The bench empties the
+    request's SDF once the output has moved; the receipt still describes what
+    was annotated."""
+    _stage(tmp_path)
+    sdf = tmp_path / "route.sdf"
+    original = sdf.read_text(encoding="utf-8").replace(
+        "(0.000:0.000:0.000)", "(+ 4 : + 4 : + 4)"
+    )
+    _write(sdf, original)
+    change = f'begin f = $fopen("{sdf}", "w"); $fclose(f); end'
+    bench = (tmp_path / "tb.v").read_text(encoding="utf-8")
+    bench = bench.replace("t_y != t_a", "t_y - t_a != 4.0")
+    bench = bench.replace("    $finish;", f"    {change}\n    $finish;")
+    _write(
+        tmp_path / "tb.v",
+        bench.replace("realtime t_a, t_y;", "realtime t_a, t_y;\n  integer f;"),
+    )
+
+    report = fv.run_functional_verification(
+        _write_request(tmp_path, "interconnect", build_args=["-gno-specify"])
+    )
+
+    assert report["status"] == "pass", _transcript(report)
+    assert sdf.read_text(encoding="utf-8") == ""
+    assert report["environment"]["sdf"]["interconnect_delays"] == {
+        "total": 1,
+        "non_zero": 1,
+        "unclassified": 0,
+    }
 
 
 @needs_icarus
@@ -231,10 +259,7 @@ def test_integration_all_mode_and_no_sdf_simulate_as_before(tmp_path):
     )
     assert full["status"] == "fail"
     assert _transcript(full).count("FAIL: y moved at 5.100, the input at 5.000") == 1
-    assert full["environment"]["sdf"]["interconnect_delays"] == {
-        "total": 1,
-        "non_zero": 0,
-    }
+    assert full["environment"]["sdf"]["model_path_delays_in_force"] is None
 
 
 @pytest.mark.parametrize(
@@ -286,4 +311,4 @@ def test_the_count_covers_what_the_annotate_calls_read(tmp_path, first, expected
     )
     assert len(prepared.sdf_paths) == 2
     assert sdf["annotate_paths"] == prepared.sdf_paths
-    assert interconnect_delays(sdf["annotate_paths"]) == expected
+    assert sdf["interconnect_delays"] == {**expected, "unclassified": 0}

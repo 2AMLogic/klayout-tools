@@ -34,7 +34,6 @@ from decimal import Decimal
 from typing import Any
 
 from ._provenance import sha256_file
-from ._text import read_text
 from .sdf_syntax import (
     TIMESCALE_RE,
     child_clauses,
@@ -168,8 +167,9 @@ def deliver_for_spef_sta(
     annotates no delay at all; the count shows that before it is launched.
     """
     fields: dict[str, Any] = dict(deliver_prefixed(path, unit, error_cls))
-    if path is not None and read_text(path) is not None:
-        fields["sdf_interconnect_delays"] = interconnect_delays([path])
+    counts = None if path is None else interconnect_delays([path])
+    if counts is not None:
+        fields["sdf_interconnect_delays"] = counts
     return fields
 
 

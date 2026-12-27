@@ -297,8 +297,8 @@ def _sdf_refusal_attribution(
     """The annotation context :func:`run_functional_verification` stashes
     into its resolved ``sdf`` option dict so a later refusal can attribute
     intermodpath rejections (issue #5769): the files actually handed to
-    ``$sdf_annotate``, in call order (normalized/split copies, never the
-    request's own path once any pipeline step rewrote it), and the bus
+    ``$sdf_annotate``, in call order (copies in the output directory, never
+    the request's own path: ``freeze_annotation_files``), and the bus
     *input* port names -- the one source shape the #5769 hint is bounded
     to. Internal keys of that dict only: the report's ``environment.sdf``
     is built field-by-field, so these never reach the JSON contract.
