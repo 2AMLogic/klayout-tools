@@ -118,6 +118,28 @@ def test_variable_table_of_a_non_rawfile_is_empty(tmp_path):
     assert sim_raw.read_rawfile_variable_table(str(raw)) == (set(), set())
 
 
+def test_variable_table_skips_a_short_variables_row(tmp_path):
+    """A row too short to carry a name (a stray index or blank line in the
+    table) contributes nothing rather than raising."""
+    raw = tmp_path / "waveform.raw"
+    raw.write_text(
+        "Title: t\nPlotname: Transient Analysis\nNo. Variables: 2\nVariables:\n"
+        "\t0\ttime\ttime\n"
+        "\t1\n"
+        "\n"
+        "\t1\tv(a)\tvoltage\n"
+        "Values:\n 0\t0.0e+00\n\t1.0e+00\n"
+    )
+    names, empty = sim_raw.read_rawfile_variable_table(str(raw))
+    assert names == {"time", "v(a)"}
+    assert empty == set()
+
+
+def test_variable_table_of_an_unopenable_path_raises_sim_error(tmp_path):
+    with pytest.raises(sim.SimError, match="could not read rawfile"):
+        sim_raw.read_rawfile_variable_table(str(tmp_path))
+
+
 def test_variable_table_reads_only_the_header(tmp_path):
     """The `Values:` body is never scanned, so an oversized rawfile costs
     no more than its header."""
