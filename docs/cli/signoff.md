@@ -7319,6 +7319,16 @@ exit code are those of any other `functional-verification` citation, a report
 from any other engine carries nothing, and a control character in an `argv`
 element prints as its escape instead of adding a row.
 
+**Keep secrets and credentials out of `testbench.command` arguments** (issue
+#11035). The `argv` repeated here is unfiltered — klt cannot tell a secret
+from an ordinary argument, so nothing is redacted — and every element is
+reproduced in signoff's JSON output (`scoring_command.argv` wherever the
+verdict is repeated), in its `--format text` output (every
+`scoring command:` line) and therefore in any tier report committed to a
+design repo, not only in the `klt functional-verification` report that first
+recorded it. Have the runner read a credential from the environment it
+inherits instead; that is not recorded.
+
 Whether the run was SDF-annotated is **not** a pass/fail input — an
 unannotated regression is a perfectly valid pre-layout check, and satisfies
 item 5 on its own terms. It only gates item 7, via `not_post_layout` (see
