@@ -3,10 +3,13 @@
 out of :mod:`klayout_tools.sim_batch_features` (size ratchet). Also home to
 ``_compare_engine_builds``, the per-worker banner/digest comparison behind
 ``worker_environment.engine_build_comparison`` (#3095, #7959), moved here from
-:mod:`klayout_tools.sim_batch` for the same reason."""
+:mod:`klayout_tools.sim_batch` for the same reason, and to
+``portable_batch_report``, the ``--portable-paths`` rewrite of a
+single-request report."""
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 from ._digest import normalize_sha256
@@ -167,9 +170,28 @@ def _compare_engine_builds(
 def portable_batch_report(
     report: dict[str, Any], *, enabled: bool, backend: str | None = None
 ) -> dict[str, Any]:
-    """Omit the submitter's binary path only from an opted-in batch report."""
+    """Make an opted-in report name no submitter-side binary path.
+
+    A ``batch`` report (``environment.backend.resolved``,
+    ``environment.remote.backend`` or ``backend``, whichever says so) omits
+    ``environment.client_ngspice_binary``. A report whose engine ran on the
+    submitting host -- ``environment.engine_host == "local"``, the ``local``
+    and ``local-parallel`` backends -- keeps ``environment.ngspice_binary``
+    as that binary's basename alone (issue #10937), as ``klt drc
+    --portable-paths`` keeps ``environment.klayout_binary``:
+    ``engine_version`` and ``engine_build.binary_sha256`` still identify the
+    engine. An off-host report keeps the worker's path, a ``null`` stays
+    ``null``, and nothing else in the report changes."""
+    if not enabled:
+        return report
     env = report.get("environment") or {}
-    if not enabled or "client_ngspice_binary" not in env:
+    binary = env.get("ngspice_binary")
+    if env.get("engine_host") == "local" and isinstance(binary, str):
+        return {
+            **report,
+            "environment": {**env, "ngspice_binary": os.path.basename(binary)},
+        }
+    if "client_ngspice_binary" not in env:
         return report
     resolved = (env.get("backend") or {}).get("resolved")
     transport = (env.get("remote") or {}).get("backend")

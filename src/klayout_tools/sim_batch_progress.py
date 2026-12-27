@@ -9,24 +9,24 @@ JSON envelope).
 
 from __future__ import annotations
 
-import sys
 from typing import Any
+
+from ._broken_pipe import print_diagnostic
 
 
 def _progress(line: str) -> None:
     """One progress line on stderr (never stdout: that carries the JSON
     envelope). Resolves ``sys.stderr`` at call time so it can be captured."""
-    print(line, file=sys.stderr, flush=True)
+    print_diagnostic(line)
 
 
 def _heartbeat(job_id: str, state: str | None, elapsed_s: float) -> None:
     """One progress line on stderr (never stdout: ``--format json`` stdout
     must stay byte-identical, issue #2978)."""
-    sys.stderr.write(
+    print_diagnostic(
         f"klt sim: batch job {job_id} state={state or 'no status.json yet'} "
-        f"elapsed={elapsed_s:.0f}s\n"
+        f"elapsed={elapsed_s:.0f}s"
     )
-    sys.stderr.flush()
 
 
 def _format_progress(

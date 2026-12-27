@@ -31,6 +31,8 @@ def test_preflight_and_dry_run_size_real_jobs(tmp_path, monkeypatch, capsys, mod
     assert not ceiling["exceeds_ceiling"]
     report = sim.run_sim(path, dry_run=True, max_units_per_job=cap)
     assert report["status"] == "valid" and report["unit_count"] == 6
+    # The dry run reports that same slice (#10488), not the whole list.
+    assert report["job_ceiling"] == ceiling
     argv = ["sim", "--batch-set", path, "--dry-run", "--format", "json"]
     if cap is not None:
         argv += ["--max-units-per-job", str(cap)]

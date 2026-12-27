@@ -473,7 +473,9 @@ def test_receipt_empty_closure_key_is_evidence_and_a_missing_field_is_not(
         )
 
     assert _receipt(artifacts)["netlist_closure"] == []
-    assert check_attach_receipt(artifacts, "job-1", request, deck_sha, [])
+    assert check_attach_receipt(
+        artifacts, "job-1", request, deck_sha, []
+    ).closure_verified
     assert resumable([]) == "job-1"
     with pytest.raises(SimError) as error:
         check_attach_receipt(artifacts, "job-1", request, deck_sha, with_include)
@@ -484,7 +486,9 @@ def test_receipt_empty_closure_key_is_evidence_and_a_missing_field_is_not(
     del legacy["netlist_closure"]
     receipt_path.write_text(json.dumps(legacy))
     assert (
-        check_attach_receipt(artifacts, "job-1", request, deck_sha, with_include)
+        check_attach_receipt(
+            artifacts, "job-1", request, deck_sha, with_include
+        ).closure_verified
         is False
     )
     assert resumable(with_include) == "job-1"

@@ -157,12 +157,16 @@ def test_generated_clock_feedback_load_leaves_the_net_around_the_tree():
     assert hold < lines.index(f'puts "{FEEDBACK_BEGIN}"')
     assert lines.index(f'puts "{FEEDBACK_END}"') < lines.index("detailed_placement")
     # Both tree-side measurements run under propagated clocks: CTS switches
-    # to them, and an ideal clock leaves the divider's CLK->Q arc out.
-    propagated = [i for i, line in enumerate(lines) if "set_propagated_clock" in line]
-    assert len(propagated) == 2
-    assert (
-        propagated[0] < measure < tree < reconnect < parasitics < propagated[1] < after
-    )
+    # to them, and an ideal clock leaves the divider's CLK->Q arc out; the
+    # repairs run in that mode too (issue #10707).
+    propagated = [
+        i
+        for i, line in enumerate(lines)
+        if line.strip() == "set_propagated_clock [all_clocks]"
+    ]
+    assert len(propagated) == 3
+    assert propagated[0] < measure < tree < reconnect < parasitics < propagated[1]
+    assert after < propagated[2] < setup < hold
 
 
 def test_post_cts_setup_repair_sits_between_the_tree_and_the_hold_repair():
@@ -205,6 +209,8 @@ proc block {op name} {return root}
 proc root {op} {return clk}
 proc clk {op} {return clk}
 set phase before
+set propagated 0
+set tree 1
 proc note {event} {puts stderr $event}
 proc all_clocks {} {return {clk klt_gen_clk_0}}
 proc all_registers {args} {return ff}
@@ -212,6 +218,7 @@ proc get_name {clk} {return $clk}
 proc get_clocks {name} {return $name}
 proc get_property {obj prop} {
     if {$prop eq "sources"} {return {div_ff/Q}}
+    if {$prop eq "is_propagated"} {return $::propagated}
     return [dict get $obj slack]
 }
 proc get_cells {flag pin} {return div_ff}
@@ -236,13 +243,19 @@ proc find_timing_paths {args} {
     set slack [dict get {before 9.514419 after 9.545728 residual -0.465} $::phase]
     return [list [dict create slack $slack]]
 }
-proc set_propagated_clock {clocks} {note "propagate $clocks"}
+proc set_propagated_clock {clocks} {note propagate; set ::propagated 1}
+proc unset_propagated_clock {clocks} {note ideal; set ::propagated 0}
+namespace eval utl {proc metric_integer {key value} {note "$key $value"}}
 proc sta::sta_to_db_pin {pin} {return $pin}
 proc inv/A {op args} {
     note "$op inv/A [lindex $args 0]"
     return div_q
 }
-proc clock_tree_synthesis {args} {note cts; set ::phase after}
+proc clock_tree_synthesis {args} {
+    note cts
+    set ::phase after
+    if {$::tree} {set ::propagated 1}
+}
 proc estimate_parasitics {args} {note estimate}
 proc repair_timing {args} {
     note "repair $args"
@@ -253,14 +266,18 @@ foreach cmd {detailed_placement write_def} {proc $cmd {args} {}}
 
 #: The script's own order: the pre-tree estimate, the propagated-clock
 #: measurement with the load attached, the detach, the tree, the reconnect
-#: before the estimate the repairs time against, the repaired residual.
+#: before the estimate the repairs time against, the repaired residual. The
+#: pre-tree switch is undone before the tree; the stage's own switch is not.
 EVENTS = (
-    "estimate|propagate clk klt_gen_clk_0|measure before|getNet inv/A |"
-    "disconnect inv/A |cts|connect inv/A div_q|estimate|"
-    "propagate clk klt_gen_clk_0|measure after|repair |repair -hold|"
-    "measure residual"
+    "estimate|propagate|measure before|getNet inv/A |disconnect inv/A |ideal|"
+    "cts|connect inv/A div_q|estimate|propagate|measure after|propagate|repair |"
+    "repair -hold|propagate|measure residual|clock__propagated 1"
 ).split("|")
-NO_PATH_EVENTS = "estimate|cts|estimate|repair |repair -hold".split("|")
+NO_PATH_EVENTS = (
+    "estimate|cts|estimate|propagate|repair |repair -hold|clock__propagated 1".split(
+        "|"
+    )
+)
 
 
 def _under_tclsh(tmp_path, engine=FAKE_ENGINE):
@@ -285,7 +302,7 @@ def test_generated_tcl_detaches_reconnects_and_reports_under_a_faked_engine(tmp_
 
 def test_a_clock_net_without_a_feedback_load_is_left_alone(tmp_path):
     # `inv/A` starts no path into the divider: it stays an ordinary sink,
-    # no clock is switched to propagated, and the empty block says so.
+    # no feedback measurement switches clocks, and the empty block says so.
     result = _under_tclsh(
         tmp_path, FAKE_ENGINE.replace("{return DETECTED}", "return {}")
     )

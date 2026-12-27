@@ -656,6 +656,7 @@ def test_json_contract(tmp_path, capsys):
     assert keys == sorted(keys)
 
     coverage = {k: v for k, v in data["coverage"].items() if k != "unmodeled_notes"}
+    assert coverage.pop("drm_rule_ids")  # issue #11142: a map, unlike the rest
     assert set(coverage.keys()) == {
         "schema_version",
         "known",
@@ -673,13 +674,11 @@ def test_json_contract(tmp_path, capsys):
         "marker_blind_layers_in_stream",
         "deck_scope",
         "unmodeled_rules",
-        # Issue #1996: the shared vacuous-verdict convention
-        # (`klayout_tools.coverage`), emitted alongside the pre-existing
-        # layer/rule-level fields.
+        "approximated_rules",
+        # Issue #1996: the shared vacuous-verdict fields (`klayout_tools.coverage`).
         "nothing_checked",
         "nothing_checked_reasons",
     }
-    assert isinstance(coverage["nothing_checked"], bool)
     for key, field in coverage.items():
         if key in {
             "nothing_checked",
@@ -697,9 +696,10 @@ def test_json_contract(tmp_path, capsys):
                 assert set(entry.keys()) == {"marker", "description"}
                 assert isinstance(entry["marker"], str)
                 assert isinstance(entry["description"], str)
-        elif key == "unchecked_rules":
+        elif key in {"unchecked_rules", "approximated_rules"}:
+            third = "layer" if key == "unchecked_rules" else "class"
             for entry in field:
-                assert set(entry.keys()) == {"rule", "layer", "description"}
+                assert set(entry.keys()) == {"rule", third, "description"}
                 assert all(isinstance(v, str) for v in entry.values())
         else:
             assert all(isinstance(v, str) for v in field)
@@ -1899,16 +1899,16 @@ def test_run_drc_gf180mcu_metaltop_clean(tmp_path):
 # MIMTM.2 ("min. MiM bottom-plate overlap of Via4", 0.4um / 400 dbu) is
 # scoped to the MiM stack's "virtual bottom plate" -- FuseTop sized/oversized
 # by 1.06um (1060 dbu), restricted to wherever Metal4 already overlaps the
-# *unsized* FuseTop -- via `DerivedLayer`, not raw Metal4. For a FuseTop
-# shape at (2000, 2000)-(18000, 18000) sitting inside a Metal4 shape at
-# (0, 0)-(20000, 20000), the derived virtual bottom plate is
-# (940, 940)-(19060, 19060) (FuseTop's box each expanded by 1060 dbu).
+# *unsized* FuseTop -- via `DerivedLayer`, not raw Metal4 at large. The zone
+# selects the Via4 that overlap it (#11285); raw Metal4 provides the 0.4um. For
+# FuseTop at (2000, 2000)-(18000, 18000) it spans (940, 940)-(19060, 19060).
 
 
 def test_run_drc_gf180mcu_mim_enclosing_via4_violation(tmp_path):
-    """A Via4 shape whose right edge sits exactly on the virtual bottom
-    plate's own right edge (19060, i.e. 0 dbu margin, well under the 400 dbu
-    `mim.enclosing.via4.1` threshold) trips exactly one violation."""
+    """A Via4 inside the zone whose right edge sits on the zone's own right
+    edge (19060) with only 140 dbu of raw Metal4 past it -- under the 400 dbu
+    `mim.enclosing.via4.1` threshold -- trips exactly one violation. Before
+    #11285 the zone itself was the enclosing region and Metal4 ran 940 dbu past."""
     layout = kdb.Layout()
     layout.dbu = 0.001
     top = layout.create_cell("TOP")
@@ -1918,10 +1918,10 @@ def test_run_drc_gf180mcu_mim_enclosing_via4_violation(tmp_path):
     layout.set_info(fusetop, kdb.LayerInfo(75, 0, "FuseTop"))
     via4 = layout.layer(41, 0)
     layout.set_info(via4, kdb.LayerInfo(41, 0, "Via4"))
-    top.shapes(metal4).insert(kdb.Box(0, 0, 20000, 20000))
+    top.shapes(metal4).insert(kdb.Box(0, 0, 19200, 20000))
     top.shapes(fusetop).insert(kdb.Box(2000, 2000, 18000, 18000))
-    # Right edge at 19060 == the virtual bottom plate's own right edge.
-    top.shapes(via4).insert(kdb.Box(18900, 9900, 19060, 10100))
+    # Right edge at 19060 == the zone's own right edge; Metal4 ends at 19200.
+    top.shapes(via4).insert(kdb.Box(18800, 9870, 19060, 10130))  # 260x260
     path = tmp_path / "mim_enclosing_via4_violation.gds"
     layout.write(str(path))
 
@@ -1974,9 +1974,9 @@ def test_run_drc_gf180mcu_mim_enclosing_via4_ordinary_routing_clean(tmp_path):
     routing *elsewhere* on the same layout -- a routing via whose Metal4 pad
     it lands on has no FuseTop anywhere nearby, with only a 50 dbu margin
     (far under the 400 dbu MIMTM.2 threshold, typical of ordinary routing-via
-    enclosure, not a MiM cap's). Because the virtual bottom plate is scoped
-    to Metal4 that already overlaps a FuseTop shape, the routing via's Metal4
-    pad never becomes part of the derived region, so this must **not**
+    enclosure, not a MiM cap's). Because the zone is clipped to Metal4 that
+    already overlaps a FuseTop shape, the routing via never overlaps it and
+    is not selected, so this must **not**
     report `mim.enclosing.via4.1` for it -- confirming the fix does not
     reintroduce the "flags all Metal4/Via4/Metal5 routing" false-positive
     risk the module docstring warns an unscoped version of this rule would

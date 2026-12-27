@@ -141,18 +141,16 @@ def test_body_that_escapes_rpm_is_reported(tmp_path):
 def test_whole_polygon_deviation_is_declared_in_coverage(tmp_path):
     report = run_drc(_write(tmp_path, "rpm3_declared", _resistor()), "sky130")
 
-    assert report["coverage"]["approximated_rules"] == [
-        {
-            "rule": RPM_ENCLOSURE_RULE,
-            "class": "whole_polygon_selection",
-            "description": (
-                "the source operand is poly & poly_rs & psdm, a clip; this deck "
-                "measures the whole poly_rs & psdm polygons that touch poly, so "
-                "a poly_rs shape reaching past its poly is held to the rpm "
-                "enclosure there too (strict)"
-            ),
-        }
-    ]
+    assert {
+        "rule": RPM_ENCLOSURE_RULE,
+        "class": "whole_polygon_selection",
+        "description": (
+            "the source operand is poly & poly_rs & psdm, a clip; this deck "
+            "measures the whole poly_rs & psdm polygons that touch poly, so "
+            "a poly_rs shape reaching past its poly is held to the rpm "
+            "enclosure there too (strict)"
+        ),
+    } in report["coverage"]["approximated_rules"]
 
 
 def test_poly_rs_without_psdm_is_not_a_resistor_operand(tmp_path):

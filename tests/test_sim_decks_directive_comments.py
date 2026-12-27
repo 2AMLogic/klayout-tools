@@ -122,15 +122,140 @@ def test_commented_lib_section_definition_inside_a_library_stages_the_library(
     assert unit["host_resolved"] == []
 
 
+#: Opening lines of a ``.lib <section>`` definition, each written for the
+#: section ``tt``, that ngspice 47 reads inside a library file.
+HEADERS = [
+    ".lib tt ; c\n",
+    ".lib tt $ c\n",
+    ".lib tt // c\n",
+    ".lib tt $c\n",
+    ".lib\n+ tt\n",
+    ".lib ; c\n+ tt\n",
+]
+
+
+@pytest.mark.parametrize("header", HEADERS)
+def test_section_headers_a_library_file_may_carry(tmp_path, header):
+    (tmp_path / "x.lib").write_text(
+        f"* lib\n{header}.param pv=7\n.endl tt\n", encoding="utf-8"
+    )
+    (tmp_path / "tt").write_text("* a file named like the section\n", encoding="utf-8")
+    request = _deck(tmp_path, "* deck\n.lib x.lib tt\n")
+    unit = sd.plan_deck_units(request, request_dir=str(tmp_path))[0]
+    assert unit["includes"] == [{"staged": str(tmp_path / "x.lib"), "name": "x.lib"}]
+    assert unit["host_resolved"] == []
+
+
+@pytest.mark.parametrize(
+    "header, message",
+    [
+        (".lib tt ; c\n", r"`\.lib tt` section definition"),
+        (".lib tt $ c\n", r"`\.lib tt` section definition"),
+        (".lib tt // c\n", r"unsupported `\.lib` directive form \(3 argument\(s\)\)"),
+        (".lib tt $c\n", r"`\.lib` target 'tt' does not resolve"),
+        (".lib\n+ tt\n", r"unsupported `\.lib` directive form \(0 argument\(s\)\)"),
+        (".lib ; c\n+ tt\n", r"unsupported `\.lib` directive form \(0 argument\(s\)\)"),
+    ],
+)
+@pytest.mark.parametrize("reached_by", ["deck", ".include"])
+def test_those_headers_outside_a_library_keep_their_refusals(
+    tmp_path, header, message, reached_by
+):
+    definition = f"{header}.param pv=7\n.endl tt\n"
+    if reached_by == "deck":
+        request = _deck(tmp_path, "* deck\n" + definition)
+    else:
+        (tmp_path / "a.inc").write_text("* a\n" + definition, encoding="utf-8")
+        request = _deck(tmp_path, "* deck\n.include a.inc\n")
+    with pytest.raises(sim.SimError, match=message):
+        sd.plan_deck_units(request, request_dir=str(tmp_path))
+
+
+@pytest.mark.parametrize("header", HEADERS)
 @pytest.mark.parametrize(
     "references",
     [".lib x.lib tt\n.include x.lib\n", ".include x.lib\n.lib x.lib tt\n"],
 )
-def test_mixed_references_reject_commented_header_in_either_order(tmp_path, references):
-    (tmp_path / "x.lib").write_text(".lib tt ; typical\n.endl tt\n", encoding="utf-8")
+def test_mixed_references_read_the_headers_in_either_order(
+    tmp_path, header, references
+):
+    (tmp_path / "x.lib").write_text(
+        f"{header}.param pv=7\n.endl tt\n", encoding="utf-8"
+    )
     request = _deck(tmp_path, "* deck\n" + references)
-    with pytest.raises(sim.SimError, match=r"`\.lib tt` section definition"):
-        sd.plan_deck_units(request, request_dir=str(tmp_path))
+    unit = sd.plan_deck_units(request, request_dir=str(tmp_path))[0]
+    assert unit["includes"] == [{"staged": str(tmp_path / "x.lib"), "name": "x.lib"}]
+    assert unit["host_resolved"] == []
+
+
+@pytest.mark.parametrize("header", HEADERS)
+@pytest.mark.parametrize("first", ["ff", "tt"])
+def test_library_reached_from_an_unselected_section_too_plans(tmp_path, header, first):
+    sections = {
+        "ff": ".lib ff\n.include y.lib\n.endl ff\n",
+        "tt": ".lib tt\n.lib y.lib ss\n.endl tt\n",
+    }
+    second = "tt" if first == "ff" else "ff"
+    (tmp_path / "x.lib").write_text(
+        "* lib\n" + sections[first] + sections[second], encoding="utf-8"
+    )
+    (tmp_path / "y.lib").write_text(
+        header.replace("tt", "ss") + ".param pv=7\n.endl ss\n", encoding="utf-8"
+    )
+    request = _deck(tmp_path, "* deck\n.lib x.lib tt\n")
+    unit = sd.plan_deck_units(request, request_dir=str(tmp_path))[0]
+    assert [entry["name"] for entry in unit["includes"]] == ["x.lib", "y.lib"]
+    assert unit["host_resolved"] == []
+
+
+@pytest.mark.parametrize("header", HEADERS)
+def test_library_reference_found_after_an_include_visit_still_reads_the_headers(
+    tmp_path, header
+):
+    (tmp_path / "x.lib").write_text(
+        f"* lib\n{header}.param pv=7\n.endl tt\n", encoding="utf-8"
+    )
+    (tmp_path / "m.inc").write_text("* m\n.lib x.lib tt\n", encoding="utf-8")
+    request = _deck(tmp_path, "* deck\n.include x.lib\n.include m.inc\n")
+    unit = sd.plan_deck_units(request, request_dir=str(tmp_path))[0]
+    assert [entry["name"] for entry in unit["includes"]] == ["x.lib", "m.inc"]
+    assert unit["host_resolved"] == []
+
+
+@pytest.mark.parametrize(
+    "reference",
+    [
+        ".lib y.lib ss // c\n",
+        ".lib y.lib ss $c\n",
+        ".lib\n+ y.lib ss\n",
+        ".lib y.lib ss\n+ xx\n",
+    ],
+)
+def test_library_references_carry_the_same_comment_forms(tmp_path, reference):
+    (tmp_path / "x.lib").write_text(
+        f"* lib\n.lib tt\n{reference}.endl tt\n", encoding="utf-8"
+    )
+    (tmp_path / "y.lib").write_text(
+        "* y\n.lib ss\n.param pv=7\n.endl ss\n", encoding="utf-8"
+    )
+    request = _deck(tmp_path, "* deck\n.lib x.lib tt\n")
+    unit = sd.plan_deck_units(request, request_dir=str(tmp_path))[0]
+    assert [entry["name"] for entry in unit["includes"]] == ["x.lib", "y.lib"]
+    assert unit["host_resolved"] == []
+
+
+def test_nested_env_var_reference_inside_a_library_is_left_to_the_executing_host(
+    tmp_path, monkeypatch
+):
+    monkeypatch.delenv("PDK_ROOT", raising=False)
+    host = "$PDK_ROOT/sky130A/libs.tech/models.spice"
+    (tmp_path / "x.lib").write_text(
+        f"* lib\n.lib tt\n.lib {host} ss\n.endl tt\n", encoding="utf-8"
+    )
+    request = _deck(tmp_path, "* deck\n.lib x.lib tt\n")
+    unit = sd.plan_deck_units(request, request_dir=str(tmp_path))[0]
+    assert unit["includes"] == [{"staged": str(tmp_path / "x.lib"), "name": "x.lib"}]
+    assert unit["host_resolved"] == [host]
 
 
 def test_mixed_references_stage_and_count_a_shared_file_once(tmp_path, monkeypatch):
@@ -153,6 +278,21 @@ def test_binary_reference_does_not_suppress_a_later_text_scan(tmp_path):
     request = _deck(tmp_path, "* deck\n.control\npre_osdi x.lib\n.endc\n.inc x.lib\n")
     with pytest.raises(sim.SimError, match=r"`\.lib tt` section definition"):
         sd.plan_deck_units(request, request_dir=str(tmp_path))
+
+
+@pytest.mark.parametrize(
+    "content",
+    [b"\x7fELF" + b"\0" * 4096, b'\x7fELF\n.include "gone.inc"\n'],
+    ids=["over-byte-cap", "include-like-line"],
+)
+def test_osdi_file_is_staged_but_not_read_as_spice(tmp_path, monkeypatch, content):
+    deck = "* deck\n.control\npre_osdi m.osdi\n.endc\n"
+    (tmp_path / "m.osdi").write_bytes(content)
+    request = _deck(tmp_path, deck)
+    monkeypatch.setattr(sd.sim_staging, "MAX_STAGED_BYTES", len(deck) + 1024)
+    unit = sd.plan_deck_units(request, request_dir=str(tmp_path))[0]
+    assert unit["includes"] == [{"staged": str(tmp_path / "m.osdi"), "name": "m.osdi"}]
+    assert unit["host_resolved"] == []
 
 
 def test_references_inside_a_library_with_a_commented_header_are_followed(

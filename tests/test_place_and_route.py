@@ -76,6 +76,7 @@ from helpers.place_and_route_merge import (
     _skipped_power_stack_repair,
     _skipped_via_pad_trim,
 )
+from helpers.subprocess_fakes import CLOCK_METRICS as _CLOCK_METRICS
 from helpers.subprocess_fakes import fake_completed, patch_openroad_run
 from klayout_tools import _paths, place_and_route, place_and_route_warnings
 from klayout_tools import extract as extract_module
@@ -429,7 +430,7 @@ def test_load_request_rejects_unknown_top_level_key(tmp_path, key):
 def test_load_request_accepts_comment_and_every_allowed_key(tmp_path):
     from klayout_tools.place_and_route import _ALLOWED_REQUEST_KEYS
 
-    assert len(_ALLOWED_REQUEST_KEYS) == 32
+    assert len(_ALLOWED_REQUEST_KEYS) == 33
     request = _base_request(_comment="note", schema="klt.place_and_route.request/1")
     for key in _ALLOWED_REQUEST_KEYS:
         request.setdefault(key, {} if key in ("backend", "batch", "outputs") else 1)
@@ -2411,8 +2412,6 @@ def _stage_from_script_path(script_path: str) -> str:
     raise AssertionError(f"could not determine stage from {script_path}")
 
 
-_CLOCK_METRICS = {"clock__period_ns__636c6b": 1.1, "clock__registers__636c6b": 2}
-
 #: Real per-stage `-metrics` shapes, trimmed from issue #425's own live
 #: worked example (a real `openroad/orfs` Docker run against a real
 #: volare-fetched sky130A install, full floorplan->place->cts->route).
@@ -2959,6 +2958,9 @@ def test_stubbed_full_route_success(tmp_path, monkeypatch):
         "filler_masters": [],
         "straps": [],
         "connects": [],
+        "global_connections": [],
+        "unconnected_supplies": None,
+        "crossed_supplies": None,
         "split_cuts_drc": None,
         "row_rail": {
             "emitted": True,
@@ -2979,13 +2981,7 @@ def test_stubbed_full_route_success(tmp_path, monkeypatch):
     assert report["power"]["placed"]["evidence"] == "unavailable"
     assert report["power"]["placed"]["status"] == "unknown"
     assert report["power"]["placed"]["tapcells"] is None
-    floorplan_script = os.path.join(
-        os.path.dirname(request_path),
-        ".klt",
-        "place-and-route",
-        "pnr_gcd_floorplan.tcl",
-    )
-    floorplan_lines = _script_lines(floorplan_script)
+    floorplan_lines = _script_lines(_stage_script(request_path, "floorplan"))
     assert not any(
         line.startswith(("tapcell", "add_global_connection", "pdngen"))
         for line in floorplan_lines
@@ -3211,6 +3207,9 @@ def test_stubbed_full_route_with_power_emits_pdn_tapcell_and_filler_tcl(
             },
         ],
         "split_cuts_drc": None,
+        "global_connections": [],
+        "unconnected_supplies": None,
+        "crossed_supplies": None,
         # Issue #1442: a `request.power`-bearing run's own `straps[]`
         # already carries a `met1` `-followpins` entry (`_BASE_STRAPS`
         # below) -- the row-rail fallback below is `request.power`'s own
@@ -3235,13 +3234,7 @@ def test_stubbed_full_route_with_power_emits_pdn_tapcell_and_filler_tcl(
     assert len(report["warnings"]) == 2
     assert "KLayout LEF/DEF layer map" in report["warnings"][1]
 
-    floorplan_script = os.path.join(
-        os.path.dirname(request_path),
-        ".klt",
-        "place-and-route",
-        "pnr_gcd_floorplan.tcl",
-    )
-    floorplan_lines = _script_lines(floorplan_script)
+    floorplan_lines = _script_lines(_stage_script(request_path, "floorplan"))
     # `tapcell` -- well/substrate ties, before the PDN grid Tcl.
     assert (
         "tapcell -distance 14 -tapcell_master sky130_fd_sc_hd__tapvpwrvgnd_1"
@@ -7500,7 +7493,7 @@ def test_route_stage_runs_post_route_antenna_repair(tmp_path, monkeypatch):
     repair_index = next(
         i for i, line in enumerate(route_lines) if line.startswith("repair_antennas")
     )
-    check_index = route_lines.index("check_antennas")
+    check_index = max(i for i, s in enumerate(route_lines) if "check_antennas" in s)
     write_def_index = next(
         i for i, line in enumerate(route_lines) if line.startswith("write_def")
     )
@@ -10504,9 +10497,9 @@ def _run_preset_pdn_integration(
     This is the automated form of this issue's "a preset-driven run reaches
     `power.placed.status == "complete"` with no #2086/#2122 audit warning on
     a real toolchain run (not a stub), for each supported library"
-    acceptance criterion. Each caller below makes both assertions (a
-    gf180mcu caller expects `[]` too, since #9238 put the table pitch at
-    the deck's 15 um reach).
+    acceptance criterion. A gf180mcu caller expects exactly one warning, the
+    #10883 tap gap that the built-in 15 um `filltie` pitch raises; the other
+    libraries expect none.
     """
     root, variant = variant_gate
     monkeypatch.setenv("PDK_ROOT", root)
@@ -10617,7 +10610,7 @@ def test_integration_real_openroad_preset_pdn_gf180mcu_9t(tmp_path, monkeypatch)
     )
     assert report["power"]["placed"]["status"] == "complete"
     assert report["power"]["placed"]["missing"] == []
-    assert report["warnings"] == []
+    assert [w.split(" (")[0] for w in report["warnings"]] == ["tapcell gap warning"]
 
 
 @pytest.mark.skipif(
@@ -10659,7 +10652,7 @@ def test_integration_real_openroad_preset_pdn_gf180mcu_7t(tmp_path, monkeypatch)
     )
     assert report["power"]["placed"]["status"] == "complete"
     assert report["power"]["placed"]["missing"] == []
-    assert report["warnings"] == []
+    assert [w.split(" (")[0] for w in report["warnings"]] == ["tapcell gap warning"]
 
 
 @pytest.mark.skipif(

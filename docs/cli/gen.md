@@ -1015,16 +1015,24 @@ same-block self-net — no `gen-compose`-level change was needed for this
 ring around a *separately*-generated block is an explicit non-goal, tracked
 as a future follow-up if still needed).
 
-**Tap pads on gf180mcu (issue #3648).** gf180mcu's default deck enforces
-`DF.13_LV`/`DF.14_LV` (every active within 20 µm of a well/substrate tap), so
-on that family a `mos_array` or `diff_pair` with `add_guard_ring: false` still
-draws tap pads: 0.42 µm square tap/metal pads with one contact and the tap
-implant each (Nplus inside the pfet well, Pplus for nfet), in the band a ring
-would occupy (`ring_padding_um` outside the footprint). They sit at the
-footprint's top and bottom corners, plus evenly spaced interior pads on any
-side longer than 20 µm, so the band stays open where routes leave the block.
-The pads add no ports; `bbox_um` grows to enclose them (the pad band,
-`ring_padding_um` + 0.42 µm, at the top and bottom). A footprint
+**Tap pads on gf180mcu (issues #3648, #10166).** gf180mcu's default deck
+enforces `DF.13_LV`/`DF.14_LV` (every active within 20 µm of a well/substrate
+tap), so on that family a `mos_array` or `diff_pair` with `add_guard_ring:
+false` still draws tap pads: 0.45 µm square tap/metal pads with one contact
+and the tap implant each (Nplus inside the pfet well, Pplus for nfet), in the
+band a ring would occupy (`ring_padding_um` outside the footprint). The pad
+has its own size, not the 0.42 µm width of the ring band it stands in for:
+0.45 µm is the smallest 0.005 µm-grid square that clears the PDK runset's
+`DF.9` minimum COMP area of 0.2025 µm²
+(`comp.not(otp_mk).with_area(nil, 0.2025.um)`); a 0.42 µm pad is
+0.1764 µm² and draws one `DF.9` marker per pad. The curated deck does not
+transcribe `DF.9`, so `klt drc --deck gf180mcu` stays `clean` on an
+undersized pad — only the PDK's own deck (`--engine klayout`) reports it.
+The pads sit at the footprint's top and bottom corners, plus evenly spaced
+interior pads on any side longer than 20 µm, so the band stays open where
+routes leave the block. Each is reported as a `TAP_PAD<k>` port (see
+`add_guard_ring` above); `bbox_um` grows to enclose them (the pad band,
+`ring_padding_um` + 0.45 µm, at the top and bottom). A footprint
 deeper than about 17 µm from every side is out of reach of perimeter pads, as
 it is of the ring, and still reports `comp.tap_distance.*`. With
 `add_guard_ring: true` the ring is the tap and no pads are drawn. sky130 and
@@ -3091,6 +3099,31 @@ traces.
 label the terminal metal (`met5` for `PLUS`, `met4` for `MINUS` on sky130)
 and run `klt extract`.
 
+**Patterned ground shield.** Set `"shield": true` on either topology or shape
+to add an isolated shield on metal level 1 (sky130 `li1`, Metal1 elsewhere).
+The underpass must resolve to level 2 or higher. The last entry in `ports`
+is `SHIELD`, on the centre finger at the bottom edge, facing 270°. Route
+that port to ground externally. The generator draws no shield vias or labels.
+
+Slots open toward all four sides to interrupt circulating eddy currents.
+The fingers run perpendicular to the nearest side of the bounding square.
+Four stepped diagonal spines join them at the centre, leaving one connected
+conductor with no enclosed loops. The winding estimates and `klt mom`
+describe only the signal metal. Shield capacitance, substrate loss and Q
+are outside the model. The pattern follows the principle described by
+C. P. Yue and S. S. Wong, *IEEE JSSC*, 1998. [Paper](https://doi.org/10.1109/4.668989)
+
+Finger width is the greater of the bottom-metal minimum width and
+`outer_diameter_um / 128`, rounded up to an even number of grid steps.
+Slot width is the greater of the finger width and the bottom-metal minimum
+spacing, rounded up to the grid. The shield fits inside the winding box.
+Its side and centre round down to grid, and each finger extends at least
+one width beyond its last joint. A diameter too small for this pattern
+is rejected. The layer grid comes from the deck, including the 5 nm Metal1
+grid in the pinned IHP runsets.
+[sg13g2 grid rule](https://github.com/IHP-GmbH/IHP-Open-PDK/blob/5cccb161f7492697cfa52eb14dc03beb00bdca9e/ihp-sg13g2/libs.tech/klayout/tech/drc/rule_decks/geometry/3_1_offgrid.drc),
+[sg13cmos5l grid rule](https://github.com/IHP-GmbH/ihp-sg13cmos5l/blob/607e18d4bd9214a52575c194b4181ef449f9252f/libs.tech/klayout/tech/drc/rule_decks/geometry/3_1_offgrid.drc)
+
 **Recognition (sky130, gf180mcu, sg13g2, sg13cmos5l; issue #10072).**
 `recognition_marker=true` draws the `inductor2` device shapes of the
 family's deck, every layer and label taken from its `InductorDevice` entry:
@@ -3163,6 +3196,7 @@ geometry and two DC estimates, each carrying its assumptions inline:
 | `winding_metal` | int | `0` | Winding metal level, 1 = bottom metal; `0` = the top metal of the resolved variant's own stack (gf180mcuA 3 metals, gf180mcuB 4, gf180mcuC/D 5). A level the stack lacks is rejected naming the variant and stack, as is a winding on gf180mcuA's thick 30K Metal3. |
 | `underpass_metal` | int | `0` | Underpass level, which must be the winding level minus one; `0` = that level. |
 | `recognition_marker` | bool | `false` | Draw the family's `inductor2` recognition shapes and `MINUS` landing (sky130, gf180mcu, sg13g2, sg13cmos5l). Requires the top-metal pair of the recognition table above. |
+| `shield` | bool | `false` | Draw a slotted ground shield on the bottom metal and append its `SHIELD` port. Requires an underpass above level 1. |
 
 The `inductor` object (present only for this generator):
 
@@ -3863,15 +3897,35 @@ another root, klt reports both paths. Start a fresh Python or KLayout process
 with the desired root to draw from that install. The returned cell is valid only
 while you hold a reference to `layout`.
 
-### gf180mcu `diode_dw2ps` and `diode_pw2dw`: set `l` and `w`
+### gf180mcu `diode_dw2ps` and `diode_pw2dw`: minimum `l` and `w`
 
-`gf180mcu_klayoutapi/diode_dw2ps` and `gf180mcu_klayoutapi/diode_pw2dw` can
-hang when a request leaves `l` and `w` at the defaults `--list-pdk-pcells`
-lists for them (`l=0.36` µm, `w=0.22` µm). On open_pdks `gf180mcuD` revision
-`f6eeac7` the run stays inside the vendor's draw routine at full CPU, writes
-no file and prints nothing (issue #10532). klt sets no time limit on a vendor
-draw, so the call does not return. On that revision the library's other 29
-cells return a layout or an error with their defaults.
+`klt gen --pdk-pcell` refuses `gf180mcu_klayoutapi/diode_dw2ps` and
+`gf180mcu_klayoutapi/diode_pw2dw` below a minimum size, with an application
+error (exit `1`) and no file written. The vendor's draw never returns there:
+it sizes a contact array as `l` or `w` minus fixed enclosures and truncates
+the count toward zero, so below the minimum the count is negative, which
+KLayout reads as a very large one. On open_pdks `gf180mcuD` revision
+`f6eeac7`, a request at the defaults `--list-pdk-pcells` lists (`l=0.36` µm,
+`w=0.22` µm) used to stay inside the vendor's draw routine at full CPU,
+writing no file and printing nothing (issue #10532). klt sets no time limit
+on a vendor draw, so it refuses the request before the draw starts:
+
+| Cell | `volt` | Refused when |
+| --- | --- | --- |
+| `diode_dw2ps` | unset or `3.3V` | `l` ≤ 0.66 µm or `w` ≤ 1.60 µm |
+| `diode_dw2ps` | `5/6V` | `l` ≤ 0.74 µm or `w` ≤ 1.68 µm |
+| `diode_pw2dw` | unset or `3.3V` | `w` ≤ 0.60 µm (`l` has no limit) |
+| `diode_pw2dw` | `5/6V` | `w` ≤ 0.68 µm (`l` has no limit) |
+
+A parameter the request omits counts at the vendor's declared default. A
+request with no `--params` is therefore refused for both cells, `{"l":5}` is
+refused for both, `{"w":5}` is refused for `diode_dw2ps`, and `{"w":5}` still
+draws `diode_pw2dw`. The error names `l` and `w`, the value used for each and
+the limit that was missed:
+
+```json
+{ "schema_version": 1, "error": { "command": "gen", "message": "PDK PCell 'gf180mcu_klayoutapi/diode_dw2ps': the vendor's draw does not return for this size: l=0.36 um (vendor default), w=0.22 um (vendor default). It needs l > 0.66 um and w > 1.6 um with volt unset. At or below a limit the vendor's contact count goes negative and KLayout never comes back (issue #10532). Pass a larger size, e.g. --params '{\"l\":5,\"w\":5}'. A size above the limits is drawn, but is not necessarily a usable or DRC-clean diode" } }
+```
 
 Pass both dimensions. 5 µm × 5 µm is a tested example for each cell:
 
@@ -3882,8 +3936,13 @@ $ klt gen --pdk gf180mcuD --pdk-pcell gf180mcu_klayoutapi/diode_pw2dw \
     --params '{"l":5,"w":5}' -o diode_pw2dw.gds --format json
 ```
 
-Each exits `0` in about a second. The smallest `l` and `w` that work are not
-known for either cell, so run any smaller size under a time limit of your own.
+Each exits `0` in about a second. A size above the limits is drawn, but is
+not necessarily a usable or a DRC-clean diode: just above a limit the
+vendor's own contact columns overlap, and klt does not check the result. The
+limits are klt's knowledge about this vendor code as shipped in open_pdks
+`f6eeac7`, not a rule of the PDK. Of the library's other 29 cells, only
+`nfet` and `pfet` have a [length
+check](#non-positive-gate-length-on-gf180mcu-nfet-and-pfet-with-a-guard-ring).
 
 ### Phase 1 scope: packages that import with no extra compat layer
 
@@ -4069,7 +4128,14 @@ plus one additive `pdk_pcell` object:
 - `--params` names the *vendor's* parameters, type-checked against the
   vendor's own declaration. Every parameter the request does not name keeps
   the vendor's default, resolved by KLayout itself — klt never restates a
-  vendor default. The names are the vendor's as well, and one pair is easy to
+  vendor default. klt refuses three kinds of request on the vendor's behalf,
+  all for gf180mcu draws that may never return: a [diode size below the
+  measured limits](#gf180mcu-diode_dw2ps-and-diode_pw2dw-minimum-l-and-w), a
+  [negative array or finger count](#negative-counts-on-gf180mcu-cells), and a
+  [non-positive gate length on a guard-ring
+  FET](#non-positive-gate-length-on-gf180mcu-nfet-and-pfet-with-a-guard-ring).
+  The diode and gate-length checks read an omitted parameter at that default.
+  The names are the vendor's as well, and one pair is easy to
   misread: every gf180mcu resistor PCell (`ppolyf_u_high_Rs_resistor`,
   `metal_resistor`, …) describes its `l` as "Width" and its `w` as "Length".
   The descriptions are the ones to follow: `ppolyf_u_high_Rs_resistor` with
@@ -4196,6 +4262,51 @@ $ klt gen --list-pdk-pcells --pdk ihp-sg13g2 --format json
 # Instantiate one of them.
 $ klt gen --pdk-pcell SG13_native_pcell_lib/Via --params '{"w": 1.5}' \
     --pdk ihp-sg13g2 -o output/via.gds --format json
+```
+
+### Non-positive gate length on gf180mcu `nfet` and `pfet` with a guard ring
+
+`klt gen --pdk-pcell` refuses `gf180mcu_klayoutapi/nfet` and
+`gf180mcu_klayoutapi/pfet` with an application error (exit `1`) when the
+request has `bulk` set to `"Guard Ring"`, no `volt`, and `l` ≤ 0 — before the
+vendor's draw starts and with no file written (issue #10768). The error names
+`l` and its value:
+
+```json
+{ "schema_version": 1, "error": { "command": "gen", "message": "PDK PCell 'gf180mcu_klayoutapi/nfet': params.l=-2 um must be positive with bulk 'Guard Ring' and volt unset -- the vendor raises l to its minimum only when volt is set, and without that a non-positive l can turn its guard-ring contact count negative, which KLayout reads as a very large one, so the draw never returns (issue #10768). Pass a positive l, or set volt" } }
+```
+
+The vendor cell raises `l` to the cell's minimum only when `volt` names one
+of its choices. With `volt` unset a non-positive `l` reaches the draw as
+given, and the guard ring's horizontal contact count is derived from `l`. On
+open_pdks `gf180mcuD` revision `f6eeac7`, a guard-ring `nfet` requested with
+`l` = -2 µm and no `volt` stayed inside the vendor's draw routine at full
+CPU, writing no file and printing nothing. Where that starts depends on the
+other parameters (`nf` = 1 from `l` = -1.8 µm down, `nf` = 5 already at
+`l` = -1 µm), so klt refuses every `l` ≤ 0 in this configuration; `l` = 0
+and `l` = -1 at the default `nf` used to draw a file, which is not a device
+either. klt sets no time limit on a vendor draw.
+
+This length check lets these requests through:
+
+| Request | Why |
+| --- | --- |
+| `l` > 0, or `l` omitted (the vendor's default is 0.28 µm) | a positive length |
+| any `l` with `volt` set (`"3.3V"`, `"5V"` or `"6V"`) | the vendor raises `l` to the cell's minimum before drawing |
+| any `l` with `bulk` `"Bulk Tie"` or `"None"`, or `bulk` omitted | the vendor draws no guard ring |
+
+Apart from the [minimum diode
+sizes](#gf180mcu-diode_dw2ps-and-diode_pw2dw-minimum-l-and-w), klt checks no
+length or width on any other gf180mcu cell or in any other PCell library.
+
+```bash
+# Refused: exit 1, no file.
+$ klt gen --pdk gf180mcuD --pdk-pcell gf180mcu_klayoutapi/nfet \
+    --params '{"bulk":"Guard Ring","l":-2}' -o n.gds --format json
+
+# Drawn: a positive length.
+$ klt gen --pdk gf180mcuD --pdk-pcell gf180mcu_klayoutapi/nfet \
+    --params '{"bulk":"Guard Ring","l":1}' -o n.gds --format json
 ```
 
 ## Text format

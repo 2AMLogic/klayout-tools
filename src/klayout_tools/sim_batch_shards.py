@@ -6,11 +6,12 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import sys
 from collections.abc import Callable
 from typing import Any
 
 from . import _batch_common, sim_batch, sim_batch_shard_map
+from ._broken_pipe import print_diagnostic
+from .sim_batch_launch_seen import observed_state, record_observed_launch
 from .sim_errors import SimError
 
 #: ``request.batch`` fields that steer submission only (how long to wait for
@@ -53,6 +54,81 @@ def receipt_request_sha256(request: dict[str, Any]) -> str:
     ``batch.capacity_wait_s`` in) hashes the same as the original file
     (issue #5194). Used by single-job corner receipts."""
     return _canonical_sha256(without_submission_only(request, drop_empty=True))
+
+
+#: Request fields that decide where a corner runs, for how long and what is
+#: kept afterwards, never what it measures. A resume may change them (raise a
+#: timeout, ask for another instance) and still reuse finished corners.
+_EXECUTION_ONLY_FIELDS = frozenset({"backend", "batch", "remote"})
+_EXECUTION_ONLY_OPTIONS = frozenset(
+    {
+        "fail_fast_probe",
+        "keep_artifacts",
+        "max_workers",
+        "mem_per_worker_mb",
+        "progress_interval_s",
+        "resume",
+        "timeout_s",
+        "wall_clock_budget_s",
+    }
+)
+
+
+def resume_request_sha256(request: dict[str, Any]) -> str:
+    """Digest of the request fields a finished corner depends on, for the
+    checkpoint and the completion record. The resume fingerprint omits some of
+    them (``options.ngspice_init``). Everything outside the two execution-only
+    sets above counts, so a field added later prevents reuse until listed."""
+    kept = {k: v for k, v in request.items() if k not in _EXECUTION_ONLY_FIELDS}
+    options = kept.get("options")
+    if isinstance(options, dict):
+        del kept["options"]
+        options = {k: v for k, v in options.items() if k not in _EXECUTION_ONLY_OPTIONS}
+        if options:
+            kept["options"] = options
+    return _canonical_sha256(kept)
+
+
+def map_records_request(artifacts_dir: str) -> bool:
+    """Whether the shard map in ``artifacts_dir`` names the request its jobs
+    were submitted from. Only ``--submit-only`` records one; corners harvested
+    from any other map cannot be tied to a request."""
+    path = os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
+    try:
+        with open(path, encoding="utf-8") as handle:
+            return json.load(handle).get("request_sha256") is not None
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+#: Codes of a corner stopped by its time limit, a kill (often for memory) or the
+#: fail-fast probe. ``resume_request_sha256`` ignores the options that set those
+#: limits.
+_LIMIT_CODES = frozenset({"timeout", "engine_killed", "timeout_budget_unreachable"})
+
+
+def stopped_by_limit(corner: dict[str, Any]) -> bool:
+    return any(d.get("code") in _LIMIT_CODES for d in corner.get("diagnostics") or [])
+
+
+def prepare_unsharded_checkpoint(
+    completed: dict[str, dict[str, Any]], checkpoint: Any, corner_points: list[Any]
+) -> None:
+    """Keep reusable corners of a partial job. A full checkpoint can survive
+    interrupted cleanup and lacks the job's terminal state. In that case
+    send the whole grid through ordinary receipt matching and collection."""
+    if completed and all(point.corner_id in completed for point in corner_points):
+        completed.clear()
+        checkpoint.completed.clear()
+        checkpoint.worker_models_lib.clear()
+        checkpoint.engine_version = None
+        return
+    # A partial checkpoint does not record the limits its corners ran under.
+    for unit, corner in list(completed.items()):
+        if stopped_by_limit(corner):
+            del completed[unit]
+            checkpoint.completed.pop(unit, None)
+            checkpoint.worker_models_lib.pop(unit, None)
 
 
 def without_submission_only(
@@ -272,7 +348,6 @@ def gate_partial_shard(fleet: Any, index: int, prior: dict[str, Any]) -> None:
     """
     job_id = str(prior["job_id"])
     if prior.get("state") == "submitted":
-        status = None
         state = "unlaunched"
     else:
         try:
@@ -281,8 +356,10 @@ def gate_partial_shard(fleet: Any, index: int, prior: dict[str, Any]) -> None:
             )
         except Exception:  # - an unreadable status is "unknown"
             status = None
-        raw = status.get("state") if status else None
-        state = str(raw) if raw else "unknown"
+        seen = observed_state(status)
+        state = seen or "unknown"
+        if seen:
+            record_observed_launch(fleet.manifest, index, job_id)
     if state in sim_batch.BATCH_TERMINAL_STATES:
         return
     fleet.unfinished[index] = {"index": index, "job_id": job_id, "state": state}
@@ -349,11 +426,10 @@ def warn_unlaunched(manifest: Any, hosts: int) -> None:
     to launch them (issue #3896)."""
     if manifest is None or not manifest.unlaunched():
         return
-    print(
+    print_diagnostic(
         f"klt sim: {manifest.unlaunched()} of {hosts} batch job(s) were "
         f"submitted but never launched; rerun with --resume and the "
-        f"same outdir to launch them (shard map: {manifest.path})",
-        file=sys.stderr,
+        f"same outdir to launch them (shard map: {manifest.path})"
     )
 
 

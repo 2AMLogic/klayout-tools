@@ -28,9 +28,16 @@ def test_unhashed_worker_target_is_reported_without_verifying_the_closure():
 
     evidence = check_collected_netlist("job-1", report, lambda: (deck_digest, []))
 
+    # The runner's `sha256` for a directive is never taken, and it reported no
+    # `runner_sha256` of its own (issue #10544), so that reads `None` too.
     assert evidence == {
         "runner_netlist_closure": [
-            {"target": target[:300], "sha256": None, "unhashed_reason": "env_var"}
+            {
+                "target": target[:300],
+                "sha256": None,
+                "unhashed_reason": "env_var",
+                "runner_sha256": None,
+            }
         ]
     }
 

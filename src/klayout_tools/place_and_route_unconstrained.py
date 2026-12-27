@@ -17,7 +17,7 @@ from __future__ import annotations
 import os
 
 from .place_and_route_base import STAGE_ORDER
-from .place_and_route_clock import ClockConstraints
+from .place_and_route_clock import CLOCK_MODE_LINE, ClockConstraints
 from .place_and_route_feedback import (
     feedback_after_lines,
     feedback_before_lines,
@@ -104,7 +104,14 @@ def cts_stage_lines(
     hold-buffer insertion, the hold margin sets the target hold slack. The
     hold-only pass stays last: hold repair refuses to create a setup
     violation unless asked to, so it never undoes the setup repair. With
-    neither margin requested the lines are the bare calls."""
+    neither margin requested the lines are the bare calls.
+
+    With a generated clock declared, both repairs and every later session
+    run under propagated clocks (issue #10707). A generated clock is late
+    by its source flop's CLK->Q delay whether or not CTS built it a tree,
+    and an ideal clock leaves that delay out, so hold repair would pass a
+    path that violates hold. Root clocks keep ``clock_tree_synthesis``'s own
+    mode: with no tree the two agree, and their scripts are unchanged."""
     if unconstrained:
         return [
             *wire_rc_lines,
@@ -121,6 +128,7 @@ def cts_stage_lines(
     net_filter = ' -clk_nets [join $klt_cts_nets " "]' if explicit_roots else ""
     generated_names = " ".join(row["name"] for row in clocks.generated)
     repair = margins or TimingRepairMargins()
+    propagated = ["set_propagated_clock [all_clocks]"] if clocks.generated else []
     return [
         *wire_rc_lines,
         "estimate_parasitics -placement",
@@ -156,6 +164,7 @@ def cts_stage_lines(
         *feedback_reconnect_lines(clocks.generated),
         "estimate_parasitics -placement",
         *feedback_after_lines(clocks.generated),
+        *propagated,
         repair.repair_timing_line(),
         repair.repair_timing_line("-hold"),
         *feedback_report_lines(clocks.generated),
@@ -164,6 +173,9 @@ def cts_stage_lines(
         "sequential (registered) fanout -- skipping "
         'clock_tree_synthesis (see issue #1506)"',
         "}",
+        # Issue #10681: the mode this stage's own reports below run in, and
+        # the one every later session has to restore.
+        CLOCK_MODE_LINE,
         # `report_clock_skew_metric -setup` -- the caller appends it via
         # `_metrics_report_lines(include_clock_skew=True)` right after this
         # list -- is safe to run either way -- live-verified: it does not

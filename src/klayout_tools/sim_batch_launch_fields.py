@@ -47,6 +47,7 @@ from typing import TYPE_CHECKING, Any
 from . import _warn
 from ._batch_common import set_shared_launch_limit
 from .sim_batch_features import pop_remote_diagnostics
+from .sim_deck_init_provenance import CODE, merged
 
 if TYPE_CHECKING:
     from .sim_batch import BatchConfig
@@ -231,10 +232,18 @@ def annotate(report: dict[str, Any]) -> None:
 def merged_diagnostics(reports: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
     """The top-level ``diagnostics[]`` of a merged split deck report: the
     first non-empty set from the collected slices followed by the consolidated
-    capacity warning, when present. Print its stderr line once here."""
-    diagnostics: list[dict[str, Any]] = list(
-        next((r["diagnostics"] for r in reports if r.get("diagnostics")), [])
+    capacity warning, when present. The deck-list init-recording gap
+    (issue #11353) is set aside before that first set is picked, so a slice
+    carrying only the gap cannot hide a later slice's entries, and reported
+    once for the run, its ``jobs[]`` naming every affected slice. Print the
+    capacity warning's stderr line once here."""
+    others = (
+        [d for d in r.get("diagnostics") or [] if d.get("code") != CODE]
+        for r in reports
     )
+    diagnostics: list[dict[str, Any]] = next(filter(None, others), [])
+    if diagnostic := merged(reports):
+        diagnostics.append(diagnostic)
     if diagnostic := shard_capacity_diagnostic(reports):
         announce(diagnostic)
         diagnostics.append(diagnostic)
