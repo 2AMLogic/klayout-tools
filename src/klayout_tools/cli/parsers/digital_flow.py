@@ -63,7 +63,10 @@ def add_sta_parser(
             "instead, with optional `constraints.clock_groups` declaring asynchronous "
             "clock groups (issue #4241). With `pdk.corners`, a "
             "`constraints.clocks[].period_ns` may be a {corner: period} map whose "
-            "keys equal `pdk.corners` exactly (issue #5240). A per-port "
+            "keys equal `pdk.corners` exactly (issue #5240). An optional "
+            "`constraints.clock_duty_pct` -- or a per-entry `duty_pct` -- states "
+            "the clock's high time as a percentage of its period, emitted as "
+            "`create_clock -waveform` (issue #11013). A per-port "
             "`constraints.input_delays`/`.output_delays` entry may name the declared "
             "clock it is relative to via an optional `clock` key (issue #7399) -- "
             "e.g. a data pin against a secondary strobe clock -- defaulting to the "
@@ -315,6 +318,10 @@ def add_synthesize_parser(
         inputs="RTL sources and standard-cell liberty",
         engine="Yosys",
         docs="docs/cli/synthesize.md",
+        check_extra=(
+            ", or 4 if the recorded netlist is not on disk in cheap mode and "
+            "nothing drifted (status: unverifiable)"
+        ),
     )
     synthesize_parser.add_argument(
         "--netlist",
@@ -324,7 +331,9 @@ def add_synthesize_parser(
             "with --check (cheap mode): the committed gate-level netlist to "
             "re-hash against the report's recorded `netlist_sha256`. Always "
             "wins over the report's own `netlist_path`; without it that path "
-            "is used when it is repo-scoped. See docs/cli/synthesize.md."
+            "is used when it is repo-scoped. A netlist that is not on disk "
+            "here makes the check unverifiable (exit 4), never silently "
+            "skipped. See docs/cli/synthesize.md."
         ),
     )
     synthesize_parser.add_argument(

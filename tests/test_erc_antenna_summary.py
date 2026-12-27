@@ -339,12 +339,41 @@ def test_graded_omit_summary_shape_is_pinned(tmp_path):
     }
 
 
+def test_gate_row_bbox_is_the_gate_role_extent_and_survives_projection(tmp_path):
+    gds, spec, pdk = _fully_graded(tmp_path)
+
+    full = run_erc(str(gds), str(spec), pdk=pdk)
+    omitted = run_erc(str(gds), str(spec), pdk=pdk, omit_antenna_tables=True)
+
+    (floating,) = (f for f in full["erc_findings"] if f["rule"] == "erc.floating_gate")
+    by_id = {gate["gate_id"]: gate for gate in full["gates"]}
+    labelled, unstrapped = by_id["gate0"], by_id[floating["gate_id"]]
+    assert labelled["net"] == "GATE_A"
+    assert labelled["antenna_verdict"] == "violate"
+    assert labelled["bbox"] == {"left": 0, "bottom": 0, "right": 1000, "top": 2000}
+    assert unstrapped["net"] is None
+    assert unstrapped["antenna_verdict"] == "pass"
+    assert (
+        unstrapped["bbox"]
+        == floating["bbox"]
+        == {
+            "left": 10000,
+            "bottom": 0,
+            "right": 10500,
+            "top": 1000,
+        }
+    )
+    assert [gate["bbox"] for gate in omitted["gates"]] == [labelled["bbox"]]
+
+
 def test_graded_omit_keeps_an_exempt_gate_and_names_its_level(tmp_path):
     gds, spec, pdk = _clean_partial(tmp_path)
 
     omitted = run_erc(str(gds), str(spec), pdk=pdk, omit_antenna_tables=True)
 
-    assert [gate["net"] for gate in omitted["gates"]] == ["VPWR"]
+    (exempt,) = omitted["gates"]
+    assert exempt["net"] == "VPWR"
+    assert exempt["bbox"] == {"left": 0, "bottom": 0, "right": 1000, "top": 500}
     assert omitted["antenna_summary"]["levels"] == [
         {
             "layer": "li1",

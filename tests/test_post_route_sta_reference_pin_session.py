@@ -86,6 +86,17 @@ def test_empty_blocks_pass_and_the_echo_lists_each_entry(tmp_path, monkeypatch):
     ]
 
 
+def test_io_constraints_echoes_reference_pin_beside_the_bounds(tmp_path, monkeypatch):
+    """The ``io_constraints`` echo (issue #11279) repeats each entry as given,
+    so a ``reference_pin`` stays beside the bounds whose timing it shifts."""
+    _stub_blocks(monkeypatch)
+    inputs = {"d1": _ENTRY, "d2": {"max_ns": 0.5}}
+    outputs = {"q1": {"max_ns": 0.5, "reference_pin": "b1/X"}}
+    report = _run(tmp_path, monkeypatch, input_delays=inputs, output_delays=outputs)
+    assert report["io_constraints"]["input_delays"] == inputs
+    assert report["io_constraints"]["output_delays"] == outputs
+
+
 def test_unresolved_pin_stops_the_session_naming_each_entry(tmp_path, monkeypatch):
     _stub_blocks(
         monkeypatch,
