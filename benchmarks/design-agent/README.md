@@ -885,6 +885,14 @@ PDK's independent checker agree; the artifact is whatever the agent leaves at
 **Review this protocol before any paid run.** It is frozen: a change to any
 decision in the document is a new version.
 
+`tool_classes` mirrors the live `klt` CLI so the `klt` arm's shim can allow
+each new verb. Adding a verb to keep this list in sync preserves
+`protocol_version` and the seed identity for otherwise identical runs. It
+changes `protocol_sha256`, the hash of the whole document. Before comparing
+arms, `report-layout` rejects runs whose `protocol_sha256` differs from the
+loaded document's hash and lists them under `integrity.rejected_records`.
+Each run records the installed `klt` version in `versions.klt`.
+
 ### Isolation
 
 The difference between the arms is enforced by the kernel, not the prompt.

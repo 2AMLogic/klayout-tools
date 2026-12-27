@@ -1,6 +1,6 @@
 [package]
 name = "klt-yield-native"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Statistical yield-analysis core for `klt yield` -- distribution fit, yield estimate + confidence intervals, Cpk/sigma-to-spec, sample-size verdict (2AMLogic/klayout-tools, issue #816)"
 license = "MIT"

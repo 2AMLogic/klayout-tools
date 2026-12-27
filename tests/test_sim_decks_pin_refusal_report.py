@@ -173,37 +173,49 @@ def test_refusal_path_in_text_and_json(tmp_path, monkeypatch, capsys, writable):
         assert "collected_report" not in error
 
 
+@pytest.mark.parametrize(
+    ("pin", "reported"), [(RUNNER_VERSION, None), (">=46", "45.9")]
+)
 def test_without_o_the_report_is_kept_beside_the_units_of_the_request(
-    tmp_path, monkeypatch, capsys
+    tmp_path, monkeypatch, capsys, pin, reported
 ):
     """``-o`` defaults to ``.klt/sim/`` next to the request, where the unit
     trees went; the kept report follows them."""
     write_stub_engine(tmp_path)
-    _install(monkeypatch, _fleet_reporting(None))
-    path = str(write_request(tmp_path, _pinned(tmp_path)))
+    _install(monkeypatch, _fleet_reporting(reported))
+    request = batch_deck_request(tmp_path, engine_version=pin)
+    path = str(write_request(tmp_path, request))
 
     code, _, envelope = _cli(capsys, path, "--backend", "batch")
 
     assert code == 1
     kept = _kept(tmp_path / ".klt" / "sim")
+    assert envelope["error"]["code"] == sim.ENGINE_VERSION_UNMET_CODE
+    assert f"requires ngspice {pin};" in envelope["error"]["message"]
     assert envelope["error"]["collected_report"] == str(kept)
-    assert [u["id"] for u in _read(kept)["units"]] == ["tt_27c", "ss_125c"]
+    report = _read(kept)
+    assert report["environment"].get("engine_version") == reported
+    assert [u["id"] for u in report["units"]] == ["tt_27c", "ss_125c"]
     assert (kept.parent / "tt_27c" / "stdout.bin").is_file()
 
 
 @pytest.mark.parametrize(
-    ("pinned", "reported"),
-    [(True, RUNNER_VERSION), (False, None)],
-    ids=["satisfied-pin", "no-pin"],
+    ("pin_fields", "reported"),
+    [
+        ({"engine_version": RUNNER_VERSION}, RUNNER_VERSION),
+        ({"engine_version": ">=46"}, "47"),
+        ({}, None),
+    ],
+    ids=["exact", "above-minimum", "no-pin"],
 )
 def test_nothing_is_kept_unless_the_pin_refuses_the_report(
-    tmp_path, monkeypatch, capsys, pinned, reported
+    tmp_path, monkeypatch, capsys, pin_fields, reported
 ):
     """A vouched report keeps its place: on stdout, and -- with ``-o`` --
     as ``<outdir>/report.json``. No unvouched copy is written beside it."""
     write_stub_engine(tmp_path)
     _install(monkeypatch, _fleet_reporting(reported))
-    request = _pinned(tmp_path) if pinned else batch_deck_request(tmp_path)
+    request = batch_deck_request(tmp_path, **pin_fields)
     path = str(write_request(tmp_path, request))
     outdir = tmp_path / "collected"
 
