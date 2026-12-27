@@ -23,6 +23,7 @@ from klayout_tools.place_and_route_macro_pg_pins import (
     stub_fields,
     stub_lines,
 )
+from klayout_tools.place_and_route_power_supplies import supply_probe_lines
 from test_place_and_route import _setup_success_env, _stub_openroad_success
 
 
@@ -139,6 +140,11 @@ def test_stubs_need_request_power(tmp_path, monkeypatch):
 # -- emitted Tcl ------------------------------------------------------------ #
 
 
+def _probe() -> list[str]:
+    """The supply-pin probe (issue #10923), which closes every powered script."""
+    return supply_probe_lines(place_and_route._validate_power(_POWER, "sg13g2_stdcell"))
+
+
 def test_without_the_option_the_script_is_unchanged(tmp_path):
     (macro,) = _macros(tmp_path, {"pg_pin_stubs": False})
     before_the_field = {
@@ -150,7 +156,7 @@ def test_without_the_option_the_script_is_unchanged(tmp_path):
     lines = _script([macro])
 
     assert lines == _script([before_the_field])
-    assert lines[-1] == "pdngen"
+    assert lines[lines.index("pdngen") + 1 :] == _probe()
     assert stub_lines([macro]) == []
 
 
@@ -164,9 +170,10 @@ def test_stubs_are_drawn_right_after_pdngen(tmp_path):
     lines = _script(macros)
 
     after = lines[lines.index("pdngen") + 1 :]
-    assert after == stub_lines(macros)
-    assert "proc klt_pg_stubs {requests} {" in after
-    assert after[-1] == "klt_pg_stubs [list u_blk VDD u_blk VSS]"
+    stubs = stub_lines(macros)
+    assert after == [*stubs, *_probe()]
+    assert "proc klt_pg_stubs {requests} {" in stubs
+    assert stubs[-1] == "klt_pg_stubs [list u_blk VDD u_blk VSS]"
 
 
 def test_instance_names_reach_the_engine_literally(tmp_path):
