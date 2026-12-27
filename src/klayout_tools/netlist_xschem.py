@@ -86,13 +86,15 @@ SYMBOL_PATH_TCL = (
     "}}}"
 )
 
+#: klt's appends to the search path, shared by the netlist and ``--render``
+#: so both resolve the same symbols. The ``--symbol-path`` directories go ahead
+#: of the working directory and the stock library.
+SEARCH_PATH_TCL = "; ".join((SYMBOL_PATH_TCL, STOCK_LIBRARY_TCL))
+
 #: xschem keeps the last ``--tcl`` it is given. Save the path around klt's
 #: appends in that same command, even when an rc file has closed stdout. The
-#: ``--symbol-path`` directories go ahead of the working directory and the
-#: stock library. The command is the same constant on every run.
-FORCED_XSCHEM_TCL = "; ".join(
-    (report_tcl("wb"), SYMBOL_PATH_TCL, STOCK_LIBRARY_TCL, report_tcl("ab"))
-)
+#: command is the same constant on every run.
+FORCED_XSCHEM_TCL = "; ".join((report_tcl("wb"), SEARCH_PATH_TCL, report_tcl("ab")))
 
 #: Default xschem executable. Overridable (``--xschem-binary``) for a pinned
 #: install, a PATH wrapper, or a test stub -- never to change the flag set.

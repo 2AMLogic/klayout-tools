@@ -272,7 +272,9 @@ export sees: the same xschem, the same `--rcfile` passed through verbatim (a
 relative path is relative to the working directory, for the image exactly as
 for the netlist), the same `--symbol-path` and PDK environment, and the same
 stock `devices/` library on the search path
-([Stock `devices/` symbols](#stock-devices-symbols)).
+([Stock `devices/` symbols](#stock-devices-symbols)). Its `--tcl` command
+makes the same two appends as the export's, so `--symbol-path` works with or
+without an rc file; it only leaves out the search-path report.
 
 ```bash
 env -u DISPLAY -u WAYLAND_DISPLAY \

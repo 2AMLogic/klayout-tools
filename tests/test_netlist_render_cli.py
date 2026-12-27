@@ -340,8 +340,9 @@ def test_publish_reports_an_unwritable_parent_and_leaves_nothing_staged(tmp_path
 def test_symbol_path_and_pdk_reach_the_renderer_as_they_do_the_export(
     tmp_path, argv_log, monkeypatch
 ):
-    """The same environment the export builds: a resolved PDK exported, and
-    ``--symbol-path`` ahead of any inherited ``XSCHEM_USER_LIBRARY_PATH``."""
+    """The same environment the export builds: a resolved PDK exported,
+    ``--symbol-path`` ahead of any inherited ``XSCHEM_USER_LIBRARY_PATH``, and
+    the same directories handed to the forced search-path command."""
     root = _fake_pdk_root(tmp_path)
     syms = tmp_path / "syms"
     syms.mkdir()
@@ -355,6 +356,8 @@ def test_symbol_path_and_pdk_reach_the_renderer_as_they_do_the_export(
 printf 'PDK_ROOT=%s\nPDK=%s\nXSCHEM_USER_LIBRARY_PATH=%s\n' \
   "${PDK_ROOT-<unset>}" "${PDK-<unset>}" "${XSCHEM_USER_LIBRARY_PATH-<unset>}" \
   > "$ENV_LOG"
+printf 'KLT_XSCHEM_SYMBOL_PATH=%s\n' "${KLT_XSCHEM_SYMBOL_PATH-<unset>}" \
+  >> "$ENV_LOG"
 """
         + _DRAW_NONZERO_EXIT,
     )
@@ -373,6 +376,7 @@ printf 'PDK_ROOT=%s\nPDK=%s\nXSCHEM_USER_LIBRARY_PATH=%s\n' \
         "PDK_ROOT": str(root),
         "PDK": "sky130A",
         "XSCHEM_USER_LIBRARY_PATH": os.path.realpath(syms),
+        "KLT_XSCHEM_SYMBOL_PATH": os.path.realpath(syms),
     }
     assert report["xschem"]["symbol_path"] == [os.path.realpath(syms)]
     assert report["pdk"]["variant"] == "sky130A"

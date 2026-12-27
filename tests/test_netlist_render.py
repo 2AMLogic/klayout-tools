@@ -32,7 +32,7 @@ from klayout_tools.cli import main
 from klayout_tools.netlist import NetlistError
 from klayout_tools.netlist_render import RENDER_XSCHEM_FLAGS, run_render
 from klayout_tools.netlist_render_sheet import RENDER_TCL
-from klayout_tools.netlist_xschem import SIGTERM_GRACE_S, STOCK_LIBRARY_TCL
+from klayout_tools.netlist_xschem import SEARCH_PATH_TCL, SIGTERM_GRACE_S
 from test_netlist import (  # noqa: F401  (fixtures and helpers from the sibling module)
     _STUB_VERSION_ANSWER,
     _pid_alive,
@@ -223,7 +223,7 @@ def test_render_flags_are_always_passed_and_the_image_is_drawn_in_private(
     argv = _recorded_argv(argv_log)
     # The stub records its arguments, not ``argv[0]``.
     assert argv[:3] == list(RENDER_XSCHEM_FLAGS)
-    assert argv[3:5] == ["--tcl", STOCK_LIBRARY_TCL]
+    assert argv[3:5] == ["--tcl", SEARCH_PATH_TCL]
     assert argv[5:] == ["--command", RENDER_TCL, schematic]
     plotfile = plotfile_log.read_text(encoding="utf-8")
     assert report["xschem"]["argv"] == [binary, *argv]

@@ -6,9 +6,9 @@ an agent could not check a drawing -- overlapping labels, stacked symbols --
 without opening the editor. ``--render PATH`` is that entry point. It is a
 mode of this verb because the picture must show what the export sees: the
 same xschem, the same ``--rcfile`` passed through verbatim, the same
-``--symbol-path`` and PDK environment, and the same stock ``devices/``
-library on the search path
-(:data:`klayout_tools.netlist_xschem.STOCK_LIBRARY_TCL`).
+``--symbol-path`` and PDK environment, and the same ``--symbol-path``
+directories and stock ``devices/`` library on the search path
+(:data:`klayout_tools.netlist_xschem.SEARCH_PATH_TCL`).
 
 **SVG is the format.** xschem draws it with ``xschem print svg`` and no X
 server. Measured on 3.4.7 with ``DISPLAY``/``WAYLAND_DISPLAY`` unset: the SVG
@@ -74,7 +74,8 @@ from .netlist_xschem import (
     DEFAULT_XSCHEM_BINARY as DEFAULT_XSCHEM_BINARY,
 )
 from .netlist_xschem import (
-    STOCK_LIBRARY_TCL,
+    SEARCH_PATH_TCL,
+    SYMBOL_PATH_ENV,
     VERSION_PROBE_TIMEOUT_S,
     _launch_xschem,
     _probe_xschem_version,
@@ -135,14 +136,15 @@ def _build_render_argv(
 
     ``--rcfile`` goes through verbatim, as in a netlist, so a relative path
     means the same thing in both modes: xschem's working directory is klt's
-    own. ``--tcl STOCK_LIBRARY_TCL`` is forced for the reason a netlist
-    forces it (issue #10029): a ``devices/ipin.sym`` reference resolves only
-    through the parent of the stock library.
+    own. ``--tcl SEARCH_PATH_TCL`` is forced for the reasons a netlist forces
+    it: ``--symbol-path`` works with or without an rc file (issue #11138), and
+    a ``devices/ipin.sym`` reference resolves only through the parent of the
+    stock library (issue #10029).
     """
     argv = [xschem_binary, *RENDER_XSCHEM_FLAGS]
     if rcfile is not None:
         argv.extend(["--rcfile", rcfile])
-    argv.extend(["--tcl", STOCK_LIBRARY_TCL])
+    argv.extend(["--tcl", SEARCH_PATH_TCL])
     argv.extend(["--command", RENDER_TCL, schematic])
     return argv
 
@@ -366,6 +368,7 @@ def run_render(
             os.path.join(work_dir, IMAGE_NAME),
             report,
         )
+        child_env[SYMBOL_PATH_ENV] = os.pathsep.join(resolved_symbol_path)
         started_at = time.time()
         exit_status, stdout, stderr, duration_s = _launch_xschem(
             argv,

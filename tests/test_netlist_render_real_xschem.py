@@ -119,6 +119,26 @@ def test_a_symbol_behind_a_relative_project_rcfile_resolves_for_render_and_expor
     assert "R9 VIN VOUT 9k1" in deck.read_text(encoding="utf-8")
 
 
+def test_symbol_path_without_an_rcfile_resolves_for_render_and_export(
+    tmp_path, display_free, stock_library, capsys
+):
+    """``--symbol-path`` alone reaches ``badge.sym`` (issue #11138), for the
+    image exactly as for the netlist."""
+    sheet = str(_FIXTURES / "render_project" / "sheet.sch")
+    symbols = str(_FIXTURES / "render_project" / "symbols")
+    image = tmp_path / "sheet.svg"
+    netlist = tmp_path / "sheet.spice"
+    argv = ["netlist", sheet, "--symbol-path", symbols, "--format", "json"]
+
+    assert main([*argv, "--render", str(image)]) == 0
+    assert "warnings" not in json.loads(capsys.readouterr().out)
+    assert "---MISSING SYMBOL---" not in _texts(image)
+    assert "9k1" in _texts(image)
+
+    assert main([*argv, "-o", str(netlist)]) == 0
+    assert "R9 VIN VOUT 9k1" in netlist.read_text(encoding="utf-8")
+
+
 def test_without_the_rcfile_the_badge_is_drawn_as_missing_and_reported(
     tmp_path, display_free, stock_library, capsys
 ):
