@@ -31,6 +31,7 @@ from klayout_tools.lvs_runset_reference import (
     convert_reference,
     tolerant_spice_reader,
 )
+from klayout_tools.lvs_source_cards import CATEGORY_REFERENCE_SOURCE_CARD_APPLIED
 from test_lvs_runset_source_cards import _assert_conforms_to_shipped_schema
 
 tmp_path = ref.tmp_path
@@ -356,21 +357,24 @@ def test_cli_refuses_a_bad_drop_before_the_launch(tmp_path, fake_klayout, capsys
 @RUNSETS
 @FORMS
 def test_dropped_cards_are_disclosed_and_replayed(tmp_path, fake_klayout, form, runset):
-    """One warning per dropped card, echoed and replayed; the warnings alone
-    leave ``status`` at ``match``, and the caller's file is what is hashed."""
-    source = ".subckt TOP\nM1 c b a d NMOS L=0.2u W=0.4u\nRs a x 1k\nCp x d 1p\n.ends\n"
+    """Both card-removal policies disclose warnings and replay a match."""
+    source = (
+        ".subckt TOP\nM1 c b a d NMOS L=0.2u W=0.4u\nRs a x 1k\nCp x d 1p\n"
+        "Vbias b d DC 1\n.ends\n"
+    )
     policy = {"top": {"Rs": SHORT, "Cp": OPEN}}
     fake_klayout["netlist_options"]["reference_reader"] = tolerant_spice_reader()
     request = ref._mim_request(tmp_path, form="subckt-call", ideal_passives=policy)
     (tmp_path / "ref.sp").write_text(source)
     request["deck_file"] = str(tmp_path / runset)
     (tmp_path / runset).write_text("# IHP native runset\n")
-    request["reference"]["form"] = form
+    request["reference"].update(form=form, source_cards={"v": "open"})
     if form == "subckt-call":
         request["reference"]["deck"] = runset.removesuffix(".lvs")
     report, seen = ref._capture_reference(request)
 
     assert "Rs a x 1k" not in seen["text"] and "Cp x d 1p" not in seen["text"]
+    assert "Vbias" not in seen["text"]
     assert "M1 c b a d NMOS L=0.2u W=0.4u" in seen["text"]
     found = [m for m in report["mismatches"] if m["category"] == _DROPPED]
     assert [m["details"] for m in found] == [
@@ -395,9 +399,13 @@ def test_dropped_cards_are_disclosed_and_replayed(tmp_path, fake_klayout, form, 
     ]
     assert all(m["severity"] == "warning" and m["side"] == "reference" for m in found)
     assert report["status"] == "match", report["mismatches"]
-    assert report["mismatch_count"] == 2 and report["error_count"] == 0
-    assert report["category_counts"] == {_DROPPED: 2}
+    assert report["mismatch_count"] == 3 and report["error_count"] == 0
+    assert report["category_counts"] == {
+        CATEGORY_REFERENCE_SOURCE_CARD_APPLIED: 1,
+        _DROPPED: 2,
+    }
     assert report["reference_conversion"]["ideal_passives"] == policy
+    assert report["reference_conversion"]["source_cards"] == {"V": "open"}
     assert Path(report["reference"]).read_text() == source
     assert (
         report["environment"]["reference_sha256"]
