@@ -32,6 +32,7 @@ from .sim_batch_shards import (
 )
 from .sim_batch_verified_input import VerifiedBatchInput
 from .sim_corner_point import CornerPoint
+from .sim_decks_shard_map import job_location
 from .sim_errors import SimError
 
 
@@ -87,17 +88,6 @@ def prepare_model_uploads(
             uploads[index] = spec
         entry["inputs_sha256"] = digest
     return uploads
-
-
-def job_location(config: sim_batch.BatchConfig) -> dict[str, Any]:
-    """Where a request's batch jobs live, as a shard map records it."""
-    # The bucket name can contain the account number. Keep it out of the map.
-    return {
-        "jobs_prefix": config.jobs_prefix,
-        "region": config.region,
-        "profile": config.profile,
-        "bucket_sha256": _canonical_sha256(config.bucket),
-    }
 
 
 def location_mismatch(

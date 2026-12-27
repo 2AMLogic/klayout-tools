@@ -20,14 +20,12 @@ from . import (
     sim_batch_async,
     sim_batch_shard_map,
     sim_batch_shards,
-    sim_batch_submit_plan,
     sim_batch_transport,
     sim_decks,
     sim_decks_batch,
     sim_decks_shard_map,
     sim_decks_split,
 )
-from ._digest import sha256_file_required
 from .output_lock import hold_output_dir
 from .sim_errors import SimError
 
@@ -113,6 +111,10 @@ def _resume_document(request: dict[str, Any], path: str) -> dict[str, Any]:
             code=SHARD_MAP_EXISTS_CODE,
         )
     doc = sim_decks_shard_map.load(request, path, action="--submit-only")
+    if doc.get(sim_decks_shard_map.BLOCKING_RUN_KEY) is True:
+        raise _mismatch(
+            path, "the map records a blocking run. Recover it with --resume"
+        )
     digest = sim_batch_shards.request_sha256(request)
     if doc.get("mode") != sim_decks.DECK_MODE:
         raise _mismatch(path, "the map does not record a deck-list submission")
@@ -230,16 +232,14 @@ def _refuse_capped_concurrency(prepared: list[_Slice]) -> None:
     )
 
 
-def _stage_inputs(item: _Slice, staging: str) -> tuple[str, str]:
-    """Hash the private upload tree, including request.json, before dispatch."""
-    root = sim_batch_transport.stage_job_inputs(
-        item.spec, os.path.join(staging, str(item.index))
-    )
-    hashes = {
-        inp.name: sha256_file_required(os.path.join(root, inp.name))
-        for inp in item.spec.inputs
-    }
-    return root, sim_batch_shards._canonical_sha256(hashes)
+def _verify_location(
+    request: dict[str, Any],
+    document: dict[str, Any],
+    config: sim_batch.BatchConfig,
+    path: str,
+) -> None:
+    if reason := sim_decks_shard_map.location_mismatch(document, config, request):
+        raise _mismatch(path, reason)
 
 
 def _verify_inputs(
@@ -258,7 +258,9 @@ def _verify_inputs(
                 f"cannot verify the staged inputs for shard {item.index} "
                 "(missing inputs_sha256)",
             )
-        roots[item.index], digest = _stage_inputs(item, staging)
+        roots[item.index], digest = sim_decks_shard_map.stage_inputs(
+            item.spec, item.index, staging
+        )
         if digest != expected:
             raise _mismatch(
                 manifest.path, f"staged inputs for shard {item.index} have changed"
@@ -275,9 +277,9 @@ def _record(
 ) -> tuple[sim_decks_shard_map.DeckShardManifest, dict[int, str]]:
     """Record a new plan or verify the entire recorded plan before dispatch."""
     try:
-        location = sim_batch_submit_plan.job_location(prepared[0].config)
+        location = sim_decks_shard_map.job_location(prepared[0].config)
         if any(
-            sim_batch_submit_plan.job_location(item.config) != location
+            sim_decks_shard_map.job_location(item.config) != location
             for item in prepared
         ):
             raise _mismatch(path, "shards resolved to different batch locations")
@@ -285,11 +287,7 @@ def _record(
             return _new_plan(request, prepared, path, location, staging)
         manifest = sim_decks_shard_map.DeckShardManifest.from_document(path, document)
         roots = _verify_inputs(prepared, manifest, staging)
-        reason = sim_batch_submit_plan.location_mismatch(
-            request, document, prepared[0].config
-        )
-        if reason is not None:
-            raise _mismatch(path, reason)
+        _verify_location(request, document, prepared[0].config, path)
         uploads = {}
         for item in prepared:
             entry = manifest.prior[str(item.index)]
@@ -322,7 +320,9 @@ def _new_plan(
     prior = {}
     uploads = {}
     for item in prepared:
-        uploads[item.index], digest = _stage_inputs(item, staging)
+        uploads[item.index], digest = sim_decks_shard_map.stage_inputs(
+            item.spec, item.index, staging
+        )
         prior[str(item.index)] = sim_batch_shard_map.pending_entry(
             item.index,
             sim_batch.new_job_id(),
@@ -408,7 +408,7 @@ def _launch_shard(
                     item.config, job_id, item.spec, staged_inputs_root=uploads[index]
                 )
             manifest.mark(index, "submitted")
-            observed = watch.launch(
+            _, observed = watch.launch(
                 item.config, job_id, index, on_phase=partial(manifest.mark, index)
             )
         manifest.mark(index, "launched")

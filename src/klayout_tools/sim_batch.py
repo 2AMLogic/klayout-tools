@@ -1110,7 +1110,7 @@ def new_job_id() -> str:
     """A fresh job id. Constrained to ``[A-Za-z0-9._-]+`` because it becomes
     both an S3 prefix and an EC2 tag (``batch-fleet-provision.sh``'s
     ``cmd_launch`` refuses anything else)."""
-    return _batch_common.make_job_id("sim")
+    return sim_batch_observer.planned_job_id(_batch_common.make_job_id("sim"))
 
 
 def _aws_argv(config: BatchConfig, *args: str) -> list[str]:
@@ -2857,10 +2857,9 @@ def _run_batch(
     ``request.batch.poll_timeout_s``. Before submission, the job ceiling is
     enforced or reported as configured (issue #2833).
 
-    ``shard_fingerprint`` (issue #3896) is the request's resume fingerprint for
-    a split reroute that has no checkpoint (a run without ``--resume``): it
-    makes the split write its shard map anyway, so a stopped client leaves
-    a record of which jobs were submitted and which launched.
+    ``shard_fingerprint`` (issue #3896) is the request's resume fingerprint for a
+    split reroute without a checkpoint (no ``--resume``): the split still writes its
+    shard map, so a stopped client leaves a record of which jobs were launched.
 
     ``attach_job_id`` (issue #2978) re-attaches to that already-submitted job
     instead of submitting a new one: no job-ceiling assessment, no upload, no
@@ -3116,7 +3115,14 @@ class _BatchFleetRun:
         #: (issue #5567): the set a ``--capacity-retries`` pass re-runs.
         self.capacity_refused: set[int] = set()
         self.capacity_history = CapacityWaitLedger()
+        from .sim_batch_capacity_retry import CapacityRetryPasses
+
+        self.passes = CapacityRetryPasses(
+            config.capacity_retries, self.shard_indexes.values()
+        )
         self.watch = _CapacityWatch(len(self.shard_indexes))
+        if not attach_only:
+            self.watch.passes = self.passes
         if manifest is not None:
             for index in self.shard_indexes.values():
                 prior = manifest.prior.get(str(index))
@@ -3243,13 +3249,6 @@ class _BatchFleetRun:
             self.watch.launch_abandoned(index, job_id, exc, self.config)
         raise lost_shard_error(exc, shard_config, job_id, self.manifest, index) from exc
 
-    def start_retry_pass(self) -> list[int]:
-        """Reset the wait budget and pending count for the capacity-refused shards."""
-        self.started = time.monotonic()
-        self.budget_spent.clear()
-        self.watch.start_retry_pass(self.capacity_refused)
-        return sorted(self.capacity_refused)
-
     def run_shard_points(self, shard_points: list[CornerPoint]) -> _ShardResult:
         return self._guarded(shard_points, self._run_one_shard)
 
@@ -3364,7 +3363,7 @@ class _BatchFleetRun:
         self.abort.set()
         _progress(
             "klt sim: interrupted; reporting the shards that finished and "
-            "marking the rest lost (re-run with --resume to finish them; "
+            "marking the rest lost (verifiable inputs can resume in the same outdir; "
             "launched jobs keep running -- the fleet has no cancel)"
         )
         return "interrupted by client before this shard finished"
@@ -3438,11 +3437,8 @@ def _run_batch_fleet(
     that cannot be followed is shard-dispatched afresh
     (:mod:`sim_batch_resume_receipt`).
     """
-    from . import (
-        sim_batch_resume_receipt,
-        sim_batch_shard_map,
-        sim_batch_shards,
-    )
+    from . import sim_batch_resume_receipt, sim_batch_shard_map, sim_batch_shards
+    from .sim_batch_capacity_retry import retry_capacity_refused
 
     refuse_hosts_over_units(hosts, len(corner_points))
 
@@ -3518,16 +3514,9 @@ def _run_batch_fleet(
             on_interrupt=fleet.on_interrupt,
             shards=shards,
         )
-        if config.capacity_retries > 0 and fleet.capacity_refused:
-            from .sim_batch_capacity_retry import retry_capacity_refused
-
+        if not attach_only:
             corners, engine_version, environment = retry_capacity_refused(
-                fleet,
-                shards,
-                (corners, engine_version, environment),
-                retries=config.capacity_retries,
-                measurements_spec=measurements_spec,
-                max_concurrent=config.max_concurrent_jobs,
+                fleet, shards, (corners, engine_version, environment)
             )
         corners = sim_batch_shard_map.in_request_order(corners, corner_points, shards)
         if fleet.abort.is_set():

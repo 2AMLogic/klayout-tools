@@ -22,6 +22,7 @@ from .sim_netlist_scope import CLOSURE_VERIFIED_BY, RUNNER_CLOSURE
 
 if TYPE_CHECKING:
     from .sim_batch import BatchConfig, _ShardManifest
+    from .sim_batch_netlist import BatchNetlist
 
 COLLECTED_NETLIST_MISMATCH = "batch_netlist_digest_mismatch"
 
@@ -421,26 +422,31 @@ def resumable_job(
     require_units_digest: bool = False,
     sharded_resume: bool = False,
     netlist_closure: Sequence[dict[str, Any]] | None = None,
-    for_dispatch: bool = False,
+    batch_netlist: BatchNetlist | None = None,
 ) -> ResumableJob | None:
     """Select a prior job by its request, ordered units and deck identity.
 
     A worker-read include or an ambiguous legacy receipt can leave a job that
     may cover these units but whose results cannot be verified. Return it with
-    the reason so dispatch can check its status before paying for replacement."""
+    the reason so dispatch can check its status before paying for replacement.
+    Dispatch supplies its staged netlist so we can require a readable receipt
+    and refuse reuse from an unverifiable dependency scan."""
     from .sim_batch_observer import capacity_retry_report, is_retired_job
     from .sim_batch_resume_receipt import overlapping_legacy_job, runs_units_of
+    from .sim_batch_worker_library import refuse_unverified_receipt
 
     if not resume or capacity_retry_report() is not None:
         return None
     receipt = _read_receipt_file(
-        os.path.join(artifacts_dir, BATCH_RECEIPT_FILENAME), for_resume=for_dispatch
+        os.path.join(artifacts_dir, BATCH_RECEIPT_FILENAME),
+        for_resume=batch_netlist is not None,
     )
     if receipt is None:
         return None
     job_id = receipt.get("job_id")
     if not isinstance(job_id, str) or not job_id or is_retired_job(job_id):
         return None
+    refuse_unverified_receipt(batch_netlist, receipt, job_id)
     if receipt.get("netlist_sha256", netlist_sha256) != netlist_sha256:
         return None
     if receipt.get("unit_count") != unit_count:
