@@ -146,6 +146,7 @@ def test_side_script_is_unchanged_without_declarations():
         "read_verilog /a.v",
         "hierarchy -check -top t",
         "proc",
+        "memory_map -rom-only",
         "opt_clean",
         # Issue #10919: cleared on modules and on cells before `flatten`.
         "setattr -mod -unset keep_hierarchy",
