@@ -283,6 +283,33 @@ def test_collection_cannot_replace_the_attached_map(tmp_path, monkeypatch, capsy
     assert calls == []
 
 
+@pytest.mark.parametrize("alias", [False, True])
+def test_blocking_split_cannot_publish_over_its_shard_map(
+    tmp_path, monkeypatch, capsys, alias
+):
+    fleet = _install_fake_batch_transport(monkeypatch, runner=_FakeRunner())
+    request = _request(tmp_path, count=3, max_units_per_job=2)
+    path = str(write_request(tmp_path, request))
+    outdir = tmp_path / "out"
+    map_path = outdir / sb.BATCH_SHARDS_FILENAME
+    report_out = map_path
+    if alias:
+        report_out = tmp_path / "evidence.json"
+        report_out.symlink_to(map_path)
+    argv = ["sim", path, "-o", str(outdir), "--report-out", str(report_out)]
+
+    def submit(*args, **kwargs):
+        # Fail at once, instead of polling forever, if the guard is lost.
+        raise SimError("submitted past the report collision")
+
+    monkeypatch.setattr(sb, "submit_job", submit)
+
+    assert main([*argv, "--format", "json"]) == 1
+    assert json.loads(_document(capsys))["error"]["code"] == "sim_report_out_collision"
+    assert fleet.calls == []
+    assert not map_path.exists()
+
+
 _STALE = '{"status": "pass"}\n'
 
 

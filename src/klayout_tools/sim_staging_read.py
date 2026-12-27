@@ -12,9 +12,10 @@ from collections import deque
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
 
-from ._spice_text import spice_lib_tokens
+from ._spice_text import SPICE_WS, spice_lib_section, spice_lib_tokens
 from .sim_staging import (
     _LIB_RE,
+    MAX_STAGED_BYTES,
     IncludeStagingError,
     StagedFile,
     _Pending,
@@ -23,6 +24,7 @@ from .sim_staging import (
     _unquote,
 )
 from .sim_staging_directives import _MODE_BINARY, _MODE_LIBRARY
+from .sim_staging_worker_libs import unverified_libraries
 
 
 @dataclass
@@ -61,7 +63,6 @@ class _FileRead:
 class _Library:
     frame: _FileRead
     index: int
-    scope: str | None
     target: re.Match[str]
     target_index: int
     section: str
@@ -82,14 +83,42 @@ class _Library:
         self.frame.changed = True
 
 
-def _in_scope(entries: list[_Library], scope: str | None) -> Iterator[_Library]:
-    """A file included from inside a section carries its own top-level
-    library cards into that section."""
-    for entry in entries:
-        if scope and entry.scope is None:
-            yield replace(entry, scope=scope)
-        else:
-            yield entry
+@dataclass(frozen=True)
+class _SectionBoundary:
+    name: str | None  # The section opened by .lib, or None for .endl.
+    hidden_from: str | None = None  # The library whose lookup misses this header.
+
+
+_Directive = _Library | _SectionBoundary
+
+
+def _named_as_written(line: str, section: str) -> bool:
+    """Whether ngspice finds ``section`` on a library's first line. It looks
+    that one line up with its comment still on it and no ``+`` line joined,
+    unlike later lines and included files, so only the name may follow
+    ``.lib``."""
+    words = line.split(None, 1)
+    return len(words) == 2 and section == spice_lib_section(
+        words[1].strip(SPICE_WS + "\"'")
+    )
+
+
+def _first_sections(
+    directives: list[_Directive], library: str
+) -> dict[str, list[_Library]]:
+    """Index the first definition of each section ngspice finds in ``library``,
+    including empty ones."""
+    sections: dict[str, list[_Library]] = {}
+    cards: list[_Library] | None = None
+    for directive in directives:
+        if isinstance(directive, _SectionBoundary):
+            cards = None
+            name = directive.name
+            if name and name not in sections and directive.hidden_from != library:
+                cards = sections[name] = []
+        elif cards is not None:
+            cards.append(directive)
+    return sections
 
 
 def _netlist_lib_tokens(
@@ -117,9 +146,8 @@ def _scan(
     item: _Pending,
     label: str,
     frames: list[_FileRead],
-    deferred: list[_Library],
-) -> Iterator[tuple[_Pending, str | None]]:
-    scope = None
+    directives: list[_Directive],
+) -> Iterator[_Pending]:
     text, decodable, raw_bytes = _read_source(item.local_path)
     stager.search.visit(item.search_origin, shipped=item.depth > 0)
     frame = _FileRead(item, label, text.splitlines(keepends=True), decodable, raw_bytes)
@@ -127,18 +155,22 @@ def _scan(
     for index, line in enumerate(frame.lines):
         if _LIB_RE.match(line.rstrip("\r\n")):
             tokens = _netlist_lib_tokens(stager, frame, index)
-            if len(tokens) == 1:
-                scope = tokens[0][1].group().lower()
+            # ngspice joins `+` lines before it looks a section header up.
+            header = spice_lib_tokens(frame.lines, index)
+            if len(header) == 1:
+                section = spice_lib_section(header[0][1].group())
+                unseen = index == 0 and not _named_as_written(line, section)
+                hidden_from = item.staged_name if unseen else None
+                directives.append(_SectionBoundary(section, hidden_from))
             elif len(tokens) == 2:
                 row, target = tokens[0]
-                deferred.append(
+                directives.append(
                     _Library(
                         frame,
                         index,
-                        scope,
                         target,
                         row,
-                        tokens[1][1].group().lower(),
+                        spice_lib_section(tokens[1][1].group()),
                     )
                 )
             elif tokens and stager.local_libraries:
@@ -148,10 +180,10 @@ def _scan(
                 )
             continue
         if line.lstrip().lower().startswith(".endl"):
-            scope = None
+            directives.append(_SectionBoundary(None))
         child = frame.rewrite(stager, index)
         if child is not None:
-            yield child, scope
+            yield child
             stager.search.finish_include(child.search_origin)
 
 
@@ -160,51 +192,50 @@ def _scan_tree(
     item: _Pending,
     label: str,
     frames: list[_FileRead],
-    includes: dict[str, list[_Library]],
+    includes: dict[str, list[_Directive]],
     library: str | None = None,
-) -> list[_Library]:
-    """Read inline includes depth-first, inheriting the section at each call site."""
+) -> list[_Directive]:
+    """Splice each inline include's library directives into the caller in read order."""
     stager.search.library = library
-    deferred: list[_Library] = []
-    stack: list[
-        tuple[str, Iterator[tuple[_Pending, str | None]], list[_Library], str | None]
-    ] = [
-        (item.staged_name, _scan(stager, item, label, frames, deferred), deferred, None)
+    directives: list[_Directive] = []
+    stack: list[tuple[str, Iterator[_Pending], list[_Directive]]] = [
+        (item.staged_name, _scan(stager, item, label, frames, directives), directives)
     ]
     active = {item.staged_name}
     while stack:
-        name, reader, entries, parent_scope = stack[-1]
-        found = next(reader, None)
-        if found is None:
+        name, reader, entries = stack[-1]
+        child = next(reader, None)
+        if child is None:
             includes[name] = entries
             active.remove(name)
             stack.pop()
             if stack:
-                stack[-1][2].extend(_in_scope(entries, parent_scope))
+                stack[-1][2].extend(entries)
             continue
-        child, scope = found
         if child.staged_name in includes:
-            entries.extend(_in_scope(includes[child.staged_name], scope))
+            entries.extend(includes[child.staged_name])
         elif child.staged_name not in active:
-            nested: list[_Library] = []
+            nested: list[_Directive] = []
             reader = _scan(
                 stager, child, f"include {child.staged_name}", frames, nested
             )
-            stack.append((child.staged_name, reader, nested, scope))
+            stack.append((child.staged_name, reader, nested))
             active.add(child.staged_name)
-    return [replace(entry, library=library) for entry in deferred]
+    return [
+        replace(entry, library=library) if isinstance(entry, _Library) else entry
+        for entry in directives
+    ]
 
 
 def _expand_libraries(
     stager: _Stager,
     frames: list[_FileRead],
     deferred: deque[_Library],
-    includes: dict[str, list[_Library]],
+    includes: dict[str, list[_Directive]],
 ) -> None:
-    # A library is read once, but different sections can request different
-    # nested libraries. Inline includes were already read in textual order.
-    by_file: dict[str, list[_Library]] = {}
-    expanded: set[tuple[str, str]] = set()
+    # Keep each file's sections until their first selection. Popping a section
+    # before its nested cards run also terminates recursive selections.
+    remaining: dict[str, dict[str, list[_Library]]] = {}
     rewritten: set[tuple[str, int]] = set()
     while deferred:
         entry = deferred.popleft()
@@ -236,17 +267,11 @@ def _expand_libraries(
         child = stager.inline_pending
         stager.inline_pending = None
         if child is not None:
-            by_file[name] = _scan_tree(
+            directives = _scan_tree(
                 stager, child, f"library {name}", frames, includes, child.search_origin
             )
-        selection = (name, entry.section)
-        if selection not in expanded:
-            expanded.add(selection)
-            deferred.extendleft(
-                nested
-                for nested in reversed(by_file[name])
-                if nested.scope == entry.section
-            )
+            remaining[name] = _first_sections(directives, name)
+        deferred.extendleft(reversed(remaining[name].pop(entry.section, [])))
 
 
 def read_files(stager: _Stager, item: _Pending, *, label: str) -> StagedFile:
@@ -267,14 +292,27 @@ def read_files(stager: _Stager, item: _Pending, *, label: str) -> StagedFile:
         return staged
 
     frames: list[_FileRead] = []
-    includes: dict[str, list[_Library]] = {}
-    deferred = deque(_scan_tree(stager, item, label, frames, includes))
+    includes: dict[str, list[_Directive]] = {}
+    directives = _scan_tree(stager, item, label, frames, includes)
+    deferred = deque(card for card in directives if isinstance(card, _Library))
     # The deck is read: a corner's library cards resolve against what the
     # deck's own reads reached, before any library is expanded (#10324).
     stager.search.finish_include(item.search_origin)
     stager.inline_dirs = list(stager.search.dirs)
     _expand_libraries(stager, frames, deferred, includes)
 
+    if not (stager.design_only or stager.local_libraries):
+        # Inspect the bytes the worker will receive. Changing discovery order or
+        # rewrites here would invalidate receipts and shard maps from older clients.
+        stager.worker_libraries = unverified_libraries(
+            item.staged_name,
+            {frame.item.staged_name: frame.lines for frame in frames},
+            MAX_STAGED_BYTES,
+            ngspice_init=stager.ngspice_init,
+            keyed_includes={
+                t for kind, t, _ in stager.host_directives if kind == "include"
+            },
+        )
     files = [frame.staged(stager.capture_bytes) for frame in frames]
     for frame, staged in zip(frames, files, strict=True):
         stager.read.append((frame.item.depth, len(stager.read), frame.item, staged))
