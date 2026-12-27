@@ -551,9 +551,12 @@ klt economy block.gds --top TOP --critical-paths --format json
   ordinal is by position among same-cell instances, so repeated placements
   get distinct, stable IDs). Its footprint is the bounding box of the
   child's **selected** geometry — the merged recursive region
-  `tight_bbox_um` is taken from — transformed into top-cell coordinates,
-  never the child's full bbox: a shape on an unselected layer, a zero-area
-  shape, or a child that draws nothing selected contributes nothing;
+  `tight_bbox_um` is taken from — after transforming that geometry into
+  top-cell coordinates, never the child's full bbox: a shape on an unselected
+  layer, a zero-area shape, or a child that draws nothing selected
+  contributes nothing. The geometry is transformed first and boxed second, so
+  a magnified placement, or one rotated off the 90° grid, gets the box of its
+  rotated shapes rather than the larger box of a rotated box;
 - each merged piece of the geometry the top cell draws **itself** on the
   selected layers, named `<top>.drawn[<n>]` by position. A perimeter ring
   drawn in the top cell is one piece whose projection covers a whole axis.

@@ -9,11 +9,13 @@ in integer database units, on the same top cell and content layers as
 
 - **Contributors** are the top cell's direct child placements -- one per array
   member, its footprint the bounding box of the child's recursive selected
-  geometry transformed into top-cell coordinates -- plus the merged pieces of
-  the geometry the top cell draws itself on the selected layers (a perimeter
-  ring is one piece). A placement with no selected geometry and a shape on an
-  unselected layer contribute nothing, so the contributors' union has exactly
-  the ``tight_bbox_um`` extent on each axis.
+  geometry as transformed into top-cell coordinates (shapes first, then the
+  box: the box of a rotated box is larger than the box of the rotated shapes)
+  -- plus the merged pieces of the geometry the top cell draws itself on the
+  selected layers (a perimeter ring is one piece). A placement with no
+  selected geometry and a shape on an unselected layer contribute nothing, so
+  the contributors' union has exactly the ``tight_bbox_um`` extent on each
+  axis.
 - On an axis every contributor projects to an interval. Projections that share
   more than a point form one **span**, whose length is their union (shared
   coverage counts once, however many rows or columns its members sit on).
@@ -35,7 +37,7 @@ from itertools import pairwise
 from operator import attrgetter
 from typing import Any, NamedTuple
 
-from ._layout import bbox_um_dict
+from ._layout import bbox_um_dict, cells_in_hierarchy
 from .economy_content import ContentSelection, merged_region
 
 #: ``kind`` of a child placement contributor.
@@ -76,6 +78,16 @@ def _position(box: Any) -> tuple[int, int, int, int]:
     return (box.left, box.bottom, box.right, box.top)
 
 
+def _has_complex_placement(layout: Any, cell: Any) -> bool:
+    """Whether anything placed under ``cell`` is magnified or rotated off the
+    90-degree grid, so that its flattened vertices need rounding."""
+    return any(
+        inst.is_complex()
+        for below in cells_in_hierarchy(layout, cell)
+        for inst in below.each_inst()
+    )
+
+
 def _placements(
     kdb: Any,
     layout: Any,
@@ -83,41 +95,56 @@ def _placements(
     annotation_pairs: set[tuple[int, int]],
     layer_indexes: Sequence[int],
 ) -> list[Contributor]:
-    """Every array member of every direct instance whose child draws selected
-    geometry, its footprint that child's merged recursive selection -- the
-    very region ``tight_bbox_um`` is taken from -- transformed into top
-    coordinates, computed once per cell. Names follow
-    ``attribution.children[].name``: the ordinal is by position among
-    same-cell instances, taken on the child's full bbox so the two blocks
-    agree."""
+    """Every array member of every direct instance that draws selected
+    geometry, its footprint the bbox of that member's merged recursive
+    selection in top coordinates, as ``tight_bbox_um`` flattens it.
+
+    A child's local bbox is computed once and box-transformed per member only
+    while that is exact: neither the member nor anything under the child is a
+    complex transform. Otherwise the member's geometry is flattened through
+    its own transform. Names follow ``attribution.children[].name``: the
+    ordinal is by position among same-cell instances, taken on the child's
+    full bbox so the two blocks agree."""
+
+    def selected_bbox(child: Any, trans: Any = None) -> Any:
+        return merged_region(
+            kdb,
+            layout,
+            child,
+            annotation_pairs,
+            recursive=True,
+            layer_indexes=layer_indexes,
+            trans=trans,
+        ).bbox()
+
+    # Per child cell: full bbox, and the local selected bbox when reusable.
     cache: dict[int, tuple[Any, Any]] = {}
     elems: list[tuple[Any, Any, Any]] = []
     for inst in top_cell.each_inst():
         child = inst.cell
         if child.cell_index() not in cache:
+            reusable = not _has_complex_placement(layout, child)
             cache[child.cell_index()] = (
                 child.bbox(),
-                merged_region(
-                    kdb,
-                    layout,
-                    child,
-                    annotation_pairs,
-                    recursive=True,
-                    layer_indexes=layer_indexes,
-                ).bbox(),
+                selected_bbox(child) if reusable else None,
             )
-        full, selected = cache[child.cell_index()]
-        if full.empty() or selected.empty():
+        full, local = cache[child.cell_index()]
+        if full.empty():
             continue
         for trans in inst.cell_inst.each_cplx_trans():
-            elems.append((child, full.transformed(trans), selected.transformed(trans)))
+            if local is None or trans.is_complex():
+                box = selected_bbox(child, trans)
+            else:
+                box = local.transformed(trans)
+            elems.append((child, full.transformed(trans), box))
     elems.sort(key=lambda e: (e[0].name, *_position(e[1])))
     counts: dict[str, int] = {}
     out: list[Contributor] = []
     for child, _, box in elems:
         idx = counts.get(child.name, 0)
         counts[child.name] = idx + 1
-        out.append(Contributor(f"{child.name}[{idx}]", INSTANCE, child.name, box))
+        if not box.empty():
+            out.append(Contributor(f"{child.name}[{idx}]", INSTANCE, child.name, box))
     return out
 
 
