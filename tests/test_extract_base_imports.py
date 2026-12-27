@@ -42,6 +42,14 @@ import pytest
             "assert 'klayout_tools.extract_parasitics' not in sys.modules",
         ),
         (
+            "extract_parasitics_cross",
+            "from klayout_tools.decks import sky130\n"
+            "n = len(sky130.PARASITICS.metals)\n"
+            "assert m.add_cross_layer_coupling([], [{}] * n, {}, {}, {}, "
+            "sky130.PARASITICS, 0.001, frozenset({'A'})) == []\n"
+            "assert 'klayout_tools.extract_parasitics' not in sys.modules\n",
+        ),
+        (
             "extract_spef_def",
             "assert m._spef_name('a|b') == r'a\\|b'\n"
             "assert m.DefName(r'a\\[0\\]').spef == r'a\\[0\\]'\n"

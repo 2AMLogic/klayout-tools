@@ -338,7 +338,11 @@
 # NEITHER form (a typo, or a pin for a file upstream has since retired) is a
 # silent no-op no longer: every run ends with a `pin had no effect: '<entry>'`
 # warning for each dead entry, naming the closest walked path when one shares
-# its basename.
+# its basename. An entry naming a file that is present in the repo and that
+# the Loom source does not ship is NOT dead (#17777): the walk only visits
+# shipped files, so that pin is never matched by design. It is the documented
+# way to declare a repo-owned file (defaults/docs/repo-owned-files.md) and is
+# reported as such instead.
 #
 # RETIRED PAYLOAD FILES (#5981): the walk above only ever visits files that
 # CURRENTLY exist under defaults/, so a file retired upstream (deleted from
@@ -1451,21 +1455,95 @@ is_ignored() {
     return 1
 }
 
+# ---------- repo-owned pins (#17777) ----------
+#
+# The walk only visits files the Loom source ships, so a pin on a repo-owned
+# file upstream never ships can never be hit: "not hit" alone does not make a
+# pin dead. Such a pin is the documented way to declare a file the repo's
+# (defaults/docs/repo-owned-files.md), so report_dead_pins() below tells it
+# apart from a typo by asking whether the path it names is present in the
+# repo AND absent from the source.
+
+# pin_installed_path <pin line>
+#   The repo-relative path a `.loom/resync-ignore` entry names on disk: the
+#   inverse of the two spellings is_ignored() accepts (#6515). A repo-relative
+#   entry names its path as written; a report label resolves through its
+#   surface's install location, the same map resync_pin.rs keeps. Prints
+#   nothing for an entry no call site compares against (a bare top-level name
+#   such as package.json is checked whenever its file exists, so an unmatched
+#   pin there means the file is absent).
+pin_installed_path() {
+    local line="${1#./}"
+    case "$line" in
+        hooks/*|scripts/*|roles/*|docs/*|runtimes/*|bin/*) printf '.loom/%s' "$line" ;;
+        commands/loom/*|agents/*)                          printf '.claude/%s' "$line" ;;
+        agents-skills/*)                                   printf '.agents/skills/%s' "${line#agents-skills/}" ;;
+        .loom/*|.claude/*|.github/*|.agents/*)             printf '%s' "$line" ;;
+    esac
+    return 0
+}
+
+# installed_path_is_shipped <repo-relative installed path>
+#   True when the Loom source ships a file at that installed path: the copy
+#   walk's own inventory for a walked surface (#17592), the shipped skill set
+#   for .agents/skills/, and the defaults/ counterpart for a single-file
+#   surface (two install under a different name than they ship under). An
+#   unloaded skill inventory (no source skills/, or a linked destination)
+#   counts as shipped, so an unchecked pin keeps its warning.
+installed_path_is_shipped() {
+    local p="$1"
+    if loom_source_installed_origin "$p"; then
+        loom_source_ships "$p"
+        return
+    fi
+    case "$p" in
+        .agents/skills/?*)  [[ -z "$AGENT_SKILL_SOURCE_MODE" ]] || agent_skill_is_shipped "${p#.agents/skills/}" ;;
+        .loom/README.md)    [[ -e "$DEFAULTS_DIR/.loom-README.md" ]] ;;
+        .loom/pricing.json) [[ -e "$DEFAULTS_DIR/pricing.json" ]] ;;
+        *)                  [[ -e "$DEFAULTS_DIR/$p" ]] ;;
+    esac
+}
+
+# pin_file_present <repo-relative installed path>
+#   True when the path exists in the destination tree. Under --output the
+#   destination is a staging worktree checked out from a commit, so an
+#   untracked repo-owned file is only in the invoking or primary checkout
+#   (the same reference roots migrate_repo_owned_to_project() consults).
+pin_file_present() {
+    local p="$1"
+    [[ -e "$WRITE_ROOT/$p" || -L "$WRITE_ROOT/$p" ]] && return 0
+    [[ "$WRITE_ROOT" != "$REPO_ROOT" ]] || return 1
+    [[ -e "$REPO_ROOT/$p" || -L "$REPO_ROOT/$p" ]] && return 0
+    [[ -n "$WORKTREE_TOP" && "$WORKTREE_TOP" != "$REPO_ROOT" && "$WORKTREE_TOP" != "$WRITE_ROOT" ]] || return 1
+    [[ -e "$WORKTREE_TOP/$p" || -L "$WORKTREE_TOP/$p" ]]
+}
+
 # #6515: warn loudly, once per run, for every `.loom/resync-ignore` entry
 # that matched nothing this run — either a typo or a pin for a file upstream
 # has since retired. Either way the pin is doing nothing, and previously that
 # was silent forever: the pin *looks* installed and does nothing. Must run
 # AFTER the full walk (every is_ignored call site has already populated
 # SEEN_RELS/PIN_HIT by then).
+#
+# #17777: a pin naming a present file the source does not ship is skipped
+# first, with a note in its own terms — it was never walked, so it cannot
+# have been matched, and warning would invite deleting a pin that is doing
+# its documented job.
 report_dead_pins() {
     [[ -f "$IGNORE_FILE" ]] || return 0
-    local line base rel closest=""
+    local line base rel closest="" installed
     while IFS= read -r line || [[ -n "$line" ]]; do
         line="${line%%#*}"
         line="${line#"${line%%[![:space:]]*}"}"
         line="${line%"${line##*[![:space:]]}"}"
         [[ -z "$line" ]] && continue
         _pin_was_hit "$line" && continue
+
+        installed="$(pin_installed_path "$line")"
+        if [[ -n "$installed" ]] && ! installed_path_is_shipped "$installed" && pin_file_present "$installed"; then
+            note "${BLUE}[resync] pin protects a repo-owned file: '${line}' (present here, not shipped by the Loom source, so never walked)${NC}"
+            continue
+        fi
 
         # "did you mean" hint: the walked "$rel" (if any) sharing this pin's
         # basename — cheap and good enough to catch the common cases (a

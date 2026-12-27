@@ -9,7 +9,9 @@ native = pytest.importorskip("klt_mom_native")
 
 
 def test_full_wave_and_layered_shunt_share_frequency_list():
-    # Two 12 x 2 x 2 um parallel bars spanning the dielectric interface.
+    # Two 12 x 2 x 2 um parallel bars on a conductive layer: the shunt and
+    # the full-wave sweep share the frequency list, and only the sweep
+    # gains the substrate's series-impedance correction (issue #10060).
     request = {
         "background_permittivity": 1,
         "panel_size_um": 2,
@@ -34,11 +36,19 @@ def test_full_wave_and_layered_shunt_share_frequency_list():
     homogeneous = json.loads(native.solve_mom_json(json.dumps(request)))
     request["dielectric_stack"] = {
         "layers": [
-            {"z0_um": -2, "z1_um": 1, "permittivity": 6, "conductivity_s_per_m": 0.12}
+            {"z0_um": -2, "z1_um": 0, "permittivity": 6, "conductivity_s_per_m": 0.12}
         ]
     }
     layered = json.loads(native.solve_mom_json(json.dumps(request)))
-    assert layered["full_wave_sweep"] == homogeneous["full_wave_sweep"]
+    assert [p["frequency_hz"] for p in layered["shunt_sweep"]] == [1e9]
+    for point, plain in zip(
+        layered["full_wave_sweep"], homogeneous["full_wave_sweep"], strict=True
+    ):
+        assert point["frequency_hz"] == plain["frequency_hz"] == 1e9
+        assert point["impedance_matrix_real_ohm"] == plain["impedance_matrix_real_ohm"]
+        assert point["impedance_matrix_imag_ohm"] == plain["impedance_matrix_imag_ohm"]
+        assert "substrate_impedance_real_ohm" not in plain
+        assert len(point["substrate_impedance_real_ohm"]) == 2
     assert layered["capacitance_matrix_ff"] != homogeneous["capacitance_matrix_ff"]
     assert layered["shunt_sweep"][0]["admittance_matrix_real_s"][0][0] > 0
 

@@ -393,19 +393,19 @@ are always the real, unmodified DRM values:
   tails even when the plates themselves clear 1.2um. Each plate-bearing
   polygon is also measured against its own virtual plate (#10759), which
   catches a lead returning beside its plate. This unshielded check uses
-  the whole polygon to avoid a synthetic seam at the sizing cutoff. It
-  drops zero-distance pairs at a continuous metal join, including the
-  angled joins reported by the PDK deck.
+  the whole polygon to avoid a synthetic seam at the sizing cutoff. A pair
+  touching at the join is reported when it spans a wedge beside the plate
+  (#10796); a right-angle join is never paired, to within a degree.
 
 ``MIMTM.1`` (``mim.space.1``) and ``MIMTM.2`` (minimum MiM bottom-plate
 overlap of ``Via4``, 0.4um, ``mim.enclosing.via4.1``) use a
 :class:`~klayout_tools.decks.DerivedLayer` for the virtual bottom plate.
 It clips the ``Metal4`` polygons touching unsized ``FuseTop`` to the
-``FuseTop`` outline enlarged by 1.06um. For ``MIMTM.1``, the main
-``separation`` check excludes those whole polygons from the other side
-(#1033). This scopes the check to MiM structures and leaves ordinary
-routing away from the virtual plate clear. The supplementary checks
-measure the excluded polygons as described above.
+``FuseTop`` outline enlarged by 1.06um. For ``MIMTM.1``, that plate is the
+checked region: the main ``separation`` check excludes those whole
+polygons from the other side (#1033). This scopes the check to MiM
+structures and leaves ordinary routing away from the virtual plate clear.
+The supplementary checks measure the excluded polygons as described above.
 
 A slot near the virtual plate can also create a spacing gap within one
 polygon. The PDK deck reports two ``MIMTM.1`` pairs for the #1033 slot
@@ -413,21 +413,21 @@ fixture, between its walls and from the far wall to the sizing cutoff.
 ``tests/test_drc_gf180mcu_mim_space.py`` covers these pairs and a slot
 clear of the virtual plate.
 
+``MIMTM.2`` uses the same plate only as a *scope* (``DerivedLayer`` mode
+``"scope_other"``, issue #11285), as ``rule_decks/mim_b.rb`` reads it:
+``top_via.overlapping(mimtm_virtual).enclosed(topmin1_metal, 0.4.um)``:
+only ``Via4`` overlapping the plate are checked, against raw ``Metal4`` --
+not its clipped edge, which left a bottom-plate via (0.4um from ``FuseTop``
+under ``MIMTM.5``) exactly one legal position in the zone.
+
 An *unscoped* approximation of ``MIMTM.2`` (checking raw ``Metal4``
-enclosure of every ``Via4``) would have been actively wrong, not merely
-conservative like ``mim.space.1``'s pre-#1033 approximation: ordinary
-``Metal4``-to-``Metal5`` routing vias use a much smaller enclosure than a
-MiM cap's virtual bottom plate requires, so a blanket "``Metal4`` must
-enclose every ``Via4`` by 0.4um" check would flag legitimate routing vias
-throughout *any* layout using ``Metal4``/``Via4``/``Metal5`` at all, not
-just genuine MiM structures -- that is exactly the false-positive risk
-``DerivedLayer`` exists to avoid: the checked region is only the part of
-``Metal4`` that already overlaps a ``FuseTop`` shape somewhere, oversized by
-the DRM's own 1.06um margin, so ordinary routing with no MiM cap anywhere
-nearby has an empty derived region and never trips this rule (see
-``tests/test_drc.py``'s
-``test_run_drc_gf180mcu_mim_enclosing_via4_ordinary_routing_clean`` negative
-control, and the no-MiM case in ``tests/test_drc_gf180mcu_mim_space.py``).
+enclosure of every ``Via4``) would still be actively wrong, not merely
+conservative like ``mim.space.1``'s pre-#1033 approximation: routing vias
+use a much smaller enclosure than a MiM cap's bottom plate requires, so a
+blanket "``Metal4`` must enclose every ``Via4`` by 0.4um" check would flag
+legitimate ``Metal4``/``Via4``/``Metal5`` routing throughout any layout.
+The scope avoids that: routing with no MiM cap nearby never overlaps the
+plate (see ``tests/test_drc.py``'s ``..._ordinary_routing_clean`` control).
 
 The DRM's "10.4 MIM Capacitor" section defines two mutually-exclusive
 process options (a PDK is wired for one or the other, never both): Option A
@@ -511,6 +511,7 @@ from . import (
 from .extraction_resistor_well import ResistorWell
 from .gf180mcu_bond_pad import BOND_PAD_GUIDELINE_UNMODELED_RULES
 from .gf180mcu_diodes import DIODES_03V3
+from .gf180mcu_esd_gr import esd_gr_rules
 from .gf180mcu_inductor import INDUCTOR, INDUCTOR3
 from .gf180mcu_lvs_provenance import (
     _GF180MCU_MOS_LVS_SOURCE_PATH,
@@ -528,6 +529,7 @@ from .gf180mcu_via_side_overlap import via_side_overlap_rules
 # Siblings included in `provenance.deck.content_hash` by `_deck_hash.py`.
 DRC_RULE_SOURCES = (
     "gf180mcu_diodes",
+    "gf180mcu_esd_gr",
     "gf180mcu_inductor",
     "gf180mcu_metal",
     "gf180mcu_metaltop",
@@ -1159,12 +1161,11 @@ DECK: list[DrcRule] = [
         # DRM 7.14 Vian (n = 1 to 5), rule "V4.3b": "metal4 overlap of via4"
         # -> 0.01um. Re-derived from `rule_decks/via4.drc`. Distinct from
         # `mim.enclosing.via4.1` (MIMTM.2, 0.4um) below: that one is the MiM
-        # capacitor's *virtual bottom plate* overlap of Via4, scoped via
-        # `DerivedLayer` to Metal4 that already overlaps FuseTop; this one is
-        # the ordinary BEOL routing rule for raw Metal4, which every Via4 --
-        # MiM or routing -- must also satisfy (a genuine MiM bottom plate
-        # clears 0.01um by two orders of magnitude, so the two never
-        # conflict).
+        # bottom plate's 0.4um overlap of only the Via4 within 1.06um of a
+        # FuseTop top plate, selected via `DerivedLayer` (#11285); this is the
+        # ordinary BEOL routing rule for raw Metal4, which every Via4 -- MiM
+        # or routing -- must also satisfy (a genuine MiM bottom plate clears
+        # 0.01um by two orders of magnitude, so the two never conflict).
         provenance=_gf180mcu_klayout_deck_provenance("via", "V4.3b"),
     ),
     DrcRule(
@@ -1254,27 +1255,28 @@ DECK: list[DrcRule] = [
     DrcRule(
         id="mim.enclosing.via4.1",
         description=(
-            "minimum MiM virtual bottom plate overlap of via4 (fusetop-sized "
-            "metal4, scoped to genuine MiM structures)"
+            "minimum MiM bottom plate (raw metal4) overlap of the via4 within "
+            "1.06um of fusetop (scoped to genuine MiM structures)"
         ),
-        layer=(46, 0),  # Metal4 -- reporting identity, matches the two rules above
-        other_layer=(41, 0),  # Via4
+        layer=(46, 0),  # Metal4 -- the bottom plate, measured as drawn
+        other_layer=(41, 0),  # Via4 -- only polygons overlapping the zone below
         check="enclosing",
         threshold_dbu=400,  # 0.4 um
         derived_layer=DerivedLayer(
             base=(75, 0),  # FuseTop, sized (oversized) below
             sized_by_um=1.06,
             intersect_with=(46, 0),  # Metal4
+            mode="scope_other",
         ),
         # DRM 10.4.2 MIM Option B, rule "MIMTM.2": "Minimum MiM bottom plate
-        # overlap of Via4" -> 0.4um, per the DRM's own note scoped to the
-        # "virtual bottom plate" (FuseTop sized by 1.06um AND Metal4
-        # restricted to wherever it already overlaps FuseTop) rather than raw
-        # Metal4 -- see DerivedLayer's docstring and the module docstring's
-        # own MIMTM.2 note (issue #345) for why an unscoped check here would
-        # be actively wrong (it would flag ordinary Metal4/Via4/Metal5
-        # routing throughout any layout, ordinary interconnect this deck's
-        # `metals`/`vias` stack draws everywhere), not merely conservative.
+        # overlap of Via4" -> 0.4um, "applicable for Vian-1 within 1.06um
+        # oversize of FuseTop layer (referenced to virtual bottom plate)".
+        # Transcribed as `rule_decks/mim_b.rb` reads it: the plate is a zone,
+        # `top_via.overlapping(mimtm_virtual)` picks the vias (one only
+        # touching its boundary is not checked) and `enclosed(topmin1_metal,
+        # 0.4.um)` measures raw Metal4. The zone encloses nothing itself
+        # (issue #11285) but still scopes the rule to genuine MiM structures;
+        # see the module docstring's MIMTM.2 note on why that scope matters.
         scope="10.4.2 MIM Option B",  # DRM section this rule is transcribed from (#566)
         provenance=_gf180mcu_provenance("10.4.2 MIM Option B", "MIMTM.2"),
     ),
@@ -1293,6 +1295,23 @@ DECK: list[DrcRule] = [
         # covered; this deck has no variant-selection mechanism today.
         scope="9.1 Bond Pad",  # DRM section this rule is transcribed from (#566)
         provenance=_gf180mcu_provenance("9.1 Bond Pad", "PAD.4"),
+    ),
+    DrcRule(
+        id="nwell.width.mv.1",
+        description="minimum Nwell width inside Dualgate (5V/6V)",
+        layer=(21, 0),  # Nwell
+        check="width",
+        threshold_dbu=860,  # 0.86 um
+        # nwell.rb "NW.1a_MV": `nw_mv = nwell.overlapping(dualgate)`, then
+        # `nw_mv.width(0.86.um, euclidian)`. The `_LV` half is unmodeled.
+        derived_layer=DerivedLayer(
+            base=(21, 0),  # Nwell
+            sized_by_um=0.0,  # unsized marker, as in the PDK's own deck
+            intersect_with=(55, 0),  # Dualgate
+            mode="overlapping",
+        ),
+        scope="7.4 Nwell",
+        provenance=_gf180mcu_klayout_deck_provenance("nwell", "NW.1a_MV"),
     ),
     DrcRule(
         id="nwell.space.1",
@@ -1987,17 +2006,14 @@ DECK += sab_rules(_gf180mcu_klayout_deck_provenance)
 # - `ESD.8`: `esd.separation(nplus.or(pplus), 0.3)`, one rule per implant
 #   (a union of two layers has no single-layer spelling; the violating
 #   distances are the same).
-# - `GR.2`: `<layer>.separation(guard_ring_mk, 10)` for COMP, Nwell, Poly2 and
-#   Metal1-5/MetalTop (the runset gates the metal levels on the stack depth;
-#   an absent level is simply inapplicable here).
+# - `ESD.3a` (derived NCOMP) and every `GR.*` rule (`GR.2`/`4`/`6`/`11`):
+#   `gf180mcu_esd_gr.py`.
 #
 # Everything else in the two files is in `UNTRANSCRIBED_RULES` below, with the
 # reason, and `klt drc` lists each in `coverage.unmodeled_rules` so a clean
 # report cannot be read as covering them (informational; `status` is unchanged).
 _ESD = (24, 0)  # ESD
-_GUARD_RING_MK = (167, 5)  # GUARD_RING_MK
 _ESD_PROVENANCE_FILE = "esd"
-_GR_PROVENANCE_FILE = "guard_ring"
 
 DECK += [
     DrcRule(
@@ -2089,31 +2105,7 @@ DECK += [
     ),
 ]
 
-DECK += [
-    DrcRule(
-        id=f"{stem}.separation.guard_ring_mk.1",
-        description=f"minimum {name} spacing to GUARD_RING_MK",
-        layer=layer,
-        other_layer=_GUARD_RING_MK,
-        check="separation",
-        threshold_dbu=10_000,  # 10 um
-        # guard_ring.rb "GR.2": `<layer>.separation(guard_ring_mk, 10.um)`
-        scope="GR",
-        provenance=_gf180mcu_klayout_deck_provenance(_GR_PROVENANCE_FILE, "GR.2"),
-        voltage_independent=True,
-    )
-    for stem, name, layer in (
-        ("comp", "Comp", (22, 0)),
-        ("nwell", "Nwell", (21, 0)),
-        ("poly2", "Poly2", (30, 0)),
-        ("metal1", "Metal1", (34, 0)),
-        ("metal2", "Metal2", (36, 0)),
-        ("metal3", "Metal3", (42, 0)),
-        ("metal4", "Metal4", (46, 0)),
-        ("metal5", "Metal5", (81, 0)),
-        ("metaltop", "MetalTop", (53, 0)),
-    )
-]
+DECK += esd_gr_rules(_gf180mcu_klayout_deck_provenance)
 
 # ---------------------------------------------------------------------------
 # 10V drain-extended LDMOS (`MDN.*` / `MDP.*`) rules -- `rule_decks/ldnmos.rb`,

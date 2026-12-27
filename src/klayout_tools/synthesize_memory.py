@@ -47,6 +47,7 @@ from typing import Any
 from . import env_provenance, env_provenance_repo
 from ._jsonnum import is_int
 from ._verilog_params import chparam_lines, read_verilog_line
+from .synthesize_abc import synth_flags
 
 #: The memory outcome vocabulary, per module and overall. Fixed (a caller may
 #: branch on it); see ``docs/cli/synthesize.md`` for each value's meaning.
@@ -89,6 +90,7 @@ def memory_evidence_script_text(
     defines: dict[str, str | None] | None = None,
     macro_inputs: tuple[dict[str, str], ...] = (),
     repo_root: str | None = None,
+    memory_nordff: bool = False,
 ) -> str:
     """The side invocation's ``.ys`` text.
 
@@ -111,6 +113,9 @@ def memory_evidence_script_text(
     because otherwise ``hierarchy -check`` fails on the undeclared macro cell
     and ``memory_mapping`` degrades to ``indeterminate`` on every
     macro-bearing design.
+
+    ``memory_nordff`` adds the production script's own ``-nordff`` flag (issue
+    #11130), so both observe the same ``coarse`` passes.
 
     With ``repo_root`` set, every path that resolves inside it is written
     repo-relative (the main script's ``_script_path_text`` rule), so the
@@ -150,7 +155,7 @@ def memory_evidence_script_text(
         lines += ["opt_expr", "opt_clean"]
         lines += [f"read_verilog {rel(path)}" for path in adder_sources]
         lines.append(f"techmap -map {rel(adder_techmap_path)}")
-    lines.append(f"synth -top {hdl_toplevel} -run :fine")
+    lines.append(f"synth -top {hdl_toplevel}{synth_flags(memory_nordff)} -run :fine")
     lines.append(f"tee -q -o {pre_lowering_stats_path} stat -json")
     return "\n".join(lines) + "\n"
 
@@ -393,6 +398,7 @@ def collect_memory_evidence(
     liberty_path: str | None = None,
     defines: dict[str, str | None] | None = None,
     macro_inputs: tuple[dict[str, str], ...] = (),
+    memory_nordff: bool = False,
 ) -> tuple[dict[str, Any], list[str] | None]:
     """Run the side evidence invocation and return ``(memory_mapping,
     blackbox_modules)`` for the response.
@@ -448,6 +454,7 @@ def collect_memory_evidence(
                 defines=defines,
                 macro_inputs=macro_inputs,
                 repo_root=repo_root,
+                memory_nordff=memory_nordff,
             ),
         )
         _run_yosys(script_path, cwd=repo_root)

@@ -11,7 +11,10 @@ issue #10244 -- so does the run's own ``digital_in_place`` statement, which
 the entry-level ``require_digital_in_place`` opt-in can make load-bearing.
 Since issue #10301 the opt-in may name the digital cell it expects and
 refuses a quoted switching card that provably never switches; the entry's
-own keys are read in :mod:`.signoff_digital_in_place`.
+own keys are read in :mod:`.signoff_digital_in_place`. Since issue #11089 a
+merged runset leg's block (``--engine klayout-runset --deck``) grades under
+the opt-in too, held to that leg's own boundary-path statement; that check
+lives in :mod:`.signoff_pex_boundary_paths`.
 ``_pex_schematic_inputs`` is the one reader of a ``pex`` envelope's
 schematic-side content identities, moved here verbatim from ``signoff.py``
 for its file-size ratchet in the same change and re-imported there by name.
@@ -28,7 +31,7 @@ from ._spice_voltage_source import (
     static_waveform_reason,
     voltage_source_name,
 )
-from .pex_boundary_paths import boundary_paths, critical_net_reach
+from .signoff_pex_boundary_paths import _boundary_paths_ok
 
 
 def _pex_body_bias_disclosure(
@@ -57,9 +60,11 @@ def _pex_body_bias_disclosure(
       fabricated ``"biased"`` -- an old record must not read as a netlist
       that was checked and found clean.
 
-    ``status == "not_assessed"`` (a ``--engine klayout-runset`` leg, issue
-    #6559) carries ``null`` for both ``unbiased_device_count`` and
-    ``unbiased_nets`` -- the check never ran, so neither is a measured zero.
+    ``status == "not_assessed"`` (a ``--engine klayout-runset`` leg, issues
+    #6559/#11088) carries ``null`` for both ``unbiased_device_count`` and
+    ``unbiased_nets``: no verdict was reached for every body, so neither is a
+    measured zero. Since #11088 a runset leg reports ``biased``/``unbiased``
+    like any other when its netlist decides.
 
     ``unbiased_pmos_body_nets`` is deliberately **not** carried through: the
     per-device list can run to hundreds of entries on a real block, and a
@@ -75,9 +80,9 @@ def _pex_body_bias_disclosure(
     nets = body_bias.get("unbiased_nets")
     unbiased_nets: list[Any] | None = list(nets) if isinstance(nets, list) else []
     if body_bias.get("status") == "not_assessed":
-        # `null`, not `[]`, for a runset leg (issue #6559): an empty list reads
-        # as "looked, found no unbiased nets", the same measured-clean claim
-        # `unbiased_device_count: null` refuses beside it.
+        # `null`, not `[]`, for an undecidable leg (issues #6559/#11088): an
+        # empty list reads as "looked, found no unbiased nets", the same
+        # measured-clean claim `unbiased_device_count: null` refuses beside it.
         unbiased_nets = None
     return {
         "status": body_bias.get("status"),
@@ -365,60 +370,6 @@ def _both_sides_reported(bench: object) -> bool:
     )
 
 
-def _reported_reach(extraction: Mapping[str, Any]) -> tuple[bool, bool] | None:
-    """Use the per-net RC models of the emitted networks, including star fallbacks."""
-    names = extraction.get("critical_nets")
-    integrity = extraction.get("parasitic_integrity")
-    nets = integrity.get("nets") if isinstance(integrity, dict) else None
-    if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
-        return None
-    if not isinstance(nets, list) or not all(
-        isinstance(n, dict) and isinstance(n.get("net"), str) for n in nets
-    ):
-        return None
-    return critical_net_reach(names, nets)
-
-
-def _boundary_paths_ok(paths: object, extraction: Mapping[str, Any]) -> bool:
-    """Check the quoted scope, tie and reach against the extraction in this report."""
-    if not isinstance(paths, dict):
-        return False
-    coupling = paths.get("inter_block_coupling")
-    lateral = coupling.get("lateral") if isinstance(coupling, dict) else None
-    reach = _reported_reach(extraction)
-    if reach is None or type(lateral) is not bool:
-        return False
-    matched, ladder = reach
-    if (lateral and not matched) or (
-        ladder and extraction.get("distributed_rc") is not True
-    ):
-        return False
-    tie = extraction.get("substrate_dc_tie")
-    if tie is not None and not isinstance(tie, dict):
-        return False
-    # PEX adds reference_node to the extraction summary only.
-    expected = boundary_paths(
-        lateral_coupling=lateral,
-        distributed_rc=ladder,
-        substrate_dc_tie={k: v for k, v in tie.items() if k != "reference_node"}
-        if tie
-        else None,
-    )
-    return paths.keys() == expected.keys() and all(
-        _path_matches(paths[name], fields) for name, fields in expected.items()
-    )
-
-
-def _path_matches(path: object, fields: Mapping[str, Any]) -> bool:
-    if not isinstance(path, dict):
-        return False
-    # Python equates False with 0; the evidence fields have JSON types.
-    return all(
-        key in path and type(path[key]) is type(value) and path[key] == value
-        for key, value in fields.items()
-    )
-
-
 def digital_in_place_block(envelope: Mapping[str, Any]) -> dict[str, Any] | None:
     """The cited ``klt pex`` envelope's ``digital_in_place`` block when it
     can stand as a digital-in-place claim (issue #10244), else ``None``.
@@ -426,6 +377,13 @@ def digital_in_place_block(envelope: Mapping[str, Any]) -> dict[str, Any] | None
     This checks the reported fields and agreement with the enclosing extraction
     and testbench summaries. Placement counts and source cards come from the
     cited report. Signoff does not repeat the extraction or simulation.
+
+    The boundary paths are held to the statement the envelope's own engine
+    implies: a merged runset leg's block (issue #11089) is recomputed from its
+    ``net_correspondence`` -- its ``coverage`` counts and ``dc_tie`` included
+    -- so an edited block fails like a curated one's would. Partial coverage
+    is disclosed, not graded: the block quotes what the merge attached, and
+    the reader of the citation sees it beside the verdict.
     """
     block = envelope.get("digital_in_place")
     if not (

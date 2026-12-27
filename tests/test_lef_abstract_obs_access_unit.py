@@ -32,6 +32,10 @@ _same = base._same
         ({"width_um": 0.2, "spacing_um": 0.2}, 1.0, 1),
         ({"width_um": 0.1, "spacing_um": 0.2}, 0.1, 3),  # exactly on grid
         ({"width_um": 0.14, "spacing_um": 0.1}, 0.1, 3),
+        # Finer than the LEF's 0.0001 um step: one step and one unit more.
+        ({"width_um": 0.2, "spacing_um": 0.2}, 0.00005, 8003),
+        # Float noise on an on-step dbu is not a finer grid.
+        ({"width_um": 0.2, "spacing_um": 0.2}, 0.0009999999999999998, 400),
         ({"width_um": -0.1, "spacing_um": 0.2}, 0.1, None),
     ],
 )

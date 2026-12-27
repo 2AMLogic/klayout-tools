@@ -38,15 +38,27 @@ import math
 from fractions import Fraction
 from typing import Any
 
+from .lef_abstract_write import written_dbu
+
+#: The coordinate step of the emitted LEF (four decimals).
+_OUTPUT_GRID_UM = Fraction(1, 10_000)
+
 
 def access_margin_dbu(layer: dict[str, Any], dbu_um: float) -> int | None:
-    """Smallest grid margin at least as large as the plain WIDTH + SPACING."""
+    """Smallest grid margin that keeps at least the plain WIDTH + SPACING in
+    the written LEF."""
     width_um, spacing_um = layer.get("width_um"), layer.get("spacing_um")
     if not all(v is not None and 0 < v < math.inf for v in (width_um, spacing_um)):
         return None
     # The LEF rules are decimal. Keep an exactly on-grid sum on that grid.
     margin_um = Fraction(str(width_um)) + Fraction(str(spacing_um))
-    return math.ceil(margin_um / Fraction(str(dbu_um)))
+    # A dbu read from a stream file carries float noise: 0.1 is not quite 0.1.
+    step_um = Fraction(str(round(dbu_um, 12)))
+    if (step_um / _OUTPUT_GRID_UM).denominator != 1:
+        # A finer grid than the LEF's: writing rounds the port and window
+        # edges, and reading rounds them back. Allow for both.
+        margin_um += _OUTPUT_GRID_UM + step_um
+    return math.ceil(margin_um / step_um)
 
 
 def pin_access_openings(
@@ -185,17 +197,80 @@ def report_obs_coverage(
             )
 
 
+def report_written_obs_coverage(
+    *,
+    pins_report: list[dict[str, Any]],
+    obs_report: list[tuple[str, list[dict[str, Any]]]],
+    routing_stack: tuple[str, ...],
+    size_um: tuple[float, float],
+    dbu_um: float,
+    obs_mode: str,
+    warnings: list[str],
+) -> None:
+    """:func:`report_obs_coverage` over the geometry a reader of the LEF
+    receives rather than the database's: on a grid finer than the output's,
+    rounding can close a narrow gap. ``pins_report`` and ``obs_report`` are
+    the retained shapes the writer emits and ``size_um`` its ``SIZE``; the
+    pin entries gain ``obs_covering_layers`` in place."""
+    written = [
+        {
+            **pin,
+            "rects_dbu": [
+                tuple(written_dbu(v, dbu_um) for v in rect) for rect in pin["rects_um"]
+            ],
+        }
+        for pin in pins_report
+    ]
+    report_obs_coverage(
+        pins_report=written,
+        obs_regions={
+            name: _written_region(shapes, dbu_um) for name, shapes in obs_report
+        },
+        routing_stack=routing_stack,
+        width_dbu=written_dbu(size_um[0], dbu_um),
+        height_dbu=written_dbu(size_um[1], dbu_um),
+        obs_mode=obs_mode,
+        warnings=warnings,
+    )
+    for pin, view in zip(pins_report, written, strict=True):
+        pin["obs_covering_layers"] = view["obs_covering_layers"]
+
+
+def _written_region(shapes: list[dict[str, Any]], dbu_um: float) -> Any:
+    """One layer's ``OBS`` statements (the writer's shape dicts) as a region."""
+    import klayout.db as kdb
+
+    region = kdb.Region()
+    for shape in shapes:
+        if shape["kind"] == "rect":
+            region.insert(kdb.Box(*(written_dbu(v, dbu_um) for v in shape["rect_um"])))
+        else:
+            points = [
+                kdb.Point(written_dbu(x, dbu_um), written_dbu(y, dbu_um))
+                for x, y in shape["points_um"]
+            ]
+            region.insert(kdb.SimplePolygon(points))
+    return region
+
+
 def _enclosed_free_region(top_region: Any, width_dbu: int, height_dbu: int) -> Any:
-    """Free components wholly inside the outline, computed once for all pins.
+    """Free components with no open connection to the outline edge, computed
+    once for all pins. An open connection has a length: areas that only touch
+    at a point, each other or the edge, are not connected.
 
     An uncovered port with any rectangle outside these components has access
     to the outline edge or the exterior.
     """
     import klayout.db as kdb
 
-    outline = kdb.Region(kdb.Box(0, 0, width_dbu, height_dbu))
-    free = outline - top_region
-    return free.not_interacting(outline.edges())
+    # A one-unit ring of exterior joins every component open along the edge;
+    # minimum coherence keeps point contacts apart.
+    domain = kdb.Box(0, 0, width_dbu, height_dbu).enlarged(1, 1)
+    free = kdb.Region(domain)
+    free.min_coherence = True
+    free -= top_region
+    free.merge()
+    return kdb.Region([p for p in free.each_merged() if p.bbox() != domain])
 
 
 def _layers_above(stack: list[str], pin_layer: str | None) -> list[str]:
@@ -249,4 +324,5 @@ __all__ = [
     "coarse_obstruction",
     "pin_access_openings",
     "report_obs_coverage",
+    "report_written_obs_coverage",
 ]

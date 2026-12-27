@@ -28,7 +28,8 @@ document" section for the schema.
 
 ``--check REPORT`` verifies the input, deck and netlist hashes. The positional
 layout and cheap-mode ``--netlist FILE`` override the recorded paths.
-``--check REPORT --rerun`` repeats the extraction and diffs verdict-bearing fields.
+``--check REPORT --rerun`` repeats the extraction and diffs verdict-bearing fields,
+replaying the recorded PDK unless ``--pdk``/``--pdk-root`` is given (issue #10892).
 """
 
 import argparse
@@ -60,7 +61,12 @@ from ._parsing import (
     parse_probes,
     parse_resistance_graph_caps,
 )
-from .extract_text import _print_text, emit_scoped_report
+from .extract_text import (
+    _print_text,
+    emit_extract_error,
+    emit_scoped_report,
+    render_deck_option_error,
+)
 from .output import (
     EXIT_USAGE_ERROR,
     emit_error,
@@ -254,10 +260,8 @@ def _parse_def_pins(raw: str | None) -> frozenset[str] | None:
 def run(args: argparse.Namespace) -> int:
     if args.netlist is not None and (args.check is None or args.rerun):
         return emit_error("extract", "--netlist requires cheap --check", args.format)
-    # `file` or `--check` is required -- omitting both is a usage error
-    # (exit 2) enforced by `parser._require_one_input` before `run()` is ever
-    # called. `file` may accompany `--check` (issue #2699) as an explicit
-    # input override.
+    # `file` or `--check` is required (exit 2, enforced by `parser._require_one_input`);
+    # `file` may accompany `--check` (issue #2699) as an explicit input override.
     if args.check is not None:
         return _run_check(args)
 
@@ -272,10 +276,9 @@ def run(args: argparse.Namespace) -> int:
             report = _run_batch(args)
             emit_success(report, args.format, _print_text)
             return EXIT_OK
-        # Issue #1867: the positional slot carries either a layout path or a
-        # request document; `_apply_request` normalizes the latter into the
-        # same namespace fields the argv form produces, so everything below
-        # sees exactly one shape and the two forms cannot drift.
+        # Issue #1867: the positional slot carries a layout path or a request
+        # document; `_apply_request` normalizes the latter into the same namespace
+        # fields the argv form produces, so everything below sees one shape.
         if args.file is not None and looks_like_request_document(args.file):
             args = _apply_request(args)
         # `--deck` names the *curated* deck; the runset engine is selected by
@@ -310,11 +313,9 @@ def run(args: argparse.Namespace) -> int:
             args.deck,
             output=args.output,
             no_netlist=args.no_netlist,
-            # `--progress` (issue #3181): stage lines + heartbeat on stderr.
-            # Unset means "heartbeat only, and only when stderr is not a
-            # TTY": an agent or CI run gets liveness on a long extraction,
-            # while a short run keeps stderr clean (the error envelope lives
-            # there) and an interactive shell stays quiet.
+            # `--progress` (issue #3181): stage lines + heartbeat on stderr. Unset
+            # means "heartbeat when stderr is not a TTY": liveness for an agent or
+            # CI run, a clean stderr for a short run or an interactive shell.
             progress=(
                 args.progress
                 if args.progress is not None
@@ -326,11 +327,9 @@ def run(args: argparse.Namespace) -> int:
             parasitics=args.parasitics,
             top_cell_pins_only=args.top_cell_pins,
             declared_pins=declared_pins,
-            # `--defer-resistor-fixed-offset` (issue #588) is the CLI half of
-            # the deferred-correction contract `docs/cli/lvs.md` describes:
-            # the flag is phrased as "defer" (opt in to omitting the
-            # correction), `run_extract`'s kwarg as "apply" (default `True`),
-            # so the CLI default stays today's always-applied behavior.
+            # `--defer-resistor-fixed-offset` (issue #588) is the CLI half of the
+            # deferred-correction contract `docs/cli/lvs.md` describes: the flag
+            # says "defer", `run_extract`'s kwarg "apply" (default `True`).
             apply_resistor_fixed_offset=not args.defer_resistor_fixed_offset,
             # `--omit-dead-metal` (issue #5545): drops `dead_metal[]`'s
             # per-cluster rows, keeps `dead_metal_summary`. `False` by default.
@@ -480,16 +479,7 @@ def run(args: argparse.Namespace) -> int:
             runset_timeout=args.runset_timeout,
         )
     except ExtractError as exc:
-        # `error.code` is only set for classified failures (#2761's FinFET geometry
-        # refusals); every other error keeps the two-field envelope byte-for-byte.
-        return emit_error(
-            "extract",
-            str(exc),
-            args.format,
-            code=getattr(exc, "code", None),
-            details=getattr(exc, "details", None),
-            carried=getattr(exc, "carried", ()),
-        )
+        return emit_extract_error(exc, args.format)
 
     if (rc := fail_on_unmodelled_exit(report, args)) is not None:  # issue #5388
         return rc
@@ -564,13 +554,22 @@ def _run_check(args: argparse.Namespace) -> int:
         )
     try:
         if args.rerun:
-            result = rerun_extract_report(args.check, input_path=args.file)
+            result = rerun_extract_report(
+                args.check,
+                input_path=args.file,
+                pdk_variant=args.pdk,
+                pdk_root=args.pdk_root,
+            )
         else:
             result = check_extract_report(
                 args.check, input_path=args.file, netlist_path=args.netlist
             )
     except ExtractError as exc:
-        return emit_error("extract", str(exc), args.format)
+        # Not `emit_extract_error`: this envelope carries no `code`/`details`.
+        message = str(exc)
+        if args.format == "text":
+            message = render_deck_option_error(message, exc)
+        return emit_error("extract", message, args.format, carried=exc.carried)
 
     text_renderer = render_rerun_drift if args.rerun else render_check_text
     emit_success(result, args.format, text_renderer)

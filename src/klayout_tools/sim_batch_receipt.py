@@ -7,7 +7,6 @@ import hashlib
 import json
 import os
 from collections.abc import Callable, Sequence
-from datetime import datetime, timezone
 from functools import partial
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -16,7 +15,7 @@ from ._broken_pipe import print_diagnostic
 from ._digest import normalize_sha256
 from .sim_batch_contract import BATCH_NETLIST_FILENAME, BATCH_RECEIPT_FILENAME
 from .sim_batch_contract_spec import BatchJobSpec
-from .sim_batch_netlist import resume_blockers, unverifiable_closure_details
+from .sim_batch_netlist import check_recorded_closure, resume_blockers
 from .sim_errors import SimError
 from .sim_include_digest import lifted_target
 from .sim_netlist_scope import CLOSURE_VERIFIED_BY, RUNNER_CLOSURE
@@ -283,7 +282,9 @@ def bind_allocation_record(
 def update_poll_receipt(
     path: str | None, original: dict[str, Any] | None, **fields: Any
 ) -> None:
-    """Complete a submit receipt, preserving any evidence recorded during the poll."""
+    """Complete a submit receipt, preserving any evidence recorded during the
+    poll. Its ``state`` is not evidence: a receipt whose update after the launch
+    failed still reads ``launching`` (issue #10567)."""
     from . import sim_batch
 
     if path is None or original is None:
@@ -291,7 +292,8 @@ def update_poll_receipt(
     current = _read_receipt_file(path)
     if current is not None and current.get("job_id") != original["job_id"]:
         return
-    sim_batch._write_batch_receipt(path, {**original, **(current or {}), **fields})
+    evidence = {**(current or {}), "state": original["state"]}
+    sim_batch._write_batch_receipt(path, {**original, **evidence, **fields})
 
 
 def _records_closure(
@@ -304,27 +306,43 @@ def _records_closure(
     return netlist_closure is not None and recorded == list(netlist_closure)
 
 
+class AttachCheck(NamedTuple):
+    """What :func:`check_attach_receipt` made of the local submit receipt."""
+
+    #: Whether the receipt recorded the very include-closure key this run
+    #: supplied, so it can vouch for the closure (issue #8400).
+    closure_verified: bool
+    #: ``{target, unhashed_reason}`` per include the worker reads for itself,
+    #: as the receipt recorded it under a nonce no later run re-matches (issue
+    #: #11346): the job was collected because everything else matched, and
+    #: these entries stay unverified.
+    unverified: tuple[dict[str, str], ...] = ()
+
+
 def check_attach_receipt(
     artifacts_dir: str,
     job_id: str,
     request: dict[str, Any],
     netlist_sha256: str | None = None,
     netlist_closure: Sequence[dict[str, Any]] | None = None,
-) -> bool:
+) -> AttachCheck:
     """Refuse ``--attach`` with a request other than the one the job was
     submitted from, when the local submit receipt says so. No receipt, an
-    unreadable one, or one for a different job id -> proceed unchanged.
+    unreadable one, or one for a different job id -> proceed, nothing verified.
 
-    Returns whether the receipt recorded the supplied include-closure key
-    (issue #8400) -- ``False`` whenever it records nothing this run can vouch
-    for. A recorded closure holding entries no later run can re-match (issue
-    #8697) refuses with a diagnostic that names them rather than claiming an
-    edit, since restoring files on disk can never satisfy their nonce."""
+    Returns what the receipt vouched for; ``closure_verified`` is ``False``
+    whenever it records nothing this run can vouch for. A recorded closure
+    that differs in anything this host can read refuses as an edit, since
+    restoring files is the remedy. One that differs only in the nonces of the
+    includes the worker reads for itself (issue #11346; #8697 had refused
+    those) is collected, with them returned as ``unverified``. A receipt that
+    recorded an ``unresolved`` closure still refuses: that nonce can never be
+    satisfied."""
     from . import sim_batch
 
     receipt = _read_receipt(artifacts_dir)
     if receipt is None or receipt.get("job_id") != job_id:
-        return False
+        return AttachCheck(False)
     path = os.path.join(artifacts_dir, sim_batch.BATCH_RECEIPT_FILENAME)
     recorded = receipt.get("request_sha256")
     supplied = receipt_request_sha256(request)
@@ -346,22 +364,13 @@ def check_attach_receipt(
             code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
         )
     if "netlist_closure" in receipt and not _records_closure(receipt, netlist_closure):
-        unverifiable = unverifiable_closure_details(receipt["netlist_closure"])
-        if unverifiable:
-            raise SimError(
-                f"--attach {job_id}: cannot verify the submitted include closure "
-                f"on this host (receipt {path} recorded unverifiable include "
-                f"entries, keyed to never match a later run): "
-                f"{'; '.join(unverifiable)}",
-                code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
-            )
-        raise SimError(
-            f"--attach {job_id}: the netlist's include closure differs from the "
-            f"submitted one (receipt {path} records netlist_closure "
-            f"{receipt['netlist_closure']}); supply the original include files",
-            code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
+        return AttachCheck(
+            False,
+            check_recorded_closure(
+                receipt["netlist_closure"], netlist_closure, job_id=job_id, path=path
+            ),
         )
-    return _records_closure(receipt, netlist_closure)
+    return AttachCheck(_records_closure(receipt, netlist_closure))
 
 
 def units_digest(corner_points: list[Any]) -> str | None:
@@ -380,25 +389,21 @@ def new_receipt(
     corner_points: list[Any],
     netlist_sha256: str | None = None,
     netlist_closure: Sequence[dict[str, Any]] | None = None,
-    allocation_confirmed: bool = False,
 ) -> dict[str, Any]:
-    """The submit receipt a fresh launch writes. ``getattr``: it is
-    best-effort and must never break a run; no bucket (its name carries the
-    cloud account id, issue #4079). ``unit_count`` (issue #5350) lets
-    ``--resume`` re-attach only to a job that covered exactly the units it is
-    about to dispatch. The digest distinguishes equal-sized subsets.
+    """The submit receipt of a fresh job, before its launch: how that went is
+    :class:`~klayout_tools.sim_batch_launch_record.LaunchRecord`'s to add. No
+    bucket (its name carries the cloud account id, issue #4079).
+    ``unit_count`` (issue #5350) lets ``--resume`` re-attach only to a job that
+    covered exactly the units it is about to dispatch. The digest
+    distinguishes equal-sized subsets.
     ``netlist_closure`` (issue #8400) is the include-closure key the job was
     submitted with, so a later ``--attach``/``--resume`` can tell whether an
-    included file changed since. ``allocation_confirmed`` (issue #9993) is
-    set only when the launch summary confirmed an instance, so a resumed
-    batch-set member does not withdraw a job that is merely still booting."""
+    included file changed since."""
     return {
         "job_id": job_id,
         "jobs_prefix": getattr(config, "jobs_prefix", None),
         "region": getattr(config, "region", None),
         "profile": getattr(config, "profile", None),
-        "launched_at": datetime.now(timezone.utc).isoformat(),
-        **({"allocation_confirmed": True} if allocation_confirmed else {}),
         **corner_receipt_identity(
             request, netlist_sha256, netlist_closure, corner_points=corner_points
         ),
@@ -409,6 +414,7 @@ def new_receipt(
 class ResumableJob(NamedTuple):
     job_id: str
     closure_verified: bool
+    receipt: dict[str, Any]
     #: Entries neither run can verify, when they alone keep the closures from
     #: matching (issue #10652). Such a job is not attached to.
     unverifiable: tuple[str, ...] = ()
@@ -459,11 +465,11 @@ def resumable_job(
     if receipt.get("request_sha256") not in _accepted_digests(receipt, request):
         return None
     if unverifiable:
-        return ResumableJob(job_id, False, unverifiable)
+        return ResumableJob(job_id, False, receipt, unverifiable)
     print_diagnostic(
         f"klt sim: --resume re-attaching to batch job {job_id} instead of resubmitting"
     )
-    return ResumableJob(job_id, _records_closure(receipt, netlist_closure))
+    return ResumableJob(job_id, _records_closure(receipt, netlist_closure), receipt)
 
 
 def resumable_job_id(

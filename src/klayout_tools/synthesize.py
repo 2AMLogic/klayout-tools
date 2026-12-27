@@ -212,6 +212,7 @@ re-run on ``N`` seeded permutations of the eligible lines and their
 ``min``/``median``/``max`` reported beside the as-written control. The
 top-level figures always stay the as-written run's. Absent without the
 flag. See :mod:`klayout_tools.synthesize_order_sensitivity`.
+
 """
 
 from __future__ import annotations
@@ -230,6 +231,10 @@ from typing import Any, NamedTuple
 from . import env_provenance, env_provenance_repo, synthesize_abc
 from . import macros as macro_spec
 from . import synthesize_abc_stages as abc_stages
+
+# Issue #11250: `synthesize_elaborated.py` imports this module's helpers at
+# call time only, like `synthesize_memory.py`.
+from . import synthesize_elaborated as elab
 from . import synthesize_order_sensitivity as decl_order
 from . import synthesize_preplacement as preplacement
 from . import synthesize_timeout as ytimeout
@@ -246,15 +251,13 @@ from ._provenance import (
     build_provenance,
     combined_content_hash,
     content_hash,
-    sha256_file,
     yosys_version,
 )
 from ._report_verify import (
-    build_check_result,
+    build_input_check_result,
     get_path,
     hash_check,
     load_committed_report,
-    resolve_committed_path,
     strip_keys,
 )
 from ._sv2v import convert_sources, validate_sv_frontend
@@ -321,18 +324,27 @@ from .synthesize_driving_cell import (
     DONT_USE_PATTERN_RE as _DONT_USE_PATTERN_RE,
 )
 from .synthesize_driving_cell import (
-    LATCH_MAP_POLARITIES as _LATCH_MAP_POLARITIES,
+    LATCH_MAP_PIN_KEYS as _LATCH_MAP_PIN_KEYS,
 )
 from .synthesize_driving_cell import (
     first_matching_glob,
-    latch_map_liberty_error,
-    latch_map_techmap_text,
     resolve_dont_use_globs,
 )
 from .synthesize_driving_cell import (
     liberty_cell_names as _liberty_cell_names,
 )
 from .synthesize_equiv_declarations import build_equiv_request
+
+# Issue #11072: `synthesize_latch_map.py` owns checking a `latch_map` against
+# the liberty and writing its rule file -- the single-control keys need the
+# liberty for every entry, so that step moved there under this file's size
+# ratchet. The two `X as X` re-exports keep `synthesize.<name>` importable.
+from .synthesize_latch_map import (
+    _prepare_latch_map as _prepare_latch_map,
+)
+from .synthesize_latch_map import (
+    _validate_latch_map_against_liberty as _validate_latch_map_against_liberty,
+)
 from .synthesize_library_hint import (
     library_capability_warnings as _library_capability_warnings,
 )
@@ -352,21 +364,30 @@ from .synthesize_modules import (
     _submodule_key as _submodule_key,
 )
 from .synthesize_modules import adopt_top_rollup, module_rows
+from .synthesize_netlist_check import netlist_sha256_check
 from .synthesize_netlist_normalize import rewrite_netlist
+from .synthesize_netlist_normalize import (
+    strip_signed_qualifiers as _strip_signed_qualifiers,
+)
 from .synthesize_script import RUN_SCRIPT_SUFFIX as RUN_SCRIPT_SUFFIX
 
 # `synthesize_script` (issue #7010's split) owns the `.ys` rendering; the
-# three plain names are what this module's own code calls. #10226 moved the
+# two plain names are what this module's own code calls. #10226 moved the
 # sibling writer (`_publish_script`) there too, under this file's size
-# ratchet. The two `X as X` re-exports stay importable from this module for
-# the test suite's `synthesize.<name>` references.
+# ratchet. The `X as X` re-exports stay importable from this module for the
+# test suite's `synthesize.<name>` references, and `_write_script_text`
+# (#11072 moved its last caller here to `synthesize_latch_map`) for
+# `synthesize_memory`'s call-time import (issue #2745).
 from .synthesize_script import (
     _script_liberty_text,
+    _write_constr,
     _write_script_lines,
-    _write_script_text,
 )
 from .synthesize_script import (
     _script_path_text as _script_path_text,
+)
+from .synthesize_script import (
+    _write_script_text as _write_script_text,
 )
 from .synthesize_script import (
     rehydrate_script_text as rehydrate_script_text,
@@ -646,46 +667,6 @@ _TIE_CELLS: dict[str, tuple[tuple[str, str], tuple[str, str]]] = {
     ),
 }
 
-#: Matches a Verilog ``signed`` qualifier immediately following a
-#: declaration keyword (``input``/``output``/``inout``/``wire``/``reg``/
-#: ``logic``) -- ``output signed [15:0] sample;``, ``wire signed [7:0]
-#: mid;``, ``input wire signed [3:0] a;`` -- issue #1973's Failure 1.
-#:
-#: Yosys's own ``write_verilog`` (:func:`_write_script`'s final line)
-#: preserves every port/wire's ``signed`` attribute verbatim and has no flag
-#: to suppress it, but OpenSTA's Verilog reader (used by ``klt
-#: place-and-route`` at the floorplan stage) rejects the keyword outright
-#: with a bare syntax error. :func:`_strip_signed_qualifiers` runs a
-#: post-write text rewrite -- the cleanest option Yosys's own pass set
-#: offers (there is no ``nosigned``-style ``write_verilog`` flag, and no
-#: separate pass clears a wire's ``is_signed`` attribute) -- so the emitted
-#: netlist never carries the keyword at all.
-#:
-#: Anchored to a declaration keyword (never a bare ``\bsigned\b``) so a
-#: ``$signed(...)`` cast used in an expression -- fully supported by every
-#: downstream reader, and RTL's own recommended replacement for a ``signed``
-#: port/wire (see ``docs/guides/digital-review/rtl-style-guide.md``) -- is
-#: never touched: `$signed(` is never immediately preceded by one of these
-#: keywords plus whitespace.
-_SIGNED_DECL_RE = re.compile(r"\b(input|output|inout|wire|reg|logic)(\s+)signed(\s+)")
-
-
-def _strip_signed_qualifiers(netlist_text: str) -> str:
-    """Rewrite every ``<decl-keyword> signed`` in ``netlist_text`` to just
-    ``<decl-keyword>``, dropping the ``signed`` qualifier and the single run
-    of whitespace that followed it while keeping the whitespace that
-    preceded it -- ``"output signed [15:0] sample;"`` becomes ``"output
-    [15:0] sample;"`` (issue #1973's Failure 1; see :data:`_SIGNED_DECL_RE`).
-
-    A pure text transform (no dependency on the writing Yosys version) so it
-    is safe to run over anything :func:`_run_yosys` produced -- and cheap
-    enough to always run, matching :func:`run_synthesize`'s existing
-    unconditional netlist-normalization posture (``-noattr`` itself is
-    unconditional).
-    """
-    return _SIGNED_DECL_RE.sub(r"\1\2", netlist_text)
-
-
 #: ``(category, pattern)`` taxonomy :func:`_summarize_warnings` groups every
 #: ``Warning: `` line in the captured Yosys run log into -- a small,
 #: hand-picked set of the messages this module's own docstring already
@@ -788,8 +769,9 @@ _ALLOWED_REQUEST_KEYS = frozenset(
     }
 )
 
-#: Keys allowed inside the optional request ``outputs`` object (issue #3795).
-_ALLOWED_OUTPUTS_KEYS = frozenset({"dir"})
+#: Keys allowed inside the optional request ``outputs`` object: ``dir``
+#: (issue #3795) and ``elaborated_design`` (issue #11250).
+_ALLOWED_OUTPUTS_KEYS = frozenset({"dir", "elaborated_design"})
 
 
 def load_request(request_path: str) -> dict[str, Any]:
@@ -838,6 +820,7 @@ def _validate_outputs(request: dict[str, Any], request_path: str) -> None:
                 "request.outputs.dir and request.run_id both name the run "
                 "directory; give only one"
             )
+    elab.validate_elaborated_design(outputs)  # issue #11250
 
 
 @ytimeout.scoped_yosys_timeout
@@ -918,6 +901,13 @@ def run_synthesize(
     every module the design uses, each within its own module, and adds a
     ``sensitivity`` block with the band of both figures beside the as-written
     run; ``order_seed`` (``--seed``) picks them, and ``None`` adds no key.
+
+    ``outputs.elaborated_design`` (issue #11250) adds, after the production
+    run succeeds, a separate Yosys invocation that writes the design as
+    elaborated -- ``<top>_elaborated.json`` next to the netlist -- and the
+    response's ``elaborated_design_path``/``elaborated_design_sha256``/
+    ``elaborated_design_script_path``. A run that cannot produce the file is
+    a :class:`SynthesizeError`; without the field there is no extra run.
 
     Returns a dict matching the documented JSON schema (see
     ``docs/cli/synthesize.md`` / ``docs/design/digital-flow-contracts-spike.md``
@@ -1081,6 +1071,7 @@ def run_synthesize(
     # that reads sources below gets the converted path, while the provenance
     # hashes above stay over the user's original sources.
     elab_sources = resolved_sources
+    converted_source: str | None = None
     if sv_frontend == "sv2v":
         converted_path, sv2v_version_text = convert_sources(
             resolved_sources,
@@ -1089,6 +1080,7 @@ def run_synthesize(
             defines,
         )
         elab_sources = [converted_path]
+        converted_source = converted_path
         provenance["sv_frontend"] = {
             "route": "sv2v",
             "sv2v_version": sv2v_version_text,
@@ -1138,6 +1130,7 @@ def run_synthesize(
         abc_fast=abc_fast,
         abc_script_path=abc.stage_script(output_dir, SynthesizeError),
         abc_timeout_s=abc.timeout_s,
+        memory_nordff=abc.memory_nordff,
         liberty_path=liberty_path,
         cell_library=cell_library,
         delay_target_ps=delay_target_ps,
@@ -1178,6 +1171,7 @@ def run_synthesize(
         abc_timeout_s=engine_options.abc_timeout_s,
         abc_fast=engine_options.abc_fast,
         abc_script_path=engine_options.abc_script_path,
+        memory_nordff=engine_options.memory_nordff,
         script_path=script_path,
         sources=elab_sources,
         hdl_toplevel=hdl_toplevel,
@@ -1309,6 +1303,24 @@ def run_synthesize(
         liberty_path=liberty_path,
         defines=defines,
         macro_inputs=tuple(macro_inputs),
+        memory_nordff=engine_options.memory_nordff,
+    )
+
+    # Issue #11250: the opt-in elaborated (pre-mapping) design from its own
+    # Yosys run: `{}` unless `outputs.elaborated_design` is set, then required.
+    elaborated = elab.capture_elaborated_design(
+        request=request,
+        output_dir=output_dir,
+        sources=elab_sources,
+        converted_source=converted_source,
+        hdl_toplevel=hdl_toplevel,
+        liberty_path=liberty_path,
+        pdk_root=pdk_info["root"],
+        parameters=parameters,
+        defines=defines,
+        macro_inputs=tuple(macro_inputs),
+        repo_root=repo_root,
+        out_root=out_root,
     )
 
     equivalence = None
@@ -1499,6 +1511,7 @@ def run_synthesize(
         "restructuring": restructuring,
         "arithmetic": arithmetic,
         "baseline": None,
+        **elaborated,
     }
     synthesize_abc.record_mapping(mapping, response, provenance)
     response.update(
@@ -2263,24 +2276,6 @@ def _resolve_abc_constr_request(
     return driving_cell, float(load_ff)
 
 
-def _write_constr(constr_path: str, driving_cell: str, load_ff: float) -> None:
-    """Write the two-line ABC constraint file ``abc -constr`` consumes --
-    ``set_driving_cell <cell>`` / ``set_load <femtofarads>``, the exact
-    shape ``help abc`` documents and ORFS's own
-    ``flow/scripts/synth_preamble.tcl`` generates.
-
-    Kept in ``.klt/synthesize/`` alongside the ``.ys`` script and the mapped
-    netlist, as a debuggable artifact, never deleted.
-    """
-    try:
-        with open(constr_path, "w", encoding="utf-8") as handle:
-            handle.write(f"set_driving_cell {driving_cell}\nset_load {load_ff:g}\n")
-    except OSError as exc:
-        raise SynthesizeError(
-            f"could not write ABC constraint file '{constr_path}': {exc}"
-        ) from exc
-
-
 def _abc_supports_dont_use() -> bool:
     return _abc_supports_option("-dont_use")
 
@@ -2539,6 +2534,7 @@ def _write_script(
     abc_script_path: str | None = None,
     abc_timeout_s: float | None = None,
     stats_capture: AbcStatsCapture | None = None,
+    memory_nordff: bool = False,
 ) -> str | abc_stages.StagedMapping:
     """Generate the ``.ys`` synthesis script (Yosys survey section 1's exact
     pass sequence: ``read_verilog`` -> ``hierarchy`` -> ``synth`` ->
@@ -2726,6 +2722,11 @@ def _write_script(
     directory, searched after the copy's own (verified live on 0.67). They
     are per source (issue #10756): one list shared by two copies lets one
     resolve the other's same-named include. None emits the identical line.
+
+    ``memory_nordff`` (issue #11130, ``request.synthesis.memory_nordff``)
+    adds ``-nordff`` to the ``synth`` line, whichever script carries it, so no
+    flip-flop is merged into a memory or ROM read port. False emits the
+    identical line.
     """
     liberty_text = _script_liberty_text(liberty_path, pdk_root=pdk_root)
     # Issue #7010: with the statistics-dump capture staged, the executed
@@ -2773,6 +2774,7 @@ def _write_script(
         pdk_root=pdk_root,
         run_frontend=run_frontend,
         run_tail=run_tail,
+        memory_nordff=memory_nordff,
     )
 
 
@@ -3308,61 +3310,64 @@ def _compute_leakage(
     return total_nw, dict(sorted(leakage_by_type.items()))
 
 
-_LATCH_MAP_PIN_KEYS = ("enable", "data", "q")
 _LATCH_MAP_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
 
 
 def _resolve_latch_map(request: dict[str, Any]) -> dict[str, dict[str, Any]] | None:
     """``request.latch_map`` (issue #4458) shape-validated, or ``None`` when
-    absent. ``{"positive"|"negative": {"cell", "enable", "data", "q",
-    "invert_enable"?}}``: the library latch each inferred ``$_DLATCH_*_`` is
-    mapped onto. An omitted polarity stays unmapped. Raises
-    :class:`SynthesizeError` on any other shape (unknown key, missing pin,
-    non-identifier name, non-boolean flag, empty object)."""
+    absent. ``{<key>: {"cell", <pins>, "invert_enable"?}}``, keyed by a
+    plain polarity or a single-control latch (issue #11072) -- the library
+    latch each inferred ``$_DLATCH_*_`` is mapped onto -- where ``<pins>`` is
+    the key's row of ``_LATCH_MAP_PIN_KEYS``: ``enable``, ``data`` and ``q``,
+    plus ``reset`` or ``set`` for a single-control key. An omitted key stays
+    unmapped. Raises :class:`SynthesizeError` on any other shape (unknown
+    key, missing pin, non-identifier name, non-boolean flag, empty
+    object)."""
     if "latch_map" not in request:
         return None
     latch_map = request["latch_map"]
     if not isinstance(latch_map, dict) or not latch_map:
         raise SynthesizeError(
-            "request.latch_map must be a non-empty object keyed by "
-            f"{' and/or '.join(repr(k) for k in _LATCH_MAP_POLARITIES)}"
+            "request.latch_map must be a non-empty object keyed by one or "
+            f"more of {', '.join(repr(k) for k in _LATCH_MAP_PIN_KEYS)}"
         )
     reject_unknown_keys(
         latch_map,
-        frozenset(_LATCH_MAP_POLARITIES),
+        frozenset(_LATCH_MAP_PIN_KEYS),
         "request",
         "latch_map",
         SynthesizeError,
     )
     resolved: dict[str, dict[str, Any]] = {}
-    for polarity in _LATCH_MAP_POLARITIES:
-        if polarity not in latch_map:
+    for key, pin_keys in _LATCH_MAP_PIN_KEYS.items():
+        if key not in latch_map:
             continue
-        entry = latch_map[polarity]
-        where = f"request.latch_map.{polarity}"
+        entry = latch_map[key]
+        where = f"request.latch_map.{key}"
         if not isinstance(entry, dict):
             raise SynthesizeError(f"{where} must be an object")
         reject_unknown_keys(
             entry,
-            frozenset(("cell", "invert_enable", *_LATCH_MAP_PIN_KEYS)),
+            frozenset(("cell", "invert_enable", *pin_keys)),
             "request",
-            f"latch_map.{polarity}",
+            f"latch_map.{key}",
             SynthesizeError,
         )
         resolved_entry: dict[str, Any] = {}
-        for key in ("cell", *_LATCH_MAP_PIN_KEYS):
-            value = entry.get(key)
+        for field in ("cell", *pin_keys):
+            value = entry.get(field)
             if not isinstance(value, str) or not _LATCH_MAP_NAME.fullmatch(value):
                 raise SynthesizeError(
-                    f"{where}.{key} must be a string naming a Verilog "
+                    f"{where}.{field} must be a string naming a Verilog "
                     "identifier (letters, digits, '_', '$')"
                 )
-            resolved_entry[key] = value
-        if len(set(resolved_entry[k] for k in _LATCH_MAP_PIN_KEYS)) != 3:
-            raise SynthesizeError(f"{where} enable, data and q must be distinct pins")
+            resolved_entry[field] = value
+        if len(set(resolved_entry[k] for k in pin_keys)) != len(pin_keys):
+            names = ", ".join(pin_keys[:-1]) + f" and {pin_keys[-1]}"
+            raise SynthesizeError(f"{where} {names} must be distinct pins")
         if _latch_map_inverts_enable(where, entry):
             resolved_entry["invert_enable"] = True
-        resolved[polarity] = resolved_entry
+        resolved[key] = resolved_entry
     return resolved
 
 
@@ -3375,22 +3380,6 @@ def _latch_map_inverts_enable(where: str, entry: dict[str, Any]) -> bool:
     if not isinstance(invert_enable, bool):
         raise SynthesizeError(f"{where}.invert_enable must be a boolean")
     return invert_enable
-
-
-def _prepare_latch_map(
-    latch_map: dict[str, dict[str, Any]] | None,
-    liberty_path: str,
-    output_dir: str,
-    hdl_toplevel: str,
-) -> tuple[dict[str, Any] | None, str | None]:
-    """Validate ``latch_map`` against the liberty and write its techmap file
-    (issue #4458); ``(report, techmap_path)``, both ``None`` without one."""
-    if latch_map is None:
-        return None, None
-    report = _validate_latch_map_against_liberty(latch_map, liberty_path)
-    techmap_path = os.path.join(output_dir, f"{hdl_toplevel}_latch_map.v")
-    _write_script_text(techmap_path, latch_map_techmap_text(latch_map))
-    return report, techmap_path
 
 
 def _attach_latch_map_report(
@@ -3407,27 +3396,6 @@ def _attach_latch_map_report(
         techmap_path, repo_root=repo_root
     )
     response["latch_map"] = report
-
-
-def _validate_latch_map_against_liberty(
-    latch_map: dict[str, dict[str, Any]], liberty_path: str
-) -> dict[str, Any]:
-    """Reject a ``latch_map`` entry the resolved liberty refuses -- a cell it
-    does not define (#4458), a wrong-polarity latch (#9215; with
-    ``invert_enable`` the cell must be of the *opposite* polarity, #9411), or
-    a pin the cell lacks or uses in another role (#9245) -- and return the
-    response's ``latch_map`` block; with no cell list every check is skipped
-    (``validated: false``)."""
-    cell_names = _liberty_cell_names(liberty_path)
-    if cell_names is not None:
-        problem = latch_map_liberty_error(latch_map, liberty_path)
-        if problem is not None:
-            raise SynthesizeError(problem)
-    return {
-        "mapped": {polarity: dict(entry) for polarity, entry in latch_map.items()},
-        "validated": cell_names is not None,
-        "techmap_path": None,
-    }
 
 
 def _resolve_expected_latches(request: dict[str, Any]) -> int:
@@ -3783,9 +3751,10 @@ RERUN_BOOKKEEPING_KEYS: frozenset[str] = frozenset(
         "blackbox_path",
         # Issue #10226: `--rerun` never replays `--order-sensitivity`.
         "sensitivity",
+        *elab.RERUN_BOOKKEEPING_KEYS,  # issue #11250: run-directory paths
         *ytimeout.RERUN_BOOKKEEPING_KEYS,  # host-level budget (#5773), not minted
     }
-)
+) | {"attempt_dir"}  # `equivalence.artifacts`: `klt equiv`'s per-run directory
 
 
 def _canonicalize_synthesize_report_for_rerun_diff(
@@ -3877,31 +3846,6 @@ def _parameters_check(recorded: Any, current: dict[str, int | str]) -> dict[str,
     }
 
 
-def _netlist_sha256_check(
-    committed: dict[str, Any], report_path: str, netlist_override: str | None
-) -> dict[str, Any]:
-    """Cheap-mode ``netlist_sha256`` entry (issue #4313): does the committed
-    gate-level netlist re-hash to the ``netlist_sha256`` the report recorded?
-
-    The file is ``netlist_override`` when given (it always wins), otherwise
-    the report's own ``netlist_path`` resolved from this checkout
-    (``scope: "repo"`` only). A netlist that cannot be located here, or a file
-    that does not exist, yields ``actual: null`` -- ``match: false``, never a
-    silent skip. The hash is :func:`sha256_file` of the file as it sits on
-    disk; the report hashed it after signed-qualifier stripping, which is what
-    was written, so no re-stripping is applied.
-    """
-    path = resolve_committed_path(
-        get_path(committed, ("netlist_path",)),
-        report_path=report_path,
-        override=netlist_override,
-    )
-    actual = sha256_file(path) if path and os.path.isfile(path) else None
-    return hash_check(
-        "netlist_sha256", get_path(committed, ("netlist_sha256",)), actual
-    )
-
-
 def check_synthesize_report(
     report_path: str,
     request_path: str,
@@ -3921,9 +3865,10 @@ def check_synthesize_report(
     ``sha256:``-prefixed digest the committed report already recorded in
     ``provenance.input.content_hash``/``provenance.deck.content_hash``. Returns the
     shared ``--check`` payload built by
-    :func:`klayout_tools._report_verify.build_check_result` -- ``status: "match"``
-    when both agree, ``"drifted"`` (naming which one moved) otherwise -- exactly the
-    contract ``klt drc --check`` established (issue #1106). For several sources the
+    :func:`klayout_tools._report_verify.build_input_check_result` --
+    ``status: "match"`` when every check agrees, ``"drifted"`` (naming which
+    one moved) otherwise -- exactly the contract ``klt drc --check``
+    established (issue #1106). For several sources the
     recorded input hash may instead be the pre-#9036 digest (paths sorted, as
     releases through 0.10.0 recorded): same bytes, so still a match (issue #9738).
 
@@ -3937,9 +3882,14 @@ def check_synthesize_report(
 
     A fifth check, ``netlist_sha256`` (issue #4313), re-hashes the committed
     gate-level netlist against the report's recorded ``netlist_sha256`` (see
-    :func:`_netlist_sha256_check`); ``netlist_override`` is the ``--netlist``
-    path. It proves the committed bytes are the ones the report recorded, not
-    that Yosys would still produce them -- that is ``--rerun``.
+    :func:`klayout_tools.synthesize_netlist_check.netlist_sha256_check`);
+    ``netlist_override`` is the ``--netlist`` path. It proves the committed
+    bytes are the ones the report recorded, not that Yosys would still
+    produce them -- that is ``--rerun``. A recorded digest whose netlist is
+    not on disk -- a fresh clone, an ``external`` or ``absent`` path, a
+    ``--netlist`` naming no file -- is neither match nor drift: that entry is
+    ``unverifiable`` with a ``reason``, and so is ``status`` (exit 4) when
+    nothing else moved (issue #10946). Drift anywhere still wins.
 
     ``skip_deck`` (``--skip-deck``, issue #4315) never resolves the liberty,
     so the check runs on a host with no PDK install. The
@@ -3985,20 +3935,19 @@ def check_synthesize_report(
             committed,
             synthesize_abc.resolve_mapping(request, request_path, SynthesizeError),
         ),
-        _netlist_sha256_check(committed, report_path, netlist_override),
+        netlist_sha256_check(committed, report_path, netlist_override),
     ]
-    if not skip_deck:
-        return build_check_result(report_path=report_path, checks=checks)
-    checks = [c for c in checks if c["field"] != "provenance.deck.content_hash"]
-    return build_check_result(
-        report_path=report_path,
-        checks=checks,
-        skipped=[
+    skipped = None
+    if skip_deck:
+        checks = [c for c in checks if c["field"] != "provenance.deck.content_hash"]
+        skipped = [
             {
                 "field": "provenance.deck.content_hash",
                 "reason": "--skip-deck: liberty not resolved",
             }
-        ],
+        ]
+    return build_input_check_result(
+        report_path=report_path, checks=checks, skipped=skipped
     )
 
 

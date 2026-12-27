@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from klayout_tools.lef_header import parse_lef_header
 
 
@@ -61,3 +63,28 @@ def test_tab_separated_plain_spacing_is_parsed():
     by its ``ADJACENTCUTS`` rule."""
     text = "  SPACING\t0.22 ;\n  SPACING 0.29 ADJACENTCUTS 3 WITHIN 0.311 ;\n"
     assert _layer(text, "CUT")["spacing_um"] == 0.22
+
+
+@pytest.mark.parametrize(
+    "table",
+    [
+        "  ACCURRENTDENSITY RMS FREQUENCY 100 ; WIDTH 0.05 ; TABLEENTRIES 1.0 ;\n",
+        "  ACCURRENTDENSITY PEAK\n    FREQUENCY 1 100 ;\n    CUTAREA 0.04 ;\n"
+        "    TABLEENTRIES 1.0 0.9 ;\n",
+        "  DCCURRENTDENSITY AVERAGE\n    WIDTH 0.05 ;\n    TABLEENTRIES 1.0 ;\n",
+    ],
+)
+def test_current_density_table_axes_are_not_layer_rules(table):
+    rules = "  WIDTH 0.2 ;\n  SPACING 0.25 ;\n"
+    for statements in (table + rules, rules + table):
+        layer = _layer(statements)
+        assert (layer["width_um"], layer["spacing_um"]) == (0.2, 0.25)
+
+
+def test_scalar_current_density_is_kept_beside_a_table():
+    layer = _layer(
+        "  DCCURRENTDENSITY AVERAGE 2.8 ;\n"
+        "  ACCURRENTDENSITY RMS FREQUENCY 100 ; WIDTH 0.05 ; TABLEENTRIES 1.0 ;\n"
+        "  WIDTH 0.2 ;\n"
+    )
+    assert (layer["width_um"], layer["dc_current_density"]) == (0.2, 2.8)

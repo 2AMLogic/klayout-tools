@@ -145,7 +145,7 @@ def _same(left: kdb.Region, right: kdb.Region) -> bool:
     return (left.merged() ^ right.merged()).is_empty()
 
 
-def _obs_regions(lef_text: str) -> dict[str, kdb.Region]:
+def _obs_regions(lef_text: str, dbu_um: float = DBU_UM) -> dict[str, kdb.Region]:
     """``{layer: Region}`` rebuilt from the LEF's ``OBS`` statements (dbu)."""
     regions: dict[str, kdb.Region] = {}
     layer = None
@@ -157,7 +157,7 @@ def _obs_regions(lef_text: str) -> dict[str, kdb.Region]:
             layer = words[1]
             regions[layer] = kdb.Region()
         elif in_obs and words[0] in ("RECT", "POLYGON"):
-            coords = [round(float(v) / DBU_UM) for v in words[1:-1]]
+            coords = [round(float(v) / dbu_um) for v in words[1:-1]]
             if words[0] == "RECT":
                 regions[layer].insert(kdb.Box(*coords))
             else:

@@ -53,8 +53,7 @@ from typing import Any
 # Quoted property strings may span lines and contain comments or semicolons.
 _QUOTED = r'"(?:[^"\\]|\\[\s\S])*"'
 _QUOTED_OR_COMMENT_RE = re.compile(rf"({_QUOTED})|#[^\n]*")
-# Discard property statements before matching blocks: their strings may even
-# contain a line spelled END <layer>, as well as apparent scalar rules.
+# Dropped before block matching: their strings may even spell END <layer>.
 _PROPERTY_RE = re.compile(rf'(?:^|(?<=;))[ \t]*PROPERTY\s+(?:{_QUOTED}|[^";])*;', re.M)
 
 #: A top-level, block-scoped declaration: ``KEYWORD name`` starting its own
@@ -93,8 +92,7 @@ _SITE_REF_RE = re.compile(r"^\s*SITE\s+(\S+)\s*;", re.MULTILINE)
 
 _TYPE_RE = re.compile(r"\bTYPE\s+(\S+)\s*;")
 _DIRECTION_RE = re.compile(r"\bDIRECTION\s+(\S+)\s*;")
-# Anchor both ends: e.g. a SPACINGTABLE INFLUENCE row can end in SPACING n ;
-# without declaring a plain layer spacing.
+# Anchor both ends: a SPACINGTABLE INFLUENCE row can also end in SPACING n ;
 _SCALAR = r"([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)"
 _WIDTH_RE = re.compile(rf"(?:\A|;)\s*WIDTH\s+{_SCALAR}\s*;")
 _SPACING_RE = re.compile(rf"(?:\A|;)\s*SPACING\s+{_SCALAR}\s*;")
@@ -105,13 +103,13 @@ _OFFSET_RE = re.compile(r"\bOFFSET\s+([0-9.eE+-]+)(?:\s+([0-9.eE+-]+))?\s*;")
 
 # Electromigration-adjacent LAYER attributes (issue #1215's `klt pdk
 # em-limits`). Real gf180mcu/sky130 tech LEFs state these as a single scalar
-# statement -- ``DCCURRENTDENSITY AVERAGE <value> ;`` -- rather than LEF's
-# more elaborate ``WIDTH``-indexed current-density table form; only that
-# scalar ``AVERAGE`` form is parsed here (matching this module's "declarative
-# header attributes only" scope -- a table would need its own multi-row
-# reader, which no shipped install this repo has seen actually uses). A
-# layer that declares the table form instead is simply not extracted, same
-# as any other statement shape this best-effort reader does not recognise.
+# statement -- ``DCCURRENTDENSITY AVERAGE <value> ;`` -- and only that form is
+# parsed. LEF's table form is not extracted; it is dropped before the width is
+# read, since its ``WIDTH <w> ;`` axis looks like the layer's own.
+_CURRENT_DENSITY_TABLE_RE = re.compile(
+    r"\b(?:AC|DC)CURRENTDENSITY\s+(?:PEAK|AVERAGE|RMS)\s+"
+    r"(?:FREQUENCY|WIDTH|CUTAREA)\b[\s\S]*?\bTABLEENTRIES\b[^;]*;"
+)
 _THICKNESS_RE = re.compile(r"\bTHICKNESS\s+([0-9.eE+-]+)\s*;")
 _DCCURRENTDENSITY_RE = re.compile(r"\bDCCURRENTDENSITY\s+AVERAGE\s+([0-9.eE+-]+)\s*;")
 _ACCURRENTDENSITY_RE = re.compile(r"\bACCURRENTDENSITY\s+AVERAGE\s+([0-9.eE+-]+)\s*;")
@@ -199,8 +197,9 @@ def _parse_site(name: str, body: str) -> dict[str, Any]:
 def _parse_layer(name: str, body: str) -> dict[str, Any]:
     type_match = _TYPE_RE.search(body)
     direction_match = _DIRECTION_RE.search(body)
-    width_match = _WIDTH_RE.search(body)
-    spacing_match = _SPACING_RE.search(body)
+    scalar_rules = _CURRENT_DENSITY_TABLE_RE.sub("", body)
+    width_match = _WIDTH_RE.search(scalar_rules)
+    spacing_match = _SPACING_RE.search(scalar_rules)
     pitch_match = _PITCH_RE.search(body)
     offset_match = _OFFSET_RE.search(body)
     thickness_match = _THICKNESS_RE.search(body)

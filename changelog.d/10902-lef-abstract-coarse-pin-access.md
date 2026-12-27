@@ -11,5 +11,6 @@
   layer left closed for want of a usable `WIDTH + SPACING`. `detailed`
   geometry, `unroutable_pins`, `self_check` and the exit codes are
   unchanged. `klayout_tools.lef_header` layers gain `spacing_um`, read from
-  the plain `SPACING <v> ;` statement only.
+  the plain `SPACING <v> ;` statement only, and no longer take `width_um`
+  from the `WIDTH` axis of a current-density table.
   [Issue #10902](https://github.com/2AMLogic/klayout-tools/issues/10902).
