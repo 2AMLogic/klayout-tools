@@ -45,11 +45,10 @@ def _fmt_num(value: float) -> str:
     return f"{value:.4f}"
 
 
-def written_dbu(value_um: float, dbu_um: float) -> int:
-    """``value_um`` as a reader on the ``dbu_um`` grid receives it from the
-    LEF: rounded by :func:`_fmt_num`, then back onto the grid. The two differ
-    from the source coordinate only on a grid finer than the output's."""
-    return round(float(_fmt_num(value_um)) / dbu_um)
+def written_units(value_um: float) -> int:
+    """``value_um`` as the LEF states it: the four decimals :func:`_fmt_num`
+    writes, as a whole number of 0.0001 um."""
+    return int(_fmt_num(value_um).replace(".", ""))
 
 
 def _polygon_to_um_shape(polygon: Any, dbu_um: float) -> dict[str, Any]:

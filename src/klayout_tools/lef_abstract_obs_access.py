@@ -15,7 +15,8 @@ dropped onto it -- and the run used to report nothing. Two changes:
   width to the nearest outline edge in the layer's preferred direction: a
   window enclosed there cannot be entered, there being no layer above it.
   Real metal is never opened: the layer's own drawn geometry, minus its own
-  ports, is unioned back after the openings are cut.
+  ports, is unioned back after the openings are cut, each shape first guarded
+  against grid rounding (:func:`guard_drawn_metal`).
 - **Coverage** (:func:`report_obs_coverage`). Every pin entry reports the
   higher routing layers whose final ``OBS`` overlaps its ``PORT`` -- in
   either ``--obs-mode``, since drawn metal over a pin is as real in
@@ -38,14 +39,14 @@ import math
 from fractions import Fraction
 from typing import Any
 
-from .lef_abstract_write import written_dbu
+from .lef_abstract_write import written_units
 
 #: The coordinate step of the emitted LEF (four decimals).
 _OUTPUT_GRID_UM = Fraction(1, 10_000)
 
-#: How far, in dbu per axis, ``coarse`` mode grows a polygon with a sloped
-#: edge: more than the booleans and hole cuts that follow can move that edge
-#: when they round its crossings onto the integer grid.
+#: How far, in dbu per axis, ``coarse`` mode grows a drawn polygon with a
+#: sloped edge: more than the booleans and hole cuts that follow can move that
+#: edge when they round its crossings onto the integer grid.
 _SLOPE_GUARD_DBU = 2
 
 
@@ -57,9 +58,8 @@ def access_margin_dbu(layer: dict[str, Any], dbu_um: float) -> int | None:
         return None
     # The LEF rules are decimal. Keep an exactly on-grid sum on that grid.
     margin_um = Fraction(str(width_um)) + Fraction(str(spacing_um))
-    # A dbu read from a stream file carries float noise: 0.1 is not quite 0.1.
-    step_um = Fraction(str(round(dbu_um, 12)))
-    if (step_um / _OUTPUT_GRID_UM).denominator != 1:
+    step_um = _step_um(dbu_um)
+    if _output_snap_dbu(dbu_um):
         # A finer grid than the LEF's: writing rounds the port and window
         # edges, and reading rounds them back. Allow for both.
         margin_um += _OUTPUT_GRID_UM + step_um
@@ -121,25 +121,78 @@ def pin_access_openings(
     return openings, tuple(name for name in stack if name in unopenable)
 
 
+def guard_drawn_metal(
+    drawn: Any,
+    pin_boxes: list[tuple[int, int, int, int]] | None,
+    *,
+    outline: Any,
+    dbu_um: float | None,
+) -> tuple[Any, Any]:
+    """``coarse`` mode's two views of one layer's ``drawn`` shapes: the one
+    its bounding rectangle is taken over and the metal that is put back.
+
+    Both are built polygon by polygon, before any boolean between shapes:
+    merging them rounds crossings onto the grid, which can turn a sloped
+    boundary level (after which the metal it covered cannot be told apart) or
+    drop a thin tip. So a polygon with a sloped edge is grown by
+    :data:`_SLOPE_GUARD_DBU` in the put-back view, and enters the first view
+    only as its extent inside ``outline`` -- read from the grown shape, no
+    further than the polygon's own bounding box, so a cut at the outline
+    cannot leave the rectangle short. On a grid the LEF's four decimals cannot
+    express, both views also grow by :func:`_output_snap_dbu`, so that writing
+    never pulls a metal edge inward. A polygon wholly inside one of the
+    layer's own ``pin_boxes`` is the pin's metal, subtracted again later, and
+    is not grown: that would leave a ring of ``OBS`` around the ``PORT``.
+
+    ``drawn`` and the macro's ``outline`` box are in layout dbu;
+    ``pin_boxes`` are macro-local dbu."""
+    import klayout.db as kdb
+
+    snap = _output_snap_dbu(dbu_um)
+    origin = kdb.Vector(outline.left, outline.bottom)
+    ports = [kdb.Box(*box).moved(origin) for box in pin_boxes or ()]
+    clip = kdb.Region(outline)
+    extent, metal = kdb.Region(), kdb.Region()
+    for polygon in drawn.each():
+        sloped = not polygon.is_rectilinear()
+        if not (snap or sloped):  # nothing to guard: most shapes end here
+            extent.insert(polygon)
+            metal.insert(polygon)
+            continue
+        bbox = polygon.bbox()
+        own = any(bbox.inside(port) for port in ports)
+        grow = 0 if own else snap
+        guard = _SLOPE_GUARD_DBU if sloped and not own else 0
+        grown = _grown(polygon, grow + guard)
+        metal.insert(grown)
+        if sloped:
+            extent.insert((grown & clip).bbox() & bbox.enlarged(grow, grow))
+        else:
+            extent.insert(grown)
+    return extent, metal
+
+
 def coarse_obstruction(
     *,
     drawn: Any,
+    metal: Any,
     pin_boxes: list[tuple[int, int, int, int]] | None,
     opening: Any | None,
 ) -> Any:
     """One layer's ``coarse`` obstruction from its ``drawn`` region (already
-    clipped to the outline and shifted into macro-local dbu):
-    ``(bbox - ports - opening) | (drawn - ports)``.
+    clipped to the outline and shifted into macro-local dbu) and the ``metal``
+    to put back (:func:`guard_drawn_metal`, shifted likewise):
+    ``(bbox - ports - opening) | (metal - ports)``.
 
     The union puts real metal back inside an opening or slot, so a window
     never pretends drawn wire is free (issue #10902); with no opening it is
     the plain bounding rectangle minus the ports, as issue #4283 emitted it.
-    Sloped metal is put back slightly grown (:func:`_grid_safe_metal`).
+    ``metal`` is kept within the bounding rectangle of ``drawn``.
     """
     import klayout.db as kdb
 
     region = kdb.Region(drawn.bbox())
-    metal = _grid_safe_metal(drawn) & region
+    metal = metal & region
     if opening is not None:
         region -= opening
     if not pin_boxes:
@@ -219,32 +272,31 @@ def report_written_obs_coverage(
     obs_report: list[tuple[str, list[dict[str, Any]]]],
     routing_stack: tuple[str, ...],
     size_um: tuple[float, float],
-    dbu_um: float,
     obs_mode: str,
     warnings: list[str],
 ) -> None:
-    """:func:`report_obs_coverage` over the geometry a reader of the LEF
-    receives rather than the database's: on a grid finer than the output's,
-    rounding can close a narrow gap. ``pins_report`` and ``obs_report`` are
+    """:func:`report_obs_coverage` over the decimals the LEF states rather
+    than the database's coordinates: on a grid the output cannot express,
+    rounding can close a narrow gap or open a thin overlap. It works in units
+    of the output's 0.0001 um step, so nothing is snapped back to the layout
+    grid. ``pins_report`` and ``obs_report`` are
     the retained shapes the writer emits and ``size_um`` its ``SIZE``; the
     pin entries gain ``obs_covering_layers`` in place."""
     written = [
         {
             **pin,
             "rects_dbu": [
-                tuple(written_dbu(v, dbu_um) for v in rect) for rect in pin["rects_um"]
+                tuple(written_units(v) for v in rect) for rect in pin["rects_um"]
             ],
         }
         for pin in pins_report
     ]
     report_obs_coverage(
         pins_report=written,
-        obs_regions={
-            name: _written_region(shapes, dbu_um) for name, shapes in obs_report
-        },
+        obs_regions={name: _written_region(shapes) for name, shapes in obs_report},
         routing_stack=routing_stack,
-        width_dbu=written_dbu(size_um[0], dbu_um),
-        height_dbu=written_dbu(size_um[1], dbu_um),
+        width_dbu=written_units(size_um[0]),
+        height_dbu=written_units(size_um[1]),
         obs_mode=obs_mode,
         warnings=warnings,
     )
@@ -252,17 +304,17 @@ def report_written_obs_coverage(
         pin["obs_covering_layers"] = view["obs_covering_layers"]
 
 
-def _written_region(shapes: list[dict[str, Any]], dbu_um: float) -> Any:
+def _written_region(shapes: list[dict[str, Any]]) -> Any:
     """One layer's ``OBS`` statements (the writer's shape dicts) as a region."""
     import klayout.db as kdb
 
     region = kdb.Region()
     for shape in shapes:
         if shape["kind"] == "rect":
-            region.insert(kdb.Box(*(written_dbu(v, dbu_um) for v in shape["rect_um"])))
+            region.insert(kdb.Box(*(written_units(v) for v in shape["rect_um"])))
         else:
             points = [
-                kdb.Point(written_dbu(x, dbu_um), written_dbu(y, dbu_um))
+                kdb.Point(written_units(x), written_units(y))
                 for x, y in shape["points_um"]
             ]
             region.insert(kdb.SimplePolygon(points))
@@ -295,18 +347,30 @@ def _layers_above(stack: list[str], pin_layer: str | None) -> list[str]:
     return stack[stack.index(pin_layer) + 1 :] if pin_layer in stack else []
 
 
-def _grid_safe_metal(drawn: Any) -> Any:
-    """``drawn``, with each polygon that has a sloped edge grown by
-    :data:`_SLOPE_GUARD_DBU`. A boolean that clips a sloped edge rounds the
-    crossing onto the grid, which can uncover a sliver of the metal; rounding
-    a rectilinear edge never does, so those polygons are returned exact."""
+def _step_um(dbu_um: float) -> Fraction:
+    """``dbu_um`` as an exact decimal. A dbu read from a stream file carries
+    float noise: 0.1 is not quite 0.1."""
+    return Fraction(str(round(dbu_um, 12)))
+
+
+def _output_snap_dbu(dbu_um: float | None) -> int:
+    """The whole dbu that span one output step on a grid the LEF's four
+    decimals cannot express (finer than them, or not a multiple); 0 on a grid
+    they express exactly, or with no ``dbu_um``."""
+    if not dbu_um:
+        return 0
+    step_um = _step_um(dbu_um)
+    if (step_um / _OUTPUT_GRID_UM).denominator == 1:
+        return 0
+    return math.ceil(_OUTPUT_GRID_UM / step_um)
+
+
+def _grown(polygon: Any, by: int) -> Any:
+    """``polygon`` as a region, grown ``by`` dbu per axis."""
     import klayout.db as kdb
 
-    sloped = drawn.non_rectilinear()
-    if sloped.is_empty():
-        return drawn
-    g = _SLOPE_GUARD_DBU
-    return drawn.rectilinear() + sloped.minkowski_sum(kdb.Box(-g, -g, g, g))
+    region = kdb.Region(polygon)
+    return region.minkowski_sum(kdb.Box(-by, -by, by, by)) if by else region
 
 
 def _sloped_overlap(
@@ -408,6 +472,7 @@ def _escape_slot(box: Any, horizontal: bool, width_dbu: int, height_dbu: int) ->
 __all__ = [
     "access_margin_dbu",
     "coarse_obstruction",
+    "guard_drawn_metal",
     "pin_access_openings",
     "report_obs_coverage",
     "report_written_obs_coverage",

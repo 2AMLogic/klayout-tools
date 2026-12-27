@@ -215,7 +215,6 @@ def run_lef_abstract(
         obs_report=obs_report,
         routing_stack=tuple(routing_layers),
         size_um=(width_um, height_um),
-        dbu_um=dbu_um,
         obs_mode=obs_mode,
         warnings=warnings,
     )

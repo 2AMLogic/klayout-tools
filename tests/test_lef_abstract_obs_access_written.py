@@ -15,11 +15,14 @@ from test_lef_abstract_obs_access import (
     _TECH_LEF_TEXT,
     DBU_UM,
     MET1_NET,
+    MET2_NET,
     MET3_NET,
     _box_um,
+    _descriptor,
     _layout,
     _obs_regions,
     _opening,
+    _pin,
     _pin_warnings,
     _run,
     _with,
@@ -134,3 +137,95 @@ def test_current_density_table_does_not_size_the_window(
         ),
     )
     assert _opening(report["_lef_text"], "met2").bbox() == _box_um(0.6, 1.6, 2.4, 4.4)
+
+
+def _add_polygon(layout: kdb.Layout, gds_pair: tuple, points_um: list) -> None:
+    polygon = kdb.DPolygon([kdb.DPoint(x, y) for x, y in points_um])
+    layout.top_cell().shapes(layout.layer(*gds_pair)).insert(polygon)
+
+
+def test_merging_shapes_does_not_level_away_sloped_metal(tmp_path, monkeypatch):
+    """On a 10 nm grid the two ``met2`` rectangles cut the sloped edge where
+    both crossings round to y = 2.00, the PORT's bottom edge: a merge of the
+    drawn shapes no longer holds the metal that lies over pin A."""
+    sloped = [(0.0, 1.0), (0.0, 2.01), (10.0, 1.99), (10.0, 1.0)]
+    drawn = {
+        MET1_NET: [(3.0, 2.0, 4.0, 4.0)],
+        MET2_NET: [
+            (0.0, 1.0, 3.0, 2.1),
+            (7.0, 1.0, 10.0, 2.1),
+            (0.0, 0.0, 1.0, 1.0),
+            (9.0, 9.0, 10.0, 10.0),
+        ],
+    }
+    layout = _layout(drawn, dbu_um=0.01)
+    _add_polygon(layout, MET2_NET, sloped)
+    pin = {"name": "A", "layer": list(MET1_NET), "x": 3.5, "y": 3.0}
+    report = _run(
+        tmp_path,
+        monkeypatch,
+        obs_mode="coarse",
+        layout=layout,
+        descriptor=_descriptor([pin]),
+    )
+    read_dbu = 0.0005
+    metal = kdb.Region(
+        kdb.DPolygon([kdb.DPoint(x, y) for x, y in sloped]).to_itype(read_dbu)
+    )
+    obs = _obs_regions(report["_lef_text"], read_dbu)["met2"]
+    assert (metal - obs).is_empty()
+    assert _pin(report)["obs_covering_layers"] == ["met2"]
+
+
+@pytest.mark.parametrize(
+    "drawn",
+    [
+        pytest.param(_with((MET2_NET, (0.8, 1.0, 2.2, 2.00005))), id="inside-bbox"),
+        pytest.param(
+            {
+                MET1_NET: [(1.0, 2.0, 2.0, 4.0)],
+                MET2_NET: [(0.8, 1.0, 2.2, 2.00005)],
+            },
+            id="is-the-bbox",
+        ),
+    ],
+)
+def test_fine_grid_metal_is_not_rounded_inward(tmp_path, monkeypatch, drawn):
+    """A rectilinear edge one database unit over the PORT is written outward,
+    whether it falls inside the bounding rectangle or defines it."""
+    report = _run(
+        tmp_path,
+        monkeypatch,
+        obs_mode="coarse",
+        layout=_layout(drawn, dbu_um=_FINE_DBU_UM),
+    )
+    strip = kdb.Region(kdb.DBox(0.8, 1.0, 2.2, 2.00005).to_itype(_FINE_DBU_UM))
+    obs = _obs_regions(report["_lef_text"], _FINE_DBU_UM)["met2"]
+    assert (strip - obs).is_empty()
+    assert _pin(report)["obs_covering_layers"] == ["met2"]
+
+
+def test_fine_grid_leaves_no_ring_around_a_lone_pin(tmp_path, monkeypatch):
+    """The pin's own metal is not grown, so its layer gets no ``OBS``."""
+    port_um = (1.00005, 2.00005, 2.00005, 4.00005)
+    report = _run(
+        tmp_path,
+        monkeypatch,
+        obs_mode="coarse",
+        layout=_layout({MET1_NET: [port_um]}, dbu_um=_FINE_DBU_UM),
+    )
+    assert "met1" not in _obs_regions(report["_lef_text"], _FINE_DBU_UM)
+
+
+def test_coverage_uses_the_written_coordinates(tmp_path, monkeypatch):
+    """On a 1.25 nm grid the PORT bottom 2.01125 is written as ``2.0112``,
+    below the sloped ``met2`` edge near the pin's right side. Snapping the
+    written figures back onto the layout grid would erase that overlap."""
+    dbu_um = 0.00125
+    layout = _layout({MET1_NET: [(1.0, 2.01125, 2.0, 4.0)]}, dbu_um=dbu_um)
+    _add_polygon(layout, MET2_NET, [(0.0, 1.0), (0.0, 2.01), (4.0, 2.0125), (4.0, 1.0)])
+    report = _run(tmp_path, monkeypatch, layout=layout)
+    assert _pin(report)["obs_covering_layers"] == ["met2"]
+    assert _pin_warnings(report) == [
+        "pin 'A': PORT on met1 is covered by OBS on higher layer(s): met2"
+    ]

@@ -30,7 +30,11 @@ from __future__ import annotations
 from typing import Any
 
 from .lef_abstract_no_layout import seed_outline_obs
-from .lef_abstract_obs_access import coarse_obstruction, pin_access_openings
+from .lef_abstract_obs_access import (
+    coarse_obstruction,
+    guard_drawn_metal,
+    pin_access_openings,
+)
 
 #: The ``DIRECTION`` values a tech-LEF routing layer may declare (LEF 5.7
 #: grammar, uppercase) -- anything else leaves the preferred direction
@@ -116,6 +120,15 @@ def resolve_obs_regions(
     final_regions: dict[str, Any] = {}
     for lef_layer in sorted(regions_by_layer):
         region = regions_by_layer[lef_layer]
+        metal: Any = None
+        if obs_mode == "coarse":
+            # Issue #10902: taken from the drawn shapes before the merge.
+            region, metal = guard_drawn_metal(
+                region,
+                pin_boxes_by_layer.get(lef_layer),
+                outline=outline_box_dbu,
+                dbu_um=dbu_um,
+            )
         region.merge()
         region = region & kdb.Region(outline_box_dbu)
         region = region.transformed(translation)
@@ -130,6 +143,7 @@ def resolve_obs_regions(
                 )
             region = coarse_obstruction(
                 drawn=region,
+                metal=metal.transformed(translation),
                 pin_boxes=pin_boxes_by_layer.get(lef_layer),
                 opening=openings.get(lef_layer),
             )

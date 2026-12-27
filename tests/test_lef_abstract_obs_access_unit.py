@@ -14,6 +14,7 @@ import test_lef_abstract_obs_access as base
 from klayout_tools.lef_abstract_obs_access import (
     access_margin_dbu,
     coarse_obstruction,
+    guard_drawn_metal,
     pin_access_openings,
     report_obs_coverage,
 )
@@ -50,12 +51,39 @@ def test_coarse_obstruction_restores_drawn_metal_and_subtracts_ports():
     rectangle = kdb.Region(kdb.Box(0, 0, 10000, 6000))
     opening = kdb.Region(_box_um(4.5, 4.5, 6.5, 6.5))
     # The opening is cut; the drawn square inside it is put back.
-    region = coarse_obstruction(drawn=drawn, pin_boxes=None, opening=opening)
+    region = coarse_obstruction(
+        drawn=drawn, metal=drawn, pin_boxes=None, opening=opening
+    )
     assert _same(region, (rectangle - opening) + drawn)
     # No opening: the bounding rectangle minus the layer's own ports.
     ports = [(1000, 1000, 2000, 2000)]
-    plain = coarse_obstruction(drawn=drawn, pin_boxes=ports, opening=None)
+    plain = coarse_obstruction(drawn=drawn, metal=drawn, pin_boxes=ports, opening=None)
     assert _same(plain, rectangle - kdb.Region(kdb.Box(1000, 1000, 2000, 2000)))
+
+
+@pytest.mark.parametrize(
+    ("points", "cut_extent"),
+    [
+        # Thinner than one unit: a merge rounds it to nothing.
+        ([(838, 1005), (777, 1017), (440, 1086)], (440, 1005, 838, 1086)),
+        # Cut by the outline's right edge at y = 204.2, which rounds down.
+        ([(400, 100), (400, 200), (1400, 207)], (400, 100, 1000, 205)),
+        # Entirely outside the outline.
+        ([(1100, 100), (1200, 100), (1150, 200)], None),
+    ],
+)
+def test_guard_drawn_metal_takes_a_slopes_extent_from_its_shape(points, cut_extent):
+    polygon = kdb.Polygon([kdb.Point(*point) for point in points])
+    outline = kdb.Box(0, 0, 1000, 1200)
+    extent, metal = guard_drawn_metal(
+        kdb.Region(polygon), None, outline=outline, dbu_um=base.DBU_UM
+    )
+    if cut_extent is None:
+        assert extent.is_empty()
+    else:
+        assert kdb.Box(*cut_extent).inside(extent.bbox())
+        assert extent.bbox().inside(polygon.bbox())
+    assert (kdb.Region(polygon) - metal).is_empty()
 
 
 @pytest.mark.parametrize(
