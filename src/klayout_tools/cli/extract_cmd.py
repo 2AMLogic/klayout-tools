@@ -49,7 +49,7 @@ from ..extract import (
     run_extract,
 )
 from ..extract_runset import DEFAULT_ENGINE, RUNSET_ENGINE, parse_device_params
-from ..extract_runset_flags import refuse_batch_for_runset_engine
+from ..extract_runset_flags import refuse_batch
 from . import _request_document as reqdoc
 from ._declared_pin_parsing import parse_def_pins, parse_pin_source_cells
 from ._extract_flag_parsing import (
@@ -194,7 +194,7 @@ def run(args: argparse.Namespace) -> int:
         # `--backend` > $KLT_EXTRACT_BACKEND > local (issue #4613). `batch`
         # never falls back to a local run: every batch failure is exit 1.
         if extract_batch.resolve_backend(getattr(args, "backend", None)) == "batch":
-            refuse_batch_for_runset_engine(getattr(args, "engine", DEFAULT_ENGINE))
+            refuse_batch(getattr(args, "engine", DEFAULT_ENGINE), args.deck_file)
             report = _run_batch(args)
             emit_success(report, args.format, _print_text)
             return EXIT_OK
@@ -203,11 +203,10 @@ def run(args: argparse.Namespace) -> int:
         # fields the argv form produces, so everything below sees one shape.
         if args.file is not None and looks_like_request_document(args.file):
             args = _apply_request(args)
-        # `--deck` names the *curated* deck; the runset engine is selected by
-        # `--deck-file` instead and refuses `--deck` by name (issue #5481).
-        # A `--parasitics-file` without `--deck` is its own deck (issue
-        # #11236): its `layers` block is the run's source of layers.
-        if not args.deck and args.engine != RUNSET_ENGINE and not args.parasitics_file:
+        # A module, a runset or a coefficient file with layers can supply the deck.
+        if args.engine != RUNSET_ENGINE and not any(
+            (args.deck, args.deck_file, args.parasitics_file)
+        ):
             raise ExtractError("argument --deck is required")
         if (usage := _parasitics_usage_error(args)) is not None:
             # Usage errors (exit 2): a parasitic-only flag without the
@@ -324,12 +323,12 @@ def run(args: argparse.Namespace) -> int:
             # `parasitics.nets[].resistance_graph`. `False` when the flag
             # was never given, unchanged from every call site before it.
             resistance_graph=args.resistance_graph,
-            # `--resistance-graph-r-cut` (issue #2983): per-cut via
-            # resistance for the graph; `None` when never given.
+            # The graph's via resistance (#2983), its explicit build caps as
+            # `{builder keyword: value}` (#6964) and its declared ports, which
+            # `run_extract` parses (#10675). Each `None` when never given.
             resistance_graph_r_cut_ohm=args.resistance_graph_r_cut,
-            # `--resistance-graph-max-*` (issue #6964): explicit build caps as
-            # `{builder keyword: value}`; `None` when never given.
             resistance_graph_caps=parse_resistance_graph_caps(args),
+            resistance_ports=args.resistance_ports,
             # `--distributed-rc` (issue #977, Epic #709 Phase 2b): replaces
             # the star/Gamma-shunt R/C model with a distributed ladder for
             # every `--critical-net`-named net. `False` when the flag was
@@ -456,7 +455,7 @@ def _run_batch(args: argparse.Namespace) -> dict[str, Any]:
     # The request document was not read when `run()` checked the argv engine,
     # so re-check the engine the request itself declares -- the one a
     # `--backend batch` run actually honours.
-    refuse_batch_for_runset_engine(request.get("engine", DEFAULT_ENGINE))
+    refuse_batch(request.get("engine", DEFAULT_ENGINE), request.get("deck_file"))
     if not request.get("deck"):
         raise ExtractError("argument --deck is required")
     return extract_batch.run_extract_batch(

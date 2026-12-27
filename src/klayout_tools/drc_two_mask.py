@@ -47,6 +47,7 @@ _MOST_PER_HALF = 0.7
 # rather than something to ignore.
 _UNSUPPORTED_FIELDS = (
     "derived_layer",
+    "other_derived_layer",
     "layer_selection",
     "other_layer_selection",
     "other_layer_subtract",

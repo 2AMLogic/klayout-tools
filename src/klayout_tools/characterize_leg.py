@@ -13,16 +13,21 @@ from ._text import read_text as _read_text
 from .pdk import PdkNotFoundError, find_pdk
 
 
-def _without_timeout(request_text: str | None) -> Any:
-    """The parsed sim request minus ``options.timeout_s`` (#5410): a timeout
-    does not change what runs, so raising it must not re-simulate a leg."""
+def _without_timeout(request_text: str | None) -> str | None:
+    """The sim request minus ``options.timeout_s`` (#5410): a timeout does
+    not change what runs, so raising it must not re-simulate a leg.
+
+    Returned as canonical JSON text, not as the parsed object: Python compares
+    ``false == 0``, and ``ngspice_options.gminsteps`` renders no card for the
+    one and ``gminsteps=0`` for the other (#11270).
+    """
     try:
         request = json.loads(request_text or "")
     except ValueError:
         return None
     if isinstance(request, dict) and isinstance(request.get("options"), dict):
         request["options"].pop("timeout_s", None)
-    return request
+    return json.dumps(request, sort_keys=True)
 
 
 def resolve_resume(request: dict[str, Any], resume: bool | None) -> bool:

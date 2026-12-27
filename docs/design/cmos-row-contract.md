@@ -1,7 +1,8 @@
 # Complementary CMOS row contract, version 1
 
 `klayout_tools.cmos_row.normalize_spice_row` reads one named leaf cell into a
-JSON-serializable `RowInput`. A device occurrence keeps its own ID throughout
+JSON-serializable `RowInput`, and `klayout_tools.cmos_row_plan.plan_row` turns
+that input into a `RowPlan`. A device occurrence keeps its own ID throughout
 planning, drawing, routing and reporting. A gate net can occur on many devices.
 
 ## Library interface
@@ -22,6 +23,10 @@ row = normalize_spice_row(
     pinned_order={"n": ["Xn2", "Xn1"]},
     port_constraints={"Bias": {"edge": "top", "x_dbu": 17}},
 )
+
+from klayout_tools.cmos_row_plan import plan_row
+
+plan = plan_row(row)
 ```
 
 The required keyword arguments select the subcircuit, PDK family, scale and
@@ -94,6 +99,7 @@ selected PDK. Device and port references use the normalized IDs and names.
 | `klt.cmos_row.plan/1` (`RowPlan`) | `rows.n` and `rows.p` are left-to-right arrays of `{id, left, right}`. Each device occurs once. The two sides are opposite terminal labels (`S` and `D`), so looking up those labels gives the facing nets even for a flipped device. `breaks_before.n` and `breaks_before.p` list the IDs that start a new diffusion segment after a gap. The first device starts the strip implicitly. `gate_pairs` lists `{n, p, net}`, one N ID and one P ID per shared gate column. Each ID may appear in at most one pair and both G terminals must reference that net. |
 | `klt.cmos_row.geometry/1` | `bounds_dbu` is the cell box. `access` lists `{net, layer, box_dbu, device_id, terminal}` for device contacts and `{net, layer, box_dbu, role}` for rail or body contacts (`role` is `vdd`, `vss`, `n_body` or `p_body`). Access to shared diffusion can associate the same box with both occurrences. `obstacles` lists `{layer, box_dbu, net}` with a net name for a conductor or null for an unowned obstruction. |
 | `klt.cmos_row.routing/1` | `wires` lists rectilinear segments `{net, layer, start_dbu, end_dbu, width_dbu}`. `vias` lists `{net, lower_layer, cut_layer, upper_layer, cut_box_dbu, lower_box_dbu, upper_box_dbu}`. `ports` lists achieved `{name, layer, edge, x_dbu, y_dbu}` in input port order. |
+| `klt.cmos_row.grid/1` | Built by the router from the geometry handoff, not exchanged between stages: `xs` and `ys` track coordinates, `nodes` `{id, layer, x_dbu, y_dbu}`, `wire_edges` `{a, b}`, `via_edges` `{lower, upper}`, `access` `{net, layer, nodes}` and `rules` with every modelled rule's citation. See [Routing grid](#routing-grid). |
 | `klt.cmos_row.report/1` | `ports` copies the achieved locations from routing. `width_dbu` is the geometry box's X span. `break_counts` gives the lengths of the two break lists keyed by polarity. `orientations` carries the plan's ordered `rows`. `gate_pairs` reports the aligned device occurrences and their nets, and `aligned_pair_count` is its length. |
 
 Adjacent devices in the same diffusion segment must have the same net on
@@ -108,15 +114,169 @@ would use this contract behind `klt.layout_plan.request/1`. An adapter would
 select `netlist.path`, `netlist.top` and the PDK, resolve group references to
 full occurrence IDs, and pass the row's net roles and options. A proposed
 `ports[].x_um` must convert exactly to an integer DBU to express an exact X.
-The current library entry point is independent of CLI and GDS execution.
-Planning, geometry, routing, physical feasibility and integration are tracked
-in #11295–#11302.
+Both library entry points are independent of CLI and GDS execution. Geometry,
+routing, physical feasibility and integration are tracked in #11296–#11302.
+
+## Planning
+
+`plan_row(row, *, max_nodes=DEFAULT_MAX_NODES)` is a pure library call from a
+`RowInput` to a `klt.cmos_row.plan/1` document. Each device is a distinct edge
+between its S and D nets: two devices can be parallel edges, and a device with
+S and D on one net is a loop on that net. A strip layout is a left-to-right
+sequence of oriented edges. Adjacent devices share diffusion exactly when the
+right terminal of the left device and the left terminal of the right device
+reference the same net. Every other boundary is a break, so each diffusion
+segment is a trail of the S/D graph. The planner chooses both layouts together:
+
+1. Minimize the sum of the two break counts. For an unpinned strip the minimum
+   is `sum(max(1, odd_vertices / 2)) - 1` over the connected components that
+   contain edges, where `odd_vertices` counts vertices of odd degree and a loop
+   adds two. A pinned strip must have no breaks.
+2. Among the layouts with that minimum, maximize the same-net gate pairs: an
+   order-preserving matching between the two rows in which each device appears
+   at most once. The score is logical. It crosses breaks and unequal row
+   lengths, and ignores gap widths and column feasibility, which #11296
+   schedules.
+
+A pinned strip keeps its supplied order and needs one consistent orientation
+that shares diffusion at every adjacency. When none exists, planning stops with
+`pinned_adjacency_conflict` before any drawing. The message names the polarity
+and the first neighboring pair, scanning left to right, whose second device
+cannot face any net the first device can present. An unpinned strip may use
+breaks. A strip of either kind may be empty, including a pinned empty order.
+
+### Tie-breaking
+
+Identical input and limits give the same plan or the same error. Among the
+optimal layouts:
+
+- The N layout is chosen first, then the P layout. A layout compares by its
+  sequence of `(id, left)` keys from left to right, with `S` before `D`.
+- A pinned strip takes the first consistent orientation sequence under the same
+  per-device preference. A device whose S and D share a net records `S` on the
+  left.
+- The pairing scans the N row left to right and pairs each device with the
+  leftmost P device that still permits a maximum pairing. It is the
+  lexicographically smallest maximum pairing by N position, then P position,
+  and `gate_pairs` follow N row order.
+
+### Search limits
+
+The search is exact and its cost grows with the number of minimum-break
+layouts. Exploring an unpinned strip costs one node from `max_nodes` for
+each distinct state discovered after its initial state, including dead ends.
+The comparison then costs one node per pair of N and P states that can
+finish their respective strips, including the initial and terminal states.
+The planner checks this product against the remaining budget before
+allocating the score table. A pinned strip of length `L` contributes
+`L + 1` comparison states. The default
+`DEFAULT_MAX_NODES` is `100000`. Small cells take a few states each; an 11-input
+NAND, whose P strip has thousands of Euler layouts, needs about 98000 nodes and
+plans in roughly 0.2 s, while a 12-input NAND exceeds the default. Cost depends
+on the topology of both strips, since the comparison multiplies their state
+counts. Take strips whose devices each run from one shared net to a separate
+leaf net: eight such NMOS opposite a single PMOS need 4267 nodes, six in each
+strip need 17489, and seven in each strip need 334256, which exceeds the
+default. Reaching the limit raises `search_limit` and returns no plan, because
+the optimum is no longer proven; raise `max_nodes` to continue. Any `max_nodes`
+that is not a non-negative `int` raises `invalid_limit`.
+
+Every pinned strip is checked for a consistent orientation before any unpinned
+strip is searched, so `pinned_adjacency_conflict` is reported whatever
+`max_nodes` allows.
+
+## Routing grid
+
+`klayout_tools.cmos_row_grid.build_row_grid` turns the geometry handoff's cell
+box, access boxes and obstacles into the legal M1/M2 nodes, wire edges and via
+edges a row router may use, in the row's own DBU. It is a library call that
+returns `klt.cmos_row.grid/1`; it runs no DRC.
+
+```python
+from klayout_tools.cmos_row_grid import build_row_grid
+
+grid = build_row_grid(
+    pdk="sky130",
+    variant="sky130A",
+    dbu_um=0.001,
+    bounds_dbu=[0, 0, 5000, 3300],
+    access=[{"net": "Z", "layer": "met1.drawing", "box_dbu": [2300, 1500, 2700, 1800]}],
+    obstacles=[
+        {"layer": "met1.drawing", "box_dbu": [0, 3000, 5000, 3300], "net": "Vp"}
+    ],
+    net="Z",
+)
+```
+
+The required keyword arguments select the family (`sky130` or `gf180mcu`), the
+PDK variant (`sky130A`; `gf180mcuA` to `gf180mcuD`), the DBU scale and the cell
+box. `access` entries are `{net, layer, box_dbu}` on M1 or M2; their other keys
+are ignored. `obstacles` entries are `{layer, box_dbu, net}` on M1, M2 or the
+cut, with `net` null for an unowned obstruction. Layers are named as the deck
+names them: `met1.drawing`, `met2.drawing`, `via.drawing`; `Metal1`, `Metal2`,
+`Via1`. `net` names the net being routed. An access box is metal owned by its
+net, so it blocks every other net on its own layer exactly as an obstacle does,
+and need not be repeated in `obstacles`. The routed net may join its existing
+metal and reuse an exactly coincident cut. Every distinct cut must meet cut
+spacing regardless of ownership. Omitting `net` makes all entries block.
+`wire_width_dbu` sets an exact width per layer name.
+
+The result is JSON-serializable and depends only on the input sets. `xs` and
+`ys` are track coordinates. Each access box gets its nearest aligned centre
+candidate within the wire bounds and strictly inside the box, if one exists.
+Candidates at lower coordinates take priority when two are closer than
+`pitch_dbu`. A uniform grid centred on the cell fills the remaining space.
+`nodes` lists `{id, layer, x_dbu, y_dbu}` for every crossing whose wire square
+lies inside the box and clears every blocking obstacle on its layer. `wire_edges` lists `{a, b}`
+between adjacent nodes whose wire rectangle is legal as well. `via_edges` lists
+`{lower, upper}` at the crossings where both landing pads and the cut are legal.
+`access` repeats each entry with the nodes strictly inside its box, in input
+order. An empty `nodes` list means the grid has no access to that terminal for
+this `net`; every entry owned by another net is empty. `rules` cites every
+modelled rule with its official id, its value in micrometres and in DBU, the
+curated deck rule it is read from or null, its source, the variant and, for the
+wide-metal rules, the width threshold.
+
+The grid takes its dimensions from the rules, not from a requested pitch.
+`klayout_tools.cmos_row_rules` holds the cited table and resolves it for one
+scale (`resolve_row_rules`); `build_row_grid` adds the geometry:
+
+- The pitch is the largest `pad + space` over the two metals, where the landing
+  pad is the fixed via grown on every side by the largest enclosure-family value
+  on that metal (sky130 `via.5a` / `m2.5`; gf180mcu `V1.3c` / `V1.3d` / `V1.4b` /
+  `V1.4c`). Adjacent tracks therefore clear each other with wires or pads, on
+  either metal and in either direction, and every via edge is legal however the
+  router turns or ends the wire there. At 0.001 µm/DBU this gives 460 DBU on
+  sky130 and 660 DBU on gf180mcu.
+- Spacing depends on width. When either the grid shape or the obstacle is wider
+  than the family threshold (sky130 3 µm, `m1.3ab` / `m2.3ab`; gf180mcu 10 µm in
+  both length and width, `M1.2b` / `M2.2b`), the wide-metal space replaces the
+  plain one. The width test acts on the union of foreign and unowned metal on
+  each layer, including terminals. Abutting or overlapping tiles give the
+  same clearance as their union. A rectangle exactly at the threshold uses
+  ordinary spacing.
+- Both families require vertices on a 0.005 µm manufacturing grid. For a track
+  coordinate `c` and a wire, pad or cut side `s`, the two edges are
+  `c - s // 2` and `c - s // 2 + s`. The fixed cut sets the allowed centres.
+  Default widths, enclosure and pitch round up far enough to keep every
+  vertex on-grid in integer DBU. In `rules`, an OFFGRID rule's `value_dbu`
+  gives the smallest positive integer DBU step on that physical grid.
+  A requested width must meet the minimum and place both edges on-grid at
+  those centres. An incompatible width raises `invalid_width`. A scale
+  that cannot represent the fixed cut raises `unsupported_scale`.
+- Via edges are the only M1–M2 links. Routing may join same-net metal. The
+  router checks the resulting merged shape.
+- Minimum area (`m1.6`, `m2.6`), same-net merging and via arrays are cited or
+  named but left to the router. Access, obstacles and widths on any other layer
+  are `unsupported_layer`, never ignored.
 
 ## Errors and reusable fixtures
 
-Catch `RowError` and inspect `exc.code`. The exception message gives the
-offending card, option or reference where available. File I/O errors
-propagate as ordinary Python exceptions.
+Catch `RowError` and inspect `exc.code`. The planner raises `RowPlanError`, a
+`RowError` subclass, and repeats `duplicate_device` and `invalid_order` for
+hand-built documents that fail the same checks. The exception message gives the
+offending card, option or reference where available. File I/O errors propagate
+as ordinary Python exceptions.
 
 | Code | Condition |
 | --- | --- |
@@ -129,6 +289,18 @@ propagate as ordinary Python exceptions.
 | `duplicate_device` | Two occurrences have the same case-insensitive full ID. |
 | `invalid_order` | A supplied order fails to enumerate one polarity's devices exactly once. |
 | `invalid_port_constraint` | Port reference, edge, constraint keys or integer X is invalid. |
+| `invalid_input` | Planner: the document is not a `klt.cmos_row.input/1` input with well-formed devices and `n` / `p` pinned orders. |
+| `pinned_adjacency_conflict` | Two pinned neighbors cannot share a common net without a break. The message names the polarity and the pair. |
+| `search_limit` | The `max_nodes` budget ran out before the optimum was proven. No plan is returned. |
+| `invalid_limit` | `max_nodes` is not a non-negative `int`. |
+| `unsupported_variant` | A PDK variant outside the family's supported list. |
+| `invalid_geometry` | A box that is not four integer DBU with positive area inside the cell box, or an access or obstacle entry that is not an object. |
+| `invalid_net` | An empty net name where one is required. |
+| `invalid_width` | A requested wire width is below minimum, non-integer, or incompatible with the cut centre and manufacturing grid. |
+| `unsupported_layer` | An access entry, obstacle or width on a layer other than the two metals and the cut. |
+| `unsupported_scale` | A DBU scale that cannot express the fixed via size exactly. |
+| `no_room` | A cell axis has no aligned track where the wire widths fit. |
+| `deck_rule_mismatch` | A curated deck rule the grid reads is missing from the deck. |
 
 The reusable [sky130 fixture](../../tests/data/cmos_row/sky130.spice) and
 [gf180mcu fixture](../../tests/data/cmos_row/gf180mcu.spice) both declare
@@ -136,4 +308,7 @@ The reusable [sky130 fixture](../../tests/data/cmos_row/sky130.spice) and
 diffusion net, repeated gates and independently named body contacts. The
 [contract tests](../../tests/test_cmos_row.py) give the expected occurrence
 IDs, terminal maps and dimensions for consumers of either fixture. They
-also compare both cells with the existing KLayout-backed netlist digest.
+also compare both cells with the existing KLayout-backed netlist digest. The
+[planner tests](../../tests/test_cmos_row_plan.py) pin the witness scores and
+tie-breaks, and the [oracle tests](../../tests/test_cmos_row_plan_oracle.py)
+compare the planner with an exhaustive enumeration over small graphs.

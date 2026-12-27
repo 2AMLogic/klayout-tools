@@ -92,9 +92,10 @@ else is exempt — `_typo` is an unknown field like any other.
   slice. `options.output` is optional; omitted means a dry run that routes and
   reports without writing a layout. The output is a new file holding the input
   layout plus the routed metal on the top cell; instances are untouched, and
-  the input keeps its bytes (see "The input is never the output" below). A net
-  of three or more pins is drawn as one tree over its pins and carries **one**
-  net label.
+  the input keeps its bytes (see "The input is never the output" below). Name
+  a GDSII (`.gds`) or OASIS (`.oas`) file; [Magic output](#magic-output) is
+  refused. A net of three or more pins is drawn as one tree over its pins and
+  carries **one** net label.
 
 Instances placed at R90/R270 (or mirrored+rotated), magnified, or as arrays are
 rejected when a pin names them (`error.code: "unsupported_orientation"`); the
@@ -117,6 +118,25 @@ separate output works as before.
 
 `klt route` has no in-place mode. To rewrite a layout file with edits, use
 [`klt draw`](draw.md) with `-o` set to `base_gds`, which documents that case.
+
+## Magic output
+
+An `options.output` name that selects KLayout's Magic writer -- `out.mag`,
+`out.MAG` or `out.mag.gz`, in any directory -- exits `1` before the layout is
+read (issue #10753), with one error envelope on stderr and nothing on
+stdout. No file is written: neither the output nor the cell files beside it,
+which KLayout's Magic writer would otherwise write under each cell's own
+name.
+
+Before, the name was handed to that writer. With an input carrying Magic's
+`lambda` metadata, `klt route` exited `0` with `status: "clean"` and rewrote
+every cell file beside the output -- `CHIP.mag`, `A.mag` and `B.mag` of an
+unrelated Magic design in that directory included. With any other input it
+exited `1` and left a 0-byte file at the output.
+
+The refusal is the one `klt cut` and `klt fill` make ([Magic
+output](cut.md#magic-output)). Name a GDSII (`.gds`) or OASIS (`.oas`)
+output instead. A dry run names no output and is unaffected.
 
 ## Report
 
@@ -202,7 +222,7 @@ layers are not).
 | Code | Meaning |
 |------|---------|
 | 0 | every net routed, no overlaps (`status: "clean"`) |
-| 1 | application error: unreadable request/layout, unknown instance or label, unknown or ambiguous pin position, ambiguous instance, unsupported orientation, `options.output` naming the input layout, bad request (error envelope) |
+| 1 | application error: unreadable request/layout, unknown instance or label, unknown or ambiguous pin position, ambiguous instance, unsupported orientation, `options.output` selecting Magic output or naming the input layout, bad request (error envelope) |
 | 2 | usage error (argparse) |
 | 3 | report emitted, but `unrouted_nets[]` or `overlaps[]` is non-empty |
 

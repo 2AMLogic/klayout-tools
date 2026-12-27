@@ -15,6 +15,21 @@ still below the minimum, or above the maximum from drawn geometry alone, is
 listed in that layer's ``misses``. The built-in path keeps its own selection
 and accounting, which this module does not touch.
 
+A rule with two fill layers splits its level's fill over the two
+destinations: the sites are selected once, over the drawing geometry and the
+fill already on either destination, and the lattice columns then alternate
+between them (an even column goes to the first, an odd one to the second),
+so every tile keeps the rule's gap from every other, whichever destination
+each goes to.
+
+An entry's ``enclosed_by`` groups tie its fill to another entry's: a
+candidate is kept only where it lies inside every group by the group's
+margin, where a group is the union of its fill layer's shapes (those of the
+input and those placed in this run) and its drawn layers
+(:mod:`fill_rules_enclosure`). That filters the entry's own lattice;
+spacing, keep-outs and the density limits apply as before. The producers are
+filled first, whatever the file order, and the report keeps the file order.
+
 Not a sign-off density check either (see ``fill.py``). Headless invariant:
 only ``klayout.db`` (``Region`` booleans) is used.
 """
@@ -38,7 +53,8 @@ from .fill import (
     _windows,
     _write_fill,
 )
-from .fill_rules_file import FillRule, load_fill_rules
+from .fill_rules_enclosure import enclosed_candidates
+from .fill_rules_file import FillRule, fill_order, load_fill_rules
 
 #: A window counts as at a density limit while it is within this of it, so a
 #: limit that is exactly met is neither refused nor reported as missed.
@@ -68,7 +84,9 @@ def run_fill_rules(
 ) -> dict[str, Any]:
     """Fill every rule of ``rules_path`` and write the result to
     ``output_path`` (the input file is never modified). ``layers`` narrows
-    the run to those drawing layers of the file. Returns a dict::
+    the run to those drawing layers of the file, and must then include every
+    entry whose fill a chosen entry's ``enclosed_by`` names. Returns a
+    dict::
 
         {
             "schema_version": 1, "file": ..., "output": ..., "pdk": None,
@@ -77,6 +95,7 @@ def run_fill_rules(
             "fill_gap_um": None, "target_density": None, "status": "filled",
             "layers": [
                 {"layer": "l/d", "fill_layer": "l/d", "fill_shape_count": n,
+                 "fill_counts": {"l/d": n},
                  "density_before": {"min","max","mean"},
                  "density_after": {"min","max","mean"},
                  "target_reached": bool | None,
@@ -84,22 +103,33 @@ def run_fill_rules(
                  "fill_gap_um": [gx, gy], "grid_um": [x, y] | None,
                  "exclude_layers": ["l/d", ...],
                  "min_density": f | None, "max_density": f | None,
+                 "enclosed_by": [{"fill_layer": "l/d", "drawn_layers": ["l/d"],
+                                  "margin_um": f}],
                  "misses": [{"window_um": {"left","bottom","right","top",
                                             "width","height"},
                              "missed": "min" | "max", "density_after": f}]},
             ],
         }
 
+    A rule with two fill layers reports ``fill_layer`` as the list of the two
+    ``"l/d"`` names and ``fill_counts`` holds, per destination, how many of
+    the ``fill_shape_count`` new shapes went there, zero included.
     ``target_reached`` is ``None`` for a layer with neither density limit,
-    else ``False`` when it has a miss. The output is refused when its name
-    selects Magic output or when it names the input, exactly as
+    else ``False`` when it has a miss. An entry with ``enclosed_by`` gets its
+    fill only where it lies inside each group by the margin; those groups'
+    producers are filled first, whatever the file order, while ``layers``
+    follows the file order. The output is refused when its name selects
+    Magic output or when it names the input, exactly as
     :func:`~klayout_tools.fill.run_fill` refuses it.
 
     Raises :class:`~klayout_tools.fill.FillError` for a malformed or
-    incomplete rules file, a ``layers`` entry the file does not map, a bad
-    boundary or an unreadable layout.
+    incomplete rules file, a ``layers`` entry the file does not map or one
+    that leaves out a needed producer, a bad boundary or an unreadable
+    layout.
     """
-    rules = _chosen_rules(load_fill_rules(rules_path), layers)
+    rules = load_fill_rules(rules_path)
+    chosen = _chosen_rules(rules, layers)
+    _check_producers(rules, chosen)
     window = _finite_positive(window_um, "--window")
     _require_safe_output(layout_path, output_path)
 
@@ -112,15 +142,18 @@ def run_fill_rules(
     excluded = _exclusion_region(kdb, exclude_um, dbu)
     tiling = _Tiling(kdb, bounds, window_dbu)
 
-    new_shapes: list[tuple[tuple[int, int], list[Any]]] = []
-    reports: list[dict[str, Any]] = []
-    for rule in rules:
-        report, chosen = _fill_rule(
-            kdb, layout, top_cell, rule, bounds, excluded, tiling, dbu
+    needed = {group.fill_layer for rule in chosen for group in rule.enclosed_by}
+    placed: dict[tuple[int, int], Any] = {}
+    results: dict[tuple[int, int], tuple[dict[str, Any], list[Any]]] = {}
+    for rule in fill_order(chosen):
+        report, per_layer = _fill_rule(
+            kdb, layout, top_cell, rule, bounds, excluded, tiling, dbu, placed
         )
-        reports.append(report)
-        new_shapes.append((rule.fill_layer, chosen))
-
+        results[rule.layer] = (report, per_layer)
+        for fill_layer, boxes in per_layer:
+            if fill_layer in needed:
+                placed[fill_layer] = _region(kdb, boxes)
+    new_shapes = [pair for rule in chosen for pair in results[rule.layer][1]]
     _write_fill(layout, top_cell, new_shapes, output_path)
 
     return {
@@ -138,7 +171,7 @@ def run_fill_rules(
         "fill_gap_um": None,
         "target_density": None,
         "status": "filled",
-        "layers": reports,
+        "layers": [results[rule.layer][0] for rule in chosen],
     }
 
 
@@ -156,6 +189,24 @@ def _chosen_rules(
         raise FillError("no --rules entry for drawing layer(s): " + ", ".join(unknown))
     wanted = {tuple(lay) for lay in layers}
     return [rule for rule in rules if rule.layer in wanted]
+
+
+def _check_producers(rules: list[FillRule], chosen: list[FillRule]) -> None:
+    """``chosen`` holds every entry whose fill a chosen entry must lie
+    inside: without its producer, that fill would be placed against the
+    input's alone, and go where the run's fill is not."""
+    producers = {layer: rule for rule in rules for layer in rule.fill_layers}
+    selected = {layer for rule in chosen for layer in rule.fill_layers}
+    omitted = [
+        f"{producers[group.fill_layer].name}, whose fill on "
+        f"{group.fill_layer[0]}/{group.fill_layer[1]} must enclose the fill "
+        f"of {rule.name} (enclosed_by[{index}])"
+        for rule in chosen
+        for index, group in enumerate(rule.enclosed_by)
+        if group.fill_layer not in selected
+    ]
+    if omitted:
+        raise FillError("--layers omits " + "; ".join(omitted))
 
 
 class _Tiling:
@@ -214,11 +265,17 @@ def _fill_rule(
     excluded: Any,
     tiling: _Tiling,
     dbu: float,
-) -> tuple[dict[str, Any], list[Any]]:
-    """Fill one rule's drawing layer; return ``(report entry, boxes)``."""
-    drawn = _layer_region(kdb, layout, top_cell, rule.layer) + _layer_region(
-        kdb, layout, top_cell, rule.fill_layer
-    )
+    placed: dict[tuple[int, int], Any],
+) -> tuple[dict[str, Any], list[tuple[tuple[int, int], list[Any]]]]:
+    """Fill one rule's drawing layer; return ``(report entry, boxes)``,
+    the boxes grouped under each of the rule's fill layers, in file order.
+    A rule's sites are selected once against the drawing layer and the fill
+    already on every destination, then shared out (``_split``). ``placed``
+    is the fill earlier rules placed, by fill layer, for this rule's
+    ``enclosed_by`` groups."""
+    drawn = _layer_region(kdb, layout, top_cell, rule.layer)
+    for fill_layer in rule.fill_layers:
+        drawn = drawn + _layer_region(kdb, layout, top_cell, fill_layer)
     drawn.merge()
     blocked = excluded
     for marker in rule.exclude_layers:
@@ -230,29 +287,54 @@ def _fill_rule(
 
     before = tiling.covered(drawn)
     floors, caps = _limits(rule, tiling.areas)
-    cands = _candidates(kdb, free, _dims(rule, dbu))
+    dims = _dims(rule, dbu)
+    cands = _candidates(kdb, free, dims)
+    if rule.enclosed_by:
+        cands = enclosed_candidates(
+            kdb, layout, top_cell, rule.enclosed_by, cands, placed, dbu
+        )
     chosen = _select(cands, before, tiling, floors, caps)
-    added = kdb.Region()
-    for box in chosen:
-        added.insert(box)
-    after = drawn + added
+    split = _split(rule, chosen, dims, free)
+    after = drawn + _region(kdb, chosen)
     after.merge()
     covered = tiling.covered(after)
-    return _entry(rule, chosen, before, covered, tiling, floors, caps, dbu), chosen
+    entry = _entry(rule, chosen, split, before, covered, tiling, floors, caps, dbu)
+    return entry, list(zip(rule.fill_layers, split, strict=True))
+
+
+def _region(kdb: Any, boxes: list[Any]) -> Any:
+    region = kdb.Region()
+    for box in boxes:
+        region.insert(box)
+    return region
 
 
 def _dims(rule: FillRule, dbu: float) -> _Dims:
-    """The rule's rectangle and lattice in database units."""
+    """The rule's rectangle and lattice in database units.
+
+    Each value is rounded to the dbu on its own, so a ``grid_um`` that holds
+    the rectangle plus its gap in microns can fall short of them afterwards.
+    Such a grid is refused: its tiles would sit closer than ``fill_gap_um``.
+    """
     width, length = (round(value / dbu) for value in rule.fill_size_um)
     if width <= 0 or length <= 0:
         raise FillError(
             f"--rules layer {rule.name}: fill_size_um too small to represent "
             "at this dbu"
         )
+    gap_x, gap_y = (round(value / dbu) for value in rule.fill_gap_um)
+    least = (width + gap_x, length + gap_y)
     if rule.grid_um is None:
-        gap_x, gap_y = (round(value / dbu) for value in rule.fill_gap_um)
-        return _Dims(width, length, width + gap_x, length + gap_y, False)
+        return _Dims(width, length, *least, False)
     pitch_x, pitch_y = (round(value / dbu) for value in rule.grid_um)
+    for axis, pitch in enumerate((pitch_x, pitch_y)):
+        if pitch < least[axis]:
+            raise FillError(
+                f"--rules layer {rule.name}: grid_um[{axis}] {rule.grid_um[axis]} "
+                f"rounds to {pitch} database units (dbu {dbu} um), below the "
+                f"{least[axis]} that fill_size_um[{axis}] + fill_gap_um[{axis}] "
+                "round to"
+            )
     return _Dims(width, length, pitch_x, pitch_y, True)
 
 
@@ -260,13 +342,13 @@ def _candidates(kdb: Any, free: Any, dims: _Dims) -> list[Any]:
     """Fill rectangles on the lattice, fully inside ``free``, in (y, x) order.
 
     With an alignment grid the lattice is counted from the layout origin,
-    else from the boundary's lower-left corner. Tiles stay separate even
+    else from the free area's lower-left corner. Tiles stay separate even
     where they touch.
     """
     box = free.bbox()
     if box.empty():
         return []
-    anchor_x, anchor_y = (0, 0) if dims.anchored else (box.left, box.bottom)
+    anchor_x, anchor_y = _anchor(free, dims)
     rects = kdb.Region()
     rects.merged_semantics = False
     first_row = (box.bottom - anchor_y - dims.length) // dims.pitch_y + 1
@@ -281,6 +363,32 @@ def _candidates(kdb: Any, free: Any, dims: _Dims) -> list[Any]:
     boxes = [polygon.bbox() for polygon in rects.inside(free).each()]
     boxes.sort(key=lambda b: (b.bottom, b.left))
     return boxes
+
+
+def _anchor(free: Any, dims: _Dims) -> tuple[int, int]:
+    """Where the lattice over a non-empty ``free`` is counted from: the
+    layout origin with an alignment grid, else the free area's lower-left
+    corner."""
+    box = free.bbox()
+    return (0, 0) if dims.anchored else (box.left, box.bottom)
+
+
+def _split(
+    rule: FillRule, chosen: list[Any], dims: _Dims, free: Any
+) -> list[list[Any]]:
+    """``chosen`` under each of the rule's fill layers, in file order. With
+    two destinations the lattice columns alternate: an even column's tiles
+    go to the first, an odd column's to the second, whatever sites were
+    chosen, so a tile's destination follows from its position relative to the
+    lattice origin (``_anchor``)."""
+    if len(rule.fill_layers) == 1:
+        return [chosen]
+    groups: list[list[Any]] = [[], []]
+    if chosen:
+        anchor_x, _ = _anchor(free, dims)
+        for box in chosen:
+            groups[((box.left - anchor_x) // dims.pitch_x) % 2].append(box)
+    return groups
 
 
 def _limits(
@@ -327,6 +435,7 @@ def _densities(covered: Sequence[float], areas: Sequence[float]) -> list[float]:
 def _entry(
     rule: FillRule,
     chosen: list[Any],
+    split: list[list[Any]],
     before: list[float],
     after: list[float],
     tiling: _Tiling,
@@ -353,10 +462,12 @@ def _entry(
             }
         )
     targeted = floors is not None or caps is not None
+    names = rule.fill_names
     return {
         "layer": rule.name,
-        "fill_layer": f"{rule.fill_layer[0]}/{rule.fill_layer[1]}",
+        "fill_layer": names[0] if len(names) == 1 else names,
         "fill_shape_count": len(chosen),
+        "fill_counts": dict(zip(names, (len(boxes) for boxes in split), strict=True)),
         "density_before": _density_stats_of(_densities(before, tiling.areas)),
         "density_after": _density_stats_of(_densities(after, tiling.areas)),
         "target_reached": not misses if targeted else None,
@@ -369,5 +480,15 @@ def _entry(
         ],
         "min_density": rule.min_density,
         "max_density": rule.max_density,
+        "enclosed_by": [
+            {
+                "fill_layer": f"{group.fill_layer[0]}/{group.fill_layer[1]}",
+                "drawn_layers": [
+                    f"{layer}/{datatype}" for layer, datatype in group.drawn_layers
+                ],
+                "margin_um": group.margin_um,
+            }
+            for group in rule.enclosed_by
+        ],
         "misses": misses,
     }

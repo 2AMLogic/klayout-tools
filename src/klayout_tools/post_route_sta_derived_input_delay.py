@@ -24,8 +24,10 @@ The arrival must not depend on how ``<out>`` is constrained. On a constrained
 endpoint OpenSTA returns the worst-*slack* end per path group, not the extreme
 arrival, and no end at all for a launch clock in another asynchronous group.
 So every output delay on a referenced output (scalar or per-port) is lifted
-while the arrivals are measured, and applied again, spelled as before, ahead
-of the first report. An end that is still constrained is refused.
+while the arrivals are measured, and applied again, spelled as before -- its
+``-reference_pin`` (issue #11037) included, without which the engine would
+time it from the ideal edge -- ahead of the first report. An end that is still
+constrained is refused.
 
 What cannot be timed is refused inside the session, naming the entry, and the
 session exits before any timing is reported: an ``after_port`` that is
@@ -73,6 +75,7 @@ from typing import Any
 
 from ._sta_io_delay_clock import IoDelayMap, entry_after_port, entry_clock
 from ._sta_multicycle import MCP_BEGIN, multicycle_session_lines
+from ._sta_reference_pin import tcl_arg as reference_pin_arg
 from ._sta_request_diag import extract_block
 from ._tcl import tcl_literal
 from .post_route_sta_errors import PostRouteStaError
@@ -255,10 +258,10 @@ def lines(delays: Delays, clock_port: str) -> list[str]:
         for port, entry in entries
     )
     outputs = " ".join(
-        f"[list {tcl_literal(after)} {tcl_literal(flag)}"
+        f"[list {tcl_literal(after)} {flags}"
         f" {tcl_literal(repr(value))} {tcl_literal(clock)}]"
         for after in dict.fromkeys(str(entry["after_port"]) for _, entry in entries)
-        for flag, value, clock in _output_delays(
+        for flags, value, clock in _output_delays(
             after, clock_port, output_delay_ns, output_delays
         )
     )
@@ -274,18 +277,27 @@ def _output_delays(
     clock_port: str,
     scalar: float | None,
     mapping: IoDelayMap | None,
-) -> list[tuple[str, float | str, str]]:
-    """``(flag, value, clock)`` of each ``set_output_delay`` the session's
+) -> list[tuple[str, float, str]]:
+    """``(flags, value, clock)`` of each ``set_output_delay`` the session's
     I/O-delay lines applied to ``port``: its map entry's bounds against the
-    entry's clock, else the flag-less scalar default against the primary."""
+    entry's clock, else the flag-less scalar default against the primary.
+    ``flags`` is one Tcl word the block expands: the ``-min``/``-max`` flag,
+    plus the entry's ``-reference_pin`` when it has one."""
     entry = (mapping or {}).get(port)
     if entry is None:
-        return [] if scalar is None else [("", scalar, clock_port)]
-    return [
-        (flag, entry[bound], entry_clock(entry, clock_port))
-        for bound, flag in (("min_ns", "-min"), ("max_ns", "-max"))
-        if bound in entry
-    ]
+        return [] if scalar is None else [(tcl_literal(""), scalar, clock_port)]
+    reference = reference_pin_arg(entry)
+    clock = entry_clock(entry, clock_port)
+    rows = []
+    for side in ("min", "max"):
+        value = entry.get(f"{side}_ns")
+        if value is not None:
+            # The session resolves per-corner bounds before emitting Tcl.
+            assert isinstance(value, (int, float))
+            flag = f"-{side}"
+            word = f"[list {flag}{reference}]" if reference else tcl_literal(flag)
+            rows.append((word, value, clock))
+    return rows
 
 
 def session(
