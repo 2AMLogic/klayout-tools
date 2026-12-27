@@ -104,3 +104,24 @@ def refusal_fields(exc: BaseException) -> dict[str, Any]:
                 return {**fields, **cause.refusal}
             cause = cause.__cause__
     return fields
+
+
+#: Longest provisioner reason one refusal line carries, in characters: room for
+#: a message naming every pool, without letting one line fill a stderr pipe.
+REASON_LIMIT = 2000
+
+
+def one_line_reason(detail: str) -> str:
+    """``detail`` as one bounded line a terminal can be given (issue #10649).
+
+    The text is the provisioner's own, so each unprintable character (ESC,
+    backspace, BEL) becomes a space and each run of whitespace one space. Past
+    :data:`REASON_LIMIT` the middle is dropped and counted: the message opens
+    with what failed and ends with the limit klt read it as."""
+    text = "".join(char if char.isprintable() else " " for char in detail)
+    reason = " ".join(text.split())
+    omitted = len(reason) - REASON_LIMIT
+    if omitted <= 0:
+        return reason
+    half = REASON_LIMIT // 2
+    return f"{reason[:half]} ... [{omitted} characters omitted] ... {reason[-half:]}"

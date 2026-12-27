@@ -199,8 +199,10 @@ def interrupts(describe: Callable[[str], str], job_id: str = "") -> Iterator[Non
 
 
 def report_interrupt(job_id: str, exc: BaseException) -> None:
-    """Name on stderr the job whose launch or wait ``exc`` interrupted."""
-    if isinstance(exc, BatchClientInterrupted):
+    """Name on stderr the job whose launch or wait ``exc`` interrupted, once:
+    a launch wrapped by :func:`interruptible` reports before its shard does."""
+    if isinstance(exc, BatchClientInterrupted) and not getattr(exc, "reported", False):
+        exc.__dict__["reported"] = True
         named = "" if job_id in str(exc) else f"job {job_id}: "
         print_diagnostic(f"klt sim: {named}{exc}")
 

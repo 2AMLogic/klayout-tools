@@ -15,14 +15,16 @@ from typing import TYPE_CHECKING, Any
 
 from . import sim_batch_launch_process as launch_process
 from ._broken_pipe import ignore_closed_stderr
+from .sim_batch_capacity import CapacityWaitLedger
 from .sim_batch_contract import BatchError
 from .sim_batch_observer import report_awaiting_retry
 from .sim_batch_refusal import RETRYABLE_LAUNCH_CODES as _RETRYABLE_LAUNCH_CODES
-from .sim_batch_refusal import refusal_fields
+from .sim_batch_refusal import one_line_reason, refusal_fields
 
 if TYPE_CHECKING:
-    from .sim_batch import BatchConfig
+    from .sim_batch import BatchConfig, _ShardManifest
     from .sim_batch_capacity import CapacityWaitObserved
+    from .sim_batch_capacity_retry import CapacityRetryPasses
 
 
 def _progress(line: str) -> None:
@@ -90,6 +92,8 @@ class _CapacityWatch:
         monotonic: Callable[[], float] = time.monotonic,
         emit: Callable[[str], None] | None = None,
     ) -> None:
+        self.passes: CapacityRetryPasses | None = None
+        self._history = CapacityWaitLedger()
         self._total = total
         self._monotonic = monotonic
         self._emit = emit if emit is not None else _progress
@@ -260,16 +264,11 @@ class _CapacityWatch:
         index: int,
         *,
         on_phase: Callable[[str], None],
-    ) -> CapacityWaitObserved:
-        """:func:`sim_batch.launch_job` for shard ``index`` of job ``job_id``,
-        with this watch's capacity reporting wired in (issue #9976).
-
-        A refusal the launch waits out feeds :meth:`refused`, which names the
-        shard, its job, the code and the ``capacity_wait_s`` its launch draws
-        on; one that ends the launch prints :meth:`launch_abandoned`; a
-        launch clears the shard's waiting membership. Any other failure
-        raises as it is, with neither capacity message."""
-        from .sim_batch import launch_job
+        attached: _ShardManifest | None = None,
+    ) -> tuple[str | None, CapacityWaitObserved | None]:
+        """Track capacity and return the launch time and wait. A retained job
+        with status or allocation evidence needs neither."""
+        from . import sim_batch
 
         def on_refusal(exc: BatchError, _attempts: int) -> None:
             self.refused(
@@ -277,19 +276,31 @@ class _CapacityWatch:
             )
 
         try:
-            observed = launch_job(
-                config,
-                job_id,
-                on_refusal=on_refusal,
-                on_phase=on_phase,
-                sleep=self.sleep,
-            )
+            kwargs: dict[str, Any] = dict(on_refusal=on_refusal, history=self._history)
+            if self.sleep is not None:
+                kwargs["sleep"] = self.sleep
+            if attached is not None:
+                launched_at, observed = sim_batch._launch_attached_if_unlaunched(
+                    config,
+                    job_id,
+                    runner=None,
+                    now=sim_batch._utc_now,
+                    notify=on_phase,
+                    record=(attached.path, (attached, index)),
+                    confirm_queued=True,
+                    launch_kwargs=kwargs,
+                )
+            else:
+                observed = sim_batch.launch_job(
+                    config, job_id, on_phase=on_phase, **kwargs
+                )
+                launched_at = sim_batch._utc_now()
         except BatchError as exc:
             if exc.code in _RETRYABLE_LAUNCH_CODES:
                 self.launch_abandoned(index, job_id, exc, config)
             raise
         self.launched(index)
-        return observed
+        return launched_at, observed
 
     def launch_abandoned(
         self, index: int, job_id: str, exc: BatchError, config: BatchConfig
@@ -315,6 +326,7 @@ class _CapacityWatch:
                 f"klt sim: shard {index} ({job_id}): launch refused [{exc.code}]"
                 + (f" ({', '.join(evidence)})" if evidence else "")
                 + f" -- {reason}; shard left submitted, not launched"
+                + (self.passes.refusal_notice() if self.passes is not None else "")
             )
 
     def per_shard_budget(self, max_concurrent: int | None) -> bool:
@@ -390,27 +402,6 @@ class _CapacityWatch:
                 self._progress_locked()
 
 
-#: Longest provisioner reason one refusal line carries, in characters: room for
-#: a message naming every pool, without letting one line fill a stderr pipe.
-_REASON_LIMIT = 2000
-
-
-def _one_line_reason(detail: str) -> str:
-    """``detail`` as one bounded line a terminal can be given (issue #10649).
-
-    The text is the provisioner's own, so each unprintable character (ESC,
-    backspace, BEL) becomes a space and each run of whitespace one space. Past
-    :data:`_REASON_LIMIT` the middle is dropped and counted: the message opens
-    with what failed and ends with the limit klt read it as."""
-    text = "".join(char if char.isprintable() else " " for char in detail)
-    reason = " ".join(text.split())
-    omitted = len(reason) - _REASON_LIMIT
-    if omitted <= 0:
-        return reason
-    half = _REASON_LIMIT // 2
-    return f"{reason[:half]} ... [{omitted} characters omitted] ... {reason[-half:]}"
-
-
 class _SingleJobRefusal:
     """The stderr line for a capacity refusal a lone job's launch is about to
     wait out (issue #10649): what :class:`_CapacityWatch` prints for a run of
@@ -449,7 +440,7 @@ class _SingleJobRefusal:
 
     def __call__(self, exc: BatchError, attempts: int) -> None:
         """Report ``exc``, the refusal of launch attempt ``attempts`` (1-based)."""
-        reason = _one_line_reason(exc.detail)
+        reason = one_line_reason(exc.detail)
         now = self._monotonic()
         if (
             reason == self._last_reason

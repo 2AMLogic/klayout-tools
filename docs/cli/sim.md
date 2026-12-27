@@ -1810,7 +1810,9 @@ identified by `corners[].diagnostics[].code`, not by `status` (it stays
 that ([#5364](https://github.com/2AMLogic/klayout-tools/issues/5364)).
 
 **What `--resume` does with a retained shard map**
-([#5775](https://github.com/2AMLogic/klayout-tools/issues/5775)). Before the
+([#5775](https://github.com/2AMLogic/klayout-tools/issues/5775)). A deck with
+an include or a `.lib` the worker reads from its own PDK is refused
+([rule](#resume-worker-resolved-lib)). For any other deck, before the
 outstanding units are dispatched, `--resume` **harvests** the map: each
 recorded shard's `status.json` is read (an unreadable read is re-read a
 small fixed number of times before it counts as `unknown`,
@@ -2217,7 +2219,7 @@ collects:
 | `launched_at` | UTC time the launch returned |
 | `request_sha256` | Digest of the request document, to tie a later read back to it |
 | `unit_count` | Corners × Monte Carlo samples in the job (the number of `decks` for a deck-list request) |
-| `job_ceiling` | The pre-submit whole-job-ceiling assessment (same object as `environment.remote.job_ceiling`), sized by the largest shard of the run's *effective* job count: when `remote.hosts` / `--hosts` shards the request ([#8011](https://github.com/2AMLogic/klayout-tools/issues/8011)), and equally when `batch.max_units_per_job` or `job_ceiling_check: "split"` splits it into more jobs than `remote.hosts` asked for ([#9355](https://github.com/2AMLogic/klayout-tools/issues/9355)). For a deck-list request it is the assessment of its one job — `unit_count: 1`, bound = the serial worst case of the decks' `timeout_s` (or the stated `batch.job_timeout_s`), the one the blocking run reports; before [#8243](https://github.com/2AMLogic/klayout-tools/issues/8243) it was `null` |
+| `job_ceiling` | The pre-submit whole-job-ceiling assessment (same object as `environment.remote.job_ceiling`), sized by the largest shard of the run's *effective* job count: when `remote.hosts` / `--hosts` shards the request ([#8011](https://github.com/2AMLogic/klayout-tools/issues/8011)), and equally when `batch.max_units_per_job` or `job_ceiling_check: "split"` splits it into more jobs than `remote.hosts` asked for ([#9355](https://github.com/2AMLogic/klayout-tools/issues/9355)). For a deck-list request it is the assessment of its one job — bound = the serial worst case of the decks' `timeout_s` (or the stated `batch.job_timeout_s`), `unit_count` / `job_unit_count` the decks in that job (see "Deck-list jobs and the fleet's whole-job ceiling"), the one the blocking run reports; before [#8243](https://github.com/2AMLogic/klayout-tools/issues/8243) it was `null` |
 | `diagnostics[]` | Present only when the pre-launch check under `batch.runner_version_check: "warn"` finds the fleet runner predates a request feature the request uses (additive, [#9040](https://github.com/2AMLogic/klayout-tools/issues/9040)): one `batch_runner_request_feature_predated` entry with `source: "manifest"`, the entry a `--dry-run` report carries. Absent when there is nothing to report, so a submit without a finding keeps the payload above unchanged; the sharded form below carries it the same way. |
 
 Anything it cannot represent fails **before any S3 write** with
@@ -2404,8 +2406,9 @@ the **sharded form** instead ([#9978](https://github.com/2AMLogic/klayout-tools/
 `batch-shards.json` the blocking split run writes (the request digest, the job
 location and `deck_slices[]`), under the deck output directory: `-o`, else
 `.klt/sim` beside the request. `job_ceiling` is the assessment of the slice with
-the greatest time bound, as a sharded corner receipt reports its largest shard.
-Nothing is polled or downloaded, and `--job-status <job_id>` reads each slice's
+the greatest time bound, as a sharded corner receipt reports its largest shard,
+and it describes that slice's decks (see "Deck-list jobs and the fleet's
+whole-job ceiling"). Nothing is polled or downloaded, and `--job-status <job_id>` reads each slice's
 state. A fresh client — a new process, holding nothing of the submitting one —
 then runs the original request with `--attach <manifest_path>` and gets the
 merged deck report in request order; repeat the overrides that were given at
@@ -2465,12 +2468,13 @@ Before dispatch, the retry checks the recorded job location and compares
 each shard's staged files against its `inputs_sha256` in the map, including
 shards already launched or collected. A changed deck, input or staged include
 counts as a different request, just like a changed split override. If the
-request differs or any shard lacks an input digest (as in a blocking split
-run), the retry stops with `resume_fingerprint_mismatch`. Use a distinct `-o`
-for a new submission. For missing uploads the client sends the verified
-copies even if the source files change afterward. If an older map lacks the
-bucket digest, the request must pin the bucket or a recorded job must confirm
-the location ([#9979](https://github.com/2AMLogic/klayout-tools/issues/9979),
+request differs or any shard lacks an input digest, the retry stops with
+`resume_fingerprint_mismatch`. Recover jobs from a blocking run with
+`--resume`. Use a distinct `-o` for a new submission. For missing uploads the
+client sends the verified copies even if the source files change afterward.
+If an older map lacks the bucket digest, the request must pin the bucket or a
+recorded job must confirm the location
+([#9979](https://github.com/2AMLogic/klayout-tools/issues/9979),
 [#11104](https://github.com/2AMLogic/klayout-tools/issues/11104)).
 
 Collection needs a directory named for each
@@ -3176,16 +3180,24 @@ an unsharded request, `--resume` re-attaches to the `job_id` the receipt
 records when its `units_request_sha256`, `unit_count`, and (when recorded)
 `netlist_sha256` and `netlist_closure` match the run about to be
 dispatched ([#5350](https://github.com/2AMLogic/klayout-tools/issues/5350),
-[#8400](https://github.com/2AMLogic/klayout-tools/issues/8400));
-any mismatch, or no receipt, submits afresh. If the receipt exists but cannot
-be read or parsed, the command stops with `batch_receipt_unreadable` and
-names the file. An edit to a job-grouping field
-is therefore no mismatch. A receipt without `units_request_sha256` is compared
-by its `request_sha256`. Raising `remote.hosts` from one host, explicit or
-implicit, still matches when the original batch settings are retained. When
-the run resumes a **partial
-slice** of the expanded grid -- a subset of the points dispatched as explicit
-points through the single-job path -- a fourth criterion applies: the
+[#8400](https://github.com/2AMLogic/klayout-tools/issues/8400)).
+An edit to a job-grouping field can still match. A receipt without
+`units_request_sha256` is compared by its `request_sha256`. Raising
+`remote.hosts` from one host, explicit or implicit, still matches when the
+original batch settings are retained. A mismatch or a missing receipt
+normally starts a new job. If the receipt exists but cannot be read or
+parsed, the command stops with `batch_receipt_unreadable` and names the file.
+If the receipt names a job and the worker resolves a netlist `.lib`,
+`--resume` refuses before a launch and gives the `--attach <job-id>` command
+([rule](#resume-worker-resolved-lib)), including when the host count changes.
+If the client cannot finish scanning the netlist, automatic reattachment is
+also refused, including for an older receipt with no recorded closure. The
+error identifies the staging problem and the job available for explicit
+collection.
+
+When the run resumes a **partial slice** of the expanded grid -- a subset of
+the points dispatched as explicit points through the single-job path -- a
+fourth criterion applies: the
 receipt's `units_sha256` must equal that slice's ordered-unit digest, because
 the unit count alone cannot distinguish two same-sized slices
 ([#7208](https://github.com/2AMLogic/klayout-tools/issues/7208), merged as PR
@@ -3257,8 +3269,9 @@ uncollected. When no shard map is on disk and the receipt names a job covering
 exactly the units about to be dispatched, the resume now follows that job as a
 shard of a retained map is followed: a `done` job is collected, a live one --
 or one whose `status.json` cannot be read -- is polled, and nothing is
-submitted or launched (a deck with a [worker-read
-`.include`](#resume-worker-read-include) follows its own rule). A receipt in
+submitted or launched. Decks with a [worker-read
+`.include`](#resume-worker-read-include) or a [worker-resolved
+`.lib`](#resume-worker-resolved-lib) follow their own rules. A receipt in
 `launching` follows the launch-recovery rules above as well, including launching
 the recorded job once if it was never started. A job launched in this invocation
 is reported even if it fails or reaches the job ceiling. If the lookup for
@@ -3507,7 +3520,10 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   to `N` further passes with doubling backoff (5s, 10s, ...), each pass with a
   fresh `--wait-for-capacity` budget. The already-submitted job of each such
   shard is launched (nothing is submitted twice, so `batch-shards.json` and a
-  later `--resume` stay consistent). A recovered shard reports its real
+  later `--resume` stay consistent). This also applies when **every** shard of
+  a split deck list is refused. The client announces each pass on stderr.
+  The report's `environment.remote.capacity_retry_passes` gives the number of
+  extra passes for each shard index. A recovered corner shard reports its real
   corners in global order with no `lost_shard`; a shard still refused after
   `N` passes is reported exactly as before and stays resumable. Shards lost
   for any other reason are never retried, and an interrupt during a backoff
@@ -3720,8 +3736,9 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   prior directory runs fresh. A non-sharded or deck-list request resumes through its
   own checkpoint (the set always runs on `batch`, which supports `--resume`
   for both). A request whose resume is refused -- a shard map written for a
-  different request (`resume_fingerprint_mismatch`; the shard count may differ, since a resume splits only the remaining units, so `--resume` is repeatable), or an
-  unreadable one -- becomes an ordinary `error` entry, as it does for a single
+  different request (`resume_fingerprint_mismatch`; the shard count may differ, since a resume splits only the remaining units, so `--resume` is repeatable), an
+  unreadable one, or retained state of a deck whose `.lib` the worker reads from
+  its own PDK ([rule](#resume-worker-resolved-lib)) -- becomes an ordinary `error` entry, as it does for a single
   request, and its siblings still run. A job
   still `interrupted` is re-polled first, but only briefly: the prior run
   already waited out `batch.interrupted_grace_s`, so the resume reports it
@@ -4145,7 +4162,7 @@ every field defined by the stated bound, which is unit-count-independent:
 | --- | --- |
 | `basis` | `"caller_job_timeout"` |
 | `job_bound_s` | the stated `batch.job_timeout_s` |
-| `per_unit_timeout_s` | unchanged: `options.timeout_s`, the per-unit engine timeout |
+| `per_unit_timeout_s` | unchanged: `options.timeout_s`, the per-unit engine timeout (for a deck list, the largest `decks[].timeout_s` in the job) |
 | `overhead_s` | `0` (the stated bound includes whatever slack the caller chose) |
 | `unit_count`, `max_job_seconds`, `max_job_seconds_source`, `check`, `exceeds_ceiling` | unchanged in meaning; `exceeds_ceiling` is `job_bound_s > max_job_seconds` (equal passes) |
 | `max_units_per_job` | `unit_count` when the bound fits, `0` when it exceeds -- every shard carries the same stated bound, so the largest fitting shard is the whole run |
@@ -4432,8 +4449,8 @@ dispatch entries record whether the client re-attached. Reused units count
 toward `environment.resume.resumed_corners`.
 A map written before these fields existed carries no `state` and is only ever polled.
 A `--resume` that raises the host count of a run recorded as one job has no map
-to read: it follows the job named by `batch-receipt.json` instead and launches
-nothing ([#10663](https://github.com/2AMLogic/klayout-tools/issues/10663); see
+to read. It can follow the job named by `batch-receipt.json` under the receipt
+rules ([#10663](https://github.com/2AMLogic/klayout-tools/issues/10663); see
 [Waiting, job id, and re-attaching](#waiting-job-id-and-re-attaching-2978)).
 
 <a id="whole-run-batch-summary"></a>
@@ -4575,7 +4592,9 @@ refused with `resume_fingerprint_mismatch` before any S3 write; delete it or
 drop `--resume`. An include only the executing host holds (under
 `models.pdk_root`, recorded with `sha256: null`) cannot be verified here:
 the fresh run executes and writes its record, but that record is refused on
-reuse — the client cannot see an edit to a file it does not have.
+reuse — the client cannot see an edit to a file it does not have. The same
+holds for a netlist `.lib` the worker reads from its own PDK
+([rule](#resume-worker-resolved-lib)).
 A fresh `batch` run deletes the old record before dispatch. If deletion fails,
 the command reports the path and exits before submitting a job.
 `--dry-run` and `--attach` leave the record alone. The record is written
@@ -6453,7 +6472,26 @@ never deleted on their own). Skipped units appear in `units[]` with
 `environment.resume.resumed_units` counts them. On `batch`, only the
 non-skipped units are submitted; if every unit is skipped nothing is
 submitted. Units that never came back from the fleet (`lost_shard`, a failed
-job) have no record and re-run.
+job) have no completion record.
+
+On a split batch run, `--resume` also reads `batch-shards.json`. It checks
+each pending group's current job ceiling and verifies its staged inputs
+against the recorded digest. For an older map without a digest, it downloads
+the original inputs for comparison. A matching submitted shard keeps its job
+ID even when it is the only one left. Before launching a queued job, the
+client checks fleet inventory for an instance that may still be starting.
+It checks again before a later launch that follows a capacity backoff or a
+wait behind another launch. It collects an allocated job under the original
+ID. If it cannot confirm whether a launch is needed, it keeps the submission
+for another `--resume`. Setting or removing `options.resume` does not count
+as a change to the request. An upload whose acknowledgement was lost is
+probed only if its job could be reused, so an unreadable superseded job does
+not block its replacement.
+
+If a group needs a new job, stderr names the superseded reservation, its
+replacement job IDs and the `klt sim --cancel <id>` command to release it.
+An unreadable or unsupported map stops resume before dispatch and remains
+available for recovery. Omit `--resume` to start a fresh run.
 
 A record written before #10656 carries no `host_resolved` digests, so a unit
 whose deck names such a file re-runs once after the upgrade on `local` and
@@ -6540,9 +6578,10 @@ worker/fleet-spec change outside this repository.
 A deck list on `batch` defaults to **one job**, and before any S3 write it gets the same
 whole-job-ceiling assessment a corner request does (see "Three budgets, and the
 fleet's whole-job ceiling") — the one `--batch-set` already ran for a deck-list
-member: `unit_count: 1`, bound = `sum(decks[].timeout_s)` + 120 s (a fully
-serial upper bound, never a runtime estimate), or the stated
-`batch.job_timeout_s` when given. `batch.job_ceiling_check` means what it means
+member: bound = `sum(decks[].timeout_s)` + 120 s (a fully serial upper bound,
+never a runtime estimate), or the stated `batch.job_timeout_s` when given, and
+the decks in the job at their own timeouts ("What the block says for a deck
+list" below). `batch.job_ceiling_check` means what it means
 for corners: `"enforce"` refuses an over-ceiling list before anything is
 uploaded with `error.code: "batch_job_ceiling_exceeded"`; the default `"warn"`
 prints the stderr warning and submits, as long as no cap or `"split"` is in
@@ -6578,14 +6617,44 @@ the ceiling is still refused when a cap or `"split"` is in play
 ([#11105](https://github.com/2AMLogic/klayout-tools/issues/11105)). The
 dry-run report keeps its usual `status: "valid"` on success and carries a
 top-level `job_ceiling`:
-the assessment of the planned slice with the greatest bound, in the shape
-the `--submit-only` payload reports
-([#10488](https://github.com/2AMLogic/klayout-tools/issues/10488)). Its
-`unit_count` is `1` whatever the deck count, the job being assessed as one
-unit, so a `--format text` deck dry run prints no `batch plan:` line. With
-no cap or `"split"` in play, under the default `"warn"` an over-ceiling list
-stays `valid`, with the stderr warning's text at `job_ceiling.warning`; the
-stderr line and `warnings[]` are unchanged.
+the assessment of the planned slice with the greatest `job_bound_s`, in the
+shape the `--submit-only` payload reports. Both use the first slice in
+request order when bounds tie
+([#10488](https://github.com/2AMLogic/klayout-tools/issues/10488)). A
+`--format text` deck dry run prints no `batch plan:` line: the assessment is
+one slice's, and deck slicing is not its `effective_hosts`. With no cap or
+`"split"` in play, under the default `"warn"` an over-ceiling list stays
+`valid`, with the stderr warning's text at `job_ceiling.warning`; the stderr
+line and `warnings[]` are unchanged.
+
+**What the block says for a deck list**
+([#11342](https://github.com/2AMLogic/klayout-tools/issues/11342)). The verdict
+is decided on the job as a whole — its bound, `exceeds_ceiling`, the warning,
+`recommended_hosts` and the refusals are what they were — and a deck list is
+never sharded by `remote.hosts`: `recommended_hosts` is `1` when the assessed
+job's bound fits the ceiling and `null` when it does not, and `split` /
+`effective_hosts` (present under a split mode, as for corners) read `false` /
+`1`, because the slices a capped or `"split"` list submits are planned
+separately (`deck_slices[]` in the shard map, `shard_count` in the report).
+What describes the units names the decks the assessed job holds — the whole
+list, or the slice for a split list: the greatest-bound slice in a dry-run
+report or `--submit-only` receipt, each shard's own slice in its block (the
+shard map's `shards[].job_ceiling` and `remote.shards[].remote.job_ceiling`):
+
+| Field | Value for a deck-list job |
+| --- | --- |
+| `unit_count`, `job_unit_count` | the decks in the assessed job |
+| `per_unit_timeout_s` | the largest `decks[].timeout_s` among them — never the sum, which is no deck's timeout. For decks that all state the same `timeout_s`, that value |
+| `max_units_per_job` | under the serial basis, the greatest deck count whose bound (`count × per_unit_timeout_s + 120`) fits `max_job_seconds`, or `0` if even one deck at that timeout exceeds the ceiling. Under `batch.job_timeout_s`, `unit_count` when the stated bound fits and `0` when it exceeds (`job_unit_count` is then absent, as for corners) |
+| `job_bound_s` | unchanged: `sum(decks[].timeout_s)` + 120, the decks one after another — so for mixed timeouts it can be less than `unit_count x per_unit_timeout_s + 120` — or the stated `batch.job_timeout_s` |
+
+For example, 45 decks at `timeout_s: 60` under the default 3600 s ceiling report
+`unit_count: 45`, `job_unit_count: 45`, `per_unit_timeout_s: 60`,
+`job_bound_s: 2820`, `max_units_per_job: 58` and `recommended_hosts: 1`; the
+same list at `timeout_s: 100` keeps `job_bound_s: 4620`,
+`exceeds_ceiling: true` and `recommended_hosts: null`, and reports
+`max_units_per_job: 34`. Shard maps written before #11342 keep the values
+recorded at their submit.
 
 When `batch.job_timeout_s` states the bound, a deck whose own `timeout_s` is
 above it cannot use its budget: a job still running at the bound is killed and
@@ -7560,13 +7629,51 @@ three gaps directly, as an extension of `local`/`local-parallel` (and any
   keys match and corners simulated from the old pin are reused. Run without
   `--resume` then. With a pinned install and `$PDK_ROOT` unset,
   the key now resolves, so such a run can resume. An edit
-  or deletion invalidates the key. A missing include, or a host-resolved
-  target whose bytes cannot be verified off-host, prevents reuse:
+  or deletion invalidates the key. A missing include, or an include the
+  worker resolves, whose bytes cannot be verified off-host, prevents reuse:
   `--resume` recomputes and a retained shard map is refused with
   `resume_fingerprint_mismatch`. The closure uses local semantics for
   fingerprinting, including for `--attach`. The off-host staging limits
   (64 include files, 32 MiB, an absolute `.lib` outside `$PDK_ROOT`) do
   not apply to the key.
+
+  <a id="resume-worker-resolved-lib"></a>
+  **A `.lib` the `batch` worker resolves prevents reuse too**
+  ([#10632](https://github.com/2AMLogic/klayout-tools/issues/10632)). The
+  worker reads a netlist `.lib <file> <section>` from its own PDK when the file
+  is under `models.pdk_root` or the submitter's `$PDK_ROOT`, or is named through
+  another `$VAR`. This host cannot see whether that file changed since the
+  earlier run, for example with a new runner image. The rule is the same when
+  the `.lib` is in an included file or in a selected section of a shipped
+  library. The client checks the staged files, including `.library` cards,
+  continued lines, and `.lib` files read as includes in ngspice compatibility
+  modes. An include such as `.incl` can itself load a library. If the client
+  cannot expand an include or verify a selected section, it treats the results
+  as unverifiable.
+  For such a deck `--resume`:
+
+  - refuses a retained `batch-shards.json` or `batch-complete.json` with
+    `resume_fingerprint_mismatch` before any S3 read or write, naming the
+    library. Delete the file or drop `--resume` to run every unit again;
+    `--attach <batch-shards.json> --collect-partial` still reports the jobs
+    that finished;
+  - does not reuse the corners in a `checkpoint.json`, and says so on stderr;
+  - refuses an unsharded request whose `batch-receipt.json` names an earlier
+    job, with `resume_fingerprint_mismatch`. The error names the library and
+    job ID. Use `--attach <job-id>` to collect that submission, or drop
+    `--resume` to submit a new job. Repeated resume attempts launch nothing.
+
+  This holds even when nothing changed, and for state written by an older klt.
+  `environment.remote.resumable: true` still means only that the state was kept.
+  Unlike an include, the `.lib` is not part of the key, so `--attach` collects
+  an unchanged submission. A library that ships with the job (a relative path)
+  is hashed like any other file and resumes normally. The `--capacity-retries`
+  and `--retry-interrupted` passes of one `--batch-set` invocation continue
+  their own run and keep the units it finished. A retry can also finish a
+  shard it planned whose input upload failed before submission. It refuses a
+  retained shard map or receipt that names jobs from another invocation. Use a new
+  output directory if earlier state blocks the retry. The library named in
+  `models.lib` is not covered by this rule.
 
   Checkpoints and shard maps written before #8395 for decks with includes
   no longer match. Earlier fingerprints stay valid for non-Monte Carlo

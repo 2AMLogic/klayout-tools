@@ -91,6 +91,31 @@ def test_interrupted_split_deck_list_launches_nothing_more(fleet, signum, submit
     assert states.count("launching") == 2 and "launched" not in states
 
 
+@pytest.mark.parametrize("signum", [signal.SIGINT, signal.SIGTERM])
+def test_a_stop_ends_the_capacity_retry_backoff_of_a_split_deck_list(
+    fleet, monkeypatch, signum
+):
+    slow = "import klayout_tools.sim_set as s; s.CAPACITY_RETRY_BACKOFF_S = 600\n"
+    code = _CLIENT.replace("from klayout_tools.cli", f"{slow}from klayout_tools.cli")
+    monkeypatch.setattr(fake_fleet, "_CLIENT", code)
+    fleet.request()
+    args = [_deck_request(fleet, 2), "--backend", "batch", "-o", str(fleet.root / "o")]
+    args += ["--max-units-per-job", "1", "--capacity-retries", "1", "--format", "json"]
+    client = _Client(fleet, args, mode="refuse")
+    client.running_until(
+        lambda: client.stderr.read_text().count("shard left submitted") == 2,
+        "both shards refused",
+    )
+    client.process.send_signal(signum)
+    status, out, err = client.finish()
+
+    assert status != 0 and len(fleet.launches()) == 2, err
+    assert "Traceback" not in err and "capacity retry pass 1" not in err
+    report = json.loads(out)
+    assert report["environment"]["remote"]["interrupted"] is True
+    assert len(report["units"]) == 2
+
+
 def test_a_launch_withdrawn_before_admission_is_retried_by_a_repeat_submit(
     fleet, monkeypatch
 ):

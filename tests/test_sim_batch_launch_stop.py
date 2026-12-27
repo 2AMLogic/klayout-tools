@@ -93,3 +93,12 @@ def test_no_launcher_starts_after_a_stop(fleet):
             _run(fleet, "ok")
     assert fleet.launches() == []
     assert _run(fleet, "ok").returncode == 0  # the stop ended with its run
+
+
+def test_an_interrupted_job_is_named_on_stderr_once(capsys):
+    stopped = launch_process.BatchClientInterrupted(
+        "client terminated by SIGINT", job_id="job-1", signum=signal.SIGINT
+    )
+    launch_process.report_interrupt("job-1", stopped)  # by the launch wrapper
+    launch_process.report_interrupt("job-1", stopped)  # by its shard
+    assert capsys.readouterr().err.count("client terminated") == 1
