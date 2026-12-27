@@ -88,6 +88,7 @@ from . import (
     sim_decks_pool_width,
     sim_decks_record,
     sim_decks_staging,
+    sim_decks_timeout,
     sim_decks_unit_ids,
     sim_memory_cap,
     sim_staging,
@@ -742,6 +743,8 @@ def run_deck_unit(
         binary=ngspice_binary,
     )
     duration_s = round(time.monotonic() - started, 3)
+    if spawn.timed_out:  # the streams are final: put their observation on it
+        sim_decks_timeout.observe(diagnostics, spawn.stdout)
 
     # `ngspice -b <deck>` prints no version banner, so the stdout extraction finds
     # nothing; ask the binary itself (issue #4543), of a unit killed at its timeout
@@ -877,11 +880,7 @@ def _spawn_engine(
             exit_code = process.wait(timeout=timeout_s)
         except subprocess.TimeoutExpired:
             timed_out = True
-            fail(
-                "timeout",
-                f"ngspice did not complete within {timeout_s:g}s, killed -- partial "
-                "streams preserved",
-            )
+            fail(*sim_decks_timeout.diagnostic(timeout_s))
         finally:
             if exit_code is None:  # timed out, or the runner was interrupted
                 process.kill()
