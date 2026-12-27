@@ -17,11 +17,51 @@ from typing import Any
 from .sim_batch_contract import _BATCH_LAUNCH_TIMEOUT_S
 from .sim_batch_failure import BATCH_JOB_FAILED_CODE
 from .sim_batch_observer import FleetAllocations
+from .sim_errors import SimError
 from .sim_portable import portable_report
 from .sim_set_tracker import _ShardTracker  # (re-exported for sim_set)
 
 #: Report written in each member's assigned directory once collection succeeds.
 REPORT_FILENAME = "report.json"
+
+
+def _check_aggregate_destination(
+    aggregate_path: str | None, dirs: list[str], *, reports: bool
+) -> None:
+    """Refuse, before any member is launched, an aggregate report that would
+    replace a member's job records, without which its ``--resume`` pays for the
+    jobs again (issue #10669), or with ``reports`` a member's report."""
+    if not aggregate_path:
+        return
+    from .sim_batch import BATCH_RECEIPT_FILENAME, BATCH_SHARDS_FILENAME
+    from .sim_decks_jobs import EARLIER_JOBS_FILENAME, REPORT_OUT_COLLISION_CODE
+
+    protected: list[tuple[str, str, str | None]] = [
+        (name, "job record", REPORT_OUT_COLLISION_CODE)
+        for name in (
+            BATCH_RECEIPT_FILENAME,
+            BATCH_SHARDS_FILENAME,
+            EARLIER_JOBS_FILENAME,
+        )
+    ]
+    if reports:
+        protected.append((REPORT_FILENAME, "report", None))
+    aggregate = os.path.realpath(aggregate_path)
+    for directory in dirs:
+        for name, kind, code in protected:
+            member = os.path.join(directory, name)
+            if aggregate == os.path.realpath(member) or (
+                os.path.exists(aggregate)
+                and os.path.exists(member)
+                and os.path.samefile(aggregate, member)
+            ):
+                raise SimError(
+                    f"--report-out '{aggregate_path}' would overwrite "
+                    f"member {kind} '{member}'",
+                    code=code,
+                    carried=(aggregate_path, member),
+                )
+
 
 #: Schema version of the manifest file.
 MANIFEST_SCHEMA_VERSION = 1
@@ -67,20 +107,20 @@ def not_launched_message(job_id: str, budget_s: float) -> str:
 
 
 def write_member_report(
-    directory: str, report: dict[str, Any], *, request: str, portable: bool
-) -> str:
-    """Write a member's ``report.json`` into ``directory`` and return its
-    path: the ``--portable-paths`` view of ``report`` when ``portable`` is
-    set (issue #10968), else ``report`` as ``run`` returned it."""
+    path: str, report: dict[str, Any], *, request: str, portable: bool
+) -> None:
+    """Write the member report at its aggregate entry's destination.
+
+    Portable artifact paths resolve from the directory containing this file.
+    """
+    directory = os.path.dirname(path)
     os.makedirs(directory, exist_ok=True)
-    path = os.path.join(directory, REPORT_FILENAME)
     payload = portable_report(
         report, enabled=portable, request=request, backend="batch", outdir=directory
     )
     with open(path, "w", encoding="utf-8") as handle:
         json.dump(payload, handle, indent=2)
         handle.write("\n")
-    return path
 
 
 class _Manifest:

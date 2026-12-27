@@ -13,6 +13,7 @@ from pathlib import Path
 
 import pytest
 
+from helpers import sim_override_layouts as layouts
 from helpers.sim_include_search_fixtures import (
     BODY,
     _loaded_closure,
@@ -181,3 +182,98 @@ def test_every_path_measures_the_same_sample(tmp_path, monkeypatch, env_include)
         _corner_deck(body, tmp_path / "corner-carrier"), tmp_path / "corner-carrier", 1
     )
     assert abs(carrier_only - currents["ungated"]) > 0.2e-3
+
+
+# --------------------------------------------------------------------------- #
+# A nested `$NAME` include below the netlist (issue #10629)
+# --------------------------------------------------------------------------- #
+
+VARIABLE_LAYOUTS = sorted(
+    key for key in layouts.OVERRIDE_LAYOUTS if key.startswith("variable")
+)
+
+
+def _variable_design(tmp_path, monkeypatch, key):
+    """``(netlist, root, current)``: one ``variable*`` layout with a second,
+    waveform rail beside ``V1``, so a corner writes a ``supply_waveforms``
+    copy. The current of ``V1`` says which ``corner.inc`` was read."""
+    root = tmp_path / "design"
+    build, current = layouts.OVERRIDE_LAYOUTS[key]
+    for name, value in layouts.variables(root).items():
+        monkeypatch.setenv(name, value)
+    netlist = build(root)
+    netlist.write_text(
+        netlist.read_text().replace("V1 d 0 1\n", "V1 d 0 1\nVp p 0 pwl(0 0 1m 1)\n")
+    )
+    return netlist, root, current * 1e-3
+
+
+def _supply_copy(netlist, corner_dir, *, pdk_root=None):
+    corner_dir.mkdir()
+    point = sim.CornerPoint(None, {"vp": 2.0}, 27, supply_waveforms=("vp",))
+    deck, _ = sim.scale_supply_waveforms(
+        str(netlist), str(netlist), str(corner_dir), point, pdk_root
+    )
+    assert "pwl(0 0 1m 2)" in Path(deck).read_text().lower()
+    return deck
+
+
+@requires_ngspice(min_major=46)
+@pytest.mark.parametrize("key", VARIABLE_LAYOUTS)
+def test_supply_copy_follows_a_nested_variable_include(tmp_path, monkeypatch, key):
+    """The copy scales ``Vp`` and still reads ``corner.inc`` beside the
+    netlist, as the netlist does; unfollowed, ``$NAME/models.cir`` put the
+    ``models/`` directory on the search and its own ``corner.inc`` won."""
+    netlist, _, current = _variable_design(tmp_path, monkeypatch, key)
+    plain = _op_current(str(netlist), tmp_path / "plain", 1, source="v1")
+    assert plain == pytest.approx(current)
+
+    deck = _supply_copy(netlist, tmp_path / "corner")
+
+    assert _op_current(deck, tmp_path / "run", 1, source="v1") == pytest.approx(current)
+
+
+@requires_ngspice(min_major=46)
+def test_gated_copy_follows_a_nested_variable_include(tmp_path, monkeypatch):
+    """Through ``klt sim``'s own gate, then its own include step."""
+    netlist, _, current = _variable_design(tmp_path, monkeypatch, "variable")
+    body = netlist.read_text().replace("XR d 0 dut", "XM1 d 0 dut")
+    netlist.write_text(body)
+
+    ungated = _corner_deck(str(netlist), tmp_path / "ungated")
+    gated = _gated(netlist)
+
+    for deck in (ungated, gated):
+        assert _op_current(
+            _corner_deck(deck, tmp_path / Path(deck).parent.name),
+            tmp_path / Path(deck).parent.name,
+            1,
+            source="v1",
+        ) == pytest.approx(current)
+
+
+@requires_ngspice(min_major=46)
+def test_supply_copy_follows_a_nested_pdk_root_include_with_the_requests_root(
+    tmp_path, monkeypatch
+):
+    """A fragment names ``$PDK_ROOT/frag.cir``. The corner runs with the
+    request's root as ``$PDK_ROOT``, whatever this process has, so the copy
+    names the install's file and keeps ``nested.cir`` beside the netlist,
+    which ngspice searches first."""
+    root, pdk, other = (tmp_path / name for name in ("design", "pdk", "other"))
+    _write(pdk, "frag.cir", ".include nested.cir\n")
+    _write(pdk, "nested.cir", layouts.FAR)
+    _write(other, "frag.cir", ".param RVAL=3k\n")
+    _write(root, "nested.cir", layouts.NEAR)
+    _write(root, "sub/frag.cir", ".include $PDK_ROOT/frag.cir\n" + layouts.DUT)
+    netlist = layouts.body(root, ".include sub/frag.cir", "Vp p 0 pwl(0 0 1m 1)")
+    monkeypatch.setenv("PDK_ROOT", str(other))
+
+    corner_dir = tmp_path / "corner"
+    deck = _supply_copy(netlist, corner_dir, pdk_root=str(pdk))
+
+    copied = "".join(path.read_text() for path in corner_dir.iterdir())
+    assert f".include {root / 'nested.cir'}" in copied
+    assert "$PDK_ROOT" not in copied and str(other) not in copied
+    monkeypatch.setenv("PDK_ROOT", str(pdk))  # as the sweep starts the engine
+    assert _op_current(deck, tmp_path / "run", 1, source="v1") == pytest.approx(-1e-3)

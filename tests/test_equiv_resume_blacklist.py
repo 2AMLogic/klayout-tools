@@ -270,6 +270,22 @@ def test_every_blacklisted_port_is_named(tmp_path):
     assert "top-level port(s) 'y', 'z'" in reason
 
 
+def test_rtlil_escape_cannot_hide_a_blacklisted_port_from_resume(tmp_path):
+    _commit_record(
+        tmp_path,
+        classification="all_proven",
+        blacklist=[r"\0sig"],
+        netlist=(
+            "module gold(clk, \\0sig );\n  input clk;\n  output \\0sig ;\nendmodule\n"
+        ),
+    )
+
+    record, reason = _load(tmp_path)
+
+    assert record is None
+    assert reason is not None and "blacklist names top-level port(s)" in reason
+
+
 @pytest.mark.parametrize("classification", _CLASSIFICATIONS)
 @pytest.mark.parametrize(
     ("case", "netlist"),

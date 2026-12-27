@@ -24,6 +24,7 @@ import re
 from collections.abc import Iterable, Sequence
 from typing import Any
 
+from .synthesize_abc import fsm_encoding_artifact
 from .synthesize_driving_cell import liberty_cell_names
 
 _COMMENT_RE = re.compile(r"//[^\n]*|/\*.*?\*/", re.DOTALL)
@@ -106,7 +107,15 @@ def build_equiv_request(
     :func:`klayout_tools.equiv_report._resolve_side`), plus whatever
     :func:`equiv_declarations` adds -- nothing, for a design with no library
     cell named in its RTL and no macro, so that request is unchanged.
-    """
+
+    Under the ``"yosys-sequential"`` engine the request also names, as its
+    own ``fsm_encoding`` field, the encoding map ``synth -encfile`` wrote
+    beside ``netlist_path`` when it wrote one (issue #10176): the recoding of
+    every state machine Yosys detected, which that engine needs to pair the
+    netlist's state registers with the RTL's. Without a map -- no state
+    machine was recoded -- or under the combinational engine, which rejects
+    any design with a register anyway, the field is left out and the request
+    is byte-identical to before this issue."""
     gold: dict[str, Any] = {"sources": list(sources), "top": hdl_toplevel}
     gate: dict[str, Any] = {
         "sources": [netlist_path],
@@ -116,6 +125,12 @@ def build_equiv_request(
     request: dict[str, Any] = {"gold": gold, "gate": gate}
     if engine is not None:
         request["engine"] = engine
+    if engine == "yosys-sequential":
+        fsm_encoding = fsm_encoding_artifact(
+            netlist_path, hdl_toplevel, repo_root=None
+        )[1]
+        if fsm_encoding is not None:
+            request["fsm_encoding"] = fsm_encoding
     if parameters:
         # Issue #3466: the gold RTL must be elaborated like the synthesis was.
         gold["parameters"] = dict(parameters)
