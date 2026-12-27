@@ -15,6 +15,8 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+## 0.10.14 (2026-12-27)
+
 - **`klt lvs` inherits the deck that extracted a pre-extracted
   `layout.netlist`** (#11045, additive — `schema_version` unchanged). A new
   request key `layout.extract_report` (pre-extracted shape only) names the
