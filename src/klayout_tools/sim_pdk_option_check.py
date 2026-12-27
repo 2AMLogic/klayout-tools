@@ -306,8 +306,8 @@ def preflight(
     A selected code the check emitted raises :class:`SimError` carrying the
     records as ``details["diagnostics"]`` -- the caller asked for exactly
     that finding to be fatal, so it is refused before any engine runs or any
-    batch job is submitted. A selected code with no finding is a no-op. ``points`` and
-    ``models_lib`` are the resolved corners whose decks surround the netlist.
+    batch job is submitted. A selected code with no finding is a no-op.
+    ``points`` and ``models_lib`` describe the corner decks around the netlist.
     """
     diagnostics = exclusion_diagnostics(
         netlist_path, pdk, overrides, lambda: composed_params(points, models_lib)
