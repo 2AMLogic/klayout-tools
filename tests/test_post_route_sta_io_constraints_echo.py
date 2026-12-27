@@ -27,6 +27,8 @@ from test_post_route_sta import (
     _stub_openroad_multi_corner,
     _stub_openroad_success,
 )
+from test_post_route_sta_derived_input_delay import _CONSTRAINTS as _DERIVED
+from test_post_route_sta_derived_input_delay import _stub_derived
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 
@@ -238,3 +240,15 @@ def test_cli_json_carries_the_io_constraints_block(tmp_path, monkeypatch, capsys
 
     out = json.loads(capsys.readouterr().out)
     assert out["io_constraints"] == _ECHO
+
+
+def test_run_sta_echoes_a_derived_entry_in_the_request_form(tmp_path, monkeypatch):
+    """Issue #10952: the echo names what the entry follows; the applied bounds
+    are per corner, in ``derived_input_delays``."""
+    request_path = _setup_success_env(tmp_path, monkeypatch, constraints=_DERIVED)
+    _stub_derived(monkeypatch)
+
+    report = run_sta(request_path)
+
+    assert report["io_constraints"]["input_delays"] == _DERIVED["input_delays"]
+    assert report["derived_input_delays"]
