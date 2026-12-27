@@ -34,7 +34,7 @@ from .fill import (
     _finite_positive,
     _layer_region,
     _load_scene,
-    _require_separate_output,
+    _require_safe_output,
     _windows,
     _write_fill,
 )
@@ -91,8 +91,9 @@ def run_fill_rules(
         }
 
     ``target_reached`` is ``None`` for a layer with neither density limit,
-    else ``False`` when it has a miss. The output is refused when it names the
-    input, exactly as :func:`~klayout_tools.fill.run_fill` refuses it.
+    else ``False`` when it has a miss. The output is refused when its name
+    selects Magic output or when it names the input, exactly as
+    :func:`~klayout_tools.fill.run_fill` refuses it.
 
     Raises :class:`~klayout_tools.fill.FillError` for a malformed or
     incomplete rules file, a ``layers`` entry the file does not map, a bad
@@ -100,7 +101,7 @@ def run_fill_rules(
     """
     rules = _chosen_rules(load_fill_rules(rules_path), layers)
     window = _finite_positive(window_um, "--window")
-    _require_separate_output(layout_path, output_path)
+    _require_safe_output(layout_path, output_path)
 
     layout, kdb, dbu, top_cell, bounds = _load_scene(
         layout_path, top, boundary, extent_um
