@@ -24,6 +24,7 @@ from pathlib import Path
 import klayout.db as kdb
 import pytest
 
+from helpers.lef_rule_skips import GF180MCU_SKIPPED_LEF_RULES, assert_lef_rule_skips
 from klayout_tools import drc
 from klayout_tools.place_and_route import run_place_and_route
 from klayout_tools.place_and_route_cell_libraries import _TAPCELL_CELLS
@@ -290,7 +291,8 @@ def test_installed_endcap_well_overhang_matches_the_table():
 
 def test_old_clearance_leaves_the_endcap_wells_inside_the_macro(old_clearance):
     report = old_clearance
-    assert report["status"] == "ok" and report["stage_reached"] == "route"
+    assert report["stage_reached"] == "route"
+    assert_lef_rule_skips(report, GF180MCU_SKIPPED_LEF_RULES, check_warnings=False)
     assert report["route_drc_violation_count"] == 0
     assert _tapcell_call(report).endswith("-halo_width_x 2 -halo_width_y 2")
     assert report["power"]["row_cut_halo_um"] == {"x_um": 2, "y_um": 2}
@@ -321,7 +323,8 @@ def test_old_clearance_leaves_the_endcap_wells_inside_the_macro(old_clearance):
 
 def test_default_halo_clears_the_endcap_wells_from_the_macro(default_halo):
     report = default_halo
-    assert report["status"] == "ok" and report["stage_reached"] == "route"
+    assert report["stage_reached"] == "route"
+    assert_lef_rule_skips(report, GF180MCU_SKIPPED_LEF_RULES, check_warnings=False)
     assert report["route_drc_violation_count"] == 0
     call = _tapcell_call(report)
     assert call.endswith("-halo_width_x 4.0") and "-halo_width_y" not in call

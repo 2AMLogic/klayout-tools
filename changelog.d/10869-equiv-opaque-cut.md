@@ -39,6 +39,7 @@
   whose type or value cannot be established also prevents the proof.
   Other opaque instances keep the `"inconclusive"` result. Cheap `--check`
   reports a changed selection as `drifted`, and the `--resume` fingerprint
-  includes it and the prepared designs the proof reads. For a `klt synthesize` netlist, run `klt equiv` on the request
+  includes it and the prepared designs the proof reads, so a cut request that
+  uses `` `include `` or `$readmem` can still resume. For a `klt synthesize` netlist, run `klt equiv` on the request
   its `--verify-equivalence` gate wrote, with the selection added. **`schema_version`
   unchanged.** See `docs/cli/equiv.md`, "Proving around one macro".

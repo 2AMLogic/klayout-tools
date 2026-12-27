@@ -143,6 +143,7 @@ def test_stage_fingerprint_follows_the_selection_and_the_design(tmp_path):
             port_map={},
             effective_timeout_s=1,
             engine="yosys-sequential",
+            engine_version=None,
             induction_depth=1,
             sim_backend="iverilog",
         )

@@ -252,6 +252,7 @@ def _run_sequential(
         port_map=port_map,
         effective_timeout_s=effective_timeout_s,
         engine=engine,
+        engine_version=engine_version,
         induction_depth=induction_depth,
         sim_backend=sim_backend,
     )
@@ -286,23 +287,22 @@ def _run_sequential(
         fingerprint,
         log_path=str(workspace.checkpoint / "equiv_seq_stage1.log"),
         netlist_path=str(workspace.checkpoint / "equiv_seq_netlist.v"),
+        sides={"gold": gold, "gate": gate},
     )
 
-    # Stage 1, run as a bounded cut-point refinement loop: each pass drops
-    # the wrongly-paired *internal* wires the previous pass could not prove
-    # (never a top-level port) from `equiv_make`'s matching, so their false
-    # cut points stop poisoning every downstream proof. See this module's
-    # docstring, "Stage 1 cut-point refinement" (issue #1353).
+    # Stage 1, run as a bounded cut-point refinement loop: each pass drops the
+    # wrongly-paired *internal* wires the previous pass could not prove (never a
+    # top-level port) from `equiv_make`'s matching, so their false cut points
+    # stop poisoning every downstream proof (module docstring, issue #1353).
     blacklisted: set[str] = set()
     refinements = 0
     total_elapsed_s = 0.0
     active_blacklist_path: str | None = None
 
     if stage1_record is not None:
-        # Resume reuse path (issue #2280): reconstruct stage 1's outcome
-        # from the committed record. An `all_proven` record yields the
-        # final envelope directly; an `unproven_cells` record falls
-        # through to stage 2 with the reconstructed state.
+        # Resume reuse path (issue #2280): reconstruct stage 1 from the
+        # committed record. `all_proven` yields the final envelope directly;
+        # `unproven_cells` falls through to stage 2 with the restored state.
         workspace.adopt(stage1_record)
         (
             resumed_report,
