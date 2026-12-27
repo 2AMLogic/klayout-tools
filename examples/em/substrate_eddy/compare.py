@@ -73,9 +73,9 @@ FEM_RUNS: dict[str, str] = {
     "small": "--box-half-um 100 --box-top-um 100 --wafer-um 200"
     " --growth 1.8 --max-step-um 40 --depth-max-step-um 60",
     "box_350": "--box-half-um 350 --box-top-um 300 --wafer-um 750"
-    " --growth 1.9 --max-step-um 70 --depth-max-step-um 80",
+    " --growth 1.9 --max-step-um 70 --depth-max-step-um 80 --iterative",
     "box_500": "--box-half-um 500 --box-top-um 400 --wafer-um 750"
-    " --growth 2.0 --max-step-um 80 --depth-max-step-um 90",
+    " --growth 2.0 --max-step-um 80 --depth-max-step-um 90 --iterative",
 }
 
 
@@ -193,17 +193,16 @@ def stage_driver(geode_fem_dir: Path) -> Path:
     return dest
 
 
-def run_fem(
-    geode_fem_dir: Path, name: str, args: list[str], result_path: Path
-) -> dict[str, Any]:
+def run_fem(geode_fem_dir: Path, args: str, result_path: Path) -> dict[str, Any]:
     stage_driver(geode_fem_dir)
-    build = ["cargo", "build", "--release", "-p", "substrate_eddy"]
-    print(f"[geode-fem] {geode_fem_dir}: {' '.join(build)}")
-    subprocess.run(build, cwd=geode_fem_dir, check=True)
     command = [
-        "target/release/substrate_eddy",
-        *args,
-        "--iterative",
+        "cargo",
+        "run",
+        "--release",
+        "-p",
+        "substrate_eddy",
+        "--",
+        *args.split(),
         "--out",
         str(result_path),
     ]
@@ -336,7 +335,7 @@ def main() -> int:
                 continue
             results["fem"][name] = {
                 "args": fem_args,
-                **run_fem(geode_fem_dir, name, fem_args, work / f"fem_{name}.json"),
+                **run_fem(geode_fem_dir, fem_args, work / f"fem_{name}.json"),
             }
     if not results["fem"]:
         parser.error("no recorded FEM runs: run with --fem --geode-fem-dir first")

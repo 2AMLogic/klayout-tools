@@ -211,8 +211,10 @@ def test_the_loop_correction_stays_within_the_recorded_fem_tolerance(loop, tmp_p
     """The independent solver cross-check of `examples/em/substrate_eddy`:
     the loop's conductivity-on minus conductivity-off correction, with the
     wafer's ground plane, against the geode-fem values recorded in its
-    `results.json`, within the tolerance recorded there (twice the spread
-    of the FEM runs over mesh and box)."""
+    `results.json`. The tolerance is the largest relative change of either
+    component at either frequency on the last FEM refinement (box_350 to
+    box_500). The 1 GHz inductive part comes closest to that limit because
+    the side walls are only about three skin depths from the loop."""
     check = json.loads(_RESULTS.read_text())["cross_check"]
     frequencies = [point["frequency_hz"] for point in check["points"]]
     with_wafer = _spec(

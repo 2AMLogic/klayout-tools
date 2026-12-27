@@ -114,7 +114,7 @@
    ]
   },
   "box_350": {
-   "args": "--box-half-um 350 --box-top-um 300 --wafer-um 750 --growth 1.9 --max-step-um 70 --depth-max-step-um 80",
+   "args": "--box-half-um 350 --box-top-um 300 --wafer-um 750 --growth 1.9 --max-step-um 70 --depth-max-step-um 80 --iterative",
    "params": {
     "half_um": 50.0,
     "bar_width_um": 2.0,
@@ -222,7 +222,7 @@
    ]
   },
   "box_500": {
-   "args": "--box-half-um 500 --box-top-um 400 --wafer-um 750 --growth 2.0 --max-step-um 80 --depth-max-step-um 90",
+   "args": "--box-half-um 500 --box-top-um 400 --wafer-um 750 --growth 2.0 --max-step-um 80 --depth-max-step-um 90 --iterative",
    "params": {
     "half_um": 50.0,
     "bar_width_um": 2.0,
