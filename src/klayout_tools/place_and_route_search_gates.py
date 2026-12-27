@@ -3,7 +3,7 @@ search (issue #11291).
 
 Pure functions over one single-run ``klt place-and-route`` report: no engine,
 no filesystem. A trial *passes* only when the flow reached ``route`` with
-``status: "ok"``, timing was constrained, and every gate limit in
+a successful status, timing was constrained, and every gate limit in
 :data:`GATE_ORDER` is met on a measurement the report actually carries -- a
 ``null`` is "unavailable" and fails its gate, never passes it. The winner is
 the passing trial with the smallest measured core area (then die area, then
@@ -18,6 +18,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from ._jsonnum import is_number
+from .place_and_route_lef_warnings import SUCCESS_STATUSES
 
 #: The documented gate order: the first entry that fails is a trial's
 #: "first failed gate" (``failed_gates[0]``). ``route_completed`` and
@@ -117,7 +118,7 @@ def evaluate_gates(
     if (
         not ran
         or graded.get("stage_reached") != "route"
-        or graded.get("status") != "ok"
+        or graded.get("status") not in SUCCESS_STATUSES
     ):
         failed.append("route_completed")
     untimed = [c for c in corners if c.get("timing_status") != "constrained"]
