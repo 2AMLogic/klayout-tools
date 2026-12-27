@@ -57,11 +57,18 @@ from typing import Any
 #:   own shape rather than inventing a ladder field). Confirmed present as
 #:   ``MACRO sg13g2_buf_16`` in the installed
 #:   ``libs.ref/sg13g2_stdcell/lef/sg13g2_stdcell.lef``.
+#: - ``sg13cmos5l_stdcell`` (issue #11310) -> ``sg13cmos5l_buf_16``: the
+#:   same LibreLane-only provenance as ``sg13g2_stdcell``, read from
+#:   IHP-Open-PDK v.0.4.0's ``ihp-sg13cmos5l/libs.tech/librelane/
+#:   sg13cmos5l_stdcell/config.tcl`` (``CTS_ROOT_BUFFER
+#:   "sg13cmos5l_buf_16"``); confirmed as ``MACRO sg13cmos5l_buf_16`` in the
+#:   installed ``libs.ref/sg13cmos5l_stdcell/lef/sg13cmos5l_stdcell.lef``.
 _CTS_BUFFER_CELLS: dict[str, str] = {
     "sky130_fd_sc_hd": "sky130_fd_sc_hd__buf_4",
     "gf180mcu_fd_sc_mcu9t5v0": "gf180mcu_fd_sc_mcu9t5v0__buf_4",
     "gf180mcu_fd_sc_mcu7t5v0": "gf180mcu_fd_sc_mcu7t5v0__buf_4",
     "sg13g2_stdcell": "sg13g2_buf_16",
+    "sg13cmos5l_stdcell": "sg13cmos5l_buf_16",
 }
 
 
@@ -183,6 +190,12 @@ _ROW_RAIL_STRAP: dict[str, tuple[str, float, float, float, str, str]] = {
 #:   since that table's job is excluding cells from *synthesis* mapping,
 #:   which this cell would never reach regardless (no combinational
 #:   function to map to).
+#: - ``sg13cmos5l_stdcell`` (issue #11310) -> ``sg13cmos5l_antennanp``, pin
+#:   ``A`` -- IHP-Open-PDK v.0.4.0's ``ihp-sg13cmos5l/libs.tech/librelane/
+#:   sg13cmos5l_stdcell/config.tcl`` names ``DIODE_CELL
+#:   "sg13cmos5l_antennanp/A"``; that LEF's only ``ANTENNACELL``-classed
+#:   macro, with exactly one signal pin (``A``; ``VDD``/``VSS`` are
+#:   ``USE POWER``/``USE GROUND``).
 #:
 #: The pin is recorded here for verification/documentation only (confirming
 #: each cell has exactly one signal pin, matching what OpenROAD's own
@@ -201,6 +214,7 @@ _ANTENNA_DIODE_CELLS: dict[str, tuple[str, str]] = {
     "gf180mcu_fd_sc_mcu9t5v0": ("gf180mcu_fd_sc_mcu9t5v0__antenna", "I"),
     "gf180mcu_fd_sc_mcu7t5v0": ("gf180mcu_fd_sc_mcu7t5v0__antenna", "I"),
     "sg13g2_stdcell": ("sg13g2_antennanp", "A"),
+    "sg13cmos5l_stdcell": ("sg13cmos5l_antennanp", "A"),
 }
 
 
@@ -352,7 +366,16 @@ _TAPCELL_CELLS: dict[str, tuple[str, str | None, int]] = {
 #: `docs/cli/place-and-route.md`'s "Live verification" section for that
 #: run's own numbers, including what a `klt drc --deck sg13g2` pass over
 #: its GDS does and does not report.
-_NO_TAPCELL_LIBRARIES: frozenset[str] = frozenset({"sg13g2_stdcell"})
+#:
+#: `sg13cmos5l_stdcell` (issue #11310) joins it on the same two citations,
+#: read from IHP-Open-PDK v.0.4.0's `ihp-sg13cmos5l/` tree: its own
+#: `sg13cmos5l_stdcell/config.tcl` says "There are no endcap and welltie
+#: cells in ihp-sg13cmos5l", the sibling `config.tcl` sets
+#: `FP_TAPCELL_DIST 0`, and the cell LEF's 84 macros include no
+#: tap/endcap-shaped master.
+_NO_TAPCELL_LIBRARIES: frozenset[str] = frozenset(
+    {"sg13g2_stdcell", "sg13cmos5l_stdcell"}
+)
 
 
 def _tapcell_masters(
@@ -406,6 +429,14 @@ def _tapcell_masters(
 #: larger `sg13g2_fill_4`/`sg13g2_fill_8` masters, but the platform's own
 #: curated list deliberately uses only the two smallest -- mirrored as-is
 #: rather than widened by analogy to sky130hd's four-size list.
+#:
+#: `sg13cmos5l_stdcell` (issue #11310) -> `sg13cmos5l_decap_4`,
+#: `sg13cmos5l_decap_8`, `sg13cmos5l_fill_1`, `sg13cmos5l_fill_2`: that
+#: library's own `DECAP_CELLS "sg13cmos5l_decap_*"` (the glob spelled out:
+#: the two decap `MACRO`s its LEF declares) and `FILL_CELLS` in IHP-Open-PDK
+#: v.0.4.0's `sg13cmos5l_stdcell/config.tcl`. LibreLane 3.0.0's
+#: `openroad/fill.tcl` passes both lists to one `filler_placement` call, so
+#: the built-in default does the same.
 _FILLER_CELLS: dict[str, tuple[str, ...]] = {
     "sky130_fd_sc_hd": (
         "sky130_fd_sc_hd__fill_1",
@@ -432,6 +463,12 @@ _FILLER_CELLS: dict[str, tuple[str, ...]] = {
         "gf180mcu_fd_sc_mcu7t5v0__fill_1",
     ),
     "sg13g2_stdcell": ("sg13g2_fill_1", "sg13g2_fill_2"),
+    "sg13cmos5l_stdcell": (
+        "sg13cmos5l_decap_4",
+        "sg13cmos5l_decap_8",
+        "sg13cmos5l_fill_1",
+        "sg13cmos5l_fill_2",
+    ),
 }
 
 

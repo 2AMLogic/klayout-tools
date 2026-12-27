@@ -14,9 +14,23 @@ import re
 from typing import Any
 
 from ._sta_request_diag import extract_block as _extract_block
+from .post_route_sta_limit_census import (
+    _MAX_CAP_CENSUS_BEGIN,
+    _MAX_CAP_CENSUS_END,
+    _MAX_SLEW_CENSUS_BEGIN,
+    _MAX_SLEW_CENSUS_END,
+    _MIN_PERIOD_CENSUS_BEGIN,
+    _MIN_PERIOD_CENSUS_END,
+    _MIN_PULSE_CENSUS_BEGIN,
+    _MIN_PULSE_CENSUS_END,
+    _limit_census_by_class,
+    _limit_census_lines,
+)
 
 #: Marker pairs and sentinels for the per-corner ``electrical_checks`` block
-#: (issue #3005): one ``report_check_types -violators`` region per limit class.
+#: (issue #3005): one ``report_check_types -violators`` region per limit class,
+#: followed by that class's limit census (issue #11278, see
+#: :mod:`klayout_tools.post_route_sta_limit_census`).
 #: See :func:`_electrical_check_lines` / :func:`_parse_electrical_check`.
 _MAX_SLEW_BEGIN = "===KLT_STA_MAX_SLEW_BEGIN==="
 _MAX_SLEW_END = "===KLT_STA_MAX_SLEW_END==="
@@ -118,13 +132,44 @@ def _electrical_check_lines() -> list[str]:
     redirect so later output is not swallowed; a missing
     block is ``not_run``). For every violating pin a ``KLT_ELECTRICAL_NET``
     row maps it to its net (ports are their own net) so distinct nets can be
-    counted."""
+    counted. Each violator block is followed by its own limit-census block
+    (issue #11278): the same report with every check listed, counted inside
+    the session, after the violator block's end marker so the two are read
+    independently."""
     lines = ["set_cmd_units -time ns -capacitance pF"]
-    for flag, begin, end in (
-        ("-max_slew", _MAX_SLEW_BEGIN, _MAX_SLEW_END),
-        ("-max_capacitance", _MAX_CAP_BEGIN, _MAX_CAP_END),
-        ("-min_pulse_width", _MIN_PULSE_BEGIN, _MIN_PULSE_END),
-        ("-min_period", _MIN_PERIOD_BEGIN, _MIN_PERIOD_END),
+    for flag, begin, end, census_begin, census_end, population in (
+        (
+            "-max_slew",
+            _MAX_SLEW_BEGIN,
+            _MAX_SLEW_END,
+            _MAX_SLEW_CENSUS_BEGIN,
+            _MAX_SLEW_CENSUS_END,
+            "slew_pins",
+        ),
+        (
+            "-max_capacitance",
+            _MAX_CAP_BEGIN,
+            _MAX_CAP_END,
+            _MAX_CAP_CENSUS_BEGIN,
+            _MAX_CAP_CENSUS_END,
+            "cap_pins",
+        ),
+        (
+            "-min_pulse_width",
+            _MIN_PULSE_BEGIN,
+            _MIN_PULSE_END,
+            _MIN_PULSE_CENSUS_BEGIN,
+            _MIN_PULSE_CENSUS_END,
+            "clock_end_edges",
+        ),
+        (
+            "-min_period",
+            _MIN_PERIOD_BEGIN,
+            _MIN_PERIOD_END,
+            _MIN_PERIOD_CENSUS_BEGIN,
+            _MIN_PERIOD_CENSUS_END,
+            "clock_end_pins",
+        ),
     ):
         lines += [
             f'puts "{begin}"',
@@ -171,6 +216,7 @@ def _electrical_check_lines() -> list[str]:
             "}",
             f'puts "{end}"',
         ]
+        lines += _limit_census_lines(census_begin, census_end, flag, population)
     return lines
 
 
@@ -341,19 +387,29 @@ def _electrical_checks_block(stdout: str, has_spef: bool) -> dict[str, Any]:
     ``parasitics_source`` is ``"spef"`` when the numbers are against the
     caller-supplied extracted SPEF, and ``"none"`` for LEF/DEF-only wire
     models or a netlist session's wire-load estimate (issue #9740), whose
-    effective model the ``wire_load`` block reports."""
+    effective model the ``wire_load`` block reports.
+
+    Each class also carries ``limit_census`` (issue #11278): how many pins
+    or checks had a limit, how many had none, and how many the engine
+    skipped, read from that class's own census block independently of the
+    violator table."""
+    census = _limit_census_by_class(stdout)
     return {
         "parasitics_source": "spef" if has_spef else "none",
-        "max_transition": _parse_electrical_check(
-            stdout, _MAX_SLEW_BEGIN, _MAX_SLEW_END, "ns"
-        ),
-        "max_capacitance": _parse_electrical_check(
-            stdout, _MAX_CAP_BEGIN, _MAX_CAP_END, "pF"
-        ),
-        "min_pulse_width": _parse_electrical_slack_check(
-            stdout, _MIN_PULSE_BEGIN, _MIN_PULSE_END
-        ),
-        "min_period": _parse_electrical_slack_check(
-            stdout, _MIN_PERIOD_BEGIN, _MIN_PERIOD_END
-        ),
+        "max_transition": {
+            **_parse_electrical_check(stdout, _MAX_SLEW_BEGIN, _MAX_SLEW_END, "ns"),
+            "limit_census": census["max_transition"],
+        },
+        "max_capacitance": {
+            **_parse_electrical_check(stdout, _MAX_CAP_BEGIN, _MAX_CAP_END, "pF"),
+            "limit_census": census["max_capacitance"],
+        },
+        "min_pulse_width": {
+            **_parse_electrical_slack_check(stdout, _MIN_PULSE_BEGIN, _MIN_PULSE_END),
+            "limit_census": census["min_pulse_width"],
+        },
+        "min_period": {
+            **_parse_electrical_slack_check(stdout, _MIN_PERIOD_BEGIN, _MIN_PERIOD_END),
+            "limit_census": census["min_period"],
+        },
     }

@@ -128,15 +128,28 @@ def write_mapping(
     pdk_root: str | None,
     run_frontend: list[str] | None = None,
     run_tail: list[str] | None = None,
+    encfile_path: str | None = None,
     memory_nordff: bool = False,
 ) -> str | StagedMapping:
+    """Write the mapping scripts. ``encfile_path`` (issue #10176) is the
+    absolute FSM encoding map path ``synth -encfile`` writes; it takes the
+    same path form as every other embedded output path (repo-relative in the
+    commit form, absolute in the runnable one)."""
     from .synthesize_script import _publish_script, _script_path_text
 
+    def encfile(repo: str | None) -> str | None:
+        if encfile_path is None:
+            return None
+        return _script_path_text(encfile_path, repo_root=repo)
+
     if timeout_s is None:
-        synth = synth_lines(top, fast, memory_nordff=memory_nordff)
+        synth = synth_lines(top, fast, encfile(repo_root), memory_nordff=memory_nordff)
         run_lines = None
         if run_frontend is not None:
-            run_lines = run_frontend + synth + (run_tail or [])
+            run_synth = synth_lines(
+                top, fast, encfile(None), memory_nordff=memory_nordff
+            )
+            run_lines = run_frontend + run_synth + (run_tail or [])
         return _publish_script(
             script_path,
             frontend + synth + tail,
@@ -156,9 +169,14 @@ def write_mapping(
     ):
         before = path_text(netlist.with_suffix(".il"), repo)
         after = path_text(script.parent / f"{top}_post_abc.il", repo)
+        enc = (
+            ""
+            if encfile_path is None
+            else f" -encfile {path_text(Path(encfile_path), repo)}"
+        )
         pre = [
             *active_frontend,
-            f"synth -noabc -top {top}{synth_flags(memory_nordff)}",
+            f"synth -noabc -top {top}{synth_flags(memory_nordff)}{enc}",
             f"write_rtlil {before}",
             f"write_verilog -noattr {path_text(netlist, repo)}",
             f"tee -q -o {path_text(stats, repo)} stat -json -top {top}",

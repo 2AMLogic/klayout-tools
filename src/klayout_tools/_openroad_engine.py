@@ -6,7 +6,6 @@ See ``_openroad_io.py`` for script and metrics file handling.
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import subprocess
@@ -23,6 +22,7 @@ from ._openroad_logs import (
     _CONTAINER_ID_WAIT_S,
     _captured_text,
     _LiveLogs,
+    _log_error_context,
     _track_container_id,
 )
 from ._openroad_process import _communicate, _kill_openroad_run, _termination_signals
@@ -290,10 +290,6 @@ def _launch_failure_hint(exc: OSError) -> str:
     return f" -- {cause}; {_install_or_batch_remedy(batch_host)}"
 
 
-def _log_error_context(message: str, record: dict[str, Any]) -> str:
-    return f"{message} -- openroad invocation: {json.dumps(record, sort_keys=True)}"
-
-
 def run_openroad(
     script_path: str,
     metrics_path: str,
@@ -368,12 +364,15 @@ def run_openroad(
         except subprocess.TimeoutExpired as exc:
             expired = deadline is not None and time.monotonic() >= deadline
             stop(proc)
-            _, record = retain("timed_out", None, exc.stdout, exc.stderr)
+            data, record = retain("timed_out", None, exc.stdout, exc.stderr)
             message = f"openroad timed out: {exc}"
             if expired:
                 script = record["script_name"]
                 message = f"openroad {script} timed out after {timeout_s} seconds"
-            raise error_cls(_log_error_context(message, record)) from exc
+            error = error_cls(_log_error_context(message, record))
+            # What the engine printed before it was stopped (issue #11124).
+            error.__dict__["partial_stdout"] = _captured_text(data["stdout"])
+            raise error from exc
         except BaseException as exc:
             stop(proc)
             _, record = retain(
