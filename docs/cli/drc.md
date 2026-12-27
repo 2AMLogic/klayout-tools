@@ -6,8 +6,8 @@ report violations as structured data.
 ```
 klt drc <file> --deck sky130|gf180mcu|sg13g2|sg13cmos5l [--top <cell>] [--rules '<id|glob>,...'] [--expect-deck-hash <hash>] [--pdk <variant> [--pdk-root <path>]] [--negative-control <layout> [--negative-control-categories <A,B>]] [--format text|json]
 klt drc --deck sky130|gf180mcu|sg13g2|sg13cmos5l --list-rules [--format text|json]
-klt drc <file> --engine both --deck <name> [--deck-file <path> | --pdk <variant> [--pdk-root <path>]] [--repeat <N>] [--keep-deck-artifacts <DIR>] [--format text|json]
-klt drc <file> --engine klayout [--deck-file <path> | --pdk <variant> [--pdk-root <path>]] [--timeout-s <seconds>] [--allow-deck-errors] [--allow-missing-host-tools] [--min-klayout-version <X.Y.Z>] [--klayout-binary <path>] [--repeat <N>] [--keep-deck-artifacts <DIR>] [--negative-control <layout> [--negative-control-categories <A,B>]] [--expect-rule-categories <N> | --expect-rule-categories-file <path>] [--expect-deck-hash <hash>] [--format text|json]
+klt drc <file> --engine both --deck <name> [--deck-file <path> | --pdk <variant> [--pdk-root <path>]] [--repeat <N>] [--keep-deck-artifacts <DIR>] [--omit-deck-output] [--format text|json]
+klt drc <file> --engine klayout [--deck-file <path> | --pdk <variant> [--pdk-root <path>]] [--timeout-s <seconds>] [--allow-deck-errors] [--allow-missing-host-tools] [--min-klayout-version <X.Y.Z>] [--klayout-binary <path>] [--repeat <N>] [--keep-deck-artifacts <DIR>] [--omit-deck-output] [--negative-control <layout> [--negative-control-categories <A,B>]] [--expect-rule-categories <N> | --expect-rule-categories-file <path>] [--expect-deck-hash <hash>] [--format text|json]
 klt drc <file> --deck <name> --waivers <waivers.json> [--format text|json]
 klt drc <file> --deck <name> -o <report.json[.gz]> [--format text|json]
 klt drc <request.json>|-|'{...}' [--format text|json]
@@ -267,6 +267,7 @@ A `--engine klayout` run, with the native deck's own script globals:
 | `allow_missing_host_tools` | boolean | `--allow-missing-host-tools` |
 | `min_klayout_version` | string | `--min-klayout-version` (dotted decimal, e.g. `"0.30.12"`) |
 | `keep_deck_artifacts` | string | `--keep-deck-artifacts DIR` (`klayout` or `both`). A relative directory resolves against the request document’s directory. |
+| `omit_deck_output` | boolean | `--omit-deck-output` (`klayout` or `both`). See "Engine" → `"klayout"`. |
 | `klayout_binary` | string | `--klayout-binary` (a path, resolved relative to the request document's directory) |
 | `repeat` | integer | Number of native deck runs for `klayout` or `both` (1–50). An invalid count is an application error (exit `1`) before either engine runs, as with `--repeat`. |
 | `negative_control` | string | `--negative-control` (a path, resolved relative to the request document's directory) |
@@ -282,8 +283,8 @@ A `--engine klayout` run, with the native deck's own script globals:
 | `tile` | string | `--tile` (issue #4226; `"<cols>x<rows>"`, odd counts, e.g. `"3x1"`). Curated engine only — see "Abutment context". |
 | `portable_paths` | boolean | `--portable-paths` |
 
-`portable_paths` (issue #8986) is the one field that shapes the report rather
-than the run: `true` rewrites the returned report's host paths to a committable
+`portable_paths` (issue #8986) and `omit_deck_output` (issue #11117) shape the
+report rather than the run. For `portable_paths`, `true` rewrites the returned report's host paths to a committable
 form and adds `portable_paths: true`; absent or `false` leaves the report
 unchanged. Any value that is not a boolean is an application error (exit `1`).
 See "Engine" → `"klayout"` → "Pinning the KLayout application". Under
@@ -753,6 +754,9 @@ klt drc layout/top.gds --deck sky130 --pdk sky130A --format json \
   `job_ceiling`, `stderr_tail`). The exit code is recomputed from the
   report: `0` / `3` / `4` mean what they mean locally. `-o` writes the
   collected report on this host.
+- **`--omit-deck-output` is applied on this host too.** The field is not
+  forwarded to the runner; `deck_output` is dropped from the collected report
+  here.
 - **`--portable-paths` is applied on this host, not by the runner** (issue
   #9007). The field never reaches the runner's `request.json`: the extracted
   tree there has no repository, so a rewrite on the runner could only
@@ -1762,6 +1766,21 @@ real open_pdks install never pays for the extra probe.
   contract). `--rerun` excludes the field from its diff, since a deck may
   legitimately echo timings or per-run paths; treat the log as evidence a
   human or downstream consumer cites, not a status upgrade.
+- **Leaving the log out of the report (issue #11117).** KLayout deck logs
+  carry `Elapsed:` and `Memory:` values, so two runs of the same layout,
+  deck and options write reports that differ in `deck_output` alone. Pass
+  `--omit-deck-output` (request field `omit_deck_output`) to leave the field
+  out, for example when committing a report as evidence and comparing a
+  regeneration byte for byte:
+  `klt drc chip.gds --engine klayout --pdk sky130A --omit-deck-output -o drc.json`.
+  It applies to `--engine klayout` and to `reports.native` under
+  `--engine both`; `--engine curated` and `--check` refuse it. Verdict, exit
+  code and the fields read from the log (`engine_deck_errors`,
+  `provenance.deck.options_effective`) are unchanged, and `--check --rerun`
+  still reports `match`. It removes this one field only, so two places can
+  still carry run-to-run log differences: `--keep-deck-artifacts` records
+  hashes of the raw logs in `deck_artifacts`, and a `--engine both` run whose
+  native deck failed quotes KLayout's output in `comparison.error.message`.
 - **Effective gf180mcu settings.** The runset echoes its worker and thread
   counts, run mode, MIM option, metal level and top metal at startup.
   The native report records these in `provenance.deck.options_effective`,
@@ -2015,10 +2034,47 @@ real open_pdks install never pays for the extra probe.
   geometry, or a `bbox` straddling an instance boundary — stay `null`/`null`
   with the top `cell` as the only honest attribution, and so do markers the
   deck reported under an RDB `<cell>` other than the selected top cell
-  (their coordinates are in another frame than the walk's). An RDB item
-  carries no rule or layer identity, so the curated engine's ownership test
-  is not available here: a marker that merely lands inside an instance is
-  filed under it, even when that instance drew none of it.
+  (their coordinates are in another frame than the walk's). Those markers
+  get their chip location in the separate fields described in the next
+  bullet. An RDB item carries no rule or layer identity, so the curated
+  engine's ownership test is not available here: a marker that merely lands
+  inside an instance is filed under it, even when that instance drew none of
+  it.
+- **Child-cell markers: `placement_count` and `top_bbox`** (issue #11127).
+  In `run_mode=deep` a deck reports most markers under a child cell, with
+  `bbox`/`polygon` in that cell's frame, unlike the curated engine's top-cell
+  coordinates. Every violation whose `cell` is not the selected top cell also
+  carries:
+  - `placement_count` — how many times the marker is placed under the top
+    cell, counting each array member and each nesting path;
+  - `top_bbox` — the marker's `bbox` under one of those placements (rotation,
+    mirroring, magnification, nesting and arrays applied), in top-cell
+    database units: the placement giving the lowest
+    `(left, bottom, right, top)`, so it is the same on every run. At an angle
+    that is not a multiple of 90 degrees it is the box around the rotated
+    `bbox`.
+
+  Placements are read from the input layout, not from the RDB report, so a
+  deck that narrows its own source (`clip`, `touching`) does not narrow the
+  count. Both fields are absent on top-cell markers. Both are `null` when the
+  marker has no coordinates, when `cell` does not match exactly one layout
+  cell placed under the top cell, or when the placements of a **cell
+  variant** are not determined.
+
+  KLayout's deep mode splits a cell when an operation depends on how it is
+  placed, and reports `NAME:<variant>` (`inv:m0`, `inv:r90`, `inv:r0*2`,
+  `inv:r0;r90`). A variant covers only some placements, and the report does
+  not say which operation made the split. For example, `r0` means R0 alone
+  after an edge-angle filter, but also R180 and both mirrors after an
+  x/y-anisotropic sizing. A variant is located only when every split KLayout
+  could have made from the variant names in the report selects the same
+  placements. Mirrored or 180-degree siblings (`inv:m0`, `inv:r180`), as in
+  a standard-cell block, settle it. A lone `inv:r0` beside mirrored
+  placements stays `null`. Grid variants from deep-mode snapping
+  (`r0(-0.002,0)`) depend on a grid the report does not record: if the report
+  names any, no variant is located. One case cannot be detected: an off-grid
+  placement in a snapping deck whose own variant has no marker anywhere in
+  the report would still be counted.
 - **`bbox`/`polygon` fidelity depends on the RDB value kind.** Every
   coordinate pair embedded in an item's reported geometry contributes to
   `bbox` (converted from the RDB's micrometre user units back to the input
@@ -3028,7 +3084,7 @@ flagged.
 ### `"both"` — cross-check the two engines (issue #3973)
 
 ```
-klt drc <file> --engine both --deck <name> [--deck-file <path> | --pdk <variant> [--pdk-root <path>]] [--repeat <N>] [--keep-deck-artifacts <DIR>] [--format text|json]
+klt drc <file> --engine both --deck <name> [--deck-file <path> | --pdk <variant> [--pdk-root <path>]] [--repeat <N>] [--keep-deck-artifacts <DIR>] [--omit-deck-output] [--format text|json]
 ```
 
 Runs the curated deck (`--deck`) and the PDK-native deck on the **same
@@ -5889,6 +5945,8 @@ zero-violation case (where `drc__error__count` is `0`).
 | `source_cell` | string \| null       | Cell-definition name of the placed instance that *owns* this violation: the innermost one whose bounding box fully contains its `bbox` **and** that drew a shape the rule measures there, or the deeper instance under which all of its source shapes lie (curated engine, issue #9548) — the originating standard cell for a hierarchical, machine-generated layout. `null` when no placement is named: top-level geometry, or source shapes under more than one placement with no containing instance that drew any of them. For a native physical-layer `ongrid` marker the owner is the one placement whose own source edges supply the offending coordinate, else `null`. `--engine klayout`: the innermost containing instance, with no ownership test. See "Per-instance attribution" below. |
 | `source_path` | array\<string\> \| null | The instance chain from the top cell's direct child down to `source_cell` (inclusive), e.g. `["block_a", "sky130_fd_sc_hd__inv_2"]`; a single-element list for a directly-placed leaf. `null` exactly when `source_cell` is `null`. |
 | `bbox`        | object (dbu ints)    | `{"left", "bottom", "right", "top"}`, in database units.                     |
+| `placement_count` | integer \| null | `--engine klayout` only, and only on a violation whose `cell` is not the top cell: the number of placements of the marker under the top cell. `null` when not determined. See "Child-cell markers" under `--engine klayout`. |
+| `top_bbox`    | object (dbu ints) \| null | Same presence as `placement_count`: `bbox` in top-cell coordinates under the first placement. |
 | `polygon`     | array\<[x,y]\> \| null | Vertices in database units, or `null` if the check produced a degenerate edge pair that could not be converted to a polygon. A two-dimensional edge-pair marker lists its outline vertices in perimeter order. Connect the last vertex to the first to close the ring. Parallel edges form a quadrilateral. At a chamfer or where the measured edges double back, the outline can be a triangle with an intermediate collinear point omitted. The starting vertex and winding are unspecified. A marker whose hull is zero-area — every vertex collinear on the failing edge, which a total-deficit edge pair produces (e.g. an `enclosing` violation where the enclosed edge is exactly coincident with the enclosing edge, zero extension) — is reported as a 2-point segment `[min, max]` spanning the failing edge's full extent, not as the self-touching quad the hull literally is. |
 | `cycle_shapes` | array\<object\>, optional | The shapes of an unsplittable group; present on `mask_split` violations only. See "Two-mask check kinds" above. |
 

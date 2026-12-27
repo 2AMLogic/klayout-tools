@@ -342,6 +342,7 @@ def attach_split(
                 sub,
                 corner_count=1,
                 timeout_s=sim_batch_plan.deck_serial_worst_s(units),
+                check_budget_ceiling=False,
             )
             report, state = _attach_shard(
                 config, manifest, entry, worker, outdir, collect_partial, request
