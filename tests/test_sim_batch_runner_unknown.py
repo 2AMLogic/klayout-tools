@@ -9,6 +9,7 @@ no-``aws``/no-S3 fake-transport discipline holds.
 from __future__ import annotations
 
 import json
+import subprocess
 
 import pytest
 
@@ -18,7 +19,7 @@ from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_runner_version as runner_version
 from klayout_tools.cli import main
 from klayout_tools.sim_batch_image import (
-    read_batch_runner_images,
+    read_batch_runner_pointer,
     separate_image_profile,
 )
 from klayout_tools.sim_batch_runner_version import unknown_runner_warning
@@ -40,6 +41,7 @@ from test_sim_batch import (
     _write_body,
     _write_request,
 )
+from test_sim_batch_image import UNREADABLE_POINTERS, serve_pointer
 
 _UNREADABLE = "the fleet runner's klt version could not be read"
 _RULE = "the runner's klt major.minor to equal the client's (0.7)"
@@ -307,7 +309,7 @@ def test_separate_image_profile_pdk_is_unknown_by_design_and_silent(
 ):
     # The real reader: it serves no S3 read at all for this PDK.
     monkeypatch.setattr(
-        sb.sim_batch_image, "read_batch_runner_images", read_batch_runner_images
+        sb.sim_batch_image, "read_batch_runner_pointer", read_batch_runner_pointer
     )
     _pin_client_version(monkeypatch, _PRELAUNCH_CLIENT)
     runner = _submitting_runner()
@@ -340,6 +342,116 @@ def test_separate_image_profile_pdk_is_unknown_by_design_and_silent(
 )
 def test_separate_image_profile_is_the_pointer_readers_own_rule(pdk, separate):
     assert separate_image_profile(pdk) is separate
+
+
+# --- the cause of an unknown (issue #11336) --------------------------------- #
+
+
+def _cause_warning(stderr: str) -> str:
+    [line] = _unknown_warnings(stderr)
+    return line
+
+
+@pytest.mark.parametrize(
+    ("reason", "timeout_s", "names", "leads_with"),
+    [
+        ("timeout", 5.0, "timed out after 5s", "re-run the request"),
+        (
+            "read_failed",
+            None,
+            "not proof that no pointer is published",
+            "check the submit",
+        ),
+        (
+            "invalid",
+            None,
+            "not a usable eda-batch-image/1 record",
+            "update the runner image",
+        ),
+    ],
+)
+def test_warning_names_the_cause_and_leads_with_its_remedy(
+    reason, timeout_s, names, leads_with
+):
+    line = unknown_runner_warning(_PRELAUNCH_CLIENT, reason, timeout_s=timeout_s)
+
+    assert _UNREADABLE in line and _RULE in line
+    assert names in line
+    assert f"-- {leads_with}" in line
+    assert line.endswith("(see docs/cli/sim.md)")
+
+
+def test_a_timed_out_read_points_at_a_re_run_not_an_image_update():
+    line = unknown_runner_warning(_PRELAUNCH_CLIENT, "timeout", timeout_s=5.0)
+
+    assert "re-run the request" in line
+    assert "batch.image_pointer_timeout_s above 5s" in line
+    assert "update the runner image" not in line
+
+
+def test_a_timeout_warning_without_a_budget_names_no_number():
+    line = unknown_runner_warning(_PRELAUNCH_CLIENT, "timeout")
+
+    assert "timed out" in line
+    assert "batch.image_pointer_timeout_s" in line
+    assert " above " not in line
+
+
+@pytest.mark.parametrize(("payload", "code", "reason", "reads"), UNREADABLE_POINTERS)
+def test_dry_run_reports_why_the_pointer_was_unreadable(
+    tmp_path, monkeypatch, capsys, payload, code, reason, reads
+):
+    """The real reader through the CLI: one read (two for a timeout), the dry
+    run still ``valid``, the cause in the report and on stderr."""
+    calls = serve_pointer(monkeypatch, payload, code=code)
+    path = _write_request(tmp_path, _three_corner_request(tmp_path))
+
+    assert main(["sim", str(path), "--dry-run", "--format", "json"]) == 0
+
+    captured = capsys.readouterr()
+    report = json.loads(captured.out)
+    assert report["status"] == "valid"
+    assert report["published_runner"] == {
+        "status": "unknown",
+        "client_klt_version": "0.9.1",
+        "images": [],
+        "status_reason": reason,
+    }
+    assert len(calls) == reads
+    line = _cause_warning(captured.err)
+    assert line.startswith("klt sim: warning: ")
+    assert _UNREADABLE not in captured.out
+
+
+def test_a_slow_pointer_read_on_the_submit_path_warns_once_and_proceeds(
+    tmp_path, monkeypatch, capsys
+):
+    runner = _submitting_runner()
+    _install_fake_batch_transport(monkeypatch, runner=runner)
+    monkeypatch.setattr(
+        sb.sim_batch_image, "read_batch_runner_pointer", read_batch_runner_pointer
+    )
+    _pin_client_version(monkeypatch, _PRELAUNCH_CLIENT)
+    budgets: list[float] = []
+
+    def _record(argv, timeout_s):
+        if argv[-1].endswith("/current.json"):
+            budgets.append(timeout_s)
+            raise subprocess.TimeoutExpired(argv, timeout_s)
+        return runner(argv, timeout_s)
+
+    monkeypatch.setattr(sb, "_run_subprocess", _record)
+    request = _three_corner_request(tmp_path)
+    request["batch"]["image_pointer_timeout_s"] = 12
+
+    report = sim.run_sim(str(_write_request(tmp_path, request)))
+
+    assert budgets == [12.0, 12.0]  # the request's budget, the first read and one retry
+    assert [c["corner_id"] for c in report["corners"]] == list(_CORNER_IDS)
+    assert len(runner.argvs_matching("launch", "--apply")) == 1
+    line = _cause_warning(capsys.readouterr().err)
+    assert "timed out after 12s" in line
+    assert "batch.image_pointer_timeout_s above 12s" in line
 
 
 # --- the message ------------------------------------------------------------ #

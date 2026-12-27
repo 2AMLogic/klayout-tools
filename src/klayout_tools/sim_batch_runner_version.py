@@ -19,13 +19,51 @@ from .sim_remote import ShardResult, _lost_shard_corner
 if TYPE_CHECKING:
     from .sim_corner_point import CornerPoint
 
+#: For each :attr:`~klayout_tools.sim_batch_image.PointerRead.reason`, how
+#: the pointer came to be unreadable and the remedy it leads with (issue
+#: #11336). ``None`` is an ``unknown`` with no failed read behind it, so the
+#: generic wording stands and with it the #9009 remedies.
+_UNKNOWN_RUNNER_CAUSES: dict[str | None, tuple[str, str]] = {
+    None: (
+        "",
+        "submit from a client of the runner's major.minor, or update the runner image",
+    ),
+    "timeout": (
+        " because every attempt to read it timed out (a loaded client host "
+        "is the usual cause)",
+        "re-run the request once the client host is less loaded, or raise "
+        "batch.image_pointer_timeout_s",
+    ),
+    "read_failed": (
+        " because the read command failed (a non-zero exit or one that could "
+        "not start; credential, profile and access errors included, so this "
+        "is not proof that no pointer is published)",
+        "check the submit profile, region and credentials, then re-run; or "
+        "submit from a client of the runner's major.minor",
+    ),
+    "invalid": (
+        " because the record it published is not a usable eda-batch-image/1 record",
+        "update the runner image (which republishes the pointer), or submit "
+        "from a client of the runner's major.minor",
+    ),
+}
 
-def unknown_runner_warning(client: str) -> str | None:
+
+def unknown_runner_warning(
+    client: str, reason: str | None = None, *, timeout_s: float | None = None
+) -> str | None:
     """The stderr line for an ``unknown`` published runner under
     ``runner_version_check: "enforce"`` (issue #9009): the client cannot
     compare versions before launch, so the rule the runner will apply is
     stated instead, with the client's major.minor named. The runner's
     version is unknown, so none is named for it.
+
+    ``reason`` is :attr:`~klayout_tools.sim_batch_image.PointerRead.reason`
+    of the read that found nothing (issue #11336): the line names that cause
+    and leads with its own remedy -- a timed-out read is re-run (or given a
+    larger ``timeout_s`` budget), a failed read command is a credentials
+    or access problem to check, and only an invalid record points at the
+    runner image. ``None`` keeps the generic wording.
 
     ``None`` when the client's own version has no major.minor: such a
     client cannot be pinned at all and the job command refuses it with its
@@ -34,14 +72,20 @@ def unknown_runner_warning(client: str) -> str | None:
     release = _runner_gate_release(client)
     if release is None:
         return None
+    cause, remedy = _UNKNOWN_RUNNER_CAUSES.get(reason, _UNKNOWN_RUNNER_CAUSES[None])
+    if reason == "timeout" and timeout_s is not None:
+        cause = (
+            " because every attempt to read it timed out after "
+            f"{timeout_s:g}s (a loaded client host is the usual cause)"
+        )
+        remedy += f" above {timeout_s:g}s"
     return (
         "klt sim: warning: the fleet runner's klt version could not be read "
-        "from the published batch image pointer, so it cannot be checked "
-        f"against this client (klt {client}) before launch; the runner-side "
-        "gate requires the runner's klt major.minor to equal the client's "
-        f"({release}) and otherwise refuses the job with exit 87 after the "
-        "instance launches -- submit from a client of the runner's "
-        "major.minor, or update the runner image (see docs/cli/sim.md)"
+        "from the published batch image pointer" + cause + ", so it cannot be "
+        f"checked against this client (klt {client}) before launch; the "
+        "runner-side gate requires the runner's klt major.minor to equal the "
+        f"client's ({release}) and otherwise refuses the job with exit 87 "
+        f"after the instance launches -- {remedy} (see docs/cli/sim.md)"
     )
 
 
@@ -59,7 +103,11 @@ def warn_unknown_runner(request: dict[str, Any], assessment: dict[str, Any]) -> 
     pdk = (request.get("models") or {}).get("pdk")
     if separate_image_profile(str(pdk) if pdk else None):
         return
-    warning = unknown_runner_warning(assessment["client_klt_version"])
+    warning = unknown_runner_warning(
+        assessment["client_klt_version"],
+        assessment.get("reason"),
+        timeout_s=assessment.get("pointer_timeout_s"),
+    )
     if warning is not None:
         _warn.warn(warning)
 

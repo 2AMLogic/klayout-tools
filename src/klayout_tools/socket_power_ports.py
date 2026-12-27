@@ -9,6 +9,12 @@ keeps only the pin/outline/reserved-layer checks and their orchestration.
 ``from klayout_tools.socket_check import ...`` -- ``klt lef-abstract``,
 ``klt lvs``, ``klt signoff`` -- keeps working.
 
+A ``conductor_only`` pin (issue #10916) has no label, so its port fact
+carries ``conductor_only: true`` and :func:`assess_power_port` waives the
+label gate alone for it. The ``pins`` check grades such an entry against
+the same conductor layers, searched through :func:`_conductor_layers` and
+:func:`_merged_region`.
+
 Two layers, kept apart on purpose:
 
 - **Measurement** (:func:`_power_ports`, :func:`_port_facts`) reads the layout
@@ -118,6 +124,41 @@ def _sibling_datatypes(layout: Any, layer: tuple[int, int]) -> list[tuple[int, i
     ]
 
 
+def _conductor_layers(layout: Any, pin: dict[str, Any]) -> list[tuple[int, int]]:
+    """The layers a pin's drawn conductor is looked up on, in search order:
+    its explicit ``metal_layer``, else its ``layer`` and then that GDS
+    layer's other datatypes (:func:`_sibling_datatypes`, issue #9154). One
+    definition for the ``power_ports`` facts and the ``pins`` check's
+    ``conductor_only`` entries (issue #10916), so neither looks for a pin's
+    conductor on a layer the other does not."""
+    declared = pin["metal_layer"]
+    if declared is not None:
+        return [declared]
+    return [pin["layer"]] + _sibling_datatypes(layout, pin["layer"])
+
+
+def _merged_region(
+    layout: Any,
+    top_cells: list[Any],
+    layer: tuple[int, int],
+    region_cache: dict[tuple[int, int], Any],
+) -> Any:
+    """The merged region of ``layer`` across ``top_cells``, memoised in
+    ``region_cache`` by layer tuple, so a layer shared by several pins --
+    or by the ``power_ports`` facts and the ``pins`` check -- is merged
+    once."""
+    import klayout.db as kdb
+
+    if layer not in region_cache:
+        region = kdb.Region()
+        layer_index = layout.find_layer(layer[0], layer[1])
+        if layer_index is not None:
+            for cell in top_cells:
+                region.insert(kdb.Region(cell.begin_shapes_rec(layer_index)))
+        region_cache[layer] = region.merged()
+    return region_cache[layer]
+
+
 def _find_port(
     layout: Any,
     top_cells: list[Any],
@@ -127,19 +168,9 @@ def _find_port(
 ) -> tuple[Any, Any, tuple[int, int]] | None:
     """``(merged region, port, layer)`` for the first of ``layers`` whose
     merged region interacts with ``probe`` -- the port being that interacting
-    part -- else ``None``. Regions are memoised in ``region_cache`` by layer
-    tuple, so a sibling datatype shared by several pins is merged once."""
-    import klayout.db as kdb
-
+    part -- else ``None``."""
     for layer in layers:
-        if layer not in region_cache:
-            region = kdb.Region()
-            layer_index = layout.find_layer(layer[0], layer[1])
-            if layer_index is not None:
-                for cell in top_cells:
-                    region.insert(kdb.Region(cell.begin_shapes_rec(layer_index)))
-            region_cache[layer] = region.merged()
-        merged = region_cache[layer]
+        merged = _merged_region(layout, top_cells, layer, region_cache)
         port = merged.interacting(probe)
         if not port.is_empty():
             return merged, port, layer
@@ -163,14 +194,22 @@ def _port_facts(
     #9154): a pin declared on a label-purpose datatype has its strap on the
     drawing datatype of the same GDS layer number. ``metal_layer`` reports
     the layer the conductor was found on and ``metal_layer_source`` how it
-    was chosen, so ``allowed_layers`` grades the conductor's actual layer."""
+    was chosen, so ``allowed_layers`` grades the conductor's actual layer.
+
+    A ``conductor_only`` pin (issue #10916) has no label, so none is looked
+    up: its fact records ``label_found: false`` with no ``label_reason`` and
+    carries the ``conductor_only`` key that waives the label gate in
+    :func:`assess_power_port`."""
     import klayout.db as kdb
 
     dbu_um = layout.dbu
     use, use_source = _supply_use(pin)
     declared_metal = pin["metal_layer"]
     metal = declared_metal or pin["layer"]
-    label_violation = _pin_violation(pin, texts_by_name, dbu_um)
+    conductor_only = pin["conductor_only"]
+    label_violation = (
+        None if conductor_only else _pin_violation(pin, texts_by_name, dbu_um)
+    )
 
     facts: dict[str, Any] = {
         "name": pin["name"],
@@ -181,21 +220,24 @@ def _port_facts(
         "metal_layer_source": "label_layer" if declared_metal is None else "declared",
         "x_um": pin["x"],
         "y_um": pin["y"],
-        "label_found": label_violation is None,
+        "label_found": not conductor_only and label_violation is None,
         "label_reason": None if label_violation is None else label_violation["reason"],
         "geometry_source": "none",
         "bbox_um": None,
         "edge_distance_um": None,
         "channel_clear": None,
     }
+    # Only such an entry carries the key, so a descriptor without the field
+    # reports exactly what it always did.
+    if conductor_only:
+        facts["conductor_only"] = True
 
     x_dbu = round(pin["x"] / dbu_um)
     y_dbu = round(pin["y"] / dbu_um)
     probe = kdb.Region(kdb.Box(x_dbu - 1, y_dbu - 1, x_dbu + 1, y_dbu + 1))
-    layers = [metal]
-    if declared_metal is None:
-        layers += _sibling_datatypes(layout, pin["layer"])
-    found = _find_port(layout, top_cells, layers, probe, region_cache)
+    found = _find_port(
+        layout, top_cells, _conductor_layers(layout, pin), probe, region_cache
+    )
     if found is None:
         return facts
     merged, port, conductor = found
@@ -267,10 +309,14 @@ def assess_power_port(
     the layer the conductor was found on -- a sibling datatype when the
     label's own carries none -- so the restriction grades that layer.
 
+    A ``conductor_only`` port (issue #10916) stands for drawn conductor, not
+    a label: the label gate alone is waived for it, and every gate after it
+    applies unchanged.
+
     Pure: reads only the JSON fact record, so ``klt signoff`` grades a cited
     envelope with exactly this function under its own parameters.
     """
-    if not port.get("label_found"):
+    if not port.get("label_found") and not port.get("conductor_only"):
         return "missing_label", []
     if port.get("geometry_source") != "drawn":
         return "no_drawn_geometry", []
@@ -390,6 +436,7 @@ def _power_ports(
     *,
     requested: bool,
     edge_band_um: float | None,
+    region_cache: dict[tuple[int, int], Any],
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Build the top-level ``power_ports`` fact block and the
     ``power_ports`` check (issue #2839).
@@ -398,7 +445,9 @@ def _power_ports(
     built once per invocation by the caller and shared with the ``pins``
     check (issue #8584). It must cover every supply pin's lookup text -- the
     caller builds it whenever the descriptor declares any pin, and a supply
-    pin is a declared pin."""
+    pin is a declared pin. ``region_cache`` memoises the merged conductor
+    layers the same way (issue #10916): the caller shares it with the
+    ``pins`` check's ``conductor_only`` entries."""
     dbu_um = layout.dbu
     outline = descriptor["outline"]
     outline_dbu = (
@@ -412,7 +461,6 @@ def _power_ports(
     supply_pins = [
         pin for pin in descriptor["pins"] if _supply_use(pin)[0] in SUPPLY_PIN_USES
     ]
-    region_cache: dict[tuple[int, int], Any] = {}
     ports = [
         _port_facts(layout, top_cells, pin, outline_dbu, texts_by_name, region_cache)
         for pin in supply_pins

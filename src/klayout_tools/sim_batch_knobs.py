@@ -49,6 +49,7 @@ from .sim_batch_contract import (
     RUNNER_VERSION_CHECK_MODES,
     SIM_IMAGE_PROFILES,
 )
+from .sim_batch_image import _resolve_image_pointer_timeout_s
 from .sim_batch_job_timeout import (
     _resolve_job_ceiling_check,
     _resolve_max_units_per_job,
@@ -447,7 +448,9 @@ def _validate_batch_request_knobs(batch_spec: dict[str, Any]) -> None:
     its fallback values come from the environment and the fleet file -- and
     against no profile ceiling: with no ``batch-fleet.env`` to read, a value
     above the selected profile's limit is left to the submit path to refuse
-    (issue #10328), never compared with a guessed one.
+    (issue #10328), never compared with a guessed one. The same holds for
+    ``image_pointer_timeout_s`` (issue #11336), whose fallback is the
+    environment's.
     Keep the resolver calls in the same order as the submit path;
     ``tests/test_sim_dry_run_batch_knobs.py`` fails when a resolver added to
     ``resolve_batch_config`` is neither mirrored here nor allowlisted there
@@ -469,3 +472,8 @@ def _validate_batch_request_knobs(batch_spec: dict[str, Any]) -> None:
     resolve_job_timeout_s(batch_spec)
     resolve_capacity_retries(batch_spec)
     _resolve_interrupted_grace_s(batch_spec)
+    raw_pointer_timeout = batch_spec.get("image_pointer_timeout_s")
+    if raw_pointer_timeout is not None and not (
+        isinstance(raw_pointer_timeout, str) and not raw_pointer_timeout.strip()
+    ):
+        _resolve_image_pointer_timeout_s(batch_spec)

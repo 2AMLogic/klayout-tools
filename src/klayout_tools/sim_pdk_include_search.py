@@ -19,7 +19,7 @@ class _PdkSearchCheck(_ClosureWalk):
     def __init__(
         self, netlist_path: str, roots: tuple[str, ...], pdk_root: str
     ) -> None:
-        super().__init__(netlist_path)
+        super().__init__(netlist_path, skip=self._under_pdk)
         self.roots = roots
         self.pdk_root = pdk_root
 
@@ -32,6 +32,10 @@ class _PdkSearchCheck(_ClosureWalk):
         absolute = os.path.abspath(path)
         return any(os.path.commonpath((absolute, root)) == root for root in self.roots)
 
+    def _leaves(self, source: _Source, ref: _Reference) -> bool:
+        super()._leaves(source, ref)
+        return False  # read the worker's files too: their includes are checked
+
     def _reference(
         self, source: _Source, index: int, card_index: int, span: tuple[int, int]
     ) -> _Reference | None:
@@ -39,6 +43,7 @@ class _PdkSearchCheck(_ClosureWalk):
         if (
             ref is not None
             and ref.relative
+            and source.path in self.search.left
             and self._under_pdk(source.path)
             and not self._under_pdk(ref.hit)
             and os.path.isfile(ref.hit)

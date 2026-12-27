@@ -314,3 +314,25 @@ def test_contacted_diffusion_goes_through_the_bbox_index(tmp_path, monkeypatch):
     (gate,) = run_erc(str(gds), str(spec), pdk="gf180mcu")["gates"]
     assert gate["has_contacted_diffusion"] is True
     assert len(windows) == 1 and not windows[0].empty()
+
+
+def test_violating_gate_row_carries_its_gate_role_bbox(tmp_path, capsys):
+    gds, spec = tmp_path / "gate.gds", tmp_path / "erc.json"
+    _diffusion_fixture(gds, "contacted")
+    _diffusion_spec(spec)
+    poly_finger = {"left": 0, "bottom": 0, "right": 1000, "top": 3000}
+    base = ["erc", str(gds), str(spec), "--pdk", "gf180mcu", "--format", "json"]
+
+    assert main(base) == 3
+    (gate,) = json.loads(capsys.readouterr().out)["gates"]
+    assert gate["net"] is gate["levels"][1]["remedy"]["net"] is None
+    assert gate["antenna_verdict"] == "violate"
+    assert gate["bbox"] == poly_finger
+
+    assert main([*base, "--omit-antenna-tables"]) == 3
+    (omitted,) = json.loads(capsys.readouterr().out)["gates"]
+    assert omitted["bbox"] == poly_finger
+
+    (gate,) = run_erc(str(gds), str(spec), findings_only=True)["gates"]
+    assert gate["antenna_verdict"] == "unchecked"
+    assert gate["bbox"] == poly_finger
