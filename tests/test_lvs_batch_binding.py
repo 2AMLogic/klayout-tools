@@ -20,7 +20,7 @@ from __future__ import annotations
 import pytest
 
 from klayout_tools import lvs_batch as lb
-from test_lvs_batch import _batch, _run, _without_remote
+from test_lvs_batch import _batch, _matches_local, _run
 from test_lvs_batch import fake as fake
 from test_lvs_batch import repo as repo
 from test_lvs_batch_inputs import _design_request, _tamper
@@ -147,7 +147,7 @@ def test_declared_abstract_cell_pins_are_a_genuine_report(repo, fake, capsys) ->
     rc, batch = _run(capsys, _batch_inline(variant))
 
     assert rc == 0, batch
-    assert _without_remote(batch) == local
+    assert _matches_local(batch, local)
 
 
 # --------------------------------------------------------------------------- #

@@ -47,9 +47,7 @@ def with_committed_verdict(
     }
     if not echoed:
         return result
-    rebuilt: dict[str, Any] = {}
-    for key, value in result.items():
-        rebuilt[key] = value
-        if key == "status":
-            rebuilt.update(echoed)
-    return rebuilt
+    items = list(result.items())
+    # ``index`` raises on a result with no ``status``: never drop the echo quietly.
+    after_status = list(result).index("status") + 1
+    return dict([*items[:after_status], *echoed.items(), *items[after_status:]])

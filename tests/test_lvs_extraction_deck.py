@@ -141,6 +141,8 @@ def test_request_without_extract_report_is_unchanged(tmp_path):
     nulled = run_lvs(_request(tmp_path, "extract.json", {"extract_report": None}))
 
     assert "extraction_deck" not in without["provenance"]
+    # Wall seconds are each run's own (issue #11432); nothing else differs.
+    nulled.pop("timing"), without.pop("timing")
     assert nulled == without
 
 

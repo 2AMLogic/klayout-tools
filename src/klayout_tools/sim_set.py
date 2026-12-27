@@ -65,6 +65,7 @@ from .sim_set_runtime import (
     NOT_LAUNCHED_CODE,  # noqa: F401  (re-exported)
     REPORT_FILENAME,
     SET_INTERRUPTED_CODE,  # noqa: F401  (re-exported)
+    _check_aggregate_destination,
     _launch_budget,
     _Manifest,
     _MemberScheduler,
@@ -121,24 +122,6 @@ def _request_dirs(paths: list[str], outdir: str | None) -> list[str]:
         seen.add(os.path.realpath(candidate))
         dirs.append(candidate)
     return dirs
-
-
-def _check_aggregate_destination(aggregate_path: str | None, dirs: list[str]) -> None:
-    if not aggregate_path:
-        return
-    aggregate = os.path.realpath(aggregate_path)
-    for directory in dirs:
-        member = os.path.join(directory, REPORT_FILENAME)
-        if aggregate == os.path.realpath(member) or (
-            os.path.exists(aggregate)
-            and os.path.exists(member)
-            and os.path.samefile(aggregate, member)
-        ):
-            raise SimError(
-                f"--report-out '{aggregate_path}' would overwrite "
-                f"member report '{member}'",
-                carried=(aggregate_path, member),
-            )
 
 
 @owns_run
@@ -421,8 +404,7 @@ def run_sim_set(
     run_kwargs = _with_member_capacity_retries(run_kwargs, member_capacity_retries)
 
     dirs = _request_dirs(request_paths, outdir)
-    protected_aggregate = aggregate_path if portable_paths else None
-    _check_aggregate_destination(protected_aggregate, dirs)
+    _check_aggregate_destination(aggregate_path, dirs, reports=portable_paths)
 
     # Use the same shard-map decision in preflight and execution.
     attaches = [
@@ -475,7 +457,7 @@ def run_sim_set(
     )
 
     # A previously absent file can now resolve through a filesystem case alias.
-    _check_aggregate_destination(protected_aggregate, dirs)
+    _check_aggregate_destination(aggregate_path, dirs, reports=portable_paths)
     errored = sum(1 for r in requests if r["status"] == "error")
     failed = sum(1 for r in requests if r["status"] == "fail")
     worst = max((r["exit_code"] for r in requests), default=0)

@@ -21,6 +21,7 @@ import pytest
 from klayout_tools.cli import main
 from klayout_tools.cli.output import render_check_text, render_rerun_drift
 from klayout_tools.lvs import run_lvs
+from klayout_tools.lvs_committed_verdict import with_committed_verdict
 
 _INVERTER_SPICE = """\
 .subckt inv A Y VPWR VGND
@@ -295,3 +296,8 @@ def test_renderers_print_the_verdict_lines_only_when_each_key_is_present(capsys)
         capsys.readouterr().out
         == "report: r.json\nstatus: match\nreport_status: mismatch\n"
     )
+
+
+def test_a_result_without_a_status_cannot_drop_the_echo_quietly():
+    with pytest.raises(ValueError):
+        with_committed_verdict({"report": "r.json"}, {"status": "mismatch"})

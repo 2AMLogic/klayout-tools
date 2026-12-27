@@ -58,6 +58,7 @@ from uuid import uuid4
 
 from .. import _warn
 from .._broken_pipe import ignore_closed_stdout
+from .._process_output import process_streams_lock
 from ._check_row_text import print_check_heading, print_report_verdict
 from ._error_envelope import write_error
 from ._stdout_encoding import encodable_on_stdout, escaped
@@ -115,43 +116,47 @@ def emit_success(
     # Issue #6935: this invocation produced a report, so any warning deferred
     # for it is delivered now -- to stderr, ahead of the payload, leaving
     # both streams exactly as documented (advisory visible, no envelope).
-    _warn.flush()
-    if sys.stdout is None:
-        return
-    with ignore_closed_stdout():
-        if format == "json":
-            json.dump(payload, sys.stdout, indent=2)
-            print()
-        else:
-            with _printable_stdout():
-                text_renderer(payload)
-        # Block-buffered on a pipe: a reader that left is only heard from here.
-        sys.stdout.flush()
+    with process_streams_lock:
+        _warn.flush()
+        if sys.stdout is None:
+            return
+        with ignore_closed_stdout():
+            if format == "json":
+                json.dump(payload, sys.stdout, indent=2)
+                print()
+            else:
+                with _printable_stdout():
+                    text_renderer(payload)
+            # Block-buffered on a pipe: a reader that left is only heard from here.
+            sys.stdout.flush()
 
 
 @contextlib.contextmanager
-def _report_destination(path: str) -> Iterator[BinaryIO]:
+def report_destination(path: str, *, regular_only: bool = False) -> Iterator[BinaryIO]:
     """Stage regular files next to their target. Keep symlinks and streams usable.
+    ``regular_only`` refuses a FIFO or device instead of streaming into it.
 
     A failed write re-raises :class:`OSError` carrying the errno text but not
     the ``.klt-<uuid>.tmp`` staging name, which never existed for the caller:
     every verb's error message already names the destination (issue #7658).
     """
     try:
-        yield from _stage_report(path)
+        yield from _stage_report(path, regular_only)
     except OSError as exc:
         if exc.filename is None:
             raise
         raise OSError(exc.errno, exc.strerror) from exc
 
 
-def _stage_report(path: str) -> Iterator[BinaryIO]:
+def _stage_report(path: str, regular_only: bool) -> Iterator[BinaryIO]:
     target = os.path.realpath(path) if os.path.islink(path) else path
     try:
         mode = os.stat(target).st_mode
     except FileNotFoundError:
         mode = None
     if mode is not None and not stat.S_ISREG(mode):
+        if regular_only:
+            raise OSError(f"cannot replace non-regular output: {path}")
         with open(target, "wb") as handle:
             yield handle
         return
@@ -183,7 +188,7 @@ def write_json_file(payload: dict, path: str) -> None:
     ``json.dump`` rather than building a second in-memory copy. Raises
     :class:`OSError` if ``path`` cannot be written.
     """
-    with _report_destination(path) as raw:
+    with report_destination(path) as raw:
         stream = (
             gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0)
             if path.endswith(".gz")
@@ -289,10 +294,6 @@ def render_rerun_drift(result: dict) -> None:
     ``result["drift"]`` as a list of ``{"field", "committed", "fresh"}``
     entries -- so this renderer is not verb-specific formatting that happens
     to coincide, but one shared drift-report shape across the three verbs.
-
-    ``klt lvs`` additionally carries ``report_status``/``report_error_count``,
-    the committed report's own verdict (issue #11112), rendered only when
-    present -- the "print it only when present" pattern of ``doc_drift`` below.
 
     ``klt signoff --check`` additionally carries ``doc_drift``/
     ``doc_drift_fields`` (issue #2526) -- fields that moved but do not bear
@@ -419,8 +420,7 @@ def render_check_text(result: dict) -> None:
     Shared across the ``klt`` verbs that verify a stored report (issue #4139);
     the ``input_not_found`` and ``advisories`` branches only fire when those
     keys are present, so verbs without them print the plain hash-check list.
-    The same holds for ``klt lvs``' ``report_status``/``report_error_count``
-    (issue #11112): printed right after ``status:`` only when carried.
+    ``klt lvs``' committed-verdict lines: :func:`print_report_verdict`.
     """
     print(f"report: {escaped(result['report'])}")
     print(f"status: {escaped(result['status'])}")
@@ -474,7 +474,8 @@ def emit_error(
     write and documents each, and the stderr whose reader has gone (issue
     #10317): ``exit_code`` is returned whatever becomes of the write.
     """
-    write_error(command, message, format, code, details, carried)
+    with process_streams_lock:
+        write_error(command, message, format, code, details, carried)
     return exit_code
 
 

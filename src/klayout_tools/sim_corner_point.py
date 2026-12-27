@@ -249,6 +249,35 @@ def _options_report_field(point: CornerPoint) -> dict[str, Any]:
     return {"options": dict(point.options)} if point.options else {}
 
 
+def _options_deck_cards(point: CornerPoint) -> tuple[str | None, str | None]:
+    """The ``.options`` cards a ``corners.options`` point contributes: the
+    ``(seed card, solver card)`` pair, each ``None`` when the sweep sets
+    nothing of that kind (issue #11398).
+
+    The two kinds obey opposite rules in ngspice (measured on ngspice-47),
+    so the deck writer places them apart. A swept ``seed`` is taken from the
+    FIRST ``.options seed=`` card (a later one is ignored), so that card
+    leads the deck; a numeric tolerance (``reltol``, ``itl1``, ``gmin``, ...)
+    is taken from the LAST card that sets the name, so that one trails the
+    body and the request-level options. A seed-only sweep keeps the single
+    leading card it always had.
+    """
+    options = point.options or {}
+    seed = options.get("seed")
+    solver = {name: value for name, value in options.items() if name != "seed"}
+    seed_card = None if seed is None else f".options seed={_format_param_value(seed)}"
+    solver_card = (
+        ".options "
+        + " ".join(
+            f"{name}={_format_param_value(value)}"
+            for name, value in sorted(solver.items())
+        )
+        if solver
+        else None
+    )
+    return seed_card, solver_card
+
+
 def _format_number(value: float) -> str:
     """Render an int-valued float without a trailing ``.0`` (e.g. temperatures)."""
     if float(value).is_integer():
