@@ -149,6 +149,10 @@ class Reading:
     bare_name: bool
     #: Each supplied mapping's ``{key: literal, or None when unread}``.
     mappings: list[dict[str, str | None]] = field(default_factory=list)
+    #: Each scope that writes such a mapping, with those it hands back.
+    suppliers: list[tuple[ast.AST, list[dict[str, str | None]]]] = field(
+        default_factory=list
+    )
     #: Keys written to a mapping the writing scope did not build.
     foreign: set[str] = field(default_factory=set)
     #: Such a write whose keys are not listed was reached.
@@ -180,7 +184,9 @@ class Reading:
         for node in scopes:
             scope = _Scope(reading, node.body, module=node is tree)
             scope.block(node.body, holds=True, selected=False)
-            reading.mappings.extend(scope.evidence(module=node is tree))
+            found = scope.evidence(module=node is tree)
+            if scope.lost or any(found):
+                reading.suppliers.append((node, found))
             supplied.update(scope.supplied)
         # A mapping declared `global`/`nonlocal` can be rebound from there.
         if any(
@@ -301,6 +307,8 @@ class _Scope:
         self.returned: set[str] = set()
         #: Such a ``return`` may hand back something else.
         self.unsupported = False
+        #: A supplied mapping's bindings were dropped as unread.
+        self.lost = False
 
     def block(
         self, statements: list[ast.stmt], *, holds: bool | None, selected: bool
@@ -403,7 +411,7 @@ class _Scope:
 
     def lose(self, name: str) -> None:
         self.supplied[name].clear()
-        self.reading.opaque = True
+        self.reading.opaque = self.lost = True
 
     def subscript(
         self, node: ast.Subscript, *, holds: bool | None, selected: bool

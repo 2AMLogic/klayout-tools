@@ -15145,13 +15145,21 @@ both statically — parsed or matched, never imported, executed or evaluated:
    overrides the deck's defaults, so a default is no evidence. The same holds
    for every unbound option when the runner is not readable text, when it
    makes such a merge, or when its branch for the variant yields no literal
-   binding at all.
+   binding at all. The mapping read must also be the only candidate supplier
+   of the switches: in a script, only a function the module's own statements
+   reach by name is one, and when several functions (or a function and the
+   module) return or write such a mapping, none is read.
 2. The **LVS deck closure** (`<variant>.lvs` and the files it includes): the
    option constants with their defaults, and every `case <CONST>` whose
    `when 'value'` branches carry `extract_devices(...('<model>', ...))`
    declarations map each option value to the device classes it builds. The
    closure follows active includes only: KLayout's `# %include` lines and
    Ruby's `require_relative`/`require`/`load` outside comments and strings.
+   Conditions are not evaluated, so an include inside a block or behind a
+   modifier (`require_relative 'x' if false`) leaves the closure incomplete.
+   An option the deck gives different defaults is `unknown`
+   (`deck_defaults_conflict`); the file declaring a default in force is part
+   of the diagnostic's `evidence`.
 
 A model is excluded when the deck extracts it under some value of an option
 but not under the selected one. A class the deck also extracts outside that
@@ -15173,15 +15181,16 @@ without a
 readable LVS runset (sky130A declares no option-controlled families), a
 runner binding that cannot be read, a `when` clause that is not a literal
 list, a selection the deck does not list, or an active include that was not
-read (missing, not UTF-8 or a computed path: `incomplete_lvs_deck`, since the
-unread file may declare any class) leave the capability (or the one
+read (missing, not UTF-8, a computed path or a guarded load:
+`incomplete_lvs_deck`, since the unread file may declare any class) leave the capability (or the one
 option concerned) *unknown*: no warning is emitted and nothing is
 asserted either way. An absent warning is therefore "nothing was found",
 never "the netlist is compatible"; `--check-models` (below) is the form that
 reports the distinction.
 
 **Scope of the netlist scan.** Lexical, over the request's own `netlist`
-file with the shared SPICE handling: `+` continuations folded, comments
+file with the shared SPICE handling: `+` continuations folded (and, as
+ngspice does, a line ending in two backslashes joined to the next), comments
 dropped (a model named only in a `*` line or an inline `;`/`//`/`$` comment
 is not an instantiation), a `.subckt` block that `netlist_overrides.subckt`
 replaces left out (the replacement file is an include, so it is not
@@ -15259,6 +15268,7 @@ written or submitted.
       {
         "option": "poly_res", "constant": "POLY_RES",
         "selected": "1k", "selected_from": "runner", "deck_default": "1k",
+        "default_decks": ["libs.tech/klayout/tech/lvs/gf180mcu.lvs"],
         "status": "known", "reason": null,
         "values": { "1k": ["ppolyf_u_1k", "..."], "2k": ["..."], "3k": ["..."] },
         "excluded": { "ppolyf_u_2k": ["2k"], "...": ["..."] },
@@ -15275,7 +15285,7 @@ written or submitted.
 | Field | Meaning |
 | --- | --- |
 | `status` | `findings` — at least one `model_option_excluded` warning (exit `0`: it is a warning unless promoted). `clean` — the variant's capability is known and nothing excluded is instantiated (exit `0`). `not_checked` — the capability is unknown, so nothing was judged (exit `4`, the sweep's "incomplete" code); never a clean verdict on a variant whose runset cannot be read. |
-| `capability` | What the variant builds, as read: `status`/`reason` (`no_pdk`, `variant_not_selected`, `no_klayout_asset`, `no_lvs_deck`, `incomplete_lvs_deck`, `no_option_families`, `no_resolved_option`), the `sources` read, and one entry per option with its `selected` value and `selected_from` (`runner` or `deck_default`), the `values` the deck lists with the models each builds, the resulting `excluded` map (model → the value(s) that build it) and the `rule_decks` that declare them. An option whose own selection cannot be read has `status: "unknown"` with a `reason` (`runner_binding_unreadable`, `no_selection`, `selection_not_in_deck`, `branch_values_not_literal`) and excludes nothing. |
+| `capability` | What the variant builds, as read: `status`/`reason` (`no_pdk`, `variant_not_selected`, `no_klayout_asset`, `no_lvs_deck`, `incomplete_lvs_deck`, `no_option_families`, `no_resolved_option`), the `sources` read, and one entry per option with its `selected` value and `selected_from` (`runner` or `deck_default`), the `values` the deck lists with the models each builds, the resulting `excluded` map (model → the value(s) that build it), the `rule_decks` that declare them, and the `default_decks` declaring `deck_default`. An option whose own selection cannot be read has `status: "unknown"` with a `reason` (`runner_binding_unreadable`, `deck_defaults_conflict`, `no_selection`, `selection_not_in_deck`, `branch_values_not_literal`) and excludes nothing. |
 | `instance_count` | Instance cards that name a model position, as scanned. |
 | `diagnostics` | The same `model_option_excluded` records the sweep reports; `[]` when none. |
 | `provenance` | The shared block; `provenance.pdk` names the variant, its source and version, and `provenance.input` pins the netlist by hash. |

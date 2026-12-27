@@ -23,4 +23,6 @@
   runset cannot be read, or a referenced model is listed in `unjudged[]`
   because its option is unknown or it sits inside `.if`). It needs `--pdk`
   or `$PDK` (exit `2` otherwise), and an option whose runner binding cannot be
-  read is `unknown`, never the deck default.
+  read is `unknown`, never the deck default. A runner with several candidate
+  switch mappings, a deck include behind a condition and conflicting deck
+  defaults are likewise unknown.

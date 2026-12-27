@@ -190,6 +190,7 @@ def _finding(model: str, required: list[str], option: dict[str, Any]) -> dict[st
         "option": option["option"],
         "selected": option["selected"],
         "selected_from": option["selected_from"],
+        "default_decks": option["default_decks"],
         "rule_decks": option["rule_decks"],
         "instances": [],
     }
@@ -198,8 +199,11 @@ def _finding(model: str, required: list[str], option: dict[str, Any]) -> dict[st
 def _diagnostic(families: dict[str, Any], finding: dict[str, Any]) -> dict[str, Any]:
     from_runner = finding["selected_from"] == "runner"
     selected_by = "LVS runner" if from_runner else "LVS deck default"
-    selection_source = families["sources"]["runner" if from_runner else "deck"]
-    evidence = list(dict.fromkeys([selection_source, *finding["rule_decks"]]))
+    if from_runner:
+        selection = [families["sources"]["runner"]]
+    else:
+        selection = [families["sources"]["deck"], *finding["default_decks"]]
+    evidence = list(dict.fromkeys([*selection, *finding["rule_decks"]]))
     model = finding["model"]
     instances = finding["instances"]
     names = ", ".join(f"'{name}'" for name in instances)

@@ -87,13 +87,14 @@ def instance_models(text: str) -> list[tuple[str, str]]:
     names a model, in file order.
 
     Lexical, through the shared SPICE handling: :func:`_element_cards` drops
-    comments and folds ``+`` continuations, :func:`circuit_lines` skips
-    ``.control`` blocks, and a card whose first token does not start with a
-    letter (every dot-card: ``.subckt``, ``.model``, ``.param``, ...) is not
-    an instance. Tokens come from :func:`split_spice_tokens`, and the
-    parameter tail of an ``X`` call is found by :func:`split_card_assignments`
-    -- so ``w = 1`` and a quoted expression are one token, and the model is
-    the token before the tail (the last positional token of the card).
+    comments and folds ``+`` and trailing-backslash continuations,
+    :func:`circuit_lines` skips ``.control`` blocks, and a card whose first
+    token does not start with a letter (every dot-card: ``.subckt``,
+    ``.model``, ``.param``, ...) is not an instance. Tokens come from
+    :func:`split_spice_tokens`, and the parameter tail of an ``X`` call is
+    found by :func:`split_card_assignments` -- so ``w = 1`` and a quoted
+    expression are one token, and the model is the token before the tail (the
+    last positional token of the card).
     """
     return scan_instances(text).active
 
@@ -154,8 +155,28 @@ def _declare(scope: _Scope, card: str, depth: int) -> None:
         (scope.maybe if depth else scope.params).update(declared)
 
 
+def _join_backslashes(text: str) -> str:
+    """``text`` with each line ending in two backslashes joined to the next
+    non-blank one, as ngspice does (measured on ngspice-47): an end-of-line
+    comment before them does not stop it, and a ``*`` line never continues."""
+    lines: list[str] = []
+    head: str | None = None
+    for line in text.split("\n"):
+        if head is not None:
+            if not line.strip():
+                continue
+            line, head = f"{head} {line}", None
+        stripped = line.rstrip()
+        if stripped.endswith("\\\\") and not stripped.lstrip().startswith("*"):
+            head = split_eol_comment(stripped[:-2])[0]
+        else:
+            lines.append(line)
+    return "\n".join(lines if head is None else [*lines, head])
+
+
 def _element_cards(text: str) -> list[str]:
     """Folded, comment-free logical lines, as ngspice reads element cards."""
+    text = _join_backslashes(text)
     raw = text.split("\n")
     return [
         code

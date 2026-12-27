@@ -103,6 +103,7 @@ def option_device_families(pdk: dict[str, Any] | None) -> dict[str, Any]:
                  "selected": "1k" | None,
                  "selected_from": "runner" | "deck_default" | None,
                  "deck_default": "1k" | None,
+                 "default_decks": [<variant-relative path>, ...],
                  "status": "known" | "unknown", "reason": None | <why unknown>,
                  "values": {"1k": [<model>, ...], ...},
                  "excluded": {<model>: [<value that builds it>, ...], ...},
@@ -114,7 +115,9 @@ def option_device_families(pdk: dict[str, Any] | None) -> dict[str, Any]:
 
     ``selected`` is the runner's binding for this variant, else the deck's
     own default -- ``None`` with reason ``runner_binding_unreadable`` when the
-    runner may bind the option in a form not read (see :meth:`_Runner.hides`).
+    runner may bind the option in a form not read (see :meth:`_Runner.hides`),
+    or ``deck_defaults_conflict`` when the deck declares different defaults.
+    ``default_decks`` are the files declaring ``deck_default``.
     ``excluded`` is filled only for a ``known`` option, whose selected value
     the deck lists; ``undecided`` only for an ``unknown`` one -- the models it
     controls, which the variant may or may not build. Paths are relative to
@@ -241,7 +244,8 @@ class _Family:
     """One deck option: the device classes its ``case`` branches build."""
 
     constant: str | None = None
-    default: str | None = None
+    #: ``{literal default: the files of the closure that declare it}``.
+    defaults: dict[str, list[str]] = field(default_factory=dict)
     #: ``when`` value -> {model -> {rule deck: its declarations there}}.
     values: dict[str, dict[str, Counter[str]]] = field(default_factory=dict)
     #: The ``else`` branch's models, provided under every selection.
@@ -253,6 +257,12 @@ class _Family:
     elsewhere: set[str] = field(default_factory=set)
     files: set[str] = field(default_factory=set)
     ambiguous: bool = False
+
+    @property
+    def default(self) -> str | None:
+        """The deck's default, ``None`` when it declares none or several:
+        which assignment runs last is not read."""
+        return next(iter(self.defaults)) if len(self.defaults) == 1 else None
 
 
 def _deck_families(
@@ -266,8 +276,8 @@ def _deck_families(
     # A constant is bound where the driver declares it and switched on in a
     # `%include`d rule deck, so the bindings are closure-wide.
     constants: dict[str, str] = {}
-    for text, _ in decks:
-        constants.update(_bind_constants(text, families))
+    for text, deck_file in decks:
+        constants.update(_bind_constants(text, deck_file, families))
     for text, deck_file in decks:
         _scan_cases(text, deck_file, families, constants)
     families = {
@@ -296,7 +306,9 @@ def _mark_shared_models(families: dict[str, _Family], texts: list[str]) -> None:
         family.elsewhere = set(declared - attributed)
 
 
-def _bind_constants(text: str, families: dict[str, _Family]) -> dict[str, str]:
+def _bind_constants(
+    text: str, deck_file: str, families: dict[str, _Family]
+) -> dict[str, str]:
     """Record every ``CONST = $key [|| 'default']`` of ``text`` into
     ``families``; returns its ``{constant: option key}`` bindings."""
     constants: dict[str, str] = {}
@@ -308,15 +320,21 @@ def _bind_constants(text: str, families: dict[str, _Family]) -> dict[str, str]:
         family = families.setdefault(option["key"], _Family())
         family.constant = option["constant"]
         if option["default"] is not None:
-            family.default = option["default"]
+            family.defaults.setdefault(option["default"], []).append(deck_file)
     return constants
 
 
 def _scan_cases(
     text: str, deck_file: str, families: dict[str, _Family], constants: dict[str, str]
 ) -> None:
+    # Matched over the whole text, as `_mark_shared_models` counts them, so a
+    # call wrapped across lines belongs to the branch it starts in.
+    declared: dict[int, list[str]] = {}
+    for match in _EXTRACT_MODEL_RE.finditer(text):
+        start = text.count("\n", 0, match.start())
+        declared.setdefault(start, []).append(match["model"])
     case: _Case | None = None
-    for line in text.splitlines():
+    for number, line in enumerate(text.split("\n")):
         header = _CASE_RE.match(line)
         if header is not None:
             key = _case_option(header["subject"], constants)
@@ -331,8 +349,8 @@ def _scan_cases(
             if case.closed:
                 case = None
         else:
-            for match in _EXTRACT_MODEL_RE.finditer(line):
-                case.record(match["model"], deck_file)
+            for model in declared.get(number, ()):
+                case.record(model, deck_file)
 
 
 def _case_option(subject: str, constants: dict[str, str]) -> str | None:
@@ -404,6 +422,7 @@ def _option_entry(key: str, family: _Family, runner: Runner) -> dict[str, Any]:
         "selected": None,
         "selected_from": None,
         "deck_default": family.default,
+        "default_decks": sorted(set(family.defaults.get(family.default or "", ()))),
         "status": STATUS_UNKNOWN,
         "reason": None,
         "values": {
@@ -418,6 +437,8 @@ def _option_entry(key: str, family: _Family, runner: Runner) -> dict[str, Any]:
         entry["selected"], entry["selected_from"] = runner.bindings[key], "runner"
     elif runner.hides(key):
         entry["reason"] = "runner_binding_unreadable"
+    elif len(family.defaults) > 1:
+        entry["reason"] = "deck_defaults_conflict"
     elif family.default is not None:
         entry["selected"], entry["selected_from"] = family.default, "deck_default"
     entry["reason"] = entry["reason"] or _unknown_reason(family, entry["selected"])
