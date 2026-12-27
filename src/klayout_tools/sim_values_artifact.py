@@ -22,6 +22,7 @@ import json
 import math
 import os
 from collections.abc import Callable, Iterable
+from functools import partial
 from typing import Any
 
 from ._jsonnum import is_finite_number
@@ -125,3 +126,23 @@ def retain_available(
             path = artifacts[KEY]
             if not isinstance(path, str) or not is_available(path):
                 artifacts[KEY] = None
+
+
+def _holds_values_of(corner: dict[str, Any], path: str) -> bool:
+    """Whether ``path`` holds, byte for byte, the document of ``corner``."""
+    try:
+        with open(path, "rb") as handle:
+            return handle.read() == serialize(corner["measurements"])
+    except (OSError, KeyError, TypeError, ValueError):
+        return False
+
+
+def retain_unchanged(corners: Iterable[dict[str, Any]]) -> None:
+    """Keep a replayed corner's values path only while the file is still its own.
+
+    A saved result can outlive its file: the file may be removed, or another
+    run into the same output directory may overwrite it with other values.
+    Either way the path is cleared, as for a file that was never retained.
+    """
+    for corner in corners:
+        retain_available([corner], partial(_holds_values_of, corner))

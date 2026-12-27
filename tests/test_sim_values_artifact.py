@@ -17,7 +17,7 @@ import pytest
 
 from helpers.subprocess_fakes import _stub_subprocess_run
 from helpers.tool_probes import SKIP_NO_NGSPICE
-from klayout_tools import sim
+from klayout_tools import sim, sim_resume_engine
 from klayout_tools import sim_values_artifact as sva
 from klayout_tools.cli import main
 
@@ -284,6 +284,86 @@ def test_an_unwritable_values_artifact_is_a_post_grading_warning(tmp_path, monke
     # Emitted after grading, so naming it in fail_on_diagnostic is an error.
     assert sva.WRITE_FAILED_CODE in sim._GRADING_MARKER_CODES
     assert sva.WRITE_FAILED_CODE not in sim.DIAGNOSTIC_CODES
+
+
+def test_a_resume_does_not_list_values_another_run_overwrote(tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    measurements = [MEASUREMENTS[1]]  # `peak`
+    request = _request(tmp_path, measurements)
+    sweep = json.loads(request.read_text())
+    sweep["corners"] = {"temperature_c": [0, 10, 20]}
+    request.write_text(json.dumps(sweep))
+    _stub_subprocess_run(monkeypatch, log_text="peak = 1.000000e+00\n")
+    # A stubbed engine has no binary to hash, and resume refuses an unknown one.
+    identity = {"ngspice_binary": "ngspice", "binary_sha256": "0" * 64}
+    identity["version_banner"] = "ngspice-99"
+    monkeypatch.setattr(
+        sim_resume_engine, "local_engine_identity", lambda binary: identity
+    )
+    # Interrupt the sweep: its first two corners reach the checkpoint.
+    real_run_corner = sim._run_corner
+
+    def interrupted(**kwargs):
+        if kwargs["point"].temperature_c == 20:
+            raise KeyboardInterrupt
+        return real_run_corner(**kwargs)
+
+    monkeypatch.setattr(sim, "_run_corner", interrupted)
+    options = dict(artifacts_dir=str(out), resume=True, backend="local")
+    with pytest.raises(KeyboardInterrupt):
+        sim.run_sim(str(request), **options)
+    monkeypatch.setattr(sim, "_run_corner", real_run_corner)
+
+    # A second kept run of the first corner writes the same file.
+    sweep["corners"] = {"temperature_c": [0]}
+    probe = tmp_path / "probe.json"
+    probe.write_text(json.dumps(sweep))
+    _stub_subprocess_run(monkeypatch, log_text="peak = 2.000000e+00\n")
+    (other,) = sim.run_sim(str(probe), artifacts_dir=str(out))["corners"]
+    overwritten = Path(other["artifacts"]["values"])
+    assert json.loads(overwritten.read_bytes())["values"] == {"peak": 2.0}
+
+    _stub_subprocess_run(monkeypatch, log_text="peak = 1.000000e+00\n")
+    report = sim.run_sim(str(request), **options)
+
+    assert report["environment"]["resume"]["resumed_corners"] == 2
+    stale, reused, fresh = report["corners"]
+    assert stale["measurements"][0]["value"] == 1.0
+    assert stale["artifacts"]["values"] is None
+    assert json.loads(overwritten.read_bytes())["values"] == {"peak": 2.0}
+    for corner in (reused, fresh):
+        path = Path(corner["artifacts"]["values"])
+        assert path.read_bytes() == sva.serialize(corner["measurements"])
+
+
+def test_a_replayed_corner_keeps_only_the_values_file_that_is_still_its_own(tmp_path):
+    def corner(path, **extra):
+        return {"measurements": [_row("v", 1.0)], "artifacts": {"values": path}} | extra
+
+    own = tmp_path / "own.json"
+    own.write_bytes(sva.serialize([_row("v", 1.0)]))
+    other = tmp_path / "other.json"
+    other.write_bytes(sva.serialize([_row("v", 2.0)]))
+    unserializable = corner(str(own), measurements=[_row("v", [1.0])])
+    unmeasured = {"artifacts": {"values": str(own)}}
+    older = {"measurements": [], "artifacts": {}}
+    corners = [
+        corner(str(own)),
+        corner(str(other)),
+        corner(str(tmp_path / "gone.json")),
+        corner(None),
+        unserializable,
+        unmeasured,
+        older,
+    ]
+
+    sva.retain_unchanged(corners)
+
+    assert [c["artifacts"].get("values") for c in corners] == [
+        str(own),
+        *[None] * 6,
+    ]
+    assert "values" not in older["artifacts"]
 
 
 @SKIP_NO_NGSPICE

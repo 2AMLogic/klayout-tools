@@ -2740,8 +2740,8 @@ def _run_sim_corners(
         request_dir=request_dir,
         pre_completed=pre_completed,
     )
-    # A saved result can outlive its collected file, including on offline replay.
-    sim_values_artifact.retain_available(pre_completed.values(), os.path.isfile)
+    # A saved result can outlive its file, or a later run can overwrite that file.
+    sim_values_artifact.retain_unchanged(pre_completed.values())
     if loaded_engine_version is None or not pre_completed:
         # A checkpoint can vouch for an engine only if we use its corners.
         loaded_engine_version = harvested_version

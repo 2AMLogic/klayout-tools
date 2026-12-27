@@ -1125,6 +1125,12 @@ may still contain a previous run's `values.json`. When writing fails, the
 corner reports `artifacts.values: null` and a post-grading
 `values_artifact_failed` warning.
 
+A later run into the same output directory can overwrite a corner's
+`values.json`. So `--resume`, on any backend, lists a reused corner's saved
+path only while the file is byte for byte the values document of that
+corner's `measurements`. A file that is missing or holds anything else is
+reported as `null`, and is left as it is.
+
 **Reproducing a pinned run.** For a batch run, compare
 `environment.remote.runner_klt_version` with the recorded runner version
 before hashing (use `environment.remote.fleet[].runner_klt_version` for
@@ -1140,8 +1146,7 @@ request and omits the `values` key. For a newer batch worker, a blocking
 collection, `--attach` or a `--resume` harvest lists the local copy only
 when that job's collection installed the file. If collection skips
 retention or the file is missing, the reported path is `null`, even if an
-earlier job left a file at the same location. An offline `--resume` checks
-that each saved path still points to a file. A unit recovered from its
+earlier job left a file at the same location. A unit recovered from its
 completion record after a whole-job timeout brings its hash-verified
 `values.json` with it when artifacts are kept. The SSH `remote` backend
 pulls the worker's artifact tree and rewrites the path to the local copy.
