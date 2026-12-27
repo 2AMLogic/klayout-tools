@@ -31,6 +31,7 @@ from .extract_network_mapping import (
     PortOwner,
     TerminalMapping,
     _map_extracted_terminals,
+    leave_out_isolated_faces,
 )
 
 if TYPE_CHECKING:
@@ -311,7 +312,11 @@ def split_pin_plan(
 ) -> tuple[ReducedNetwork | None, TerminalMapping | None]:
     """The reduced network with one node per pin, or ``(None, None)`` for a
     net without one. On success the solved graph with the pin ports becomes
-    the net's ``resistance_graph``; a refusal leaves ``entry`` as it was."""
+    the net's ``resistance_graph``; a refusal leaves ``entry`` as it was.
+
+    A device face alone on its conductor (issue #10576) is left out before
+    the reduction, as on the ordinary path. An isolated ``pin:`` port is not:
+    its null pairs refuse the split, so the labels stay on one pin."""
     from .extract_resistance_network import (
         _legacy_fallback_reason,
         _reduce_mapped_network,
@@ -342,6 +347,9 @@ def split_pin_plan(
             pin_index=hub,
             other_pins=tuple(others),
             pin_names=tuple(pin.name for pin in split.pins),
+        )
+        mapping = leave_out_isolated_faces(
+            mapping, graph["terminals"], graph["pair_resistance_ohm"]
         )
         network, split.reason = _reduce_mapped_network(
             graph["pair_resistance_ohm"], mapping

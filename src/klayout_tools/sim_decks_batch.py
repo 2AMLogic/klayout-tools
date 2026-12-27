@@ -12,7 +12,8 @@ assesses the deck ceiling and builds the job spec around
 :func:`_deck_batch_command` -- the job's shell, kept here beside its only
 caller. Every slice of a split run goes through it too.
 :func:`assess_deck_list` checks the planned slices for dry runs and batch-set
-preflight, and :func:`dry_run_fields` is what the dry-run report adds on top
+preflight, :func:`describe_deck_units` gives the assessment its unit
+description, and :func:`dry_run_fields` is what the dry-run report adds on top
 of that preflight. :func:`_run_decks_batch` submits, launches and
 collects the one job under the request's PDK policy (issue #9399), handing
 :func:`sim_decks_collect.collect` what :func:`sim_batch.launch_job` waited
@@ -159,12 +160,18 @@ def assess_deck_list(
     sim_batch._assess_deck_support(request, config)
     sim_deck_init_provenance.from_config(request, config)
     slices = balanced_slices(config, units)
-    # The ceiling and memory policy are common to all slices. The greatest
-    # bound decides the result. A stated timeout gives every slice the same bound.
+    # Ceiling and memory policy are common to all slices. Match the receipt:
+    # take the first slice with the greatest job_bound_s. Adding startup slack
+    # can make different serial sums tie, and a stated timeout ties every slice.
     largest = (
         slices[0]
         if config.job_timeout_s is not None
-        else max(slices, key=sim_batch_plan.deck_serial_worst_s)
+        else max(
+            slices,
+            key=lambda chunk: sim_batch.default_batch_job_timeout_s(
+                1, sim_batch_plan.deck_serial_worst_s(chunk)
+            ),
+        )
     )
     job_ceiling = sim_batch_plan.plan_deck_job(
         config,
@@ -205,6 +212,36 @@ def preflight_deck_member(
     if plan_out is not None:
         plan_out.update(deck_plan(units, config, largest))
     return largest
+
+
+def describe_deck_units(
+    job_ceiling: dict[str, Any],
+    units: list[dict[str, Any]],
+    config: sim_batch.BatchConfig,
+) -> dict[str, Any]:
+    """A deck job's ceiling assessment that describes the units the job
+    holds (issue #11342). :func:`sim_batch_plan.plan_deck_job` assesses a
+    deck job as one unit whose timeout is the list's serial worst case, and
+    the policy is read off that -- the bound, the verdict,
+    ``recommended_hosts``, ``split`` / ``effective_hosts`` and the refusals
+    -- because the split planner takes ``unit_count`` and
+    ``max_units_per_job`` from the assessment while deck slicing is
+    :func:`balanced_slices`'. Those fields are kept as they are. Only the
+    description is replaced, with what :func:`sim_batch.assess_job_ceiling`
+    says of the real units at their largest ``timeout_s`` -- the corner
+    meaning: ``unit_count`` and ``job_unit_count`` are the decks in the job,
+    ``per_unit_timeout_s`` the largest ``timeout_s`` among them (never the
+    sum, which is no unit's timeout) and ``max_units_per_job`` the number of
+    such units that fit the ceiling. Under a stated ``batch.job_timeout_s``
+    the last is the unit count, or ``0`` over the ceiling, and
+    ``job_unit_count`` stays absent, as it does for a corner request."""
+    described = sim_batch.assess_job_ceiling(
+        unit_count=len(units),
+        per_unit_timeout_s=max(unit["timeout_s"] for unit in units),
+        config=config,
+    )
+    fields = ("unit_count", "job_unit_count", "per_unit_timeout_s", "max_units_per_job")
+    return job_ceiling | {key: described[key] for key in fields if key in described}
 
 
 def _job_input(item: sim_staging.StagedFile, expected: dict[str, str]) -> Any:

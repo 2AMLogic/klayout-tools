@@ -155,9 +155,8 @@ def test_text_output_states_the_list_and_no_unit_plan(
     tmp_path, monkeypatch, capsys, cap
 ):
     """``--format text`` is as before: the deck list is counted by its decks,
-    and no ``batch plan:`` line reads the assessment's one unit as the list
-    (the assessment sizes a deck job as a single unit, whatever the deck
-    count)."""
+    and no ``batch plan:`` line reads one slice's assessment as the list's
+    plan (deck slicing is not the assessment's ``effective_hosts``)."""
     TestBatchAsync.install(monkeypatch, _FakeFleet({"state": "done"}))
     argv = [
         "sim",
