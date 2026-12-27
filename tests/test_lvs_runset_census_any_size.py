@@ -2,7 +2,10 @@
 their size -- MOS cards of equal ``L`` and taps on the same ordered nets -- and
 the cards that must keep counting separately, in
 ``device_census.reference_source``. The pinned-runset counterpart is in
-``tests/test_lvs_runset_parallel_unit_cards.py``."""
+``tests/test_lvs_runset_parallel_unit_cards.py``.
+
+Issue #11167 adds the poly resistors (``rsil``, ``rppd``, ``rhigh``), which the
+same decks fold only while ``no_parallel_res`` is off."""
 
 from __future__ import annotations
 
@@ -221,3 +224,120 @@ def test_a_card_lost_outside_a_folded_group_is_still_named(tmp_path):
         "reference accounts for 0. Devices may have been dropped on both sides "
         "or converted under an unverified class name"
     ]
+
+
+# --- Issue #11167: poly resistors without parallel reduction ----------------
+
+
+@pytest.mark.parametrize("deck_name", ["sg13g2.lvs", "sg13cmos5l.lvs"])
+@pytest.mark.parametrize("model", ["rsil", "rppd", "rhigh", "$[rsil]", "$rsil"])
+@pytest.mark.parametrize(
+    ("deck_vars", "expected"),
+    [
+        (None, 1),
+        ({}, 1),
+        ({"no_parallel_res": "false"}, 1),
+        # ``RESDeviceCombiner`` merges in parallel only with ``PARALLEL_RES``,
+        # and its series path needs exactly one shared main terminal, so the
+        # deck keeps two identical parallel cards as two devices.
+        ({"no_parallel_res": "true"}, 2),
+        ({"no_parallel_res": "TRUE"}, 2),
+        # Nothing folds without simplification, whatever the resistor switch.
+        ({"no_simplify": "true"}, 2),
+        (
+            {
+                "no_simplify": "true",
+                "combine_devices": "true",
+                "no_parallel_res": "true",
+            },
+            2,
+        ),
+    ],
+)
+def test_parallel_poly_resistors_fold_only_with_parallel_res(
+    tmp_path, deck_name, model, deck_vars, expected
+):
+    """The deck gives ``rsil``, ``rppd`` and ``rhigh`` its own resistor class,
+    whose combiner checks ``PARALLEL_RES`` (``deck_vars.no_parallel_res``)."""
+    cards = f"RS1 a d sub! {model} w=1u l=1u\nRS2 a d sub! {model} w=1u l=1u\n"
+
+    counts = _census_of(tmp_path, cards, deck_name, deck_vars)
+
+    assert counts == {model.strip("$[]").upper(): expected}
+
+
+@pytest.mark.parametrize("model", ["res_metal1", "res_topmetal1"])
+@pytest.mark.parametrize(
+    "deck_vars", [None, {"no_parallel_res": "true"}, {"no_parallel_res": "TRUE"}]
+)
+def test_parallel_metal_resistors_fold_whatever_the_resistor_switch(
+    tmp_path, model, deck_vars
+):
+    """A metal resistor keeps KLayout's own resistor class, which combines
+    identical parallel cards whatever ``no_parallel_res`` says."""
+    cards = f"RM1 a d 20k {model} w=1u l=1u\nRM2 a d 20k {model} w=1u l=1u\n"
+
+    assert _census_of(tmp_path, cards, deck_vars=deck_vars) == {model.upper(): 1}
+
+
+@pytest.mark.parametrize(
+    "cards",
+    [
+        ("RS1 a d sub! rsil w=1u l=1u\nRS2 a d sub! rsil w=2u l=1u\n"),
+        ("RS1 a d sub! rsil w=1u l=1u\nRS2 a d gnd rsil w=1u l=1u\n"),
+        ("RS1 a m sub! rsil w=1u l=1u\nRS2 m d sub! rsil w=1u l=1u\n"),
+    ],
+)
+def test_poly_resistors_that_are_not_identical_parallel_cards_count_apart(
+    tmp_path, cards
+):
+    """Only identical parallel cards are in question: a different size,
+    another substrate or a series pair counts two either way."""
+    for deck_vars in (None, {"no_parallel_res": "true"}):
+        assert _census_of(tmp_path, cards, deck_vars=deck_vars) == {"RSIL": 2}
+
+
+def test_poly_resistor_cards_of_another_deck_stay_apart(tmp_path):
+    """Only the SG13G2-family decks are modelled; any other keeps the plain
+    one-count-per-card evidence (valued, so its plain reader accepts them)."""
+    cards = "RS1 a d 1k rsil w=1u l=1u\nRS2 a d 1k rsil w=1u l=1u\n"
+
+    assert _census_of(tmp_path, cards, "gf180mcu.lvs") == {"RSIL": 2}
+
+
+_RSIL_SHORTFALL = [
+    "source class 'RSIL' requires 2 converted device cards, but the reference "
+    "accounts for 1. Devices may have been dropped on both sides or converted "
+    "under an unverified class name"
+]
+
+
+@pytest.mark.parametrize("deck_name", ["sg13g2.lvs", "sg13cmos5l.lvs"])
+@pytest.mark.parametrize(
+    ("deck_vars", "source", "gaps"),
+    [
+        ({}, 1, []),
+        ({"no_parallel_res": "false"}, 1, []),
+        ({"no_parallel_res": "true"}, 2, _RSIL_SHORTFALL),
+        ({"no_parallel_res": "TRUE"}, 2, _RSIL_SHORTFALL),
+    ],
+)
+def test_two_poly_cards_the_runset_keeps_are_missed_when_both_sides_count_one(
+    tmp_path, deck_name, deck_vars, source, gaps
+):
+    """The recognition check on the issue's probe: the layout and the converted
+    reference each hold one RSIL where the source states two parallel ones.
+    With the deck keeping them apart the source expects two, so the shortfall
+    is named instead of hidden behind the layout/reference agreement."""
+    deck = _write_spice(tmp_path / deck_name, _DECK_TEXT)
+    ref = _write_spice(
+        tmp_path / "ref.spice",
+        "RS1 a d sub! rsil w=1u l=1u\nRS2 a d sub! rsil w=1u l=1u\n",
+    )
+    kept = {"RSIL": 1}
+    verdict = {"coverage": {}, "device_census": {"layout": kept, "reference": kept}}
+
+    lvs_runset_census._attach_reference_source(verdict, ref, deck, deck_vars)
+
+    assert verdict["device_census"]["reference_source"] == {"RSIL": source}
+    assert unrecognised_device_gaps(verdict) == gaps

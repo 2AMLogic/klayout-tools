@@ -1263,6 +1263,19 @@ a compared circuit, say) still yields `mismatch`, and a run with a
     `w`/`l` or `A`/`P` are. With `deck_vars.no_parallel_res` set to `true`
     the deck keeps taps apart, identical ones included, and so does the count.
 
+  **Poly resistors** answer to the same switch (issue #11167). A three-node
+  `R` card whose model is one of the decks' `RES_DEV` models (`rsil`,
+  `rppd`, `rhigh`) counts once per identical parallel group while parallel
+  reduction is on, and once per card when `deck_vars.no_parallel_res` is
+  `true` (read case-insensitively, like the deck's other boolean variables).
+  The runset's resistor combiner refuses the parallel merge without
+  `PARALLEL_RES`, and its series path needs exactly one shared main
+  terminal, so two identical parallel cards stay two devices in the converted
+  reference and the source count says so too. Metal resistors (`res_metal*`,
+  `res_topmetal*`) keep KLayout's own resistor class, which still combines
+  them, so their identical parallel cards count once whatever the option
+  says.
+
   Set `deck_vars.no_simplify` to `true` and leave `deck_vars.combine_devices`
   disabled to count each card separately. Series chains, other cards that
   differ in a parameter (resistors, MIM capacitors, diodes, bipolars),
