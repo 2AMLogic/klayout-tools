@@ -25,6 +25,7 @@ from klayout_tools import sim, sim_decks
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_async as sba
 from klayout_tools import sim_batch_submit_record as sbr
+from klayout_tools import sim_decks_split_submit as split_submit
 from klayout_tools.cli import main
 from test_sim_batch import (
     FAKE_BUCKET,
@@ -318,6 +319,58 @@ def test_a_split_deck_submit_refuses_the_token(tmp_path, bucket):
     assert "2 jobs" in str(err.value)
     assert bucket.calls == []
     assert not (tmp_path / "out" / sb.BATCH_SHARDS_FILENAME).exists()
+
+
+def _save_one_job_deck_map(path, out):
+    """A pending shard map holding the whole deck list as its only job."""
+    request = sim.load_request(str(path))
+    prepared = split_submit._prepare(
+        request,
+        [[deck["id"] for deck in request["decks"]]],
+        request_dir=str(path.parent),
+    )
+    out.mkdir()
+    split_submit._new_plan(
+        request,
+        prepared,
+        str(out / sb.BATCH_SHARDS_FILENAME),
+        split_submit._location(prepared[0].config),
+        str(out.parent / "staging"),
+    )
+
+
+@pytest.mark.parametrize("launched", [False, True], ids=["pending", "launched"])
+def test_a_saved_one_job_deck_map_refuses_the_token(tmp_path, bucket, launched):
+    path, out = deck_case(tmp_path), tmp_path / "out"
+    _save_one_job_deck_map(path, out)
+    if launched:  # the control: without a token the saved map does submit
+        assert len(_submit(path, out)["shards"]) == 1
+        assert len(bucket.jobs) == 1
+    saved = (out / sb.BATCH_SHARDS_FILENAME).read_bytes()
+    bucket.calls.clear()
+
+    with pytest.raises(sim.SimError) as err:
+        _submit(path, out, submit_token=TOKEN)
+
+    assert err.value.code == sbr.SUBMIT_TOKEN_UNSUPPORTED_CODE
+    assert "--submit-token" in str(err.value)
+    assert bucket.calls == []  # no upload, no launch
+    assert (out / sb.BATCH_SHARDS_FILENAME).read_bytes() == saved
+
+
+@pytest.mark.parametrize("case", CASES)
+def test_the_cli_names_the_backend_first_for_a_token_off_batch(
+    tmp_path, bucket, capsys, case
+):
+    argv = ["sim", str(case(tmp_path)), "--backend", "local", "--submit-only"]
+
+    code = main([*argv, "--submit-token", TOKEN, "--format", "json"])
+
+    assert code == 1
+    captured = capsys.readouterr()
+    error = json.loads(captured.out or captured.err)["error"]
+    assert error["code"] == "submit_only_unsupported"
+    assert bucket.calls == []
 
 
 @pytest.mark.parametrize(

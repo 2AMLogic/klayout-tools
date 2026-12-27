@@ -80,15 +80,28 @@ def check_submit_token(token: str | None, *, submit_only: bool, dry_run: bool) -
         )
 
 
-def refuse_sharded_token(token: str | None, jobs: int) -> None:
-    """A token names one job. A sharded submit records every shard's job id in
-    ``batch-shards.json`` before that shard's upload."""
-    if token is not None and jobs > 1:
-        raise SimError(
-            f"--submit-token names one job, and this request submits {jobs} jobs. "
-            "Their ids are recorded in batch-shards.json; submit without the token",
-            code=SUBMIT_TOKEN_UNSUPPORTED_CODE,
+def refuse_sharded_token(
+    token: str | None, jobs: int, *, saved_map: bool = False
+) -> None:
+    """A token names one job, and only the ordinary single-job submit stores it.
+    A sharded submit records every shard's job id in ``batch-shards.json`` before
+    that shard's upload. A retry from a saved map uploads its shards the same
+    way, so ``saved_map`` refuses the token even when the map lists one job."""
+    if token is None:
+        return
+    if jobs > 1:
+        reason = f"--submit-token names one job, and this request submits {jobs} jobs"
+    elif saved_map:
+        reason = (
+            "--submit-token is not stored by a retry from a saved batch-shards.json"
         )
+    else:
+        return
+    raise SimError(
+        f"{reason}. The job ids are recorded in batch-shards.json; "
+        "submit without the token",
+        code=SUBMIT_TOKEN_UNSUPPORTED_CODE,
+    )
 
 
 def token_upload_args(token: str | None) -> tuple[str, ...]:

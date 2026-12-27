@@ -2071,7 +2071,9 @@ A token names **one** job. A request that is split into several
 (`--hosts`, `--max-units-per-job`, a `split` ceiling check), corners or decks,
 refuses it before any S3 write with
 `error.code: "batch_submit_token_unsupported"`; its shard map already holds
-every job id before that job is uploaded. Without `--submit-only`, or with
+every job id before that job is uploaded. A deck list whose `-o` directory
+already holds a `batch-shards.json` refuses it the same way, even when the map
+lists one job, because a retry from the map does not store it. Without `--submit-only`, or with
 `--batch-set`, `--dry-run`, `--attach`, `--job-status`, `--cancel`,
 `--list-jobs`, `--op-lint`, `--check` or `--regrade`, the token is a usage
 error (exit `2`) that names the flag. It is never accepted and then dropped.

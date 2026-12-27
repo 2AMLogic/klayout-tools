@@ -64,8 +64,8 @@ def submit(
     submit_token: str | None = None,
 ) -> dict[str, Any]:
     """``--submit-only`` for the deck list ``request``: the one job's
-    receipt, or the recorded shards when the list is split, which refuses
-    ``submit_token`` (issue #10745).
+    receipt, or the recorded shards when the list is split or ``outdir`` holds
+    a shard map, both of which refuse ``submit_token`` (issue #10745).
     ``outdir`` is the resolved deck output directory a split writes its map
     under; ``artifacts_dir`` is ``-o`` as given, which the CLI reuses for the
     implicit attach report. ``capacity_wait_flag`` is ``--wait-for-capacity``
@@ -91,7 +91,9 @@ def submit(
                     submit_token=submit_token,
                 )
             slice_ids = [[unit["id"] for unit in chunk] for chunk in slices]
-        sim_batch_submit_record.refuse_sharded_token(submit_token, len(slice_ids))
+        sim_batch_submit_record.refuse_sharded_token(
+            submit_token, len(slice_ids), saved_map=document is not None
+        )
         sim_decks_split_outputs.refuse_report_out(report_out, map_path)
         prepared = _prepare(
             request,
