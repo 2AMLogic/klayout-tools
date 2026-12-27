@@ -29,9 +29,9 @@ from test_lvs_batch import (
     _batch,
     _doc,
     _local,
+    _matches_local,
     _run,
     _sha256,
-    _without_remote,
 )
 from test_lvs_batch import fake as fake
 from test_lvs_batch import repo as repo
@@ -86,7 +86,7 @@ def test_included_library_file_is_uploaded_and_the_report_is_the_local_one(
     rc, batch = _run(capsys, _batch(repo))
 
     assert rc == 0, batch
-    assert _without_remote(batch) == local
+    assert _matches_local(batch, local)
     assert fake.runner_requests[-1]["reference"]["pin_order_files"] == ["mylib.spice"]
 
 
@@ -334,7 +334,7 @@ def test_replay_preserves_request_relative_def_and_parent_lef(
     assert fake.runner_requests[-1]["layout"]["def_pins"] == "design/top.def"
     assert rc == local_rc
     assert batch["def_pins"] == "top.def"
-    assert _without_remote(batch) == local
+    assert _matches_local(batch, local)
     rc, replay = _run(
         capsys, ["lvs", "--check", str(batch_out), "--rerun", "--format", "json"]
     )
@@ -410,7 +410,7 @@ def test_pin_order_file_uses_local_path_normalization(repo, fake, capsys) -> Non
     local_rc, local = _run(capsys, ["lvs", doc, "--format", "json"])
     rc, batch = _run(capsys, _batch_inline(doc))
     assert rc == local_rc == 0
-    assert _without_remote(batch) == local
+    assert _matches_local(batch, local)
     assert fake.runner_requests[-1]["reference"]["pin_order_files"] == ["mylib.spice"]
 
 

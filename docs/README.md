@@ -101,6 +101,7 @@ docs/
     yield.md
   design/                # design notes, spikes, and upstream surveys
     analog-resource-survey.md
+    chip-assembly.md
     co-simulation-approach-survey.md
     cocotb-verification-spike.md
     critical-net-mom-fidelity-phase2c.md

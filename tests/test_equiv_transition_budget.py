@@ -39,6 +39,7 @@ from test_equiv_envelope import (
 )
 from test_equiv_stage1_timeout import mocked_yosys  # noqa: F401  (pytest fixture)
 from test_equiv_transition import _DESIGN, _FakeYosys, _run_outcome
+from test_equiv_transition_separator import _SLASH_DESIGN
 
 pytestmark = pytest.mark.usefixtures("frozen_transition_clock")
 
@@ -104,6 +105,27 @@ def test_a_phase_that_spends_the_budget_ends_the_check_before_the_proof(
     assert outcome.diagnostic["severity"] == "warning"
     assert outcome.terminal_diagnostic()["message"].endswith(
         "Stage 2 was skipped after the stage 1 timeout."
+    )
+
+
+@pytest.mark.parametrize(("target", "phase", "written"), _PHASES)
+def test_a_spent_budget_keeps_the_separator_record_once_a_map_exists(
+    tmp_path, monkeypatch, frozen_transition_clock, target, phase, written
+):
+    """A map built through separator normalisation (issue #11218) is recorded
+    on the timeout report of every phase that has one, the mapping phase
+    included. Only the design JSON load ends before there is a map."""
+
+    _slow(monkeypatch, frozen_transition_clock, target, _BUDGET)
+    fake = _FakeYosys(_PROVEN, design=_SLASH_DESIGN)
+
+    outcome = _run_outcome(tmp_path, fake)
+
+    assert fake.scripts == [ANALYSIS_SCRIPT]
+    assert outcome.status == "inconclusive"
+    assert phase in outcome.block["reason"]
+    assert outcome.block["hierarchy_separator_normalised"] is (
+        target != "_load_analysis"
     )
 
 
