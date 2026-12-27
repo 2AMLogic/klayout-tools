@@ -1,7 +1,9 @@
 """Per-port I/O delays for ``klt place-and-route`` (issue #10678).
 
 ``constraints.input_delays``/``output_delays`` take ``klt sta``'s shape and
-go through its validator, so the two verbs accept the same request. Every
+go through its validator, so the two verbs accept the same bounds and
+``clock``. ``klt sta``'s ``reference_pin`` (issue #11037) is refused by name:
+no stage script here emits ``-reference_pin``. Every
 session that re-emits the root clocks emits them too, behind the same port
 check ``klt sta`` runs: a key that names no port of a suitable direction
 stops the session as a request error instead of silently constraining
@@ -57,6 +59,7 @@ def validate_io_delays(
     against :func:`io_clocks`, so the verbs cannot drift; a validator error
     is this verb's request error and names the field. A map on a run with no
     clock at all is a request error too, as the scalars are."""
+    _refuse_reference_pin(constraints)
     try:
         maps = validate_port_delay_maps(constraints, *io_clocks(clocks))
     except PostRouteStaError as exc:
@@ -69,6 +72,20 @@ def validate_io_delays(
             "named clock"
         )
     return maps
+
+
+def _refuse_reference_pin(constraints: dict[str, Any]) -> None:
+    """``reference_pin`` is ``klt sta``'s alone: accepting it here would echo
+    as applied a pin no session ever passes to the engine."""
+    for side in ("input", "output"):
+        mapping = constraints.get(f"{side}_delays")
+        for port, entry in mapping.items() if isinstance(mapping, dict) else ():
+            if isinstance(entry, dict) and "reference_pin" in entry:
+                raise PlaceAndRouteError(
+                    f"request.constraints.{side}_delays[{port!r}].reference_pin "
+                    "is not supported by klt place-and-route (it is a klt sta "
+                    "key) -- remove it"
+                )
 
 
 def port_delay_lines(

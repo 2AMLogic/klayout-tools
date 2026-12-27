@@ -464,8 +464,8 @@ def unverifiable_input_refusal(
     ``None``), filling ``detail`` for a single-path binding (issue #9471):
     ``artifact_binding.members`` names the bound artifact with the
     :func:`unverifiable_input_reason` cause, and ``hint`` the remedy. A set
-    binding already reports its members and is left alone; the verdict is
-    this function's output either way."""
+    binding already reports its members and is left alone; its ``hint`` is
+    composed beside them (:func:`~.signoff_check_members.add_input_members_detail`)."""
     if detail is None or resolution.get("input_members"):
         return _REASON_UNVERIFIABLE_PROVENANCE
     value = input_artifact_value(resolution["kind"], resolution["envelope"])

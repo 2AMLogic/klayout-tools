@@ -87,6 +87,15 @@ def print_monte_carlo(mc: dict | None) -> None:
     _print_population_limits(mc)
 
 
+def print_diagnostic(diagnostic: dict, *, indent: str) -> None:
+    """Print one ``diagnostic:`` row: a deck or command unit's own, or a
+    ``--dry-run`` report's report-level finding (issue #11404)."""
+    print(
+        f"{indent}diagnostic: {escaped(diagnostic['severity'])} "
+        f"{escaped(diagnostic['code'])} - {escaped(diagnostic['message'])}"
+    )
+
+
 def print_unit_rows(unit: dict, *, deck: bool) -> None:
     """Print one deck or command unit, including its diagnostics and missing outputs."""
     exit_code = "-" if unit["exit_code"] is None else escaped(unit["exit_code"])
@@ -97,10 +106,7 @@ def print_unit_rows(unit: dict, *, deck: bool) -> None:
         f"exit={exit_code}{duration}  {escaped(unit['stdout'])}"
     )
     for diagnostic in unit["diagnostics"]:
-        print(
-            f"    diagnostic: {escaped(diagnostic['severity'])} "
-            f"{escaped(diagnostic['code'])} - {escaped(diagnostic['message'])}"
-        )
+        print_diagnostic(diagnostic, indent="    ")
     if unit["missing_outputs"]:
         print(
             f"    missing outputs: {', '.join(map(escaped, unit['missing_outputs']))}"

@@ -252,11 +252,24 @@ class _Inputs:
         return tuple(found)
 
 
-def _stage_inputs(
+def runner_request_of(request: dict[str, Any]) -> dict[str, Any]:
+    """The caller's request as the runner receives it: every input path made
+    root-relative by :func:`rewrite_paths`, caller-side fields
+    (:data:`CALLER_SIDE_FIELDS`) dropped."""
+    return {
+        key: (dict(value) if isinstance(value, dict) else value)
+        for key, value in request.items()
+        if key not in CALLER_SIDE_FIELDS
+    }
+
+
+def rewrite_paths(
     request: dict[str, Any], runner_request: dict[str, Any], inputs: _Inputs
-) -> tuple[dict[str, str], dict[str, tuple[str, ...]]]:
-    """Make every input path field of ``runner_request`` root-relative.
-    Returns the caller's spelling of each path and each library's includes."""
+) -> dict[str, str]:
+    """Make every input path field of ``runner_request`` root-relative
+    against ``inputs``; returns the caller's spelling of each path. Reads no
+    file, so it serves a tree known only by its uploaded members as well as
+    one on disk (:mod:`klayout_tools.lvs_batch_attach`)."""
     spellings: dict[str, str] = {}
     for section, key in INPUT_FILE_FIELDS:
         value = (request.get(section) or {}).get(key)
@@ -277,23 +290,22 @@ def _stage_inputs(
         runner_request["layout"]["abstract_cell_lef"] = rels
 
     if is_composite(request["reference"]):
-        _stage_composite(request, runner_request, inputs)
+        runner_request["reference"][VERILOG_FIELD] = [
+            inputs.path(path, f"request.reference.{VERILOG_FIELD}")
+            for path in verilog_files(request["reference"], inputs.base_dir)
+        ]
     files = _resolve_reference_pin_order_files(request["reference"], inputs.base_dir)
     rels = [inputs.path(path, "request.reference.pin_order_files") for path in files]
     if rels:
         runner_request["reference"]["pin_order_files"] = rels
-    includes = {rel: inputs.closure(rel) for rel in rels}
-    return spellings, includes
+    return spellings
 
 
-def _stage_composite(
-    request: dict[str, Any], runner_request: dict[str, Any], inputs: _Inputs
-) -> None:
-    """Make a composite reference's Verilog paths root-relative (issue
-    #11156). Its SPICE netlist must be self-contained: the collected report
-    pins the files listed in the request, not an ``.include`` closure."""
-    netlist = runner_request["reference"]["netlist"]
-    with open(os.path.join(inputs.root, netlist), "rb") as handle:
+def _refuse_included_composite(root: str, netlist: str) -> None:
+    """A composite reference's SPICE netlist must be self-contained (issue
+    #11156): the collected report pins the files listed in the request, not
+    an ``.include`` closure."""
+    with open(os.path.join(root, netlist), "rb") as handle:
         included = include_targets(handle.read())
     if included:
         raise LvsBatchError(
@@ -301,10 +313,19 @@ def _stage_composite(
             f"reference.netlist; {netlist} includes {', '.join(included)} -- "
             "inline them or use --backend local"
         )
-    runner_request["reference"][VERILOG_FIELD] = [
-        inputs.path(path, f"request.reference.{VERILOG_FIELD}")
-        for path in verilog_files(request["reference"], inputs.base_dir)
-    ]
+
+
+def _stage_inputs(
+    request: dict[str, Any], runner_request: dict[str, Any], inputs: _Inputs
+) -> tuple[dict[str, str], dict[str, tuple[str, ...]]]:
+    """:func:`rewrite_paths`, the composite netlist's self-contained check
+    and each pin-order library's include closure, as read from the tree
+    ``inputs`` is rooted at."""
+    spellings = rewrite_paths(request, runner_request, inputs)
+    if is_composite(request["reference"]):
+        _refuse_included_composite(inputs.root, runner_request["reference"]["netlist"])
+    rels = runner_request["reference"].get("pin_order_files") or ()
+    return spellings, {rel: inputs.closure(rel) for rel in rels}
 
 
 def stage(
@@ -329,11 +350,7 @@ def stage(
     )
     files = _batch_tree.tracked_files(root, err_cls=LvsBatchError)
     selected = _batch_tree.select_files(files, include, exclude)
-    runner_request = {
-        key: (dict(value) if isinstance(value, dict) else value)
-        for key, value in request.items()
-        if key not in CALLER_SIDE_FIELDS
-    }
+    runner_request = runner_request_of(request)
     inputs = _Inputs(base_dir, root, set(files), set(selected))
     try:
         # The local run's own option parse, first and on this host: a request
@@ -457,5 +474,7 @@ __all__ = [
     "build_tarball",
     "package",
     "pinned_inputs",
+    "rewrite_paths",
+    "runner_request_of",
     "stage",
 ]

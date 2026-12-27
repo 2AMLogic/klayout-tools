@@ -261,6 +261,7 @@ import subprocess  # noqa: F401 -- tests patch post_route_sta.subprocess.run
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
+from dataclasses import field as _dataclass_field
 from typing import Any
 
 from . import _liberty_warnings, _sta_spef_inputs, _sta_wire_load, env_provenance
@@ -269,6 +270,7 @@ from . import _sta_clock_domains as _domains
 from . import _sta_clock_transition as _transition
 from . import _sta_generated_clocks as _generated
 from . import _sta_power_report as _power_report
+from . import _sta_reference_pin as _reference_pin
 from . import _sta_timing_derate as _derate
 from . import macros as macro_spec
 from . import post_route_sta_clock_propagation as _propagation
@@ -327,7 +329,7 @@ from ._sta_io_delay_clock import (
 )
 from ._sta_io_delay_clock import delays_for_corner as _delays_for_corner
 from ._sta_io_delay_clock import (
-    validate_port_delay_maps as _validate_delay_maps,
+    validate_sta_port_delay_maps as _validate_port_delay_maps,
 )
 from ._sta_macro_inputs import MacroInputDigests, macros_echo, session_macro_files
 from ._sta_multicycle import multicycle_lines as _multicycle_lines
@@ -705,6 +707,9 @@ def run_sta(
     )
     clock_transition = _transition.validate_clock_transition(request["constraints"])
     propagated_clock = _validate_propagated_clock(request["constraints"], has_def)
+    _reference_pin.check_request(
+        input_delays, output_delays, clock_port, propagated_clock, clock_extras
+    )
     power_activity = _validate_power_activity(request["constraints"])
     clock_uncertainty = _validate_clock_uncertainty(request["constraints"])
     multicycle = _validate_multicycle_paths(request["constraints"])
@@ -1043,6 +1048,7 @@ class _StaRunConfig:
     write_sdf: bool
     sdf_time_unit: str | None
     spef_full_lists: bool
+    reference_objects: dict[str, str] = _dataclass_field(default_factory=dict)  # #11037
 
 
 def _response_header(
@@ -1221,6 +1227,7 @@ def _dispatch_sta(
         if field in corner_fields:
             response[field] = corner_fields[field]
     response.update(_false_path_echo(run.constraints))  # only when requested
+    response.update(_reference_pin.response_echo(run))
     if run.multicycle:  # additive (issue #6921): only when entries named
         for field in ("multicycle_paths", "multicycle_engine_sessions"):
             response[field] = corner_fields[field]
@@ -1399,6 +1406,7 @@ def _run_corner_session(
                 _generated.link_error(port_errors)
                 or _port_check_error_message(port_errors)
             )
+        _reference_pin.check_errors(stdout, run.reference_objects)  # #11037
         _selected.check_selected_path_errors(stdout)
         _multicycle.check_multicycle_errors(stdout, run.multicycle)
         _derived.check(stdout)
@@ -1684,6 +1692,7 @@ def _run_multi_corner(
         "corners": corner_entries,
     }
     response.update(_false_path_echo(run.constraints))  # only when requested
+    response.update(_reference_pin.response_echo(run))
     return response
 
 
@@ -2139,18 +2148,6 @@ def _validate_port_number_map(
             )
         parsed[port] = number
     return parsed or None
-
-
-def _validate_port_delay_maps(
-    constraints: dict[str, Any],
-    clock_port: str,
-    declared_clocks: set[str] | None = None,
-    corners: list[str] | None = None,
-) -> tuple[IoDelayMap | None, IoDelayMap | None]:
-    """STA also accepts input delays derived from an output arrival."""
-    return _validate_delay_maps(
-        constraints, clock_port, declared_clocks, corners, derived_inputs=True
-    )
 
 
 def _resolve_pdk_selection(

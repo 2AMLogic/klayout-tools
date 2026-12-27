@@ -448,7 +448,7 @@ def test_the_derived_form_is_refused_unless_the_caller_opts_in(entry):
             {"input_delays": {"d_in": dict(entry)}}, "clk"
         )
     assert str(exc.value).endswith(
-        "-- only 'min_ns', 'max_ns' and 'clock' are accepted"
+        "-- only 'min_ns', 'max_ns', 'clock' and 'reference_pin' are accepted"
     )
 
 

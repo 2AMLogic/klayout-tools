@@ -55,6 +55,7 @@ def test_nonconvergence_fails_before_stage_commit(
     error = json.loads(captured.err)["error"]
     assert error["stage"] == stage
     assert error["placement"]["remaining_violation_count"] == 12
+    assert "tap_gap_risk" not in error  # issue #11402: the pre-flight flagged nothing
     diagnosis, _, raw_log = error["message"].partition(" -- openroad invocation: ")
     assert "DPL-0701" in diagnosis
     log = json.loads(raw_log)
