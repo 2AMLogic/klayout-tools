@@ -4,31 +4,21 @@ Every tree is fabricated under ``tmp_path`` -- no vendored PDK data and no
 external network: the ``upstream`` fixture plays the pinned ``Verilog/`` directory
 through a ``file://`` URL, and the pin table is swapped for the digests of the
 fixture's bytes (the installed :data:`PINNED_MODELS` stays the real table).
-Transient upstream failures are a localhost mirror answering scripted status
-codes or a scripted ``fetch`` raising, and every backoff wait is recorded
-rather than slept. The gate-level consumption of the root is covered by
-``test_pdk_asap7_models_gate_level.py``.
+Gate-level consumption of the root is in ``test_pdk_asap7_models_gate_level.py``,
+retries of a transient fetch failure in ``test_pdk_asap7_models_retry.py``.
 """
 
 from __future__ import annotations
 
-import errno
 import hashlib
-import http.client
 import json
 import multiprocessing
 import shutil
 import threading
 import urllib.error
 from concurrent.futures import ProcessPoolExecutor
-from contextlib import contextmanager
 from functools import partial
-from http.server import (
-    BaseHTTPRequestHandler,
-    HTTPServer,
-    SimpleHTTPRequestHandler,
-)
-from itertools import pairwise
+from http.server import HTTPServer, SimpleHTTPRequestHandler
 from pathlib import Path
 
 import pytest
@@ -44,7 +34,6 @@ from klayout_tools.pdk_descriptor import load_descriptor
 
 LIBRARY = models.CELL_LIBRARY
 ROOT_NAME = f"pdk-models/{LIBRARY}-tt-{models.CELLS_COMMIT[:12]}"
-UNREACHABLE = "http://127.0.0.1:9/Verilog"
 INVBUF = "asap7sc7p5t_INVBUF_RVT_TT_201020.v"
 SEQ = "asap7sc7p5t_SEQ_RVT_TT_220101.v"
 GROUP_DATES = {
@@ -100,10 +89,15 @@ def isolate(monkeypatch, tmp_path):
     monkeypatch.delenv("XDG_CACHE_HOME", raising=False)
 
 
+def upstream_folder(tmp_path) -> Path:
+    """The fixture directory, never parsed back from its percent-escaped URL."""
+    return tmp_path / "upstream" / "Verilog"
+
+
 def make_upstream(tmp_path, monkeypatch):
     """A local ``Verilog/`` directory holding the five models, plus the pin
     table for its bytes installed as the module's :data:`PINNED_MODELS`."""
-    folder = tmp_path / "upstream" / "Verilog"
+    folder = upstream_folder(tmp_path)
     folder.mkdir(parents=True)
     pins = []
     for model in models.PINNED_MODELS:
@@ -119,98 +113,9 @@ def _isolate(monkeypatch, tmp_path):
     isolate(monkeypatch, tmp_path)
 
 
-@pytest.fixture(autouse=True)
-def sleeps(monkeypatch):
-    """Every backoff wait, in order: recorded, never slept."""
-    recorded: list[float] = []
-    monkeypatch.setattr(models, "sleep", recorded.append)
-    return recorded
-
-
 @pytest.fixture
 def upstream(tmp_path, monkeypatch):
     return make_upstream(tmp_path, monkeypatch)
-
-
-#: The pin table of the fixture's bytes, for expectations fixed at import time.
-FIXTURE_PINS = tuple(
-    PinnedModel(model.name, hashlib.sha256(_model_bytes(model)).hexdigest())
-    for model in models.PINNED_MODELS
-)
-OTHER_BYTES = b"module other; endmodule\n"
-
-
-class _MirrorHandler(BaseHTTPRequestHandler):
-    """One request: logged, then answered with the next scripted status for
-    that file or, once its script is used up, with the file's bytes."""
-
-    def do_GET(self):
-        mirror: _Mirror = self.server
-        name = self.path.rsplit("/", 1)[-1]
-        mirror.requests.append(name)
-        script = mirror.script.get(name)
-        code = script.pop(0) if script else 200
-        path = mirror.folder / name
-        body = path.read_bytes() if code == 200 and path.is_file() else b"mirror\n"
-        self.send_response(code)
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def log_message(self, *args):
-        pass
-
-
-class _Mirror(HTTPServer):
-    """A localhost mirror of a ``Verilog/`` directory that logs every request
-    and answers each scripted file with its status codes, in order."""
-
-    def __init__(self, folder: Path, script: dict[str, list[int]] | None = None):
-        # Set first: HTTPServer's own __init__ binds and listens at once.
-        self.folder = folder
-        self.script = {name: list(codes) for name, codes in (script or {}).items()}
-        self.requests: list[str] = []
-        super().__init__(("127.0.0.1", 0), _MirrorHandler)
-
-
-@contextmanager
-def mirror_of(folder: Path, script: dict[str, list[int]] | None = None):
-    """Serve ``folder`` over HTTP on localhost; yields the running mirror."""
-    server = _Mirror(folder, script)
-    thread = threading.Thread(target=server.serve_forever)
-    thread.start()
-    try:
-        yield server
-    finally:
-        server.shutdown()
-        thread.join()
-        server.server_close()
-
-
-def _mirror_url(mirror: _Mirror) -> str:
-    return f"http://127.0.0.1:{mirror.server_port}"
-
-
-class _Scripted:
-    """A ``fetch`` of ``folder``'s files that answers the requests for
-    ``model`` with ``answers`` in order -- bytes to return or an exception to
-    raise -- before serving it; every request is logged."""
-
-    def __init__(self, folder: Path, model: str, answers: list) -> None:
-        self.folder, self.model, self.answers = folder, model, list(answers)
-        self.requests: list[str] = []
-
-    def __call__(self, url: str, timeout: float) -> bytes:
-        name = url.rsplit("/", 1)[-1]
-        self.requests.append(name)
-        answer = self.answers.pop(0) if name == self.model and self.answers else None
-        if isinstance(answer, BaseException):
-            raise answer
-        return (self.folder / name).read_bytes() if answer is None else answer
-
-
-def _http_error(code: int) -> urllib.error.HTTPError:
-    return urllib.error.HTTPError("http://mirror/x.v", code, "scripted", None, None)
 
 
 def _run(cache, *options):
@@ -350,7 +255,7 @@ def test_concurrent_cold_starts_share_one_download(tmp_path, upstream):
 @pytest.mark.parametrize("suffix", ["", "/"])
 def test_http_mirror_at_server_root(tmp_path, capsys, upstream, suffix):
     url, pins = upstream
-    handler = partial(SimpleHTTPRequestHandler, directory=url.removeprefix("file://"))
+    handler = partial(SimpleHTTPRequestHandler, directory=upstream_folder(tmp_path))
     with HTTPServer(("127.0.0.1", 0), handler) as server:
         thread = threading.Thread(target=server.serve_forever)
         thread.start()
@@ -375,7 +280,7 @@ def test_populated_cache_returns_the_same_root_without_the_upstream(
         raise AssertionError("the upstream was contacted although the cache verifies")
 
     monkeypatch.setattr(models, "_fetch_url", _never)
-    shutil.rmtree(Path(url.removeprefix("file://")))
+    shutil.rmtree(upstream_folder(tmp_path))
     code, again, _ = _run_json(capsys, cache, "--from", url)
     assert code == 0
     assert again["root"] == first["root"] == str(models.model_root(cache))
@@ -461,189 +366,6 @@ def test_metadata_is_restored_from_the_intact_models(
     ]
 
 
-# --- a transient upstream failure is retried within the invocation ------------
-
-
-def test_retry_policy_is_finite_doubling_and_bounded():
-    assert models.FETCH_ATTEMPTS == 5
-    assert models.FETCH_RETRY_DELAYS == (1.0, 2.0, 4.0, 8.0)
-    assert len(models.FETCH_RETRY_DELAYS) == models.FETCH_ATTEMPTS - 1
-    assert models.FETCH_RETRY_DELAYS[-1] == models.FETCH_BACKOFF_MAX_S
-    assert all(
-        later == 2 * earlier for earlier, later in pairwise(models.FETCH_RETRY_DELAYS)
-    )
-
-
-def test_one_transient_http_error_is_retried_within_the_invocation(
-    tmp_path, capsys, upstream, sleeps
-):
-    url, pins = upstream
-    order = [model.name for model in pins]
-    folder = Path(url.removeprefix("file://"))
-    with mirror_of(folder, {INVBUF: [503]}) as mirror:
-        code, report, _ = _run_json(
-            capsys, tmp_path / "cache", "--from", _mirror_url(mirror)
-        )
-    assert code == 0 and (report["cached"], report["fetched"]) == (0, 5)
-    # Only the failing model is requested again; every other one once.
-    assert mirror.requests == [*order[:2], INVBUF, *order[2:]]
-    assert sleeps == [1.0]
-    assert models.verify_root(Path(report["root"]), pins) == []
-
-
-@pytest.mark.parametrize("code", [429, 500, 503, 599])
-def test_transient_http_status_is_retried(tmp_path, upstream, sleeps, code):
-    url, pins = upstream
-    scripted = _Scripted(Path(url.removeprefix("file://")), INVBUF, [_http_error(code)])
-    report = acquire_asap7_models(
-        cache_dir=tmp_path / "cache", url_base=url, pins=pins, fetch=scripted
-    )
-    assert (report["cached"], report["fetched"]) == (0, 5)
-    assert scripted.requests.count(INVBUF) == 2 and sleeps == [1.0]
-    assert models.verify_root(Path(report["root"]), pins) == []
-
-
-TRANSIENT_TRANSPORT = [
-    pytest.param(
-        ConnectionResetError(errno.ECONNRESET, "Connection reset by peer"), "ECONNRESET"
-    ),
-    pytest.param(
-        ConnectionRefusedError(errno.ECONNREFUSED, "Connection refused"), "ECONNREFUSED"
-    ),
-    pytest.param(TimeoutError(errno.ETIMEDOUT, "Connection timed out"), "ETIMEDOUT"),
-    pytest.param(TimeoutError("The read operation timed out"), "TimeoutError"),
-    pytest.param(
-        http.client.RemoteDisconnected("Remote end closed connection without response"),
-        "RemoteDisconnected",
-    ),
-    pytest.param(http.client.IncompleteRead(b"module partial;", 64), "IncompleteRead"),
-]
-
-
-@pytest.mark.parametrize("wrapped", [False, True], ids=["direct", "URLError.reason"])
-@pytest.mark.parametrize(
-    "failure, reason",
-    TRANSIENT_TRANSPORT,
-    ids=[case.values[1] for case in TRANSIENT_TRANSPORT],
-)
-def test_transient_transport_failure_is_retried(
-    tmp_path, upstream, sleeps, failure, reason, wrapped
-):
-    url, pins = upstream
-    answer = urllib.error.URLError(failure) if wrapped else failure
-    scripted = _Scripted(Path(url.removeprefix("file://")), INVBUF, [answer])
-    report = acquire_asap7_models(
-        cache_dir=tmp_path / "cache", url_base=url, pins=pins, fetch=scripted
-    )
-    assert (report["cached"], report["fetched"]) == (0, 5)
-    assert scripted.requests.count(INVBUF) == 2 and sleeps == [1.0]
-    assert models.verify_root(Path(report["root"]), pins) == []
-
-
-def test_exhausted_retries_report_the_final_attempt_and_publish_nothing(
-    tmp_path, capsys, upstream, sleeps
-):
-    url, _ = upstream
-    folder = Path(url.removeprefix("file://"))
-    # Every attempt fails, the last one differently: that is the one named.
-    codes = [500] * (models.FETCH_ATTEMPTS - 1) + [599]
-    with mirror_of(folder, {INVBUF: codes}) as mirror:
-        code, error, captured = _run_json(
-            capsys, tmp_path / "cache", "--from", _mirror_url(mirror)
-        )
-    assert code == 1 and captured.out == ""
-    assert error["error"] == {
-        "command": "pdk asap7-models",
-        "message": f"cannot fetch {INVBUF}: HTTP 599",
-        "code": "asap7_model_fetch_failed",
-        "file": INVBUF,
-        "reason": "HTTP 599",
-    }
-    assert mirror.requests.count(INVBUF) == models.FETCH_ATTEMPTS
-    assert sleeps == [1.0, 2.0, 4.0, 8.0]
-    # No published root and no leftover stage: the writer's lock alone.
-    root = models.model_root(tmp_path / "cache")
-    assert set(root.parent.iterdir()) == {root.with_name(f".{root.name}.lock")}
-
-
-PERMANENT_FAILURES = [
-    pytest.param(
-        lambda: _http_error(404),
-        "asap7_model_fetch_failed",
-        {"file": INVBUF, "reason": "HTTP 404"},
-        id="HTTP 404",
-    ),
-    pytest.param(
-        lambda: _http_error(403),
-        "asap7_model_fetch_failed",
-        {"file": INVBUF, "reason": "HTTP 403"},
-        id="HTTP 403",
-    ),
-    pytest.param(
-        lambda: urllib.error.URLError(FileNotFoundError(errno.ENOENT, "gone", "x.v")),
-        "asap7_model_fetch_failed",
-        {"file": INVBUF, "reason": "ENOENT"},
-        id="missing file",
-    ),
-    pytest.param(
-        lambda: http.client.BadStatusLine("not an HTTP status line"),
-        "asap7_model_fetch_failed",
-        {"file": INVBUF, "reason": "BadStatusLine"},
-        id="malformed response",
-    ),
-    pytest.param(
-        lambda: b"\0" * (models.MAX_MODEL_BYTES + 1),
-        "asap7_model_fetch_failed",
-        {"file": INVBUF, "reason": "too_large"},
-        id="oversized",
-    ),
-    pytest.param(
-        lambda: OTHER_BYTES,
-        "asap7_model_digest_mismatch",
-        {
-            "file": INVBUF,
-            "expected": FIXTURE_PINS[1].sha256,
-            "actual": hashlib.sha256(OTHER_BYTES).hexdigest(),
-        },
-        id="digest mismatch",
-    ),
-]
-
-
-@pytest.mark.parametrize("answer, code, details", PERMANENT_FAILURES)
-def test_permanent_failure_ends_at_the_first_attempt_without_backoff(
-    tmp_path, upstream, sleeps, answer, code, details
-):
-    url, pins = upstream
-    assert pins == FIXTURE_PINS
-    # A second answer would be served to any retry and make it fail otherwise.
-    scripted = _Scripted(
-        Path(url.removeprefix("file://")), INVBUF, [answer(), OTHER_BYTES]
-    )
-    with pytest.raises(models.Asap7ModelsError) as exc_info:
-        acquire_asap7_models(
-            cache_dir=tmp_path / "cache", url_base=url, pins=pins, fetch=scripted
-        )
-    assert exc_info.value.code == code and exc_info.value.details == details
-    assert scripted.requests.count(INVBUF) == 1 and sleeps == []
-    root = models.model_root(tmp_path / "cache")
-    assert set(root.parent.iterdir()) == {root.with_name(f".{root.name}.lock")}
-
-
-def test_repair_retries_only_the_damaged_model(tmp_path, capsys, upstream, sleeps):
-    url, pins = upstream
-    cache = tmp_path / "cache"
-    _, first, _ = _run_json(capsys, cache, "--from", url)
-    (_verilog(first["root"]) / INVBUF).unlink()
-    folder = Path(url.removeprefix("file://"))
-    with mirror_of(folder, {INVBUF: [503]}) as mirror:
-        code, repaired, _ = _run_json(capsys, cache, "--from", _mirror_url(mirror))
-    assert code == 0 and repaired["root"] == first["root"]
-    assert (repaired["cached"], repaired["fetched"]) == (4, 1)
-    assert mirror.requests == [INVBUF, INVBUF] and sleeps == [1.0]
-    assert models.verify_root(Path(repaired["root"]), pins) == []
-
-
 # --- failures name the file and publish nothing ------------------------------
 
 
@@ -660,39 +382,13 @@ def test_cache_path_is_a_regular_file(tmp_path, capsys, upstream):
     assert cache.read_text() == "keep this file"
 
 
-def test_repair_that_cannot_succeed_names_the_file_and_returns_no_root(
-    tmp_path, capsys, upstream, sleeps
-):
-    url, _ = upstream
-    cache = tmp_path / "cache"
-    _, first, _ = _run_json(capsys, cache, "--from", url)
-    tampered = b"module tampered; endmodule\n"
-    invbuf = _verilog(first["root"]) / INVBUF
-    invbuf.write_bytes(tampered)
-    code, error, captured = _run_json(capsys, cache, "--from", UNREACHABLE)
-    assert code == 1 and captured.out == ""
-    # The refused connection is transient: retried to the limit, still no root.
-    assert sleeps == [1.0, 2.0, 4.0, 8.0]
-    assert error["error"] == {
-        "command": "pdk asap7-models",
-        "message": f"cannot fetch {INVBUF}: ECONNREFUSED",
-        "code": "asap7_model_fetch_failed",
-        "file": INVBUF,
-        "reason": "ECONNREFUSED",
-    }
-    # The damaged root is left as found, never returned, never half-rewritten.
-    assert invbuf.read_bytes() == tampered
-    root = models.model_root(cache)
-    assert not list(root.parent.glob(f".{root.name}.replaced-*"))
-
-
 def test_upstream_serving_other_bytes_is_rejected_without_publishing(
     tmp_path, capsys, upstream
 ):
     url, pins = upstream
     # A mirror whose INVBUF differs from the pin while the other four match.
     mirror = tmp_path / "mirror"
-    shutil.copytree(url.removeprefix("file://"), mirror)
+    shutil.copytree(upstream_folder(tmp_path), mirror)
     other = b"module other; endmodule\n"
     (mirror / INVBUF).write_bytes(other)
     cache = tmp_path / "cache"
@@ -716,7 +412,7 @@ def test_upstream_serving_other_bytes_is_rejected_without_publishing(
 
 def test_bad_initial_download_publishes_no_partial_root(tmp_path, capsys, upstream):
     url, _ = upstream
-    (Path(url.removeprefix("file://")) / SEQ).unlink()
+    (upstream_folder(tmp_path) / SEQ).unlink()
     cache = tmp_path / "cache"
     code, error, captured = _run_json(capsys, cache, "--from", url)
     assert code == 1 and captured.out == ""

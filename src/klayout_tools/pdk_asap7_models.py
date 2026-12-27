@@ -310,10 +310,14 @@ def _is_transient(exc: BaseException) -> bool:
 
 
 def _fetch_url(url: str, timeout: float) -> bytes:
-    # The scheme was allow-listed by _checked_url_base, and the caller checks
-    # the bytes against the pinned SHA-256 whatever the transport returned.
+    # _checked_url_base allow-listed the scheme and the caller checks the pin.
+    # A bounded read returns a cut-short body silently; HTTP then owes ``length``.
     with urllib.request.urlopen(url, timeout=timeout) as response:  # noqa: S310
-        return response.read(MAX_MODEL_BYTES + 1)
+        data = response.read(MAX_MODEL_BYTES + 1)
+        owed = getattr(response, "length", None)
+    if owed and len(data) <= MAX_MODEL_BYTES:
+        raise http.client.IncompleteRead(data, owed)
+    return data
 
 
 def _fetch_error(model: PinnedModel, exc: BaseException) -> Asap7ModelsError:

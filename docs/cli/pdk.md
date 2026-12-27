@@ -1280,7 +1280,8 @@ be restored, the command exits `1` and names the file in `error.file`.
 Each model is fetched on its own, and when the failure is one the upstream
 may recover from -- `HTTP 429`, any `HTTP 5xx`, a connection that was reset,
 refused or timed out, or closed before the response was complete
-(`RemoteDisconnected`, `IncompleteRead`) -- only that model is fetched again,
+(`RemoteDisconnected`, or `IncompleteRead`, which includes a body shorter than
+its `Content-Length`) -- only that model is fetched again,
 after a wait of 1, 2, 4 and 8 seconds: at most five attempts per model, and
 no wait after the last. Any other failure ends the run at the first attempt
 without a wait: another `HTTP 4xx`, a missing `file://` file, a response
