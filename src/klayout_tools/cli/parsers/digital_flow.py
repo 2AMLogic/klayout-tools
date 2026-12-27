@@ -70,7 +70,9 @@ def add_sta_parser(
             "`constraints.input_delays`/`.output_delays` entry may name the declared "
             "clock it is relative to via an optional `clock` key (issue #7399) -- "
             "e.g. a data pin against a secondary strobe clock -- defaulting to the "
-            "primary clock. An optional `spef` path feeds a caller-supplied SPEF "
+            "primary clock. With `pdk.corners`, an entry's `min_ns`/`max_ns` may each "
+            "be a {corner: ns} map whose keys equal `pdk.corners` exactly (issue "
+            "#11280). An optional `spef` path feeds a caller-supplied SPEF "
             "(e.g. from `klt extract --parasitics`) in via `read_spef`, with the same "
             "net-name-correlation sanity check `klt place-and-route`'s own "
             "`post_route_spef` pass runs. See docs/cli/sta.md for the full "
@@ -241,9 +243,11 @@ def add_synthesize_parser(
         help=(
             "`klt equiv` proof engine for the `--verify-equivalence` gate "
             "(default: klt equiv's own default, `yosys`, combinational "
-            "only); pass `yosys-sequential` for designs with flip-flops. "
-            "Has no effect unless `--verify-equivalence` is given. Must be "
-            "re-passed with `--check --rerun`, like `--equiv-timeout-s`."
+            "only); pass `yosys-sequential` for designs with flip-flops. A "
+            "state machine Yosys re-encoded is proved through the run's "
+            "FSM encoding map (`fsm_encoding_path`). Has no effect unless "
+            "`--verify-equivalence` is given. Must be re-passed with "
+            "`--check --rerun`, like `--equiv-timeout-s`."
         ),
     )
     synthesize_parser.add_argument(

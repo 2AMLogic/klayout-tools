@@ -92,6 +92,13 @@ def open_resume_checkpoint(
             "checkpointed corner(s) recorded for a different request "
             "(request_sha256) -- re-running every corner"
         )
+    if checkpoint.unverified_init_corners:
+        _warn.warn(
+            "klt sim: notice: --resume discarded "
+            f"{checkpoint.unverified_init_corners} checkpointed corner(s) written "
+            "before options.ngspice_init was fingerprinted, with nothing to show "
+            "they ran under this request's lines -- re-running every corner"
+        )
     return completed, engine_version, checkpoint
 
 

@@ -1727,8 +1727,6 @@ def run_functional_verification(
     if coverage_requested:
         build_args += list(COVERAGE_BUILD_ARGS)
     if sdf is not None:
-        # Probed on the SDF branch only, so a monkeypatch of `_engine_version`
-        # still takes effect; `prepare_sdf_annotation` receives the value.
         prepared = prepare_sdf_annotation(
             sdf,
             engine_version=_engine_version(engine),
@@ -1736,6 +1734,7 @@ def run_functional_verification(
             hdl_toplevel=hdl_toplevel,
             verilog_tb=verilog_tb,
             parameters=parameters,
+            user_build_args=user_build_args,
             output_dir=output_dir,
             pre_dropped_counts=sdf_pre_dropped_counts,
             pre_dropped_arcs=sdf_pre_dropped_arcs,
@@ -1752,7 +1751,7 @@ def run_functional_verification(
         )
     # DUT lookup must see the same scoped defines and includes as the build (#3290).
     sources, scoped_include_dirs = _write_scoped_define_wrappers(
-        sources, source_defines, output_dir
+        sources, run_inputs.rekey_defines(source_defines, sources), output_dir
     )
     includes = [*includes, *scoped_include_dirs]
     initial_state_info: dict[str, Any] = {}

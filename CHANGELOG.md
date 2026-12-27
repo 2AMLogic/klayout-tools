@@ -24,7 +24,7 @@ not `klt --version`, if you need to detect this kind of drift. See
   consumer with no machine-readable path to the JUnit report it was asked to
   publish. Each such envelope — `environment.results_xml`, `test_log`,
   `build_log`, `coverage.info_path`, `initial_state.runs[].results_xml`,
-  `sdf.timing_checks.log` and each mutation `log_path` — now carries an
+  generated SDF artifacts and each mutation `log_path` — now carries an
   additive `request_dir_path`: the file's location relative to the request's
   directory, never absolute and never naming anything above it. It is `null`
   for `-o/--outdir` outside that directory, and absent whenever the handle is
@@ -32,6 +32,7 @@ not `klt --version`, if you need to detect this kind of drift. See
   #10993 names this verb's own layout for such a run
   (`.klt/functional-verification/`, or `-o/--outdir`).
 
+- **`klt lvs` inherits the deck that extracted a pre-extracted
   `layout.netlist`** (#11045, additive — `schema_version` unchanged). A new
   request key `layout.extract_report` (pre-extracted shape only) names the
   curated-deck `klt extract` report that wrote `layout.netlist` (a runset
