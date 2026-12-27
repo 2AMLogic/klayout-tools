@@ -191,6 +191,21 @@ found (that is `status: "no_paths"`). See
 [`docs/cli/sta.md`](cli/sta.md#selected-path-queries-constraintsreport_paths-issue-10679)'s
 "Selected path queries".
 
+A `report_paths` entry with `max_paths` (issue #11198) is additive in the
+same way: the entry's record then carries `max_paths` and a `worst_paths`
+object (`{status, reason, setup, hold}`, like `worst_paths_by_group`), each
+side a list of up to N `worst_*_path`-shaped rows, worst first and one per
+endpoint, every row with its own `stages` block; `from_registers` /
+`to_registers` are alternatives to the `from` / `to` pattern keys. Every
+`stages[]` row -- these and `report_path_stages`' -- gains `fanout`,
+`cap_pf` and `slew_ns`, `null` where the engine's column is blank. No
+`schema_version` bump: a request without the new keys is byte-identical, and
+an older `klt` ignores `max_paths` and the register keys as it ignores any
+unknown entry key, reporting the one-record query -- a reader that asked for
+`worst_paths` treats its absence as "not run". See
+[`docs/cli/sta.md`](cli/sta.md#worst-n-paths-of-a-selection-constraintsreport_pathsmax_paths-issue-11198)'s
+"Worst-N paths of a selection".
+
 The `after_port` form of `klt sta` input delays is additive (issue #10952).
 An `input_delays` entry may take `{"after_port": "<out>", "delay_ns": n,
 "clock": c}` in place of `min_ns`/`max_ns`, with no `schema_version` bump.

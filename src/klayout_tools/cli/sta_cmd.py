@@ -314,17 +314,33 @@ def _print_instance_paths(fields: dict, *, indent: str) -> None:
 
 def _print_selected_paths(fields: dict, *, indent: str) -> None:
     """Issue #10679: per `constraints.report_paths` entry, the selection as
-    requested and its two records, rendered like the records above."""
+    requested and its two records, rendered like the records above. Issue
+    #11198: a bounded entry's `worst_paths` rows follow, one line each worst
+    first; the `stages` blocks stay JSON-only, like `report_path_stages`'."""
     for entry in fields.get("selected_paths") or ():
         label = f"{indent}selected_paths[{entry['index']}]"
         selection = " ".join(
             f"{key}={value}"
             for key, value in entry.items()
-            if key not in ("index", "setup", "hold") and value is not None
+            if key not in ("index", "setup", "hold", "worst_paths")
+            and value is not None
         )
         print(f"{label}: {selection}")
         for side in ("setup", "hold"):
             _print_path_record(f"{label}.{side}", entry[side])
+        block = entry.get("worst_paths")
+        if block is None:
+            continue
+        if block["status"] != "ok":
+            print(f"{label}.worst_paths: {block['status']} ({block['reason']})")
+            continue
+        for side in ("setup", "hold"):
+            for index, row in enumerate(block[side]):
+                print(
+                    f"{label}.worst_paths.{side}[{index}]: {row['check_type']} "
+                    f"{row['startpoint']} -> {row['endpoint']} "
+                    f"slack_ns={row['slack_ns']}"
+                )
 
 
 def _print_reg_to_reg(block: dict | None, *, indent: str) -> None:

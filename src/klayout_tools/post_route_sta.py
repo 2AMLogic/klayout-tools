@@ -1356,6 +1356,7 @@ def _run_corner_session(
         output_delay_ns=constraints.output_delay_ns,
         macro_lefs=macro_files.lefs,
         macro_liberty_paths=macro_files.liberty_paths,
+        macro_cells=[macro["cell"] for macro in run.macros],
         input_delays=input_delays,
         output_delays=output_delays,
         input_transition_ns=constraints.input_transition_ns,
@@ -2768,8 +2769,12 @@ def _build_sta_session_lines(
     multicycle_lines: list[str] | None = None,
     timing_derate: dict[str, float | None] | None = None,
     false_path_edges: list[dict[str, str]] | None = None,
+    macro_cells: list[str] | None = None,
 ) -> list[str]:
-    """Assemble constraints, parasitics and reports in their engine order."""
+    """Assemble constraints, parasitics and reports in their engine order.
+
+    ``macro_cells`` (issue #11198) names the ``request.macros`` cells, the
+    hard macros a ``report_paths`` ``*_registers`` end leaves out."""
     lefs = [
         f"read_lef {_tcl_literal(path)}"
         for path in [tech_lef, cell_lef, *(macro_lefs or [])]
@@ -2806,7 +2811,7 @@ def _build_sta_session_lines(
         false_path_edges,
         ports[1:],
     )
-    lines += _selected.selected_path_resolution_lines(selected_paths)
+    lines += _selected.selected_path_resolution_lines(selected_paths, macro_cells)
     # Issue #6921: after the port check and I/O exceptions, before every report.
     parasitics = design.parasitic_lines(ports)
     delays = (input_delays, output_delay_ns, output_delays)
@@ -2830,6 +2835,7 @@ def _build_sta_session_lines(
     lines += _port_path_lines(report_ports)
     lines += _instance_path_lines(report_instances)
     lines += _selected.selected_path_lines(selected_paths)
+    lines += _selected.worst_path_lines(selected_paths)
     lines += _register_nets.register_net_lines()
     # Before the completeness query, which must stay the script's last
     # statements (issue #2780): it can take the session down.
