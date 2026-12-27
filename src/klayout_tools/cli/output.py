@@ -59,7 +59,7 @@ from uuid import uuid4
 from .. import _warn
 from .._broken_pipe import ignore_closed_stdout
 from .._process_output import process_streams_lock
-from ._check_row_text import print_check_heading, print_report_verdict
+from ._check_row_text import print_check_heading, print_report_heading
 from ._error_envelope import write_error
 from ._stdout_encoding import encodable_on_stdout, escaped
 
@@ -321,9 +321,7 @@ def render_rerun_drift(result: dict) -> None:
     means "something that could be compared did not match". Absent key ->
     byte-identical output, as with ``doc_drift``.
     """
-    print(f"report: {escaped(result['report'])}")
-    print(f"status: {escaped(result['status'])}")
-    print_report_verdict(result)
+    print_report_heading(result)
     if "doc_drift" in result:
         print(f"doc_drift: {str(result['doc_drift']).lower()}")
     _print_shape_mismatch(result.get("shape_mismatch"))
@@ -420,17 +418,17 @@ def render_check_text(result: dict) -> None:
     Shared across the ``klt`` verbs that verify a stored report (issue #4139);
     the ``input_not_found`` and ``advisories`` branches only fire when those
     keys are present, so verbs without them print the plain hash-check list.
-    ``klt lvs``' committed-verdict lines: :func:`print_report_verdict`.
     """
-    print(f"report: {escaped(result['report'])}")
-    print(f"status: {escaped(result['status'])}")
-    print_report_verdict(result)
+    print_report_heading(result)
     for check in result["checks"]:
         print_check_heading(check)
         if not check["match"]:
             _print_failed_check(check)
     for skipped in result.get("skipped", ()):
         print(f"  [SKIPPED] {escaped(skipped['field'])}: {escaped(skipped['reason'])}")
+    if result.get("deck_only_drift"):
+        print("  note: only the curated deck differs among the checks that ran")
+        print("        (this does not show the verdict holds under the new deck)")
     # Issue #1373: engine-version drift is a non-fatal advisory, never folded
     # into the `[OK]`/`[DRIFTED]` hash-integrity list above -- it does not
     # affect `status`/exit code, so a scripted gate parsing that list alone

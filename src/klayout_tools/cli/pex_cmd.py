@@ -38,7 +38,8 @@ from .. import pex_async, pex_runset
 from .._broken_pipe import print_diagnostic
 from ..extract import ExtractError
 from ..extract_runset import parse_device_params
-from ..output_lock import OutputDirLockedError, OutputLockError
+from ..output_lock import OutputLockError
+from ..output_lock_details import lock_details
 from ..pex import PexError, run_pex
 from ..pex_device_delta import (
     DEVICE_EQUIVALENCE_CODE,
@@ -178,19 +179,6 @@ def _carried(exc: BaseException | None) -> tuple[str, ...]:
         values.extend(getattr(exc, "carried", ()))
         exc = exc.__cause__
     return tuple(values)
-
-
-def _lock_details(exc: OutputLockError) -> dict | None:
-    """Structured owner of a refused output directory (issue #4692); ``None``
-    for lock errors that carry none. Unknown owner fields are ``null``."""
-    if not isinstance(exc, OutputDirLockedError):
-        return None
-    return {
-        "owner_pid": exc.owner_pid,
-        "owner_acquired_at": exc.owner_acquired_at,
-        "locked_directory": exc.locked_directory,
-        "relation": exc.relation,
-    }
 
 
 def _rehydrate_bare_attach(args: argparse.Namespace) -> None:
@@ -441,7 +429,7 @@ def run(args: argparse.Namespace) -> int:
     except PexError as exc:
         return _fail(args, str(exc), code=exc.code, exc=exc)
     except OutputLockError as exc:
-        return _fail(args, str(exc), code=exc.code, details=_lock_details(exc))
+        return _fail(args, str(exc), code=exc.code, details=lock_details(exc))
 
     return _emit_report(args, report)
 

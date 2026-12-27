@@ -61,6 +61,7 @@ from ._openroad_io import openroad_banner_version
 from .place_and_route_blockage_audit import blockage_overlap_warning
 from .place_and_route_clock import ClockConstraints
 from .place_and_route_macro_gap_probe import PROBE_SCRIPT_SUFFIX
+from .place_and_route_macro_pg_pins import response_warnings as macro_pg_warnings
 from .place_and_route_power_audit import (
     power_delivery_warnings as power_delivery_warnings,
 )
@@ -202,7 +203,9 @@ def _response_warnings(
       ``stages``;
     - the tap and end-cap cells inside a macro ``halo``/``keepout`` blockage
       (issue #10925, :func:`blockage_overlap_warning`), read off
-      ``power.placed`` when either count is nonzero.
+      ``power.placed`` when either count is nonzero;
+    - the macro supply pins no stub or wiring reached (issue #11122), read
+      off ``power.macro_pg_pins``.
     """
     row_rail = power["row_rail"]
     warnings = power_delivery_warnings(power["placed"], power_requested=power["pdn"])
@@ -210,6 +213,7 @@ def _response_warnings(
         warnings.append(row_rail_fallback_warning(row_rail["layer"]))
     warnings.extend(supply_warnings(stages))
     warnings.extend(blockage_overlap_warning(power["placed"]))
+    warnings.extend(macro_pg_warnings(power))
     return warnings
 
 

@@ -1,5 +1,4 @@
-"""Text pieces of a ``--check`` render under ``--format text``: the heading
-of one cheap-mode row, and the committed report's own verdict lines.
+"""Report and row headings for ``--check --format text``.
 
 Used by :func:`klayout_tools.cli.output.render_check_text` and
 :func:`klayout_tools.cli.output.render_rerun_drift`.
@@ -28,14 +27,11 @@ def print_check_heading(check: dict) -> None:
         print(f"      reason:   {escaped(check['reason'])}")
 
 
-def print_report_verdict(result: dict) -> None:
-    """Print the ``report_status:``/``report_error_count:`` lines of a
-    ``--check`` text render: the committed report's *own* verdict, which only
-    ``klt lvs --check`` carries beside the check's ``status`` (issue #11112),
-    so a reproducing ``mismatch`` report no longer reads as a clean compare.
+def print_report_heading(result: dict) -> None:
+    """Print the report path, check status and any committed LVS verdict fields.
 
-    Each line prints only when its key is present, so every other verb's
-    output is byte-identical. Both values come from a committed file, so
+    Only LVS carries ``report_status`` and ``report_error_count`` (#11112).
+    Both values come from a committed file, so
     each is escaped like every other report-derived string, and fitted to
     what stdout can encode: a value must not turn the check's exit code into
     a ``UnicodeEncodeError``.
@@ -44,6 +40,8 @@ def print_report_verdict(result: dict) -> None:
     its ``\\udcff`` escape: a ``surrogateescape`` stdout would otherwise write
     it as a raw byte that no UTF-8 reader can decode.
     """
+    print(f"report: {escaped(result['report'])}")
+    print(f"status: {escaped(result['status'])}")
     for key in ("report_status", "report_error_count"):
         if key in result:
             value = escaped(result[key]).encode("utf-8", "backslashreplace")

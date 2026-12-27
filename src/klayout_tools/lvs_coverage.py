@@ -1,10 +1,12 @@
 """Device dimension diagnostics and coverage classification for ``klt lvs``
-(issues #2461/#5653).
+(issues #2461/#5653/#11267).
 
 Which device-class families participate in the ``device_parameter_coverage``
-block, and which of those additionally raise the
-``device.geometry_not_compared`` warning. Split out of ``lvs.py`` (the same
-decomposition as ``lvs_combine.py``); the names are re-imported there, so
+block, which of those additionally raise the
+``device.geometry_not_compared`` warning, and -- issue #11267 -- the prose a
+family that does *not* raise it carries on its entry in place of the
+warning. Split out of ``lvs.py`` (the same decomposition as
+``lvs_combine.py``); the names are re-imported there, so
 ``klayout_tools.lvs`` keeps exposing them.
 """
 
@@ -81,6 +83,60 @@ def _coverage_kind(device_class: Any, kdb_module: Any) -> str | None:
         if klayout_class is not None and isinstance(device_class, klayout_class):
             return kind
     return None
+
+
+#: Issue #11267: the ``device_parameter_coverage[]`` key carrying the prose a
+#: coverage-only kind's ``"secondary"`` parameters get in place of the
+#: ``device.geometry_not_compared`` warning. Added by :func:`_warning_absent`
+#: only when there is something to explain, so the key's absence keeps
+#: meaning "every exclusion of this class is disclosed by its own entry".
+WARNING_ABSENT_REASON = "warning_absent_reason"
+
+
+def _warning_absent(
+    kind: str, compared: list[str], secondary: list[str], warns: bool
+) -> dict[str, str]:
+    """``{WARNING_ABSENT_REASON: <text>}`` to spread into one coverage entry
+    (issue #11267), or ``{}`` when there is nothing to explain: the class
+    raises the ``device.geometry_not_compared`` warning itself
+    (``warns``, a resistor/capacitor) or has no ``"secondary"`` parameter.
+
+    The text is what that warning says about *its* classes -- the
+    ``secondary`` parameters took no part in the compare and each is NOT
+    verified -- plus what the warning never needs to say, being itself the
+    answer: why no ``mismatches[]`` entry is raised for them (the #2461/#5653
+    decision, keyed on the class kind rather than on what this run compared).
+
+    The sentence about this run's scope is built from ``compared``, so a
+    class narrowed by ``options.compare_parameters`` is described as it was
+    compared: with ``compared == ["W"]`` the text never claims ``L`` took
+    part. It deliberately gives no "name them in ``compare_parameters``"
+    advice (the warning does): under ``reference.form: "subckt-call"`` the
+    conversion ignores a MOS card's ``ad``/``as``/``pd``/``ps``, so naming
+    ``AS``/``AD``/``PS``/``PD`` cannot verify them against the schematic.
+    """
+    if warns or not secondary:
+        return {}
+    if compared:
+        scope = f"The compared parameter(s) in this run were {compared}."
+    else:
+        scope = "No parameter of this class was compared in this run."
+    text = (
+        f"The {sorted(secondary)} parameter(s) of this {kind} class are *secondary* "
+        "-- KLayout declares them non-primary and kdb.NetlistComparer compares "
+        "primary parameters only -- so none of them took part in this compare "
+        "and each is NOT verified: they could differ between the two sides by "
+        "any amount and this run would still report 'match'. No "
+        "device.geometry_not_compared entry is raised for them. That warning "
+        "is reserved for resistor and capacitor classes, whose whole geometry "
+        "sits outside a default compare; a MOS class's L/W are primary and "
+        "compared by default, so a warning here would land on essentially "
+        f"every klt lvs run. {scope} Only this block names these secondary "
+        "parameters: mismatches[] and category_counts carry nothing about "
+        "them, so a gate that must reject an unverified parameter has to read "
+        "not_compared (see docs/cli/lvs.md, 'device.geometry_not_compared')."
+    )
+    return {WARNING_ABSENT_REASON: text}
 
 
 def _implausible_dimensions(

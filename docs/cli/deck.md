@@ -204,6 +204,12 @@ held constant, pin the **version**, not just the hash:
 If `klt deck resolve` exits 1 (the hash is unreleased, a dev-edited deck, or
 predates the table), no release can reproduce it — re-review and re-pin the
 coverage disclosure against the new deck rather than guessing a version.
+A recording that came from an unreleased build (`provenance.klt_version` is
+`X.Y.Z.devN+g<sha>`) still names its producing build: its
+`provenance.klt_reinstall_spec` re-obtains that build, the deck that
+produced the hash included, straight from the commit
+([`version.md`](version.md#reproducing-a-recorded-pin-issue-3985);
+[`lvs.md`](lvs.md#a-verdict-that-flipped-after-a-toolchain-bump-issue-10304)).
 Releases note every change to a built-in deck's hash in `CHANGELOG.md` with
 the literal phrase `deck hash changes` (search for it).
 
@@ -310,7 +316,7 @@ The example uses a placeholder hash and shows selected device classes.
         "diode_pd2nw_06v0"
       ],
       "provides": ["curated_drc", "extraction"],
-      "enforced_rule_count": 146,
+      "enforced_rule_count": 147,
       "released": false,
       "release": null,
       "unmodeled_rules": ["CO.6a", "MSLOT.1", "MT.2b", "MT30.1a"]

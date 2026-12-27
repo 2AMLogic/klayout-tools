@@ -71,11 +71,19 @@ license.
 
 [`tt_gf0p2_drc_sample.json`](tt_gf0p2_drc_sample.json) records the shuttle
 and project commits, original authors and repositories for the two designs
-selected for issue #5084. PAL is 1×2 in the live index; Dog Battle is 1×1.
-The layouts and Apache-2.0 source archives are fetched at those commits,
-with license provenance recorded in the cache manifests; they are not
-vendored here. Fetches use the corpus fetcher's identifying User-Agent and
-one-second request pacing.
+selected for issue #5084, and the SHA-256 of each layout at those commits. PAL
+is 1×2 in the live index; Dog Battle is 1×1. The layouts and Apache-2.0 source
+archives are fetched at those commits, with license provenance recorded in the
+cache manifests; they are not vendored here. Fetches use the corpus fetcher's
+identifying User-Agent and one-second request pacing.
+
+A layout is read from `raw.githubusercontent.com` first and, when that host
+refuses it, from the GitHub contents API at the same commit (issue #11475: the
+raw host's `503 Backend.max_conn` outlasted every retry twice). The workflow
+passes its read-only `github.token` as `GH_TOKEN` for the authenticated rate
+limit; the adapter sends it to `api.github.com` only. Whichever source serves
+a layout, its bytes must hash to the sample's `gds_sha256` or the job fails
+before DRC starts.
 
 Run the same check as the PR workflow:
 
@@ -90,8 +98,10 @@ shared worker; CI timing may differ).
 
 The adapter runs only `tt_corpus_run.py --stages drc`, prints per-design
 wall time, and requires exactly the sample's records, exit zero, and clean
-DRC envelopes with zero violations. Missing inputs, skipped designs,
-timeouts, findings and partial coverage fail the check. This tests the
+DRC envelopes with zero violations. A layout no source serves is an
+infrastructure error, not a DRC result, and one whose bytes are not the
+pinned content is a mismatch; neither starts DRC. Missing inputs, skipped
+designs, timeouts, findings and partial coverage fail the check. This tests the
 curated gf180mcu deck, not the foundry's full signoff runset. The workflow
 allows 15 minutes total and bounds each design to 300 seconds, saving
 manifests and JSON reports as artifacts even on failure. Extract/LVS await
