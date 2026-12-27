@@ -27,6 +27,7 @@ from helpers.fill_rules_fixture import (
     window,
     write,
 )
+from klayout_tools import fill_windows
 from klayout_tools.cli import main
 from klayout_tools.fill import FillError
 from klayout_tools.fill_rules_file import load_fill_rules
@@ -277,18 +278,26 @@ def test_a_window_the_run_cannot_hold_is_refused(tmp_path, overrides, message):
     assert not out.exists()
 
 
-@pytest.mark.parametrize(
-    ("named", "where"),
-    [({}, "--rules layer 10/0"), ({"max_window_um": 0.010}, "layers[0]")],
-    ids=["--window", "entry window"],
-)
-def test_a_step_that_only_rounds_down_to_its_window_is_refused(tmp_path, named, where):
-    """0.0104 um is 10 database units, as 0.010 um is, and is still above it,
-    whichever of the two ways names the window."""
+@pytest.mark.parametrize("kind", ["min", "max"])
+@pytest.mark.parametrize("named", [False, True], ids=["--window", "entry window"])
+def test_invalid_step_is_refused_before_building_any_tiling(
+    tmp_path, monkeypatch, kind, named
+):
+    """Even a later rule must fail before the 4,000 x 4,000 measuring lattice
+    is allocated. A 0.0104 um step rounds to 10 dbu but exceeds 0.010 um."""
+
+    def unexpected_tiling(*args):
+        pytest.fail("allocated a window lattice before checking all selected limits")
+
+    monkeypatch.setattr(fill_windows, "Tiling", unexpected_tiling)
     src = write(tmp_path / "in.gds")
-    path = rules(tmp_path, entry(max_density=0.3, max_step_um=0.0104, **named))
+    limit = {f"{kind}_density": 0.3, f"{kind}_step_um": 0.0104}
+    if named:
+        limit[f"{kind}_window_um"] = 0.010
+    path = rules(tmp_path, gate_entry(min_density=0.1), entry(**limit))
     out = tmp_path / "out.gds"
-    message = f"{where}: max_step_um 0.0104 is above max_window_um 0.01"
+    where = "layers[1]" if named else "--rules layer 10/0"
+    message = f"{where}: {kind}_step_um 0.0104 is above {kind}_window_um 0.01"
 
     with pytest.raises(FillError, match=re.escape(message)):
         run(src, path, out, window_um=0.010)

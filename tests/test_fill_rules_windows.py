@@ -325,12 +325,14 @@ def test_a_minimum_and_a_maximum_with_different_windows_list_their_own(tmp_path)
     assert e["target_reached"] is False
 
 
-def _triangle(path, *points):
-    """A layout with one fin triangle, its vertices in database units."""
+def _triangles(path, *shapes):
+    """Write (layer, triangle vertices) pairs in database units."""
     layout = kdb.Layout()
     layout.dbu = DBU
-    shapes = layout.create_cell("TOP").shapes(layout.layer(*FIN))
-    shapes.insert(kdb.Polygon([kdb.Point(*point) for point in points]))
+    top = layout.create_cell("TOP")
+    for lay, points in shapes:
+        polygon = kdb.Polygon([kdb.Point(*point) for point in points])
+        top.shapes(layout.layer(*lay)).insert(polygon)
     layout.write(str(path))
     return path
 
@@ -358,7 +360,7 @@ def test_a_maximum_over_a_sloped_edge_holds_in_the_written_output(tmp_path, cap,
     """The window at (0, 10) holds 60 of 100 dbu^2 of the triangle, so the one
     3 x 2 dbu tile that fits takes it to 66 %. Cutting the triangle to a row
     of windows first would round the slope twice and count 58."""
-    src = _triangle(tmp_path / "in.gds", (0, 0), (11, 17), (0, 17))
+    src = _triangles(tmp_path / "in.gds", (FIN, [(0, 0), (11, 17), (0, 17)]))
     path = rules(
         tmp_path,
         entry(
@@ -382,28 +384,70 @@ def test_a_maximum_over_a_sloped_edge_holds_in_the_written_output(tmp_path, cap,
     assert (e["misses"], e["target_reached"]) == ([], True)
 
 
-def test_the_misses_are_judged_on_the_written_geometry(tmp_path):
-    """Merging tiles along a sloped edge rounds to the database unit: windows
-    whose running total stays at the 60 % maximum end above it, and each is a
-    miss with the density the output really has."""
-    src = _triangle(tmp_path / "in.gds", (0, 0), (11, 12), (0, 12))
-    path = rules(tmp_path, entry(fill_size_um=0.001, max_density=0.6))
+@pytest.mark.parametrize(
+    ("shapes", "step", "cap"),
+    [
+        ([(FIN, [(0, 0), (8, 9), (0, 9)])], 5, 0.6),
+        ([(FIN, [(0, 0), (11, 12), (0, 12)])], 10, 0.6),
+        ([(FIN, [(0, 0), (8, 9), (0, 9)])], 5, 0.3),
+        (
+            [
+                (FIN, [(4, 2), (1, 9), (15, 23)]),
+                (FIN_FILL, [(2, 22), (0, 8), (18, 4)]),
+            ],
+            5,
+            0.6,
+        ),
+    ],
+    ids=["stepped", "unstepped", "already-over-cap", "intersecting-input-slopes"],
+)
+def test_adding_tiles_at_a_slope_respects_the_cap_on_disk(tmp_path, shapes, step, cap):
+    """Check every window on disk, including ones already too dense on input.
+    Pre-merging intersecting input slopes can also change the final area."""
+    src = _triangles(tmp_path / "in.gds", *shapes)
+    path = rules(
+        tmp_path,
+        entry(fill_size_um=DBU, max_density=cap, max_step_um=step * DBU),
+    )
+    out = tmp_path / "out.gds"
+    [e] = run(src, path, out, extent_um=(0, 0, 0.030, 0.030), window_um=0.010)["layers"]
+
+    before = _written_densities(src, 10, step)
+    written = _written_densities(out, 10, step)
+    assert e["fill_shape_count"] > 0
+    for corner, value in written.items():
+        assert value <= max(cap, before[corner]), corner
+    over = {corner: value for corner, value in written.items() if value > cap}
+    assert [
+        (
+            m["window_um"]["left"],
+            m["window_um"]["bottom"],
+            m["density_after"],
+            m["missed"],
+        )
+        for m in e["misses"]
+    ] == [(x * DBU, y * DBU, value, "max") for (x, y), value in over.items()]
+    assert e["target_reached"] == (not over)
+    assert e["density_after"]["max"] == max(_written_densities(out, 10, 10).values())
+
+
+@pytest.mark.parametrize(("cap", "count"), [(0.58, 1), (0.5799999999, 0)])
+def test_the_inclusive_cap_never_gains_area_from_a_density_epsilon(
+    tmp_path, cap, count
+):
+    """A single 29 x 50 um tile covers exactly 58 % of the 50 um window."""
+    src = write(tmp_path / "in.gds")
+    path = rules(
+        tmp_path, entry(fill_size_um=[29, 50], max_density=cap, max_step_um=25)
+    )
     out = tmp_path / "out.gds"
 
-    e = run(src, path, out, extent_um=(0, 0, 0.030, 0.030), window_um=0.010)["layers"][
-        0
-    ]
+    [e] = run(src, path, out, extent_um=(0, 0, 50, 50), window_um=50)["layers"]
 
-    written = _written_densities(out, 10, 10)
-    over = {corner: value for corner, value in written.items() if value > 0.6}
-    assert over == {(0, 0): 0.64, (0, 10): 0.61, (10, 10): 0.61}
-    assert [
-        (m["window_um"]["left"], m["window_um"]["bottom"], m["density_after"])
-        for m in e["misses"]
-    ] == [(x * DBU, y * DBU, value) for (x, y), value in over.items()]
-    assert {m["missed"] for m in e["misses"]} == {"max"}
-    assert e["target_reached"] is False
-    assert e["density_after"]["max"] == max(written.values())
+    fill, _ = fill_in(out, FIN_FILL)
+    assert e["fill_shape_count"] == fill.count() == count
+    assert density(fill, 0, 0, 50, 50) <= cap
+    assert e["misses"] == []
 
 
 @pytest.mark.parametrize(("window_dbu", "step_dbu"), [(10, 10), (10, 5), (7, 3)])

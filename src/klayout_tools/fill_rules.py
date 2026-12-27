@@ -52,7 +52,7 @@ from .fill import (
     _write_fill,
 )
 from .fill_rules_file import FillRule, load_fill_rules
-from .fill_windows import Limit, Tiling, Tilings
+from .fill_windows import Limit, Tiling, Tilings, choose_fill
 
 
 class _Dims(NamedTuple):
@@ -139,20 +139,21 @@ def run_fill_rules(
     layout, kdb, dbu, top_cell, bounds = _load_scene(
         layout_path, top, boundary, extent_um
     )
-    tilings = Tilings(kdb, bounds, window, dbu)
+    tilings = Tilings(kdb, bounds, window, dbu, rules)
     excluded = _exclusion_region(kdb, exclude_um, dbu)
     placements: dict[tuple[int, int], _Placement] = {}
 
     def coverage(lay: tuple[int, int]) -> Any:
-        """Union the drawing and its fill destinations, including placements so far."""
         if lay in placements:
             return placements[lay].after
-        region = _layer_region(kdb, layout, top_cell, lay)
-        rule = in_file.get(lay)
-        if rule is not None:
-            for destination in rule.fill_layers:
-                region = region + _layer_region(kdb, layout, top_cell, destination)
-        region.merge()
+        # Keep the source polygons until the final merge. With sloped edges,
+        # merging the drawing before adding tiles can snap different vertices.
+        region = kdb.Region()
+        destinations = in_file[lay].fill_layers if lay in in_file else ()
+        for layer in dict.fromkeys((lay, *destinations)):
+            index = layout.find_layer(*layer)
+            if index is not None:
+                region.insert(top_cell.begin_shapes_rec(index))
         return region
 
     new_shapes: list[tuple[tuple[int, int], list[Any]]] = []
@@ -217,7 +218,8 @@ def _fill_rule(
     coverage: Callable[[tuple[int, int]], Any],
 ) -> _Placement:
     """Choose sites against the current layout and group them by destination."""
-    drawn = coverage(rule.layer)
+    source = coverage(rule.layer)
+    drawn = source.merged()
     blocked = excluded
     for marker in rule.exclude_layers:
         blocked = blocked + _layer_region(kdb, layout, top_cell, marker)
@@ -248,12 +250,7 @@ def _fill_rule(
         )
     dims = _dims(rule, dbu)
     cands = _candidates(kdb, free, dims)
-    chosen = _select(cands, limits)
-    fill = kdb.Region()
-    for box in chosen:
-        fill.insert(box)
-    after = drawn + fill
-    after.merge()
+    chosen, after = choose_fill(source, drawn, cands, limits)
     split = _split(rule, chosen, dims, free)
     return _Placement(split, before, after, limits)
 
@@ -292,7 +289,7 @@ def _summed_areas(
 ) -> list[float]:
     summed = own.copy()
     for lay in layers:
-        for index, area in enumerate(tiling.covered(coverage(lay))):
+        for index, area in enumerate(tiling.covered(coverage(lay).merged())):
             summed[index] += area
     return summed
 
@@ -377,30 +374,6 @@ def _split(
         for box in chosen:
             groups[((box.left - anchor_x) // dims.pitch_x) % 2].append(box)
     return groups
-
-
-def _select(cands: list[Any], limits: list[Limit]) -> list[Any]:
-    """Candidates to add, in order. A tile goes in only if no held window it
-    lies in would pass a maximum, and at least one held window it lies in
-    still lacks one of the minimums; without any limit, every tile goes in."""
-    if not limits:
-        return list(cands)
-    caps = [limit for limit in limits if limit.is_max]
-    floors = [limit for limit in limits if not limit.is_max]
-    chosen: list[Any] = []
-    for tile in cands:
-        cap_overlaps = [(cap, cap.tiling.overlapped(tile)) for cap in caps]
-        if any(cap.blocks(overlaps) for cap, overlaps in cap_overlaps):
-            continue
-        floor_overlaps = [(floor, floor.tiling.overlapped(tile)) for floor in floors]
-        if floors and not any(
-            floor.needs(overlaps) for floor, overlaps in floor_overlaps
-        ):
-            continue
-        chosen.append(tile)
-        for limit, overlaps in cap_overlaps + floor_overlaps:
-            limit.add(overlaps)
-    return chosen
 
 
 def _densities(covered: Sequence[float], areas: Sequence[float]) -> list[float]:

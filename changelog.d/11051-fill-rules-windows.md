@@ -6,11 +6,10 @@
   `max_window_um` / `max_step_um` give each limit its own window and how far
   it moves between checks: squares that start at the boundary's lower-left
   corner, clipped where they overhang it, so a rule such as 20 % in any
-  50 um window stepped by 10 um can be stated. A tile counts its clipped area
-  in every window of every limit it lies in, so added fill never exceeds the
-  maximum in any stepped window. `exempt_layers` names marker layers whose
-  shapes excuse every window that touches them (an area, an edge or a
-  corner) from all of the entry's limits; such a window is never a miss, and
+  50 um window stepped by 10 um can be stated. The cap is checked on the merged
+  drawing and fill in each held window, including at sloped edges.
+  `exempt_layers` names marker layers whose shapes excuse every window that
+  touches them at an area, edge or corner. An exempt window has no miss, and
   fill may still go there. `sum_min_density` is
   `{"layers": [[l, d], ...], "min": f}`: a minimum on the summed density of
   those layers and the entry's own, each layer counting its drawing and the

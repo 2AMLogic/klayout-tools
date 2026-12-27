@@ -192,19 +192,15 @@ site then produces one shape on one of the two destinations:
 
 ### Minimum and maximum density
 
-With `min_density` a window is filled until it reaches the minimum; with
-`max_density` never past the maximum; with neither, every free tile is used.
-A tile that crosses a window edge counts its clipped area in **every** window
-it overlaps, so between rectilinear shapes a maximum is never exceeded by
-added fill, whatever the tile size. A window already above the maximum from its drawn shapes gets no fill
-and is reported. After filling, each window still below the minimum, or above
-the maximum, is listed in that layer's `misses`: by window, and with the
-limit missed.
+With `min_density`, fill stops when the minimum is reached. With
+`max_density`, each tile must fit under the cap in every held window it
+overlaps. A window already above the cap gets no additional fill. With no
+limits, every free tile is used.
 
-The misses are measured on the written geometry, drawing and fill merged.
-Merging tiles with a sloped edge rounds to the database unit, which can move
-a window's area by a few database units squared from the sum that chose the
-tiles; a window this takes past a limit is listed too.
+The cap applies to the merged drawing and fill, including along sloped edges
+where rounding to the database unit can change the covered area. After
+placement, `misses` lists each window still below its minimum or above its
+maximum, with the limit it missed and its density on the final geometry.
 
 ### A window per limit
 
@@ -247,9 +243,8 @@ moved in steps. `min_window_um` / `max_window_um` set each limit's window and
   `1`: in the file, or at run time when the window is `--window`.
 - A tile counts its clipped area in every window of every limit it lies in,
   the minimum's as much as the maximum's. It goes in only if no maximum
-  window would be passed and some minimum window still lacks the minimum. So
-  the maximum holds in every stepped window (for sloped edges, see the
-  rounding note above).
+  window would be passed and some minimum window still lacks the minimum. The
+  same cap applies in each held stepped window.
 - `misses` is additive, one entry per window and limit it fails. Where the
   limits share their windows it follows the windows, a window's minimum
   before its maximum; a maximum with windows of its own follows, over those.
