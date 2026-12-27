@@ -8,6 +8,7 @@ Files that were already untracked before the session do not count.
 
 Environment:
     KLT_TESTS_ALLOW_DIRTY_TREE=1  disable the tripwire.
+    KLT_TEST_SHARD=k/N            run one shard of the suite (``_sharding.py``).
 
 The check is skipped outside a git checkout and, under pytest-xdist, runs on
 the controller only.
@@ -35,7 +36,10 @@ from klayout_tools import (
     _version_scheme,
     equiv_transition_budget,
     sim_batch_image,
+    sim_batch_launch,
+    sim_batch_launch_process,
     sim_batch_runner_version,
+    yield_campaign,
 )
 from klayout_tools import _paths as paths_module
 
@@ -79,6 +83,15 @@ def real_build_identity_git(monkeypatch):
     # #2823), and ``build_identity``'s as well, through its ``_git``
     # (issue #9049).
     monkeypatch.setattr(_version_scheme, "subprocess", real)
+
+
+@pytest.fixture
+def skip_yield_preflight(monkeypatch):
+    """Let mocked `yield-campaign` tests run without the native extension.
+
+    Only the pre-dispatch check is stubbed; a real `run_yield` still checks.
+    """
+    monkeypatch.setattr(yield_campaign, "load_yield_native", lambda *a, **k: None)
 
 
 @pytest.fixture
@@ -192,7 +205,11 @@ def _no_host_sim_backend_default(monkeypatch):
     it themselves.
     """
     # Unit tests resolve fleet configs without accessing a host's live AWS profile.
-    monkeypatch.setattr(sim_batch_image, "read_batch_runner_images", lambda *args: [])
+    monkeypatch.setattr(
+        sim_batch_image,
+        "read_batch_runner_pointer",
+        lambda *args, **kwargs: sim_batch_image.PointerRead([], None),
+    )
     # That stand-in publishes no runner image, which under the default
     # `runner_version_check: "enforce"` raises the unknown-runner advisory
     # (issue #9009) in every batch test -- the fixture's artifact, not the
@@ -211,6 +228,13 @@ def _no_host_sim_backend_default(monkeypatch):
     # and a test that counts a refused launch's attempts must not inherit a
     # retry budget. The tests about the variable set it themselves.
     monkeypatch.delenv("KLT_BATCH_CAPACITY_WAIT_S", raising=False)
+    # The launch gate is process-wide (issue #11274): a shared vCPU budget
+    # refusal in one test must not serialize the concurrent launches of the
+    # next, so every test starts with the gate open.
+    monkeypatch.setattr(sim_batch_launch, "_launch_gate", sim_batch_launch.LaunchGate())
+    # So is the launcher stop latch (issue #11158): a signal handled in one
+    # test must not interrupt the launches and shard sleeps of the next.
+    monkeypatch.setattr(sim_batch_launch_process, "_stop_signum", None)
     # A worker that has its own `openroad` on PATH must not leak its build
     # string into the error text of a failed run (issue #9763): the formatter
     # probes `openroad -version`, so the tests that pin that text would
@@ -250,6 +274,11 @@ def _tripwire_active(config):
 
 
 def pytest_configure(config):
+    # Imported on demand: tests copy this conftest alone into scratch checkouts.
+    if os.environ.get("KLT_TEST_SHARD"):
+        import _sharding
+
+        _sharding.activate(config)
     if config.getoption("cov_source", default=None):
         _save_coverage_from_lvs_worker()
 

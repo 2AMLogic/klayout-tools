@@ -39,7 +39,7 @@ cat >bin/chmod <<'STUB'
 [ "$FAULT" = unusable-mock ] || exit 0
 for path do
     case "$path" in
-        */gh-read) printf '#!/missing-test-interpreter\n' > "$path" ;;
+        */loom-daemon) printf '#!/missing-test-interpreter\n' > "$path" ;;
     esac
 done
 STUB

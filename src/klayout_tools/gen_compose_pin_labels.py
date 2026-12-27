@@ -3,7 +3,9 @@
 
 ``plan_pin_label`` decides how one ``pins[]`` entry is labelled (#210, #2881)
 and, since #8617, whether a router-labelled pin really has a label written for
-it. ``attach_pin_name`` / ``promoted_port_name`` / ``check_pin_names`` govern
+it; ``_label_promoted_pins`` runs that decision over every entry, returning
+the label placements to write and the response ``pins[]``. ``attach_pin_name``
+/ ``promoted_port_name`` / ``check_pin_names`` govern
 the name a promoted port is addressed by, and ``promote_composed_ports``
 builds the composed cell's own ``ports[]`` (#1189). All of it lives here,
 moved out of ``gen_compose.py`` -- which sits at its file-size ratchet
@@ -26,6 +28,8 @@ def plan_pin_label(
     offsets_um: dict[str, dict[str, float]],
     notes: list[str],
     labelled_nets: set[str],
+    *,
+    router_labels: bool = True,
 ) -> tuple[bool, dict[str, Any] | None]:
     """Decide how one promoted ``pins[]`` entry is labelled (#210, #2881).
 
@@ -39,6 +43,11 @@ def plan_pin_label(
     drawn layer has no PDK label-layer convention (both ``labelled``
     ``False``). ``placement["net"]`` is the text written: the entry's
     ``label_text`` when the caller named an interface spelling (#8617).
+
+    ``router_labels`` is ``False`` for a declare-only request (#11244), where
+    no route will ever carry the net's label: a ``router_labelled`` pin is
+    then not a promotion of a router label but an ordinary pin, labelled at
+    its own port geometry like any other.
     """
     net_label = entry["net"]
     where = f"pin '{net_label}' (block '{entry['block']}' port '{entry['port']}')"
@@ -47,7 +56,7 @@ def plan_pin_label(
             f"{where} is outside the declared interface -- no label was written"
         )
         return False, None
-    if entry.get("router_labelled"):
+    if router_labels and entry.get("router_labelled"):
         # #2881: promotion of a connectivity[]-wired net -- the router
         # already labels it; a second kdb.Text would be a duplicate.
         if net_label not in labelled_nets:
@@ -228,3 +237,79 @@ def promote_composed_ports(
             ports[-1]["requested"] = plan["requested"]
             ports[-1]["achieved"] = plan["achieved"]
     return ports, notes
+
+
+def _label_promoted_pins(
+    promoted_pins: list[dict[str, Any]],
+    blocks: dict[str, dict[str, Any]],
+    offsets_um: dict[str, dict[str, float]],
+    variant: Any,
+    port_request_plans: dict[int, dict[str, Any]],
+    routed_geometry: list[dict[str, Any]],
+    notes: list[str],
+    labelled_nets: set[str],
+    *,
+    router_labels: bool = True,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Label every ``pins[]`` entry (#210); returns ``(label placements,
+    response pins)``. ``labelled_nets`` are the nets whose route wrote a label.
+
+    ``router_labels`` is ``False`` for a declare-only request (#11244): no
+    route exists to label a ``connectivity[]``-wired pin, so such a pin is
+    labelled at its own port like any other.
+
+    An entry with a planned ``request`` (#3971) is labelled at its achieved
+    coordinate, its stub is appended to ``routed_geometry`` (drawn by
+    :func:`_write_composed_gds` like any other path), and its response entry
+    reports ``requested`` / ``achieved``. A plan with no stub (a request that
+    states only ``direction_deg``, #9522) reports the same two fields and
+    draws nothing.
+    """
+    pin_placements: list[dict[str, Any]] = []
+    response_pins: list[dict[str, Any]] = []
+    for pin_index, entry in enumerate(promoted_pins):
+        block_id = entry["block"]
+        port = blocks[block_id]["ports"].get(entry["port"])
+        plan = port_request_plans.get(pin_index)
+        if plan is not None:
+            port = {
+                **port,
+                "x_um": plan["achieved"]["x_um"] - offsets_um[block_id]["x"],
+                "y_um": plan["achieved"]["y_um"] - offsets_um[block_id]["y"],
+            }
+        labelled, placement = plan_pin_label(
+            entry,
+            port,
+            variant,
+            offsets_um,
+            notes,
+            labelled_nets,
+            router_labels=router_labels,
+        )
+        if placement is not None:
+            pin_placements.append(placement)
+        response_pin: dict[str, Any] = {
+            "net": entry["net"],
+            "block": block_id,
+            "port": entry["port"],
+            "labelled": labelled,
+        }
+        if plan is not None:
+            response_pin["requested"] = plan["requested"]
+            response_pin["achieved"] = plan["achieved"]
+            stub = plan["stub"]
+            if stub is not None:
+                routed_geometry.append(
+                    {
+                        "net": entry["net"],
+                        "points_um": stub["points_um"],
+                        "width_um": stub["width_um"],
+                        "via_drops": [],
+                        "stub_widen": [],
+                        "route_layer": stub["layer"],
+                        "label_layer": None,
+                        "label": False,
+                    }
+                )
+        response_pins.append(response_pin)
+    return pin_placements, response_pins

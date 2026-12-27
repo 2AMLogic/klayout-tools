@@ -20,15 +20,14 @@ from typing import Any
 
 from . import env_provenance, env_provenance_repo, pex_async
 from . import pex_digital_in_place as _dip
-from .decks import UnknownExtractionDeckError, get_parasitics_deck
-from .decks.parasitics import (
-    InvalidDeckOptionError,
-    device_deck_options,
-    resolve_parasitic_corner,
-)
+from .decks.parasitics import device_deck_options
 from .extract import ExtractError
 from .extract_pdk_resolve import resolve_pdk_and_model_bindings
-from .extract_preflight import preflight_layout, require_declared_set_for_rename
+from .extract_preflight import (
+    preflight_layout,
+    require_declared_set_for_rename,
+    resolve_parasitics_deck,
+)
 from .extract_validate import validate_run_extract_args
 from .pex import (
     SCHEMA_VERSION,
@@ -41,52 +40,18 @@ from .pex import (
     _validate_measure_mode,
 )
 from .pex_device_delta import require_device_equivalence
+from .pex_dry_run_gaps import ALWAYS_NOT_CHECKED as ALWAYS_NOT_CHECKED
+from .pex_dry_run_gaps import _not_checked
 from .pex_multi_top import _require_subckt_per_top
 from .pex_multi_top_flags import resolve_tops
+from .pex_port_binding import schematic_ports
 from .pex_resistance_graph import (
     _reject_resistance_graph_with_distributed_rc,
     _reject_resistance_network_without_graph,
 )
 from .pex_runset import PexExtractOptions, pin_control_fields
+from .pex_schematic_leg import schematic_adaptation
 from .sim import SimError, run_sim
-
-#: Codes a dry run always reports in ``not_checked[]`` -- what no amount of
-#: request validation can see without the extracted netlist. Documented in
-#: ``docs/cli/pex.md``.
-ALWAYS_NOT_CHECKED = (
-    # Anything needing the extracted netlist: net-name selectors
-    # (--critical-net, --mom-rlc-net) resolving to real nets, and whether the
-    # label roles a deck reads are actually present in the layout.
-    "extraction",
-    # pin_count_mismatch / pin_order_mismatch / flat_dut_mismatch /
-    # model_mismatch / instance_params_not_carried / device_delta -- all
-    # compare the extracted netlist's own text.
-    "netlist_diagnostics",
-    # The extracted-side `klt sim` staging, which runs against a DUT-swapped
-    # request pointing at a netlist that does not exist yet.
-    "extracted_leg_preflight",
-)
-
-
-def _not_checked(
-    *,
-    tie_nets: Sequence[tuple[str, str]] | None,
-    command: Sequence[str] | None,
-    flatten_schematic: bool,
-) -> list[str]:
-    """``not_checked[]``: the always-on codes plus one per flag whose effect
-    only exists downstream of the extraction this run did not do."""
-    codes = list(ALWAYS_NOT_CHECKED)
-    if tie_nets:
-        # --tie-net names a net of *this extraction's* body-bias report.
-        codes.append("tie_nets")
-    if command is not None:
-        # --measure-command is deliberately not executed by a dry run.
-        codes.append("measure_command")
-    if flatten_schematic:
-        # The flattener runs against the resolved schematic DUT at run time.
-        codes.append("flatten_schematic")
-    return codes
 
 
 def _extraction_preflight(
@@ -103,9 +68,11 @@ def _extraction_preflight(
     :class:`~klayout_tools.extract.ExtractError` is re-raised as the same
     ``extraction failed: ...`` :class:`~klayout_tools.pex.PexError`
     :func:`~klayout_tools.pex.run_pex` wraps its own ``run_extract`` call in,
-    so a dry run's message is the real run's message. The deck error names
-    the deck it cites, for the ``--format text`` error line to show its
-    control characters as escapes (issue #10778).
+    so a dry run's message is the real run's message -- the RC table's
+    ``parasitic_corner`` refusal included (issue #10859). The deck error names
+    the deck and ``--deck-option`` entries it cites, for the ``--format text``
+    error line to show their control characters as escapes (issues #10778,
+    #10859).
     """
     device_options = device_deck_options(options.deck_options)
     try:
@@ -116,12 +83,7 @@ def _extraction_preflight(
             pdk_root=options.pdk_root,
             device_models=options.device_models,
         )
-        try:
-            resolve_parasitic_corner(
-                deck_name, get_parasitics_deck(deck_name), options.deck_options
-            )
-        except (InvalidDeckOptionError, UnknownExtractionDeckError) as exc:
-            raise ExtractError(str(exc), carried=(deck_name,)) from exc
+        resolve_parasitics_deck(deck_name, options.deck_options)
 
         _tie, critical_nets_set, parasitics_nets_set, _variants, net_selectors = (
             validate_run_extract_args(
@@ -283,6 +245,7 @@ def run_pex_dry_run(
     measure_timeout_s: float | None = None,
     flatten_schematic: bool = False,
     schematic_top: str | None = None,
+    bind_pins_by_name: bool = False,
     device_equivalence: Mapping[str, str] | None = None,
     device_only_leg: bool = False,
     extract_only: bool = False,
@@ -335,6 +298,7 @@ def run_pex_dry_run(
         extract_only=extract_only,
         flatten_schematic=flatten_schematic,
         schematic_top=schematic_top,
+        bind_pins_by_name=bind_pins_by_name,
         device_only_leg=device_only_leg,
     )
     _reject_resistance_graph_with_distributed_rc(resistance_graph, distributed_rc)
@@ -353,6 +317,7 @@ def run_pex_dry_run(
         attach=attach,
         resume=resume,
         schematic_top=schematic_top,
+        bind_pins_by_name=bind_pins_by_name,
     )
     _reject_resistance_network_without_graph(resistance_network, resistance_graph)
     # Issue #10244: the declaration's own refusals, then (below) its
@@ -423,7 +388,13 @@ def run_pex_dry_run(
         extract_only, reference_netlist, dut_paths
     )
 
+    if bind_pins_by_name:
+        schematic_ports(reference_netlist_path, schematic_top or resolved_top)
     _bound_testbenches(schematic_top, resolved_top, reference_netlist_path, body_paths)
+    # Issue #11157: the run's own asap7 card refusals, writing nothing. A
+    # flattened DUT does not exist yet (`not_checked`).
+    if not (flatten_schematic or extract_only or command is not None):
+        schematic_adaptation(deck_name, reference_netlist_path)
     if len(tops) >= 2:
         _require_subckt_per_top(reference_netlist_path, tops)
 
@@ -487,7 +458,10 @@ def run_pex_dry_run(
         ),
         "testbenches": testbenches,
         "not_checked": _not_checked(
-            tie_nets=tie_nets, command=command, flatten_schematic=flatten_schematic
+            tie_nets=tie_nets,
+            command=command,
+            flatten_schematic=flatten_schematic,
+            bind_pins_by_name=bind_pins_by_name,
         ),
     }
 

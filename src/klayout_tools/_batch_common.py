@@ -330,9 +330,15 @@ def job_failure(
         stderr_tail=stderr_tail,
         harness_log=harness_log,
     )
-    return _ctor(err_cls)(
+    error = _ctor(err_cls)(
         f"{message} {no_fallback}", code=code, job_id=job_id, details=details or None
     )
+    # The runner's diagnostic arrives as one string, without the fields that
+    # said which parts were the caller's: an error class with `carried` shows
+    # all of its control characters as escapes in text (issue #10859).
+    if runner_error is not None and hasattr(error, "carried"):
+        error.carried = (str(runner_error["message"]),)
+    return error
 
 
 # --------------------------------------------------------------------------- #
