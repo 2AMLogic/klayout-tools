@@ -151,12 +151,9 @@ def _harden(work: Path, name: str, **request: object) -> dict:
         )
     )
     assert report["status"] == "ok", report["warnings"]
-    complete = report["spef_sta"]["annotation_complete"]
-    # Extraction over an embedded macro can leave a net on one of its pins
-    # unannotated. That is never silent: the report must say the models were
-    # not written from a fully annotated session.
-    assert complete or "macros" in request
-    assert complete != any("incomplete annotation" in w for w in report["warnings"])
+    # Fully annotated, with an embedded macro too (issue #11488).
+    assert report["spef_sta"]["annotation_complete"], report["warnings"]
+    assert not any("incomplete annotation" in w for w in report["warnings"])
     assert not [w for w in report["warnings"] if "finding(s)" in w]
     return report
 

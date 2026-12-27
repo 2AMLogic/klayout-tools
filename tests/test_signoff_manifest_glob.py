@@ -212,7 +212,8 @@ def test_an_item_9_glob_is_covered_through_the_producers_path_lists(tmp_path):
     ids=["still-matching", "moved-out"],
 )
 def test_a_renamed_member_is_named_under_both_names(tmp_path, target, reason, added):
-    """The old name's recorded check no longer finds it (as before); a new
+    """The old name's recorded check no longer finds it (as before, and now
+    saying why -- the staged move took it out of the index, #11247); a new
     name the glob still matches is, besides, an added match."""
     repo, inventory = _hygiene_repo(tmp_path, [{"glob": "records/*.md"}])
     manifest = _cite(repo, 10, inventory)
@@ -223,7 +224,12 @@ def test_a_renamed_member_is_named_under_both_names(tmp_path, target, reason, ad
 
     assert (row["status"], row["reason"]) == ("unmet", reason)
     assert _unverified(row) == [
-        {"path": "records/a.md", "content_hash": recorded, "status": "unverifiable"},
+        {
+            "path": "records/a.md",
+            "content_hash": recorded,
+            "status": "unverifiable",
+            "reason": "untracked",
+        },
         *added,
     ]
 

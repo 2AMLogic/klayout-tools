@@ -7,10 +7,11 @@ the cell after ``hdl_toplevel``:
 
 - ``<hdl_toplevel>.abstract.lef`` (``write_abstract_lef``), written by the
   ``route`` stage's own session;
-- ``<hdl_toplevel>.timing.lib`` (``write_timing_model``) at ``pdk.corner`` --
-  from that session's global-routing parasitic estimate, or, with
-  ``post_route_spef``, only from the ``read_spef`` session, so an estimate is
-  never presented as a post-route model;
+- ``<hdl_toplevel>.timing.lib`` (``write_timing_model``) at ``pdk.corner``.
+  The ``route`` session checkpoints its global-routing estimate of it as
+  ``<hdl_toplevel>.timing-estimate.lib``; the reported file is published from
+  that checkpoint or, with ``post_route_spef``, written by the ``read_spef``
+  session, so an estimate is never presented as a post-route model;
 - ``<hdl_toplevel>__<corner>.lib``, one per corner ``pdk.sweep_corners``
   covers, each from its own single-corner session
   (:mod:`klayout_tools.place_and_route_macro_models`). The file stem is the
@@ -33,7 +34,9 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 from collections.abc import Mapping
+from contextlib import suppress
 from typing import Any, NamedTuple
 
 from ._provenance import content_hash
@@ -147,6 +150,22 @@ def finalize_timing_model(path: str, lef_path: str, cell_name: str) -> None:
             handle.write(text)
 
 
+def _publish_estimate(source: str, path: str, lef_path: str, cell_name: str) -> None:
+    """Publish a finished copy, preserving the committed route estimate."""
+    temporary = f"{path}.tmp"
+    try:
+        shutil.copyfile(source, temporary)
+        finalize_timing_model(temporary, lef_path, cell_name)
+        os.replace(temporary, path)
+    except OSError as exc:
+        with suppress(OSError):
+            os.unlink(temporary)
+        raise PlaceAndRouteError(
+            f"request.macro_views: could not publish the estimated model at "
+            f"'{path}': {exc}"
+        ) from exc
+
+
 def _missing_power_pins(
     text: bytes, path: str, lef_path: str, cell_name: str
 ) -> list[tuple[str, str]]:
@@ -247,12 +266,16 @@ class MacroViews(NamedTuple):
             f"-cell_name {cell} {tcl_literal(path)}"
         )
 
-    def _timing_model_line(self) -> str:
-        # The library is the file stem (``<top>.timing``), as `klt liberty
-        # check` requires; the cell stays ``<top>``.
-        path = view_paths(self.output_dir, self.hdl_toplevel)["lib"]
+    def _estimate_path(self) -> str:
+        return os.path.join(self.output_dir, f"{self.hdl_toplevel}.timing-estimate.lib")
+
+    def _timing_model_line(self, path: str) -> str:
+        # The library is the stem of the reported file (``<top>.timing``), as
+        # `klt liberty check` requires, also when ``path`` is the estimate it
+        # is published from; the cell stays ``<top>``.
+        reported = view_paths(self.output_dir, self.hdl_toplevel)["lib"]
         return self._write_timing_model(
-            os.path.splitext(os.path.basename(path))[0], path
+            os.path.splitext(os.path.basename(reported))[0], path
         )
 
     def corner_library_name(self, corner: str) -> str:
@@ -272,18 +295,19 @@ class MacroViews(NamedTuple):
         if not self.requested or stage != "route":
             return []
         path = view_paths(self.output_dir, self.hdl_toplevel)["lef"]
-        lines = [f"write_abstract_lef {tcl_literal(path)}"]
-        if not self.post_route_spef:
-            lines.append(self._timing_model_line())
-        return lines
+        return [
+            f"write_abstract_lef {tcl_literal(path)}",
+            self._timing_model_line(self._estimate_path()),
+        ]
 
     def spef_lines(self) -> list[str]:
         """Tcl appended to the ``read_spef`` session. Removes any earlier
         timing model first, so the one reported is the one that session wrote."""
         if not self.requested:
             return []
-        _discard(view_paths(self.output_dir, self.hdl_toplevel)["lib"])
-        return [self._timing_model_line()]
+        path = view_paths(self.output_dir, self.hdl_toplevel)["lib"]
+        _discard(path)
+        return [self._timing_model_line(path)]
 
     def stage_artifacts(self, stage: str) -> list[str]:
         """File names ``--resume`` needs on disk to reuse ``stage``: the views
@@ -292,9 +316,11 @@ class MacroViews(NamedTuple):
         regenerates them rather than requiring them."""
         if not self.requested or stage != "route":
             return []
-        keys = ["lef"] if self.post_route_spef else ["lef", "lib"]
         paths = view_paths(self.output_dir, self.hdl_toplevel)
-        return [os.path.basename(paths[key]) for key in keys]
+        return [
+            os.path.basename(paths["lef"]),
+            os.path.basename(self._estimate_path()),
+        ]
 
     def discard_stale(self, stage: str) -> None:
         """Before ``route`` runs, drop an earlier run's views, requested or
@@ -304,6 +330,7 @@ class MacroViews(NamedTuple):
         if stage == "route":
             for path in view_paths(self.output_dir, self.hdl_toplevel).values():
                 _discard(path)
+            _discard(self._estimate_path())
             self._discard_corner_models()
 
     def _discard_corner_models(self) -> None:
@@ -343,13 +370,19 @@ class MacroViews(NamedTuple):
     def run_corner_model(self, target_stage: str) -> dict[str, Any] | None:
         """``macro_views.lib``: the ``pdk.corner`` model, finished and checked
         like the per-corner ones; ``None`` unless the views were requested and
-        ``route`` was reached."""
+        ``route`` was reached. Without ``post_route_spef`` it is published from
+        the ``route`` session's estimate, which is left as written."""
         if not self.requested or target_stage != "route":
             return None
         paths = view_paths(self.output_dir, self.hdl_toplevel)
         require_view(paths["lef"])
-        require_view(paths["lib"])
-        finalize_timing_model(paths["lib"], paths["lef"], self.hdl_toplevel)
+        if self.post_route_spef:
+            require_view(paths["lib"])
+            finalize_timing_model(paths["lib"], paths["lef"], self.hdl_toplevel)
+        else:
+            estimate = self._estimate_path()
+            require_view(estimate)
+            _publish_estimate(estimate, paths["lib"], paths["lef"], self.hdl_toplevel)
         return {
             "path": paths["lib"],
             "content_hash": content_hash(paths["lib"]),

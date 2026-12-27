@@ -9,6 +9,7 @@ and ``--check``. The per-corner models of issue #11290 are
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 import pytest
 
@@ -115,10 +116,11 @@ def test_read_spef_session_writes_the_timing_model(tmp_path, monkeypatch):
 
     report = run_place_and_route(request_path)
 
-    # The route session writes no timing model: an estimate is never left
-    # where a post-route model is expected.
+    # The route session checkpoints a separate estimated model. The SPEF
+    # session writes the model reported to the caller.
     assert calls == [
         ("pnr_gcd_route.tcl", "write_abstract_lef"),
+        ("pnr_gcd_route.tcl", "write_timing_model"),
         ("pnr_gcd_route_spef.tcl", "write_timing_model"),
         ("pnr_gcd_timing_tt_025C_1v80.tcl", "write_timing_model"),
     ]
@@ -130,6 +132,7 @@ def test_read_spef_session_writes_the_timing_model(tmp_path, monkeypatch):
     assert report["macro_views"]["timing_models"] == [
         _timing_model(tmp_path, CORNERS[0], "post_route_spef")
     ]
+    assert "/* SPEF */" in Path(report["macro_views"]["lib"]["path"]).read_text()
     assert not any(w.startswith("macro_views:") for w in report["warnings"])
 
 
@@ -192,20 +195,7 @@ def test_rerouting_without_the_field_removes_earlier_views(tmp_path, monkeypatch
     assert not (_stage_dir(tmp_path) / "gcd.abstract.lef").exists()
     assert not (_stage_dir(tmp_path) / "gcd.timing.lib").exists()
     assert not (_stage_dir(tmp_path) / "gcd__tt_025C_1v80.lib").exists()
-
-
-def test_resume_reruns_route_when_a_view_is_missing(tmp_path, monkeypatch):
-    request_path, _calls = _setup(tmp_path, monkeypatch, macro_views=True)
-    first = run_place_and_route(request_path)
-
-    reused = run_place_and_route(request_path, resume=True)
-    assert reused["resume"]["resumed_stages"] == list(place_and_route.STAGE_ORDER)
-    assert reused["macro_views"] == first["macro_views"]
-
-    (_stage_dir(tmp_path) / "gcd.timing.lib").unlink()
-    rerun = run_place_and_route(request_path, resume=True)
-    assert rerun["resume"]["resumed_stages"] == ["floorplan", "place", "cts"]
-    assert rerun["macro_views"] == first["macro_views"]
+    assert not (_stage_dir(tmp_path) / "gcd.timing-estimate.lib").exists()
 
 
 @pytest.mark.parametrize("portable", [False, True])

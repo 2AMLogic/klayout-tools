@@ -52,9 +52,10 @@ def test_each_swept_corner_gets_its_own_timing_model_session(tmp_path, monkeypat
 
     report = run_place_and_route(request_path)
 
-    # One session per swept corner, after the read_spef session, each over
-    # the same routed checkpoint and the same SPEF with that corner's Liberty.
-    assert calls[2:] == [
+    # One session per swept corner, after the route session's two views and
+    # the read_spef session, each over the same routed checkpoint and the same
+    # SPEF with that corner's Liberty.
+    assert calls[3:] == [
         (f"pnr_gcd_timing_{corner}.tcl", "write_timing_model") for corner in SWEPT
     ]
     install = tmp_path / "install" / "sky130A" / "libs.ref" / "sky130_fd_sc_hd" / "lib"

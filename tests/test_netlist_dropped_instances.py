@@ -28,14 +28,14 @@ from pathlib import Path
 import pytest
 
 from klayout_tools import netlist as netlist_module
-from klayout_tools import netlist_dropped_instances as dropped_instances
+from klayout_tools import netlist_schematic_records as schematic_records
 from klayout_tools.cli import main
 from klayout_tools.netlist import NetlistError, run_netlist
 from klayout_tools.netlist_dropped_instances import (
     _incomplete_instance_records,
-    _record_end,
     check_no_dropped_instance,
 )
+from klayout_tools.netlist_schematic_records import _double_re, records
 from test_netlist import (  # noqa: F401  (argv_log is a fixture)
     _STUB_NONZERO_EXIT,
     _STUB_PREAMBLE,
@@ -176,6 +176,8 @@ _RECORDS = {
         f'{_SYM} 0 0 0 0 {{name=CODE only_toplevel=false value=".param gain=7"\n',
         [],
     ),
+    # The record is shown through an attribute string that never closes.
+    "unclosed-attributes-after-missing-fields": (f"{_SYM} 0 0 {{name=CODE\n", [7]),
 }
 
 
@@ -440,7 +442,7 @@ def test_other_missing_fields_reports_do_not_match(tmp_path, report):
     "records, dropped_lines", _RECORDS.values(), ids=list(_RECORDS)
 )
 def test_scan_names_the_records_xschem_drops(records, dropped_lines):
-    found = _incomplete_instance_records(_HEADER + records)
+    found = _incomplete_instance_records((_HEADER + records).encode())
 
     assert [line for line, _ in found] == dropped_lines
 
@@ -449,32 +451,46 @@ def test_scan_names_the_records_xschem_drops(records, dropped_lines):
 def test_incomplete_exponent_among_other_dropped_records(
     monkeypatch, allow_bare_exponent
 ):
-    fields = dropped_instances._placement_fields(
-        allow_bare_exponent=allow_bare_exponent
+    """The shared reader scans numbers the way the host's C library does;
+    glibc converts a dangling exponent, macOS rejects it."""
+    monkeypatch.setattr(
+        schematic_records, "_DOUBLE_RE", _double_re(allow_bare_exponent)
     )
-    monkeypatch.setattr(dropped_instances, "_PLACEMENT_FIELD_RES", fields)
     records = f"{_SYM} 1e+ 0 0 0 {_ATTRS}\n{_TWO_FIELDS}\n"
-    found = _incomplete_instance_records(_HEADER + records)
+    found = _incomplete_instance_records((_HEADER + records).encode())
 
     assert [line for line, _ in found] == ([8] if allow_bare_exponent else [7, 8])
 
 
 def test_scan_reports_the_record_on_one_line_and_cuts_it():
     records, _ = _RECORDS["attributes-over-three-lines"]
-    [(_, record)] = _incomplete_instance_records(_HEADER + records)
+    [(_, record)] = _incomplete_instance_records((_HEADER + records).encode())
     assert record == (
         f"{_SYM} 0 0 "
         '{name=CODE only_toplevel=false value=" .param gain=7 .param b=2"}'
     )
 
     long = f'{_SYM} 0 0 {{name=CODE value="{"x" * 400}"}}\n'
-    [(_, record)] = _incomplete_instance_records(long)
+    [(_, record)] = _incomplete_instance_records(long.encode())
     assert record == long[:200]
 
 
-def test_record_end_is_the_first_newline_outside_a_string():
-    assert _record_end("T {a\nb} 0 0\nN", 0) == len("T {a\nb} 0 0\n")
-    assert _record_end("T {a \\} \n b} 0\nN", 0) == len("T {a \\} \n b} 0\n")
-    # A string that never closes, and one that ends on a backslash.
-    assert _record_end("T {a\nb", 0) == len("T {a\nb")
-    assert _record_end("T {a\\", 0) == len("T {a\\")
+@pytest.mark.parametrize(
+    ("text", "end"),
+    [
+        # A record ends at the first line break outside its strings, which
+        # the shared reader stops before.
+        ("T {a\nb} 0 0 0 0 0.4 0.4 {}\nN", len("T {a\nb} 0 0 0 0 0.4 0.4 {}")),
+        (
+            "T {a \\} \n b} 0 0 0 0 0.4 0.4 {}\nN",
+            len("T {a \\} \n b} 0 0 0 0 0.4 0.4 {}"),
+        ),
+        # A string that never closes, and one that ends on a backslash.
+        ("T {a\nb", len("T {a\nb")),
+        ("T {a\\", len("T {a\\")),
+    ],
+)
+def test_a_record_ends_at_the_first_newline_outside_a_string(text, end):
+    record = next(iter(records(text.encode())))
+
+    assert record.resume == end

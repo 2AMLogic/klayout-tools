@@ -1,9 +1,9 @@
-"""The batch DRC job's runner-side deck-pin check (issue #11120).
+"""The batch DRC job's runner-side deck-pin checks (issues #11120, #11421).
 
 The generated job command is run here as real ``bash``, against a stub
 ``klt`` on ``PATH`` that stands for the runner's install: it answers
-``--version`` and ``deck hash``, and records whether ``drc`` was ever
-started. No ``aws``, no launch script, no fleet.
+``--version``, ``deck hash`` and ``drc --print-deck-hash``, and records
+whether a DRC run was ever started. No ``aws``, no launch script, no fleet.
 """
 
 from __future__ import annotations
@@ -33,16 +33,25 @@ CORPUS = (
     / "nfet-unit"
 )
 
-#: The stub's ``deck hash`` behaviour comes from ``STUB_DECK_HASH_OUT`` /
-#: ``STUB_DECK_HASH_RC``; ``drc`` leaves a marker and prints a clean report.
+#: The stub's ``deck hash`` / ``drc --print-deck-hash`` behaviour comes from
+#: ``STUB_DECK_HASH_OUT`` (``STUB_PRINT_DECK_HASH_RC`` for the latter's
+#: status: a runner without the flag answers 2); ``drc`` leaves a marker and
+#: prints a clean report.
 STUB_KLT = """#!/usr/bin/env bash
 case "$1" in
-  --version) echo "klt 0.7.0" ;;
+  --version) echo "klt ${STUB_KLT_VERSION-0.7.0}" ;;
   deck)
     printf '%s\\n' "$*" >>"$STUB_LOG"
     printf '%s\\n' "$STUB_DECK_HASH_OUT"
     exit "${STUB_DECK_HASH_RC:-0}" ;;
-  drc) echo drc >>"$STUB_LOG"; echo '{"status": "clean"}' ;;
+  drc)
+    case " $* " in
+      *" --print-deck-hash "*)
+        printf '%s\\n' "$*" >>"$STUB_LOG"
+        printf '%s\\n' "$STUB_DECK_HASH_OUT"
+        exit "${STUB_PRINT_DECK_HASH_RC:-0}" ;;
+    esac
+    echo drc >>"$STUB_LOG"; echo '{"status": "clean"}' ;;
 esac
 """
 
@@ -168,7 +177,6 @@ def test_deck_name_is_shell_quoted(tmp_path) -> None:
     [
         {"deck": "sky130"},
         {"expect_deck_hash": PINNED},
-        {"deck": "sky130", "expect_deck_hash": PINNED, "engine": "klayout"},
         {"deck": "sky130", "expect_deck_hash": PINNED, "engine": "both"},
     ],
 )
@@ -182,6 +190,85 @@ def test_job_command_unchanged_when_the_check_does_not_apply(
 def test_explicit_curated_engine_is_checked(tmp_path) -> None:
     body = {"deck": "sky130", "expect_deck_hash": PINNED, "engine": "curated"}
     assert "klt deck hash --deck sky130" in _spec(tmp_path, body).cmd
+
+
+# --------------------------------------------------------------------------- #
+# --engine klayout: the runner's own resolution, asked before the deck runs
+# (issue #11421)
+# --------------------------------------------------------------------------- #
+
+KLAYOUT = {"pdk": "sky130A", "engine": "klayout"}
+
+
+def test_klayout_pin_is_checked_from_the_tree_before_klt_drc(tmp_path) -> None:
+    cmd = _spec(tmp_path, {**KLAYOUT, "expect_deck_hash": PINNED}).cmd
+    assert "klt deck hash" not in cmd
+    assert "klt drc request.json --print-deck-hash --format json" in cmd
+    assert (
+        cmd.index('tar -xzf "$EDA_INPUT_DIR/tree.tar.gz"')
+        < cmd.index("--print-deck-hash")
+        < cmd.index("klt drc request.json --format json")
+    )
+
+
+@pytest.mark.parametrize(
+    "request_body",
+    [
+        KLAYOUT,
+        {**KLAYOUT, "deck": "sky130"},
+        {**KLAYOUT, "expect_deck_hash": PINNED, "engine": "both"},
+    ],
+)
+def test_klayout_without_a_pin_adds_nothing(tmp_path, request_body) -> None:
+    assert _spec(tmp_path, request_body).cmd == _spec(tmp_path, {}).cmd
+
+
+def test_klayout_explicit_deck_file_is_checked_too(tmp_path) -> None:
+    body = {**KLAYOUT, "expect_deck_hash": PINNED, "deck_file": "decks/x.drc"}
+    assert (
+        "klt drc request.json --print-deck-hash --format json"
+        in _spec(tmp_path, body).cmd
+    )
+
+
+def test_klayout_mismatch_fails_before_klt_drc(tmp_path) -> None:
+    cmd = _spec(tmp_path, {**KLAYOUT, "expect_deck_hash": PINNED}).cmd
+    rc, outputs, calls = _execute(
+        tmp_path, cmd, STUB_DECK_HASH_OUT=_hash_payload(RUNNER_HASH)
+    )
+    assert rc == 1
+    assert calls == ["drc request.json --print-deck-hash --format json"]
+    envelope = json.loads((outputs / "report.json").read_text(encoding="utf-8"))
+    assert envelope["error"]["command"] == "drc"
+    message = envelope["error"]["message"]
+    assert message.startswith("deck-hash assertion failed")
+    for part in (PINNED, RUNNER_HASH, "DRC was not run"):
+        assert part in message
+
+
+def test_klayout_match_runs_drc(tmp_path) -> None:
+    cmd = _spec(tmp_path, {**KLAYOUT, "expect_deck_hash": PINNED}).cmd
+    rc, outputs, calls = _execute(
+        tmp_path, cmd, STUB_DECK_HASH_OUT=_hash_payload(PINNED)
+    )
+    assert rc == 0
+    assert calls[-1] == "drc"
+    assert json.loads((outputs / "report.json").read_text(encoding="utf-8")) == {
+        "status": "clean"
+    }
+
+
+@pytest.mark.parametrize("old_rc", ["2", "127"])
+def test_klayout_pin_on_a_runner_without_the_flag_runs_drc(tmp_path, old_rc) -> None:
+    """A klt that predates ``--print-deck-hash`` rejects the command (exit 2)
+    or lacks it entirely (127): the check skips itself, and the post-run
+    assertion that travels in the request is what refuses."""
+    cmd = _spec(tmp_path, {**KLAYOUT, "expect_deck_hash": PINNED}).cmd
+    rc, _, calls = _execute(
+        tmp_path, cmd, STUB_PRINT_DECK_HASH_RC=old_rc, STUB_DECK_HASH_OUT=""
+    )
+    assert rc == 0
+    assert calls[-1] == "drc"
 
 
 class _CommandRunner(FakeS3BatchRunner):

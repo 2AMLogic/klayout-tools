@@ -287,6 +287,46 @@ against the repo's current `HEAD`, restages the GDS, re-renders the
 overview thumbnail, and rewrites `layout.json` in place — same slug, same
 card, no hand-editing required.
 
+## Known DRC findings on mirrored layouts (issue #10427)
+
+A mirrored layout is staged byte for byte, and this repo does not edit it:
+whatever draws the block lives upstream, so a true positive under the curated
+deck is fixed there and re-ingested — neither patched here nor waived here
+([`../docs/cli/drc.md`](../docs/cli/drc.md#verifying-zero-new-findings-for-a-require_containment-opt-in-issue-6174);
+no gate requires a mirrored layout to be clean). Until that lands, a block
+whose findings are known and stay documents them in its own `NOTE.md`, in a
+`## Known DRC findings` section:
+
+- the staged GDS's sha256, on one line of its own —
+  ``- Staged GDS sha256: `sha256:<64 hex>` `` — a `klt drc` report's
+  `provenance.input.content_hash` for that exact file;
+- the deck it was measured with: content hash, KLayout version, klt commit
+  and the command, so the run is repeatable;
+- one table row per rule, ``| `<rule id>` … | <count> | `` — the count the
+  *full* deck reports for that rule on that file (`coverage.rules_checked`
+  must list the rule; no `rule_counts` entry means zero), with what is short
+  and where;
+- why the findings are accepted for that block, including what the upstream
+  default branch carries, so a reader can tell whether a refresh would clear
+  them.
+
+The three sky130 layouts that fail the li.5 / licon.7 / m1.5 rules #10413
+added carry such a section:
+[`sky130-process-monitor`](sky130-process-monitor/NOTE.md),
+[`sky130-usb2-phy`](sky130-usb2-phy/NOTE.md) and
+[`sky130-bandgap`](sky130-bandgap/NOTE.md).
+
+`tests/test_gallery_block_drc_findings.py` discovers every such section,
+re-hashes the staged GDS against the recorded sha256 and re-runs the listed
+rules on it. A canary refresh (`scripts/ingest-canary.py`, by hand or through
+the "Refresh canary blocks" workflow) or a deck change that moves a count
+fails that test until the NOTE is re-measured, so a record cannot quietly
+outlive the layout it describes — the guarantee `tests/test_em_block_exports.py`
+gives the EM exports below. The record lives in `NOTE.md`, not in
+`layout.json`: the ingest rewrites `layout.json` from scratch on every run
+and would drop a hand-added field (the caveat `sky130-bandgap/NOTE.md` already
+carries for `schematic`).
+
 ## Field data (issue #958, Epic #840 Phase 3a)
 
 A block that has a committed layout can also carry

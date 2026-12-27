@@ -143,7 +143,14 @@ def _stub_view_writers(
     serial = itertools.count()
 
     def act_out(script: Path) -> None:
-        for line in script.read_text().splitlines():
+        lines = script.read_text().splitlines()
+        # Marked on the `library` line, which finishing a model keeps.
+        source = (
+            "SPEF"
+            if any(line.startswith("read_spef ") for line in lines)
+            else "estimate"
+        )
+        for line in lines:
             command = line.split(" ", 1)[0]
             if command not in _VIEW_COMMANDS:
                 continue
@@ -162,10 +169,9 @@ def _stub_view_writers(
                     if stamp
                     else ""
                 )
+                text = lib(library).replace(") {\n", f") {{ /* {source} */\n", 1)
                 path.write_text(
-                    lib(library).replace(
-                        '  comment : "";\n', f'  comment : "";\n{header}'
-                    )
+                    text.replace('  comment : "";\n', f'  comment : "";\n{header}')
                 )
 
     def fake_run(cmd, **kwargs):

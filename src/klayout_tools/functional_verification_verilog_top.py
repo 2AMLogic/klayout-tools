@@ -9,14 +9,14 @@ Names that stay in ``functional_verification.py`` are reached as
 
 from __future__ import annotations
 
+import functools
 import os
 import subprocess
 from typing import Any
 
-from ._artifact_envelope import hashed_path_envelope as _hashed_path_envelope
+from ._artifact_envelope import hashed_output_envelope
 from ._artifact_envelope import source_defines_envelope as _source_defines_envelope
 from ._verilog_top import require_module_declared
-from .env_provenance_repo import output_root
 from .functional_verification_hdl_units import (
     _active_sources,
     _build_system_verilog,
@@ -336,7 +336,8 @@ def _run_verilog_top(
     """Build the bench with ``iverilog``, run it with ``vvp`` and assemble the
     ordinary report (issue #4083). No cocotb is involved. ``repo_root`` is the
     request's repo, which the report's artifact envelopes are relative to
-    (issue #6762). ``sdf_vvp_args`` (``vvp`` arguments the annotation needs
+    (issue #6762) and, as outputs, follow (issue #11483). ``sdf_vvp_args``
+    (``vvp`` arguments the annotation needs
     after the compiled design, issue #9917) ride in each run's plusargs, ahead
     of the request's own; ``environment.plusargs`` echoes the request's alone.
 
@@ -407,8 +408,9 @@ def _run_verilog_top(
     )
     failed_count = sum(entry["status"] == "failed" for entry in tests)
     test_log = run_specs[0]["test_log"]
-    # The transcripts are outputs: they follow the request's directory (#9460).
-    out_root = output_root(repo_root)
+    # The transcripts are outputs: they follow the request's directory (#9460),
+    # located relative to it when the handle is withheld (#11483).
+    output_envelope = functools.partial(hashed_output_envelope, checkout=repo_root)
 
     report = _fv._Report(
         {
@@ -429,9 +431,9 @@ def _run_verilog_top(
                 "engine_version": _fv._engine_version(engine),
                 "tools": tools,
                 "cocotb_version": None,
-                "results_xml": _hashed_path_envelope(None, repo_root=out_root),
-                "test_log": _hashed_path_envelope(test_log, repo_root=out_root),
-                "build_log": _hashed_path_envelope(build_log, repo_root=out_root),
+                "results_xml": output_envelope(None),
+                "test_log": output_envelope(test_log),
+                "build_log": output_envelope(build_log),
                 "random_seed": None,
                 # Retyped (issue #5784) to [{source, defines}]; `[]` when absent.
                 "source_defines": _source_defines_envelope(source_defines, repo_root),
