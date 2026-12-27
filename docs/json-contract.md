@@ -1641,10 +1641,17 @@ corner job's or `null`), read from the collected worker report -- for a
 failed job that left a usable one too. A split report keeps each shard's own
 `threads_per_worker` and `ngspice_init` beside its `unit_ids` on every
 `environment.remote.shards[]` entry, on `--attach` as well, and carries
-neither at the top level: one shard pins where another does not. Missing
-evidence stays `null` -- an older runner, a job whose units are reported from
-their completion records, a shard that collected nothing -- and the client's
-own request is never the fallback. The fields describe the launch
+neither at the top level: one shard pins where another does not. A job
+killed before it published a report (`batch_job_timeout`,
+`batch_job_failed`) has both recovered from the `launch` block of its pool
+record ([#11552](https://github.com/2AMLogic/klayout-tools/issues/11552),
+below), on a blocking run, `--attach` and each shard alike, so they equal
+what a published report from the same run would carry, even when no unit
+finished; a collected report always takes precedence over the record.
+Missing evidence stays `null` -- a runner image predating the record or its
+launch block, outputs not collected, a record that is malformed or names
+another run's units, a shard that collected nothing -- and the client's own
+request is never the fallback. The fields describe the launch
 configuration; a caller init line or a netlist `.control` command can override
 the pin afterwards. Additive fields only; no `schema_version` bump.
 
@@ -1653,7 +1660,9 @@ the pin afterwards. Additive fields only; no `schema_version` bump.
 own report or -- for a `batch` job killed before it published one
 (`batch_job_timeout`, `batch_job_failed`) -- recovered from the pool record
 (`pool.json` in the job's output root) the worker wrote before its first unit, which also
-restores `mem_per_worker_mb` and `memory_cap` when the memory cap applied. A
+restores `mem_per_worker_mb` and `memory_cap` when the memory cap applied, and
+whose `launch` block restores the thread-pin provenance above
+([#11552](https://github.com/2AMLogic/klayout-tools/issues/11552)). A
 runner image predating the record leaves `max_workers` `null`: unknown, never
 taken from the request. A recovered width is compared with an explicit
 `options.max_workers` exactly as a collected one is, so such a report can
