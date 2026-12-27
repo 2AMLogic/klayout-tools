@@ -377,6 +377,12 @@ def test_matched_marker_adds_no_outside_cell_lapse_to_another_lapse(tmp_path):
     layout.read(exc["layout"])
     layout.cell("PAD").shapes(layout.layer(71, 20)).insert(kdb.Box(0, 0, 1200, 1000))
     layout.write(exc["layout"])
+    # Grade the edited layout's DRC run, so it can still establish placement.
+    block = json.loads(report.read_text())
+    block["provenance"]["input"]["content_hash"] = "sha256:" + sha256_file(
+        exc["layout"]
+    )
+    report.write_text(json.dumps(block))
     item = _grade(report, exc)
     assert item["status"] == "unmet"
     assert _lapsed(item) == ["cell_hash_mismatch"]

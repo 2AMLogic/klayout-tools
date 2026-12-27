@@ -692,8 +692,9 @@ A report capped by `--max-violations` (`violations_truncated: true`;
 serialized, so the dropped ones cannot be checked against the excepted
 cells — and lapses as `violations_truncated`; cite an uncapped report (or
 one capped at `N >= violation_count`) instead.
-A `bare_cell_report` that cannot be read as that report — not valid JSON,
-not a `violations` report, or one whose `provenance` block is malformed (a
+A `bare_cell_report` that cannot be read as that report — invalid JSON,
+a status other than `violations`, a supplied `violations` value other than
+an array of marker objects, or a malformed `provenance` block (a
 non-object `provenance` or `provenance.input`, or a non-string
 `input.content_hash`; issue #9569) — lapses as `bare_cell_report_unreadable`
 instead of being graded.
@@ -718,34 +719,32 @@ non-integer, boolean or `null`) makes the item `invalid_evidence`. The same
 cell may still be listed as N identical records without the field; that form
 grades as before.
 
-**Attribution.** Violations that carry a `source_cell` — the curated
-engine, and (since the `klayout` engine's per-instance attribution) RDB
-markers that fall inside a placed instance (`drc.md`) — must be an excepted
-cell or lie beneath one (an excepted cell appears in its `source_path`).
-Markers with `source_cell: null` (e.g. top-level geometry) are graded by
-per-rule counts alone. A clean report grades as before and ignores the list.
+**Attribution.** A violation is covered when its `source_cell` names an
+excepted cell or its `source_path` contains one. Markers with
+`source_cell: null` (e.g. top-level geometry) are graded by per-rule counts
+alone. A clean report ignores the exception list.
 
-On `--engine klayout`, `source_cell` says where a marker landed, not who
-drew it: it names the innermost placed instance whose bounding box contains
-the marker, whether or not that instance drew anything the rule measures
-(`drc.md`, "Per-instance attribution"). An overlapping instance — a via
-over a pin is the common case — therefore takes a stock cell's own marker,
-and on attribution alone the cell's exception would lapse as
-`violation_outside_excepted_cell` although the cell is unmodified and
-reproduces the marker alone (issue #11092). Such a marker is covered
-instead by a **bare-cell match**: a marker filed under no excepted cell is
-accepted when a marker of an exception's `bare_cell_report`, reported under
-the excepted cell itself, lands exactly on it — same rule, same `bbox` —
-through a placement of the excepted cell in the block layout (`layout`,
-else the report's `file`), whatever that placement's transformation and
-whether it is arrayed or nested. Containment in the excepted cell's
-bounding box is not enough: a violation drawn over the cell by other
-geometry matches no bare-cell marker and still lapses. Each bare-cell
-marker accounts for at most one block marker per placement, however many
-records name the cell, so a duplicate marker at one spot needs a duplicate
-in the bare report. A block layout or
-bare-cell report that cannot be read accounts for nothing, and the
-exception lapses as before.
+On `--engine klayout`, `source_cell` identifies the innermost placed
+instance whose bounding box contains the marker
+([Per-instance attribution](drc.md#per-instance-attribution-source_cell--source_path)).
+A via over a pin can therefore receive a stock cell's marker even when the
+via contributes no geometry to the rule. For
+markers filed outside the excepted cells, signoff looks for a **bare-cell
+match** in a bare report that names the excepted cell as the marker's frame
+(issue #11092). It applies the cell's placement transform to the bare
+marker, including for magnified, mirrored, arrayed and nested placements. The rule and bounding
+box must match exactly in the block marker's coordinate frame. If either
+report supplies a polygon, both must describe the same transformed polygon.
+For markers such as lines with no reported polygon, the rule and bounding
+box provide the match.
+
+Signoff takes the placement from the exception's `layout`, or from the
+block report's `file` when the exception omits `layout`. Its bytes must
+match the block DRC report's `provenance.input.content_hash`, so a relocated
+copy qualifies. An unreadable layout or missing or mismatched hash supplies
+no placement evidence. Each bare marker covers at most one block marker per
+placement, even when several records name the cell or copies of the layout.
+An outside marker without a match lapses as `violation_outside_excepted_cell`.
 
 Applied exceptions appear in item 3's `citation.foundry_cell_exceptions`
 (JSON; each with `cell`, `cell_hash`, `rules`, `bare_cell_report`, and

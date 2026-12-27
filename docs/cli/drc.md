@@ -5535,9 +5535,9 @@ An overlapping instance — a via over a pin is the common case — therefore
 takes a stock cell's own marker (issue #11092): the cell is unmodified and
 reproduces the marker alone, yet the marker is filed under the neighbour.
 `klt signoff`'s foundry-cell exceptions cover such a marker by a
-**bare-cell match** against the excepted cell's own report — same rule and
-`bbox`, through a placement of the excepted cell in the block layout —
-instead of by `source_cell`
+**bare-cell match** against the excepted cell's own report. Signoff places
+the bare marker in the checked block and compares the rule, bounding box
+and polygon when reported
 ([signoff.md](signoff.md), "Foundry-cell DRC exceptions").
 
 Detection is unchanged — the same markers are reported at the same
