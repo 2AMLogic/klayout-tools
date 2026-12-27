@@ -10573,15 +10573,20 @@ without the flag — output is byte-identical to a run that never had it):
   the legacy scalar; the `--resistance-graph-max-*` flags below raise those
   caps.
 - Where a contact, landing or port is narrower than the conductor it sits on,
-  the mesh is graded around it so the current's spread into the wide metal is
-  resolved (issue #10682). The first piece beside the contact is as wide as the
-  contact, or half that for one attached along a side, and each further piece is
+  and where a narrow wire opens into a wide shape with no contact at the
+  junction, the mesh is graded so the current's spread into the wide metal is
+  resolved (issues #10682 and #10694). The first piece beside the contact, or
+  beside each corner of the junction, is as wide as the contact or the wire
+  (half that for a contact attached along a side), and each further piece is
   twice the last. For two 0.22 µm contacts near opposite corners of a 10 × 10 µm
-  plate the graph gives 3.36 squares, against 7.33 without grading. Uniform
-  meshes converge to about 2.9, so a graded value still reads somewhat high: by
-  about 15 % here, and by more for contacts only a few widths apart. A port that crosses its whole conductor adds no
-  lines, so a straight strip between full-width end ports is still exactly
-  `Rs * L / W`.
+  plate the graph gives 3.36 squares, against 7.33 without grading; for a
+  0.22 µm wire entering the middle of such a plate's side, 11.56 against 32.44.
+  Uniform meshes converge to about 2.9 and 11.3, so a graded value still reads
+  somewhat high: by about 15 % for the contacts, and by more for contacts only
+  a few widths apart. A port that crosses its whole conductor adds no lines, so
+  a straight strip between full-width end ports is still exactly `Rs * L / W`.
+  A bend or a T between parts of one width adds none either: a junction is
+  graded only where the width changes.
 - Grading adds at most 32768 mesh cells divided by the net's terminal count, and
   never more than 4096. When it would exceed that or any cap below, all of the
   net's polygons get the same coarser grading (first pieces 2, 4, 8 or 16 times
@@ -10596,10 +10601,6 @@ without the flag — output is byte-identical to a run that never had it):
   limit from the previous point) and `limits`, the limits that caused it:
   `max_added_cells`, `max_cells`, `max_nodes` or `max_edges`. The last three are
   the `--resistance-graph-max-*` flags below; `max_added_cells` has no flag.
-- Grading starts only at contacts, landings and ports. Where a narrow wire opens
-  into a wide shape with no contact at the junction, the mesh has lines only at
-  the polygon corners and the graph overstates the spreading resistance there
-  (issue #10694).
 - The graph uses each landing's per-cut resistance at the selected extraction
   corner (nominal by default). The deck supplies `poly_contact` for poly-to-first-metal
   contacts, `diffusion_contacts` for MOS source/drain contacts, and `cuts` for

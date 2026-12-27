@@ -841,7 +841,9 @@ implementation/regression scope.
    piece. Junctions need no special handling because the vertex grid
    already places a cell boundary wherever three or more cells meet.
    Ports narrower than their conductor also get graded cuts around them
-   (`extract_graph_mesh.port_mesh_lines`, issue #10682), because port and
+   (`extract_graph_mesh.port_mesh_lines`, issue #10682), and so does the
+   place where a narrow wire opens into wider metal with no contact there
+   (`extract_graph_junctions.junction_sizes`, issue #10694), because port and
    vertex lines alone overstate the resistance where current spreads into
    wide metal. One grading scale is chosen for the whole net, and a net graded
    more coarsely than wanted reports `spreading_mesh_reduced`.

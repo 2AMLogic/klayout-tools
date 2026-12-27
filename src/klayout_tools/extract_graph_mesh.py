@@ -1,4 +1,5 @@
-"""Mesh lines for one conductor polygon of the resistance graph (issue #10682).
+"""Mesh lines for one conductor polygon of the resistance graph (issues
+#10682, #10694).
 
 :func:`klayout_tools.extract_resistance_graph.build_resistance_graph` needs a
 cut line at every port and landing edge. Those lines alone leave the metal
@@ -9,6 +10,13 @@ contact is as wide as the contact (half that for one attached along a single
 side), and each further one is twice the last.
 A contact therefore costs a number of lines that grows with the logarithm of
 the shape's size.
+
+The same happens where a narrow wire opens into a wide shape with no contact
+at the junction: the mesh has lines only at the polygon's corners, so the wire
+meets one large piece. :func:`port_mesh_lines` also grades the mesh there,
+from the junctions :mod:`klayout_tools.extract_graph_junctions` finds: the
+first piece next to each corner of the junction is as wide as the narrower
+part, and a bend between parts of one width adds nothing.
 
 :func:`net_meshes` picks one grading for all the polygons of a net, so the
 result does not depend on the order they are visited in, and says when it is
@@ -28,6 +36,7 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from .extract_graph_junctions import junction_sizes
 from .resistor_mesh import decomposition_grid, polygon_cut_coordinates
 
 if TYPE_CHECKING:
@@ -270,7 +279,8 @@ def port_mesh_lines(
 ) -> PolygonMeshes:
     """The meshes for one merged polygon: the caller's ``extra`` lines, every
     edge of the port and landing ``patches``, and the graded lines around each
-    patch current spreads from."""
+    patch current spreads from and each junction of a narrow part into a wider
+    one."""
     import klayout.db as kdb
 
     bbox = polygon.bbox()
@@ -286,6 +296,9 @@ def port_mesh_lines(
     metal = kdb.Region(polygon)
     for box in near:
         _add_port(x, y, box, metal)
+    for jx, jy, size in junction_sizes(polygon, x.lines, y.lines, metal):
+        x.add_contact(jx, jx, size)
+        y.add_contact(jy, jy, size)
     if not x.sizes:
         return same
     # Two widths into a long wire the current is uniform again.
@@ -328,8 +341,9 @@ class NetMesh:
             "max_added_cells": self.budget,
         }
         message = (
-            "the mesh around contacts narrower than their conductor is coarser "
-            "than wanted, so resistances may read high"
+            "the mesh around contacts narrower than their conductor, and where "
+            "narrow wires open into wide metal, is coarser than wanted, so "
+            "resistances may read high"
         )
         return [("spreading_mesh_reduced", message, detail)]
 
