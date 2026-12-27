@@ -27,6 +27,7 @@ from .sim_batch_failure import (
 from .sim_batch_kept_artifacts import install_batch_artifacts
 from .sim_batch_reattach import followed_job
 from .sim_batch_receipt import receipt_request_sha256
+from .sim_batch_request_identity import collection_request_sha256
 from .sim_corner_point import CornerPoint
 from .sim_errors import SimError
 from .sim_exit_reason import failed_job_detail
@@ -67,8 +68,10 @@ def job_identity(
     if recorded is not None:
         if isinstance(recorded, dict):
             identity = normalize_sha256(recorded.get("identity"))
-            if identity is not None and canonical_json_sha256(inputs) == recorded.get(
-                "inputs_sha256"
+            if (
+                identity is not None
+                and canonical_json_sha256(inputs) == recorded.get("inputs_sha256")
+                and collection_request_sha256(request) == recorded.get("request_sha256")
             ):
                 return identity
         raise ValueError("invalid corner recovery identity or changed staged inputs")

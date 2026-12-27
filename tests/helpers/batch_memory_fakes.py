@@ -179,6 +179,18 @@ def install_fake_batch(monkeypatch, fleet):
     return fleet
 
 
+def stub_job_exists(monkeypatch, found):
+    """Replace ``sim_batch.job_exists`` with ``found(job_id)`` under the real
+    signature. Stub it through here: a re-attach forwards ``runner=`` (issue
+    #10605), which a narrower ``lambda config, job_id:`` rejects."""
+    from klayout_tools import sim_batch as sb
+
+    def job_exists(config, job_id, *, runner=None):
+        return found(job_id)
+
+    monkeypatch.setattr(sb, "job_exists", job_exists)
+
+
 CLIENT_TIMESTAMP_FIELDS = (
     "client_submitted_at",
     "client_launched_at",

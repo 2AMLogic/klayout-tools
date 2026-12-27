@@ -54,6 +54,8 @@ endmodule
         ({"cloks": CLOCKS}, "cloks"),
         ({"clock_groups": GROUPS}, "clock_groups"),
         ({"clocks": CLOCKS, "clock_groups": [[], ["clk_b"]]}, "clock_groups"),
+        ({"clocks": [{**CLOCKS[0], "duty": 45}]}, "duty"),
+        ({"clock_port": "clk", "clock_period_ns": 40, "clock_duty": 45}, "clock_duty"),
     ],
 )
 def test_invalid_clocks(constraints, field):

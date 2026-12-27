@@ -5,10 +5,11 @@ submitted to; the location check is shared with the split deck-list retry."""
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import replace
 from functools import partial
 from typing import Any
@@ -21,6 +22,9 @@ from . import (
     sim_batch_transport,
     sim_staging,
 )
+from . import (
+    sim_batch_launch_process as launch_process,
+)
 from ._broken_pipe import print_diagnostic
 from .sim_batch_contract import BATCH_REQUEST_FILENAME
 from .sim_batch_contract_spec import BatchJobInput, BatchJobSpec
@@ -32,8 +36,8 @@ from .sim_batch_shards import (
     resolve_fingerprint,
     shard_map_mismatch,
 )
-from .sim_batch_submit_contract import verify_uploaded_contracts
-from .sim_batch_verified_input import VerifiedBatchInput
+from .sim_batch_submit_contract import retain_submission, verify_uploaded_contracts
+from .sim_batch_verified_input import VerifiedBatchInput, share_identical_files
 from .sim_corner_point import CornerPoint
 from .sim_decks_shard_map import job_location
 from .sim_errors import SimError
@@ -310,6 +314,21 @@ def receipt_unit_starts(
     return starts
 
 
+@contextlib.contextmanager
+def staged_job(spec: BatchJobSpec, artifacts_dir: str | None) -> Iterator[str]:
+    """Yield a one-job submit's upload copy. The completed run is discarded only
+    once it is made, so a local staging failure leaves that run recoverable."""
+    from .sim_batch_complete import discard_record
+
+    with tempfile.TemporaryDirectory(prefix="klt-batch-submit-") as staging:
+        try:
+            root = sim_batch_transport.stage_job_inputs(spec, staging)
+        except sim_batch.BatchError as exc:
+            raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
+        discard_record(artifacts_dir)
+        yield root
+
+
 def submit_batch_shards(
     *,
     config: sim_batch.BatchConfig,
@@ -367,7 +386,9 @@ def submit_batch_shards(
             uploaded,
             config,
             job_bound_s,
-            prepare=prepare if manifest.request_changed else None,
+            request=request,
+            prepare=prepare,
+            request_changed=manifest.request_changed,
             runner=runner,
         )
         entries = {**reusable, **pending}
@@ -386,18 +407,29 @@ def submit_batch_shards(
         )
         # Verify the private copies that S3 will actually receive for every
         # new upload. A local failure must leave the completed run recoverable.
+        staged_files: dict[str, str] = {}
         for index, spec in sorted(specs.items()):
             root = sim_batch_transport.stage_job_inputs(
                 spec, os.path.join(staging, str(index))
             )
+            share_identical_files(root, staged_files)
             upload_copies[index] = (spec, root)
             entries[str(index)].pop(sim_batch_corner_recovery.SUBMISSION_FIELD, None)
-        discard_record(os.path.dirname(manifest.path))
+            retain_submission(entries[str(index)], spec.cmd, spec, request)
 
     with tempfile.TemporaryDirectory(prefix="klt-batch-shards-") as staging:
         sim_batch._prerecord_shards(
             manifest, shards, before_publish=partial(admit, staging)
         )
+        # The map is how a later run finds these jobs, so nothing launches, no
+        # receipt is returned and the completed run stays until it is written.
+        if manifest.unsaved:
+            raise SimError(
+                f"--submit-only: could not write the shard map {manifest.path}, "
+                "so this submit launched nothing; make it writable and retry",
+                code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
+            )
+        discard_record(os.path.dirname(manifest.path))
         return _dispatch_shards(
             config, manifest, shards, unit_starts, upload_copies, runner
         ), manifest.path
@@ -427,7 +459,7 @@ def _dispatch_shards(
                 manifest.mark(index, "submitted")
                 state = "submitted"
             if state == "submitted":
-                sim_batch.launch_job(
+                launch_process.interruptible(sim_batch.launch_job)(
                     config,
                     job_id,
                     runner=runner,

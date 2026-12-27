@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from collections.abc import Callable
 from typing import Any
 
@@ -15,6 +16,7 @@ from ._digest import canonical_json_sha256, normalize_sha256
 from .sim_batch_contract_spec import BatchJobSpec
 from .sim_batch_corner_recovery import IDENTITY_ENV, SUBMISSION_FIELD
 from .sim_batch_knobs import DEFAULT_BATCH_CAPACITY
+from .sim_batch_request_identity import collection_request_sha256
 from .sim_batch_stale import _submitted_timeout_s
 from .sim_errors import SimError
 
@@ -57,9 +59,13 @@ def _settings(document: dict[str, Any]) -> dict[str, Any]:
     return settings
 
 
-def _retain_submission(entry: dict[str, Any], cmd: object, spec: BatchJobSpec) -> None:
-    """Bind the verified staged deck and includes to the identity actually
-    given to this worker, so recovery can still check both after a retry."""
+def retain_submission(
+    entry: dict[str, Any], cmd: object, spec: BatchJobSpec, request: dict[str, Any]
+) -> None:
+    """Put on a job's shard map row the identity its worker was given, bound to
+    the staged deck and includes and to ``request``, so that attach and resume
+    can check all three after a retry changes what the identity was made from.
+    An identity already on the row is kept."""
     if SUBMISSION_FIELD in entry:
         return
     prefix = f"export {IDENTITY_ENV}="
@@ -72,7 +78,41 @@ def _retain_submission(entry: dict[str, Any], cmd: object, spec: BatchJobSpec) -
             "inputs_sha256": canonical_json_sha256(
                 sim_batch_receipt.submitted_digests(spec)
             ),
+            "request_sha256": collection_request_sha256(request),
         }
+
+
+def record_submission(
+    manifest: sim_batch._ShardManifest,
+    index: int,
+    job_id: str,
+    spec: BatchJobSpec,
+    request: dict[str, Any],
+) -> None:
+    """:func:`retain_submission` for a blocking run, before the job's upload."""
+    key = str(index)
+    with manifest._lock:
+        entry = manifest._entries.get(key) or manifest.prior.get(key)
+        if entry is None or entry["job_id"] != job_id:
+            return
+        entry = manifest._entries.setdefault(key, dict(entry))
+        retain_submission(entry, spec.cmd, spec, request)
+        manifest._flush_locked()
+
+
+def mapped_submission(artifacts_dir: str, job_id: str) -> object:
+    """The identity the directory's shard map records for ``job_id``, or
+    ``None``. Attaching by job ID reads no other part of the map."""
+    path = os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
+    try:
+        with open(path, encoding="utf-8") as handle:
+            rows = json.load(handle)["shards"]
+        return next(
+            (row.get(SUBMISSION_FIELD) for row in rows if row.get("job_id") == job_id),
+            None,
+        )
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return None
 
 
 def verify_uploaded_contracts(
@@ -82,26 +122,38 @@ def verify_uploaded_contracts(
     config: sim_batch.BatchConfig,
     job_bound_s: float,
     *,
-    prepare: Callable[[int, str], BatchJobSpec] | None = None,
+    request: dict[str, Any],
+    prepare: Callable[[int, str], BatchJobSpec],
+    request_changed: bool,
     runner: remote_transport.CommandRunner | None = None,
 ) -> None:
     """Refuse to reuse a job whose ``job.json`` this retry does not cover.
 
     Every job in ``uploaded`` (shard key to job ID, not yet launched) must be
-    bounded within this retry's assessment. ``prepare`` is given when the
-    request differs from the map's: the launched jobs in ``reusable`` are then
-    checked too, and each job's execution and purchase settings must equal
-    those this request would upload."""
+    bounded within this retry's assessment. When ``request_changed`` (it differs
+    from the map's), the launched jobs in ``reusable`` are checked too, and each
+    job's execution and purchase settings must equal those ``prepare`` builds
+    for this request. A launched job of an older map, whose row lacks the
+    worker's identity, has it read back from its ``job.json``."""
     allowed = math.ceil(job_bound_s)
-    jobs = dict(uploaded)
-    if prepare is not None:
-        jobs.update(
-            (key, str(entry["job_id"]))
-            for key, entry in reusable.items()
-            if entry.get("state") != "pending"
-        )
-    for key, job_id in sorted(jobs.items(), key=lambda item: int(item[0])):
+    launched = {
+        key: str(entry["job_id"])
+        for key, entry in reusable.items()
+        if entry.get("state") != "pending"
+    }
+    jobs = {**uploaded, **launched} if request_changed else dict(uploaded)
+    older = {
+        key: job_id
+        for key, job_id in launched.items()
+        if key not in jobs and SUBMISSION_FIELD not in reusable[key]
+    }
+    for key, job_id in sorted({**older, **jobs}.items(), key=lambda i: int(i[0])):
         contract = _read_contract(config, job_id, runner)
+        if key in older:
+            if contract is not None:
+                spec = prepare(int(key), job_id)
+                retain_submission(reusable[key], contract.get("cmd"), spec, request)
+            continue
         bound = _submitted_timeout_s(contract)
         shard = f"--submit-only: shard map {path}: shard {key} (job {job_id})"
         if contract is None or bound is None:
@@ -119,7 +171,7 @@ def verify_uploaded_contracts(
                 "submitted with, or use a distinct -o directory",
                 code=sim_batch.BATCH_JOB_CEILING_CODE,
             )
-        if prepare is None:
+        if not request_changed:
             continue
         spec = prepare(int(key), job_id)
         old = _settings(contract)
@@ -133,4 +185,4 @@ def verify_uploaded_contracts(
                 "distinct -o directory",
                 code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
             )
-        _retain_submission(reusable[key], contract.get("cmd"), spec)
+        retain_submission(reusable[key], contract.get("cmd"), spec, request)

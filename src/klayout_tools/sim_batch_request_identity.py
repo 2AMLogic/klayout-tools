@@ -53,6 +53,21 @@ def dispatched_request_sha256(request: dict[str, Any]) -> str:
     ``options.require_pdk_match``. Those select the PDK requirement, which the
     resume fingerprint already keys (issue #10900), so a retry that drops an
     equivalent pin still names the same jobs."""
+    return corner_request_sha256(_without_pdk_selectors(request))
+
+
+def collection_request_sha256(request: dict[str, Any]) -> str:
+    """What a request must still match to collect a job under the identity its
+    worker was given: everything but where and how jobs are dispatched
+    (``backend``, ``batch``, ``remote``) and the PDK selectors the resume
+    fingerprint keys. ``options`` stay, so raising a timeout reruns a corner."""
+    kept = _without_pdk_selectors(request)
+    return _canonical_sha256(
+        {k: v for k, v in kept.items() if k not in _EXECUTION_ONLY_FIELDS}
+    )
+
+
+def _without_pdk_selectors(request: dict[str, Any]) -> dict[str, Any]:
     kept = dict(request)
     for section, field in (
         ("models", "pdk_expect"),
@@ -63,7 +78,7 @@ def dispatched_request_sha256(request: dict[str, Any]) -> str:
             kept[section] = {k: v for k, v in block.items() if k != field}
             if not kept[section]:
                 del kept[section]
-    return corner_request_sha256(kept)
+    return kept
 
 
 #: Request fields that decide where a corner runs, for how long and what is

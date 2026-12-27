@@ -8,6 +8,7 @@ directory that ``aws s3 cp`` will send, before the job uploads any bytes.
 
 from __future__ import annotations
 
+import contextlib
 import os
 from dataclasses import dataclass
 
@@ -38,3 +39,18 @@ class VerifiedBatchInput(BatchJobInput):
                 "a fresh run in a new output directory.",
                 code=INPUT_CHANGED_CODE,
             )
+
+
+def share_identical_files(root: str, seen: dict[str, str]) -> None:
+    """Replace each staged file under ``root`` whose bytes an earlier tree in
+    ``seen`` (digest to path) already holds with a hard link to that copy, so
+    eight shards of one deck do not keep eight of it. Where the link cannot be
+    made the second copy stays."""
+    for directory, _, names in os.walk(root):
+        for name in names:
+            path = os.path.join(directory, name)
+            first = seen.setdefault(sha256_file_required(path), path)
+            if first != path:
+                with contextlib.suppress(OSError):
+                    os.link(first, f"{path}.shared")
+                    os.replace(f"{path}.shared", path)
