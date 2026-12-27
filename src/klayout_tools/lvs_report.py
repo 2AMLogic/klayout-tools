@@ -230,6 +230,9 @@ def assemble_lvs_report(
         # options. Absent when not requested (byte-identical reports).
         **({"def_net_names": True} if opts.def_net_names else {}),
         **({"def_pins": opts.def_pins_echo} if opts.def_pins_echo is not None else {}),
+        # Issue #11418: the applied `layout.hierarchical` opt-in. Absent when
+        # not requested (byte-identical reports).
+        **({"hierarchical": True} if opts.hierarchical else {}),
         # Issues #2853/#9874: abstraction and ignored-device-cell echoes.
         **_layout_abstraction_echo(opts.layout_abstraction, layout_abstracted_cells),
         **ignore_devices_echo(

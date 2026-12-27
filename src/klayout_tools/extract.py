@@ -282,6 +282,7 @@ from .extract_flavour import (
     apportion_shared_sd,
     connect_flavour_gates,
 )
+from .extract_hierarchical import _validate_hierarchical_request
 from .extract_ignore_devices import drop_ignored_cell_devices
 from .extract_inductors import connect_inductors, cut_inductor_windings
 from .extract_layer_coverage import _unread_stream_layers, capture_layout_coverage
@@ -3142,6 +3143,7 @@ def extract_netlist_from_layout(
     ignored_device_cells_out: list[dict[str, Any]] | None = None,
     extractor_out: list[kdb.LayoutToNetlist] | None = None,
     deck: ExtractionDeck | None = None,
+    hierarchical: bool = False,
 ) -> tuple[
     kdb.Netlist,
     str,
@@ -3344,6 +3346,18 @@ def extract_netlist_from_layout(
     (``docs/design/lvs-extraction-spike.md`` 2b), which may join same-named top nets
     (``join_same_named_nets``) and skips dead metal (``detect_dead_metal``, #8453).
 
+    ``hierarchical`` (issue #11418, ``klt lvs``'s ``layout.hierarchical``):
+    ``True`` extracts the curated sky130 deck on a ``RecursiveShapeIterator``
+    so each cell definition reaches KLayout's native device and connectivity
+    extraction once, then resolves every label to its own occurrence and
+    flattens, so the post-processing sees the circuit the flat extractor
+    would have produced -- see :mod:`klayout_tools.extract_hierarchical`.
+    Supported only for ``sky130``, a layout drawing nothing but its core
+    MOS and interconnect layers, and no option that needs a flat probe;
+    anything else is an :class:`ExtractError` naming the field or layer,
+    raised before any extraction work. ``False`` (the default) is
+    byte-identical to before this parameter existed.
+
     Raises :class:`ExtractError` for a bad file, unknown deck, invalid
     ``deck_options``/``label_layers``/``abstract_cell_pins`` entry, or a
     missing/ambiguous top cell, with the same semantics as :func:`run_extract`.
@@ -3375,6 +3389,7 @@ def extract_netlist_from_layout(
             "--substrate-spreading": substrate_spreading_net is not None,
             "--pdk": pdk_info is not None,
             "--label-scope": label_scope is not None,
+            "--hierarchical": hierarchical,
         },
     )
 
@@ -3385,6 +3400,41 @@ def extract_netlist_from_layout(
     # live hierarchy (absent / top / unreachable) before any
     # extraction work or output.
     _validate_hierarchical_selection(layout, top_cell, hierarchical_cells)
+
+    # Issue #11418: the opt-in's own preflight, in the same window -- before
+    # any extraction work -- so an unsupported deck, option or drawn layer
+    # is refused by name rather than extracted as a silently smaller netlist.
+    if hierarchical:
+        _validate_hierarchical_request(
+            deck_name,
+            deck,
+            layout,
+            top_cell,
+            unsupported=_hierarchical_unsupported(
+                top_cell_pins_only=top_cell_pins_only,
+                declared_pin_sets=(declared_pins is not None, def_pins is not None),
+                def_net_names=def_net_names,
+                pin_source_cells=pin_source_cells is not None,
+                abstract_cells=bool(
+                    abstract_cell_patterns
+                    or abstract_cell_lef_paths
+                    or abstract_cell_pins
+                ),
+                probes=bool(probes),
+                parasitics=parasitics_deck is not None,
+                net_selectors=net_selectors is not None,
+                mom_net=mom_net is not None,
+                substrate_spreading_net=substrate_spreading_net is not None,
+                hierarchical_cells=bool(hierarchical_cells),
+                subcircuit_cell=subcircuit_cell is not None,
+                ignore_devices_in_cells=bool(ignore_devices_in_cells),
+                lvs_net_names=lvs_net_names is not None,
+                join_same_named_nets=join_same_named_nets,
+                detect_dead_metal=detect_dead_metal,
+                resistance_graph=resistance_graph,
+                emit_resistance_network=emit_resistance_network,
+            ),
+        )
 
     # `--rename-declared-pins` (issue #2854) needs a declared set to rename
     # to -- validated before any extraction work, the same window every
@@ -3517,7 +3567,9 @@ def extract_netlist_from_layout(
         pin_renames,
     ) = _staged(
         "device_extraction",
-        _netlist_extractor(deck),
+        _hierarchical_extractor(deck_name)
+        if hierarchical
+        else _netlist_extractor(deck),
         layout,
         top_cell,
         deck,
@@ -4767,6 +4819,81 @@ def _netlist_extractor(deck: ExtractionDeck) -> Callable[..., Any]:
     from .extract_finfet import extract_netlist_tuple, is_finfet_deck
 
     return extract_netlist_tuple if is_finfet_deck(deck) else _extract_netlist
+
+
+_HIERARCHICAL_PASSTHROUGH = (
+    "apply_resistor_fixed_offset",
+    "label_scope",
+    "declared_pins",
+    "rename_declared_pins",
+    "tie_declared_pins",
+    "extractor_out",
+)
+
+
+def _hierarchical_extractor(deck_name: str) -> Callable[..., Any]:
+    """The opt-in's extractor for ``deck_name``: the hierarchical sky130 path
+    (:func:`~klayout_tools.extract_hierarchical.extract_hierarchical_netlist`),
+    taking the same keyword arguments :func:`_extract_netlist` does so the
+    one ``_staged`` call can serve both. Only the arguments the path
+    supports are forwarded; every other one has been refused by name by
+    :func:`_validate_hierarchical_request` before this is reached."""
+    from .extract_hierarchical import extract_hierarchical_netlist
+
+    def extract(
+        layout: kdb.Layout,
+        top_cell: kdb.Cell,
+        deck: ExtractionDeck,
+        # `_staged` passes the parasitics deck positionally; a non-None one
+        # has already been refused by name before this is reached.
+        parasitics_deck: ParasiticsDeck | None = None,
+        **kwargs: Any,
+    ) -> Any:
+        return extract_hierarchical_netlist(
+            layout,
+            top_cell,
+            deck,
+            deck_name=deck_name,
+            **{
+                name: kwargs[name]
+                for name in _HIERARCHICAL_PASSTHROUGH
+                if name in kwargs
+            },
+        )
+
+    return extract
+
+
+def _hierarchical_unsupported(**fields: bool) -> dict[str, bool]:
+    """The request fields ``layout.hierarchical`` refuses, mapped to whether
+    each is active, in the order :func:`_validate_hierarchical_request`
+    should name them."""
+    return {
+        "top_cell_pins_only (--top-cell-pins)": fields["top_cell_pins_only"],
+        "def_net_names (--def-net-names)": fields["def_net_names"],
+        "pin_source_cells (--pin-source-cells)": fields["pin_source_cells"],
+        "layout.abstract_cells and friends (--abstract-cells)": fields[
+            "abstract_cells"
+        ],
+        "probes (--probe)": fields["probes"],
+        "parasitics": fields["parasitics"],
+        "net_selectors (--critical-net, --parasitics-net, probe)": fields[
+            "net_selectors"
+        ],
+        "mom_net (--mom-net)": fields["mom_net"],
+        "substrate_spreading_net (--substrate-spreading)": fields[
+            "substrate_spreading_net"
+        ],
+        "hierarchical_cells (--hierarchical-cells)": fields["hierarchical_cells"],
+        "subcircuit_cell (--subcircuit)": fields["subcircuit_cell"],
+        "ignore_devices_in_cells": fields["ignore_devices_in_cells"],
+        "lvs_net_names (--net-names-from-lvs)": fields["lvs_net_names"],
+        "join_same_named_nets": fields["join_same_named_nets"],
+        "detect_dead_metal": fields["detect_dead_metal"],
+        "resistance_graph / emit_resistance_network": (
+            fields["resistance_graph"] or fields["emit_resistance_network"]
+        ),
+    }
 
 
 def _apply_declared_pins(

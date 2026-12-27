@@ -19,6 +19,7 @@ from .lvs import (
     _parse_layout_abstract_cells,
     _parse_layout_def_net_names,
     _parse_layout_def_pins,
+    _parse_layout_hierarchical,
     _parse_layout_label_layers,
     _parse_strict_top_level_pin_count,
 )
@@ -75,6 +76,7 @@ _REQUEST_SECTION_FIELDS = {
         "extract_report",
         "file",
         "form",
+        "hierarchical",
         "ignore_devices_in_cells",
         "join_same_named_nets",
         "label_layers",
@@ -166,6 +168,7 @@ class _LvsRunOptions:
     def_net_names: Any
     def_pins: Any
     def_pins_echo: Any
+    hierarchical: bool
     options: Any
     finfet_layout: Any
     finfet_bulk: Any
@@ -304,6 +307,9 @@ def _parse_lvs_run_options(
     # --def-net-names`/`--def-pins` for inline extraction only.
     def_net_names = _parse_layout_def_net_names(layout_spec)
     def_pins, def_pins_echo = _parse_layout_def_pins(layout_spec, request_dir)
+    # Issue #11418: `layout.hierarchical` keeps the hierarchy through inline
+    # extraction; inline-extraction only, like `def_net_names` above.
+    hierarchical = _parse_layout_hierarchical(layout_spec)
 
     options = request.get("options") or {}
     # Issue #2813: a FinFET extraction deck's devices are only correct with
@@ -447,6 +453,7 @@ def _parse_lvs_run_options(
         def_net_names=def_net_names,
         def_pins=def_pins,
         def_pins_echo=def_pins_echo,
+        hierarchical=hierarchical,
         options=options,
         finfet_layout=finfet_layout,
         finfet_bulk=finfet_bulk,

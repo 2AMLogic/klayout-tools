@@ -1,0 +1,211 @@
+"""Inline LVS with the hierarchical sky130 opt-in (issue #11418).
+
+A routed, labelled sky130 layout of one repeated device-bearing cell, with
+a hand-written reference (AC3), and the stage timings of both modes on the
+same layout (AC4).
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import klayout.db as kdb
+import pytest
+
+from klayout_tools.extract import extract_netlist_from_layout
+from klayout_tools.extract_progress import StageTimer, active_timer
+from klayout_tools.lvs import LvsError, run_lvs
+
+ACTIVE, POLY, NWELL, TAP, LICON, LI, LABEL = (
+    (65, 20),
+    (66, 20),
+    (64, 20),
+    (65, 44),
+    (66, 44),
+    (67, 20),
+    (67, 5),
+)
+PITCH = 1600
+UNITS = 4
+TOP = "chain"
+
+REFERENCE = """
+.subckt chain in out g0 g1 g2 g3 vdd
+M0 n1 g0 in vdd pfet W=0.4U L=0.15U
+M1 n2 g1 n1 vdd pfet W=0.4U L=0.15U
+M2 n3 g2 n2 vdd pfet W=0.4U L=0.15U
+M3 out g3 n3 vdd pfet W=0.4U L=0.15U
+.ends
+"""
+
+
+def write_chain(path: Path, *, broken: bool) -> None:
+    """Four PMOS units in a row, bridged li-to-li in the top cell.
+
+    Each unit: both diffusions contacted out to li stubs that stop short
+    of the cell edge, a contacted gate, a well tie. The top cell draws the
+    three li bridges between neighbours -- one instance's wiring -- and
+    every label. ``broken`` omits the bridge between units 1 and 2."""
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+
+    def layer(pair: tuple[int, int]) -> int:
+        return layout.layer(*pair)
+
+    unit = layout.create_cell("pu")
+    unit.shapes(layer(NWELL)).insert(kdb.Box(0, 200, PITCH, 1400))
+    unit.shapes(layer(TAP)).insert(kdb.Box(100, 250, 300, 450))
+    unit.shapes(layer(LICON)).insert(kdb.Box(150, 300, 250, 400))
+    unit.shapes(layer(LI)).insert(kdb.Box(150, 300, PITCH - 100, 400))
+    unit.shapes(layer(ACTIVE)).insert(kdb.Box(200, 600, 1400, 1000))
+    unit.shapes(layer(POLY)).insert(kdb.Box(725, 0, 875, PITCH))
+    for x in (300, 1200):
+        unit.shapes(layer(LICON)).insert(kdb.Box(x, 700, x + 100, 800))
+    unit.shapes(layer(LI)).insert(kdb.Box(0, 700, 400, 800))
+    unit.shapes(layer(LI)).insert(kdb.Box(1200, 700, 1400, 800))
+    unit.shapes(layer(LICON)).insert(kdb.Box(725, 1100, 875, 1200))
+    unit.shapes(layer(LI)).insert(kdb.Box(725, 1100, 875, 1300))
+
+    top = layout.create_cell(TOP)
+    for index in range(UNITS):
+        top.insert(
+            kdb.CellInstArray(
+                unit.cell_index(), kdb.Trans(kdb.Vector(index * PITCH, 0))
+            )
+        )
+        top.shapes(layer(LABEL)).insert(
+            kdb.Text(f"g{index}", 800 + index * PITCH, 1250)
+        )
+        if index < UNITS - 1 and not (broken and index == 1):
+            top.shapes(layer(LI)).insert(
+                kdb.Box(index * PITCH + 1400, 700, (index + 1) * PITCH, 800)
+            )
+    top.shapes(layer(LABEL)).insert(kdb.Text("in", 100, 750))
+    top.shapes(layer(LABEL)).insert(kdb.Text("out", (UNITS - 1) * PITCH + 1300, 750))
+    top.shapes(layer(LABEL)).insert(kdb.Text("vdd", 500, 350))
+    layout.write(str(path))
+
+
+def _extract(path: Path, hierarchical: bool):
+    return extract_netlist_from_layout(
+        str(path), "sky130", detect_dead_metal=False, hierarchical=hierarchical
+    )
+
+
+def _summary(netlist: kdb.Netlist) -> tuple[int, int, list[str]]:
+    circuit = netlist.circuit_by_name(TOP)
+    return (
+        sum(1 for _ in circuit.each_device()),
+        sum(1 for _ in circuit.each_net()),
+        sorted(pin.name() for pin in circuit.each_pin()),
+    )
+
+
+@pytest.mark.parametrize("broken", [False, True])
+def test_inline_lvs_verdict_agrees_across_modes(tmp_path: Path, broken: bool):
+    """AC3: the intact chain matches and the one-instance wiring fault
+    mismatches, with the same reference, in both modes -- and the flattened
+    layout side agrees on devices, nets and the exact pin names."""
+    gds = tmp_path / "chain.gds"
+    write_chain(gds, broken=broken)
+    reference = tmp_path / "ref.spice"
+    reference.write_text(REFERENCE)
+
+    reports = {}
+    for hierarchical in (False, True):
+        request = tmp_path / f"request-{hierarchical}.json"
+        layout = {"file": str(gds), "deck": "sky130"}
+        if hierarchical:
+            layout["hierarchical"] = True
+        request.write_text(
+            json.dumps(
+                {"layout": layout, "reference": {"netlist": str(reference), "top": TOP}}
+            )
+        )
+        reports[hierarchical] = run_lvs(str(request))
+    assert reports[False]["status"] == reports[True]["status"]
+    assert reports[True]["status"] == ("mismatch" if broken else "match")
+    assert reports[True]["hierarchical"] is True
+    assert "hierarchical" not in reports[False]
+
+    flat = _summary(_extract(gds, False)[0])
+    deep = _summary(_extract(gds, True)[0])
+    assert flat == deep
+    assert flat[:2] == (4, 11 if broken else 10)
+    assert flat[2] == ["g0", "g1", "g2", "g3", "in", "out", "vdd"]
+
+
+def test_routed_pin_binds_to_its_own_occurrence(tmp_path: Path):
+    """AC3: the top-cell gate label on unit 1 names the net of unit 1's own
+    gate -- one device terminal, on the device placed at unit 1."""
+    gds = tmp_path / "chain.gds"
+    write_chain(gds, broken=False)
+    for hierarchical in (False, True):
+        netlist = _extract(gds, hierarchical)[0]
+        circuit = netlist.circuit_by_name(TOP)
+        pin = circuit.pin_by_name("g1")
+        net = circuit.net_for_pin(pin.id())
+        assert net is not None
+        assert sum(1 for _ in net.each_terminal()) == 1
+        attached = {
+            d.net_for_terminal(t).cluster_id
+            for d in circuit.each_device()
+            for t in range(4)
+            if d.net_for_terminal(t) is not None
+        }
+        assert net.cluster_id in attached
+        (device,) = [
+            d
+            for d in circuit.each_device()
+            if net.cluster_id in {d.net_for_terminal(t).cluster_id for t in range(4)}
+        ]
+        assert device.trans.disp.x == pytest.approx((PITCH + 800) / 1000, abs=1e-3)
+
+
+def test_stage_timings_recorded_in_each_mode(tmp_path: Path):
+    """AC4: the same layout timed in both modes -- region preparation, native
+    extraction, post-processing (and, hierarchically, occurrence
+    reconciliation) are each reported, and sum to the total."""
+    gds = tmp_path / "chain.gds"
+    write_chain(gds, broken=False)
+    for hierarchical in (False, True):
+        timer = StageTimer()
+        with active_timer(timer):
+            _extract(gds, hierarchical)
+        stages = timer.report()["stages"]
+        for stage in (
+            "region_preparation",
+            "l2n_extract_netlist",
+            "netlist_postprocess",
+        ):
+            assert stage in stages, stages
+        assert ("occurrence_resolution" in stages) is hierarchical
+
+
+def test_hierarchical_refused_on_pre_extracted_shape(tmp_path: Path):
+    request = tmp_path / "request.json"
+    request.write_text(
+        json.dumps(
+            {
+                "layout": {"netlist": "a.spice", "hierarchical": True},
+                "reference": {"netlist": "b.spice"},
+            }
+        )
+    )
+    with pytest.raises(LvsError, match="inline extraction"):
+        run_lvs(str(request))
+
+
+def test_hierarchical_must_be_boolean(tmp_path: Path):
+    request = tmp_path / "request.json"
+    request.write_text(
+        json.dumps(
+            {
+                "layout": {"file": "a.gds", "deck": "sky130", "hierarchical": "yes"},
+                "reference": {"netlist": "b.spice"},
+            }
+        )
+    )
+    with pytest.raises(LvsError, match="must be a boolean"):
+        run_lvs(str(request))

@@ -2264,6 +2264,8 @@ def _layout_connectivity_replay(committed: dict[str, Any]) -> dict[str, Any]:
         replay["join_same_named_nets"] = committed["join_same_named_nets"]
     if committed.get("def_net_names") is True:
         replay["def_net_names"] = True
+    if committed.get("hierarchical") is True:
+        replay["hierarchical"] = True
     if committed.get("def_pins") is not None:
         replay["def_pins"] = committed["def_pins"]
     return replay
@@ -2331,6 +2333,7 @@ def _resolve_layout(
     apply_resistor_fixed_offset: bool = True,
     deck_missing_findings_out: list[dict[str, Any]] | None = None,
     extractor_out: list[kdb.LayoutToNetlist] | None = None,
+    hierarchical: bool = False,
 ) -> tuple[
     kdb.Netlist,
     str,
@@ -2441,6 +2444,14 @@ def _resolve_layout(
     half. ``deck_missing_findings_out`` (same issue), like
     ``ignored_device_cells_out``, is an optional output collector for the
     ``device.deck_missing`` warnings (:mod:`klayout_tools.lvs_deck_x_cards`).
+
+    ``hierarchical`` (issue #11418, ``request.layout.hierarchical``) forwards
+    the opt-in to :func:`~klayout_tools.extract.extract_netlist_from_layout`
+    for the ``layout.file`` shape: inline extraction keeps the layout
+    hierarchy through KLayout's native device and connectivity extraction
+    and flattens afterwards, so each repeated cell definition is extracted
+    once. ``False`` (the default) is the unchanged flat path; ``True`` with
+    any input the opt-in does not model is an :class:`LvsError` naming it.
     """
     import klayout.db as kdb
 
@@ -2543,6 +2554,7 @@ def _resolve_layout(
                 extractor_out=extractor_out,
                 ignore_devices_in_cells=ignore_devices_in_cells,
                 ignored_device_cells_out=ignored_device_cells_out,
+                hierarchical=hierarchical,
             )
         except ExtractError as exc:
             raise LvsError(str(exc)) from exc
@@ -3927,6 +3939,26 @@ def _parse_layout_def_net_names(layout_spec: Mapping[str, Any]) -> bool:
             "request.layout.netlist already carries its net names -- "
             "re-extract it with `klt extract --def-net-names`, or give "
             "request.layout.file instead"
+        )
+    return value
+
+
+def _parse_layout_hierarchical(layout_spec: Mapping[str, Any]) -> bool:
+    """``request.layout.hierarchical`` (issue #11418): the opt-in that keeps
+    the layout hierarchy through inline extraction and flattens afterwards,
+    so a repeated device-bearing cell is extracted once per definition;
+    default ``False`` (flat). Inline extraction only: ``true`` on the
+    pre-extracted ``layout.netlist`` shape is an error, as for
+    ``layout.def_net_names``."""
+    value = layout_spec.get("hierarchical", False)
+    if not isinstance(value, bool):
+        raise LvsError("request.layout.hierarchical must be a boolean")
+    if value and "netlist" in layout_spec:
+        raise LvsError(
+            "request.layout.hierarchical applies only to inline extraction "
+            "(request.layout.file + request.layout.deck): a pre-extracted "
+            "request.layout.netlist has already been extracted -- re-extract "
+            "it with the opt-in by giving request.layout.file instead"
         )
     return value
 

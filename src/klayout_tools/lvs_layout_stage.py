@@ -158,6 +158,7 @@ def _resolve_layout_stage(
         ignored_device_cells_out=ignored_device_cells,
         apply_resistor_fixed_offset=opts.apply_resistor_fixed_offset,
         deck_missing_findings_out=deck_missing_warnings,
+        hierarchical=opts.hierarchical,
     )
     if net_locations is not None:
         net_locations.label_positions = layout_net_label_positions
