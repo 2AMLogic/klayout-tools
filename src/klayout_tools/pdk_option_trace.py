@@ -1,0 +1,229 @@
+"""Which scope supplies the mapping the runner turns into ``-rd`` flags (#10314).
+
+A mapping is evidence of what the variant selects only when the runner is shown
+to pass it to KLayout, so the link is followed backwards over one bounded
+shape: the single ``f"-rd {k}={v}" for k, v in NAME.items()``, its text handed
+to every process the runner launches, and ``NAME`` traced through single
+assignments, ``.copy()`` and single-caller parameters to the scope that builds
+it. Anything else traces to nothing. Nodes are read; nothing is evaluated.
+"""
+
+from __future__ import annotations
+
+import ast
+from collections import Counter
+from collections.abc import Callable
+
+_FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
+_LAUNCHERS = frozenset({"check_call", "check_output", "run", "call", "Popen", "system"})
+_MAX_HOPS = 8
+
+
+def flag_supplier(
+    tree: ast.Module, escapes: Callable[[ast.Name], bool]
+) -> ast.AST | None:
+    """The module or function that builds the mapping behind the ``-rd``
+    flags, ``None`` when that is not shown. ``escapes`` says whether a use of a
+    mapping's name may change it."""
+    return _Trace(tree, escapes).supplier()
+
+
+def _flag_source(node: ast.AST) -> ast.Name | None:
+    """``NAME`` of ``f"-rd {k}={v}" for k, v in NAME.items()``."""
+    if not isinstance(node, (ast.GeneratorExp, ast.ListComp)):
+        return None
+    loop, text = node.generators[0], node.elt
+    source = loop.iter
+    if not (
+        len(node.generators) == 1
+        and not loop.ifs
+        and isinstance(loop.target, ast.Tuple)
+        and len(loop.target.elts) == 2
+        and isinstance(source, ast.Call)
+        and not source.args
+        and isinstance(source.func, ast.Attribute)
+        and source.func.attr == "items"
+        and isinstance(source.func.value, ast.Name)
+        and isinstance(text, ast.JoinedStr)
+    ):
+        return None
+    key, value = (ast.dump(ast.Name(t.id)) for t in loop.target.elts)  # type: ignore[attr-defined]
+    parts = [
+        ast.dump(part.value) if isinstance(part, ast.FormattedValue) else part.value  # type: ignore[attr-defined]
+        for part in text.values
+    ]
+    return source.func.value if parts == ["-rd ", key, "=", value] else None
+
+
+def _called(node: ast.Call) -> str | None:
+    func = node.func
+    if isinstance(func, ast.Attribute):
+        return func.attr
+    return func.id if isinstance(func, ast.Name) else None
+
+
+class _Trace:
+    def __init__(self, tree: ast.Module, escapes: Callable[[ast.Name], bool]) -> None:
+        self.tree = tree
+        self.escapes = escapes
+        self.nodes: list[ast.AST] = []
+        #: The function (or module) each node's names belong to.
+        self.scope: dict[ast.AST, ast.AST] = {}
+        pending: list[tuple[ast.AST, ast.AST]] = [(tree, tree)]
+        while pending:
+            node, scope = pending.pop()
+            self.nodes.append(node)
+            self.scope[node] = scope
+            inner = node if isinstance(node, _FUNCTIONS) else scope
+            pending.extend((child, inner) for child in ast.iter_child_nodes(node))
+
+    def supplier(self) -> ast.AST | None:
+        builders = [
+            (node, source)
+            for node in self.nodes
+            if (source := _flag_source(node)) is not None
+        ]
+        if len(builders) != 1 or self._other_flags():
+            return None
+        builder, source = builders[0]
+        if not self._delivered(builder):
+            return None
+        return self._origin(self.scope[builder], source, _MAX_HOPS)
+
+    def _other_flags(self) -> bool:
+        """Whether a second string, not a docstring, spells a ``-rd`` flag."""
+        prose = {node.value for node in self.nodes if isinstance(node, ast.Expr)}
+        flags = [
+            node
+            for node in self.nodes
+            if isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and "-rd" in node.value
+            and node not in prose
+        ]
+        return len(flags) != 1
+
+    def _delivered(self, builder: ast.AST) -> bool:
+        """Whether every process the runner launches is given the flags."""
+        names: set[tuple[ast.AST, str]] = set()
+        functions: set[str] = set()
+        # A name stored more than once may no longer hold the flags.
+        stored = Counter(
+            (self.scope[node], node.id)
+            for node in self.nodes
+            if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load)
+        )
+
+        def carries(value: ast.AST) -> bool:
+            return any(
+                node is builder
+                or (isinstance(node, ast.Name) and (self.scope[node], node.id) in names)
+                or (isinstance(node, ast.Call) and _called(node) in functions)
+                for node in ast.walk(value)
+            )
+
+        for _ in range(_MAX_HOPS):
+            for node in self.nodes:
+                scope = self.scope[node]
+                if isinstance(node, ast.Assign) and carries(node.value):
+                    names.update(
+                        (scope, t.id)
+                        for t in node.targets
+                        if isinstance(t, ast.Name) and stored[scope, t.id] == 1
+                    )
+                elif (
+                    isinstance(node, ast.Return)
+                    and isinstance(scope, _FUNCTIONS)
+                    and node.value is not None
+                    and carries(node.value)
+                ):
+                    functions.add(scope.name)
+        launches = [
+            node
+            for node in self.nodes
+            if isinstance(node, ast.Call) and _called(node) in _LAUNCHERS
+        ]
+        return bool(launches) and all(
+            any(carries(arg) for arg in node.args) for node in launches
+        )
+
+    def _origin(self, scope: ast.AST, use: ast.Name, hops: int) -> ast.AST | None:
+        """The scope that builds the mapping ``use`` names."""
+        name = use.id
+        mine = [
+            node
+            for node in self.nodes
+            if isinstance(node, ast.Name)
+            and node.id == name
+            and self.scope[node] is scope
+        ]
+        # Any other use that may change the mapping breaks the link.
+        if hops == 0 or any(
+            node is not use and isinstance(node.ctx, ast.Load) and self.escapes(node)
+            for node in mine
+        ):
+            return None
+        stores = [node for node in mine if not isinstance(node.ctx, ast.Load)]
+        if isinstance(scope, _FUNCTIONS):
+            params = [a.arg for a in [*scope.args.posonlyargs, *scope.args.args]]
+            if name in params:
+                return None if stores else self._argument(scope, params, name, hops - 1)
+        values = [
+            node.value
+            for node in self.nodes
+            if isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and node.targets[0] in stores
+        ]
+        if len(stores) != 1 or len(values) != 1:
+            return None
+        return self._built(scope, values[0], hops - 1)
+
+    def _built(self, scope: ast.AST, value: ast.expr, hops: int) -> ast.AST | None:
+        if isinstance(value, ast.Dict):
+            return scope
+        if not isinstance(value, ast.Call):
+            return None
+        func = value.func
+        if isinstance(func, ast.Attribute):
+            if func.attr == "copy" and isinstance(func.value, ast.Name):
+                return self._origin(scope, func.value, hops)
+            return None
+        if not isinstance(func, ast.Name):
+            return None
+        if func.id == "dict":
+            if len(value.args) == 1 and isinstance(value.args[0], ast.Name):
+                return self._origin(scope, value.args[0], hops)
+            return scope
+        return self._function(func.id)
+
+    def _function(self, name: str) -> ast.AST | None:
+        found = [
+            node
+            for node in self.nodes
+            if isinstance(node, _FUNCTIONS) and node.name == name
+        ]
+        return found[0] if len(found) == 1 else None
+
+    def _argument(
+        self, function: ast.AST, params: list[str], name: str, hops: int
+    ) -> ast.AST | None:
+        """Follow parameter ``name`` to the function's only caller."""
+        uses = [
+            node
+            for node in self.nodes
+            if isinstance(node, ast.Name) and node.id == function.name  # type: ignore[attr-defined]
+        ]
+        calls = [
+            node
+            for node in self.nodes
+            if isinstance(node, ast.Call) and node.func in uses
+        ]
+        if len(uses) != 1 or len(calls) != 1:
+            return None
+        index = params.index(name)
+        given = [k.value for k in calls[0].keywords if k.arg == name]
+        given += calls[0].args[index : index + 1]
+        if len(given) != 1 or not isinstance(given[0], ast.Name):
+            return None
+        return self._origin(self.scope[calls[0]], given[0], hops)

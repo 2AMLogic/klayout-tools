@@ -1,0 +1,257 @@
+"""The option branches of a variant's LVS rule decks, read as text (#10314).
+
+The deck half of :mod:`klayout_tools.pdk_option_devices`: which device classes
+each ``case <option>`` branch declares, which of those declarations are plain
+ones that run whenever their branch does, and whether every
+``extract_devices`` call could be attributed to a class at all.
+"""
+
+from __future__ import annotations
+
+import re
+from collections import Counter
+from dataclasses import dataclass, field
+
+from .pdk_option_closure import runs_plainly
+from .pdk_option_ruby import strings_masked
+
+# `POLY_RES = $poly_res || '1k'` -- a deck option constant and its default.
+_DECK_OPTION_RE = re.compile(
+    r"""^\s*(?P<constant>[A-Z][A-Z0-9_]*)\s*=\s*\$(?P<key>\w+)"""
+    r"""(?:\s*\|\|\s*(['"])(?P<default>[^'"]*)\3)?\s*(?:#.*)?$"""
+)
+_CASE_RE = re.compile(r"^\s*case\s+(?P<subject>\$?[A-Za-z_]\w*)\s*(?:#.*)?$")
+# `when 'a', 'b'` -- a branch that is exactly a list of quoted literals.
+_WHEN_LIST_RE = re.compile(
+    r"""^\s*when\s+(?P<values>(?:'[^']*'|"[^"]*")(?:\s*,\s*(?:'[^']*'|"[^"]*"))*)"""
+    r"""\s*(?:#.*)?$"""
+)
+_WHEN_ANY_RE = re.compile(r"^\s*when\b")
+_ELSE_OR_END_RE = re.compile(r"^\s*(?P<keyword>else|end)\b")
+# `extract_devices(resistor_with_bulk('ppolyf_u_1k', 1000, BResistor), ...)`:
+# the device class name is the first string literal of the inner constructor.
+_EXTRACT_MODEL_RE = re.compile(
+    r"""\bextract_devices\s*\(\s*[\w.]+\s*\(\s*(['"])(?P<model>(?:(?!\#\{)[^'"])+)\1"""
+    r"""(?=\s*[,)])"""
+)
+_EXTRACT_WORD_RE = re.compile(r"\bextract_devices\b")
+_QUOTED_RE = re.compile(r"""(['"])([^'"]*)\1""")
+
+#: Branch key for the models a ``case`` extracts under ``else``: provided
+#: under every selection, so never excluded.
+ELSE = "*"
+
+
+def unread_declarations(codes: list[str]) -> bool:
+    """Whether some ``extract_devices`` names a class that is not read."""
+    return any(
+        len(_EXTRACT_WORD_RE.findall(strings_masked(code)))
+        != len(_EXTRACT_MODEL_RE.findall(code))
+        for code in codes
+    )
+
+
+def _indent(line: str) -> int:
+    return len(line) - len(line.lstrip())
+
+
+@dataclass
+class Family:
+    """One deck option: the device classes its ``case`` branches build."""
+
+    constant: str | None = None
+    #: ``{literal default: the files of the closure that declare it}``.
+    defaults: dict[str, list[str]] = field(default_factory=dict)
+    #: ``when`` value -> {model -> {rule deck: its declarations there}}.
+    values: dict[str, dict[str, Counter[str]]] = field(default_factory=dict)
+    #: The ``else`` branch's models, provided under every selection.
+    else_models: dict[str, Counter[str]] = field(default_factory=dict)
+    #: The models of a branch whose ``when`` values could not be read.
+    unlisted: Counter[str] = field(default_factory=Counter)
+    #: Lower-cased models the deck also declares outside this option's
+    #: branches, so no value of it is shown to be exclusive.
+    elsewhere: set[str] = field(default_factory=set)
+    #: Lower-cased models with a plain declaration, one that runs whenever its
+    #: branch does: per ``when`` value (and ``else``), and in ``anywhere`` for
+    #: those in no block at all.
+    plain: dict[str, set[str]] = field(default_factory=dict)
+    anywhere: set[str] = field(default_factory=set)
+    files: set[str] = field(default_factory=set)
+    ambiguous: bool = False
+
+    @property
+    def default(self) -> str | None:
+        """The deck's default, ``None`` when it declares none or several:
+        which assignment runs last is not read."""
+        return next(iter(self.defaults)) if len(self.defaults) == 1 else None
+
+
+def deck_families(decks: list[tuple[str, str]]) -> dict[str, Family]:
+    """``{option key: family}`` over the deck closure (``(code,
+    variant-relative path)`` per file), keeping the options whose branches build
+    at least one device class."""
+    families: dict[str, Family] = {}
+    # A constant is bound where the driver declares it and switched on in a
+    # `%include`d rule deck, so the bindings are closure-wide.
+    constants: dict[str, str] = {}
+    for text, deck_file in decks:
+        constants.update(_bind_constants(text, deck_file, families))
+    plain: set[str] = set()
+    for text, deck_file in decks:
+        plain |= _plain_declarations(text)
+        _scan_cases(text, deck_file, families, constants)
+    for family in families.values():
+        family.anywhere = plain
+    families = {
+        key: family
+        for key, family in families.items()
+        if family.values or family.else_models or family.unlisted
+    }
+    _mark_shared_models(families, [text for text, _ in decks])
+    return families
+
+
+def _mark_shared_models(families: dict[str, Family], texts: list[str]) -> None:
+    """Fill each family's ``elsewhere``: the models declared more often across
+    the closure than in its branches -- unconditionally, under another option,
+    or in a shape the branch reader does not attribute."""
+    declared = Counter(
+        match["model"].lower()
+        for text in texts
+        for match in _EXTRACT_MODEL_RE.finditer(text)
+    )
+    for family in families.values():
+        attributed = Counter(model.lower() for model in family.unlisted.elements())
+        for branch in [*family.values.values(), family.else_models]:
+            for model, decks in branch.items():
+                attributed[model.lower()] += sum(decks.values())
+        family.elsewhere = set(declared - attributed)
+
+
+def _bind_constants(
+    text: str, deck_file: str, families: dict[str, Family]
+) -> dict[str, str]:
+    """Record every ``CONST = $key [|| 'default']`` of ``text`` into
+    ``families``; returns its ``{constant: option key}`` bindings."""
+    constants: dict[str, str] = {}
+    for line in text.splitlines():
+        option = _DECK_OPTION_RE.match(line)
+        if option is None:
+            continue
+        constants[option["constant"]] = option["key"]
+        family = families.setdefault(option["key"], Family())
+        family.constant = option["constant"]
+        if option["default"] is not None:
+            family.defaults.setdefault(option["default"], []).append(deck_file)
+    return constants
+
+
+def _plain_declarations(text: str) -> set[str]:
+    """The lower-cased models declared by a statement of their own, unmodified
+    and in no block."""
+    masked = strings_masked(text)
+    return {
+        match["model"].lower()
+        for match in _EXTRACT_MODEL_RE.finditer(text)
+        if runs_plainly(masked, match.start())
+    }
+
+
+def _scan_cases(
+    text: str, deck_file: str, families: dict[str, Family], constants: dict[str, str]
+) -> None:
+    """Record the option branches of ``text``."""
+    # Matched over the whole text, as `_mark_shared_models` counts them, so a
+    # call wrapped across lines belongs to the branch it starts in.
+    masked = strings_masked(text)
+    declared: dict[int, list[tuple[str, bool]]] = {}
+    for match in _EXTRACT_MODEL_RE.finditer(text):
+        start = text.count("\n", 0, match.start())
+        plain = runs_plainly(masked, match.start(), cases=1)
+        declared.setdefault(start, []).append((match["model"], plain))
+    case: _Case | None = None
+    for number, line in enumerate(text.split("\n")):
+        header = _CASE_RE.match(line)
+        if header is not None:
+            key = _case_option(header["subject"], constants)
+            if key is not None:
+                case = _Case(key, families.setdefault(key, Family()))
+            # A `case` on something else inside a branch is that branch's code.
+            elif case is not None and not case.encloses(line):
+                case = None
+        elif case is None:
+            continue
+        elif case.header(line):
+            if case.closed:
+                case = None
+        else:
+            for model, plain in declared.get(number, ()):
+                case.record(model, deck_file, plain)
+
+
+def _case_option(subject: str, constants: dict[str, str]) -> str | None:
+    """The option a ``case`` subject selects: a ``$key`` global directly, or
+    a constant the deck bound to one; ``None`` for any other subject."""
+    if subject.startswith("$"):
+        return subject[1:]
+    return constants.get(subject)
+
+
+@dataclass
+class _Case:
+    """One ``case <option>`` block being read."""
+
+    key: str
+    family: Family
+    when_indent: int | None = None
+    #: The branch's literal values, ``[ELSE]`` for ``else``, ``None`` while
+    #: no ``when`` was met or when a clause's value could not be read.
+    values: list[str] | None = None
+    closed: bool = False
+
+    def encloses(self, line: str) -> bool:
+        """Whether ``line`` is indented inside a branch of this block."""
+        return self.when_indent is not None and _indent(line) > self.when_indent
+
+    def header(self, line: str) -> bool:
+        """Consume a ``when``/``else``/``end`` that bounds a branch at the
+        block's own indentation; ``False`` for branch content (or a deeper
+        ``when``/``else``/``end`` of a nested construct)."""
+        indent = _indent(line)
+        if self.when_indent is None:
+            if not _WHEN_ANY_RE.match(line):
+                return False
+            self.when_indent = indent
+        elif indent > self.when_indent:
+            return False
+        listed = _WHEN_LIST_RE.match(line)
+        if listed is not None:
+            self.values = [value for _, value in _QUOTED_RE.findall(listed["values"])]
+            return True
+        if _WHEN_ANY_RE.match(line):
+            self.values = None
+            self.family.ambiguous = True
+            return True
+        keyword = _ELSE_OR_END_RE.match(line)
+        if keyword is None:
+            return False
+        self.closed = keyword["keyword"] == "end"
+        self.values = None if self.closed else [ELSE]
+        return True
+
+    def record(self, model: str, deck_file: str, plain: bool) -> None:
+        self.family.files.add(deck_file)
+        if self.values is None:
+            self.family.unlisted[model] += 1
+            return
+        values = self.values
+        # One declaration under `when 'a', 'b'` is counted once, in `a`.
+        for index, value in enumerate(values):
+            branch = (
+                self.family.else_models
+                if values == [ELSE]
+                else self.family.values.setdefault(value, {})
+            )
+            branch.setdefault(model, Counter())[deck_file] += index == 0
+            if plain:
+                self.family.plain.setdefault(value, set()).add(model.lower())

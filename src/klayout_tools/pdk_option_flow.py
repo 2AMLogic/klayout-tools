@@ -87,23 +87,40 @@ def _display_keys(value: ast.expr | None) -> list[str] | None:
     return None
 
 
-def _selects_by_variant(node: ast.expr, bare_name: bool) -> bool:
-    """Whether ``node`` is the runner's variant selector: ``x["--variant"]``,
-    ``x.get("--variant")``, ``x.variant`` or (``bare_name``) ``variant``,
-    optionally case-folded or stripped. ``--reference-variant`` is not."""
+def _selector(node: ast.expr, bare_name: bool) -> list[str] | None:
+    """The string methods applied to the runner's variant selector
+    (``x["--variant"]``, ``x.get("--variant")``, ``x.variant`` or, when
+    ``bare_name``, ``variant``), innermost first; ``None`` when ``node`` is not
+    the selector. ``--reference-variant`` is not."""
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
         if node.func.attr in ("upper", "lower", "strip") and not node.args:
-            return _selects_by_variant(node.func.value, bare_name)
-        return (
+            inner = _selector(node.func.value, bare_name)
+            return None if inner is None else [*inner, node.func.attr]
+        found = (
             node.func.attr == "get"
             and bool(node.args)
             and _text(node.args[0]) in _SELECTOR_KEYS
         )
-    if isinstance(node, ast.Subscript):
-        return _text(node.slice) in _SELECTOR_KEYS
-    if isinstance(node, ast.Attribute):
-        return node.attr == "variant"
-    return bare_name and isinstance(node, ast.Name) and node.id == "variant"
+    elif isinstance(node, ast.Subscript):
+        found = _text(node.slice) in _SELECTOR_KEYS
+    elif isinstance(node, ast.Attribute):
+        found = node.attr == "variant"
+    else:
+        found = bare_name and isinstance(node, ast.Name) and node.id == "variant"
+    return [] if found else None
+
+
+def _compare(keys: set[str], methods: list[str], literal: str) -> bool | None:
+    """``selector.<methods>() == literal`` for the variant's spellings;
+    ``None`` when only the case of an untransformed selector would decide."""
+    values = set(keys)
+    for method in methods:
+        values = {getattr(value, method)() for value in values}
+    if literal in values:
+        return True
+    if {"upper", "lower"}.intersection(methods):
+        return False
+    return None if literal.lower() in {value.lower() for value in values} else False
 
 
 def _own_nodes(statements: list[ast.stmt]) -> Iterator[ast.AST]:
@@ -170,7 +187,7 @@ class Reading:
             child: node for node in nodes for child in ast.iter_child_nodes(node)
         }
         bare_name = all(
-            _selects_by_variant(node.value, False)
+            _selector(node.value, False) == []
             for node in nodes
             if isinstance(node, ast.Assign)
             and any(
@@ -218,12 +235,9 @@ class Reading:
         ``and``/``or``/``not`` over those), else ``None``."""
         if isinstance(test, ast.Compare) and isinstance(test.ops[0], ast.Eq):
             literal = _text(test.comparators[0])
-            if (
-                len(test.ops) == 1
-                and literal is not None
-                and _selects_by_variant(test.left, self.bare_name)
-            ):
-                return literal.lower() in self.keys
+            methods = _selector(test.left, self.bare_name)
+            if len(test.ops) == 1 and literal is not None and methods is not None:
+                return _compare(self.keys, methods, literal)
         elif isinstance(test, ast.BoolOp):
             parts = [self.condition(value) for value in test.values]
             settles = isinstance(test.op, ast.Or)

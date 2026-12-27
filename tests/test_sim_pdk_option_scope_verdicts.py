@@ -228,6 +228,7 @@ def test_a_module_level_mapping_turned_into_flags_is_read():
     text = (
         'sws = {}\nsws["poly_res"] = "2k"\nnotes = {}\nnotes["poly_res"] = "3k"\n'
         'flags = " ".join(f"-rd {k}={v}" for k, v in sws.items())\n'
+        'check_call(f"klayout -b {flags}", shell=True)\n'
     )
 
     assert _selection(text) == "2k"

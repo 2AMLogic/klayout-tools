@@ -154,12 +154,12 @@ def test_an_unrelated_returned_mapping_selects_nothing(runner, tmp_path, monkeyp
 def test_the_called_builder_is_read_beside_an_uncalled_one():
     other = 'def other():\n    s = {}\n    s["poly_res"] = "2k"\n    return s\n'
 
-    runner = read_runner(runner_with() + other + _ENTRY, VARIANT)
+    runner = read_runner(runner_with() + other, VARIANT)
 
     assert runner.bindings["poly_res"] == "1k"
 
 
-def test_a_builder_reached_as_a_method_is_read():
+def test_a_builder_reached_only_as_a_method_is_not_traced():
     text = (
         "class Run:\n"
         "    def build_switches(self):\n"
@@ -171,7 +171,10 @@ def test_a_builder_reached_as_a_method_is_read():
         "Run().go()\n"
     )
 
-    assert read_runner(text, VARIANT).bindings == {"poly_res": "2k"}
+    runner = read_runner(text, VARIANT)
+
+    assert runner.bindings == {}
+    assert runner.hides("poly_res")
 
 
 # --------------------------------------------------------------------------- #

@@ -15117,38 +15117,32 @@ both statically — parsed or matched, never imported, executed or evaluated:
 1. The **LVS runner** beside the runset (`run_lvs.py`): its per-variant `-rd`
    switch bindings select the option values
    (`switches["poly_res"] = "1k"` under `if arguments["--variant"] == "D":`;
-   a variant is matched by its name or its trailing suite letter). The runner
-   is parsed as a Python syntax tree. A literal binding counts when every
-   condition around it is decided by the variant; a write under any other
-   condition (a nested `if` on another argument, a loop, a `try`), or of a
-   computed value, leaves that option unread until a later unconditional
-   literal replaces it. Only the mapping that supplies the switches counts: a
-   dict a function builds and returns (at module level, one the module writes
-   and keeps in use). A dict built and kept to itself is unrelated. A write to
-   a mapping the function did not build (a caller's override, a helper's
-   parameter), or anything that may change the supplied one unseen (rebinding
-   it, passing it to a call, aliasing it), leaves the option unread. Of a
-   function's dicts, only those a `return` on the variant's path hands back
-   count; if that path may return anything else (a dict literal, a call's
-   result, `None`), no option is read from them. The
-   variant selector is `--variant` itself (`x["--variant"]`,
-   `x.get("--variant")`, `x.variant`, `variant`), never a look-alike such as
-   `--reference-variant`. A dict merge (`.update()`, `|=`) does the same to
-   the keys it writes out; one that does not write them all out
-   (`switches.update(overrides)`, `**overrides`) may overwrite anything, so
-   it leaves every option not literally rebound afterwards unread. The
-   deck's own default
-   (`POLY_RES = $poly_res || '1k'`) is the selection, reported through the
-   deck file instead, only when the variant ships no runner or the runner
-   never names the option outside a comment. Otherwise an option with no
-   literal binding read is `unknown` (`runner_binding_unreadable`): the runner
-   overrides the deck's defaults, so a default is no evidence. The same holds
-   for every unbound option when the runner is not readable text, when it
-   makes such a merge, or when its branch for the variant yields no literal
-   binding at all. The mapping read must also be the only candidate supplier
-   of the switches: in a script, only a function the module's own statements
-   reach by name is one, and when several functions (or a function and the
-   module) return or write such a mapping, none is read.
+   a variant is matched by its name or its trailing suite letter, and
+   `.lower()`, `.upper()` and `.strip()` on the selector keep their meaning).
+   The runner is parsed as a Python syntax tree. A literal binding counts when
+   every condition around it is decided by the variant; a write under any
+   other condition, or of a computed value, leaves that option unread until a
+   later unconditional literal replaces it.
+
+   A mapping is read only when the runner is shown to pass it to KLayout. The
+   one shape followed is a single `f"-rd {k}={v}" for k, v in NAME.items()`
+   (no other `-rd` string outside a docstring), whose text reaches every
+   process the runner launches, with `NAME` traced through single
+   assignments, `.copy()` and single-caller function parameters to the module
+   or function that builds it. Anything else (a mapping that is only logged,
+   hand-written flags, a second launch, a builder called as a method) leaves
+   every option the runner names unknown. A write to another mapping on that
+   path (a caller's override) or anything that may change the supplied one
+   unseen leaves the option unread; so does a `return` that may hand back
+   something else, and a dict merge (`.update()`, `|=`) for the keys it
+   writes, or for every key when it does not write them all out.
+
+   The deck's own default (`POLY_RES = $poly_res || '1k'`) is the selection,
+   reported through the deck file instead, only when the variant ships no
+   runner or the runner never names the option outside a comment. Otherwise an
+   option with no literal binding read is `unknown`
+   (`runner_binding_unreadable`): the runner overrides the deck's defaults, so
+   a default is no evidence.
 2. The **LVS deck closure** (`<variant>.lvs` and the files it includes): the
    option constants with their defaults, and every `case <CONST>` whose
    `when 'value'` branches carry `extract_devices(...('<model>', ...))`
@@ -15157,9 +15151,21 @@ both statically — parsed or matched, never imported, executed or evaluated:
    Ruby's `require_relative`/`require`/`load` outside comments and strings.
    Conditions are not evaluated, so an include inside a block or behind a
    modifier (`require_relative 'x' if false`) leaves the closure incomplete.
+   A computed `load`/`require` is followed only as the whole body of the
+   `each` over its own `Dir` glob; any other, and `eval`, leaves it
+   incomplete.
    An option the deck gives different defaults is `unknown`
    (`deck_defaults_conflict`); the file declaring a default in force is part
    of the diagnostic's `evidence`.
+
+Every `extract_devices` in the closure must have the
+`extract_devices(constructor('<model>', ...` shape; any other may declare any
+class, so the whole capability is unknown (`unread_declaration`). A
+declaration establishes that a class is built only as a statement of its own,
+with no modifier and in no block other than the option's `case`. A class
+declared under the selected value only behind a guard (the installed
+gf180mcuD's `ppolyf_u_1k_dw`, under `if CONSIDER_DN_DW_FEATURES`) is neither
+built nor excluded: it is listed in the option's `undecided`.
 
 A model is excluded when the deck extracts it under some value of an option
 but not under the selected one. A class the deck also extracts outside that
@@ -15218,12 +15224,13 @@ ever instantiated (its instance cards are scanned as part of the design).
 **What `--check-models` could not judge.** Its payload carries `unjudged[]`
 (`model`, `option`, `reason`, `instances`) for referenced models that no
 verdict covers: `option_unknown` (the option controlling the model is
-unknown, though others are known), `conditional_instance` (an excluded or
+unknown, though others are known), `conditional_declaration` (the deck
+declares it only where it may not run), `conditional_instance` (an excluded or
 unknown model instantiated only inside `.if`) and `value_or_model` (a
 passive's identifier that may be a parameter giving its value). With no finding, a non-empty
 list makes `status` `not_checked` (exit `4`), never `clean`. Each
-`capability.options[]` entry lists the models an unknown option controls in
-`undecided`.
+`capability.options[]` entry lists in `undecided` the models an unknown option
+controls, or a known one declares only behind a guard.
 
 **Promoting the warning.** `model_option_excluded` is in the
 `options.fail_on_diagnostic` vocabulary, but unlike the corner-graded codes

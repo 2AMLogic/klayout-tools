@@ -163,6 +163,11 @@ def test_instances_the_override_keeps_are_still_reported(tmp_path, monkeypatch):
 # Conditional runner writes
 # --------------------------------------------------------------------------- #
 
+#: Module-level code passing the mapping ``s`` to KLayout.
+_FLAGS = (
+    'flags = " ".join(f"-rd {k}={v}" for k, v in s.items())\n'
+    'check_call(f"klayout -b {flags}", shell=True)\n'
+)
 _D_BINDING = '        switches["poly_res"] = "1k"\n        switches["mim_cap"] = "2"\n'
 
 
@@ -211,13 +216,17 @@ def test_a_conditional_or_computed_write_leaves_the_option_unknown(tmp_path, ext
     ],
 )
 def test_a_write_is_read_by_what_the_variant_decides(condition, expected):
-    text = f's["poly_res"] = "1k"\nif {condition}:\n    s["poly_res"] = "2k"\n'
+    body = (
+        f's = {{}}\ns["poly_res"] = "1k"\nif {condition}:\n    s["poly_res"] = "2k"\n'
+    )
+    text = body + _FLAGS
 
     assert read_runner(text, VARIANT).bindings.get("poly_res") == expected
 
 
 def test_a_later_unconditional_write_is_the_active_one():
-    text = 'if args.x:\n    s["poly_res"] = "2k"\ns["poly_res"] = "1k"\n'
+    body = 's = {}\nif args.x:\n    s["poly_res"] = "2k"\ns["poly_res"] = "1k"\n'
+    text = body + _FLAGS
 
     assert read_runner(text, VARIANT).bindings == {"poly_res": "1k"}
 

@@ -144,7 +144,8 @@ def unjudged_for(
     ambiguous: Sequence[tuple[str, list[str]]] = (),
 ) -> list[dict[str, Any]]:
     """The referenced models nothing can be asserted about: controlled by an
-    option that is unknown (``option_unknown``), or excluded or unknown but
+    option that is unknown (``option_unknown``), declared by a known one only
+    where it may not run (``conditional_declaration``), or excluded or unknown but
     instantiated only inside ``.if`` (``conditional_instance``) or named by an
     identifier that may instead be a value (``value_or_model``)."""
     undecided = {
@@ -157,8 +158,19 @@ def unjudged_for(
         for option in families["options"]
         for model in option["excluded"]
     }
+    guarded = {
+        model.lower()
+        for option in families["options"]
+        if option["status"] == STATUS_KNOWN
+        for model in option["undecided"]
+    }
     referenced = [
-        (name, model, "option_unknown", undecided)
+        (
+            name,
+            model,
+            "conditional_declaration" if model.lower() in guarded else "option_unknown",
+            undecided,
+        )
         for name, model in active
         if model.lower() not in excluded
     ]

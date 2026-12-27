@@ -51,6 +51,18 @@ _BLOCK_MODIFIER_RE = re.compile(r"(?:\}|\bend)\)?[ \t]*(?:if|unless|while|until)
 _PATH_LIKE_RE = re.compile(r"^(?:\.{1,2}/|/)|\.(?:rb|lvs|drc)$")
 
 
+# `.each { |f| load f }` or its `do ... end` spelling.
+_EACH_LOAD = (
+    r"\s*\.\s*each\s*(?:\{|do\b)\s*\|\s*(?P<item>\w+)\s*\|\s*"
+    r"(?P<verb>load|require)\b[ \t]*\(?[ \t]*(?P=item)\b[ \t]*\)?\s*(?:\}|end\b)"
+)
+# Code run from text or by name, which may declare or load anything.
+_DYNAMIC_CODE_RE = re.compile(
+    r"(?<![\w:$@])(?:eval|instance_eval|class_eval|module_eval|autoload)\b(?![?!:])"
+    r"|(?<!:):(?:load|require|require_relative|eval)\b"
+)
+
+
 def runset_closure(deck_file: str) -> tuple[list[tuple[str, str]], bool]:
     """``(files, complete)`` for ``deck_file`` and what it includes,
     breadth-first: ``files`` is ``(absolute path, executable Ruby text)`` for
@@ -99,6 +111,9 @@ def _includes(text: str, code: str, base: str) -> list[str | None]:
     globbed: list[str | None] = list(_ruby_dir_glob_targets(code, base))
     ruby: list[str | None] = []
     masked = strings_masked(code)
+    accounted = _glob_loads(code)
+    if _DYNAMIC_CODE_RE.search(masked):
+        ruby.append(None)
     if any(
         _gated_glob(masked, match.start()) for match in _RUBY_DIR_GLOB_RE.finditer(code)
     ):
@@ -106,10 +121,8 @@ def _includes(text: str, code: str, base: str) -> list[str | None]:
     for match in _LOAD_CALL_RE.finditer(masked):
         verb, argument = match["verb"], match["argument"]
         if argument not in ("'", '"'):
-            # `load path` is how a followed glob's matches are read; any other
-            # non-literal argument names a file not known here.
-            computed = argument in ("File", "__dir__") or (argument and not globbed)
-            if computed or verb == "require_relative":
+            # A computed name is known only as a followed glob's own match.
+            if match.start("verb") not in accounted:
                 ruby.append(None)
             continue
         start = match.end()
@@ -126,6 +139,28 @@ def _includes(text: str, code: str, base: str) -> list[str | None]:
     if not globbed and _RUBY_DIR_GLOB_RE.search(code):
         globbed = [None]
     return [*ruby, *targets, *globbed]
+
+
+def _glob_loads(code: str) -> set[int]:
+    """Where a ``load``/``require`` takes the block variable of the ``each``
+    over a ``Dir`` glob, the block holding nothing else."""
+    found: set[int] = set()
+    for glob in _RUBY_DIR_GLOB_RE.finditer(code):
+        var = glob["var"]
+        if var:
+            name = rf"(?<![\w.:$@]){re.escape(var)}\b"
+            # The variable must hold the glob alone: assigned it and iterated.
+            alone = (
+                not code[glob.end() :].split("\n", 1)[0].strip()
+                and len(re.findall(name, strings_masked(code))) == 2
+            )
+            receiver = re.compile(name + _EACH_LOAD)
+            matches = list(receiver.finditer(code)) if alone else []
+        else:
+            direct = re.compile(_EACH_LOAD).match(code, glob.end())
+            matches = [direct] if direct else []
+        found.update(match.start("verb") for match in matches)
+    return found
 
 
 def _depth(masked: str) -> int:
@@ -148,6 +183,34 @@ def _unconditional(masked: str, start: int, end: int, *, paren: bool) -> bool:
         and _OPEN_STATEMENT_RE.search(masked[:line_start]) is None
         and _depth(masked[:start]) == 0
     )
+
+
+def runs_plainly(masked: str, start: int, *, cases: int = 0) -> bool:
+    """Whether the call at ``masked[start:]`` is a statement of its own, with no
+    modifier, in no block but ``cases`` enclosing ``case`` ones."""
+    line_start = masked.rfind("\n", 0, start) + 1
+    if (
+        masked[line_start:start].strip()
+        or _OPEN_STATEMENT_RE.search(masked[:line_start]) is not None
+    ):
+        return False
+    depth, close = 0, len(masked)
+    for at in range(masked.find("(", start), len(masked)):
+        depth += {"(": 1, ")": -1}.get(masked[at], 0)
+        if depth == 0:
+            close = at
+            break
+    tail = masked[close + 1 :].split("\n", 1)[0]
+    if re.fullmatch(r"[ \t]*(?:;.*)?", tail) is None:
+        return False
+    before = _LOOP_DO_RE.sub(r"\1  ", masked[:start])
+    opened: list[str] = []
+    for match in _BLOCK_RE.finditer(before):
+        if match["open"] is not None:
+            opened.append(match["open"].strip())
+        elif opened:
+            opened.pop()
+    return opened == ["case"] * cases
 
 
 def _gated_glob(masked: str, start: int) -> bool:

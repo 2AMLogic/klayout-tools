@@ -15,6 +15,7 @@ from helpers.pdk_option_fixtures import (
     VARIANT,
     deck_with,
     make_option_pdk,
+    wired,
 )
 from helpers.pdk_option_sim_fixtures import (
     RES_DECK,
@@ -234,7 +235,7 @@ def test_an_active_ruby_include_is_followed(line, tmp_path):
 
 def _runner(*body):
     lines = "".join(f"    {line}\n" for line in body)
-    return f"def build(arguments):\n{lines}"
+    return wired(f"def build(arguments):\n{lines}", "build(arguments)")
 
 
 _D = 'if arguments["--variant"] == "D":'

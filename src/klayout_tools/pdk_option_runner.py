@@ -5,10 +5,9 @@ Issue #10314. ``run_lvs.py`` selects a variant's LVS options with per-variant
 arguments["--variant"] == "D":``). The file is PDK code: it is parsed
 (:func:`ast.parse`) and walked, never imported, spawned or evaluated.
 
-Nothing ties a mapping to the runner's ``-rd`` flags but where it is built, so
-one scope must be the only candidate supplier: in a script, only what the
-module's own statements reach by name is run; with several candidates left,
-none is read and every option the deck default does not settle is unknown.
+A mapping is read only when :mod:`klayout_tools.pdk_option_trace` follows the
+runner's ``-rd`` flags back to the scope that builds it; otherwise every option
+the runner may bind is unknown.
 
 The evidence is scoped to the mapping that supplies the switches: a dict a
 function builds *and returns*; a module returns nothing, so there it is what the
@@ -36,6 +35,7 @@ import warnings
 from dataclasses import dataclass, field
 
 from .pdk_option_flow import Reading
+from .pdk_option_trace import flag_supplier
 
 
 @dataclass
@@ -85,49 +85,24 @@ def read_runner(text: str | None, variant: str) -> Runner:
 
 
 def _choose_supplier(tree: ast.Module, reading: Reading) -> None:
-    """Take the mappings of the one scope that can be the runner's supplier;
-    leave the reading opaque when more than one can."""
-    reached = _reached(tree)
-    candidates = [
-        mappings
-        for node, mappings in reading.suppliers
-        if not reached or node is tree or node in reached
-    ]
-    if len(candidates) > 1:
+    """Take the mappings of the scope shown to supply the ``-rd`` flags;
+    leave the reading opaque when none is."""
+    source = flag_supplier(tree, reading.escapes)
+    if source is None:
         reading.opaque = True
-    else:
-        reading.mappings = [mapping for found in candidates for mapping in found]
-
-
-def _reached(tree: ast.Module) -> set[ast.AST]:
-    """The functions and classes the module's own statements reach by name;
-    empty for a file that runs none."""
-    scopes = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
-    definitions: dict[str, list[ast.AST]] = {}
-    for node in ast.walk(tree):
-        if isinstance(node, scopes):
-            definitions.setdefault(node.name, []).append(node)
-    reached: set[ast.AST] = set()
-    pending: list[ast.AST] = [n for n in tree.body if not isinstance(n, scopes)]
-    while pending:
-        for node in ast.walk(pending.pop()):
-            if isinstance(node, ast.Name):
-                name = node.id
-            elif isinstance(node, ast.Attribute):
-                name = node.attr
-            else:
-                continue
-            for target in definitions.get(name, []):
-                if target not in reached:
-                    reached.add(target)
-                    pending.append(target)
-    return reached
+    reading.mappings = [
+        mapping
+        for node, mappings in reading.suppliers
+        if node is source
+        for mapping in mappings
+    ]
 
 
 def _variant_keys(variant: str) -> set[str]:
-    """The spellings a runner's ``--variant`` selector may use for ``variant``:
-    the name itself, and a trailing suite letter (``gf180mcuD`` -> ``d``)."""
-    keys = {variant.lower()}
+    """The spellings a runner's ``--variant`` selector may be given for
+    ``variant``: the name itself, and a trailing suite letter
+    (``gf180mcuD`` -> ``D``)."""
+    keys = {variant}
     if variant[-1].isalnum():
-        keys.add(variant[-1].lower())
+        keys.add(variant[-1])
     return keys

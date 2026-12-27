@@ -44,13 +44,11 @@ ones by sort order -- is evidence of nothing, so it is unknown too.
 from __future__ import annotations
 
 import os
-import re
-from collections import Counter
-from dataclasses import dataclass, field
 from typing import Any
 
 from .pdk import _klayout_lvs_dir, lvs_deck_file, variant_dir_of
 from .pdk_option_closure import runset_closure
+from .pdk_option_deck import ELSE, Family, deck_families, unread_declarations
 from .pdk_option_runner import Runner, read_runner
 
 #: The runner a variant ships beside its LVS runset (gf180mcuD and sky130A
@@ -61,30 +59,6 @@ LVS_RUNNER_NAMES = ("run_lvs.py",)
 #: one option's selection resolves against the deck, ``unknown`` otherwise.
 STATUS_KNOWN = "known"
 STATUS_UNKNOWN = "unknown"
-
-# `POLY_RES = $poly_res || '1k'` -- a deck option constant and its default.
-_DECK_OPTION_RE = re.compile(
-    r"""^\s*(?P<constant>[A-Z][A-Z0-9_]*)\s*=\s*\$(?P<key>\w+)"""
-    r"""(?:\s*\|\|\s*(['"])(?P<default>[^'"]*)\3)?\s*(?:#.*)?$"""
-)
-_CASE_RE = re.compile(r"^\s*case\s+(?P<subject>\$?[A-Za-z_]\w*)\s*(?:#.*)?$")
-# `when 'a', 'b'` -- a branch that is exactly a list of quoted literals.
-_WHEN_LIST_RE = re.compile(
-    r"""^\s*when\s+(?P<values>(?:'[^']*'|"[^"]*")(?:\s*,\s*(?:'[^']*'|"[^"]*"))*)"""
-    r"""\s*(?:#.*)?$"""
-)
-_WHEN_ANY_RE = re.compile(r"^\s*when\b")
-_ELSE_OR_END_RE = re.compile(r"^\s*(?P<keyword>else|end)\b")
-# `extract_devices(resistor_with_bulk('ppolyf_u_1k', 1000, BResistor), ...)`:
-# the device class name is the first string literal of the inner constructor.
-_EXTRACT_MODEL_RE = re.compile(
-    r"""\bextract_devices\s*\(\s*[\w.]+\s*\(\s*(['"])(?P<model>[^'"]+)\1"""
-)
-_QUOTED_RE = re.compile(r"""(['"])([^'"]*)\1""")
-
-#: Branch key for the models a ``case`` extracts under ``else``: provided
-#: under every selection, so never excluded.
-_ELSE = "*"
 
 
 def option_device_families(pdk: dict[str, Any] | None) -> dict[str, Any]:
@@ -153,9 +127,14 @@ def option_device_families(pdk: dict[str, Any] | None) -> dict[str, Any]:
     # "excluded" nor "built" can be shown from the rest.
     if not complete:
         return _unknown("incomplete_lvs_deck", variant, sources)
-    families = _deck_families(decks, variant_dir)
+    families = deck_families(
+        [(code, _relative(path, variant_dir) or "") for path, code in decks]
+    )
     if not families:
         return _unknown("no_option_families", variant, sources)
+    # Likewise a declaration whose class cannot be read may be any class.
+    if unread_declarations([code for _, code in decks]):
+        return _unknown("unread_declaration", variant, sources)
     options = [_option_entry(key, families[key], runner) for key in sorted(families)]
     if all(entry["status"] == STATUS_UNKNOWN for entry in options):
         return _unknown("no_resolved_option", variant, sources, options)
@@ -235,187 +214,7 @@ def _read(path: str | None) -> str | None:
         return None
 
 
-def _indent(line: str) -> int:
-    return len(line) - len(line.lstrip())
-
-
-@dataclass
-class _Family:
-    """One deck option: the device classes its ``case`` branches build."""
-
-    constant: str | None = None
-    #: ``{literal default: the files of the closure that declare it}``.
-    defaults: dict[str, list[str]] = field(default_factory=dict)
-    #: ``when`` value -> {model -> {rule deck: its declarations there}}.
-    values: dict[str, dict[str, Counter[str]]] = field(default_factory=dict)
-    #: The ``else`` branch's models, provided under every selection.
-    else_models: dict[str, Counter[str]] = field(default_factory=dict)
-    #: The models of a branch whose ``when`` values could not be read.
-    unlisted: Counter[str] = field(default_factory=Counter)
-    #: Lower-cased models the deck also declares outside this option's
-    #: branches, so no value of it is shown to be exclusive.
-    elsewhere: set[str] = field(default_factory=set)
-    files: set[str] = field(default_factory=set)
-    ambiguous: bool = False
-
-    @property
-    def default(self) -> str | None:
-        """The deck's default, ``None`` when it declares none or several:
-        which assignment runs last is not read."""
-        return next(iter(self.defaults)) if len(self.defaults) == 1 else None
-
-
-def _deck_families(
-    closure: list[tuple[str, str]], variant_dir: str
-) -> dict[str, _Family]:
-    """``{option key: family}`` over the deck closure (``(path, code)`` per
-    file), keeping the options whose branches build at least one device
-    class."""
-    families: dict[str, _Family] = {}
-    decks = [(code, _relative(path, variant_dir) or "") for path, code in closure]
-    # A constant is bound where the driver declares it and switched on in a
-    # `%include`d rule deck, so the bindings are closure-wide.
-    constants: dict[str, str] = {}
-    for text, deck_file in decks:
-        constants.update(_bind_constants(text, deck_file, families))
-    for text, deck_file in decks:
-        _scan_cases(text, deck_file, families, constants)
-    families = {
-        key: family
-        for key, family in families.items()
-        if family.values or family.else_models or family.unlisted
-    }
-    _mark_shared_models(families, [text for text, _ in decks])
-    return families
-
-
-def _mark_shared_models(families: dict[str, _Family], texts: list[str]) -> None:
-    """Fill each family's ``elsewhere``: the models declared more often across
-    the closure than in its branches -- unconditionally, under another option,
-    or in a shape the branch reader does not attribute."""
-    declared = Counter(
-        match["model"].lower()
-        for text in texts
-        for match in _EXTRACT_MODEL_RE.finditer(text)
-    )
-    for family in families.values():
-        attributed = Counter(model.lower() for model in family.unlisted.elements())
-        for branch in [*family.values.values(), family.else_models]:
-            for model, decks in branch.items():
-                attributed[model.lower()] += sum(decks.values())
-        family.elsewhere = set(declared - attributed)
-
-
-def _bind_constants(
-    text: str, deck_file: str, families: dict[str, _Family]
-) -> dict[str, str]:
-    """Record every ``CONST = $key [|| 'default']`` of ``text`` into
-    ``families``; returns its ``{constant: option key}`` bindings."""
-    constants: dict[str, str] = {}
-    for line in text.splitlines():
-        option = _DECK_OPTION_RE.match(line)
-        if option is None:
-            continue
-        constants[option["constant"]] = option["key"]
-        family = families.setdefault(option["key"], _Family())
-        family.constant = option["constant"]
-        if option["default"] is not None:
-            family.defaults.setdefault(option["default"], []).append(deck_file)
-    return constants
-
-
-def _scan_cases(
-    text: str, deck_file: str, families: dict[str, _Family], constants: dict[str, str]
-) -> None:
-    # Matched over the whole text, as `_mark_shared_models` counts them, so a
-    # call wrapped across lines belongs to the branch it starts in.
-    declared: dict[int, list[str]] = {}
-    for match in _EXTRACT_MODEL_RE.finditer(text):
-        start = text.count("\n", 0, match.start())
-        declared.setdefault(start, []).append(match["model"])
-    case: _Case | None = None
-    for number, line in enumerate(text.split("\n")):
-        header = _CASE_RE.match(line)
-        if header is not None:
-            key = _case_option(header["subject"], constants)
-            case = (
-                _Case(key, families.setdefault(key, _Family()))
-                if key is not None
-                else None
-            )
-        elif case is None:
-            continue
-        elif case.header(line):
-            if case.closed:
-                case = None
-        else:
-            for model in declared.get(number, ()):
-                case.record(model, deck_file)
-
-
-def _case_option(subject: str, constants: dict[str, str]) -> str | None:
-    """The option a ``case`` subject selects: a ``$key`` global directly, or
-    a constant the deck bound to one; ``None`` for any other subject."""
-    if subject.startswith("$"):
-        return subject[1:]
-    return constants.get(subject)
-
-
-@dataclass
-class _Case:
-    """One ``case <option>`` block being read."""
-
-    key: str
-    family: _Family
-    when_indent: int | None = None
-    #: The branch's literal values, ``[_ELSE]`` for ``else``, ``None`` while
-    #: no ``when`` was met or when a clause's value could not be read.
-    values: list[str] | None = None
-    closed: bool = False
-
-    def header(self, line: str) -> bool:
-        """Consume a ``when``/``else``/``end`` that bounds a branch at the
-        block's own indentation; ``False`` for branch content (or a deeper
-        ``when``/``else``/``end`` of a nested construct)."""
-        indent = _indent(line)
-        if self.when_indent is None:
-            if not _WHEN_ANY_RE.match(line):
-                return False
-            self.when_indent = indent
-        elif indent > self.when_indent:
-            return False
-        listed = _WHEN_LIST_RE.match(line)
-        if listed is not None:
-            self.values = [value for _, value in _QUOTED_RE.findall(listed["values"])]
-            return True
-        if _WHEN_ANY_RE.match(line):
-            self.values = None
-            self.family.ambiguous = True
-            return True
-        keyword = _ELSE_OR_END_RE.match(line)
-        if keyword is None:
-            return False
-        self.closed = keyword["keyword"] == "end"
-        self.values = None if self.closed else [_ELSE]
-        return True
-
-    def record(self, model: str, deck_file: str) -> None:
-        self.family.files.add(deck_file)
-        if self.values is None:
-            self.family.unlisted[model] += 1
-            return
-        values = self.values
-        # One declaration under `when 'a', 'b'` is counted once, in `a`.
-        for index, value in enumerate(values):
-            branch = (
-                self.family.else_models
-                if values == [_ELSE]
-                else self.family.values.setdefault(value, {})
-            )
-            branch.setdefault(model, Counter())[deck_file] += index == 0
-
-
-def _option_entry(key: str, family: _Family, runner: Runner) -> dict[str, Any]:
+def _option_entry(key: str, family: Family, runner: Runner) -> dict[str, Any]:
     entry: dict[str, Any] = {
         "option": key,
         "constant": family.constant,
@@ -446,11 +245,12 @@ def _option_entry(key: str, family: _Family, runner: Runner) -> dict[str, Any]:
         entry["undecided"] = _undecided(family)
         return entry
     entry["excluded"] = _excluded(family, entry["selected"])
+    entry["undecided"] = _unestablished(family, entry["selected"])
     entry["status"] = STATUS_KNOWN
     return entry
 
 
-def _excluded(family: _Family, selected: str) -> dict[str, list[str]]:
+def _excluded(family: Family, selected: str) -> dict[str, list[str]]:
     """``{model: values that build it}`` for the models ``selected`` does not.
     Model names are compared without case, as the simulator reads them, and
     keep the deck's spelling."""
@@ -468,7 +268,27 @@ def _excluded(family: _Family, selected: str) -> dict[str, list[str]]:
     }
 
 
-def _undecided(family: _Family) -> list[str]:
+def _unestablished(family: Family, selected: str) -> list[str]:
+    """The models ``selected`` (or the deck outside this option) declares only
+    where it may not run: neither shown built nor excluded."""
+    established = family.anywhere.union(
+        family.plain.get(selected, ()), family.plain.get(ELSE, ())
+    )
+    possible = family.elsewhere.union(
+        model.lower() for model in [*family.values[selected], *family.else_models]
+    )
+    named = set(family.unlisted).union(*family.values.values())
+    return sorted(
+        (
+            model
+            for model in named
+            if model.lower() in possible and model.lower() not in established
+        ),
+        key=str.lower,
+    )
+
+
+def _undecided(family: Family) -> list[str]:
     """The models an unreadable option controls: all its branches declare,
     less those the deck builds whatever it selects."""
     provided = {model.lower() for model in family.else_models} | family.elsewhere
@@ -479,7 +299,7 @@ def _undecided(family: _Family) -> list[str]:
     )
 
 
-def _unknown_reason(family: _Family, selected: str | None) -> str | None:
+def _unknown_reason(family: Family, selected: str | None) -> str | None:
     if selected is None:
         return "no_selection"
     if family.ambiguous:

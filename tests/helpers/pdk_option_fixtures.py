@@ -32,6 +32,7 @@ Options:
 from docopt import docopt
 import os
 import logging
+from subprocess import check_call
 
 
 def build_switches(arguments, layout_path, netlist_path):
@@ -66,6 +67,15 @@ def build_switches(arguments, layout_path, netlist_path):
 
 def build_switches_string(sws: dict):
     return " ".join(f"-rd {k}={v}" for k, v in sws.items())
+
+
+def run_check(lvs_file, sws):
+    check_call(f"klayout -b -r {lvs_file} {build_switches_string(sws)}", shell=True)
+
+
+def main(arguments):
+    switches = build_switches(arguments, arguments["--layout"], arguments["--netlist"])
+    run_check("gf180mcu.lvs", switches)
 '''
 
 #: The deck driver: the option constants with their ``-rd`` defaults, and the
@@ -184,6 +194,16 @@ def runner_with(**bindings: str) -> str:
     for key, value in {"poly_res": "1k", "mim_cap": "2", **bindings}.items():
         text = text.replace("{" + key + "}", value)
     return text
+
+
+def wired(text: str, call: str = "build_switches(arguments)") -> str:
+    """``text`` followed by code passing ``call``'s mapping to KLayout."""
+    return text + (
+        "def launch(arguments):\n"
+        f"    switches = {call}\n"
+        """    flags = " ".join(f"-rd {k}={v}" for k, v in switches.items())\n"""
+        """    check_call(f"klayout -b {flags}", shell=True)\n"""
+    )
 
 
 def deck_with(*, poly: str = "1k", mim: str = "2") -> str:
