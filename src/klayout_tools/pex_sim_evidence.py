@@ -2,7 +2,8 @@
 
 Split out of ``pex.py`` (file-size ratchet, #2766): the ``testbenches[].sides``
 execution evidence (issues #2872 / #2876) and the ``unfinished[]`` shard-loss
-entries (issue #5282). Both transport ``klt sim``'s own response unchanged.
+and still-running-job entries (issues #5282 / #10811). Both transport the
+``klt sim`` response unchanged.
 Also home to the ``delta[]`` row-label fields (:func:`delta_labels`, issue
 #5681), kept here so ``pex.py`` does not grow, and to the record a leg's
 :class:`~klayout_tools.sim.SimError` leaves in the report (:func:`leg_failure`,
@@ -147,13 +148,37 @@ def job_reference(remote: Any) -> dict[str, Any] | None:
     return None if job_id is None else {"job_id": job_id}
 
 
+#: Diagnostic codes that put a corner in an ``unfinished[]`` entry's
+#: ``corner_ids``: a shard that was lost or never dispatched (issue #5282),
+#: or a batch job that may still be running (issue #10811) -- the poll gave
+#: up (``batch_poll_timeout``) or a Spot interruption left it unobserved
+#: (``batch_job_interrupted``) -- for which `klt sim` returns error corners
+#: instead of raising. The terminal ``batch_job_failed`` / ``batch_job_timeout``,
+#: which ``sim_batch_resume.UNRUN_BATCH_CODES`` counts with these, are
+#: deliberately not here: that work is gone and nothing is left to collect.
+UNFINISHED_CORNER_CODES = frozenset(
+    {
+        "lost_shard",
+        "batch_launch_credentials",
+        "batch_poll_timeout",
+        "batch_job_interrupted",
+    }
+)
+
+
 def unfinished_leg(
     testbench: str, side: str, sim_report: Mapping[str, Any] | None
 ) -> dict[str, Any] | None:
-    """One ``unfinished[]`` entry for a sim leg with lost shards, credential
-    failures, or shards listed in ``environment.remote.unfinished_shards``.
-    The ``resumable`` / ``shard_map`` / ``unfinished_shards``
-    data comes from `klt sim`'s own environment, transported unchanged."""
+    """One ``unfinished[]`` entry for a sim leg whose work can be collected
+    again: lost shards, credential failures, corners whose batch job may
+    still be running (issue #10811), or shards listed in
+    ``environment.remote.unfinished_shards``. ``corner_ids`` names exactly
+    the affected corners; the ``resumable`` / ``shard_map`` /
+    ``unfinished_shards`` data comes from `klt sim`'s own environment,
+    transported unchanged -- a single-job leg reports no ``resumable`` /
+    ``shard_map`` (``false`` / ``null``) although its job id, in
+    ``testbenches[].sides.<side>.environment.remote``, can still be
+    collected with ``klt sim --attach``."""
     if sim_report is None:
         return None
     environment = sim_report.get("environment") or {}
@@ -166,7 +191,7 @@ def unfinished_leg(
         corner["corner_id"]
         for corner in sim_report.get("corners", [])
         if any(
-            d.get("code") in ("lost_shard", "batch_launch_credentials")
+            d.get("code") in UNFINISHED_CORNER_CODES
             for d in corner.get("diagnostics") or []
         )
     ]
