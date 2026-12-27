@@ -487,6 +487,7 @@ def _post_route_spef_metrics(
     checkpoint_in: str,
     write_sdf: bool = False,
     sdf_time_unit: str | None = None,
+    trailing_lines: list[str] | tuple[str, ...] = (),
     max_transition_ns: float | None = None,
     max_capacitance_pf: float | None = None,
     max_fanout: float | None = None,
@@ -508,10 +509,7 @@ def _post_route_spef_metrics(
     checkpoint) via ``read_spef`` -- the real-parasitics A/B counterpart to
     that stage's own ``estimate_parasitics -global_routing``-derived
     top-level fields. See ``docs/design/post-route-sta-survey.md`` §4.1 and
-    ``docs/cli/place-and-route.md``'s ``spef_sta`` field for the full
-    contract.
-
-    Returns::
+    ``docs/cli/place-and-route.md``'s ``spef_sta`` field. Returns::
 
         {
             "spef_path": str,
@@ -535,6 +533,7 @@ def _post_route_spef_metrics(
     functional-verification``'s ``options.sdf`` consumes (flags:
     :func:`_spef_sta_script_lines`). ``sdf_time_unit`` (#8332) converts it
     and adds ``sdf_time_unit``/``sdf_converted_from``/``sdf_content_hash``.
+    ``trailing_lines`` (#11141) run in that session after every report.
 
     Two independent coverage ratios are reported, because they answer
     different questions (see :func:`_spef_sta_script_lines`):
@@ -700,7 +699,7 @@ def _post_route_spef_metrics(
         output_delay_ns=output_delay_ns,
         multicycle=multicycle,
     )
-    _write_stage_script(script_path, lines)
+    _write_stage_script(script_path, [*lines, *trailing_lines])
 
     completed = run_openroad(
         script_path,

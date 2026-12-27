@@ -121,6 +121,18 @@ class BatchLaunchUnknown(BatchError):
         )
 
 
+def unfinished_shard_cause(
+    error: BatchError | SimError | None, state: str, job_id: str, manifest_path: str
+) -> BatchError | SimError | None:
+    """Why a shard is unfinished. A launch an earlier run left unconfirmed is
+    unknown too, and every unknown launch attaches through the shard map."""
+    if state == "launching" and error is None:
+        error = BatchLaunchUnknown(job_id, "An earlier launch is unconfirmed")
+    if isinstance(error, BatchLaunchUnknown):
+        error.attach_target = manifest_path
+    return error
+
+
 @contextlib.contextmanager
 def attach_through(manifest_path: str) -> Iterator[None]:
     """Have an unknown shard launch attach through the shard map: ``--attach``

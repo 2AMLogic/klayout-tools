@@ -239,6 +239,7 @@ from .functional_verification_base import (  # noqa: F401 - public re-exports
     SDF_WRAPPER_DUT_INSTANCE,
     SDF_WRAPPER_MODULE,
     FunctionalVerificationError,
+    _InitialStateError,
 )
 from .functional_verification_command import resolve_command, run_command
 from .functional_verification_from_synthesize import (  # noqa: F401
@@ -251,13 +252,9 @@ from .functional_verification_initial_state import (
     build_initial_state_verilog,
     count_d_nets,
 )
-from .functional_verification_pdk import (
-    _resolve_defines,
-)
-from .functional_verification_python_runtime import (
-    _check_icarus_python_runtime,
-    _interpreter_mismatch_hint,
-)
+from .functional_verification_missing_results import _missing_results_hint
+from .functional_verification_pdk import _resolve_defines
+from .functional_verification_python_runtime import _check_icarus_python_runtime
 from .functional_verification_results import (  # noqa: F401 -- preserve earlier import paths
     _SIM_TIME_UNIT_NS_EXPONENT,
     _executed_result_counts,
@@ -297,6 +294,11 @@ from .functional_verification_sdf_steps import (
     SDF_BUS_PORT_SOURCE_DROPPED_CLASS,  # noqa: F401 -- tests reach it as fv.SDF_BUS_PORT_SOURCE_DROPPED_CLASS
     _sdf_refusal_error,  # noqa: F401 -- tests reach it as fv._sdf_refusal_error
 )
+from .functional_verification_sdf_timing_monitors import prepare_timing_checks
+from .functional_verification_sdf_timing_report import (
+    sdf_timing_checks_verdict,
+    timing_check_runs,
+)
 from .functional_verification_sdf_units import (
     _check_sdf_time_units,
     _reject_sdf_option_conflicts,
@@ -306,7 +308,7 @@ from .functional_verification_tools import (
     _ENGINE_VERSION_COMMANDS,
     _check_required_tool,
 )
-from .request_paths import RequestPaths
+from .request_paths import RequestPaths, resolve_request_path
 from .verilog_cell_models import sequential_elements
 
 #: Bumped only on a non-additive (breaking) change to this command's own
@@ -587,6 +589,7 @@ def _resolve_options(
 
 
 INITIAL_STATE_MODES = ("x", "random")
+_NETLIST_FIELD = "request.options.initial_state.netlist"
 
 
 def _resolve_initial_state_seeds(mode: str, seeds: Any) -> list[int]:
@@ -664,15 +667,13 @@ def _resolve_initial_state(
             f"options.initial_state requires engine 'icarus' -- engine "
             f"'{engine}' cannot force cell-model pins hierarchically"
         )
-    netlist_path = (
-        _rpath(netlist, request_dir, "request.options.initial_state.netlist")
-        if require_netlist
-        else netlist
-    )
-    if require_netlist and not os.path.isfile(netlist_path):
-        raise FunctionalVerificationError(
-            f"request.options.initial_state.netlist '{netlist_path}' not found"
+    netlist_path = netlist
+    if require_netlist:
+        netlist_path = resolve_request_path(
+            netlist, request_dir, _InitialStateError, _NETLIST_FIELD
         )
+        if not os.path.isfile(netlist_path):
+            raise _InitialStateError(f"{_NETLIST_FIELD} '{netlist_path}' not found")
     return {
         "mode": mode,
         "seeds": seeds,
@@ -709,8 +710,10 @@ def _initial_state_run_specs(
     return [
         {
             "seed": seed,
-            "results_xml": os.path.join(
-                output_dir, f"results_{engine}_init_seed{seed}.xml"
+            "results_xml": (
+                os.path.join(output_dir, f"results_{engine}_init_seed{seed}.xml")
+                if results_xml is not None
+                else None
             ),
             "test_log": os.path.join(output_dir, f"test_{engine}_init_seed{seed}.log"),
             "plusargs": [*plusargs, f"+{SEED_PLUSARG}={seed}"],
@@ -722,8 +725,9 @@ def _initial_state_run_specs(
 def _parse_run_results(
     spec: dict[str, Any], *, engine: str, build_log: str
 ) -> list[dict[str, Any]]:
-    """``parse_results_xml`` for one run, with the ABI-mismatch augmentation
-    (issue #1103) on a missing results file."""
+    """``parse_results_xml`` for one run, with the transcript lead on a missing
+    results file: a library the simulator could not load (issue #11266), else
+    an ABI-mismatch marker (issue #1103)."""
     spec_xml = spec["results_xml"]
     try:
         return parse_results_xml(spec_xml)
@@ -731,16 +735,12 @@ def _parse_run_results(
         # Fallback for what the pre-flights (wheel-tag check, Icarus runtime
         # probe) leave open; only when `results.xml` is confirmed missing, so
         # a genuinely unparseable results file keeps its own message.
-        diagnostic = None
+        hint = None
         if not os.path.isfile(spec_xml):
-            diagnostic = _scan_interpreter_mismatch_diagnostics(
-                build_log, spec["test_log"]
-            )
-        if diagnostic is None:
+            hint = _missing_results_hint(engine, build_log, spec["test_log"])
+        if hint is None:
             raise
-        raise FunctionalVerificationError(
-            f"{exc} -- {_interpreter_mismatch_hint(engine, diagnostic)}"
-        ) from exc
+        raise FunctionalVerificationError(f"{exc} -- {hint}") from exc
 
 
 def _run_spec_test(engine_runner, spec: dict[str, Any], **kwargs: Any) -> None:
@@ -825,18 +825,18 @@ def _write_initial_state_shim(
         initial_state["netlist"],
         sources,
         hdl_toplevel,
-        error_cls=lambda m: FunctionalVerificationError(f"options.initial_state: {m}"),
+        error_cls=lambda m: _InitialStateError(f"options.initial_state: {m}"),
     )
     if unsupported:
         shown = ", ".join(
             f"{u['instance']} ({u['cell']}: {u['reason']})" for u in unsupported[:5]
         )
-        raise FunctionalVerificationError(
+        raise _InitialStateError(
             f"options.initial_state cannot drive {len(unsupported)} state "
             f"element(s): {shown}"
         )
     if not elements:
-        raise FunctionalVerificationError(
+        raise _InitialStateError(
             f"options.initial_state: netlist module '{hdl_toplevel}' has no "
             "sequential cell (per request.sources' cell models)"
         )
@@ -1327,9 +1327,9 @@ def _run_build(
     here *and* in :func:`_run_test` -- see this module's docstring, gotcha 3.
     ``parameters``, when non-empty, overrides Verilog ``parameter``/VHDL
     ``generic`` values at elaboration time (see :func:`_resolve_parameters`).
-    ``defines`` and ``includes`` are forwarded verbatim to cocotb's own
-    ``Runner.build(defines=..., includes=...)`` (see :func:`_resolve_defines`/
-    :func:`_resolve_includes`). ``waves`` (``options.trace``, issue #1845)
+    ``defines`` values are raw macro text, passed as ``-D`` build args (see
+    :func:`_resolve_defines`); ``includes`` go to ``Runner.build(includes=...)``
+    (see :func:`_resolve_includes`). ``waves`` (``options.trace``, issue #1845)
     is forwarded to cocotb's own ``Runner.build(waves=...)`` -- cocotb's own
     contract requires ``waves=True`` at build time for ``test()``'s own
     ``waves=True`` to take effect (see :func:`_run_test`).
@@ -1344,18 +1344,18 @@ def _run_build(
             f"could not initialise the '{engine}' simulator: {exc}"
         ) from exc
 
-    # cocotb >= 2.0 serialises every ``defines`` value as an SV literal and
-    # raises TypeError for ``None`` (issue #2884), so valueless defines are
-    # passed as a plain ``-DNAME`` build arg (icarus and verilator both take it).
-    valued_defines = {k: v for k, v in defines.items() if v is not None}
+    # Not cocotb's ``defines``: 2.0.x quotes a str value as an SV literal (2.1.x
+    # does not, #11146). Valued flags precede ``build_args`` so a caller -D wins;
+    # valueless ones stay last (cocotb cannot serialise ``None``, #2884).
+    valued_args = [f"-D{k}={v}" for k, v in defines.items() if v is not None]
     valueless_args = [f"-D{k}" for k, v in defines.items() if v is None]
     try:
         engine_runner.build(
             sources=sources,
             hdl_toplevel=hdl_toplevel,
             build_dir=build_dir,
-            build_args=[*build_args, *valueless_args],
-            defines=valued_defines,
+            build_args=[*valued_args, *build_args, *valueless_args],
+            defines={},
             includes=includes,
             always=True,
             timescale=timescale,
@@ -1798,18 +1798,15 @@ def run_functional_verification(
     # The Verilog toplevel passed to `-s`/cocotb's `hdl_toplevel`: the real DUT
     # unless `options.sdf` swaps in the generated wrapper (issue #1056).
     build_hdl_toplevel = hdl_toplevel
-    # `environment.sdf.dropped` classes decided *before* the run, by
-    # `prepare_sdf_annotation`'s SDF-text normalization passes rather than the
-    # post-run transcript scan (issue #2285); merged with the scan's own counts.
+    # `environment.sdf.dropped` classes decided before the run (issue #2285).
     sdf_pre_dropped_counts: dict[str, int] = {}
     # Per-class dropped cell arcs, for a class that names them (issue #2885).
     sdf_pre_dropped_arcs: dict[str, list[dict[str, str]]] = {}
-    # Escaped-divider instance renames (issue #2897), reported as `sdf.renamed`.
+    # Renames (#2897), output concats (#7534), annotated copies (#5769).
     sdf_renamed: list[dict[str, str]] = []
     sdf_output_concat: list[dict[str, Any]] = []
-    # What `$sdf_annotate` actually reads (normalized/split copies).
     sdf_paths: list[str] = []
-    sdf_vvp_args: list[str] = []  # after the compiled design: #9917's -sdf-warn
+    sdf_vvp_args: list[str] = []  # after the design: #9917's -sdf-warn
     if coverage_requested:
         build_args += list(COVERAGE_BUILD_ARGS)
     if sdf is not None:
@@ -1833,6 +1830,9 @@ def run_functional_verification(
         sdf_vvp_args = prepared.vvp_args
         sdf_renamed = prepared.renamed
         sdf_output_concat = prepared.output_concat
+        sources, build_args = prepare_timing_checks(
+            sdf, sources, build_args, hdl_toplevel, verilog_tb, output_dir
+        )
     # DUT lookup must see the same scoped defines and includes as the build (#3290).
     sources, scoped_include_dirs = _write_scoped_define_wrappers(
         sources, source_defines, output_dir
@@ -1921,7 +1921,7 @@ def run_functional_verification(
         results_xml=results_xml,
         test_log=test_log,
     )
-    for spec in run_specs:
+    for spec in timing_check_runs(sdf, build_dir, run_specs):
         _run_spec_test(
             engine_runner,
             spec,
@@ -2018,21 +2018,12 @@ def run_functional_verification(
                 "initial_state": _initial_state_echo(
                     initial_state, initial_state_info, run_reports, repo_root
                 ),
-                # Additive (issue #1002, spike §4.2 item 5): `null` on an
-                # ordinary run, an object on an SDF-annotated one -- so a caller
-                # can tell an annotated run from an unannotated one *from the
-                # JSON*, without reading a transcript. `annotated: true` is
-                # load-bearing: reaching this point means the diagnostic scan
-                # above found nothing *actionable* (nothing non-benign left).
-                # `annotated: true` alone cannot distinguish "every delay and
-                # every timing check applied" from "every IOPATH applied and
-                # every TIMINGCHECK section was dropped" -- the normal case on
-                # Icarus, which has no SDF TIMINGCHECK support at all (issue
-                # #1102). `partial`/`dropped` make that distinction
-                # machine-readable: `partial` is true whenever any benign class
-                # was filtered out of the diagnostic gate above, and `dropped`
-                # names each class with its filtered-line count and a
-                # human-readable reason (:data:`SDF_BENIGN_DIAGNOSTIC_REASONS`).
+                # `null` identifies an unannotated run (issue #1002).
+                # `annotated: true` means there were no actionable diagnostics.
+                # `partial` flags benign exclusions such as Icarus dropping
+                # TIMINGCHECK sections (#1102), even when every IOPATH applied.
+                # `dropped` gives each filtered class's count and reason
+                # (:data:`SDF_BENIGN_DIAGNOSTIC_REASONS`).
                 "sdf": (
                     None
                     if sdf is None
@@ -2048,6 +2039,7 @@ def run_functional_verification(
             },
         }
     )
+    sdf_timing_checks_verdict(sdf, report, run_specs, bench=module, repo_root=repo_root)
     with_run_inputs(report, run_inputs)
     report.local_paths = {
         "coverage_info_path": coverage_info_path,

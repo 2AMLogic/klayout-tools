@@ -19,6 +19,7 @@ from .sim_batch_contract import (
     BatchError,
     BatchJobInterrupted,
 )
+from .sim_batch_launch_seen import JobStillAtWork, record_observed_launch
 from .sim_batch_refusal import LAUNCH_UNKNOWN
 from .sim_batch_runner_version import newly_launched_version_refusal
 from .sim_batch_transport import (
@@ -27,6 +28,7 @@ from .sim_batch_transport import (
     BATCH_RESERVATION_UNCONFIRMED_CODE,
 )
 from .sim_errors import SimError
+from .sim_netlist_scope import UNVERIFIED_CLOSURE
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from . import remote_transport
@@ -148,18 +150,23 @@ def _check_interrupted_grace(
 
 
 def _interrupted_state_hook(
-    manifest: _ShardManifest | None, index: int | None
+    manifest: _ShardManifest | None, index: int | None, job_id: str
 ) -> Callable[[str], None] | None:
     """The poller's ``on_state`` for shard ``index``: stamp ``interrupted_at``
     into the shard map the first time the job is seen ``interrupted`` (issue
-    #8518), so the stall is visible in the map without reading stderr.
-    ``state`` is not advanced -- the shard stays ``launched`` under its job id
+    #8518), so the stall is visible in the map without reading stderr, and
+    move a shard still ``launching`` to ``launched`` once any state of its
+    job has been read (issue #10670): the launch went through, so no later
+    ``--resume`` may wait it out as never started and pay for it twice. A
+    shard already ``launched`` is not advanced -- it stays under its job id
     until its outputs collect, and ``--resume`` harvests it as before.
     ``None`` when there is no shard map to stamp."""
     if manifest is None or index is None:
         return None
 
     def _on_state(state: str) -> None:
+        if state:  # a status.json with no state says nothing about the job
+            record_observed_launch(manifest, index, job_id)
         if state == "interrupted":
             manifest.mark_interrupted(index)
 
@@ -238,6 +245,7 @@ def _try_reattach_job(
     past its grace. Client interrupts, credential failures and unknown launch
     outcomes propagate so the caller keeps the recorded job ID, as does an
     unconfirmed launch reservation: that job is intact and merely unlaunched.
+    So does a failure beside a job last seen at work (issue #10670).
     A poll-budget overrun is returned as is because the job may still be running.
 
     ``resubmit_what`` names what gets submitted again in the stderr notice
@@ -249,7 +257,7 @@ def _try_reattach_job(
     except BatchClientInterrupted:
         raise
     except BatchError as exc:
-        if exc.code in _KEEP_JOB_CODES:
+        if exc.code in _KEEP_JOB_CODES or isinstance(exc, JobStillAtWork):
             raise
         print_diagnostic(
             f"klt sim: notice: cannot re-attach batch job {job_id} ({exc.detail}); "
@@ -411,11 +419,14 @@ def attach_recorded_job(
     request against the local submit receipt -- its request digest, top-deck
     digest and, since issue #8400, include-closure key, each before any poll,
     collection or launch -- then collect the job without submitting it.
+    A closure that only the nonces of worker-read includes keep from the
+    receipt's is collected too, and the report names those entries as
+    unverified (issue #11346).
     ``BatchError`` becomes the ``SimError`` every backend entry point raises.
     """
     from .sim_batch import _run_batch_job
 
-    receipt_verified = sim_batch_receipt.check_attach_receipt(
+    checked = sim_batch_receipt.check_attach_receipt(
         artifacts_dir,
         job_id,
         request,
@@ -440,6 +451,8 @@ def attach_recorded_job(
         )
     except BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
-    if receipt_verified:
+    if checked.closure_verified:
         sim_batch_receipt.note_closure_verification(environment, "receipt")
+    elif checked.unverified and environment is not None:
+        environment[UNVERIFIED_CLOSURE] = list(checked.unverified)
     return corners, engine_version, environment

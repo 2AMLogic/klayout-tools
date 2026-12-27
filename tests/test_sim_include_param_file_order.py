@@ -280,6 +280,7 @@ def test_absolute_include_is_split_only_by_its_own_spelling(tmp_path, spelling, 
         "common/i.cir": "R1 d 0 500\n",
         "i.cir": "R1 d 0 1k\n",
         "models/top.lib": PARAM_TOP,
+        "s s/keep": "",  # `s s/..` opens only where `s s` exists
     }
     body = _param_tree(tmp_path, files)
     job = _param_job(body, captured=False, param_file="p,f/p.cir")[1]()
@@ -307,6 +308,22 @@ def test_netlist_target_shadowed_by_param_file_is_refused(tmp_path, card, captur
     assert stage().netlist.targets == (("i.cir", str(body.parent / "i.cir")),)
 
 
+@pytest.mark.parametrize("captured", [False, True])
+def test_shadowed_target_is_refused_without_a_process_axis(tmp_path, captured):
+    """The deck includes the parameter file even when it has no `.lib` card."""
+    files = {
+        "body.cir": PARAM_DIVIDER + ".include i.cir\n",
+        "i.cir": "R1 d 0 1k\n",
+        "pf/i.cir": "R1 d 0 500\n",
+        "models/top.lib": PARAM_NO_DEPS,
+    }
+    body = _param_tree(tmp_path, files)
+    request, stage = _param_job(body, captured=captured)
+    del request["corners"]
+    with pytest.raises(sim.SimError, match=r"relative target 'i\.cir' is ambiguous"):
+        stage()
+
+
 @requires_ngspice(min_major=46)
 def test_engine_loads_the_param_file_copy_of_a_netlist_include(tmp_path):
     """The refusal above: the deck does not load the file beside the netlist."""
@@ -320,3 +337,61 @@ def test_engine_loads_the_param_file_copy_of_a_netlist_include(tmp_path):
     request, _ = _param_job(body, captured=False)
     raw = _param_deck(tmp_path, "raw", request, body.parent, body)
     assert _op_current(raw, tmp_path / "raw-op", 1) == pytest.approx(-2.001e-3)
+
+
+@requires_ngspice(min_major=47)
+@pytest.mark.parametrize("captured", [False, True])
+def test_param_library_include_supplies_recent_directory_to_next_model(
+    tmp_path, captured
+):
+    body = _param_tree(
+        tmp_path,
+        {
+            "pf/p.cir": ".lib inner.lib tt\n",
+            "pf/inner.lib": '.lib tt\n.include "late l/leaf.inc"\n.endl tt\n',
+            "pf/late l/leaf.inc": "* empty\n",
+            "pf/late l/i.cir": "R1 d 0 500\n",
+            "models/top.lib": PARAM_TOP,
+        },
+    )
+    request, stage = _param_job(body, captured=captured)
+    _assert_param_decks(tmp_path, body, request, stage(), -2.001e-3)
+
+
+@pytest.mark.parametrize("captured", [False, True])
+def test_param_file_library_has_no_carrier_fallback(tmp_path, captured):
+    body = _param_tree(
+        tmp_path,
+        {
+            "p p/p.cir": ".lib inner.lib tt\n",
+            "p p/inner.lib": PARAM_NO_DEPS,
+            "models/top.lib": PARAM_NO_DEPS,
+        },
+    )
+    _, stage = _param_job(body, captured=captured, param_file="p p/p.cir")
+    with pytest.raises(sim.SimError) as error:
+        stage()
+    assert "p p/p.cir' line 1" in str(error.value)
+    assert "inner.lib" in str(error.value)
+
+
+@pytest.mark.parametrize("param_dir, word", [("p {b}", "p"), ("it's m", "its m")])
+def test_param_search_cannot_drop_a_directory_with_a_competing_file(
+    tmp_path, param_dir, word
+):
+    body = _param_tree(
+        tmp_path,
+        {
+            f"{param_dir}/p.cir": "* empty\n",
+            "body.cir": ".include i.cir\n" + PARAM_DIVIDER,
+            "i.cir": "R1 d 0 1k\n",
+            f"{word}/i.cir": "R1 d 0 500\n",
+            "models/top.lib": PARAM_NO_DEPS,
+        },
+    )
+    _, stage = _param_job(body, captured=False, param_file=f"{param_dir}/p.cir")
+    with pytest.raises(sim.SimError) as error:
+        stage()
+    assert "models.param_file" in str(error.value)
+    assert param_dir in str(error.value)
+    assert "i.cir" in str(error.value)

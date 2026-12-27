@@ -9,6 +9,7 @@ import pytest
 
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim_batch as sb
+from klayout_tools import sim_batch_launch
 from klayout_tools.cli import main
 from test_sim_batch import (
     _SET_MEASUREMENT,
@@ -82,6 +83,33 @@ def test_status_confirms_launch_through_cli(
         assert payload["units" if decks else "corners"][0]["status"] == "pass"
         assert len(runner.argvs_matching("outputs/", "--recursive")) == 1
         assert len(runner.argvs_matching("status.json")) == 2
+
+
+def test_only_the_paid_command_holds_the_launch_gate(tmp_path):
+    """The gate (issue #11274) covers the launch command, not the reads that
+    reconcile its timeout, so a queued launch never waits on them."""
+    runner = _FakeRunner()
+    runner.queue("--apply", timed_out())
+    runner.queue("status.json", fake_completed(_status("running", job_id="job-a")))
+    runner.queue("status --json", fake_completed(json.dumps(inventory())))
+    held = []
+
+    def fleet(argv, timeout_s):
+        held.append(("--apply" in argv, sim_batch_launch._launch_gate.held))
+        return runner(argv, timeout_s)
+
+    assert sb.launch_job(_config(tmp_path), "job-a", runner=fleet).allocated
+    assert held == [(True, True), (False, False), (False, False)]
+
+
+def test_a_launch_failure_that_is_no_timeout_is_not_reconciled(tmp_path):
+    runner = _FakeRunner()
+    runner.queue("--apply", fake_completed(returncode=1, stderr="capacity floor"))
+    with pytest.raises(sb.BatchError, match="capacity floor") as raised:
+        sb.launch_job(_config(tmp_path), "job-a", runner=runner)
+    assert raised.value.code is None
+    (only,) = runner.calls
+    assert "--apply" in only
 
 
 def test_inventory_confirms_only_the_requested_job(tmp_path):

@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import re
 import subprocess
+from collections.abc import Callable
 from typing import TYPE_CHECKING
 
+from . import sim_batch_observer
 from .sim_batch_contract import _BATCH_LAUNCH_TIMEOUT_S, BatchError
-from .sim_batch_launch import _classify_launch_failure
+from .sim_batch_launch import _classify_launch_failure, hold_launch
 from .sim_batch_refusal import BatchLaunchUnknown
 from .sim_batch_transport import _read_status, _run_checked
 from .sim_errors import SimError
@@ -44,18 +46,27 @@ def run_paid_launch(
     job_id: str,
     argv: list[str],
     run: remote_transport.CommandRunner,
+    *,
+    on_phase: Callable[[str], None],
+    abort: Callable[[], None] | None,
 ) -> bool:
-    """Run the paid command once and report whether allocation is confirmed."""
+    """Run the paid command once and report whether allocation is confirmed.
+
+    Only that command holds the launch gate (issue #11274): the gate is taken
+    before ``launching`` is recorded and released before the reads that
+    reconcile a timeout.
+    """
     try:
-        result = _run_checked(
-            run,
-            argv,
-            _BATCH_LAUNCH_TIMEOUT_S,
-            "batch-fleet-provision.sh launch",
-            classify=_classify_launch_failure,
-            launch_profile=config.image_profile,
-            redact=config.bucket,
-        )
+        with hold_launch(abort), sim_batch_observer.launch_phase(on_phase):
+            result = _run_checked(
+                run,
+                argv,
+                _BATCH_LAUNCH_TIMEOUT_S,
+                "batch-fleet-provision.sh launch",
+                classify=_classify_launch_failure,
+                launch_profile=config.image_profile,
+                redact=config.bucket,
+            )
     except BatchError as exc:
         if not isinstance(exc.__cause__, subprocess.TimeoutExpired):
             raise

@@ -7,6 +7,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from typing import Any
 
+from .pex_boundary_paths import format_coverage
 from .signoff_power_delivery import _strap_layers
 from .signoff_sdf_delay import _is_sdf_annotated, _sdf_metadata
 
@@ -266,15 +267,15 @@ def _format_body_bias(body_bias: dict) -> str:
     if status == "biased":
         return f"{status} (every device body has a DC bias path)"
     if status == "not_assessed":
-        # Issue #6559: a `--engine klayout-runset` leg never runs the check, so
-        # its counts are `null` -- not `0`. Printing a count (or the
-        # floating-body "not comparable" gloss below) would assert a measured
-        # result for a check that never ran, which is the claim `not_assessed`
-        # exists to refuse.
+        # Issue #6559 reported every runset leg this way (no check ran);
+        # since #11088 it means the leg's own netlist could not decide every
+        # body. Either way the counts are `null` -- not `0`. Printing a count
+        # (or the floating-body "not comparable" gloss below) would assert a
+        # measured result for a verdict nothing measured, which is the claim
+        # `not_assessed` exists to refuse.
         return (
-            f"{status} (no body-bias check ran for this leg -- the runset engine "
-            "never runs it, so no count is reported; see docs/cli/pex.md, "
-            '"Runset engine")'
+            f"{status} (device-body bias was not decided for this leg, so no "
+            'count is reported; see docs/cli/pex.md, "Runset engine")'
         )
     count = body_bias.get("unbiased_device_count") or 0
     nets = body_bias.get("unbiased_nets") or []
@@ -291,7 +292,8 @@ def _format_body_bias(body_bias: dict) -> str:
 
 def _format_boundary_path(name: str, entry: object) -> str:
     """``name=modelled|not_modelled`` plus the lateral / distributed-RC reach
-    for one `boundary_paths` entry. Only a literal ``True`` reads as modelled."""
+    for one `boundary_paths` entry, and a merged leg's coupling coverage
+    (issue #11089). Only a literal ``True`` reads as modelled."""
     entry = entry if isinstance(entry, dict) else {}
     text = f"{name}={'modelled' if entry.get('modelled') is True else 'not_modelled'}"
     for key in ("lateral", "distributed_rc"):
@@ -299,6 +301,8 @@ def _format_boundary_path(name: str, entry: object) -> str:
             reach = {True: "critical_nets_only", False: "off"}
             value = entry[key]
             text += f"({key}={reach[value] if type(value) is bool else 'unknown'})"
+    if "coverage" in entry:
+        text += f"(coverage={format_coverage(entry['coverage'])})"
     return text
 
 

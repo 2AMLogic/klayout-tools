@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import tempfile
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
+from ._jsonnum import is_finite_number
 from .pdk_families import pdk_variant_family
+from .sim_errors import SimError
 
 
 def _text(value: Any) -> str | None:
@@ -75,21 +78,100 @@ def separate_image_profile(pdk: str | None) -> bool:
     return pdk is not None and pdk.startswith("ihp-sg13cmos5l")
 
 
-def read_batch_runner_images(
+#: Seconds one attempt to read the pointer gets (issue #11336). The AWS CLI
+#: child that serves it resolves its own profile before answering, and on a
+#: loaded client host it can outlast this; the budget is a knob, and a read
+#: that times out is tried once more before the runner is reported unknown.
+DEFAULT_IMAGE_POINTER_TIMEOUT_S = 5.0
+
+#: Host-wide default for ``request.batch.image_pointer_timeout_s``, like
+#: :data:`~klayout_tools.sim_batch_contract.MAX_JOB_SECONDS_ENV`: a busy
+#: shared client sets it once for every request it submits.
+IMAGE_POINTER_TIMEOUT_ENV = "KLT_BATCH_IMAGE_POINTER_TIMEOUT_S"
+
+#: Reads of the pointer before a slow one is reported ``"timeout"``: the
+#: first and one retry, so the whole read is bounded by twice the budget.
+IMAGE_POINTER_READ_ATTEMPTS = 2
+
+
+def _resolve_image_pointer_timeout_s(batch_spec: dict[str, Any]) -> float:
+    """``request.batch.image_pointer_timeout_s`` (issue #11336): the budget,
+    in seconds, for each attempt to read the published image pointer.
+    Resolution order: this field, ``$KLT_BATCH_IMAGE_POINTER_TIMEOUT_S``,
+    else :data:`DEFAULT_IMAGE_POINTER_TIMEOUT_S`. A present but not
+    positive-finite number is a SimError naming its source, raised before
+    any S3 write, never a silent fall-through to a less specific source; as
+    for ``max_job_seconds``, only the value that gets selected is read."""
+    candidates: tuple[tuple[str, Any], ...] = (
+        (
+            "request.batch.image_pointer_timeout_s",
+            batch_spec.get("image_pointer_timeout_s"),
+        ),
+        (f"${IMAGE_POINTER_TIMEOUT_ENV}", os.environ.get(IMAGE_POINTER_TIMEOUT_ENV)),
+    )
+    for label, raw in candidates:
+        if raw is None or (isinstance(raw, str) and not raw.strip()):
+            continue
+        value: Any = raw
+        if isinstance(raw, str):
+            try:
+                value = float(raw.strip())
+            except ValueError:
+                value = None
+        if not is_finite_number(value) or value <= 0:
+            raise SimError(
+                f"{label} must be a positive number of seconds (got {raw!r})"
+            )
+        return float(value)
+    return DEFAULT_IMAGE_POINTER_TIMEOUT_S
+
+
+class PointerRead(NamedTuple):
+    """One read of the published image pointer: the runner identities its
+    record yields and, when there are none, why (issue #11336)."""
+
+    images: list[dict[str, Any]]
+    #: ``"timeout"`` -- the read outlasted its budget on every attempt, as on
+    #: a loaded client host; re-run, or raise the budget. ``"read_failed"``
+    #: -- the read command exited non-zero or could not run, which also
+    #: covers credential, profile and access errors, so it is never proof
+    #: that no pointer is published. ``"invalid"`` -- a record was fetched
+    #: but is not a usable ``eda-batch-image/1``. ``None`` when there are
+    #: identities, or when nothing was read (a separate image profile).
+    reason: str | None
+
+
+def read_batch_runner_pointer(
     pdk: str | None,
     region: str | None,
     get_object: list[str],
     run: Callable[[list[str], float], subprocess.CompletedProcess[str]],
-) -> list[dict[str, Any]]:
-    """Read one small S3 object. An unavailable or invalid pointer is unknown."""
+    *,
+    timeout_s: float = DEFAULT_IMAGE_POINTER_TIMEOUT_S,
+) -> PointerRead:
+    """Read one small S3 object. An unavailable or invalid pointer is
+    unknown, with :attr:`PointerRead.reason` saying which; a read that
+    times out is retried once, so the read is bounded by
+    ``IMAGE_POINTER_READ_ATTEMPTS * timeout_s`` in all."""
     if separate_image_profile(pdk):
-        return []
+        return PointerRead([], None)
+    for attempt in range(1, IMAGE_POINTER_READ_ATTEMPTS + 1):
+        try:
+            with tempfile.TemporaryDirectory() as scratch:
+                path = Path(scratch) / "current.json"
+                result = run([*get_object, str(path)], timeout_s)
+                if result.returncode:
+                    return PointerRead([], "read_failed")
+                payload = path.read_bytes()
+        except subprocess.TimeoutExpired:
+            if attempt < IMAGE_POINTER_READ_ATTEMPTS:
+                continue
+            return PointerRead([], "timeout")
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return PointerRead([], "read_failed")
+        break
     try:
-        with tempfile.TemporaryDirectory() as scratch:
-            path = Path(scratch) / "current.json"
-            result = run([*get_object, str(path)], 5.0)
-            if result.returncode:
-                return []
-            return _identity_rows(json.loads(path.read_bytes()), pdk, region)
-    except (OSError, ValueError, subprocess.SubprocessError, RecursionError):
-        return []
+        images = _identity_rows(json.loads(payload), pdk, region)
+    except (ValueError, RecursionError):
+        return PointerRead([], "invalid")
+    return PointerRead(images, None if images else "invalid")

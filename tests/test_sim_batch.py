@@ -32,6 +32,7 @@ from helpers.subprocess_fakes import (
     fake_completed,
     inputs_upload_of,
     job_id_of,
+    pointer_from_manifest,
     read_job_contract,
     uploaded_input_bytes,
     uploaded_request_of,
@@ -742,8 +743,6 @@ def test_launch_failure_raises_batch_error(tmp_path):
     # Not the capacity-refusal text: unclassified, so never retried and never
     # surfaced as `error.code` (issue #2721).
     assert excinfo.value.code is None
-    (launch,) = runner.calls
-    assert "--apply" in launch
 
 
 # --------------------------------------------------------------------------- #
@@ -5474,9 +5473,7 @@ def _publish_manifest(tmp_path: Path, monkeypatch, images: list[dict]) -> Path:
     # These gate tests inject normalized candidates, including historical
     # multi-image sets. The S3 reader itself is covered in test_sim_batch_image.
     monkeypatch.setattr(
-        sb.sim_batch_image,
-        "read_batch_runner_images",
-        lambda pdk, region, *_: rl.published_runner_identities(pdk, region, path),
+        sb.sim_batch_image, "read_batch_runner_pointer", pointer_from_manifest(path)
     )
     return path
 

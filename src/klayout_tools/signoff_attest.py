@@ -35,8 +35,8 @@ and 10"):
   disclosed as a passing check, not hidden. Item 8 stays
   open to a bare generic envelope in the grader -- this producer is the
   tool-produced alternative, disclosed as such on the citation.
-- **Item 9 (Testbenches shipped)** -- every listed testbench exists; each
-  ``depends_on``-declared dependency is hashed (#5850); the declared
+- **Item 9 (Testbenches shipped)** -- every listed testbench (and optional
+  ``documentation`` file) exists; ``depends_on`` files are hashed (#5850); the
   cold-start exits ``0``; PDK name + revision and a tool version are pinned.
 - **Item 10 (Repo hygiene)** -- every listed hygiene artifact exists; every
   declared CI/audit command exits ``0``.
@@ -155,7 +155,7 @@ _REQUIRED_METRICS = ("area", "fmax", "power")
 _PATH_LISTS: dict[int, tuple[tuple[str, str], ...]] = {
     1: (("sources", "source"),),
     8: (),
-    9: (("testbenches", "testbench"),),
+    9: (("testbenches", "testbench"), ("documentation", "documentation")),
     10: (("hygiene", "hygiene"),),
 }
 
@@ -283,13 +283,13 @@ def _path_list(
     seen: dict[str, str],
     git_sources: dict[GitPath, str] | None = None,
 ) -> list[str]:
-    """The normalised members of one path-list field, each claimed in
-    ``seen``. A member is accepted -- and a ``{"glob": ...}`` entry expanded
-    -- by :func:`~klayout_tools.signoff_attest_glob.expand_entry`."""
-    value = inventory.get(field)
+    """The normalised members of one path-list field, each claimed in ``seen``
+    (``{"glob": ...}`` expanded by :func:`.signoff_attest_glob.expand_entry`).
+    Only ``documentation`` may be absent (#11189): it then has no members."""
+    value = inventory.get(field, [] if field == "documentation" else None)
     if not isinstance(value, list):
         raise AttestationError(f"inventory field '{field}' must be a list of paths")
-    if not value:
+    if not value and field in inventory:
         raise AttestationError(
             f"inventory field '{field}' is empty -- an empty inventory attests nothing"
         )
