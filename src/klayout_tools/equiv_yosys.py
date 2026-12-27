@@ -280,8 +280,8 @@ def _side_prep_lines(
     if extra_opt:
         # Sequential engine only: stage 1, stage 2 and the transition check pass
         # extra_opt=True. `hierarchy` first: overrides defer elaboration (#9770).
-        # `memory_map` (#5369) lowers every inferred memory to flip-flops (one per
-        # bit of a writable array) and logic; equiv_make refuses a leftover memory.
+        # `memory_map` (#5369) attempts to lower memories to flops, latches or
+        # logic; mixed write clocks/edges can leave one, which equiv_make refuses.
         lines += [hierarchy, "proc", "memory_map", "opt_clean"]
     else:
         # Issue #9770: elaborate before lowering. A module-qualified override

@@ -79,18 +79,22 @@ timing is out of scope for both, see "Out of scope" below.
   under this engine below). This is the case this repo's own
   `klt place-and-route` pipeline actually, measurably produces (buffer
   insertion and drive-strength resizing only — zero register-count change; see
-  `docs/design/sequential-equivalence-survey.md` §2.2). **Inferred
-  memories are lowered before any pairing** (issue #5369), so a memory
-  does not by itself make a pair unsupported; the `"yosys"` engine above
-  still rejects a writable one. Each side's preparation runs Yosys's
-  `memory_map` right after `proc`: a writable array becomes one flip-flop per
-  bit (`mem[3][1]` is bit 1 of word 3 of an array `mem`), paired by name like
-  any other register, so state and proof cost grow with depth × width. An
-  array that is never written, such as an initialized ROM, becomes read
-  logic and adds no flip-flops. General sequential equivalence (retiming,
-  register cloning, FSM re-encoding, where no 1:1 register correspondence
-  exists) is out of scope for this engine — see that survey's §4.4 for the
-  explicitly staged, evidence-gated follow-on.
+  `docs/design/sequential-equivalence-survey.md` §2.2). **Preparation
+  attempts to lower inferred memories before any pairing** (issue #5369),
+  so a memory does not by itself make a pair unsupported; the `"yosys"`
+  engine above still rejects a writable one. Each side runs Yosys's
+  `memory_map` right after `proc`. In a RAM whose writes all use the same
+  clock edge, each bit becomes a flip-flop (`mem[3][1]` is bit 1 of word 3
+  of an array `mem`), paired by name like any other register, so state and
+  proof cost grow with depth × width. A level-sensitive array becomes
+  latches instead, with the limit on latches stated above. An array that is
+  never written, such as an initialized ROM, becomes read logic, with no
+  array registers to pair. Some memories cannot be lowered: write ports on
+  different clocks, or on opposite edges of one clock, leave the memory in
+  place, and the run fails in `equiv_make` (exit `1`). General sequential
+  equivalence (retiming, register cloning, FSM re-encoding, where no 1:1
+  register correspondence exists) is out of scope for this engine — see that
+  survey's §4.4 for the explicitly staged, evidence-gated follow-on.
 
 ## Engine
 
@@ -279,11 +283,12 @@ ends the run as `"equivalent"`, and every other outcome leaves it
 `"inconclusive"` with the `process_timeout` diagnostic still first (see
 "Timeout and the inconclusive verdict"). Latches, memories and formal
 cells make a pair unsupported rather than proven. Here "memories" means a
-memory cell still present after the lowering described under "Scope": an
-inferred array has already become flip-flops, or read logic when it is
-never written, and is mapped like any other register. The proof is
-two-valued like the rest of `klt equiv`, except that `x` constants are
-modelled, so two sides that resolve an `x` differently do not prove.
+memory cell still present after the lowering described under "Scope" (such
+a pair normally fails earlier, in stage 1's `equiv_make`). Of what lowering
+produces, only flip-flops are mapped as registers: latches are unsupported
+here, and read logic has no state to map. The proof is two-valued like the
+rest of `klt equiv`, except that `x` constants are modelled, so two sides
+that resolve an `x` differently do not prove.
 
 A genuine stage-2 counterexample is independently confirmed by simulation
 exactly as the combinational engine's own counterexample is (see above),
