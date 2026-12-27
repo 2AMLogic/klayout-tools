@@ -5874,7 +5874,11 @@ cannot be combined with `--resume`.
   brought, beats the copy beside the carrying file, and a name that exists
   only there is found — read in the engine's order: an include where its
   directive stands, depth-first, and a library file whole once the deck has
-  been read, then the `.lib` references inside the selected section. The
+  been read, then the `.lib` references inside the selected section. An
+  included file can open or close that section. A repeated include can
+  resolve its own dependencies differently as the search path grows.
+  If a declared input would take precedence over the file ngspice finds
+  in the source tree, planning stops and names both paths. The
   unit runs in its own directory, so a directory below the deck's whose name
   ngspice splits (a space, `;`, `,`, `&` or `'`) is searched as the words it
   splits into, and names above the deck's directory have no effect. A

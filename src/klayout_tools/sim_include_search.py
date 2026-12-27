@@ -384,16 +384,22 @@ class IncludeSearchPath:
         except _UnsupportedDirectory:
             return None
 
-    def resolve(self, target: str, origin: str) -> str:
-        """The local file ``target`` names; ``written`` is how ngspice opens it."""
+    def resolve(
+        self, target: str, origin: str, *, misses: list[str] | None = None
+    ) -> str:
+        """The local file ``target`` names; ``written`` is how ngspice opens it.
+
+        When supplied, ``misses`` collects the candidates tried before the hit.
+        A deck-list unit can put files at those paths when it stages inputs.
+        """
         self.target = target
         expanded = os.path.expanduser(target)
-        self.written = as_written(self._find(expanded, origin), self.base)
+        self.written = as_written(self._find(expanded, origin, misses), self.base)
         if not os.path.isabs(expanded) and os.path.isfile(self.written):
             self.hits[expanded] = self.written
         return _file_path(self.written)
 
-    def _find(self, expanded: str, origin: str) -> str:
+    def _find(self, expanded: str, origin: str, misses: list[str] | None) -> str:
         self._base = None
         if os.path.isabs(expanded):
             return expanded
@@ -402,6 +408,8 @@ class IncludeSearchPath:
             if os.path.isfile(candidate):
                 self._base = directory
                 return candidate
+            if misses is not None:
+                misses.append(candidate)
         if self._library_card and self.library is not None:
             origin = self.library
         self._base = os.path.dirname(as_written(origin, self.base))
@@ -413,6 +421,8 @@ class IncludeSearchPath:
             directory = os.fsdecode(os.fsencode(self._fallback)[:511])
             recent = os.path.join(directory, expanded)
             if os.path.isfile(recent):
+                if misses is not None:
+                    misses.append(own)
                 self._base = directory
                 return recent
         return own

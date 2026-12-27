@@ -23,3 +23,6 @@
   `includes` and `host_resolved` are listed in the deck's own order. A
   directory below the deck's whose name ngspice splits is searched as ngspice
   splits it, and the directory names above the deck's have no effect.
+  Repeated includes follow their dependencies in each search context, and
+  library sections can span included files. Planning rejects a declared
+  input that would shadow the selected file and names both paths.
