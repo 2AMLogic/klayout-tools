@@ -8,6 +8,7 @@ rest pins :class:`PatchedLayer` to the whole-``Region`` operations it replaced.
 
 from __future__ import annotations
 
+import gc
 import random
 import time
 
@@ -59,11 +60,16 @@ def _pass_seconds(side: int, monkeypatch) -> dict[str, float]:
 
     def timed(name, function):
         def wrapper(*args, **kwargs):
+            # A full collection of a long test session's heap costs seconds and
+            # would land on whichever pass it interrupts.
+            gc.collect()
+            gc.disable()
             start = time.process_time()
             try:
                 return function(*args, **kwargs)
             finally:
                 spent[name] = time.process_time() - start
+                gc.enable()
 
         return wrapper
 
@@ -83,9 +89,12 @@ def _pass_seconds(side: int, monkeypatch) -> dict[str, float]:
 
 def test_each_pass_scales_with_the_stack_count_not_its_square(monkeypatch):
     small_side, large_side = _SIDES
-    runs = [_pass_seconds(small_side, monkeypatch) for _ in range(2)]
-    small = {name: min(run[name] for run in runs) for name in _PASSES}
-    large = _pass_seconds(large_side, monkeypatch)
+
+    def fastest(side: int) -> dict[str, float]:
+        runs = [_pass_seconds(side, monkeypatch) for _ in range(2)]
+        return {name: min(run[name] for run in runs) for name in _PASSES}
+
+    small, large = fastest(small_side), fastest(large_side)
     growth = {name: large[name] / small[name] for name in _PASSES}
     assert max(growth.values()) < _MAX_GROWTH, (growth, small, large)
 
