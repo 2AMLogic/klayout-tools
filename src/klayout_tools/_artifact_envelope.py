@@ -8,6 +8,7 @@ from typing import Any, Final
 
 from ._provenance import content_hash
 from .env_provenance import find_repo_root, repo_relative_path
+from .env_provenance_repo import CheckoutRoot, output_root
 
 
 class _Anchor(enum.Enum):
@@ -57,6 +58,74 @@ def hashed_path_envelope(
     yields one committed report from any directory (issue #6762)."""
     envelope = path_envelope(path, repo_root=repo_root)
     envelope["sha256"] = content_hash(path)
+    return envelope
+
+
+def request_dir_locator(path: str | None, *, request_dir: str) -> str | None:
+    """``path`` as a POSIX path relative to ``request_dir`` -- the directory
+    the request's own relative paths resolve against -- when it lies at or
+    below that directory; ``None`` when it does not, or ``path`` is ``None``.
+
+    Never absolute, and never naming a component above ``request_dir``
+    (issue #11483): a ``..``-climbing relative path would be a guess at how
+    two directories sit beside each other, not a locator. Both sides are
+    resolved first, so an anchor reached through a symlink still locates a
+    file written through the real path, and the other way round.
+    """
+    if path is None:
+        return None
+    relative = os.path.relpath(os.path.realpath(path), os.path.realpath(request_dir))
+    if relative in (os.curdir, os.pardir) or relative.startswith(os.pardir + os.sep):
+        return None
+    return relative.replace(os.sep, "/")
+
+
+def output_path_envelope(path: str | None, *, checkout: RepoRoot) -> dict[str, Any]:
+    """:func:`path_envelope` for one *output* of a request-anchored verb,
+    with the additive ``request_dir_path`` locator when the handle is withheld
+    (:func:`_withheld_locator`)."""
+    return _withheld_locator(
+        path, path_envelope(path, repo_root=_output_root(checkout)), checkout
+    )
+
+
+def hashed_output_envelope(path: str | None, *, checkout: RepoRoot) -> dict[str, Any]:
+    """:func:`output_path_envelope` with the ``sha256`` that
+    :func:`hashed_path_envelope` adds."""
+    return _withheld_locator(
+        path, hashed_path_envelope(path, repo_root=_output_root(checkout)), checkout
+    )
+
+
+def _output_root(checkout: RepoRoot) -> RepoRoot:
+    """The root a request's *outputs* normalise against
+    (:func:`klayout_tools.env_provenance_repo.output_root`); any other root
+    is the caller's own choice and is passed on unchanged."""
+    return output_root(checkout) if isinstance(checkout, CheckoutRoot) else checkout
+
+
+def _withheld_locator(
+    path: str | None, envelope: dict[str, Any], checkout: RepoRoot
+) -> dict[str, Any]:
+    """``envelope`` with ``request_dir_path`` when the repository excludes the
+    request's directory (issue #11483).
+
+    Then :func:`_output_root` is :data:`NO_REPO_ROOT` and the ``{path,
+    scope}`` envelope reads ``{"path": null, "scope": "external"}`` (issues
+    #9454, #9460) -- that redaction stays byte for byte. Beside it, the
+    locator names the file relative to the request's directory
+    (:func:`request_dir_locator`), so a caller that knows where it put the
+    request can still open what ``klt`` wrote for it and check it against the
+    ``sha256``. ``null`` where no such locator exists (an output directory
+    outside the request's): the envelope says so rather than guessing. The key
+    is absent whenever the handle is kept -- an ordinary checkout's report is
+    unchanged -- and for an ``absent`` envelope.
+    """
+    if isinstance(checkout, CheckoutRoot) and checkout.anchor_excluded():
+        if path is not None:
+            envelope["request_dir_path"] = request_dir_locator(
+                path, request_dir=checkout.anchor
+            )
     return envelope
 
 
