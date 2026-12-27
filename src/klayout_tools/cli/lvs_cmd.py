@@ -190,11 +190,12 @@ def run(args: argparse.Namespace) -> int:
 
 def _error_message(exc: LvsError, format: str) -> str:
     """``str(exc)`` as the error line shows it. Under ``--format text`` the
-    refusal the error carries (``LvsError.refusal``, a refused deck option or
-    an unknown label-layer role) has the caller's fields escaped, on one line
-    (issue #10875); the JSON envelope is handed the message as composed."""
+    renderer escapes the fields of a rejected deck option or unknown label
+    role (issue #10875). The KLayout worker sends the refusal separately
+    because pickle drops the cause chain. Netgen keeps the chain on ``exc``.
+    The JSON envelope receives the message as composed."""
     if format == "text":
-        return render_deck_option_error(str(exc), exc.refusal)
+        return render_deck_option_error(str(exc), exc.refusal or exc)
     return str(exc)
 
 

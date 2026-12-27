@@ -10,8 +10,8 @@
   entry and an unknown label-layer role, now share one base that retains the
   caller's fields positionally; text escapes the deck name and each unknown
   role where the message inserts them, so several roles stay on one line and
-  the available-role list reads as before. `klt lvs` runs the compare in a
-  worker whose pickle drops the error's cause chain, so its `LvsError` carries
-  the refusal itself. A role with nothing to escape keeps its spelling. The
-  JSON envelope's `error.message`, the exit status and `str()` of the raised
-  errors are unchanged.
+  the available-role list reads as before. In `klt lvs`, Netgen keeps the
+  error's cause chain and the KLayout worker sends the refusal on `LvsError`
+  because pickle drops the chain. A role with nothing to escape keeps its
+  spelling. The JSON envelope's `error.message`, the exit status and `str()`
+  of the raised errors are unchanged.

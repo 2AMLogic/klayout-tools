@@ -35,10 +35,11 @@ def render_deck_option_error(message: str, exc: BaseException | None) -> str:
     """Render the registry's fields in the diagnostic appended by extract/pex.
 
     The refusal is read off the ``__cause__`` chain, so a ``PexError`` that
-    re-raised the extraction failure renders too; ``klt lvs``, whose worker
-    drops the chain, hands the refusal itself (``LvsError.refusal``). A
-    rejected ``--deck-option`` entry and an unknown ``--label-layer`` role
-    both retain their fields (issues #10859, #10875). Any other error, or one
+    re-raised the extraction failure renders too. In ``klt lvs``, Netgen
+    preserves the chain and the KLayout worker sends the refusal itself as
+    ``LvsError.refusal``. Both rejected ``--deck-option`` entries and unknown
+    ``--label-layer`` roles retain their fields (issues #10859, #10875).
+    Any other error, or one
     whose message does not end in the refusal, is returned as it is.
     """
     while exc is not None and not isinstance(exc, RegistryRefusal):

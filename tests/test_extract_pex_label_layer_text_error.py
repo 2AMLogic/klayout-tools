@@ -15,8 +15,9 @@ Seven sites reach the refusal: the preflight's deck lookup (``klt extract``
 with and without ``--pdk``, and ``klt pex`` -- a dry run, an ``--extract-only``
 run and a full run), ``--check --rerun``, which reads the roles from a saved
 report, and ``klt lvs``, which reads them from ``layout.label_layers``. The
-supervisor that runs the compare pickles its error out of the worker and drops
-the ``__cause__`` chain, so the refusal rides on the ``LvsError`` itself.
+KLayout supervisor pickles its error out of the worker and drops the
+``__cause__`` chain, so the refusal rides on the ``LvsError`` itself. Netgen
+keeps the live chain.
 
 The layout is ``test_extract``'s synthetic sky130 inverter.
 """
@@ -131,13 +132,16 @@ def _pex_label_layer(tmp_path: Path, gds: str, name: str) -> _Row:
     )
 
 
-def _lvs_request(tmp_path: Path, gds: str, names: list[str]) -> str:
+def _lvs_request(
+    tmp_path: Path, gds: str, names: list[str], *, engine: str = "klayout"
+) -> str:
     """An LVS request whose ``layout.label_layers`` names ``names``."""
     (tmp_path / "ref.spice").write_text("* reference\n")
     request = tmp_path / "lvs.json"
     request.write_text(
         json.dumps(
             {
+                "engine": engine,
                 "layout": {
                     "file": gds,
                     "deck": "sky130",
@@ -150,10 +154,9 @@ def _lvs_request(tmp_path: Path, gds: str, names: list[str]) -> str:
     return str(request)
 
 
-def _lvs_label_layer(tmp_path: Path, gds: str, name: str) -> _Row:
-    return _Row(
-        ["lvs", _lvs_request(tmp_path, gds, [name])], _refused({name: (67, 20)})
-    )
+def _lvs_label_layer(tmp_path: Path, gds: str, name: str, *, engine: str) -> _Row:
+    request = _lvs_request(tmp_path, gds, [name], engine=engine)
+    return _Row(["lvs", request], _refused({name: (67, 20)}))
 
 
 #: Every failing command, by the ``--label-layer`` role it prints.
@@ -164,7 +167,8 @@ _ROWS: dict[str, Callable[[Path, str, str], _Row]] = {
     "pex-dry-run-label-layer-pdk": partial(_pex_dry_run_label_layer, pdk="sky130A"),
     "pex-extract-only-label-layer": _pex_extract_only_label_layer,
     "pex-label-layer": _pex_label_layer,
-    "lvs-label-layer": _lvs_label_layer,
+    "lvs-label-layer": partial(_lvs_label_layer, engine="klayout"),
+    "lvs-label-layer-netgen": partial(_lvs_label_layer, engine="netgen"),
 }
 
 

@@ -440,11 +440,11 @@ class LvsError(Exception):
     that is a trustworthy verdict, not a failure to run (see this module's
     docstring).
 
-    ``refusal`` is the deck registry's error when the inline extraction failed
-    on a refused deck option or an unknown label-layer role (issues #10859,
-    #10875), kept on the error because the supervisor's pickle out of its
-    worker drops the ``__cause__`` chain; the ``--format text`` line reads it
-    to escape the caller's fields. ``None`` on every other error.
+    The KLayout supervisor saves the deck registry's ``refusal`` for a rejected
+    deck option or unknown label-layer role (issues #10859, #10875) because
+    pickle drops the worker's ``__cause__`` chain. Netgen preserves the chain
+    and leaves ``refusal`` as ``None``. Text output uses either source to escape
+    the caller's fields.
     """
 
     refusal: RegistryRefusal | None = None
