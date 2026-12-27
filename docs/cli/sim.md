@@ -6015,6 +6015,18 @@ the submitting host ([#7905](https://github.com/2AMLogic/klayout-tools/issues/79
   The tail of the engine log for a *failed job* is still surfaced in the job's
   `batch_job_failed` message as before.
 
+- **The worker's own `report.json` is not installed**
+  ([#11407](https://github.com/2AMLogic/klayout-tools/issues/11407)). The job
+  runs `klt sim --backend local-parallel --outdir "$EDA_OUTPUT_DIR/artifacts"`,
+  so its tree holds a `report.json` of its own: `local-parallel`,
+  `engine_host: local`, no `environment.remote`, the runner's `klt_version`.
+  Only the per-corner files come home, so nothing at `DIR/report.json`
+  (or `DIR/<job_id>/report.json`) misstates where the units ran when the
+  client's own `batch` report is not written over that path -- a `--batch-set`
+  member whose run raised or that the scheduler abandoned, or a run whose
+  `--report-out` named another file. A client report already at that path is
+  left as it is.
+
 Limitations: if the job failed before ngspice ran (a validation error, a
 failed upload) no deck or log exists, so there is nothing to retrieve. In that
 case the diagnostic and `environment.remote` give `job_id` and `region`;
