@@ -12,7 +12,7 @@ import io
 import math
 from typing import Any
 
-from . import _warn, sim_decks_pool_width
+from . import _warn, sim_decks_pool_width, sim_errors
 from .remote_transport import CommandRunner
 from .sim_batch import (
     BatchConfig,
@@ -121,11 +121,10 @@ def plan_batch_job(
     ``hosts`` is the request's resolved ``remote.hosts`` (issue #8011). A
     sharded request runs one job per shard, so the bound is sized by the
     largest shard, ``ceil(unit_count / hosts)`` units, and warns or refuses
-    on *that*. The returned job count is at least ``hosts``, annotated as
-    ``split`` / ``effective_hosts``. When the split raises it further (a
-    ``max_units_per_job`` cap, or ``job_ceiling_check: "split"``), the bound
-    is sized by that plan's largest shard (issue #9355). A retry passes its
-    map's largest shard as ``recorded_shard_size``, sizing the jobs that exist.
+    on *that*. The returned job count is at least ``hosts`` (``split`` /
+    ``effective_hosts``). If the split raises it (``max_units_per_job``, or
+    ``job_ceiling_check: "split"``), that plan's largest shard sizes the bound
+    (issue #9355). A retry sizes its map's jobs via ``recorded_shard_size``.
 
     ``request`` is the request ``config`` was resolved from. Every submit
     path passes it, and with ``options.mem_per_worker_mb`` set the
@@ -409,6 +408,7 @@ def preflight_batch_request(
     )
 
     request = load_request(request_path)
+    sim_errors.refuse_non_finite_preflight(request)  # issue #10405
     for_launch = not dry_run and attach_job_id is None
     if "decks" in request:
         # The effective pool is assessed, as the submit path stages it:

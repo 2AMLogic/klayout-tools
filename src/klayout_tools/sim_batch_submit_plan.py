@@ -153,7 +153,7 @@ def verify_corner_location(
 
 def open_corner_manifest(
     artifacts_dir: str,
-    fingerprint: str,
+    fingerprint: str | None,
     hosts: int,
     config: sim_batch.BatchConfig,
     request: dict[str, Any],
@@ -161,8 +161,11 @@ def open_corner_manifest(
     resume: bool,
     operation: str,
     runner: remote_transport.CommandRunner | None = None,
-) -> sim_batch._ShardManifest:
-    """Initialize a fresh map or verify the identity accompanying the loaded rows."""
+) -> sim_batch._ShardManifest | None:
+    """Initialize a fresh map or verify the identity accompanying the loaded rows;
+    ``None`` when the request has no fingerprint to key a map by."""
+    if fingerprint is None:
+        return None
     submit = operation == "--submit-only"
     location = job_location(config)
     dispatch_digest = sim_batch_shard_map.DISPATCH_DIGEST_FIELD

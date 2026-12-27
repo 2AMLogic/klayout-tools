@@ -312,6 +312,7 @@
         "klayout_tools.equiv_aux",
         "klayout_tools.equiv_counterexample",
         "klayout_tools.equiv_errors",
+        "klayout_tools.equiv_flatten",
         "klayout_tools.equiv_opaque",
         "klayout_tools.equiv_pdk",
         "klayout_tools.equiv_replay",
@@ -335,6 +336,7 @@
       "description": "`klt erc` implementation: core modules plus CLI adapter.",
       "modules": [
         "klayout_tools.cli.erc_cmd",
+        "klayout_tools.cli.erc_short_text",
         "klayout_tools.cli.parsers.erc",
         "klayout_tools.erc",
         "klayout_tools.erc_antenna",
@@ -353,6 +355,7 @@
         "klayout_tools.erc_provenance",
         "klayout_tools.erc_rerun",
         "klayout_tools.erc_same_net_groups",
+        "klayout_tools.erc_short_location",
         "klayout_tools.erc_spec",
         "klayout_tools.erc_spec_boxes",
         "klayout_tools.erc_substrate",
@@ -548,6 +551,7 @@
         "klayout_tools.functional_verification_sdf_unit_syntax",
         "klayout_tools.functional_verification_sdf_units",
         "klayout_tools.functional_verification_search_path",
+        "klayout_tools.functional_verification_verilator_python",
         "klayout_tools.functional_verification_verilog_top"
       ]
     },
@@ -706,6 +710,15 @@
         "klayout_tools.stream_inspect"
       ]
     },
+    "polygons": {
+      "kind": "verb",
+      "description": "`klt polygons` implementation: core module plus CLI adapter. The merge rule it reports the polygons of is `_merged_region.merged_region()`, shared with `klt stats`.",
+      "modules": [
+        "klayout_tools.cli.polygons_cmd",
+        "klayout_tools.cli.parsers.polygons",
+        "klayout_tools.polygons"
+      ]
+    },
     "interface_check": {
       "kind": "verb",
       "description": "`klt interface_check` implementation: core modules plus CLI adapter.",
@@ -813,6 +826,7 @@
         "klayout_tools.lvs",
         "klayout_tools.lvs_abstract_cells",
         "klayout_tools.lvs_anonymous_handles",
+        "klayout_tools.lvs_anonymous_nets",
         "klayout_tools.lvs_batch",
         "klayout_tools.lvs_batch_echo",
         "klayout_tools.lvs_batch_job",
@@ -839,6 +853,7 @@
         "klayout_tools.lvs_device_class_pairs",
         "klayout_tools.lvs_device_correspondence",
         "klayout_tools.lvs_device_identity",
+        "klayout_tools.lvs_extraction_deck",
         "klayout_tools.lvs_finfet",
         "klayout_tools.lvs_finfet_bulk",
         "klayout_tools.lvs_finfet_flatten",
@@ -941,6 +956,7 @@
       "description": "`klt mom` implementation: core modules plus CLI adapter.",
       "modules": [
         "klayout_tools.cli.mom_cmd",
+        "klayout_tools.cli.parsers.mom",
         "klayout_tools.mom",
         "klayout_tools.mom_outline",
         "klayout_tools.mom_spec"
@@ -988,6 +1004,7 @@
         "klayout_tools.netlist_resistor_recovery",
         "klayout_tools.netlist_search_path",
         "klayout_tools.netlist_subckt",
+        "klayout_tools.netlist_symbol_content",
         "klayout_tools.netlist_unopened_include",
         "klayout_tools.netlist_xschem"
       ]
@@ -1122,6 +1139,7 @@
         "klayout_tools.pex_model_mismatch",
         "klayout_tools.pex_net_map",
         "klayout_tools.pex_merged_leg",
+        "klayout_tools.pex_merged_names",
         "klayout_tools.pex_merged_pins",
         "klayout_tools.pex_net_correspondence",
         "klayout_tools.pex_netlist_text",
@@ -1150,6 +1168,7 @@
       "modules": [
         "klayout_tools.cli.place_and_route_async_cmd",
         "klayout_tools.cli.place_and_route_cmd",
+        "klayout_tools.cli.place_and_route_search_cmd",
         "klayout_tools.netlist_construct_scan",
         "klayout_tools.place_and_route",
         "klayout_tools.place_and_route_cell_libraries",
@@ -1185,6 +1204,7 @@
         "klayout_tools.place_and_route_macro_gaps",
         "klayout_tools.place_and_route_macro_halo",
         "klayout_tools.place_and_route_macro_lib",
+        "klayout_tools.place_and_route_macro_pin_tracks",
         "klayout_tools.place_and_route_m4_grid",
         "klayout_tools.place_and_route_min_area",
         "klayout_tools.place_and_route_min_area_limits",
@@ -1195,6 +1215,7 @@
         "klayout_tools.place_and_route_pin_access",
         "klayout_tools.place_and_route_pin_conductor",
         "klayout_tools.place_and_route_pin_connectivity",
+        "klayout_tools.place_and_route_pin_tracks",
         "klayout_tools.place_and_route_power_stack",
         "klayout_tools.place_and_route_power_stack_index",
         "klayout_tools.place_and_route_pins",
@@ -1215,6 +1236,10 @@
         "klayout_tools._dont_use",
         "klayout_tools.place_and_route_request",
         "klayout_tools.place_and_route_request_checks",
+        "klayout_tools.place_and_route_search",
+        "klayout_tools.place_and_route_search_gates",
+        "klayout_tools.place_and_route_search_outputs",
+        "klayout_tools.place_and_route_search_request",
         "klayout_tools.place_and_route_threads",
         "klayout_tools.place_and_route_resume",
         "klayout_tools.place_and_route_route_overflow",
@@ -1353,6 +1378,7 @@
         "klayout_tools._layout",
         "klayout_tools._macros_blackbox",
         "klayout_tools._magic_input",
+        "klayout_tools._merged_region",
         "klayout_tools._native",
         "klayout_tools._netlist_purge",
         "klayout_tools._openroad_engine",
@@ -1599,6 +1625,7 @@
         "klayout_tools.sim_batch_history",
         "klayout_tools.sim_batch_resume",
         "klayout_tools.sim_batch_resume_map",
+        "klayout_tools.sim_batch_resume_receipt",
         "klayout_tools.sim_batch_reuse",
         "klayout_tools.sim_batch_resume_status",
         "klayout_tools.sim_batch_request_identity",
@@ -1690,6 +1717,8 @@
         "klayout_tools.sim_forms",
         "klayout_tools.sim_homotopy",
         "klayout_tools.sim_form_signals",
+        "klayout_tools.sim_closure_copies",
+        "klayout_tools.sim_include_env",
         "klayout_tools.sim_include_digest",
         "klayout_tools.sim_batch_fleet_rollups",
         "klayout_tools.sim_checkpoint_keys",
@@ -1886,6 +1915,7 @@
         "klayout_tools.post_route_sta_io_constraints",
         "klayout_tools.post_route_sta_path_groups",
         "klayout_tools.post_route_sta_port_check",
+        "klayout_tools.post_route_sta_reg_to_reg",
         "klayout_tools.post_route_sta_register_nets",
         "klayout_tools.post_route_sta_selected_paths",
         "klayout_tools.post_route_sta_stages",
@@ -1931,11 +1961,14 @@
         "klayout_tools.synthesize_order_sensitivity",
         "klayout_tools.synthesize_preplacement",
         "klayout_tools.synthesize_preplacement_library",
+        "klayout_tools.synthesize_preplacement_names",
         "klayout_tools.synthesize_preplacement_netlist",
         "klayout_tools.synthesize_preplacement_verify",
+        "klayout_tools.synthesize_report_check",
         "klayout_tools.synthesize_script",
         "klayout_tools.synthesize_structural",
         "klayout_tools.synthesize_timeout",
+        "klayout_tools.synthesize_unused_sources",
         "klayout_tools.synthesize_x_scan"
       ]
     },
@@ -2310,6 +2343,11 @@
       "consumer": "inspect",
       "exporter": "cli-infra",
       "reason": "Issue #9529: the verb's adapter uses the shared output envelope and --region parser, as every verb does."
+    },
+    {
+      "consumer": "polygons",
+      "exporter": "cli-infra",
+      "reason": "Issue #11108: the verb's adapter uses the shared output envelope and --region parser, as every verb does."
     },
     {
       "consumer": "interface_check",
