@@ -19,7 +19,8 @@ join holds:
   document's directory.
 - :func:`read_extraction_deck` reads the report before the compare runs and
   refuses one that cannot be read, is not an extract report, was written by
-  an engine other than the curated-deck one, records no ``netlist_sha256``,
+  an engine other than the curated-deck one or with a deck module, records no
+  ``netlist_sha256``,
   no ``provenance.deck`` or a ``content_hash`` that is not
   ``sha256:<64 hex>``, or whose ``netlist_sha256`` is not the layout
   netlist's digest.
@@ -35,8 +36,9 @@ names -- and a request without ``layout.extract_report`` produces the report
 it always did.
 
 Only a curated-deck report can be inherited. A runset-engine report's
-``provenance.deck.name`` is the runset's filename, which no deck module
-resolves, so ``--check`` could only ever read the inherited row
+``provenance.deck.name`` is the runset's filename, and a deck module's
+(``deck_file``, issue #11060) is the user file's stem; neither names a deck
+this install ships, so ``--check`` could only ever read the inherited row
 ``unverifiable``
 (:func:`~klayout_tools.extract_runset_flags.provenance_hash_check`).
 """
@@ -143,6 +145,14 @@ def _load_extract_report(path: str) -> dict[str, Any]:
             f"{engine!r}, whose provenance.deck names no deck klt ships, so "
             "klt lvs --check could not verify an inherited hash. Extract with "
             "klt extract --deck, or omit layout.extract_report"
+        )
+    # Issue #11060: a deck module's report carries no ``engine`` key either.
+    if report.get("deck_file") is not None:
+        raise LvsError(
+            f"request.layout.extract_report: '{path}' was extracted with a "
+            "deck module (deck_file), whose provenance.deck names no deck klt "
+            "ships, so klt lvs --check could not verify an inherited hash. "
+            "Omit layout.extract_report"
         )
     return report
 
