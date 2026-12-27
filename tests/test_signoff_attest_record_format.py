@@ -10,11 +10,13 @@ the other ``test_signoff_attest_*`` files, which this change leaves alone."""
 from __future__ import annotations
 
 import json
-import subprocess
 from pathlib import Path
 
 import pytest
 
+from helpers.signoff_record_git import commit_all as _commit
+from helpers.signoff_record_git import git as _git
+from helpers.signoff_record_git import init_repo
 from klayout_tools import signoff_records as rec
 from klayout_tools.cli import main
 from klayout_tools.signoff_attest import AttestationError, build_attestation
@@ -93,24 +95,6 @@ def _line_text(line: dict) -> str:
 
 def _committed(envelope: Path) -> dict:
     return json.loads(envelope.read_text())
-
-
-def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        [
-            "git",
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.invalid",
-            "-c",
-            "commit.gpgsign=false",
-            *args,
-        ],
-        cwd=repo,
-        capture_output=True,
-        text=True,
-    )
 
 
 @pytest.fixture
@@ -263,13 +247,13 @@ def test_presence_and_yaml_entries_get_lines_naming_their_rule(tmp_path, capsys)
     assert "raw_content_hash" not in yaml_line  # informational, never committed here
 
 
-def test_pinned_git_source_gets_its_own_line_after_the_local_ones(tmp_path, capsys):
+def test_pinned_git_source_gets_its_own_line_after_the_local_ones(
+    tmp_path, capsys, monkeypatch
+):
     repo = _attest_repo(tmp_path)
-    (repo / ".git").rmdir()
-    assert _git(repo, "init", "-q", "-b", "main").returncode == 0
+    init_repo(repo, monkeypatch)
     (repo / "vendor").write_text("library\n")
-    assert _git(repo, "add", "-A").returncode == 0
-    assert _git(repo, "commit", "-q", "-m", "base").returncode == 0
+    _commit(repo, "base")
     commit = _git(repo, "rev-parse", "HEAD").stdout.strip()
     source = {
         "repo": ".",

@@ -14,6 +14,9 @@ import json
 
 import pytest
 
+from helpers.signoff_record_git import commit_all as _commit
+from helpers.signoff_record_git import git as _git
+from helpers.signoff_record_git import init_repo
 from klayout_tools import signoff_records as rec
 from klayout_tools.cli import main
 from klayout_tools.signoff import build_tier_report
@@ -33,14 +36,13 @@ from test_signoff_attest_record_format import (
     RECORDS,
     _attest,
     _check,
-    _git,
     _item1_inventory,
     _line_text,
     _lines,
     _records_path,
     _rewrite_lines,
 )
-from test_signoff_manifest_glob import _commit, _hygiene_repo, _sources_repo
+from test_signoff_manifest_glob import _hygiene_repo, _sources_repo
 
 
 def _graded(repo, envelope, item: int) -> dict:
@@ -321,10 +323,9 @@ def test_check_and_grader_agree_for_a_yaml_select_entry(
 # --- the point of the format: plain git merges disjoint PRs ----------------- #
 
 
-def _git_repo(tmp_path) -> tuple:
+def _git_repo(tmp_path, monkeypatch) -> tuple:
     repo = _attest_repo(tmp_path)
-    (repo / ".git").rmdir()
-    assert _git(repo, "init", "-q", "-b", "main").returncode == 0
+    init_repo(repo, monkeypatch)
     sources = ["design/a.sch", "design/b.sch", "design/c.sch"]
     for name in sources:
         (repo / name).write_text(f"v {{{name}}}\n")
@@ -332,8 +333,7 @@ def _git_repo(tmp_path) -> tuple:
         repo, 1, _inventory(1, sources=sources, derived=_item1_inventory()["derived"])
     )
     assert _attest(repo, 1, inventory)[0] == 0
-    assert _git(repo, "add", "-A").returncode == 0
-    assert _git(repo, "commit", "-q", "-m", "base").returncode == 0
+    _commit(repo, "base")
     return repo, inventory
 
 
@@ -342,16 +342,17 @@ def _renew(repo, inventory: str, branch: str, name: str) -> None:
     assert _git(repo, "checkout", "-q", "-b", branch, "main").returncode == 0
     (repo / name).write_text(f"edited on {branch}\n")
     assert _attest(repo, 1, inventory)[0] == 0
-    assert _git(repo, "add", "-A").returncode == 0
-    assert _git(repo, "commit", "-q", "-m", branch).returncode == 0
+    _commit(repo, branch)
 
 
 def _digest(path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def test_prs_touching_disjoint_files_merge_with_plain_git(tmp_path, capsys):
-    repo, inventory = _git_repo(tmp_path)
+def test_prs_touching_disjoint_files_merge_with_plain_git(
+    tmp_path, capsys, monkeypatch
+):
+    repo, inventory = _git_repo(tmp_path, monkeypatch)
     _renew(repo, inventory, "pr-a", "design/a.sch")
     _renew(repo, inventory, "pr-c", "design/c.sch")
     envelope = repo / "evidence" / "item1.json"
@@ -376,8 +377,8 @@ def test_prs_touching_disjoint_files_merge_with_plain_git(tmp_path, capsys):
     assert _verdict(_graded(repo, envelope, 1)) == ("met", None)
 
 
-def test_two_prs_renewing_the_same_file_still_conflict(tmp_path):
-    repo, inventory = _git_repo(tmp_path)
+def test_two_prs_renewing_the_same_file_still_conflict(tmp_path, monkeypatch):
+    repo, inventory = _git_repo(tmp_path, monkeypatch)
     _renew(repo, inventory, "pr-a1", "design/a.sch")
     _renew(repo, inventory, "pr-a2", "design/a.sch")
 
@@ -390,15 +391,15 @@ def test_two_prs_renewing_the_same_file_still_conflict(tmp_path):
 
 
 @pytest.mark.parametrize("mutation", ["missing_database", "narrowed_coverage"])
-def test_a_pinned_git_source_line_is_required_and_verified(tmp_path, capsys, mutation):
+def test_a_pinned_git_source_line_is_required_and_verified(
+    tmp_path, capsys, mutation, monkeypatch
+):
     """The grading basis is the git index (issue #5857), so the committed
     artifacts are committed here before grading, as a real repo has them."""
     repo = _attest_repo(tmp_path)
-    (repo / ".git").rmdir()
-    assert _git(repo, "init", "-q", "-b", "main").returncode == 0
+    init_repo(repo, monkeypatch)
     (repo / "vendor").write_text("library\n")
-    assert _git(repo, "add", "-A").returncode == 0
-    assert _git(repo, "commit", "-q", "-m", "base").returncode == 0
+    _commit(repo, "base")
     source = {
         "repo": ".",
         "commit": _git(repo, "rev-parse", "HEAD").stdout.strip(),
@@ -408,8 +409,7 @@ def test_a_pinned_git_source_line_is_required_and_verified(tmp_path, capsys, mut
     inventory = _write_inventory(repo, 1, schema_version=2, sources=[source])
     code, envelope = _attest(repo, 1, inventory, capsys)
     assert code == 0
-    assert _git(repo, "add", "-A").returncode == 0
-    assert _git(repo, "commit", "-q", "-m", "evidence").returncode == 0
+    _commit(repo, "evidence")
 
     graded = _graded(repo, envelope, 1)
 
@@ -432,15 +432,13 @@ def test_a_pinned_git_source_line_is_required_and_verified(tmp_path, capsys, mut
         assert (gap["path"], gap["reason"]) == (git_member, "records_incomplete")
 
 
-def test_an_uncommitted_records_file_cannot_be_verified(tmp_path, capsys):
+def test_an_uncommitted_records_file_cannot_be_verified(tmp_path, capsys, monkeypatch):
     """Issue #5857: the index, not the working tree, is the grading basis --
     an uncommitted records file is as unverifiable as an uncommitted input."""
     repo = _attest_repo(tmp_path)
-    (repo / ".git").rmdir()
-    assert _git(repo, "init", "-q", "-b", "main").returncode == 0
+    init_repo(repo, monkeypatch)
     inventory = _write_inventory(repo, 1, _item1_inventory())
-    assert _git(repo, "add", "-A").returncode == 0
-    assert _git(repo, "commit", "-q", "-m", "base").returncode == 0
+    _commit(repo, "base")
     code, envelope = _attest(
         repo, 1, inventory, capsys
     )  # its records file: uncommitted

@@ -6,12 +6,14 @@ cannot collide and inventory drift is named."""
 from __future__ import annotations
 
 import json
-import os
 import sys
 import threading
 
 import pytest
 
+from helpers.signoff_record_git import commit_all as _commit
+from helpers.signoff_record_git import git as _git
+from helpers.signoff_record_git import init_repo
 from klayout_tools import signoff_publish
 from klayout_tools import signoff_records as rec
 from klayout_tools.cli import main
@@ -20,7 +22,6 @@ from test_signoff import _attest_repo, _inventory, _manifest, _write_inventory
 from test_signoff_attest_record_format import (
     _attest,
     _check,
-    _git,
     _item1_inventory,
     _lines,
     _records_path,
@@ -30,31 +31,12 @@ from test_signoff_attest_record_grading import _graded, _renew, _verdict
 _OK = [sys.executable, "-c", "pass"]
 
 
-@pytest.fixture(autouse=True)
-def _no_ambient_git_identity(monkeypatch):
-    """A CI runner has no git identity, and a developer's global config must
-    not stand in for one here."""
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
-    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
-    monkeypatch.setenv("GIT_CONFIG_KEY_0", "user.useConfigOnly")
-    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "true")
-
-
-def _commit(repo, message: str) -> None:
-    """Commit with the identity `_git` passes: these repos configure none."""
-    for args in (("add", "-A"), ("commit", "-qm", message)):
-        result = _git(repo, *args)
-        assert result.returncode == 0, result.stdout + result.stderr
-
-
 # --- item 8 ----------------------------------------------------------------- #
 
 
-def _item8_repo(tmp_path) -> tuple:
+def _item8_repo(tmp_path, monkeypatch) -> tuple:
     repo = _attest_repo(tmp_path)
-    (repo / ".git").rmdir()
-    assert _git(repo, "init", "-q", "-b", "main").returncode == 0
+    init_repo(repo, monkeypatch)
     (repo / "report.md").write_text("# characterization\n")
     (repo / "evidence" / "sim_tt.json").write_text(
         json.dumps(
@@ -95,8 +77,10 @@ def _item8_repo(tmp_path) -> tuple:
     "damage,reason",
     [("edit", "stale_evidence"), ("delete", "unverifiable_provenance")],
 )
-def test_item8_is_held_to_its_records_verdict(tmp_path, capsys, damage, reason):
-    repo, inventory = _item8_repo(tmp_path)
+def test_item8_is_held_to_its_records_verdict(
+    tmp_path, capsys, damage, reason, monkeypatch
+):
+    repo, inventory = _item8_repo(tmp_path, monkeypatch)
     code, envelope = _attest(repo, 8, inventory, capsys)
     assert code == 0
     _commit(repo, "attestation")
@@ -181,10 +165,11 @@ def test_a_destination_under_a_file_is_refused_by_name(tmp_path):
 # --- neighboring members merge ---------------------------------------------- #
 
 
-def test_prs_touching_neighboring_records_merge_with_plain_git(tmp_path, capsys):
+def test_prs_touching_neighboring_records_merge_with_plain_git(
+    tmp_path, capsys, monkeypatch
+):
     repo = _attest_repo(tmp_path)
-    (repo / ".git").rmdir()
-    assert _git(repo, "init", "-q", "-b", "main").returncode == 0
+    init_repo(repo, monkeypatch)
     derived = _item1_inventory()["derived"]
     inventory = _write_inventory(
         repo,

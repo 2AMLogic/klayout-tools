@@ -14,6 +14,9 @@ import json
 import pytest
 
 from helpers.signoff_item9 import make_repo
+from helpers.signoff_record_git import commit_all as _commit
+from helpers.signoff_record_git import git as _git
+from helpers.signoff_record_git import init_repo
 from klayout_tools import signoff_records as rec
 from klayout_tools.cli import main
 from klayout_tools.signoff_characterization import (
@@ -26,13 +29,12 @@ from test_signoff_attest_record_format import (
     _attest,
     _check,
     _committed,
-    _git,
     _item1_inventory,
     _lines,
     _rewrite_lines,
 )
 from test_signoff_attest_record_grading import _graded, _verdict
-from test_signoff_manifest_glob import _commit, _sources_repo
+from test_signoff_manifest_glob import _sources_repo
 
 
 def _refusals(row: dict) -> list[tuple[object, str]]:
@@ -64,11 +66,10 @@ def test_a_member_the_inventory_does_not_declare_is_refused(tmp_path, capsys):
 
 
 def test_a_git_line_that_disagrees_with_the_declared_digest_is_refused(
-    tmp_path, capsys
+    tmp_path, capsys, monkeypatch
 ):
     repo = _attest_repo(tmp_path)
-    (repo / ".git").rmdir()
-    assert _git(repo, "init", "-q", "-b", "main").returncode == 0
+    init_repo(repo, monkeypatch)
     (repo / "vendor").write_text("library\n")
     _commit(repo, "base")
     source = {
