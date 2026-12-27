@@ -289,6 +289,16 @@ the same one-status-many-reasons shape as `implausible_solution`, so the
 `--batch-set` aggregate, which only references per-request reports by path) is
 unchanged. See [`docs/cli/sim.md`](cli/sim.md)'s "AC return-ratio metrics".
 
+`measurements[].tian` (issue #11163) gains four `metric` tokens:
+`unity_crossing_count` (an ordinary scalar; `0` when a valid sweep has no 0 dB
+crossing) and the same three all-crossing tokens as `transfer`,
+`phase_margin_min_deg`, `gain_margin_min_db` and `encirclement_count`. Additive
+only: the earlier tokens and their entries are unchanged. An all-crossing
+entry's `tian` member gains optional `margins` and `verdict` members, with the
+shapes, grading, `status: "inconclusive"` and `margin_ambiguous` diagnostic
+described for `transfer` above. No `schema_version` bump. See
+[`docs/cli/sim.md`](cli/sim.md)'s "Dual-injection stability metrics".
+
 `klt sim --check <report>` (issue #5821) is the reader half of the two netlist fields below: it emits the shared `--check` payload plus additive `diagnosis`/`note` members. Issue #9462 adds, additively, a `checks[]` row `status: "not_recorded"`, a `skipped[]` row `accepted_by`, and a top-level `pdk_stamp` (see "A PDK-root include is accepted on the report's PDK stamp" below).
 
 `klt sim` also gains an additive `environment.netlist_identity` (normalised,
@@ -729,6 +739,14 @@ never timed. `worst_slack_ns` still reports `1e+39` verbatim; `timing_status`
 reports `"unconstrained"` alongside it, and neither command's
 `schema_version` moved. See `docs/cli/place-and-route.md`'s "I/O timing
 constraints ... and `timing_status`" section for the full derivation.
+`klt place-and-route` also reports the pins behind `antenna_violation_count`
+(issue #11119; additive, no `schema_version` bump): `antenna_violations` (at
+most 100 of `{net, instance, pin, layer, check, ratio, limit}`, worst first),
+`antenna_violation_entry_count` (the untruncated total) and
+`antenna_report_path`. `antenna_violations` is `[]` only for a route known to
+be clean; an unparsed report is `null`. See `docs/cli/place-and-route.md`'s
+"Which pins violate" section.
+
 `clock_mode` (`"ideal"` | `"propagated"`) follows the same pattern on both
 commands: `klt sta` has carried it since issue #2739, and `klt
 place-and-route` reports it at top level, on every `stages[]` entry and in
@@ -1520,6 +1538,25 @@ own request is never the fallback. The fields describe the launch
 configuration; a caller init line or a netlist `.control` command can override
 the pin afterwards. Additive fields only; no `schema_version` bump.
 
+**Deck-list pool width (issue #10710).** A `mode: "decks"` report's
+`environment.max_workers` is the pool the worker ran, read from the worker's
+own report or -- for a `batch` job killed before it published one
+(`batch_job_timeout`, `batch_job_failed`) -- recovered from the pool record
+(`pool.json` in the job's output root) the worker wrote before its first unit, which also
+restores `mem_per_worker_mb` and `memory_cap` when the memory cap applied. A
+runner image predating the record leaves `max_workers` `null`: unknown, never
+taken from the request. A recovered width is compared with an explicit
+`options.max_workers` exactly as a collected one is, so such a report can
+carry `environment.remote.pool_diagnostic`. A split report carries each
+shard's observed width as `environment.remote.shards[].max_workers`
+(`null` when that shard's is unknown), on `--attach` as well, and its
+top-level `environment.max_workers` is the one width every shard observed --
+`null` when they differ or any is unknown, so the first slice's width is
+never presented as the whole run's. `shards[].max_workers` is additive; the
+top-level `max_workers` of a split report, formerly a copy of the first
+slice's, keeps its type. No `schema_version` bump. See
+[`docs/cli/sim.md`](cli/sim.md), "The worker pool of a batch deck list".
+
 `klt sim --backend batch --dry-run`'s `published_runner.images[]` entries
 (issue #5851) gain the additive `ngspice_version` and `pdk_snapshot` fields
 each AMI-manifest image publishes, `null` for a legacy entry — the same
@@ -1642,6 +1679,17 @@ carries the producing host's absolute path and keeps verifying unchanged.
 Same field types, no `schema_version` bump. See
 [`docs/cli/drc.md`](cli/drc.md)'s "--check" and
 [`docs/cli/lvs.md`](cli/lvs.md)'s "klayout-runset".
+
+`klt pdk find --portable-paths` (issue #11261) writes `root` as `"$PDK_ROOT"`.
+Asset targets and dangling link locations inside the store use
+`"$PDK_ROOT/<relative>"`, preserving short in-store aliases. External targets,
+external link locations and competing install roots (`ambiguous_roots[].root`)
+use `~/...` under `$HOME` and `null` elsewhere. A `resolved_via` label uses
+the home-relative search root when available, or just the search step for
+an absolute location outside home. The report carries
+`portable_paths: true` and passes `klt env-provenance lint-envelope` with an
+empty allow-list; the default report is unchanged and `klt pdk env` keeps
+absolute paths. See [`docs/cli/pdk.md`](cli/pdk.md)'s "Committable paths".
 
 `klt lef-abstract` writes its `tech_lef` the same way since issue #9155: the
 tech LEF it read, relative to the root `find_pdk` resolved for
@@ -3098,7 +3146,7 @@ its handle in an ordinary checkout.
 
 | Command | Field(s) | `SCHEMA_VERSION` |
 |---|---|---|
-| `place-and-route` | `def_path`, `unrouted_def_path`, `gds_path`, `verilog_path`, `library_limit_report_path` (also in the route stage and per-corner entries, null when no report is available, additive in #7588) (plain strings by default; a request with `portable_paths: true` rewrites these and the other path fields to `{path, scope}` / `$PDK_ROOT/...` so the report is committable, issue #3820 — see `cli/place-and-route.md` → Response) | 1 |
+| `place-and-route` | `def_path`, `unrouted_def_path`, `gds_path`, `verilog_path`, `library_limit_report_path` (also in the route stage and per-corner entries, null when no report is available, additive in #7588), `antenna_report_path` (also in the route stage and per-corner entries, null when no report was written, additive in #11119) (plain strings by default; a request with `portable_paths: true` rewrites these and the other path fields to `{path, scope}` / `$PDK_ROOT/...` so the report is committable, issue #3820 — see `cli/place-and-route.md` → Response) | 1 |
 | `place-and-route` (nested `spef_sta` block) | `spef_path`, `sdf_path` | (parent's `SCHEMA_VERSION` = 1) |
 | `equiv` | `artifacts.{script_path,netlist_path,log_path}`, `artifacts.stage2_{script_path,log_path}` | 1 |
 | `gen` | `gds_path` | 1 |
@@ -3673,8 +3721,12 @@ klayout` DRC report carries a top-level `deck_output` object —
 the deck's own captured stdout (tail-capped at 500 lines, temp work-dir
 paths scrubbed to a placeholder; `line_count` counts the whole stdout).
 Like `coverage_assertion` it is additive and optional from a consumer's
-perspective, but unlike it the field is always present on a klayout-engine
-report that produced a verdict. It is execution evidence to cite, never a
+perspective, but unlike it the field is present on every klayout-engine
+report that produced a verdict, unless the caller passed
+`--omit-deck-output` (request field `omit_deck_output`, issue #11117), which
+leaves it out (from `reports.native` under `--engine both`) so that runs
+whose logs differ only in timing and memory values write identical reports.
+It is execution evidence to cite, never a
 status upgrade: a zero-finding, zero-category run stays `coverage_unknown`
 (exit 4) and `--expect-rule-categories 0` remains rejected. `--rerun`
 excludes `deck_output` from the drift diff.
@@ -4037,7 +4089,7 @@ attest`'s stream checks.
 
   | Command | `error.code` | Meaning |
   |---------|--------------|---------|
-  | `sim` | `engine_version_unmet` | The request's `engine_version` pin (`"MAJOR"` or `"MAJOR.MINOR"`) is not satisfied by the engine that would run it, or the version could not be determined (fail closed). Raised before any corner simulates on the `local`/`local-parallel` backends. On `remote`/`batch` the pin travels with the job: the runner's own `local-parallel` `klt sim` raises it there before any corner simulates (0.8.0+ runners), surfacing per unit as `batch_job_failed` with `runner_code: "engine_version_unmet"` and then as this top-level code when the submitter's post-run check finds no report version; the submitter's post-run check against the report's `environment.engine_version` remains the fail-closed backstop for a runner too old to enforce the field. The *tool* is unavailable. See [docs/cli/sim.md](cli/sim.md) "Pinning the simulator version". |
+  | `sim` | `engine_version_unmet` | The request's `engine_version` pin -- exact (`"MAJOR"` or `"MAJOR.MINOR"`) or a minimum (`">=MAJOR"` or `">=MAJOR.MINOR"`, [#11215](https://github.com/2AMLogic/klayout-tools/issues/11215): that version or newer; the message shows the `>=`) -- is not satisfied by the engine that would run it, or the version could not be determined (fail closed). Raised before any corner simulates on the `local`/`local-parallel` backends. On `remote`/`batch` the pin travels with the job: the runner's own `local-parallel` `klt sim` raises it there before any corner simulates (0.8.0+ runners), surfacing per unit as `batch_job_failed` with `runner_code: "engine_version_unmet"` and then as this top-level code when the submitter's post-run check finds no report version; the submitter's post-run check against the report's `environment.engine_version` remains the fail-closed backstop for a runner too old to enforce the field. The *tool* is unavailable. See [docs/cli/sim.md](cli/sim.md) "Pinning the simulator version". |
   | `sim` | `pdk_version_unmet` | The request's `models.pdk_version` pin is not satisfied by the installed PDK (`mismatch` or `unknown` identity), the PDK could not be resolved, or the pin was given with neither `models.pdk` nor `models.pdk_root`. Raised before any corner simulates on `local`/`local-parallel`; `remote`/`batch` reject the field with an uncoded request error (worker-side check tracked in #3462). See [docs/cli/sim.md](cli/sim.md) "Pinning the PDK revision". |
   | `sim` | `unsupported_analysis` | The request names a periodic analysis (`pss`, `pnoise`, `pac`) that `klt sim` does not implement. The *capability* is absent regardless of simulator build. Raised before any corner runs. See [docs/cli/sim.md](cli/sim.md) "Supported analyses". |
   | `sim` | `model_option_excluded` | `options.fail_on_diagnostic` / `--fail-on-diagnostic` names this pre-flight diagnostic code and the check emitted it (issue #10314): the netlist instantiates a model the resolved PDK variant's own LVS option selection does not build (a gf180mcuD 2k poly resistor under `poly_res=1k`). Raised while the request is prepared — before any corner simulates or any batch job is submitted, on every backend and for `--dry-run` — and by `klt sim --check-models`. Additive `error.diagnostics[]` carries the warning records the report would otherwise hold (`variant`, `model`, `instances`, `option`, `selected`, `required`, variant-relative `evidence`). Without the selection the same records are top-level `diagnostics[]` warnings and the exit code is unchanged. Not retryable: change the netlist, the variant, or the selection. See [docs/cli/sim.md](cli/sim.md) "Models the variant's options exclude". |
