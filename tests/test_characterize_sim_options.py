@@ -19,6 +19,7 @@ from klayout_tools.characterize_sim_options import (
     merge_sim_options,
     resolve_sim_options,
 )
+from klayout_tools.sim_checkpoint_file import INIT_KEYED
 from test_characterize import (
     _batch_request,
     _inverter_request,
@@ -399,6 +400,59 @@ def test_interrupted_leg_resumes_only_under_the_same_init_lines(
 
     assert report["corners"][0]["status"] == "pass"
     assert report["environment"]["resume"]["resumed_corners"] == reused
+
+
+@_SKIP_NO_NGSPICE
+@pytest.mark.parametrize(
+    "written_options, names_request, reused",
+    [
+        ({"ngspice_init": ["set measureprec=3"]}, True, 0),  # since removed
+        ({"ngspice_init": ["set measureprec=3"]}, False, 0),
+        ({}, True, 1),  # names this very request, so none ran
+        ({}, False, 0),  # cannot be established
+    ],
+)
+def test_checkpoint_from_before_init_lines_were_keyed(
+    tmp_path, monkeypatch, capsys, written_options, names_request, reused
+):
+    """An old writer's fingerprint is the same with or without init lines, so
+    only its request digest can show which this checkpoint ran under."""
+    run = partial(
+        _resume_leg,
+        tmp_path,
+        analysis={"kind": "tran", "args": "1n 10n"},
+        measurements=[{"name": "v", "spice": ".meas tran v FIND v(out) AT=5n"}],
+    )
+    current = sim_checkpoint._checkpoint_fingerprint
+    record = sim_checkpoint._Checkpoint.record
+
+    def _record_then_die(self, *args):
+        record(self, *args)
+        raise _Interrupted
+
+    with monkeypatch.context() as patched:
+        patched.setattr(
+            sim_checkpoint,
+            "_checkpoint_fingerprint",
+            lambda **inputs: current(**{**inputs, "ngspice_init": ()}),
+        )
+        patched.setattr(sim_checkpoint._Checkpoint, "record", _record_then_die)
+        with pytest.raises(_Interrupted):
+            run(written_options)
+    (path,) = tmp_path.rglob("checkpoint.json")
+    document = json.loads(path.read_text())
+    del document[INIT_KEYED]
+    if not names_request:
+        del document["request_sha256"]
+    path.write_text(json.dumps(document))
+    capsys.readouterr()
+
+    report = run({})
+
+    assert report["corners"][0]["status"] == "pass"
+    assert report["environment"]["resume"]["resumed_corners"] == reused
+    notice = "written before options.ngspice_init was fingerprinted"
+    assert (notice in capsys.readouterr().err) is not reused
 
 
 #: ``_checkpoint_fingerprint`` of the inputs below as computed before

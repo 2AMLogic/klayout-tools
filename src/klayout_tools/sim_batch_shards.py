@@ -77,8 +77,9 @@ _EXECUTION_ONLY_OPTIONS = frozenset(
 def resume_request_sha256(request: dict[str, Any]) -> str:
     """Digest of the request fields a finished corner depends on, for the
     checkpoint and the completion record. The resume fingerprint omits some of
-    them (``options.ngspice_init``). Everything outside the two execution-only
-    sets above counts, so a field added later prevents reuse until listed."""
+    them (``options.retry_on_convergence_error``). Everything outside the two
+    execution-only sets above counts, so a field added later prevents reuse
+    until listed."""
     kept = {k: v for k, v in request.items() if k not in _EXECUTION_ONLY_FIELDS}
     options = kept.get("options")
     if isinstance(options, dict):

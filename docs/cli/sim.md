@@ -4229,7 +4229,8 @@ provenance: `remote` (the `environment.remote` it reported), `history`
 [#10653](https://github.com/2AMLogic/klayout-tools/issues/10653),
 `worker_models_lib_sha256`, the model library each corner's worker reported
 ([rule](#resume-models-lib-reuse)). The `request_sha256`
-includes `options.ngspice_init`, which the fingerprint omits, and leaves out
+covers fields the fingerprint omits, such as
+`options.retry_on_convergence_error`, and leaves out
 `backend`, `batch`, `remote` and options that only affect execution, such as
 `options.timeout_s` and `options.max_workers`. It is omitted when the reused
 corners cannot be tied to a request (only a `--submit-only` shard map names
@@ -7216,8 +7217,8 @@ three gaps directly, as an extension of `local`/`local-parallel` (and any
   — never silently reused against a since-modified request. A `batch`
   checkpoint also records the digest described under "Completion records for
   multi-job sweeps". If a field outside the fingerprint that can change a
-  result differs, such as `options.ngspice_init`, `--resume` prints a notice
-  and runs every corner again. For Monte Carlo
+  result differs, such as `options.retry_on_convergence_error`, `--resume`
+  prints a notice and runs every corner again. For Monte Carlo
   the fingerprint also covers each sample's drawn seeds
   ([#8390](https://github.com/2AMLogic/klayout-tools/issues/8390)). Changing
   `monte_carlo.seed` starts the local run fresh and makes a retained batch
@@ -7227,7 +7228,11 @@ three gaps directly, as an extension of `local`/`local-parallel` (and any
   The ordered `options.ngspice_init` lines are part of the fingerprint too
   ([#11270](https://github.com/2AMLogic/klayout-tools/issues/11270)). A
   checkpoint or shard map written before that for a request that declares them
-  no longer matches; a request without them keeps its fingerprint.
+  no longer matches; a request without them keeps its fingerprint. Such an
+  older checkpoint does not show whether its corners ran under init lines, so
+  `--resume` reuses it, on any backend, only if it records the digest of this
+  same request (execution-only fields aside). Otherwise, including when it
+  records no digest, `--resume` prints a notice and runs every corner again.
 
   When the deck uses `.include` or selects a section with `.lib <file> <section>`,
   the fingerprint covers the library and the files it loads, including nested
