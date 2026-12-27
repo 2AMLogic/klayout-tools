@@ -147,7 +147,10 @@
 #   LOOM_SWEEP_WALLCLOCK_CEILING_SECS  Optional hard wall-clock ceiling on
 #                          the ENTIRE spawned session (not each leaf process)
 #                          — enforced via the systemd scope's
-#                          `RuntimeMaxSec=` when a quota wrap applies.
+#                          `RuntimeMaxSec=` when a quota wrap applies; nested
+#                          in a running Loom scope, by `loom-daemon agent-deadline` around this
+#                          launch's own process tree, and the launch is
+#                          refused (78) when that cannot be set up (#16272).
 #                          Precedence: this env var ->
 #                          `autonomous.spawnWallClockCeilingSecs` config ->
 #                          default `0` (disabled). Off by default for the
@@ -198,8 +201,8 @@
 # CPU-quota enforcement mechanism (issue #5111 — nothing bounded a sweep's
 # CPU, so an agent-written driver ran 8 concurrent `ngspice` processes and
 # saturated an entire 8-core host with no overall wall-clock/CPU limit).
-# When a Linux host with a reachable `systemd --user` manager is detected
-# (see lib/systemd-user.sh), the final `claude`/`claude-wrapper.sh` exec is
+# When the Linux scope probe succeeds (see lib/agent-scope.sh),
+# the final `claude`/`claude-wrapper.sh` exec is
 # wrapped in `systemd-run --user --scope -p CPUQuota=<budget*100>%`, an
 # ACTUAL kernel cgroup quota: the whole process tree the sweep spawns (this
 # script's own descendants, however many leaf processes it forks) can never
@@ -462,147 +465,54 @@ if [[ "${LOOM_SWEEP_CPU_QUOTA:-1}" != "0" ]]; then
         unset LOOM_SWEEP_CPU_INFLIGHT
     fi
 
-    _systemd_user_lib="${_script_dir}/lib/systemd-user.sh"
-    if [[ -f "$_systemd_user_lib" ]]; then
-        # shellcheck source=./lib/systemd-user.sh
-        source "$_systemd_user_lib"
-    fi
-
-    if command -v is_linux_systemd >/dev/null 2>&1 && is_linux_systemd; then
-        # OOMPolicy (issues #11076, #17367): default to `continue` when no
-        # MemoryMax is applied (so an OOM-killed child does not SIGTERM the
-        # claude CLI under systemd's default `stop`). When MemoryMax IS applied
-        # and systemd accepts `OOMPolicy=kill` (which sets cgroup v2
-        # `memory.oom.group=1`), upgrade to `kill` so a memcg OOM event
-        # terminates the entire agent scope atomically instead of picking off
-        # leaf children indefinitely while a fork tree stays alive.
-        _oom_policy="continue"
-        _mem_max_applied=""
-        # MemoryMax sized by `loom-daemon ram-scope-limit` (issues #11094, #16271):
-        # an over-budget build fails inside its own cgroup rather than the
-        # kernel's global OOM killer choosing a victim. The policy and the
-        # systemd probe live in `loom-daemon ram-scope-limit` (exit 0 apply,
-        # 3 rejected by systemd, anything else — incl. an older binary — no limit).
-        # Its stderr is one `ram-scope-limit: …` line naming the source that
-        # decided (env, config tier or default; issue #12246), so it is kept.
-        # requires-daemon: ram-scope-limit optional   #11094 — any non-0/3 exit (incl. an older binary's unknown-subcommand error) means the scope runs with no MemoryMax, exactly the pre-#11094 behaviour.
-        # shellcheck source=lib/locate-daemon-bin.sh
-        source "${_script_dir}/lib/locate-daemon-bin.sh"
-        _scope_bin="$(loom_locate_daemon_bin "$WORKSPACE" 2>/dev/null || true)"
-        _mem_rc=0
-        _mem_max_mb="$([[ -n "$_scope_bin" ]] && "$_scope_bin" ram-scope-limit --workspace "$WORKSPACE" --probe)" || _mem_rc=$?
-        case "$_mem_rc:$_mem_max_mb" in
-            0:[0-9]*) _mem_max_applied="$_mem_max_mb"
-                log_info "spawn-claude: scope MemoryMax=${_mem_max_mb}M (autonomous.agentMemoryMax=off or LOOM_SWEEP_MEMORY_MAX=0 disables; issue #11094)" ;;
-            3:[0-9]*) log_warn "spawn-claude: MemoryMax=${_mem_max_mb}M rejected by systemd (memory controller not delegated?); scope runs without a memory limit (issue #11094)" ;;
-        esac
-        if [[ -n "$_mem_max_applied" ]]; then
-            if systemd-run --user --scope --quiet -p "OOMPolicy=kill" -- true >/dev/null 2>&1; then
-                _oom_policy="kill"
-                log_info "spawn-claude: scope OOMPolicy=kill (memory.oom.group=1; whole-scope atomic OOM kill alongside MemoryMax; issue #17367)"
-            else
-                log_warn "spawn-claude: systemd rejected OOMPolicy=kill; falling back to OOMPolicy=continue (issue #17367)"
-            fi
-        fi
-        _cpu_quota_props=(-p "CPUQuota=${_cpu_quota_pct}%" -p "OOMPolicy=${_oom_policy}")
-        if [[ -n "$_mem_max_applied" ]]; then
-            _cpu_quota_props+=(-p "MemoryMax=${_mem_max_applied}M")
-        fi
-        # MemorySwapMax=0 (#16271): a scope that runs into its MemoryMax must
-        # be killed, not swapped out — on a host with swap an unbounded scope
-        # would otherwise push everyone else's pages into swap first. Probed on
-        # its own: both quota probes below share this props array, so an
-        # unprobed property a host rejects (cgroup v1 without swap accounting,
-        # a memory controller that is not delegated) would fail BOTH probes and
-        # cost that host its CPUQuota and OOMPolicy as well.
-        if systemd-run --user --scope --quiet -p "MemorySwapMax=0" -- true >/dev/null 2>&1; then
-            _cpu_quota_props+=(-p "MemorySwapMax=0")
-        else
-            log_warn "spawn-claude: systemd rejected MemorySwapMax=0 (no swap accounting, or the memory controller is not delegated); the scope may use swap (issue #16271)"
-        fi
-        # requires-daemon: tasks-scope-limit optional   #17367 — an older binary omits TasksMax.
-        # The daemon sizes and probes TasksMax independently of the memory controller.
-        if [[ -n "$_scope_bin" ]] && _tasks_max="$("$_scope_bin" tasks-scope-limit --probe)" \
-            && [[ "$_tasks_max" =~ ^[1-9][0-9]*$ ]]; then
-            _cpu_quota_props+=(-p "TasksMax=${_tasks_max}")
-            log_info "spawn-claude: scope TasksMax=${_tasks_max} (issue #17367)"
-        fi
-        # oom_score_adj (#16271): the kernel's OOM killer adds it to a
-        # process's badness, so the higher a process's value the sooner it
-        # dies. The daemon's unit holds 100 (daemon_start::render); this puts
-        # the agent at 200 so a starved host kills the agent before the daemon
-        # that would relaunch it. An unprivileged process may only RAISE its
-        # own value, and a child inherits its parent's, so the raise belongs
-        # here: an agent spawned by a daemon at 100 would otherwise sit level
-        # with it.
-        _oom_adj="$(cat /proc/self/oom_score_adj 2>/dev/null || echo 200)"
-        if [[ "$_oom_adj" =~ ^-?[0-9]+$ ]] && (( _oom_adj < 200 )); then
-            if echo 200 >/proc/self/oom_score_adj 2>/dev/null; then
-                log_info "spawn-claude: scope oom_score_adj=200 (daemon at 100; a starved host kills the agent first; issue #16271)"
-            else
-                log_warn "spawn-claude: could not raise oom_score_adj to 200; under memory pressure the agent is not preferred over the daemon (issue #16271)"
-            fi
-        fi
+    # The scope itself — slice, unit naming, MemoryMax (#11094),
+    # OOM policy (#11076/#17367), the probe and its fallbacks — is
+    # `lib/agent-scope.sh`, shared with spawn-codex.sh and spawn-generic.sh
+    # since #16272. What stays here is the CPU quota this launcher computes
+    # for it, and this launcher's own #5111 wording for the outcome. A missing
+    # helper is a broken install: degrade to the advisory-only path every
+    # host without a user manager already takes, loudly, rather than fail
+    # the launch.
+    LOOM_AGENT_SCOPE_OUTCOME="missing"
+    if [[ -f "${_script_dir}/lib/agent-scope.sh" ]]; then
+        # shellcheck source=./lib/agent-scope.sh
+        source "${_script_dir}/lib/agent-scope.sh"
+        _cpu_quota_props=(-p "CPUQuota=${_cpu_quota_pct}%")
         if [[ "$_cpu_wallclock" != "0" ]]; then
             _cpu_quota_props+=(-p "RuntimeMaxSec=${_cpu_wallclock}")
         fi
-        # Predictable unit naming + a dedicated slice (issue #6129): a
-        # `systemd-run --user --scope` invocation with no --unit= gets an
-        # opaque, systemd-generated name (`run-r<32-hex>.scope`, exactly the
-        # shape #6129's incident had to `grep` command lines to find), and
-        # with no --slice= it lands wherever the default policy places it. An
-        # operator draining a host — or this repo's own quiesce tooling
-        # (loom-daemon-quiesce.sh, #6129) — needs to enumerate every one of
-        # these scopes AS A GROUP without matching on `claude-wrapper.sh -p
-        # /loom:` argv text (fragile: breaks the moment a role/prompt name
-        # changes). `loom-agent-<pid>-<rand>.scope` is unique per spawn (pid
-        # is THIS spawn-claude.sh invocation's own pid, stable across the
-        # niceness re-exec above since exec preserves it; the random suffix
-        # guards a pid reused across two spawns in the same tick) and always
-        # starts with the greppable `loom-agent-` prefix; `loom-agents.slice`
-        # groups every one of them under one cgroup subtree for accounting
-        # and `systemctl --user list-units 'loom-agent-*.scope'` enumeration.
-        # A separate random suffix on the PROBE unit's own name (below) keeps
-        # it from ever colliding with the real unit this spawn will create,
-        # regardless of how quickly systemd garbage-collects the probe scope.
-        _scope_slice="loom-agents.slice"
-        _scope_unit="${LOOM_AGENT_SCOPE_UNIT:-loom-agent-$$-${RANDOM}${RANDOM}.scope}"
-        _scope_probe_unit="loom-agent-probe-$$-${RANDOM}${RANDOM}.scope"
-        _scope_props=(--slice="$_scope_slice")
-        # Probe with a trivial `true` invocation first: a real scope create +
-        # teardown, so a host where the properties above are rejected (e.g.
-        # the "cpu" controller isn't delegated to the user manager) is
-        # detected here rather than replacing this process with a failing
-        # `systemd-run` at the real exec below. Best-effort: probe failure
-        # never blocks the spawn, it just leaves CPU_QUOTA_WRAP empty.
-        #
-        # THREE-WAY outcome, not two (issue #6129): the naming/slice props are
-        # a #6129 ergonomics addition layered on top of #5111's *functional*
-        # quota enforcement, so a host that rejects `--unit=`/`--slice=` (an
-        # old systemd-run, a slice the user manager refuses to create, a
-        # policy that forbids naming transient units) must NOT silently cost
-        # this host its CPU quota — that would be a #5111 regression traded
-        # for an enumeration convenience. So a failed naming probe re-probes
-        # the pre-#6129 unnamed form before giving up: quota preserved,
-        # enumerability degraded to `loom-daemon-quiesce.sh`'s cross-platform
-        # process-pattern step (which was always the launchd mechanism and
-        # reaches an unnamed scope's processes just as well).
-        if systemd-run --user --scope --quiet --unit="$_scope_probe_unit" "${_scope_props[@]}" "${_cpu_quota_props[@]}" -- true >/dev/null 2>&1; then
-            CPU_QUOTA_WRAP=(systemd-run --user --scope --quiet --unit="$_scope_unit" "${_scope_props[@]}" "${_cpu_quota_props[@]}" --)
-            _cpu_quota_msg="spawn-claude: enforcing CPUQuota=${_cpu_quota_pct}% via systemd --user scope unit=${_scope_unit} slice=${_scope_slice} (issue #5111, naming/slice #6129)"
-            [[ "$_cpu_wallclock" != "0" ]] && _cpu_quota_msg+=", RuntimeMaxSec=${_cpu_wallclock}s"
-            log_info "$_cpu_quota_msg"
-        elif systemd-run --user --scope --quiet "${_cpu_quota_props[@]}" -- true >/dev/null 2>&1; then
-            CPU_QUOTA_WRAP=(systemd-run --user --scope --quiet "${_cpu_quota_props[@]}" --)
-            _cpu_quota_msg="spawn-claude: enforcing CPUQuota=${_cpu_quota_pct}% via an UNNAMED systemd --user scope — this host rejected --unit=/--slice= (issue #5111 quota preserved; #6129 scope enumeration unavailable, use loom-daemon-quiesce.sh's process scan to drain)"
-            [[ "$_cpu_wallclock" != "0" ]] && _cpu_quota_msg+=", RuntimeMaxSec=${_cpu_wallclock}s"
-            log_warn "$_cpu_quota_msg"
-        else
-            log_warn "spawn-claude: systemd-run --user --scope probe failed; CPU quota is NOT kernel-enforced this spawn (LOOM_SWEEP_CPU_BUDGET_CORES=${_cpu_budget_cores} remains advisory-only, issue #5111)"
-        fi
-    else
-        log_warn "spawn-claude: no reachable systemd --user manager on this host; CPU quota is advisory-only here (LOOM_SWEEP_CPU_BUDGET_CORES=${_cpu_budget_cores}, issue #5111)"
+        # Non-zero only when a nested launch's wall-clock ceiling cannot be
+        # enforced (the helper logged why): refuse rather than run unbounded.
+        loom_agent_scope_wrap spawn-claude "" "$WORKSPACE" --claude-limits "${_cpu_quota_props[@]}" || exit 78 # EX_CONFIG
     fi
+    _cpu_quota_msg="spawn-claude: enforcing CPUQuota=${_cpu_quota_pct}%"
+    case "$LOOM_AGENT_SCOPE_OUTCOME" in
+        enforced)
+            CPU_QUOTA_WRAP=("${LOOM_AGENT_SCOPE_WRAP[@]}")
+            _cpu_quota_msg+=" via systemd --user scope unit=${LOOM_AGENT_SCOPE_UNIT_NAME} slice=loom-agents.slice (issue #5111, naming/slice #6129)"
+            [[ "$_cpu_wallclock" != "0" ]] && _cpu_quota_msg+=", RuntimeMaxSec=${_cpu_wallclock}s"
+            log_info "$_cpu_quota_msg" ;;
+        # THREE-WAY outcome, not two (issue #6129): the helper re-probes the
+        # pre-#6129 unnamed form before giving up, so a host that rejects
+        # --unit=/--slice= keeps its quota. Quiesce can use the description.
+        unnamed)
+            CPU_QUOTA_WRAP=("${LOOM_AGENT_SCOPE_WRAP[@]}")
+            _cpu_quota_msg+=" via an UNNAMED systemd --user scope — this host rejected --unit=/--slice= (issue #5111 quota preserved). loom-daemon-quiesce.sh finds this scope by its 'Loom agent' description"
+            [[ "$_cpu_wallclock" != "0" ]] && _cpu_quota_msg+=", RuntimeMaxSec=${_cpu_wallclock}s"
+            log_warn "$_cpu_quota_msg" ;;
+        nested)
+            # Empty, or the agent-deadline prefix when a ceiling is set.
+            CPU_QUOTA_WRAP=(${LOOM_AGENT_SCOPE_WRAP[@]+"${LOOM_AGENT_SCOPE_WRAP[@]}"})
+            loom_agent_scope_report spawn-claude ;;
+        probe-failed)
+            log_warn "spawn-claude: systemd-run --user --scope probe failed; CPU quota is NOT kernel-enforced this spawn (LOOM_SWEEP_CPU_BUDGET_CORES=${_cpu_budget_cores} remains advisory-only, issue #5111)" ;;
+        disabled)
+            log_info "spawn-claude: agent scope disabled (LOOM_AGENT_SCOPE=0, issue #16272); CPU quota is advisory-only this spawn (LOOM_SWEEP_CPU_BUDGET_CORES=${_cpu_budget_cores})" ;;
+        missing)
+            log_warn "spawn-claude: lib/agent-scope.sh not found; running with NO scope (not memory-contained), CPU quota is advisory-only this spawn (issue #16272)" ;;
+        *)
+            log_warn "spawn-claude: systemd-run --user is unavailable on this host; CPU quota is advisory-only here (LOOM_SWEEP_CPU_BUDGET_CORES=${_cpu_budget_cores}, issue #5111)" ;;
+    esac
 else
     log_info "spawn-claude: CPU quota mechanism disabled (LOOM_SWEEP_CPU_QUOTA=0, issue #5111)"
 fi
