@@ -15,6 +15,16 @@ that extracted it under ``provenance.extraction_deck`` (issue #11045). That
 deck is compared the same way and decides when no ``layout.deck`` is
 recorded; when both are recorded the worse state decides. Each entry is
 kept under ``deck_drift.decks``.
+
+Under ``klt signoff --reproducible``
+(:func:`~klayout_tools.signoff_runset.reproducible_rendering`, issue #11337)
+every entry records ``not_recorded`` with no running hash: a ``klayout``
+engine report's deck is a script path from the producing host, so whether
+this host can read it -- with the cited bytes or others -- moved the bytes
+of a committed record without the evidence changing. The disclosure is
+report-only, so the mode skips the live comparison altogether; the cited
+hash and klt version are echoed as without the flag, and ``klt drc
+--check`` on the cited report remains where the live deck comparison lives.
 """
 
 from __future__ import annotations
@@ -28,18 +38,24 @@ from ._report_verify import get_path
 from .decks import deck_content_hash
 from .drc_report_check import resolve_report_deck
 from .signoff_drc_crosscheck import crosscheck_native_report
-from .signoff_runset import is_runset_report
+from .signoff_runset import is_runset_report, reproducible_rendering_active
 
 #: ``deck_drift.state`` values (issue #9550) -- the vocabulary ``build_drift``
 #: uses (issue #4223).
 DECK_DRIFT_CURRENT = "current"
 DECK_DRIFT_STALE = "stale"
 DECK_DRIFT_UNVERIFIABLE = "unverifiable"
+#: ``deck_drift.state`` under ``--reproducible`` (issue #11337): the live
+#: deck comparison is deliberately absent from the record.
+DECK_DRIFT_NOT_RECORDED = "not_recorded"
 
 #: How far each state outranks the others when a cross-check's two sides
 #: disagree: a side whose deck drifted decides the citation's own ``state``,
-#: and only a citation no side can place reads ``unverifiable``.
+#: and only a citation no side can place reads ``unverifiable``. Every side
+#: shares ``not_recorded`` under ``--reproducible``, so the tie goes to the
+#: first side as the states-equal case does.
 _STATE_RANK = {
+    DECK_DRIFT_NOT_RECORDED: 0,
     DECK_DRIFT_CURRENT: 0,
     DECK_DRIFT_UNVERIFIABLE: 1,
     DECK_DRIFT_STALE: 2,
@@ -101,8 +117,12 @@ def _deck_drift_entry(
 ) -> dict[str, Any]:
     """One deck's four-field entry: its recorded hash, the one this install
     records for the deck named beside it, and the klt build ``report`` says
-    produced it."""
-    if cited is None or running is None:
+    produced it. Under ``--reproducible`` the state is ``not_recorded`` and
+    the running hash ``None`` whatever the live comparison would have said
+    (issue #11337)."""
+    if reproducible_rendering_active():
+        state, running = DECK_DRIFT_NOT_RECORDED, None
+    elif cited is None or running is None:
         state = DECK_DRIFT_UNVERIFIABLE
     elif cited == running:
         state = DECK_DRIFT_CURRENT
@@ -116,12 +136,20 @@ def _deck_drift_entry(
     }
 
 
+def _live_comparison_wanted(cited: str | None) -> bool:
+    """Whether a cited hash is in hand and the record will state the live
+    comparison against it: ``--reproducible`` skips hashing the deck."""
+    return cited is not None and not reproducible_rendering_active()
+
+
 def _report_deck_drift(kind: str, report: dict[str, Any]) -> dict[str, Any]:
     """One single-engine report's ``deck_drift`` entry: its recorded deck
     hash against the one this install would record, and the klt build that
     recorded it."""
     cited = _recorded_string(report, "provenance", "deck", "content_hash")
-    running = _running_deck_hash(kind, report) if cited is not None else None
+    running = (
+        _running_deck_hash(kind, report) if _live_comparison_wanted(cited) else None
+    )
     return _deck_drift_entry(cited, running, report)
 
 
@@ -134,7 +162,7 @@ def _extraction_deck_drift(report: dict[str, Any]) -> dict[str, Any] | None:
         return None
     cited = _recorded_string(report, "provenance", _EXTRACTION_DECK, "content_hash")
     name = _recorded_string(report, "provenance", _EXTRACTION_DECK, "name")
-    running = _installed_deck_hash(name) if cited is not None else None
+    running = _installed_deck_hash(name) if _live_comparison_wanted(cited) else None
     return _deck_drift_entry(cited, running, report)
 
 
@@ -178,6 +206,11 @@ def deck_drift_disclosure(kind: str, envelope: dict[str, Any]) -> dict[str, Any]
       echoed as the build that produced the verdict, never compared;
     - ``state`` -- ``current`` when the two hashes are equal, ``stale`` when
       both are in hand and differ, ``unverifiable`` when either is missing.
+      Under ``klt signoff --reproducible`` (issue #11337) every entry --
+      each cross-check side and each ``decks`` member alike -- instead
+      records ``not_recorded`` with ``running_deck_content_hash: None``,
+      whether the deck would have compared current, stale or unverifiable
+      here, so the render does not depend on the grading host.
 
     A DRC cross-check (``--engine both``) citation carries the same four fields
     for the side that determined ``state`` (the curated side when the sides

@@ -4694,6 +4694,19 @@ running klt derives for that deck. `"current"` means both hashes match.
 LVS runset citations also report `"unverifiable"`. Their `--check` compares
 the runset under `provenance.runset.content_hash`.
 
+Under `klt signoff --reproducible` (issue #11337) every entry instead
+reports `"not_recorded"` with `running_deck_content_hash: null`, whether
+the live comparison would have said `"current"`, `"stale"` or
+`"unverifiable"`. The comparison depends on the grading host — a
+`klayout`-engine report's deck is a script path from the producing host —
+so without the flag the same manifest and evidence rendered different bytes
+from host to host. `cited_deck_content_hash` and `cited_klt_version` are
+echoed as without the flag, and no deck is hashed. `"not_recorded"` is
+distinct from `"unverifiable"`: the latter says a comparison was attempted
+and could not be completed; neither confirms a match. The live comparison
+is the cited verb's own `--check` (`klt drc --check <report>`), which the
+mode does not touch.
+
 An `lvs` citation whose report records `provenance.extraction_deck`
 (issue #11045: a pre-extracted `layout.netlist` request that named its
 `klt extract` report) compares that deck too, against the installed deck it

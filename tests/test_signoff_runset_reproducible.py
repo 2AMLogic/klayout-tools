@@ -2,6 +2,10 @@
 not depend on whether the grading host can read the runset a cited
 PDK-runset LVS report names.
 
+The mode normalises ``deck_drift`` the same way (issue #11337); those cases
+are in ``test_signoff_deck_drift_reproducible``, and here it shows only as
+the LVS citations' ``deck_drift`` reading ``not_recorded``.
+
 These reuse ``test_signoff_runset.py``'s fixtures and sit beside that module
 rather than inside it: it sits at the per-file size ratchet's hard limit
 (``scripts/check_file_size_baseline.py``).
@@ -82,6 +86,24 @@ def _without_status(value):
     return value
 
 
+def _as_the_mode_records(value):
+    """``value`` with every ``runset_rehash_status`` removed and every
+    ``deck_drift`` entry's live comparison replaced by the mode's (issue
+    #11337: a default render as ``--reproducible`` records it, the runset
+    status aside, which differs by design)."""
+    if isinstance(value, dict):
+        replaced = {
+            k: _as_the_mode_records(v) for k, v in value.items() if k != _STATUS
+        }
+        if "cited_deck_content_hash" in replaced and "state" in replaced:
+            replaced["state"] = "not_recorded"
+            replaced["running_deck_content_hash"] = None
+        return replaced
+    if isinstance(value, list):
+        return [_as_the_mode_records(v) for v in value]
+    return value
+
+
 @pytest.mark.parametrize("case", _UNAVAILABLE)
 def test_record_is_byte_identical_with_the_runset_present_or_not(
     tmp_path, runset, case
@@ -108,7 +130,7 @@ def test_record_is_byte_identical_with_the_runset_present_or_not(
     report = json.loads(rendered)
     assert _statuses(report) == ("not_recorded", "not_recorded")
     for default in (default_present, default_absent):
-        assert _without_status(report) == _without_status(default)
+        assert _without_status(report) == _as_the_mode_records(default)
 
 
 def test_every_citation_states_the_scope_with_one_value_on_both_hosts(tmp_path, runset):
@@ -186,16 +208,19 @@ def test_an_unpinned_runset_is_still_refused_unread(tmp_path, runset, monkeypatc
     digest.assert_not_called()
 
 
-def test_a_curated_report_is_unchanged_by_the_mode(tmp_path):
-    """A curated-deck report names no runset, so the mode renders it exactly
-    as the default does."""
-    default = _bytes(_report(tmp_path, LVS_MATCH_SUPPLY_CORRESPONDENCE_ENVELOPE))
-    assert _STATUS not in default
+def test_a_curated_report_changes_only_in_its_deck_drift(tmp_path):
+    """A curated-deck report names no runset, so the mode reaches it only
+    through ``deck_drift`` (issue #11337): its LVS citation records
+    ``not_recorded`` instead of the live ``current``, and nothing else moves.
+    The runset half of the mode is inert here."""
+    default = _report(tmp_path, LVS_MATCH_SUPPLY_CORRESPONDENCE_ENVELOPE)
+    assert _STATUS not in _bytes(default)
 
     with reproducible_rendering():
-        assert _bytes(_report(tmp_path, LVS_MATCH_SUPPLY_CORRESPONDENCE_ENVELOPE)) == (
-            default
-        )
+        rendered = _bytes(_report(tmp_path, LVS_MATCH_SUPPLY_CORRESPONDENCE_ENVELOPE))
+
+    assert rendered == json.dumps(_as_the_mode_records(default), indent=2) + "\n"
+    assert rendered != _bytes(default)
 
 
 def test_the_mode_ends_with_its_scope(tmp_path, runset):

@@ -206,17 +206,22 @@ klt signoff --bound-by <path>... [--format text|json]
   `klt version --format json`. Refused with `--attest`,
   `--describe-grader` and plain envelope aggregation. See "Pinning the
   grading build" below.
-- `--reproducible` — with `--manifest`/`--fleet` (render or `--check`; issue
-  #10106): render the report without the one citation field that depends on
-  the grading *host* — whether the runset file a cited PDK-runset LVS report
-  names can be read here. A met citation records
+- `--reproducible` — with `--manifest`/`--fleet` (render or `--check`; issues
+  #10106 and #11337): render the report without the citation disclosures
+  that depend on the grading *host* — the two that compare a cited deck
+  against what this host can read. A met PDK-runset LVS citation records
   `runset_rehash_status: "not_recorded"` instead of omitting it (file
-  present, matching its pin) or recording `"unverifiable"` (file absent), so
-  the same manifest and evidence render the same bytes on a provisioned
-  workstation and in PDK-free CI. Grading is unchanged: a readable runset is
-  still hashed, so a drifted one still yields `runset_hash_mismatch`.
-  Refused (exit `1`) without `--manifest`/`--fleet`, and by every mode that
-  grades no citation. See "Reproducible records: `--reproducible`" below.
+  present, matching its pin) or recording `"unverifiable"` (file absent),
+  and every `drc`, `lvs` and `erc` citation's `deck_drift.state` reads
+  `"not_recorded"` with `running_deck_content_hash: null` instead of
+  `"current"`, `"stale"` or `"unverifiable"`, so the same manifest and
+  evidence render the same bytes on a provisioned workstation and in
+  PDK-free CI, or wherever a cited `klayout`-engine deck script's absolute
+  path is present, edited or absent. Grading is unchanged: a readable
+  runset is still hashed, so a drifted one still yields
+  `runset_hash_mismatch`. Refused (exit `1`) without `--manifest`/`--fleet`,
+  and by every mode that grades no citation. See "Reproducible records:
+  `--reproducible`" below.
 - `--format` — `text` (default, a human-readable pass/fail summary) or
   `json` (this command's own JSON envelope, see below).
 - `--color` — when to colour `--format text` output: `auto` (default),
@@ -1165,6 +1170,7 @@ deck.
 | `current` | The two hashes are equal: the verdict was produced against the deck this klt ships. |
 | `stale` | Both hashes are known and differ. Re-run the cited verb and re-cite its report. |
 | `unverifiable` | The report lacks a deck hash or name, the running klt cannot hash that deck, or the citation is an LVS runset report. |
+| `not_recorded` | Only under `--reproducible` (issue #11337): this record does not say whether the deck was compared. `running_deck_content_hash` is `null`. See below. |
 
 Signoff uses the resolver and hashers behind the
 `provenance.deck.content_hash` row of the cited verb's `--check` result.
@@ -1182,6 +1188,56 @@ klt signoff --manifest manifest.json --format json \
   | jq -e '.items[] | select(.id == 3 and .status == "met") | .citation.deck_drift.state == "current"'
 ```
 
+**The live comparison is host-dependent, so a committed record needs
+`--reproducible`** (issue #11337). A `klayout`-engine `klt drc` report
+records its deck as a script path, and `--deck-file` records it as given —
+an absolute path on the producing host. Whether a later grading host has the
+cited bytes at that path, different bytes, or nothing at all, decides
+between `current`, `stale` and `unverifiable`, so the same manifest and
+evidence rendered different bytes with no evidence changed, and a project
+byte-comparing its committed record against a fresh render got a mismatch on
+every other host. The report is exercised as recorded; it is never rewritten
+to a `$PDK_ROOT/` token. To render the record instead:
+
+```bash
+# Render where the record is committed -- on any host.
+klt signoff --manifest manifest.json --reproducible --format json \
+  -o reports/block.signoff.json
+
+# Re-verify elsewhere: 0 = the committed report still reproduces.
+klt signoff --manifest manifest.json --reproducible \
+  --check reports/block.signoff.json
+```
+
+Under the flag every `deck_drift` entry — on a `met` citation and on an
+`unmet` item's `detail.cited_evidence` alike, each cross-check side under
+`engines`, each `decks` member and each compound or per-cell part — reads
+`state: "not_recorded"` with `running_deck_content_hash: null`, whatever the
+live comparison would have said. `cited_deck_content_hash` and
+`cited_klt_version` are echoed exactly as without the flag, and so are the
+item's `status`, `reason` and `input_verified`: the record is the default
+render with only the live comparison replaced. `"not_recorded"` is
+deliberately distinct from `"unverifiable"`, which says the comparison *was
+attempted* and could not be completed; neither confirms a deck match.
+
+The live deck comparison is not lost, only moved out of the record:
+
+- **`klt drc --check <report>`** compares the actual deck, untouched by the
+  signoff mode: exit `0` when the script at the recorded path holds the cited
+  bytes, exit `3` on `provenance.deck.content_hash` when it holds others, and
+  exit `3` with a `deck_not_found` diagnostic when no deck resolves. The
+  curated-deck, packaged-basename and `$PDK_ROOT/` token paths resolve there
+  as before, and `--deck-file <path>` verifies against a deck at another
+  location. `klt lvs --check` and `klt erc --check` do the same for their
+  installed decks.
+- **`klt signoff --check <report>`** already leaves `deck_drift` out of its
+  comparison, so a record committed *without* the flag still reads `match`
+  on a host where only the live deck disclosure differs; the embedded
+  `fresh` report carries that host's live state.
+- **A render without `--reproducible`** states the live comparison in the
+  record. Use it on a host that holds the deck when the positive `current`
+  is wanted for its own sake.
+
 For a met item, `--format text` prints one line for each stale citation.
 For a single citation the line appears below `input:`.
 
@@ -1193,8 +1249,9 @@ For a single citation the line appears below `input:`.
         coverage: layers_in_stream_without_rules=0, ...
 ```
 
-A `current` deck prints nothing, and so does an `unverifiable` one; the
-JSON carries the state either way.
+A `current` deck prints nothing, and so does an `unverifiable` one — and
+under `--reproducible` a `not_recorded` one, so even a deck that drifted
+prints nothing there; the JSON carries the state either way.
 
 Item 11's compound citation carries each ERC and LVS part's own
 `deck_drift` in `citation.parts[]`. For grouped evidence, each group's
@@ -5901,11 +5958,17 @@ klt signoff --manifest manifest.json --check reports/block.signoff.json \
   separately** (issue #2526) — see "A reworded checklist is not evidence
   drift" below.
 - **Both diffs exclude `deck_drift`** (issues #9550 and #9650). An upgrade
-  can change the running deck hash while the cited evidence stays the same.
-  The exclusion applies to `items[].citation`,
+  can change the running deck hash while the cited evidence stays the same,
+  and so can the grading host: a `klayout`-engine report's deck is an
+  absolute path from the producing host, so the same evidence reads
+  `current` where the cited script is installed and `unverifiable` where it
+  is not (issue #11337). The exclusion applies to `items[].citation`,
   `items[].detail.cited_evidence`, and `items[].citations[]`, including the
   `parts[]` of compound and grouped citations. Read the current disclosure
-  from the embedded `fresh` report.
+  from the embedded `fresh` report, or run the cited verb's `--check` for
+  the live deck comparison. To *byte-compare* a committed record instead of
+  `--check`-ing it, render it under `--reproducible`, which records
+  `not_recorded` on every host.
 - **An `lvs` citation's `reference_drift` is excluded from both diffs** (issue
   #9684), at `items[].citation`, `items[].citations[]`,
   `items[].citation.parts[]` (item 11) and `items[].detail.cited_evidence`, so
@@ -6025,7 +6088,7 @@ produced the same red.
 | `source_doc_content_hash` (top level, and per block in `--fleet`) | No — `doc_drift` | Hashes the doc's whole bytes, so it moves on a typo fix in a section this report does not even render. It cannot distinguish "the checklist changed what it requires" from "the checklist was reworded". |
 | `blocks[].blocking_item.title`, `blocks[].ungraded_items[].title` (`--fleet`) | No — `doc_drift` | The same doc-sourced prose, in the roll-up's reduced item views. Their `id`/`reason` — what actually names the blocker — stay in the verdict. |
 | `unmet_reason_counts` (issue #5903) | No — neither verdict nor `doc_drift` | A pure function of `items[]`' `status`/`reason`, which stay compared, so it cannot hide a change; excluding it keeps a report committed before the field existed from reading `drifted` on an upgrade alone. |
-| `deck_drift` on citations and their compound parts (issues #9550 and #9650) | No — neither verdict nor `doc_drift` | A report-only comparison against the running install's deck. Read it in the embedded `fresh` report or run the cited verb's `--check` to gate on the deck hash. |
+| `deck_drift` on citations and their compound parts (issues #9550 and #9650) | No — neither verdict nor `doc_drift` | A report-only comparison against the running install's deck, which also moves with the grading host (issue #11337). Read it in the embedded `fresh` report or run the cited verb's `--check` to gate on the deck hash; render under `--reproducible` for a record whose bytes stay put across hosts. |
 | `items[].citation.reference_drift`, `items[].citations[].reference_drift`, `items[].citation.parts[].reference_drift`, `items[].detail.cited_evidence.reference_drift` (issue #9684) | No — neither verdict nor `doc_drift` | The disclosure of an `lvs` reference against the tree, so a record committed before the field existed still verifies. A reference that moved since flips the item to `unmet`/`stale_evidence`, which stays compared. |
 | `items[].detail.sta_timing_failed` (issue #10448) | Only when the committed row carries it | A row rendered before the key existed has nothing to compare, so the key alone is neither drift nor `doc_drift`. A committed listing is compared like any other field. |
 | `items[].id` / `status` / `reason` / `citation` / `tier` / `partition` | **Yes** | The verdict itself. |
@@ -6090,30 +6153,46 @@ not pin the grading build (that is what `grading_ruleset_id` is for, below),
 and `--check` excludes the whole `build` block from its verdict precisely
 because two legitimate installs of the same commit disagree about it.
 
-### Reproducible records: `--reproducible` (issue #10106)
+### Reproducible records: `--reproducible` (issues #10106 and #11337)
 
-A tier report cites evidence; for a PDK-runset LVS report
-(`"engine": "klayout-runset"`, item 4 and item 11's LVS half) a met citation
-also says how the **live re-hash** of the runset went on the host that graded
-it. That one field depends on the *host*, not on the evidence:
+A tier report cites evidence, and two of its citation disclosures compare a
+cited deck against what the *grading host* can read. Both depend on the
+host, not on the evidence:
 
-| Can this host read the cited `deck_file`? | `citation.runset_rehash_status` (default) |
-| --- | --- |
-| Yes, and it hashes to the pinned `provenance.runset.content_hash` | *(absent)* |
-| No — missing, non-string, unreadable, or a relative path that does not resolve from this working directory | `"unverifiable"` |
+- For a PDK-runset LVS report (`"engine": "klayout-runset"`, item 4 and
+  item 11's LVS half) a met citation says how the **live re-hash** of the
+  runset went where it was graded (issue #10106):
+
+  | Can this host read the cited `deck_file`? | `citation.runset_rehash_status` (default) |
+  | --- | --- |
+  | Yes, and it hashes to the pinned `provenance.runset.content_hash` | *(absent)* |
+  | No — missing, non-string, unreadable, or a relative path that does not resolve from this working directory | `"unverifiable"` |
+
+- Every `drc`, `lvs` and `erc` citation's `deck_drift` compares the cited
+  deck hash with the one this klt derives here (issue #11337). For a
+  `klayout`-engine `klt drc` report the deck is the script path the
+  producing host recorded — absolute, as `--deck-file` gave it:
+
+  | What does this host have at the recorded deck path? | `citation.deck_drift.state` (default) |
+  | --- | --- |
+  | The cited bytes | `"current"` |
+  | Other bytes | `"stale"` |
+  | Nothing, and no packaged deck answers to `provenance.deck.name` | `"unverifiable"` |
 
 Both renders return the same grade and exit code, but their bytes differ. So
-a record committed on a provisioned workstation (the runset installed under
-`$PDK_ROOT`) could not be reproduced — byte-for-byte, or under `--check`,
-which compares citations — by a PDK-free CI job grading the identical
-manifest and evidence: `--check` reported `drifted` on
-`items[N].citation.runset_rehash_status` with no verdict having moved.
+a record committed on a provisioned workstation could not be reproduced —
+byte-for-byte, or under `--check`, which compares citations — by a PDK-free
+CI job grading the identical manifest and evidence: `--check` reported
+`drifted` on `items[N].citation.runset_rehash_status` with no verdict having
+moved. And a project that byte-compares a committed tier report against a
+fresh render got a mismatch on every host where a cited `klayout`-engine
+deck script was absent or edited, because only `deck_drift` had moved.
 
-`--reproducible` opts the report modes into a rendering that does not record
-the live re-hash outcome:
+`--reproducible` opts the report modes into a rendering that records neither
+live comparison:
 
 ```bash
-# Render on the workstation that has the PDK.
+# Render on the workstation that has the PDK -- or anywhere.
 klt signoff --manifest manifest.json --reproducible --format json \
   -o reports/block.signoff.json
 
@@ -6124,18 +6203,22 @@ klt signoff --manifest manifest.json --reproducible \
 
 Under the flag a met citation of a runset report records
 `runset_rehash_status: "not_recorded"` whether the runset matched its pin or
-could not be read, so the two renders are byte-identical. Nothing else in the
-report changes: the same manifest and evidence render the same `status`,
-`reason` and every other citation field as without the flag, and a report
-that cites no runset report is byte-identical with or without it.
+could not be read, and every `deck_drift` entry records
+`state: "not_recorded"` with `running_deck_content_hash: null` whether the
+deck would have compared `current`, `stale` or `unverifiable`, so the
+renders are byte-identical. Nothing else in the report changes: the same
+manifest and evidence render the same `status`, `reason` and every other
+citation field as without the flag — `cited_deck_content_hash` and
+`cited_klt_version` included — and a report that cites no `drc`, `lvs`,
+`erc` or runset evidence is byte-identical with or without it.
 
 **What the mode verifies, and what it gives up.** The flag changes what the
-record *says* about the re-hash, never what is *checked*:
+record *says* about a live comparison, never a verdict:
 
-- **The pin is still enforced.** A report whose
+- **The runset pin is still enforced.** A report whose
   `provenance.runset.content_hash` is not in `signoff_runset.PINNED_RUNSETS`
   is refused with `runset_not_pinned` under the flag exactly as without it.
-- **The live re-hash is still attempted.** A readable runset file is still
+- **The runset is still re-hashed.** A readable runset file is still
   hashed, once per citing item, and one that no longer matches its pin still
   refuses the item with `runset_hash_mismatch`; a refusal's own `detail`
   carries the provenance only and never says `not_recorded`. The mode hides
@@ -6143,12 +6226,19 @@ record *says* about the re-hash, never what is *checked*:
   runset installed renders the refusal, a host without the runset renders
   `met` with `not_recorded`. That difference is a finding about the runset,
   not noise about the host.
+- **A deck is no longer hashed at all.** `deck_drift` is report-only
+  (issue #9550): no verdict ever read it, so under the flag there is no
+  check to keep and no deck is resolved or hashed. A drifted deck changes
+  nothing in the record — the same `not_recorded` as a current one.
 - **What it gives up is the positive statement.** `"not_recorded"` means
-  *this record does not say whether the live re-hash was verified or could
-  not be attempted*. It is deliberately distinct from `"unverifiable"`,
-  which means the re-hash *was attempted and could not be completed*. A
-  reader who needs the live statement for its own sake renders without the
-  flag on a host that has the PDK.
+  *this record does not say whether the live comparison was made or could
+  not be completed*. It is deliberately distinct from `"unverifiable"`,
+  which means the comparison *was attempted* and could not be completed.
+  Neither confirms a match. The live deck comparison lives in the cited
+  verb's own `--check` — `klt drc --check <report>` exits `0` on the cited
+  bytes, `3` on others and `3` with a `deck_not_found` diagnostic when no
+  deck resolves — and a reader who needs the live statement in the record
+  renders without the flag on a host that has the deck.
 
 **The contract for committed records.** Render and verify a record in the
 same mode on every host:
@@ -6160,22 +6250,25 @@ same mode on every host:
   correctly, since the two renders say different things; add the flag rather
   than reading past the drift.
 - A record rendered without the flag is not host-independent when it cites a
-  runset report. Verify it without the flag on a host with the PDK
-  installed, or re-render it with `--reproducible`.
+  runset report or any `drc`, `lvs` or `erc` report whose deck this host may
+  not hold. `--check` still reads `match` across such hosts, because
+  `deck_drift` is excluded from its comparison; a raw byte comparison does
+  not. Verify it without the flag on a host with the PDK installed, or
+  re-render it with `--reproducible`.
 - The flag is refused by every other mode — envelope aggregation,
   `--describe-grader`, `--attest`, `--repin`, `--diff-reports` and
-  `--record-run` — none of which grades a runset citation. `--fleet` accepts
-  it; a roll-up's reduced item views carry no runset citation, so the
-  roll-up renders as it does without it.
+  `--record-run` — none of which grades a citation. `--fleet` accepts it; a
+  roll-up's reduced item views carry neither disclosure, so the roll-up
+  renders as it does without it.
 
 For Python callers the same scope is
 `klayout_tools.signoff_runset.reproducible_rendering()`, a context manager
 around `build_tier_report`/`check_tier_report`; nested gradings (a roll-up's
 blocks, a composed manifest's sub-blocks) inherit it.
 
-`runset_rehash_status` takes one more value under the flag and no field is
-added: additive, no `schema_version` bump, per
-[`../json-contract.md`](../json-contract.md).
+`runset_rehash_status` and `deck_drift.state` each take one more value
+under the flag and no field is added: additive, no `schema_version` bump,
+per [`../json-contract.md`](../json-contract.md).
 
 ### Comparing two saved reports: `--diff-reports` (issue #6850)
 
@@ -9650,7 +9743,7 @@ interconnect between sub-blocks) — not something `composed_of` decides.
 | `power_delivery`| object          | **Item 11 citations only** (issue #2025): `{"partition_kind", "supply_nets", "pdn", "strap_layers", "tapcell_master", "power_connectivity_status", "ties_checked_by_assertion", "ties_checked_by_well_assertion", "supply_unlabelled_islands"}`, plus `tapless: true` (issue #4199) only when the cited P&R response states a tapless library (`tapcell_master` is then null by design), plus `disclosed_undeclared_tie_classes` when present, plus `power_ports` (issue #2839) only when the provisional port-accessibility half was graded (see "Item 11 port accessibility") — what the grading actually resolved, so a `met` verdict states which supplies were declared and which branch proved them. `pdn` is `false` (with `strap_layers: []`, `tapcell_master: null`) for an analog or full-custom block that cited no `place-and-route` response — "no PDN citation", not "a PDN was checked and found missing", which renders `unmet`/`no_pdn` instead. `ties_checked_by_assertion` (array\<string\>, issues #2234 and #9067) quotes the cited ERC run's own `erc_coverage.checked_by_assertion`: the `erc.missing_tie` work identities whose tap region **or net** came from a caller assertion (`ties[].tap_boxes` for the tap region, `ties[].anchor` for the net) rather than PDK-marker narrowing or label text — `[]` for a run that used neither, and for ERC evidence produced before that field existed. It does not change the verdict (an asserted tie is graded `met` exactly as a marker-derived one, and a degenerate or unmatched assertion is rejected by `klt erc` itself); it states which ties rested on the caller's word, without re-opening the cited envelope. The list is flat: it does not say which of the two forms a given tie used. `ties_checked_by_well_assertion` (array\<string\>, issues #2255 and #2540) quotes that run's `erc_coverage.checked_by_well_assertion` the same way, for the **well** side: the work identities whose well side rested on caller-named coordinates, in either of two forms — the substrate region itself asserted (`ties[].well_layer: null` + `ties[].well_boxes`) because the block draws no well/tub layer at all (the native-substrate case), or a *drawn* well whose class selection was named in boxes (`ties[].well_requires_boxes` / `ties[].well_excludes_boxes`) because no drawn layer separates the tub's two bias classes. `[]` for a run using neither, and for ERC evidence produced before those fields existed. Kept as a separate list because it is a separate, weaker claim: one says which drawn geometry is the tap or which conductor is the net, the other says how the well side was named. It does not change the verdict either — `klt erc` rejects an assertion indistinguishable from the whole top-cell extent as `degenerate_well_assertion`, and a box selection that kept every shape of the drawn layer or none of them as `degenerate_well_selection`, both landing in `erc_coverage.skipped` where this item already refuses to read them as a clean missing-tie verdict. A purely marker-layer selection (`well_requires`/`well_excludes`) stays out of this list: the stream draws its own partition. `supply_unlabelled_islands` (object, issue #2524) is the **severed-rail negative** this item could not previously state: `{<declared supply name>: <nets[].unlabelled_islands>}` for each cited supply whose ERC spec declared the `stackup` roles it owns (`nets[].roles`, issue #2510), every value `0` for a met item. `erc.unconnected_net` counts islands *carrying the declared label*, so a single-label rail severed into a labelled piece and an unlabelled orphan grades clean — this key is what says the clean read was measured over the whole conductor on the owned roles, not only over what carried a label (its non-zero counterpart is `erc.unlabelled_conductor`, already an `unmet`/`supply_not_continuous` blocker in the table above). `{}` when no cited supply declared `roles`, and for every ERC envelope produced before those keys existed — the honest "not measured", never a fabricated zero, so a grader can tell "checked, and it is zero" from "nobody asked". Like the two assertion lists, it does not change the verdict; it states the negative the verdict rests on. `disclosed_undeclared_tie_classes` (array\<object\>, issue #2623) is the **partial-declaration** counterpart of `detail.ties_disclosure_reason` below: `[{"class", "reason"}, …]`, one entry per `erc.missing_tie:["<class>"]` the cited ERC run recorded in `erc_coverage.inapplicable` with a disclosed reason (`ties_disclosure.undeclared_classes`, issue #2541) — a well class the spec names as inexpressible or tool-limited *alongside* at least one other tie it did declare and get checked (the `tie_count > 0` path this item is already `met` on). It does not change the verdict — the declared, checked tie(s) already carry the item to `met` on their own merits, and a disclosure is never a substitute for a computed result — it only states, in the report of record, that a second class was considered and why it could not be checked. **Absent** (not an empty list) whenever the cited run disclosed no named class, so a run predating #2541 or naming none renders this citation exactly as it did before this key existed. These are **per-stream facts** (issue #5597): on a grouped citation every group's `citations` entry carries its own `power_delivery` block, and the values are never merged across groups — each stream proves its own grid. |
 | `coverage`      | object          | **`drc` citations only**, and only when the cited envelope carries a `coverage` block (issue #2002): `{"layers_in_stream_without_rules", "rules_skipped", "deck_scope"}`, quoted verbatim from it — the three fields [`design-evidence-tiers.md`](../design-evidence-tiers.md) item 3 requires a DRC claim to disclose. Under `require_full_coverage_disclosure` (issue #10182) the object also carries the report's `unmodeled_rules` and `approximated_rules`, the two further fields that ratchet compares. **Absent** for any other kind, and for DRC evidence committed before `klt drc` reported coverage — an absent `coverage` means "this artifact reported no coverage", never "this deck has no gaps". Under `redact_coverage_names` (issue #11001) each field is `{"count", "sha256"}` — a count and a salted digest of the same entries, never a name — and the object carries `"redacted": true` first. See "DRC coverage is reported, not graded" above. |
 | `waived`        | object          | **`drc` citations only**, and only when the cited report comes from a `--waivers` run (issue #9549) — it carries `waived_count` or a `provenance.waivers` block: `{"waived_count", "waived_rule_counts", "waivers_content_hash"}`, quoted from it — how many markers the reviewed waiver file moved out of the `clean`, under which rule ids, and the `provenance.waivers.content_hash` pinning that file. Under `redact_coverage_names` (issue #11001) the per-rule map is replaced by `waived_rule_count` (how many rule ids it named) and the object carries `"redacted": true`: no rule id reaches the report. **Absent** for a report from a run that used no `--waivers` and for every other kind — an absent `waived` means "no waiver file was used", never "nothing was waived"; a run whose file matched nothing reports `waived_count: 0`. Never consulted by any grading rule. See "DRC waivers are reported, not graded" above. |
-| `deck_drift`    | object          | **Every `drc`, `lvs`, and `erc` citation** (issues #9550 and #9650) carries `{state, cited_deck_content_hash, running_deck_content_hash, cited_klt_version}`. The state is `current` for equal hashes, `stale` for different known hashes, and `unverifiable` when a hash or deck is unavailable or the citation is an LVS runset. A DRC cross-check citation adds `engines` with one entry per side. Each list member and each LVS or ERC part of a compound citation carries its own disclosure. `--format text` prints a line for each stale report, and `signoff --check` excludes the field from its comparisons. All other citation kinds omit the field. Only an explicit `current` confirms a deck match. An `lvs` citation whose report records `provenance.extraction_deck` (issue #11045) compares that inherited deck too, adds `decks` — `{"lvs": <entry> \| null, "extraction": <entry>}` — and takes the worse of the two states when both decks are recorded. See "Deck drift in signoff citations" above. |
+| `deck_drift`    | object          | **Every `drc`, `lvs`, and `erc` citation** (issues #9550 and #9650) carries `{state, cited_deck_content_hash, running_deck_content_hash, cited_klt_version}`. The state is `current` for equal hashes, `stale` for different known hashes, and `unverifiable` when a hash or deck is unavailable or the citation is an LVS runset. A DRC cross-check citation adds `engines` with one entry per side. Each list member and each LVS or ERC part of a compound citation carries its own disclosure. `--format text` prints a line for each stale report, and `signoff --check` excludes the field from its comparisons. All other citation kinds omit the field. Only an explicit `current` confirms a deck match. Under `--reproducible` (issue #11337) every entry — each `engines` and `decks` member included — reads `not_recorded` with `running_deck_content_hash: null` instead, so the record does not depend on what the grading host has at a `klayout`-engine report's absolute deck path; the cited hash and klt version are echoed unchanged, and the live comparison stays with `klt drc --check`. An `lvs` citation whose report records `provenance.extraction_deck` (issue #11045) compares that inherited deck too, adds `decks` — `{"lvs": <entry> \| null, "extraction": <entry>}` — and takes the worse of the two states when both decks are recorded. See "Deck drift in signoff citations" above. |
 | `reference_drift` | object        | **`lvs` citations only** (issue #9684): `{"state", "reference", "cited_reference_sha256", "current_reference_sha256"}` — the cited report's own `environment.reference_sha256` against the hash of the reference netlist now placed from this grading context (`reference` is the path the report recorded). `state` is `"current"` (a placed reference matches), `"stale"` (reference files were read and none matches — `klt lvs --check` exits `3` on the same row) or `"unverifiable"` (no recorded hash, or no readable, git-tracked reference can be placed — never `"stale"`). **Always present** on an `lvs` citation, including item 11's `lvs` part in `citation.parts[]`. Unlike `deck_drift` it is graded: a `"stale"` reference makes the item `unmet` with `reason: "stale_evidence"` and `detail.reference_drift` (this entry) plus a `hint`, so a `"stale"` entry is never on a `met` citation. `--check` leaves the field out of its comparison. **Absent** for every other kind. See "A drifted LVS reference refuses `met`" above. |
 | `yield_campaign` | object | **`yield` citations only**, and only when the cited report carries at least one measurement (issue #2467): `{"sample_size", "undersized_measurements", "negative_control", "measurements_without_negative_control", "undetected_negative_controls", "not_applicable_negative_controls"}` — the campaign's own sample-size and negative-control state, rolled up across `measurements[]`. `sample_size` is `"insufficient"` when any measurement says so, `"sufficient"` when at least one says so and none says otherwise, and `null` when none states a verdict; `negative_control` is `"not_detected"` when any declared control failed, `"detected"` when at least one was declared and every declared one detected, and `"not_declared"` when none was declared. The first two name-lists are in the report's own measurement order. `not_applicable_negative_controls` (issue #4523) lists `{"name", "reason"}` for each measurement whose control verdict is `"not_applicable"` with a non-empty reason: such a measurement is excluded from the other two lists and never makes `negative_control` `"detected"` (a campaign where every control is N/A rolls up to `"not_declared"`); one without a reason fails closed and counts as undetected. Signoff discloses the reason; it does not judge it. On a `"met"` citation the refusing values (`"insufficient"`, `"not_detected"`) can never appear — those render `unmet`/`undersized_sample` or `unmet`/`negative_control_not_detected` instead, carrying this same block as the item's `detail.yield_campaign`. **Absent** for any other kind, and for a report with no measurements — an absent key means "this artifact made no campaign statement", never "the campaign was disciplined". See "Campaign discipline on item 6" below. |
 | `artifact_binding` | object | **Items 1, 2, 9 and 10, `generic` citations only** (issue #2718): `{"t1_item", "path", "content_hash", "input_verified", "members"?, "summary"?, "source"?}`. `members` (issue #3044) is present only for a set binding (`provenance.input.paths`) — `[{"path", "content_hash", "status"}]` with `status` of `verified`/`stale`/`unverifiable`, `content_hash` then being the set's combined digest and `path` `null`; an unmet set citation carries the same list as the item's `detail.artifact_binding.members`; an unmet single-path citation carries a one-entry `detail.artifact_binding.members` with a `reason` instead (issue #9471 — see `unverifiable_provenance` below). These are the item the attestation declared, the audited artifact exactly as its `provenance.input.path` names it (a string or a `{path, scope}` object), the hash that artifact re-hashed to, and `input_verified` (always `true` on a met row). `summary`/`source` are echoed when the envelope carries them as strings, and are never graded. `attestation` (issue #2844) — `{"producer", "inventory_schema_version", "check_count", "passed_count", "description"?}` — is echoed when the envelope carries an `attestation` block naming a `producer` (every `klt signoff --attest` envelope does), and is never graded; its `description` (issue #5573) is the envelope's claimant scope disclosure, echoed verbatim under the same never-graded rule when the envelope carries a non-empty one and omitted otherwise. **Items 1 and 2 only** (issue #2887): a `regeneration` object `{"generator", "regenerated_hash", "executed_by_klt"}` is added when the attestation carries a matching `provenance.regeneration` claim; `executed_by_klt` is `false` unless the opt-in generator execution above ran an approved generator successfully (then `true`, with an `execution` block). It is absent when no claim was made. **Absent** on every other citation, including a native-kind citation of item 2 (items 1, 9 and 10 no longer accept native citations). On item 2 an absent key means "a passing envelope was cited, but nothing ties it to the item's subject matter". See "Items 1, 2, 9, and 10: bind them to an audited artifact" above. |
