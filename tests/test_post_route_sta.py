@@ -7554,8 +7554,8 @@ def _clocks_constraints(**overrides) -> dict:
 
 
 def test_validate_clocks_primary_is_first_entry():
-    port, period, _, _ = post_route_sta._validate_constraints(_clocks_constraints())
-    assert (port, period) == ("clk_a", 2.0)
+    port, period, duty, *_ = post_route_sta._validate_constraints(_clocks_constraints())
+    assert (port, period, duty) == ("clk_a", 2.0, None)
     extras = post_route_sta._validate_clock_extras(_clocks_constraints())
     assert extras == {"clocks": [{"port": "clk_b", "period_ns": 5.0}], "groups": []}
 
