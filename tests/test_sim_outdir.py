@@ -276,23 +276,118 @@ def test_a_deck_submit_on_a_chosen_outdir_keeps_the_plain_refusal(
     assert err.hint is None and str(err).endswith(f"; {_PLAIN}") and calls == []
 
 
-@pytest.mark.parametrize("map_dir", [".klt/sim", "out/a"])
-def test_a_deck_attach_names_the_remedy_only_if_a_new_outdir_would_help(
+@pytest.mark.parametrize("map_dir", [".klt/sim", ".klt/sim/member", "out/a"])
+def test_a_deck_attach_is_only_told_to_wait(
     tmp_path, monkeypatch, holder_factory, map_dir
 ):
-    """An attached shard map's directory is owned too. A map kept in the
-    shared default stays there whatever ``-o`` says."""
+    """An attach collects work already submitted. A map kept in or under the
+    shared default stays owned whatever ``-o`` says, so none is offered."""
     calls = deck_suite.TestBatchAsync.install(monkeypatch, _MultiFleet())
     path = deck_suite.write_request(tmp_path, _split_deck_request(tmp_path))
     holder_factory(tmp_path / ".klt" / "sim")
     manifest = tmp_path / map_dir / sim_batch.BATCH_SHARDS_FILENAME
+    attach = {"backend": "batch", "attach_job_id": str(manifest)}
 
-    err = _refusal(
-        lambda: sim.run_sim(str(path), backend="batch", attach_job_id=str(manifest))
-    )
+    err = _refusal(lambda: sim.run_sim(str(path), **attach))
 
-    assert err.hint == (None if map_dir == ".klt/sim" else _ADVICE)
+    assert err.hint is None and str(err).endswith(f"; {_PLAIN}")
+    if map_dir == ".klt/sim/member":
+        # Why: moving -o leaves the map's own directory under the owner.
+        moved = str(tmp_path / "out" / "b")
+        again = _refusal(lambda: sim.run_sim(str(path), artifacts_dir=moved, **attach))
+        assert again.relation == "ancestor" and again.hint is None
     assert calls == []
+
+
+@pytest.mark.parametrize(
+    "form", ["--resume", "options.resume", "job id attach", "shard map attach"]
+)
+def test_continuing_a_corner_job_is_only_told_to_wait(
+    tmp_path, monkeypatch, holder_factory, form
+):
+    """A new ``-o`` has no checkpoint, receipt or shard map, so a resume
+    there would launch the submitted work a second time."""
+    runner = _FakeRunner()
+    _install_fake_batch_transport(monkeypatch, runner=runner)
+    _write_body(tmp_path)
+    corners = {"supply_v": {"vdd": [1.8]}, "temperature_c": [-40, 125]}
+    request = _batch_request(tmp_path, corners=corners)
+    path = tmp_path / "b.json"
+    path.write_text(json.dumps(request))
+    sim.run_sim(str(path), backend="batch", submit_only=True, hosts=2)
+    shard_map = tmp_path / ".klt" / "sim" / sim_batch.BATCH_SHARDS_FILENAME
+    assert shard_map.is_file()
+    submitted = len(runner.calls)
+    holder_factory(tmp_path / ".klt" / "sim")
+
+    again: dict = {"backend": "batch"}
+    if form == "--resume":
+        again |= {"resume": True, "hosts": 2}
+    elif form == "options.resume":
+        request.setdefault("options", {})["resume"] = True
+        path.write_text(json.dumps(request))
+        again |= {"hosts": 2}
+    else:
+        again["attach_job_id"] = "job" if form == "job id attach" else str(shard_map)
+    err = _refusal(lambda: sim.run_sim(str(path), **again))
+
+    assert err.relation == "same" and err.hint is None
+    assert str(err).endswith(f"; {_PLAIN}") and len(runner.calls) == submitted
+
+
+@pytest.mark.parametrize("form", ["--resume", "options.resume"])
+def test_resuming_a_deck_list_is_only_told_to_wait(
+    tmp_path, monkeypatch, holder_factory, form
+):
+    calls = deck_suite.TestBatchAsync.install(monkeypatch, _MultiFleet())
+    request = _split_deck_request(tmp_path)
+    if form == "options.resume":
+        request.setdefault("options", {})["resume"] = True
+    path = deck_suite.write_request(tmp_path, request)
+    holder_factory(tmp_path / ".klt" / "sim")
+    flag = True if form == "--resume" else None
+
+    err = _refusal(lambda: sim.run_sim(str(path), backend="batch", resume=flag))
+
+    assert err.hint is None and str(err).endswith(f"; {_PLAIN}") and calls == []
+
+
+def test_rerunning_a_split_deck_submit_is_told_to_wait_and_a_sibling_is_not(
+    tmp_path, monkeypatch, holder_factory
+):
+    """A rerun finishes the plan in the map beside the default; another
+    request finding that map is still new work."""
+    calls = deck_suite.TestBatchAsync.install(monkeypatch, _MultiFleet())
+    request = _split_deck_request(tmp_path)
+    path = deck_suite.write_request(tmp_path, request)
+    submit = {"backend": "batch", "submit_only": True, "max_units_per_job": 2}
+    sim.run_sim(str(path), **submit)
+    submitted = len(calls)
+    holder_factory(tmp_path / ".klt" / "sim")
+
+    err = _refusal(lambda: sim.run_sim(str(path), **submit))
+    assert err.hint is None and str(err).endswith(f"; {_PLAIN}")
+
+    sibling = tmp_path / "sibling.json"
+    sibling.write_text(json.dumps(request | {"decks": request["decks"][:-1]}))
+    err = _refusal(lambda: sim.run_sim(str(sibling), **submit))
+    assert err.hint == _ADVICE and len(calls) == submitted
+
+
+def test_a_deck_submit_beside_an_unreadable_map_is_told_to_wait(
+    tmp_path, monkeypatch, holder_factory
+):
+    """It may be this request's own plan, so no second submit is suggested."""
+    calls = deck_suite.TestBatchAsync.install(monkeypatch, _MultiFleet())
+    path = deck_suite.write_request(tmp_path, _split_deck_request(tmp_path))
+    shared = tmp_path / ".klt" / "sim"
+    shared.mkdir(parents=True)
+    (shared / sim_batch.BATCH_SHARDS_FILENAME).write_text("{")
+    holder_factory(shared)
+
+    err = _refusal(lambda: sim.run_sim(str(path), backend="batch", submit_only=True))
+
+    assert err.hint is None and calls == []
 
 
 @pytest.mark.parametrize("plots", [".klt/sim/plots", "waveform-plots"])

@@ -39,8 +39,8 @@ this document (and the code) win.
 
   Requests in the same directory share one default `.klt/sim/`. One run owns
   it at a time, and a later batch submit can overwrite an earlier job's
-  receipt. Give each request its own `-o` and pass the same `-o` when you
-  attach to that job. See "Sibling requests in one directory" below
+  receipt. Give each request its own `-o` when you start it, and keep that
+  `-o` to resume or attach it. See "Sibling requests in one directory" below
   ([#11323](https://github.com/2AMLogic/klayout-tools/issues/11323)).
 - `--backend` — execution backend for the corner matrix, overriding the
   request's own `backend` field when given. See "Execution backends" below.
@@ -2158,14 +2158,14 @@ klt sim b.json --backend batch --submit-only --wait-for-capacity 600
 ```
 
 The second exits `1` before any S3 write with `error.code: "outdir_locked"`
-and a message that names the remedy:
+and a message that names the remedy for starting a different request:
 
 ```
-klt sim: output directory '/work/.klt/sim' is owned by another run (pid 4242 since 2026-10-12T10:00:00+00:00); wait for it to finish and retry, or pass a distinct -o/--outdir per request (every request in one directory defaults to the same .klt/sim; --attach takes the same -o)
+klt sim: output directory '/work/.klt/sim' is owned by another run (pid 4242 since 2026-10-12T10:00:00+00:00); wait for it to finish and retry, or, when starting a different request, pass a distinct -o/--outdir (every request in one directory defaults to the same .klt/sim; --attach takes the same -o)
 ```
 
-Give each request its own `-o`, and pass the same `-o` when attaching it —
-`--attach` owns and collects into that directory too:
+Give each request its own `-o` when you start it, and pass the same `-o` when
+attaching it — `--attach` owns and collects into that directory too:
 
 ```bash
 klt sim a.json --backend batch --submit-only -o out/a --format json
@@ -2183,17 +2183,24 @@ but each overwrites the previous receipt, so an earlier job's
 check. To submit siblings in one invocation, use `--batch-set`: every member
 gets its own directory named after its request's stem (under `-o`, or beside
 the others under the default; see "Submitting a set of requests"). The same
-remedy is named when a blocking run or an `--attach` is refused on the shared
-default, shaped to what the request can do:
+remedy is named when a blocking run that starts new work is refused on the
+shared default, shaped to what the request can do:
 
 - a `commands` request has no `--attach`, so the message leaves that clause
   out;
 - a `--plot` run adds `, and a --plot directory of its own outside that
   .klt/sim`, since the plot directory is owned too and one inside the shared
-  default would still be refused under a new `-o`;
-- a `decks` `--attach` of a shard map kept in the shared default keeps the
-  plain message: the map's directory stays owned whatever `-o` says, so wait
-  and retry.
+  default would still be refused under a new `-o`.
+
+**Continuing a job: wait, do not move `-o`.** A `--resume` (or
+`options.resume`), an `--attach` (of a job id or a shard map), and a `decks`
+`--submit-only` rerun beside the shard map of its own earlier submit keep the
+plain message, `wait for it to finish and retry`. They pick up a checkpoint,
+receipt or shard map kept where the work was submitted. Under a new `-o` a
+resume or rerun would launch that work again, a job-id attach would find no
+receipt to check the request against, and a shard map kept in or under the
+held directory would still be refused there. A deck rerun whose map cannot be
+read is treated the same way.
 
 A run refused on a directory it chose with `-o`, or on an ancestor or
 descendant of another run's, also keeps the plain message. `error.code` is

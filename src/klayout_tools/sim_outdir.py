@@ -16,20 +16,25 @@ The default stays where it is: ``--resume`` and ``--attach`` find a run's
 checkpoint, receipt and shard map there. The refusal names the remedy
 instead -- a distinct ``-o`` per request, and the same ``-o`` to attach it --
 and only what the refused request can do: a command list has no ``--attach``,
-and a ``--plot`` directory or an attached shard map is owned too, so a new
-``-o`` alone does not move it.
+and a ``--plot`` directory is owned too, so a new ``-o`` alone does not move
+it. Only a run that starts new work is offered one. A resume or an attach
+picks up the checkpoint, receipt or shard map kept where the work was
+submitted: under a new ``-o`` it would launch that work again or verify
+nothing (and an attach claims its shard map's directory wherever ``-o``
+points), so it is only told to wait.
 """
 
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 
 from . import output_lock
 
 _DISTINCT_OUTDIR = (
-    "pass a distinct -o/--outdir per request (every request in one directory "
-    "defaults to the same .klt/sim"
+    "when starting a different request, pass a distinct -o/--outdir (every "
+    "request in one directory defaults to the same .klt/sim"
 )
 
 #: What a refusal of the default artifacts directory tells the caller to do
@@ -45,28 +50,37 @@ PLOT_CLAUSE = ", and a --plot directory of its own outside that .klt/sim"
 def shared_default_hint(
     artifacts_dir: str | None,
     *,
+    continuing: bool = False,
     attach: bool = True,
     plot_dir: str | None = None,
 ) -> str | None:
-    """The remedy for a run left on the default artifacts directory, ``None``
-    for one whose caller chose its own: a chosen directory is not shared by
-    convention, so nothing is claimed about it. ``attach`` is ``False`` for a
-    request form without ``--attach``; ``plot_dir`` is the run's ``--plot``."""
-    if artifacts_dir is not None:
+    """The remedy for new work left on the default artifacts directory.
+    ``None`` for a caller that chose its own directory (not shared by
+    convention, so nothing is claimed about it) and for a ``continuing`` run,
+    one that resumes or attaches work already recorded there. ``attach`` is
+    ``False`` for a request form without ``--attach``; ``plot_dir`` is the
+    run's ``--plot``."""
+    if artifacts_dir is not None or continuing:
         return None
     hint = SHARED_DEFAULT_HINT if attach else COMMANDS_HINT
     return hint if plot_dir is None else hint + PLOT_CLAUSE
 
 
-def deck_hint(
-    artifacts_dir: str | None, outdir: str, map_dir: str | None
+def deck_submit_hint(
+    artifacts_dir: str | None, map_path: str, request_sha256: str
 ) -> str | None:
-    """A deck-list run's remedy. ``map_dir`` is the real directory of the shard
-    map being attached: when that is ``outdir`` itself it stays owned whatever
-    ``-o`` says, so only waiting helps and nothing is added."""
-    if map_dir == os.path.realpath(outdir):
-        return None
-    return shared_default_hint(artifacts_dir)
+    """A deck ``--submit-only``'s remedy. A shard map at ``map_path`` recording
+    ``request_sha256`` makes this a rerun that finishes that plan, so it only
+    waits; so does a map that cannot be read, which may be its own. Read before
+    the lock, only to word its refusal."""
+    continuing = os.path.lexists(map_path)
+    if continuing:
+        try:
+            with open(map_path, encoding="utf-8") as handle:
+                continuing = json.load(handle)["request_sha256"] == request_sha256
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    return shared_default_hint(artifacts_dir, continuing=continuing)
 
 
 def own_persistent_roots(

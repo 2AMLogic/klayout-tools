@@ -1430,9 +1430,9 @@ def run_sim(
     take no lock. Command-list runs lock their outdir. Deck-list runs lock
     theirs except for dry runs. A competing run that uses
     :func:`klayout_tools.output_lock.hold_output_dir` raises
-    :class:`~klayout_tools.output_lock.OutputDirLockedError`; one refused on
-    the default ``artifacts_dir``, which every request in its directory
-    shares, names a distinct ``-o`` per request as the remedy (issue #11323,
+    :class:`~klayout_tools.output_lock.OutputDirLockedError`; new work refused
+    on the default ``artifacts_dir``, which every request in its directory
+    shares, is offered a distinct ``-o`` as the remedy (issue #11323,
     :mod:`~klayout_tools.sim_outdir`). A nested run
     inherits its ancestor's lock. The internal ``_ownership`` exit stack
     releases locks acquired by this run when it ends.
@@ -1696,7 +1696,9 @@ def _dispatch_deck_request(
             outdir,
             map_dir,
             persistent=True,
-            hint=sim_outdir.deck_hint(artifacts_dir, outdir, map_dir),
+            hint=sim_outdir.shared_default_hint(
+                artifacts_dir, continuing=bool(resume) or attach_job_id is not None
+            ),
         )
     report = run_deck_request(
         request,
@@ -2592,7 +2594,10 @@ def _run_sim_corners(
     )
     analysis = resolved.analysis
     # Issue #11323: `-o` unset means the shared default; read before it is resolved.
-    lock_hint = sim_outdir.shared_default_hint(artifacts_dir, plot_dir=plot_dir)
+    continuing = resolved.resume or attach_job_id is not None
+    lock_hint = sim_outdir.shared_default_hint(
+        artifacts_dir, continuing=continuing, plot_dir=plot_dir
+    )
     artifacts_dir = resolved.artifacts_dir
     backend = resolved.backend
     backend_from_host_default = resolved.backend_from_host_default

@@ -4291,18 +4291,20 @@ a bounded time for the owner first (see "Which roots" below):
 (issue #4692; additive): `owner_pid` and `owner_acquired_at` (`null` when
 unknown), `locked_directory` and `relation` (`same`/`ancestor`/`descendant`).
 
-`klt sim` appends its own remedy to `message` when the refused directory is
-the run's default artifacts directory, `<request dir>/.klt/sim`, which every
-request in that directory shares (issue #11323): `...; wait for it to finish
-and retry, or pass a distinct -o/--outdir per request (every request in one
-directory defaults to the same .klt/sim; --attach takes the same -o)`. A
-command-list request, which has no `--attach`, omits `; --attach takes the
-same -o`; a `--plot` run appends `, and a --plot directory of its own outside
-that .klt/sim`; and a deck-list `--attach` of a shard map kept in the default
-directory appends nothing, because a new `-o` would not move the map. A run
-refused on a directory it chose with `-o`, or on an ancestor or descendant of
-another run's, keeps the first sentence; `error.code` and the exit code are
-the same in every case, and no other command appends a remedy.
+`klt sim` appends its own remedy to `message` when a run starting new work is
+refused on its default artifacts directory, `<request dir>/.klt/sim`, which
+every request in that directory shares (issue #11323): `...; wait for it to
+finish and retry, or, when starting a different request, pass a distinct
+-o/--outdir (every request in one directory defaults to the same .klt/sim;
+--attach takes the same -o)`. A command-list request, which has no `--attach`,
+omits `; --attach takes the same -o`; a `--plot` run appends `, and a --plot
+directory of its own outside that .klt/sim`. A run that continues work
+appends nothing, so wait and retry: `--resume`/`options.resume`, `--attach`,
+or a deck-list `--submit-only` beside its own earlier shard map (or one it
+cannot read). A run refused on a directory it chose with `-o`, or on an
+ancestor or descendant of another run's, also keeps the first sentence;
+`error.code` and the exit code are the same in every case, and no other
+command appends a remedy.
 
 - **Exit code and streams.** Contention is an application error without a
   report: exit `1`, stdout empty, the envelope above on stderr (`--format
