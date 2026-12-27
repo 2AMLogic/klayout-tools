@@ -3902,7 +3902,8 @@ checkpoint lines, `klt signoff --attest` item 9 progress and a `klt: warning:`
 held back until the report is due are skipped until there is room again, and
 stdout and the exit code stay those of a run whose stderr is read (issues
 #10747, #10881). A line longer than the room left in the pipe can be cut short
-instead. A full disk drops these lines the same way.
+instead, always between two characters, so what stderr holds still decodes. A
+full disk drops these lines the same way.
 The same holds for a diagnostic line that follows a report: `klt version
 --require` still emits its report and exits `3` for a missing command, and
 `klt pdk find --expect-version` still exits `6` for a mismatch (issue #10342).

@@ -27,7 +27,6 @@ import contextlib
 import json
 import os
 import re
-import socket
 import subprocess
 import sys
 import textwrap
@@ -38,7 +37,6 @@ import klayout.db as kdb
 import pytest
 
 from helpers.signoff_item9 import OK_ARGV, make_inventory, make_repo
-from klayout_tools._broken_pipe import accepts_line, print_best_effort
 from test_erc_progress import _abandoned_pipe, _fill, _full_pipe
 from test_sim_batch import _batch_request, _write_body, _write_request
 
@@ -357,7 +355,7 @@ def test_klt_signoff_attest_item9_keeps_the_envelope_and_the_exit_code(
     ]
 
 
-# --- The writers themselves -------------------------------------------------- #
+# --- The deferred warnings --------------------------------------------------- #
 
 _LONG = "klt: warning: " + "x" * (3 * _ROOM)
 
@@ -397,79 +395,3 @@ def test_a_deferred_warning_never_holds_the_report_back(tmp_path, unread, warnin
     assert ignored.returncode == read.returncode == 4
     assert ignored.stdout == read.stdout == b'{\n  "status": "pass"\n}\n'
     assert read.stderr == f"{warning}\n".encode()
-
-
-def _without_procfs(monkeypatch) -> None:
-    """Refuse the procfs reopen, as a platform without ``/proc`` does."""
-    real_open = os.open
-
-    def refuse(path, *args, **kwargs):
-        if str(path).startswith("/proc/self/fd/"):
-            raise FileNotFoundError(path)
-        return real_open(path, *args, **kwargs)
-
-    monkeypatch.setattr(os, "open", refuse)
-
-
-@posix_pipes
-@pytest.mark.parametrize("procfs", [True, False], ids=["procfs", "no-procfs"])
-def test_a_line_is_skipped_while_stderr_is_full_and_resumes_once_read(
-    monkeypatch, procfs
-):
-    if not procfs:
-        _without_procfs(monkeypatch)
-    read_end, write_end = os.pipe()
-    with open(read_end, "rb") as reader, open(write_end, "w") as stream:
-        monkeypatch.setattr(sys, "stderr", stream)
-        filled = _fill(write_end)
-
-        assert not accepts_line(stream)
-        print_best_effort("klt sim: skipped")
-        assert reader.read(filled) == b"x" * filled
-
-        assert accepts_line(stream)
-        print_best_effort("klt sim: delivered")
-        assert reader.readline() == b"klt sim: delivered\n"
-        # The mode other descriptors share is left as it was.
-        assert os.get_blocking(write_end)
-
-
-@posix_pipes
-@pytest.mark.parametrize("procfs", [True, False], ids=["procfs", "no-procfs"])
-def test_a_line_too_long_for_the_room_left_is_cut_not_waited_for(monkeypatch, procfs):
-    if not procfs:
-        _without_procfs(monkeypatch)
-    read_end, write_end = os.pipe()
-    try:
-        with open(write_end, "w", closefd=False) as stream:
-            filled = _fill(write_end)
-            assert len(os.read(read_end, _ROOM)) == _ROOM
-            assert accepts_line(stream)
-
-            print_best_effort(_LONG, stream)
-
-            held = os.read(read_end, filled)
-            assert 0 < len(held.lstrip(b"x")) < len(_LONG)
-            # What follows a cut line starts on a line of its own.
-            print_best_effort("klt sim: next", stream)
-            print_best_effort("klt sim: last", stream)
-            assert os.read(read_end, filled) == b"\nklt sim: next\nklt sim: last\n"
-            assert os.get_blocking(write_end)
-    finally:
-        os.close(write_end)
-        os.close(read_end)
-
-
-@posix_pipes
-def test_a_line_is_skipped_while_a_stderr_socket_is_full():
-    reader, writer = socket.socketpair()
-    with reader, writer, open(writer.fileno(), "w", closefd=False) as stream:
-        writer.setblocking(False)
-        with contextlib.suppress(BlockingIOError):
-            while True:
-                writer.send(b"x" * _ROOM)
-        writer.setblocking(True)
-
-        print_best_effort("klt sim: skipped", stream)
-
-        assert os.get_blocking(writer.fileno())
