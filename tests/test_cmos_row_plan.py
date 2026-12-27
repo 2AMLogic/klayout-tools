@@ -6,6 +6,7 @@ import json
 import pytest
 
 from cmos_row_plan_support import cell, circuit, fixture, score, trail
+from klayout_tools import cmos_row_plan
 from klayout_tools.cmos_row import RowError
 from klayout_tools.cmos_row_plan import RowPlanError, plan_row
 
@@ -166,6 +167,13 @@ def test_pinned_empty_polarity():
     assert plan["gate_pairs"] == []
 
 
+def test_omitted_pinned_order():
+    row = fixture("sky130")
+    unpinned = plan_row(row)
+    del row["pinned_order"]
+    assert plan_row(row) == unpinned
+
+
 @pytest.mark.parametrize(
     "pinned,named",
     [
@@ -247,6 +255,47 @@ def test_search_limit(limit, phase):
     )
 
 
+def test_reject_unaffordable_comparison_before_scoring(monkeypatch):
+    # Eight parallel edges give 511 live states per strip. Their product alone
+    # exceeds the default budget, even though both strips fit individually.
+    n = {f"N{i}": ("a", "A", "b") for i in range(8)}
+    p = {f"P{i}": ("c", "A", "d") for i in range(8)}
+
+    def unexpected_scoring(*args):
+        pytest.fail("Started building a score table larger than the remaining budget")
+
+    monkeypatch.setattr(cmos_row_plan, "_scores", unexpected_scoring)
+    with pytest.raises(RowPlanError, match="comparing the two strips") as exc:
+        plan_row(cell(n, p))
+    assert exc.value.code == "search_limit"
+
+
+def test_exact_budget_with_dead_ends():
+    # Each two-edge path discovers six states beyond the root. Two face
+    # outward after their first edge and cannot finish without a break.
+    row = cell(
+        {"N1": ("a", "A", "b"), "N2": ("b", "B", "c")},
+        {"P1": ("a", "A", "b"), "P2": ("b", "B", "c")},
+    )
+    limit = 2 * 6 + 5 * 5
+    assert score(plan_row(row, max_nodes=limit)) == (0, 2)
+    with pytest.raises(RowPlanError, match="comparing the two strips") as exc:
+        plan_row(row, max_nodes=limit - 1)
+    assert exc.value.code == "search_limit"
+
+
+@pytest.mark.parametrize("long_strip", ["n", "p"])
+def test_deep_pinned_order(long_strip):
+    n = {f"N{i}": ("a", "A", "b") for i in range(1100 if long_strip == "n" else 1)}
+    p = {f"P{i}": ("c", "A", "d") for i in range(1100 if long_strip == "p" else 1)}
+    pinned = {"n": list(n), "p": list(p)}
+    plan = plan_row(cell(n, p, pinned))
+    assert plan["breaks_before"] == {"n": [], "p": []}
+    assert plan["gate_pairs"] == pairs(("N0", "P0", "A"))
+    for pol, ids in pinned.items():
+        assert [d["id"] for d in plan["rows"][pol]] == ids
+
+
 @pytest.mark.parametrize("limit", [-1, True, 1.5, "10", None])
 def test_invalid_limit(limit):
     with pytest.raises(RowPlanError) as exc:
@@ -272,7 +321,11 @@ def test_input_is_not_mutated():
     [
         ({"schema_version": "klt.cmos_row.input/2"}, "invalid_input"),
         ({"devices": {}}, "invalid_input"),
+        ({"pinned_order": []}, "invalid_input"),
+        ({"pinned_order": None}, "invalid_input"),
         ({"pinned_order": {"x": []}}, "invalid_input"),
+        ({"pinned_order": {"n": None}}, "invalid_order"),
+        ({"pinned_order": {"n": ["N1", None]}}, "invalid_order"),
         ({"pinned_order": {"n": "N1"}}, "invalid_order"),
         ({"pinned_order": {"n": ["N1", "N1"]}}, "invalid_order"),
         ({"pinned_order": {"n": ["N2"]}}, "invalid_order"),
@@ -291,6 +344,18 @@ def test_invalid_documents(change, code):
         (
             {"id": "N1", "polarity": "p", "terminals": {"D": "a", "G": "A", "S": "b"}},
             "duplicate_device",
+        ),
+        (
+            {"id": "n1", "polarity": "n", "terminals": {"D": "a", "G": "A", "S": "b"}},
+            "duplicate_device",
+        ),
+        (
+            {"id": "n1", "polarity": "p", "terminals": {"D": "a", "G": "A", "S": "b"}},
+            "duplicate_device",
+        ),
+        (
+            {"id": "N2", "polarity": [], "terminals": {"D": "a", "G": "A", "S": "b"}},
+            "invalid_input",
         ),
         (
             {"id": "N2", "polarity": "p", "terminals": {"D": "a", "G": "A"}},

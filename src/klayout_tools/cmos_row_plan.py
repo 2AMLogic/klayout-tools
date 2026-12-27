@@ -16,6 +16,8 @@ _INPUT = "klt.cmos_row.input/1"
 _State = tuple[int, int | None, int]
 _Label = Literal["D", "S"]
 _Move = tuple[int, _Label, int, int, bool]
+# Outgoing moves per live state, in topological order. Terminal states have none.
+_Automaton = list[list[_Move]]
 
 
 class RowPlanError(RowError):
@@ -29,14 +31,14 @@ class _Budget:
         self.max_nodes = max_nodes
         self.left = max_nodes
 
-    def consume(self, what: str) -> None:
-        if self.left <= 0:
+    def consume(self, what: str, count: int = 1) -> None:
+        if count > self.left:
             raise RowPlanError(
                 "search_limit",
                 f"Search limit {self.max_nodes} reached while {what}; "
                 "the optimum is not proven. Raise max_nodes",
             )
-        self.left -= 1
+        self.left -= count
 
 
 class _Strip:
@@ -115,24 +117,6 @@ class _Strip:
         return odd
 
 
-class _Automaton:
-    """Search states of one strip, keyed by used edges, facing net and segments."""
-
-    def __init__(self) -> None:
-        self.keys: list[_State] = []
-        self.index: dict[_State, int] = {}
-        self.moves: list[list[_Move]] = []
-        self.terminal: list[bool] = []
-        self.live: list[int] = []
-
-    def add(self, key: _State) -> int:
-        self.index[key] = len(self.keys)
-        self.keys.append(key)
-        self.moves.append([])
-        self.terminal.append(False)
-        return self.index[key]
-
-
 def _devices(row: RowInput) -> dict[str, dict[str, Sequence[str]]]:
     """Validate a RowInput and map each polarity's IDs to its S, D and G nets."""
     if not isinstance(row, Mapping) or row.get("schema_version") != _INPUT:
@@ -141,19 +125,22 @@ def _devices(row: RowInput) -> dict[str, dict[str, Sequence[str]]]:
     if not isinstance(devices, list):
         raise RowPlanError("invalid_input", "Expected a list of devices")
     split: dict[str, dict[str, Sequence[str]]] = {"n": {}, "p": {}}
+    seen: set[str] = set()
     for device in devices:
         terminals = device.get("terminals") if isinstance(device, Mapping) else None
         valid = (
             isinstance(terminals, Mapping)
-            and device.get("polarity") in split
+            and device.get("polarity") in _POLARITIES
             and isinstance(device.get("id"), str)
             and all(isinstance(terminals.get(k), str) for k in "DGS")
         )
         if not valid:
             name = device.get("id") if isinstance(device, Mapping) else device
             raise RowPlanError("invalid_input", f"Invalid device {name!r}")
-        if any(device["id"] in strip for strip in split.values()):
+        occurrence = device["id"].upper()
+        if occurrence in seen:
             raise RowPlanError("duplicate_device", f"Repeated instance {device['id']}")
+        seen.add(occurrence)
         split[device["polarity"]][device["id"]] = [terminals[k] for k in "SDG"]
     return split
 
@@ -161,7 +148,7 @@ def _devices(row: RowInput) -> dict[str, dict[str, Sequence[str]]]:
 def _strips(row: RowInput) -> tuple[dict[str, _Strip], dict[int, str]]:
     """Split a RowInput into strips and map gate indices back to net names."""
     split = _devices(row)
-    pinned = row.get("pinned_order") or {}
+    pinned = row.get("pinned_order", {})
     if not isinstance(pinned, Mapping) or set(pinned) - set(_POLARITIES):
         raise RowPlanError("invalid_input", "Expected pinned orders for n and p only")
     gates: dict[str, int] = {}
@@ -171,8 +158,10 @@ def _strips(row: RowInput) -> tuple[dict[str, _Strip], dict[int, str]]:
     strips = {}
     for polarity in _POLARITIES:
         order = pinned.get(polarity)
-        if order is not None and (
-            isinstance(order, str) or not isinstance(order, Sequence)
+        if polarity in pinned and (
+            isinstance(order, str)
+            or not isinstance(order, Sequence)
+            or not all(isinstance(device_id, str) for device_id in order)
         ):
             raise RowPlanError(
                 "invalid_order", f"Expected a list of {polarity} device IDs"
@@ -204,15 +193,12 @@ def _pinned(strip: _Strip) -> list[tuple[_Label, _Label]]:
                     "cannot share diffusion",
                 )
         forward.append(options)
-    feasible = forward[-1:]
     for edge in reversed(range(len(strip.ids) - 1)):
-        facing = {strip.facing(edge + 1, o[0]) for o in feasible[0]}
-        feasible.insert(
-            0, [o for o in forward[edge] if strip.facing(edge, o[1]) in facing]
-        )
+        facing = {strip.facing(edge + 1, o[0]) for o in forward[edge + 1]}
+        forward[edge] = [o for o in forward[edge] if strip.facing(edge, o[1]) in facing]
     result: list[tuple[_Label, _Label]] = []
     need: int | None = None
-    for edge, options in enumerate(feasible):
+    for edge, options in enumerate(forward):
         choice = next(
             o for o in options if need is None or strip.facing(edge, o[0]) == need
         )
@@ -260,84 +246,89 @@ def _promising(strip: _Strip, used: int, vertex: int | None, segments: int) -> b
 
 def _explore(strip: _Strip, budget: _Budget) -> _Automaton:
     """Build the search automaton of an unpinned strip with minimum breaks."""
-    aut = _Automaton()
-    aut.add((0, None, 0))
-    state = 0
-    while state < len(aut.keys):
-        used, vertex, segments = aut.keys[state]
+    states: list[_State] = [(0, None, 0)]
+    index = {states[0]: 0}
+    graph: _Automaton = []
+    terminals: set[int] = set()
+    # Breadth-first discovery uses one more edge per move, so successors
+    # always have a higher index, including those reached via multiple paths.
+    for state, (used, vertex, segments) in enumerate(states):
+        moves: list[_Move] = []
+        graph.append(moves)
         if used == strip.full:
-            aut.terminal[state] = True
+            terminals.add(state)
         elif _promising(strip, used, vertex, segments):
             for edge, left, end, started in _moves(strip, used, vertex, segments):
                 key = (used | 1 << edge, end, segments + started)
-                nxt = aut.index.get(key)
+                nxt = index.get(key)
                 if nxt is None:
                     budget.consume(f"ordering the {strip.polarity} strip")
-                    nxt = aut.add(key)
+                    nxt = index[key] = len(states)
+                    states.append(key)
                 brk = started and vertex is not None
-                aut.moves[state].append((edge, left, strip.gates[edge], nxt, brk))
-        state += 1
-    _prune(aut)
-    return aut
+                moves.append((edge, left, strip.gates[edge], nxt, brk))
+    return _prune(graph, terminals)
 
 
-def _prune(aut: _Automaton) -> None:
-    """Drop moves into dead ends, the states from which no complete layout exists."""
-    live = aut.terminal[:]
-    for state in reversed(range(len(live))):
-        if not aut.terminal[state]:
-            aut.moves[state] = [m for m in aut.moves[state] if live[m[3]]]
-            live[state] = bool(aut.moves[state])
-    aut.live = [s for s in range(len(live)) if live[s]]
+def _prune(graph: _Automaton, live: set[int]) -> _Automaton:
+    """Keep only states that can reach a terminal, preserving their order."""
+    for state in reversed(range(len(graph))):
+        if any(move[3] in live for move in graph[state]):
+            live.add(state)
+    if len(live) == len(graph):
+        return graph
+    index = {state: i for i, state in enumerate(sorted(live))}
+    return [
+        [
+            (edge, left, gate, index[nxt], brk)
+            for edge, left, gate, nxt, brk in graph[state]
+            if nxt in index
+        ]
+        for state in index
+    ]
 
 
 def _chain(strip: _Strip, oriented: list[tuple[_Label, _Label]]) -> _Automaton:
     """The single layout of a pinned strip as an automaton."""
-    aut = _Automaton()
-    for edge in range(len(strip.ids) + 1):
-        state = aut.add((edge, None, 0))
-        if edge < len(strip.ids):
-            move = (edge, oriented[edge][0], strip.gates[edge], state + 1, False)
-            aut.moves[state].append(move)
-        else:
-            aut.terminal[state] = True
-    aut.live = list(range(len(strip.ids) + 1))
-    return aut
+    chain: _Automaton = [
+        [(edge, left, strip.gates[edge], edge + 1, False)]
+        for edge, (left, _) in enumerate(oriented)
+    ]
+    chain.append([])
+    return chain
 
 
-def _scores(n: _Automaton, p: _Automaton, budget: _Budget) -> list[int]:
+def _scores(n: _Automaton, p: _Automaton) -> list[list[int]]:
     """Paired-gate optimum for the strips remaining from each pair of states."""
-    width = len(p.keys)
-    table = [-1] * (len(n.keys) * width)
+    table = [[0] * len(p) for _ in n]
     paired = []
-    for moves in p.moves:
+    for moves in p:
         by_gate: dict[int, list[int]] = {}
         for _, _, gate, nxt, _ in moves:
             by_gate.setdefault(gate, []).append(nxt)
         paired.append(by_gate)
 
-    def visit(sn: int, sp: int) -> int:
-        slot = sn * width + sp
-        if table[slot] < 0:
-            budget.consume("comparing the two strips")
+    # Either strip can advance alone, or both can advance on a matched gate.
+    # Reverse topological order makes every successor score available here.
+    for sn in reversed(range(len(n))):
+        row = table[sn]
+        for sp in reversed(range(len(p))):
             best = 0
-            for _, _, gate, nxt, _ in n.moves[sn]:
-                best = max(best, visit(nxt, sp))
+            for _, _, gate, nxt, _ in n[sn]:
+                suffix = table[nxt]
+                best = max(best, suffix[sp])
                 for other in paired[sp].get(gate, ()):
-                    best = max(best, 1 + visit(nxt, other))
-            for _, _, _, nxt, _ in p.moves[sp]:
-                best = max(best, visit(sn, nxt))
-            table[slot] = best
-        return table[slot]
-
-    visit(0, 0)
+                    best = max(best, 1 + suffix[other])
+            for _, _, _, nxt, _ in p[sp]:
+                best = max(best, row[nxt])
+            row[sp] = best
     return table
 
 
 def _append(p: _Automaton, scores: list[int], gate: int) -> list[int]:
     """Best paired counts after the N row emits ``gate``, per P state."""
     result = scores[:]
-    for state, moves in enumerate(p.moves):
+    for state, moves in enumerate(p):
         for _, _, other, nxt, _ in moves:
             if other == gate:
                 result[nxt] = max(result[nxt], scores[state] + 1)
@@ -347,19 +338,19 @@ def _append(p: _Automaton, scores: list[int], gate: int) -> list[int]:
 
 
 def _leading(
-    n: _Automaton, p: _Automaton, table: list[int], target: int
+    n: _Automaton, p: _Automaton, table: list[list[int]], target: int
 ) -> list[_Move]:
     """Lexicographically first N layout that some P layout pairs to ``target`` gates."""
-    width = len(p.keys)
 
     def reachable(move: _Move, extended: list[int]) -> bool:
-        return max(extended[s] + table[move[3] * width + s] for s in p.live) >= target
+        suffix = table[move[3]]
+        return any(a + b >= target for a, b in zip(extended, suffix, strict=True))
 
-    scores = [0] * width
+    scores = [0] * len(p)
     path: list[_Move] = []
     state = 0
-    while not n.terminal[state]:
-        candidates = ((m, _append(p, scores, m[2])) for m in n.moves[state])
+    while n[state]:
+        candidates = ((m, _append(p, scores, m[2])) for m in n[state])
         move, extended = next((m, e) for m, e in candidates if reachable(m, e))
         path.append(move)
         scores = extended
@@ -369,11 +360,11 @@ def _leading(
 
 def _rest(p: _Automaton, gates: list[int]) -> list[list[int]]:
     """rest[i][s]: most pairs between gates[i:] and any P suffix from state s."""
-    rest = [[0] * len(p.keys) for _ in range(len(gates) + 1)]
+    rest = [[0] * len(p) for _ in range(len(gates) + 1)]
     for i in reversed(range(len(gates))):
-        for state in reversed(range(len(p.keys))):
+        for state in reversed(range(len(p))):
             best = rest[i + 1][state]
-            for _, _, gate, nxt, _ in p.moves[state]:
+            for _, _, gate, nxt, _ in p[state]:
                 best = max(best, rest[i][nxt], rest[i + 1][nxt] + (gate == gates[i]))
             rest[i][state] = best
     return rest
@@ -394,8 +385,8 @@ def _following(p: _Automaton, gates: list[int], target: int) -> list[_Move]:
     scores = [0] * (len(gates) + 1)
     path: list[_Move] = []
     state = 0
-    while not p.terminal[state]:
-        candidates = ((m, _extend(scores, gates, m[2])) for m in p.moves[state])
+    while p[state]:
+        candidates = ((m, _extend(scores, gates, m[2])) for m in p[state])
         move, extended = next(
             (m, e)
             for m, e in candidates
@@ -448,11 +439,14 @@ def plan_row(row: RowInput, *, max_nodes: int = DEFAULT_MAX_NODES) -> RowPlan:
             automata[polarity] = _chain(strip, _pinned(strip))
         else:
             automata[polarity] = _explore(strip, budget)
-    table = _scores(automata["n"], automata["p"], budget)
-    target = table[0]
-    n_path = _leading(automata["n"], automata["p"], table, target)
+    n, p = automata["n"], automata["p"]
+    # Either strip can advance alone, so every pair of live states is reachable.
+    budget.consume("comparing the two strips", len(n) * len(p))
+    table = _scores(n, p)
+    target = table[0][0]
+    n_path = _leading(n, p, table, target)
     n_gates = [m[2] for m in n_path]
-    p_path = _following(automata["p"], n_gates, target)
+    p_path = _following(p, n_gates, target)
     paths = {"n": n_path, "p": p_path}
     return RowPlan(
         schema_version="klt.cmos_row.plan/1",

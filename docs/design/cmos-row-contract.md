@@ -162,8 +162,13 @@ optimal layouts:
 ### Search limits
 
 The search is exact and its cost grows with the number of minimum-break
-layouts. `max_nodes` bounds it with one node per state of an unpinned strip's
-search and one per compared pair of N and P states. The default
+layouts. Exploring an unpinned strip costs one node from `max_nodes` for
+each distinct state discovered after its initial state, including dead ends.
+The comparison then costs one node per pair of N and P states that can
+finish their respective strips, including the initial and terminal states.
+The planner checks this product against the remaining budget before
+allocating the score table. A pinned strip of length `L` contributes
+`L + 1` comparison states. The default
 `DEFAULT_MAX_NODES` is `100000`. Small cells take a few states each; an 11-input
 NAND, whose P strip has thousands of Euler layouts, needs about 98000 nodes and
 plans in roughly 0.2 s, while a 12-input NAND or a strip with eight or more
