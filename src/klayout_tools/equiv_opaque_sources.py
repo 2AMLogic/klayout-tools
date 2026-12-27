@@ -122,7 +122,7 @@ def probe_reads(commands: list[str], logs: list[Path]) -> list[str]:
     for command in commands:
         if command.startswith("read_verilog "):
             flags = command.split()[1:-1]
-            mode = " ".join(flag for flag in ("-sv", "-lib") if flag in flags)
+            mode = " ".join(flag for flag in ("-sv", "-lib", "-nowb") if flag in flags)
             command = f"read_verilog -nopp -defer -pwires {mode} {next(frozen)}"
         lines.append(command)
     return lines

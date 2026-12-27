@@ -85,13 +85,10 @@ def _request(tmp_path, gold_rtl: str, gate_rtl: str, engine: str) -> str:
 _FLAT_TOP = "module t(input d, output o);\n  assign o = d;\nendmodule\n"
 
 
-@pytest.mark.parametrize("sequential_script", [None, "/run/stage1.ys"])
-def test_side_prep_clears_keep_hierarchy_on_modules_and_cells(sequential_script):
+@pytest.mark.parametrize("extra_opt", [False, True])
+def test_side_prep_clears_keep_hierarchy_on_modules_and_cells(extra_opt):
     lines = _side_prep_lines(
-        "gold",
-        {"top": "t", "sources": ["/a.v"]},
-        {},
-        sequential_script=sequential_script,
+        "gold", {"top": "t", "sources": ["/a.v"]}, {}, extra_opt=extra_opt
     )
 
     flatten_at = lines.index("flatten")

@@ -23,7 +23,7 @@ from typing import Any
 
 from ._engine_proc import run_in_group
 from ._paths import resolve_tool_binary
-from ._verilog_params import chparam_lines, read_verilog_line
+from ._verilog_params import chparam_lines, equiv_source_lines, equiv_stub_lines
 from .equiv_errors import EquivError
 
 #: Environment-variable overrides for this module's three wrapped engine
@@ -77,7 +77,7 @@ def _resolve_yosys_binary(request_doc: dict[str, Any], request_dir: str) -> str:
 
 #: RTLIL cell-type prefixes that mean "this module has state" -- flip-flops
 #: (``$dff``/``$adff``/``$sdff`` and their enable/async-reset/set-reset
-#: variants, all sharing these prefixes), latches, memories, and Yosys's
+#: variants, all sharing these prefixes), latches, writable memories, Yosys's
 #: internal set/reset cell. Detected *before* the SAT run via a
 #: ``select -assert-none`` guard (see :func:`_write_script`) -- this MVP is
 #: combinational-only (see module docstring).
@@ -210,10 +210,7 @@ def _side_read_lines(side: dict[str, Any]) -> list[str]:
         # `hierarchy` error if the netlist actually instantiates it.
         liberty = _engine_liberty_path(side["liberty"])
         lines.append(f"read_liberty -ignore_miss_func {liberty}")
-    for path in side["sources"]:
-        lines.append(
-            read_verilog_line(path, side.get("defines") or {}, side.get("parameters"))
-        )
+    lines += equiv_source_lines(side)
     # Issue #9652: modules the sources leave undefined, loaded after them and
     # before `hierarchy` -- the position `klt synthesize`'s own script uses, so
     # its `--verify-equivalence` gate elaborates the design it just synthesized.
@@ -224,7 +221,7 @@ def _side_read_lines(side: dict[str, Any]) -> list[str]:
     if side.get("liberty_fallback"):
         fallback = _engine_liberty_path(side["liberty_fallback"])
         lines.append(f"read_liberty -ignore_miss_func -ignore_redef {fallback}")
-    lines += [f"read_verilog -lib {path}" for path in side.get("blackbox_verilog", ())]
+    lines += equiv_stub_lines(side)
     lines += [
         f"read_liberty -lib {_engine_liberty_path(path)}"
         for path in side.get("blackbox_liberty", ())
@@ -249,7 +246,7 @@ def _side_prep_lines(
     side: dict[str, Any],
     port_map: dict[str, str],
     *,
-    sequential_script: str | None = None,
+    extra_opt: bool = False,
 ) -> list[str]:
     """Elaborate one side, or load the already validated opaque-cut design.
 
@@ -258,15 +255,15 @@ def _side_prep_lines(
     combinational engine keeps its narrower dead-code-only normalization.
     """
     if side.get("opaque_cut"):
-        if sequential_script is None:
+        if not extra_opt:
             raise EquivError("request.opaque_cut needs a prepared sequential proof")
         lines = [f"read_rtlil {side['opaque_cut'].design}"]
     else:
         lines = _side_read_lines(side)
         # Module-qualified overrides defer elaboration until hierarchy (#9770).
         lines += [f"hierarchy -check -top {side['top']}", "proc"]
-        if sequential_script is not None:
-            lines.append("memory_map")
+        # Combinational proofs lower ROMs and still reject writable memories.
+        lines.append("memory_map" if extra_opt else "memory_map -rom-only")
         # A retained instance can hide differences from equiv_make (#10919).
         lines += [
             "opt_clean",
@@ -275,7 +272,7 @@ def _side_prep_lines(
             "flatten",
             "opt_clean",
         ]
-        if sequential_script is not None:
+        if extra_opt:
             lines.append("opt -noff")
         lines += _port_rename_lines(label, side["top"], port_map)
     lines.append(f"design -stash {label}_design")

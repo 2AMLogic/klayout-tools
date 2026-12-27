@@ -118,6 +118,18 @@ def test_equal_elaborated_parameters_are_proven(tmp_path, gold, gate):
 
 
 @needs_yosys
+def test_parameter_probe_uses_the_same_whitebox_stub_mode_as_the_cut(tmp_path):
+    # A library read makes even a whitebox with an implementation opaque.
+    # The probe must do the same when rereading the captured declaration.
+    stub = _DEPENDENT.replace("blackbox", "whitebox").replace(
+        "endmodule", "assign Q = A;\nendmodule"
+    )
+    request = _overridden(tmp_path, "#(.WIDTH(8))", "#(.MODE(8), .WIDTH(8))", stub=stub)
+
+    assert equiv.run_equiv(request)["status"] == "equivalent"
+
+
+@needs_yosys
 @pytest.mark.parametrize(
     ("gate_value", "status"), [(0, "equivalent"), (1, None)], ids=["same", "other"]
 )

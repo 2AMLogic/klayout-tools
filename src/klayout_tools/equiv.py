@@ -46,6 +46,9 @@ Invariants that live only in code, and must be preserved:
 - ``--resume`` skips stage 1 only for a fully corroborated stage record
   (see ``equiv_stage.load_committed_stage1``); a discarded record emits a
   ``resume_stage_record_discarded`` warning. An envelope is never partial.
+- Engines and replay tools write to a unique attempt directory (#11349).
+  Concurrent runs serialize publication of the report paths and checkpoint
+  under ``.klt/equiv/``, including runs under a delegated PEX lock.
 
 Yosys execution lives in ``equiv_yosys``; report and verification helpers
 live in ``equiv_report``. Names used by callers are re-exported here.
@@ -55,7 +58,6 @@ from __future__ import annotations
 
 import os
 import subprocess  # noqa: F401 -- tests patch ``equiv.subprocess.run``
-from contextlib import ExitStack
 from typing import Any
 
 from . import equiv_sequential
@@ -64,6 +66,7 @@ from ._paths import load_request_arg as _shared_load_request_arg
 from ._paths import load_request_json, validate_request_shape
 from ._provenance import yosys_version
 from ._yosys_error_messages import yosys_error_message
+from .equiv_artifacts import artifact_workspace
 from .equiv_aux import _equiv_aux_hash  # noqa: F401 -- re-exported: test hook
 from .equiv_errors import EquivError
 from .equiv_opaque import opaque_cell_diagnostic, plan_opaque_cut
@@ -101,7 +104,6 @@ from .equiv_yosys import (  # noqa: F401 -- re-exported: test-accessed helpers
     _write_yosys_log,
     _YosysRunResult,
 )
-from .output_lock import hold_output_dir, owns_run
 
 #: ``"yosys"`` (combinational, Phase 0/1) and ``"yosys-sequential"``
 #: (register-correspondence sequential, Phase 2) -- see this module's
@@ -200,27 +202,12 @@ def _validate_port_map(request_doc: dict[str, Any]) -> dict[str, str] | None:
     return port_map
 
 
-def _make_output_dir(request_dir: str, ownership: ExitStack) -> str:
-    """Own the shared proof artifacts until the verdict and record are built."""
-    output_dir = os.path.join(request_dir, ".klt", "equiv")
-    ownership.enter_context(hold_output_dir(output_dir))
-    try:
-        os.makedirs(output_dir, exist_ok=True)
-    except OSError as exc:
-        raise EquivError(
-            f"could not create output directory '{output_dir}': {exc}"
-        ) from exc
-    return output_dir
-
-
-@owns_run
 def run_equiv(
     request: str,
     *,
     timeout_s: float | None = None,
     sim_backend: str | None = None,
     resume: bool = False,
-    _ownership: ExitStack,
 ) -> dict[str, Any]:
     """Run the ``klt equiv`` equivalence check declared by ``request`` (a
     path, ``-`` for stdin, or an inline JSON object string -- see
@@ -261,8 +248,8 @@ def run_equiv(
 
     A run owns ``.klt/equiv/`` next to the request (or in the current
     directory for stdin/inline requests) while writing its proof artifacts.
-    Raises :class:`~klayout_tools.output_lock.OutputLockError` if it cannot
-    acquire ownership.
+    On contention it waits for the owner, then raises EquivError with the
+    lock code and owner details if the wait expires.
     """
     request_doc, request_dir = load_request_arg(request)
 
@@ -290,52 +277,57 @@ def run_equiv(
     )
     port_map = _validate_port_map(request_doc)
 
-    output_dir = _make_output_dir(request_dir, _ownership)
-
-    plan_elapsed, revision = plan_opaque_cut(
-        request_doc, gold, gate, port_map, output_dir, effective_timeout_s, yosys_binary
-    )
-
-    # The additive `resume` envelope block (issue #2280) -- see
-    # `_build_resume_block`.
-    resume_block = _build_resume_block(engine, output_dir, resume)
-
-    if engine == "yosys-sequential":
-        induction_depth = request_doc.get("induction_depth", DEFAULT_INDUCTION_DEPTH)
-        if not is_int(induction_depth) or induction_depth < 1:
-            raise EquivError("request.induction_depth must be a positive integer")
-        report = equiv_sequential._run_sequential(
-            gold=gold,
-            gate=gate,
-            port_map=port_map or {},
-            output_dir=output_dir,
-            effective_timeout_s=effective_timeout_s,
-            induction_depth=induction_depth,
-            engine=engine,
-            sim_backend=effective_sim_backend,
-            resume_block=resume_block,
-            yosys_binary=yosys_binary,
-            pdk_liberty=pdk_liberty,
-            request_doc=request_doc,
-            request_dir=request_dir,
-            planning_inputs=revision,
+    with artifact_workspace(request_dir, engine) as workspace:
+        plan_elapsed, revision = plan_opaque_cut(
+            request_doc,
+            gold,
+            gate,
+            port_map,
+            str(workspace.path),
+            effective_timeout_s,
+            yosys_binary,
         )
-    else:
-        report = _run_combinational(
-            engine=engine,
-            gold=gold,
-            gate=gate,
-            port_map=port_map,
-            output_dir=output_dir,
-            effective_timeout_s=effective_timeout_s,
-            sim_backend=effective_sim_backend,
-            resume_block=resume_block,
-            yosys_binary=yosys_binary,
-            pdk_liberty=pdk_liberty,
-            request_doc=request_doc,
-            request_dir=request_dir,
-        )
-    return {**report, "elapsed_s": round(report["elapsed_s"] + plan_elapsed, 3)}
+        resume_block = _build_resume_block(engine, str(workspace.root), resume)
+
+        if engine == "yosys-sequential":
+            induction_depth = request_doc.get(
+                "induction_depth", DEFAULT_INDUCTION_DEPTH
+            )
+            if not is_int(induction_depth) or induction_depth < 1:
+                raise EquivError("request.induction_depth must be a positive integer")
+            report = equiv_sequential._run_sequential(
+                gold=gold,
+                gate=gate,
+                port_map=port_map or {},
+                workspace=workspace,
+                planning_inputs=revision,
+                effective_timeout_s=effective_timeout_s,
+                induction_depth=induction_depth,
+                engine=engine,
+                sim_backend=effective_sim_backend,
+                resume_block=resume_block,
+                yosys_binary=yosys_binary,
+                pdk_liberty=pdk_liberty,
+                request_doc=request_doc,
+                request_dir=request_dir,
+            )
+        else:
+            report = _run_combinational(
+                engine=engine,
+                gold=gold,
+                gate=gate,
+                port_map=port_map,
+                output_dir=str(workspace.path),
+                effective_timeout_s=effective_timeout_s,
+                sim_backend=effective_sim_backend,
+                resume_block=resume_block,
+                yosys_binary=yosys_binary,
+                pdk_liberty=pdk_liberty,
+                request_doc=request_doc,
+                request_dir=request_dir,
+            )
+        report["elapsed_s"] = round(report["elapsed_s"] + plan_elapsed, 3)
+        return workspace.report(report)
 
 
 def _run_combinational(

@@ -16,7 +16,6 @@ import hashlib
 import json
 import os
 import re
-from pathlib import Path
 from typing import Any
 
 from ._jsonnum import is_int
@@ -201,15 +200,6 @@ def write_partial_stage_record(path: str, fingerprint: str, *, reason: str) -> N
             "reason": reason,
         },
     )
-
-
-def begin_stage1_record(path: str, fingerprint: str) -> None:
-    """Invalidate the previous commit before replacing any of its artifacts."""
-    try:
-        Path(path).unlink(missing_ok=True)
-    except OSError as exc:
-        raise EquivError(f"could not invalidate stage record '{path}': {exc}") from exc
-    write_partial_stage_record(path, fingerprint, reason="stage1_in_progress")
 
 
 def _stage_record_shape_error(data: Any, fingerprint: str) -> str | None:

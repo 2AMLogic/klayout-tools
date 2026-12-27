@@ -14,7 +14,6 @@ from typing import Any
 from . import env_provenance
 from ._verilog_params import chparam_lines, read_verilog_line
 from .arith_gen import ArithGenError, emit_techmap_verilog, generate_adder
-from .output_lock import OutputLockError
 from .synthesize_abc import FastMode
 from .synthesize_abc_stages import run_mapping
 from .synthesize_abc_timing import plan_abc_stats_capture
@@ -33,6 +32,7 @@ class _EngineOptions:
     abc_fast: FastMode = None
     abc_script_path: str | None = None
     abc_timeout_s: float | None = None
+    memory_nordff: bool = False
 
     @property
     def target_period_ns(self) -> float | None:
@@ -246,9 +246,10 @@ def _verify_generated_adder(
     :func:`klayout_tools.equiv.run_equiv`, returning
     ``{width, status, detail}``.
 
-    Proof and output lock errors are reported as ``status: "error"`` with the
-    message as ``detail``. The caller decides whether to disqualify the candidate
-    or fail the run, as it does for a ``"counterexample"``.
+    A :class:`~klayout_tools.equiv.EquivError` (a missing Yosys, an
+    unreadable source) is reported as ``status: "error"`` with the message as
+    ``detail`` -- the caller decides whether that disqualifies the candidate
+    or fails the run, exactly as it does for a ``"counterexample"``.
     """
     # `run_equiv`/`EquivError` are reached through `synthesize.py` rather
     # than straight from `equiv.py` so that a `monkeypatch.setattr(
@@ -271,7 +272,7 @@ def _verify_generated_adder(
 
     try:
         report = run_equiv(request_path, timeout_s=timeout_s)
-    except (EquivError, OutputLockError) as exc:
+    except EquivError as exc:
         return {"width": width, "status": "error", "detail": str(exc)}
 
     detail = None
@@ -340,6 +341,7 @@ def _measure_candidate(
         abc_timeout_s=engine_options.abc_timeout_s,
         abc_fast=engine_options.abc_fast,
         abc_script_path=engine_options.abc_script_path,
+        memory_nordff=engine_options.memory_nordff,
         script_path=script_path,
         sources=resolved_sources,
         hdl_toplevel=hdl_toplevel,

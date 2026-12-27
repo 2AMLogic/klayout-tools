@@ -124,7 +124,7 @@ def test_proof_stashes_the_validated_cut_design():
         "liberty": None,
         "opaque_cut": _plan(_CUT_ECHO, design="/run/ready_gate.il"),
     }
-    assert _side_prep_lines("gate", side, {}, sequential_script="/run/stage1.ys") == [
+    assert _side_prep_lines("gate", side, {}, extra_opt=True) == [
         "read_rtlil /run/ready_gate.il",
         "design -stash gate_design",
     ]

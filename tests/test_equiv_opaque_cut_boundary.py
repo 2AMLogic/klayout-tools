@@ -96,8 +96,10 @@ def test_another_run_cannot_replace_the_stage1_script_or_poison_resume(
                 subprocess.run(
                     [
                         sys.executable,
-                        "-m",
-                        "klayout_tools.cli",
+                        "-c",
+                        "from klayout_tools import equiv_artifacts; "
+                        "from klayout_tools.cli import main; "
+                        "equiv_artifacts.LOCK_WAIT_S = 0; raise SystemExit(main())",
                         "equiv",
                         other,
                         "--format",
@@ -118,7 +120,7 @@ def test_another_run_cannot_replace_the_stage1_script_or_poison_resume(
     assert equiv.run_equiv(broken)["status"] == "counterexample"
     [overlap] = overlaps
     assert overlap.returncode == 1
-    assert "owned by another run" in json.loads(overlap.stderr)["error"]["message"]
+    assert json.loads(overlap.stderr)["error"]["code"] == "outdir_locked"
 
     resumed = equiv.run_equiv(broken, resume=True)
     assert resumed["status"] == "counterexample"
@@ -127,15 +129,12 @@ def test_another_run_cannot_replace_the_stage1_script_or_poison_resume(
 
 
 @needs_yosys
-def test_interruption_before_stage1_commit_cannot_leave_the_old_record_usable(
-    tmp_path, monkeypatch
-):
+def test_interrupted_cut_preserves_only_the_matching_checkpoint(tmp_path, monkeypatch):
     request = _wired(tmp_path, "r", "r")
     assert equiv.run_equiv(request)["status"] == "equivalent"
     document = json.loads(Path(request).read_text())
     _write(tmp_path / "next.v", _SEQ.replace("r <= d;", "r <= ~d;"))
-    for label in ("gold", "gate"):
-        document[label]["sources"] = ["next.v"]
+    document["gate"]["sources"] = ["next.v"]
     replacement = _write(tmp_path / "next.json", json.dumps(document))
 
     def interrupt(*args):
@@ -148,10 +147,13 @@ def test_interruption_before_stage1_commit_cannot_leave_the_old_record_usable(
 
     resumed = equiv.run_equiv(request, resume=True)
     assert resumed["status"] == "equivalent"
-    assert resumed["resume"]["resumed_stage"] == 0
+    assert resumed["resume"]["resumed_stage"] == 1
+
+    changed = equiv.run_equiv(replacement, resume=True)
+    assert changed["resume"]["resumed_stage"] == 0
+    assert changed["status"] == "counterexample"
     assert any(
-        diagnostic["code"] == "resume_stage_record_discarded"
-        for diagnostic in resumed["diagnostics"]
+        d["code"] == "resume_stage_record_discarded" for d in changed["diagnostics"]
     )
 
 
@@ -209,8 +211,16 @@ def test_the_proof_design_digest_does_not_depend_on_the_directory(tmp_path):
     for folder in ("first", "second/nested"):
         root = tmp_path / folder
         root.mkdir(parents=True)
-        equiv.run_equiv(_wired(root, "r + 4'd1", "r + 4'd1"))
-        names.append(sorted(p.name for p in (root / ".klt" / "equiv").glob("*.il")))
+        run = equiv.run_equiv(_wired(root, "r + 4'd1", "r + 4'd1"))
+        attempt = Path(run["artifacts"]["attempt_dir"])
+        script = (attempt / "equiv_seq_stage1.ys").read_text()
+        designs = sorted(attempt.glob("*.il"))
+        for design in designs:
+            assert f"read_rtlil {design}" in script
+            assert (
+                root / ".klt" / "equiv" / design.name
+            ).read_bytes() == design.read_bytes()
+        names.append([p.name for p in designs])
 
     assert names[0] == names[1]
     assert len(names[0]) == 2

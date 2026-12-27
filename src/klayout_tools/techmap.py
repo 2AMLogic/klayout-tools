@@ -49,7 +49,6 @@ from ._native import find_cargo_binary
 from ._paths import load_request_json, resolve_relative, validate_request_shape
 from .equiv import EquivError, run_equiv
 from .equiv_verdict import require_equivalence
-from .output_lock import OutputLockError
 
 #: Bumped only on a non-additive (breaking) change to this command's own
 #: JSON shape -- see docs/json-contract.md. Mirrors the Rust binary's own
@@ -277,7 +276,7 @@ def _verify_techmap_equivalence(
 
     try:
         equiv_report = run_equiv(equiv_request_path, timeout_s=timeout_s)
-    except (EquivError, OutputLockError) as exc:
+    except EquivError as exc:
         raise TechmapError(
             f"equivalence check against the pre-mapping generic netlist could "
             f"not be completed: {exc}"

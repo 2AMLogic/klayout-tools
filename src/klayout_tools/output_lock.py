@@ -1,12 +1,8 @@
-"""Advisory output-directory ownership for ``klt pex``, ``sim``,
-``place-and-route`` and ``sta``.
+"""Advisory ownership of persistent klt output directories (issue #2770).
 
-Issue #2770. With several agents driving ``klt`` at once, two runs pointed at
-the same persistent artifact root can interleave writes and leave mixed
-artifacts with no error. This module is the one shared mechanism that
-prevents that: a run takes a **non-blocking, OS-backed advisory lock** on its
-artifact root for its lifetime and a competing run fails fast with
-:class:`OutputDirLockedError` (CLI: ``error.code == "outdir_locked"``).
+Writers hold an OS lock on the artifact root for the duration of the run.
+Acquisition is non-blocking. A competing writer gets :class:`OutputDirLockedError` (``outdir_locked``).
+``klt equiv`` retries acquisition for a bounded time before reporting contention.
 
 Design (clean-room; no third-party lock code was consulted):
 
@@ -42,14 +38,10 @@ Design (clean-room; no third-party lock code was consulted):
   makes on ``<outdir>/<testbench>/schematic|extracted`` without
   self-contention. A thread that owns a *descendant* and then asks for an
   *ancestor* is refused like any other contender; acquire outermost first.
-* **Scope.** Cooperating ``klt`` writers on one host sharing one registry
-  directory, on a filesystem where ``flock`` works. Arbitrary other tools and
-  distributed remote writers are not covered, and no cross-host lock service
-  exists. Where ``fcntl.flock`` is unavailable (Windows) or the registry
-  cannot provide locking, :class:`OutputLockUnavailableError` is raised
-  rather than silently running unprotected. The lock file descriptors are
-  close-on-exec, but a ``fork()`` without ``exec`` shares them: forked
-  workers that outlive a killed owner keep the lock until they exit.
+* **Scope.** Cooperating writers on one host must share a registry supporting
+  ``flock``. An unavailable lock raises :class:`OutputLockUnavailableError`.
+  Descriptors are close-on-exec. Forked workers sharing the descriptors keep
+  the lock until they close them or exit.
 """
 
 from __future__ import annotations
@@ -421,16 +413,20 @@ def _contention_error(
     )
 
 
-def _acquire_lock_chain(
-    locks: contextlib.ExitStack, registry: str, canonical: str, alias: str | None
+def _lock_chain(canonical: str, alias: str | None) -> list[tuple[str, str | None]]:
+    paths = [*_ancestors(canonical), canonical]
+    keys = [*_ancestors(alias), alias] if alias is not None else [None] * len(paths)
+    return list(zip(paths, keys, strict=True))
+
+
+def _acquire_claims(
+    locks: contextlib.ExitStack,
+    registry: str,
+    canonical: str,
+    claims: list[tuple[str, str | None]],
 ) -> None:
     assert fcntl is not None
-    paths = [*_ancestors(canonical), canonical]
-    keys: list[str | None] = (
-        [*_ancestors(alias), alias] if alias is not None else [None] * len(paths)
-    )
-    # Shared claims on the outermost ancestors first, then the exclusive root.
-    for directory, alias_key in zip(paths, keys, strict=True):
+    for directory, alias_key in claims:
         fd = _open_lock_file(registry, directory, alias_key)
         locks.callback(os.close, fd)
         is_root = directory == canonical
@@ -443,20 +439,20 @@ def _acquire_lock_chain(
 
 
 @contextlib.contextmanager
-def hold_output_dir(path: str | os.PathLike[str]) -> Iterator[str]:
+def hold_output_dir(
+    path: str | os.PathLike[str], *, independent_writer: bool = False
+) -> Iterator[str]:
     """Own the artifact root ``path`` for the duration of the ``with`` block.
 
-    Yields the canonical directory. Raises :class:`OutputDirLockedError` at
-    once (never blocks) if another run owns it, an ancestor, or a
-    descendant, and :class:`OutputLockUnavailableError` if ownership cannot
-    be provided at all. Nothing under ``path`` is created or modified.
-    Re-entrant per thread: a thread already owning ``path`` or one of its
-    ancestors gets a no-op, as is a child process whose parent exported
-    ``$KLT_OUTDIR_LOCK_INHERIT`` for ``path`` or one of its ancestors (#3291).
+    Refuse an overlapping owner immediately. Thread-local and PEX-delegated
+    ancestor ownership permits re-entry. An independent writer also takes an
+    exclusive claim on this exact root, even under an inherited ancestor.
+    No files under the root are created or modified.
     """
     canonical = canonical_dir(path)
     alias = _case_alias_key(canonical)
-    if _covered(canonical, alias) or _inherited(canonical):
+    covered = _covered(canonical, alias) or _inherited(canonical)
+    if covered and not independent_writer:
         yield canonical
         return
     if fcntl is None:
@@ -468,9 +464,13 @@ def hold_output_dir(path: str | os.PathLike[str]) -> Iterator[str]:
     registry = _registry_dir()
     # Closing releases the flocks; the registry files remain in place.
     with contextlib.ExitStack() as locks:
-        _acquire_lock_chain(locks, registry, canonical, None)
-        if alias is not None:
-            _acquire_lock_chain(locks, registry, canonical, alias)
+        claims = [] if covered else _lock_chain(canonical, None)
+        if not covered and alias is not None:
+            claims.extend(_lock_chain(canonical, alias))
+        if independent_writer:
+            # An exact-root claim outside both the path and case-alias namespaces.
+            claims.append((canonical, "\0writer\0" + (alias or canonical)))
+        _acquire_claims(locks, registry, canonical, claims)
         roots = _held_roots()
         claim = (canonical, alias)
         roots.append(claim)

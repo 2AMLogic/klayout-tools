@@ -5,13 +5,14 @@ import sys
 
 import pytest
 
-from klayout_tools import output_lock
+from klayout_tools import equiv_artifacts, output_lock
 from klayout_tools.cli import main
 from test_output_lock import Holder
 
 
 @pytest.fixture(params=[False, True], ids=["run", "rerun"])
 def equiv_args(request, tmp_path, monkeypatch):
+    monkeypatch.setattr(equiv_artifacts, "LOCK_WAIT_S", 0)
     monkeypatch.setenv(output_lock.LOCK_DIR_ENV, str(tmp_path / "locks"))
     (tmp_path / "top.v").write_text("module top; endmodule\n", encoding="utf-8")
     side = {"top": "top", "sources": ["top.v"]}

@@ -21,7 +21,6 @@ from ._openroad_io import read_metrics
 from ._tcl import tcl_literal
 from .equiv import EquivError, run_equiv
 from .equiv_verdict import require_equivalence
-from .output_lock import OutputLockError
 from .synthesize_abc_stages import SynthesizeError
 from .synthesize_equiv_declarations import equiv_declarations
 from .synthesize_preplacement_netlist import (
@@ -144,7 +143,7 @@ def _prove_equivalent(
         directory.mkdir(exist_ok=True)
         request_path.write_text(json.dumps(request, indent=2), encoding="utf-8")
         report = run_equiv(str(request_path), timeout_s=timeout_s)
-    except (OSError, EquivError, OutputLockError) as exc:
+    except (OSError, EquivError) as exc:
         raise SynthesizeError(
             f"preplacement equivalence check could not be completed: {exc}"
         ) from exc
