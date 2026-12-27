@@ -270,9 +270,9 @@ uv run --extra dev pytest           # tests
 npm run check:ci                    # lint + tests — the same gate CI runs
 ```
 
-`.github/workflows/ci.yml` runs `ruff check` plus `pytest` on Python
-3.10–3.13 for every pull request and every push to `main`, so a red check is
-the signal that a PR is not mergeable.
+`.github/workflows/ci.yml` runs `ruff check` plus `pytest` on Python 3.10 and
+3.12 for every pull request, and on 3.10–3.14 in the merge queue and once a
+day on `main`, so a red check is the signal that a PR is not mergeable.
 
 ## GitHub Action
 
