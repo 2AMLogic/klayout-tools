@@ -261,8 +261,11 @@ def test_staging_quota_is_disclosed_and_compare_unchanged(tmp_path, monkeypatch)
     assert "off-host" not in message and "PDK root" not in message
 
     def compared(report: dict) -> dict:
+        # `timing` is each run's own wall seconds (issue #11432).
         return {
-            k: v for k, v in report.items() if k not in ("environment", "provenance")
+            k: v
+            for k, v in report.items()
+            if k not in ("environment", "provenance", "timing")
         }
 
     assert compared(capped) == compared(full)

@@ -251,21 +251,24 @@ def check_submit_request(
 
     The fingerprint can match after a pin is dropped. Reuse jobs only when the
     request digest matches or the difference is confined to batch settings.
-    Older maps without a digest still use the fingerprint alone.
+    A map predating init-line fingerprinting must name this request (#11270).
     """
-    from . import sim_batch_resume_receipt, sim_batch_shards
+    from . import sim_batch_init_lines, sim_batch_resume_receipt, sim_batch_shards
 
     if not document["shards"]:
         return
     mismatch = sim_batch_shards.shard_map_mismatch(document, request)
     if mismatch is None:
+        sim_batch_init_lines.refuse_map("--submit-only", path, document, request)
         return
     if document["request_sha256"] in sim_batch_resume_receipt._accepted_digests(
         document, request
     ):
         return
     sections = document.get("request_sections")
-    if isinstance(sections, dict):
+    if document.get(sim_batch_init_lines.INIT_KEYED) is True and isinstance(
+        sections, dict
+    ):
         differing = sim_batch_shards.differing_request_fields(sections, request)
         if differing and all(field.split(".", 1)[0] == "batch" for field in differing):
             return

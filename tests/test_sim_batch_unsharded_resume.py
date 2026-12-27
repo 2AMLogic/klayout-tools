@@ -203,22 +203,36 @@ def test_partial_corners_of_another_request_are_not_completed_or_replayed(
     partial_unsharded_resume, capsys
 ):
     """The request changes between the partial job and the completing one. The
-    fingerprint omits ``ngspice_init``, so only the recorded request tells the
-    three checkpointed corners from ones graded under the new setting."""
+    fingerprint omits ``retry_on_convergence_error``, so only the recorded
+    request tells the three checkpointed corners from ones graded under the new
+    setting."""
     fleet, request, _, resume = partial_unsharded_resume
-    edit_options(request, ngspice_init=["set numdgt=8"])
+    edit_options(request, retry_on_convergence_error={"reltol": 0.01})
     capsys.readouterr()
 
     completed = resume()
     assert "discarded 3 checkpointed corner(s)" in capsys.readouterr().err
     assert completed["environment"]["resume"]["resumed_corners"] == 0
     assert len(fleet.grades) == 4
-    assert all("set numdgt=8" in lines for lines in fleet.inits.values())
     assert len(fleet.argvs_matching("launch", "--apply")) == 2
 
     fleet.grades.clear()
     assert resume()["corners"] == completed["corners"]
     assert not fleet.grades
+    assert len(fleet.argvs_matching("launch", "--apply")) == 2
+
+
+def test_partial_corners_run_under_other_init_lines_are_not_loaded(
+    partial_unsharded_resume,
+):
+    """The fingerprint keys ``ngspice_init``, so the checkpoint does not match."""
+    fleet, request, _, resume = partial_unsharded_resume
+    edit_options(request, ngspice_init=["set numdgt=8"])
+
+    completed = resume()
+    assert completed["environment"]["resume"]["resumed_corners"] == 0
+    assert len(fleet.grades) == 4
+    assert all("set numdgt=8" in lines for lines in fleet.inits.values())
     assert len(fleet.argvs_matching("launch", "--apply")) == 2
 
 
@@ -239,8 +253,8 @@ def test_execution_only_change_still_reuses_partial_and_completed_corners(
 def test_partial_corners_that_name_no_request_leave_no_completion_record(
     partial_unsharded_resume,
 ):
-    """A checkpoint written before it named its request is reused, as before,
-    but nothing can vouch for its corners: the next resume runs them again."""
+    """A checkpoint that does not name its request is reused, as before, but
+    nothing can vouch for its corners: the next resume runs them again."""
     fleet, _, local, resume = partial_unsharded_resume
     checkpoint = local / "checkpoint.json"
     document = json.loads(checkpoint.read_bytes())
