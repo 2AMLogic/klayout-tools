@@ -556,16 +556,20 @@ def worst_path_records(
     records: dict[int, dict[str, Any]] = {}
     for entry in entries:
         index, bound = entry["index"], entry.get(MAX_PATHS_KEY, 1)
+        rows: dict[str, list[dict[str, Any]]] | None
+        regions: dict[tuple[int, str], _Region]
+        reason: str | None
         if parsed is None:
             rows, regions, reason = (
                 None,
                 {},
-                ("worst-path records absent from engine output"),
+                "worst-path records absent from engine output",
             )
         else:
             rows, regions, reason = parsed.get(
                 str(index), ({"max": [], "min": []}, {}, None)
             )
+        block: dict[str, Any]
         if rows is None or reason is not None:
             sides = {
                 name: _empty_path_record("unavailable", reason) for name, _ in _SIDES

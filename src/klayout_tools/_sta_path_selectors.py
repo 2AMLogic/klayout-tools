@@ -152,6 +152,7 @@ def _validate_endpoint(
     third, mutually exclusive alternative; its value must be ``true``."""
     register_key = f"{side}_registers"
     port_key = f"{side}_port"
+    validated: dict[str, Any]
     named = [key for key in (side, port_key, register_key) if key in entry]
     if len(named) > 1:
         raise PostRouteStaError(f"{field} must not give both {named[0]} and {named[1]}")
