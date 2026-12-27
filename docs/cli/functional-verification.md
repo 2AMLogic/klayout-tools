@@ -1013,6 +1013,51 @@ wrapper) — `-gspecify`/`-ginterconnect` are both mandatory (without
 delay; without `-ginterconnect`, every `INTERCONNECT` entry — which is exactly
 what a post-route SDF carries — fails at run time).
 
+**A change-driven bench reads a vector output mid-transition (issue
+#11484).** Under `options.sdf` each bit of a vector output arrives at its
+own time: the driving cell's `IOPATH` (rise and fall differ) plus that
+bit's output `INTERCONNECT`. A transition that moves more than one bit
+therefore settles bit by bit, and a cocotb `ValueChange` on the vector
+fires when the *first* bit settles — the `ReadOnly` read right after it is
+the vector mid-transition, a value the port never held as a steady state.
+When a fast bit falls before a slow bit rises, that read is exactly all
+zeros (measured: two flops driving `uio_out[0]` and `uio_out[3]` directly,
+output `INTERCONNECT` 50 ps and 250 ps; `00000001 → 00001000` reads
+`00000000` at the change and `00001000` 161 ps later). A single-bit change
+reads its settled value at its own change. The pass-through wrapper is not
+involved: `dut.<port>` (the wrapper's port) and `dut.klt_sdf_dut.<port>`
+(the DUT's own port) change in the same instant, after the `INTERCONNECT`.
+The net that changes earlier is the driving cell's output pin
+(`dut.klt_sdf_dut.<inst>.<pin>`), the source side of the split
+`$sdf_annotate` makes; a trigger bound there fires before the port
+settles, and the port read in that callback still returns the previous
+value.
+
+A bench that steps a model on an output's change therefore must not act on
+the first read. Either sample at a fixed offset after the clock edge that
+covers the slowest corner's largest `CLK→Q` plus output `INTERCONNECT`
+onto that port (the idiom every fixed-point bench already uses), or wait
+for the vector to stay unchanged for longer than the port's
+fastest-to-slowest spread — restarting the wait on every further change —
+before reading:
+
+```python
+async def settled(handle, quiet_ps):
+    """`handle.value` once it has stopped changing for `quiet_ps`."""
+    while True:
+        await ValueChange(handle)
+        while True:
+            quiet = Timer(quiet_ps, unit="ps")
+            if await First(quiet, ValueChange(handle)) is quiet:
+                return handle.value
+```
+
+`quiet_ps` is that port's spread at the slowest corner — its largest
+per-bit `IOPATH` + `INTERCONNECT` minus its smallest, read off the SDF
+(400 ps covers the fixture above). Watching the one bit a model keys on
+instead of the whole vector also reads settled, since a single bit's change
+and its value agree.
+
 **Not with `request.parameters`.** cocotb's own Icarus parameter-override
 syntax is always `-P<hdl_toplevel>.<name>=<value>`; once `hdl_toplevel`
 becomes the generated wrapper above, that would silently target the wrapper
