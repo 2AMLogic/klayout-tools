@@ -173,6 +173,19 @@ def test_sequential_testbench_drives_a_multibit_clock_and_skips_a_missing_entry(
     ]
 
 
+def test_sequential_testbench_leaves_an_unrecorded_clock_undeclared_and_undriven():
+    """A clock no step records a value for gets no initial level and no
+    assignment; its phase is still the delay that keeps the step's shape."""
+    testbench = equiv_seq_trace._build_sequential_testbench(
+        _counterexample([_cycle(1, {"d": "1"}, "0", "0")]),
+        {"clk": "input", "d": "input", "q": "output"},
+        clock_inputs={"clk"},
+    )
+
+    assert "  reg clk;" in testbench.splitlines()
+    assert _initial_block(testbench)[:3] == ["    #1;", "    d = 1'b1;", "    #1;"]
+
+
 # --- through the confirmation (mocked replay) ------------------------------- #
 
 
