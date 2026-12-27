@@ -32,10 +32,11 @@ class TimeBudgetExceeded(Exception):
 
 @contextlib.contextmanager
 def time_budget(seconds: float | None) -> Iterator[None]:
-    """Give the block ``seconds`` of wall time; ``None`` sets no budget."""
+    """Check the deadline on normal block exit. ``None`` sets no budget."""
     token = _deadline.set(None if seconds is None else clock() + seconds)
     try:
         yield
+        checkpoint()
     finally:
         _deadline.reset(token)
 

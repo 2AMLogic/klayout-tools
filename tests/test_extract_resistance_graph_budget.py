@@ -14,7 +14,13 @@ import json
 import klayout.db as kdb
 import pytest
 
-from klayout_tools import _time_budget, extract_graph_ports, extract_progress, ir_factor
+from klayout_tools import (
+    _time_budget,
+    extract_graph_ports,
+    extract_progress,
+    extract_resistance_graph,
+    ir_factor,
+)
 from klayout_tools.cli import main
 from klayout_tools.extract import ExtractError, run_extract
 from klayout_tools.extract_resistance_graph_caps import (
@@ -72,6 +78,19 @@ def _slow_build(monkeypatch, clock, seconds):
         return real(roles, ports, *args, **kwargs)
 
     monkeypatch.setattr(extract_graph_ports, "build_admitted_graph", build)
+
+
+def _slow_final_scan(monkeypatch, clock, matches):
+    """Spend 11 s on the final solver scan for the graph under test."""
+    real = extract_resistance_graph._floating_components
+
+    def scan(graph, *args):
+        diagnostic = real(graph, *args)
+        if matches(graph.terminals):
+            clock.now += 11.0
+        return diagnostic
+
+    monkeypatch.setattr(extract_resistance_graph, "_floating_components", scan)
 
 
 def _cli(capsys, path, *flags, graph=True):
@@ -292,6 +311,61 @@ def _pex(capsys, path, *flags):
     assert main([*argv, *flags]) == 4
     captured = capsys.readouterr()
     return json.loads(captured.out), captured.err
+
+
+def test_pex_late_budget_expiry_keeps_legacy_resistance(
+    monkeypatch, capsys, clock, tmp_path, layout_path
+):
+    monkeypatch.chdir(tmp_path)
+    flag = "--resistance-graph"
+    unbudgeted, _ = _pex(capsys, layout_path, flag)
+    baseline = {
+        net["net"]: net for net in unbudgeted["extraction"]["resistance_graph"]["nets"]
+    }
+    assert baseline["SMALL"]["resistance_source"] == "graph"
+    _slow_final_scan(monkeypatch, clock, lambda terminals: len(terminals) == 2)
+
+    report, _ = _pex(capsys, layout_path, flag, FLAG, "10")
+
+    nets = {net["net"]: net for net in report["extraction"]["resistance_graph"]["nets"]}
+    small = nets["SMALL"]
+    assert small["fallback_reason"] == CODE
+    assert small["resistance_source"] == "legacy"
+    assert (
+        small["selected_resistance_ohm"] == baseline["SMALL"]["legacy_resistance_ohm"]
+    )
+    assert small["pair_resistance_ohm"] == []
+    assert [d["code"] for d in small["diagnostics"]] == [CODE]
+    assert nets["BIG"] == baseline["BIG"]
+
+
+def test_pex_late_budget_expiry_keeps_pin_labels_joined(tmp_path, monkeypatch, clock):
+    layout = _nmos(PAD, AIN)
+    baseline = _Run(tmp_path, layout)
+    assert baseline.net("AIN|PAD")["network"]["written"] == "reduced"
+    assert baseline.ports == ["AIN", "G", "S", "vsubs", "PAD"]
+    _slow_final_scan(
+        monkeypatch,
+        clock,
+        lambda terminals: any(name.startswith("pin:PAD@") for name, _ in terminals),
+    )
+
+    run = _Run(tmp_path, layout, resistance_graph_caps={"max_net_seconds": 10})
+
+    net = run.net("AIN|PAD")
+    assert net["fallback_reason"] == CODE
+    assert net["resistance_source"] == "legacy"
+    assert net["selected_resistance_ohm"] == net["legacy_resistance_ohm"]
+    assert net["pair_resistance_ohm"] == []
+    assert net["network"]["written"] == "legacy"
+    assert net["network"]["fallback_reason"] == CODE
+    assert net["network"]["pin_labels"] == {
+        "labels": ["AIN", "PAD"],
+        "separate_pins": False,
+        "reason": CODE,
+        "pins": [],
+    }
+    assert run.ports == ["AIN|PAD", "G", "S", "vsubs"]
 
 
 @pytest.mark.parametrize("port_count", [1, 3], ids=["ordinary", "split"])

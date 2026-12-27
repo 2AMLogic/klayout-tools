@@ -5,9 +5,9 @@
 :meth:`~klayout_tools.extract_graph_ports.ResistanceGraphCollector.attach`,
 so one budget covers everything done for one net: the port geometry, every
 graph build (ownership-grouped admission and the mesh fallback can build more
-than once) and the solves. The loops in between check it
-(:mod:`klayout_tools._time_budget`). A net that runs out keeps the legacy
-scalar and reports :data:`TIME_BUDGET_CODE`; the next net starts afresh.
+than once) and the solves. The budget is checked during the work and before
+accepting the result (:mod:`klayout_tools._time_budget`). A net that runs out
+keeps the legacy scalar and reports :data:`TIME_BUDGET_CODE`.
 
 The same wrapper names the net on the progress heartbeat
 (:func:`klayout_tools.extract_progress.stage_detail`), and
@@ -90,12 +90,16 @@ def bounded_net_graph(
             entry["resistance_graph"] = _over_budget_report(
                 entry["resistance_ohm"], float(budget)
             )
+            entry.pop("_network_external_pins", None)
+            entry.pop("_device_port_owners", None)
             if "_split_pins" in entry:
-                # A split build may already have placed ports. Only the joined
-                # pin survives, so release those names for internal nodes.
+                # Keep the admitted labels for reporting, but discard any
+                # completed split graph and release its candidate pin names.
                 split = entry["_split_pins"]
-                split.pins = ()
                 split.reason = TIME_BUDGET_CODE
+                split.pins = ()
+                split.graph = None
+                split.owners = ()
         finally:
             _net.reset(token)
             stage_detail(None)
