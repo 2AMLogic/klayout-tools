@@ -18,7 +18,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
-from . import _warn
+from . import _warn, sim_batch_worker_library
 from .ngspice_build import engine_version, probe_engine_build
 from .sim_batch_shards import resume_request_sha256
 from .sim_checkpoint import _Checkpoint, restore_checkpoint
@@ -51,23 +51,35 @@ def open_resume_checkpoint(
     resume: bool | None,
     fingerprint: Callable[[], str],
     run: _ResolvedSimRequest,
+    netlist: Any = None,
 ) -> tuple[dict[str, dict[str, Any]], str | None, _Checkpoint | None]:
     """Hash the request inputs and open a checkpoint only when resuming.
 
     Only a local ngspice sweep's checkpoint answers for its executable
     (issue #10329). Whatever it sets aside is announced on stderr: a silent
     rerun is indistinguishable from no checkpoint at all, as for an
-    unharvested shard (issue #7115)."""
+    unharvested shard (issue #7115). So is a ``batch`` checkpoint whose
+    ``netlist`` snapshot loads a library only the worker reads (#10632)."""
     if not resume:
         return {}, None, None
+    key = fingerprint()
+    request_sha256 = resume_request_sha256(run.request)
+    if worker_checkpoint := sim_batch_worker_library.open_worker_checkpoint(
+        checkpoint_path, key, netlist, request_sha256
+    ):
+        return (
+            dict(worker_checkpoint.completed),
+            worker_checkpoint.engine_version,
+            worker_checkpoint,
+        )
     identity = None
     if run.backend not in OFFHOST_BACKENDS and run.engine == "ngspice":
         identity = local_engine_identity(run.ngspice_binary)
     completed, engine_version, checkpoint = restore_checkpoint(
         checkpoint_path,
-        fingerprint(),
+        key,
         engine_identity=identity,
-        request_sha256=resume_request_sha256(run.request),
+        request_sha256=request_sha256,
         match_request=run.backend == "batch",
     )
     if checkpoint.discarded_corners:

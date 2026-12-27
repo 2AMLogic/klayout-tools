@@ -77,6 +77,19 @@ def test_changed_include_invalidates_induction_and_report(tmp_path):
     assert "resume_stage_record_discarded" in _codes(resumed)
 
 
+def test_a_mapped_proof_resumes_across_an_unchanged_include(tmp_path):
+    # The elaboration hash covers the included file, so the mapless refusal
+    # for sources that read other files (issue #10903) does not apply.
+    include = tmp_path / "impl.vh"
+    include.write_text(_RING_RTL, encoding="utf-8")
+    first = _report(tmp_path, _COUNTER_RTL, '`include "impl.vh"\n', resume=True)
+    assert first["status"] == "equivalent"
+
+    resumed = run_equiv(str(tmp_path / "request.json"), resume=True)
+    assert resumed["status"] == "equivalent"
+    assert resumed["resume"]["resumed_stage"] == 1
+
+
 def test_check_compares_the_flatten_separator_for_a_mapped_proof(tmp_path):
     report = _report(tmp_path, _COUNTER_RTL, _RING_RTL)
     assert report["status"] == "equivalent"

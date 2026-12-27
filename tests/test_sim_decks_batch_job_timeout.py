@@ -242,18 +242,18 @@ def test_submit_warns_once_and_submits(tmp_path, monkeypatch, capsys):
         "klt sim: warning: decks[] unit 'd1' states timeout_s 9000s, over the "
         "stated batch.job_timeout_s of 3400s (1 of 2 unit(s) over the bound): "
     )
-    # Advisory only: the assessment is exactly what it was, no new key.
+    # Advisory only: the assessment is the two decks' own, no new key.
     assert report["environment"]["remote"]["job_ceiling"] == {
         "basis": "caller_job_timeout",
-        "unit_count": 1,
-        "per_unit_timeout_s": 9030,
+        "unit_count": 2,
+        "per_unit_timeout_s": 9000,
         "overhead_s": 0.0,
         "job_bound_s": 3400,
         "max_job_seconds": 3600,
         "max_job_seconds_source": "default",
         "exceeds_ceiling": False,
         "check": "warn",
-        "max_units_per_job": 1,
+        "max_units_per_job": 2,
         "recommended_hosts": 1,
         "image_profile": "sim",
     }

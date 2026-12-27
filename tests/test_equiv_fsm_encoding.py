@@ -263,6 +263,7 @@ def test_fingerprint_follows_the_map_contents(tmp_path):
         port_map={},
         effective_timeout_s=60.0,
         engine="yosys-sequential",
+        engine_version="0.67",
         induction_depth=4,
         sim_backend="iverilog",
     )

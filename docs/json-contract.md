@@ -191,6 +191,17 @@ found (that is `status: "no_paths"`). See
 [`docs/cli/sta.md`](cli/sta.md#selected-path-queries-constraintsreport_paths-issue-10679)'s
 "Selected path queries".
 
+The `after_port` form of `klt sta` input delays is additive (issue #10952).
+An `input_delays` entry may take `{"after_port": "<out>", "delay_ns": n,
+"clock": c}` in place of `min_ns`/`max_ns`, with no `schema_version` bump.
+Every request without one generates byte-identical Tcl and an unchanged
+response. A request with one reports `derived_input_delays` per corner,
+since the applied value follows that corner's arrival at the output port.
+If the request also uses `sdc_check`, `sdc_drift` lists the derived entry
+under `not_compared`. Older versions with per-port delay validation reject
+`after_port` and `delay_ns` as unknown entry keys.
+[Derived input delays](cli/sta.md#derived-input-delays-after_port-issue-10952).
+
 `klt sta`'s register-to-register report is another such case (issue
 #10955): the additive request key `constraints.report_reg_to_reg` (a
 boolean, `false` when omitted; an explicit `null` is a request error) and
@@ -1525,6 +1536,14 @@ precedence is the corner report's, `--wait-for-capacity` > `batch.capacity_wait_
 > `$KLT_BATCH_CAPACITY_WAIT_S` > unset, and `source` says `flag`, `request`,
 `env` or `default` accordingly. A report collected with `--attach` omits the
 key. Additive field only; no `schema_version` bump.
+
+**Capacity retry passes for a sharded batch request (#11287).**
+A blocking corner or split deck run includes `environment.remote.capacity_retry_passes`.
+Its keys are shard indexes as decimal strings. Each value counts the extra
+passes that included that shard in this invocation. For example, `{"0": 2,
+"1": 0}` means shard 0 joined two retry passes and shard 1 finished in the
+initial wave. A shard that exhausts its retries still has a count. A deck
+resume lists the shards dispatched on that invocation, using their map indexes.
 
 **Worker pool width and recovered corners in `klt sim` batch reports (issues
 #10376, #10420).** For a corner-mode `batch` job that the client saw reach a
@@ -4132,6 +4151,15 @@ reader gets: the `klt lvs` and `klt extract` heartbeats, the `klt drc`
 slow-rule and checkpoint lines, the batch backends' job lines and notices,
 `klt signoff --attest` item 9 progress, `klt artifact verify` progress and
 forwarded native KLayout diagnostics (issue #10414).
+Progress is never waited for either: while stderr is a pipe that is full and
+not being read, the `klt erc`, `klt extract` and `klt lvs` heartbeats, the
+`klt sim` batch job lines and heartbeat, the `klt drc` slow-rule and
+checkpoint lines, `klt signoff --attest` item 9 progress and a `klt: warning:`
+held back until the report is due are skipped until there is room again, and
+stdout and the exit code stay those of a run whose stderr is read (issues
+#10747, #10881). A line longer than the room left in the pipe can be cut short
+instead, always between two characters, so what stderr holds still decodes. A
+full disk drops these lines the same way.
 The same holds for a diagnostic line that follows a report: `klt version
 --require` still emits its report and exits `3` for a missing command, and
 `klt pdk find --expect-version` still exits `6` for a mismatch (issue #10342).

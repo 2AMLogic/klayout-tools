@@ -14,7 +14,9 @@ reason are never retried.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Collection, Iterable
 from concurrent.futures import Future, ThreadPoolExecutor
+from itertools import accumulate
 from typing import TYPE_CHECKING, Any
 
 from .sim_batch_contract import BatchClientInterrupted, BatchError
@@ -26,6 +28,36 @@ if TYPE_CHECKING:
     from .sim_batch import _BatchFleetRun
 
 Merged = tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]
+
+
+class CapacityRetryPasses:
+    """A blocking run's retry budget and the passes spent per shard index."""
+
+    def __init__(self, limit: int, indexes: Iterable[int]) -> None:
+        self.limit = limit
+        self.number = 0
+        self.counts = {str(index): 0 for index in indexes}
+
+    def begin(self, refused: Collection[int], sleep: Callable[[float], None]) -> None:
+        from ._broken_pipe import print_diagnostic
+        from .sim_set import CAPACITY_RETRY_BACKOFF_S
+
+        sleep(CAPACITY_RETRY_BACKOFF_S * 2**self.number)
+        self.number += 1
+        print_diagnostic(
+            f"klt sim: capacity retry pass {self.number} of {self.limit} "
+            f"for {len(refused)} shard(s)"
+        )
+        for index in refused:
+            self.counts[str(index)] += 1
+
+    def refusal_notice(self) -> str:
+        if self.number < self.limit:
+            return (
+                ", will retry after the other shards finish unless interrupted "
+                "or the runner version is refused"
+            )
+        return ", no further capacity retry pass this run"
 
 
 def refused_shard_result(
@@ -50,38 +82,41 @@ def retry_capacity_refused(
     fleet: _BatchFleetRun,
     shards: list[list[CornerPoint]],
     merged: Merged,
-    *,
-    retries: int,
-    measurements_spec: list[dict[str, Any]],
-    max_concurrent: int | None,
 ) -> Merged:
     """Run up to ``retries`` retry passes and return the re-merged
     ``(corners, engine_version, remote_environment)``."""
-    from .sim_set import CAPACITY_RETRY_BACKOFF_S
+    from . import sim_batch
 
+    passes = fleet.passes
     corners, engine_version, environment = merged
-    offsets = [0]
-    for points in shards:
-        offsets.append(offsets[-1] + len(points))
+    environment = {**(environment or {}), "capacity_retry_passes": passes.counts}
+    if not fleet.capacity_refused or passes.limit == 0:
+        return corners, engine_version, environment
+    offsets = list(accumulate(map(len, shards), initial=0))
     fleet_entries: list[dict[str, Any] | None] = (
-        list(environment["fleet"])
-        if environment is not None and "fleet" in environment
-        else [None] * len(shards)
+        list(environment["fleet"]) if "fleet" in environment else [None] * len(shards)
     )
-    attempt = 0
-    while attempt < retries and fleet.capacity_refused and not fleet.abort.is_set():
+    while (
+        passes.number < passes.limit
+        and fleet.capacity_refused
+        and not fleet.abort.is_set()
+    ):
         message = fleet.version_refusal.message
         if message is not None:
             for index in fleet.capacity_refused:
                 corners[offsets[index] : offsets[index + 1]] = held_back_corners(
-                    shards[index], measurements_spec, message
+                    shards[index], fleet.measurements_spec, message
                 )
             break
-        attempt += 1
         try:
-            fleet.abortable_sleep(CAPACITY_RETRY_BACKOFF_S * 2 ** (attempt - 1))
-            refused = fleet.start_retry_pass()
-            outcomes = _run_pass(fleet, shards, refused, max_concurrent)
+            passes.begin(fleet.capacity_refused, fleet.abortable_sleep)
+            refused = sorted(fleet.capacity_refused)
+            fleet.started = sim_batch.time.monotonic()
+            fleet.budget_spent.clear()
+            fleet.watch.start_retry_pass(refused)
+            outcomes = _run_pass(
+                fleet, shards, refused, fleet.config.max_concurrent_jobs
+            )
         except (KeyboardInterrupt, BatchClientInterrupted) as exc:
             fleet.on_interrupt(exc)
             break
@@ -89,7 +124,9 @@ def retry_capacity_refused(
             lo, hi = offsets[index], offsets[index + 1]
             if result is None:
                 corners[lo:hi] = [
-                    _lost_shard_corner(p, measurements_spec, f"shard lost: {error}")
+                    _lost_shard_corner(
+                        p, fleet.measurements_spec, f"shard lost: {error}"
+                    )
                     for p in shards[index]
                 ]
                 continue
@@ -99,7 +136,7 @@ def retry_capacity_refused(
             if shard_engine is not None and engine_version is None:
                 engine_version = shard_engine
     if any(entry is not None for entry in fleet_entries):
-        environment = {**(environment or {}), "fleet": fleet_entries}
+        environment["fleet"] = fleet_entries
     return corners, engine_version, environment
 
 

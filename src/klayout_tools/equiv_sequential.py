@@ -251,16 +251,18 @@ def _run_sequential(
     )
     if stopped is not None:
         return stopped
+    elaboration_hash = (report_ctx.input_hashes or {}).get(ELABORATION_HASH)
     fingerprint = stage_fingerprint(
         gold=gold,
         gate=gate,
         port_map=port_map,
         effective_timeout_s=effective_timeout_s,
         engine=engine,
+        engine_version=engine_version,
         induction_depth=induction_depth,
         sim_backend=sim_backend,
         fsm_encoding_digest=fsm_encoding.digest if fsm_encoding else None,
-        elaboration_hash=(report_ctx.input_hashes or {}).get(ELABORATION_HASH),
+        elaboration_hash=elaboration_hash,
     )
 
     stage1_record, resume_diagnostics = load_stage1_for_resume(
@@ -269,6 +271,8 @@ def _run_sequential(
         fingerprint,
         log_path=str(workspace.checkpoint / "equiv_seq_stage1.log"),
         netlist_path=str(workspace.checkpoint / "equiv_seq_netlist.v"),
+        # The elaboration hash covers files the sources read themselves.
+        sides={"gold": gold, "gate": gate} if elaboration_hash is None else {},
     )
 
     # Stage 1, run as a bounded cut-point refinement loop: each pass drops

@@ -19,8 +19,10 @@ import re
 from typing import Any
 
 from ._jsonnum import is_int
-from ._provenance import combined_content_hash, content_hash
+from ._provenance import content_hash
+from ._verilog_params import uses_systemverilog
 from .equiv_errors import EquivError
+from .equiv_resume_inputs import stage_resume_refusal
 from .equiv_seq_trace import _parse_module_ports
 
 #: ``equiv_status``'s own exact success line (verified live against the
@@ -43,6 +45,10 @@ STAGE1_ALL_PROVEN = "all_proven"
 STAGE1_UNPROVEN_CELLS = "unproven_cells"
 _STAGE1_CLASSIFICATIONS = (STAGE1_ALL_PROVEN, STAGE1_UNPROVEN_CELLS)
 
+# Bump when a change to stage 1 invalidates proofs from the previous recipe.
+# Version 1 includes whitebox bodies in the proof (read_verilog -nowb).
+_STAGE1_PROOF_VERSION = 1
+
 
 def stage_record_path(output_dir: str, stage: int) -> str:
     """Where stage ``stage``'s commit record lives: ``stage<N>.commit.json``
@@ -61,6 +67,7 @@ def stage_fingerprint(
     port_map: dict[str, str],
     effective_timeout_s: float,
     engine: str,
+    engine_version: str | None,
     induction_depth: int,
     sim_backend: str,
     fsm_encoding_digest: str | None = None,
@@ -83,13 +90,26 @@ def stage_fingerprint(
     fingerprint identically -- they are the same budget, and a resume must
     not discard a valid record over encoding.
 
-    A fingerprint mismatch means "the request changed since the stage
-    committed" -- the record is discarded (with a
-    ``resume_stage_record_discarded`` diagnostic, never silently), exactly
-    like ``sim._load_checkpoint``'s mismatched checkpoint.
+    Each side's sources contribute their content digest and SystemVerilog
+    mode in request order (issue #10903). A define reaches later files, and
+    identical bytes can elaborate differently under ``read_verilog -sv``.
+    The fingerprint also includes the reported Yosys version token (or
+    None if unavailable). Builds can share a version token.
+
+    What the request's own files cannot cover: a file a source reads through
+    `` `include `` or ``$readmemb``/``$readmemh``, which the request never
+    names. For such a request :func:`stage_resume_refusal` has the loader
+    refuse the resume instead. A mapped run passes ``elaboration_hash`` -- the
+    digest of the elaborated design every proof stage reads -- which stands in
+    for both sides and does cover those files (issue #10176).
+
+    The stage-1 proof version invalidates earlier recipes even when the
+    request and Yosys version are identical.
     """
     payload: dict[str, Any] = {
+        "stage1_proof_version": _STAGE1_PROOF_VERSION,
         "engine": engine,
+        "engine_version": engine_version,
         "port_map": port_map,
         "timeout_s": float(effective_timeout_s),
         "induction_depth": induction_depth,
@@ -107,10 +127,17 @@ def stage_fingerprint(
 
 
 def _side_fingerprint(side: dict[str, Any]) -> dict[str, Any]:
-    """Mapless checkpoint inputs, with optional values present when set."""
+    """Mapless checkpoint inputs, with optional values present when set.
+
+    Issue #9652: the declared-module files change what elaborates, so a stage
+    record made without (or with other) ones must not resume.
+    """
     fields = {
         "top": side["top"],
-        "sources_sha256": combined_content_hash(side["sources"]),
+        "sources": [
+            (content_hash(path), uses_systemverilog(str(path)))
+            for path in side["sources"]
+        ],
         "liberty_sha256": content_hash(side["liberty"])
         if side.get("liberty")
         else None,
@@ -210,10 +237,7 @@ def _stage_record_shape_error(data: Any, fingerprint: str) -> str | None:
     if data.get("stage") != 1:
         return "record is not for stage 1"
     if data.get("fingerprint") != fingerprint:
-        return (
-            "fingerprint mismatch -- the request changed since this stage "
-            "record was committed"
-        )
+        return "fingerprint mismatch with the current proof recipe or inputs"
     if data.get("classification") not in _STAGE1_CLASSIFICATIONS:
         return "record carries no valid stage-1 classification"
     blacklist = data.get("blacklist")
@@ -253,11 +277,8 @@ def _blacklist_discard_reason(blacklist: list[str], netlist_path: str) -> str | 
     names one was therefore written by a build whose port parser missed that
     port's declaration -- a ``signed`` port, before issue #10963 -- and its
     ``all_proven`` classification is the false ``"equivalent"`` that fix
-    corrected. Neither :func:`stage_fingerprint` nor the log corroboration
-    can show it: the request and its inputs are unchanged, only the parser
-    differs, so the record stays fingerprint-matched and its log really does
-    say every cell was proven. What contradicts it is the netlist committed
-    beside it.
+    corrected. Even with a matching fingerprint and a successful proof log,
+    the blacklist must agree with the netlist committed beside the record.
 
     So a non-empty ``blacklist`` is compared with the ``gold`` module's
     top-level ports, parsed from the committed stage netlist by the
@@ -304,36 +325,21 @@ def load_committed_stage1(
     *,
     log_path: str,
     netlist_path: str,
+    refusal: str | None = None,
 ) -> tuple[dict[str, Any] | None, str | None]:
-    """Read and fully validate stage 1's commit record for a ``--resume``
-    run. Returns ``(record, None)`` when the record is committed, intact,
-    fingerprint-matched, and corroborated by its own committed log bytes;
-    ``(None, None)`` when no record exists at all (the ordinary first-run
-    shape -- nothing was discarded, so no diagnostic is owed); and
-    ``(None, reason)`` when a record exists but is rejected -- the caller
-    surfaces ``reason`` as a ``resume_stage_record_discarded`` warning and
-    re-runs the stage.
+    """Return ``(record, None)`` on adoption, ``(None, None)`` if no record
+    exists, or ``(None, reason)`` for the caller's discard warning.
 
-    Every rejection below is issue #2280's negative-control property made
-    structural: the only verdict-bearing field a record carries is its
-    ``classification`` (an ``all_proven`` classification *is* the final
-    ``"equivalent"`` verdict for the resumed run), so each check exists to
-    make sure nothing but a fully-corroborated commit can reach it -- see
-    :func:`_stage_record_shape_error` (the structural checks) and
-    :func:`_stage_log_corroborates` (the log-bytes check). An
-    ``unproven_cells`` record additionally requires the committed stage-1
-    netlist (stage 2's own input) to still be on disk.
-
-    A non-empty ``blacklist`` is then checked against that netlist's
-    top-level ports (issue #10975, :func:`_blacklist_discard_reason`): a
-    record that blacklists a port, or whose ports cannot be read, is
-    discarded like any other, so stage 1 re-runs under the current port
-    parser instead of handing back a verdict committed by one that has
-    since been fixed. An empty blacklist, or one of internal wires only, is
-    adopted as before.
+    An external source dependency (``refusal``) rules out an existing record
+    before it is read. Otherwise the record must match the request fingerprint
+    and its committed log must corroborate its classification. Stage 2 needs
+    the netlist for an ``unproven_cells`` record. For either classification,
+    a non-empty blacklist must exclude the gold module's top-level ports.
     """
     if not os.path.isfile(record_path):
         return None, None
+    if refusal is not None:
+        return None, refusal
     try:
         with open(record_path, encoding="utf-8") as handle:
             data = json.load(handle)
@@ -397,6 +403,7 @@ def load_stage1_for_resume(
     *,
     log_path: str,
     netlist_path: str,
+    sides: dict[str, dict[str, Any]],
 ) -> tuple[dict[str, Any] | None, list[dict[str, str]]]:
     """The resume-only record load for :func:`_run_sequential`:
     ``(record, resume_diagnostics)`` -- ``record`` is what
@@ -405,11 +412,21 @@ def load_stage1_for_resume(
     ``resume_stage_record_discarded`` warning when a record existed but
     was rejected. A rejected record is never silently ignored: the
     envelope must describe truthfully that stage 1 re-ran because the
-    commit on disk did not satisfy the resume contract (issue #2280)."""
+    commit on disk did not satisfy the resume contract (issue #2280).
+
+    ``sides`` (issue #10903) is ``{label: resolved side}`` for the request
+    being resumed: a request whose sources read files the fingerprint
+    cannot see refuses the resume (:func:`stage_resume_refusal`) before
+    the record's own bytes are judged.
+    """
     if resume_block is None:
         return None, []
     record, discard_reason = load_committed_stage1(
-        record_path, fingerprint, log_path=log_path, netlist_path=netlist_path
+        record_path,
+        fingerprint,
+        log_path=log_path,
+        netlist_path=netlist_path,
+        refusal=stage_resume_refusal(sides),
     )
     if record is None and discard_reason is not None:
         return None, [
