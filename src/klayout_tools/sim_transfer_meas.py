@@ -35,7 +35,7 @@ whose message starts with a ``[<reason>]`` token from :data:`ERROR_CODES`.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Protocol
 
 from . import sim_measurement_kind, sim_transfer
 from .sim_errors import SimError
@@ -197,14 +197,23 @@ def is_margin_metric(spec: dict[str, Any]) -> bool:
     return spec["transfer"]["metric"] in MARGIN_METRICS
 
 
-def margin_verdict(spec: dict[str, Any], report: sim_transfer.MarginReport) -> str:
-    """``pass`` / ``fail`` / ``ambiguous`` for one margin-metric entry.
+def margin_value(report: sim_transfer.MarginReport, metric: str) -> float | None:
+    """The graded value of one :data:`MARGIN_METRICS` token, or ``None``."""
+    value = getattr(report, _MARGIN_ATTR[metric])
+    return None if value is None else float(value)
+
+
+def margin_verdict(
+    spec: dict[str, Any], report: sim_transfer.MarginReport, *, form: str = "transfer"
+) -> str:
+    """``pass`` / ``fail`` / ``ambiguous`` for one margin-metric entry, whose
+    body is ``spec[form]`` (``measurements[].tian`` offers the same tokens).
 
     ``limits.min`` maps onto ``min_phase_margin_deg`` / ``min_gain_margin_db``;
     ``encirclement_count`` with ``limits.max < 1`` requires no encirclement.
     Only the entry's own metric is requested, so another metric's state can
     never fail it."""
-    metric = spec["transfer"]["metric"]
+    metric = spec[form]["metric"]
     limits = spec.get("limits") or {}
     min_limit, max_limit = limits.get("min"), limits.get("max")
     return sim_transfer.grade_margins(
@@ -282,10 +291,8 @@ def _analyze_pair(raw_path: str, want_margins: bool) -> _PairAnalysis | Transfer
 def _margin_outcome(
     spec: dict[str, Any], margins: sim_transfer.MarginReport
 ) -> TransferOutcome:
-    metric = spec["transfer"]["metric"]
-    raw_value = getattr(margins, _MARGIN_ATTR[metric])
     return TransferOutcome(
-        value=None if raw_value is None else float(raw_value),
+        value=margin_value(margins, spec["transfer"]["metric"]),
         margins=margins,
         verdict=margin_verdict(spec, margins),
     )
@@ -313,6 +320,16 @@ def _outcome_for(
     return TransferOutcome(value=float(value))
 
 
+class MarginOutcome(Protocol):
+    """What margin grading reads from a ``transfer`` or ``tian`` outcome."""
+
+    value: float | None
+    margins: sim_transfer.MarginReport | None
+    verdict: str | None
+
+    def report(self, spec: dict[str, Any]) -> dict[str, Any]: ...
+
+
 _REASON_KEY = {
     "phase_margin_min_deg": "phase_margin_min_deg",
     "gain_margin_min_db": "gain_margin_min_db",
@@ -320,18 +337,20 @@ _REASON_KEY = {
 }
 
 
-def unavailable_reason(outcome: TransferOutcome, metric: str) -> str:
+def unavailable_reason(outcome: MarginOutcome, metric: str) -> str:
     """``MarginReport.reasons`` entry for a valueless margin metric."""
     assert outcome.margins is not None
     return outcome.margins.reasons.get(_REASON_KEY[metric], "unavailable")
 
 
-def is_vacuous(outcome: TransferOutcome, spec: dict[str, Any]) -> bool:
+def is_vacuous(
+    outcome: MarginOutcome, spec: dict[str, Any], *, form: str = "transfer"
+) -> bool:
     """A valueless margin metric whose only cause is "no such crossing" on a
     clean band: the limit is vacuously satisfied (``grade_margins``)."""
     if outcome.margins is None or outcome.value is not None:
         return False
-    reason = unavailable_reason(outcome, spec["transfer"]["metric"])
+    reason = unavailable_reason(outcome, spec[form]["metric"])
     return reason in _NO_CROSSING_REASONS and not outcome.margins.ambiguity
 
 

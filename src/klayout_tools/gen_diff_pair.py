@@ -21,6 +21,7 @@ from .gen_diff_pair_strap import (
     _strap_layout_um,
     _strap_sd_channel_um,
 )
+from .gen_layer_tables import GUARD_RING_DEFAULT_WIDTH_UM
 
 # Strapped pairs are supported on SKY130, whose poly.space.1 rule applies
 # between the lower row's gate landing pad and the upper row's gate endcap.
@@ -48,6 +49,7 @@ def _diff_pair_layout(
     strap_splits: bool = False,
     strap_grid_um: float = 0.0,
     dummy: int = 0,
+    tap_pad_um: float = GUARD_RING_DEFAULT_WIDTH_UM,
 ) -> dict[str, Any]:
     """Two matched devices (``"A"``/``"B"``), each split into ``splits``
     unit sub-instances, interleaved in a true common-centroid cross-quad
@@ -81,9 +83,9 @@ def _diff_pair_layout(
     ``bbox_height_um``, so the row pitch and the auto-sized guard ring
     follow without further arithmetic here. ``contact_gate_offset_um``/
     ``bottom_endcap_um``/``sd_implant_margin_um`` (issue #1577) and
-    ``tap_reach_um`` (issue #3648) behave as in ``mos_array`` -- see
-    :func:`_mos_unit_layout`'s and :func:`_mos_array_layout`'s own
-    docstrings.
+    ``tap_reach_um``/``tap_pad_um`` (issues #3648, #10166) behave as in
+    ``mos_array`` -- see :func:`_mos_unit_layout`'s and
+    :func:`_mos_array_layout`'s own docstrings.
 
     ``strap_splits`` (issue #5557) ties each device's sub-instances together
     in-cell on the family's second routing plane, shifts the checkerboard
@@ -236,7 +238,11 @@ def _diff_pair_layout(
         ring_offset = _snap_offset_um(-(ring_w + padding), -(ring_w + padding))
 
     tap_pads = _optional_tap_pads(
-        add_guard_ring, tap_reach_um, (0.0, 0.0, core_w, core_h), ring_padding_um
+        add_guard_ring,
+        tap_reach_um,
+        (0.0, 0.0, core_w, core_h),
+        ring_padding_um,
+        tap_pad_um,
     )
 
     return {
