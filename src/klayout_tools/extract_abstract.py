@@ -55,7 +55,7 @@ from .extract_abstract_pin_join import (
     tied_instances,
 )
 from .extract_abstract_pin_source import CellLabels, FileLabels, resolution_source
-from .extract_progress import stage_count
+from .extract_progress import advance, stage_count
 from .extract_spef import ExtractError
 from .extract_warnings import (
     _collapsed_abstract_pin_warning as _collapsed_abstract_pin_warning,
@@ -668,9 +668,7 @@ def _texts_excluding_abstract_cells(
     """
     import klayout.db as kdb
 
-    if layer is None:
-        return kdb.Texts()
-    layer_index = layout.find_layer(*layer)
+    layer_index = None if layer is None else layout.find_layer(*layer)
     if layer_index is None:
         return kdb.Texts()
     shapes = top_cell.begin_shapes_rec(layer_index)
@@ -810,9 +808,7 @@ def _pin_labels_on_nets(
     names_by_net: dict[int, set[str]] = {}
     label_points: dict[tuple[int, str], list[kdb.Point]] = {}
     for layer, region in labelled_regions:
-        if layer is None:
-            continue
-        layer_index = layout.find_layer(*layer)
+        layer_index = None if layer is None else layout.find_layer(*layer)
         if layer_index is None:
             continue
         for text in kdb.Texts(cell.shapes(layer_index)).each():
@@ -1774,7 +1770,8 @@ def _wire_abstract_cells(
     function's pre-#2658 behaviour exactly. ``file_labels_by_cell`` (issue
     #9929) is each type's labels as the file carried them, for the pin source.
 
-    Progress (issue #10075): the active stage reports ``done/total instances``.
+    Stages (issues #10075, #11432): ``abstract_cell_wiring`` reports
+    ``done/total instances``; the passes after the last instance are their own.
     """
     import klayout.db as kdb
 
@@ -1897,8 +1894,11 @@ def _wire_abstract_cells(
             entry["nwell_body_pins"] = nwell_body_pins
         report.append(entry)
 
+    advance("abstract_cell_pin_joins")
     joins.read_def_names(l2n, probe_layers, def_probes or {})
     warnings.extend(joins.apply(top_circuit))
+
+    advance("abstract_cell_tied_pin_check")
     tied = tied_instances(wired)
     warnings.extend(_tied_abstract_pin_warning(tied))
     warnings.extend(_collapsed_abstract_pin_warning(tied))

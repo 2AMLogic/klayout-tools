@@ -38,6 +38,13 @@ def _stage_root(request_dir: str, request: dict[str, Any]) -> str:
     return os.path.normpath(os.path.join(request_dir, out_dir))
 
 
+def route_guides_path(output_dir: str, hdl_toplevel: str) -> str:
+    """The ``"route"`` stage's as-built global-route guide file (issue
+    #11364). A DEF carries no guides, so this is the file ``klt
+    place-and-route --eco`` reads back with a routed DEF."""
+    return os.path.join(output_dir, f"{hdl_toplevel}_route.guide")
+
+
 @contextlib.contextmanager
 def preflight_output_dir(output_dir: str) -> Iterator[None]:
     """Create ``output_dir`` and, should the body raise, restore its listing.

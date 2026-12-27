@@ -19,6 +19,18 @@ def status_exit_code(status: dict[str, Any]) -> int | None:
         return None
 
 
+def failed_job_detail(status: dict[str, Any]) -> str:
+    """Keep harness detail and include the structured exit code when known."""
+    detail = str(status.get("detail") or "").strip()
+    exit_code = status_exit_code(status)
+    if exit_code is None:
+        return detail
+    exit_detail = f"job command exited {exit_code}"
+    if not detail or detail == exit_detail:
+        return exit_detail
+    return f"{detail}; {exit_detail}"
+
+
 def _unit_summary(report: dict[str, Any]) -> dict[str, Any] | None:
     """Counts by unit status plus the first :data:`MAX_NAMED_UNITS` units that
     did not pass, with their first diagnostic ``code``/``message``."""

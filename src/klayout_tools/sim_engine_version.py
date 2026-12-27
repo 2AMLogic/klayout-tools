@@ -29,6 +29,9 @@ from .sim_errors import SimError
 #: pinned build. Distinct from ``sim.UNSUPPORTED_ANALYSIS_CODE``.
 ENGINE_VERSION_UNMET_CODE = "engine_version_unmet"
 
+#: A pinned off-host run returned neither an engine version nor a pin refusal.
+ENGINE_VERSION_UNREPORTED_CODE = "engine_version_unreported"
+
 
 @dataclass(frozen=True)
 class MinimumVersion:

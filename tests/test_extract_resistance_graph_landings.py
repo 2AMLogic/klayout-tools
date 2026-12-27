@@ -123,30 +123,44 @@ def test_capacitor_plate_attaches_at_its_overlap_not_at_the_open_landing(
 
 
 @pytest.mark.parametrize("fingers", [1, 2], ids=["scalar", "multi_terminal"])
+@pytest.mark.parametrize(
+    "plate_in_stack", [False, True], ids=["outside-stack", "unknown-sheet"]
+)
 def test_unclaimed_landing_cannot_stand_in_for_a_capacitor(
-    tmp_path, fingers, monkeypatch
+    tmp_path, fingers, monkeypatch, plate_in_stack
 ):
-    deck = replace(
-        extract.get_parasitics_deck("sky130"),
-        metals=(*extract.get_parasitics_deck("sky130").metals[:3], None),
-    )
+    stock = extract.get_parasitics_deck("sky130")
+    metals = stock.metals[:3] + ((None,) if plate_in_stack else ())
+    deck = replace(stock, metals=metals)
     monkeypatch.setattr(extract, "get_parasitics_deck", lambda name: deck)
-    # met3 carries no sheet resistance, so nothing identifies the plate's
-    # attachment and the open MCON must not stand in for it.
+    # The open MCON cannot stand in for the plate on met3. With met3 in
+    # the stack, its unknown sheet resistance precludes a matrix. Outside
+    # the stack, the solvable conductor graph lacks the plate attachment.
     layout = _source_with_mim_bottom_plate(fingers)
     star_legs = []
     for cap in (64, fingers + 2):
         report, path = _network_run(
             tmp_path, f"mim_{cap}", layout, {"max_terminals": cap}
         )
-        net = _source_with_landing(report)
+        if plate_in_stack:
+            (net,) = [
+                n
+                for n in report["extraction"]["resistance_graph"]["nets"]
+                if any(d["detail"].get("role") == "metal3" for d in n["diagnostics"])
+            ]
+            assert net["resistance_source"] == "legacy"
+            assert net["pair_resistance_ohm"] == []
+        else:
+            net = _source_with_landing(report)
+            if cap == fingers + 2:
+                assert len(net["terminals"]) == cap
         assert net["network"] == {
             "written": "legacy",
             "resistor_count": None,
-            "fallback_reason": "terminal_mismatch",
+            "fallback_reason": "sheet_resistance_unknown"
+            if plate_in_stack
+            else "terminal_mismatch",
         }
-        if cap == fingers + 2:
-            assert len(net["terminals"]) == cap
         cards = _cards(path)
         (bottom_plate,) = [c[1] for c in cards if c[0].startswith("C$")]
         endpoints = {bottom_plate, *(c[3] for c in cards if c[0].startswith("M$"))}
