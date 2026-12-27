@@ -2271,6 +2271,72 @@ existed. Either field on an unconstrained run is an error: no repair runs
 to carry a margin. A run whose declared clocks have no registered fanout
 builds no tree and runs neither `cts` repair.
 
+### Clock duty cycle (`clock_duty_pct`, `duty_pct`, issue #11014)
+
+By default every clock this command declares is timed at 50 % duty:
+`create_clock` names only a period, so the opposite-edge checks of a clock
+specified as, say, 45–55 % high time never see its extremes. Declare the duty
+per clock, in the scalar form [`klt sta`](sta.md#clock-duty-cycle-issue-11013)
+takes (issue #11013), and every session that declares the clock emits
+`-waveform {0 <period_ns * duty_pct / 100>}`: the four stage scripts, the
+post-route corner sweep and the optional `post_route_spef` timing session
+alike, since `read_db` carries no SDC state across them. The single-clock
+shorthand takes `constraints.clock_duty_pct`, with or without a `clock_port`:
+
+```json
+"constraints": {"clock_port": "clk", "clock_period_ns": 10.0, "clock_duty_pct": 45}
+```
+
+emits, in every one of those sessions:
+
+```tcl
+create_clock -name clk -period 10.0 -waveform {0 4.5} $klt_root
+```
+
+A 10 ns clock at 45 % falls at 4.5 ns. With `constraints.clocks[]` the same
+number goes on the entry as `duty_pct`, on the primary root or any secondary
+one, and only the clocks that declare one get a `-waveform`:
+
+```json
+"clocks": [{"port": "clk_a", "period_ns": 10.0, "duty_pct": 45},
+           {"port": "clk_b", "period_ns": 80}]
+```
+
+```tcl
+create_clock -name clk_a -period 10.0 -waveform {0 4.5} $klt_root
+create_clock -name clk_b -period 80.0 $klt_root
+```
+
+- **Value.** A finite number strictly between 0 and 100: the percentage of
+  the period spent high. A boolean, a string, a bare `NaN` / `Infinity`
+  literal, an integer too large for a float, `0` and `100` are request errors
+  (exit 1) naming the field and its request path —
+  `request.constraints.clock_duty_pct` or
+  `request.constraints.clocks[<i>].duty_pct` — raised before OpenROAD runs.
+  This command's periods are scalars, so a `klt sta` per-corner
+  `{"<corner>": <value>}` map is refused the same way here.
+- **Shorthand only.** `clock_duty_pct` qualifies the `clock_port` /
+  `clock_period_ns` clock, including the period-only virtual clock: without
+  `clock_period_ns` it is a request error, and together with
+  `constraints.clocks` it is one too — declare `duty_pct` on that list's
+  entry instead. A `generated_clocks[]` entry takes no `duty_pct`: a
+  generated clock's edges derive from its source clock.
+- **Echo.** `clock_roots[]` states the declared duty as `duty_pct` on the
+  entry of the clock that declared it, at the top level and on every
+  `stages[]` entry; a clock without one has no such key. The port-less
+  virtual clock has no `clock_roots` row, so a duty declared for it is
+  echoed instead as a top-level `virtual_clock` object
+  (`{name, period_ns, duty_pct}`), the one place the response states it.
+- **Unchanged when omitted.** Omitted or `null`, the clock keeps OpenSTA's
+  50 % default: the generated Tcl and the response are what they were before
+  the field existed — no `-waveform`, no `duty_pct`, no `virtual_clock`. A
+  request with no declared clocks is unaffected.
+
+What a duty moves is everything keyed to the falling edge: a path launched on
+one edge and captured on the other is timed, and repaired, at that edge in
+every session. For what else a declared duty does and does not move, and a
+measured example, see [`klt sta`'s Clock duty cycle](sta.md#clock-duty-cycle-issue-11013).
+
 ### Generated clocks
 
 A register can make a clock: a toggle flip-flop whose Q clocks other
@@ -4710,10 +4776,11 @@ live re-measurement above.
 | `power.connects[].split_cuts` | object \| omitted | → `add_pdn_connect -split_cuts`, passed to OpenROAD verbatim. `{ layer: string, width_um: positive number }`, both required together when given. On `pdngen` the named layer's two adjacent via stacks become single-cut vias on a `width_um` pitch (issue #9239), so the effective value — a preset's `connects` override included — is checked against the loaded tech LEF before any stage runs, and `warnings[]` names: each adjacent stack whose `VIARULE ... GENERATE` cut is wider than the pitch (overlapping cuts); a pitch that is not a multiple of `MANUFACTURINGGRID` (exact decimal comparison); and every check that could not be made (no generate rule or cut `RECT` for a stack, disagreeing candidate rules, a split layer no via stack of that connect touches, no declared grid). A split that passes every check adds nothing; nothing is refused and the tuning is still applied. On the gf180mcu 7T/9T 5 V libraries a completed route additionally reports `power.split_cuts_drc` — see "Split-cut pitch and deck checks" below. On the measured `{Metal3 0.128}` tuning the deck is known to trip the seven rules listed there (issues #7311, #4301). |
 | `power.global_connections` | array\<object\> \| omitted | Additive field (issue #10923). Extra `add_global_connection` rules for supply pins no library pin table names — a hard macro whose pins are `VDDMAC`/`VSSMAC`, for instance. Each entry: `net_role` (`"power"` or `"ground"`, required; the net is the request's `power_net`/`ground_net`), `pin_pattern` (non-empty string, required; an OpenROAD regular expression matched against LEF pin names), `inst_pattern` (non-empty string, default `.*`, matched against instance names). Emitted after the preset or `library` pin table's own rules and before `global_connect`, with a preset, with hand-written `straps`, and alongside a `library.power_pins` override — so a rule is added without restating the table. Additive only: no rule carries the table's `-power`/`-ground` primary flag. `[]`/omitted leaves every connection rule as before. An unknown key, a bad `net_role`, an empty or non-string pattern, or a pattern Tcl braces could not pass verbatim (an unmatched brace, a trailing backslash, a control character) is a request error naming the entry. Echoed as `power.global_connections`. A rule ties a pin to a net — it does not strap the macro: `macros[].halo` and straps above the pin's own layer are still needed. See "Hard-macro supply pins" below. |
 | `power.require_connected_supplies` | boolean \| omitted | Additive field (issue #10923), default `false`. `true` fails the `"floorplan"` stage with `PlaceAndRouteError` (exit 1) naming the pins when `power.unconnected_supplies.count` or `power.crossed_supplies.count` is nonzero — or unmeasured, since the gate cannot vouch for a count the probe did not produce. Omitted, an unconnected or crossed supply pin is a `warnings[]` entry only and the run succeeds as before. See "Hard-macro supply pins" below. |
-| `constraints.clocks` | array of objects, optional | Real root clocks in order. Each entry requires a unique linked port name and a positive, finite scalar `period_ns`. The list must contain at least one clock and is mutually exclusive with both scalar clock fields. |
+| `constraints.clocks` | array of objects, optional | Real root clocks in order. Each entry requires a unique linked port name and a positive, finite scalar `period_ns`, and may carry a `duty_pct` (issue #11014, see [Clock duty cycle](#clock-duty-cycle-clock_duty_pct-duty_pct-issue-11014)). The list must contain at least one clock and is mutually exclusive with both scalar clock fields and with `clock_duty_pct`. |
 | `constraints.clock_groups` | array of arrays, optional | At least two non-empty groups of port names from `constraints.clocks`. Paths between different groups are asynchronous. |
 | `constraints.generated_clocks` | array of objects, optional | Derived clocks (issue #10034) in `klt sta`'s shape: each entry names a declared root clock port in `source`, one literal linked pin in `pin` (numeric bus indices allowed, e.g. `divider[2]/Q`; the `port` target of issue #10193 is `klt sta`'s alone), an optional clock `name`, and exactly one of `divide_by` (an integer of at least one) or `edges` (three increasing positive integers). Validation, error messages and the generated `klt_gen_clk_<i>` names are `klt sta`'s; a malformed entry is a request error naming its index. Every session that re-emits the root clocks emits `create_generated_clock` after them (each stage, the corner sweep, the `post_route_spef` pass), the generated clock's pin is a CTS root, and its domain is timed by `repair_timing` and the corner sweep. Omitted or `[]` emits nothing. See [Generated clocks](#generated-clocks). |
 | `constraints.clock_port` / `.clock_period_ns` | string / number | Clock port name + target period (ns). Optional at every stage. **Unconstrained run** (issue #5672, additive): with all clock fields omitted, `place`/`cts`/`route` still run — global placement keeps its routability optimization and omits `-timing_driven`, no `create_clock` is emitted, and the timing-driven passes `repair_design` and `repair_timing` (`place`) and `clock_tree_synthesis` and `repair_timing -hold` (`cts`) are skipped, any clock net is routed as an ordinary signal net, `timing_status` is `"unconstrained"`, and `warnings` names every skipped pass. This lets a timing-free (structural) standard-cell Liberty reach routing; a caller who merely *forgot* the period gets the same unoptimised result, hence the warning. **Virtual clock** (issue #4913, additive): `clock_period_ns` *without* `clock_port` defines a port-less clock (`create_clock -name klt_virtual_clk -period P`) for purely combinational blocks; `input_delay_ns`/`output_delay_ns` then apply to every input/output, so slack is the real input-to-output budget (`period - in - out`) and `timing_status` is `constrained`. CTS is skipped (no registers). `clock_port` without `clock_period_ns`, or a non-positive period, is still an error. |
+| `constraints.clock_duty_pct` | number \| omitted | Additive field (issue #11014). The single-clock shorthand's duty cycle: the primary clock's high time as a percentage of its period, a finite number strictly between 0 and 100 (a boolean, a string, a bare `NaN` / `Infinity`, an integer too large for a float, `0` and `100` are request errors naming the field, raised before the engine runs; a per-corner map is refused too). Emits `create_clock -name <port> -period <P> -waveform {0 <P * duty / 100>} $klt_root` in every session that declares the clock — the four stages, the corner sweep and the `post_route_spef` pass — and qualifies the period-only virtual clock the same way. Requires `clock_period_ns`, and conflicts with `constraints.clocks` (declare `duty_pct` on that list's entry instead). Omitted or `null`, the clock keeps OpenSTA's 50 % default and the generated Tcl and response are unchanged. See [Clock duty cycle](#clock-duty-cycle-clock_duty_pct-duty_pct-issue-11014). |
 | `constraints.multicycle_paths` | array of objects, optional | Paired setup and hold exceptions for clocked paths. See [Multicycle paths](#multicycle-paths). |
 | `constraints.max_transition_ns` | number \| omitted | Additive field (issue #1709) → `set_max_transition <ns> [current_design]`. Positive number when given. Emitted right after the clock constraint (`create_clock`), before `repair_design`/`repair_timing`, aiming that already-generated optimiser at a caller-given max-slew target instead of only whatever limit the resolved liberty deck declares. Omitted (the default) emits no `set_max_transition` line, byte-identical to this command's behavior before this field existed. |
 | `constraints.max_capacitance_pf` | number \| omitted | Additive field (issue #1709) → `set_max_capacitance <pf> [current_design]`. Positive number when given; same emission point and omitted-default behavior as `max_transition_ns` above. |
@@ -5405,7 +5472,8 @@ uncapped.
 | `status` | string | `"failed"` when OpenROAD reports a wholly unrouted multi-terminal signal net or the final GDS shows a split routed net. Both outcomes retain the full report. Other completed runs report `"ok"`, or `"ok_partial"` (additive, issue #10982) when OpenROAD skipped a technology-LEF rule the run's LEF states — `lef_rule_coverage.skipped_rules` names each. Both exit `0`. Signoff item 11 requires `"ok"` for a place-and-route citation. See "Technology-LEF rules OpenROAD skips" above. |
 | `lef_rule_coverage` | object | Additive field (issue #10982); always present, never `null`. A version 1 checked-work block for the `lef_rule_skips` scope beside the metal-density `coverage` declaration: `checked` one `lef_rule_skip_scan` identity per stage whose engine output was scanned, `skipped` one `lef_rule:[layer, property, code]` record per rule OpenROAD disclosed skipping, and `skipped_rules[]` the same rules in the same order as `{layer, property, code, kind, level, message}`. Reads `partial` with a skipped rule and `full` without one; `full` means *no rule was disclosed as skipped*, never that every LEF rule was enforced. See "Technology-LEF rules OpenROAD skips" above. |
 | `clock_mode` | string | Additive field (issue #10681); no `schema_version` bump. `"ideal"` or `"propagated"`: how the clocks reached the registers for this entry's slacks. On every `stages[]` entry, restated from the last stage at top level, and inside `spef_sta`; `corners[]` share the `route` entry's. See "[Clock mode](#clock-mode-clock_mode-issue-10681)". |
-| `clock_roots` | array of objects | OpenSTA's real root clocks at the last completed stage, in request order. Each entry gives the linked `port`, measured `period_ns`, and number of sequential cells clocked by it (`clocked_registers`). Each `stages[]` entry carries its own inventory. Virtual and unconstrained runs report an empty array. |
+| `clock_roots` | array of objects | OpenSTA's real root clocks at the last completed stage, in request order. Each entry gives the linked `port`, measured `period_ns`, and number of sequential cells clocked by it (`clocked_registers`), plus the declared `duty_pct` when that clock declared one (issue #11014; the key is absent otherwise). Each `stages[]` entry carries its own inventory. Virtual and unconstrained runs report an empty array. |
+| `virtual_clock` | object | Additive field (issue #11014), present only when the period-only virtual clock declared `constraints.clock_duty_pct`: `{name, period_ns, duty_pct}`, the port-less clock (`klt_virtual_clk`) as declared. It has no `clock_roots` row, so this is where its duty is read; absent for every other request. See [Clock duty cycle](#clock-duty-cycle-clock_duty_pct-duty_pct-issue-11014). |
 | `generated_clocks` | array of objects | Additive field (issue #10034). The request's `constraints.generated_clocks` at the last completed stage, each with its `index`, generated `name`, `source`, `pin`, `divide_by` or `edges`, measured `period_ns` and number of sequential cells clocked by it (`clocked_registers`) — the same evidence `klt sta` reports for a generated clock. Each `stages[]` entry carries its own inventory; `[]` when none were declared. |
 | `timing_coverage` | object | Additive field (issue #10034). `{unclocked_registers, corner_sweep_excludes_unclocked_registers}`: how many sequential cells have no in-flow clock reaching their clock pin at the last completed stage (also on each `stages[]` entry), and whether the post-route sweep therefore leaves them out. When no clocks are declared the count includes all linked registers. Both fields are `null` when the engine omits the measurement. See [Timing coverage](#timing-coverage-timing_coverage-issue-10034). |
 | `input_delays` | object | Additive field (issue #10678), present only when the request gave `constraints.input_delays`: the applied map in the request's shape, each port with the bounds and `clock` its entry gave and an omitted bound still omitted. Absent for a request without the map or with `{}`, which then also generates the previous Tcl byte for byte. See [Per-port delays](#per-port-delays-input_delays--output_delays-issue-10678). |
