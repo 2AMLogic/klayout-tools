@@ -28,6 +28,7 @@ from .lvs_combine import (
     _parse_combine_devices_per_circuit,
 )
 from .lvs_compare_parameters import parse_compare_parameters
+from .lvs_composite_reference import refuse_unsupported_engine
 from .lvs_derived_anchors import parse_derive_net_anchors
 from .lvs_device_class_pairs import parse_device_class_pairs
 from .lvs_extraction_deck import parse_extract_report
@@ -89,6 +90,7 @@ _REQUEST_SECTION_FIELDS = {
         "device_bulk",
         "device_map",
         "form",
+        "gate_level_verilog",
         "library",
         "netlist",
         "pdk",
@@ -137,6 +139,7 @@ _REQUEST_SECTION_FIELDS = {
 def _validate_request_fields(request: dict[str, Any]) -> None:
     """Check field names before engine-specific parsing."""
     check_known_fields(request, _REQUEST_FIELDS, verb="lvs", error_cls=LvsError)
+    refuse_unsupported_engine(request)
     for section, known in _REQUEST_SECTION_FIELDS.items():
         if section == "reference" and request.get("engine") == "klayout-runset":
             known = (*known, "ideal_passives")
@@ -275,12 +278,10 @@ def _parse_lvs_run_options(
                 "string keys to string values"
             )
         if deck_options and not layout_spec.get("deck"):
-            # Meaningless without a deck to resolve against -- mirrors how
-            # `top_cell_pins`/`declared_pins` are only honored alongside
-            # inline extraction, except `deck_options` is also honored for
-            # the pre-extracted `layout.netlist` + `layout.deck` shape
-            # (issue #585), so the real requirement is `layout.deck`, not
-            # `layout.file` specifically.
+            # Meaningless without a deck to resolve against, like
+            # `top_cell_pins`/`declared_pins` -- but `deck_options` also applies to
+            # `layout.netlist` + `layout.deck` (issue #585), so `layout.deck`, not
+            # `layout.file`, is the requirement.
             raise LvsError("request.layout.deck_options requires request.layout.deck")
 
     # Issue #2686: `layout.label_layers` mirrors `klt extract --label-layer`
