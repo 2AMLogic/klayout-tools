@@ -1,7 +1,7 @@
 ---
 disable-model-invocation: true
 ---
-# Curator — Dependencies, Send-Backs & Blocked Drain
+# Curator — Dependencies & Send-Backs
 
 > **Reference file for [`curator.md`](curator.md)**.
 
@@ -457,14 +457,6 @@ A routing comment carrying `<!-- champion:revision-exhausted -->` is the
 preference or authority failure goes to the operator; a factual one gets a
 `<!-- champion:revision-disposition -->` round: close, split or file a decision,
 never edit. Champion's `PRIOR_REJECTIONS` bounds the rounds: `.loom/docs/promotion-throughput.md`.
-
-## Draining `loom:blocked-unnamed` (#10558)
-
-The daemon used to label a `loom:blocked` issue naming no blocker or reason
-`loom:blocked-unnamed`; that pass was retired (#11301), so the label is only
-on issues it queued before then. Every pass, regardless of Priority 0-2, query
-`gh issue list --label loom:blocked-unnamed` oldest first, at most **3 per pass**; procedure and outcomes (named, kept, released):
-`.loom/docs/unnamed-block-review.md`. Never add `loom:issue`.
 
 ## Operator-held issues: no Curator action (#11861)
 
