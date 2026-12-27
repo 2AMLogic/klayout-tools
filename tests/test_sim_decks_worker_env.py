@@ -9,7 +9,7 @@ from unittest.mock import ANY
 import pytest
 
 from helpers.pdk_install_fixtures import scrub_pdk_search_space
-from klayout_tools import sim, sim_batch_pdk
+from klayout_tools import sim, sim_batch_pdk, sim_decks_batch
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_decks as sd
 from test_sim_decks import (
@@ -55,7 +55,7 @@ _IMAGE_DECK = (
 class TestDeckWorkerCapture:
     def test_job_command_runs_the_worker_capture(self):
         request = {"models": {"pdk": "sky130A"}, "options": {}}
-        cmd = sd._deck_batch_command("enforce", request, ["m.lib"])
+        cmd = sim_decks_batch._deck_batch_command("enforce", request, ["m.lib"])
         assert "worker_environment.json" in cmd
         assert "sky130A" in cmd
 
