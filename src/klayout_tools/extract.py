@@ -178,7 +178,7 @@ from .decks import (
 )
 from .decks import get_parasitics_deck as get_parasitics_deck
 from .decks.parasitics import device_deck_options
-from .decks.user_deck import DeckChanged, DeckPin
+from .decks.user_deck import DeckChanged
 from .erc_islands import partition_region_by_islands, sorted_islands
 from .evidence_canonicalize import rerun_result_for
 
@@ -707,7 +707,6 @@ def run_extract(
     lvs_report: str | None = None,
     parasitics_delay: Sequence[str] | None = None,
     parasitics_file: str | None = None,
-    _deck_pin: DeckPin | None = None,
 ) -> dict[str, Any]:
     """Extract a schematic-equivalent netlist from the layout at ``path``.
 

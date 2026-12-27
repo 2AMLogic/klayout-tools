@@ -11,6 +11,7 @@ from typing import Any
 
 from . import extract_runset_flags
 from .decks.user_deck import (
+    DeckPin,
     UserDeckError,
     open_user_deck,
     registered_user_deck,
@@ -49,7 +50,9 @@ def user_deck_run(
 
     @functools.wraps(func)
     @registered_user_deck(None)
-    def wrapper(*args: Any, **kwargs: Any) -> dict[str, Any]:
+    def wrapper(
+        *args: Any, _deck_pin: DeckPin | None = None, **kwargs: Any
+    ) -> dict[str, Any]:
         bound = signature.bind(*args, **kwargs)
         if extract_runset_flags.is_user_deck_run(
             _argument(bound, "engine"), _argument(bound, "deck_file")
@@ -70,7 +73,7 @@ def user_deck_run(
                 with (
                     open_user_deck(
                         _argument(bound, "deck_file"),
-                        pin=bound.arguments.get("_deck_pin"),
+                        pin=_deck_pin,
                     ) as deck,
                     registered_user_deck(deck),
                 ):
@@ -79,10 +82,10 @@ def user_deck_run(
                     return func(*bound.args, **bound.kwargs)
             except UserDeckError as exc:
                 raise ExtractError(str(exc)) from exc
-        if bound.arguments.get("_deck_pin") is not None and (
-            _argument(bound, "engine") == extract_runset_flags.DEFAULT_ENGINE
-        ):
-            raise ExtractError("a deck module replay pin requires --deck-file")
+        if _deck_pin is not None:
+            raise ExtractError(
+                "a deck module replay pin requires --deck-file under --engine klayout"
+            )
         return func(*args, **kwargs)
 
     return wrapper
