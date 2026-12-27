@@ -133,7 +133,7 @@ def _script_lines(tmp_path, **kwargs):
 def test_script_is_unchanged_without_latch_map(tmp_path):
     lines = _script_lines(tmp_path)
     assert not any("techmap" in line for line in lines)
-    assert lines[5:7] == ["synth -top top", "dfflibmap -liberty /abs/lib.lib"]
+    assert lines[6:8] == ["synth -top top", "dfflibmap -liberty /abs/lib.lib"]
 
 
 def test_latch_techmap_runs_between_synth_and_dfflibmap(tmp_path):
