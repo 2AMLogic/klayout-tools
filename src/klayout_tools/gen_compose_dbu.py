@@ -25,6 +25,8 @@ of the layout.
 from __future__ import annotations
 
 import math
+from collections.abc import Iterator
+from itertools import chain
 from typing import Any
 
 
@@ -202,31 +204,70 @@ def _stored_shape_offender(
     return None
 
 
-def _instance_vector_offender(
-    layout: Any, cells: list[Any], ratio: int
-) -> tuple[str, str] | None:
-    """Describe the first instance displacement or regular-
-    array ``a``/``b`` step vector across ``cells`` that is off the
-    ratio-``ratio`` grid, or ``None``. The counts (``na``/``nb``) are
-    dimensionless; the vectors are coordinates like any other, and
-    ``Layout.transform`` would round them exactly as it rounds a shape."""
+def _instance_vectors(layout: Any, cells: list[Any]) -> Iterator[tuple[str, Any]]:
+    """Each instance displacement and regular-array ``a``/``b`` step vector
+    across ``cells``, with a description of it. The counts (``na``/``nb``) are
+    dimensionless; the vectors are coordinates like any other."""
     for cell in cells:
         for inst in cell.each_inst():
             inst_name = (
                 f"instance of cell '{layout.cell(inst.cell_index).name}' "
                 f"in cell '{cell.name}'"
             )
-            vectors: list[tuple[str, Any]] = [("displacement", inst.trans.disp)]
+            yield f"{inst_name}'s displacement", inst.trans.disp
             if inst.is_regular_array():
-                vectors.append(("array a-vector", inst.a))
-                vectors.append(("array b-vector", inst.b))
-            for tag, vector in vectors:
-                if vector.x % ratio or vector.y % ratio:
-                    return (
-                        f"{inst_name}'s {tag}",
-                        f"coordinate ({vector.x}, {vector.y})",
-                    )
+                yield f"{inst_name}'s array a-vector", inst.a
+                yield f"{inst_name}'s array b-vector", inst.b
+
+
+def _instance_vector_offender(
+    layout: Any, cells: list[Any], ratio: int
+) -> tuple[str, str] | None:
+    """Describe the first instance vector across ``cells`` that is off the
+    ratio-``ratio`` grid, or ``None``. ``Layout.transform`` would round it
+    exactly as it rounds a shape."""
+    for what, vector in _instance_vectors(layout, cells):
+        if vector.x % ratio or vector.y % ratio:
+            return (what, f"coordinate ({vector.x}, {vector.y})")
     return None
+
+
+def _extent_corners(layout: Any, cells: list[Any]) -> Iterator[tuple[str, Any]]:
+    """The corners of each cell's per-layer bounding box, in that cell's own
+    coordinates, with a description of the geometry they bound."""
+    for cell in cells:
+        for layer_index in layout.layer_indexes():
+            box = cell.bbox_per_layer(layer_index)
+            if box.empty():
+                continue
+            info = layout.get_info(layer_index)
+            what = (
+                f"geometry on layer {info.layer}/{info.datatype} in cell '{cell.name}'"
+            )
+            yield what, box.p1
+            yield what, box.p2
+
+
+def assert_scale_fits(layout: Any, top_cell: Any, factor: int) -> None:
+    """Raise :class:`DbuReconcileError` if multiplying the stored values under
+    ``top_cell`` by ``factor`` would leave the signed 32-bit coordinate range,
+    where KLayout wraps them without an error.
+
+    Each cell is measured in its own coordinates: a far-off child can sit
+    under an opposite displacement, so the top cell's bounding box alone does
+    not bound what is stored. Text sizes are not measured because
+    ``Layout.scale_and_snap`` does not scale them."""
+    limit = MAX_DBU_FACTOR // factor
+    cells = _reachable_cells(layout, top_cell)
+    for what, point in chain(
+        _instance_vectors(layout, cells), _extent_corners(layout, cells)
+    ):
+        if max(abs(point.x), abs(point.y)) > limit:
+            raise DbuReconcileError(
+                f"cannot be refined by a factor of {factor}: {what} carries "
+                f"coordinate ({point.x}, {point.y}) dbu, which scales past the "
+                f"signed 32-bit limit of {MAX_DBU_FACTOR}"
+            )
 
 
 def _assert_grid_exact(

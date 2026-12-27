@@ -13,7 +13,9 @@
   a finer target is a lossless refinement as before, a coarser one is the
   exact rescale `klt rescale` performs, and a stored value that is not a
   whole multiple of the ratio raises a `PlaceAndRouteError` naming the cell,
-  layer and coordinate, with no GDS written. To keep a gf180mcu stream at
+  layer and coordinate, with no GDS written. A refinement whose scaled
+  coordinates would leave the signed 32-bit range is now refused the same
+  way, where it previously wrapped them silently. To keep a gf180mcu stream at
   the LEF's `0.0005` µm, request `output_dbu_um: 0.0005`. sky130 and asap7
   output is byte-identical to before; no JSON field is added or renamed and
   `schema_version` is unchanged.

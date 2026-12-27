@@ -21,6 +21,7 @@ from ._layout import write_layout
 from .gen_compose_dbu import (
     MAX_DBU_FACTOR,
     DbuReconcileError,
+    assert_scale_fits,
     dbu_matches,
     exact_dbu_factor,
     rescale_stream,
@@ -125,8 +126,7 @@ def _output_dbu_step(current_dbu_um: float, output_dbu_um: float | None) -> int:
     written at (issues #4482, #11211).
 
     ``0`` keeps the native dbu, ``n > 0`` refines by ``n``, and ``-n``
-    coarsens by ``n``. :func:`_coarsen_dbu` checks the finished geometry for
-    values that cannot be represented at the coarser dbu."""
+    coarsens by ``n``. Either conversion then checks the finished geometry."""
     if output_dbu_um is None or dbu_matches(current_dbu_um, output_dbu_um):
         return 0
     try:
@@ -147,17 +147,21 @@ def _output_dbu_step(current_dbu_um: float, output_dbu_um: float | None) -> int:
 
 def _refine_dbu(layout: Any, top: Any, factor: int, base_dbu: float) -> None:
     """Lossless integer dbu refinement: every coordinate scales by ``factor``
-    and the dbu shrinks by the same factor, so micron geometry is unchanged."""
+    and the dbu shrinks by the same factor, so micron geometry is unchanged.
+    Refused, before anything is scaled, when a result would not fit."""
     if factor > 1:
+        try:
+            assert_scale_fits(layout, top, factor)
+        except DbuReconcileError as exc:
+            raise PlaceAndRouteError(f"the merged GDS {exc}") from exc
         layout.scale_and_snap(top, 1, factor, 1)
         layout.dbu = base_dbu / factor
 
 
 def _coarsen_dbu(layout: Any, target_dbu: float) -> None:
-    """Exact dbu coarsening of the finished merge (issue #11211), through
-    the check ``klt rescale`` runs (:func:`rescale_stream`): it refuses
-    before touching the layout when a stored value is not on the coarser
-    grid, and names that value."""
+    """Exact dbu coarsening of the finished merge (issue #11211) through
+    ``klt rescale``'s check (:func:`rescale_stream`), which names an
+    off-grid value and refuses before touching the layout."""
     native_dbu = layout.dbu
     try:
         rescale_stream(layout, target_dbu)
@@ -465,8 +469,7 @@ def _merge_def_to_gds(
     # place-and-route request twice produces a byte-identical merged GDS --
     # not just a byte-identical DEF (#1367).
     # The repairs above measure their rules at the tech LEF's dbu, so the
-    # stream is converted only here, just before it is written (issue
-    # #11211): a refinement is lossless, a coarsening exact or refused.
+    # stream is converted only here (issue #11211): exactly, or refused.
     with post_route_pass("dbu_refine", note=_SILENT_UNTIL_IT_RETURNS):
         if dbu_step < 0:
             _coarsen_dbu(top_only, target_dbu)
