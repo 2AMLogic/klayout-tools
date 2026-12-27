@@ -10,7 +10,7 @@ import threading
 import pytest
 
 from helpers.subprocess_fakes import fake_completed
-from klayout_tools import output_lock
+from klayout_tools import output_lock, sim_batch
 from klayout_tools.cli import main, sim_report_out
 from klayout_tools.sim_batch_contract import BatchError
 from klayout_tools.sim_errors import SimError
@@ -21,8 +21,9 @@ from test_output_lock import holder_factory as holder_factory
 from test_output_lock import stub_ngspice as stub_ngspice
 from test_sim_batch import _VCPU_REFUSAL, _FakeRunner, _install_fake_batch_transport
 from test_sim_batch_launch_retry import _RESERVATION_REFUSAL
+from test_sim_decks import TestBatchAsync as DeckBatchFixture
 from test_sim_decks import write_request
-from test_sim_decks_batch_split import _request
+from test_sim_decks_batch_split import _MultiFleet, _request
 from test_sim_report_out import _run
 
 
@@ -249,8 +250,8 @@ def _locked_to_others(directory):
 )
 @pytest.mark.parametrize(
     "mode",
-    [(), ("--submit-only", "--max-units-per-job", "1")],
-    ids=["blocking", "split-submit"],
+    [(), ("--submit-only",), ("--submit-only", "--max-units-per-job", "1")],
+    ids=["blocking", "unsplit-submit", "split-submit"],
 )
 @pytest.mark.parametrize("error_code", _TERMINAL_LAUNCHES)
 def test_a_launch_that_ends_the_run_is_saved_under_the_output_lock(
@@ -259,7 +260,7 @@ def test_a_launch_that_ends_the_run_is_saved_under_the_output_lock(
     """Every launch failure leaves the CLI's document at the destination, and
     another run cannot take the directory until it is written."""
     runner = _install_fake_batch_transport(monkeypatch, runner=_FakeRunner())
-    for _ in range(3 if mode else 1):
+    for _ in range(3 if "--max-units-per-job" in mode else 1):
         runner.queue("launch", _TERMINAL_LAUNCHES[error_code])
     request = write_request(tmp_path, _request(tmp_path, count=3))
     outdir = tmp_path / "out"
@@ -344,3 +345,46 @@ def test_cli_sim_lock_refusal_saves_no_report_and_leaves_owner_files(
     assert _snapshot(outdir) == before
     assert (outdir / "report.json").read_text() == owner_report
     assert not (tmp_path / "elsewhere.json").exists()
+
+
+@pytest.mark.skipif(
+    output_lock.fcntl is None, reason="output-directory locking needs fcntl.flock"
+)
+def test_locked_deck_resubmit_preserves_saved_evidence(
+    tmp_path, monkeypatch, capsys, holder_factory
+):
+    calls = DeckBatchFixture.install(monkeypatch, _MultiFleet())
+    request = write_request(tmp_path, _request(tmp_path, count=3))
+    report = tmp_path / "submission.json"
+    args = [
+        "sim",
+        str(request),
+        "--submit-only",
+        "--format",
+        "json",
+        "--max-units-per-job",
+        "2",
+        "--max-workers",
+        "1",
+        "--report-out",
+        str(report),
+    ]
+    assert main(args) == 0
+    capsys.readouterr()
+
+    shared = tmp_path / ".klt" / "sim"
+    shard_map = shared / sim_batch.BATCH_SHARDS_FILENAME
+    original_map = shard_map.read_bytes()
+    original_report = report.read_bytes()
+    call_count = len(calls)
+    holder_factory(shared)
+
+    assert main(args) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    error = json.loads(captured.err)["error"]
+    assert error["code"] == "outdir_locked"
+    assert error["message"].endswith("; wait for it to finish and retry")
+    assert shard_map.read_bytes() == original_map
+    assert report.read_bytes() == original_report
+    assert len(calls) == call_count

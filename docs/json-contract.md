@@ -3424,6 +3424,7 @@ ignored (issue #5586) — a per-list-entry exclusion belongs in a
 | `extract` | `spef_sha256` | additive (issue #9587): SHA-256 hex of the SPEF bytes written. The same digest of the same bytes as `spef_content_hash` without its `sha256:` prefix: a deliberate dual encoding (#9611), this bare-hex form being the one `--backend batch` verifies the collected SPEF against (as `netlist_sha256` is) and `spef_content_hash` the one `klt sta` records; both are `null` without `--spef`, and neither is removed or renamed without a `schema_version` bump. `null` exactly when `spef_path` is, for a report this client derives; under `--backend batch` the report is the runner's, passed through, so the key is always present but may be `null` independently of `spef_path` when the runner omits it (e.g. a runner behind the client under a relaxed `batch.runner_version_check`); no `schema_version` bump |
 | `extract` | `subcircuit.path` | `{path, scope}` of the written sub-circuit netlist (`--subcircuit`; at `--subcircuit-output`, else derived from the flat netlist's path; a plain string in `schema_version` <= 6 reports). Its sibling `subcircuit.sha256` is **not** path-only: it binds the report to the written bytes whatever the scope |
 | `extract` | `abstracted_cells.*.lef_path` | `{path, scope}` of the LEF file an abstracted cell's pins came from (a plain string in `schema_version` <= 5 reports), `null` when no LEF supplied the cell's pins |
+| `extract` | `parasitics.coefficient_file.path` | `{path, scope}` of the `--parasitics-file` coefficient file (issue #11236), present only when the flag was given. Its sibling `parasitics.coefficient_file.sha256` is **not** path-only: it binds the report to the file's bytes whatever the scope |
 | `extract` | `pdk.root` | `{path, scope}` of the PDK install (never absolute, but host-dependent) |
 | `extract` | `timing` | run-scoped, not a path (issue #3181): wall-clock seconds for this run, differs on every run |
 
@@ -4355,6 +4356,21 @@ a bounded time for the owner first (see "Which roots" below):
 (issue #4692; additive): `owner_pid` and `owner_acquired_at` (`null` when
 unknown), `locked_directory` and `relation` (`same`/`ancestor`/`descendant`).
 
+`klt sim` appends its own remedy to `message` when a run starting new work is
+refused on its default artifacts directory, `<request dir>/.klt/sim`, which
+every request in that directory shares (issue #11323): `...; wait for it to
+finish and retry, or, when starting a different request, pass a distinct
+-o/--outdir (every request in one directory defaults to the same .klt/sim;
+--attach takes the same -o)`. A command-list request, which has no `--attach`,
+omits `; --attach takes the same -o`; a `--plot` run appends `, and a --plot
+directory of its own outside that .klt/sim`. A run that continues work
+appends nothing, so wait and retry: `--resume`/`options.resume`, `--attach`,
+or a deck-list `--submit-only` beside its own earlier shard map (or one it
+cannot read). A run refused on a directory it chose with `-o`, or on an
+ancestor or descendant of another run's, also keeps the first sentence;
+`error.code` and the exit code are the same in every case, and no other
+command appends a remedy.
+
 - **Exit code and streams.** Contention is an application error without a
   report: exit `1`, stdout empty, the envelope above on stderr (`--format
   text`: `klt <command>: <message>`). The exit-code table is unchanged; tell
@@ -5241,6 +5257,12 @@ existing command's JSON changes — and follows the rules above:
   causes exit `1`. A target that is outside the supported whole multiples
   of the source unit also causes exit `1`. On error stdout is empty, any
   existing output file is preserved, and the envelope has no `error.code`.
+- An OASIS output (`-o *.oas`, `*.oas.gz`) whose rescaled stream has a cell
+  spanning more than 2,147,483,647 database units on an axis, the cell
+  origin included, causes exit `1` naming the cell (issue #10534), by the
+  rule `klt draw` applies to its output; KLayout would otherwise write the
+  copy with wrong geometry or as a stream it cannot read. A GDS2 output of
+  the same stream is written.
 - As with every verb, KLayout's reader warnings for the stream go to stderr
   (issue #9530), so stdout is one JSON document whatever the stream.
 

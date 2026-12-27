@@ -82,6 +82,7 @@ import tempfile
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import ExitStack
 from typing import Any
 
 from . import (
@@ -1536,6 +1537,7 @@ def _run_decks_offhost(
     capacity_wait_flag: float | None = None,
     capacity_retries: int | None = None,
     report_out: str | None = None,
+    _ownership: ExitStack | None = None,
 ) -> dict[str, Any]:
     """The ``remote`` / ``batch`` leg of :func:`run_deck_request`."""
     from .sim import apply_engine_host
@@ -1556,6 +1558,7 @@ def _run_decks_offhost(
             artifacts_dir=artifacts_dir,
             report_out=report_out,
             capacity_wait_flag=capacity_wait_flag,
+            _ownership=_ownership,
         )
     elif attach_job_id is not None:
         from . import sim_decks_split
@@ -1611,13 +1614,9 @@ def run_deck_request(
     capacity_wait_flag: float | None = None,
     capacity_retries: int | None = None,
     report_out: str | None = None,
+    _ownership: ExitStack | None = None,
 ) -> dict[str, Any]:
     """Run a deck list and return the report emitted by ``klt sim``.
-    The dispatcher rejects corner-only flags. Off-host executors receive
-    the CLI worker override in the staged request options.
-
-    The dispatcher folds ``--wait-for-capacity`` into ``batch.capacity_wait_s``
-    (#3564); ``capacity_wait_flag`` preserves its flag provenance (#9944).
 
     Units write streams and declared outputs under ``artifacts_dir``, defaulting
     to ``.klt/sim/`` next to the request. Local runs pin ngspice's thread count
@@ -1628,8 +1627,9 @@ def run_deck_request(
     the unit's current key and still verifies on disk, and reports it with
     ``resumed: true``; the rest run as usual.
 
-    Batch ``submit_only`` returns a receipt for later ``attach_job_id`` collection
-    (#3958, #9978). Split submit checks ``report_out`` against the shard map.
+    Batch ``submit_only`` returns a receipt for ``attach_job_id`` (#3958, #9978).
+    It checks ``report_out`` against the shard map. ``_ownership`` keeps the
+    submit lock through publication. ``capacity_wait_flag`` retains the wait source.
     """
     from . import sim_decks_resume
     from .sim import _resolve_ngspice_binary, apply_engine_host
@@ -1696,8 +1696,8 @@ def run_deck_request(
             capacity_wait_flag=capacity_wait_flag,
             capacity_retries=capacity_retries,
             report_out=report_out,
+            _ownership=_ownership,
         )
-
         return add_deck_init_hints(report, ngspice_init_lines)
 
     workers, pool_env = sim_memory_cap.resolve_deck_pool(backend, max_workers, options)
