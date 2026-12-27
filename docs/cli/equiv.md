@@ -301,6 +301,28 @@ simulation's registers start at `x` (undefined), unlike `-set-init-zero`'s
 SAT-side assumption, so the first cycle or two can legitimately disagree on
 settling details even for a fully accurate replay.
 
+**Drive order (issue #10948).** Each replayed step drives its inputs in
+two phases, a delay apart: the clock inputs first, then every other input,
+and only then are the outputs displayed. The solver's `clk2fflogic` model
+holds at step *t* the state that the clock edge from step *t − 1* to *t*
+produced from the *data of step t − 1*, so an edge has to fire while the
+other inputs still hold the preceding step's values; once the registers
+hold defined values, the replayed cycles are the solver's own. A clock is
+an input port that a flip-flop of the flattened netlist is sensitive to an
+edge of. An asynchronous set, reset or load is driven after the edge with
+the data, which is where the solver's model has it act: at once in its own
+step, and as the value in place of data at an edge that follows a step in
+which it was asserted. Each clock starts at the level its first replayed
+step holds, so that step is no edge: the solver's model has a first-step
+edge load nothing, since every register starts at zero. Driving a step's
+clock and data in one time step, as the replay used to, let the edge load
+either step's data, by the simulator's ordering of the register's `always`
+block against the logic feeding it: a genuine counterexample then did not
+reproduce (`inconclusive`, `counterexample_not_reproduced`), or under
+`sim_backend: "both"` the two backends disagreed. A register clocked by an
+internal net (a gated clock) names no input port, so such a design is still
+replayed in a single phase.
+
 **`request.induction_depth`** (integer, default `4`, must be positive) —
 overrides both stage 1's `equiv_induct -seq` depth and stage 2's `sat -seq`
 bound. `4` matches `equiv_induct`'s own Yosys-internal default.

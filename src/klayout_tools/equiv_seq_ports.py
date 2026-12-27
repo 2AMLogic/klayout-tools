@@ -1,6 +1,7 @@
 """The flattened-netlist port parser of the ``"yosys-sequential"`` engine:
 what each top-level port of the netlist stage 1 wrote is called, which way
-it points, and how wide it is declared (issue #10930).
+it points, how wide it is declared (issue #10930), and which input ports
+clock its registers (issue #10948).
 
 Split out of ``equiv_seq_trace.py`` when the declared width was added
 beside the direction and that file reached its file-size ceiling -- the
@@ -177,3 +178,126 @@ def _parse_module_ports(netlist_path: str, module_name: str) -> dict[str, str]:
             netlist_path, module_name
         ).items()
     }
+
+
+#: The header line of an ``always`` block. ``write_verilog`` renders every
+#: flip-flop cell as one, with its whole sensitivity list on that line:
+#: `always @(posedge clk, posedge rst)`. Whatever follows the list on the
+#: same line is the start of the block's body.
+_ALWAYS_HEADER_RE = re.compile(r"^(\s*)always\s*@\s*\(([^)]*)\)(.*)$")
+
+#: One edge event of a sensitivity list, `posedge clk` or `negedge \rst_n `.
+#: The net is a simple or an escaped identifier; a bit-select's `[..]` is
+#: left unread, so `posedge clk[0]` still names the port `clk`.
+_EDGE_EVENT_RE = re.compile(r"\b(?:posedge|negedge)\s+(\\\S+|[A-Za-z_][A-Za-z0-9_$]*)")
+
+#: The condition of an `if` in the body of an ``always`` block, where a
+#: flip-flop's block tests its own asynchronous set, reset or load.
+_IF_CONDITION_RE = re.compile(r"\bif\s*\(([^)]*)\)")
+
+
+def _module_body_lines(netlist_path: str, module_name: str) -> list[str]:
+    """The lines between ``module <module_name>(...)`` and its
+    ``endmodule`` in the flattened netlist; ``[]`` when there is no such
+    module. Raises :class:`EquivError` when the netlist cannot be read."""
+    try:
+        with open(netlist_path, encoding="utf-8") as handle:
+            text = handle.read()
+    except OSError as exc:
+        raise EquivError(
+            f"could not read generated netlist '{netlist_path}': {exc}"
+        ) from exc
+    body: list[str] = []
+    in_module = False
+    for line in text.splitlines():
+        if not in_module:
+            match = _MODULE_START_RE.match(line)
+            in_module = match is not None and match.group(1) == module_name
+        elif _MODULE_END_RE.match(line):
+            return body
+        else:
+            body.append(line)
+    return body
+
+
+def _deeper_than(line: str, indent: str) -> bool:
+    """Whether ``line`` is indented past ``indent``: a statement that belongs
+    to the ``always`` block whose header is indented by ``indent``, since
+    ``write_verilog`` indents a block's body deeper than its header."""
+    stripped = line.lstrip()
+    return bool(stripped) and len(line) - len(stripped) > len(indent)
+
+
+def _names_signal(condition: str, name: str) -> bool:
+    """Whether the expression ``condition`` reads ``name`` as a whole
+    identifier: ``rst`` in ``!rst`` but not in ``rst_n``."""
+    return (
+        re.search(rf"(?<![A-Za-z0-9_$]){re.escape(name)}(?![A-Za-z0-9_$])", condition)
+        is not None
+    )
+
+
+def _parse_module_clock_ports(netlist_path: str, module_name: str) -> set[str]:
+    """The ``input`` ports of ``module_name`` that clock its flip-flops
+    (issue #10948): the ports an ``always`` block of the flattened netlist
+    is sensitive to an edge of, minus the asynchronous set, reset or load.
+
+    ``write_verilog`` renders a flip-flop as ``always @(posedge clk)`` for a
+    plain register, ``always @(posedge clk, posedge rst)`` followed by
+    ``if (rst) q <= 1'h0; else q <= d;`` for one with an asynchronous reset,
+    and a single ``posedge clk`` event with the reset or enable tested in
+    the body for a synchronous one. So of the edge events of a block, a net
+    the same block tests in an ``if`` is the asynchronous control and every
+    other net is the clock. A synchronous reset or enable never appears in
+    a sensitivity list at all. The replay testbench drives the clocks of
+    one step before the step's other inputs and the asynchronous controls
+    after them -- see :func:`klayout_tools.equiv_seq_trace._build_sequential_testbench`.
+
+    Only an edge of a top-level input port counts. A register clocked by an
+    internal net (a gated clock) names no port, so none is reported and the
+    testbench drives every input of a step together. Raises
+    :class:`EquivError` when the netlist cannot be read.
+    """
+    lines = _module_body_lines(netlist_path, module_name)
+    inputs = {
+        match.group(3).lstrip("\\")
+        for line in lines
+        if (match := _PORT_DECL_RE.match(line)) and match.group(1) == "input"
+    }
+    clocks: set[str] = set()
+    index = 0
+    while index < len(lines):
+        header = _ALWAYS_HEADER_RE.match(lines[index])
+        index += 1
+        if header is None or not _EDGE_EVENT_RE.search(header.group(2)):
+            continue
+        body = [header.group(3)]
+        while index < len(lines) and _deeper_than(lines[index], header.group(1)):
+            body.append(lines[index])
+            index += 1
+        tested = " ".join(_IF_CONDITION_RE.findall("\n".join(body)))
+        for net in _EDGE_EVENT_RE.findall(header.group(2)):
+            name = net.lstrip("\\")
+            if name in inputs and not _names_signal(tested, name):
+                clocks.add(name)
+    return clocks
+
+
+def _clock_inputs(netlist_path: str) -> set[str]:
+    """The input ports that clock a register of ``gold`` or of ``gate``
+    (issue #10948): the union over both sides, since a port that clocks
+    either side's registers directly needs the clock phase of the replay
+    whatever the other side does with it.
+
+    ``set()`` when the netlist cannot be read. The counterexample replay
+    compiles that same netlist next and reports the failure itself; without
+    the clocks its testbench drives every input of a step together, as
+    every testbench used to (see
+    :func:`klayout_tools.equiv_seq_trace._build_sequential_testbench`).
+    """
+    try:
+        return _parse_module_clock_ports(
+            netlist_path, "gold"
+        ) | _parse_module_clock_ports(netlist_path, "gate")
+    except EquivError:
+        return set()
