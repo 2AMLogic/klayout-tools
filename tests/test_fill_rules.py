@@ -10,6 +10,7 @@ import pytest
 from helpers.fill_rules_fixture import (
     FIN,
     FIN_FILL,
+    FIN_FILL2,
     GATE,
     GATE_FILL,
     NO_FILL,
@@ -21,11 +22,25 @@ from helpers.fill_rules_fixture import (
     region,
     rules,
     run,
+    split_entry,
     window,
     write,
 )
 from klayout_tools.fill import FillError
 from klayout_tools.fill_rules import run_fill_rules
+
+
+def _gapped(a, b, gap_x, gap_y):
+    """``a`` and ``b`` keep the gap on one axis, so they do not overlap."""
+    apart_x = a[0] - b[2] >= gap_x - 1e-9 or b[0] - a[2] >= gap_x - 1e-9
+    apart_y = a[1] - b[3] >= gap_y - 1e-9 or b[1] - a[3] >= gap_y - 1e-9
+    return apart_x or apart_y
+
+
+def _all_gapped(tiles, gap_x, gap_y):
+    return all(
+        _gapped(a, b, gap_x, gap_y) for i, a in enumerate(tiles) for b in tiles[i + 1 :]
+    )
 
 
 def test_each_layer_fills_its_own_fill_layer_at_its_own_spacing(tmp_path):
@@ -238,3 +253,129 @@ def test_window_must_be_representable(tmp_path):
         run(src, path, out, window_um=0)
     with pytest.raises(FillError, match="--window too small to represent"):
         run(src, path, out, window_um=0.0004)
+
+
+def test_two_fill_layers_split_the_sites_by_lattice_column(tmp_path):
+    """Even lattice columns go to the first destination, odd ones to the
+    second, and a run of the same input gives the same split (issue
+    #11052)."""
+    src = write(tmp_path / "in.gds")
+    path = rules(tmp_path, split_entry())
+    outputs = [tmp_path / "first.gds", tmp_path / "second.gds"]
+
+    reports = [
+        run(src, path, out, extent_um=(0, 0, 10, 10), window_um=10) for out in outputs
+    ]
+
+    for report, out in zip(reports, outputs, strict=True):
+        [e] = report["layers"]
+        assert e["fill_layer"] == ["10/4", "10/5"]
+        assert e["fill_counts"] == {"10/4": 50, "10/5": 50}
+        assert e["fill_shape_count"] == sum(e["fill_counts"].values()) == 100
+        assert corners(out, FIN_FILL) == [
+            (x, y, x + 1, y + 1) for x in (0, 2, 4, 6, 8) for y in range(10)
+        ]
+        assert corners(out, FIN_FILL2) == [
+            (x, y, x + 1, y + 1) for x in (1, 3, 5, 7, 9) for y in range(10)
+        ]
+        assert e["density_after"] == {"min": 1.0, "max": 1.0, "mean": 1.0}
+
+
+def test_with_a_grid_the_columns_are_counted_from_the_layout_origin(tmp_path):
+    src = write(tmp_path / "in.gds")
+    path = rules(tmp_path, split_entry(grid_um=[1, 1]))
+    out = tmp_path / "out.gds"
+
+    run(src, path, out, extent_um=(1, 1, 9, 9))
+
+    assert corners(out, FIN_FILL) == [
+        (x, y, x + 1, y + 1) for x in (2, 4, 6, 8) for y in range(1, 9)
+    ]
+    assert corners(out, FIN_FILL2) == [
+        (x, y, x + 1, y + 1) for x in (1, 3, 5, 7) for y in range(1, 9)
+    ]
+
+
+def test_an_obstruction_removes_sites_without_shifting_the_others(tmp_path):
+    """Drawing on the left, at its spacing, and a keep-out marker each take
+    whole columns out; the columns left keep their destinations, and every
+    new rectangle keeps ``spacing_um`` from the drawing."""
+    src = write(tmp_path / "in.gds", [(FIN, (0, 0, 2, 10)), (NO_FILL, (5, 0, 6, 10))])
+    path = rules(
+        tmp_path,
+        split_entry(exclude_layers=[[90, 5]], grid_um=[1, 1], spacing_um=0.5),
+    )
+    out = tmp_path / "out.gds"
+
+    [e] = run(src, path, out, extent_um=(0, 0, 10, 10))["layers"]
+
+    assert corners(out, FIN_FILL) == [
+        (x, y, x + 1, y + 1) for x in (4, 6, 8) for y in range(10)
+    ]
+    assert corners(out, FIN_FILL2) == [
+        (x, y, x + 1, y + 1) for x in (3, 7, 9) for y in range(10)
+    ]
+    assert e["fill_counts"] == {"10/4": 30, "10/5": 30}
+    added = fill_in(out, FIN_FILL)[0] + fill_in(out, FIN_FILL2)[0]
+    assert (added - region(2.5, 0, 10, 10)).is_empty()
+
+
+@pytest.mark.parametrize(
+    ("gap", "counts"),
+    [
+        ([0.5, 0.5], {"10/4": 6, "10/5": 3}),
+        (0.0, {"10/4": 15, "10/5": 10}),
+    ],
+    ids=["gap", "no-gap"],
+)
+def test_new_shapes_keep_the_fill_gap_across_both_destinations(tmp_path, gap, counts):
+    src = write(tmp_path / "in.gds")
+    path = rules(tmp_path, split_entry(fill_gap_um=gap))
+    out = tmp_path / "out.gds"
+
+    [e] = run(src, path, out, extent_um=(0, 0, 5, 5))["layers"]
+
+    first, second = corners(out, FIN_FILL), corners(out, FIN_FILL2)
+    gap_x, gap_y = gap if isinstance(gap, list) else (gap, gap)
+    assert all(
+        _all_gapped(tiles, gap_x, gap_y) for tiles in (first, second, first + second)
+    )
+    assert (fill_in(out, FIN_FILL)[0] & fill_in(out, FIN_FILL2)[0]).is_empty()
+    assert e["fill_counts"] == counts
+    assert e["fill_shape_count"] == len(first) + len(second)
+
+
+def test_fill_already_on_either_destination_is_a_blocker(tmp_path):
+    src = write(
+        tmp_path / "in.gds",
+        [(FIN_FILL, (10, 10, 12, 12)), (FIN_FILL2, (20, 20, 22, 22))],
+    )
+    path = rules(tmp_path, split_entry(spacing_um=1.0))
+    out = tmp_path / "out.gds"
+
+    run(src, path, out)
+
+    first, _ = fill_in(out, FIN_FILL)
+    second, _ = fill_in(out, FIN_FILL2)
+    added = (first + second) - region(10, 10, 12, 12) - region(20, 20, 22, 22)
+    assert not (first - region(10, 10, 12, 12)).is_empty()
+    assert not (second - region(20, 20, 22, 22)).is_empty()
+    assert (added & region(9, 9, 13, 13)).is_empty()
+    assert (added & region(19, 19, 23, 23)).is_empty()
+
+
+def test_a_destination_without_a_site_reports_zero_shapes(tmp_path):
+    """One column of sites: the lattice's first destination takes them all."""
+    src = write(tmp_path / "in.gds")
+    path = rules(tmp_path, split_entry())
+    out = tmp_path / "out.gds"
+
+    [e] = run(src, path, out, extent_um=(0, 0, 1, 3))["layers"]
+
+    assert corners(out, FIN_FILL) == [(0, y, 1, y + 1) for y in range(3)]
+    assert fill_in(out, FIN_FILL2)[0].is_empty()
+    assert (e["fill_layer"], e["fill_counts"]) == (
+        ["10/4", "10/5"],
+        {"10/4": 3, "10/5": 0},
+    )
+    assert e["fill_shape_count"] == 3

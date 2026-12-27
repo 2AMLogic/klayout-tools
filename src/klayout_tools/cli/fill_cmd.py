@@ -138,8 +138,8 @@ def _print_text(report: dict) -> None:
     rows: list[tuple[str, ...]] = [
         (
             str(e["layer"]),
-            str(e["fill_layer"]),
-            str(e["fill_shape_count"]),
+            _fill_text(e["fill_layer"]),
+            _shapes_text(e),
             f"{e['density_before']['mean']:.4f}",
             f"{e['density_after']['mean']:.4f}",
             str(e["target_reached"]),
@@ -159,6 +159,20 @@ def _print_text(report: dict) -> None:
                 f"{window['right']}, {window['top']}] {miss['missed']} "
                 f"density_after={miss['density_after']}"
             )
+
+
+def _fill_text(fill_layer: str | list[str]) -> str:
+    """A rule's fill layer: its name, or the names of its two destinations."""
+    return fill_layer if isinstance(fill_layer, str) else ", ".join(fill_layer)
+
+
+def _shapes_text(entry: dict) -> str:
+    """The new shapes of a rule: a count, or for two destinations the total
+    and then each destination's, in the order the rule names them."""
+    counts = list(entry["fill_counts"].values())
+    if len(counts) == 1:
+        return str(entry["fill_shape_count"])
+    return f"{entry['fill_shape_count']} ({', '.join(str(n) for n in counts)})"
 
 
 def add_parser(
@@ -199,8 +213,8 @@ def add_parser(
         default=None,
         help=(
             "fill rules JSON file for any process, in place of --pdk: per "
-            "drawing layer its fill layer, spacing, fill size and gap, "
-            "alignment grid, keep-out layers and density limits "
+            "drawing layer its fill layer or two, spacing, fill size and "
+            "gap, alignment grid, keep-out layers and density limits "
             "(docs/cli/fill.md)"
         ),
     )
