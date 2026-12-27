@@ -206,6 +206,14 @@ def test_each_mutation_has_the_verdict_the_parity_test_compares(
         ] == [("design/ota.sch", "stale")]
 
 
+def _drop_record(repo, envelope, member) -> None:
+    body = json.loads(envelope.read_text())
+    body["attestation"]["covered"].remove(member)
+    envelope.write_text(json.dumps(body))
+    rows = [row for row in _lines(repo, 1) if row["path"] != member]
+    _records_path(repo, 1).write_text(rec.render_records(rows))
+
+
 def test_presence_only_deletion_is_not_graded_under_either_format(tmp_path, capsys):
     """The classic grader re-hashes no presence-only entry (issue #5615); the
     records line for one is a trace, not a pin, so the verdicts agree --
@@ -379,9 +387,8 @@ def test_two_prs_renewing_the_same_file_still_conflict(tmp_path):
 # --- a pinned Git source is verified from its object database ---------------- #
 
 
-def test_a_pinned_git_source_line_is_verified_from_its_object_database(
-    tmp_path, capsys
-):
+@pytest.mark.parametrize("mutation", ["missing_database", "narrowed_coverage"])
+def test_a_pinned_git_source_line_is_required_and_verified(tmp_path, capsys, mutation):
     """The grading basis is the git index (issue #5857), so the committed
     artifacts are committed here before grading, as a real repo has them."""
     repo = _attest_repo(tmp_path)
@@ -409,9 +416,18 @@ def test_a_pinned_git_source_line_is_verified_from_its_object_database(
         "verified"
     }
 
-    (repo / ".git").rename(repo / "objects-elsewhere")  # the pinned db is gone
-
-    assert _verdict(_graded(repo, envelope, 1)) == ("unmet", "unverifiable_provenance")
+    (git_member,) = (
+        row["path"] for row in _lines(repo, 1) if isinstance(row["path"], dict)
+    )
+    if mutation == "missing_database":
+        (repo / ".git").rename(repo / "objects-elsewhere")
+    else:
+        _drop_record(repo, envelope, git_member)
+    row = _graded(repo, envelope, 1)
+    assert _verdict(row) == ("unmet", "unverifiable_provenance")
+    if mutation == "narrowed_coverage":
+        [gap] = row["detail"]["artifact_binding"]["members"]
+        assert (gap["path"], gap["reason"]) == (git_member, "records_incomplete")
 
 
 def test_an_uncommitted_records_file_cannot_be_verified(tmp_path, capsys):

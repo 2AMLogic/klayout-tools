@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from pathlib import Path
 
 import pytest
 
@@ -21,7 +22,7 @@ from test_signoff_attest_record_format import (
     _lines,
     _records_path,
 )
-from test_signoff_attest_record_grading import _graded, _verdict
+from test_signoff_attest_record_grading import _drop_record, _graded, _verdict
 from test_signoff_manifest_glob import _commit, _hygiene_repo
 
 
@@ -120,6 +121,64 @@ def test_a_local_name_spelling_a_git_locator_stays_a_separate_member():
 def test_a_malformed_coverage_entry_states_no_coverage(covered):
     [member] = _uncovered({"attestation": {"covered": covered}}, [_git_line()])
     assert member["reason"] == "records_coverage_unstated"
+
+
+@pytest.mark.parametrize("member", ["design/ota.sch", "netlist/ota.spice"])
+def test_classic_and_records_graders_refuse_narrowed_item1(tmp_path, capsys, member):
+    repo = _attest_repo(tmp_path)
+    inventory = _write_inventory(
+        repo,
+        1,
+        sources=[{"path": "./design/ota.sch", "attest": "content"}, "design/bias.sch"],
+    )
+    classic = repo / "evidence" / "classic.json"
+    argv = ["signoff", "--attest", "1", "--inventory", inventory]
+    assert main([*argv, "-o", str(classic)]) == 0
+    code, envelope = _attest(repo, 1, inventory, capsys)
+    assert code == 0
+    assert _verdict(_graded(repo, classic, 1)) == ("met", None)
+    assert _verdict(_graded(repo, envelope, 1)) == ("met", None)
+
+    classic_json = json.loads(classic.read_text())
+    paths = classic_json["provenance"]["input"]["paths"]
+    paths[:] = [entry for entry in paths if entry["path"]["path"] != member]
+    checks = classic_json["attestation"]["checks"]
+    checks[:] = [
+        check
+        for check in checks
+        if not (check["check"] == "present" and check.get("path") == member)
+    ]
+    classic.write_text(json.dumps(classic_json))
+    _drop_record(repo, envelope, member)
+
+    assert _verdict(_graded(repo, classic, 1)) == ("unmet", "stale_evidence")
+    row = _graded(repo, envelope, 1)
+    assert _verdict(row) == ("unmet", "unverifiable_provenance")
+    [gap] = row["detail"]["artifact_binding"]["members"]
+    assert (gap["path"], gap["reason"]) == (member, "records_incomplete")
+
+
+@pytest.mark.parametrize(
+    "sources", [[], [None], ["../outside.sch"]], ids=["empty", "null", "outside"]
+)
+def test_item1_records_require_readable_inventory_declarations(
+    tmp_path, capsys, sources
+):
+    repo = _attest_repo(tmp_path)
+    inventory = _write_inventory(repo, 1)
+    code, envelope = _attest(repo, 1, inventory, capsys)
+    assert code == 0
+
+    _write_inventory(repo, 1, sources=sources)
+    body = json.loads(envelope.read_text())
+    digest = hashlib.sha256(Path(inventory).read_bytes()).hexdigest()
+    body["provenance"]["input"]["content_hash"] = f"sha256:{digest}"
+    envelope.write_text(json.dumps(body))
+
+    row = _graded(repo, envelope, 1)
+    assert _verdict(row) == ("unmet", "unverifiable_provenance")
+    [gap] = row["detail"]["artifact_binding"]["members"]
+    assert gap["reason"] == "inventory_unreadable"
 
 
 # --- presence-only documentation a bench depends on ------------------------- #

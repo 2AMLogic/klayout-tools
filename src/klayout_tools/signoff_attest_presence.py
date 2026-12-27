@@ -36,13 +36,12 @@ from __future__ import annotations
 import hashlib
 import os
 from collections.abc import Callable, Mapping, Sequence
-from pathlib import Path
 from typing import Any
 
 from . import signoff_attest_canonical_yaml as canonical_yaml
 from ._jsonnum import is_int
 from ._provenance import sha256_file
-from .signoff_attest_glob import is_glob_entry, pinned_inventory
+from .signoff_attest_glob import is_glob_entry
 from .signoff_base import AttestationError
 from .signoff_git_source import GitPath, git_entry
 
@@ -175,21 +174,15 @@ def split_entries(
 
 
 def rule_mismatches(
-    lines: Sequence[Mapping[str, Any]],
-    resolution: Mapping[str, Any],
-    repo_root: str | Path | None,
-    resolve: Callable[..., list[str]],
-) -> list[tuple[Any, str]]:
-    """``(path, reason)`` for every records line (issue #5945) whose
-    ``attest``/``select`` is not what the pinned inventory declares for that
-    member, so a hand-edited line cannot swap a digest for a weaker rule. An
-    inventory that cannot be read back or parsed refuses the whole set."""
-    inventory = pinned_inventory(resolution, repo_root, resolve)
-    rules = None if inventory is None else _declared_rules(inventory)
+    lines: Sequence[Mapping[str, Any]], inventory: Mapping[str, Any]
+) -> list[Any] | None:
+    """Paths of records whose ``attest``/``select`` differs from the pinned
+    inventory's rules, or ``None`` for malformed inventory rules."""
+    rules = _declared_rules(inventory)
     if rules is None:
-        return [(resolution["envelope"].get("source"), "inventory_unreadable")]
+        return None
     return [
-        (line["path"], "record_rule_mismatch")
+        line["path"]
         for line in lines
         if (line.get("attest"), line.get("select"))
         != (

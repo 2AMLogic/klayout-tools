@@ -340,6 +340,42 @@ def _uncovered(envelope: Mapping[str, Any], lines: list[Any]) -> list[dict[str, 
     ]
 
 
+def _inventory_gaps(
+    lines: list[dict[str, Any]],
+    resolution: Mapping[str, Any],
+    repo_root: str | Path | None,
+) -> list[dict[str, Any]]:
+    """Validate records against the inventory bytes the manifest pins."""
+    # These inventory helpers import this module for member identities and digests.
+    from .signoff_attest_glob import pinned_inventory
+    from .signoff_attest_input import explicit_item1_members
+    from .signoff_attest_presence import rule_mismatches
+
+    envelope = resolution["envelope"]
+    unreadable = [_unverifiable(envelope.get("source"), None, "inventory_unreadable")]
+    inventory = pinned_inventory(resolution, repo_root, resolve_input_artifact_value)
+    if inventory is None or inventory.get("t1_item") != envelope.get("t1_item"):
+        return unreadable
+    wrong_rules = rule_mismatches(lines, inventory)
+    if wrong_rules is None:
+        return unreadable
+    try:
+        required = (
+            explicit_item1_members(inventory) if inventory["t1_item"] == 1 else []
+        )
+    except AttestationError:
+        return unreadable
+    listed = {member_identity(line["path"]) for line in lines}
+    return [
+        *(_unverifiable(path, None, "record_rule_mismatch") for path in wrong_rules),
+        *(
+            _unverifiable(path, None, "records_incomplete")
+            for path in required
+            if member_identity(path) not in listed
+        ),
+    ]
+
+
 def _unverified(input_verified: bool | None) -> bool | None:
     """``input_verified`` after a records file that could not be graded: an
     inventory already known stale stays ``False``, a verified one becomes
@@ -364,9 +400,9 @@ def fold_records(
     empty is ``unverifiable``, never a pass; a stale line is ``False``. The
     envelope states its own coverage: a records file that does not cover
     exactly ``attestation.covered`` is unverifiable, each disagreement named
-    (:func:`_uncovered`), and so is a line whose hashing rule is not the one
-    the pinned inventory declares -- the records file never decides for itself
-    whether a member needs a digest."""
+    (:func:`_uncovered`). The pinned inventory also determines each line's
+    hashing rule and requires a line for each explicit item-1 member
+    (:func:`_inventory_gaps`)."""
     envelope = resolution["envelope"]
     input_verified = resolution["input_verified"]
     spec = resolution["spec"]
@@ -378,15 +414,7 @@ def fold_records(
         )
     gap = _uncovered(envelope, lines)
     if not gap and input_verified is True:
-        # Lazy: the module that owns the attest modes imports this one.
-        from .signoff_attest_presence import rule_mismatches
-
-        gap = [
-            _unverifiable(path, None, reason)
-            for path, reason in rule_mismatches(
-                lines, resolution, repo_root, resolve_input_artifact_value
-            )
-        ]
+        gap = _inventory_gaps(lines, resolution, repo_root)
     if gap:
         return gap, _unverified(input_verified)
     if input_verified is True:

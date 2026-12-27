@@ -4026,8 +4026,10 @@ no `schema_version` bump, and the classic envelope is unchanged:
   Every remaining `attestation.checks[]` entry carries an `id` (its kind,
   role and identity keys, e.g. `command:audit:name=ci-run`) and the list is
   sorted by `id`. `attestation.covered` lists the member paths after glob
-  expansion. A records file with a different set of paths grades
-  `unverifiable_provenance`.
+  expansion. The records file must contain the same members. For item 1,
+  it must also contain every explicit local source, pinned Git source and
+  derived artifact declared in the pinned inventory. A disagreement grades
+  `unverifiable_provenance` with `records_incomplete` naming the member.
   It refuses the same way, naming the `reason` in
   `detail.artifact_binding.members[]`: `record_format_unsupported` (an unread
   `record_format`, no records reference, or records-format keys without a

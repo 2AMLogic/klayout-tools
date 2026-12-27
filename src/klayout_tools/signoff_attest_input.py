@@ -11,7 +11,11 @@ from typing import Any
 
 from . import _provenance
 from ._provenance import sha256_file
+from .signoff_attest_glob import is_glob_entry
+from .signoff_base import AttestationError
+from .signoff_git_source import git_entry, git_source
 from .signoff_input_set import member_set_digest
+from .signoff_records import _valid_local_path
 
 
 def normalized_description(source: Mapping[str, Any]) -> str | None:
@@ -135,6 +139,44 @@ def input_binding(
         },
         combined,
     )
+
+
+def explicit_item1_members(inventory: Mapping[str, Any]) -> list[Any]:
+    """The pinned design inventory's literal sources and derived artifacts.
+
+    Glob matches are checked separately against the index at grade time.
+    This reads declarations only, so an absent local file or Git object
+    still names a required records line.
+    """
+    sources, derived = inventory.get("sources"), inventory.get("derived")
+    if (
+        not isinstance(sources, list)
+        or not sources
+        or not isinstance(derived, list)
+        or not derived
+    ):
+        raise AttestationError(
+            "item 1 inventory must declare sources and derived lists"
+        )
+    members: list[Any] = []
+    for source in sources:
+        if git_entry(source):
+            location, _ = git_source(source, "sources")
+            members.append(location.binding())
+        elif not is_glob_entry(source):
+            members.append(_explicit_member_path(source))
+    members.extend(_explicit_member_path(entry) for entry in derived)
+    return members
+
+
+def _explicit_member_path(entry: Any) -> str:
+    raw = entry.get("path") if isinstance(entry, Mapping) else entry
+    if not isinstance(raw, str) or not raw.strip():
+        raise AttestationError("item 1 inventory member must name a path")
+    path = os.path.normpath(raw).replace(os.sep, "/")
+    if not _valid_local_path(path):
+        raise AttestationError("item 1 inventory member must be repository-relative")
+    return path
 
 
 def input_line(

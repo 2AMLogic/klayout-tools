@@ -3191,12 +3191,15 @@ edit to a covered file changes neither the envelope nor the manifest's
   other bound artifact -- the git index, not the working tree, is the basis
   (issue #5857) -- so commit it with the envelope. Its reference must be a
   canonical repository-relative path, and a file that resolves outside the
-  graded checkout through a symlink is not read. Because the envelope
-  states what it covered, a records file that lacks an attested member, or
-  vouches for one the attestation never covered, is `unverifiable_provenance`
-  naming it: dropping a line is not a way around the pin. The grader also
-  reads each line's `attest` / `select` against the pinned inventory, so a
-  line edited to a weaker rule is refused (`record_rule_mismatch`), and it
+  graded checkout through a symlink is not read. The grader requires the
+  same members in the records file and the envelope's coverage list. For
+  item 1, the pinned inventory also requires a line for every explicitly
+  declared local source, pinned Git source and derived artifact. A coverage
+  disagreement grades `unverifiable_provenance` with `records_incomplete`
+  naming the member. Inventory globs are re-expanded from the git index.
+  The grader checks each line's `attest` / `select` against the pinned
+  inventory, so a line edited to a weaker rule is refused
+  (`record_rule_mismatch`). It also
   refuses an envelope whose format is incomplete or unsupported: a
   `record_format` other than `2`, a missing records reference or `covered`
   list, or records-format keys with no `record_format`. This holds on every
