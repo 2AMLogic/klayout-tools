@@ -153,6 +153,35 @@ artifact with `--deck <curated>` (the same artifact-kind discipline as
 `parasitics_carried: true` and grades exactly as a curated one. The
 citation identifies an unmatched substrate return when one was used.
 
+## Digital-in-place on the merged leg (issue #11089)
+
+The merged leg is the one runset shape with a parasitic network, so it is the
+one that can carry `klt pex --digital-in-place` and make a `mixed-signal`
+block's analog item-7 claim. Its `digital_in_place.boundary_paths` is not the
+curated engine's statement — the writer did not write that network — but is
+read off the correspondence block itself (`pex_boundary_paths.
+merged_boundary_paths`):
+
+- **Coupling** is claimed (`modelled: true`) only when the merge carried the
+  whole curated network: `unmatched_curated_clusters` and `omitted_couplings`
+  both empty. Anything left out drops the claim to `false`, with a
+  `coverage` entry naming how many nets matched, how many runset nets and
+  curated islands did not, and each omitted coupling. A runset net with no
+  curated counterpart (a body cluster) is counted but is not a loss — the
+  curated leg modelled nothing for it.
+- **Supply and ground** are never modelled: the writer's one R lies between
+  a net's node and its capacitor hub, never between the blocks' taps.
+- **Substrate** is never modelled: one return node, whose `dc_tie` is the
+  writer's own `substrate_return` record or `null` when no tie was written.
+
+A declared run whose merge attached nothing is refused after the extraction
+and before any leg simulates: with no cards there is no boundary path to
+disclose, and a block describing the curated model would describe a model the
+run did not run. `klt signoff` recomputes the statement from the envelope's
+`net_correspondence` and holds the quoted block to it, so a partial merge
+edited to read as complete fails as `digital_not_in_place`; partial coverage
+itself is disclosed on the citation and grades `met`, bounded by it.
+
 ## What is deliberately still not carried
 
 - Measured device parameters on runset `X` cards (#5513, `--device-param`)

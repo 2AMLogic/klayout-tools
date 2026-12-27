@@ -61,11 +61,31 @@ class SocketCheckError(Exception):
     """
 
 
+#: Largest layer number or datatype a descriptor may name. KLayout holds
+#: both as signed 32-bit integers and its ``Layout.find_layer`` raises
+#: ``TypeError`` on a larger one, which escaped as a traceback rather than
+#: the error envelope (issue #10966); a negative one names no stream layer.
+MAX_LAYER_VALUE = 2**31 - 1
+
+
 def _is_layer_pair(value: Any) -> TypeGuard[list[int]]:
     """``True`` for a ``[layer, datatype]`` pair of integers. A
     :class:`~typing.TypeGuard`, so a caller that has just passed it can index
     the pair without a cast."""
     return isinstance(value, list) and len(value) == 2 and all(is_int(v) for v in value)
+
+
+def _require_layer_range(pair: list[int], what: str) -> None:
+    """Refuse a ``[layer, datatype]`` pair with a component outside
+    ``0..MAX_LAYER_VALUE``; ``what`` names the field, as
+    :func:`_require_non_negative` does. Call it once :func:`_is_layer_pair`
+    has passed, so a pair of the wrong shape keeps the message it had."""
+    for position, component in enumerate(("layer number", "datatype")):
+        if not 0 <= pair[position] <= MAX_LAYER_VALUE:
+            raise SocketCheckError(
+                f"{what} must be a [layer, datatype] pair of integers in "
+                f"0..{MAX_LAYER_VALUE} (got {pair[position]} as its {component})"
+            )
 
 
 def _require_non_negative(value: Any, what: str) -> None:
@@ -186,7 +206,18 @@ def _validate_outline(outline: Any) -> dict[str, float]:
 def _validate_pins(pins: Any) -> list[dict[str, Any]]:
     if not isinstance(pins, list):
         raise SocketCheckError("socket descriptor 'pins' must be a list")
-    return [_validate_pin(pin, i) for i, pin in enumerate(pins)]
+    validated = [_validate_pin(pin, i) for i, pin in enumerate(pins)]
+    # A conductor_only entry is never looked up as a label, so another entry
+    # of the same published name must carry the label check (issue #10916).
+    labelled = {pin["name"] for pin in validated if not pin["conductor_only"]}
+    for index, pin in enumerate(validated):
+        if pin["conductor_only"] and pin["name"] not in labelled:
+            raise SocketCheckError(
+                f"socket descriptor 'pins[{index}].conductor_only' needs "
+                f"another entry named '{pin['name']}' without it: every "
+                "published pin keeps one label check"
+            )
+    return validated
 
 
 def _is_pin_enum(value: Any, choices: frozenset[str]) -> bool:
@@ -207,12 +238,11 @@ def _validate_pin(pin: Any, index: int) -> dict[str, Any]:
             "non-empty string"
         )
     label = _validate_label(pin.get("label"), index)
+    what = f"socket descriptor 'pins[{index}].layer'"
     layer = pin.get("layer")
     if not _is_layer_pair(layer):
-        raise SocketCheckError(
-            f"socket descriptor 'pins[{index}].layer' must be a [layer, datatype] "
-            "pair of integers"
-        )
+        raise SocketCheckError(f"{what} must be a [layer, datatype] pair of integers")
+    _require_layer_range(layer, what)
     _validate_pin_coords(pin, index)
     tolerance_um = pin.get("tolerance_um")
 
@@ -230,7 +260,7 @@ def _validate_pin(pin: Any, index: int) -> dict[str, Any]:
         )
     metal_layer = _validate_metal_layer(pin.get("metal_layer"), index)
 
-    return {
+    normalised = {
         "name": name,
         "label": label,
         "layer": (layer[0], layer[1]),
@@ -243,6 +273,47 @@ def _validate_pin(pin: Any, index: int) -> dict[str, Any]:
         "use": use,
         "metal_layer": metal_layer,
     }
+    # Last in field order: its refusals read the fields validated above it.
+    normalised["conductor_only"] = _validate_conductor_only(
+        pin.get("conductor_only"), normalised, index
+    )
+    return normalised
+
+
+def _validate_conductor_only(value: Any, pin: dict[str, Any], index: int) -> bool:
+    """A pin's optional ``conductor_only`` (issue #10916): ``true`` marks an
+    entry that stands for drawn conductor and has no label at its position,
+    so ``klt lef-abstract`` can give its ``PIN`` a further ``PORT``. Such an
+    entry is graded against the conductor under its exact point, which is
+    why a ``label`` or a ``tolerance_um`` contradicts it, and so does a
+    ``metal_layer`` on another GDS layer: ``lef-abstract`` never reads
+    ``metal_layer`` and would not find that conductor. ``pin`` is the entry
+    as :func:`_validate_pin` has already normalised it."""
+    if value is None:
+        return False
+    if not isinstance(value, bool):
+        raise SocketCheckError(
+            f"socket descriptor 'pins[{index}].conductor_only' must be a "
+            "boolean or null"
+        )
+    if not value:
+        return False
+    what = f"socket descriptor 'pins[{index}].conductor_only'"
+    if pin["label"] is not None:
+        raise SocketCheckError(f"{what} cannot be combined with a 'label'")
+    if pin["tolerance_um"] != 0:
+        raise SocketCheckError(
+            f"{what} cannot be combined with a non-zero 'tolerance_um': klt "
+            "lef-abstract matches the exact point"
+        )
+    metal_layer = pin["metal_layer"]
+    if metal_layer is not None and metal_layer[0] != pin["layer"][0]:
+        raise SocketCheckError(
+            f"{what} cannot be combined with a 'metal_layer' on another GDS "
+            "layer: klt lef-abstract searches from 'layer' and would not find "
+            "that conductor"
+        )
+    return True
 
 
 def _validate_pin_coords(pin: dict[str, Any], index: int) -> None:
@@ -291,6 +362,7 @@ def _validate_metal_layer(metal_layer: Any, index: int) -> tuple[int, int] | Non
             f"socket descriptor 'pins[{index}].metal_layer' must be a "
             "[layer, datatype] pair of integers or null"
         )
+    _require_layer_range(metal_layer, f"socket descriptor 'pins[{index}].metal_layer'")
     return (metal_layer[0], metal_layer[1])
 
 
@@ -328,6 +400,11 @@ def _validate_power_ports(power_ports: Any) -> dict[str, Any] | None:
             "socket descriptor 'power_ports.allowed_layers' must be a list of "
             "[layer, datatype] pairs of integers or null"
         )
+    if allowed is not None:
+        for i, pair in enumerate(allowed):
+            _require_layer_range(
+                pair, f"socket descriptor 'power_ports.allowed_layers[{i}]'"
+            )
     return {
         "edge_band_um": float(band) if band is not None else None,
         "edges": list(edges) if edges is not None else None,
@@ -348,6 +425,7 @@ def _validate_reserved_layers(reserved_layers: Any) -> list[tuple[int, int]]:
                 f"socket descriptor 'reserved_layers[{i}]' must be a "
                 "[layer, datatype] pair of integers"
             )
+        _require_layer_range(entry, f"socket descriptor 'reserved_layers[{i}]'")
         validated.append((entry[0], entry[1]))
     return validated
 

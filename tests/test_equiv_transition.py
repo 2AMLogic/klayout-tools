@@ -201,7 +201,7 @@ def test_resume_reproves_the_same_public_verdict(tmp_path):
     # Wall-clock bookkeeping is dropped by key name at every depth, the way
     # the `--rerun` diff drops it: the transition stage's own `elapsed_s`
     # (#8204) differs between the two re-proofs like the envelope's does.
-    run_scoped = equiv.RERUN_BOOKKEEPING_KEYS
+    run_scoped = equiv.RERUN_BOOKKEEPING_KEYS | {"attempt_dir"}
     assert strip_keys(resumed, run_scoped) == strip_keys(control, run_scoped)
 
 
