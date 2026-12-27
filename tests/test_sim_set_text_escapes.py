@@ -19,6 +19,9 @@ refusal need none, since neither submits anything.
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -404,3 +407,17 @@ def test_json_keeps_the_preflight_refusal_as_composed(tmp_path, capsys):
     }
     assert code == 1
     assert err == json.dumps(envelope, indent=2) + "\n"
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+def test_the_recovery_argument_survives_a_shell():
+    """Quotes, backslashes and control bytes reach ``klt`` unchanged (#11029)."""
+    value = "a'\\'b\\x41\n\t\x1b[0m\u00e9\u202e\x7f"
+    quoted = sim_set_member._shell_arg(value)
+    assert quoted.startswith("$'") and quoted.isascii() and quoted.isprintable()
+
+    run = subprocess.run(
+        ["bash", "-c", f"printf %s {quoted}"], capture_output=True, check=True
+    )
+
+    assert run.stdout == os.fsencode(value)

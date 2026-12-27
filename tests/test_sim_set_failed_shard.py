@@ -188,9 +188,10 @@ def test_pinned_member_prioritizes_a_recovered_pin_refusal_on_either_shard(
     request["batch"].update(poll_interval_s=0.02, poll_timeout_s=3.0)
     path = _write_request(tmp_path, request)
 
-    envelope = sim_set.run_sim_set(
-        [str(path)], outdir=str(out), max_units_per_job=1, capacity_wait_s=1.0
-    )
+    # No `capacity_wait_s`: a set also uses it as the wall-clock launch budget
+    # (#5324). A shard still unlaunched past it, with its sibling failed, closes
+    # the member `batch_job_failed` before any report is collected.
+    envelope = sim_set.run_sim_set([str(path)], outdir=str(out), max_units_per_job=1)
 
     (entry,) = envelope["requests"]
     assert entry["status"] == "error"

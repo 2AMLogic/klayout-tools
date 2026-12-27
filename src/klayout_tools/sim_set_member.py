@@ -24,7 +24,6 @@ the unfinished units again, up to N more times with doubling backoff.
 
 from __future__ import annotations
 
-import codecs
 import os
 import shlex
 from collections.abc import Callable
@@ -210,10 +209,9 @@ def _shell_arg(value: str) -> str:
     """Quote a recovery command's argument on one physical terminal line."""
     if _escaped(value) == value:
         return shlex.quote(value)
-    # Dollar-single quotes let the shell restore control bytes without
-    # printing them literally or changing the file name given to klt.
-    literal = codecs.escape_encode(os.fsencode(value))[0].decode("ascii")
-    return f"$'{literal}'"
+    # $'...' restores control bytes in the shell without printing them literally.
+    text = os.fsencode(value).decode("latin-1").encode("unicode_escape").decode()
+    return "$'" + text.replace("'", "\\'") + "'"
 
 
 def _ids(job_ids: list[str]) -> str:
@@ -412,11 +410,13 @@ def _without_withdrawal(
     index: int,
     number: int,
 ) -> tuple[list[str], int | None]:
-    """Show how to cancel jobs left queued on the member's fleet (#11029).
+    """No queued-only withdrawal on this provisioner (#10053, #11029).
 
-    Retry a raised launch refusal, skipping those jobs on later scans.
-    A returned report ends the pass with its pending IDs (#10053).
-    """
+    A raised launch refusal keeps its retry and leaves the refused job
+    queued: manual ``cancel`` would also terminate one that had started.
+    Later scans ignore it. A returned report (reported refusal or poll
+    timeout) was never retried before the stall retry, so it ends the pass
+    and keeps the outstanding IDs."""
     left = pending[index:]
     refused = signal == "launch_refusal"
     action = "re-submitting without withdrawing" if refused else "not re-submitting"
