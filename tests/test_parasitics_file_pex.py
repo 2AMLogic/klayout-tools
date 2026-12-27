@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from pathlib import Path
 
 import klayout.db as kdb
 import pytest
@@ -38,6 +39,7 @@ from helpers.parasitics_file_fixtures import (
 from klayout_tools.cli import main
 from klayout_tools.pex import PexError, run_pex
 from klayout_tools.pex_dry_run import run_pex_dry_run
+from klayout_tools.pex_report_check import COEFFICIENT_FILE_FIELD, check_pex_report
 from klayout_tools.pex_runset import PexExtractOptions, PexRunset, run_extract_leg
 from test_extract import _write_gds
 from test_extract_runset import fake_klayout as fake_klayout
@@ -301,3 +303,66 @@ def test_file_backed_merged_route_attaches_selected_sidewall_coupling(
     assert extraction["coefficient_file"]["name"] == "coeff.json"
     cards = (tmp_path / "out.spice").read_text().splitlines()
     assert "CD_S_plcc D__kltph S__kltph 2.4e-17" in cards
+
+
+# --------------------------------------------------------------------------- #
+# `klt pex --check` re-hashes the coefficient file (issue #10806's verb)
+# --------------------------------------------------------------------------- #
+
+
+def _committed_report(tmp_path, **kwargs) -> tuple[str, Path]:
+    """An extract-only report saved inside a checkout, and its coefficient file."""
+    (tmp_path / ".git").mkdir()
+    report = tmp_path / "pex.json"
+    report.write_text(json.dumps(_extract_only(tmp_path, **kwargs)))
+    return str(report), tmp_path / "coeff.json"
+
+
+def _coefficient_row(result: dict) -> dict:
+    (row,) = [c for c in result["checks"] if c["field"] == COEFFICIENT_FILE_FIELD]
+    return row
+
+
+@pytest.mark.parametrize("runset_engine", [False, True])
+def test_pex_check_reports_an_edited_or_missing_coefficient_file(
+    tmp_path, fake_klayout, wiring_runset, runset_engine
+):
+    report, file = _committed_report(tmp_path, runset_engine=runset_engine)
+    recorded = hashlib.sha256(file.read_bytes()).hexdigest()
+
+    unchanged = check_pex_report(report)
+    assert unchanged["status"] == "match"
+    assert _coefficient_row(unchanged)["expected"] == recorded
+
+    doc = devices_document()
+    doc["metals"][0]["cap_area_ff_um2"] = 9.0
+    write_file(tmp_path, doc)
+    edited = check_pex_report(report)
+    assert edited["status"] == "drifted"
+    assert [c["field"] for c in edited["checks"] if not c["match"]] == [
+        COEFFICIENT_FILE_FIELD
+    ]
+    assert (
+        _coefficient_row(edited)["actual"]
+        == hashlib.sha256(file.read_bytes()).hexdigest()
+    )
+
+    file.unlink()
+    missing = check_pex_report(report)
+    assert missing["status"] == "drifted"
+    assert _coefficient_row(missing)["actual"] is None
+    assert "input_not_found" in _coefficient_row(missing)
+
+
+@pytest.mark.parametrize("record", [None, {"name": "coeff.json"}, {"sha256": ""}])
+def test_pex_check_fails_closed_on_a_coefficient_file_without_a_digest(
+    tmp_path, record
+):
+    report, _ = _committed_report(tmp_path)
+    data = json.loads(Path(report).read_text())
+    data["extraction"]["coefficient_file"] = record
+    Path(report).write_text(json.dumps(data))
+
+    result = check_pex_report(report)
+    assert result["status"] == "drifted"
+    assert "records no" in _coefficient_row(result)["error"]
