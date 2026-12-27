@@ -6289,13 +6289,51 @@ cannot be combined with `--resume`.
   rewrites `.include` directives to flat staged names — a deck ships
   byte-for-byte (the unit's `deck_sha256` hashes exactly what the engine
   read). The deck's `.include`/`.inc` closure — and the file of every
-  `.lib <file> <section>` model reference — is staged instead at each
-  target's *declared relative path* inside the unit directory, so the
-  unmodified directives resolve there. A target that cannot be staged that
-  way — an absolute path outside the PDK roots, a `..`-climbing relative,
-  a file that resolves nowhere on the submitting host — is a named error
-  before any billable launch. `$VAR`-bearing and PDK-rooted targets stay
-  the executing host's to resolve, exactly as in the corner path (and are
+  `.lib <file> <section>` model reference — is staged instead inside the
+  unit directory at the path each file has relative to the deck's own
+  directory, so the unmodified directives resolve there as they did where
+  the deck lay. **A nested relative include follows ngspice's search
+  order** ([#10464](https://github.com/2AMLogic/klayout-tools/issues/10464)):
+  the files staged are the ones the engine loads for the deck where it lies
+  — a copy beside the deck, or in a directory an earlier sibling include
+  brought, beats the copy beside the carrying file, and a name that exists
+  only there is found — read in the engine's order: an include where its
+  directive stands, depth-first, and a library file whole once the deck has
+  been read, then the `.lib` references inside the selected section. An
+  included file can open or close that section. A repeated include can
+  resolve its own dependencies differently as the search path grows.
+  If a declared input would take precedence over the file ngspice finds
+  in the source tree, planning stops and names both paths. The
+  unit runs in its own directory, so a directory below the deck's whose name
+  ngspice splits (a space, `;`, `,`, `&` or `'`) is searched as the words it
+  splits into. A library is read once, so selecting a second section of it
+  searches nothing anew, and a section is the first one of its name, up to
+  the next `.endl`.
+
+  **Each directive must load the same file in a unit as it does in the source
+  tree**, or the request is refused before launch:
+
+  - ngspice takes a library's directory from its *real* path, so a symlinked
+    `.lib` searches beside the file it points to. A unit holds plain copies, so
+    there it searches beside the declared path. A dependency that only the
+    real directory reaches and the unit cannot is refused. Through a linked
+    directory, the file is staged under the linked spelling.
+  - A file that is found only through the words of a split name *above* the
+    deck's directory is refused, because a unit has no such words.
+  - A lookup that tries another unit's directory first (`../<unit id>/...`) is
+    refused. Any other path it tries above the unit directory must hold no
+    file when the run starts.
+  - A unit whose lookups go through a library's directory does not run where
+    ngspice splits the unit directory's path (the output directory or the unit
+    id). A local run checks the path before any unit starts. An off-host
+    submit refuses such a unit id before launch, and the worker checks its own
+    path.
+
+  A target that cannot be staged — an absolute path outside the PDK roots, a
+  file the engine loads from above the deck's directory, a file that resolves
+  nowhere on the submitting host — is a named error before any billable
+  launch. `$VAR`-bearing and PDK-rooted targets stay the
+  executing host's to resolve, exactly as in the corner path (and are
   listed in the unit's `host_resolved`; the executing host expands `$VAR`/`~`
   in them before running the engine). An unquoted `.include`/`.inc` target
   is the first token after the keyword, as in the corner path
@@ -6344,7 +6382,8 @@ cannot be combined with `--resume`.
 
   `pre_osdi` targets are classified like include targets: `$VAR` →
   `host_resolved`, absolute elsewhere → named error before launch, relative →
-  staged at its declared path (shipped, not scanned).
+  looked up beside the deck, as ngspice does wherever the command sits, and
+  staged at its path relative to the deck's directory (shipped, not scanned).
   `--dry-run` on an off-host backend stages the netlist the same way, so it
   reports these refusals before any run directory exists.
 
@@ -6395,8 +6434,8 @@ cannot be combined with `--resume`.
   shard job, which is the granularity that gets uploaded.
 - **Units are isolated.** Each unit runs in its own directory
   (`<outdir>/<id>/`), recreated fresh every run (except a unit `--resume`
-  skips, which is left untouched). Its deck, declared
-  inputs, and staged closure are copied there under the declared names, so
+  skips, which is left untouched). Its deck, declared inputs, and staged
+  closure are copied there under their unit-relative names, so
   two units may share filenames freely. `stdout.bin` and `stderr.bin` at
   the unit root are reserved for the captured streams: no deck, input,
   staged include, or declared output may claim them; so does `unit.json`,
