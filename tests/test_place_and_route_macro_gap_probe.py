@@ -117,10 +117,23 @@ def test_unverified_library_reports_the_edges_without_measuring(tmp_path, monkey
             {"returncode": 1, "stdout": "", "stderr": "[ERROR ORD-0007] no db\n"},
             "the probe's OpenROAD run exited with code 1: [ERROR ORD-0007] no db",
         ),
-        # A crash prints no diagnostic of its own.
+        # A crash prints no error line: the tail of stderr, else of stdout
+        # without the probe's own records, stands in for one.
         (
             {"returncode": -11, "stdout": "Signal 11 received\n"},
-            "the probe's OpenROAD run exited with code -11",
+            "the probe's OpenROAD run exited with code -11: Signal 11 received",
+        ),
+        (
+            {"returncode": -6, "stdout": "banner\n", "stderr": "a\nb\n\n c\nd\n"},
+            "the probe's OpenROAD run exited with code -6: b c d",
+        ),
+        (
+            {"returncode": -6, "stdout": "x" * 600},
+            f"the probe's OpenROAD run exited with code -6: {'x' * 500}",
+        ),
+        (
+            {"returncode": -25, "stdout": "KLT_MACRO_GAP_WIRED 0 0 32\n"},
+            "the probe's OpenROAD run exited with code -25",
         ),
         # With no tagged line, the last bare `Error:` line is the cause.
         (

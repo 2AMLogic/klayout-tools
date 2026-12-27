@@ -33,18 +33,38 @@ from .place_and_route_macro_gaps import (
 
 #: Ends the probe script's name, which tells its run from the stage's own.
 PROBE_SCRIPT_SUFFIX = "_macro_gaps.tcl"
+#: Starts every line the probe script itself prints.
+_RECORD_PREFIX = "KLT_MACRO_GAP"
+#: Longest diagnostic tail quoted in ``reason``, in lines and characters.
+_TAIL_LINES = 3
+_TAIL_CHARS = 500
+
+
+def _diagnostic_tail(completed: OpenRoadResult) -> str:
+    """The last lines of stderr, else of stdout, for a run that printed no
+    error line, such as a native crash. The probe's own records are not
+    diagnostics."""
+    for stream in (completed.stderr, completed.stdout):
+        lines = [
+            line.strip()
+            for line in stream.splitlines()
+            if line.strip() and not line.startswith(_RECORD_PREFIX)
+        ]
+        if lines:
+            return " ".join(lines[-_TAIL_LINES:])[-_TAIL_CHARS:]
+    return ""
 
 
 def _exit_reason(completed: OpenRoadResult) -> str:
-    """The exit code, with the engine's first ``CRITICAL``/``ERROR`` line, or
-    with neither its last bare ``Error:`` line."""
+    """The exit code, with the engine's first ``CRITICAL``/``ERROR`` line, else
+    its last bare ``Error:`` line, else the tail of what it printed."""
     reason = f"the probe's OpenROAD run exited with code {completed.returncode}"
     output = f"{completed.stdout}\n{completed.stderr}"
     lines = [line.strip() for line in output.splitlines()]
     tagged = [line for line in lines if "[CRITICAL" in line or "[ERROR" in line]
     bare = [line for line in lines if line.startswith("Error:")]
-    cause = tagged[:1] or bare[-1:]
-    return f"{reason}: {cause[0]}" if cause else reason
+    cause = "".join(tagged[:1] or bare[-1:]) or _diagnostic_tail(completed)
+    return f"{reason}: {cause}" if cause else reason
 
 
 def _run_probe(
@@ -57,8 +77,9 @@ def _run_probe(
     repo_root: RepoRoot,
 ) -> tuple[str, str | None]:
     """The probe's stdout, and why its run did not finish (``None`` when it
-    exited ``0``). Nothing that stops the run being prepared, launched or
-    finished is raised to the caller."""
+    exited ``0``). A run stopped at ``timeout_s`` keeps what it had printed.
+    Nothing that stops the run being prepared, launched or finished is raised
+    to the caller."""
     try:
         write_script(
             str(script),
@@ -79,7 +100,8 @@ def _run_probe(
         # An unreadable probe helper or unwritable script, a launch failure or
         # `stage_timeout_s`; `engine_logs` keeps the record of any launch.
         cause = str(exc).partition(" -- openroad invocation: ")[0]
-        return "", f"the probe's OpenROAD run failed: {cause}"
+        printed = getattr(exc, "partial_stdout", "")
+        return printed, f"the probe's OpenROAD run failed: {cause}"
     failure = None if completed.returncode == 0 else _exit_reason(completed)
     return completed.stdout, failure
 

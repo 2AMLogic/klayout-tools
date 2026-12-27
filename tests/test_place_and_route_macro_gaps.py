@@ -430,6 +430,23 @@ def test_a_partly_measured_report_keeps_what_the_engine_did_print():
     assert len(macro_gap_warnings([{"macro_pin_gaps": block}])) == 2
 
 
+@pytest.mark.parametrize(
+    "cut",
+    ["106 met1=68 met3=33 met5=5", "1", "106 met1=68 met3=\n"],
+    ids=["no-newline", "short-count", "malformed-layer"],
+)
+def test_a_cut_off_record_assigns_no_measured_field(cut):
+    """A count cut from 106 to 1 must not read as a gap with too few tracks."""
+    lines = _ENGINE_LINES.partition("KLT_MACRO_GAP 2 ")[0]
+
+    block = _report(_stack(), f"{lines}KLT_MACRO_GAP 2 1382.565 1410.0 3 {cut}")
+
+    assert block["status"] == "unmeasured"
+    assert [gap["tracks"] for gap in block["gaps"]] == [62, 32, None]
+    assert block["gaps"][2] == macro_pin_gaps(_stack())[2].record
+    assert block["undersized_count"] == 1
+
+
 def test_reading_the_report_leaves_the_gap_records_unmeasured():
     gaps = macro_pin_gaps(_stack())
 

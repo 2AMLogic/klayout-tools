@@ -3285,10 +3285,14 @@ measurement runs after the floorplan stage succeeds. Its separate invocation,
 
 | What happens to the measurement | `reason` |
 |---|---|
-| The process exits nonzero, including a `CRITICAL` or a crash part-way | `the probe's OpenROAD run exited with code <N>`, followed by the engine's first `[CRITICAL`/`[ERROR` line, or failing that its last bare `Error:` line, if it printed either |
+| The process exits nonzero, including a `CRITICAL` or a crash part-way | `the probe's OpenROAD run exited with code <N>`, followed by the engine's first `[CRITICAL`/`[ERROR` line, or failing that its last bare `Error:` line. With neither, the last three lines of stderr follow, or of stdout when stderr is empty (at most 500 characters, without the measurement's own records) |
 | Its script cannot be prepared or written, it cannot launch, or it runs past `stage_timeout_s` (which bounds it separately from the stage) | `the probe's OpenROAD run failed: <cause>` |
 | A command raises an ordinary Tcl error | The Tcl error message; the script catches it and exits 0 |
 | The cell library has no verified signal routing range | `no verified signal routing range for cell_library '<name>'`; no process is launched |
+
+A gap counts as measured only when the process printed its whole record,
+newline included. A line cut short by a crash is ignored. Records printed
+before a nonzero exit or a timeout are kept.
 
 The gap records come from the LEF and the placement, not from that process,
 so every gap keeps its edges and `pin_count` however it ends. Its output is

@@ -176,7 +176,7 @@ def test_a_probe_the_engine_rejects_costs_the_measurement_not_the_stage(
 ):
     request_path = _stack_request(tmp_path, monkeypatch, target_stage="floorplan")
     _stub_openroad_success(monkeypatch)
-    _answer_probe(monkeypatch, "KLT_MACRO_GAPS_FAILED GRT-0010 not placed")
+    _answer_probe(monkeypatch, "KLT_MACRO_GAPS_FAILED GRT-0010 not placed\n")
 
     report = run_place_and_route(request_path)
 

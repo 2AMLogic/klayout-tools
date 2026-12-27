@@ -287,18 +287,23 @@ def gap_probe_lines(
 
 
 def _measured(record: dict[str, Any], fields: list[str], wired: list[int]) -> None:
+    """Fill the measured fields. The whole of ``fields`` is parsed first, so a
+    malformed record raises ``ValueError`` and assigns nothing."""
     low, high, cells, tracks, *by_layer = fields
-    if record["gap_um"] is None:
-        record["gap_um"] = round(float(high) - float(low), 6)
-    for edge, count in zip(record["edges"], wired, strict=True):
-        edge["connected_pin_count"] = count
-    record["connected_pin_count"] = sum(wired)
-    record["gcell_count"] = int(cells)
-    record["tracks"] = int(tracks)
-    record["tracks_by_layer"] = {
+    extent = round(float(high) - float(low), 6)
+    gcell_count, track_count = int(cells), int(tracks)
+    tracks_by_layer = {
         layer: int(free)
         for layer, _, free in (item.partition("=") for item in by_layer)
     }
+    if record["gap_um"] is None:
+        record["gap_um"] = extent
+    for edge, count in zip(record["edges"], wired, strict=True):
+        edge["connected_pin_count"] = count
+    record["connected_pin_count"] = sum(wired)
+    record["gcell_count"] = gcell_count
+    record["tracks"] = track_count
+    record["tracks_by_layer"] = tracks_by_layer
     # Abutting edges need no wire between them (issue #10154).
     record["pins_exceed_tracks"] = (
         record["gap_um"] > 0 and record["connected_pin_count"] > record["tracks"]
@@ -307,10 +312,14 @@ def _measured(record: dict[str, Any], fields: list[str], wired: list[int]) -> No
 
 def _probe_output(stdout: str) -> tuple[dict[Any, Any], str | None]:
     """The engine's lines keyed by gap (and edge) index, and the reason the
-    probe script itself gave for failing, from the probe's stdout."""
+    probe script itself gave for failing, from the probe's stdout.
+
+    Only newline-terminated lines count: a process that dies mid-write leaves
+    a last line whose numbers may be cut short.
+    """
     lines: dict[Any, Any] = {}
     reason = None
-    for line in stdout.splitlines():
+    for line in stdout.split("\n")[:-1]:
         marker, _, rest = line.partition(" ")
         try:
             if marker == _GAP_MARKER:
