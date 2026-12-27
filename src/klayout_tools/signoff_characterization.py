@@ -50,6 +50,8 @@ def characterization_attestation_disclosure(
             "check_count": attestation.get("check_count"),
             "passed_count": attestation.get("passed_count"),
         }
+        if "record_format" in attestation:
+            disclosure["record_format"] = attestation["record_format"]
         description = scope_description(attestation)
         if description is not None:
             disclosure["description"] = description

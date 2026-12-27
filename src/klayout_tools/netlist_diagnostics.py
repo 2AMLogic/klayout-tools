@@ -363,9 +363,14 @@ def check_no_empty_symbol_reference(
     skipped, and the decks do not contain the schematic text that a
     generator emitted.
     """
+    require_named_symbol_references(schematics(schematic, work_dir, decks))
+
+
+def require_named_symbol_references(sheets: Iterable[tuple[str, bytes]]) -> None:
+    """Report instances xschem silently discards in the supplied sheet sources."""
     findings = [
         {"schematic": path, "line": line, "record": record}
-        for path, data in schematics(schematic, work_dir, decks)
+        for path, data in sheets
         for line, record in _empty_symbol_references(data)
     ]
     if not findings:
@@ -380,7 +385,7 @@ def check_no_empty_symbol_reference(
         )
         + (f"; ... and {more} more" if more else "")
         + ". xschem drops such an instance without reporting it, so its "
-        "device would be missing from the netlist and nothing was written. "
+        "device would be missing from the output and nothing was written. "
         "Name the symbol in the record, or remove the record.",
         code=EMPTY_SYMBOL_REFERENCE_CODE,
         details={

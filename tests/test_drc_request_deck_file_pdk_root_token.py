@@ -9,7 +9,10 @@ every other request path field does -- expand ``$VAR`` and anchor what is left
 against the document's directory -- because that let an exported ``$PDK_ROOT``
 outvote the request's pinned root, and joined the token onto the document's
 directory when the variable was unset. Other ``$VAR``s in ``deck_file`` keep
-that ordinary treatment.
+that ordinary treatment -- including the ones after the token (issue #11043):
+only the token is held back, the ``$VAR``s of its suffix are expanded, and
+what they produce is a path under the selected root, where ``~`` is a literal
+directory name.
 """
 
 from __future__ import annotations
@@ -26,6 +29,7 @@ from test_drc_deck_file_pdk_root_token import (
     RELATIVE,
     TOKEN,
     TOKENS,
+    VARIANT,
     _deck_launched,
     _install,
     _run,
@@ -36,6 +40,11 @@ from test_drc_deck_file_pdk_root_token import (
 from test_drc_klayout_engine import _write_gds
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
+
+ROOT_SPELLINGS = pytest.mark.parametrize(
+    "spelling", ["$PDK_ROOT/", "${PDK_ROOT}/"], ids=["plain", "braced"]
+)
+SUFFIX = f"$PDK/libs.tech/klayout/tech/drc/{VARIANT}_mr.drc"
 
 
 def _request(tmp_path: Path, **fields) -> str:
@@ -58,6 +67,39 @@ def test_request_deck_file_keeps_the_token_and_resolves_everything_else():
     for value in ("decks/x.drc", "$SKY130/x.drc", "~/x.drc"):
         assert request_deck_file({"deck_file": value}, resolve) == "resolved:deck_file"
     assert request_deck_file({}, resolve) == "resolved:deck_file"
+
+
+def test_request_deck_file_expands_the_variables_after_the_token(monkeypatch):
+    """Only the token is held back from the ordinary ``$VAR`` rule (issue
+    #11043): the suffix is expanded, under the selected root -- a value that
+    begins with a slash loses it, ``~`` is a literal directory, an exported
+    ``$PDK_ROOT`` does not place the token here, and an unset variable stays
+    as written."""
+    monkeypatch.setenv("PDK", VARIANT)
+    monkeypatch.setenv("DECKS", "/abs/decks")
+    monkeypatch.setenv("PDK_ROOT", "/exported/root")
+    monkeypatch.delenv("UNSET_DECK_DIR", raising=False)
+
+    def resolve(key: str) -> str:
+        return f"resolved:{key}"
+
+    for spelling in ("$PDK_ROOT/", "${PDK_ROOT}/"):
+        assert request_deck_file({"deck_file": spelling + SUFFIX}, resolve) == TOKEN
+        assert (
+            request_deck_file({"deck_file": spelling + "$DECKS/x.drc"}, resolve)
+            == "$PDK_ROOT/abs/decks/x.drc"
+        )
+        assert (
+            request_deck_file({"deck_file": spelling + "~/x.drc"}, resolve)
+            == "$PDK_ROOT/~/x.drc"
+        )
+        assert request_deck_file({"deck_file": spelling + "/x.drc"}, resolve) == (
+            "$PDK_ROOT/x.drc"
+        )
+    assert request_deck_file({"deck_file": TOKEN}, resolve) == TOKEN
+    assert request_deck_file({"deck_file": "$PDK_ROOT"}, resolve) == "$PDK_ROOT"
+    unset = request_deck_file({"deck_file": "$PDK_ROOT/$UNSET_DECK_DIR/x.drc"}, resolve)
+    assert unset == "$PDK_ROOT/$UNSET_DECK_DIR/x.drc"
 
 
 @TOKENS
@@ -156,3 +198,125 @@ def test_request_deck_file_keeps_its_other_path_rules(
 
     code, report = _run(capsys, _request(tmp_path, file=layout, deck_file="y.drc"))
     assert (code, report["deck"]) == (4, str(tmp_path / "requests" / "y.drc"))
+
+
+# --------------------------------------------------------------------------- #
+# A variable after the token (issue #11043)
+# --------------------------------------------------------------------------- #
+
+
+@ROOT_SPELLINGS
+def test_request_variable_after_the_token_runs_the_pinned_root_deck(
+    tmp_path, monkeypatch, launches, capsys, spelling
+):
+    """``$PDK`` names the variant the way it does in the shell: the deck
+    launched is the pinned install's, with a different ``$PDK_ROOT``
+    exported."""
+    env = _install(tmp_path / "env", "# exported sibling\n")
+    pinned = _install(tmp_path / "pinned", "# pinned sibling\n")
+    monkeypatch.setenv("PDK_ROOT", str(env))
+    monkeypatch.setenv("PDK", VARIANT)
+    document = _request(
+        tmp_path,
+        file=_write_gds(tmp_path / "chip.gds"),
+        deck_file=spelling + SUFFIX,
+        pdk_root=str(pinned),
+    )
+
+    code, report = _run(capsys, document)
+
+    assert code == 4, report
+    assert _deck_launched(launches) == str(pinned / RELATIVE)
+    assert report["deck"] == TOKEN
+    assert report["provenance"]["pdk"]["source"] == "--pdk-root flag"
+
+
+@ROOT_SPELLINGS
+def test_request_variable_after_the_token_uses_the_host_roots(
+    tmp_path, monkeypatch, launches, capsys, spelling
+):
+    """With no pin the host order places the token: ``$PDK_ROOT`` when set,
+    else the store install of the variant the expanded suffix names."""
+    store = _install(tmp_path / "store")
+    monkeypatch.setattr(pdk, "STORE_DIRS", [str(store)])
+    monkeypatch.setenv("PDK", VARIANT)
+    document = _request(
+        tmp_path,
+        file=_write_gds(tmp_path / "chip.gds"),
+        deck_file=spelling + SUFFIX,
+    )
+
+    code, report = _run(capsys, document)
+    assert code == 4, report
+    assert _deck_launched(launches) == str(store / RELATIVE)
+    assert report["provenance"]["pdk"] is None
+
+    env = _install(tmp_path / "env", "# exported sibling\n")
+    monkeypatch.setenv("PDK_ROOT", str(env))
+    launches.clear()
+    code, report = _run(capsys, document)
+    assert code == 4, report
+    assert _deck_launched(launches) == str(env / RELATIVE)
+
+
+def test_request_variable_after_the_token_unset_is_left_to_the_not_found_error(
+    tmp_path, launches, capsys
+):
+    document = _request(
+        tmp_path,
+        file=_write_gds(tmp_path / "chip.gds"),
+        deck_file="$PDK_ROOT/" + SUFFIX,
+    )
+
+    code, error = _run(capsys, document)
+
+    assert code == 1
+    assert error["error"]["message"] == f"deck file not found: $PDK_ROOT/{SUFFIX}"
+    assert launches == []
+
+
+@ROOT_SPELLINGS
+def test_request_tilde_after_the_token_is_a_literal_directory(
+    tmp_path, monkeypatch, launches, capsys, spelling
+):
+    """A ``~`` after the token is not ``$HOME`` but a directory of that name
+    under the selected root."""
+    root = _install(tmp_path / "pdk")
+    (root / "~").mkdir()
+    (root / "~" / "x.drc").write_text("# tilde deck\n", encoding="utf-8")
+    document = _request(
+        tmp_path,
+        file=_write_gds(tmp_path / "chip.gds"),
+        deck_file=spelling + "~/x.drc",
+        pdk_root=str(root),
+    )
+
+    code, report = _run(capsys, document)
+
+    assert code == 4, report
+    assert _deck_launched(launches) == str(root / "~" / "x.drc")
+    assert report["deck"] == "$PDK_ROOT/~/x.drc"
+
+
+@ROOT_SPELLINGS
+def test_request_variable_value_beginning_with_a_slash_stays_under_the_root(
+    tmp_path, monkeypatch, launches, capsys, spelling
+):
+    """A value that begins with a slash is joined under the selected root;
+    it does not replace the root."""
+    root = _install(tmp_path / "pdk")
+    (root / "elsewhere").mkdir()
+    (root / "elsewhere" / "y.drc").write_text("# slash-led value\n", encoding="utf-8")
+    monkeypatch.setenv("DECKS", "/elsewhere")
+    document = _request(
+        tmp_path,
+        file=_write_gds(tmp_path / "chip.gds"),
+        deck_file=spelling + "$DECKS/y.drc",
+        pdk_root=str(root),
+    )
+
+    code, report = _run(capsys, document)
+
+    assert code == 4, report
+    assert _deck_launched(launches) == str(root / "elsewhere" / "y.drc")
+    assert report["deck"] == "$PDK_ROOT/elsewhere/y.drc"

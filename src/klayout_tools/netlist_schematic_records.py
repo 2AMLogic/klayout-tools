@@ -127,7 +127,7 @@ _DECK_SOURCES_RE = re.compile(
 _VERSION_RECORD_RE = re.compile(_WS + rb"v" + _WS + rb"\{")
 
 
-def _string_end(data: bytes, brace: int) -> int | None:
+def string_end(data: bytes, brace: int) -> int | None:
     """Offset just past the ``{...}`` string that opens at ``brace``, or
     ``None`` when it never closes.
 
@@ -151,7 +151,7 @@ def _unknown_record_end(data: bytes, pos: int) -> int:
     while (found := _UNKNOWN_BREAK_RE.search(data, pos)) is not None:
         if found.group() == b"\n":
             return found.start()
-        closed = _string_end(data, found.start())
+        closed = string_end(data, found.start())
         if closed is None:
             break
         pos = closed
@@ -206,7 +206,7 @@ class RecordReader:
         brace = self.data.find(b"{", self.pos)
         if brace < 0:
             brace = len(self.data)
-        closed = _string_end(self.data, brace)
+        closed = string_end(self.data, brace)
         if self.consumed is None:
             self.consumed = _consumed_from(self.data, self.pos, brace, closed)
         if closed is None:
@@ -398,7 +398,7 @@ def attributes_end(data: bytes, pos: int) -> int:
     opening = data.find(b"{", pos)
     if opening < 0 or LINE_BREAK_RE.search(data, pos, opening):
         return line_end(data, pos)
-    closed = _string_end(data, opening)
+    closed = string_end(data, opening)
     return len(data) if closed is None else line_end(data, closed)
 
 
