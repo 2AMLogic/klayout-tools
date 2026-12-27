@@ -16,6 +16,9 @@ conversion it feeds), ``report._read_envelope`` and
 document escaped them as a traceback instead of the error envelope
 ``docs/json-contract.md`` promises.
 
+The outer ``keepout-check --allow`` object reader had the same decoder-limit
+gap before handing its bbox to ``load_region`` (issue #11240).
+
 Like ``test_request_loading_errors.py``, these pin the envelope and the
 caller's own error class, not the message wording. Where the criteria ask
 that the message identify its flag or input source, only that phrase is
@@ -70,12 +73,13 @@ def too_deep():
 
 @pytest.fixture(scope="module")
 def long_int():
-    """``{"x": <one digit past the limit>}``: valid JSON syntax that
+    """A bbox with an edge one digit past the limit: valid JSON syntax that
     ``json`` still refuses, with a ``ValueError`` that is not a
     ``JSONDecodeError``."""
-    if not hasattr(sys, "get_int_max_str_digits"):
-        pytest.skip("this Python has no integer string conversion limit")
-    document = '{"x": ' + "9" * (sys.get_int_max_str_digits() + 1) + "}"
+    if not hasattr(sys, "get_int_max_str_digits") or not sys.get_int_max_str_digits():
+        pytest.skip("this Python has no active integer string conversion limit")
+    edge = "9" * (sys.get_int_max_str_digits() + 1)
+    document = f'{{"bbox": [0, 0, {edge}, 1]}}'
     with pytest.raises(ValueError) as excinfo:
         json.loads(document)
     assert not isinstance(excinfo.value, json.JSONDecodeError)
@@ -150,6 +154,23 @@ _CLI_CASES = [
         "inline",
         ("--region",),
         id="clip-region-inline",
+    ),
+    pytest.param(
+        [
+            "keepout-check",
+            "<gds>",
+            "--forbidden",
+            "[[2,0]]",
+            "--margin",
+            "0",
+            "--region",
+            "[0,0,1,1]",
+            "--allow",
+            "<doc>",
+        ],
+        "inline",
+        ("--allow",),
+        id="keepout-check-allow-inline",
     ),
     pytest.param(["report", "<doc>"], "file", (), id="report-file"),
     pytest.param(["report", "-"], "stdin", ("stdin",), id="report-stdin"),

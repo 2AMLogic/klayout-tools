@@ -67,7 +67,7 @@ def _load_allow(value: str) -> tuple:
     ``{"bbox": [l, b, r, t], "layers": [[l, d], ...]?}`` (micrometres)."""
     try:
         data = json.loads(value)
-    except json.JSONDecodeError as exc:
+    except (ValueError, RecursionError) as exc:
         raise KeepoutCheckError(
             f"--allow must be an inline JSON object: {exc}"
         ) from exc
