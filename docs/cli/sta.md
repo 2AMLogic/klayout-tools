@@ -386,7 +386,7 @@ bump. Reports without the field still verify, and `--check` treats
 | `io_constraints` | object | Additive field (issue #11279), always present at the top level of both response shapes (hoisted once on a `corners` response, never repeated per corner). The I/O delays and output loads every analyzed corner applied, under their request names: `input_delay_ns`/`output_delay_ns` are the all-port default delays, `input_delays`/`output_delays` the per-port delay maps (each entry carries only the `min_ns`/`max_ns` bounds and the `clock` the request gave -- an omitted bound stays absent, never filled from the scalar default), and `output_load_pf`/`output_loads` the output load and its per-port overrides. A field the request omitted or gave as an empty map is `null`; an explicit zero is `0.0`. Driving cells and input transitions are not part of the block. See "Applied I/O constraints echo" below. |
 | `spef_annotation` | object \| null | `null` unless `request.spef` was given. See "Annotation evidence" below for the field shapes — and read it before quoting a SPEF-annotated timing number as a real-parasitics measurement. |
 | `sdf` | object \| null | Additive field (issue #2886). `null` unless `request.sdf: true`. Otherwise `{path, scope, content_hash}`: the `{path, scope}` identity of the SDF this corner's session wrote (the same envelope `spef_path` uses — never an absolute host path) plus the `sha256:`-prefixed digest of its bytes, so it can be cited as an input. With `request.sdf_time_unit` (issue #8332) it also carries `time_unit` (the delivered file's unit) and `converted_from` (the unit OpenSTA wrote), and `content_hash` is of the converted file; without it those two keys are absent. On a `corners` response the field is not hoisted — one per `corners[]` entry. See "Post-route SDF per corner" below. |
-| `electrical_checks` | object | Additive field (issue #3005), in `def` and `verilog` mode (issue #9740; a `verilog` run answered `null` before it). Max-transition, max-capacitance, min-pulse-width and min-period checks from the same OpenSTA session as the timing numbers: against the extracted parasitics with a `spef`, a DEF's wire models otherwise, and a netlist session's wire-load estimate (see `wire_load`). Per `corners[]` entry on a multi-corner response. See "Electrical limit checks" below. |
+| `electrical_checks` | object | Additive field (issue #3005), in `def` and `verilog` mode (issue #9740; a `verilog` run answered `null` before it). Max-transition, max-capacitance, min-pulse-width and min-period checks from the same OpenSTA session as the timing numbers: against the extracted parasitics with a `spef`, a DEF's wire models otherwise, and a netlist session's wire-load estimate (see `wire_load`). Per `corners[]` entry on a multi-corner response. Each class carries a `limit_census` (issue #11278): how many pins or checks had a limit, how many had none, how many the engine skipped. See "Electrical limit checks" below. |
 | `blackboxed_cells` | array | Additive field (issue #5707), always present (hoisted to the top level on a `corners` response). `[{"cell": "<name>"}]` for every `macros[]` entry declared as an untimed black box (`cell` with no `lef`/`lib`, `verilog` mode only); `[]` when none. Numbers in this response exclude those cells' delay and power, and timing paths that start or end at them are absent from the report entirely. See "Untimed black boxes" below. |
 | `provenance` | object | The shared envelope block (`docs/json-contract.md`). `deck` names the resolved liberty file (`<cell_library>__<corner>`); `pdk` is `find_pdk()`'s resolved triple; `input` is the content hash of `def` (`input.role: "layout"`) — or of `verilog` in netlist mode, where the role is `"netlist"` instead (issue #2027, so a consumer never compares a netlist digest against a layout one). On a `pdk.corners` (list) response this block carries `deck: null` at the top level — see "Multi-corner characterization" below for where the per-corner `deck` block actually lives. Every report also carries `request_sha256`, the digest of the request document (issue #11143) — see [`--check` / `--rerun`](#--check----rerun-issue-5841). |
 
@@ -690,6 +690,32 @@ consume the same declaration.
 }
 ```
 
+Each class also carries a `limit_census` object (issue #11278, see "Limit
+census" below). On a 22-pin sky130 design with a buffered ideal clock:
+
+```json
+"max_transition": {
+  "coverage": "checked", "limit_source": "liberty", "unit": "ns",
+  "violation_count": 0, "net_count": 0, "worst_excess": null, "worst_pin": null,
+  "limit_census": {
+    "count_unit": "pins", "population": 22,
+    "limited_count": 6, "unlimited_count": 5,
+    "unlimited_sample": ["d1", "d2", "q1", "q2", "rst_n"],
+    "skipped_count": 11
+  }
+},
+"min_period": {
+  "coverage": "checked", "limit_source": "liberty", "unit": "ns",
+  "violation_count": 0, "worst_slack_ns": null, "worst_pin": null,
+  "limit_census": {
+    "count_unit": "pins", "population": 2,
+    "limited_count": 0, "unlimited_count": 2,
+    "unlimited_sample": ["ff1/CLK", "ff2/CLK"],
+    "skipped_count": 0
+  }
+}
+```
+
 - `parasitics_source` — `"spef"` when the request gave a `spef`, `"none"`
   otherwise: LEF/DEF-only parasitics, or a `verilog` session's wire-load
   estimate (issue #9740). Never read `"none"` numbers as extracted-route
@@ -713,8 +739,9 @@ consume the same declaration.
   smallest slack across violators) instead of `worst_excess`/`net_count`.
   Limits come from the liberty (`limit_source: "liberty"`); a liberty with no
   such limits is `checked` with `violation_count: 0` (sky130 declares
-  pulse-width limits but no `min_period`). If the report prints violator
-  rows `klt sta` cannot parse into a pin and slack, the class is
+  pulse-width limits but no `min_period`) -- the class's `limit_census`
+  (below) is what tells that case from a clean one. If the report prints
+  violator rows `klt sta` cannot parse into a pin and slack, the class is
   `"unsupported"` rather than a guessed count. `worst_pin` omits the
   `(low)`/`(high)` edge qualifier OpenSTA prints. `coverage`'s null rules
   apply: counts, slack and pin are `null` unless `"checked"`.
@@ -772,6 +799,59 @@ consume the same declaration.
   classes report only `readable_violation_count`, `unparsed_row_count`, and
   `unparsed_sample` as diagnostics. These additions preserve `schema_version`.
 
+**Limit census (issue #11278).** `coverage: "checked"` with
+`violation_count: 0` means the engine found no violator -- not that there
+was a limit to violate. A Liberty with no `min_period` (sky130), or one that
+declares no `max_transition` at all, gives the same `checked` / `0` as a
+clean design. Each class therefore also carries `limit_census`, counted from
+the engine's own report of *every* check of that class (`report_check_types
+<flag> -max_count <all>`, the same table without `-violators`, listing each
+existing check whether it met or violated), so `klt sta` never reads the
+Liberty text for this:
+
+| Member | Meaning |
+| --- | --- |
+| `count_unit` | what is counted for this class: `pins` or `checks` (see below) |
+| `population` | every pin or check the class is counted over, before any skip. Always `limited_count + unlimited_count + skipped_count` |
+| `limited_count` | members the engine compared against a limit (passing or violating) |
+| `unlimited_count` | members with no limit of that class: nothing to compare against |
+| `unlimited_sample` | the first (at most 5) unlimited members in report order, each truncated to 200 characters; `[]` when there are none. **Not** `null` unless the census is unknown |
+| `skipped_count` | members the engine leaves out of the check altogether (see below); never counted as compared |
+
+The population and unit are the engine's own, established on OpenROAD
+`26Q3-1510-g6cb3f2b704`:
+
+- `max_transition`, `max_capacitance` -- **pins**: every instance pin and
+  port of the linked design, `population` equal to the session's pin count.
+  `limited_count` is the number of distinct pins in the engine's table; the
+  pins of nets in the fanout of an ideal clock are `skipped_count`, because
+  OpenSTA leaves them out of both checks (`verilog` mode is always
+  ideal-clock, so its clock-tree pins are all here). With a propagated clock
+  `skipped_count` is `0`. On sky130 every instance pin carries a
+  `max_transition` and every output pin a `max_capacitance`, so the
+  unlimited pins are the ports for `max_transition` and the input pins and
+  ports for `max_capacitance`.
+- `min_pulse_width` -- **checks**, one per register clock pin and edge: the
+  `low` and the `high` edge of each register clock pin a clock reaches, so a
+  flop's `CLK` is two checks and `unlimited_sample` reads `lat/GATE (low)`.
+  A register clock pin no clock reaches (an unclocked register) is skipped
+  twice. A pin that merely carries a `min_pulse_width` arc, such as a flop's
+  `RESET_B`, is not in the population: the engine evaluates this check at
+  register clock pins only.
+- `min_period` -- **pins**: the register clock pins a clock reaches,
+  unclocked ones skipped.
+
+A class with no limit anywhere reads `limited_count: 0` and
+`unlimited_count == population - skipped_count`; a clean design over the
+same population reads `limited_count == population - skipped_count` and
+`unlimited_count: 0`. The census is read from its own marker block after the
+violator table, independently of it: an `"unsupported"` violator table keeps
+its census, and a census that could not run or be read (the engine rejected
+the command, a count did not add up, the session never reached it) has every
+member but `count_unit` `null` -- never `0` -- while `coverage`,
+`violation_count`, `worst_excess` / `worst_slack_ns` and `worst_pin` are
+exactly what they were. Additive; no `schema_version` bump.
+
 **Verilog netlists (issue #9740).** A `verilog` request runs the same four
 checks in the same session as its slack numbers, so a driver that exceeds
 its Liberty `max_capacitance` is reported here instead of only as an
@@ -786,7 +866,7 @@ adds no wire capacitance. `parasitics_source` stays `"none"` for every
 the pins in the fanout of an ideal clock out of the max-transition and
 max-capacitance counts, and `verilog` mode is always ideal-clock, so a
 driver the clock feeds directly (a gated or inverted clock net) never
-appears in them.
+appears in them; those pins are the classes' `limit_census.skipped_count`.
 
 Report only: no pass/fail verdict is derived from these counts. This is
 independent of `place-and-route`'s in-flow `max_transition_violation_count`
