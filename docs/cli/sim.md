@@ -3632,12 +3632,52 @@ new job without waiting, drop `--resume`. The passes of `--retry-interrupted`
 continue the job their own command submitted, so they still collect or
 replace it.
 
-**Terminating the client does not cancel the job.** The fleet has no cancel
-primitive, so a SIGINT/SIGTERM during the wait prints one stderr line naming
-the job id, bucket and region and stating that the job is left running, then
-exits nonzero with `error.code: "batch_client_interrupted"`. The receipt stays
-in place with `state: null`. Previous signal handlers are restored after the
-wait, and signals outside the wait behave as before.
+**Terminating the client does not cancel the job.** A SIGINT/SIGTERM during
+the wait prints one stderr line naming the job id and region and stating that
+the job is left running, then exits nonzero with `error.code:
+"batch_client_interrupted"`. The receipt stays in place with `state: null`. To
+withdraw the job, run
+[`klt sim --cancel <job-id>`](#asynchronous-submit-status-and-cancel---submit-only---job-status---cancel-3073-4351).
+
+<a id="client-interrupted-during-launch"></a>
+**Terminating the client does stop its launchers**
+([#11158](https://github.com/2AMLogic/klayout-tools/issues/11158), Linux and
+other POSIX hosts). A running `batch-fleet-provision.sh launch` and everything
+it started share a process group that lives no longer than the client:
+
+- **SIGINT or SIGTERM to the client** sends that group SIGTERM, gives its exit
+  handlers 20 seconds (the provisioner releases its capacity reservation in
+  one), then sends SIGKILL. The client waits for this, not for the 900-second
+  launch timeout, and no further launcher of that run starts (a later run in
+  the same Python process is unaffected). It names the job ids on
+  stderr and exits nonzero: a single job (also `--submit-only` or a re-attach)
+  with `error.code: "batch_client_interrupted"`, a sharded run with its partial
+  report, `--batch-set` with its envelope of `set_interrupted` entries. The
+  same applies during the backoff of `--wait-for-capacity`.
+- **A split deck list** stops the same way, queued slices included. The
+  blocking run ends its status waits too and prints its partial report: the
+  decks of an unfinished slice carry `batch_client_interrupted`, and
+  `environment.remote.interrupted` is `true`. `--submit-only` exits with
+  `error.code: "batch_client_interrupted"`, listing the slices still to
+  launch, and keeps the shard map.
+- **The client dying any other way**, `SIGKILL` of it or of its whole process
+  group included, ends the group the same way within 20 seconds, with nothing
+  printed. A small supervisor process in its own session does this. Killing
+  only that supervisor with `SIGKILL` leaves the launcher running.
+- **A launcher that exits** takes its group with it: a process it left behind
+  there gets SIGTERM, the same 20 seconds and SIGKILL before the launch is
+  reported under the launcher's own exit status. One that holds the output
+  streams open does not delay this until the launch timeout: the streams get
+  one second to end first. A process that moved to another process group or
+  session is out of reach.
+- **Other verbs** that launch a fleet job get the same cleanup of the
+  launcher; how they report an interrupt is unchanged.
+
+A job whose launcher was stopped part-way may or may not have launched: read
+`klt sim --job-status <job-id>`, and `--cancel` it if it is not wanted. In
+`batch-shards.json` such a shard stays `launching`; a shard whose launcher
+never started stays `submitted`, so `--resume`, or the same `--submit-only`
+again, launches it.
 
 ### Submitting a set of requests (`--batch-set`, [#2869](https://github.com/2AMLogic/klayout-tools/issues/2869))
 

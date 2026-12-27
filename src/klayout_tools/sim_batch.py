@@ -113,6 +113,7 @@ from . import (
     sim_staging,
 )
 from . import sim_batch_corner_recovery as corner_recovery
+from . import sim_batch_launch_process as launch_process
 from ._broken_pipe import print_best_effort, print_diagnostic
 from .pdk_families import family_subset, pdk_variant_family
 from .remote_launcher import (
@@ -1072,9 +1073,7 @@ def _run_subprocess(
     with _SPAWN_SEMAPHORE:
         if argv[1:3] == ["launch", "--job"] and "--apply" in argv:
             sim_batch_observer.admit_launch()
-        return subprocess.run(
-            argv, capture_output=True, text=True, timeout=timeout_s, env=env
-        )
+        return launch_process.run(argv, timeout_s, env)
 
 
 def job_uri(config: BatchConfig, job_id: str) -> str:
@@ -2385,7 +2384,7 @@ def _poll_status_interruptibly(
         raise BatchClientInterrupted(
             f"client terminated by {signal.Signals(signum).name} while waiting "
             f"on job {job_id} (region {config.region}); "
-            "the remote job is left running -- the fleet has no cancel",
+            "the remote job is left running; klt sim --cancel withdraws it",
             job_id=job_id,
             signum=signum,
         )
@@ -3313,11 +3312,12 @@ class _BatchFleetRun:
         _progress(
             "klt sim: interrupted; reporting the shards that finished and "
             "marking the rest lost (verifiable inputs can resume in the same outdir; "
-            "launched jobs keep running -- the fleet has no cancel)"
+            "launched jobs keep running -- see klt sim --cancel)"
         )
         return "interrupted by client before this shard finished"
 
 
+@launch_process.stop_scope()
 def _run_batch_fleet(
     *,
     corner_points: list[CornerPoint],
@@ -3450,7 +3450,7 @@ def _run_batch_fleet(
         _signal_handlers_install(prev_handlers, _raise_client_interrupted)
     try:
         corners, engine_version, environment = _run_sharded(
-            shard_runner=fleet.run_shard_points,
+            shard_runner=launch_process.scoped(fleet.run_shard_points),
             corner_points=corner_points,
             hosts=hosts,
             measurements_spec=measurements_spec,
@@ -3563,7 +3563,7 @@ def _submit_batch_shards(
                 manifest.mark(index, "submitted")
                 state = "submitted"
             if state == "submitted":
-                launch_job(
+                launch_process.interruptible(launch_job)(
                     config,
                     job_id,
                     runner=runner,

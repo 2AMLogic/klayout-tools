@@ -447,9 +447,9 @@ class BatchClientInterrupted(BatchError):
     """SIGINT/SIGTERM arrived while waiting on a submitted job (issue #3065).
 
     Re-raised by :func:`_run_batch` as a ``SimError`` carrying
-    :data:`BATCH_INTERRUPTED_CODE`. The fleet exposes no cancel primitive, so
-    the remote job keeps running; the message names it so the caller can
-    tell whether resubmitting would pay twice.
+    :data:`BATCH_INTERRUPTED_CODE`. Stopping the client does not cancel the
+    remote job; the message names it so the caller can tell whether
+    resubmitting would pay twice, or withdraw it with ``klt sim --cancel``.
     """
 
     def __init__(self, message: str, *, job_id: str, signum: int) -> None:
