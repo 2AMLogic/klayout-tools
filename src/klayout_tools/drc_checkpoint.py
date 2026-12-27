@@ -187,7 +187,8 @@ def _tile_restricted(
     """One rule's findings as the final report will carry them under
     ``--tile``: the neighbour-only markers dropped, the rest relabelled. Done
     on a copy -- the real list is restricted once, in report assembly."""
-    from .drc import _DrcState, _restrict_to_tile_centre
+    from .drc import _DrcState
+    from .drc_tile import _restrict_to_tile_centre
 
     scratch = _DrcState(violations=copy.deepcopy(found))
     _restrict_to_tile_centre(scratch, setup)

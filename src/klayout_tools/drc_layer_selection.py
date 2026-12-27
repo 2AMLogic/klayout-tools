@@ -177,7 +177,9 @@ def select_primary_region(rule: DrcRule, region: Any) -> Any:
     return region
 
 
-def cell_primary_region(rule: DrcRule, cell: Any, layer_index: int | None) -> Any:
+def cell_primary_region(
+    rule: DrcRule, cell: Any, layer_index: int | None, deep_store: Any = None
+) -> Any:
     """``rule``'s own ``layer`` region in one top ``cell``, after
     :func:`select_primary_region`.
 
@@ -187,14 +189,26 @@ def cell_primary_region(rule: DrcRule, cell: Any, layer_index: int | None) -> An
 
     ``layer_index`` is ``None`` for an absent conductor (#2726), which reads
     as an empty region rather than a skip.
+
+    ``deep_store`` (issue #11248, ``--hierarchical``) builds a *deep* region
+    over the same recursive iterator, for KLayout to check hierarchically
+    on that ``DeepShapeStore`` -- which must outlive the region and every
+    edge pair derived from it. Only for a rule
+    :func:`~klayout_tools.drc_hierarchical.is_hierarchical_rule` accepts;
+    every selection below reads the flat region.
     """
     import klayout.db as kdb
 
-    region = (
-        kdb.Region(cell.begin_shapes_rec(layer_index))
-        if layer_index is not None
-        else kdb.Region()
-    )
+    if deep_store is not None and layer_index is not None:
+        region = kdb.Region(
+            kdb.RecursiveShapeIterator(cell.layout(), cell, layer_index), deep_store
+        )
+    else:
+        region = (
+            kdb.Region(cell.begin_shapes_rec(layer_index))
+            if layer_index is not None
+            else kdb.Region()
+        )
     if rule.layer_selection == sky130_cuts.ORDINARY_LICON:
         return sky130_cuts.ordinary_licon(cell, region)
     if rule.layer_selection == sky130_cuts.ORDINARY_MCON:

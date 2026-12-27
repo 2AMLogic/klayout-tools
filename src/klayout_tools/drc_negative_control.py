@@ -109,11 +109,13 @@ def run_curated_control(
     pdk_root: str | None,
     rules: list[str] | None,
     categories: list[str] | None,
+    hierarchical: bool = False,
 ) -> dict[str, Any]:
     """:func:`klayout_tools.drc.run_drc` over the fixture with the real
-    run's deck, ``rules`` and pdk options -- and no waivers, which must not
-    hide the control's violations (issue #4320). It never writes the batch
-    run's rule checkpoint (issue #9786): that belongs to the real layout."""
+    run's deck, ``rules``, pdk options and hierarchical execution mode
+    (issue #11248) -- and no waivers, which must not hide the control's
+    violations (issue #4320). It never writes the batch run's rule
+    checkpoint (issue #9786): that belongs to the real layout."""
     with drc_checkpoint.suppressed():
         return run_negative_control(
             run_drc,
@@ -124,6 +126,7 @@ def run_curated_control(
             pdk_variant=pdk_variant,
             pdk_root=pdk_root,
             rules=rules,
+            hierarchical=hierarchical,
         )
 
 
