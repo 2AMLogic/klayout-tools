@@ -16,24 +16,25 @@ alone and the #9513 refusal stands.
 The condition grammar is the scalar core IEEE 1497 and Verilog share: simple
 signal names, ``1'b0``/``1'b1`` (also ``0``/``1``), the unary ``~``/``!``, the
 binary ``&``/``&&``/``|``/``||``/``^``, the equalities ``==``/``!=``/``===``/
-``!==``, and parentheses, with Verilog's precedence. Everything canonicalizes
-to literals, signals, ``not`` and ``and``/``or``/``xor`` over the cell's
-scalar *input* ports: ``&&``/``||``/``!`` are their bitwise spelling on one
-bit, ``x == 1'b1`` is ``x`` and ``x == 1'b0`` is ``~x``. Two conditions are
-equivalent when they agree on every assignment of the signals either names
+``!==``, and parentheses, with Verilog's precedence, over the cell's scalar
+*input* ports. ``&&``/``||``/``!`` are their bitwise spelling on one bit; the
+equalities are kept as written, since ``B !== 1'b1`` and ``~B`` differ when
+``B`` is unknown. Two conditions are equivalent when they agree on every
+four-state (``0``/``1``/``x``/``z``) assignment of the signals either names
 (:func:`equivalent`), so OpenSTA's ``COND ~B`` matches a model's ``if (~B)``
-and ``COND B==1'b1`` a model's ``if (B)``; with ``x`` on the inputs each
-spelling behaves like its twin, since a 1-bit ``&&`` is ``&``.
+and ``COND B==1'b1`` a model's ``if (B)``, but ``COND B!==1'b1`` not
+``if (~B)``.
 """
 
 from __future__ import annotations
 
 import re
 from decimal import Decimal, InvalidOperation
+from functools import lru_cache
+from itertools import product
 from typing import NamedTuple
 
 from .functional_verification_sdf import (
-    _VERILOG_COMMENT_RE,
     _VERILOG_DIRECTIVE_RE,
     _VERILOG_PATH_ARROW_RE,
     _VERILOG_PATH_EDGE_RE,
@@ -65,7 +66,9 @@ _ANSI_PORT_RE = re.compile(
 )
 _DIRECTION_RE = re.compile(r"(input|output|inout)\b")
 _LEADING_NET_TYPES_RE = re.compile(rf"^(?:\s*{_NET_TYPES}\b)+")
-_STRING_RE = re.compile(r'"(?:\\.|[^"\\])*"', re.DOTALL)
+#: A string literal or a comment, whichever opens first, so that ``//`` in a
+#: string hides no code and a quote in a comment opens no string.
+_LEXICAL_RE = re.compile(r'"(?:\\.|[^"\\\n])*"|/\*.*?\*/|//[^\n]*', re.DOTALL)
 #: Words that open a named or anonymous block or a procedural construct. A
 #: scope module containing any of them is not the flat structural netlist
 #: the wrapper rewrites: an instance written under one is not the instance
@@ -109,9 +112,12 @@ def strip_verilog(text: str) -> str:
     same offset into ``text`` -- the form every reader here works on (the
     same comment stripping ``_verilog_cell_discarded_arcs`` applies to
     specify blocks)."""
-    return _VERILOG_DIRECTIVE_RE.sub(
-        _blank, _STRING_RE.sub(_blank, _VERILOG_COMMENT_RE.sub(_blank, text))
-    )
+    return _VERILOG_DIRECTIVE_RE.sub(_blank, strip_comments(text))
+
+
+def strip_comments(text: str) -> str:
+    """:func:`strip_verilog` with the preprocessor directives left in."""
+    return _LEXICAL_RE.sub(_blank, text)
 
 
 def _blank(match: re.Match[str]) -> str:
@@ -326,7 +332,7 @@ class _ConditionParser:
         node = self._primary()
         if (operator := self._peek()) in _EQUALITIES:
             self.position += 1
-            node = _compare(operator, node, self._primary())
+            node = (operator, node, self._primary())
         return node
 
     def _primary(self) -> tuple:
@@ -354,40 +360,37 @@ class _ConditionParser:
 def parse_condition(text: str, inputs: set[str]) -> tuple:
     """The canonical AST of the condition ``text``, every signal a member of
     ``inputs``; raises :class:`_ConditionError` otherwise. The AST is nested
-    tuples: ``("lit", 0|1)``, ``("sig", name)``, ``("not", x)`` and
-    ``("and"|"or"|"xor", left, right)``."""
+    tuples: ``("lit", 0|1)``, ``("sig", name)``, ``("not", x)``,
+    ``("and"|"or"|"xor", left, right)`` and ``(<equality>, left, right)``."""
     return _ConditionParser(text, inputs).parse()
 
 
-def _compare(operator: str, left: tuple, right: tuple) -> tuple:
-    """``left <op> right`` canonicalized: against a literal the equality is
-    the signal side or its negation; two signals compare by ``xor``."""
-    inverted = operator in ("!=", "!==")
-    if left[0] == "lit" and right[0] == "lit":
-        return ("lit", int(left[1] == right[1]) ^ inverted)
-    if left[0] == "lit":
-        left, right = right, left
-    if right[0] == "lit":
-        return ("not", left) if inverted ^ (right[1] == 0) else left
-    return ("xor", left, right) if inverted else ("not", ("xor", left, right))
+#: The four states of a scalar; ``_X`` and ``_Z`` are both unknown.
+_X, _Z = 2, 3
 
 
 def _evaluate(tree: tuple, values: dict[str, int]) -> int:
+    """The four-state value of ``tree``, as Verilog computes it."""
     kind = tree[0]
     if kind == "lit":
         return tree[1]
     if kind == "sig":
         return values[tree[1]]
     if kind == "not":
-        return 1 - _evaluate(tree[1], values)
+        value = _evaluate(tree[1], values)
+        return 1 - value if value < _X else _X
     left, right = _evaluate(tree[1], values), _evaluate(tree[2], values)
-    return (
-        left & right
-        if kind == "and"
-        else left | right
-        if kind == "or"
-        else left ^ right
-    )
+    if kind in ("===", "!=="):
+        return int((left == right) == (kind == "==="))
+    if kind == "and" and 0 in (left, right):
+        return 0
+    if kind == "or" and 1 in (left, right):
+        return 1
+    if left >= _X or right >= _X:
+        return _X
+    if kind in ("==", "!="):
+        return int((left == right) == (kind == "=="))
+    return {"and": left & right, "or": left | right, "xor": left ^ right}[kind]
 
 
 def _signals(tree: tuple) -> set[str]:
@@ -400,18 +403,26 @@ def _signals(tree: tuple) -> set[str]:
     return _signals(tree[1]) | _signals(tree[2])
 
 
+@lru_cache(maxsize=1024)
+def _table(tree: tuple, names: tuple[str, ...]) -> bytes:
+    """``tree``'s value under every four-state assignment of ``names``, ``x``
+    and ``z`` merged. Cached: each condition of an arc is compared with every
+    other, and each instance of a cell repeats the comparisons."""
+    return bytes(
+        min(_evaluate(tree, dict(zip(names, states, strict=True))), _X)
+        for states in product((0, 1, _X, _Z), repeat=len(names))
+    )
+
+
 def equivalent(left: tuple, right: tuple) -> bool:
-    """Whether two canonical conditions agree on every assignment of the
-    signals either names (and name no more than
-    :data:`_MAX_CONDITION_SIGNALS` between them)."""
-    names = sorted(_signals(left) | _signals(right))
+    """Whether two canonical conditions agree on every four-state assignment
+    of the signals either names (and name no more than
+    :data:`_MAX_CONDITION_SIGNALS` between them). An ``x`` result and a ``z``
+    result are the same unknown."""
+    names = tuple(sorted(_signals(left) | _signals(right)))
     if len(names) > _MAX_CONDITION_SIGNALS:
         return False
-    for index in range(2 ** len(names)):
-        values = {name: index >> bit & 1 for bit, name in enumerate(names)}
-        if _evaluate(left, values) != _evaluate(right, values):
-            return False
-    return True
+    return _table(left, names) == _table(right, names)
 
 
 def render(tree: tuple) -> str:
@@ -425,7 +436,8 @@ def render(tree: tuple) -> str:
     if kind == "not":
         operand = render(tree[1])
         return f"~{operand}" if tree[1][0] in ("sig", "lit") else f"~({operand})"
-    return f"({render(tree[1])} {_SPELLING[kind]} {render(tree[2])})"
+    operator = _SPELLING.get(kind, kind)
+    return f"({render(tree[1])} {operator} {render(tree[2])})"
 
 
 def is_flat_module(chunk: str) -> bool:

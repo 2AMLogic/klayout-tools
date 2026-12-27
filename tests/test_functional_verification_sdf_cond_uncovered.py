@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from klayout_tools import functional_verification_sdf_cond_placement as placement
 from klayout_tools import functional_verification_sdf_cond_twin as twin
 from klayout_tools.functional_verification import FunctionalVerificationError
 from test_functional_verification_sdf_cond_wrapper import (
@@ -291,3 +292,86 @@ def test_the_suffix_lists_three_instances_then_counts_the_rest():
         [{"instance": "", "celltype": "t", "reason": "r"}]
     )
     assert twin._uncovered_suffix([]) == ""
+
+
+#: A scope instantiated once by a parent; only the parent's text varies.
+_ONCE = "module tb; wire a, b, y;\n  top dut(.a(a), .b(b), .y(y));\nendmodule\n"
+
+
+@pytest.mark.parametrize(
+    "bench",
+    [
+        # One declaration, two instances: the module name occurs once.
+        _ONCE.replace(".y(y));", ".y(y)), sibling(.a(a), .b(b), .y());"),
+        _ONCE.replace("top dut(", "top dut [1:0] ("),
+        _ONCE.replace("  top", "  genvar i;\n  for (i = 0; i < 2; i = i + 1) top"),
+        _ONCE.replace("  top", "  for (genvar i = 0; i < 2; i++) begin : g\n  top")
+        + "// end\n",
+        # The scope's one instantiation sits in a module elaborated twice.
+        _ONCE.replace("module tb;", "module mid;")
+        + "module tb; mid m0(); mid m1(); endmodule\n",
+        _ONCE.replace("module tb;", "module mid;")
+        + "module tb; mid m0(), m1(); endmodule\n",
+        "`define TWICE(n) top n();\n" + _ONCE,
+        _ONCE.replace("wire a, b, y;", "wire a, b, y; `TWIN top other();"),
+        # A string holding `//` must not hide the instantiation after it.
+        _ONCE.replace(
+            "wire a, b, y;",
+            'wire a, b, y; initial $display("//"); top other(); initial $display("");',
+        ),
+    ],
+    ids=[
+        "instance-list",
+        "instance-array",
+        "generate-for",
+        "generate-block",
+        "parent-twice",
+        "parent-instance-list",
+        "macro-body",
+        "macro-on-the-line",
+        "comment-marker-in-a-string",
+    ],
+)
+def test_a_scope_not_provably_elaborated_once_is_not_rewritten(tmp_path, bench):
+    sources = [*_sources(tmp_path), _write(tmp_path / "tb.v", bench)]
+    reason = _uncovered(tmp_path, _sdf(_four()), sources, nested=True)["reason"]
+    assert "module 'top'" in reason
+
+
+@pytest.mark.parametrize(
+    "bench",
+    [
+        _ONCE,
+        _ONCE.replace("module tb;", "module mid;")
+        + "module tb; initial begin $dumpvars(0, tb); end\n  mid m0(); endmodule\n",
+    ],
+    ids=["bench", "through-one-parent"],
+)
+def test_a_scope_elaborated_once_is_still_rewritten(tmp_path, bench):
+    sources = [*_sources(tmp_path), _write(tmp_path / "tb.v", bench)]
+    step = _apply(tmp_path, _sdf(_four()), sources, nested=True)
+    assert step.uncovered == [] and step.carried[0]["instance"] == "u"
+
+
+def test_an_include_could_hide_an_instantiation(tmp_path):
+    sources = _sources(tmp_path, top='`include "more.vh"\n' + _TOP)
+    reason = _uncovered(tmp_path, _sdf(_four()), sources)["reason"]
+    assert "uses `include" in reason
+
+
+@pytest.mark.parametrize("argument", ["-ylib", "-c", "-lmore.v", "extra.sv"])
+def test_a_build_argument_adding_sources_could_add_instances(tmp_path, argument):
+    ready = placement._scope([_TOP], "top", {1}, [argument])
+    assert f"holds {argument!r}, which can add Verilog" in ready
+
+
+def test_a_delay_no_precision_represents_is_not_carried(tmp_path):
+    body = _four_entries_text().replace("0.030:", "0.0000001:")
+    reason = _uncovered(tmp_path, _sdf(_cell("u", body)), _sources(tmp_path))["reason"]
+    assert reason.startswith("a COND delay operand is negative or finer than 1fs")
+
+
+def test_a_case_inequality_does_not_match_a_negated_signal(tmp_path):
+    body = _four_entries_text().replace("(COND ~B ", "(COND B!==1'b1 ")
+    reason = _uncovered(tmp_path, _sdf(_cell("u", body)), _sources(tmp_path))["reason"]
+    assert "no equivalent COND entry" in reason

@@ -216,14 +216,14 @@ def test_single_value_operands_become_one_path_delay(tmp_path):
     body = "(COND B (IOPATH A Y (0.022:0.022:0.022)))\n(COND ~B (IOPATH A Y 0.032))"
     step = _apply(tmp_path, _sdf(_cell("u", body)), _sources(tmp_path))
     text = _read(step.carried[0]["file"])
-    assert "if (B) (A => Y) = 0.022:0.022:0.022;" in text
-    assert "if (~B) (A => Y) = 0.032;" in text
+    assert "if (B) (A => Y) = (0.022:0.022:0.022);" in text
+    assert "if (~B) (A => Y) = (0.032);" in text
     assert step.carried[0]["arcs"] == [{"from": "A", "to": "Y", "paths": 2}]
 
 
 def test_equivalent_condition_spellings_match(tmp_path):
     body = "(COND B==1'b1 (IOPATH A Y (1) (1)))\n(COND !B (IOPATH A Y (1) (1)))"
-    body += "\n(COND (~A) (IOPATH B Y (1) (1)))\n(COND A===1'b1 (IOPATH B Y (1) (1)))"
+    body += "\n(COND (~A) (IOPATH B Y (1) (1)))\n(COND A==1'b1 (IOPATH B Y (1) (1)))"
     step = _apply(tmp_path, _sdf(_cell("u", body)), _sources(tmp_path))
     assert step.uncovered == []
     assert _read(step.carried[0]["file"]).count("=> Y) = (1, 1);") == 4

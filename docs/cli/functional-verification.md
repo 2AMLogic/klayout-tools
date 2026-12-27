@@ -1743,8 +1743,9 @@ the run, not discarded. The request's netlist and SDF are untouched; only the
 build copies change.
 
 The wrapper declares the SDF's `TIMESCALE` unit as its `timeunit` and a
-`timeprecision` a thousand times finer, so a carried delay is the SDF's value
-to three decimal places whatever the cell model's own `timescale` — the
+`timeprecision` a thousand times finer — or finer still, down to `1fs`, when
+an operand needs it — so a carried delay is the SDF's value exactly whatever
+the cell model's own `timescale` — the
 "1000× off" failure of issue #7983 cannot recur for a carried arc, and VVP's
 clock may run finer than the models' own precision (an ASAP7 `1ns/10ps` model
 would round a directly annotated 22 ps to 20 ps; a carried 22 ps stays 22 ps).
@@ -1765,7 +1766,8 @@ The rewrite is exact or absent. An instance is wrapped only when:
   `iopath_empty_delay` pass still removes it);
 - each entry names its two ports plainly (no edge qualifier, no bit-select)
   with one delay operand, or a rise and a fall one, each a number or a full
-  `min:typ:max` triple (no empty member), under a `COND` — never a
+  `min:typ:max` triple (no empty member), none negative or finer than `1fs`,
+  under a `COND` — never a
   `CONDELSE` — whose condition uses the scalar grammar a model's `if` uses:
   the cell's scalar input ports, `1'b0`/`1'b1`, `~`/`!`, `&`/`&&`, `|`/`||`,
   `^`, `==`/`!=`/`===`/`!==` and parentheses;
@@ -1775,14 +1777,25 @@ The rewrite is exact or absent. An instance is wrapped only when:
   `if` path with a zero delay of its own, matched one to one with an SDF
   entry whose condition is equivalent — `COND ~B` with `if (~B)`,
   `COND B==1'b1` with `if (B)`, `COND ~A&B` with `if ((~A & B))`, never
-  `COND B` with `if (~B)` — a model path with no matching entry would run that state at
+  `COND B` with `if (~B)`. Equivalence is four-state: the two must agree when
+  an input is `x` or `z` too, so `COND B!==1'b1` does not match `if (~B)`,
+  nor `COND B===1'b1` `if (B)`, and each equality is written into the wrapper
+  as the SDF spells it — a model path with no matching entry would run that state at
   the model's own delay, and a model delay of its own would be added to the
   wrapper's;
 - the `INSTANCE` is a plain direct instance name, declared once as a plain
   single instance (`CELL u (...)`, not an instance array, a multi-instance
   statement or a parameterized one) at the top level of a flat structural
   scope module, which is itself the DUT (instantiated by nobody in the
-  sources, or once by a Verilog bench) or a module instantiated exactly once.
+  sources, or once by a Verilog bench) or a module instantiated exactly once;
+- that scope module is provably elaborated once, since rewriting it reaches
+  every elaboration: it and each module above it is instantiated by at most
+  one plain instance statement outside any generate construct (no instance
+  list or array, no parent that is itself instantiated twice), and nothing
+  hides an instantiation from that count — no `` `include `` in
+  `request.sources`, no `` `define `` naming one of those modules, and no
+  `options.build_args` entry that adds Verilog (`-y`, `-l`, `-c`, `-f`, or a
+  source file).
 
 Every other shape — a nested `(INSTANCE sub.u)`, an `INCREMENT` clause, a bus
 bit, a mixed `CELL` with an unconditional `IOPATH` beside a twinless arc, a
@@ -1793,8 +1806,8 @@ with the instances the wrapper did not apply to and why
 reason}` records). There is no option to waive it. Runs accepted today,
 including twinned conditional arcs, are unchanged: the pass reads nothing
 but the SDF until it finds such a cell, and writes nothing when it finds
-none. Like the #2897 rename and the #7534 rewrite, the copy does not carry
-`options.source_defines` keyed to the original path.
+none. A build-dir copy (this one, and those of the #2897 rename and the #7534
+rewrite) keeps the `options.source_defines` of the source it replaces.
 
 **Reading a run that fails on *every* test case.** The most common shape of a
 real annotated failure is not a subtly different result on one test — it is

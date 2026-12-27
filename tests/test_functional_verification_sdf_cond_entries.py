@@ -120,3 +120,19 @@ def test_the_instance_is_read_before_the_delay_clause():
 )
 def test_the_wrapper_declares_the_sdf_unit_and_a_thousandth_of_it(unit, expected):
     assert entries._precision(unit) == expected
+
+
+@pytest.mark.parametrize(
+    ("unit", "operands", "expected"),
+    [
+        ("1ns", ["0.022", "0.020:0.022:0.024"], ("1ns", "1ps")),
+        ("1ns", ["0.0003:0.0004:0.0005"], ("1ns", "100fs")),
+        ("1ns", ["1", "0.000001"], ("1ns", "1fs")),
+        ("100ps", ["0.00001"], ("100ps", "1fs")),
+        ("1ns", ["0.0000001"], None),  # finer than 1fs
+        ("1fs", ["0.5"], None),
+        ("1ns", ["1:-1:2"], None),  # negative
+    ],
+)
+def test_the_precision_represents_every_operand_or_none_does(unit, operands, expected):
+    assert entries._precision(unit, operands) == expected

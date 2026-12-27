@@ -539,6 +539,7 @@
         "klayout_tools.functional_verification_sdf",
         "klayout_tools.functional_verification_sdf_cond_entries",
         "klayout_tools.functional_verification_sdf_cond_model",
+        "klayout_tools.functional_verification_sdf_cond_placement",
         "klayout_tools.functional_verification_sdf_cond_plan",
         "klayout_tools.functional_verification_sdf_cond_twin",
         "klayout_tools.functional_verification_sdf_cond_wrapper",

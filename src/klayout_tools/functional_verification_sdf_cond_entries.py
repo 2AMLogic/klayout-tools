@@ -19,7 +19,9 @@ non-``IOPATH`` delay entry) is recorded beside, so
 from __future__ import annotations
 
 import re
+from collections.abc import Sequence
 from decimal import Decimal
+from fractions import Fraction
 from typing import NamedTuple
 
 from . import sdf_syntax
@@ -212,13 +214,22 @@ def _carried(raw: str) -> bool:
     return _cond_entry(raw) is not None
 
 
-def _precision(unit: str) -> tuple[str, str]:
+def _precision(unit: str, operands: Sequence[str] = ()) -> tuple[str, str] | None:
     """``(timeunit, timeprecision)`` of a wrapper: the SDF's ``TIMESCALE``
-    unit, and a thousandth of it (never finer than ``1fs``)."""
+    unit, and a thousandth of it (never finer than ``1fs``), refined until it
+    represents every member of the delay ``operands`` exactly. ``None`` when
+    one is negative or finer than ``1fs``, so no precision can."""
     parsed = sdf_syntax.parse_time_unit(unit)
     assert parsed is not None, unit
     amount, unit_fs = parsed
     finer = max(unit_fs // 1000, 1)
+    for operand in operands:
+        for member in operand.split(":"):
+            value = Fraction(member) * unit_fs
+            if value < 0 or value.denominator != 1:
+                return None
+            while value.numerator % finer:
+                finer //= 10
     for step, name in _UNITS_FS:
         if finer % step == 0 and finer // step in (1, 10, 100):
             return amount, f"{finer // step}{name}"

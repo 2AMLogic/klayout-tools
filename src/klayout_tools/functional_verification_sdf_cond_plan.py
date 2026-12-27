@@ -44,6 +44,15 @@ def _module_declarations(module: str) -> re.Pattern[str]:
     return re.compile(rf"(?<![\w$])module\s+{re.escape(module)}(?![\w$])")
 
 
+class _Model(NamedTuple):
+    """What the sources say about one cell type, read once per run."""
+
+    declared: int
+    chunks: int
+    ports: list[_Port] | None
+    paths: list | None
+
+
 class _Plan(NamedTuple):
     """A wrappable cell: its wrapper module's name, port declarations,
     ``specify`` lines and the ``arcs`` its report entry lists."""
@@ -53,13 +62,27 @@ class _Plan(NamedTuple):
     ports: list[_Port]
     paths: list[str]
     arcs: list[dict[str, Any]]
+    #: ``(timeunit, timeprecision)``, filled in once the operands are known.
+    precision: tuple[str, str] = ("", "")
 
 
 class _Uncovered(Exception):
     """Why an instance cannot be wrapped exactly; the refusal stands for it."""
 
 
-def _plan(cell: _Cell, stripped: list[str], declared: set[str]) -> _Plan:
+def _read_model(celltype: str, stripped: list[str]) -> _Model:
+    declared = sum(
+        len(_module_declarations(celltype).findall(text)) for text in stripped
+    )
+    chunks = [chunk for text in stripped if (chunk := module_chunk(text, celltype))]
+    if declared != 1 or len(chunks) != 1:
+        return _Model(declared, len(chunks), None, None)
+    return _Model(declared, 1, module_ports(chunks[0]), model_paths(chunks[0]))
+
+
+def _plan(
+    cell: _Cell, stripped: list[str], declared: set[str], models: dict[str, _Model]
+) -> _Plan:
     """The wrapper for ``cell``; raises :class:`_Uncovered` for every shape
     the wrapper does not cover exactly."""
     for name, what in ((cell.instance, "INSTANCE"), (cell.celltype, "CELLTYPE")):
@@ -74,19 +97,15 @@ def _plan(cell: _Cell, stripped: list[str], declared: set[str]) -> _Plan:
             "its CELL holds an entry the wrapper does not carry (CONDELSE, "
             "INCREMENT or a non-IOPATH delay entry)"
         )
-    declared_count = sum(
-        len(_module_declarations(cell.celltype).findall(text)) for text in stripped
+    model = models.get(cell.celltype) or models.setdefault(
+        cell.celltype, _read_model(cell.celltype, stripped)
     )
-    chunks = [
-        chunk for text in stripped if (chunk := module_chunk(text, cell.celltype))
-    ]
-    if declared_count != 1 or len(chunks) != 1:
+    if model.declared != 1 or model.chunks != 1:
         raise _Uncovered(
             f"request.sources declares module {cell.celltype!r} "
-            f"{declared_count} times, not once"
+            f"{model.declared} times, not once"
         )
-    ports = module_ports(chunks[0])
-    paths = model_paths(chunks[0])
+    ports, paths = model.ports, model.paths
     if ports is None:
         raise _Uncovered(
             f"the ports of module {cell.celltype!r} are not all scalar inputs "
@@ -193,4 +212,5 @@ def _parsed(condition: str, what: str, arc: str, inputs: set[str]) -> tuple:
 def _delay(entry: _Entry) -> str:
     delays = entry.delays
     assert delays is not None
-    return delays[0] if len(delays) == 1 else f"({delays[0]}, {delays[1]})"
+    # Parenthesized even when single: Verilog rejects a bare min:typ:max.
+    return f"({', '.join(delays)})"

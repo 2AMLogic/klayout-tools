@@ -201,24 +201,24 @@ def test_zero_delay_reads_literals_only(delay, zero):
     [
         ("~B", ("not", ("sig", "B")), "~B"),
         ("!B", ("not", ("sig", "B")), "~B"),
-        ("B==1'b1", ("sig", "B"), "B"),
-        ("1 == B", ("sig", "B"), "B"),
-        ("B != 1", ("not", ("sig", "B")), "~B"),
-        ("B===1'b0", ("not", ("sig", "B")), "~B"),
-        ("A !== 1'b1", ("not", ("sig", "A")), "~A"),
+        ("B==1'b1", ("==", ("sig", "B"), ("lit", 1)), "(B == 1'b1)"),
+        ("1 == B", ("==", ("lit", 1), ("sig", "B")), "(1'b1 == B)"),
+        ("B != 1", ("!=", ("sig", "B"), ("lit", 1)), "(B != 1'b1)"),
+        ("B===1'b0", ("===", ("sig", "B"), ("lit", 0)), "(B === 1'b0)"),
+        ("A !== 1'b1", ("!==", ("sig", "A"), ("lit", 1)), "(A !== 1'b1)"),
         ("(~A & B)", ("and", ("not", ("sig", "A")), ("sig", "B")), "(~A & B)"),
         ("A&&B", ("and", ("sig", "A"), ("sig", "B")), "(A & B)"),
         ("A || ~B", ("or", ("sig", "A"), ("not", ("sig", "B"))), "(A | ~B)"),
         ("A^B", ("xor", ("sig", "A"), ("sig", "B")), "(A ^ B)"),
-        ("A == B", ("not", ("xor", ("sig", "A"), ("sig", "B"))), "~((A ^ B))"),
-        ("A != B", ("xor", ("sig", "A"), ("sig", "B")), "(A ^ B)"),
+        ("A == B", ("==", ("sig", "A"), ("sig", "B")), "(A == B)"),
+        ("A != B", ("!=", ("sig", "A"), ("sig", "B")), "(A != B)"),
         ("1'b0", ("lit", 0), "1'b0"),
-        ("1'b1 == 1", ("lit", 1), "1'b1"),
+        ("1'b1 == 1", ("==", ("lit", 1), ("lit", 1)), "(1'b1 == 1'b1)"),
         ("~(A & B)", ("not", ("and", ("sig", "A"), ("sig", "B"))), "~((A & B))"),
         ("  B  ", ("sig", "B"), "B"),
     ],
 )
-def test_conditions_canonicalize_to_literals_signals_not_and_the_bitwise_ops(
+def test_conditions_canonicalize_the_bitwise_ops_and_keep_each_equality(
     condition, tree, text
 ):
     parsed = model.parse_condition(condition, _INPUTS)
@@ -228,7 +228,7 @@ def test_conditions_canonicalize_to_literals_signals_not_and_the_bitwise_ops(
 def test_verilog_precedence_equality_binds_tighter_than_the_bitwise_ops():
     assert model.parse_condition("A == 1'b1 & B", _INPUTS) == (
         "and",
-        ("sig", "A"),
+        ("==", ("sig", "A"), ("lit", 1)),
         ("sig", "B"),
     )
     assert model.parse_condition("A | B & ~A", _INPUTS) == (
@@ -269,7 +269,15 @@ def test_a_condition_outside_the_grammar_is_refused(condition):
     ("left", "right", "same"),
     [
         ("~B", "B==1'b0", True),
-        ("(A & B) | (A & ~B)", "A", True),
+        ("B==1'b1", "B", True),
+        ("B != 1'b1", "~B", True),
+        ("A ^ B", "A != B", True),
+        # Four-state: an unknown input tells these apart (issue #11246).
+        ("B !== 1'b1", "~B", False),
+        ("B === 1'b1", "B", False),
+        ("B === 1'b0", "~B", False),
+        ("(A & B) | (A & ~B)", "A", False),
+        ("(B == 1'b1) === A", "B === A", False),
         ("~(A | B)", "~A & ~B", True),
         ("A ^ B", "~(A == B)", True),
         ("A & B", "A | B", False),
@@ -277,7 +285,7 @@ def test_a_condition_outside_the_grammar_is_refused(condition):
         ("A", "1'b1", False),
     ],
 )
-def test_equivalence_is_agreement_on_every_assignment(left, right, same):
+def test_equivalence_is_agreement_on_every_four_state_assignment(left, right, same):
     assert (
         model.equivalent(
             model.parse_condition(left, _INPUTS), model.parse_condition(right, _INPUTS)

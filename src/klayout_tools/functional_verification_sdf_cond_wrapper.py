@@ -25,16 +25,17 @@ model path is a level-sensitive ``if`` path with a zero delay of its own,
 matched one to one with an SDF entry whose condition is equivalent
 (:mod:`functional_verification_sdf_cond_model`, decided in
 :mod:`functional_verification_sdf_cond_plan`); and the instance is a plain
-single instance of a flat structural scope module that is itself
-instantiated at most once. Every other shape is recorded as *uncovered*,
+single instance of a flat structural scope module that is provably
+elaborated once (:mod:`functional_verification_sdf_cond_placement`). Every
+other shape is recorded as *uncovered*,
 with its reason, and the refusal stands unchanged for it. ``INTERCONNECT``
 entries onto and from the instance are untouched: the instance keeps its
 name, and the wrapper's ports carry the cell's own port names.
 
 The wrapper declares the SDF's ``TIMESCALE`` unit as its ``timeunit`` and a
-``timeprecision`` a thousand times finer, which requires SystemVerilog.
-A carried delay is the SDF's value to three decimal places whatever the
-cell model's own ``timescale``
+``timeprecision`` a thousand times finer -- or as fine as its operands need,
+down to ``1fs`` -- which requires SystemVerilog. A carried delay is the SDF's
+value exactly whatever the cell model's own ``timescale``
 (issue #7983 cannot recur for a carried arc); VVP's clock may therefore run
 finer than the models' own precision. No `` `timescale `` directive is
 written, so the units of the sources compiled after the wrapper file (the
@@ -60,13 +61,11 @@ from .functional_verification_sdf_cond_entries import (
     _cond_cells,
     _precision,
 )
-from .functional_verification_sdf_cond_model import (
-    is_flat_module,
-    module_chunk,
-    strip_verilog,
-)
+from .functional_verification_sdf_cond_model import strip_verilog
+from .functional_verification_sdf_cond_placement import _locate, _scope
 from .functional_verification_sdf_cond_plan import (
     INNER_INSTANCE,
+    _Model,
     _Plan,
     _plan,
     _Uncovered,
@@ -96,73 +95,6 @@ class _Step(NamedTuple):
     sources: list[str]
     carried: list[dict[str, Any]]
     uncovered: list[dict[str, str]]
-
-
-class _Scope(NamedTuple):
-    """The annotation scope's module, ready to be rewritten: which stripped
-    source holds it, its chunk, that chunk's offset in the source, its name."""
-
-    host: int
-    chunk: str
-    offset: int
-    name: str
-
-
-def _scope(stripped: list[str], scope: str, allowed: set[int]) -> _Scope | str:
-    """The scope module at ``scope``, or why it cannot be rewritten: it is
-    not declared exactly once, it is not a flat structural netlist, or its
-    name does not occur ``allowed`` times -- once for its declaration plus
-    the instances of it the sources may hold (none for a DUT that is the
-    root, one for a bench's or a parent's instance)."""
-    chunks = [module_chunk(text, scope) for text in stripped]
-    hosts = [index for index, chunk in enumerate(chunks) if chunk is not None]
-    if len(hosts) != 1:
-        return (
-            f"the annotation scope's module {scope!r} is not declared exactly "
-            "once in request.sources"
-        )
-    chunk = next(chunk for chunk in chunks if chunk is not None)
-    if not is_flat_module(chunk):
-        return f"module {scope!r} is not a flat structural netlist"
-    word = re.compile(rf"(?<![\w$]){re.escape(scope)}(?![\w$])")
-    occurrences = sum(len(word.findall(text)) for text in stripped)
-    if occurrences not in allowed:
-        return (
-            f"module {scope!r} is instantiated {occurrences - 1} time(s), so its "
-            "body cannot be rewritten for one instance"
-        )
-    return _Scope(hosts[0], chunk, stripped[hosts[0]].index(chunk), scope)
-
-
-def _locate(scope: _Scope, celltype: str, instance: str) -> tuple[int, int, int]:
-    """``(source index, start, end)`` of the module-type token of the one
-    plain ``celltype instance (`` declaration that is a module item of the
-    scope module; raises :class:`_Uncovered` for every other placement."""
-    found = list(
-        re.finditer(
-            rf"(?<![\w$.]){re.escape(celltype)}(?![\w$])\s+{re.escape(instance)}(?![\w$])\s*\(",
-            scope.chunk,
-        )
-    )
-    if len(found) != 1:
-        raise _Uncovered(
-            f"{celltype} {instance} is not declared once as a plain single "
-            f"instance in module {scope.name!r}"
-        )
-    match = found[0]
-    close = _sdf_matching_paren(scope.chunk, match.end() - 1)
-    if not scope.chunk[: match.start()].rstrip().endswith(";") or not scope.chunk[
-        close + 1 :
-    ].lstrip().startswith(";"):
-        raise _Uncovered(
-            f"instance {instance!r} of {celltype} is not a module item of its own "
-            "in the annotation scope"
-        )
-    return (
-        scope.host,
-        scope.offset + match.start(),
-        scope.offset + match.start() + len(celltype),
-    )
 
 
 def _carry_cond_paths(
@@ -267,19 +199,27 @@ def _apply_sdf_cond_wrapper(
     declared = {name for source in stripped for name in _MODULE_NAME_RE.findall(source)}
     # The DUT itself may be instantiated by a bench (once) or by nobody (it
     # is the root); a scoped submodule, by its parent once.
-    ready = _scope(stripped, scope, {2 if nested or scope != top else 1})
+    allowed = {2 if nested or scope != top else 1}
+    ready = _scope([raw for _, _, raw in pairs], scope, allowed, build_args)
+    unit = _sdf_timescale(_sdf_syntax(text))
+    models: dict[str, _Model] = {}
     plans: list[tuple[_Plan, tuple[int, int, int]]] = []
     uncovered: list[dict[str, str]] = []
     for cell in cells:
         try:
             if isinstance(ready, str):
                 raise _Uncovered(ready)
-            plans.append(
-                (
-                    _plan(cell, stripped, declared),
-                    _locate(ready, cell.celltype, cell.instance),
-                )
+            plan = _plan(cell, stripped, declared, models)
+            precision = _precision(
+                unit, [d for entry in cell.entries for d in entry.delays or ()]
             )
+            if precision is None:
+                raise _Uncovered(
+                    "a COND delay operand is negative or finer than 1fs, which "
+                    "the wrapper cannot represent"
+                )
+            location = _locate(ready, cell.celltype, cell.instance)
+            plans.append((plan._replace(precision=precision), location))
         except _Uncovered as exc:
             uncovered.append(
                 {
@@ -290,12 +230,9 @@ def _apply_sdf_cond_wrapper(
             )
     if not plans:
         return _Step(sdf_path, sources, [], uncovered)
-    unit, precision = _precision(_sdf_timescale(_sdf_syntax(text)))
     os.makedirs(output_dir, exist_ok=True)
     wrapper_path = os.path.join(output_dir, WRAPPER_FILE)
-    _write(
-        wrapper_path, "".join(_wrapper_text(plan, unit, precision) for plan, _ in plans)
-    )
+    _write(wrapper_path, "".join(_wrapper_text(plan) for plan, _ in plans))
     copies = {
         index: _rewrite_source(
             pairs, index, edits, os.path.join(output_dir, SOURCE_COPIES)
@@ -397,10 +334,11 @@ def _rewrite_source(
     return copy_path
 
 
-def _wrapper_text(plan: _Plan, unit: str, precision: str) -> str:
+def _wrapper_text(plan: _Plan) -> str:
     """One wrapper module: the cell's ports re-declared, the SDF's unit, the
     inner instance of the unmodified model, and the ``if`` paths."""
     cell = plan.cell
+    unit, precision = plan.precision
     ports = ", ".join(f"{port.direction} {port.name}" for port in plan.ports)
     connections = ", ".join(f".{port.name}({port.name})" for port in plan.ports)
     return (

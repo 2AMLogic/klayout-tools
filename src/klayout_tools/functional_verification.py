@@ -1834,7 +1834,7 @@ def run_functional_verification(
         )
     # DUT lookup must see the same scoped defines and includes as the build (#3290).
     sources, scoped_include_dirs = _write_scoped_define_wrappers(
-        sources, source_defines, output_dir
+        sources, run_inputs.rekey_defines(source_defines, sources), output_dir
     )
     includes = [*includes, *scoped_include_dirs]
     initial_state_info: dict[str, Any] = {}

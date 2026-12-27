@@ -8,6 +8,7 @@ The fixtures are ``tests/test_functional_verification_sdf_cond_wrapper.py``'s.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -268,3 +269,99 @@ def test_integration_cocotb_path_carries_the_entries(tmp_path):
     sdf = report["environment"]["sdf"]
     assert sdf["dropped"] == {} and sdf["time_unit"] == "1ns"
     assert sdf["cond_path_wrappers"][0]["instance"] == "u"
+
+
+def _buffer_report(tmp_path: Path, condition: str, entry: str, bench: str):
+    """Run a one-arc buffer whose model and SDF share ``condition``."""
+    cell = (
+        "`timescale 1ns/1ps\nmodule bufx (Y, A, B);\n  output Y;\n  input A, B;\n"
+        f"  assign Y = A;\n  specify\n    if ({condition}) (A => Y) = 0;\n"
+        "  endspecify\nendmodule\n"
+    )
+    top = _TOP.replace("cellx u", "bufx u")
+    request = _request(
+        tmp_path,
+        _sdf(_cell("u", entry, celltype="bufx")),
+        top=top,
+        bench="`timescale 1ns/1fs\nmodule tb;\n  reg a = 0, b;\n  wire y;\n"
+        f"  top dut(.a(a), .b(b), .y(y));\n  initial begin\n{bench}"
+        "    $finish;\n  end\nendmodule\n",
+    )
+    _write(tmp_path / "cellx.v", cell)
+    return run_functional_verification(request)
+
+
+def _rise_after(stimulus: str, before: str, after: str) -> str:
+    """Raise `a` at 20 ns; `y` still low at ``before`` ns past it, high by
+    ``after``."""
+    return (
+        f"    {stimulus}\n    #20 a = 1;\n    #{before} if (y !== 0) $finish;\n"
+        f'    #({after} - {before}) if (y === 1) $display("PASS");\n'
+    )
+
+
+@SKIP_NO_ICARUS
+def test_integration_a_case_inequality_keeps_its_delay_on_an_unknown_input(tmp_path):
+    report = _buffer_report(
+        tmp_path,
+        "B !== 1'b1",
+        "(COND B!==1'b1 (IOPATH A Y (2) (2)))",
+        _rise_after("b = 1'bx;", "1.999", "2.001"),
+    )
+    assert report["status"] == "pass", report["tests"]
+
+
+@SKIP_NO_ICARUS
+def test_integration_a_delay_below_a_picosecond_is_not_rounded_away(tmp_path):
+    report = _buffer_report(
+        tmp_path,
+        "B",
+        "(COND B (IOPATH A Y (0.0003:0.0004:0.0005) (0.0003:0.0004:0.0005)))",
+        _rise_after("b = 1;", "0.000399", "0.000401"),
+    )
+    assert report["status"] == "pass", report["tests"]
+
+
+@SKIP_NO_ICARUS
+def test_integration_a_single_triple_operand_compiles_and_selects_typ(tmp_path):
+    report = _buffer_report(
+        tmp_path,
+        "B",
+        "(COND B (IOPATH A Y (1:2:3)))",
+        _rise_after("b = 1;", "1.999", "2.001"),
+    )
+    assert report["status"] == "pass", report["tests"]
+
+
+@SKIP_NO_ICARUS
+def test_integration_a_sibling_outside_the_scope_is_not_given_the_delays(tmp_path):
+    bench = _bench(_EDGES["typ"]).replace(
+        ".y(y));", ".y(y)), sibling(.a(a), .b(b), .y());"
+    )
+    with pytest.raises(FunctionalVerificationError, match="before the build") as err:
+        run_functional_verification(_request(tmp_path, _sdf(_four()), bench=bench))
+    assert "not provably elaborated once" in str(err.value) or "instantiated" in str(
+        err.value
+    )
+
+
+@SKIP_NO_ICARUS
+def test_integration_the_netlist_copy_keeps_its_scoped_defines(tmp_path):
+    # `USE_A` selects the XOR's first input: without it the netlist inverts.
+    top = _TOP.replace(
+        "  cellx u (.A(a),",
+        "  wire x;\n`ifdef USE_A\n  assign x = a;\n`else\n  assign x = ~a;\n"
+        "`endif\n  cellx u (.A(x),",
+    )
+    path = _request(tmp_path, _sdf(_four()), top=top, bench=_bench(_EDGES["typ"]))
+    request = json.loads(Path(path).read_text(encoding="utf-8"))
+    request["options"]["source_defines"] = {request["sources"][1]: {"USE_A": "1"}}
+    report = run_functional_verification(_write(Path(path), json.dumps(request)))
+
+    assert report["status"] == "pass", report["tests"]
+    assert report["environment"]["sdf"]["cond_path_wrappers"][0]["instance"] == "u"
+    (echo,) = report["environment"]["source_defines"]
+    assert echo["defines"] == {"USE_A": "1"}
+    # The echo names the caller's file, not the build copy.
+    original = (tmp_path / "top.v").read_bytes()
+    assert echo["source"]["sha256"].endswith(hashlib.sha256(original).hexdigest())
