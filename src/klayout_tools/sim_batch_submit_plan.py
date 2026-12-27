@@ -104,11 +104,10 @@ def prepare_model_uploads(
     entries = {**reusable, **pending}
     jobs = set(reusable) - set(never_uploaded)
 
-    def refusal(index: int) -> SimError:
+    def refusal(index: int, remedy: str) -> SimError:
         return SimError(
             f"--submit-only: shard map {path}: cannot verify the staged inputs "
-            f"for shard {index}; restore the original inputs, collect the "
-            "recorded jobs with --attach, or use a distinct -o directory",
+            f"for shard {index}; {remedy}",
             code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
         )
 
@@ -117,7 +116,11 @@ def prepare_model_uploads(
         spec, digest = seal_shard_inputs(prepare(index, entry["job_id"]))
         recorded = entry.get("inputs_sha256")
         if jobs and (key in jobs or recorded is not None) and recorded != digest:
-            raise refusal(index)
+            raise refusal(
+                index,
+                "restore the original inputs, collect the recorded jobs with "
+                "--attach, or use a distinct -o directory",
+            )
         if entry.get("state") == "pending":
             uploads[index] = spec
         entry["inputs_sha256"] = digest
@@ -125,7 +128,11 @@ def prepare_model_uploads(
         for key, entry in entries.items():
             spec = prepare(int(key), entry["job_id"])
             if seal_shard_inputs(spec)[1] != entry["inputs_sha256"]:
-                raise refusal(int(key))
+                raise refusal(
+                    int(key),
+                    "they changed while the shards were being prepared, so retry "
+                    "once they are stable",
+                )
     return uploads
 
 
