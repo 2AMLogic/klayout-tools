@@ -8489,8 +8489,10 @@ cell its patterns match.
 A request with neither a glob nor a guide emits the script it did before
 issue #11289.
 
-**Inserted repeaters** (issue #11303). `repair_design`, `repair_timing` and
-`clock_tree_synthesis` run after the fences are installed, and on OpenROAD
+#### Inserted repeaters
+
+`repair_design`, `repair_timing` and `clock_tree_synthesis` run after the
+fences are installed (issue #11303), and on OpenROAD
 `26Q3-1510-g6cb3f2b704` none of them adds its new buffers to a fence's group,
 even when the buffered net runs between two of the fence's cells. A buffer
 the timing-driven global placement inserts on a child's own net is even
@@ -8544,8 +8546,10 @@ or both qualified, and `group` is the OpenDB group the repeater ended in
 at `target_stage: "floorplan"` the list is empty. A surviving repeater
 appears under every stage it is still outside, and `--resume` reports the
 same findings as a fresh run: each stage's model is one of the artifacts a
-resumed stage must keep. `fence_audit` reports and never fails the run; a
-member itself outside its fence still does.
+resumed stage must keep. The `warnings[]` entry for a stage that ran again
+without the binder comes only from the run that executed it, so a `--resume`
+that reuses the stage does not repeat it. `fence_audit` reports and never
+fails the run; a member itself outside its fence still does.
 
 ### Fixed instance groups
 
