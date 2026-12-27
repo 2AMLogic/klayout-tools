@@ -331,9 +331,6 @@ def run_pex_dry_run(
         mom_rlc_net=mom_rlc_net,
         measure_command=measure_command,
         extract_only=extract_only,
-        submit_only=submit_only,
-        attach=attach,
-        resume=resume,
         schematic_top=schematic_top,
         bind_pins_by_name=bind_pins_by_name,
     )
