@@ -194,6 +194,10 @@ _CUT = {"name": "X", "nominal_ohm": 1.0}
         ("diffusion", _CONDUCTOR),
         ("poly_contact", _CUT),
         ("diffusion_contacts", {"nfet_sd": _CUT, "pfet_sd": None}),
+        (
+            "cross_layer_sidewalls",
+            [{"role_a": 0, "role_b": "poly", "cap_ff_um": 0.05, "lookback_um": 0.3}],
+        ),
     ],
 )
 def test_finfet_deck_refuses_roles_it_cannot_extract(tmp_path, key, value):
@@ -247,6 +251,39 @@ def test_a_linked_file_is_recorded_and_checked_as_the_link(tmp_path):
     assert rerun_extract_report(path)["status"] == "drifted"
 
 
+def test_parent_after_a_directory_link_keeps_the_selected_file(tmp_path, monkeypatch):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    monkeypatch.chdir(tmp_path)
+    models = tmp_path / "release" / "models"
+    models.mkdir(parents=True)
+    (tmp_path / "current").symlink_to(models)
+    selected = "current/../coeff.json"
+    doc = document()
+    write_file(models.parent, doc)
+    doc["metals"][0]["sheet_res_ohm_sq"] = 3.0
+    write_file(tmp_path, doc)
+    make_wiring_layout().write("w.gds")
+    report = run_extract("w.gds", None, parasitics=True, parasitics_file=selected)
+    assert report["parasitics"]["coefficient_file"]["path"] == {
+        "path": selected,
+        "scope": "repo",
+    }
+    path = tmp_path / "report.json"
+    path.write_text(json.dumps(report))
+    assert check_extract_report(str(path))["status"] == "match"
+    assert rerun_extract_report(str(path))["status"] == "match"
+
+    with one_snapshot():
+        chosen = load_parasitics_file(selected, deck=None)
+        other = load_parasitics_file("coeff.json", deck=None)
+        assert chosen.sha256 == report["parasitics"]["coefficient_file"]["sha256"]
+        assert other.sha256 != chosen.sha256
+
+    (tmp_path / "current").unlink()
+    (tmp_path / "current").symlink_to(models.parent)
+    assert check_extract_report(str(path))["status"] == "drifted"
+
+
 def test_a_link_leaving_the_checkout_is_external(tmp_path):
     repo = tmp_path / "repo"
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
@@ -268,6 +305,15 @@ def test_a_link_no_clone_would_hold_is_external(tmp_path):
         link.symlink_to(target)
         record = load_parasitics_file(str(link), deck=None).report_block(repo_root=root)
         assert record["path"] == {"path": None, "scope": "external"}
+
+    # The file is in the checkout but replaying this spelling needs an
+    # intermediate directory from outside it.
+    (repo / "outside").symlink_to(tmp_path)
+    through_outside = repo / "outside" / repo.name / target.name
+    record = load_parasitics_file(str(through_outside), deck=None).report_block(
+        repo_root=root
+    )
+    assert record["path"] == {"path": None, "scope": "external"}
 
 
 # --------------------------------------------------------------------------- #

@@ -33,6 +33,7 @@ import os
 from collections.abc import Iterator, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Any
 
 from ._digest import sha256_file
@@ -66,7 +67,6 @@ from .parasitics_file_schema import ParasiticsFileError as ParasiticsFileError
 from .parasitics_file_schema import (
     coefficient_deck,
     layer_deck,
-    require_beol_roles,
     require_devices,
     resolve_layers,
 )
@@ -138,17 +138,20 @@ def _selected_path_field(selected: str, repo_root: str | None) -> dict[str, Any]
     root = os.path.realpath(
         repo_root or str(find_repo_root(os.path.dirname(os.path.realpath(selected))))
     )
-    head = selected
-    parts: list[str] = []
-    while os.path.realpath(head) != root:
-        head, tail = os.path.split(head)
-        if not tail:
+    path = Path(selected)
+    anchor = None
+    for parent in reversed(path.parents):
+        resolved = os.path.realpath(parent)
+        if anchor is None:
+            if resolved == root:
+                anchor = parent
+        elif not Path(resolved).is_relative_to(root) or (
+            isinstance(repo_root, CheckoutRoot) and repo_root.excludes(resolved)
+        ):
             return external
-        parts.insert(0, tail)
-    parent = os.path.join(root, *parts[:-1])
-    if isinstance(repo_root, CheckoutRoot) and repo_root.excludes(parent):
+    if anchor is None:
         return external
-    return {"path": "/".join(parts), "scope": "repo"}
+    return {"path": path.relative_to(anchor).as_posix(), "scope": "repo"}
 
 
 # --------------------------------------------------------------------------- #
@@ -300,9 +303,8 @@ def one_snapshot() -> Iterator[None]:
 
 def _read_bytes(path: str) -> bytes:
     cache = _SNAPSHOT.get()
-    key = os.path.abspath(path)
-    if cache is not None and key in cache:
-        return cache[key]
+    if cache is not None and path in cache:
+        return cache[path]
     if not os.path.isfile(path):
         raise ParasiticsFileError(f"file not found: {path}")
     try:
@@ -311,7 +313,7 @@ def _read_bytes(path: str) -> bytes:
     except OSError as exc:
         raise ParasiticsFileError(f"could not read '{path}': {exc}") from exc
     if cache is not None:
-        cache[key] = data
+        cache[path] = data
     return data
 
 
@@ -334,6 +336,27 @@ def _read_document(path: str) -> tuple[Mapping[str, Any], str]:
     return document, hashlib.sha256(data).hexdigest()
 
 
+def _require_beol_roles(parasitics: ParasiticsDeck) -> None:
+    """The FinFET engine registers no poly or diffusion geometry, so it can
+    apply coefficients to the metal stack only."""
+    bound = [
+        key
+        for key, modelled in (
+            ("diffusion", parasitics.diffusion is not None),
+            ("poly", parasitics.poly is not None),
+            ("cross_layer_sidewalls", "poly" in parasitics.cross_layer_roles),
+            ("poly_contact", parasitics.poly_contact is not None),
+            ("diffusion_contacts", bool(parasitics.diffusion_contacts)),
+        )
+        if modelled
+    ]
+    if bound:
+        raise ParasiticsFileError(
+            f"{', '.join(map(repr, bound))} cannot be applied with a FinFET "
+            "--deck, which extracts metal-stack parasitics only"
+        )
+
+
 def load_parasitics_file(
     path: str,
     *,
@@ -350,6 +373,9 @@ def load_parasitics_file(
     coefficients. Raises :class:`ParasiticsFileError` for anything the file
     gets wrong.
     """
+    # Anchor once for reading, snapshot lookup and replay. abspath collapses
+    # '..' before the OS has traversed a preceding directory symlink.
+    path = os.path.join(os.getcwd(), path)
     document, digest = _read_document(path)
     n_metals, layers = resolve_layers(document, deck)
     _check_deck_options(deck_options, deck)
@@ -357,13 +383,13 @@ def load_parasitics_file(
         coefficient_deck(document, n_metals), _selected_corner(deck_options)
     )
     if isinstance(deck, FinFETExtractionDeck):
-        require_beol_roles(parasitics)
+        _require_beol_roles(parasitics)
     extraction_deck = None
     if layers is not None:
         extraction_deck = layer_deck(layers)
         require_devices(parasitics, extraction_deck)
     return ParasiticsFile(
-        path=os.path.abspath(path),
+        path=path,
         sha256=digest,
         parasitics=parasitics,
         extraction_deck=extraction_deck,

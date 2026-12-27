@@ -36,6 +36,37 @@ def error(tmp_path: Path, doc: dict, **kwargs) -> str:
     return message
 
 
+_CROSS = {"role_a": "poly", "role_b": 0, "cap_ff_um": 0.1, "lookback_um": 0.3}
+
+
+@pytest.mark.parametrize(
+    "rows, message",
+    [
+        ({}, "array"),
+        ([None], "JSON object"),
+        ([{}], "missing key"),
+        ([_CROSS | {"typo": 1}], "unknown key"),
+        ([_CROSS | {"role_a": "metal0"}], "role_a"),
+        *[([_CROSS | {"role_b": v}], "role_b") for v in [-1, 3, True, 1.0]],
+        ([_CROSS | {"role_a": 0}], "differ"),
+        ([_CROSS, _CROSS | {"role_a": 0, "role_b": "poly"}], "duplicate"),
+        ([_CROSS | {"cap_ff_um": -1}], "cap_ff_um"),
+        ([_CROSS | {"lookback_um": None}], "lookback_um"),
+    ],
+)
+def test_invalid_cross_layer_rows_name_the_key(tmp_path, rows, message):
+    doc = document() | {"cross_layer_sidewalls": rows}
+    reason = error(tmp_path, doc, deck=None)
+    assert "cross_layer_sidewalls" in reason and message in reason
+
+
+@pytest.mark.parametrize("rows", [None, []])
+def test_empty_cross_layer_table(tmp_path, rows):
+    doc = document() | {"cross_layer_sidewalls": rows}
+    loaded = load_parasitics_file(str(write_file(tmp_path, doc)), deck=None)
+    assert loaded.parasitics.cross_layer_sidewalls == ()
+
+
 def test_a_complete_deckless_file_builds_both_decks(tmp_path):
     loaded = load_parasitics_file(str(write_file(tmp_path, document())), deck=None)
     assert loaded.extraction_deck is not None

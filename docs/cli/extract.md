@@ -6902,23 +6902,26 @@ A complete file for a made-up three-level stack (every value invented):
   "metal_overlaps": [0.02, 0.01],
   "metal_sidewalls": [0.06, 0.05, null],
   "metal_sidewall_lookback_um": [0.2, 0.2, null],
+  "cross_layer_sidewalls": [
+    {"role_a": "poly", "role_b": 0, "cap_ff_um": 0.05, "lookback_um": 0.3}
+  ],
   "cuts": [{"name": "V1", "nominal_ohm": 5.0}, {"name": "V2", "nominal_ohm": 4.0}],
   "poly_contact": {"name": "PC", "nominal_ohm": 2.0},
   "diffusion_contacts": null
 }
 ```
 
-**The coefficient keys** are the fields of `ParasiticsDeck`, and every one
-must be present — `null` is the one way to say a role is not modelled, and it
-then appears in `metals_without_coefficient` /
-`overlap_pairs_without_coefficient` and their `warnings[]` entries exactly as
-a curated gap does (the warning names the file). A `null` or all-zero metal
-level still supplies the geometry of any `metal_overlaps` or `metal_sidewalls`
-term that reads it, and of the `unmodelled_overlaps` diagnostic. A net is
-reported if it has ground capacitance, series resistance or a coupling term,
-so zeroing capacitance keeps its resistors. With a FinFET `--deck` (asap7)
-only the metal stack is extracted: `diffusion`, `poly`, `poly_contact` and
-`diffusion_contacts` must model nothing.
+**The coefficient keys** follow `ParasiticsDeck`. All keys in the table are
+required except the sparse `cross_layer_sidewalls` table. Write `null` for
+an unmodelled conductor or overlap. The corresponding gap report and warning
+identify the missing coefficient and its file. A metal with unknown sheet
+resistance still supplies its physical geometry for coupling, cut landings
+and the resistance graph. A graph through that metal reports
+`sheet_resistance_unknown`. Nets with only cut landings still report their
+cut inventory, and a graph can price the via between two ideal conductors.
+With a FinFET `--deck` (asap7), only the metal stack is extracted.
+`diffusion`, `poly`, `poly_contact` and `diffusion_contacts` must model
+nothing, and both roles of each cross-layer row must be metal indices.
 
 The keys and their shapes:
 
@@ -6929,9 +6932,20 @@ The keys and their shapes:
 | `metal_overlaps` | array of numbers or `null` (fF/um²) | `len(metals) - 1` |
 | `metal_sidewalls` | array of numbers or `null` (fF/um) | one per metal |
 | `metal_sidewall_lookback_um` | array of numbers or `null` (um) | one per metal; each entry `null` exactly when its `metal_sidewalls` entry is |
+| `cross_layer_sidewalls` | array of cross-layer rows, or `null` | optional, one row per modelled unordered role pair |
 | `cuts` | array of cut objects or `null` | `len(metals) - 1`, index-aligned with the adjacent metal pairs; a written `lower_metal_index` must equal the entry's position |
 | `poly_contact` | a cut object, or `null` | — |
 | `diffusion_contacts` | `{"nfet_sd": cut, "pfet_sd": cut}` with both roles written and either `null`, or `null` | — |
+
+A **cross-layer row** names two distinct conductors in `role_a` and `role_b`.
+Each is `"poly"` or a zero-based integer index into `metals`.
+`cap_ff_um` gives the capacitance per micrometre of facing edge (fF/µm).
+`lookback_um` gives the exclusive edge-to-edge distance limit in µm.
+Both values must be finite and nonnegative. Reversing the roles names the
+same pair, so a second row in either order is an error. Omitting the table,
+writing `null`, or supplying an empty array models no cross-layer pairs.
+With `--critical-net`, the example row gives 0.5 fF for 10 µm of facing
+poly and metal 0 edges separated by 0.2 µm when either net is critical.
 
 A **conductor object** carries `sheet_res_ohm_sq`, `cap_area_ff_um2` and
 `cap_perim_ff_um` (required, numbers ≥ 0) and may carry the optional
@@ -7783,8 +7797,8 @@ than reading as "no coupling": a run with a critical-net selection carries
 `parasitics.cross_layer_pairs_without_coefficient`, listing every role pair
 the pass can couple but the deck does not (see "Curated-coefficient gaps"
 below). No `warnings[]` entry mirrors it — with no built-in coefficient it
-would fire on every such run. Until the coefficient file of #11236 lands, a
-row can only be set on a `ParasiticsDeck` object.
+would fire on every such run. Supply measured rows in the
+`cross_layer_sidewalls` table of the `--parasitics-file` JSON document.
 
 Output, additive:
 
@@ -10658,9 +10672,8 @@ is mirrored into top-level `warnings[]` the same way.
 The cross-layer lateral coupling family (`PARASITICS.cross_layer_sidewalls`)
 gets the same treatment, gated on the only runs its pass makes: the field is
 present only when a critical-net selection was requested. It names each
-uncurated pair among the roles the pass can couple — `"poly"` when the deck
-curates a poly coefficient, and every metal level with one; a role with no
-coefficient has no measured geometry and is never a pair. One entry per gap,
+uncurated pair among the roles the pass can couple. These are the poly and
+metal roles with a ground coefficient or a row in `cross_layer_sidewalls`. One entry per gap,
 `{"role_a", "role_b", "layer_a", "datatype_a", "layer_b", "datatype_b"}`
 (roles in canonical order, `"poly"` first as the lowest conductor, then
 ascending metal indices; the list sorted the same way). A deck-level

@@ -1,10 +1,7 @@
 """Validation of a parasitic coefficient file's JSON (issue #11236).
 
 The schema half of :mod:`klayout_tools.parasitics_file`, which owns the
-loading, the report fields and the ``--check`` rows; split so each module
-stays inside the file-size ratchet. Every function here turns one part of
-the decoded document into the :class:`~klayout_tools.decks` object the RC
-passes read, or raises :class:`ParasiticsFileError` naming the key at fault.
+loading and report fields. Schema errors name the key at fault.
 
 The rule throughout: nothing is silently zeroed. An unknown or missing key,
 a list of the wrong length, a negative or non-numeric value and a role bound
@@ -26,9 +23,9 @@ from .decks import (
     LayerRC,
     ParasiticsDeck,
 )
+from .decks.parasitics import POLY_ROLE, CrossLayerRC, CrossLayerRole
 
-#: The top-level coefficient keys. Every one must be present; ``null`` says
-#: the role is not modelled. ``layers`` is the only other top-level key.
+#: Required coefficient keys. The sparse cross-layer table defaults to no rows.
 COEFFICIENT_KEYS = (
     "diffusion",
     "poly",
@@ -280,10 +277,52 @@ def _diffusion_contacts(value: Any) -> tuple[tuple[str, CutRC], ...]:
     )
 
 
+def _cross_role(where: str, value: Any, n_metals: int) -> CrossLayerRole:
+    if value == POLY_ROLE or (is_int(value) and 0 <= value < n_metals):
+        return value
+    raise ParasiticsFileError(
+        f"{where} must be 'poly' or a metal index from 0 to {n_metals - 1}"
+    )
+
+
+def _cross_layer_sidewalls(value: Any, n_metals: int) -> tuple[CrossLayerRC, ...]:
+    if value is None:
+        return ()
+    if not isinstance(value, list):
+        raise ParasiticsFileError(
+            "cross_layer_sidewalls must be an array of role-pair rows"
+        )
+    rows: dict[tuple[CrossLayerRole, CrossLayerRole], CrossLayerRC] = {}
+    keys = ("role_a", "role_b", "cap_ff_um", "lookback_um")
+    for index, entry in enumerate(value):
+        where = f"cross_layer_sidewalls[{index}]"
+        obj = _object(where, entry)
+        _reject_unknown(where, obj, keys)
+        _require_keys(where, obj, keys)
+        a = _cross_role(f"{where}.role_a", obj["role_a"], n_metals)
+        b = _cross_role(f"{where}.role_b", obj["role_b"], n_metals)
+        if a == b:
+            raise ParasiticsFileError(f"{where}.role_a and role_b must differ")
+        row = CrossLayerRC(
+            a,
+            b,
+            _number(f"{where}.cap_ff_um", obj["cap_ff_um"]),
+            _number(f"{where}.lookback_um", obj["lookback_um"]),
+        )
+        if row.roles in rows:
+            raise ParasiticsFileError(
+                f"{where} is a duplicate of role pair {row.roles!r}"
+            )
+        rows[row.roles] = row
+    return tuple(rows.values())
+
+
 def coefficient_deck(document: Mapping[str, Any], n_metals: int) -> ParasiticsDeck:
     """The :class:`~klayout_tools.decks.ParasiticsDeck` the document's
     coefficient keys describe, for a stack of ``n_metals`` levels."""
-    _reject_unknown(_ROOT, document, (*COEFFICIENT_KEYS, "layers"))
+    _reject_unknown(
+        _ROOT, document, (*COEFFICIENT_KEYS, "cross_layer_sidewalls", "layers")
+    )
     _require_keys(_ROOT, document, COEFFICIENT_KEYS)
     pairs = n_metals - 1
     metals = tuple(
@@ -308,6 +347,9 @@ def coefficient_deck(document: Mapping[str, Any], n_metals: int) -> ParasiticsDe
         ),
         metal_sidewalls=tuple(sidewalls),
         metal_sidewall_lookback_um=tuple(lookbacks),
+        cross_layer_sidewalls=_cross_layer_sidewalls(
+            document.get("cross_layer_sidewalls"), n_metals
+        ),
         cuts=tuple(cut for cut in cuts if cut is not None),
         poly_contact=_cut("poly_contact", document["poly_contact"], index=None),
         diffusion_contacts=_diffusion_contacts(document["diffusion_contacts"]),
@@ -423,26 +465,6 @@ def require_devices(parasitics: ParasiticsDeck, deck: ExtractionDeck) -> None:
         raise ParasiticsFileError(
             f"{', '.join(map(repr, bound))} need(s) MOS source/drain geometry: "
             "bind layers.active and layers.nwell, or write null"
-        )
-
-
-def require_beol_roles(parasitics: ParasiticsDeck) -> None:
-    """The FinFET engine registers no poly or diffusion geometry, so it can
-    apply coefficients to the metal stack only."""
-    bound = [
-        key
-        for key, modelled in (
-            ("diffusion", parasitics.diffusion is not None),
-            ("poly", parasitics.poly is not None),
-            ("poly_contact", parasitics.poly_contact is not None),
-            ("diffusion_contacts", bool(parasitics.diffusion_contacts)),
-        )
-        if modelled
-    ]
-    if bound:
-        raise ParasiticsFileError(
-            f"{', '.join(map(repr, bound))} cannot be applied with a FinFET "
-            "--deck, which extracts metal-stack parasitics only: write null"
         )
 
 

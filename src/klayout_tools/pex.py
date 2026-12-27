@@ -1833,7 +1833,7 @@ def run_pex(
         tie_nets=tie_nets,
         resistance_network=resistance_network,
         digital_in_place=digital_in_place is not None,
-        merged=bool(deck_name),
+        merged=pex_runset.has_parasitic_source(deck_name, parasitics_file),
     )
 
     # Issue #1261: every input-path field this run's own JSON response

@@ -409,9 +409,8 @@ def _describe_parasitics_cross_layer_gaps(
     cross_layer_sidewalls`` curates a row for that role pair; every other
     pair contributes nothing, and nothing else in the JSON says so. The
     list names each uncurated pair among the roles the pass can couple --
-    ``"poly"`` when the deck curates a poly coefficient, and every metal
-    level with one; a role with no coefficient has no measured geometry and
-    is never a pair.
+    poly and metal levels that have ground coefficients or appear in a
+    cross-layer row.
 
     Returns one ``{"role_a", "role_b", "layer_a", "datatype_a", "layer_b",
     "datatype_b"}`` entry per gap, ``role_a``/``role_b`` in canonical order
@@ -421,12 +420,15 @@ def _describe_parasitics_cross_layer_gaps(
     the layout, like its two siblings; empty only when every pair has a
     row, which no built-in deck reaches.
     """
+    cross_roles = parasitics_deck.cross_layer_roles
     layers: dict[CrossLayerRole, tuple[int, int]] = {
         i: layer
-        for i, layer in enumerate(deck.metals)
-        if i < len(parasitics_deck.metals) and parasitics_deck.metals[i] is not None
+        for i, (layer, rc) in enumerate(
+            zip(deck.metals, parasitics_deck.metals, strict=False)
+        )
+        if rc is not None or i in cross_roles
     }
-    if parasitics_deck.poly is not None:
+    if parasitics_deck.poly is not None or POLY_ROLE in cross_roles:
         layers[POLY_ROLE] = deck.poly
     roles = sorted(layers, key=cross_layer_role_order)
     curated = {row.roles for row in parasitics_deck.cross_layer_sidewalls}

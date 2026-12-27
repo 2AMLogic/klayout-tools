@@ -312,11 +312,7 @@ class _GroundMeasurements:
     num_metals: int
     base_c_ff: dict[kdb.Net, float] = field(default_factory=dict)
     base_r_ohm: dict[kdb.Net, float] = field(default_factory=dict)
-    # metal_regions[i]: {net: Region} for every net with non-empty geometry
-    # on metal level i -- only populated for levels with a curated LayerRC
-    # (a level with none contributes no ground R/C either, matching the
-    # pre-existing `metals_without_coefficient` gap semantics). Also the one
-    # field the coupling pass (`extract_parasitics_coupling`) consumes.
+    # Physical plates used for coupling, including levels without ground R/C.
     metal_regions: list[dict[kdb.Net, kdb.Region]] = field(init=False)
     # role_regions[role]: {net: Region} for every non-metal role with
     # non-empty geometry -- the counterpart of `metal_regions` that the
@@ -483,10 +479,19 @@ def _measure_non_metal_roles(
         if area_um2 <= 0.0:
             continue
         state.role_regions.setdefault(role_name, {})[net] = role_region
+        role_drawn = drawn.get(role_name)
+        graph_collector.add_role(
+            net,
+            role_name,
+            layer_rc.sheet_res_ohm_sq if layer_rc else None,
+            role_region,
+            role_drawn,
+        )
+        if layer_rc is None:
+            continue
         role_c_ff = (
             area_um2 * layer_rc.cap_area_ff_um2 + perim_um * layer_rc.cap_perim_ff_um
         )
-        role_drawn = drawn.get(role_name)
         frag_sq: list[float] = []
         role_r_ohm = layer_rc.sheet_res_ohm_sq * _region_n_squares(
             role_region,
@@ -502,9 +507,6 @@ def _measure_non_metal_roles(
             )  # fmt: skip
             if dead_ohm is not None:
                 state.net_poly_dead_end_ohm[net] = dead_ohm
-        graph_collector.add_role(
-            net, role_name, layer_rc.sheet_res_ohm_sq, role_region, role_drawn
-        )
         c_ff += role_c_ff
         r_ohm += role_r_ohm
         state.net_role_c_ff[(net, role_name)] = role_c_ff
@@ -548,8 +550,8 @@ def _measure_metal_roles(
     ``Region`` (``metal_regions``, for the coupling pass) and its graph
     role. The metal *capacitance* is deliberately not totalled here: it
     still needs the coupling deduction, so Pass 3 derives it from the raw
-    area recorded here. A level with no coefficient records its ``Region``
-    and nothing else.
+    area recorded here. All physical conductors contribute to coupling,
+    the cut inventory and the graph, including those with unknown sheet R.
 
     Returns the running top-cell accumulators ``top_c_ff``/``top_r_ohm``
     (which :func:`_measure_non_metal_roles` started) with this net's metal
@@ -561,11 +563,18 @@ def _measure_metal_roles(
         region = l2n.polygons_of_net(net, metal_index[i])
         if region.is_empty():
             continue
+        role = f"metal{i}"
+        metal_drawn = drawn.get(role)
+        state.metal_regions[i][net] = region
+        landing_inventory.add_role(role, region)
+        graph_collector.add_role(
+            net,
+            role,
+            layer_rc.sheet_res_ohm_sq if layer_rc else None,
+            region,
+            metal_drawn,
+        )
         if layer_rc is None:
-            # Issue #11236: a `null` level has no ground C or series R, but
-            # it is still a plate for the coupling terms and for the
-            # non-adjacent-overlap diagnostic.
-            state.metal_regions[i][net] = region
             continue
         area_um2 = region.area() * dbu * dbu
         perim_um = region.perimeter() * dbu
@@ -574,17 +583,11 @@ def _measure_metal_roles(
         state.net_metal_area_um2[(net, i)] = area_um2
         state.net_metal_perim_um[(net, i)] = perim_um
         metal_ports = _metal_port_regions(net_contacts, net_vias, i)
-        metal_drawn = drawn.get(f"metal{i}")
         metal_r_ohm = layer_rc.sheet_res_ohm_sq * _region_n_squares(
             region, dbu, port_region=metal_ports, drawn_region=metal_drawn
         )
         state.net_metal_r_ohm[(net, i)] = metal_r_ohm
-        graph_collector.add_role(
-            net, f"metal{i}", layer_rc.sheet_res_ohm_sq, region, metal_drawn
-        )
-        landing_inventory.add_role(f"metal{i}", region)
         state.base_r_ohm[net] += metal_r_ohm
-        state.metal_regions[i][net] = region
         # `--parasitics-top-cell-only` (issue #1704): the metal role's
         # top-cell share, computed from this net's raw (pre-coupling-
         # deduction) metal region -- deliberately outside Pass 2/3's
@@ -1107,21 +1110,17 @@ def _build_ground_entries(
         raw_c_ff, c_ff, metal_c_ff = _finalize_net_ground_c(
             net, parasitics_deck, state, deduction_um2
         )
-        if (
-            raw_c_ff <= 0.0
-            and state.base_r_ohm.get(net, 0.0) <= 0.0
-            and net.cluster_id not in coupled_ids
+        cuts = state.net_cuts[net]
+        if not any(
+            (
+                raw_c_ff > 0.0,
+                state.base_r_ohm[net] > 0.0,
+                net.cluster_id in coupled_ids,
+                cuts["cut_landings"],
+                cuts["unlisted_cut_count"],
+                graph_collector.has_roles(net),
+            )
         ):
-            # Nothing is modelled on the net: no ground C (`raw_c_ff`, every
-            # role's full area *and* perimeter term, before any coupling
-            # deduction), no series R and no coupling term. A net whose
-            # capacitance was *entirely* claimed by coupling still has
-            # `raw_c_ff > 0`, so it keeps a hub for its coupling `C` card.
-            #
-            # A coefficient file (issue #11236) can zero any of the three
-            # independently, so each keeps the net on its own. Curated decks
-            # publish capacitance for every role that has resistance, so for
-            # them this is the pre-#760 `raw_c_ff > 0` test.
             continue
 
         results.append(
@@ -1155,7 +1154,7 @@ def _build_ground_entries(
                     else None
                 ),
                 # Additive (issue #10571): reported, never added to `resistance_ohm`.
-                **state.net_cuts[net],
+                **cuts,
             }
         )
         if net in state.net_poly_dead_end_ohm:

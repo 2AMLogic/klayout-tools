@@ -684,9 +684,9 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
   delta from its own numbers. Without `--deck` the file's `layers` block is
   the deck (`extraction.deck` is `null` and `provenance.deck` pins the file).
   Under `--engine klayout-runset`, `--deck` or this flag selects the merged
-  route; the file's ground and overlap terms then attach to the runset
-  devices, while its `metal_sidewalls` do not apply, because that route
-  refuses `--critical-net*`. Echoed as `extraction.coefficient_file`
+  route. The file's ground and overlap terms attach to the runset
+  devices. Same-layer and cross-layer sidewalls require `--critical-net*`,
+  which the merged route refuses. Echoed as `extraction.coefficient_file`
   (`{name, path, sha256}`, present only when the flag was given). The file
   format, its strictness rules and the deck-less refusals (`--pdk`,
   `--deck-option` keys other than `parasitic_corner`) are
@@ -2307,8 +2307,10 @@ cluster, an overhang or an ambiguous metal role still leaves a gap.
 route with the coefficient file as the parasitic leg's deck: its `layers`
 block names the conductors the correspondence probes and its tables supply
 every attached R and C, so a process with no curated deck gets a parasitic
-delta from its own numbers. The file's ground and overlap terms attach; its
-`metal_sidewalls` do not, because `--critical-net*` is refused below.
+delta from its own numbers. The file's ground and overlap terms attach.
+Both `metal_sidewalls` and `cross_layer_sidewalls` require the critical-net
+selection refused below. A file-backed merged leg supports `--digital-in-place`
+when it attaches a parasitic network.
 
 A net the correspondence cannot match 1:1 is **listed, never silently
 dropped or silently merged** (`extraction.net_correspondence`:

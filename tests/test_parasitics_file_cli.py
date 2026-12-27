@@ -16,6 +16,7 @@ from helpers.parasitics_file_fixtures import (
     CONTACT,
     LABEL,
     METAL0,
+    METAL1,
     POLY,
     curated_document,
     document,
@@ -63,6 +64,57 @@ def test_deckless_cli_run(tmp_path, capsys):
     assert report["deck"] is None
     assert report["parasitics"]["coefficient_file"]["name"] == "coeff.json"
     assert report["parasitics"]["nets"]
+
+
+@pytest.mark.parametrize("other_role, other_layer", [("poly", POLY), (1, METAL1)])
+def test_file_prices_cross_layer_facing_edges(
+    tmp_path, capsys, other_role, other_layer
+):
+    # Two 10 um edges on separate conductors, 0.2 um apart, with no plate overlap.
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+    top = layout.create_cell("TOP")
+    for name, layer, y in [("A", METAL0, 0), ("B", other_layer, 400)]:
+        top.shapes(layout.layer(layer, 0)).insert(kdb.Box(0, y, 10000, y + 200))
+        top.shapes(layout.layer(layer, LABEL)).insert(
+            kdb.Text(name, kdb.Trans(100, y + 100))
+        )
+    doc = document()
+    doc["layers"]["poly_label"] = f"{POLY}/{LABEL}"
+    doc["poly"] = doc["metals"][0] = None
+    doc["cross_layer_sidewalls"] = [
+        {"role_a": other_role, "role_b": 0, "cap_ff_um": 0.05, "lookback_um": 0.3}
+    ]
+    netlist = tmp_path / "coupled.spice"
+    report = _run(
+        capsys,
+        [
+            _write_gds(layout, tmp_path / "coupled.gds"),
+            "--parasitics",
+            "--parasitics-file",
+            str(write_file(tmp_path, doc)),
+            "--critical-net",
+            "A",
+            "-o",
+            str(netlist),
+        ],
+        0,
+    )
+    para = report["parasitics"]
+    assert para["total_coupling_capacitance_ff"] == pytest.approx(10 * 0.05)
+    pair = ["poly", 0] if other_role == "poly" else [0, 1]
+    gaps = [
+        [g["role_a"], g["role_b"]]
+        for g in para["cross_layer_pairs_without_coefficient"]
+    ]
+    assert pair not in gaps
+    assert [0, 2] in gaps
+    a = next(net for net in para["nets"] if net["net"] == "A")
+    assert a["coupled"][0]["cross_layer_pairs"] == [pair]
+    cards = [
+        s.split() for s in netlist.read_text().splitlines() if s.startswith("Ccc_")
+    ]
+    assert [float(card[-1]) for card in cards] == [pytest.approx(0.5e-15, abs=1e-20)]
 
 
 def test_reproduction_without_the_flag_is_still_refused(tmp_path, capsys):

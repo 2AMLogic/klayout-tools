@@ -274,6 +274,11 @@ def extract_options(runset: PexRunset | None) -> dict[str, Any]:
     }
 
 
+def has_parasitic_source(deck_name: str | None, parasitics_file: str | None) -> bool:
+    """A runset leg with either input also runs the parasitic extraction."""
+    return deck_name is not None or parasitics_file is not None
+
+
 def refuse_unsupported(
     runset: PexRunset | None,
     *,
@@ -298,8 +303,8 @@ def refuse_unsupported(
     a plain leg has none. Silence would be worse than refusal: a caller who
     believes any of these is in force would read the report as if it were.
 
-    ``merged`` says the run gave ``--deck <curated>`` under this engine, so
-    the leg is the merged route and attaches the curated parasitic network:
+    ``merged`` says the run gave a curated deck or a coefficient file, so
+    the leg attaches the selected parasitic network:
     that route carries ``--digital-in-place`` (issue #11089), and the
     declaration is then checked against the cards it actually wrote. The
     other three options are refused on both shapes.
@@ -326,7 +331,7 @@ def refuse_unsupported(
         "parasitics; see docs/cli/pex.md, 'Runset engine'"
         + (
             ". --digital-in-place needs a parasitic network to disclose: the "
-            "merged route (--deck <curated>) attaches the curated one and "
+            "merged route (--deck <curated> or --parasitics-file) attaches one and "
             "accepts the declaration"
             if "--digital-in-place" in refused
             else ""
@@ -417,7 +422,7 @@ def run_extract_leg(
     - ``runset is None`` -- the curated-deck engine, ``run_extract`` with
       the parasitics path on: the only shape before the runset route
       existed, and the exact call this module's callers made then.
-    - ``runset is not None`` and no ``deck_name`` -- the runset engine's
+    - ``runset is not None`` and no parasitic source -- the runset engine's
       device-only leg (``extract_options(runset)``).
     - ``runset is not None`` **and** ``deck_name`` or
       ``options.parasitics_file`` -- the merged route (issue #6606):
@@ -433,7 +438,7 @@ def run_extract_leg(
     Raises :class:`ExtractError` (the caller wraps it into a ``PexError``)
     for every extraction-side failure and usage refusal.
     """
-    if runset is not None and (deck_name or options.parasitics_file):
+    if runset is not None and has_parasitic_source(deck_name, options.parasitics_file):
         from .pex_merged_leg import merged_runset_extract
 
         return merged_runset_extract(

@@ -123,6 +123,45 @@ def test_deckless_cut_resistance_prices_the_landing(tmp_path):
     assert graph["pair_resistance_ohm"][0][1] == pytest.approx(expected + 4.0, rel=1e-5)
 
 
+def test_unknown_metal_sheet_keeps_the_graph_geometry_and_via(tmp_path):
+    doc = document()
+    doc["metals"][0] = None
+    signal = nets(run_wiring(tmp_path, doc, resistance_graph=True))["S"]
+    graph = signal["resistance_graph"]
+    assert graph["status"] == "unsupported"
+    assert graph["resistance_source"] == "legacy"
+    assert "sheet_resistance_unknown" in {d["code"] for d in graph["diagnostics"]}
+    assert graph["pair_resistance_ohm"] == []
+    assert signal["cut_landings"] == [
+        {
+            "lower_role": "metal0",
+            "upper_role": "metal1",
+            "cut_count": 1,
+            "ohm_per_cut": 5,
+        }
+    ]
+
+
+@pytest.mark.parametrize("graph", [False, True])
+def test_via_only_resistance_keeps_the_net(tmp_path, graph):
+    doc = document()
+    for rc in [doc["poly"], *doc["metals"]]:
+        for key in rc:
+            rc[key] = 0
+    doc["metal_overlaps"] = [0, 0]
+    by_net = nets(run_wiring(tmp_path, doc, resistance_graph=graph))
+    # FAR has zero ground R/C, no coupling and no cuts. Its conductor
+    # geometry still belongs in an explicitly requested graph report.
+    assert ("FAR" in by_net) == graph
+    signal = by_net["S"]
+    assert signal["capacitance_ff"] == signal["resistance_ohm"] == 0
+    assert signal["cut_landings"][0]["ohm_per_cut"] == 5
+    if graph:
+        matrix = signal["resistance_graph"]
+        assert matrix["status"] == "ok"
+        assert matrix["selected_resistance_ohm"] == pytest.approx(5)
+
+
 def test_deckless_report_and_netlist_name_the_file(tmp_path):
     (tmp_path / ".git").mkdir()
     path = _write_gds(make_wiring_layout(), tmp_path / "w.gds")
