@@ -166,7 +166,9 @@ from ._report_verify import (
     resolve_committed_path,
 )
 from ._report_verify import load_committed_report as _load_committed_report
+from ._report_verify_hints import positional_input_hash_check
 from .build_identity import require_supported_klayout
+from .deck_module_replay import deck_drift_result
 from .decks import (
     DiodeDevice,
     ExtractionDeck,
@@ -177,6 +179,7 @@ from .decks import (
 )
 from .decks import get_parasitics_deck as get_parasitics_deck
 from .decks.parasitics import device_deck_options
+from .decks.user_deck import DeckChanged
 from .erc_islands import partition_region_by_islands, sorted_islands
 from .evidence_canonicalize import rerun_result_for
 
@@ -236,6 +239,11 @@ from .extract_base import substrate_tie_written_ohms as substrate_tie_written_oh
 # Bipolar (BJT) device recognition moved out of `_extract_netlist` (issue #8194).
 from .extract_bipolar import extract_bipolars
 from .extract_cap_top_plate import _recognised_capacitor_top_regions
+from .extract_declared_ports import (
+    ResistancePort,
+    require_measured_nets,
+    resolve_resistance_ports,
+)
 
 # The pre-report detection/warning run also moved out of `run_extract`
 # (issue #5196, stage 7) -- see `extract_detect_block.py`'s module docstring.
@@ -322,7 +330,7 @@ from .extract_netlist_write import (
     write_flat_netlist,
     write_spice_netlist,
 )
-from .extract_netselect import NetSelectors
+from .extract_netselect import NetSelectors, _adopt_resolved_net_selectors
 from .extract_orient import orient_asymmetric_mos
 from .extract_output_paths import scope_rerun_fresh
 from .extract_parasitics import (
@@ -458,6 +466,7 @@ from .extract_top_cell_pins import _label_layer_strings as _label_layer_strings
 from .extract_top_cell_pins import _label_probe_targets as _label_probe_targets
 from .extract_top_cell_pins import _reconcile_below_top_pins
 from .extract_top_cell_pins import _reconcile_top_pins as _reconcile_top_pins
+from .extract_user_deck import user_deck_run
 from .extract_validate import validate_run_extract_args
 
 # The SPEF-export subsystem lives in its own module (issue #1195). Two of its
@@ -614,27 +623,8 @@ def _substrate_spreading_block(
     return block
 
 
-def _adopt_resolved_net_selectors(
-    net_selectors: NetSelectors | None,
-    critical_nets_set: frozenset[str] | None,
-    parasitics_nets_set: frozenset[str] | None,
-    distributed_rc: bool,
-) -> tuple[frozenset[str] | None, frozenset[str] | None]:
-    """Take the net sets :class:`NetSelectors` resolved during extraction
-    (issue #2974); ``--distributed-rc`` needs the resolved set non-empty."""
-    if net_selectors is None:
-        return critical_nets_set, parasitics_nets_set
-    critical_nets_set = net_selectors.critical_nets or critical_nets_set
-    parasitics_nets_set = net_selectors.parasitics_nets or parasitics_nets_set
-    if distributed_rc and not critical_nets_set:
-        raise ExtractError(
-            "--distributed-rc requires --critical-net: the requested "
-            "--critical-net-pattern/--critical-net-all resolved to no net"
-        )
-    return critical_nets_set, parasitics_nets_set
-
-
 @_timed
+@user_deck_run
 def run_extract(
     path: str,
     deck_name: str,
@@ -703,16 +693,18 @@ def run_extract(
     lvs_report: str | None = None,
     parasitics_delay: Sequence[str] | None = None,
     parasitics_file: str | None = None,
+    *,
+    resistance_ports: Sequence[Mapping[str, Any] | str] | None = None,
 ) -> dict[str, Any]:
     """Extract a schematic-equivalent netlist from the layout at ``path``.
 
-    ``engine`` (``klt extract --engine``, issue #5481) selects which extractor
-    runs. ``"klayout"`` (the default) is the curated-deck engine every
-    paragraph below describes, byte-identical to this function before the
-    parameter existed. ``"klayout-runset"`` runs a PDK's **own** KLayout LVS
-    runset (``deck_file``, ``deck_vars``, ``device_params``) instead -- devices
-    and connectivity only, with every curated-engine-specific parameter refused
-    by name. See :mod:`klayout_tools.extract_runset` and docs/cli/extract.md, "Engine".
+    Under the default ``klayout`` engine, ``deck_file`` supplies an extraction
+    deck from a Python module in place of ``deck_name``. Its stem names the
+    deck and the report records the hash of the imported source. Deck modules
+    support device and connectivity extraction. See docs/cli/extract.md,
+    "Deck modules", for the file contract and supported options.
+    Under ``klayout-runset``, ``deck_file`` selects the PDK's own LVS runset
+    (:mod:`klayout_tools.extract_runset`).
 
     The report carries an additive ``timing`` object (issue #3181):
     ``stages`` (wall seconds per named stage), ``total_seconds`` and
@@ -1233,8 +1225,8 @@ def run_extract(
     ``resistance_graph_caps`` (#6964) accepts positive per-net limits keyed by
     builder argument. The ``--resistance-graph-max-*`` options override the
     defaults of 64 terminals, 4096 mesh cells, 5000 nodes and 20000 edges.
-    An exceeded cap reports ``graph_too_large`` and its value, retaining the
-    legacy scalar. Omitted caps use the builder defaults. Requires a graph.
+    An exceeded cap reports ``graph_too_large`` and its value, keeping the legacy
+    scalar. Requires a graph. See :mod:`.extract_declared_ports` for the ports.
 
     ``distributed_rc`` (``klt extract --distributed-rc``, issue #977, Epic
     #709 Phase 2b) replaces the single-lumped-element star/Gamma-shunt R/C
@@ -2191,6 +2183,12 @@ def run_extract(
         parasitics=parasitics,
         probes=probes,
     )
+    declared_ports = resolve_resistance_ports(
+        resistance_ports,
+        parasitics_deck,
+        resistance_graph=resistance_graph,
+        emits_graph=emit_selected_resistance or emit_resistance_network,
+    )
 
     # Issue #9334: vet the LVS report before any geometry is evaluated, so a missing,
     # unparseable or non-matching report fails fast. The loader owns its `None` test
@@ -2268,6 +2266,7 @@ def run_extract(
         resistance_graph=resistance_graph,
         resistance_graph_r_cut_ohm=resistance_graph_r_cut_ohm,
         resistance_graph_caps=resistance_graph_caps,
+        resistance_ports=declared_ports,
         emit_resistance_network=emit_resistance_network,
         def_pins=def_pins,
         pin_source_cells=pin_source_cells,
@@ -2294,6 +2293,7 @@ def run_extract(
         lvs_net_names=lvs_net_names_source,
         lvs_net_names_out=lvs_net_names,
     )
+    require_measured_nets(declared_ports, parasitic_nets)
 
     dead_metal_summary = _dead_metal.summarize_dead_metal(dead_metal)
     dead_metal = _dead_metal.drop_dead_metal_rows(dead_metal, warnings, omit_dead_metal)
@@ -2865,9 +2865,11 @@ def check_extract_report(
     """Verify layout, deck (or runset), and raw netlist hashes without extraction.
 
     Explicit paths win; see :func:`resolve_committed_path` and ``docs/cli/extract.md``.
-    A netlist without a recorded digest is disclosed and leaves the verdict intact,
-    unless ``netlist_path`` named a file: nothing was compared, so that is
-    ``unverifiable`` (exit 4) unless a check drifts, as for an unavailable file.
+    An input the report alone cannot locate says to pass it as the positional
+    ``<file>`` (issue #11243). A netlist without a recorded digest is disclosed
+    and leaves the verdict intact, unless ``netlist_path`` named a file: nothing
+    was compared, so that is ``unverifiable`` (exit 4) unless a check drifts, as
+    for an unavailable file.
     """
     committed = _load_committed_report(report_path, ExtractError)
     # Issue #11236: a report made with `--parasitics-file` also verifies that
@@ -2875,16 +2877,13 @@ def check_extract_report(
     # deck row compares the file (which *is* the deck) instead.
     deck_row, file_row = _coefficient_file_checks(committed, report_path=report_path)
     checks = [
-        hash_check(
+        positional_input_hash_check(
             "provenance.input.content_hash",
             get_path(committed, ("provenance", "input", "content_hash")),
-            content_hash(
-                resolve_committed_path(
-                    committed.get("file"),
-                    report_path=report_path,
-                    override=input_path,
-                )
-            ),
+            committed.get("file"),
+            report_path,
+            override=input_path,
+            hasher=content_hash,
         ),
         deck_row
         if deck_row is not None
@@ -2936,6 +2935,11 @@ def rerun_extract_report(
     (issue #3061: the committed ``netlist_path`` file is never modified;
     ``netlist_sha256`` is still computed, and ``fresh.netlist_path`` reports
     the committed path so that field is not an incidental path difference).
+    A report made with a deck module (issue #11060) replays it from the
+    recorded ``deck_file`` only once the file has hashed to the recorded
+    ``provenance.deck.content_hash``: an edited module is never imported, and
+    the response is ``status: "drifted"`` on that field with an additive
+    ``not_rerun`` reason and no ``fresh`` report.
     The top-level ``declared_pins``/``def_pins`` echoes (issue #3061) replay
     ``--pins``/``--def-pins`` independent of ``--rename-declared-pins``, and
     win over the ``pin_renames`` echoes, which stay the fallback for an older
@@ -2998,16 +3002,7 @@ def rerun_extract_report(
         raise ExtractError(
             f"committed report has no 'file' field to rerun: {report_path}"
         )
-    # Issue #11236: a recorded coefficient file is replayed, and stands in
-    # for `deck` on a deck-less report.
-    coefficient_args = extract_rerun_replay._replay_coefficient_file(
-        committed, report_path
-    )
-    deck_name = committed.get("deck")
-    if not deck_name and not coefficient_args:
-        raise ExtractError(
-            f"committed report has no 'deck' field to rerun: {report_path}"
-        )
+    deck_args = extract_rerun_replay._replay_deck_args(committed, report_path)
 
     # Issue #2394: replay only the options the *caller* pinned. Since
     # `provenance.deck.options` became the fully *resolved* set (defaults
@@ -3018,12 +3013,7 @@ def rerun_extract_report(
     # `explicit_deck_options`).
     deck_options = explicit_deck_options(get_path(committed, ("provenance", "deck")))
 
-    # Issue #2656: replay the label-layer override the committed run read its
-    # net/pin names through. Without it, rerunning a report produced with
-    # `--label-layer` would extract against the deck's own purpose instead and
-    # drift on *every* net name at once (and on `pin_count`), reporting the
-    # override itself as drift rather than any real change to the deck/layout
-    # -- the drift this mode exists to surface.
+    # Replay label overrides so pin names are read from the recorded layers.
     label_layers = extract_rerun_replay._label_layers_from_report(committed)
 
     # Issue #2854: replay `--rename-declared-pins` with the separate `--pins`/
@@ -3059,7 +3049,7 @@ def rerun_extract_report(
     try:
         fresh = run_extract(
             file_path,
-            deck_name,
+            **deck_args,
             output=(
                 None
                 if scratch_dir is None
@@ -3083,8 +3073,9 @@ def rerun_extract_report(
             pdk_variant=pdk_variant,
             pdk_root=pdk_root,
             device_models=extract_rerun_replay._replay_device_models(committed),
-            **coefficient_args,
         )
+    except DeckChanged as exc:
+        return deck_drift_result(report_path, exc)
     finally:
         if scratch_dir is not None:
             shutil.rmtree(scratch_dir, ignore_errors=True)
@@ -3142,6 +3133,8 @@ def extract_netlist_from_layout(
     ignored_device_cells_out: list[dict[str, Any]] | None = None,
     extractor_out: list[kdb.LayoutToNetlist] | None = None,
     deck: ExtractionDeck | None = None,
+    *,
+    resistance_ports: Sequence[ResistancePort] = (),
 ) -> tuple[
     kdb.Netlist,
     str,
@@ -3548,6 +3541,7 @@ def extract_netlist_from_layout(
         resistance_graph=resistance_graph,
         resistance_graph_r_cut_ohm=resistance_graph_r_cut_ohm,
         resistance_graph_caps=resistance_graph_caps,
+        resistance_ports=resistance_ports,
         emit_resistance_network=emit_resistance_network,
         def_pins=def_pins,
         pin_source_cells=pin_source_cells,
@@ -4914,6 +4908,7 @@ def _extract_netlist(
     ignore_devices_in_cells: tuple[str, ...] = (),
     ignored_device_cells_out: list[dict[str, Any]] | None = None,
     extractor_out: list[kdb.LayoutToNetlist] | None = None,
+    resistance_ports: Sequence[ResistancePort] = (),
 ) -> tuple[
     kdb.Netlist,
     list[str],
@@ -5188,9 +5183,7 @@ def _extract_netlist(
 
     # Keep every island’s DEF identity for the abstract-pin short check.
     def_net_name_probes = (
-        _def_net_name_probes(
-            layout, top_cell, deck.metals, all_islands=bool(abstract_instances)
-        )
+        _def_net_name_probes(layout, top_cell, deck.metals, abstract_instances)
         if def_net_names
         else {}
     )
@@ -7112,6 +7105,7 @@ def _extract_netlist(
                 resistance_graph=resistance_graph,
                 resistance_graph_r_cut_ohm=resistance_graph_r_cut_ohm,
                 resistance_graph_caps=resistance_graph_caps,
+                resistance_ports=resistance_ports,
                 # Issue #10720: after every pin promotion and rename above.
                 pin_labels=pin_label_scope(
                     emit_resistance_network,

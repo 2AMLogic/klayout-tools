@@ -19,7 +19,7 @@ from ._dont_use import effective_patterns
 from ._openroad_engine import timing_violation_report_lines
 from ._sta_multicycle import multicycle_lines
 from ._tcl import tcl_literal as _tcl_literal
-from .place_and_route_antenna import antenna_check_lines
+from .place_and_route_antenna import antenna_check_lines, repair_antennas_call
 from .place_and_route_base import (
     _GLOBAL_PLACEMENT_DENSITY,
     _HOLD_VIOLATIONS_BEGIN,
@@ -50,17 +50,17 @@ from .place_and_route_groups import fixed_group_commands
 from .place_and_route_hints import global_route_lines as _global_route_lines
 from .place_and_route_hints import make_tracks_lines as _make_tracks_lines
 from .place_and_route_layers import (
-    _ROUTING_LAYER_RANGE,
     RouteLayerSettings,
     _lowest_strap_above,
     _pdn_routing_stack,
+    _required_signal_layer_range,
 )
 from .place_and_route_macro_gaps import pin_net_dump_lines
 from .place_and_route_macro_halo import _filler_blockage_lines
 from .place_and_route_macro_halo import (
     _macro_blockage_lines as _macro_blockage_lines,
 )
-from .place_and_route_macro_halo import _macro_footprint as _macro_footprint
+from .place_and_route_macro_pg_pins import stub_lines
 from .place_and_route_macro_pin_tracks import pin_track_probe_lines
 from .place_and_route_pdn_script import _pdn_connects_applied as _pdn_connects_applied
 from .place_and_route_pdn_script import _standard_cell_pdn_lines
@@ -72,6 +72,7 @@ from .place_and_route_row_cut_halo import (
     _effective_row_cut_halo as _effective_row_cut_halo,
 )
 from .place_and_route_row_cut_halo import row_cut_halo_flags
+from .place_and_route_stage_root import route_guides_path
 from .place_and_route_timing_repair import TimingRepairMargins
 from .place_and_route_unconstrained import (
     cts_stage_lines,
@@ -428,13 +429,11 @@ def _power_delivery_lines(
 
     lines += _standard_cell_pdn_lines(power)
     # Issue #2635: one macro PDN grid per halo'd macro, after the flat
-    # standard-cell grid is fully declared and before `pdngen` runs -- the
-    # same ordering every real ORFS `pdn.tcl` uses for its own "macro grids"
-    # section. Closes the "macro-specific PDN grids (`define_pdn_grid
-    # -macro`, with their own halo/orientation config)" exclusion this
-    # module's docstring has carried since issue #1091.
+    # standard-cell grid is fully declared and before `pdngen` runs, the
+    # ordering every real ORFS `pdn.tcl` uses for its "macro grids" section.
+    # Issue #11122's stubs start at the grid, so they follow `pdngen`.
     lines += _macro_pdn_grid_lines(macros or [], power, routing_stack)
-    lines.append("pdngen")
+    lines += ["pdngen", *stub_lines(macros or [])]
     lines += supply_probe_lines(power)
     return lines
 
@@ -446,7 +445,7 @@ def _macro_pdn_grid_lines(
 ) -> list[str]:
     """``define_pdn_grid -macro``/``add_pdn_connect`` Tcl for every macro
     that declared a ``halo`` (issue #2635) -- the *power-delivery* half of a
-    macro halo.
+    macro halo. A ``pg_pin_stubs`` macro gets none (issue #11122).
 
     What the halo does here is tell ``pdngen`` to keep the flat
     standard-cell grid off the macro and its margin, and to connect the
@@ -461,8 +460,8 @@ def _macro_pdn_grid_lines(
 
     The connection's **lower** layer is the macro's own P/G ``PORT`` layer
     (one connection per distinct layer when supplies sit on several), read
-    from its LEF (:func:`_macro_power_ground_layers`) rather than asked
-    for in the request -- the LEF is the authority on it. The **upper**
+    from its LEF (``macro_pg_record``) rather than asked for in the
+    request -- the LEF is the authority on it. The **upper**
     layer is the next strap layer above it in ``power.straps`` (which every
     real platform config lists bottom-to-top, the same assumption the core
     grid's own consecutive-pair ``add_pdn_connect`` loop above already
@@ -482,7 +481,7 @@ def _macro_pdn_grid_lines(
     lines: list[str] = []
     for macro in macros:
         halo = macro["halo"]
-        if halo is None:
+        if halo is None or macro.get("pg_pin_stubs"):
             continue
         pg_layers = macro["power_ground_layers"]
         if not pg_layers:
@@ -691,6 +690,7 @@ def _stage_script_lines(
     instance_groups: list[dict[str, Any]] | None = None,
     multicycle: list[dict[str, Any]] | None = None,
     timing_margins: TimingRepairMargins | None = None,
+    antenna_repair_ratio_margin: int = 0,
 ) -> list[str]:
     from ._power_activity import power_activity_lines
 
@@ -803,11 +803,7 @@ def _stage_script_lines(
             timing_margins,
         )
     else:  # stage == "route"
-        routing_range = (
-            library["route_layers"]
-            if library is not None and "route_layers" in library
-            else _ROUTING_LAYER_RANGE[cell_library]
-        )
+        routing_range = _required_signal_layer_range(cell_library, library)
         # `library.antenna_diode: null` (issue #4274) states the library has
         # no antenna diode: no `repair_antennas` call and no reroute pass,
         # exactly the `max_antenna_repair_iterations: 0` path (initial
@@ -864,10 +860,15 @@ def _stage_script_lines(
         # inactive/single-pass, in ORFS's own default flow).
         # Record each pass's candidates in the preceding route's metrics (#10015).
         # Recheck detour guides before reporting final antenna violations (#10002).
+        margin = antenna_repair_ratio_margin
         for pass_index in range(1, max_antenna_repair_iterations + 1):
-            lines += [f"repair_antennas {diode_cell}", *reroute_detour_lines()]
+            assert diode_cell is not None  # no diode: zero passes
+            lines += [repair_antennas_call(diode_cell, margin), *reroute_detour_lines()]
             lines += route_pass(output_dir, hdl_toplevel, seed, pass_index)
-        lines += finish_detour_lines(max_antenna_repair_iterations)
+        # Issue #11364: then the as-built guides `--eco` reads back with a DEF.
+        lines += finish_detour_lines(max_antenna_repair_iterations) + [
+            f"write_guides {_tcl_literal(route_guides_path(output_dir, hdl_toplevel))}"
+        ]
         lines += antenna_check_lines(output_dir, hdl_toplevel)
         # Issue #2994: unrouted-net count, over the routing the antenna
         # check above just reported on.
@@ -885,8 +886,7 @@ def _stage_script_lines(
         # `flow/scripts/final_connect.tcl`, whose own comment states
         # exactly why: "Ensure all OR created (rsz/cts) instances are
         # connected". Fillers carry no signal nets, so this insertion point
-        # (before the parasitics re-estimate below) does not affect any
-        # signal-net RC.
+        # (before the parasitics re-estimate below) does not affect any signal-net RC.
         #
         # Issue #1442: `row_rail_active` runs this same `filler_placement`/
         # `global_connect` pair too, using the row-rail fallback's own
@@ -904,8 +904,7 @@ def _stage_script_lines(
         # `nwell.width.1`/`nwell.space.1` violations open (the row gaps
         # this fallback deliberately does not fill), while row-rail +
         # `filler_placement` closes them (0 `klt drc` violations) with
-        # zero `klt extract` `merged_net_labels[]` power/signal shorts
-        # either way.
+        # zero `klt extract` `merged_net_labels[]` power/signal shorts either way.
         #
         # Issue #10894: the macro placement blockages are dropped for this
         # one call and restored right after it (`_filler_blockage_lines`'s
@@ -931,8 +930,7 @@ def _stage_script_lines(
         include_power=True,
         # A clock tree only exists from `"cts"` onward -- `"place"` runs
         # before `clock_tree_synthesis`, so `report_clock_skew_metric`
-        # there would report on an ideal (zero-latency) clock, not a real
-        # tree (#783).
+        # there would report on an ideal (zero-latency) clock, not a real tree (#783).
         include_clock_skew=stage in ("cts", "route"),
     )
     lines += clocks.timing_inventory_lines()

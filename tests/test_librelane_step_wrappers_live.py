@@ -293,6 +293,7 @@ def test_live_openroad_globalrouting_001_success(
         "placement_density": 0.6,
         "route_congestion_iterations": 50,
         "route_allow_congestion": True,
+        "antenna_repair_ratio_margin": 0,
         "signal_layers": "met1-met4",
     }
     assert report["route_drc_violation_count"] == 0

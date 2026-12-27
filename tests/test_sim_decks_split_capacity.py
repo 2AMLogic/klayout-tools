@@ -205,7 +205,8 @@ def test_the_budget_the_line_names_is_the_effective_one(tmp_path, monkeypatch, c
     report = _run(tmp_path, request, max_units_per_job=2, capacity_wait_s=45)
 
     job = _shards(report)[1]["job_id"]
-    assert clock.sleeps == [30.0]
+    # One 30 s backoff, in slices so that a stop can end it (issue #11158).
+    assert clock.sleeps == [1.0] * 30
     assert _capacity_lines(_stderr(capsys)) == [
         _waiting("2 of 3", _waiter(1, job, budget=45))
     ]
@@ -319,16 +320,12 @@ def test_a_launch_failure_that_is_not_a_capacity_refusal_prints_no_capacity_line
     report = _run(tmp_path, request, max_units_per_job=2)
 
     assert _capacity_lines(_stderr(capsys)) == []
-    assert [unit["status"] for unit in report["units"]] == [
-        "pass",
-        "pass",
-        "error",
-        "error",
-        "pass",
-    ]
+    assert [unit["status"] for unit in report["units"]] == ["pass"] * 2 + ["error"] * 3
     diagnostic = report["units"][2]["diagnostics"][0]
     assert diagnostic["code"] == "batch_error"
     assert _UNCLASSIFIED in diagnostic["message"]
+    # The fleet may have taken that launch, so its job keeps the one slot.
+    assert report["units"][4]["diagnostics"][0]["code"] == "batch_concurrency_held"
 
 
 def test_each_shard_waiting_under_a_cap_is_named_at_once(tmp_path, monkeypatch, capsys):

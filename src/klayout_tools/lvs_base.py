@@ -4,6 +4,8 @@ shared case-insensitive device-class lookup."""
 from collections.abc import Set as AbstractSet
 from typing import Any
 
+from ._deck_refusal import RegistryRefusal
+
 #: Stable mismatch-category ids (spike section 2b). Never renumbered/
 #: repurposed once shipped -- the same contract guarantee a DRC rule id
 #: carries.
@@ -437,7 +439,15 @@ class LvsError(Exception):
     traceback. Distinct from a documented ``status: "mismatch"`` response --
     that is a trustworthy verdict, not a failure to run (see this module's
     docstring).
+
+    The KLayout supervisor saves the deck registry's ``refusal`` for a rejected
+    deck option or unknown label-layer role (issues #10859, #10875) because
+    pickle drops the worker's ``__cause__`` chain. Netgen preserves the chain
+    and leaves ``refusal`` as ``None``. Text output uses either source to escape
+    the caller's fields.
     """
+
+    refusal: RegistryRefusal | None = None
 
 
 def find_device_class(netlist: Any, name: str) -> Any:

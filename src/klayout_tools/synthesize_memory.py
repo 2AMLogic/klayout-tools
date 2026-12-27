@@ -46,7 +46,7 @@ from typing import Any
 
 from . import env_provenance, env_provenance_repo
 from ._jsonnum import is_int
-from ._verilog_params import chparam_lines, read_verilog_line
+from ._verilog_params import chparam_lines, synthesize_source_lines
 from .synthesize_abc import synth_flags
 
 #: The memory outcome vocabulary, per module and overall. Fixed (a caller may
@@ -74,6 +74,12 @@ _LIBRARY_CELLS_SUFFIX = "_library_cells.txt"
 _ELABORATED_STATS_SUFFIX = "_memory_elaborated.json"
 _PRE_LOWERING_STATS_SUFFIX = "_memory_pre_lowering.json"
 
+#: The side invocation's ``dump`` of every ``$mux``/``$pmux`` cell as it
+#: stands right after ``proc`` -- the one point where a tri-state drive is
+#: still visible as a mux with a ``z``-valued input (issue #11416; read by
+#: :func:`klayout_tools.synthesize_warnings.read_z_input_mux_count`).
+TRI_STATE_MUX_DUMP_SUFFIX = "_tri_state_muxes.txt"
+
 
 def memory_evidence_script_text(
     *,
@@ -91,18 +97,21 @@ def memory_evidence_script_text(
     macro_inputs: tuple[dict[str, str], ...] = (),
     repo_root: str | None = None,
     memory_nordff: bool = False,
+    tri_state_mux_dump_path: str | None = None,
 ) -> str:
     """The side invocation's ``.ys`` text.
 
     Mirrors the production script (:func:`klayout_tools.synthesize.
     _write_script`) up to -- and stopping before -- ``synth``'s ``fine``
-    label: the same ``read_verilog`` order, the same ``hierarchy -check
-    -top``, the same arithmetic ``techmap`` insertion when the request's
+    label: the same ``read_verilog`` order (``-nowb``, so a ``(* whitebox *)``
+    source module is derived like any other and is not listed as a surviving
+    blackbox, issue #10949), the same ``hierarchy -check -top``, the same
+    arithmetic ``techmap`` insertion when the request's
     ``arithmetic`` substitution is active, then ``synth -top <top> -run
     :fine``. The extra ``proc`` before the first ``stat`` is the pass
     ``synth``'s own ``coarse`` label (and the arithmetic insertion) would
-    run first anyway; ``proc`` is idempotent, and ``stat``/``select -list``
-    never modify the design. No liberty is read for mapping -- nothing is
+    run first anyway; ``proc`` is idempotent, and ``stat``/``select -list``/
+    ``dump`` never modify the design. No liberty is read for mapping -- nothing is
     technology-mapped. The one exception (issue #4205): when ``liberty_path``
     is given it is loaded ``-lib`` first, exactly as the production script
     does, so RTL instantiating a library cell elaborates; the cells that load
@@ -138,7 +147,7 @@ def memory_evidence_script_text(
             lines.append(
                 f"tee -q -o {rel(library_cells_path)} select -list =A:blackbox"
             )
-    lines += [read_verilog_line(rel(path), defines, parameters) for path in sources]
+    lines += synthesize_source_lines(sources, defines, parameters, spell=rel)
     for macro_input in macro_inputs:
         reader = (
             "read_liberty -lib"
@@ -150,6 +159,8 @@ def memory_evidence_script_text(
     lines.append(f"hierarchy -check -top {hdl_toplevel}")
     lines.append(f"tee -q -o {blackbox_list_path} select -list =A:blackbox =A:whitebox")
     lines.append("proc")
+    if tri_state_mux_dump_path is not None:
+        lines.append(f"dump -o {rel(tri_state_mux_dump_path)} t:$mux t:$pmux")
     lines.append(f"tee -q -o {elaborated_stats_path} stat -json")
     if adder_techmap_path is not None:
         lines += ["opt_expr", "opt_clean"]
@@ -434,6 +445,9 @@ def collect_memory_evidence(
     pre_lowering_path = os.path.join(
         output_dir, f"{hdl_toplevel}{_PRE_LOWERING_STATS_SUFFIX}"
     )
+    tri_state_mux_dump_path = os.path.join(
+        output_dir, f"{hdl_toplevel}{TRI_STATE_MUX_DUMP_SUFFIX}"
+    )
     reported_script = env_provenance.repo_relative_path(
         script_path, repo_root=env_provenance_repo.output_root(repo_root)
     )
@@ -455,6 +469,7 @@ def collect_memory_evidence(
                 macro_inputs=macro_inputs,
                 repo_root=repo_root,
                 memory_nordff=memory_nordff,
+                tri_state_mux_dump_path=tri_state_mux_dump_path,
             ),
         )
         _run_yosys(script_path, cwd=repo_root)

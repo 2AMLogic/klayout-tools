@@ -11,7 +11,11 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from ._c_stdout import read_netlist
 from .coverage import build_check_coverage
 from .lvs_mismatch import _mismatch
-from .lvs_runset_sg13g2_cards import folds_in_parallel, is_esd_clamp
+from .lvs_runset_sg13g2_cards import (
+    PASSIVE_CARD_SHAPES,
+    folds_in_parallel,
+    is_esd_clamp,
+)
 from .lvs_runset_sg13g2_cards import sg13g2_model_name as _device_class_key
 
 if TYPE_CHECKING:
@@ -186,7 +190,14 @@ def _parallel_unit_key(
     their key (issue #11149): MOS cards (:func:`_mos_unit_key`), and taps (a
     two-node ``R`` card whose model contains ``tap``), which the deck's
     ``TapDeviceCombiner`` sums only with each net on the same terminal, and
-    not at all without ``parallel_res`` (``deck_vars.no_parallel_res``)."""
+    not at all without ``parallel_res`` (``deck_vars.no_parallel_res``).
+
+    The same switch keeps a poly resistor apart (issue #11167): an ``R`` card
+    of a ``RES_DEV`` model (``rsil``, ``rppd``, ``rhigh``) gets the deck's
+    ``DeviceCustomRes``, whose ``RESDeviceCombiner`` merges in parallel only
+    with ``PARALLEL_RES``, and in series only across exactly one shared main
+    terminal -- so two identical parallel cards stay two devices. The metal
+    resistors keep KLayout's own resistor class, which combines them anyway."""
     import klayout.db as kdb
 
     card = cards.get((device.circuit().name, str(device.name or "").upper()))
@@ -211,6 +222,12 @@ def _parallel_unit_key(
         return _mos_unit_key(model, device, nets, card.rfmode)
     if element == "R" and len(nets) == 2 and "TAP" in model:
         return (model, tuple(nets)) if parallel_res else None
+    if (
+        element == "R"
+        and not parallel_res
+        and PASSIVE_CARD_SHAPES.get(model) == ("R", 3)
+    ):
+        return None
     symmetric = (
         kdb.DeviceClassResistor,
         kdb.DeviceClassCapacitor,
@@ -274,7 +291,8 @@ def _reference_source_census(
     ``device_census.reference``. Without it ``reference_source`` sits above
     ``reference`` by exactly the folded cards and a matching report is refused
     as an unrecognised device. That key is the whole card, except for the MOS
-    and tap cards the deck merges at any size (issue #11149). The fold is
+    and tap cards the deck merges at any size (issue #11149); poly resistors
+    fold only while the deck merges in parallel (issue #11167). The fold is
     deliberately narrower than ``Netlist#combine_devices``: that also merges
     series chains and resistors and capacitors that differ in value, which
     IHP's resistor and MIM-cap combiners leave apart, and crediting those
@@ -295,7 +313,9 @@ def _reference_source_census(
     - every device card the plain reader keeps (``M``/``Q``/``D``/``C``/
       ``R``/``L``...), keyed by its device-class name -- for modelled cards
       that is the model string, as written, a CDL ``$[model]`` wrapper
-      folded into the model (:func:`_device_class_key`).
+      folded into the model (:func:`_device_class_key`). The exception is an
+      ``sg13cmos5l.lvs`` MOS card, keyed by the class the deck gives it
+      (:func:`.lvs_runset_rf_mos.rf_mos_class`, issue #11169).
 
     ``None`` when the reference cannot be re-read: a report without this
     evidence cannot prove the delegate kept every reference device, and the

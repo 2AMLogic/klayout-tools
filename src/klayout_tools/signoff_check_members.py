@@ -23,7 +23,7 @@ from __future__ import annotations
 
 import contextlib
 import re
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import wraps
@@ -31,9 +31,9 @@ from pathlib import Path
 from typing import Any
 
 from ._digest import sha256_file
-from .signoff_artifact import input_artifact_value
+from .signoff_artifact import _REASONS, input_artifact_value
 from .signoff_git_source import member_label
-from .signoff_input_set import verify_generic_input_set
+from .signoff_input_set import uses_record_format, verify_generic_input_set
 from .signoff_justified_gap import (
     _REASON_JUSTIFIED_GAP_RATIONALE_STALE,
     _REASON_JUSTIFIED_GAP_RATIONALE_UNREADABLE,
@@ -157,8 +157,12 @@ def _primary_file(
 ) -> Iterator[_File]:
     """The single artifact ``provenance.input`` pins, re-hashed on its own:
     ``input_verified`` also folds in a report's other inputs, so it cannot say
-    which file moved."""
-    if resolution.get("input_verified") is True or resolution.get("input_members"):
+    which file moved. A ``paths`` set lists that artifact among its members
+    (:func:`_member_files`); a records file does not, so it is checked here."""
+    if resolution.get("input_verified") is True or (
+        resolution.get("input_members")
+        and not uses_record_format(resolution["envelope"])
+    ):
         return
     recorded = resolution.get("content_hash")
     value = input_artifact_value(resolution["kind"], resolution["envelope"])
@@ -304,12 +308,20 @@ def observes_document(load: Callable[..., Any]) -> Callable[..., Any]:
     return wrapped
 
 
-def input_members_detail(resolution: Mapping[str, Any]) -> dict[str, Any]:
-    """The ``detail`` an unmet anchored set citation carries (issue #3044):
-    every member with its ``status``, so the drifted one is named. ``{}``
-    for a single-path or non-generic citation."""
-    members = resolution.get("input_members")
-    return {"artifact_binding": {"members": members}} if members else {}
+def add_input_members_detail(
+    detail: dict[str, Any], members: Sequence[Mapping[str, Any]] | None, refusal: str
+) -> None:
+    """Report the members and the first known remedy for unverifiable provenance.
+    A more specific refusal (e.g. a glob re-check) owns any detail it supplied."""
+    if not members:
+        return
+    detail.setdefault("artifact_binding", {"members": members})
+    if refusal == _REASON_UNVERIFIABLE_PROVENANCE and "hint" not in detail:
+        for member in members:
+            reason = member.get("reason")
+            if member["status"] == _UNVERIFIABLE and reason in _REASONS:
+                detail["hint"] = _REASONS[reason]
+                return
 
 
 def _explains(finding: _Finding, moved: bool, pinned: bool) -> bool:

@@ -144,11 +144,14 @@ A socket descriptor is a JSON document validated against
   [`klt lef-abstract`](lef-abstract.md) to write that rail as a second
   `PORT` of the `PIN`, and nothing is labelled at that landing; graded as a
   label, the entry failed `pins` although `lef-abstract` drew it. Marked
-  `conductor_only`, the [`pins`](#pins) check instead requires a drawn
-  polygon containing the entry's exact `(x, y)`, looked up on the same
-  layers as a `power_ports` port's conductor: `metal_layer` when declared,
-  else `layer` and then the other datatypes of that GDS layer number. The
-  entry's [`power_ports`](#power_ports-block) fact carries
+  `conductor_only`, the [`pins`](#pins) check requires the entry's exact
+  `(x, y)` to lie inside or on the edge of a merged conductor polygon. It
+  searches the same layers as a [`power_ports`](#power_ports) port's
+  conductor. An explicit `metal_layer` limits the search to that pair.
+  Otherwise it searches `layer` and the other datatypes of that GDS layer
+  number. [`klt lef-abstract`](lef-abstract.md#pins) tests individual
+  shapes and uses the PDK map, so its `geometry_source` can differ. The entry's
+  [`power_ports`](#power_ports-block) fact carries
   `conductor_only: true` and waives only the label gate. The combination is
   a descriptor error (exit `1`) unless `label` is absent or `null`,
   `tolerance_um` is `0` or absent (`lef-abstract` matches the exact point),
@@ -219,7 +222,7 @@ derivation, lives in [`klt lef-abstract`'s own doc](lef-abstract.md#socket-descr
 | Socket descriptor field | LEF translation |
 | --- | --- |
 | `outline` | The macro's `ORIGIN 0 0` + `SIZE`. |
-| `pins[]` | One `PIN <name>` per distinct published `name` — a net exposed at two pad positions is two `pins[]` entries sharing a name, emitted as a single `PIN` with one `PORT` per entry that has port geometry. The LEF carries the published `name`; a pin's `label` (issue #8370) is only the layout text `klt socket-check` matches, never written to the LEF. A `conductor_only` entry (issue #10916) is the same kind of second landing with no label at its position: `lef-abstract` does not read the field and resolves the entry like any other; it only tells `klt socket-check` to grade that entry against the conductor `lef-abstract` draws. `DIRECTION`/`USE`, `PORT` geometry (drawn, else synthesized — from the descriptor alone under `klt lef-abstract --no-layout`) and the same-name rules: see the [Pins section of the `klt lef-abstract` guide](lef-abstract.md#pins). |
+| `pins[]` | One `PIN <name>` per distinct published `name`, with one `PORT` for each entry that has port geometry. A pin's `label` is the layout text `socket-check` matches (issue #8370). For an unlabelled `conductor_only` landing (issue #10916), `socket-check` tests the exact point against merged conductor polygons, edges included, on its [candidate layers](#pins). In a layout-backed run, `lef-abstract` ignores the flag and tests individual shapes on the declared pair and pairs mapped to the resolved LEF layer. Read the entry's `geometry_source` to see how its `PORT` was built. See [Pins in the `lef-abstract` guide](lef-abstract.md#pins) for `DIRECTION`/`USE`, same-name entries, and how `--no-layout` synthesizes geometry from the descriptor alone. |
 | `reserved_layers[]` | **Not translated** — describes layers reserved *for the integrator*, the opposite of a macro's own `OBS`. |
 | `budgets[]` | **Not translated** — no LEF representation for an unverified interface budget. |
 | (everything else drawn, on a routing-type layer) | `OBS`, per LEF layer. |
@@ -252,15 +255,43 @@ checked in this priority order per pin:
    not within `tolerance_um` of the declared position (every matching
    label on the right layer is reported under `actual`).
 
-A **`conductor_only`** entry (issue #10916) is not looked up as text. It
-passes when a drawn polygon on its conductor layers -- `metal_layer` when
-declared, else `layer` and then the other datatypes of that GDS layer
-number, the same search the [`power_ports`](#power_ports) facts make --
-contains its exact `(x, y)`: the polygon itself, edges inclusive, never its
-bounding box alone. That is the test `klt lef-abstract` applies when it
-decides whether the entry's `PORT` is drawn, so the entry passes here
-exactly where that verb draws it. Otherwise it is one violation, reason
-**`no_drawn_geometry`**.
+A **`conductor_only`** entry (issue #10916) passes when its exact `(x, y)`
+lies inside or on the edge of a polygon in the merged conductor geometry
+of a candidate layer. A miss produces one **`no_drawn_geometry`** violation.
+[`klt lef-abstract`](lef-abstract.md#pins) tests the same point against
+each placed shape individually. Both checks include polygon edges and
+require more than bounding-box containment. Their layer searches also differ
+(issue #11190).
+
+- `klt socket-check` reads no layer map. It searches `metal_layer` when
+  declared, else `layer` and then every other datatype of that GDS layer
+  number present in the layout, whatever its purpose and whether or not a
+  PDK layer map lists it.
+- `klt lef-abstract` ignores `metal_layer`. It resolves `layer` to a
+  routing LEF layer through the PDK's KLayout layer map -- through another
+  datatype of that GDS layer number when the declared pair is not in the
+  map -- then searches the declared pair (whether or not the map lists it)
+  followed by every GDS pair, on **any** layer number, that the map assigns
+  to that LEF layer. No other pair the map leaves out is searched.
+
+For a layout-backed `lef-abstract` run with a resolved routing layer and
+no explicit `metal_layer`, both verbs search the declared pair. Even on
+that pair, merging overlapping polygons can round an intersection to the
+database grid and move a sloping edge. A pin on the original edge can
+then fall outside the merged polygon.
+
+With no conductor at the point on the declared pair, a single rectangle
+containing the point on another pair illustrates the two layer searches.
+
+| Conductor at the point only on | `klt socket-check` `pins` | `klt lef-abstract` |
+| --- | --- | --- |
+| another datatype of the same GDS layer number that the layer map does not list | **passes** for that entry -- the PDK-free sibling search finds it | `geometry_source: "synthesized"`, with a `warnings[]` entry naming the layers it searched; the `PORT` is a placeholder, not that conductor |
+| a different GDS layer number that the layer map assigns to the same LEF layer | **fails** for that entry with `no_drawn_geometry` | `geometry_source: "drawn"` from that conductor |
+
+Read `pins` for containment in the merged conductor and `geometry_source`
+for what the LEF `PORT` was built from. If the entry's `layer` resolves to
+no routing LEF layer, `lef-abstract` reports `geometry_source: "none"`
+and omits the `PORT`.
 
 **Skipped when the descriptor declares no `pins`.**
 
