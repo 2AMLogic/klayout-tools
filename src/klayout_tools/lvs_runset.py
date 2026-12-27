@@ -26,10 +26,10 @@ from .lvs_runset_census import (
     _attach_reference_source,
     _build_coverage,
     _class_census,
-    _empty_extraction_verdict,
     nothing_compared,
 )
 from .lvs_runset_census import _deck_device_list as _deck_device_list
+from .lvs_runset_empty import _empty_extraction_verdict
 from .lvs_runset_environment import runset_environment
 from .lvs_runset_findings import (
     _classify,

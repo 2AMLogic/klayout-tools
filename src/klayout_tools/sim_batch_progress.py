@@ -11,19 +11,19 @@ from __future__ import annotations
 
 from typing import Any
 
-from ._broken_pipe import print_diagnostic
+from ._broken_pipe import print_best_effort
 
 
 def _progress(line: str) -> None:
     """One progress line on stderr (never stdout: that carries the JSON
     envelope). Resolves ``sys.stderr`` at call time so it can be captured."""
-    print_diagnostic(line)
+    print_best_effort(line)
 
 
 def _heartbeat(job_id: str, state: str | None, elapsed_s: float) -> None:
     """One progress line on stderr (never stdout: ``--format json`` stdout
     must stay byte-identical, issue #2978)."""
-    print_diagnostic(
+    print_best_effort(
         f"klt sim: batch job {job_id} state={state or 'no status.json yet'} "
         f"elapsed={elapsed_s:.0f}s"
     )
