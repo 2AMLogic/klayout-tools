@@ -3135,7 +3135,7 @@ face the die boundary, are left out here):
 
 | Field | Meaning |
 |---|---|
-| `status`, `reason` | `"measured"` when the engine reported every gap. `"unmeasured"` names why in `reason`; the gaps keep their edges and `pin_count`, and every engine-measured field is `null`. |
+| `status`, `reason` | `"measured"` when the probe's run finished and the engine reported every gap. `"unmeasured"` names why in `reason`; every gap keeps its edges and `pin_count`. A gap whose measurement the engine completed before the failure keeps its measured fields. The engine-measured fields of a gap it never completed are `null`. |
 | `undersized_count` | Gaps whose `pins_exceed_tracks` is `true`. |
 | `gaps[].kind` | `"macro"`: two macro edges face each other. Both are in `edges`, the lower or left one first, and their pins are summed. `"die"`: one edge faces the die boundary. |
 | `gaps[].direction` | `"horizontal"` for a gap between north and south edges: nets leave along it on the horizontal layers and `gcell_count` counts GCell rows. `"vertical"` for east and west edges, vertical layers and GCell columns. |
@@ -3224,8 +3224,8 @@ checkpoint.
 
 | What happens to the measurement | `reason` |
 |---|---|
-| The process exits nonzero, including a `CRITICAL` or a crash part-way | `the probe's OpenROAD run exited with code <N>`, followed by the engine's first `CRITICAL`/`ERROR` line if it printed one |
-| It cannot launch, or runs past `stage_timeout_s` (which bounds it separately from the stage) | `the probe's OpenROAD run failed: <cause>` |
+| The process exits nonzero, including a `CRITICAL` or a crash part-way | `the probe's OpenROAD run exited with code <N>`, followed by the engine's first `[CRITICAL`/`[ERROR` line, or failing that its last bare `Error:` line, if it printed either |
+| Its script cannot be prepared or written, it cannot launch, or it runs past `stage_timeout_s` (which bounds it separately from the stage) | `the probe's OpenROAD run failed: <cause>` |
 | A command raises an ordinary Tcl error | The Tcl error message; the script catches it and exits 0 |
 | The cell library has no verified signal routing range | `no verified signal routing range for cell_library '<name>'`; no process is launched |
 

@@ -13,6 +13,8 @@ The geometry, the probe script and the report are in
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -29,19 +31,25 @@ from .place_and_route_macro_gaps import (
     macro_pin_gaps,
 )
 
+#: Ends the probe script's name, which tells its run from the stage's own.
+PROBE_SCRIPT_SUFFIX = "_macro_gaps.tcl"
+
 
 def _exit_reason(completed: OpenRoadResult) -> str:
-    """The exit code, with the engine's first ``CRITICAL``/``ERROR`` line."""
+    """The exit code, with the engine's first ``CRITICAL``/``ERROR`` line, or
+    with neither its last bare ``Error:`` line."""
     reason = f"the probe's OpenROAD run exited with code {completed.returncode}"
-    for line in f"{completed.stdout}\n{completed.stderr}".splitlines():
-        if "[CRITICAL" in line or "[ERROR" in line:
-            return f"{reason}: {line.strip()}"
-    return reason
+    output = f"{completed.stdout}\n{completed.stderr}"
+    lines = [line.strip() for line in output.splitlines()]
+    tagged = [line for line in lines if "[CRITICAL" in line or "[ERROR" in line]
+    bare = [line for line in lines if line.startswith("Error:")]
+    cause = tagged[:1] or bare[-1:]
+    return f"{reason}: {cause[0]}" if cause else reason
 
 
 def _run_probe(
     script: Path,
-    lines: list[str],
+    build_lines: Callable[[], list[str]],
     *,
     threads: int,
     timeout_s: float | None,
@@ -49,11 +57,12 @@ def _run_probe(
     repo_root: RepoRoot,
 ) -> tuple[str, str | None]:
     """The probe's stdout, and why its run did not finish (``None`` when it
-    exited ``0``). Nothing that ends the run is raised to the caller."""
+    exited ``0``). Nothing that stops the run being prepared, launched or
+    finished is raised to the caller."""
     try:
         write_script(
             str(script),
-            lines,
+            build_lines(),
             label="macro pin gap probe",
             error_cls=PlaceAndRouteError,
         )
@@ -66,8 +75,9 @@ def _run_probe(
             engine_logs=engine_logs,
             repo_root=repo_root,
         )
-    except (PlaceAndRouteError, OSError) as exc:
-        # A launch failure or `stage_timeout_s`; `engine_logs` keeps the record.
+    except (PlaceAndRouteError, OSError, UnicodeError) as exc:
+        # An unreadable probe helper or unwritable script, a launch failure or
+        # `stage_timeout_s`; `engine_logs` keeps the record of any launch.
         cause = str(exc).partition(" -- openroad invocation: ")[0]
         return "", f"the probe's OpenROAD run failed: {cause}"
     failure = None if completed.returncode == 0 else _exit_reason(completed)
@@ -112,9 +122,14 @@ def macro_gap_fields(
     else:
         stage_script = Path(script_path)
         stdout, failure = _run_probe(
-            stage_script.with_name(f"{stage_script.stem}_macro_gaps.tcl"),
-            gap_probe_lines(
-                gaps, checkpoint, liberty_paths, route_layers, signal_range
+            stage_script.with_name(f"{stage_script.stem}{PROBE_SCRIPT_SUFFIX}"),
+            partial(
+                gap_probe_lines,
+                gaps,
+                checkpoint,
+                liberty_paths,
+                route_layers,
+                signal_range,
             ),
             threads=threads,
             timeout_s=timeout_s,

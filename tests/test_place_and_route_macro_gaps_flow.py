@@ -3,7 +3,8 @@
 Where the gap report and the pin-edge attribution land in a run: the
 floorplan stage entry and ``warnings``, the generated stage scripts, the
 resume record, and the ``route_blocked_gcell_overflow`` envelope. OpenROAD is
-stubbed; ``test_place_and_route_macro_gaps.py`` covers the geometry and
+stubbed; ``test_place_and_route_macro_gaps.py`` covers the geometry,
+``test_place_and_route_macro_gap_probe_flow.py`` a probe that fails and
 ``test_place_and_route_macro_gaps_live.py`` the real engine.
 """
 
@@ -100,7 +101,7 @@ def _ran(report):
 
 
 _PROBE_SCRIPT = "pnr_gcd_floorplan_macro_gaps.tcl"
-_ORD_2008 = "[CRITICAL ORD-2008] unknown master term type"
+_STA_1311 = "[WARNING STA-1311] {}.lib line 9, no table models found in timing group.\n"
 
 
 # -- before routing: the floorplan stage ------------------------------------ #
@@ -138,14 +139,20 @@ def test_floorplan_only_run_reports_the_undersized_channel(
     assert "klt_macro_gap_grid" in scripts["gaps"]
 
 
+@pytest.mark.parametrize("stage_stdout", ["", _STA_1311.format("stage")])
 def test_resume_replays_the_gap_report_without_rerunning_floorplan(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, stage_stdout
 ):
     request_path = _stack_request(
         tmp_path, monkeypatch, target_stage="floorplan", outputs={"dir": "artifacts"}
     )
     _stub_openroad_success(monkeypatch)
-    _answer_probe(monkeypatch, _ENGINE_LINES)
+    # The probe times nothing: its own Liberty warning is in neither report.
+    _answer_probe(
+        monkeypatch,
+        _ENGINE_LINES + _STA_1311.format("probe"),
+        floorplan_stdout=stage_stdout,
+    )
     first = run_place_and_route(request_path)
 
     ran = _record_stage_runs(monkeypatch)
@@ -156,6 +163,8 @@ def test_resume_replays_the_gap_report_without_rerunning_floorplan(
         resumed["stages"][0]["macro_pin_gaps"] == first["stages"][0]["macro_pin_gaps"]
     )
     assert _CHANNEL_WARNING in resumed["warnings"]
+    assert resumed["warnings"] == first["warnings"]
+    assert sum("STA-1311" in w for w in first["warnings"]) == bool(stage_stdout)
 
 
 def test_a_probe_the_engine_rejects_costs_the_measurement_not_the_stage(
@@ -174,63 +183,6 @@ def test_a_probe_the_engine_rejects_costs_the_measurement_not_the_stage(
     assert any(
         "were not measured: GRT-0010 not placed" in w for w in report["warnings"]
     )
-
-
-def test_a_probe_that_ends_the_engine_leaves_the_flow_running(tmp_path, monkeypatch):
-    """Issue #11124: a CRITICAL exits OpenROAD past the script's `catch`."""
-    request_path = _stack_request(
-        tmp_path,
-        monkeypatch,
-        target_stage="place",
-        outputs={"dir": "artifacts"},
-        power={"preset": "sky130hd", "require_connected_supplies": True},
-    )
-    _stub_openroad_success(monkeypatch)
-    scripts = _answer_probe(
-        monkeypatch,
-        f"KLT_MACRO_GAP_WIRED 0 0 32\nKLT_MACRO_GAP_WIRED 0 1 32\n{_ORD_2008}\n",
-        returncode=1,
-        floorplan_stdout=_probe_stdout(0),
-    )
-
-    report = run_place_and_route(request_path)
-
-    assert (report["status"], report["stage_reached"]) == ("ok", "place")
-    assert _ran(report) == [
-        "pnr_gcd_floorplan.tcl",
-        _PROBE_SCRIPT,
-        "pnr_gcd_place.tcl",
-    ]
-    assert [log["returncode"] for log in report["engine_logs"]] == [0, 1, 0]
-    # The later stage reads the checkpoint as the floorplan stage left it.
-    checkpoint = tmp_path / "artifacts" / "gcd_floorplan.odb"
-    assert checkpoint.read_text() == "fake odb checkpoint\n"
-    assert scripts["place"][0] == f"read_db {checkpoint}"
-    supplies = {"count": 0, "sample": [], "reason": None}
-    assert report["power"]["unconnected_supplies"] == supplies
-    assert report["power"]["crossed_supplies"] == supplies
-    block = report["stages"][0]["macro_pin_gaps"]
-    assert block["status"] == "unmeasured"
-    assert block["reason"] == (
-        f"the probe's OpenROAD run exited with code 1: {_ORD_2008}"
-    )
-    assert block["undersized_count"] == 0
-    assert [gap["pin_count"] for gap in block["gaps"]] == [64, 32, 32]
-    assert [
-        (edge["instance"], edge["side"], edge["pin_count"])
-        for edge in block["gaps"][0]["edges"]
-    ] == [("u0", "north", 32), ("u1", "south", 32)]
-    (warning,) = [w for w in report["warnings"] if w.startswith("macro pin gap")]
-    assert f"were not measured: {block['reason']}." in warning
-
-    ran = _record_stage_runs(monkeypatch)
-    resumed = run_place_and_route(request_path, resume=True)
-
-    assert ran == []
-    assert resumed["stages"][0]["macro_pin_gaps"] == block
-    assert resumed["power"]["unconnected_supplies"] == supplies
-    assert resumed["power"]["crossed_supplies"] == supplies
-    assert warning in resumed["warnings"]
 
 
 def test_required_supply_check_runs_before_the_gap_probe(tmp_path, monkeypatch):

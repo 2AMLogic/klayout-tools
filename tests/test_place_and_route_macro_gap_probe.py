@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from klayout_tools import place_and_route_macro_gap_probe as probe
+from klayout_tools import place_and_route_macro_gaps
 from klayout_tools._openroad_engine import OpenRoadResult
 from klayout_tools.place_and_route_base import PlaceAndRouteError
 from klayout_tools.place_and_route_macro_gaps import macro_gap_warnings
@@ -121,6 +122,15 @@ def test_unverified_library_reports_the_edges_without_measuring(tmp_path, monkey
             {"returncode": -11, "stdout": "Signal 11 received\n"},
             "the probe's OpenROAD run exited with code -11",
         ),
+        # With no tagged line, the last bare `Error:` line is the cause.
+        (
+            {"returncode": 1, "stdout": "", "stderr": "Error: cannot read db\n"},
+            "the probe's OpenROAD run exited with code 1: Error: cannot read db",
+        ),
+        (
+            {"returncode": 1, "stdout": "Error: first\n", "stderr": "Error: last\n"},
+            "the probe's OpenROAD run exited with code 1: Error: last",
+        ),
         # A timeout or launch failure; the invocation record is dropped.
         (
             {
@@ -150,6 +160,22 @@ def test_a_probe_run_that_dies_costs_only_the_measurement(
     (warning,) = macro_gap_warnings([fields])
     assert f"were not measured: {reason}." in warning
     assert capsys.readouterr().err == f"klt place-and-route: warning: {warning}\n"
+
+
+@pytest.mark.parametrize("helper", [None, b"\xff"], ids=["missing", "not-utf-8"])
+def test_an_unreadable_probe_helper_launches_no_run(tmp_path, monkeypatch, helper):
+    if helper is not None:
+        (tmp_path / "helper.tcl").write_bytes(helper)
+    module = str(tmp_path / "helper.py")
+    monkeypatch.setattr(place_and_route_macro_gaps, "__file__", module)
+
+    fields, runs = _fields(monkeypatch, tmp_path)
+
+    assert runs == []
+    block = fields["macro_pin_gaps"]
+    assert block["status"] == "unmeasured"
+    assert block["reason"].startswith("the probe's OpenROAD run failed: ")
+    assert [gap["pin_count"] for gap in block["gaps"]] == [64, 32, 32]
 
 
 def test_a_run_that_fails_after_measuring_is_still_unmeasured(tmp_path, monkeypatch):
