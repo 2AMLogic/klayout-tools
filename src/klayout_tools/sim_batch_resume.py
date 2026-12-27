@@ -23,9 +23,8 @@ from ._broken_pipe import print_diagnostic
 from .sim_batch_launch_fields import set_shared_selection
 from .sim_batch_launch_seen import observed_state, publish_shard_map
 from .sim_batch_reattach import JOB_UNKNOWN_CODES
-from .sim_batch_resume_map import _entry_index, _mark_map_collected
+from .sim_batch_resume_map import _entry_index, _mark_map_collected, held_corners
 from .sim_batch_shards import load_resume_shard_map, map_records_request
-from .sim_remote import _lost_shard_corner
 
 #: Diagnostic codes of a ``batch`` corner that never ran: a lost Spot shard,
 #: a job that failed or was stopped by the harness, or a poll that gave up
@@ -217,14 +216,8 @@ def _collect_resume_entry(
         if exc.code == sim_batch.BATCH_UNKNOWN_JOB_CODE:
             missing_jobs.add(job_id)
         elif exc.code in JOB_UNKNOWN_CODES:
-            held.update(
-                (
-                    point.corner_id,
-                    _lost_shard_corner(point, measurements_spec, f"shard lost: {exc}"),
-                )
-                for point in points
-                if point.corner_id not in known
-            )
+            lost = [point for point in points if point.corner_id not in known]
+            held.update(held_corners(lost, measurements_spec, exc))
         return None
     return corners, engine_version, environment, _entry_index(entry)
 
@@ -270,9 +263,10 @@ def harvest_resume_shards(
     loss reports to ``held`` for this invocation only.
 
     Return corners, engine version and fleet provenance in map order. Only
-    shards with executed corners contribute provenance, possibly ``None``.
-    Checkpointing filters out unrun corners. An empty harvest returns
-    ``([], None, None)``. A mismatched request raises ``batch_shard_manifest``.
+    shards with executed corners contribute provenance, possibly ``None``; a
+    held shard keeps a ``None`` slot. Checkpointing filters out unrun corners.
+    A harvest that finds nothing returns ``([], None, None)``. A mismatched
+    request raises ``batch_shard_manifest``.
     """
     path = os.path.join(artifacts_dir, sim_batch.BATCH_SHARDS_FILENAME)
     loaded = load_resume_shard_map(path, fingerprint, request)
@@ -297,6 +291,7 @@ def harvest_resume_shards(
     fleet: list[dict[str, Any] | None] = []
     collected_indexes: list[int] = []
     for entry in sorted(entries, key=_entry_index):
+        held_before = len(held)
         outcome = _collect_resume_entry(
             entry,
             config,
@@ -316,6 +311,8 @@ def harvest_resume_shards(
             missing_jobs=missing_jobs,
         )
         if outcome is None:
+            if len(held) > held_before:
+                fleet.append(None)  # a lost shard keeps its fleet[] slot
             continue
         corners, entry_engine_version, environment, index = outcome
         corners_out.extend(corners)
@@ -367,8 +364,8 @@ def harvest_resume_shard_map(
     interrupted resumed run keeps them) and merged into ``pre_completed``
     (so ``dispatch_points`` shrinks and the ``resume: reused N`` summary
     counts them). Returns the harvested engine version and remote
-    environment, or ``(None, None)`` when nothing was harvested. Only a shard
-    whose lookup failed has its outstanding units held for a later resume.
+    environment, ``(None, None)`` when there is neither. Only a shard whose
+    lookup failed has its outstanding units held for a later resume.
 
     Without ``--resume`` a sharded run persists no checkpoint, so this -- not
     ``checkpoint.json`` -- is what makes ``environment.remote.resumable:
@@ -391,7 +388,7 @@ def harvest_resume_shard_map(
     )
     pre_completed.update(held)
     if not corners:
-        return None, None
+        return None, environment
     if not map_records_request(artifacts_dir):
         checkpoint.request_sha256 = None
     _record_batch_checkpoint(checkpoint, "batch", corners, engine_version, environment)

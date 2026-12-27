@@ -1660,7 +1660,9 @@ already terminal (`done`) is collected through the plain attach machinery and
 its units are recorded into the run's checkpoint — counted in the
 `resume: reused N checkpointed corner(s)` summary and never re-billed.
 The reused unit count appears in `environment.resume.resumed_corners`. The
-invocation's `environment.remote.fleet[]` lists harvested jobs first, followed
+invocation's `environment.remote.fleet[]` lists the harvest's shards first, in
+map order, with a `null` for each one a failed `job.json` lookup holds back
+([#10605](https://github.com/2AMLogic/klayout-tools/issues/10605)), followed
 by dispatch observations. A job seen in both appears once. Shards the map records
 `pending` or `submitted` (never launched) are skipped without probing —
 their `status.json` is not read and no notice is printed for them — and,
@@ -4120,7 +4122,8 @@ of another full window -- or a `launching` one a resume has already waited out
 and the next still cannot read, [#10613](https://github.com/2AMLogic/klayout-tools/issues/10613))
 is submitted again under a new id, overwriting its entry. A shard whose
 `job.json` is confirmed gone is such a shard: re-attaching finds nothing to
-poll, and its recorded group is submitted once. The units submitted again are
+poll, and its recorded group is submitted once (see below for a group the
+harvest finds too large for one job). The units submitted again are
 split under the hosts the kept shards leave free, so a shard is never launched
 twice because a sibling shard finished; `batch-shards.json` then counts the
 shards of that plan. Resubmitting an interrupted shard risks billing it twice if
@@ -4132,10 +4135,19 @@ completed in between is collected, not re-billed). A `batch_poll_timeout` shard 
 resubmitted (that job may still be running). Neither is a shard whose `job.json`
 lookup fails for any reason but a confirmed "not found"
 ([#10605](https://github.com/2AMLogic/klayout-tools/issues/10605)):
-its units are reported as `lost_shard` with the job id and the cause, the map
+its units are reported as `lost_shard` -- or `batch_launch_credentials` when
+the cause is missing or expired credentials, for a finished shard as for a
+running one -- with the job id and the cause, the map
 keeps its job ID and units, and a later `--resume` can collect them. Other
-shards continue under their own job IDs. A confirmed missing shard gets one
-replacement job for its outstanding units.
+shards continue under their own job IDs. A shard the harvest confirms missing
+gets one replacement job for its outstanding units, when that job fits both
+`max_units_per_job` and the whole-job ceiling. A larger group is split with the
+other outstanding units. Under `max_units_per_job` or
+`job_ceiling_check: "split"`, jobs are added until each fits. A job still
+larger than the planned largest shard is put to the ceiling policy and reported
+in `job_ceiling`: `"enforce"` refuses it with `batch_job_ceiling_exceeded`
+before any upload (raise `remote.hosts`, which counts each shard still running,
+or wait for those shards), and `"warn"` warns.
 
 The invocation's `environment.remote.fleet[]` includes harvested jobs and jobs
 observed during dispatch. Harvested entries carry `resumed: true`; the

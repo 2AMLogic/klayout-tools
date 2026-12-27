@@ -2901,13 +2901,13 @@ def _run_batch(
                 or (None if checkpoint is None else checkpoint.fingerprint),
                 resume=checkpoint is not None,
                 batch_netlist=batch_netlist,
+                job_ceiling=job_ceiling,
             )
         except BatchError as exc:
             raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
         if environment is not None:
             environment = {
                 **environment,
-                "job_ceiling": job_ceiling,
                 "image_profile": config.image_profile or "sim",
                 **_feature_diagnostic_field(config),
             }
@@ -3374,6 +3374,7 @@ def _run_batch_fleet(
     attach_only: bool = False,
     collect_partial: bool = False,
     batch_netlist: BatchNetlist | None = None,
+    job_ceiling: dict[str, Any] | None = None,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
     """The ``batch`` backend's ``hosts > 1`` dispatch: one **job** per shard.
 
@@ -3431,7 +3432,7 @@ def _run_batch_fleet(
         artifacts_dir, shard_fingerprint, hosts, resume=resume, config=config
     )
     shards = sim_batch_shard_map.fleet_shards(
-        manifest, corner_points, hosts, attach_only
+        manifest, corner_points, hosts, attach_only, config, timeout_s, job_ceiling
     )
     staged: sim_staging.StagedNetlist | None = None
     if not attach_only:
@@ -3496,6 +3497,8 @@ def _run_batch_fleet(
             environment = sim_batch_shards.with_unfinished(
                 environment, fleet.unfinished, manifest
             )
+        if job_ceiling is not None and environment is not None:
+            environment = {**environment, "job_ceiling": job_ceiling}
         return corners, engine_version, environment
     finally:
         if in_main:

@@ -385,7 +385,9 @@ def test_run_sim_resume_launches_nothing_for_a_finished_shard_it_cannot_look_up(
 ):
     """The harvest reads the map before dispatch. Its other shard is reused, so
     a dispatch would split the remaining units anew and not find their job."""
-    failure, _ = failed_lookup
+    failure, code = failed_lookup
+    if code != sb.BATCH_LAUNCH_CREDENTIALS_CODE:
+        code = "lost_shard"
     runner, run, path = _launched_run(tmp_path, monkeypatch, hosts=2, units=units)
     before = _shards(path)
     job_id = before[1]["job_id"]
@@ -399,7 +401,7 @@ def test_run_sim_resume_launches_nothing_for_a_finished_shard_it_cannot_look_up(
     assert statuses == ["pass"] * half + ["error"] * half
     for corner in report["corners"][half:]:
         (diagnostic,) = corner["diagnostics"]
-        assert diagnostic["code"] == "lost_shard"
+        assert diagnostic["code"] == code
         assert job_id in diagnostic["message"]
     assert report["environment"]["remote"]["resumable"] is True
     assert report["environment"]["resume"]["resumed_corners"] == half

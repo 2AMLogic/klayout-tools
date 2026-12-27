@@ -19,7 +19,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from . import sim_batch
-from .sim_batch_resume_map import kept_groups
+from .sim_batch_resume_map import kept_groups, resumed_shards  # noqa: F401
 
 #: Top-level key the ``--resume`` harvest writes (issue #10613): what its
 #: probe read of each launched shard's ``status.json`` -- the state, or
@@ -75,23 +75,6 @@ def attached(entry: dict[str, Any], probed: dict[str, Any]) -> bool:
         return False
     observed = probed.get(str(entry["job_id"]), _UNPROBED)
     return observed is not _UNPROBED and observed not in sim_batch.BATCH_TERMINAL_STATES
-
-
-def resumed_shards(
-    manifest: sim_batch._ShardManifest, corner_points: list[Any], hosts: int
-) -> list[list[Any]]:
-    """Dispatch the recorded groups first, then split unclaimed units under
-    the remaining hosts. The manifest counts the resulting groups even when
-    the caller reduced ``--hosts`` between runs."""
-    kept, rest = kept_groups(
-        manifest.prior, manifest.probed, corner_points, manifest.missing_jobs
-    )
-    if not kept:
-        return sim_batch._shard_corner_points(corner_points, hosts)
-    free = min(max(1, hosts - len(kept)), len(rest))
-    shards = [*kept, *(sim_batch._shard_corner_points(rest, free) if rest else [])]
-    manifest.hosts = len(shards)
-    return shards
 
 
 def active_entries(document: dict[str, Any], hosts: int) -> list[dict[str, Any]]:
@@ -462,14 +445,20 @@ def fleet_shards(
     corner_points: list[Any],
     hosts: int,
     attach_only: bool,
+    config: sim_batch.BatchConfig | None = None,
+    timeout_s: float = 0.0,
+    job_ceiling: dict[str, Any] | None = None,
 ) -> list[list[Any]]:
     """The shards a batch fleet run dispatches -- or, for ``--attach``, reads
     from the shard map (:func:`recorded_shards`); a ``--resume`` that found a
-    retained map keeps the shards still attached to their jobs (issue #10613)."""
+    retained map keeps the shards still attached to their jobs (issue #10613)
+    and sizes the rest (:func:`~.sim_batch_resume_map.resumed_shards`)."""
     if attach_only and manifest is not None:
         return recorded_shards(manifest.prior, corner_points, hosts)
     if manifest is not None and manifest.prior:
-        return resumed_shards(manifest, corner_points, hosts)
+        return resumed_shards(
+            manifest, corner_points, hosts, config, timeout_s, job_ceiling
+        )
     return sim_batch._shard_corner_points(corner_points, hosts)
 
 
