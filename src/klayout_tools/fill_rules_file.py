@@ -292,7 +292,8 @@ def _parse_pattern(entry: Any, where: str) -> FillPattern:
                 "has no member"
             )
     pitch = _pair(entry["pitch_um"], where, "pitch_um", False)
-    _check_replicas(pitch, members, where)
+    rects = [(m.fill_layer, m.offset_um, m.size_um) for m in members]
+    _check_replicas(pitch, rects, where)
     return FillPattern(pitch_um=pitch, levels=tuple(levels), members=tuple(members))
 
 

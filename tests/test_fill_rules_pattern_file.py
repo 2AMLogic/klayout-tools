@@ -6,6 +6,7 @@ import json
 import re
 from pathlib import Path
 
+import klayout.db as kdb
 import pytest
 
 from helpers.fill_rules_fixture import (
@@ -16,6 +17,7 @@ from helpers.fill_rules_fixture import (
     GATE_FILL,
     corners,
     entry,
+    fill_in,
     level,
     member,
     pattern,
@@ -25,6 +27,7 @@ from helpers.fill_rules_fixture import (
     write,
 )
 from klayout_tools import fill_rules_file
+from klayout_tools.cli import main
 from klayout_tools.fill import FillError
 from klayout_tools.fill_rules_file import load_fill_rules
 
@@ -214,6 +217,65 @@ def test_an_overlap_made_by_rounding_to_the_dbu_is_refused(
     expected = f"patterns[0] (snapped to the 0.001 um database grid): {message}"
     with pytest.raises(FillError, match=re.escape(expected)):
         run(src, path, out)
+    assert not out.exists()
+
+
+#: A grid on which a whole number of units is not a short decimal of um.
+_FRACTIONAL_DBU = 1 / 3000
+
+
+def _fill_on_fractional_grid(tmp_path, pitch, *x_spans):
+    """``klt fill`` over three 160-unit pitches of an empty layout, with one
+    10/4 member per ``(x offset, width)`` in database units and a 20/4 member
+    under the first; the exit code and the output path."""
+    layout = kdb.Layout()
+    layout.dbu = _FRACTIONAL_DBU
+    layout.create_cell("TOP")
+    src, out = tmp_path / "grid.gds", tmp_path / "out.gds"
+    layout.write(str(src))
+
+    def um(units):
+        return round(units * _FRACTIONAL_DBU, 9)
+
+    members = [
+        member(fill, offset_um=(um(x), 0), size_um=(um(width), 0.1))
+        for fill, (x, width) in [(FIN_FILL, span) for span in x_spans]
+        + [(GATE_FILL, x_spans[0])]
+    ]
+    path = rules(tmp_path, patterns=[pattern(*members, pitch_um=(um(pitch), 0.1))])
+    code = main(
+        ["fill", str(src), "--rules", path, "--extent", "0,0,0.16,0.1"]
+        + ["--window", "0.1", "-o", str(out), "--format", "json"]
+    )
+    return code, out
+
+
+def test_members_that_meet_on_a_fractional_grid_touch(tmp_path, capsys):
+    code, out = _fill_on_fractional_grid(tmp_path, 159.6, (0, 79.8), (79.8, 79.8))
+
+    assert code == 0
+    assert json.loads(capsys.readouterr().out)["patterns"][0]["placement_count"] == 3
+    fill, _layout = fill_in(out, FIN_FILL)
+    assert sorted((p.bbox().left, p.bbox().right) for p in fill.each()) == [
+        (left, left + 80) for left in range(0, 480, 80)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("pitch", "spans", "message"),
+    [
+        (159.6, [(10.6, 68.6), (79.3, 79.8)], "members[0] overlaps members[1]"),
+        (159.4, [(0, 79.8), (79.8, 79.55)], "at lattice offset [-1, 0]"),
+    ],
+)
+def test_a_one_unit_overlap_on_a_fractional_grid_is_refused(
+    tmp_path, capsys, pitch, spans, message
+):
+    code, out = _fill_on_fractional_grid(tmp_path, pitch, *spans)
+
+    assert code == 1
+    error = json.loads(capsys.readouterr().err)["error"]["message"]
+    assert "database grid" in error and message in error
     assert not out.exists()
 
 

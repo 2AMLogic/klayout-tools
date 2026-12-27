@@ -287,7 +287,9 @@ Each `members` entry takes:
   database unit on its own, so rectangles that are clear of each other in
   micrometres can round into each other. A pattern that is about to run is
   checked again on the rounded rectangles and pitch, and refused if two on one
-  fill layer overlap, within a tile or between tiles.
+  fill layer overlap, within a tile or between tiles. That check compares
+  whole database units, so rectangles that meet on the grid touch at any
+  database unit.
 
 ## JSON
 

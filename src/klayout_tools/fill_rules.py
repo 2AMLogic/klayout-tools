@@ -38,7 +38,6 @@ only ``klayout.db`` (``Region`` booleans) is used.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import replace
 from typing import Any, NamedTuple
 
 from ._layout import bbox_um_dict
@@ -424,17 +423,14 @@ def _check_snapped(
     Pitch, offsets and sizes round to the database grid one by one, which can
     push rectangles that are clear of each other in micrometres into each
     other."""
-
-    def um(x: int, y: int) -> tuple[float, float]:
-        return round(x * dbu, 9), round(y * dbu, 9)
-
     _check_replicas(
-        um(pitch_x, pitch_y),
+        (pitch_x, pitch_y),
         [
-            replace(own, offset_um=um(m.dx, m.dy), size_um=um(m.width, m.height))
+            (own.fill_layer, (m.dx, m.dy), (m.width, m.height))
             for own, m in zip(pattern.members, members, strict=True)
         ],
         f"{where} (snapped to the {dbu} um database grid)",
+        dbu=dbu,
     )
 
 
