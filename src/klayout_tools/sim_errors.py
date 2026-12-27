@@ -176,10 +176,14 @@ def refuse_non_finite_remote(request: dict) -> None:
             refuse_non_finite(remote.get(key), f"remote.{key}")
 
 
-def refuse_non_finite_command_timeouts(request: dict) -> None:
-    """:func:`refuse_non_finite` for a command-list request's two timeouts,
-    for the ``--batch-set`` preflight, which does not plan the units whose
-    planner checks them. Any other shape is left to the planner's rules."""
+def refuse_non_finite_preflight(request: dict) -> None:
+    """The finite checks the ``--batch-set`` preflight makes on each member:
+    ``remote``, as ``run_sim`` does, and a command list's two timeouts, since
+    the preflight does not plan the units whose planner checks them. Every
+    other shape and field is left to the planner's rules."""
+    refuse_non_finite_remote(request)
+    if "commands" not in request or "decks" in request:
+        return
     refuse_non_finite(
         request_options(request).get("timeout_s"), "request.options.timeout_s"
     )

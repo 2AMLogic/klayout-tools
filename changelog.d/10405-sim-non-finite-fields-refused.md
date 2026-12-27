@@ -6,7 +6,8 @@
   parser rejects, and a `NaN` `options.timeout_s` ended a corner run with a
   Python traceback instead of the error envelope. Each now raises `SimError`
   (exit 1) naming the field and the value, for example
-  `options.timeout_s must be finite (got nan)`, under `--dry-run` too:
+  `options.timeout_s must be finite (got nan)`, under `--dry-run` too (a
+  standalone command-list request takes no `--dry-run`):
   - each `corners.supply_v` and `corners.temperature_c` entry, and each
     `corners.units[]` record's `supply_v` values and `temperature_c`;
   - `options.timeout_s` and `options.wall_clock_budget_s` of a corner request;
