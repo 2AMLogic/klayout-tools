@@ -11,6 +11,7 @@ import pytest
 
 from klayout_tools import synthesize, synthesize_driving_cell
 from klayout_tools.cli import main
+from klayout_tools.equiv import run_equiv
 from klayout_tools.synthesize import SynthesizeError, _write_script
 from test_synthesize import _REAL_SKY130_VARIANT, _base_request, _write_request
 from test_synthesize_arithmetic import _synth_script_path, requires_engine
@@ -25,6 +26,28 @@ module clk_gate (input clk, input en, output gclk);
   reg en_l;
   always @* if (!clk) en_l = en;
   assign gclk = clk & en_l;
+endmodule
+"""
+
+#: The same gate driving one register from the gated clock, which is itself
+#: a port (issue #10870).
+_CLOCK_GATE_REGISTER_RTL = """
+module clk_gate (input clk, input en, input d, output gclk, output reg q);
+  reg en_l;
+  always @* if (!clk) en_l = en;
+  assign gclk = clk & en_l;
+  always @(posedge gclk) q <= d;
+endmodule
+"""
+
+#: The same gate with an internal gated clock and two registers on it.
+_CLOCK_GATE_INTERNAL_RTL = """
+module clk_gate (input clk, input en, input d, output reg q);
+  reg en_l, s0;
+  always @* if (!clk) en_l = en;
+  wire gclk = clk & en_l;
+  always @(posedge gclk) s0 <= d;
+  always @(posedge gclk) q <= s0 ^ d;
 endmodule
 """
 
@@ -167,11 +190,13 @@ requires_latch_engine = pytest.mark.skipif(
 )
 
 
-def _run(tmp_path, monkeypatch, latch_map, **extra):
+def _run(
+    tmp_path, monkeypatch, latch_map, rtl=_CLOCK_GATE_RTL, run_kwargs=None, **extra
+):
     root, variant = _REAL_SKY130_VARIANT
     monkeypatch.setenv("PDK_ROOT", root)
     monkeypatch.setenv("PDK", variant)
-    (tmp_path / "clk_gate.v").write_text(_CLOCK_GATE_RTL)
+    (tmp_path / "clk_gate.v").write_text(rtl)
     request = {
         "sources": ["clk_gate.v"],
         "hdl_toplevel": "clk_gate",
@@ -182,7 +207,7 @@ def _run(tmp_path, monkeypatch, latch_map, **extra):
     request.update(extra)
     request_path = tmp_path / "request.json"
     request_path.write_text(json.dumps(request))
-    return synthesize.run_synthesize(str(request_path))
+    return synthesize.run_synthesize(str(request_path), **(run_kwargs or {}))
 
 
 @requires_engine
@@ -309,3 +334,126 @@ def test_integration_unknown_library_cell_is_rejected(tmp_path, monkeypatch):
     bad = {"negative": {**_LATCH_CELLS["negative"], "cell": "no_such_latch"}}
     with pytest.raises(SynthesizeError, match="no_such_latch"):
         _run(tmp_path, monkeypatch, bad)
+
+
+# --- Proving the mapped clock gate with `klt equiv` (issue #10870) ------------
+
+
+def _synthesize(tmp_path, monkeypatch, rtl):
+    """The netlist `klt synthesize` writes for ``rtl`` with the clock gate's
+    transparent-low latch mapped onto the sky130 latch."""
+    report = _run(
+        tmp_path, monkeypatch, {"negative": _LATCH_CELLS["negative"]}, rtl=rtl
+    )
+    script = _synth_script_path(tmp_path, report, "clk_gate")
+    with open(os.path.join(os.path.dirname(script), "clk_gate_synth.v")) as handle:
+        return handle.read()
+
+
+def _prove(directory, monkeypatch, gate, rtl=_CLOCK_GATE_REGISTER_RTL):
+    """One `klt equiv` request: the RTL gold, the ``gate`` netlist, the
+    register-correspondence engine and the PDK's liberty for the netlist."""
+    root, variant = _REAL_SKY130_VARIANT
+    monkeypatch.setenv("PDK_ROOT", root)
+    monkeypatch.setenv("PDK", variant)
+    directory.mkdir()
+    (directory / "clk_gate.v").write_text(rtl)
+    (directory / "gate.v").write_text(gate)
+    request = {
+        "gold": {"sources": ["clk_gate.v"], "top": "clk_gate"},
+        "gate": {"sources": ["gate.v"], "top": "clk_gate"},
+        "pdk": {"cell_library": "sky130_fd_sc_hd", "corner": "tt_025C_1v80"},
+        "engine": "yosys-sequential",
+    }
+    (directory / "equiv.json").write_text(json.dumps(request))
+    return run_equiv(str(directory / "equiv.json"))
+
+
+def _rewired(netlist, pattern, replacement):
+    """One gate-side edit of ``netlist``, which must hit exactly one pin."""
+    edited, hits = re.subn(pattern, replacement, netlist)
+    assert hits == 1, (pattern, hits)
+    return edited
+
+
+#: Gate-side edits of the synthesized clock gate, each one touching the gated
+#: clock, as ``(pattern, replacement)`` pairs.
+_GATED_CLOCK_EDITS = {
+    "latch-transparent-high": [
+        (r"dlxtn_1", "dlxtp_1"),
+        (r"\.GATE_N\(\s*clk\s*\)", ".GATE(clk)"),
+    ],
+    "latch-bypassed": [(r"\.B\(\s*en_l\s*\)", ".B(en)")],
+    "and-becomes-or": [(r"and2_1", "or2_1")],
+    "latch-captures-d": [(r"\.D\(\s*en\s*\)", ".D(d)")],
+}
+
+
+@requires_engine
+@requires_latch_engine
+def test_integration_clock_gate_equiv_proves_mapped_latch(tmp_path, monkeypatch):
+    netlist = _synthesize(tmp_path, monkeypatch, _CLOCK_GATE_REGISTER_RTL)
+    report = _prove(tmp_path / "matched", monkeypatch, netlist)
+    assert report["status"] == "equivalent"
+    assert report["transition_check"] is None
+
+
+@requires_engine
+@requires_latch_engine
+@pytest.mark.parametrize(
+    "edits", list(_GATED_CLOCK_EDITS.values()), ids=list(_GATED_CLOCK_EDITS)
+)
+def test_integration_clock_gate_equiv_refuses_a_changed_gated_clock(
+    tmp_path, monkeypatch, edits
+):
+    netlist = _synthesize(tmp_path, monkeypatch, _CLOCK_GATE_REGISTER_RTL)
+    for pattern, replacement in edits:
+        netlist = _rewired(netlist, pattern, replacement)
+    report = _prove(tmp_path / "changed", monkeypatch, netlist)
+    # "Not equivalent" is the contract: `inconclusive` also withholds the
+    # verdict, so `counterexample` is not required here.
+    assert report["status"] != "equivalent"
+
+
+@requires_engine
+@requires_latch_engine
+def test_integration_clock_gate_equiv_refuses_a_changed_register_input(
+    tmp_path, monkeypatch
+):
+    netlist = _synthesize(tmp_path, monkeypatch, _CLOCK_GATE_REGISTER_RTL)
+    edited = _rewired(netlist, r"\.D\(\s*d\s*\)", ".D(en)")
+    report = _prove(tmp_path / "changed", monkeypatch, edited)
+    assert report["status"] != "equivalent"
+
+
+@requires_engine
+@requires_latch_engine
+def test_integration_clock_gate_equiv_needs_register_names(tmp_path, monkeypatch):
+    netlist = _synthesize(tmp_path, monkeypatch, _CLOCK_GATE_INTERNAL_RTL)
+    matched = _prove(
+        tmp_path / "matched", monkeypatch, netlist, rtl=_CLOCK_GATE_INTERNAL_RTL
+    )
+    assert matched["status"] == "equivalent"
+    renamed = re.sub(r"\bs0\b", "s0_renamed", netlist)
+    assert renamed != netlist
+    report = _prove(
+        tmp_path / "renamed", monkeypatch, renamed, rtl=_CLOCK_GATE_INTERNAL_RTL
+    )
+    assert report["status"] != "equivalent"
+    assert report["transition_check"]["status"] == "unsupported"
+    assert "$_DLATCH_N_" in report["transition_check"]["reason"]
+
+
+@requires_engine
+@requires_latch_engine
+def test_integration_clock_gate_equiv_engine_gate_accepts_mapped_latch(
+    tmp_path, monkeypatch
+):
+    report = _run(
+        tmp_path,
+        monkeypatch,
+        {"negative": _LATCH_CELLS["negative"]},
+        rtl=_CLOCK_GATE_REGISTER_RTL,
+        run_kwargs={"verify_equivalence": True, "equiv_engine": "yosys-sequential"},
+    )
+    assert report["equivalence"]["status"] == "equivalent"

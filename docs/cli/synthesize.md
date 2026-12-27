@@ -625,8 +625,10 @@ In an automatic adder sweep, each trial has its own ABC budget. A timed-out
 trial is disqualified and the remaining candidates can still complete.
 
 Cheap `--check` returns `drifted` (exit 3). Its `netlist_sha256` check
-has `match: false` because the report has no mapped netlist hash. A full `--rerun`
-compares the outcome, reason, stage and cell counts across run directories.
+has `match: false` because the report has no mapped netlist hash — a missing
+baseline, not the `unverifiable` (exit 4) a recorded hash gets when its
+netlist cannot be read. A full `--rerun` compares the outcome, reason, stage
+and cell counts across run directories.
 The budget and output paths are bookkeeping. Host load can let an identical
 request finish mapping on a later run, which produces genuine outcome drift.
 
@@ -1871,7 +1873,7 @@ section.
 
 **`equivalence.artifacts` is not normalized (known gap, issue #1844).**
 Unlike `netlist_path`/`script_path` above, `equivalence.artifacts.
-{script_path, netlist_path, log_path}` is `klt equiv`'s *own* response
+{script_path, netlist_path, log_path, attempt_dir}` is `klt equiv`'s *own* response
 shape, echoed through unmodified — it is still a raw (potentially
 absolute) path string, `klt equiv`'s own `schema_version` unaffected.
 Normalizing it would be a `klt equiv` contract change, needing its own
@@ -2158,7 +2160,7 @@ see [Generic ABC timeout and pre-ABC checkpoint](#generic-abc-timeout-and-pre-ab
 | `elaborated_design_sha256` | string | Lowercase 64-character SHA-256 of the exact bytes of the file `elaborated_design_path` refers to (issue #11250). A function of the sources, `defines`, `parameters`, library cells and macro declarations, of their locations relative to the repository, and of the **Yosys build** — never of the checkout, the host or the `run_id`, for sources inside the repository. See "Reproducibility" below. Additive field; no `schema_version` bump. |
 | `elaborated_design_script_path` | object | The side invocation's script `<top>_elaborated.ys` (issue #11250), the same `{path, scope}` shape as `script_path`, and like it the **commit-safe** form: the rehydrated `<top>_elaborated.run.ys` sibling is what Yosys ran when the liberty was written as `$PDK_ROOT/…`. Additive field; no `schema_version` bump. |
 | `provenance` | object | The shared envelope block (`docs/json-contract.md`). `deck` names the resolved liberty file (`<cell_library>__<corner>`); `pdk` is `find_pdk()`'s resolved triple; `input` is the pre-execution content hash of declared `sources` (a combined, order-independent hash when more than one source file is given), with `input.role: "source"` (issue #2027 — RTL source, not a layout stream or a netlist); mutation of declared inputs before return is an error. Transitive includes are not snapshotted. |
-| `equivalence` | object \| null | `null` unless `--verify-equivalence` was given. When given and the gate passed: `{status: "equivalent", engine, engine_version, timeout_s, elapsed_s, artifacts}` — `artifacts` is `klt equiv`'s own `{script_path, netlist_path, log_path}` (see [`docs/cli/equiv.md`](equiv.md)). A non-equivalent or inconclusive verdict never reaches this field — it is a `SynthesizeError` instead (see "Equivalence gate" above). |
+| `equivalence` | object \| null | `null` unless `--verify-equivalence` was given. When given and the gate passed: `{status: "equivalent", engine, engine_version, timeout_s, elapsed_s, artifacts}` — `artifacts` is `klt equiv`'s own `{script_path, netlist_path, log_path, attempt_dir}` (see [`docs/cli/equiv.md`](equiv.md)). A non-equivalent or inconclusive verdict never reaches this field — it is a `SynthesizeError` instead (see "Equivalence gate" above). |
 | `restructuring` | object \| null | `null` unless `--restructure-timing` was given: `{target_period_ns, max_iterations, initial_worst_path_delay_ns, final_worst_path_delay_ns, converged, iterations_used, gave_up_reason, resizes_applied, restructured_netlist_path, equivalence}` — see "Timing-driven restructuring" above for the full field-by-field description, including the `restructured_netlist_path` netlist-handoff contract for #700 (`klt par`). |
 | `arithmetic` | object \| null | `null` unless `request.arithmetic` was given (issue #1722) — the arithmetic-architecture substitution and, in `"auto"` mode, the per-candidate delay/area table it selected from: `{mode, requested, min_width, status, reason, adder_widths, target_period_ns, selected_architecture, candidates, selected_measured}`. See "Arithmetic architecture" above for the full field-by-field description; each `candidates[].measured.netlist_path`/`script_path` is the same `{path, scope}` shape as the top-level fields (issue #1844). |
 | `baseline` | object \| null | `null` unless `request.baseline` was given (issue #1588) — a comparison against a prior run: `{ref, instance_count, area_um2, critical_path_ns, delta_pct}`. `ref` identifies what was compared against — `request.baseline.ref` when given, else (issue #1844) the resolved `response_path`/`netlist_path`'s repo-relative form (or `<outside repo>` when it resolves outside the invocation's repo) — never the literal, potentially-absolute request string. `ref` itself stays a plain string either way. `area_um2`/`critical_path_ns` (and their `delta_pct` siblings) are present only when both this run and the baseline produced a number; `instance_count` is always present. `delta_pct` is `(current - baseline) / baseline * 100` per metric — see "`baseline`" below. |
@@ -2938,6 +2940,30 @@ which has no mapped figures, does not carry the field. `--rerun` against a
 report committed before this field lists `modules` as drift, as it does any
 field a report grows.
 
+### Child instance names after linking
+
+`synth -top <hdl_toplevel>` maps each module once and leaves the hierarchy in
+place; nothing is flattened. `<top>_synth.v` still declares every child module,
+and the top instantiates each one under the instance name the RTL gave it:
+
+```verilog
+module child(...);
+  sky130_fd_sc_hd__xor2_1 _01_ (...);
+  ...
+endmodule
+module top(...);
+  child u_child_0 (...);
+  child u_child_1 (...);
+endmodule
+```
+
+When OpenROAD links that netlist (`link_design`), each child cell takes its
+instance path as a prefix: `u_child_0/_01_`, `u_child_1/_01_`, and that is the
+name in the placed DEF. Cells of the top module keep bare names. `klt
+place-and-route`'s `instance_groups` globs match these names, so
+`"u_child_0/*"` names one child instance's cells; see
+[Placement regions](place-and-route.md#placement-regions) (issue #11289).
+
 ## `warnings`: engine diagnostics and missing library capabilities
 
 A bounded, deterministic summary of every `Warning: ` line in the captured
@@ -3331,16 +3357,34 @@ with the report's recorded top-level `netlist_sha256`, so a hand-edited or
 stale-after-resynthesis netlist reports `drifted` with no Yosys and no extra
 tooling. The file is `--netlist FILE` when given (it always wins); otherwise
 the report's own `netlist_path`, resolved from this checkout when it is
-`scope: "repo"`. A netlist that cannot be located (`external`/`absent` path,
-missing file) or a report with no recorded `netlist_sha256` renders
-`match: false` (`actual: null` for the former) — never silently skipped. This
-proves the committed bytes are the ones the report recorded; it does **not**
-prove those bytes are what Yosys would produce from the sources today — that
-is `--rerun`.
+`scope: "repo"`. This proves the committed bytes are the ones the report
+recorded; it does **not** prove those bytes are what Yosys would produce from
+the sources today — that is `--rerun`.
 
-`status` is `"match"` only when every `checks[]` entry matches. A recorded
-hash that is itself `null` (a report predating the field) always renders
-`match: false` — a missing baseline is never a pass.
+The netlist is run output, so a fresh clone that holds the committed report
+has none (issue #10946). When the report records a `netlist_sha256` and the
+file cannot be read here — missing, `external`/`absent`, or a `--netlist`
+naming no file — that `checks[]` entry is neither a match nor drift. It
+carries `actual: null`, `match: false`, `status: "unverifiable"` and a
+`reason` naming the file that was looked for, or the path that cannot be
+resolved, and how to supply it. `--format text` marks the row
+`[UNVERIFIABLE]` and prints the reason. Unless another check drifted,
+`status` is then `"unverifiable"` and the exit code is `4`. Nothing moved, so
+this is not `drifted`; the bytes were not compared, so it is not `match`
+either. A gate on a fresh clone that accepts an absent netlist accepts exit
+`4`; exit `0` always means the netlist's bytes were re-hashed. Supply them
+with a plain `klt synthesize` run or `--netlist FILE`. `--rerun` does not
+supply them: it synthesizes into a scratch directory and leaves nothing at
+`netlist_path`.
+
+`status` is `"match"` only when every `checks[]` entry matches, and
+`"drifted"` as soon as one that could be compared does not — drift wins over
+an entry that could not be compared. A recorded hash that is itself `null`
+always renders `match: false` — a missing baseline is never a pass — and so
+`drifted`: a report with no recorded `netlist_sha256` (one predating the
+field, or an `abc_timeout` partial) keeps exit `3`. There is nothing to
+compare in that case, which differs from a recorded digest whose file cannot
+be read.
 
 #### `--skip-deck`: PDK-less cheap mode (issue #4315)
 
@@ -3355,9 +3399,10 @@ and the response gains an additive `skipped` list naming it:
 ```
 
 `status` is computed over the checks that ran (RTL sources, `parameters`,
-`defines`, `netlist_sha256`). Without the flag the payload is unchanged and has
-no `skipped` key. In `--format text` each skipped check prints as
-`[SKIPPED] <field>: <reason>`.
+`defines`, `netlist_sha256`). An absent netlist is `unverifiable` (exit 4)
+here as well, exactly as without the flag, and `skipped` is still reported.
+Without the flag the payload is unchanged and has no `skipped` key. In
+`--format text` each skipped check prints as `[SKIPPED] <field>: <reason>`.
 
 A `--skip-deck` `match` proves the committed report still corresponds to these
 RTL bytes, parameters and defines, and that the committed netlist is the one the
@@ -3420,6 +3465,13 @@ scratch directory, leaving the committed artifacts untouched.
 unparseable report or an unresolvable request. `--rerun` without `--check` is
 a clean exit `1`, not a usage error.
 
+Cheap mode alone also exits `4`, when `status` is `"unverifiable"`: the
+report records a `netlist_sha256`, its netlist cannot be read here, and no
+check drifted (issue #10946). Before, that case read `"drifted"` and exited
+`3`. Drift still takes precedence — `3`, with the unverifiable row listed
+beside the drifted one — and `--rerun` never reports `"unverifiable"`, since
+it re-synthesizes instead of reading the committed netlist.
+
 ## Exit codes
 
 | Code | Meaning |
@@ -3428,7 +3480,7 @@ a clean exit `1`, not a usage error.
 | `1` | Failed to run — bad request, unreadable RTL source, elaboration/hierarchy error, unresolvable `pdk.cell_library`/`corner` (no matching liberty via `find_pdk()`), a Yosys/ABC engine error — or, with `--verify-equivalence`, a non-equivalent (`"counterexample"`) or inconclusive (timeout) `klt equiv` verdict against the produced netlist — or, with `--restructure-timing`, a missing `constraints.clock_period_ns`/`sta` stage, or a non-equivalent verdict against a netlist it actually resized. |
 | `2` | Usage error (missing argument, bad `--format` value) — from argparse. |
 | `3` | Synthesis succeeded (netlist written, `status` stays `"ok"`), but `structural.has_critical` is `true` — an inferred latch beyond `structural.expected_latches`, a combinational loop, and/or a multiply-driven net (issue #1588). Follows `klt drc`'s own convention of a nonzero exit on findings from an otherwise successful run — `status`/exit `0`/`1`/`2` are unaffected. |
-| `4` | Generic ABC exceeded `synthesis.abc_timeout_s`. The report carries the pre-ABC checkpoint and `status: "inconclusive"`. |
+| `4` | Generic ABC exceeded `synthesis.abc_timeout_s`. The report carries the pre-ABC checkpoint and `status: "inconclusive"`. Under `--check` without `--rerun`: the report records a `netlist_sha256` whose netlist is not on disk, and no check drifted (`status: "unverifiable"`, issue #10946). |
 
 `instance_count`/`area_um2` are still not a pass/fail gate themselves — a
 caller wanting a threshold on them composes this contract into `klt eval`'s

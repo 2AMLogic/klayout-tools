@@ -43,7 +43,7 @@ chmod +x "$T/bin/"*
 
 echo "spawn-claude systemd scope OOMPolicy (#11076)"
 
-OUT="$(env -u LOOM_SWEEP_CPU_QUOTA LOOM_WORKSPACE="$WS" LOOM_DAEMON_BIN=/bin/false \
+OUT="$(env -u LOOM_SWEEP_CPU_QUOTA LOOM_WORKSPACE="$WS" LOOM_DAEMON_BIN=/bin/false LOOM_DAEMON_SELF_BIN=/bin/false \
     LOOM_SPAWN_NO_EXPORT=1 CLAUDE_CODE_OAUTH_TOKEN=fake-caller-token \
     LOOM_SWEEP_INFLIGHT_SWEEPS=1 LOOM_SYSTEMD_FORCE=1 PATH="$T/bin:$PATH" \
     "$SCRIPTS_DIR/spawn-claude.sh" -p ping 2>&1)"
