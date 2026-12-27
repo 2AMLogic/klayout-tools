@@ -260,7 +260,9 @@ def test_library_without_read_permission_is_disclosed(tmp_path):
     (tmp_path / "secret.lib").write_text(FILES["m.lib"])
     (tmp_path / "secret.lib").chmod(0)
     _, (entry,) = _apply(tmp_path, f".lib secret.lib tt\n{NETLIST_DUT}{BENCH}")
-    assert entry["not_scanned"] == [{"target": "secret.lib", "reason": "unreadable"}]
+    # The copy that was checked names the library by its absolute path.
+    target = str(tmp_path / "secret.lib")
+    assert entry["not_scanned"] == [{"target": target, "reason": "unreadable"}]
 
 
 @requires_ngspice(min_major=47)

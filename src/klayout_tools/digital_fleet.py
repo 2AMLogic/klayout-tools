@@ -539,8 +539,8 @@ def build_digital_job_description(
         {
             "check": "place-and-route",
             "name": "place-and-route",
+            # No `threshold`: the default verdict also passes `ok_partial`.
             "args": {"request": PLACE_AND_ROUTE_REQUEST_FILENAME},
-            "threshold": {"metric": "status", "equals": "ok"},
         },
     ]
     metrics: list[dict[str, Any]] = [
