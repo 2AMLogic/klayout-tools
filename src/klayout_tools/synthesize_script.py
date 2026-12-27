@@ -7,7 +7,8 @@ repo-relative form, #1870's ``$PDK_ROOT`` token form), the commit/run
 sibling headers, and the line rendering shared by both forms -- and, since
 issue #10226 (``synthesize.py``'s file-size ratchet), the sibling writer
 itself (:func:`_publish_script`/:func:`_write_script_text`), every helper of
-which lives here.
+which lives here. The ``abc -constr`` file writer (:func:`_write_constr`)
+followed under the same ratchet (issue #11130).
 """
 
 from __future__ import annotations
@@ -157,6 +158,24 @@ def _write_script_text(script_path: str, text: str) -> None:
     except OSError as exc:
         raise SynthesizeError(
             f"could not write synthesis script '{script_path}': {exc}"
+        ) from exc
+
+
+def _write_constr(constr_path: str, driving_cell: str, load_ff: float) -> None:
+    """Write the two-line ABC constraint file ``abc -constr`` consumes --
+    ``set_driving_cell <cell>`` / ``set_load <femtofarads>``, the exact
+    shape ``help abc`` documents and ORFS's own
+    ``flow/scripts/synth_preamble.tcl`` generates.
+
+    Kept in ``.klt/synthesize/`` alongside the ``.ys`` script and the mapped
+    netlist, as a debuggable artifact, never deleted.
+    """
+    try:
+        with open(constr_path, "w", encoding="utf-8") as handle:
+            handle.write(f"set_driving_cell {driving_cell}\nset_load {load_ff:g}\n")
+    except OSError as exc:
+        raise SynthesizeError(
+            f"could not write ABC constraint file '{constr_path}': {exc}"
         ) from exc
 
 
@@ -330,7 +349,21 @@ def _write_script_lines(
     the path form ``repo_root`` selects (issue #1844's repo-relative commit
     form, or the absolute run form issue #7010's capture executes from the
     run directory). Extracted from the docstring-heavy :func:`_write_script`
-    to keep that function inside the repo's complexity ratchet."""
+    to keep that function inside the repo's complexity ratchet.
+
+    Issue #10908: the frontend runs ``proc`` after ``hierarchy`` and ends
+    with one ``setattr`` that copies a register wire's ``keep`` attribute
+    onto the flop ``proc`` created for it. ``proc`` gives that cell a
+    ``src`` attribute only, and ``opt_merge`` -- inside ``synth``, before
+    ``dfflibmap`` -- folds same-``D`` flops unless the *cell* carries
+    ``keep``. In the selection, ``w:* a:keep %i`` is the ``keep`` wires
+    alone (never a kept cell or module), ``%ci1:+[Q]`` adds the ``Q``-ported
+    cells wired to them and stops one step out (``Q`` is the output port of
+    every internal flop, latch and set/reset cell, so no cell-type list is
+    needed), and ``c:* %i`` drops the wires. It runs before any ``synth``
+    pass in every script this frontend feeds, including the staged
+    ``synth -noabc`` one. A design with no ``keep`` wire selects nothing
+    and maps as before."""
     path = functools.partial(_script_path_text, repo_root=repo_root)
     constr_text = None if constr_path is None else path(constr_path)
     abc_log_text = None if abc_log_path is None else path(abc_log_path)
@@ -377,6 +410,9 @@ def _write_script_lines(
         frontend += ["proc", "opt_expr", "opt_clean"]
         frontend += [f"read_verilog {path(source)}" for source in adder_sources]
         frontend.append(f"techmap -map {path(adder_techmap_path)}")
+    else:
+        frontend.append("proc")
+    frontend.append("setattr -set keep 1 w:* a:keep %i %ci1:+[Q] c:* %i")
 
     tail: list[str] = []
     if latch_techmap_path is not None:

@@ -81,7 +81,7 @@ from .parsers.physical_checks import (
 from .parsers.rescale import add_rescale_parser
 from .parsers.signoff import add_signoff_parser
 from .parsers.sim import add_sim_parser
-from .parsers.sim_shards import add_sim_merge_parser, add_sim_plan_parser
+from .parsers.sim_shards import add_sim_report_parsers
 from .parsers.sizing_opt import (
     add_design_centering_parser,
     add_report_parser,
@@ -302,8 +302,7 @@ def create_parser() -> argparse.ArgumentParser:
 
     add_sim_parser(subparsers, _add_pdk_args, _add_format_arg)
 
-    add_sim_merge_parser(subparsers, _add_format_arg)
-    add_sim_plan_parser(subparsers, _add_format_arg)
+    add_sim_report_parsers(subparsers, _add_format_arg)
 
     add_pex_parser(
         subparsers,
@@ -631,13 +630,13 @@ def _add_flow_verify_args(
     engine: str,
     docs: str,
     rerun_extra: str = "",
+    check_extra: str = "",
 ) -> None:
-    """Register the shared ``--check``/``--rerun`` committed-evidence
-    verification flags on a *flow* verb (issue #2224).
+    """Register the shared ``--check``/``--rerun`` flags of a flow verb (#2224).
 
-    Deliberately **not** the input-exclusive group ``klt drc``/``klt lvs``/
-    ``klt extract``/``klt erc`` use: their reports echo their own inputs; a flow
-    verb's report does not, so ``request`` stays required for the re-run inputs.
+    Not the input-exclusive group ``klt drc``/``klt lvs``/``klt extract``/``klt
+    erc`` use: a flow verb's report echoes no inputs, so ``request`` supplies
+    them. ``rerun_extra``/``check_extra`` extend either flag's help (#5863, #10946).
     """
     parser.add_argument(
         "--check",
@@ -651,7 +650,7 @@ def _add_flow_verify_args(
             "compare against REPORT's recorded provenance.input.content_hash"
             f"/provenance.deck.content_hash -- no {engine} run. Combine with "
             "--rerun for full mode. Exits 0 if still consistent, 3 if "
-            f"drifted -- see {docs}, '--check'"
+            f"drifted{check_extra} -- see {docs}, '--check'"
         ),
     )
     parser.add_argument(

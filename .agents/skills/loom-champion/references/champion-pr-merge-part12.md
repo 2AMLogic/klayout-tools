@@ -290,25 +290,69 @@ OP_HOLDS=$(loom-daemon labels list --property operator_gate --with-retired 2>/de
 human's**: only a human releases its `loom:blocked`. If it also hit the
 Doctor-cycle cap (a trusted `<!-- loom:doctor-cycle-cap -->` comment, or a
 legacy `doctor cycle exhausted` line, after the hold), Doctor no longer works
-it. Route it to the operator inbox once (#11905); never remove
+it. Route it to the operator inbox once per cap episode (#11905, #17616); never remove
 `loom:blocked`, never grant a cycle, skip the steps below:
 
 ```bash
-REC="<!-- champion:capped-hold-recommendation -->"  # once: a human may remove loom:operator
-if [ "$("$GH_READ" pr view "$PR_NUMBER" --json comments --jq "[.comments[].body] | any(startswith(\"$REC\"))")" != true ]; then
-  # Label first: a failed label write leaves no marker, so the next pass retries.
-  gh pr edit "$PR_NUMBER" --add-label "loom:operator" &&
-  ./.loom/scripts/post-comment.sh "$PR_NUMBER" --pr --body "$REC
+REC="<!-- champion:capped-hold-recommendation -->"  # a human may remove loom:operator
+# Once per cap episode, read off the trusted thread (#17616): `route` on a
+# first cap, and again when Doctor was admitted since the last routing (an
+# operator grant, a fresh hold notice) and the PR is capped again. The verb
+# re-reads the live PR, so one released, frozen, closed or routed since
+# discovery answers `ineligible`. Any other answer, an unread thread or an
+# older loom-daemon writes nothing.
+#
+# One pass at a time (#17616): interval passes overlap, and two can read
+# `route` before either writes. The PR's Champion lease covers the decision,
+# both writes and the recovery: the answer is read again under it, a refused
+# claim (a peer holds it, or the leases were unreadable) writes nothing, and
+# the lease is released on every path. `--step` makes the claim verified: one
+# whose order cannot be read back after its POST is withdrawn and refused.
+WATCH="${LOOM_AGENT_SESSION_PID:-${CLAUDE_PID:-$PPID}}"
+if [ "$(loom-daemon champion-hold capped-routing --pr "$PR_NUMBER")" = route ] &&
+  loom-daemon lease pr claim "$PR_NUMBER" --role champion --step champion_merge --watch-pid "$WATCH" >/dev/null; then
+  ROUTING_RC=0
+  if [ "$(loom-daemon champion-hold capped-routing --pr "$PR_NUMBER")" = route ]; then
+    # Label first: a failed label write leaves no marker, so the next pass
+    # retries. A comment that fails or is deferred (exit 75) may still have
+    # landed (a lost response), so the label is never taken back blind. The
+    # daemon re-reads the thread and the label's events: only `stray-operator`
+    # (the fleet applied it and no routing answers this episode) takes it off,
+    # so the query above selects the PR again. Any other answer, a failed read
+    # included, leaves the label alone.
+    gh pr edit "$PR_NUMBER" --add-label "loom:operator" &&
+    { ./.loom/scripts/post-comment.sh "$PR_NUMBER" --pr --body "$REC
 **Champion: Held PR at the Doctor-cycle cap**
 
 <WHY_DOCTOR_CANNOT_FINISH_IT> A human should review it, close it, remove both \`loom:blocked\` and \`loom:operator\` to release the hold, or grant **one scoped Doctor cycle**: comment \`<!-- loom:doctor-cycle-grant head=<sha> -->\` (the PR's current head) followed by the scope, and the daemon admits exactly one Doctor pass at that head (\`label-state-machine.md\` → \"The operator's one-cycle Doctor grant\"). Removing only \`loom:operator\` clears the inbox item and releases nothing.
 
 ---
-*Automated by Champion role*"
+*Automated by Champion role*" || {
+      case "$(loom-daemon champion-hold classify --pr "$PR_NUMBER" 2>/dev/null)" in
+        *" state=stray-operator "*) gh pr edit "$PR_NUMBER" --remove-label "loom:operator" ;;
+      esac
+      false; }; }
+    ROUTING_RC=$?
+  fi
+  loom-daemon lease pr release "$PR_NUMBER" --role champion --watch-pid "$WATCH" >/dev/null
+  [ "$ROUTING_RC" -eq 0 ]
 fi
 ```
 
 **The query skips any PR with an operator hold**: it is already routed to a human. Process the rest oldest first.
+
+**Why a held PR is routed again.** An operator's grant or a fresh hold notice
+admits Doctor once more, and a blocking review then parks the PR under a new
+cap record. That is a new episode and gets one routing: the grant close puts
+`loom:operator` back when the consumption took it off (the receipt reads
+`routing=removed`, then `routing=restored`), and this pass routes it when the
+label was already off (`routing=kept`). On a re-route,
+`<WHY_DOCTOR_CANNOT_FINISH_IT>` names what capped the PR this time (the
+blocking review that ended the granted cycle, or the cap under the new hold).
+A second cap record for the same park, and a human's removal of
+`loom:operator`, never cause another routing. Neither does a second pass that
+read `route` at the same moment: the block holds the PR's Champion lease from
+its second read to its last write, so the later pass finds the episode routed.
 
 **The one-cycle grant is a human's to give** (#17447). On a held capped PR the
 recommendation above names it beside release and closure: an operator comments
@@ -524,33 +568,5 @@ fi
 ```
 
 **Never** `gh pr close` from this pass, and never close the PR's linked issue — a still-pending human decision is routed, not resolved.
-
----
-
-## PR Auto-Merge Batch Processing
-
-**Process all qualifying PRs in one iteration — drain the full queue.**
-
-Evaluate `loom-daemon pr-queue --role champion` rows in order (`.loom/docs/pr-planning.md`). Continue past holds and CI/dependency waits.
-
-After each completed/skipped PR, refresh the queue and take the next unvisited row; keep a per-pass visited set. Continue past individual merge failures.
-
-**Congestion signal, report-only.** At the start of the pass, run
-`loom-daemon forge pr-congestion` from the repo root and copy its verdict
-line into the pass summary — measurement only, never a merge-order input.
-Full policy: `.loom/docs/pr-congestion-signal.md`.
-
-**Priority PRs first (`loom:very-important`, then `loom:important`, #11103).** The shared queue puts them
-ahead of interactive work, then ordinary work (oldest first within each class). Priority changes order only: all
-Safety Criteria, the Verdict-State Janitor, and every hold (merge-risk,
-critical-file, `loom:operator`, `loom:blocked`, `loom:frozen`) apply unchanged. A priority
-PR that passes is merged this pass. A priority PR on a hold stays held and is
-never merged — it is listed first in the hold digest (Step 1 sorts it to the
-top, marked ⭐). A failed merge (exit 1, not the 3-7 re-queues below) on a
-priority PR is retried **once** this pass; if that fails too, post the "Merge
-Failed" comment with the concrete refusal and do
-not retry it again this pass. A PR's priority label is copied from its issue; set priority on the issue.
-
-The **Capped-PR Recovery Pass** drains the same way (oldest first, one decision per parked PR, continue past individual failures), but only after the `loom:pr` merge queue is empty — merging approved work always outranks reconsidering parked work.
 
 ---

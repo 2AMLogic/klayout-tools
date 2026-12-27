@@ -162,6 +162,38 @@ def _observed_substrate_pin_cells(
     return found
 
 
+def _respelled_net_pins(circuit: Any) -> dict[tuple[int, int], str]:
+    """``{(subcircuit id, pin id): net spelling}`` for the instance pins of
+    ``circuit`` on a net whose name an earlier net of it already holds (issue
+    #11196).
+
+    Two ``kdb.Net`` objects are electrically disjoint whatever they are
+    called -- inline extraction gives every island labelled ``VDD`` that one
+    name -- so grouping rows by name alone reads a fragmented supply as one.
+    Later holders take ``$1``, ``$2``, ... in ``each_net()`` order, as
+    ``NetlistSpiceWriter`` spells them, so an inline run reports the names a
+    written ``layout.netlist`` reads back as. Names are compared upper-cased,
+    as the findings compare them. Per circuit only: each circuit's own
+    ``VDD`` stays ``VDD``.
+    """
+    taken: set[str] = set()
+    last_suffix: dict[str, int] = {}
+    respelled: dict[tuple[int, int], str] = {}
+    for net in circuit.each_net():
+        name = net.expanded_name()
+        spelling = name
+        suffix = last_suffix.get(name.upper(), 0)
+        while spelling.upper() in taken:
+            suffix += 1
+            spelling = f"{name}${suffix}"
+        taken.add(spelling.upper())
+        if spelling != name:
+            last_suffix[name.upper()] = suffix
+            for ref in net.each_subcircuit_pin():
+                respelled[(ref.subcircuit().id(), ref.pin_id())] = spelling
+    return respelled
+
+
 def _power_pin_connections(
     layout_netlist: Any,
     power_pin_names: frozenset[str],
@@ -175,7 +207,9 @@ def _power_pin_connections(
     library-derived power-pin universe :func:`_gate_level_power_pin_names`
     computes, never a hardcoded per-PDK name table -- records which net that
     instance actually connects it to. ``net`` is ``None`` when the pin
-    resolved to no net at all. A row whose ``(master, pin)`` is in
+    resolved to no net at all, and carries a ``$<k>`` suffix when another net
+    of the circuit already holds its name (:func:`_respelled_net_pins`, issue
+    #11196). A row whose ``(master, pin)`` is in
     ``well_layer_pins`` (:func:`_well_layer_lef_pins`, issue #4363) carries
     ``well_layer: True``; :func:`_power_connectivity_report` sets those aside
     and discloses them instead of checking them.
@@ -190,6 +224,7 @@ def _power_pin_connections(
     """
     rows: list[dict[str, Any]] = []
     for circuit in layout_netlist.each_circuit():
+        respelled = _respelled_net_pins(circuit)
         for sub in circuit.each_subcircuit():
             ref = sub.circuit_ref()
             if ref is None:
@@ -199,13 +234,16 @@ def _power_pin_connections(
                 if not name or name.upper() not in power_pin_names:
                     continue
                 net = sub.net_for_pin(pin.id())
+                spelling = None
+                if net is not None:
+                    spelling = respelled.get((sub.id(), pin.id()), net.expanded_name())
                 rows.append(
                     {
                         "circuit": circuit.name,
                         "instance": sub.expanded_name(),
                         "cell": ref.name,
                         "pin": name.upper(),
-                        "net": net.expanded_name() if net is not None else None,
+                        "net": spelling,
                         "well_layer": (ref.name.upper(), name.upper())
                         in well_layer_pins,
                     }
