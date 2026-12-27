@@ -8,6 +8,7 @@ import pytest
 
 from helpers.batch_memory_fakes import CLIENT_TIMESTAMP_FIELDS
 from klayout_tools import sim_batch as sb
+from klayout_tools import sim_decks_reattach
 from test_sim_batch import _fake_clock
 from test_sim_decks_batch_split import _request, _run
 from test_sim_decks_capacity_provenance import _fleet
@@ -40,6 +41,8 @@ def test_report_times_the_phases_this_client_observed(
             raise sb.BatchPollTimeout("poll budget expired", last_state="running")
 
         monkeypatch.setattr(sb, "poll_status", timed_out)
+        # The job has ended by the slot check, so the next shard gets its turn.
+        monkeypatch.setattr(sim_decks_reattach, "may_still_run", lambda *args: False)
 
     # The wall clock advances during each transport call, including a failed
     # job's recovery download. Stamping on the wrong side changes the value.

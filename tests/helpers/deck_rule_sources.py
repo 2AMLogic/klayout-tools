@@ -17,6 +17,7 @@ _SHARED = {
     "finfet",
     "parasitics",
     "refusal",
+    "user_deck",
 }
 
 # These siblings supply extraction, parasitics or coverage disclosures.

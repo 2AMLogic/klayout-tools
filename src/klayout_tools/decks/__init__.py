@@ -31,8 +31,7 @@ the refusals two of them raise are a fourth module's, ``refusal.py``:
 - :mod:`klayout_tools.decks.refusal` -- the refusals of caller input,
   :class:`InvalidDeckOptionError` and :class:`InvalidLabelLayerError`.
 
-Every public name from those modules is re-exported below, so existing
-``from klayout_tools.decks import X`` call sites are unaffected.
+This module re-exports their public names for existing callers.
 """
 
 from __future__ import annotations
@@ -84,6 +83,7 @@ from .rules import (
     TapDistanceSpec,
     UnknownDeckError,
 )
+from .user_deck import registered_decks
 
 __all__ = [
     "BipolarDevice",
@@ -400,7 +400,7 @@ def _extraction_registry() -> dict[str, ExtractionDeck]:
     return {
         name: import_module(f"{__package__}.{name}").EXTRACTION_DECK
         for name in _EXTRACTION_DECKS
-    }
+    } | registered_decks()
 
 
 def known_extraction_deck_names() -> tuple[str, ...]:

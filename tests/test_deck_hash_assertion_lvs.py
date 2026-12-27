@@ -4,9 +4,10 @@ CLI level live in ``tests/test_deck_hash_assertion.py``.
 
 These run the tiny in-process deck compare ``tests/test_lvs.py`` established
 (no subprocess stub), which still produces a real ``provenance.deck`` to
-assert against: a matching run is silent and byte-identical, a mismatching
-one (or an assertion against a run that recorded no deck hash at all, e.g.
-a pre-extracted ``layout.netlist``) is an error envelope on exit 1.
+assert against: a matching run is silent and byte-identical bar its
+``timing``, a mismatching one (or an assertion against a run that recorded no
+deck hash at all, e.g. a pre-extracted ``layout.netlist``) is an error
+envelope on exit 1.
 """
 
 from __future__ import annotations
@@ -58,6 +59,14 @@ def _lvs_deck_request(tmp_path: Path) -> Path:
     return request
 
 
+def _without_timing(out: str) -> str:
+    """The report minus its per-run ``timing`` object (issue #11432), in the
+    key order it was written."""
+    report = json.loads(out)
+    del report["timing"]
+    return json.dumps(report, indent=2)
+
+
 def test_lvs_expect_deck_hash_match_is_byte_identical(tmp_path, capsys):
     request = _lvs_deck_request(tmp_path)
 
@@ -70,7 +79,7 @@ def test_lvs_expect_deck_hash_match_is_byte_identical(tmp_path, capsys):
         main(["lvs", str(request), "--expect-deck-hash", observed, "--format", "json"])
         == 0
     )
-    assert capsys.readouterr().out == baseline
+    assert _without_timing(capsys.readouterr().out) == _without_timing(baseline)
 
 
 def test_lvs_expect_deck_hash_mismatch_fails_loudly(tmp_path, capsys):

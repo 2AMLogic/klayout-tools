@@ -517,6 +517,27 @@ The legalizer-spike corpus this section's measurement plan names was removed in 
   property the routing survey's §4.2 (native DRC-repair tool) found for
   its own first-pick item.
 
+**Addendum (#10176, 2026-12).** This section's premise — that register
+correspondence never needs more than identical names — holds for P&R, but
+not for `klt synthesize`, which re-encodes every state machine Yosys
+detects (`fsm_recode`, `auto` to one-hot): the netlist then has another
+state register than the RTL and `equiv_make` pairs two of its bits with two
+of the RTL's. The engine now takes that one recoding as
+`request.fsm_encoding`, the map `synth -encfile` writes and
+`equiv_make -encfile` consumes, still inside this section's technique and
+with no new solver. Two things the map forces, both measured on the issue's
+own reproducer: the proof passes carry `-undef`, because Yosys's decoder
+turns a gate state that is not one of the mapped codes into an undefined
+value that a two-valued solver resolves to a valid code — proving a
+two-hot or zero-hot mutant; and before any map-based `"equivalent"` verdict
+the re-encoded value is proven never to contradict the register, and a
+corresponding start (an asynchronous reset, or agreeing initial values) is
+proven, because the map, not the netlist, says which gate state is the
+RTL's. A synchronous-reset-only machine has no such start yet. A hierarchical design, whose
+map names a submodule's bare signal while the flattened netlists carry the
+instance-qualified one, is not rewritten and stays unproven. See
+[`docs/cli/equiv.md`](../cli/equiv.md), "FSM encoding map".
+
 ### 4.3 Seeded-broken sequential negative controls, oracle-validated (Priority 2, ships alongside 4.2)
 
 - **Technique:** following #832's own precedent exactly (Phase 1's "seeded

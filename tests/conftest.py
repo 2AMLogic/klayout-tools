@@ -35,6 +35,7 @@ from klayout_tools import (
     _openroad_io,
     _version_scheme,
     equiv_transition_budget,
+    sim_batch_headroom,
     sim_batch_image,
     sim_batch_launch,
     sim_batch_runner_version,
@@ -231,6 +232,11 @@ def _no_host_sim_backend_default(monkeypatch):
     # refusal in one test must not serialize the concurrent launches of the
     # next, so every test starts with the gate open.
     monkeypatch.setattr(sim_batch_launch, "_launch_gate", sim_batch_launch.LaunchGate())
+    # The headroom readings are process-wide too (issue #11399): a reading one
+    # test took must not serve the next, so every test starts with none.
+    monkeypatch.setattr(
+        sim_batch_headroom, "_readings", sim_batch_headroom.HeadroomReadings()
+    )
     # A worker that has its own `openroad` on PATH must not leak its build
     # string into the error text of a failed run (issue #9763): the formatter
     # probes `openroad -version`, so the tests that pin that text would

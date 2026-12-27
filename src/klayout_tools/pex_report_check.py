@@ -14,7 +14,7 @@ engine, PDK or network, only hashing over the files the report already names
 --check`` are.
 
 **What is compared.** One ``checks[]`` row per *input* identity the report
-carries, each its recorded ``sha256:`` digest against the file re-hashed now
+carries, each its recorded SHA-256 digest against the file re-hashed now
 (digests of the run's own output netlists are not compared; ``not_checked``
 names them):
 
@@ -24,7 +24,9 @@ names them):
   ``request_sha256``/``netlist_sha256``/``schematic_netlist_sha256`` of issue
   #2875: the request JSON, the simulation body it names, and the DUT that
   body ``.include``s (the original file, also under ``--flatten-schematic``);
-- :data:`REFERENCE_ROLE` -- ``reference_netlist_sha256``.
+- :data:`REFERENCE_ROLE` -- ``reference_netlist_sha256``;
+- :data:`COEFFICIENT_FILE_FIELD` -- the ``--parasitics-file`` of issue #11236,
+  when the report names one under ``extraction.coefficient_file``.
 
 The netlist side is enumerated by :func:`pex_schematic_inputs`, the reader
 ``klt signoff`` uses for the same purpose (moved here from
@@ -67,10 +69,10 @@ the working directory.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Any
 
-from ._digest import content_hash
+from ._digest import content_hash, sha256_file
 from ._report_verify import (
     build_check_result,
     get_path,
@@ -88,6 +90,11 @@ LAYOUT_FIELD = "provenance.input.content_hash"
 #: ``--reference-netlist`` a ``--measure-command`` / ``--extract-only`` run
 #: was given).
 REFERENCE_ROLE = "reference_netlist"
+
+#: ``checks[].field`` of the ``--parasitics-file`` (issue #11236). Unlike a
+#: curated deck it is a working-tree input. Its digest is recorded as the bare
+#: hex ``sha256sum`` prints, the form ``klt extract --check`` compares.
+COEFFICIENT_FILE_FIELD = "extraction.coefficient_file.sha256"
 
 #: Per ``testbenches[]`` entry, the roles of issue #2875; ``<role>_sha256``
 #: is the key each digest is recorded under and the entry's ``<role>`` field
@@ -115,7 +122,8 @@ NO_TESTBENCH_MODES = (COMMAND_MODE, EXTRACT_ONLY_MODE)
 #:   recorded, and so is not checked;
 #: - ``deck``: ``provenance.deck``/``runset`` pin the extraction method, a
 #:   property of the installed ``klt`` and PDK rather than a working-tree
-#:   input, and are not re-hashed here -- nor is a ``--deck-file`` runset;
+#:   input, and are not re-hashed here -- nor is a ``--deck-file`` runset.
+#:   A ``--parasitics-file`` has its own row (:data:`COEFFICIENT_FILE_FIELD`);
 #: - ``def_pins``: the ``--def-pins`` file, which decides the declared pins,
 #:   is not recorded;
 #: - ``extracted_netlist``: the netlist the report names in ``netlist`` is the
@@ -261,7 +269,11 @@ def _unlocated(echoed: Any) -> str:
 
 
 def _input_row(
-    role: str, echoed: Any, recorded: str, report_path: str
+    role: str,
+    echoed: Any,
+    recorded: str,
+    report_path: str,
+    hasher: Callable[[str | None], str | None] = content_hash,
 ) -> dict[str, Any]:
     """One recorded identity: the file re-hashed where the report's own echo
     places it, with the shared not-found diagnostic, and an ``error`` when
@@ -269,7 +281,7 @@ def _input_row(
     redacted or absent path)."""
     try:
         check = input_hash_check(
-            role, recorded, echoed, report_path, hasher=content_hash, override_hint=None
+            role, recorded, echoed, report_path, hasher=hasher, override_hint=None
         )
     except OSError as exc:
         check = hash_check(role, recorded, None)
@@ -310,6 +322,32 @@ def _layout_row(report: Mapping[str, Any], report_path: str) -> dict[str, Any]:
     return _input_row(LAYOUT_FIELD, report.get("layout"), recorded, report_path)
 
 
+def _coefficient_file_rows(
+    report: Mapping[str, Any], report_path: str
+) -> list[dict[str, Any]]:
+    """The :data:`COEFFICIENT_FILE_FIELD` row, or none for a report of a run
+    without ``--parasitics-file``, which carries no such key."""
+    extraction = report.get("extraction")
+    if not isinstance(extraction, Mapping) or "coefficient_file" not in extraction:
+        return []
+    entry = extraction["coefficient_file"]
+    entry = entry if isinstance(entry, Mapping) else {}
+    recorded = entry.get("sha256")
+    if not isinstance(recorded, str) or not recorded:
+        check = hash_check(COEFFICIENT_FILE_FIELD, None, None)
+        check["error"] = (
+            f"the report records no {COEFFICIENT_FILE_FIELD} digest, so it "
+            "cannot be verified; regenerate the report"
+        )
+        return [check]
+    echoed = entry.get("path")
+    return [
+        _input_row(
+            COEFFICIENT_FILE_FIELD, echoed, recorded, report_path, hasher=sha256_file
+        )
+    ]
+
+
 def check_pex_report(report_path: str) -> dict[str, Any]:
     """``klt pex --check``: re-hash a finished report's recorded inputs
     against the working tree. Raises :class:`~klayout_tools.pex_errors.PexError`
@@ -331,6 +369,7 @@ def check_pex_report(report_path: str) -> dict[str, Any]:
             checks.append(_input_row(role, echoed, digest, report_path))
         else:
             checks.append(_missing_row(role, report))
+    checks.extend(_coefficient_file_rows(report, report_path))
     result = build_check_result(report_path=report_path, checks=checks)
     not_checked = [NESTED_INCLUDES, DECK, DEF_PINS, EXTRACTED_NETLIST]
     if mode not in NO_TESTBENCH_MODES:

@@ -314,6 +314,18 @@ class ParasiticsDeck:
     poly_contact: CutRC | None = None
     diffusion_contacts: tuple[tuple[str, CutRC], ...] = ()
 
+    @property
+    def cross_layer_roles(self) -> frozenset[CrossLayerRole]:
+        """Conductors used by cross-layer rows, including those without ground R/C."""
+        return frozenset(
+            role for row in self.cross_layer_sidewalls for role in row.roles
+        )
+
+    @property
+    def has_sidewall(self) -> bool:
+        """Whether any level publishes a lateral coefficient, ``0.0`` included."""
+        return any(value is not None for value in self.metal_sidewalls)
+
 
 def describe_cut_resistance_gaps(
     deck: ParasiticsDeck, n_metals: int

@@ -5,36 +5,34 @@ across jobs has a submit receipt for only the last job's corners. Before
 clearing recovery state, both save the full sweep's corner reports in
 ``<artifacts_dir>/batch-complete.json`` together with the resume fingerprint,
 a digest of the request fields the corners depend on, and a digest of every
-unit's identity -- corner id, sample index
-and drawn seeds, checked on their own so a seed change is refused whichever
-of the two sees it first (corner ids carry no seeds; the fingerprint keys the
-drawn ones only via #8390). ``--resume`` reuses the record locally, before any
-remote probe and before the dispatch set is computed, so a finished member is
-re-reported and nothing is submitted. A record written for a different
-request, different units or a different resolved circuit -- including one
-whose ``.include`` closure has a file only the executing host holds -- is
-refused with ``resume_fingerprint_mismatch``; a run without ``--resume``
-discards it before it dispatches anything. A reused record stays as written:
-the resuming request did not produce its corners and must not relabel them.
+unit's identity -- corner id, sample index and drawn seeds, checked on their
+own so a seed change is refused whichever of the two sees it first (corner ids
+carry no seeds; the fingerprint keys the drawn ones only via #8390).
+``--resume`` reuses the record locally, before any remote probe and before the
+dispatch set is computed, so a finished member is re-reported and nothing is
+submitted. A record written for a different request, different units or a
+different resolved circuit -- including one whose ``.include`` closure has a
+file only the executing host holds -- is refused with
+``resume_fingerprint_mismatch``, as is one that cannot show which
+``ngspice_init`` lines produced it (:mod:`sim_batch_init_lines`); a run without
+``--resume`` discards it before it dispatches anything. A reused record stays
+as written: the resuming request did not produce its corners.
 
 The record also keeps the run's provenance (issue #9356): the
 ``environment.remote`` it reported -- the shard jobs each unit came from --
 and its run history's observations. A ``--resume`` that reuses the record
 re-reports from them, so regenerating ``report.json`` loses no fleet
-provenance relative to the report it replaces and re-reads no remote object.
-``remote`` holds only the jobs of the run that finished, so the model library
-each worker reported is kept per corner as well (issue #10653): a corner that
-came from the checkpoint has it nowhere else once that file is cleared.
-A record written before they were kept is reused as before, without them.
+provenance and re-reads no remote object. ``remote`` holds only the jobs of
+the run that finished, so each worker's reported model library is kept per
+corner as well (issue #10653): a corner that came from the checkpoint has it
+nowhere else once that file is cleared. A record written before these were
+kept is reused without them.
 
 These artifacts also decide a resumed run's backend
-(:func:`continues_batch_run`, issue #8915). With ``$KLT_SIM_BACKEND=batch``,
-a shard map, submit receipt or completion record keeps recovery on ``batch``.
-A checkpoint alone selects local recovery. With no recovery artifacts,
-a first ``--resume`` uses the ordinary batch dispatch rule: an eligible
-multi-unit grid goes to the fleet and a single corner runs locally
-(:func:`fresh_batch_run`, issue #8949). With ``$KLT_SIM_BACKEND=remote``,
-``--resume`` selects ``local`` regardless of the output directory.
+(:func:`continues_batch_run`, issue #8915; :func:`fresh_batch_run`, #8949).
+With ``$KLT_SIM_BACKEND=batch``, a shard map, submit receipt or completion
+record keeps recovery on ``batch``; a checkpoint alone selects local. With none
+a first ``--resume`` sends a multi-unit grid to the fleet. ``=remote``: local.
 """
 
 from __future__ import annotations
@@ -47,6 +45,7 @@ from typing import Any
 
 from . import (
     sim_batch,
+    sim_batch_init_lines,
     sim_batch_observer,
     sim_batch_resume,
     sim_batch_reuse,
@@ -152,6 +151,7 @@ def load(
         sim_batch_shards.resume_request_sha256(request)
     ):
         raise _refuse(path, "was written for a different request (request_sha256)")
+    sim_batch_init_lines.refuse_record(path, document, request)
     if stored_netlist != netlist_sha:
         raise _refuse(
             path,
@@ -260,6 +260,7 @@ def finish(
             "corners": corners,
             "remote": remote,
             "history": history,
+            **sim_batch_init_lines.MARKER,
         }
         if request_sha256 is not None:
             document["request_sha256"] = request_sha256

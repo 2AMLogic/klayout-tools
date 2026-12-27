@@ -98,8 +98,9 @@ def _entry_for(ledger: Path, tag: str) -> Path:
     return path
 
 
+@pytest.mark.parametrize("records", [False, True], ids=["classic", "records"])
 def test_only_the_failed_cold_start_runs_again_until_it_passes(
-    tmp_path, capsys, monkeypatch
+    tmp_path, capsys, monkeypatch, records
 ):
     repo = _repo(tmp_path)
     inventory = _two(tmp_path, repo)
@@ -107,20 +108,28 @@ def test_only_the_failed_cold_start_runs_again_until_it_passes(
     ledger = _ledger(tmp_path, monkeypatch)
     _fail(tmp_path, "b")
 
+    args = ["-o", str(out)]
+    records_path = repo / "evidence" / "item9.records"
+    if records:
+        args.extend(["--records", str(records_path)])
+
     # The same command line serves the first attempt and every later one.
-    code, first, _ = _retry(inventory, capsys, "-o", str(out))
+    code, first, _ = _retry(inventory, capsys, *args)
     assert (code, _launches(tmp_path), out.exists()) == (3, ["a", "b"], False)
     assert all("carried" not in c for c in _commands(first))
     recorded_at = json.loads(_entry_for(ledger, "a").read_text())["recorded_at"]
 
-    code, second, _ = _retry(inventory, capsys, "-o", str(out))
+    code, second, _ = _retry(inventory, capsys, *args)
     assert (code, _launches(tmp_path), out.exists()) == (3, ["b"], False)
     assert _by_name(second)["a"]["carried"] == {"recorded_at": recorded_at}
 
     _fail(tmp_path, "b", on=False)
-    code, third, err = _retry(inventory, capsys, "-o", str(out))
+    code, third, err = _retry(inventory, capsys, *args)
 
     assert (code, _launches(tmp_path)) == (0, ["b"])
+    if records:
+        assert json.loads(out.read_text())["attestation"]["record_format"] == 2
+        assert records_path.is_file()
     written = _by_name(json.loads(out.read_text()))
     assert written["a"]["carried"] == {"recorded_at": recorded_at}
     assert written["a"]["ledger_sourced"] is True
