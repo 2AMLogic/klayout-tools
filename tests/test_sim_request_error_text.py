@@ -104,6 +104,12 @@ _CASES: dict[str, _Case] = {
         + "; missing "
         + _SEARCH_KEYS,
     ),
+    "non-finite supply": _Case(
+        lambda tmp_path, value: _local(
+            _request(tmp_path, corners={"supply_v": {value: [float("nan")]}})
+        ),
+        "corners.supply_v.{value}[0] must be finite (got nan)",
+    ),
     "model library": _Case(
         lambda tmp_path, value: _local(
             _request(
