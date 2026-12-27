@@ -39,6 +39,7 @@ from test_sim_portable_paths import (
     _REPORT,
     _checkout,
     _run,
+    _scan,
 )
 from test_sim_report_out import _report
 
@@ -229,17 +230,38 @@ def test_flagged_plot_paths_resolve_from_the_outdir(
     assert set(_plot_paths(plain)) == {os.path.join(plot_dir, _PLOT)}
 
 
+def test_symlinked_outdir_names_the_rendered_plots(tmp_path, monkeypatch, capsys):
+    request = _keep_artifacts(
+        _checkout(tmp_path, monkeypatch, "options.ngspice_binary"), keep_artifacts=True
+    )
+    _stub_subprocess_run_with_waveform(
+        monkeypatch, points=_POINTS, log_text=_PASSING_LOG
+    )
+    base = tmp_path / "longer/nested/run"
+    base.mkdir(parents=True)
+    (tmp_path / "alias").symlink_to(base, target_is_directory=True)
+
+    report = _run(capsys, request, "-o", "alias", "--plot", "plots", "--portable-paths")
+
+    assert report["outdir"] == {"scope": "repo", "path": "longer/nested/run"}
+    paths = _plot_paths(report)
+    assert len(paths) == 3
+    for path in paths:
+        assert (base / path).samefile(tmp_path / "plots" / _PLOT)
+    assert all((base / path).is_file() for path in _artifact_paths(report))
+
+
 @pytest.mark.parametrize("inside", [True, False], ids=["inside-checkout", "outside"])
 def test_flagged_report_rewrites_include_errors_and_diagnostic_messages(
     tmp_path, monkeypatch, capsys, inside
 ):
-    checkout = tmp_path / "chip"
+    checkout = tmp_path / "chip design"
     checkout.mkdir()
     request = _keep_artifacts(
         _checkout(checkout, monkeypatch, "options.ngspice_binary"), keep_artifacts=True
     )
-    netlist = checkout / "body.spice" if inside else tmp_path / "tb.spice"
-    netlist.write_text("Simple title here\n.include missing.lib\n" + _BODY)
+    netlist = checkout / "body deck.spice" if inside else tmp_path / "tb.spice"
+    netlist.write_text('Simple title here\n.include "missing model.lib"\n' + _BODY)
     request = _keep_artifacts(
         request, keep_artifacts=True, netlist=os.path.relpath(netlist, checkout)
     )
@@ -247,8 +269,10 @@ def test_flagged_report_rewrites_include_errors_and_diagnostic_messages(
     # The run names the netlist as the request spelled it, joined onto the
     # request's directory -- not normalised.
     named = os.path.join(checkout, os.path.relpath(netlist, checkout))
-    missing = os.path.normpath(os.path.join(os.path.dirname(named), "missing.lib"))
-    expected = "body.spice" if inside else netlist.name
+    missing = os.path.normpath(
+        os.path.join(os.path.dirname(named), "missing model.lib")
+    )
+    expected = netlist.name
 
     plain = _sweep(capsys, request)
     flagged = _sweep(capsys, request, "--portable-paths")
@@ -265,7 +289,9 @@ def test_flagged_report_rewrites_include_errors_and_diagnostic_messages(
     assert str(tmp_path) not in json.dumps(flagged)
     assert flagged["environment"]["netlist_identity_error"] == identity.replace(
         named, expected
-    ).replace(missing, "missing.lib")
+    ).replace(missing, "missing model.lib").replace(
+        os.path.dirname(named), "." if inside else tmp_path.name
+    )
     (rewritten,) = [
         d["message"]
         for corner in flagged["corners"]
@@ -273,6 +299,35 @@ def test_flagged_report_rewrites_include_errors_and_diagnostic_messages(
         if d["code"] == "netlist_title_line"
     ]
     assert rewritten == title.replace(f"-- {named}:1", f"-- {expected}:1")
+    assert _lint(capsys, request.parent / _REPORT) == []
+
+
+@pytest.mark.parametrize(
+    "target",
+    ["C:/Users/sample/models/chip.lib", r"C:\Users\sample user\my models\chip.lib"],
+)
+def test_foreign_include_uses_its_basename_in_the_saved_report(
+    tmp_path, monkeypatch, capsys, target
+):
+    request = _checkout(tmp_path, monkeypatch, "options.ngspice_binary")
+    (tmp_path / "body.spice").write_text(f'.include "{target}"\n' + _BODY)
+    _stub_subprocess_run(
+        monkeypatch, log_text=f"Error: Could not find include file {target}\n"
+    )
+
+    report = _sweep(capsys, request, "--portable-paths")
+
+    for key in ("netlist_identity_error", "netlist_closure_error"):
+        message = report["environment"][key]
+        assert "target 'chip.lib'" in message
+        assert "looked for 'chip.lib'" in message
+    message = next(
+        d["message"]
+        for d in report["corners"][0]["diagnostics"]
+        if d["code"] == "missing_include"
+    )
+    assert "Could not find include file chip.lib" in message
+    assert _scan(capsys, request.parent / _REPORT)[0] == 0
     assert _lint(capsys, request.parent / _REPORT) == []
 
 

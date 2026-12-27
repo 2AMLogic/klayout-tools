@@ -191,12 +191,11 @@ def derive_pins(result: Mapping[str, Any]) -> dict[str, Any]:
 # --------------------------------------------------------------------------- #
 
 
-def _artifact_base(result: Mapping[str, Any], root: str) -> str | None:
+def _artifact_base(outdir: Any, root: str) -> str | None:
     """Where a ``--portable-paths`` report's relative artifact paths resolve
     (issue #10968): ``<root>/<outdir.path>`` when the report names its
     artifacts directory inside the checkout, else ``None`` -- with
     ``scope: "external"`` the report deliberately does not say where it is."""
-    outdir = result.get("outdir")
     if (
         not isinstance(outdir, Mapping)
         or outdir.get("scope") != "repo"
@@ -222,8 +221,8 @@ def _snapshot_artifacts(
     entries: list[dict[str, Any]] = []
     missing_deck = missing_log = False
     unplaced = False
-    base = _artifact_base(result, root)
     for corner in corners if isinstance(corners, list) else []:
+        base = _artifact_base(corner.get("outdir", result.get("outdir")), root)
         corner_id = str(corner.get("corner_id"))
         artifacts = corner.get("artifacts") or {}
         entry: dict[str, Any] = {"corner_id": corner_id, "deck": None, "log": None}

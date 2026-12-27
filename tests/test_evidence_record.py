@@ -5,11 +5,15 @@ from __future__ import annotations
 import json
 import subprocess
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pytest
 
 from klayout_tools import evidence_record as er
 from klayout_tools.cli import main
+from test_sim import _stub_subprocess_run_with_waveform
+from test_sim_merge import _plan, _write_grid_request
+from test_sim_portable_paths import _PASSING_LOG
 
 NOW = datetime(2026, 10, 22, 18, 30, 5, tzinfo=timezone.utc)
 
@@ -200,6 +204,85 @@ def test_record_snapshots_a_portable_report_by_its_outdir(repo):
     assert (sidecar / "log").read_text() == "log\n"
 
 
+@pytest.mark.usefixtures("bare_name_ngspice_resolution")
+@pytest.mark.parametrize(
+    "shared", [False, True], ids=["separate-outdirs", "same-outdir"]
+)
+def test_merge_preserves_each_shards_kept_artifacts_and_plots(
+    repo, capsys, monkeypatch, shared
+):
+    monkeypatch.chdir(repo)
+    _stub_subprocess_run_with_waveform(
+        monkeypatch, points=[(0.0, 1.0), (1e-9, 1.0)], log_text=_PASSING_LOG
+    )
+    reports = {}
+    saved = []
+    originals = {}
+    for shard in ("tt", "ss"):
+        request = _write_grid_request(repo, f"{shard}.json", [shard])
+        path = f"{shard}.report.json"
+        assert (
+            main(
+                [
+                    "sim",
+                    str(request),
+                    "--backend",
+                    "local",
+                    "--portable-paths",
+                    "-o",
+                    "runs" if shared else f"runs/{shard}",
+                    "--plot",
+                    f"plots/{shard}",
+                    "--report-out",
+                    path,
+                    "--format",
+                    "json",
+                ]
+            )
+            == 0
+        )
+        report = json.loads(capsys.readouterr().out)
+        reports[shard] = report
+        saved.append(path)
+        base = repo / report["outdir"]["path"]
+        for corner in report["corners"]:
+            art = corner["artifacts"]
+            originals[corner["corner_id"]] = {
+                "deck": base / art["deck"],
+                "log": base / art["log"],
+                "plot": base / art["plots"][0]["path"],
+            }
+
+    assert (
+        main(["sim-merge", _plan(repo, reports), *reversed(saved), "--format", "json"])
+        == 0
+    )
+    merged_path = repo / "merged.json"
+    merged_path.write_text(capsys.readouterr().out)
+    merged = json.loads(merged_path.read_text())
+    assert merged["outdir"] == {"scope": "repo", "path": "runs" if shared else "."}
+    base = repo / merged["outdir"]["path"]
+    for corner in merged["corners"]:
+        links = originals[corner["corner_id"]]
+        for key in ("deck", "log"):
+            assert (base / corner["artifacts"][key]).samefile(links[key])
+        assert (base / corner["artifacts"]["plots"][0]["path"]).samefile(links["plot"])
+    for plot in merged["plots"]:
+        assert (base / plot["path"]).samefile(originals[plot["corner_id"]]["plot"])
+
+    summary = _write(repo, merged_path)
+    assert summary["netlist_snapshot"] == "present"
+    record_path = repo / summary["record_path"]
+    artifacts = json.loads(record_path.read_text())["artifacts"]
+    assert artifacts["logs"]["status"] == "present"
+    assert len(artifacts["corners"]) == len(originals)
+    for entry in artifacts["corners"]:
+        for key in ("deck", "log"):
+            assert (record_path.parent / entry[key]).read_bytes() == originals[
+                entry["corner_id"]
+            ][key].read_bytes()
+
+
 def test_record_says_why_a_portable_report_with_an_unnamed_outdir_cannot_be_snapshotted(
     repo,
 ):
@@ -212,3 +295,60 @@ def test_record_says_why_a_portable_report_with_an_unnamed_outdir_cannot_be_snap
     reason = record["artifacts"]["netlist_snapshot"]["reason"]
     assert "external" in reason and "inside the checkout" in reason
     assert record["artifacts"]["logs"]["status"] == "unavailable"
+
+
+def test_mixed_merge_keeps_withheld_and_legacy_bases_separate(repo, capsys):
+    # The external shard's relative strings also exist under the named shard.
+    # Guessing its base would silently snapshot the wrong deck and log.
+    named = {"path": "runs/named", "scope": "repo"}
+    external = {"path": None, "scope": "external"}
+    base = repo / named["path"]
+    base.mkdir(parents=True)
+    for name in ("corner.cir", "log", "plot.svg"):
+        (base / name).write_text(name)
+
+    reports = {}
+    paths = []
+    _, template = _report(repo, with_artifacts=False)
+    for shard, outdir in [("named", named), ("hidden", external), ("legacy", None)]:
+        directory = base if shard == "legacy" else Path(".")
+        report = {
+            **template,
+            "corners": [
+                {
+                    "corner_id": shard,
+                    "status": "pass",
+                    "measurements": [],
+                    "diagnostics": [],
+                    "artifacts": {
+                        "deck": str(directory / "corner.cir"),
+                        "log": str(directory / "log"),
+                    },
+                }
+            ],
+            "plots": [{"corner_id": shard, "path": str(directory / "plot.svg")}],
+        }
+        if outdir is not None:
+            report["outdir"] = outdir
+        reports[shard] = report
+        saved = repo / f"{shard}.json"
+        saved.write_text(json.dumps(report))
+        paths.append(str(saved))
+
+    # No measurements were checked, so the merged report exits 4.
+    assert main(["sim-merge", _plan(repo, reports), *paths, "--format", "json"]) == 4
+    merged_path = repo / "merged.json"
+    merged_path.write_text(capsys.readouterr().out)
+    merged = json.loads(merged_path.read_text())
+    assert "outdir" not in merged
+    for entries in (merged["corners"], merged["plots"]):
+        assert [e.get("outdir") for e in entries] == [named, external, None]
+
+    summary = _write(repo, merged_path)
+    record = json.loads((repo / summary["record_path"]).read_text())
+    artifacts = record["artifacts"]
+    assert summary["netlist_snapshot"] == "unavailable"
+    assert "external" in artifacts["netlist_snapshot"]["reason"]
+    for entry in artifacts["corners"]:
+        assert (entry["deck"] is None) == (entry["corner_id"] == "hidden")
+        assert (entry["log"] is None) == (entry["corner_id"] == "hidden")

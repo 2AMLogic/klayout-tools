@@ -4062,6 +4062,18 @@ additive block, `merge` (`schema_version: 1`, `shard_count`, `shards[]` with
 ([`docs/schemas/sim-merge-report.schema.json`](../schemas/sim-merge-report.schema.json)).
 `measurements[].plot` is not carried over (it names one shard's artifact).
 
+When portable shards name different output directories inside the checkout,
+the merged report uses the checkout root (`outdir.path` is `"."`). Its deck,
+log and plot paths still point to each shard's own files. Shards that name
+the same directory keep that base.
+
+A shard with an external output directory withholds its location. When a
+multi-shard merge includes such a shard, or mixes portable and unflagged
+reports, each portable corner and top-level plot carries its source
+`outdir` and the merged report omits the top-level `outdir`. Resolve a
+corner's artifacts (including plots) and a top-level plot from that entry's
+base. Supply the originating shard's directory for an external base.
+
 **Refusals.** Nothing is merged from a set that is not exactly the plan. A
 refusal is a verdict, so (per the "a report was emitted" rule for exits `>= 3`)
 stdout carries `{"schema_version": 1, "status": "refused", "refusal": {"code",

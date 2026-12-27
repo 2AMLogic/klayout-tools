@@ -49,7 +49,8 @@ Wrapper fields: `schema`, `recorded_at`, `block`, `scope`, `request_path`
   relative to it: the writer joins `outdir.path` onto `--root`
   (`scope: "repo"`) before opening them. When the report withheld the
   directory (`scope: "external"`), those paths cannot be placed, and the
-  snapshot is `unavailable` with a reason saying so.
+  snapshot is `unavailable` with a reason saying so. For a merged report,
+  an individual corner's `outdir` supplies the base for that corner.
 - **No leaks** — wrapper metadata (everything but `result`) is scanned with
   the `klt env-provenance` rules; a hit exits 1 with
   `error.code: "provenance_leak"` and writes nothing.
