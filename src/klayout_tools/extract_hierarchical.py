@@ -10,7 +10,8 @@ flat against 2.9 s hierarchical; this module is the production path that
 keeps the saving while giving the post-processing the flat netlist it
 already consumes.
 
-The path is deliberately narrow, and :func:`_validate_hierarchical_request`
+The path is deliberately narrow, and
+:func:`~klayout_tools.extract_hierarchical_preflight._validate_hierarchical_request`
 refuses everything outside it with an :class:`~klayout_tools.extract.ExtractError`
 naming the field or layer:
 
@@ -42,11 +43,11 @@ they belong to, so connections across instance boundaries stay connected.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 from .extract_device_corrections import _apply_device_parameter_corrections
-from .extract_hierarchical_layers import prepare_hierarchical_layers
+from .extract_hierarchical_layers import LabelRole, prepare_hierarchical_layers
 from .extract_label_scope import LABEL_SCOPE_TOP, label_inventory
 from .extract_netlist_cleanup import (
     _promote_orphan_named_nets,
@@ -59,11 +60,6 @@ if TYPE_CHECKING:
     import klayout.db as kdb
 
     from .decks import ExtractionDeck
-
-#: The decks :func:`extract_hierarchical_netlist` models: those whose core
-#: MOS and interconnect derivation this module transcribes. Everything else
-#: is refused by name.
-HIERARCHICAL_DECKS: frozenset[str] = frozenset({"sky130"})
 
 #: The first ``cluster_id`` assigned to a lifted occurrence net. KLayout
 #: numbers its own clusters from 1 and its flattened copies from -1
@@ -79,102 +75,6 @@ LIFT_PIN_PREFIX = "$klt_occ_"
 #: the native call left them before the flatten -- the evidence that the
 #: hierarchy reached KLayout's extraction.
 HIERARCHY_PROPERTY = "klt_hierarchical_extraction"
-
-
-def _core_layers(deck: ExtractionDeck) -> frozenset[tuple[int, int]]:
-    """The layers this path derives and connects, from ``deck``."""
-    layers = (
-        deck.active,
-        deck.poly,
-        deck.nwell,
-        deck.tap,
-        deck.contact,
-        *deck.metals,
-        *deck.vias,
-        deck.well_label,
-        deck.poly_label,
-        *deck.metal_labels,
-    )
-    return frozenset(layer for layer in layers if layer is not None)
-
-
-def _unmodelled_markers(deck: ExtractionDeck) -> frozenset[tuple[int, int]]:
-    """Every layer whose shapes switch on a flat-path device family or
-    classification this path does not transcribe."""
-    markers: set[tuple[int, int]] = set()
-    families = (
-        *deck.resistors,
-        *deck.diodes,
-        *deck.bipolars,
-        *deck.mos_flavours,
-        *deck.inductors,
-        *deck.mom_capacitors,
-    )
-    for spec in families:
-        marker = getattr(spec, "marker", None)
-        if marker is not None:
-            markers.add(marker)
-    for capacitor in deck.capacitors:
-        if capacitor.top_plate is not None:
-            markers.add(capacitor.top_plate)
-    for optional in (deck.dummy, deck.substrate_isolation, deck.poly_interconnect):
-        if optional is not None:
-            markers.add(optional)
-    return frozenset(markers)
-
-
-def _drawn_layers(layout: kdb.Layout, top_cell: kdb.Cell) -> set[tuple[int, int]]:
-    """The ``(layer, datatype)`` pairs with any shape under ``top_cell``."""
-    drawn: set[tuple[int, int]] = set()
-    for index in layout.layer_indexes():
-        if not top_cell.begin_shapes_rec(index).at_end():
-            info = layout.get_info(index)
-            drawn.add((info.layer, info.datatype))
-    return drawn
-
-
-def _validate_hierarchical_request(
-    deck_name: str,
-    deck: ExtractionDeck,
-    layout: kdb.Layout,
-    top_cell: kdb.Cell,
-    *,
-    unsupported: Mapping[str, bool],
-) -> None:
-    """Refuse, by name, every input the hierarchical path does not model.
-
-    ``unsupported`` maps each request field to whether it is active; the
-    first active one is named in the error, in the order given.
-    """
-    from .extract import ExtractError
-    from .extract_finfet import is_finfet_deck
-
-    if deck_name not in HIERARCHICAL_DECKS or is_finfet_deck(deck):
-        raise ExtractError(
-            "layout.hierarchical supports the curated sky130 deck only; "
-            f"'{deck_name}' is extracted flat -- omit layout.hierarchical"
-        )
-    if deck.tap is None or deck.tap_nplus is not None or deck.tap_pplus is not None:
-        raise ExtractError(
-            "layout.hierarchical requires a deck with a drawn tap layer; "
-            f"'{deck_name}' derives its taps, which this path does not model"
-        )
-    for field, active in unsupported.items():
-        if active:
-            raise ExtractError(
-                f"layout.hierarchical does not support {field}; omit it, or "
-                "omit layout.hierarchical to extract flat"
-            )
-    refused = _unmodelled_markers(deck) - _core_layers(deck)
-    hit = sorted(refused & _drawn_layers(layout, top_cell))
-    if hit:
-        joined = ", ".join(f"{layer}/{datatype}" for layer, datatype in hit)
-        raise ExtractError(
-            "layout.hierarchical models the sky130 core MOS and interconnect "
-            f"layers only, and this layout draws device-recognition geometry "
-            f"the flat path models and this path does not: {joined} -- omit "
-            "layout.hierarchical to extract these devices flat"
-        )
 
 
 class OccurrenceResolver:
@@ -281,30 +181,47 @@ def netlist_of(net: kdb.Net) -> kdb.Netlist:
     return net.circuit().netlist()
 
 
+def _drawn_at(top_cell: kdb.Cell, index: int, point: kdb.Point) -> bool:
+    """Whether a shape on layer ``index`` under ``top_cell`` covers ``point``."""
+    import klayout.db as kdb
+
+    iterator = top_cell.begin_shapes_rec_touching(index, kdb.Box(point, point))
+    while not iterator.at_end():
+        polygon = iterator.shape().polygon
+        if polygon is not None and polygon.transformed(iterator.trans()).inside(point):
+            return True
+        iterator.next()
+    return False
+
+
 def _label_records(
     layout: kdb.Layout,
     top_cell: kdb.Cell,
     *,
     label_scope: str | None,
-    conductors: Mapping[tuple[int, int] | None, Sequence[Any]],
+    roles: Sequence[LabelRole],
     resolver: OccurrenceResolver,
 ) -> list[tuple[kdb.Net, str, int, int]]:
     """``(net, text, x, y)`` for every label that names a net.
 
     Each label is probed at its own position in the top cell's frame -- the
-    recursive text iterator composes the instance transforms -- on the
-    conductor layers its label layer can name, and lifted to the occurrence
-    it sits on. ``label_scope="top"`` reads the top cell's own labels only,
-    the same narrowing the flat ``_label_texts`` applies.
+    recursive text iterator composes the instance transforms -- on every
+    conductor its label layer is connected to, and lifted to the occurrence
+    it sits on. A role counts only where its conductor is drawn under the
+    text: ``probe_net`` also answers through the layers connected to the one
+    probed, which text connectivity does not. ``label_scope="top"`` reads
+    the top cell's own labels only, the same narrowing the flat
+    ``_label_texts`` applies.
     """
     import klayout.db as kdb
 
     records: list[tuple[kdb.Net, str, int, int]] = []
-    for label_layer, probe_regions in conductors.items():
-        if label_layer is None:
+    for label_layer, conductor, region in roles:
+        if label_layer is None or conductor is None:
             continue
         index = layout.find_layer(*label_layer)
-        if index is None:
+        drawn = layout.find_layer(*conductor)
+        if index is None or drawn is None:
             continue
         texts = (
             kdb.Texts(top_cell.shapes(index))
@@ -313,17 +230,17 @@ def _label_records(
         )
         for text in texts.each():
             point = kdb.Point(text.x, text.y)
-            for region in probe_regions:
-                net = resolver.probe(region, point)
-                if net is not None:
-                    records.append((net, text.string, text.x, text.y))
-                    break
+            if not _drawn_at(top_cell, drawn, point):
+                continue
+            net = resolver.probe(region, point)
+            if net is not None:
+                records.append((net, text.string, text.x, text.y))
     return records
 
 
 def _reconcile_occurrence_names(
     records: Sequence[tuple[kdb.Net, str, int, int]],
-) -> None:
+) -> list[tuple[int, str, int, int]]:
     """Give each labelled occurrence the comma-joined name the flat
     extractor would have given it.
 
@@ -331,6 +248,10 @@ def _reconcile_occurrence_names(
     leaf net only its own; after flatten the leaf spelling would be lost.
     KLayout joins the labels of one flat net alphabetically with ``,`
     (``aaa,zzz``), which is the order reproduced here.
+
+    Returns the records keyed by ``cluster_id`` in place of the net object:
+    the purge later removes and recreates device-free pinned nets, so a net
+    object held across it no longer refers to the net it was read from.
     """
     strings: dict[int, set[str]] = {}
     nets: dict[int, kdb.Net] = {}
@@ -342,6 +263,7 @@ def _reconcile_occurrence_names(
         net = nets[cluster_id]
         if net.name != joined:
             net.name = joined
+    return [(net.cluster_id, text, x, y) for net, text, x, y in records]
 
 
 def extract_hierarchical_netlist(
@@ -383,7 +305,7 @@ def extract_hierarchical_netlist(
     from .extract_net_locations import extracted_netlist
 
     advance("region_preparation")
-    l2n, label_targets = prepare_hierarchical_layers(
+    l2n, label_roles = prepare_hierarchical_layers(
         layout, top_cell, deck, label_scope=label_scope
     )
 
@@ -404,10 +326,10 @@ def extract_hierarchical_netlist(
         layout,
         top_cell,
         label_scope=label_scope,
-        conductors=label_targets,
+        roles=label_roles,
         resolver=resolver,
     )
-    _reconcile_occurrence_names(records)
+    labelled = _reconcile_occurrence_names(records)
     # Every other pin the extractor left unbound on some instance too, so no
     # terminal is left dangling by the flatten (see `bind_unbound_pins`).
     bind_unbound_pins(netlist)
@@ -474,11 +396,16 @@ def extract_hierarchical_netlist(
     device_instance_paths: dict[int, list[dict[str, Any]]] = {}
     if final_circuit is not None:
         dbu = layout.dbu
-        for net, text, x, y in records:
-            # A purged net keeps its id but is no longer in the circuit.
-            if final_circuit.net_by_cluster_id(net.cluster_id) is not None:
-                net_label_positions.setdefault(net.cluster_id, []).append(
-                    {"text": text, "x_um": x * dbu, "y_um": y * dbu}
+        # Ordered and rounded as the flat path's `_net_label_positions` does.
+        for cluster_id, text, x, y in sorted(labelled, key=lambda r: r[1:]):
+            # A purged net is no longer in the circuit.
+            if final_circuit.net_by_cluster_id(cluster_id) is not None:
+                net_label_positions.setdefault(cluster_id, []).append(
+                    {
+                        "text": text,
+                        "x_um": round(x * dbu, 6),
+                        "y_um": round(y * dbu, 6),
+                    }
                 )
         device_instance_paths = _device_instance_paths(top_cell, final_circuit)
     return (

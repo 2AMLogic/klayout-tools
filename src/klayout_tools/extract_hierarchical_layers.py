@@ -4,13 +4,17 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from .extract_core_connectivity import connect_metal_stack, connect_tap_ties
 from .extract_label_scope import LABEL_SCOPE_TOP
-from .extract_top_cell_pins import _label_probe_targets
 
 if TYPE_CHECKING:
     import klayout.db as kdb
 
     from .decks import ExtractionDeck
+
+#: ``(label layer, conductor layer, conductor region)``: a text on the first
+#: names the net of the second wherever it lies on it.
+LabelRole = tuple[tuple[int, int] | None, tuple[int, int] | None, "kdb.Region"]
 
 
 def _deep_empty(
@@ -43,8 +47,13 @@ def prepare_hierarchical_layers(
     deck: ExtractionDeck,
     *,
     label_scope: str | None,
-) -> tuple[kdb.LayoutToNetlist, dict[tuple[int, int] | None, list[kdb.Region]]]:
-    """Register deep MOS and interconnect regions and return the label probes."""
+) -> tuple[kdb.LayoutToNetlist, list[LabelRole]]:
+    """Register deep MOS and interconnect regions and return the label roles.
+
+    There is one :data:`LabelRole` per label-to-conductor connection. One label
+    layer may appear in several (a ``label_layers`` override), and a text on it
+    names every one of those conductors it lies on.
+    """
     import klayout.db as kdb
 
     l2n = kdb.LayoutToNetlist(kdb.RecursiveShapeIterator(layout, top_cell, []))
@@ -113,7 +122,7 @@ def prepare_hierarchical_layers(
         {"SD": pfet_sd, "G": pfet_gate, "W": nwell},
     )
 
-    # The flat path's connectivity, transcribed verbatim.
+    # The flat path's connectivity, for the core layers.
     l2n.connect(nfet_sd)
     l2n.connect(pfet_sd)
     l2n.connect(nfet_gate)
@@ -122,26 +131,19 @@ def prepare_hierarchical_layers(
     l2n.connect(nfet_gate, poly)
     l2n.connect(pfet_gate, poly)
     l2n.connect(nwell)
-    l2n.connect(tap)
-    l2n.connect(nwell, tap)
-    l2n.connect(tap, contact)
+    connect_tap_ties(l2n, nwell, tap, contact, (tap_substrate,))
     l2n.connect(nwell, well_label)
     l2n.connect(poly, poly_label)
     l2n.connect(contact)
     l2n.connect(nfet_sd, contact)
     l2n.connect(pfet_sd, contact)
     l2n.connect(poly, contact)
-    if metals:
-        l2n.connect(contact, metals[0])
-        l2n.connect(metals[0])
-        l2n.connect(metals[0], metal_labels[0])
-        for index in range(len(vias)):
-            l2n.connect(metals[index], vias[index])
-            l2n.connect(vias[index])
-            l2n.connect(vias[index], metals[index + 1])
-            l2n.connect(metals[index + 1])
-            l2n.connect(metals[index + 1], metal_labels[index + 1])
+    connect_metal_stack(l2n, contact, metals, vias, metal_labels)
     l2n.connect_global(nfet_body, deck.substrate_net)
     l2n.connect_global(tap_substrate, deck.substrate_net)
 
-    return l2n, dict(_label_probe_targets(deck, poly, nwell, tap, metals))
+    return l2n, [
+        (deck.well_label, deck.nwell, nwell),
+        (deck.poly_label, deck.poly, poly),
+        *zip(deck.metal_labels, deck.metals, metals, strict=False),
+    ]

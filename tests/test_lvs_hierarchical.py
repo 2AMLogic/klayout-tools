@@ -41,13 +41,15 @@ M3 out g3 n3 vdd pfet W=0.4U L=0.15U
 """
 
 
-def write_chain(path: Path, *, broken: bool) -> None:
+def write_chain(path: Path, *, broken: bool, nmos: bool = False) -> None:
     """Four PMOS units in a row, bridged li-to-li in the top cell.
 
     Each unit: both diffusions contacted out to li stubs that stop short
     of the cell edge, a contacted gate, a well tie. The top cell draws the
     three li bridges between neighbours -- one instance's wiring -- and
-    every label. ``broken`` omits the bridge between units 1 and 2."""
+    every label. ``broken`` omits the bridge between units 1 and 2.
+    ``nmos`` draws no well, so the devices are NFETs, the tap is a substrate
+    tie and its rail is labelled ``vss``."""
     layout = kdb.Layout()
     layout.dbu = 0.001
 
@@ -55,7 +57,8 @@ def write_chain(path: Path, *, broken: bool) -> None:
         return layout.layer(*pair)
 
     unit = layout.create_cell("pu")
-    unit.shapes(layer(NWELL)).insert(kdb.Box(0, 200, PITCH, 1400))
+    if not nmos:
+        unit.shapes(layer(NWELL)).insert(kdb.Box(0, 200, PITCH, 1400))
     unit.shapes(layer(TAP)).insert(kdb.Box(100, 250, 300, 450))
     unit.shapes(layer(LICON)).insert(kdb.Box(150, 300, 250, 400))
     unit.shapes(layer(LI)).insert(kdb.Box(150, 300, PITCH - 100, 400))
@@ -84,7 +87,8 @@ def write_chain(path: Path, *, broken: bool) -> None:
             )
     top.shapes(layer(LABEL)).insert(kdb.Text("in", 100, 750))
     top.shapes(layer(LABEL)).insert(kdb.Text("out", (UNITS - 1) * PITCH + 1300, 750))
-    top.shapes(layer(LABEL)).insert(kdb.Text("vdd", 500, 350))
+    rail = "vss" if nmos else "vdd"
+    top.shapes(layer(LABEL)).insert(kdb.Text(rail, 500, 350))
     layout.write(str(path))
 
 
@@ -243,3 +247,29 @@ def test_hierarchical_echo_binds_batch_request_and_survives_rerun(tmp_path: Path
     assert rerun["status"] == "match", rerun["drift"]
     assert rerun["drift"] == []
     assert rerun["fresh"]["hierarchical"] is True
+
+
+def test_contacted_substrate_rail_is_the_nmos_bulk(tmp_path: Path):
+    """A routed substrate tap is the NFETs' bulk in both modes, not a second,
+    open ``vsubs`` net -- and the LVS verdict says so."""
+    gds = tmp_path / "nmos.gds"
+    write_chain(gds, broken=False, nmos=True)
+    reference = REFERENCE.replace("vdd", "vss").replace("pfet", "nfet")
+    (tmp_path / "ref.spice").write_text(reference)
+    for hierarchical in (False, True):
+        netlist = _extract(gds, hierarchical)[0]
+        circuit = netlist.circuit_by_name(TOP)
+        bulks = {d.net_for_terminal("B").expanded_name() for d in circuit.each_device()}
+        assert len(bulks) == 1 and "vss" in bulks.pop()
+        request = tmp_path / f"request-{hierarchical}.json"
+        layout = {"file": str(gds), "deck": "sky130", "hierarchical": hierarchical}
+        netlist = str(tmp_path / "ref.spice")
+        request.write_text(
+            json.dumps(
+                {"layout": layout, "reference": {"netlist": netlist, "top": TOP}}
+            )
+        )
+        report = run_lvs(str(request))
+        assert report["status"] == "match", (hierarchical, report)
+    flat, deep = (_extract(gds, mode)[0] for mode in (False, True))
+    assert _summary(flat) == _summary(deep)

@@ -6045,9 +6045,9 @@ any extraction runs:
   `klt extract`'s separate output-format option and keeps its meaning);
 - geometry that switches on a device family this path does not model: a
   resistor, MiM-capacitor, bipolar, diode, inductor or MOS-flavour marker, the
-  deep-substrate isolation layer (`dnwell`), the dummy marker or a reserved
-  annotation layer. Implants the flat deck never reads (`nsdm`, `psdm`, ...)
-  are fine.
+  deep-substrate isolation layer (`dnwell`), the dummy marker or any shape on
+  a reserved annotation layer (990-999, at any depth). Implants the flat deck
+  never reads (`nsdm`, `psdm`, ...) are fine.
 
 On `layout.netlist` the field is an error: a pre-extracted netlist has already
 been extracted. The report echoes the applied opt-in as `"hierarchical": true`

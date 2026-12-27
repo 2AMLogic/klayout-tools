@@ -241,6 +241,7 @@ from .extract_cap_top_plate import _recognised_capacitor_top_regions
 
 # The pre-report detection/warning run also moved out of `run_extract`
 # (issue #5196, stage 7) -- see `extract_detect_block.py`'s module docstring.
+from .extract_core_connectivity import connect_metal_stack, connect_tap_ties
 from .extract_detect_block import build_detection_findings
 
 # The layout-geometry device-recognition diagnostics (diode near-miss,
@@ -284,7 +285,7 @@ from .extract_flavour import (
     apportion_shared_sd,
     connect_flavour_gates,
 )
-from .extract_hierarchical import _validate_hierarchical_request
+from .extract_hierarchical_preflight import _validate_hierarchical_request
 from .extract_ignore_devices import drop_ignored_cell_devices
 from .extract_inductors import connect_inductors, cut_inductor_windings
 from .extract_layer_coverage import _unread_stream_layers, capture_layout_coverage
@@ -3144,8 +3145,9 @@ def extract_netlist_from_layout(
     ignore_devices_in_cells: tuple[str, ...] = (),
     ignored_device_cells_out: list[dict[str, Any]] | None = None,
     extractor_out: list[kdb.LayoutToNetlist] | None = None,
-    hierarchical: bool = False,
     deck: ExtractionDeck | None = None,
+    *,
+    hierarchical: bool = False,
 ) -> tuple[
     kdb.Netlist,
     str,
@@ -6309,17 +6311,15 @@ def _extract_netlist(
         l2n.connect(body_region)
         l2n.connect(body_region, nwell)
     if tap_declared:
-        l2n.connect(tap)
-        l2n.connect(nwell, tap)
-        l2n.connect(tap, contact)
-        # Substrate-tie slice of `tap` (issue #490): a separate registered
-        # layer (a geometric subset of `tap`), so it needs its own `contact`
-        # connection to join the tap ring's routed net. Safe to `connect()`
-        # (unlike `nfet_body`): it is never a device terminal. Split per
-        # isolated region (#1128); a no-op without `isolation_islands`.
-        l2n.connect(tap_substrate_outside, contact)
-        for isolated_slice in tap_substrate_isolated:
-            l2n.connect(isolated_slice, contact)
+        # The substrate-tie slices of `tap` (issue #490), split per isolated
+        # region (#1128); a single one without `isolation_islands`.
+        connect_tap_ties(
+            l2n,
+            nwell,
+            tap,
+            contact,
+            (tap_substrate_outside, *tap_substrate_isolated),
+        )
     # Connect terminal poly and retain its probe layers for abstract-pin wiring (#7663).
     poly_probes = connect_terminal_poly(l2n, terminal_poly_cover, poly, contact)
     # Re-join an abstracted macro's own well to the contact/metal stack its
@@ -6350,18 +6350,7 @@ def _extract_netlist(
     l2n.connect(poly, contact)
     _split_terminal.connect_terminals(l2n, resistors, contact)
 
-    if metals:
-        l2n.connect(contact, metals[0])
-        l2n.connect(metals[0])
-        if metal_labels and metal_labels[0] is not None:
-            l2n.connect(metals[0], metal_labels[0])
-        for index in range(len(vias)):
-            l2n.connect(metals[index], vias[index])
-            l2n.connect(vias[index])
-            l2n.connect(vias[index], metals[index + 1])
-            l2n.connect(metals[index + 1])
-            if index + 1 < len(metal_labels) and metal_labels[index + 1] is not None:
-                l2n.connect(metals[index + 1], metal_labels[index + 1])
+    connect_metal_stack(l2n, contact, metals, vias, metal_labels)
 
     l2n.connect_global(nfet_body, deck.substrate_net)
     # `connect_global` with the *same* name on a second, ordinary (non-

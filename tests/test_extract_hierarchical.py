@@ -21,11 +21,11 @@ import pytest
 from klayout_tools.decks import get_extraction_deck
 from klayout_tools.extract import ExtractError, extract_netlist_from_layout
 from klayout_tools.extract_hierarchical import (
-    HIERARCHICAL_DECKS,
     HIERARCHY_PROPERTY,
     OccurrenceResolver,
     extract_hierarchical_netlist,
 )
+from klayout_tools.extract_hierarchical_preflight import HIERARCHICAL_DECKS
 
 _SCRIPT = (
     Path(__file__).resolve().parent.parent
@@ -338,3 +338,101 @@ def test_extractor_contract_matches_flat_tuple_shape(side4):
     )
     assert len(result) == 14
     assert result[12] is None  # substrate_taps: no parasitics in this path
+
+
+def _write_layout(path: Path, layout: kdb.Layout) -> str:
+    layout.write(str(path))
+    return str(path)
+
+
+@pytest.mark.parametrize("below_top", [False, True])
+def test_reserved_annotation_geometry_is_refused(tmp_path: Path, below_top: bool):
+    """The flat path black-boxes what a 990-999 shape covers; this path does
+    not, so it refuses rather than extracting the covered devices."""
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+    top = layout.create_cell("array")
+    target = top
+    if below_top:
+        target = layout.create_cell("unit")
+        top.insert(kdb.CellInstArray(target.cell_index(), kdb.Trans()))
+    target.shapes(layout.layer(990, 0)).insert(kdb.Box(0, 0, 100, 100))
+    path = _write_layout(tmp_path / "reserved.gds", layout)
+    with pytest.raises(ExtractError, match="reserved annotation .*990/0"):
+        extract_netlist_from_layout(
+            path, "sky130", detect_dead_metal=False, hierarchical=True
+        )
+
+
+def _both_modes(path: str, **kwargs):
+    """``(netlist, label positions by net name)`` for flat, then hierarchical."""
+    for hierarchical in (False, True):
+        owners: list[kdb.LayoutToNetlist] = []
+        result = extract_netlist_from_layout(
+            path,
+            "sky130",
+            detect_dead_metal=False,
+            hierarchical=hierarchical,
+            extractor_out=owners,
+            **kwargs,
+        )
+        circuit = next(result[0].each_circuit_top_down())
+        positions = sorted(
+            (
+                circuit.net_by_cluster_id(cluster_id).expanded_name(),
+                [(e["text"], e["x_um"], e["y_um"]) for e in entries],
+            )
+            for cluster_id, entries in result[12].items()
+        )
+        names = sorted(net.name for net in circuit.each_net() if net.name)
+        yield names, positions
+
+
+def test_label_positions_of_floating_pads_keep_their_net(tmp_path: Path):
+    """The purge removes and recreates device-free pinned nets; each label
+    position still belongs to the net it names."""
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+    top = layout.create_cell("pads")
+    for index in range(4):
+        x = index * 1000
+        top.shapes(layout.layer(67, 20)).insert(kdb.Box(x, 0, x + 400, 400))
+        top.shapes(layout.layer(67, 5)).insert(kdb.Text(f"pad{index}", x + 200, 200))
+    path = _write_layout(tmp_path / "pads.gds", layout)
+
+    flat, deep = _both_modes(path)
+    assert flat == deep
+    assert [(name, entries[0][0]) for name, entries in deep[1]] == [
+        (f"pad{index}", f"pad{index}") for index in range(4)
+    ]
+
+
+def test_shared_label_layer_names_every_connected_conductor(tmp_path: Path):
+    """A ``label_layers`` override may give two conductor roles one layer: a
+    text there names whichever of them it lies on -- and only those, not a
+    conductor merely connected to one (a contacted li pad is not poly, a
+    substrate tap is not the well)."""
+    layout = kdb.Layout()
+    layout.dbu = 0.001
+    top = layout.create_cell("t")
+
+    def draw(pair: tuple[int, int], shape) -> None:
+        top.shapes(layout.layer(*pair)).insert(shape)
+
+    draw((66, 20), kdb.Box(0, 0, 1000, 200))  # poly under an uncontacted li
+    draw((67, 20), kdb.Box(0, 0, 1000, 200))
+    draw((67, 5), kdb.Text("both", 500, 100))
+    draw((66, 20), kdb.Box(0, 1000, 200, 1200))  # bare poly
+    draw((67, 5), kdb.Text("gate", 100, 1100))
+    draw((65, 44), kdb.Box(2000, 0, 2200, 200))  # substrate tap, no well over it
+    draw((64, 5), kdb.Text("subtap", 2100, 100))
+    draw((64, 20), kdb.Box(5000, 0, 5200, 200))
+    draw((67, 20), kdb.Box(3000, 0, 3200, 200))  # li contacted down to poly
+    draw((66, 44), kdb.Box(3050, 50, 3150, 150))
+    draw((66, 20), kdb.Box(3000, 0, 3100, 800))
+    draw((67, 5), kdb.Text("pad", 3180, 100))
+    path = _write_layout(tmp_path / "shared.gds", layout)
+
+    flat, deep = _both_modes(path, label_layers={"poly": (67, 5)})
+    assert flat == deep
+    assert deep[0] == ["both", "both", "gate", "pad", "vsubs"]
