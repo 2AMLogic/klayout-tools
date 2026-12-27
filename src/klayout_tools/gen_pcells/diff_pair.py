@@ -29,6 +29,7 @@ from ._common_params import (
 )
 from ._diff_pair_dummy import declare_diff_pair_dummy_params, draw_pcell_dummy_marks
 from ._ring_frame_params import declare_ring_gap_params
+from ._tap_pad_params import declare_tap_pad_param
 
 
 def _ring_well_mark_box(
@@ -79,6 +80,7 @@ def _diff_pair_pcell_layout(pcell: Any) -> dict[str, Any]:
         pitch_x_um=pcell.pitch_x_um,
         top_endcap_um=pcell.top_endcap_um,
         tap_reach_um=_pcell_tap_reach_um(pcell),
+        tap_pad_um=pcell.tap_pad_um,
         strap_splits=pcell.strap_splits,
         strap_grid_um=pcell.mfg_grid_um,
         dummy=pcell.dummy,
@@ -128,6 +130,7 @@ def _build_diff_pair_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
     from klayout_tools.gen import (
         GATE_LENGTH_SAFE_MIN_UM,
         GUARD_RING_DEFAULT_PADDING_UM,
+        GUARD_RING_DEFAULT_WIDTH_UM,
         MIN_SAME_LAYER_SPACING_UM,
         WELL_ENCLOSURE_MARGIN_UM,
         _clamp_cut_boxes,
@@ -323,6 +326,7 @@ def _build_diff_pair_pcell() -> dict[str, type[kdb.PCellDeclarationHelper]]:
             )
             declare_well_present(self)
             declare_ring_implant_params(self, kdb)
+            declare_tap_pad_param(self, GUARD_RING_DEFAULT_WIDTH_UM)
             self.param(
                 "voltage_flavor_mark_layer",
                 self.TypeLayer,

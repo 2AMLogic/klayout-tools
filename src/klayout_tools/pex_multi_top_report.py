@@ -23,7 +23,8 @@ from typing import Any
 
 from . import env_provenance
 from .extract import SPICE_GLOBAL_GROUND_NODE
-from .pex_body_bias import _body_bias_report
+from .extract_runset_flags import RUNSET_ENGINE
+from .pex_body_bias import _COMBINED_BODY_BIAS, _body_bias_report, _combine_body_bias
 
 #: ``parasitics.integrity`` counters that are sums across extractions
 #: (issue #5494). The remaining keys (``short_threshold_ohm``,
@@ -160,6 +161,11 @@ def _combine_extract_reports(
       :func:`_body_bias_report` reports ``unbiased`` when *any* top is and
       carries every top's entries. A reader of ``klt signoff``'s item-7
       citation sees the disclosure, which is the whole point of the field.
+    - A runset leg has no such array: its body bias is read off each top's
+      own netlist, whose anonymous nets are numbered per top. So the combined
+      report carries :func:`klayout_tools.pex_body_bias._combine_body_bias`'s
+      worst-top reduction of the per-top blocks (issue #11088), and the first
+      top's ``devices[]`` never stands for every top.
     - ``unsupported_devices`` (issue #5477, forwarded here since #5523) is
       the concatenation in ``--top`` order, for the same reason. It is
       **not** a flag echo:
@@ -199,6 +205,10 @@ def _combine_extract_reports(
     combined["parasitics"] = _combine_parasitics(
         [report.get("parasitics") or {} for report in reports]
     )
+    if any(report.get("engine") == RUNSET_ENGINE for report in reports):
+        combined[_COMBINED_BODY_BIAS] = _combine_body_bias(
+            [_body_bias_report(report) for report in reports]
+        )
     return combined
 
 
