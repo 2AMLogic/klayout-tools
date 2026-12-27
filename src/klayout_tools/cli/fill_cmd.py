@@ -138,8 +138,7 @@ def _print_text(report: dict) -> None:
     rows: list[tuple[str, ...]] = [
         (
             str(e["layer"]),
-            _fill_text(e["fill_layer"]),
-            _shapes_text(e),
+            *_fill_columns(e),
             f"{e['density_before']['mean']:.4f}",
             f"{e['density_after']['mean']:.4f}",
             str(e["target_reached"]),
@@ -161,18 +160,15 @@ def _print_text(report: dict) -> None:
             )
 
 
-def _fill_text(fill_layer: str | list[str]) -> str:
-    """A rule's fill layer: its name, or the names of its two destinations."""
-    return fill_layer if isinstance(fill_layer, str) else ", ".join(fill_layer)
-
-
-def _shapes_text(entry: dict) -> str:
-    """The new shapes of a rule: a count, or for two destinations the total
-    and then each destination's, in the order the rule names them."""
-    counts = list(entry["fill_counts"].values())
-    if len(counts) == 1:
-        return str(entry["fill_shape_count"])
-    return f"{entry['fill_shape_count']} ({', '.join(str(n) for n in counts)})"
+def _fill_columns(entry: dict) -> tuple[str, str]:
+    """PDK and single-destination rules show the total. Split rules also
+    show the count for each destination in the order the rule lists them."""
+    destinations = entry["fill_layer"]
+    total = str(entry["fill_shape_count"])
+    if isinstance(destinations, str):
+        return destinations, total
+    counts = ", ".join(str(entry["fill_counts"][layer]) for layer in destinations)
+    return ", ".join(destinations), f"{total} ({counts})"
 
 
 def add_parser(

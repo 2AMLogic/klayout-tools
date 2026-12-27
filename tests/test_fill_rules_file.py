@@ -468,12 +468,12 @@ def test_cli_json_names_both_destinations_and_counts_each(tmp_path, capsys):
 
 def test_cli_text_presents_both_destinations_and_their_counts(tmp_path, capsys):
     src = write(tmp_path / "in.gds")
-    path = rules(tmp_path, split_entry())
+    path = rules(tmp_path, entry(fill_layer=[[10, 5], [10, 4]]))
     out = tmp_path / "out.gds"
 
     rc = main(
-        ["fill", str(src), "--rules", path, "--extent", "0,0,10,10", "-o", str(out)]
+        ["fill", str(src), "--rules", path, "--extent", "0,0,3,2", "-o", str(out)]
     )
 
     assert rc == 0
-    assert "10/0   10/4, 10/5  100 (50, 50)" in capsys.readouterr().out
+    assert "10/0   10/5, 10/4  6 (4, 2)" in capsys.readouterr().out
