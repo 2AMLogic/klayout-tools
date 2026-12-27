@@ -449,6 +449,7 @@ def fleet_shards(
     config: sim_batch.BatchConfig | None = None,
     timeout_s: float = 0.0,
     job_ceiling: dict[str, Any] | None = None,
+    host_budget: int | None = None,
 ) -> list[list[Any]]:
     """The shards a batch fleet run dispatches -- or, for ``--attach``, reads
     from the shard map (:func:`recorded_shards`); a ``--resume`` that found a
@@ -458,7 +459,13 @@ def fleet_shards(
         return recorded_shards(manifest.prior, corner_points, hosts)
     if manifest is not None and manifest.prior:
         return resumed_shards(
-            manifest, corner_points, hosts, config, timeout_s, job_ceiling
+            manifest,
+            corner_points,
+            hosts,
+            config,
+            timeout_s,
+            job_ceiling,
+            host_budget,
         )
     return sim_batch._shard_corner_points(corner_points, hosts)
 

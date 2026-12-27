@@ -434,3 +434,26 @@ def test_an_interrupted_job_is_not_left_for_a_plan_that_would_keep_it(
     assert (report["job_unit_count"], report["job_bound_s"]) == (2, 360)
     assert report["exceeds_ceiling"] is True
     assert report["warning"] in capsys.readouterr().err
+
+
+@pytest.mark.usefixtures("bare_name_ngspice_resolution")
+def test_the_host_cap_does_not_count_a_held_job_twice(tmp_path, monkeypatch):
+    """Two units are outstanding under four hosts. Two hosts are held, so two
+    are free, though the dispatch itself is capped to two hosts."""
+    fleet = _Fleet(tmp_path, monkeypatch, units=6, hosts=3)
+    _abandoned(fleet)
+    first, second, gone = (entry["job_id"] for entry in fleet.read_map()["shards"])
+    for held in (first, second):
+        fleet.scripts[held] = [UNREADABLE] * 3 + ["running"]
+        fleet.runner.queue(
+            f"{held}/job.json", fake_completed(returncode=254, stderr=_THROTTLED)
+        )
+    fleet.absent.add(gone)
+    monkeypatch.setenv("KLT_BATCH_MAX_JOB_SECONDS", "300")
+    bounds = _uploaded_bounds(monkeypatch)
+    fleet.hosts = 4
+
+    fleet.run(resume=True)
+
+    assert sorted(fleet.submitted[3:]) == [[_unit(4)], [_unit(5)]]
+    assert bounds == [240, 240]

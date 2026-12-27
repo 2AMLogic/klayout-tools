@@ -173,10 +173,13 @@ def resumed_shards(
     config: BatchConfig | None = None,
     timeout_s: float = 0.0,
     job_ceiling: dict[str, Any] | None = None,
+    host_budget: int | None = None,
 ) -> list[list[Any]]:
     """Reserve the running groups first, then plan fresh jobs in the free slots.
     A job the harvest holds back may be running too: its units are not in
-    ``corner_points``, but it keeps its host.
+    ``corner_points``, but it keeps its host. ``host_budget`` is
+    ``remote.hosts`` before the caller capped ``hosts`` to the units outstanding
+    (#6685), which would count such a job twice.
 
     Keep each missing shard together when the available slots and job limits
     allow it. Otherwise balance all fresh units, adding slots only for an
@@ -190,7 +193,8 @@ def resumed_shards(
         manifest.prior, manifest.probed, corner_points, manifest.missing_jobs
     )
     running, reserved = _running_jobs(manifest, corner_points)
-    free = max(1, hosts - len(kept) - reserved)
+    budget = hosts if host_budget is None else host_budget
+    free = max(1, budget - len(kept) - reserved)
     if cut:
         free = max(free, math.ceil(len(fresh) / cut))
     replacements, rest = _missing_groups(manifest, fresh, most)
@@ -209,7 +213,7 @@ def resumed_shards(
             config,
             timeout_s,
             kept=running,
-            over_hosts=len(shards) + reserved > max(hosts, split_jobs),
+            over_hosts=len(shards) + reserved > max(budget, split_jobs),
             largest=max(map(len, new), default=0),
             job_ceiling=job_ceiling,
         )

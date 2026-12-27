@@ -3338,6 +3338,7 @@ def _run_batch_fleet(
     collect_partial: bool = False,
     batch_netlist: BatchNetlist | None = None,
     job_ceiling: dict[str, Any] | None = None,
+    host_budget: int | None = None,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
     """The ``batch`` backend's ``hosts > 1`` dispatch: one **job** per shard.
 
@@ -3419,7 +3420,14 @@ def _run_batch_fleet(
         attach=attach_only,
     )
     shards = sim_batch_shard_map.fleet_shards(
-        manifest, corner_points, hosts, attach_only, config, timeout_s, job_ceiling
+        manifest,
+        corner_points,
+        hosts,
+        attach_only,
+        config,
+        timeout_s,
+        job_ceiling,
+        host_budget,
     )
     staged: sim_staging.StagedNetlist | None = None
     if not attach_only:

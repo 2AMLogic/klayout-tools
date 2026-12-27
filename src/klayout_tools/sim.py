@@ -3056,6 +3056,7 @@ def _run_sim_corners(
                 "config": config,
                 "job_ceiling": job_ceiling,
                 "shard_fingerprint": shard_fingerprint,
+                "host_budget": hosts,
                 "resume": bool(resume),
                 "batch_netlist": netlist_digests,
             }
