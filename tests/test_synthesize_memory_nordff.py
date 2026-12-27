@@ -103,6 +103,8 @@ def test_option_adds_only_the_flag_to_every_synth_line(tmp_path, monkeypatch, ma
     )
     assert {mapping_script, "gcd_memory_evidence.ys"} <= set(commands)
     assert all(" -nordff" in line for lines in commands.values() for line in lines)
+    # Issue #10176: the FSM encoding map is still requested beside the flag.
+    assert all(" -encfile " in line for line in commands[mapping_script])
     # Nothing but the flag differs, in any script of the run.
     assert {
         name: text.replace(" -nordff", "") for name, text in scripts["on"].items()

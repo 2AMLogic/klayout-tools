@@ -33,6 +33,7 @@ import test_lvs_runset_sg13g2_cards as sg
 from klayout_tools._spice_number import parse
 from klayout_tools.lvs import LvsError, rerun_lvs_report, run_lvs
 from klayout_tools.signoff_runset import PINNED_RUNSETS, unrecognised_device_gaps
+from test_signoff_runset import _item_4
 
 pytestmark = pytest.mark.skipif(
     shutil.which("klayout") is None, reason="klayout binary absent"
@@ -87,7 +88,14 @@ def _control(runset: Path, tmp_path: Path, group: str, name: str) -> tuple[str, 
     return str(gds), cdl
 
 
-def _lvs(runset: Path, tmp_path: Path, gds: str, spice: str, **reference) -> dict:
+def _lvs(
+    runset: Path,
+    tmp_path: Path,
+    gds: str,
+    spice: str,
+    deck_vars: dict | None = None,
+    **reference,
+) -> dict:
     ref = tmp_path / f"ref_{abs(hash(spice))}.sp"
     ref.write_text(spice)
     return run_lvs(
@@ -95,6 +103,7 @@ def _lvs(runset: Path, tmp_path: Path, gds: str, spice: str, **reference) -> dic
             {
                 "engine": "klayout-runset",
                 "deck_file": str(runset),
+                "deck_vars": deck_vars or {},
                 "layout": {"file": gds, "top": "TOP"},
                 "reference": {"netlist": str(ref), "top": "top", **reference},
             }
@@ -133,6 +142,74 @@ def test_cmos5l_mos_calls_keep_the_runset_class(runset, tmp_path, model, count):
         assert report["device_census"]["reference"] == {model: count}
         assert report["device_census"]["layout"] == {model: count}
         _agrees_with_native(report, native)
+
+
+_RF_MOS = [("rfnmos", 15), ("rfnmoshv", 4), ("rfpmos", 20), ("rfpmoshv", 4)]
+
+
+@pytest.mark.parametrize(("cls", "count"), _RF_MOS, ids=[c for c, _ in _RF_MOS])
+def test_cmos5l_rf_mos_cards_are_counted_under_the_runset_class(
+    runset, tmp_path, cls, count
+):
+    """Issue #11169. This install has no RF MOS unit control; the ``sg13g2``
+    layouts and netlists extract on it, and their netlists write both
+    spellings (``rfnmos`` and ``sg13_lv_nmos rfmode=1``)."""
+    sg13g2 = _pinned_runset("ihp-sg13g2")
+    gds, cdl = _control(sg13g2, tmp_path, "rfmos_devices", cls)
+    assert "rfmode=1" in cdl
+    # The control's port labels are not under test.
+    ports = {"ignore_top_ports_mismatch": "true"}
+    report = _lvs(runset, tmp_path, gds, cdl, deck_vars=ports)
+    census = report["device_census"]
+    assert report["status"] == "match"
+    assert census["layout"] == census["reference"] == {cls: count}
+    assert census["reference_source"] == {cls.upper(): count}
+    assert unrecognised_device_gaps(report) == []
+
+
+@pytest.mark.parametrize(
+    ("first_width", "width", "fingers"),
+    [
+        ("{0.5u * 1}", "{0.5u * 1}", "{1 * 1}"),
+        ("{0.5u * 1}", "{0.5u *1}", "{1 * 1}"),
+        ("{0.5u * 1}", "{0.5u * 1}", "{1* 1}"),
+        ('"0.5u * 1"', '"0.5u *1"', "{1 * 1}"),
+        # The deck's MOS4 combiner drops ``ng`` and sums any ``w`` (#11149).
+        ("{0.25u}", "{0.75u}", "2"),
+    ],
+    ids=[
+        "same-text",
+        "width-spacing",
+        "ng-spacing",
+        "double-quoted-width",
+        "different-ng-and-width",
+    ],
+)
+def test_cmos5l_split_rf_mos_cards_pass_signoff(
+    runset, tmp_path, first_width, width, fingers
+):
+    sg13g2 = _pinned_runset("ihp-sg13g2")
+    gds, cdl = _control(sg13g2, tmp_path, "rfmos_devices", "rfnmos")
+    original = "MN1 D1 G1 S1 sub rfnmos w=1.0u l=0.72u ng=1 m=1"
+    assert original in cdl.splitlines()
+    split = (
+        f"MN1 D1 G1 S1 sub rfnmos w={first_width} l=0.72u ng={{1 * 1}} m=1\n"
+        f"MN1B D1 G1 S1 sub rfnmos w={width} l=0.72u ng={fingers} m=1"
+    )
+    report = _lvs(
+        runset,
+        tmp_path,
+        gds,
+        cdl.replace(original, split, 1),
+        deck_vars={"ignore_top_ports_mismatch": "true"},
+    )
+
+    assert report["status"] == "match"
+    census = report["device_census"]
+    assert census["layout"] == census["reference"] == {"rfnmos": 15}
+    assert census["reference_source"] == {"RFNMOS": 15}
+    item = _item_4(tmp_path, report)
+    assert item["status"] == "met", item
 
 
 def test_cmos5l_rppd_calls_pair_with_the_layout(runset, tmp_path):

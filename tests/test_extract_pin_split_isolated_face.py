@@ -92,13 +92,48 @@ def test_gate_labels_are_pins_with_the_poly_route_between_them(tmp_path):
     assert integrity["nets_with_findings"] == integrity["open_nets"] == 0
 
 
+def _gate_with_square_pad(other_label):
+    """A 20 µm pad at the far end of the long gate wire. GA attaches at a point."""
+    layout = _gate_net(("GA", 10000, 111000), other_label)
+    top = layout.top_cell()
+    _draw(top, (30, 0), 1060, 8000, 1340, 101000)
+    _draw(top, (30, 0), 0, 101000, 20000, 121000)
+    return layout
+
+
+def test_square_pad_probe_accepts_connected_paths_with_an_isolated_gate_face(tmp_path):
+    run = _Run(tmp_path, _gate_with_square_pad(("GB", 1200, 7000)))
+    assert run.ports == ["D", "GA", "S", "vsubs", "GB"]
+    graph = run.net("GA|GB")
+    assert graph["network"]["pin_labels"]["separate_pins"] is True
+    assert graph["terminals"] == [
+        ISOLATED,
+        FACE,
+        "pin:GA@10.0000,111.0000",
+        "pin:GB@1.2000,7.0000",
+    ]
+    pairs = graph["pair_resistance_ohm"]
+    assert pairs[0] == [0.0, None, None, None]
+    (mos,) = [card for card in run.cards if card[0].startswith("M")]
+    solved = run.ohms(mos[2], "GA", "GB")
+    assert solved[mos[2], "GB"] == pytest.approx(POLY_OHM)
+    assert solved[mos[2], "GA"] == pytest.approx(pairs[1][2])
+    assert solved["GA", "GB"] == pytest.approx(pairs[2][3])
+
+
+@pytest.mark.parametrize(
+    "layout_for",
+    [lambda other: _gate_net(GA, other), _gate_with_square_pad],
+    ids=["wire", "square-pad"],
+)
 def test_labels_on_poly_the_graph_keeps_apart_stay_on_one_pin(
     tmp_path,
+    layout_for,
     joined_deck,  # noqa: F811
 ):
     """GB on the poly below the channel: the graph does not join it to GA."""
     below = ("GB", 1200, -150)
-    run = _Run(tmp_path, _gate_net(GA, below))
+    run = _Run(tmp_path, layout_for(below))
     assert run.ports == ["D", "GA|GB", "S", "vsubs"]
     assert run.labels("GA|GB") == {
         "labels": ["GA", "GB"],
@@ -108,7 +143,7 @@ def test_labels_on_poly_the_graph_keeps_apart_stay_on_one_pin(
     }
     assert run.net("GA|GB")["network"]["written"] == "legacy"
     assert len(run.net("GA|GB")["terminals"]) == 2
-    assert run.deck == joined_deck(_gate_net(GA, below))
+    assert run.deck == joined_deck(layout_for(below))
 
 
 def _plan(terminals, pairs):

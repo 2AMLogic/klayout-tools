@@ -39,6 +39,10 @@ _GUARDED = {
     ("_broken_pipe.py", "print_best_effort"): (
         "writes past the buffer without waiting; silences the stream on EPIPE"
     ),
+    ("_process_output.py", "discard_process_output"): (
+        "writes nothing of its own to it: its flushes drop OSError, and the one "
+        "made while fd 2 is the null device drains what a gone reader left buffered"
+    ),
     ("_c_stdout.py", "native_stdout_to_stderr"): "copies inside ignore_closed_stderr",
     # Stdlib-only so a chip repo can vendor the file: it inlines the remedy.
     ("artifact_verify.py", "_stderr_line"): "silences stderr on EPIPE",

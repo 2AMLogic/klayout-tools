@@ -16,6 +16,8 @@ narrated ``finished`` line carry (issue #10075). :func:`stage_detail` names
 what the stage is working on, on the heartbeat line alone (issue #11175), and
 :func:`nested_heartbeat` turns that heartbeat on for a verb that runs
 ``run_extract`` itself.
+A nested timer can return its stage timings with :meth:`StageTimer.credit`
+(issue #11432).
 """
 
 from __future__ import annotations
@@ -72,6 +74,9 @@ class StageTimer:
         self._label = label
         self._t0 = time.monotonic()
         self._stages: dict[str, float] = {}
+        #: ``<stage name>`` -> the ``timing`` object of another timer whose
+        #: seconds were :meth:`credit`ed to that stage (issue #11432).
+        self.credited: dict[str, dict[str, Any]] = {}
         self._current: _Stage | None = None
         # Wall seconds already credited to stages nested inside the open one;
         # subtracted on close so a parent reports exclusive time (issue #5716).
@@ -278,6 +283,21 @@ class StageTimer:
         """
         self._detail = detail
 
+    def credit(self, name: str, seconds: float, report: dict[str, Any]) -> None:
+        """Count ``seconds`` another timer measured as stage ``name`` (#11432).
+
+        That timer ran inside this one's run on its own stage clock, so no
+        stage of this timer saw the time and it would read as
+        ``unattributed_seconds``. ``report`` is that timer's :meth:`report`,
+        kept under :attr:`credited` for the caller to publish beside this
+        timer's own stages. A stage of this timer that is open excludes the
+        credit, as it excludes a nested stage.
+        """
+        with self._lock:
+            self._stages[name] = self._stages.get(name, 0.0) + seconds
+            self._child_seconds += seconds
+            self.credited[name] = report
+
     def report(self) -> dict[str, Any]:
         """The envelope's ``timing`` object.
 
@@ -309,6 +329,12 @@ def active_timer(timer: StageTimer) -> Iterator[StageTimer]:
             timer.close()
     finally:
         _active.reset(token)
+
+
+def current_timer() -> StageTimer | None:
+    """The active timer, or ``None``: for a caller about to run a second timer
+    inside its run and credit that timer's seconds back (issue #11432)."""
+    return _active.get()
 
 
 def _timed(func: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:

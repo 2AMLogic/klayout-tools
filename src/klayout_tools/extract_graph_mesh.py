@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from ._time_budget import checked
-from .resistor_mesh import decomposition_grid
+from .resistor_mesh import decomposition_grid, polygon_cut_coordinates
 
 if TYPE_CHECKING:
     import klayout.db as kdb
@@ -113,6 +113,41 @@ def _graded_gap(
             hi, size_hi = hi - step, size_hi + step
             out.append(hi)
     return out
+
+
+def reference_mesh_cuts(
+    polygons: Sequence[kdb.Polygon],
+    patches: Iterable[kdb.Box],
+    extra: tuple[Iterable[int], Iterable[int]],
+    pitch: int,
+) -> tuple[tuple[int, ...], tuple[int, ...]]:
+    """Grade the reference from conductor corners and electrode edges.
+
+    Sampling both sides of these edges also subdivides the metal *inside*
+    an equipotential electrode. The resistor to the adjoining metal then
+    spans only half the boundary cell, rather than half the whole electrode.
+    Return required cuts so the ordinary graph caps can refuse the reference
+    if it cannot resolve this mesh.
+    """
+    xs, ys = set(extra[0]), set(extra[1])
+    for polygon in checked(polygons):
+        px, py = polygon_cut_coordinates(polygon)
+        xs.update(px)
+        ys.update(py)
+    for patch in checked(patches):
+        xs.update((patch.left, patch.right))
+        ys.update((patch.bottom, patch.top))
+
+    def grade(coordinates: set[int]) -> tuple[int, ...]:
+        lines = sorted(coordinates)
+        if len(lines) < 2:
+            return tuple(lines)
+        axis = _Axis(lines)
+        for line in lines:
+            axis.add_contact(line, line, pitch)
+        return tuple(axis.graded(1, lines[-1] - lines[0]))
+
+    return grade(xs), grade(ys)
 
 
 def _add_port(x: _Axis, y: _Axis, box: kdb.Box, metal: kdb.Region) -> None:

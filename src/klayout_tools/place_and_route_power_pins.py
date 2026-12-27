@@ -49,6 +49,12 @@ from typing import Any
 #:   with no other `USE POWER`/`USE GROUND` pin name anywhere in the file --
 #:   so this entry is deliberately just the two primary patterns, no
 #:   `is_primary=False` aliases.
+#: - `sg13cmos5l_stdcell` (issue #11310) -> the same two primaries, on the
+#:   same two citations read from IHP-Open-PDK v.0.4.0's `ihp-sg13cmos5l/`
+#:   tree: `libs.tech/librelane/config.tcl` names `SCL_POWER_PINS "VDD"` /
+#:   `SCL_GROUND_PINS "VSS"`, and all 84 macros of the installed
+#:   `libs.ref/sg13cmos5l_stdcell/lef/sg13cmos5l_stdcell.lef` carry only
+#:   `VDD` (`USE POWER`) / `VSS` (`USE GROUND`) as power/ground pins.
 _POWER_PIN_PATTERNS: dict[str, tuple[tuple[str, str, bool], ...]] = {
     "sky130_fd_sc_hd": (
         ("power", "^VDD$", True),
@@ -86,6 +92,10 @@ _POWER_PIN_PATTERNS: dict[str, tuple[tuple[str, str, bool], ...]] = {
         ("ground", "^VPW$", False),
     ),
     "sg13g2_stdcell": (
+        ("power", "^VDD$", True),
+        ("ground", "^VSS$", True),
+    ),
+    "sg13cmos5l_stdcell": (
         ("power", "^VDD$", True),
         ("ground", "^VSS$", True),
     ),
