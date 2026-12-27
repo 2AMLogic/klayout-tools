@@ -1,6 +1,7 @@
 """scripts/ci_combine_coverage.py: a shard that is not there fails (#11405)."""
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -27,7 +28,7 @@ def combine(tmp_path):
     package = tmp_path / "src/klayout_tools"
     package.mkdir(parents=True)
     (package / "pick.py").write_text(MODULE)
-    shards = tmp_path / "shards"
+    shards = tmp_path / "coverage-shards"
     shards.mkdir()
 
     def run(files, generated=None):
@@ -39,7 +40,7 @@ def combine(tmp_path):
             data.add_arcs({str(package / "pick.py"): content, **(generated or {})})
             data.write()
         proc = subprocess.run(
-            [sys.executable, str(SCRIPT), "shards", "--json", "coverage.json"],
+            [sys.executable, str(SCRIPT), str(shards), "--json", "coverage.json"],
             cwd=tmp_path,
             capture_output=True,
             text=True,
@@ -113,6 +114,7 @@ def test_only_a_green_shard_uploads_its_data_and_the_names_match():
         "matrix.python-version == '3.12' && github.event_name != 'pull_request'"
     )
     assert stage["if"] == upload["if"] == on_coverage_legs
+    assert jobs["test"]["steps"][-2:] == [stage, upload]
     name = "coverage-shard-${{ matrix.shard }}-of-${{ matrix.shards }}.data"
     assert stage["run"] == f'mv .coverage "$RUNNER_TEMP/{name}"'
     assert upload["with"]["path"] == f"${{{{ runner.temp }}}}/{name}"
@@ -124,3 +126,23 @@ def test_only_a_green_shard_uploads_its_data_and_the_names_match():
     ]
     assert upload["with"]["name"] == "coverage-data-shard-${{ matrix.shard }}"
     assert download["with"]["pattern"] == "coverage-data-shard-*"
+
+
+def test_even_complete_artifacts_require_a_successful_test_matrix(combine, tmp_path):
+    proc, report = combine({_name(k, 4): TRUE if k % 2 else FALSE for k in range(1, 5)})
+    assert proc.returncode == 0, proc.stderr
+    assert report["totals"]["percent_covered"] == 100
+
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
+    guard = jobs["test-coverage"]["steps"][0]
+    assert guard["env"]["TEST_RESULT"] == "${{ needs.test.result }}"
+    assert "if" not in guard and "continue-on-error" not in guard
+    for result in ("success", "failure", "cancelled", "skipped"):
+        check = subprocess.run(
+            ["bash", "-e", "-c", guard["run"]],
+            cwd=tmp_path,
+            env={**os.environ, "TEST_RESULT": result, "RUNNER_TEMP": str(tmp_path)},
+            capture_output=True,
+            text=True,
+        )
+        assert check.returncode == (0 if result == "success" else 1), check.stderr

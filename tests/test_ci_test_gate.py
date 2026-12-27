@@ -93,6 +93,18 @@ def test_a_covered_push_passes_without_running_the_suite(gate):
     assert "::error::" not in output(result)
 
 
+@pytest.mark.parametrize("event", ["merge_group", "schedule", "pull_request"])
+def test_only_a_push_may_skip_both_jobs(gate, event):
+    result = gate(
+        EVENT_NAME=event,
+        COVERED="true",
+        TEST_RESULT="skipped",
+        COVERAGE_RESULT="skipped",
+    )
+    assert result.returncode == 1
+    assert "::error::" in output(result)
+
+
 @pytest.mark.parametrize(
     ("probe", "covered", "test_result"),
     [
@@ -115,6 +127,7 @@ def test_a_skipped_or_red_suite_never_passes_unless_truly_covered(
     gate, probe, covered, test_result
 ):
     result = gate(
+        EVENT_NAME="push",
         MAIN_COVERAGE_RESULT=probe,
         COVERED=covered,
         TEST_RESULT=test_result,
@@ -158,7 +171,10 @@ def test_a_pull_request_with_a_red_leg_fails(gate, test_result):
 @pytest.mark.parametrize("coverage_result", ["success", "failure", "cancelled"])
 def test_a_covered_push_expects_the_coverage_job_skipped_too(gate, coverage_result):
     result = gate(
-        COVERED="true", TEST_RESULT="skipped", COVERAGE_RESULT=coverage_result
+        EVENT_NAME="push",
+        COVERED="true",
+        TEST_RESULT="skipped",
+        COVERAGE_RESULT=coverage_result,
     )
     assert result.returncode == 1
 

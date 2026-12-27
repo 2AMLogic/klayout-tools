@@ -91,38 +91,56 @@ def suite(tmp_path):
         body += "    assert not inherited\n"
         (tests / f"test_m{index}.py").write_text(body)
     (tests / "sub" / "test_nested.py").write_text("def test_a(): pass\n")
+    (tests / "test_usage.txt").write_text(">>> 1 + 1\n2\n")
+    examples = tmp_path / "examples"
+    examples.mkdir()
+    (examples / "test_external.py").write_text("def test_external(): pass\n")
 
-    def run(shard, *args):
+    def run(shard, *args, paths=("tests",)):
         env = {k: v for k, v in os.environ.items() if k != "KLT_TEST_SHARD"}
         if shard is not None:
             env["KLT_TEST_SHARD"] = shard
         command = [sys.executable, "-m", "pytest", "-v", "-p", "no:cacheprovider"]
         proc = subprocess.run(
-            [*command, *args, "tests"],
+            [*command, *args, *paths],
             cwd=tmp_path,
             env=env,
             capture_output=True,
             text=True,
         )
-        ran = re.findall(r"^(?:\[gw.*PASSED )?(tests/\S+::\w+)", proc.stdout, re.M)
+        ran = re.findall(
+            r"^(?:\[gw.*PASSED )?((?:tests|examples)/\S+::\S+)", proc.stdout, re.M
+        )
         return proc, sorted(set(ran))
 
     return run
 
 
 @pytest.mark.parametrize("args", [[], ["-n", "2", "--dist=loadfile"]])
-def test_sharded_runs_add_up_to_the_unsharded_run(suite, args):
-    whole, expected = suite(None, *args)
+@pytest.mark.parametrize(
+    ("paths", "count"),
+    [
+        (["tests"], 18),
+        (["tests/test_m0.py", "tests/test_m2.py", "examples/test_external.py"], 5),
+    ],
+    ids=["discovery", "explicit-files"],
+)
+def test_sharded_runs_add_up_to_the_unsharded_run(suite, args, paths, count):
+    whole, expected = suite(None, *args, paths=paths)
     assert whole.returncode == 0, whole.stdout + whole.stderr
-    assert len(expected) == 17
+    assert len(expected) == count
     assert "shard-weights" not in whole.stdout
 
     ran = []
     for shard in ("1/2", "2/2"):
-        proc, tests = suite(shard, *args)
+        proc, tests = suite(shard, *args, paths=paths)
         assert proc.returncode == 0, proc.stdout + proc.stderr
         assert f"{len(tests)} passed" in proc.stdout
         assert f"shard-weights {shard}" in proc.stdout
+        for nodeid in tests:
+            path = nodeid.split("::", 1)[0]
+            name = Path(os.path.relpath(path, "tests")).as_posix()
+            assert shard == f"{_sharding.shard_of(name, 2)}/2"
         ran += tests
     assert sorted(ran) == expected
 
@@ -131,7 +149,7 @@ def test_sharded_runs_add_up_to_the_unsharded_run(suite, args):
 def test_an_empty_or_single_shard_runs_everything(suite, shard):
     proc, tests = suite(shard)
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert len(tests) == 17
+    assert len(tests) == 18
 
 
 def test_a_malformed_shard_fails_the_run(suite):

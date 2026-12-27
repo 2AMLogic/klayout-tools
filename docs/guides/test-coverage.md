@@ -6,17 +6,17 @@ of the test matrix (Python 3.12, to respect the
 and uncovered `main`-push runs -- **not** on PR pushes (issue #8489: `--cov`
 made the 3.12 leg the slowest of every PR run, and the floor ratchet matters at
 the point a change lands). Each 3.12 shard uploads its own data, and the
-`Tests (coverage)` job combines them
-(`scripts/ci_combine_coverage.py`, issue #11405). A shard that failed or never
-ran fails that job: its absence is never reported as lower coverage. It is **report-only**: there is no `fail-under` threshold. The
-point is to make skip-masked gaps visible -- code that is only exercised by
-Docker/oracle-gated tests that skip on most hosts -- and to give refactor and
-Contracts-phase prioritisation some data.
+`Tests (coverage)` job checks that the test matrix succeeded before combining
+the data (`scripts/ci_combine_coverage.py`, issue #11405). A failed test leg
+or a missing coverage shard fails the job. The percentage is **report-only**.
+There is no `fail-under` threshold. The report shows coverage gaps left by
+Docker/oracle-gated tests that skip on most hosts and helps prioritise
+refactors and Contracts-phase work.
 
 ## Where to read it
 
 On the `Tests (coverage)` job of a merge-queue, daily or uncovered `main` run
-whose 3.12 shards all passed:
+whose Python test matrix passed:
 
 - The job summary carries a per-module table (lowest
   line coverage first), rendered by `scripts/coverage_summary.py`.

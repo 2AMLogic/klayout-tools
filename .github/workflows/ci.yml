@@ -1827,10 +1827,18 @@ jobs:
           PDK_ROOT: ${{ github.workspace }}/pdks/sky130-liberty
           PDK: sky130A
 
+      - name: klt kb validate
+        # Belt-and-suspenders alongside tests/test_kb.py (which calls the same
+        # kb.validate_entries() implementation): runs the actual shipped
+        # `klt kb validate` entry point so a malformed kb/ entry breaks the
+        # build the same way a real user invocation would surface it.
+        # Once per Python version, not once per shard.
+        if: matrix.shard == 1
+        run: uv run --frozen --extra dev klt kb validate --format json
+
       - name: Stage this shard's coverage data
-        # No `!cancelled()`: a red shard's data is partial, so it uploads
-        # nothing and `test-coverage` fails on the missing shard. Moved out of
-        # the checkout, and to a name upload-artifact does not treat as hidden.
+        # Upload after all validation passed. Move the data out of the checkout
+        # and to a name upload-artifact does not treat as hidden.
         if: matrix.python-version == '3.12' && github.event_name != 'pull_request'
         run: mv .coverage "$RUNNER_TEMP/coverage-shard-${{ matrix.shard }}-of-${{ matrix.shards }}.data"
 
@@ -1845,26 +1853,25 @@ jobs:
           overwrite: true
           retention-days: 7
 
-      - name: klt kb validate
-        # Belt-and-suspenders alongside tests/test_kb.py (which calls the same
-        # kb.validate_entries() implementation): runs the actual shipped
-        # `klt kb validate` entry point so a malformed kb/ entry breaks the
-        # build the same way a real user invocation would surface it.
-        # Once per Python version, not once per shard.
-        if: matrix.shard == 1
-        run: uv run --frozen --extra dev klt kb validate --format json
-
   test-coverage:
     name: Tests (coverage)
     # Combines the 3.12 shards' coverage data and applies the floors (#11405).
-    # `!cancelled()`: it still runs, and fails on the missing shard, when a
-    # 3.12 leg failed. A PR collects no coverage (#8489), so it skips there;
-    # `Tests (gate)` accepts that skip on pull_request only.
+    # Run even after a test failure so this job reports it. PRs collect no
+    # coverage (#8489), and a covered push already passed its merge group.
     needs: [main-coverage, test]
     if: "!cancelled() && needs.main-coverage.outputs.covered != 'true' && github.event_name != 'pull_request'"
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
+      - name: Require a successful test matrix
+        env:
+          TEST_RESULT: ${{ needs.test.result }}
+        run: |
+          if [ "$TEST_RESULT" != success ]; then
+            echo "::error::The test matrix reported '$TEST_RESULT'. Every shard must pass before combining coverage."
+            exit 1
+          fi
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up uv
@@ -1922,7 +1929,7 @@ jobs:
     # covered push, because GitHub holds a merge group for a required check
     # that never reports. scripts/ci-test-gate.sh is the verdict, fail-closed:
     # it passes only when every test leg and the coverage job succeeded (a PR
-    # has no coverage job), or when a probe that itself succeeded reported
+    # has no coverage job), or when a successful push probe reported
     # covered=true and both were skipped. Anything failed, cancelled or skipped
     # without that cover fails it (CI principles rules 6 and 7).
     needs: [main-coverage, test, test-coverage]

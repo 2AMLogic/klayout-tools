@@ -77,14 +77,35 @@ class ShardPlugin:
         self.index, self.count = index, count
         self.seconds: dict[str, float] = defaultdict(float)
 
+    def _owns_file(self, path: Path) -> bool:
+        name = Path(os.path.relpath(path, TESTS_DIR)).as_posix()
+        return shard_of(name, self.count) == self.index
+
     def pytest_ignore_collect(self, collection_path: Path) -> bool | None:
-        if collection_path.suffix != ".py" or collection_path.name == "__init__.py":
-            return None
-        try:
-            name = collection_path.relative_to(TESTS_DIR).as_posix()
-        except ValueError:
-            return None
-        return None if shard_of(name, self.count) == self.index else True
+        # Avoid importing another shard's modules. Leave packages traversable.
+        if (
+            collection_path.suffix == ".py"
+            and collection_path.name != "__init__.py"
+            and collection_path.is_file()
+            and not self._owns_file(collection_path)
+        ):
+            return True
+        return None
+
+    def pytest_collection_modifyitems(
+        self, config: pytest.Config, items: list[pytest.Item]
+    ) -> None:
+        # Explicit paths bypass pytest_ignore_collect. Other collectors (e.g.
+        # text doctests) can also produce items the early pruning never saw.
+        selected, deselected = [], []
+        for item in items:
+            if self._owns_file(item.path):
+                selected.append(item)
+            else:
+                deselected.append(item)
+        if deselected:
+            items[:] = selected
+            config.hook.pytest_deselected(items=deselected)
 
     def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
         self.seconds[report.nodeid.split("::")[0]] += report.duration

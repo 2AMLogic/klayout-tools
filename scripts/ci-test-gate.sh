@@ -21,10 +21,9 @@
 #   1. TEST_RESULT and COVERAGE_RESULT are both success.
 #   2. EVENT_NAME is pull_request, TEST_RESULT is success and COVERAGE_RESULT
 #      is skipped: a PR run collects no coverage (#8489).
-#   3. MAIN_COVERAGE_RESULT is success, COVERED is true, and TEST_RESULT and
-#      COVERAGE_RESULT are both skipped: a push whose commit already passed its
-#      merge group skips the suite by design (#8483), vouched for by a probe
-#      that itself succeeded.
+#   3. On push, MAIN_COVERAGE_RESULT is success, COVERED is true, and
+#      TEST_RESULT and COVERAGE_RESULT are both skipped: the probe verified
+#      that the pushed commit already passed its merge group (#8483).
 # Fail (exit 1): every other combination -- a failed, cancelled or uncovered-
 #      skipped job, and a `covered=true` from a probe job that did not
 #      succeed. CI principles rules 6 and 7: a check that did not run must not
@@ -64,10 +63,11 @@ if [ "$EVENT_NAME" = pull_request ] && [ "$suite" = success ] && [ "$floors" = s
   exit 0
 fi
 
-if [ "$probe" = success ] && [ "$covered" = true ] && [ "$suite" = skipped ] && [ "$floors" = skipped ]; then
+if [ "$EVENT_NAME" = push ] && [ "$probe" = success ] && [ "$covered" = true ] &&
+   [ "$suite" = skipped ] && [ "$floors" = skipped ]; then
   echo "::notice::Tests (gate): the Tests (Python) legs were skipped because this commit already passed its merge group (#8483); the Merge-group coverage probe job names the covering run."
   exit 0
 fi
 
-echo "::error::Tests (gate): FAILED -- this run did not verify the tree (${state}). Required: every Tests (Python) leg and Tests (coverage) succeeded (a PR run has no coverage job), or a successful probe reported covered=true and they were skipped. Re-run in place with: gh run rerun --failed <run-id> (do not cancel the run)."
+echo "::error::Tests (gate): FAILED -- this run did not verify the tree (${state}). Required: every Tests (Python) leg and Tests (coverage) succeeded (a PR run has no coverage job), or a successful push probe reported covered=true and they were skipped. Re-run in place with: gh run rerun --failed <run-id> (do not cancel the run)."
 exit 1
