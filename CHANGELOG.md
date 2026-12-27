@@ -15,6 +15,30 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+- **`klt sim --backend batch` warns before submitting a minimum
+  `engine_version` pin to a runner that may not know the form** (#11264,
+  additive — `schema_version` unchanged). A `">=MAJOR"` / `">=MAJOR.MINOR"`
+  pin (#11215) is forwarded unchanged, and a runner `klt` built before the
+  form rejects it as an invalid request after launch: the job is paid for, no
+  corner simulates, and the post-run check fails closed with
+  `engine_version_unmet`. The submit now reads the runner identities the batch
+  image pointer already published (no second read) and, under either
+  `batch.runner_version_check`, warns on stderr before any S3 write or
+  launch, naming the published `klt` version, the support boundary and the
+  remedy; the same finding is a top-level `diagnostics[]` entry on the
+  `--dry-run` report, the `--submit-only` payload and the collected report:
+  `batch_runner_lacks_engine_version_minimum` (a candidate image runs a
+  released `klt` below the first release with the form, compared
+  patch-aware) or `batch_runner_engine_version_minimum_unverified` (no
+  published identity, an unreadable version, or a development build, whose
+  version does not show its ancestry), each listing the old or unknown
+  candidates under `images[]` with their `support` -- a current candidate
+  does not clear the request, since the fleet chooses the image. No published
+  release has the form as of 0.10.13 (`first_supporting_release: null` until
+  one does), so every released runner warns today. Advisory only: the
+  submission proceeds, the existing refusals come first, and exact pins,
+  unpinned requests, `local` / `remote` runs and `--attach`, `--job-status`
+  and `--job-cancel` are unchanged.
 - **`klt lvs` inherits the deck that extracted a pre-extracted
   `layout.netlist`** (#11045, additive — `schema_version` unchanged). A new
   request key `layout.extract_report` (pre-extracted shape only) names the

@@ -132,12 +132,12 @@ from .sim_batch_failure import (
 )
 from .sim_batch_failure import read_collected_report as read_collected_report
 from .sim_batch_features import (
+    _feature_diagnostic,
     annotate_gap,
     annotate_unrecovered_failure,
     collected_report_env,
     gap_note,
     refusal_diagnostic,
-    warn_unverified_features,
 )
 from .sim_batch_hints import (
     _BATCH_ENGINE_LOG_HEAD_BYTES,
@@ -166,6 +166,10 @@ from .sim_batch_netlist import BatchNetlist, fleet_netlist, job_netlist
 from .sim_batch_pdk import _client_pdk_stamp as _client_pdk_stamp
 from .sim_batch_pdk import _compare_pdk_stamps as _compare_pdk_stamps
 from .sim_batch_pdk import _compare_staged_model_inputs
+from .sim_batch_prelaunch import (
+    _enforce_published_runner_features,
+    warn_engine_minimum_runner,
+)
 from .sim_batch_progress import _format_progress, _heartbeat, _progress
 from .sim_batch_reattach import (
     _RESUME_INTERRUPTED_GRACE_S,
@@ -418,6 +422,10 @@ class BatchConfig:
     #: Pre-launch ``warn`` diagnostic for request features the published image's
     #: runner predates (issue #2901); reported as a top-level diagnostic.
     feature_diagnostic: dict[str, Any] | None = None
+    #: Pre-launch warning for a minimum ``engine_version`` pin the published
+    #: runner ``klt`` predates or cannot be verified to know (issue #11264);
+    #: reported beside ``feature_diagnostic``.
+    engine_minimum_diagnostic: dict[str, Any] | None = None
     image_pointer_key: str = "images/eda-batch-runner/current.json"
     #: ``request.batch.image_pointer_timeout_s``: the budget for each
     #: attempt to read that key (issue #11336).
@@ -467,6 +475,18 @@ class BatchConfig:
         if self.runner_images is None:
             return self.read_runner_pointer(pdk).images
         return self.runner_images
+
+    def prelaunch_diagnostics(self) -> tuple[dict[str, Any], ...]:
+        """The pre-launch ``warn`` results, in report order: the feature
+        finding first, then the engine-version minimum one."""
+        return tuple(
+            diagnostic
+            for diagnostic in (
+                self.feature_diagnostic,
+                self.engine_minimum_diagnostic,
+            )
+            if diagnostic is not None
+        )
 
 
 def _with_runner_read(config: BatchConfig, pdk: str | None) -> BatchConfig:
@@ -595,6 +615,7 @@ def resolve_batch_config(
     capacity_wait_flag: float | None = None,
     for_launch: bool = False,
     check_budget_ceiling: bool = True,
+    warn_engine_minimum: bool = True,
 ) -> BatchConfig:
     """Resolve every ``batch.*`` knob, raising
     :class:`~klayout_tools.sim.SimError` before any S3 write. Per-field
@@ -609,8 +630,13 @@ def resolve_batch_config(
     ``enforce`` a known mismatch raises ``batch_runner_version_mismatch`` (an
     unknown runner only warns on stderr, issue #9009). A pin excluded by
     every published engine version also fails before any upload or launch
-    (#5851). Read-only callers skip both with ``check_runner=False``; those
-    that launch nothing pass ``check_budget_ceiling=False`` (#10357).
+    (#5851). A *minimum* pin whose form a published runner ``klt`` predates,
+    or cannot be verified to know, warns on stderr and leaves its diagnostic
+    on the config under either ``runner_version_check`` (issue #11264); the
+    submission proceeds, and an attach, which launches nothing the submit did
+    not already warn about, passes ``warn_engine_minimum=False``. Read-only
+    callers skip all of these with ``check_runner=False``; those that launch
+    nothing pass ``check_budget_ceiling=False`` (#10357).
     ``capacity_wait_flag`` preserves the CLI source (#9729). With no explicit
     budget, ``for_launch`` lets ``klt sim`` use ``$KLT_BATCH_CAPACITY_WAIT_S``.
     """
@@ -710,6 +736,13 @@ def resolve_batch_config(
         _enforce_published_engine_version_pin(request, assessment)
         # Issue #3251: refuse a PDK variant the published image does not ship.
         _validate_batch_pdk_variant(request, assessment["images"])
+        # Last, after every refusal: the minimum-pin warning (issue #11264).
+        minimum = (
+            warn_engine_minimum_runner(request, assessment)
+            if warn_engine_minimum
+            else None
+        )
+        config = replace(config, engine_minimum_diagnostic=minimum)
     return config
 
 
@@ -817,81 +850,6 @@ def _assess_published_runner(
         "releases differ, so the runner-side version gate would reject the job"
     ) + older_client_remedy(client_release, releases)
     return assessment
-
-
-def _feature_diagnostic(
-    missing: list[str], runner: str, client: str | None, source: str
-) -> dict[str, Any]:
-    """The top-level report diagnostic for request features a runner predates
-    (issue #2901): one entry naming every such feature and the runner
-    version; ``source`` is ``"manifest"`` (known before launch) or
-    ``"runner"`` (read from the job's identity file after the run)."""
-    return {
-        "code": BATCH_RUNNER_FEATURE_PREDATED_CODE,
-        "severity": "warning",
-        "message": (
-            f"the request uses {', '.join(missing)}, which the fleet runner "
-            f"(klt {runner}) predates; the runner may have ignored or "
-            "rejected it"
-        ),
-        "features": list(missing),
-        "runner_klt_version": runner,
-        "client_klt_version": client,
-        "source": source,
-    }
-
-
-def _enforce_published_runner_features(
-    request: dict[str, Any], assessment: dict[str, Any]
-) -> dict[str, Any] | None:
-    """Check all features before upload or launch (#3249). A legacy entry, unknown
-    runner version or capable image defers to runner preflight. With no images,
-    warn_unverified_features warns for mandatory features (#7062). If all images lack
-    features, mandatory gaps always refuse. Other gaps refuse under enforce or warn
-    on stderr and return the _feature_diagnostic result under warn (#2901)."""
-    features = _request_features(request)
-    images = assessment["images"]
-    if not images:
-        return warn_unverified_features(
-            sorted(_MANDATORY_RUNNER_FEATURES.intersection(features)),
-            assessment.get("client_klt_version"),
-        )
-    if not features:
-        return None
-    gaps = [
-        _missing_runner_features(features, image["klt_version"]) for image in images
-    ]
-    if any(not gap for gap in gaps):  # unknown (None) or complete (empty)
-        return None
-    missing = sorted({name for gap in gaps for name in gap or ()})
-    mandatory = bool(_MANDATORY_RUNNER_FEATURES.intersection(missing))
-    versions = ", ".join(sorted({str(image["klt_version"]) for image in images}))
-    message = (
-        f"the request uses {', '.join(missing)}, which the fleet runner image "
-        f"(klt {versions}) predates; the submitting client is klt "
-        f"{assessment['client_klt_version']}"
-    )
-    if mandatory:
-        raise SimError(
-            f"backend 'batch' refused before submission: {message} -- the "
-            "request was not submitted and no instance was launched; a "
-            "runner that predates this feature would drop it, so "
-            "runner_version_check does not relax this (rebuild the runner "
-            "image from a release that has the feature; see docs/cli/sim.md)",
-            code=BATCH_RUNNER_FEATURE_CODE,
-        )
-    if assessment["check"] != "enforce":
-        _warn.warn(f"klt sim: warning: {message}; submitting anyway")
-        return _feature_diagnostic(
-            missing, versions, assessment["client_klt_version"], "manifest"
-        )
-    raise SimError(
-        f"backend 'batch' refused before submission: {message} -- the request "
-        "was not submitted and no instance was launched (rebuild the runner "
-        "image from a release that has the feature, or set "
-        'request.batch.runner_version_check to "warn"; see docs/cli/sim.md)',
-        code=BATCH_RUNNER_FEATURE_CODE,
-    )
 
 
 def refuse_hosts_over_units(hosts: int, unit_count: int) -> None:
@@ -2836,6 +2794,7 @@ def _run_batch(
         capacity_wait_flag=capacity_wait_flag,
         for_launch=attach_job_id is None,
         check_budget_ceiling=attach_job_id is None,
+        warn_engine_minimum=attach_job_id is None,
     )
     if attach_job_id is not None and attach_job_id.endswith(".json"):
         return shards.attach_batch_shards(
@@ -2910,6 +2869,7 @@ def _run_batch(
                 "job_ceiling": job_ceiling,
                 "image_profile": config.image_profile or "sim",
                 **_feature_diagnostic_field(config),
+                **_engine_minimum_diagnostic_field(config),
             }
         return corners, engine_version, environment
     # Issue #8400: the receipt's closure key decides whether --resume may re-attach.
@@ -2948,6 +2908,7 @@ def _run_batch(
             "job_ceiling": job_ceiling,
             "image_profile": config.image_profile or "sim",
             **_feature_diagnostic_field(config),
+            **_engine_minimum_diagnostic_field(config),
         }
     return corners, engine_version, environment
 
@@ -2960,6 +2921,15 @@ def _feature_diagnostic_field(config: BatchConfig) -> dict[str, Any]:
     if config.feature_diagnostic is None:
         return {}
     return {"request_feature_diagnostic": config.feature_diagnostic}
+
+
+def _engine_minimum_diagnostic_field(config: BatchConfig) -> dict[str, Any]:
+    """``environment.remote.engine_minimum_diagnostic`` for the pre-launch
+    minimum-pin warning (issue #11264), hoisted like
+    :func:`_feature_diagnostic_field`; empty when there is none."""
+    if config.engine_minimum_diagnostic is None:
+        return {}
+    return {"engine_minimum_diagnostic": config.engine_minimum_diagnostic}
 
 
 def _prerecord_shards(

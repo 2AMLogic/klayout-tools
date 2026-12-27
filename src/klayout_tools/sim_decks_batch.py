@@ -333,6 +333,7 @@ def _run_decks_batch(
             outdir=outdir,
             timestamps=timestamps,
             prelaunch=config.feature_diagnostic,
+            prelaunch_minimum=config.engine_minimum_diagnostic,
             prelaunch_init=sim_deck_init_provenance.from_config(request, config),
             policy=request,
             capacity_wait=observed,

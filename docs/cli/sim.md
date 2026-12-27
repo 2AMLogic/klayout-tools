@@ -496,16 +496,66 @@ in `environment.engine_version`. Any other value is an invalid request: there
 is no upper bound or range, no other operator, and no space after `>=`.
 
 **A minimum needs a runner that knows the form.** A `klt` built before the
-minimum form was added (0.10.11 included) rejects `">=..."` as an invalid
-`engine_version`. A local run says so at once. Off-host the request is
+minimum form was added rejects `">=..."` as an invalid `engine_version`. The
+form landed on `main` in merge `8370dd954` ([#11235](https://github.com/2AMLogic/klayout-tools/pull/11235)),
+which no tag contains as of `v0.10.13`: the first supporting release is
+*pending*, every published klt release predates it, and only a build of `main`
+from that merge on has it. A local run says so at once. Off-host the request is
 forwarded unchanged, so a runner image carrying such a `klt` rejects it *on the
 runner, after launch*: no corner simulates and the run still fails closed (on
 `batch`, each unit reports `batch_job_failed` quoting the runner's error, and
 the submitter's post-run check raises `engine_version_unmet` because no version
-came back). Neither pre-submit check is meant to catch this — the image
-manifest check compares engine versions, and `batch.runner_version_check`
-compares `klt` major.minor only — so update the runner image before relying on
-a minimum off-host.
+came back).
+
+On `batch`, `klt sim` warns first ([#11264](https://github.com/2AMLogic/klayout-tools/issues/11264)).
+Before any S3 write or launch, for a request whose pin is a minimum, it reads
+the runner `klt` identities the batch image pointer already published -- the
+one snapshot the submit took, no second read -- and, under either
+`runner_version_check`, prints a `klt sim: warning:` line naming the published
+`klt` version, the support boundary and the remedy (update the runner image, or
+rebuild it from a build that has the form). The same finding rides the
+`--dry-run` report, the `--submit-only` payload and the collected report as a
+top-level `diagnostics[]` entry, beside any
+`batch_runner_request_feature_predated` entry:
+
+| `code` | When |
+| ----- | ---- |
+| `batch_runner_lacks_engine_version_minimum` | At least one candidate image runs a *released* `klt` below the boundary (a same-minor older patch counts). |
+| `batch_runner_engine_version_minimum_unverified` | No candidate is known to predate the form, but at least one's support cannot be read. |
+
+Both are `severity: "warning"` and carry the pin as `engine_version`, the
+boundary as `first_supporting_release` (`null` while the release is pending),
+`runner_klt_version`, `client_klt_version`, `source: "manifest"` and
+`images[]`: each candidate that is a possible risk, with `support:
+"predates"` or `"unknown"`. The boundary is `ENGINE_MINIMUM_RUNNER_RELEASE`
+in `klayout_tools.sim_batch_prelaunch`: `null` until a tag contains the merge,
+then that release's segment, from which point a released runner is compared
+patch-aware against it. The warning is advisory -- the submission proceeds --
+and the refusals above still come first, so the post-run comparison stays the
+backstop. Published metadata cannot guarantee two things, and the entry says
+so rather than guessing:
+
+- **The launched build.** The pointer is publication metadata, not a probe of
+  the instance. With several candidate images, every old or unknown one is
+  listed as a possible risk even when another candidate has the form -- the
+  fleet chooses the image -- and the message names the current candidate too.
+  Only a set whose every candidate is a release at or above the boundary is
+  silent.
+- **Development build ancestry.** A development build's version
+  (`0.10.14.devN+g...`) names the release it is working towards, not the
+  commits it contains, so it is `support: "unknown"` -- support *cannot be
+  verified*, never *predates* -- whether or not it includes the merge.
+
+No published identity at all (a failed or timed-out pointer read, an unusable
+record, or a PDK on a separate image profile whose runner the default pointer
+does not describe), or an image with no readable `klt` version, is the
+`unverified` entry, with an empty `images[]` or one carrying `support:
+"unknown"`. An exact pin, an unpinned request, a `local` or `remote` run, and
+`--attach`, `--job-status` and `--job-cancel` get no such warning (an attach
+launches nothing the submit did not already warn about). The runner side is
+unchanged: the job command is still the plain `klt sim --backend
+local-parallel`, which refuses or honours the forwarded pin as its own build
+dictates.
 
 When the pin is set, `klt sim` compares it with the engine it resolved and, on
 a mismatch, exits 1 *before simulating* with
@@ -2119,7 +2169,7 @@ collects:
 | `request_sha256` | Digest of the request document, to tie a later read back to it |
 | `unit_count` | Corners × Monte Carlo samples in the job (the number of `decks` for a deck-list request) |
 | `job_ceiling` | The pre-submit whole-job-ceiling assessment (same object as `environment.remote.job_ceiling`), sized by the largest shard of the run's *effective* job count: when `remote.hosts` / `--hosts` shards the request ([#8011](https://github.com/2AMLogic/klayout-tools/issues/8011)), and equally when `batch.max_units_per_job` or `job_ceiling_check: "split"` splits it into more jobs than `remote.hosts` asked for ([#9355](https://github.com/2AMLogic/klayout-tools/issues/9355)). For a deck-list request it is the assessment of its one job — `unit_count: 1`, bound = the serial worst case of the decks' `timeout_s` (or the stated `batch.job_timeout_s`), the one the blocking run reports; before [#8243](https://github.com/2AMLogic/klayout-tools/issues/8243) it was `null` |
-| `diagnostics[]` | Present only when the pre-launch check under `batch.runner_version_check: "warn"` finds the fleet runner predates a request feature the request uses (additive, [#9040](https://github.com/2AMLogic/klayout-tools/issues/9040)): one `batch_runner_request_feature_predated` entry with `source: "manifest"`, the entry a `--dry-run` report carries. Absent when there is nothing to report, so a submit without a finding keeps the payload above unchanged; the sharded form below carries it the same way. |
+| `diagnostics[]` | Present only when the pre-launch check under `batch.runner_version_check: "warn"` finds the fleet runner predates a request feature the request uses (additive, [#9040](https://github.com/2AMLogic/klayout-tools/issues/9040)): one `batch_runner_request_feature_predated` entry with `source: "manifest"`, the entry a `--dry-run` report carries -- or when the request's `engine_version` pin is a minimum the published runner `klt` predates or cannot be verified to know ([#11264](https://github.com/2AMLogic/klayout-tools/issues/11264)), under either `runner_version_check`: one `batch_runner_lacks_engine_version_minimum` or `batch_runner_engine_version_minimum_unverified` entry, beside the feature entry when there is one. Absent when there is nothing to report, so a submit without a finding keeps the payload above unchanged; the sharded form below carries it the same way. |
 
 Anything it cannot represent fails **before any S3 write** with
 `error.code: "submit_only_unsupported"`: a non-`batch` backend, `--resume`,
@@ -6185,7 +6235,7 @@ directory of the request is left alone.
 | `outdir` | The artifacts directory on the reporting host, as `{path, scope}` (`schema_version` `4`, [#9226](https://github.com/2AMLogic/klayout-tools/issues/9226)): `{"path": "<repo-relative POSIX path>", "scope": "repo"}` when it lies inside the checkout containing the request file, else `{"path": null, "scope": "external"}`. Never the absolute path — the report is committed as evidence. Unit stream and output paths stay relative to this directory. See "Resolving a list report's `outdir`". |
 | `environment.resume` | Present only under `--resume` (additive): `{"resumed_units": <count skipped>, "resumed_ids": [...]}`. |
 | `environment` | `engine`, `engine_version`, `ngspice_binary`, `engine_host` (`"local"`/`"worker"`; for off-host runs `ngspice_binary` is the worker's and the submitter's path is not recorded, see "Which machine ran it"), `klt_version`, `max_workers` (the pool that actually ran the units; with `options.mem_per_worker_mb`, plus `mem_per_worker_mb` and `memory_cap` as on a corner report); off-host runs add `remote` — the same block corner reports carry (`provider`, `instance_type`, `job_id`/`region` for batch, `runner_klt_version` identity, ...; never the instance's cloud identity, see [#9187](https://github.com/2AMLogic/klayout-tools/issues/9187)). A batch run's `remote` also carries `job_ceiling` (the pre-submit whole-job-ceiling assessment, on the synthesized failure reports too; `--attach` does not assess one) and, only when the worker's pool differed from `options.max_workers`, `pool_diagnostic` — see "Deck-list jobs and the fleet's whole-job ceiling" below. A batch run's `remote.worker_environment` also carries the worker's observed PDK stamp (`pdk`) and `pdk_stamp_comparison` ("Worker-observed environment"); under `options.require_pdk_match` a failed check marks that job's units `error` with `pdk_stamp_mismatch` or `pdk_stamp_not_comparable` ("Requiring a PDK revision match"), and a split run keeps `worker_pdk` and `pdk_stamp_comparison` on each `remote.shards[]` entry instead. Every run that launched units also carries the corner report's `threads_per_worker` and `ngspice_init` — the pin and the init klt generated for them, `ngspice_init` being `null` when klt generated none ("Threads per worker"); a `batch` run exposes the worker's through `remote.worker_environment` too, and a split run keeps each shard's own `threads_per_worker` and `ngspice_init` on its `remote.shards[]` entry instead of the top level ([#9908](https://github.com/2AMLogic/klayout-tools/issues/9908)), `null` where the worker reported none. A `batch` run this client launched also carries the corner report's `capacity_wait` on its `remote`, and on each `remote.shards[]` entry of a split run ([#9944](https://github.com/2AMLogic/klayout-tools/issues/9944)); `--attach <job id>` omits it, while `--attach <shard map>` recovers what the submit recorded per shard ([#10200](https://github.com/2AMLogic/klayout-tools/issues/10200)). Each `remote.shards[]` entry of a split deck-list run also keeps its own `environment.remote` block -- instance type, elapsed seconds, runner identity, `worker_environment` -- under `remote`, with that slice's own `job_ceiling` (see "Deck-list jobs and the fleet's whole-job ceiling"). A deck-list job that left no usable report adds `unit_recovery` — the decks reported from their completion records, and the streams recovered partial (`partial_streams`) — see "Recovering finished decks after a whole-job timeout" and "Partial streams of a unit cut off mid-run" below. |
-| `diagnostics[]` | Present only when a `batch` run lifted one (additive, [#9032](https://github.com/2AMLogic/klayout-tools/issues/9032)): report-level findings about the run as a whole, never about a unit — the fleet runner predating a registry feature the list uses under `batch.runner_version_check: "warn"` (`batch_runner_request_feature_predated`, the corner report's entry with the same code and fields), and the deck-list init-recording gap (`batch_deck_ngspice_init_unrecorded`, [#11353](https://github.com/2AMLogic/klayout-tools/issues/11353): the runner applies `options.ngspice_init` but predates the `0.10.8` release that records it -- a warning under `enforce` too, and on a split run one entry whose `jobs[]` names each affected shard). A `--dry-run --backend batch` report carries the same key with the pre-launch `manifest` entry alone, when there is one ([#9040](https://github.com/2AMLogic/klayout-tools/issues/9040)). A report with nothing to lift has no such key, and no other backend adds one. |
+| `diagnostics[]` | Present only when a `batch` run lifted one (additive, [#9032](https://github.com/2AMLogic/klayout-tools/issues/9032)): report-level findings about the run as a whole, never about a unit — the fleet runner predating a registry feature the list uses under `batch.runner_version_check: "warn"` (`batch_runner_request_feature_predated`, the corner report's entry with the same code and fields), the deck-list init-recording gap (`batch_deck_ngspice_init_unrecorded`, [#11353](https://github.com/2AMLogic/klayout-tools/issues/11353): the runner applies `options.ngspice_init` but predates the `0.10.8` release that records it -- a warning under `enforce` too, and on a split run one entry whose `jobs[]` names each affected shard), and the pre-launch minimum-pin warning for a request whose `engine_version` is a `">=..."` pin ([#11264](https://github.com/2AMLogic/klayout-tools/issues/11264): `batch_runner_lacks_engine_version_minimum` or `batch_runner_engine_version_minimum_unverified`, the corner report's entries with the same codes and fields, under either `runner_version_check`). A `--dry-run --backend batch` report carries the same key with the pre-launch `manifest` entries alone, when there are any ([#9040](https://github.com/2AMLogic/klayout-tools/issues/9040)). A report with nothing to lift has no such key, and no other backend adds one. |
 
 The content hashes are additive in `schema_version: 4`. Save the report to
 compare its digests with the files after another run reuses `outdir`.
@@ -15386,6 +15436,8 @@ command — see the spike's "Failure signalling" survey row). Every corner's
 | `batch_deck_ngspice_init_unrecorded` | Report-level only (top-level `diagnostics[]`, never on a deck unit or a corner), `severity: "warning"` ([#11353](https://github.com/2AMLogic/klayout-tools/issues/11353)): a deck list with `options.ngspice_init` ran on -- or, before launch, is published to run on -- a fleet runner `klt` from `0.10.0` up to, not including, `0.10.8`, which applies the lines but records no `environment.ngspice_init`. Never a refusal. Carries `feature` (`"decks[] options.ngspice_init"`), `runner_klt_version`, `client_klt_version`, `recording_min_runner_version` (`"0.10.8"`) and `source`: `"manifest"`, read from the batch image pointer before launch (a deck-list `--dry-run` report or `--submit-only` payload, with the stderr warning), or `"runner"`, read from the instance's own identity after collection and only when the worker's report carried no init block. On a merged split report one entry names every affected slice in `jobs[]` (`shard_index`, `job_id`, `runner_klt_version`, `source`). See "Request features and minimum runner version". |
 | `batch_runner_request_feature_unverified` | Report-level warning. The batch image identity is unavailable for verifying the mandatory features listed in `features`. Worker-side enforcement still applies. |
 | `batch_runner_request_feature_predated` | Report-level only (top-level `diagnostics[]`, never on a corner or a deck unit), `severity: "warning"`: under `batch.runner_version_check: "warn"` the request uses fields the fleet runner `klt` predates. Emitted for corner and deck-list `batch` reports alike — a blocking run, `--dry-run` or `--submit-only`, one job or sharded — and each of those documents carries `diagnostics[]` only when an entry was lifted ([#9040](https://github.com/2AMLogic/klayout-tools/issues/9040)); see "Request-feature capability check". |
+| `batch_runner_lacks_engine_version_minimum` | Report-level only, `severity: "warning"`, under either `batch.runner_version_check` ([#11264](https://github.com/2AMLogic/klayout-tools/issues/11264)): the request's `engine_version` pin is a minimum (`">=MAJOR"` / `">=MAJOR.MINOR"`) and at least one published candidate image runs a released `klt` below the first release whose runner knows the form (`first_supporting_release`, `null` while that release is pending). `images[]` lists every old or unknown candidate with its `support`; the submission proceeds, and a runner without the form would reject the pin after launch. Same documents as the row above; see "Pinning the simulator version". |
+| `batch_runner_engine_version_minimum_unverified` | Report-level only, `severity: "warning"`, under either `batch.runner_version_check` ([#11264](https://github.com/2AMLogic/klayout-tools/issues/11264)): the request's `engine_version` pin is a minimum and no published candidate is known to predate the form, but support cannot be verified -- no published identity (a failed pointer read, a separate image profile), an unreadable `klt` version, or a development build whose version does not show its ancestry (`images[]`, each with `support: "unknown"`). Same documents and fields as the row above. |
 | `batch_max_workers_mismatch` | Deck-list `batch` reports only, `severity: "warning"`, under `environment.remote.pool_diagnostic` (never on a unit; [#8243](https://github.com/2AMLogic/klayout-tools/issues/8243)): the worker ran the list on a pool (`observed`) other than the requested `options.max_workers` (`requested`). Evidence only; see "Deck-list jobs and the fleet's whole-job ceiling". |
 | `batch_capacity_not_honoured` | Report-level only (top-level `diagnostics[]`, never on a corner or a deck unit), `severity: "warning"` ([#10282](https://github.com/2AMLogic/klayout-tools/issues/10282)): a collected `batch` job selected `on-demand` capacity (`batch.capacity`) but its `status.json` observed it on Spot (`spot: true` or `lifecycle: "spot"`). One entry per report, for a corner sweep or a deck list, one job or sharded; `jobs[]` names each affected job with its `job_id`, `index` (its position in `fleet[]` or `shards[]`, `null` for a single job), `capacity` and the observed `lifecycle` / `spot`. Evidence only and unavailable to `options.fail_on_diagnostic`. See "On-demand capacity". |
 | `resume_models_lib_mixed` | **Emitted, never selectable.** Report-level only (top-level `diagnostics[]`, never on a corner or a deck unit), `severity: "warning"` ([#10653](https://github.com/2AMLogic/klayout-tools/issues/10653)): a `batch` `--resume` report combines corners that ran under two or more `models.lib` files the workers read from their own PDK, typically a corner reused from an interrupted run beside one dispatched after the runner image changed. The message groups the corners by library hash; `environment.resume.models_lib_reuse` lists every corner by library. Never changes a status or the exit code, and the reused corners are not rerun. Absent when every corner ran under one library, when none loads `models.lib`, and on any other backend. See "A `batch` resume says which `models.lib` its corners ran under". |

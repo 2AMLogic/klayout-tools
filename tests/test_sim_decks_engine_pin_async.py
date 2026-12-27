@@ -121,7 +121,12 @@ def _cli(capsys, *argv: str, fmt: str = "json") -> tuple[int, Any, Any]:
     def payload(text: str) -> Any:
         if not text.strip():
             return None
-        return json.loads(text) if fmt == "json" else text
+        if fmt != "json":
+            return text
+        try:
+            return json.loads(text)
+        except json.JSONDecodeError:  # stderr advice beside a clean stdout
+            return text
 
     return code, payload(captured.out), payload(captured.err)
 

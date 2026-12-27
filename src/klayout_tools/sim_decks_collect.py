@@ -388,6 +388,7 @@ def collect(
     timestamps: ClientTimestamps | None = None,
     prelaunch: dict[str, Any] | None = None,
     prelaunch_init: dict[str, Any] | None = None,
+    prelaunch_minimum: dict[str, Any] | None = None,
     read_report: Callable[[str], dict[str, Any]] = read_deck_report,
     policy: dict[str, Any] | None = None,
     capacity_wait: CapacityWaitObserved | None = None,
@@ -398,8 +399,9 @@ def collect(
     the client stopped polling returns the unrun report every unit of
     the job's state -- with the partial streams of a Spot-reclaimed one
     (:func:`unpolled_report`). Submits pass their pre-launch diagnostics
-    (``prelaunch``; ``prelaunch_init``, issue #11353); single-job attaches
-    supply a reader that checks deck IDs before installing artifacts.
+    (``prelaunch``; ``prelaunch_minimum``, the minimum-pin warning, issue
+    #11264; ``prelaunch_init``, issue #11353); single-job attaches supply a
+    reader that checks deck IDs before installing artifacts.
 
     ``policy`` is the submitter's request: its ``options.require_pdk_match``
     (with ``models.pdk_expect``) grades every collected report (issue #9399)
@@ -431,7 +433,9 @@ def collect(
             read_report=read_report,
         )
         timestamps.add_to(report)
-        sim_decks_pool.hoist_batch_diagnostics(report, prelaunch)
+        sim_decks_pool.hoist_batch_diagnostics(
+            report, prelaunch, prelaunch_minimum=prelaunch_minimum
+        )
         return report
     except sim_batch.BatchError as exc:
         if exc.code == BATCH_JOB_CANCELLED_CODE:
@@ -475,7 +479,9 @@ def collect(
     timestamps.add_to(report)
     report["outdir"] = os.path.abspath(outdir)
     sim_decks_pool.annotate_pool(report, worker_request)
-    sim_decks_pool.hoist_batch_diagnostics(report, prelaunch, prelaunch_init, grading)
+    sim_decks_pool.hoist_batch_diagnostics(
+        report, prelaunch, prelaunch_init, grading, prelaunch_minimum=prelaunch_minimum
+    )
     if shard_map is None:
         _annotate_capacity(report)
     return report

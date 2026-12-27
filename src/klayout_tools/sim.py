@@ -2940,10 +2940,10 @@ def _run_sim_corners(
     )
     if dry_run:
         published_runner: dict[str, Any] = {}
-        feature_diagnostic: dict[str, Any] | None = None
+        prelaunch_diagnostics: list[dict[str, Any]] = []
         job_ceiling: dict[str, Any] | None = None
         if backend == "batch":
-            feature_diagnostic, job_ceiling = dry_run_job_ceiling(
+            prelaunch_diagnostics, job_ceiling = dry_run_job_ceiling(
                 request,
                 corner_count=len(dispatch_points),
                 timeout_s=timeout_s,
@@ -2952,7 +2952,7 @@ def _run_sim_corners(
             )
         return _build_dry_run_report(
             request,
-            feature_diagnostic=feature_diagnostic,
+            prelaunch_diagnostics=prelaunch_diagnostics,
             job_ceiling=job_ceiling,
             bin_range_diagnostic=bin_diagnostic,
             save_diagnostic=save_diagnostic,
@@ -3626,7 +3626,7 @@ def _build_dry_run_report(
     corner_points: list[CornerPoint],
     monte_carlo_info: dict[str, Any] | None,
     staged_model_environment: dict[str, Any],
-    feature_diagnostic: dict[str, Any] | None = None,
+    prelaunch_diagnostics: Sequence[dict[str, Any]] = (),
     job_ceiling: dict[str, Any] | None = None,
     bin_range_diagnostic: dict[str, Any] | None = None,
     save_diagnostic: dict[str, Any] | None = None,
@@ -3638,11 +3638,11 @@ def _build_dry_run_report(
 
     Built from the same ``corner_points`` / ``monte_carlo_info`` the real run
     dispatches, so the per-sample seeds are exactly the ones a real run uses.
-    ``job_ceiling`` (issue #5674) is the submit path's own whole-job-ceiling
-    assessment, emitted additively under the ``environment.remote.job_ceiling``
-    name and shape; ``None`` leaves the field out. ``supply_warnings`` are the
-    report-level ``supply_v_near_miss`` advisories (issue #9463), emitted
-    here exactly as the real run emits them.
+    ``prelaunch_diagnostics`` are the batch pre-launch warnings (#2901, #11264),
+    each a ``diagnostics[]`` entry; ``job_ceiling`` (issue #5674) is the submit
+    path's whole-job-ceiling assessment, additive under ``environment.remote
+    .job_ceiling`` or absent when ``None``. ``supply_warnings`` are the report-
+    level ``supply_v_near_miss`` advisories (issue #9463), as in a real run.
     """
     batch_fields: dict[str, Any] = {}
     if backend == "batch":
@@ -3688,7 +3688,7 @@ def _build_dry_run_report(
         report["published_runner"] = published_runner
     gate_diag = gate_level_caveat(request, netlist_path, engine, None)
     diags = (
-        feature_diagnostic,
+        *prelaunch_diagnostics,
         bin_range_diagnostic,
         save_diagnostic,
         gate_diag,

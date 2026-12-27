@@ -200,19 +200,23 @@ def test_without_o_the_report_is_kept_beside_the_units_of_the_request(
 
 
 @pytest.mark.parametrize(
-    ("pin_fields", "reported"),
+    ("pin_fields", "reported", "minimum"),
     [
-        ({"engine_version": RUNNER_VERSION}, RUNNER_VERSION),
-        ({"engine_version": ">=46"}, "47"),
-        ({}, None),
+        ({"engine_version": RUNNER_VERSION}, RUNNER_VERSION, False),
+        ({"engine_version": ">=46"}, "47", True),
+        ({}, None, False),
     ],
     ids=["exact", "above-minimum", "no-pin"],
 )
 def test_nothing_is_kept_unless_the_pin_refuses_the_report(
-    tmp_path, monkeypatch, capsys, pin_fields, reported
+    tmp_path, monkeypatch, capsys, pin_fields, reported, minimum
 ):
     """A vouched report keeps its place: on stdout, and -- with ``-o`` --
-    as ``<outdir>/report.json``. No unvouched copy is written beside it."""
+    as ``<outdir>/report.json``. No unvouched copy is written beside it. A
+    minimum pin adds only its pre-launch advisory (issue #11264): the fake
+    fleet publishes no runner identity, so support for the form cannot be
+    verified -- said on stderr and lifted into ``diagnostics[]`` -- while the
+    collected report is returned exactly as before."""
     write_stub_engine(tmp_path)
     _install(monkeypatch, _fleet_reporting(reported))
     request = batch_deck_request(tmp_path, **pin_fields)
@@ -222,10 +226,18 @@ def test_nothing_is_kept_unless_the_pin_refuses_the_report(
     code, report, stderr = _cli(capsys, path, "--backend", "batch", "-o", str(outdir))
 
     assert code == 0
-    assert stderr is None
     assert report["status"] == "pass"
     assert _read(outdir / "report.json") == report
     assert not _kept(outdir).exists()
+    if minimum:
+        assert "cannot be verified before launch" in stderr
+        [entry] = [
+            d for d in report["diagnostics"] if d["code"].endswith("_unverified")
+        ]
+        assert entry["engine_version"] == ">=46"
+        assert entry["images"] == []
+    else:
+        assert stderr is None
 
 
 def test_the_refusal_stands_when_the_report_cannot_be_kept(

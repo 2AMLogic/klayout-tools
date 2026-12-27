@@ -268,6 +268,7 @@ def run_split(
                 worker,
                 outdir=outdir,
                 prelaunch=config.feature_diagnostic,
+                prelaunch_minimum=config.engine_minimum_diagnostic,
                 prelaunch_init=sim_deck_init_provenance.from_config(request, config),
                 policy=request,
                 capacity_wait=observed,
@@ -342,6 +343,7 @@ def attach_split(
                 corner_count=1,
                 timeout_s=sim_batch_plan.deck_serial_worst_s(units),
                 check_budget_ceiling=False,
+                warn_engine_minimum=False,
             )
             report, state = _attach_shard(
                 config, manifest, entry, worker, outdir, collect_partial, request

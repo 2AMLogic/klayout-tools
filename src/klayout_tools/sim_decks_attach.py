@@ -149,6 +149,7 @@ def attach_single_job(
             corner_count=1,
             timeout_s=serial_worst_s,
             check_budget_ceiling=False,
+            warn_engine_minimum=False,
         )
         if not sim_batch.job_exists(config, job_id):
             raise sim_batch.BatchError(
