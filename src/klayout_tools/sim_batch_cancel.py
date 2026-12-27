@@ -167,7 +167,11 @@ def _run_cancel(
     # Resolved at call time so a patched default transport is honoured.
     run = runner if runner is not None else sim_batch._run_subprocess
     config = sim_batch.resolve_batch_config(
-        request, corner_count=0, timeout_s=0.0, check_runner=False
+        request,
+        corner_count=0,
+        timeout_s=0.0,
+        check_runner=False,
+        check_budget_ceiling=False,
     )
     # The provisioner reads the job store from its own fleet config. Its
     # cancel verb has no bucket or prefix argument.

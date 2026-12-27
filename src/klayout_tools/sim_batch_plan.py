@@ -418,7 +418,11 @@ def preflight_batch_request(
         )
         request = _with_max_units_override(request, overrides.get("max_units_per_job"))
         return preflight_deck_member(
-            request, request_path, for_launch=for_launch, plan_out=plan_out
+            request,
+            request_path,
+            for_launch=for_launch,
+            check_budget_ceiling=attach_job_id is None,
+            plan_out=plan_out,
         )
     if sim_commands.COMMANDS_FIELD in request:
         # A command list occupies one job, with no ceiling assessment (#5317).
@@ -454,6 +458,7 @@ def preflight_batch_request(
         timeout_s=resolved.timeout_s,
         check_runner=False,
         for_launch=for_launch,
+        check_budget_ceiling=attach_job_id is None,
     )
     job_ceiling, hosts = plan_batch_job(
         config,

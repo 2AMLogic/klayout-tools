@@ -9,7 +9,7 @@ import pytest
 
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import _paths as paths_module
-from klayout_tools import equiv, equiv_sequential
+from klayout_tools import equiv, equiv_sequential, equiv_transition
 from klayout_tools.equiv import run_equiv
 from klayout_tools.equiv_transition import ANALYSIS_SCRIPT, PROOF_SCRIPT
 from test_equiv_transition import (
@@ -21,6 +21,10 @@ from test_equiv_transition import (
     _FakeYosys,
     _request,
 )
+
+#: Exact stage splits: the transition check's post-processing clock is
+#: frozen (#10996), so the fake's claimed run times are all it reports.
+pytestmark = pytest.mark.usefixtures("frozen_transition_clock")
 
 _STAGE1_TIMEOUT_MESSAGE = (
     "yosys (stage 1: equiv_make/equiv_induct) did not complete within 60.0s "
@@ -171,6 +175,38 @@ def test_stage1_timeout_without_a_proof_stays_inconclusive(
     assert check["elapsed_s"] == elapsed_s
     assert check["violations"] == violations
     assert report["elapsed_s"] == total_s
+
+
+def test_stage1_timeout_then_a_spent_transition_budget_still_reports(
+    tmp_path, monkeypatch, mocked_yosys, frozen_transition_clock
+):
+    """The check's own post-processing runs out of its budget (issue #10996):
+    that is a transition-check timeout like any other -- the run ends
+    ``"inconclusive"`` with the stage-1 timeout first and the check's warning
+    after it -- instead of running on past the budget with no report."""
+
+    real_plan = equiv_transition.plan
+
+    def slow_plan(document):
+        frozen_transition_clock.advance(100.0)
+        return real_plan(document)
+
+    monkeypatch.setattr(equiv_transition, "plan", slow_plan)
+    fake = _FakeYosys("", kill_stage1=True)
+
+    report = _after_stage1_timeout(tmp_path, monkeypatch, fake)
+
+    assert PROOF_SCRIPT not in fake.scripts
+    check = report["transition_check"]
+    assert check["status"] == "inconclusive"
+    assert check["reason"] == (
+        "the check's 60.0s budget ran out while mapping the registers "
+        "(100.5s spent); the proof did not start"
+    )
+    # Stage 1's 0.5 s, then the check's analysis run and the overrun.
+    assert check["elapsed_s"] == 100.5
+    assert report["elapsed_s"] == 101.0
+    assert _codes(report) == ["process_timeout", "equiv_transition_inconclusive"]
 
 
 def test_resume_discards_partial_record_after_transition_timeout(

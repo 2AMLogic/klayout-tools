@@ -321,18 +321,27 @@ from .synthesize_driving_cell import (
     DONT_USE_PATTERN_RE as _DONT_USE_PATTERN_RE,
 )
 from .synthesize_driving_cell import (
-    LATCH_MAP_POLARITIES as _LATCH_MAP_POLARITIES,
+    LATCH_MAP_PIN_KEYS as _LATCH_MAP_PIN_KEYS,
 )
 from .synthesize_driving_cell import (
     first_matching_glob,
-    latch_map_liberty_error,
-    latch_map_techmap_text,
     resolve_dont_use_globs,
 )
 from .synthesize_driving_cell import (
     liberty_cell_names as _liberty_cell_names,
 )
 from .synthesize_equiv_declarations import build_equiv_request
+
+# Issue #11072: `synthesize_latch_map.py` owns checking a `latch_map` against
+# the liberty and writing its rule file -- the single-control keys need the
+# liberty for every entry, so that step moved there under this file's size
+# ratchet. The two `X as X` re-exports keep `synthesize.<name>` importable.
+from .synthesize_latch_map import (
+    _prepare_latch_map as _prepare_latch_map,
+)
+from .synthesize_latch_map import (
+    _validate_latch_map_against_liberty as _validate_latch_map_against_liberty,
+)
 from .synthesize_library_hint import (
     library_capability_warnings as _library_capability_warnings,
 )
@@ -356,17 +365,22 @@ from .synthesize_netlist_normalize import rewrite_netlist
 from .synthesize_script import RUN_SCRIPT_SUFFIX as RUN_SCRIPT_SUFFIX
 
 # `synthesize_script` (issue #7010's split) owns the `.ys` rendering; the
-# three plain names are what this module's own code calls. #10226 moved the
+# two plain names are what this module's own code calls. #10226 moved the
 # sibling writer (`_publish_script`) there too, under this file's size
-# ratchet. The two `X as X` re-exports stay importable from this module for
-# the test suite's `synthesize.<name>` references.
+# ratchet. The `X as X` re-exports stay importable from this module for the
+# test suite's `synthesize.<name>` references, and `_write_script_text`
+# (#11072 moved its last caller here to `synthesize_latch_map`) for
+# `synthesize_memory`'s call-time import (issue #2745).
 from .synthesize_script import (
     _script_liberty_text,
+    _write_constr,
     _write_script_lines,
-    _write_script_text,
 )
 from .synthesize_script import (
     _script_path_text as _script_path_text,
+)
+from .synthesize_script import (
+    _write_script_text as _write_script_text,
 )
 from .synthesize_script import (
     rehydrate_script_text as rehydrate_script_text,
@@ -1138,6 +1152,7 @@ def run_synthesize(
         abc_fast=abc_fast,
         abc_script_path=abc.stage_script(output_dir, SynthesizeError),
         abc_timeout_s=abc.timeout_s,
+        memory_nordff=abc.memory_nordff,
         liberty_path=liberty_path,
         cell_library=cell_library,
         delay_target_ps=delay_target_ps,
@@ -1178,6 +1193,7 @@ def run_synthesize(
         abc_timeout_s=engine_options.abc_timeout_s,
         abc_fast=engine_options.abc_fast,
         abc_script_path=engine_options.abc_script_path,
+        memory_nordff=engine_options.memory_nordff,
         script_path=script_path,
         sources=elab_sources,
         hdl_toplevel=hdl_toplevel,
@@ -1309,6 +1325,7 @@ def run_synthesize(
         liberty_path=liberty_path,
         defines=defines,
         macro_inputs=tuple(macro_inputs),
+        memory_nordff=engine_options.memory_nordff,
     )
 
     equivalence = None
@@ -2263,24 +2280,6 @@ def _resolve_abc_constr_request(
     return driving_cell, float(load_ff)
 
 
-def _write_constr(constr_path: str, driving_cell: str, load_ff: float) -> None:
-    """Write the two-line ABC constraint file ``abc -constr`` consumes --
-    ``set_driving_cell <cell>`` / ``set_load <femtofarads>``, the exact
-    shape ``help abc`` documents and ORFS's own
-    ``flow/scripts/synth_preamble.tcl`` generates.
-
-    Kept in ``.klt/synthesize/`` alongside the ``.ys`` script and the mapped
-    netlist, as a debuggable artifact, never deleted.
-    """
-    try:
-        with open(constr_path, "w", encoding="utf-8") as handle:
-            handle.write(f"set_driving_cell {driving_cell}\nset_load {load_ff:g}\n")
-    except OSError as exc:
-        raise SynthesizeError(
-            f"could not write ABC constraint file '{constr_path}': {exc}"
-        ) from exc
-
-
 def _abc_supports_dont_use() -> bool:
     return _abc_supports_option("-dont_use")
 
@@ -2539,6 +2538,7 @@ def _write_script(
     abc_script_path: str | None = None,
     abc_timeout_s: float | None = None,
     stats_capture: AbcStatsCapture | None = None,
+    memory_nordff: bool = False,
 ) -> str | abc_stages.StagedMapping:
     """Generate the ``.ys`` synthesis script (Yosys survey section 1's exact
     pass sequence: ``read_verilog`` -> ``hierarchy`` -> ``synth`` ->
@@ -2726,6 +2726,11 @@ def _write_script(
     directory, searched after the copy's own (verified live on 0.67). They
     are per source (issue #10756): one list shared by two copies lets one
     resolve the other's same-named include. None emits the identical line.
+
+    ``memory_nordff`` (issue #11130, ``request.synthesis.memory_nordff``)
+    adds ``-nordff`` to the ``synth`` line, whichever script carries it, so no
+    flip-flop is merged into a memory or ROM read port. False emits the
+    identical line.
     """
     liberty_text = _script_liberty_text(liberty_path, pdk_root=pdk_root)
     # Issue #7010: with the statistics-dump capture staged, the executed
@@ -2773,6 +2778,7 @@ def _write_script(
         pdk_root=pdk_root,
         run_frontend=run_frontend,
         run_tail=run_tail,
+        memory_nordff=memory_nordff,
     )
 
 
@@ -3308,61 +3314,64 @@ def _compute_leakage(
     return total_nw, dict(sorted(leakage_by_type.items()))
 
 
-_LATCH_MAP_PIN_KEYS = ("enable", "data", "q")
 _LATCH_MAP_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_$]*")
 
 
 def _resolve_latch_map(request: dict[str, Any]) -> dict[str, dict[str, Any]] | None:
     """``request.latch_map`` (issue #4458) shape-validated, or ``None`` when
-    absent. ``{"positive"|"negative": {"cell", "enable", "data", "q",
-    "invert_enable"?}}``: the library latch each inferred ``$_DLATCH_*_`` is
-    mapped onto. An omitted polarity stays unmapped. Raises
-    :class:`SynthesizeError` on any other shape (unknown key, missing pin,
-    non-identifier name, non-boolean flag, empty object)."""
+    absent. ``{<key>: {"cell", <pins>, "invert_enable"?}}``, keyed by a
+    plain polarity or a single-control latch (issue #11072) -- the library
+    latch each inferred ``$_DLATCH_*_`` is mapped onto -- where ``<pins>`` is
+    the key's row of ``_LATCH_MAP_PIN_KEYS``: ``enable``, ``data`` and ``q``,
+    plus ``reset`` or ``set`` for a single-control key. An omitted key stays
+    unmapped. Raises :class:`SynthesizeError` on any other shape (unknown
+    key, missing pin, non-identifier name, non-boolean flag, empty
+    object)."""
     if "latch_map" not in request:
         return None
     latch_map = request["latch_map"]
     if not isinstance(latch_map, dict) or not latch_map:
         raise SynthesizeError(
-            "request.latch_map must be a non-empty object keyed by "
-            f"{' and/or '.join(repr(k) for k in _LATCH_MAP_POLARITIES)}"
+            "request.latch_map must be a non-empty object keyed by one or "
+            f"more of {', '.join(repr(k) for k in _LATCH_MAP_PIN_KEYS)}"
         )
     reject_unknown_keys(
         latch_map,
-        frozenset(_LATCH_MAP_POLARITIES),
+        frozenset(_LATCH_MAP_PIN_KEYS),
         "request",
         "latch_map",
         SynthesizeError,
     )
     resolved: dict[str, dict[str, Any]] = {}
-    for polarity in _LATCH_MAP_POLARITIES:
-        if polarity not in latch_map:
+    for key, pin_keys in _LATCH_MAP_PIN_KEYS.items():
+        if key not in latch_map:
             continue
-        entry = latch_map[polarity]
-        where = f"request.latch_map.{polarity}"
+        entry = latch_map[key]
+        where = f"request.latch_map.{key}"
         if not isinstance(entry, dict):
             raise SynthesizeError(f"{where} must be an object")
         reject_unknown_keys(
             entry,
-            frozenset(("cell", "invert_enable", *_LATCH_MAP_PIN_KEYS)),
+            frozenset(("cell", "invert_enable", *pin_keys)),
             "request",
-            f"latch_map.{polarity}",
+            f"latch_map.{key}",
             SynthesizeError,
         )
         resolved_entry: dict[str, Any] = {}
-        for key in ("cell", *_LATCH_MAP_PIN_KEYS):
-            value = entry.get(key)
+        for field in ("cell", *pin_keys):
+            value = entry.get(field)
             if not isinstance(value, str) or not _LATCH_MAP_NAME.fullmatch(value):
                 raise SynthesizeError(
-                    f"{where}.{key} must be a string naming a Verilog "
+                    f"{where}.{field} must be a string naming a Verilog "
                     "identifier (letters, digits, '_', '$')"
                 )
-            resolved_entry[key] = value
-        if len(set(resolved_entry[k] for k in _LATCH_MAP_PIN_KEYS)) != 3:
-            raise SynthesizeError(f"{where} enable, data and q must be distinct pins")
+            resolved_entry[field] = value
+        if len(set(resolved_entry[k] for k in pin_keys)) != len(pin_keys):
+            names = ", ".join(pin_keys[:-1]) + f" and {pin_keys[-1]}"
+            raise SynthesizeError(f"{where} {names} must be distinct pins")
         if _latch_map_inverts_enable(where, entry):
             resolved_entry["invert_enable"] = True
-        resolved[polarity] = resolved_entry
+        resolved[key] = resolved_entry
     return resolved
 
 
@@ -3375,22 +3384,6 @@ def _latch_map_inverts_enable(where: str, entry: dict[str, Any]) -> bool:
     if not isinstance(invert_enable, bool):
         raise SynthesizeError(f"{where}.invert_enable must be a boolean")
     return invert_enable
-
-
-def _prepare_latch_map(
-    latch_map: dict[str, dict[str, Any]] | None,
-    liberty_path: str,
-    output_dir: str,
-    hdl_toplevel: str,
-) -> tuple[dict[str, Any] | None, str | None]:
-    """Validate ``latch_map`` against the liberty and write its techmap file
-    (issue #4458); ``(report, techmap_path)``, both ``None`` without one."""
-    if latch_map is None:
-        return None, None
-    report = _validate_latch_map_against_liberty(latch_map, liberty_path)
-    techmap_path = os.path.join(output_dir, f"{hdl_toplevel}_latch_map.v")
-    _write_script_text(techmap_path, latch_map_techmap_text(latch_map))
-    return report, techmap_path
 
 
 def _attach_latch_map_report(
@@ -3407,27 +3400,6 @@ def _attach_latch_map_report(
         techmap_path, repo_root=repo_root
     )
     response["latch_map"] = report
-
-
-def _validate_latch_map_against_liberty(
-    latch_map: dict[str, dict[str, Any]], liberty_path: str
-) -> dict[str, Any]:
-    """Reject a ``latch_map`` entry the resolved liberty refuses -- a cell it
-    does not define (#4458), a wrong-polarity latch (#9215; with
-    ``invert_enable`` the cell must be of the *opposite* polarity, #9411), or
-    a pin the cell lacks or uses in another role (#9245) -- and return the
-    response's ``latch_map`` block; with no cell list every check is skipped
-    (``validated: false``)."""
-    cell_names = _liberty_cell_names(liberty_path)
-    if cell_names is not None:
-        problem = latch_map_liberty_error(latch_map, liberty_path)
-        if problem is not None:
-            raise SynthesizeError(problem)
-    return {
-        "mapped": {polarity: dict(entry) for polarity, entry in latch_map.items()},
-        "validated": cell_names is not None,
-        "techmap_path": None,
-    }
 
 
 def _resolve_expected_latches(request: dict[str, Any]) -> int:

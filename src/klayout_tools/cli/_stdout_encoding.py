@@ -173,13 +173,21 @@ def escaped_within(message: str, carried: Sequence[str]) -> str:
     wrote stays a line break. The JSON envelope is handed the message as
     composed, and keeps the original string.
 
-    The longest string is fitted first, whatever order ``carried`` is in. A
-    writer's message that holds the path is carried beside it; fitted after
-    the path, its copy of the path already rewritten, it would match nothing
-    and keep whatever else of the caller's it holds -- a directory name the
-    writer added -- raw.
+    Every occurrence of every string is found in ``message`` as composed,
+    and each character any of them covers is escaped once, so the order of
+    ``carried`` does not matter. Strings that hold or overlap one another --
+    a path inside a writer's message that is carried beside it, or two values
+    of a request file (issue #10770) -- are each still found: rewriting one
+    string at a time would break the match of the next and leave the rest of
+    its control characters raw.
     """
-    for value in sorted(carried, key=len, reverse=True):
-        if value:
-            message = message.replace(value, escaped(value))
-    return message
+    covered = bytearray(len(message))
+    for value in carried:
+        start = message.find(value) if value else -1
+        while start != -1:
+            covered[start : start + len(value)] = b"\x01" * len(value)
+            start = message.find(value, start + 1)
+    return "".join(
+        escaped(char) if hit else char
+        for char, hit in zip(message, covered, strict=True)
+    )
