@@ -10,10 +10,13 @@ import json
 
 import pytest
 
-from klayout_tools import sim, sim_batch_receipt
+from klayout_tools import sim, sim_batch_reattach, sim_batch_receipt
 from klayout_tools import sim_batch as sb
+from klayout_tools.sim_batch_failure import BATCH_REPORT_INVALID_CODE
+from klayout_tools.sim_batch_launch_seen import JobStillAtWork
 from klayout_tools.sim_batch_netlist import BatchNetlist
 from klayout_tools.sim_batch_resume_receipt import follow_receipt_job, runs_units_of
+from klayout_tools.sim_batch_transport import BATCH_OUTPUTS_MISSING_CODE
 from test_sim_batch import _batch_request, _config, _measurements_spec, _write_body
 
 pytestmark = pytest.mark.usefixtures("bare_name_ngspice_resolution")
@@ -200,3 +203,22 @@ def test_a_client_interrupt_while_following_is_the_one_job_paths_sim_error(
     with pytest.raises(sim.SimError) as raised:
         follow_receipt_job(**_matching_receipt(tmp_path))
     assert raised.value.code == sb.BATCH_INTERRUPTED_CODE
+
+
+@pytest.mark.parametrize(
+    "code",
+    [sb.BATCH_UNKNOWN_JOB_CODE, BATCH_OUTPUTS_MISSING_CODE, BATCH_REPORT_INVALID_CODE],
+)
+def test_a_job_still_at_work_is_kept_whatever_the_failure_code(code):
+    """Each code permits a replacement on its own; a job last seen at work
+    (issue #10670) must still not get one."""
+
+    def reattach(kind):
+        def attach():
+            raise kind("re-attach failed", code=code)
+
+        return sim_batch_reattach._try_reattach_job(attach, job_id="job-1")
+
+    assert reattach(sb.BatchError) is None
+    with pytest.raises(JobStillAtWork):
+        reattach(JobStillAtWork)

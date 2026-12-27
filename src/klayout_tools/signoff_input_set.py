@@ -98,6 +98,25 @@ def _local_status(
     return status
 
 
+def unverified_members(results: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """The rows of a member re-hash that did not verify, in the shape
+    ``detail.artifact_binding.members`` lists them: a local member by its
+    repo-relative path string, a Git member by its binding, and -- for a row
+    that says why -- its ``reason`` (issue #10732)."""
+    return [
+        {
+            "path": member["path"]
+            if git_scoped(member["path"])
+            else member["path"]["path"],
+            "content_hash": member["content_hash"],
+            "status": member["status"],
+            **({"reason": member["reason"]} if "reason" in member else {}),
+        }
+        for member in results
+        if member["status"] != "verified"
+    ]
+
+
 def verify_generic_input_set(
     members: list[tuple[Any, str]],
     spec: Mapping[str, Any],

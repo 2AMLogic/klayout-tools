@@ -14,6 +14,10 @@ path-free label on purpose -- the block is committed evidence and an absolute
 the stderr warnings from :func:`warn`, and there as ``~/.spiceinit`` (issue
 #8975) -- never as the expanded ``$HOME``, which would put the same user name
 on a channel consumers commit beside the report.
+
+The batch runner that applies deck-list ``options.ngspice_init`` without
+recording this block is :mod:`klayout_tools.sim_deck_init_provenance`'s
+concern (issue #11353).
 """
 
 from __future__ import annotations

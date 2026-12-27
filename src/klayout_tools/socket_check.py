@@ -32,10 +32,11 @@ matching the descriptor's own coordinate convention (see
 descriptor in um should never need to know the checked layout's dbu to read
 a violation.
 
-Module layout (issue #8584). This module owns the layout checks and their
-orchestration; the rest of the ``socket_check`` verb group is split into
-acyclic siblings, all re-exported here so ``klayout_tools.socket_check``
-stays the one import surface for consumers:
+Module layout (issue #8584). This module owns the orchestration and the
+``outline``/``reserved_layers`` checks; the rest of the ``socket_check``
+verb group is split into acyclic siblings, and every public name among them is
+re-exported here so ``klayout_tools.socket_check`` stays the one import
+surface for consumers:
 
 - :mod:`klayout_tools.socket_pin_match` -- the leaf: pin-label matching and
   the supply-name heuristic :func:`classify_pin_by_name`.
@@ -43,6 +44,7 @@ stays the one import surface for consumers:
   no ``klayout.db``).
 - :mod:`klayout_tools.socket_power_ports` -- power-port measurement and
   grading.
+- :mod:`klayout_tools.socket_pins_check` -- the ``pins`` check.
 """
 
 from __future__ import annotations
@@ -67,9 +69,9 @@ from .socket_descriptor import (
 from .socket_pin_match import (
     GROUND_NAME_TOKENS,
     POWER_NAME_TOKENS,
-    _pin_violation,
     classify_pin_by_name,
 )
+from .socket_pins_check import _check_pins
 from .socket_power_ports import (
     DEFAULT_POWER_PORT_EDGE_BAND_UM,
     POWER_PORT_REASONS,
@@ -164,8 +166,10 @@ def run_socket_check(
       at its declared position (within ``tolerance_um``), somewhere in the
       layout. The text looked up is the pin's optional ``label`` (the text
       drawn in the layout) when declared, else its published ``name``;
-      violations always report ``name`` (issue #8370). Skipped when the
-      descriptor declares no pins.
+      violations always report ``name`` (issue #8370). A ``conductor_only``
+      entry is graded against drawn conductor instead -- a polygon on its
+      conductor layers must contain its exact point (issue #10916). Skipped
+      when the descriptor declares no pins.
     - ``outline`` -- every drawn shape (polygon/box/path; text labels are not
       considered "drawn geometry" for this check) across every layer and top
       cell falls within the descriptor's ``outline`` bounding box. Always
@@ -229,6 +233,9 @@ def run_socket_check(
     # consumer reads it and the walk is skipped.
     texts_by_name = _texts_by_name(layout, top_cells) if descriptor["pins"] else {}
 
+    # So are the merged conductor layers (issue #10916).
+    region_cache: dict[tuple[int, int], Any] = {}
+
     power_ports_block, power_ports_check = _power_ports(
         layout,
         top_cells,
@@ -236,10 +243,11 @@ def run_socket_check(
         texts_by_name,
         requested=require_power_ports or descriptor["power_ports"] is not None,
         edge_band_um=edge_band_um,
+        region_cache=region_cache,
     )
 
     checks = [
-        _check_pins(layout, descriptor["pins"], texts_by_name),
+        _check_pins(layout, top_cells, descriptor["pins"], texts_by_name, region_cache),
         _check_outline(layout, top_cells, descriptor["outline"]),
         _check_reserved_layers(
             layout, descriptor["reserved_layers"], scope_cell_indices
@@ -332,28 +340,6 @@ def _texts_by_name(
     for entry in _collect_texts(layout, top_cells):
         texts_by_name.setdefault(entry["text"], []).append(entry)
     return texts_by_name
-
-
-def _check_pins(
-    layout: Any,
-    pins: list[dict[str, Any]],
-    texts_by_name: dict[str, list[dict[str, Any]]],
-) -> dict[str, Any]:
-    """The ``pins`` check. ``texts_by_name`` is the layout's text index, built
-    once per run by :func:`run_socket_check` (issue #8584) and shared with the
-    ``power_ports`` facts."""
-    if not pins:
-        return _skipped("pins", "socket descriptor declares no pins")
-
-    dbu_um = layout.dbu
-    violations: list[dict[str, Any]] = []
-    for pin in pins:
-        violation = _pin_violation(pin, texts_by_name, dbu_um)
-        if violation is not None:
-            violations.append(violation)
-
-    violations.sort(key=lambda v: v["pin"])
-    return _finish("pins", violations)
 
 
 # --------------------------------------------------------------------------- #

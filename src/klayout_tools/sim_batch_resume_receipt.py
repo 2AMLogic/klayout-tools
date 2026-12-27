@@ -105,6 +105,25 @@ def request_digests(request: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _legacy_digests(request: dict[str, Any]) -> set[str]:
+    """Earlier writers used whole-request JSON or kept an empty batch block."""
+    accepted = {
+        sim_batch_receipt.request_sha256(request),
+        sim_batch_shards.request_sha256(request),
+    }
+    if "batch" not in request:
+        accepted.add(sim_batch_shards.request_sha256({**request, "batch": {}}))
+    return accepted
+
+
+def _accepted_digests(receipt: dict[str, Any], request: dict[str, Any]) -> set[str]:
+    """The ``request_sha256`` values that identify ``request`` in ``receipt``."""
+    accepted = {sim_batch_receipt.receipt_request_sha256(request)}
+    if "netlist_sha256" not in receipt:
+        accepted.update(_legacy_digests(request))
+    return accepted
+
+
 def runs_units_of(receipt: dict[str, Any], request: dict[str, Any]) -> bool:
     """Whether ``receipt``'s job was submitted from ``request``, up to how each
     groups its units into jobs. The caller compares the units, the deck and
@@ -118,7 +137,7 @@ def runs_units_of(receipt: dict[str, Any], request: dict[str, Any]) -> bool:
     digest = receipt.get("request_sha256")
     if not isinstance(digest, str):
         return False
-    if digest in sim_batch_receipt._accepted_digests(receipt, request):
+    if digest in _accepted_digests(receipt, request):
         return True
     for fields in ((("remote", "hosts"),), _JOB_GROUPING_FIELDS):
         original = _without_grouping(request, fields)

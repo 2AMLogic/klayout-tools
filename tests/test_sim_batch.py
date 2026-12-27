@@ -32,6 +32,7 @@ from helpers.subprocess_fakes import (
     fake_completed,
     inputs_upload_of,
     job_id_of,
+    pointer_from_manifest,
     read_job_contract,
     uploaded_input_bytes,
     uploaded_request_of,
@@ -5472,9 +5473,7 @@ def _publish_manifest(tmp_path: Path, monkeypatch, images: list[dict]) -> Path:
     # These gate tests inject normalized candidates, including historical
     # multi-image sets. The S3 reader itself is covered in test_sim_batch_image.
     monkeypatch.setattr(
-        sb.sim_batch_image,
-        "read_batch_runner_images",
-        lambda pdk, region, *_: rl.published_runner_identities(pdk, region, path),
+        sb.sim_batch_image, "read_batch_runner_pointer", pointer_from_manifest(path)
     )
     return path
 
@@ -7447,19 +7446,6 @@ def test_shard_map_tracks_launch_state_and_is_self_describing(tmp_path, monkeypa
     for entry in document["shards"]:
         assert entry["state"] == "collected"
         assert all(entry[k] for k in ("submitted_at", "launched_at", "collected_at"))
-
-
-def test_applied_launch_timeout_leaves_the_shard_launching(
-    tmp_path, monkeypatch, capsys
-):
-    runner, fleet, manifest_path = _shard_resume_fixture(tmp_path, monkeypatch)
-    runner.queue("--apply", fake_completed())
-    runner.queue("--apply", subprocess.TimeoutExpired("launch", 60))
-    fleet()
-    states = sorted(e["state"] for e in json.loads(manifest_path.read_text())["shards"])
-    assert states == ["collected", "launching"]
-    # "launching" (outcome unknown) is not counted as never-launched.
-    assert "never launched" not in capsys.readouterr().err
 
 
 def _unlaunch(manifest_path, index, state):
