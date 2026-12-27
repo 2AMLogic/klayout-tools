@@ -161,16 +161,10 @@ prior "no exit code 3" design decision (`docs/design/
 digital-flow-contracts-spike.md` section 4) -- see ``docs/cli/
 synthesize.md``'s "Exit codes" section for the current contract.
 
-``warnings`` (issue #1588) is a bounded, deterministic summary of every
-``Warning: `` line in the same captured log -- grouped into a small,
-sorted category taxonomy (never the raw log itself), so a caller gets a
-signal without wading through interleaved Yosys pass output. See
-:func:`_summarize_warnings`. One engine warning that scan cannot see is
-added as its own ``tri_state_drive`` entry (issue #11416): Yosys's
-"only limited support for tri-state logic" line, which is source-prefixed
-and therefore does not start with ``Warning: ``. It is the only surviving
-trace of a discarded high-impedance branch -- see
-:func:`_tri_state_drive_warning`.
+``warnings`` (issue #1588) is a bounded, deterministic summary of every ``Warning: ``
+line in the same captured log -- grouped into a small, sorted category taxonomy (never
+the raw log itself), so a caller gets a signal without wading through interleaved Yosys
+pass output. See :func:`_summarize_warnings`, plus ``tri_state_drive`` (issue #11416).
 
 ``sources_unused`` and ``provenance.input.ordered_content_hash`` (issue
 #10945): see :mod:`klayout_tools.synthesize_unused_sources`.
@@ -412,7 +406,7 @@ from .synthesize_script import (
     run_script_path as run_script_path,
 )
 from .synthesize_structural import _compute_structural
-from .synthesize_x_scan import netlist_warnings
+from .synthesize_x_scan import netlist_warnings, tri_state_drive_warning
 
 #: Bumped only on a non-additive (breaking) change to this command's own
 #: JSON shape -- see docs/json-contract.md.
@@ -701,21 +695,6 @@ _WARNING_CATEGORY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 #: into an unbounded list (issue #1588's "bounded ... never the raw log"
 #: requirement).
 _MAX_WARNING_REPRESENTATIVES = 10
-
-#: Yosys's own tri-state warning (issue #11416) -- the one structurally
-#: meaningful warning its Verilog frontend emits that
-#: :func:`_summarize_warnings`'s ``Warning: `` scan never sees, because it
-#: is *source-prefixed* and so does not start with ``"Warning: "``:
-#: ``tri.v:2: Warning: Yosys has only limited support for tri-state logic
-#: at the moment.`` Matched on the fixed phrase, so the location prefix and
-#: whichever stage printed it are irrelevant. It is the only tri-state
-#: warning text this Yosys build carries (verified live on 0.67+post),
-#: emitted when the frontend simplifies a ``z``-valued conditional into a
-#: plain driver. See :func:`_tri_state_drive_warning`.
-_TRI_STATE_WARNING_RE = re.compile(
-    r"Warning:\s*Yosys has only limited support for tri-state logic",
-    re.IGNORECASE,
-)
 
 #: ``cell_leakage_power`` is the scalar attribute Liberty defines for a
 #: cell's state-independent leakage figure -- what issue #1626 asks this
@@ -1302,7 +1281,7 @@ def run_synthesize(
                 constr_inputs=_ABC_CONSTR_INPUTS,
             ),
             **_missing_timing_warning(abc_log_path, timing, stats_capture),
-            **_tri_state_drive_warning(yosys_log),
+            **tri_state_drive_warning(yosys_log),
             **netlist_warnings(
                 _read_produced_netlist(netlist_path),
                 cell_library=cell_library,
@@ -1752,44 +1731,6 @@ def _missing_timing_warning(
         "timing_unavailable": (
             "The current invocation's ABC log has no readable stime summary; "
             "timing is null and any requested clock target remains unverified."
-        )
-    }
-
-
-def _tri_state_drive_warning(yosys_log: str) -> dict[str, str]:
-    """A ``warnings`` entry (issue #11416) when the captured Yosys run log
-    carries Yosys's own "only limited support for tri-state logic" warning.
-
-    That warning is emitted by the Verilog frontend, *before* ``synth``
-    runs, and is the only surviving trace of the event: by the time the
-    netlist is written the high-impedance branch is already gone and no
-    ``z`` literal remains (``assign bus = oe ? data : 8'bz;`` becomes
-    ``assign bus = data;``, with ``oe`` left unused) -- so neither the
-    post-mapping netlist scans nor the source text can be the signal; the
-    engine's own diagnostic is. Keying on that log line rather than on the
-    RTL is also what keeps the ``8'b0`` control silent when the original
-    tri-state expression is left in a comment, and what reports an
-    ``inout`` bus (same warning line) exactly like an ``output`` one.
-
-    Mapping tri-state buffers onto library cells automatically is out of
-    scope (Yosys's ``tribuf`` leaves ``$_TBUF_`` cells that ABC does not
-    extract against a liberty), so the entry points the caller at the
-    wrapper workaround instead. Empty when the log has no such line.
-    """
-    if not _TRI_STATE_WARNING_RE.search(yosys_log):
-        return {}
-    return {
-        "tri_state_drive": (
-            "Yosys reported 'only limited support for tri-state logic': the "
-            "high-impedance behaviour or output enable of a tri-state drive "
-            "may be discarded, so the mapped netlist can drive the net "
-            "unconditionally (for example `assign bus = oe ? data : 8'bz;` "
-            "becomes `assign bus = data;` with no `oe` control). A successful "
-            "synthesis does not mean the enable survived, and the written "
-            "netlist may contain no `z` literal at all; standard-cell mapping "
-            "does not restore it. Synthesize the logic below the tri-state "
-            "wrapper and keep the external tri-state driver in the wrapper, "
-            "outside this synthesis run."
         )
     }
 

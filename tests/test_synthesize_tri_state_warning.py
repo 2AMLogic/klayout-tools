@@ -14,8 +14,8 @@ import shutil
 
 import pytest
 
-from klayout_tools import synthesize
 from klayout_tools.synthesize import run_synthesize
+from klayout_tools.synthesize_x_scan import tri_state_drive_warning
 from test_synthesize import (
     _REAL_SKY130_VARIANT,
     _abs_path,
@@ -158,9 +158,7 @@ def test_tri_state_drive_adds_dedicated_warning_with_netlist_lacking_z(
     assert warnings["representatives"][0] == {
         "category": "tri_state_drive",
         "count": 1,
-        "text": synthesize._tri_state_drive_warning(_REAL_TRI_STATE_LOG)[
-            "tri_state_drive"
-        ],
+        "text": tri_state_drive_warning(_REAL_TRI_STATE_LOG)["tri_state_drive"],
     }
 
 
@@ -246,7 +244,7 @@ def test_commented_tri_state_expression_in_netlist_stays_silent(tmp_path, monkey
     ],
 )
 def test_tri_state_warning_is_empty_without_the_engine_line(log_text):
-    assert synthesize._tri_state_drive_warning(log_text) == {}
+    assert tri_state_drive_warning(log_text) == {}
 
 
 @pytest.mark.parametrize(
@@ -261,7 +259,7 @@ def test_tri_state_warning_is_empty_without_the_engine_line(log_text):
     ],
 )
 def test_tri_state_warning_matches_the_engine_line_whatever_prefixes_it(line):
-    warning = synthesize._tri_state_drive_warning(
+    warning = tri_state_drive_warning(
         "1. Executing Verilog-2005 frontend.\n" + line + "\nSuccessfully finished.\n"
     )
 
@@ -269,7 +267,7 @@ def test_tri_state_warning_matches_the_engine_line_whatever_prefixes_it(line):
 
 
 def test_tri_state_warning_text_explains_implication_and_workaround():
-    text = synthesize._tri_state_drive_warning(_REAL_TRI_STATE_LOG)["tri_state_drive"]
+    text = tri_state_drive_warning(_REAL_TRI_STATE_LOG)["tri_state_drive"]
 
     assert "high-impedance behaviour or output enable" in text
     assert "may be discarded" in text
