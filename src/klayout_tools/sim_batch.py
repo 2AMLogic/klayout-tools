@@ -113,7 +113,7 @@ from . import (
     sim_staging,
 )
 from . import sim_batch_corner_recovery as corner_recovery
-from ._broken_pipe import print_diagnostic
+from ._broken_pipe import print_best_effort, print_diagnostic
 from .pdk_families import family_subset, pdk_variant_family
 from .remote_launcher import (
     _signal_handlers_install,
@@ -190,6 +190,7 @@ from .sim_batch_resume_map import (
     _mark_resumed,
     _mark_unstarted_waited,
     open_shard_manifest,
+    read_shard_map,
     resumes_a_recorded_shard,
 )
 from .sim_batch_runner_version import (
@@ -229,6 +230,7 @@ from .sim_remote import (
 
 if TYPE_CHECKING:
     from .sim_batch_capacity import CapacityWaitObserved
+    from .sim_batch_shards import ShardFingerprint
     from .sim_checkpoint import _Checkpoint
     from .sim_corner_point import CornerPoint
 
@@ -2130,6 +2132,9 @@ class _ShardManifest:
         self._retained: list[dict[str, Any]] = []
         #: What ``--resume``'s harvest read of each job (#10613), else empty.
         self.probed = dict(probed) if isinstance(probed, dict) else {}
+        #: This run's PDK requirement is not the host's own stamp, so a job it
+        #: mints drops the map's ``pdk_requirement`` (issue #10900).
+        self.pinned_launches = False
 
     @classmethod
     def open(
@@ -2141,46 +2146,23 @@ class _ShardManifest:
         resume: bool,
         location: dict[str, Any] | None = None,
         submit_only: bool = False,
+        attach: bool = False,
+        request: dict[str, Any] | None = None,
     ) -> _ShardManifest:
         """Open the manifest for this run. Without ``resume`` any existing
         file is ignored (and overwritten by the first write). With ``resume``
-        a missing file means nothing to re-attach to; an unreadable one, or
-        one written for a different request, raises :class:`SimError` --
-        never a silent restart that would re-bill every shard (the shard
-        count is not compared, issue #4821: resume re-splits under the new
-        count). The recorded request identity is kept through this run's
-        rewrites (issue #9983)."""
+        a missing file means nothing to re-attach to; a present one is read
+        and admitted by :func:`sim_batch_resume_map.read_shard_map`. The
+        recorded request identity is kept through this run's rewrites
+        (issue #9983)."""
         from . import sim_batch_shard_map
 
         path = os.path.join(artifacts_dir, BATCH_SHARDS_FILENAME)
         if not resume or not os.path.isfile(path):
             return cls(path, fingerprint, hosts, location=location)
-        try:
-            with open(path, encoding="utf-8") as handle:
-                data = json.load(handle)
-            stored_hosts = int(data["hosts"])
-            shards = {
-                str(entry["index"]): entry
-                for entry in sim_batch_shard_map.active_entries(data, stored_hosts)
-            }
-            stored_fingerprint = data["fingerprint"]
-            if data.get("schema_version") != 1:
-                raise ValueError("unsupported schema_version")
-            for entry in shards.values():
-                str(entry["job_id"])
-                str(entry["units_sha256"])
-        except (OSError, ValueError, KeyError, TypeError) as exc:
-            raise SimError(
-                f"--resume: shard map {path} is unreadable ({exc}); delete it "
-                "or drop --resume (resuming would otherwise re-submit shards "
-                "that may already have finished)",
-                code=BATCH_SHARD_MANIFEST_CODE,
-            ) from exc
-        # Issue #4821: ``hosts`` is not identity; resume re-splits remaining units.
-        if stored_fingerprint != fingerprint:
-            from . import sim_batch_shards
-
-            raise sim_batch_shards.mismatch_error(path, data, fingerprint, submit_only)
+        data, shards = read_shard_map(
+            path, fingerprint, attach=attach, submit_only=submit_only, request=request
+        )
         location = sim_batch_shard_map.retained_identity(data, location)
         probed = data.get(sim_batch_shard_map.PROBED_KEY)
         return cls(
@@ -2191,6 +2173,7 @@ class _ShardManifest:
         from . import sim_batch_shard_map
 
         with self._lock:
+            self._note_new_job()
             self._entries[str(index)] = sim_batch_shard_map.pending_entry(
                 index, job_id, units_sha256, **extra
             )
@@ -2274,7 +2257,13 @@ class _ShardManifest:
                 self.prior, shards, self.probed
             )
             self._retained = kept
+            if self._entries:  # newly minted jobs
+                self._note_new_job()
             self._flush_locked()
+
+    def _note_new_job(self) -> None:
+        if self.pinned_launches:
+            self._location.pop("pdk_requirement", None)
 
     def _merged_entries(self) -> list[dict[str, Any]]:
         from . import sim_batch_shard_map
@@ -2522,7 +2511,7 @@ def _run_batch_job(
     timestamps["client_launched_at"] = now()
     notify("launched")
     receipt = record.launched()  # before its id is printed, which can fail (#10562)
-    print_diagnostic(
+    print_best_effort(
         f"klt sim: batch job {job_id} launched; "
         f"re-attach with `klt sim <request> --backend batch --attach {job_id}`"
     )
@@ -2681,15 +2670,14 @@ def _poll_and_collect(
         # Issue #5593: the surfaced modelname abort names the fleet's own
         # PDK stamp from this job's worker capture, not the submitter's.
         _surface_log_fatal(corners, collected, identity.get("worker_environment"))
-        if keep_artifacts:
-            _install_batch_artifacts(
-                corners,
-                collected_dir=collected,
-                artifacts_dir=artifacts_dir,
-                client_netlist=client_netlist,
-                include_sources=include_sources,
-                job_id=job_id,
-            )
+        _install_batch_artifacts(
+            corners,
+            collected_dir=collected,
+            artifacts_dir=artifacts_dir if keep_artifacts else None,
+            client_netlist=client_netlist,
+            include_sources=include_sources,
+            job_id=job_id,
+        )
     worker = identity["worker_environment"]
     comparison = worker["pdk_stamp_comparison"]
     if not failed and comparison.get("required") and comparison["status"] != "match":
@@ -2719,7 +2707,7 @@ def _apply_job_split(
     if config.job_ceiling_check == "split" or config.max_units_per_job is not None:
         hosts = _plan_job_split(job_ceiling, config, hosts)
         if hosts > 1:
-            print_diagnostic(
+            print_best_effort(
                 f"klt sim: notice: splitting {job_ceiling['unit_count']} units "
                 f"into {hosts} batch jobs of at most "
                 f"{math.ceil(job_ceiling['unit_count'] / hosts)} units "
@@ -2856,7 +2844,7 @@ def _run_batch(
                 measurements_spec=measurements_spec,
                 request_dir=request_dir,
                 config=config,
-                shard_fingerprint=shards.resolve_fingerprint(shard_fingerprint)
+                shard_fingerprint=shard_fingerprint
                 or (None if checkpoint is None else checkpoint.fingerprint),
                 resume=checkpoint is not None,
                 batch_netlist=batch_netlist,
@@ -3308,7 +3296,7 @@ def _run_batch_fleet(
     measurements_spec: list[dict[str, Any]],
     request_dir: str | None = None,
     config: BatchConfig | None = None,
-    shard_fingerprint: str | None = None,
+    shard_fingerprint: ShardFingerprint | None = None,
     resume: bool = False,
     attach_only: bool = False,
     collect_partial: bool = False,
@@ -3392,7 +3380,13 @@ def _run_batch_fleet(
     if followed is not None:
         return followed
     manifest = open_shard_manifest(
-        artifacts_dir, shard_fingerprint, hosts, resume=resume, config=config
+        artifacts_dir,
+        shard_fingerprint,
+        hosts,
+        resume=resume,
+        config=config,
+        request=None if attach_only else request,
+        attach=attach_only,
     )
     shards = sim_batch_shard_map.fleet_shards(
         manifest, corner_points, hosts, attach_only
@@ -3483,7 +3477,7 @@ def _submit_batch_shards(
     want_waveforms: bool,
     artifacts_dir: str,
     hosts: int,
-    shard_fingerprint: str,
+    shard_fingerprint: ShardFingerprint,
     request_identity: dict[str, Any],
     request_dir: str | None = None,
     runner: remote_transport.CommandRunner | None = None,
@@ -3507,6 +3501,7 @@ def _submit_batch_shards(
         config=config,
         request_identity=request_identity,
         submit_only=True,
+        request=request,
     )
     assert manifest is not None
     shards = _shard_corner_points(corner_points, hosts)
