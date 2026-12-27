@@ -1,8 +1,10 @@
 """LEF text emission for ``klt lef-abstract`` (:mod:`klayout_tools.lef_abstract`):
 :func:`_polygon_to_um_shape` (merged region polygon -> the writer's shape
-dict), :func:`_write_lef`, the two coordinate formatters it uses, and
+dict), :func:`_write_lef`, the two coordinate formatters it uses,
 :func:`dedupe_emission`, which reduces the candidate shapes to one statement
-per distinct shape before they are written and counted (issue #10113).
+per distinct shape before they are written and counted (issue #10113), and
+:func:`antenna_statements`, the ``ANTENNA*`` lines a pin's resolved
+``antenna`` block writes (issue #11330).
 
 Extracted as pure moves from ``lef_abstract.py`` (issues #9153, #10113) so
 that file, pinned by ``file-size-baseline.json``'s ratchet, does not grow.
@@ -98,6 +100,42 @@ def _first_occurrences(statements: list[str]) -> list[int]:
     return kept
 
 
+#: Decimals every ``ANTENNA*`` area is written with, matching the shipped
+#: sky130 and gf180mcu LEFs (``ANTENNAGATEAREA 0.247500 ;``).
+ANTENNA_AREA_DECIMALS = 6
+
+
+def antenna_statements(block: dict[str, Any] | None) -> list[str]:
+    """The ``ANTENNA*`` statements of one resolved pin's ``antenna`` block
+    (issue #11330), without indentation or the terminating ``;`` -- the form
+    :func:`_write_lef` emits inside the ``PIN``. A zero area writes nothing
+    (a reader treats an absent statement as zero), as in the shipped LEFs;
+    a block that was not computed writes nothing."""
+    if not block or block.get("status") != "computed":
+        return []
+    statements: list[str] = []
+    for keyword, total, by_layer in (
+        ("ANTENNAGATEAREA", "gate_area_um2", "gate_area_by_layer"),
+        ("ANTENNADIFFAREA", "diff_area_um2", "diff_area_by_layer"),
+    ):
+        # An empty per-layer list: one unqualified value for every layer.
+        for entry in block[by_layer] or [{"area_um2": block[total]}]:
+            statements.extend(_antenna_statement(keyword, entry))
+    for entry in block["partial_metal_area_um2"]:
+        statements.extend(_antenna_statement("ANTENNAPARTIALMETALAREA", entry))
+    return statements
+
+
+def _antenna_statement(keyword: str, entry: dict[str, Any]) -> list[str]:
+    """``[statement]`` for one area entry, ``LAYER``-qualified when the entry
+    names a layer; ``[]`` for an area that rounds to zero."""
+    text = f"{entry['area_um2']:.{ANTENNA_AREA_DECIMALS}f}"
+    if float(text) <= 0:
+        return []
+    layer = f" LAYER {entry['layer']}" if "layer" in entry else ""
+    return [f"{keyword} {text}{layer}"]
+
+
 def dedupe_emission(
     pins_report: list[dict[str, Any]],
     obs_report: list[tuple[str, list[dict[str, Any]]]],
@@ -182,6 +220,11 @@ def _write_lef(
         lines.append(f"  PIN {name}")
         lines.append(f"    DIRECTION {group[0]['direction']} ;")
         lines.append(f"    USE {group[0]['use']} ;")
+        # Issue #11330: the PIN's antenna areas, where `--antenna` computed
+        # them -- one statement per line, after USE and before the PORTs,
+        # where the shipped sky130 and gf180mcu LEFs carry theirs.
+        for statement in antenna_statements(group[0].get("antenna")):
+            lines.append(f"    {statement} ;")
         for pin in (pin for pin in group if pin["rects_um"]):
             lines += ["    PORT", f"      LAYER {pin['lef_layer']} ;"]
             lines += [_rect_line(*rect) for rect in pin["rects_um"]]

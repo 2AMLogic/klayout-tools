@@ -908,6 +908,135 @@ keeps the three fields in every case. A malformed `require_full_coverage_disclos
 is item 3's `invalid_evidence` naming that key, never raised, and when both
 keys are malformed the base key is named.
 
+**Confidential decks: `redact_coverage_names` (issue #11001).** Every form
+above enumerates a deck's gaps by name — layer names, rule ids, scope
+tokens — in the committed manifest and in the committed `klt signoff`
+report. A project whose deck is under a confidentiality agreement may
+commit neither, so it had no disclosure that could satisfy item 3. The
+optional top-level boolean `redact_coverage_names` (default `false`;
+operator ruling 2026-12-24) is the form it can commit: **a redacted
+disclosure satisfies item 3 exactly as an enumerated one does**, and the
+report it produces says that it is redacted.
+
+```json
+{
+  "redact_coverage_names": true,
+  "evidence": {
+    "3": {
+      "file": "drc.json",
+      "coverage_disclosed": {
+        "layers_in_stream_without_rules": {"count": 2, "sha256": "<64 hex digits>"},
+        "rules_skipped": {"count": 2, "sha256": "<64 hex digits>"},
+        "deck_scope": {"count": 2, "sha256": "<64 hex digits>"}
+      }
+    }
+  }
+}
+```
+
+Each compared field states its **count** and a **salted SHA-256 digest** of
+its entries instead of the entries. The key implies
+`require_coverage_disclosure` — a declaration that cannot be compared is
+not a disclosure — and `require_full_coverage_disclosure` widens it to all
+five fields as above (`approximated_rules` counted and digested by rule
+id). An undeclared field is the empty declaration, as in the plain form.
+
+*The digest.* For one field, take the field's comparison keys — the strings
+a plain declaration would list — sorted and deduplicated; serialize them as
+a compact JSON array with `ensure_ascii=False`; and hash with SHA-256 the
+UTF-8 salt, the field name and that array, each followed by a NUL byte:
+
+```python
+import hashlib, json
+
+
+def digest(salt: str, field: str, keys: list[str]) -> str:
+    canonical = json.dumps(sorted(set(keys)), ensure_ascii=False, separators=(",", ":"))
+    parts = b"".join(p.encode("utf-8") + b"\x00" for p in (salt, field, canonical))
+    return hashlib.sha256(parts).hexdigest()
+```
+
+Compute it from the private `klt drc` report, offline; no `klt` verb
+prints a name to help.
+
+*The salt.* `klt signoff` reads the salt from the environment variable
+`KLT_SIGNOFF_COVERAGE_SALT` — never from the manifest, which is committed —
+and never prints it: it appears in no report, text line or error. Use a
+random value of at least 16 characters (`openssl rand -hex 16`); a shorter
+or blank value counts as none. Hold it as the private report is held.
+
+*Grading.* A declared field matches when its count **and** its digest equal
+the cited report's, so a digest replayed over the wrong number of entries
+is still refused. A disagreement grades item 3 `unmet` /
+`coverage_undisclosed`, naming the field with both pairs and no entry:
+
+```json
+"coverage_undisclosed": {
+  "redacted": true,
+  "rules_skipped": {
+    "reported": {"count": 2, "sha256": "…"},
+    "claimed": {"count": 3, "sha256": "…"}
+  }
+}
+```
+
+Without a usable salt the declaration cannot be compared, so it cannot
+pass: the item is `unmet` / `coverage_undisclosed` with
+`detail.coverage_undisclosed.reason: "salt_missing"`, and the echoed
+`detail.cited_evidence.coverage` carries counts and `"sha256": null`. A
+declaration in any other shape — the plain list-of-names form included —
+is item 3's `invalid_evidence` naming the accepted shape, never the value.
+
+| Case | Grade |
+| ---- | ----- |
+| `redact_coverage_names` absent, `null` or `false` | Byte-identical to before the key existed; a redacted-shaped declaration is not read. |
+| On, every compared field's count and digest equal the report's | `met`, no new `detail` key; `citation.coverage` is `{"redacted": true, <field>: {"count", "sha256"}}`. |
+| On, any field's count or digest disagrees, or is undeclared while the report states entries | `unmet` / `coverage_undisclosed`, `detail.coverage_undisclosed` marked `"redacted": true` with `reported` and `claimed` per disagreeing field. |
+| On, cited envelope carries no `coverage` block, or a compared field that is not a list | As under the plain ratchet (`no_coverage_block`, `malformed_coverage_field`), marked `"redacted": true`. |
+| On, no usable salt in the environment | `unmet` / `coverage_undisclosed`, `reason: "salt_missing"` — never `met`. |
+| On, declaration not an object of `{count, sha256}` values under the compared fields | `unmet` / `invalid_evidence` for **item 3 alone**, `detail.problem` naming the shape; the value is never echoed. |
+| `redact_coverage_names` non-boolean | `unmet` / `invalid_evidence` for **item 3 alone** — and the report is still redacted, since a mistyped opt-in must not publish names. |
+
+*What a redacting report carries.* With the key on, no coverage name and no
+waived or excepted rule id reaches a `--manifest` or `--fleet` report, in
+JSON or in `--format text`, whatever graded the item — a `met` citation, a
+`check_failed` item's `cited_evidence`, every member of a per-cell report
+list, a refused declaration's echo:
+
+| Where | Plain | Under `redact_coverage_names` |
+| ----- | ----- | ----------------------------- |
+| `citation.coverage`, `detail.cited_evidence.coverage`, `blocks[].drc_coverage[]` | `{<field>: [<entry>…]}` | `{"redacted": true, <field>: {"count", "sha256"}}` |
+| `citation.coverage_qualification` (a partial run) | `{"reason", "skipped": [{"id": <rule id>, …}], …}` | `{"redacted": true, "reason", "skipped_total": <units skipped>}` |
+| `citation.waived` | `{"waived_count", "waived_rule_counts": {<rule id>: <count>}, "waivers_content_hash"}` | `{"redacted": true, "waived_count", "waived_rule_count": <number of rule ids>, "waivers_content_hash"}` |
+| `citation.foundry_cell_exceptions[]` | `{cell, cell_hash, rules: {<rule id>: <count>}, bare_cell_report}` | `{cell, cell_hash, rule_count: <number of rule ids>, bare_cell_report}` |
+| `citation.drc_crosscheck.engines.<engine>.coverage` | `{<field>: [<entry>…]}` | `{"redacted": true, <field>: {"count", "sha256"}}` |
+| `--format text` | `coverage: layers_in_stream_without_rules=2 (70/20, 71/20), …` | `coverage: [redacted] layers_in_stream_without_rules=2 (sha256 0123456789ab…), …` |
+
+The text line shows the first twelve digest digits; the JSON carries all
+64. Not redacted, by design: envelope aggregation (`klt signoff <file>`,
+which reads no manifest — `checks[].detail.coverage`,
+`coverage_qualification`, `waived` and `drc_crosscheck` name the entries as
+before), and `klt drc`'s own report,
+whose `coverage`, `rule_counts`, `violations[]` and `waived[]` carry the
+names in full. A confidential project keeps that report private as well.
+
+*Who sees the full list, and what anyone else can check.* The claimant
+does: it holds the private `klt drc` report and the salt, and shows both to
+every reviewer entitled to the deck. The public record states the size of
+every gap and no name. A reader without the salt can confirm that `klt
+signoff` graded a declaration whose counts and digests matched the cited
+report's, and cannot check a digest against names — nor can `klt signoff
+--check`, which re-grades the manifest and so needs the private report and
+the salt too (the same salt reproduces `status: "match"`; without it the
+item grades `unmet` and the committed report reads `drifted`). The digest
+is not a secrecy guarantee: whoever holds the salt and a candidate list can
+confirm a guess, and a weak or leaked salt lets anyone do the same, so the
+salt is a secret for as long as the names must be. Encryption, and any way
+of storing the private list, are out of scope.
+
+Additive — one optional manifest key and no new `reason` value — so there
+is no `schema_version` bump.
+
 Absent entirely — no `coverage` key in the detail/citation, no
 `drc_coverage` row — for DRC evidence committed before `klt drc` reported
 coverage, and for every non-`drc` kind. An absent coverage statement means
@@ -1908,6 +2037,13 @@ See "Citing an envelope nested inside a composite report (`pointer`)" below.
   issue #10182): the same ratchet widened from three fields to five —
   also the report's `unmodeled_rules` and `approximated_rules`. Implies
   `require_coverage_disclosure`. See the same section.
+- `redact_coverage_names` — optional boolean (default `false`, issue
+  #11001): the same ratchet in a form a project with a confidential deck
+  can commit. It implies `require_coverage_disclosure`, and
+  `coverage_disclosed` then states a count and a salted SHA-256 digest per
+  field instead of names, graded against the cited report; no coverage
+  name, waived rule id or excepted rule id reaches the report. The salt
+  comes from `$KLT_SIGNOFF_COVERAGE_SALT`. See the same section.
 - `evidence` — optional (default `{}`), a map from item id to an evidence
   entry, either **file-backed** or **command-backed**:
   - **File-backed** (issue #722) — a bare file path (a `klt
@@ -1927,7 +2063,10 @@ See "Citing an envelope nested inside a composite report (`pointer`)" below.
     cited report's three coverage fields, graded under
     `require_coverage_disclosure`, to which `require_full_coverage_disclosure`
     (issue #10182) adds `unmodeled_rules` and `approximated_rules` (by rule
-    id); see "DRC coverage is reported, not graded" above. A `yield` entry
+    id). Under `redact_coverage_names` (issue #11001) each compared field
+    is `{"count": N, "sha256": "<64 hex digits>"}` instead — a count and a
+    salted digest of the same entries; see "DRC coverage is reported, not
+    graded" above. A `yield` entry
     may also carry `artifact_manifest` +
     optional `artifact_member` (issue #5963) to pin its samples companion
     through a committed store manifest offline — see "Citing an object in
@@ -3043,10 +3182,12 @@ never `null` -- `null` marks a missing file), so editing the file leaves
 `--attest --check` at `match` and its `--manifest` row `met` rather than
 `stale_evidence`. The check still fails if the file is missing. Flipping an
 existing entry between `content` and `presence` changes the envelope, so it is
-drift until re-attested once. The option is accepted only on item 10
-`hygiene`: item 1 `sources` are re-hashed into the input binding regardless,
-and an item 9 bench *is* the attested file, so `attest` there is refused
-(exit `1`), as is an unknown key, an unknown value, or an entry without `path`.
+drift until re-attested once. The option is accepted on item 10 `hygiene`
+and on item 9 `documentation` (issue #11189; see "The cold-start document"
+below). It is refused (exit `1`) on item 1 `sources`, which are re-hashed into
+the input binding regardless, and on an item 9 `testbenches` entry, since a
+bench *is* the attested file. An unknown key, an unknown value, or an entry
+without `path` is refused too.
 
 **Canonical-YAML entries (issue #5862).** A `hygiene` entry may declare
 `{"path": "<repo-relative>", "attest": "yaml", "select"?: "<dotted path>"}`.
@@ -3078,7 +3219,7 @@ row stays `met` for a comment edit and `stale_evidence` for a semantic one.
 An unparseable or multi-document file is an attest-time error (exit `1`)
 naming the path — never a fallback to byte-hashing — and a build that does
 not read `attest: "yaml"` refuses it explicitly (exit `1`, naming the
-accepted values) rather than byte-hashing it. As with `presence`, the option
+accepted values) rather than byte-hashing it. Unlike `presence`, the option
 is accepted only on item 10 `hygiene` (items 1/9 refuse it, exit `1`),
 `select` is accepted only with `attest: "yaml"`, and flipping an entry's
 mode or `select` is drift until re-attested once. A dotted `select` cannot
@@ -3185,8 +3326,9 @@ git diff --cached --name-only --no-renames --line-prefix=./ -z | xargs -0 -r klt
 - **What binds.** Every inventory field whose named file attestation hashes
   or records, and nothing else: item 1 `sources` and `derived[].path`; item
   2 `inputs`; item 8 `report`, `citations` and `external_records`; item 9
-  `testbenches`, `testbenches[].sources` and `testbenches[].depends_on`;
-  item 10 `hygiene`. The inventory file **binds itself** too (`lists` value
+  `testbenches`, `testbenches[].sources`, `testbenches[].depends_on` and
+  `documentation`; item 10 `hygiene`. The inventory file **binds itself** too
+  (`lists` value
   `inventory`, mode `content`), because attestation hashes its bytes: editing
   it drifts its envelope. A file named by several lists of one inventory (an
   `external_records` path is always a citation too; an item-9 member may be
@@ -3204,7 +3346,8 @@ git diff --cached --name-only --no-renames --line-prefix=./ -z | xargs -0 -r klt
   report it.
 - **Mode.** `content` (the file's bytes), `presence` or `yaml` — plus
   `select` for a `yaml` entry that has one — exactly as the entry declares
-  it on item 10 `hygiene`; every other binding is `content`. A `presence`
+  it on item 10 `hygiene`, or for `presence` on item 9 `documentation`;
+  every other binding is `content`. A `presence`
   entry goes stale only when the file disappears, and a `yaml` one only when
   the canonical form of the selected content changes.
 - **Globs.** A `{"glob": ...}` entry matches the queried path with the rule
@@ -3803,8 +3946,9 @@ an inventory the author did not write.
 | | `sources` (on a `{"path", ...}` entry): non-empty list of paths | no | each file exists (`present`, role `source`, plus `testbenches: [<bench path>, ...]` — the sorted benches that declared it). The same source named by several benches is hashed once and lists all of them; a path declared both as a bench and as a source is refused (exit `1` — its bytes are already pinned as the bench). *First ships in 0.9.3.* |
 | | `cold_start`: command, or a non-empty list of `{name, ...}` commands (each `name` a non-empty string, unique within its entry; the list form is refused otherwise, exit `1`) | yes, unless **every** testbench entry carries its own `cold_start` | exits `0` (`command`, role `cold_start`). A per-bench `cold_start` is a command too and yields a `command` check with `testbench: "<path>"`, so a failure names its bench. The list form declares several cold starts over the same file: each member yields its own `command` check carrying `testbench` **and** `name`, graded independently, while the file is still inventoried (and hashed) exactly once — the honest way to attest N benches that share one implementation module, where minting one wrapper file per bench would hash hollow files and leave the real module attested by nothing. Members are emitted in `name` order after benches sorted by path. When both forms are present, the top-level command runs as well. A cold start (either form) may add `documented_argv` — the full reproducing invocation, recorded and never run; see "A cold start that only validates its bench" below. *Per-bench `cold_start` first ships in `klt 0.10.0`; the list form adds no envelope field for today's single-command inventories (no `schema_version` bump).* |
 | | `depends_on`: list of paths, on an object-form `testbenches` entry (issue #5850) | no | each declared dependency exists and is hashed (`present`, role `testbench_dependency`, carrying its `testbench`), so editing a helper a shipped bench depends on is caught by `--check` instead of passing green. Binding is **shallow**: a member's own dependencies are not resolved and not checked unless `depends_on` declares them — the always-passing `dependency_binding` row makes that visible instead of inferred from a green check. A path repeated across entries is fine (a shared helper is the normal case) and may also be an inventoried member; a repeat *within* one entry, or a non-list value, is refused (exit `1`), as is any path under the ordinary path rules (absolute, `..`, symlink). *First ships in `klt 0.10.0`.* |
+| | `documentation`: list of paths — each a literal path, a `{"glob": "<pattern>"}` object (schema 2), or a `{"path", "attest": "presence"\|"content"}` object (issue #11189) | no (non-empty when present) | each file exists (`present`, role `documentation`); a bare string or `"content"` hashes it, and a `"presence"` entry omits `content_hash`, so content edits are not drift. See "The cold-start document" below. *First ships in the next release after `v0.10.11`.* |
 | | `unbenched_rows`: list of `{"row": "<id>", "issue": <positive int>}` | no | one `unbenched_row` check per entry (role `row`), **passing**: the gap and its owner issue are visible to the grader, not refused. Empty/duplicate `row` or a non-positive `issue` is refused (exit `1`). Whether bench-less rows should fail T1 item 9 is a grading-policy decision this producer does not make. *First ships in 0.9.0; 0.8.0 refuses `unbenched_rows` as an unknown field.* |
-| | `pins`: `{"pdk": {"name", "revision"} \| {"none": true, "reason"}, "tools": {<tool>: <version \| {"from", "key"}>} }` | checked, not structurally required | `pdk.name` and `pdk.revision` non-empty, or, for a partition whose cold start consumes no PDK, the explicit no-PDK form `{"none": true, "reason": "<non-empty>"}` (`pin`, role `pdk`; `none` mixed with `name`/`revision`, or with an empty `reason`, fails; an absent `pdk` still fails -- silence never means "no PDK"; a `pdk` of the wrong type, e.g. a string, fails with an additive `reason` naming the type error rather than reading as missing); `tools` a non-empty map of non-empty versions (`pin`, role `tools`). A missing pin is a **failed check**, not a malformed inventory. Each of `pdk.name`, `pdk.revision` and every `tools.<tool>` value may be a **literal** (checked for shape only -- klt never compares a literal with the thing it names) or a `{"from", "key"}` **reference** resolved from a repo JSON file at attest and `--check` time (issue #5563). Starting in `klt 0.10.0`, a declared `tools.klt` is the one exception to shape-only: it also gets a `pin` check with role `tool_version` against the running build. See the item-9 example below. |
+| | `pins`: `{"pdk": {"name", "revision"} \| {"none": true, "reason"}, "tools": {<tool>: <version \| {"from", "key"}>} }` | checked, not structurally required | `pdk.name` and `pdk.revision` non-empty, or, for a partition whose cold start consumes no PDK, the explicit no-PDK form `{"none": true, "reason": "<non-empty>"}` (`pin`, role `pdk`; `none` mixed with `name`/`revision`, or with an empty `reason`, fails; an absent `pdk` still fails -- silence never means "no PDK"; a `pdk` of the wrong type, e.g. a string, fails with an additive `reason` naming the type error rather than reading as missing); `tools` a non-empty map of non-empty versions (`pin`, role `tools`; a `tools.<tool>` value, literal or resolved by reference, that is not a string -- a JSON number, say -- fails with an additive `reason` naming each such tool and the type found, instead of reading as missing; an absent or empty `tools` and an unresolvable reference carry no `reason`). A missing pin is a **failed check**, not a malformed inventory. Each of `pdk.name`, `pdk.revision` and every `tools.<tool>` value may be a **literal** (checked for shape only -- klt never compares a literal with the thing it names) or a `{"from", "key"}` **reference** resolved from a repo JSON file at attest and `--check` time (issue #5563). Starting in `klt 0.10.0`, a declared `tools.klt` is the one exception to shape-only: it also gets a `pin` check with role `tool_version` against the running build. See the item-9 example below. |
 | **10** Repo hygiene | `hygiene`: list of paths — each entry a literal path, a `{"glob": "<pattern>"}` object (schema 2), or a `{"path", "attest": "presence"\|"content"\|"yaml", "select"?}` object (mixing is fine) | yes, non-empty | each file exists (`present`, role `hygiene`); a `"presence"` entry omits `content_hash`, so content edits are not drift; a `"yaml"` entry (optional `select`, item 10 only) binds the canonical parse (`sha256-canonical-yaml-v1`), so comments and reformatting are not drift while a change to the canonical representation of the selected content is |
 | | `checks`: list of `{name, argv, cwd?, local_only?, takes_candidate?, timeout_s?}` | yes, non-empty | each exits `0` (`command`, role `audit`); `name` must be unique |
 
@@ -3832,6 +3976,30 @@ keeps its own named check and receives the same exit status or error. An
 intervening command starts a new launch, including a generator that rewrites
 an input for the next measurement. A skipped or carried `local_only` check
 supplies no result. Each new mint or check starts with a fresh launch.
+
+**A new directory per launch: `{klt_scratch}` (issue #11139).** A program that
+requires its output directory not to exist cannot be given a fixed path: it
+succeeds at mint time and fails when `--check` reruns it. Write the literal
+token `{klt_scratch}` in an `argv`, alone or inside a longer argument:
+
+```json
+{"argv": ["mytool", "--out", "{klt_scratch}/out"]}
+```
+
+At launch every occurrence is replaced with the absolute path of one directory
+that is new and empty for that launch, so `{klt_scratch}/out` does not exist
+when the command starts. The directory is made under the system temp directory
+(`TMPDIR`) and removed with everything in it when the launch ends: success,
+non-zero exit, timeout or launch failure. klt keeps and collects nothing
+written there. Only the launch sees the path: `attestation.checks[].argv`, the
+reuse ledger, `--check` and the `--record-run` report keep the token, so the
+envelope and its content hash stay reproducible (the live-only `output_tail`
+holds whatever the command printed). If `TMPDIR` lies inside the repository,
+the command is not launched: its check fails with `error: "launch_failed"` and
+a warning on stderr says why. `klt signoff --record-run` substitutes the token
+the same way. It is the only substitution: there is still no shell and no
+environment-variable expansion, and `cwd` and `documented_argv` are taken
+literally.
 
 `argv` is run directly, never through a shell, with stdin closed. A failing
 command's merged stdout+stderr is kept as a bounded tail (last 20 lines, at most
@@ -4525,6 +4693,38 @@ satisfies the requirement on its own, and an empty list is refused, exit `1`
 this list form as the alternative. Text output labels a listed cold start by
 its `name` (`[PASS] cold_start ac: make ac (exit 0)`).
 
+**The cold-start document: `documentation` (issue #11189).** The document
+that carries a bench's cold-start invocation is usually prose, and it changes
+independently of the bench. List it in the optional top-level `documentation`
+field, so the item-9 envelope itself records that it shipped:
+
+```json
+{
+  "testbenches": [
+    {"path": "tb/ota_ac.spice", "cold_start": {"argv": ["make", "ac"]}}
+  ],
+  "documentation": [{"path": "tb/README.md", "attest": "presence"}]
+}
+```
+
+The entries take the forms every other path list takes. A bare string hashes
+the file, so each edit needs a re-attest. `"attest": "presence"` binds
+existence only: editing the document leaves `--attest --check` at `match` and
+the `--manifest` row `met`, while deleting it fails the check. Each entry
+yields one `present` check with `role: "documentation"`.
+
+- klt checks that the file exists. It does not read it, so it does not verify
+  that the document contains the cold-start invocation.
+- The field is optional, and an inventory without it produces the same
+  envelope as before. When present it must be a non-empty list.
+- It is a list for the whole inventory; there is no per-bench form.
+- A file already listed in `testbenches` cannot be listed here as well
+  (exit `1`): its bytes are already pinned as the bench.
+- `testbenches` entries, their `sources` and their `depends_on` stay
+  content-hashed (issue #5615), and `attest: "yaml"` is refused here.
+- A build without the field refuses the inventory (exit `1`, unknown field).
+  *First ships in the next release after `v0.10.11`.*
+
 **A bench's implementation modules: `sources` (first ships in 0.9.3).** A
 bench whose behaviour lives across an entry point plus the modules it imports
 declares those modules as `sources`, so they are hashed without being
@@ -4766,6 +4966,47 @@ check's outcome, or to the committed envelope itself is drift. The response
 is the shared `--check` drift shape (`schema_version`, `mode: "check"`,
 `report`, `status: "match"|"drifted"`, `drift[]`, `fresh`) plus
 `fresh_status`, the re-attested envelope's own `status`.
+
+**A failed declared command is named, not only diffed (issue #11262).** A
+declared command that exits non-zero makes the re-attested envelope differ
+from the committed one, so `--check` answers `status: "drifted"`, exit `3`,
+exactly as it does for a changed inventoried input. The additive top-level
+`failed_commands` list tells the two apart: every `command` check this run
+ran, or served from the ledger, and did not pass — `[]` when none did:
+
+```json
+"failed_commands": [
+  {
+    "role": "cold_start",
+    "testbench": "sim/tb/inv.spice",
+    "argv": ["ngspice", "-b", "sim/tb/inv.spice"],
+    "cwd": ".",
+    "exit_status": 1
+  }
+]
+```
+
+An entry carries what names the check — its `role`, then `target` / `name`
+/ `testbench` where it has one, the identity keys a `drift[].check` object
+uses — and the `argv` / `cwd` that ran with the `exit_status` it returned.
+`error` appears only on a check that carries one: `timeout` or
+`launch_failed` (`exit_status` is then `null`), or `candidate_mismatch` (a
+`takes_candidate` audit that exited `0` while moving the envelope it was
+handed; see "A command that audits the committed baseline"). The list is
+read off the re-attested checks, not off `drift[]`, so a failed command is
+listed whether or not an inventoried input also changed in the same run.
+
+A non-empty `failed_commands` means a declared command failed in this run,
+which re-attesting alone does not clear: `--attest` writes no envelope from
+a failing run. Fix or re-run what the entry names. The list does not claim
+the inputs are unchanged — `drift[]` says that — and does not say whether
+the failure is transient; the command's own output does (the live
+`output_tail` on the matching `fresh.attestation.checks[]` entry, or the
+`[FAIL]` block of `--format text`). A `local_only` command carried under
+`--check` did not run, so it is never listed even when its committed
+outcome is a failure: it is under `skipped_checks`, and still gives
+`fresh_status: "fail"`. Nor are the non-command failures — presence, pin,
+hash — which `fresh_status` and `drift[]` report as before.
 
 **A drift entry names the check, not only its index (issue #5460).** A
 `drift[]` entry that points at one `attestation.checks[]` entry carries an
@@ -5622,6 +5863,23 @@ klt signoff --manifest manifest.json --check reports/block.signoff.json \
   #6452). A record that cites a PDK-runset LVS report therefore verifies
   across hosts only under `--reproducible` — see "Reproducible records:
   `--reproducible`" below.
+- **`--check` does not verify that cited evidence files are unchanged**
+  (issue #11151). It compares report fields, so editing a cited envelope
+  (even appending a newline) can still read `match` when no compared field
+  moves. A citation's `content_hash` normally pins the input the envelope
+  graded, not the envelope's own bytes. The exception is
+  `content_hash_basis: "evidence_file"` (a pinned, file-backed
+  `functional-verification` citation whose envelope has no
+  `provenance.input`): there the pin hashes the cited file's own bytes, so an
+  edit makes it stale. To gate on the bytes, commit a checksum list of the
+  cited files and run it beside `--check`:
+
+  ```bash
+  # When you commit or re-commit the report: list every cited file.
+  sha256sum reports/block.drc.json reports/block.lvs.json > evidence.sha256
+  # In CI, beside --check: exits non-zero if a listed file changed or is gone.
+  sha256sum -c evidence.sha256
+  ```
 - **A report predating the `build` block verifies normally.** An excluded
   path is skipped whether or not either side carries it, so a report
   committed before issue #2176 still verifies on its graded content instead
@@ -5631,6 +5889,56 @@ klt signoff --manifest manifest.json --check reports/block.signoff.json \
   (`--manifest --check` pointed at a fleet roll-up, or the reverse) — the
   fault there is the path, so it is refused rather than diffed into a
   "drifted" verdict listing every field of both shapes.
+
+#### Which file made an item drift: `drift_files[]` (issue #11186)
+
+A `drift[]` entry names a report field, not a file. When a bound file is
+behind a drifted item, `--manifest --check` also lists it in a top-level
+`drift_files[]`:
+
+```json
+"drift_files": [
+  { "field": "items.8", "item": 9, "partition": null,
+    "path": "design-sources.txt", "status": "stale" }
+]
+```
+
+| Key | Meaning |
+| --- | --- |
+| `field` | The item's `drift[]` pointer prefix. `items.N` is a list position, not the item id (`items.8` above is item 9). |
+| `item`, `partition` | The row's `id` and `partition`. |
+| `path` | The file as the evidence, the report or the manifest names it. A git-scoped member reads `repo@commit:path`. |
+| `status` | `"stale"` (read, and differs) or `"unverifiable"` (could not be read or placed). |
+| `role` | Present for some files: `reference` (`lvs`), `include` (`sim` closure), a `pex` or `functional-verification` input's own role, `samples` (`yield`), `evidence` (a report pinned by its own bytes), `spec`/`statement` (item 6 `not_applicable`), `rationale`/`artifact` (spec rows). |
+| `block` | Present for a file cited by a `composed_of` sub-block. |
+
+The key is absent when no file is behind a drifted item. A file is listed for
+a drifted item when:
+
+- grading refused the item over it — a `stale` file, or an `unverifiable`
+  one when the refusal is `unverifiable_provenance` or the file is a member of
+  an input set or attestation (`verified` members are never listed);
+- a field saying how it verified drifted (`input_verified`, `pex_inputs`,
+  `fv_inputs`, `sim_closure`), including on an item that stays `met`; or
+- a manifest pin taken over the file's own bytes (the `yield` samples
+  document, a self-pinned report) no longer matches.
+
+Drift that no file caused names no file: a manifest pin that does not match
+the hash its envelope records, for example. A `drift[]` entry on the whole
+`items` list (the two sides have different lengths) names no single item, so
+no file is listed for it. `--format text` prints one `drift file: <field>
+<status> <path>` line per entry.
+
+Nothing is added to the report itself, so a report committed before this
+field existed verifies as it did. `status`, the exit code and `drift[]` are
+unaffected.
+
+Not covered: item 11's `klt erc` supply-spec document
+(`provenance.spec.content_hash`); `foundry_cell_exceptions` files (the lapse
+tokens are in `detail`); a pinned runset's deck file; an executed generator's
+`stale_artifact`; `layout_stream_mismatch`, a disagreement between reports
+rather than a changed file; `yield` samples pinned through an
+`artifact_manifest`; and `--fleet --check`.
 
 #### A reworded checklist is not evidence drift (issue #2526)
 
@@ -6315,7 +6623,11 @@ both blocks, a testbench that switches the digital inputs on both legs, and
 Such a report carries an additive `digital_in_place` block — the cell and
 its instance count, the switching cards, the legs, and a modelled /
 not-modelled entry per boundary path — which `klt signoff` quotes on the
-citation. By default it still changes no verdict: an analog partition's item
+citation. A merged runset leg (`klt pex --engine klayout-runset --deck
+<curated>`, issue #11089) carries the same declaration, and its block
+describes the parasitic network that merge wrote
+([`pex.md`](pex.md#on-the-merged-runset-leg-issue-11089)); it grades here on
+the same terms. By default it still changes no verdict: an analog partition's item
 7 grades `met` on any passing `pex` report, with or without the block. An
 analog item-7 entry may set `require_digital_in_place` to make the block
 load-bearing. A report without it, including an undeclared enclosing-top run,
@@ -7943,6 +8255,23 @@ Semantics:
     flag must agree with the selected nets' RC models, and a ladder requires
     `extraction.distributed_rc`. The substrate tie must match the extraction's
     tie, which also records its reference node.
+  - **On a merged runset leg** (issue #11089: `extraction.engine` is
+    `"klayout-runset"`) the prescribed statement is that leg's own, and it is
+    recomputed from the `extraction.net_correspondence` the merge published
+    rather than from the curated fields above, which the merged envelope does
+    not carry. The envelope must be a merged leg that attached at least one
+    card (`net_correspondence.attached_card_count` of 1 or more): a plain
+    runset leg never carries the block, so an engine statement without one is
+    `digital_not_in_place` too. `inter_block_coupling.modelled` must be `true`
+    exactly when `unmatched_curated_clusters` and `omitted_couplings` are both
+    empty, `lateral` and `shared_supply_ground.distributed_rc` must be
+    `false`, the `coverage` counts must match the correspondence's lists, and
+    `substrate.dc_tie` must equal `net_correspondence.substrate_return` — so
+    a partial merge edited to read as a complete one, or a tie that was not
+    written, fails. Partial coverage itself is **disclosed, not graded**: a
+    block whose coupling entry reads `modelled: false` with its `coverage`
+    names what the merge left out still stands as the claim, bounded by that
+    statement, and the citation carries it.
 
   Signoff takes the placement count, switching cards and simulated legs from
   the cited report. Reproducing those observations requires the PEX inputs
@@ -8234,11 +8563,11 @@ campaign was known to clear. No new field, no `schema_version` bump.
 
 #### Item 6's evidence needs the `[yield]` extra (issue #2466)
 
-Item 6 accepts only a `yield` envelope, and `klt yield` requires the
-`klt_yield_native` Rust extension. Install it with
-`pip install 'klayout-tools[yield]'`: as of 2026-11-06 the prebuilt
-`klt-yield-native` 0.1.0 wheel (Linux x86_64, macOS arm64) is on PyPI and the
-extra resolves for klayout-tools 0.9.1 and later; other platforms need a repo
+Item 6 accepts only a `yield` envelope. Producing one with `klt yield` requires
+`klt-yield-native>=0.2.0,<0.3`. Upgrade with
+`pip install --upgrade 'klayout-tools[yield]'` and regenerate evidence that
+used count entries or per-corner sigma limits with 0.1.0. That wheel could
+silently skip those checks. Platforms without a compatible wheel need a repo
 checkout with a Rust toolchain. A bare
 `pip install klayout-tools` and the git-pinned (`@git+…`) form do not
 include it either (see
@@ -9251,18 +9580,18 @@ interconnect between sub-blocks) — not something `composed_of` decides.
 | `content_hash_unresolved` | object | Present when a `yield` report names a samples document and signoff cannot resolve its hash (issues #2197 and #5963). `samples` is the report's reference and `searched` lists the disk paths tried, in order. Paths excluded by the git index are omitted, so the list can be empty (#6139). If a declared store manifest also fails to supply the digest, `artifact_manifest` names its path and `reason` is one of `manifest_unreadable`, `manifest_invalid`, `member_missing`, `duplicate_member`, or `ambiguous_member`. A passing unpinned entry carries the object on its citation. For a pinned unmet item it appears in `detail.content_hash_unresolved`. The field is absent when a digest resolves or the report names no samples document — an absent key never means "the input was verified", only that this particular failure mode did not occur; the byte-verification verdict lives in `input_verified`. Quoted, never graded on — a manifest that pins `content_hash` for this item still renders `unmet`/`unverifiable_provenance` on its own when no digest resolves, independent of this field. |
 | `exit_status`   | integer         | `0`, *inferred*, for a file-backed entry (a readable, passing envelope implies its producing command exited zero); the subprocess's *actually observed* return code, for a command-backed entry. |
 | `body_bias`     | object          | **`pex` citations only**, and only when the cited envelope carries a `body_bias` block (issue #1983): `{"status", "unbiased_device_count", "unbiased_nets"}`, reduced from it — whether the extracted netlist these post-layout numbers were measured on had a DC bias path for every device body. `status: "not_assessed"` (issues #6559/#11088: a `klt pex --engine klayout-runset` leg whose own netlist could not decide every body; the same leg is quoted `biased`/`unbiased` with counts when it decides) carries `null` for both `unbiased_device_count` and `unbiased_nets` — not `0` / `[]` — and the text rendering prints no count for it; the same citation then also carries `pex_extraction` (`{"engine", "parasitics_carried", "params_not_carried"}` plus `substrate_return` when present, quoted from the cited envelope's `extraction`; absent for a curated-deck run), rendered as a `pex extraction:` text line beside `body bias:`. **Absent** for any other kind, and for `pex` evidence committed before `klt pex` reported it — an absent `body_bias` means "this artifact made no body-bias statement", never "every device body was biased". See "Device-body bias is reported, not graded" above. |
-| `digital_in_place` | object | **`pex` citations only**, and only when the cited envelope carries a `digital_in_place` block (issue #10244): the block verbatim — `{"top", "cell", "instance_count", "stimulus": {"sources", "cards", "legs", "verification"}, "boundary_paths": {"inter_block_coupling", "shared_supply_ground", "substrate"}}` — the run's own statement that its extraction had the digital block placed and switching: the cell counted off the layout hierarchy, the switching source cards (each `{testbench, source, card}`, plus `tran_stop_s` since issue #10301: the transient stop time the card's first edge was checked against, or `null`), the legs they ran on (requested legs in `planned_legs` for a failed or incomplete run), and a modelled / not-modelled entry per boundary path (`shared_supply_ground` and `substrate` are never modelled). `stimulus.verification` is always `"source_cards_only"`. Rendered as a `digital in place:` text line after `body bias:`. **Absent** for any other kind and for a `pex` report that declared nothing — an absent key means "this artifact makes no digital-in-place statement", never "the digital block was in place". Reported on every citation that carries it; graded only by the entry-level `require_digital_in_place` opt-in, which renders a report without it `unmet` / `digital_not_in_place` instead (see "Item 7: a coupled run grades the digital-in-place claim" above). |
+| `digital_in_place` | object | **`pex` citations only**, and only when the cited envelope carries a `digital_in_place` block (issue #10244): the block verbatim — `{"top", "cell", "instance_count", "stimulus": {"sources", "cards", "legs", "verification"}, "boundary_paths": {"inter_block_coupling", "shared_supply_ground", "substrate"}}` — the run's own statement that its extraction had the digital block placed and switching: the cell counted off the layout hierarchy, the switching source cards (each `{testbench, source, card}`, plus `tran_stop_s` since issue #10301: the transient stop time the card's first edge was checked against, or `null`), the legs they ran on (requested legs in `planned_legs` for a failed or incomplete run), and a modelled / not-modelled entry per boundary path (`shared_supply_ground` and `substrate` are never modelled; on a merged runset leg, issue #11089, the entries describe the cards the merge wrote and the coupling entry carries a `coverage` object, rendered as `coverage=complete` or `coverage=partial (…)` in the text line). `stimulus.verification` is always `"source_cards_only"`. Rendered as a `digital in place:` text line after `body bias:`. **Absent** for any other kind and for a `pex` report that declared nothing — an absent key means "this artifact makes no digital-in-place statement", never "the digital block was in place". Reported on every citation that carries it; graded only by the entry-level `require_digital_in_place` opt-in, which renders a report without it `unmet` / `digital_not_in_place` instead (see "Item 7: a coupled run grades the digital-in-place claim" above). |
 | `parts`         | array\<object\> | **Item 11 citations only** (issue #2025): every artifact of the compound cited set, each in this same citation shape (minus `parts`/`power_delivery`), in `erc`/`lvs`/`place-and-route` order. The top-level fields above describe the *leading* (`erc`) part, so a consumer written before item 11 existed still reads a well-formed citation; nothing a reader needs is reachable only through `parts`. For a **grouped** citation (issue #5597) these are the *leading group's* parts, and every group's own parts live in the item-level `citations` array (one compound citation per group, in manifest order) beside `citations_graded` and `members_covered`/`members_total` — see "Item 11 is compound" above. **Absent** for every other item. |
 | `power_delivery`| object          | **Item 11 citations only** (issue #2025): `{"partition_kind", "supply_nets", "pdn", "strap_layers", "tapcell_master", "power_connectivity_status", "ties_checked_by_assertion", "ties_checked_by_well_assertion", "supply_unlabelled_islands"}`, plus `tapless: true` (issue #4199) only when the cited P&R response states a tapless library (`tapcell_master` is then null by design), plus `disclosed_undeclared_tie_classes` when present, plus `power_ports` (issue #2839) only when the provisional port-accessibility half was graded (see "Item 11 port accessibility") — what the grading actually resolved, so a `met` verdict states which supplies were declared and which branch proved them. `pdn` is `false` (with `strap_layers: []`, `tapcell_master: null`) for an analog or full-custom block that cited no `place-and-route` response — "no PDN citation", not "a PDN was checked and found missing", which renders `unmet`/`no_pdn` instead. `ties_checked_by_assertion` (array\<string\>, issues #2234 and #9067) quotes the cited ERC run's own `erc_coverage.checked_by_assertion`: the `erc.missing_tie` work identities whose tap region **or net** came from a caller assertion (`ties[].tap_boxes` for the tap region, `ties[].anchor` for the net) rather than PDK-marker narrowing or label text — `[]` for a run that used neither, and for ERC evidence produced before that field existed. It does not change the verdict (an asserted tie is graded `met` exactly as a marker-derived one, and a degenerate or unmatched assertion is rejected by `klt erc` itself); it states which ties rested on the caller's word, without re-opening the cited envelope. The list is flat: it does not say which of the two forms a given tie used. `ties_checked_by_well_assertion` (array\<string\>, issues #2255 and #2540) quotes that run's `erc_coverage.checked_by_well_assertion` the same way, for the **well** side: the work identities whose well side rested on caller-named coordinates, in either of two forms — the substrate region itself asserted (`ties[].well_layer: null` + `ties[].well_boxes`) because the block draws no well/tub layer at all (the native-substrate case), or a *drawn* well whose class selection was named in boxes (`ties[].well_requires_boxes` / `ties[].well_excludes_boxes`) because no drawn layer separates the tub's two bias classes. `[]` for a run using neither, and for ERC evidence produced before those fields existed. Kept as a separate list because it is a separate, weaker claim: one says which drawn geometry is the tap or which conductor is the net, the other says how the well side was named. It does not change the verdict either — `klt erc` rejects an assertion indistinguishable from the whole top-cell extent as `degenerate_well_assertion`, and a box selection that kept every shape of the drawn layer or none of them as `degenerate_well_selection`, both landing in `erc_coverage.skipped` where this item already refuses to read them as a clean missing-tie verdict. A purely marker-layer selection (`well_requires`/`well_excludes`) stays out of this list: the stream draws its own partition. `supply_unlabelled_islands` (object, issue #2524) is the **severed-rail negative** this item could not previously state: `{<declared supply name>: <nets[].unlabelled_islands>}` for each cited supply whose ERC spec declared the `stackup` roles it owns (`nets[].roles`, issue #2510), every value `0` for a met item. `erc.unconnected_net` counts islands *carrying the declared label*, so a single-label rail severed into a labelled piece and an unlabelled orphan grades clean — this key is what says the clean read was measured over the whole conductor on the owned roles, not only over what carried a label (its non-zero counterpart is `erc.unlabelled_conductor`, already an `unmet`/`supply_not_continuous` blocker in the table above). `{}` when no cited supply declared `roles`, and for every ERC envelope produced before those keys existed — the honest "not measured", never a fabricated zero, so a grader can tell "checked, and it is zero" from "nobody asked". Like the two assertion lists, it does not change the verdict; it states the negative the verdict rests on. `disclosed_undeclared_tie_classes` (array\<object\>, issue #2623) is the **partial-declaration** counterpart of `detail.ties_disclosure_reason` below: `[{"class", "reason"}, …]`, one entry per `erc.missing_tie:["<class>"]` the cited ERC run recorded in `erc_coverage.inapplicable` with a disclosed reason (`ties_disclosure.undeclared_classes`, issue #2541) — a well class the spec names as inexpressible or tool-limited *alongside* at least one other tie it did declare and get checked (the `tie_count > 0` path this item is already `met` on). It does not change the verdict — the declared, checked tie(s) already carry the item to `met` on their own merits, and a disclosure is never a substitute for a computed result — it only states, in the report of record, that a second class was considered and why it could not be checked. **Absent** (not an empty list) whenever the cited run disclosed no named class, so a run predating #2541 or naming none renders this citation exactly as it did before this key existed. These are **per-stream facts** (issue #5597): on a grouped citation every group's `citations` entry carries its own `power_delivery` block, and the values are never merged across groups — each stream proves its own grid. |
-| `coverage`      | object          | **`drc` citations only**, and only when the cited envelope carries a `coverage` block (issue #2002): `{"layers_in_stream_without_rules", "rules_skipped", "deck_scope"}`, quoted verbatim from it — the three fields [`design-evidence-tiers.md`](../design-evidence-tiers.md) item 3 requires a DRC claim to disclose. Under `require_full_coverage_disclosure` (issue #10182) the object also carries the report's `unmodeled_rules` and `approximated_rules`, the two further fields that ratchet compares. **Absent** for any other kind, and for DRC evidence committed before `klt drc` reported coverage — an absent `coverage` means "this artifact reported no coverage", never "this deck has no gaps". See "DRC coverage is reported, not graded" above. |
-| `waived`        | object          | **`drc` citations only**, and only when the cited report comes from a `--waivers` run (issue #9549) — it carries `waived_count` or a `provenance.waivers` block: `{"waived_count", "waived_rule_counts", "waivers_content_hash"}`, quoted from it — how many markers the reviewed waiver file moved out of the `clean`, under which rule ids, and the `provenance.waivers.content_hash` pinning that file. **Absent** for a report from a run that used no `--waivers` and for every other kind — an absent `waived` means "no waiver file was used", never "nothing was waived"; a run whose file matched nothing reports `waived_count: 0`. Never consulted by any grading rule. See "DRC waivers are reported, not graded" above. |
+| `coverage`      | object          | **`drc` citations only**, and only when the cited envelope carries a `coverage` block (issue #2002): `{"layers_in_stream_without_rules", "rules_skipped", "deck_scope"}`, quoted verbatim from it — the three fields [`design-evidence-tiers.md`](../design-evidence-tiers.md) item 3 requires a DRC claim to disclose. Under `require_full_coverage_disclosure` (issue #10182) the object also carries the report's `unmodeled_rules` and `approximated_rules`, the two further fields that ratchet compares. **Absent** for any other kind, and for DRC evidence committed before `klt drc` reported coverage — an absent `coverage` means "this artifact reported no coverage", never "this deck has no gaps". Under `redact_coverage_names` (issue #11001) each field is `{"count", "sha256"}` — a count and a salted digest of the same entries, never a name — and the object carries `"redacted": true` first. See "DRC coverage is reported, not graded" above. |
+| `waived`        | object          | **`drc` citations only**, and only when the cited report comes from a `--waivers` run (issue #9549) — it carries `waived_count` or a `provenance.waivers` block: `{"waived_count", "waived_rule_counts", "waivers_content_hash"}`, quoted from it — how many markers the reviewed waiver file moved out of the `clean`, under which rule ids, and the `provenance.waivers.content_hash` pinning that file. Under `redact_coverage_names` (issue #11001) the per-rule map is replaced by `waived_rule_count` (how many rule ids it named) and the object carries `"redacted": true`: no rule id reaches the report. **Absent** for a report from a run that used no `--waivers` and for every other kind — an absent `waived` means "no waiver file was used", never "nothing was waived"; a run whose file matched nothing reports `waived_count: 0`. Never consulted by any grading rule. See "DRC waivers are reported, not graded" above. |
 | `deck_drift`    | object          | **Every `drc`, `lvs`, and `erc` citation** (issues #9550 and #9650) carries `{state, cited_deck_content_hash, running_deck_content_hash, cited_klt_version}`. The state is `current` for equal hashes, `stale` for different known hashes, and `unverifiable` when a hash or deck is unavailable or the citation is an LVS runset. A DRC cross-check citation adds `engines` with one entry per side. Each list member and each LVS or ERC part of a compound citation carries its own disclosure. `--format text` prints a line for each stale report, and `signoff --check` excludes the field from its comparisons. All other citation kinds omit the field. Only an explicit `current` confirms a deck match. See "Deck drift in signoff citations" above. |
 | `reference_drift` | object        | **`lvs` citations only** (issue #9684): `{"state", "reference", "cited_reference_sha256", "current_reference_sha256"}` — the cited report's own `environment.reference_sha256` against the hash of the reference netlist now placed from this grading context (`reference` is the path the report recorded). `state` is `"current"` (a placed reference matches), `"stale"` (reference files were read and none matches — `klt lvs --check` exits `3` on the same row) or `"unverifiable"` (no recorded hash, or no readable, git-tracked reference can be placed — never `"stale"`). **Always present** on an `lvs` citation, including item 11's `lvs` part in `citation.parts[]`. Unlike `deck_drift` it is graded: a `"stale"` reference makes the item `unmet` with `reason: "stale_evidence"` and `detail.reference_drift` (this entry) plus a `hint`, so a `"stale"` entry is never on a `met` citation. `--check` leaves the field out of its comparison. **Absent** for every other kind. See "A drifted LVS reference refuses `met`" above. |
 | `yield_campaign` | object | **`yield` citations only**, and only when the cited report carries at least one measurement (issue #2467): `{"sample_size", "undersized_measurements", "negative_control", "measurements_without_negative_control", "undetected_negative_controls", "not_applicable_negative_controls"}` — the campaign's own sample-size and negative-control state, rolled up across `measurements[]`. `sample_size` is `"insufficient"` when any measurement says so, `"sufficient"` when at least one says so and none says otherwise, and `null` when none states a verdict; `negative_control` is `"not_detected"` when any declared control failed, `"detected"` when at least one was declared and every declared one detected, and `"not_declared"` when none was declared. The first two name-lists are in the report's own measurement order. `not_applicable_negative_controls` (issue #4523) lists `{"name", "reason"}` for each measurement whose control verdict is `"not_applicable"` with a non-empty reason: such a measurement is excluded from the other two lists and never makes `negative_control` `"detected"` (a campaign where every control is N/A rolls up to `"not_declared"`); one without a reason fails closed and counts as undetected. Signoff discloses the reason; it does not judge it. On a `"met"` citation the refusing values (`"insufficient"`, `"not_detected"`) can never appear — those render `unmet`/`undersized_sample` or `unmet`/`negative_control_not_detected` instead, carrying this same block as the item's `detail.yield_campaign`. **Absent** for any other kind, and for a report with no measurements — an absent key means "this artifact made no campaign statement", never "the campaign was disciplined". See "Campaign discipline on item 6" below. |
 | `artifact_binding` | object | **Items 1, 2, 9 and 10, `generic` citations only** (issue #2718): `{"t1_item", "path", "content_hash", "input_verified", "members"?, "summary"?, "source"?}`. `members` (issue #3044) is present only for a set binding (`provenance.input.paths`) — `[{"path", "content_hash", "status"}]` with `status` of `verified`/`stale`/`unverifiable`, `content_hash` then being the set's combined digest and `path` `null`; an unmet set citation carries the same list as the item's `detail.artifact_binding.members`; an unmet single-path citation carries a one-entry `detail.artifact_binding.members` with a `reason` instead (issue #9471 — see `unverifiable_provenance` below). These are the item the attestation declared, the audited artifact exactly as its `provenance.input.path` names it (a string or a `{path, scope}` object), the hash that artifact re-hashed to, and `input_verified` (always `true` on a met row). `summary`/`source` are echoed when the envelope carries them as strings, and are never graded. `attestation` (issue #2844) — `{"producer", "inventory_schema_version", "check_count", "passed_count", "description"?}` — is echoed when the envelope carries an `attestation` block naming a `producer` (every `klt signoff --attest` envelope does), and is never graded; its `description` (issue #5573) is the envelope's claimant scope disclosure, echoed verbatim under the same never-graded rule when the envelope carries a non-empty one and omitted otherwise. **Items 1 and 2 only** (issue #2887): a `regeneration` object `{"generator", "regenerated_hash", "executed_by_klt"}` is added when the attestation carries a matching `provenance.regeneration` claim; `executed_by_klt` is `false` unless the opt-in generator execution above ran an approved generator successfully (then `true`, with an `execution` block). It is absent when no claim was made. **Absent** on every other citation, including a native-kind citation of item 2 (items 1, 9 and 10 no longer accept native citations). On item 2 an absent key means "a passing envelope was cited, but nothing ties it to the item's subject matter". See "Items 1, 2, 9, and 10: bind them to an audited artifact" above. |
 | `coverage_qualification` | object | Present when the cited envelope's versioned `coverage` block classifies as `partial` (issue #2109). Contains `reason: "partial_coverage"` and up to the first 20 `skipped` records in producer order (issue #4286). When any record represents multiple units or the list exceeds 20 records, `skipped_total` and `skipped_by_reason` sum `count` across the full list, using one for each omitted count. `truncated: true` indicates that some records were left out of the display. The complete list stays in the cited envelope identified by `file` and `content_hash`. This disclosure comes from the common coverage block and is independent of signoff's grading. A malformed block omits this qualification. Its refusal identifies the evidence and validator error in `detail.cited_evidence` and `detail.coverage_error`. |
 | `pointer`     | string          | **Present only when the evidence entry carried a `pointer`** (issue #5815): the RFC 6901 selector, verbatim, naming where inside the cited document the graded envelope lives — so a citation of *part* of a composite document (one side of a cross-check report, say) is distinguishable in the JSON from a whole-envelope citation of the same file. **Absent** when the entry named none (including the empty pointer `""`, which denotes the whole document). Never consulted by any grading rule — see "Citing an envelope nested inside a composite report" above. |
-| `drc_crosscheck` | object      | **Cross-check (`--engine both`) `drc` citations only** (issue #5815): `{"mode": "crosscheck", "engines": {"curated": …, "native": …}, "comparison_state"}` — what the citation actually graded. Each engine's entry is `{"status", "coverage"}` (its own status token and its three item-3 `coverage` fields, present only when that side carries a coverage block), or `null` for a native side that is absent (`reports.native: null` — the engine was unavailable or failed; the envelope then grades `unmet` on its own `not_checked`, so this appears on a `met` citation only for a hand-shaped artifact). `comparison_state` is the comparison block's own state token. **Absent** for every single-engine citation, and for a side-selected cross-check citation (a `pointer` citation grades the selected side as a standalone envelope). Disclosure only, never graded on — see "Citing a `--engine both` (cross-check) DRC report" above. |
+| `drc_crosscheck` | object      | **Cross-check (`--engine both`) `drc` citations only** (issue #5815): `{"mode": "crosscheck", "engines": {"curated": …, "native": …}, "comparison_state"}` — what the citation actually graded. Each engine's entry is `{"status", "coverage"}` (its own status token and its three item-3 `coverage` fields, present only when that side carries a coverage block), or `null` for a native side that is absent (`reports.native: null` — the engine was unavailable or failed; the envelope then grades `unmet` on its own `not_checked`, so this appears on a `met` citation only for a hand-shaped artifact). `comparison_state` is the comparison block's own state token. **Absent** for every single-engine citation, and for a side-selected cross-check citation (a `pointer` citation grades the selected side as a standalone envelope). Disclosure only, never graded on — see "Citing a `--engine both` (cross-check) DRC report" above. Under `redact_coverage_names` (issue #11001) each engine's `coverage` is the redacted form, `{"redacted": true, <field>: {"count", "sha256"}}`. |
 | `scoring_command` | object | **`functional-verification` citations whose report has `engine: "command"` only** (issue #10814): `{"argv", "statement"}` — the report was scored by the caller's own runner (`testbench.command`), not by klt. `argv` is the report's `environment.command.argv`, verbatim, or `null` when it records none; `statement` says the caller's command gave the verdict and that klt did not simulate or score the regression and cannot verify which sources the runner used. Present wherever the verdict is repeated: `citation`, every `citations[]` member, every `citations_graded[]` entry, and a refusal's `detail.cited_evidence`. Not the citation's `command` field, which is the command `klt signoff` itself ran. **Absent** for a report from any other engine and for every other kind. Never graded; `--format text` renders it as a `scoring command:` line — see "Digital-flow evidence" above. |
 
 #### `reason` values
@@ -9294,7 +9623,7 @@ actually ran and failed):
 | `"unverifiable_provenance"` | no  | The check passed, and the manifest pins a `content_hash`, but the resolved envelope carries no input hash at all (`null`) — a command-backed `functional-verification` citation of a **legacy** report (from a `klt` predating the `provenance` block, issue #5550) or an `options.from_synthesize` one (`provenance.input` is `null` by design), where a command's stdout is not a stable file to re-hash (a *file-backed* one of either is re-hashed by the grader, issue #4893), or an unprovenanced `generic` envelope. Distinct from `"stale_evidence"`: no revision was ever recorded to compare against, so the remedy is to re-produce the evidence with a producer that records provenance, not to re-run the same one again. The item carries `detail.content_hash_pin: "unverifiable"` and a `detail.content_hash_pin_note` naming the envelope kind (issue #3747). **Item 11 only** (issue #2496): also rendered when the cited `erc` part's spec document could not be verified at all — the envelope carries no `provenance.spec.content_hash` (it predates issue #2049), or the document could no longer be hashed on this second read. **Items 1, 2, 9 and 10, artifact-anchored `generic` citations** (issue #2718): also rendered when the artifact `provenance.input.path` names cannot be found or read from the grading context (`input_verified: null`), so the binding is only the envelope's own claim. That row's `detail.artifact_binding.members` is one `{path, content_hash, status: "unverifiable", reason}` entry naming the bound artifact and why nothing was re-hashed (issue #9471), with `detail.hint` the remedy it implies — `reason` being: `untracked` — the candidate lies inside the graded checkout and is not tracked by its git index, the grading basis since issue #5857 (never committed, gitignored, or reached through a local symlink), read from the index rather than the working tree so a never-committed file is as `untracked` in a fresh clone, where it is absent, as on the host that has it; `git add` and commit it. `not_found` — nothing is on disk from this grading context and no index dropped it: a tracked file deleted from the working tree (`git checkout -- <path>`), a tree with no index to ask, or a candidate outside the graded checkout, which is asked of no index whatever repository sits above it on the grading host (issue #9327) — a legacy absolute host path (issue #2340) that is absent reads `not_found` here, not `untracked`. `unreadable` — something is there but is not a file the grader can hash. `unresolvable_scope` — a `scope: "repo"` path with no repo root to resolve against: pass [`--repo-root`](#grading-outside-a-git-checkout---repo-root) or grade from inside the checkout. `no_recorded_hash` — `provenance.input.content_hash` is empty, so nothing was compared; re-produce the envelope. **A `klt signoff --attest` citation whose inventory can hold glob members** (issue #10732): also rendered when its globs cannot be re-expanded, as one `{path, content_hash, status: "unverifiable", reason}` row naming the inventory beside a `detail.hint` — `glob_unlistable`: the repo root being graded has no git index of its own (a `.git`-less copy under [`--repo-root`](#grading-outside-a-git-checkout---repo-root), including one inside another repository), and a glob expands from the index, never from the filesystem; grade inside the checkout. `inventory_unreadable`: the envelope records an inventory `schema_version` that allows globs and binds nothing that reads back as the attested inventory; re-attest. An envelope that records no hash *key* at all never gets this far — it is the `content_hash_pin: "unverifiable"` case above, with no `artifact_binding` — and a set binding keeps its per-member `status` list without a `reason`. The verdict, `citation: null` and the exit code are unchanged; text output lists `member <path>: unverifiable (<reason>)`. **A `functional-verification` citation whose entry names a `request`** (issue #10460): also rendered when that request could not be compared with the report's `provenance.request_sha256` — the document is missing, not JSON or untracked, or the report records no such digest — so the comparison the entry asked for never ran. `detail.fv_inputs` carries the request with `status: "unverifiable"`; a stale source or request reads `stale_evidence` instead. |
 | `"wrong_kind"`            | yes | The evidence resolved to a recognised, *passing* envelope, but its classified kind is not one this item accepts — item 3 requires `"drc"` and item 4 requires `"lvs"` (issue #1987: a `klt extract` report, which cannot fail, no longer satisfies either), item 5 requires `"sim"` for an analog partition and `"sta"`/`"functional-verification"`/`"sim"` for a digital one, item 6 requires `"yield"`, and item 8 requires `"generic"` (issue #2044 — see "Items 5, 6 and 8 are kind-restricted too" above), item 7 requires `"pex"` for an analog partition and `"pex"` or `"functional-verification"` for a digital one (see "Item 7 is kind-restricted, per block kind" above), items 3-7 and 11 reject a `"generic"` citation (see "Generic evidence (opt-in, non-`klt`-native)" above; items 1, 2, 9 and 10 refuse a bare one as `"unanchored_evidence"` instead), every item other than item 11 rejects an `"erc"`, `"place-and-route"`, `"socket-check"` or `"lef-abstract"` citation (see "Item 11 is compound" above), and **every** item rejects a `"power"` citation. (A cited item-11 *set* that is merely missing the `erc` or `lvs` part renders `"power_delivery_parts_missing"` instead, issue #4193.) The cited check did not fail on its own terms; it simply does not prove what this item requires. |
 | `"unanchored_evidence"`   | yes | **(issue #2718)** **Items 1, 2, 9 and 10 only.** The evidence resolved to a *passing* `generic` envelope, but it is not bound to an audited artifact. Either the envelope declares no `t1_item` (or a non-integer one), or it names no usable `provenance.input.path`, or the manifest entry pins no `content_hash`. The envelope's `status` is then only its author's word. Add the binding; there is nothing to re-run. A non-integer `t1_item` renders this for item 8 too. See "Items 1, 2, 9, and 10: bind them to an audited artifact" above. |
-| `"coverage_undisclosed"`  | no  | **(issue #5789)** **Item 3 only, and only under `require_coverage_disclosure` or `require_full_coverage_disclosure`.** The cited `klt drc` report graded `met` on `status: "clean"`, but the claim's `coverage_disclosed` declaration is not set-equal to the coverage the report itself states — three fields under the former, five (adding `unmodeled_rules` and `approximated_rules` by rule id) under the latter: `detail.coverage_undisclosed` names per field the `missing` entries (reported, not claimed) and `extra` entries (claimed, no longer reported — deck drift), or carries `reason: "no_coverage_block"` for pre-#2002 evidence that states no coverage at all, or `reason: "malformed_coverage_field"` with `fields` naming each compared coverage field that is present but not a list (issue #10243 — evidence that cannot be read as written is never shown disclosed, whatever the declaration says). The item also carries `detail.cited_evidence` (the citation a `met` item would have had). Fix the declaration, or regenerate against the deck the claim describes. See "DRC coverage is reported, not graded" above. |
+| `"coverage_undisclosed"`  | no  | **(issue #5789)** **Item 3 only, and only under `require_coverage_disclosure` or `require_full_coverage_disclosure`.** The cited `klt drc` report graded `met` on `status: "clean"`, but the claim's `coverage_disclosed` declaration is not set-equal to the coverage the report itself states — three fields under the former, five (adding `unmodeled_rules` and `approximated_rules` by rule id) under the latter: `detail.coverage_undisclosed` names per field the `missing` entries (reported, not claimed) and `extra` entries (claimed, no longer reported — deck drift), or carries `reason: "no_coverage_block"` for pre-#2002 evidence that states no coverage at all, or `reason: "malformed_coverage_field"` with `fields` naming each compared coverage field that is present but not a list (issue #10243 — evidence that cannot be read as written is never shown disclosed, whatever the declaration says). Under `redact_coverage_names` (issue #11001) the block is marked `"redacted": true` and names no entry: a disagreeing field carries `reported` and `claimed`, each `{"count", "sha256"}`, and a missing salt is `reason: "salt_missing"` — the declaration cannot be compared, so it cannot pass. The item also carries `detail.cited_evidence` (the citation a `met` item would have had). Fix the declaration, or regenerate against the deck the claim describes. See "DRC coverage is reported, not graded" above. |
 | `"stale_artifact"`        | no  | **(issue #2887)** **Items 1 and 2 only.** An artifact-anchored `generic` attestation carries a `provenance.regeneration` claim whose `regenerated_hash` (the hash the attester's own CI got by re-running the generator) differs from the hash the bound artifact re-hashes to. The attested bytes are intact, but they are not what the generator produces: the committed netlist or stream is out of date with its sources, or the generator is nondeterministic. Distinct from `"stale_evidence"`, which means the artifact changed *after* it was attested. `klt signoff` never runs the generator. Regenerate and commit the artifact, then re-attest. See "Items 1 and 2: attesting that the artifact was regenerated" above. |
 | `"layout_stream_mismatch"` | no  | **(issue #9884)** **Item 2 only.** A physical report in the same partition hashed a layout stream outside those item 2 attests. Each physical row keeps its own grade and reason. `detail.layout_stream_mismatch` carries `attested` and one `conflicts[]` row per conflicting report with `item`, `kind`, `citation`, and `content_hash`, plus `pointer` or `cwd` when present. The `detail.hint` suggests re-running the named reports against the attested stream or attesting the stream they ran on. See "Item 2's stream must be the one the physical checks ran on" above. |
 | `"wrong_item"`            | yes | **(issue #2718)** The evidence resolved to a *passing* `generic` envelope whose declared `t1_item` names a different item than the one it is cited for: an attestation replayed across items. Rendered for every item that accepts `generic` (1, 2, 8, 9, 10). An item-8 envelope with no `t1_item` is unaffected. Cite the attestation made for this item. |
@@ -9325,7 +9654,7 @@ actually ran and failed):
 | `"lef_power_pin_missing"` | no  | **Item 11 only** (issue #2839). No `klt lef-abstract` envelope is cited, or its abstract has no `PIN` named for the supply. |
 | `"lef_power_pin_mismatch"` | no | **Item 11 only** (issue #2839). The LEF pin disagrees with the GDS port: its `USE` is not `POWER`/`GROUND` or differs, its `PORT` is not drawn geometry, it came from another GDS layer, its rectangles do not touch the port, or the macro `SIZE` differs from the socket outline. `detail.power_ports.findings[].aspect` says which. |
 | `"not_post_layout"`       | yes | The evidence resolved to a recognised, *passing* envelope **of a kind this item accepts**, but that run is not the post-layout run the item requires — today, a `klt functional-verification` regression cited for item 7 that ran without SDF back-annotation (`environment.sdf` is `null`), i.e. the pre-layout zero-delay simulation item 7's own checklist text excludes. Deliberately distinct from `"wrong_kind"`: the artifact *is* the right one, it just has to be re-run against the post-route netlist with SDF timing. An annotated run that *did* run post-route but dropped SDF module-path delay is not refused here — that is `check_failed`, and only under the entry-level `require_sdf_delay_complete` opt-in (issue #9512; see "Opt-in: `require_sdf_delay_complete`"). |
-| `"digital_not_in_place"` | yes | **(issue #10244)** **Item 7, analog partition, and only under the entry-level `require_digital_in_place` opt-in.** The cited `klt pex` report passed on its own terms but makes no digital-in-place statement: it has no `digital_in_place` block (the analog cell extracted alone, or evidence committed before #10244), or the block fails the field and consistency checks in the coupled-run section above — since issue #10301 that includes a quoted switching card that provably never switches (equal `PULSE` levels, all-equal `PWL` values, a first edge at or past its `tran_stop_s`). An undeclared enclosing-top run also receives this reason. `detail.hint` names the remedy: cite a `klt pex` run that declared `--digital-in-place CELL --digital-switch-source NAME` on the enclosing `--top`, or drop the option from the entry. **(issue #10301)** A well-formed block that declares another cell than the entry's `digital_in_place_cell` receives it too, with `detail.expected_cell`, `detail.reported_cell` and a hint naming the cell to declare. The `no_parasitics` and `model_set_mismatch` checks take precedence. Without the opt-in, a report that passes the other checks grades `met`. See "Item 7: a coupled run grades the digital-in-place claim" above. |
+| `"digital_not_in_place"` | yes | **(issue #10244)** **Item 7, analog partition, and only under the entry-level `require_digital_in_place` opt-in.** The cited `klt pex` report passed on its own terms but makes no digital-in-place statement: it has no `digital_in_place` block (the analog cell extracted alone, or evidence committed before #10244), or the block fails the field and consistency checks in the coupled-run section above — since issue #10301 that includes a quoted switching card that provably never switches (equal `PULSE` levels, all-equal `PWL` values, a first edge at or past its `tran_stop_s`), and since issue #11089, on a merged runset leg, a boundary-path statement that does not match the recomputed one for the envelope's `net_correspondence`. An undeclared enclosing-top run also receives this reason. `detail.hint` names the remedy: cite a `klt pex` run that declared `--digital-in-place CELL --digital-switch-source NAME` on the enclosing `--top`, or drop the option from the entry. **(issue #10301)** A well-formed block that declares another cell than the entry's `digital_in_place_cell` receives it too, with `detail.expected_cell`, `detail.reported_cell` and a hint naming the cell to declare. The `no_parasitics` and `model_set_mismatch` checks take precedence. Without the opt-in, a report that passes the other checks grades `met`. See "Item 7: a coupled run grades the digital-in-place claim" above. |
 | `"model_set_mismatch"` | yes | **(issue #10462)** **Item 7 only.** The cited `klt pex` report says `pass` while its own `model_mismatch` block names a `model_set` divergence (`kind: "model_set"`, issue #2402): the schematic and extracted legs instantiated different device models, so every `delta[]` row compared two different circuits, not a parasitic effect. Since #9443 `klt pex` reports such a run `not_checked` itself (`check_failed` here); a report written before that grading says `pass` beside the finding, and this gate refuses it instead. `detail.hint` names the remedy: re-run `klt pex` with the same models on both legs, `--flatten-schematic` for a hierarchical reference, under a `klt` that reports a `model_set` mismatch as `not_checked`. A `count_only` finding and a `null` or absent `model_mismatch` grade exactly as before. Graded after `no_parasitics`, so a leg with no parasitics keeps that reason, and before `digital_not_in_place`. See "`model_set_mismatch` vs. all of them" above. |
 | `"nothing_checked"`       | yes | The evidence resolved to a recognised envelope of a kind this item accepts, whose own `coverage` block states that the run checked **nothing** (`coverage.nothing_checked: true`, issue #1996) — a DRC deck gated behind an unset `--deck-var`, a `klt sim` corner matrix that expanded to zero corners, a `klt pex` run with no `delta[]` row (including a `klt pex --extract-only` report, issue #3739). Rendered whether the envelope's own `status` is the kind's success token or the common rollup's zero-coverage token `"not_checked"` (issue #5479) — the two differ only in what the producer called the run, and a run that measured nothing is not a run that failed. The cited check did not fail on its own terms; it measured nothing, so its `status` says nothing about the design. The item carries `detail.nothing_checked_reasons` (the envelope's own reason codes) and `detail.cited_evidence` (which artifact was read, in the same shape a `met` `citation` has); `citation` itself stays `null`, as on every unmet item. See "A check that checked nothing is refused, not reported" above. |
 | `"undersized_sample"`     | yes | **(issue #2467)** **Item 6 only** today. The evidence resolved to a recognised, *passing* `klt yield` envelope, but at least one of its own measurements reports `sample_size.verdict: "insufficient"` — the report stating, about itself, that the draw it published is not sized for the claim (`required_n`/`required_n_for_target` above the `n` actually drawn; see [`yield.md`](yield.md)'s "Sample-size verdict"). No contradiction with its `status`: that token answers only "did every *declared* `target_yield` hold at the stated confidence", and `"reported"` means none was declared at all, so it can never fail. The cited check did not fail on its own terms — draw the `required_n` the report names and re-run *this* campaign, do not go looking for a design defect. The item's `detail.yield_campaign` names which measurements are undersized. See "Campaign discipline on item 6" below. |
@@ -9572,7 +9901,7 @@ under `3` as it did under `2`; only `blocking_item` moved.
 | `source_doc_content_hash` | string \| null | This block's tier report's own `source_doc_content_hash` (issue #2175), echoed verbatim — useful when this row is later extracted from a committed roll-up captured at a different time than another row's. |
 | `blocking_item` | object \| null       | `null` when `tier: "T1"`; otherwise the unmet T1 item this roll-up names as the blocker: an item this build cannot grade at all (`graded_by_build: false`) if there is one (issue #2203), else the first unmet *gradeable* one, else a structurally ungradeable one (issue #2178). See below. |
 | `ungraded_items`| array\<object\>      | Every unmet T1 item with **no runnable check behind it** — the structurally ungradeable 1, 2, 9, 10 (no `klt` verb at all) *and* any `graded_by_build: false` item (no rules in this build) — in render order, each in `blocking_item`'s own `{"id", "title", "partition", "reason"}` shape (issues #2178, #2203). These are the rows the blocker reduction ranks separately: listed so that ranking them never silently hides them, and so that demoting an honestly-uncited item 1 never masks a real gap. The named `blocking_item` is itself one of these rows whenever it came from either ungradeable class. `[]` for a block that cites all four and that this build grades fully, and for a block at `tier: "T1"`. Reduced from this block's own tier report, never re-graded; it changes no block's `tier` — every T1 item, these included, still has to be satisfied for `tier: "T1"`: `"met"`, or for item 6 alone a guarded `"not_applicable"`. |
-| `drc_coverage`  | array\<object\>      | What this block's DRC evidence reported it did *not* check (issue #2002): one entry per `"met"` `drc`-kind citation whose envelope carries a `coverage` block, shaped `{"item", "partition", "layers_in_stream_without_rules", "rules_skipped", "deck_scope"}`. `[]` when no such citation exists — an unmet item 3, a pre-`coverage` envelope, or a block whose evidence is not DRC — so `[]` means "nothing reported", never "no gaps". Reduced from this block's own tier report, never re-graded; it changes no block's `tier`. |
+| `drc_coverage`  | array\<object\>      | What this block's DRC evidence reported it did *not* check (issue #2002): one entry per `"met"` `drc`-kind citation whose envelope carries a `coverage` block, shaped `{"item", "partition", "layers_in_stream_without_rules", "rules_skipped", "deck_scope"}` — or, for a block manifest that sets `redact_coverage_names` (issue #11001), `{"item", "partition", "redacted": true, <field>: {"count", "sha256"}}`, the citation's redacted block copied as it stands. `[]` when no such citation exists — an unmet item 3, a pre-`coverage` envelope, or a block whose evidence is not DRC — so `[]` means "nothing reported", never "no gaps". Reduced from this block's own tier report, never re-graded; it changes no block's `tier`. |
 
 #### `blocking_item` / `ungraded_items[]` fields
 

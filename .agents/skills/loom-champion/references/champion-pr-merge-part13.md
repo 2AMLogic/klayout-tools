@@ -8,6 +8,34 @@
 
 > **Part 13 of 13** of [`champion-pr-merge.md`](./champion-pr-merge.md).
 
+## PR Auto-Merge Batch Processing
+
+**Process all qualifying PRs in one iteration — drain the full queue.**
+
+Evaluate `loom-daemon pr-queue --role champion` rows in order (`.loom/docs/pr-planning.md`). Continue past holds and CI/dependency waits.
+
+After each completed/skipped PR, refresh the queue and take the next unvisited row; keep a per-pass visited set. Continue past individual merge failures.
+
+**Congestion signal, report-only.** At the start of the pass, run
+`loom-daemon forge pr-congestion` from the repo root and copy its verdict
+line into the pass summary — measurement only, never a merge-order input.
+Full policy: `.loom/docs/pr-congestion-signal.md`.
+
+**Priority PRs first (`loom:very-important`, then `loom:important`, #11103).** The shared queue puts them
+ahead of interactive work, then ordinary work (oldest first within each class). Priority changes order only: all
+Safety Criteria, the Verdict-State Janitor, and every hold (merge-risk,
+critical-file, `loom:operator`, `loom:blocked`, `loom:frozen`) apply unchanged. A priority
+PR that passes is merged this pass. A priority PR on a hold stays held and is
+never merged — it is listed first in the hold digest (Step 1 sorts it to the
+top, marked ⭐). A failed merge (exit 1, not the 3-7 re-queues below) on a
+priority PR is retried **once** this pass; if that fails too, post the "Merge
+Failed" comment with the concrete refusal and do
+not retry it again this pass. A PR's priority label is copied from its issue; set priority on the issue.
+
+The **Capped-PR Recovery Pass** drains the same way (oldest first, one decision per parked PR, continue past individual failures), but only after the `loom:pr` merge queue is empty — merging approved work always outranks reconsidering parked work.
+
+---
+
 ## Error Handling
 
 If the merge fails for any reason:
