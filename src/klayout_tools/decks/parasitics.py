@@ -17,14 +17,14 @@ The registry/lookup functions that use these types
 ``decks/__init__.py``, which re-exports the deck types below so existing
 ``from klayout_tools.decks import X`` call sites are unaffected. The helpers
 added since -- ``device_deck_options``, ``resolve_parasitic_corner``,
-:data:`POLY_ROLE` and :func:`cross_layer_role_order` -- are imported from
-this module by their callers.
+``corner_deck``, :data:`POLY_ROLE` and :func:`cross_layer_role_order` -- are
+imported from this module by their callers.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .._deck_refusal import InvalidDeckOptionError
 
@@ -126,6 +126,28 @@ class CutRC:
     def resistance(self, corner: str = NOMINAL_CORNER) -> float | None:
         """Per-cut resistance (ohm) at ``corner``; ``None`` if unpublished."""
         return _corner_value(corner, self.nominal_ohm, self.high_ohm, self.low_ohm)
+
+
+@dataclass(frozen=True)
+class CornerCapacitances:
+    """The capacitance rows of one Magic ``variants`` corner block, in fF
+    (Magic states aF; divided by 1000, as the nominal table is):
+    ``area_ff_um2`` / ``fringe_ff_um`` one row for ``poly`` then each
+    ``metals`` level; ``overlap_ff_um2`` one per adjacent metal pair
+    (``metal_overlaps`` order); ``sidewall_ff_um`` one per metal level
+    (``metal_sidewalls`` order).
+    """
+
+    area_ff_um2: tuple[float, ...]
+    fringe_ff_um: tuple[float, ...]
+    overlap_ff_um2: tuple[float, ...]
+    sidewall_ff_um: tuple[float, ...]
+
+
+#: A deck's named Magic extraction styles: each style's name maps to the
+#: resistance corner its ``variants`` block selects (``high`` or ``low``, a
+#: :data:`RESISTANCE_CORNERS` name) and that block's capacitance rows.
+CornerStyles = Mapping[str, tuple[str, CornerCapacitances]]
 
 
 #: The one non-metal conductor role a :class:`CrossLayerRC` pair can name.
@@ -250,7 +272,8 @@ class ParasiticsDeck:
     ``separation_check(d)``-style query only reports edges *closer than*
     ``d``, so a 1x lookback can only ever fire on a DRC-*illegal* layout,
     making it a near-no-op on any real, DRC-clean design -- see
-    ``decks/sky130.py``'s own ``metal_sidewall_lookback_um`` comment for the
+    ``decks/sky130_parasitics.py``'s own ``metal_sidewall_lookback_um`` comment
+    for the
     measured ``gcd`` corpus evidence behind the 2x choice. Unlike
     ``metal_overlaps`` (unconditional across every net pair on the whole
     layout, issue #760), lateral coupling is only ever computed for a net
@@ -357,16 +380,82 @@ def device_deck_options(options: Mapping[str, str] | None) -> Mapping[str, str] 
     return {key: value for key, value in options.items() if key != "parasitic_corner"}
 
 
+def corner_styles(name: str) -> CornerStyles:
+    """The interconnect corner styles deck ``name`` publishes beyond ``nominal``.
+
+    Empty for a deck whose corner blocks are not transcribed, so only
+    ``nominal`` is accepted. Imported lazily: a deck module imports this one
+    for the types its table is built from.
+    """
+    if name == "gf180mcu":
+        from .gf180mcu_parasitics import CORNER_STYLES
+
+        return CORNER_STYLES
+    if name == "sky130":
+        from .sky130_parasitics import CORNER_STYLES
+
+        return CORNER_STYLES
+    return {}
+
+
+def corner_deck(
+    nominal: ParasiticsDeck, styles: CornerStyles, corner: str
+) -> ParasiticsDeck:
+    """Apply the named Magic extraction style to ``nominal``'s coefficients.
+
+    The style's resistance corner re-prices every modelled conductor's sheet
+    resistance and every cut (:meth:`LayerRC.sheet_res` /
+    :meth:`CutRC.resistance`); its capacitance rows replace the poly and metal
+    ground, adjacent-overlap and sidewall tables. ``diffusion`` and
+    ``cross_layer_sidewalls`` are untouched: no deck with styles models them
+    and no corner block publishes their rows.
+    """
+    resistance, caps = styles[corner]
+
+    def conductor(layer: LayerRC | None, area: float, fringe: float) -> LayerRC:
+        assert layer is not None  # A deck with styles models poly and every metal.
+        sheet = layer.sheet_res(resistance)
+        assert sheet is not None  # A deck with styles publishes both R corners.
+        return replace(
+            layer, sheet_res_ohm_sq=sheet, cap_area_ff_um2=area, cap_perim_ff_um=fringe
+        )
+
+    def cut_at_corner(cut: CutRC) -> CutRC:
+        ohms = cut.resistance(resistance)
+        assert ohms is not None  # Zero is a published low-corner value.
+        return replace(cut, nominal_ohm=ohms)
+
+    poly, *metals = (
+        conductor(layer, area, fringe)
+        for layer, area, fringe in zip(
+            (nominal.poly, *nominal.metals),
+            caps.area_ff_um2,
+            caps.fringe_ff_um,
+            strict=True,
+        )
+    )
+    return replace(
+        nominal,
+        poly=poly,
+        metals=tuple(metals),
+        metal_overlaps=caps.overlap_ff_um2,
+        metal_sidewalls=caps.sidewall_ff_um,
+        cuts=tuple(cut_at_corner(cut) for cut in nominal.cuts),
+        poly_contact=cut_at_corner(nominal.poly_contact)
+        if nominal.poly_contact
+        else None,
+        diffusion_contacts=tuple(
+            (role, cut_at_corner(cut)) for role, cut in nominal.diffusion_contacts
+        ),
+    )
+
+
 def parasitic_corner(name: str, options: Mapping[str, str] | None) -> str:
     """Validate the requested style for this deck, including provenance-only lookups."""
     corner = (options or {}).get("parasitic_corner", NOMINAL_CORNER)
     if corner == NOMINAL_CORNER:
         return corner
-    available = [NOMINAL_CORNER]
-    if name == "gf180mcu":
-        from .gf180mcu_parasitics import CORNER_STYLES
-
-        available.extend(CORNER_STYLES)
+    available = [NOMINAL_CORNER, *corner_styles(name)]
     if corner not in available:
         raise InvalidDeckOptionError.with_fields(
             "deck '",
@@ -383,6 +472,4 @@ def resolve_parasitic_corner(
     corner = parasitic_corner(name, options)
     if corner == NOMINAL_CORNER:
         return deck
-    from .gf180mcu_parasitics import corner_deck
-
-    return corner_deck(deck, corner)
+    return corner_deck(deck, corner_styles(name), corner)
