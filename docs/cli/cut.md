@@ -198,6 +198,31 @@ KLayout does not recognise writes GDSII (#9578). A name that selects
 [Magic output](#magic-output) is refused. `.oas` **input** is read like any
 other.
 
+## A cell OASIS cannot carry
+
+KLayout's OASIS writer does not refuse a cell whose x or y span exceeds
+**2,147,483,647 database units**, the cell origin included. It writes the
+copy and reports nothing wrong: a rectangle 2,200,000,000 dbu wide at
+`0.001` µm comes back with other corners, and an 8-dbu box at the far end
+of the coordinate range comes back as a file KLayout cannot read. `klt cut`
+used to exit `0` and replace `-o` with that copy (issue #10539). For OASIS
+output — `.oas` or `.oas.gz` — the shared writer now holds every cell of the
+copy to the rule [`klt draw`](draw.md#oasis-coordinate-span) and
+[`klt rescale`](rescale.md#a-cell-oasis-cannot-carry) apply, and `klt cut`
+exits `1` instead of writing:
+
+```bash
+$ klt cut wide.gds --remove-layer 9/0 -o cut.oas
+klt cut: could not write output 'cut.oas': cell 'TOP' layer 66/20 shape[0] makes the OASIS x span 2200000000 database units (maximum 2147483647, including the cell origin)
+```
+
+Nothing in the output directory changes: no file is created at `-o`, an
+existing `-o` file is left as it was, and the input is untouched. The rule
+covers the whole copy, not only the cell the rules edited, so a wide shape
+in a cell no rule named is refused by that cell's name. GDS2 output is not
+held to the limit, since it carries every coordinate KLayout read: the same
+input is cut exactly to `-o cut.gds`.
+
 ## Why a separate verb, not a `--remove` mode of `klt clip`
 
 `klt clip` answers "give me this window, or this cell's subtree, as its own
@@ -293,7 +318,7 @@ A shape belongs to one layer, so no shape is counted twice.
 | Code | Meaning                                                                                               |
 | ---- | ----------------------------------------------------------------------------------------------------- |
 | `0`  | Ran successfully — the cut copy was written and at least one shape was removed.                        |
-| `1`  | Failed to run — bad layout file, no `--remove-layer`, an unknown `--remove-cell`/`--top`/layer, a malformed or degenerate `--remove-box`, an ambiguous top cell, an `--output` whose name selects Magic output or that is the input, rules that removed nothing, or an unwritable output path. |
+| `1`  | Failed to run — bad layout file, no `--remove-layer`, an unknown `--remove-cell`/`--top`/layer, a malformed or degenerate `--remove-box`, an ambiguous top cell, an `--output` whose name selects Magic output or that is the input, rules that removed nothing, an OASIS `--output` with a cell exceeding the [OASIS coordinate span](#a-cell-oasis-cannot-carry), or an unwritable output path. |
 | `2`  | Usage error (missing `-o`, bad `--format` value) — from argparse.                                      |
 
 Per [`docs/json-contract.md`](../json-contract.md#exit-codes)'s additive
@@ -339,4 +364,5 @@ The text after `klt cut: ` on stderr, by cause:
 | Rules removed nothing | `nothing removed from cell 'TOP': no shape on layer(s) 71/20 inside --remove-box [50.0, 50.0, 60.0, 60.0] -- no output written` — `error.code` `nothing_removed` |
 | `--output` names the input file | `--output must differ from the input: klt cut writes a copy, it never edits a stream in place` |
 | `--output` name selects Magic output | `Magic output is not supported: 'out.mag' selects KLayout's Magic writer. A Magic layout is one file per cell, written beside the output path under each cell's own name rather than into the file --output names, so beside an input it replaces that input's cell files instead of writing a copy. The request is refused and no output is written -- name a GDSII (.gds) or OASIS (.oas) output instead` |
+| A cell exceeds the OASIS coordinate span (OASIS output) | `could not write output 'cut.oas': cell 'TOP' layer 66/20 shape[0] makes the OASIS x span 2200000000 database units (maximum 2147483647, including the cell origin)` — the cell is named first; after it come the layer and the offending shape, or `instance[i]` for a placement origin. See [A cell OASIS cannot carry](#a-cell-oasis-cannot-carry). |
 | Unwritable output | `could not write output '<path>': ...` |
