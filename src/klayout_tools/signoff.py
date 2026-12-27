@@ -41,6 +41,7 @@ from typing import Any, cast
 
 from . import _json_pointer
 from . import _report_verify_hints as hints
+from . import signoff_check_members as check_members
 from . import signoff_foundry_cell as foundry_cell
 from . import signoff_layout_stream as layout_stream
 from . import signoff_malformed_coverage as disclosure
@@ -134,9 +135,6 @@ from .signoff_coverage_disclosure import (
     drc_coverage_disclosure as _drc_coverage_disclosure,
 )
 from .signoff_coverage_disclosure import (
-    drc_waiver_disclosure,
-)
-from .signoff_coverage_disclosure import (
     item3_coverage_verdict as _item3_coverage_verdict,
 )
 from .signoff_coverage_ratchet import (
@@ -144,6 +142,7 @@ from .signoff_coverage_ratchet import (
     CoverageRatchet,
     read_coverage_ratchet,
 )
+from .signoff_coverage_redaction import redact_item_disclosures
 from .signoff_deck_drift import deck_drift_disclosure
 from .signoff_derived_rows import (
     DERIVED_ROWS_ITEM_ID,
@@ -178,6 +177,7 @@ from .signoff_disclosed_evidence import (
 # rewriting the cross-check shape into the single-engine `drc` envelope the
 # existing grading rules read, at the ingestion boundary.
 from .signoff_drc_crosscheck import crosscheck_disclosure, crosscheck_project
+from .signoff_drc_waiver import drc_waiver_disclosure
 
 # The typed evidence-envelope union from #2313; the shapes and lookup tables
 # it is validated against are read by `signoff_classify` since issue #8165.
@@ -1172,6 +1172,7 @@ _T1_SATISFIED_STATUSES = frozenset({"met", STATUS_NOT_APPLICABLE})
 _REASON_NOT_APPLICABLE_WRONG_PARTITION = "not_applicable_wrong_partition"
 
 
+@check_members.observes_document
 def _na_load(
     ref: dict[str, Any], label: str, repo_root: str | Path | None
 ) -> tuple[dict[str, Any] | None, str | None, dict[str, Any]]:
@@ -4181,7 +4182,7 @@ def _grade_evidence(
             "unmet",
             anchored_refusal,
             None,
-            {**_input_members_detail(resolution), **execution_detail},
+            {**check_members.input_members_detail(resolution), **execution_detail},
         )
     _attach_characterization_attestation(check_kind, item_id, envelope, citation)
     _record_envelope(envelope_sink, envelope)
@@ -4308,6 +4309,7 @@ def _kind_gated_failure_detail(
     return {"yield_campaign": campaign, **pin_disclosure(spec, resolution)}
 
 
+@check_members.observes_binding
 def _bind_anchored_citation(
     check_kind: str,
     item_id: int | None,
@@ -4698,14 +4700,6 @@ def _fold_generic_input_set(
     if "stale" in statuses or recorded_hash != combined:
         return members, False
     return members, True if statuses == {"verified"} else None
-
-
-def _input_members_detail(resolution: Mapping[str, Any]) -> dict[str, Any]:
-    """The ``detail`` an unmet anchored set citation carries (issue #3044):
-    every member with its ``status``, so the drifted one is named. ``{}``
-    for a single-path or non-generic citation."""
-    members = resolution.get("input_members")
-    return {"artifact_binding": {"members": members}} if members else {}
 
 
 def _generic_item_binding_refusal(
@@ -5347,6 +5341,7 @@ def _build_tier_item(
             status, reason, citation, failure_detail = grade_spec(spec)
 
     failure_detail.update(sta_item_exception_detail(item_id, extra))
+    redact_item_disclosures(citation, failure_detail, extra, coverage_ratchet)  # #11001
     return {
         "tier": tier,
         "id": item_id,

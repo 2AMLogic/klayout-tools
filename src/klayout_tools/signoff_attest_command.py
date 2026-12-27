@@ -37,7 +37,7 @@ from typing import Any
 from . import signoff_attest_ledger as ledger
 from . import signoff_attest_retry as retry
 from ._engine_proc import run_with_group_stop
-from .signoff_attest_env import command_env
+from .signoff_attest_env import command_env, scratch_argv
 from .signoff_base import _COMMAND_EVIDENCE_TIMEOUT_S
 
 
@@ -332,21 +332,25 @@ def _launch(
 ) -> CommandOutcome:
     """The launch itself: the same one for a declared check and for the
     ``--record-run`` wrapper, so a record describes exactly what an
-    attestation would have run."""
+    attestation would have run.
+
+    A ``{klt_scratch}`` token in ``argv`` is substituted here and only here
+    (issue #11139); ``spec`` and ``key`` keep it verbatim."""
     global _last_evidence
     cwd = os.path.join(root, spec["cwd"]) if spec["cwd"] != "." else root
     started = time.monotonic()
     try:
-        completed = run_with_group_stop(  # issue #11165
-            spec["argv"],
-            cwd=cwd,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            timeout=spec.get("timeout_s", _COMMAND_EVIDENCE_TIMEOUT_S),
-            check=False,
-            env=command_env(bool(spec.get("takes_candidate"))),
-        )
+        with scratch_argv(root, spec["argv"]) as argv:
+            completed = run_with_group_stop(  # issue #11165
+                argv,
+                cwd=cwd,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                timeout=spec.get("timeout_s", _COMMAND_EVIDENCE_TIMEOUT_S),
+                check=False,
+                env=command_env(bool(spec.get("takes_candidate"))),
+            )
     except subprocess.TimeoutExpired:
         _last_evidence = CommandEvidence(duration_s=record_duration(key, started))
         return None, "timeout"
