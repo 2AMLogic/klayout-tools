@@ -286,9 +286,12 @@ export function WaveformViewer({ slug, signals, liveWaveform, cursorX, onCursorX
   }, [loadedWaveforms]);
 
   // Default node selection: once the first waveform(s) load, show every node.
+  // The checkboxes render one commit before this effect runs, so a toggle
+  // can already be queued by then; a functional update keeps it, while a
+  // plain value (read from this stale `selectedNodes === null`) overwrites it.
   useEffect(() => {
     if (selectedNodes === null && allNodes.length > 0) {
-      setSelectedNodes(new Set(allNodes));
+      setSelectedNodes((prev) => prev ?? new Set(allNodes));
     }
   }, [allNodes, selectedNodes]);
 

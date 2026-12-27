@@ -24,10 +24,18 @@
  * the sky130-bandgap/gf180-bandgap canary blocks), the page must render the
  * static measurements table `WaveformViewer` falls back to, not a
  * corner-toggle fieldset wired to a plot that can never draw.
+ * Also covers the inline workbench's stream-size gate (issue #11073): the
+ * canvas mounts on arrival only for streams at or under
+ * `INLINE_WORKBENCH_AUTO_LOAD_MAX_BYTES`; larger or unknown-size streams
+ * render a click-to-load button, with server and client agreeing on that
+ * state so hydration never mismatches.
  */
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, type ReactElement } from "react";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { DetailPage } from "./DetailPage";
+import { hydrateRoot, type Root } from "react-dom/client";
+import { renderToString } from "react-dom/server";
+import { DetailPage, INLINE_WORKBENCH_AUTO_LOAD_MAX_BYTES } from "./DetailPage";
 import { App } from "@/App";
 import type { Layout, LayoutSignals } from "@/data/types";
 
@@ -81,6 +89,7 @@ describe("DetailPage GdsViewer overlay (issue #943)", () => {
         layout={makeLayout({
           downloadable: true,
           layout_file: "buf_4.gds",
+          layout_file_bytes: 72 * 1024,
           status: "in design — simulation evidence",
         })}
       />,
@@ -234,6 +243,132 @@ describe("DetailPage GdsViewer overlay (issue #943)", () => {
 
     expect(screen.queryByRole("button", { name: "View in browser" })).not.toBeInTheDocument();
     expect(screen.getByText("No download available.")).toBeInTheDocument();
+  });
+});
+
+describe("DetailPage inline workbench stream-size gate (issue #11073)", () => {
+  const downloadable = {
+    slug: "gf180-efuse-otp",
+    name: "Efuse OTP",
+    downloadable: true,
+    layout_file: "die_top.gds",
+  } as const;
+  const efuseBytes = 18_466_594;
+  const efuseUrl = "/blocks/gf180-efuse-otp/die_top.gds";
+
+  /** Hydrates `serverHtml` in place and returns React's recoverable errors. */
+  async function hydrationErrors(element: ReactElement, serverHtml: string): Promise<unknown[]> {
+    const container = document.createElement("div");
+    container.innerHTML = serverHtml;
+    document.body.appendChild(container);
+    const errors: unknown[] = [];
+    let root: Root | undefined;
+    await act(async () => {
+      root = hydrateRoot(container, element, {
+        onRecoverableError: (error) => errors.push(error),
+      });
+    });
+    await act(async () => root?.unmount());
+    container.remove();
+    return errors;
+  }
+
+  it("makes no request for a stream over the threshold until the visitor asks", async () => {
+    render(<DetailPage layout={makeLayout({ ...downloadable, layout_file_bytes: efuseBytes })} />);
+
+    const inlineSection = screen.getByTestId("detail-inline-gds");
+    // `GdsCanvas` owns the fetch, so an unmounted canvas is an unrequested stream.
+    expect(screen.queryByTestId("gds-canvas-stub")).not.toBeInTheDocument();
+
+    const loadButton = within(inlineSection).getByRole("button", { name: "Load 17.6 MiB stream" });
+    fireEvent.click(loadButton);
+
+    const canvas = await within(inlineSection).findByTestId("gds-canvas-stub");
+    expect(canvas).toHaveAttribute("data-file-url", efuseUrl);
+    expect(within(inlineSection).queryByRole("button", { name: /^Load / })).not.toBeInTheDocument();
+  });
+
+  it("auto-loads a stream exactly at the threshold, but not one byte over", async () => {
+    const atThreshold = render(
+      <DetailPage
+        layout={makeLayout({ ...downloadable, layout_file_bytes: INLINE_WORKBENCH_AUTO_LOAD_MAX_BYTES })}
+      />,
+    );
+    expect(
+      await within(atThreshold.container).findByTestId("gds-canvas-stub"),
+    ).toHaveAttribute("data-file-url", efuseUrl);
+    expect(screen.queryByRole("button", { name: /^Load / })).not.toBeInTheDocument();
+    atThreshold.unmount();
+
+    render(
+      <DetailPage
+        layout={makeLayout({
+          ...downloadable,
+          layout_file_bytes: INLINE_WORKBENCH_AUTO_LOAD_MAX_BYTES + 1,
+        })}
+      />,
+    );
+    expect(screen.getByRole("button", { name: "Load 2.0 MiB stream" })).toBeInTheDocument();
+    expect(screen.queryByTestId("gds-canvas-stub")).not.toBeInTheDocument();
+  });
+
+  it("shows a load button without a size, and no canvas, when the stream size is unknown", async () => {
+    render(<DetailPage layout={makeLayout({ ...downloadable })} />);
+
+    const inlineSection = screen.getByTestId("detail-inline-gds");
+    expect(screen.queryByTestId("gds-canvas-stub")).not.toBeInTheDocument();
+
+    const loadButton = within(inlineSection).getByRole("button", { name: "Load GDS stream" });
+    expect(loadButton).not.toHaveTextContent("MiB");
+
+    fireEvent.click(loadButton);
+    expect(await within(inlineSection).findByTestId("gds-canvas-stub")).toHaveAttribute(
+      "data-file-url",
+      efuseUrl,
+    );
+  });
+
+  it("keeps both download links and every fullscreen viewer entry working on a gated page", async () => {
+    render(<DetailPage layout={makeLayout({ ...downloadable, layout_file_bytes: efuseBytes })} />);
+
+    expect(screen.getByRole("link", { name: "Download .gds" })).toHaveAttribute("href", efuseUrl);
+    expect(screen.getByRole("link", { name: "Layout (die_top.gds)" })).toHaveAttribute(
+      "href",
+      efuseUrl,
+    );
+
+    for (const entry of ["Fullscreen GDS viewer", "Expand fullscreen", "View in browser"]) {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: entry }));
+      expect(
+        await within(screen.getByRole("dialog")).findByTestId("gds-canvas-stub"),
+      ).toHaveAttribute("data-file-url", efuseUrl);
+      fireEvent.click(screen.getByRole("button", { name: "Close" }));
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    }
+
+    // Opening the overlay never also loads the inline workbench.
+    expect(
+      within(screen.getByTestId("detail-inline-gds")).queryByTestId("gds-canvas-stub"),
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Load 17.6 MiB stream" })).toBeInTheDocument();
+  });
+
+  it("renders the same gate state on the server and the client (no hydration mismatch)", async () => {
+    const cases: ReadonlyArray<[Partial<Layout>, boolean]> = [
+      [{ layout_file_bytes: efuseBytes }, true],
+      [{ layout_file_bytes: INLINE_WORKBENCH_AUTO_LOAD_MAX_BYTES }, false],
+      [{}, true],
+    ];
+
+    for (const [overrides, expectLoadButton] of cases) {
+      const layout = makeLayout({ ...downloadable, ...overrides });
+      const serverHtml = renderToString(<DetailPage layout={layout} />);
+      expect(serverHtml.includes(">Load ")).toBe(expectLoadButton);
+      expect(serverHtml).not.toContain("gds-canvas-stub");
+
+      expect(await hydrationErrors(<DetailPage layout={layout} />, serverHtml)).toEqual([]);
+    }
   });
 });
 

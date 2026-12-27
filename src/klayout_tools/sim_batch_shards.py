@@ -11,6 +11,7 @@ from typing import Any
 from . import (
     _batch_common,
     sim_batch,
+    sim_batch_init_lines,
     sim_batch_shard_fingerprint,
     sim_batch_shard_map,
 )
@@ -245,6 +246,7 @@ def load_resume_shard_map(
             "shards were submitted from",
             code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
         )
+    sim_batch_init_lines.refuse_map("--resume", path, document, request)
     document["shards"] = entries
     return document, entries, hosts
 
@@ -385,6 +387,7 @@ def attach_batch_shards(
             "were submitted from",
             code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
         )
+    sim_batch_init_lines.refuse_map("--attach", manifest_path, document, request)
     fingerprint = sim_batch_shard_fingerprint.attach_fingerprint(
         manifest_path, document, request, shard_fingerprint
     )

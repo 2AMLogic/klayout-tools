@@ -1,13 +1,9 @@
-"""The layout of a batch shard map: which shards it lists, how it is written,
-and how ``--attach`` reads them back (issue #8440).
+"""Persist corner shard maps and recover their groups for attach and resume.
 
-A plain run's map lists ``hosts`` contiguous slices of the request. A map a
-``--resume`` writes also lists the shards it harvested beside the replacements
-it dispatched, so its shards need not be slices at all; each entry's recorded
-``units`` (checked against its ``units_sha256``) say what its job ran. A resumed
-dispatch keeps the group of every shard whose job may still be running and
-splits only the units left (issue #10613). Split out of
-:mod:`sim_batch_shards` to keep both under the per-file size ratchet."""
+A plain run records contiguous request slices. A resumed run keeps the groups
+of jobs that may still be running and splits only the remaining units (#10613).
+Each entry's ``units`` and ``units_sha256`` identify what its job ran.
+"""
 
 from __future__ import annotations
 
@@ -17,7 +13,7 @@ from collections.abc import Collection, Sequence
 from datetime import datetime, timezone
 from typing import Any
 
-from . import sim_batch
+from . import sim_batch, sim_batch_init_lines
 from ._batch_common import is_job_id
 
 #: Top-level key the ``--resume`` harvest writes (issue #10613): each launched
@@ -123,10 +119,7 @@ DISPATCH_DIGEST_FIELD = "dispatch_request_sha256"
 
 
 def retained_identity(stored: dict[str, Any]) -> dict[str, Any]:
-    """Read the job location and request identity from the same map as its rows,
-    so ``--attach`` and ``--resume`` rewrites keep them (#9983). Legacy digests
-    stay verbatim; ``pdk_requirement`` says how the jobs were submitted (#10900).
-    Missing fields must be verified before a caller adds them to the map."""
+    """Keep the original location, digests, and fingerprint provenance on rewrite."""
     fields = (
         "jobs_prefix",
         "region",
@@ -137,7 +130,10 @@ def retained_identity(stored: dict[str, Any]) -> dict[str, Any]:
         "pdk_requirement",
         DISPATCH_DIGEST_FIELD,
     )
-    return {key: stored[key] for key in fields if key in stored}
+    kept = {key: stored[key] for key in fields if key in stored}
+    marker = sim_batch_init_lines.INIT_KEYED
+    kept[marker] = stored.get(marker) is True
+    return kept
 
 
 def recorded_units(entry: dict[str, Any]) -> list[str] | None:
@@ -214,7 +210,8 @@ def advance_entry(entry: dict[str, Any], phase: str) -> dict[str, Any] | None:
         return {**entry, **evidence} if evidence else None
     updated = {**entry, "state": state, **evidence}
     field = stamps[state]
-    if entry.get(field) is None:
+    # The latest paid attempt: --resume measures its grace from it (#10669).
+    if state == "launching" or entry.get(field) is None:
         updated[field] = datetime.now(timezone.utc).isoformat()
     return updated
 
@@ -383,16 +380,18 @@ def written_map(
 def map_document(
     manifest: sim_batch._ShardManifest, entries: dict[str, dict[str, Any]] | None = None
 ) -> dict[str, Any]:
-    """The shard map a manifest writes: its schema version and resume
-    fingerprint, the recorded job location and request identity, and the
-    shards (:func:`written_map`). A writer can supply the entries it intends to
-    commit while the manifest still holds the last published state."""
+    """The shard map a manifest writes: schema version, resume fingerprint, job
+    location, request identity and shards (:func:`written_map`, from ``entries``
+    when not yet committed). A rewrite never marks an older map (#11270)."""
     if entries is None:
         entries = manifest._entries
+    location = dict(manifest._location)
+    marked = location.pop(sim_batch_init_lines.INIT_KEYED, True)
     return {
         "schema_version": 1,
         "fingerprint": manifest._fingerprint,
-        **manifest._location,
+        **(sim_batch_init_lines.MARKER if marked else {}),
+        **location,
         **written_map(
             in_place_entries(manifest.prior, entries, manifest.hosts),
             manifest.hosts,

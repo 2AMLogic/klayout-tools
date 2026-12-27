@@ -1,19 +1,9 @@
 """Pre-composed deck transport for ``klt sim`` (issue #2804).
 
-`klt sim`'s ``remote`` and ``batch`` backends only accept a `klt sim`
-*request* -- klt composes the corner wrapper itself from ``corners.*``,
-``analysis`` and ``measurements[]``. This module is the other half of the
-contract: a caller whose own harness has **already composed** its per-corner
-decks (PDK ``.lib`` section selection, derived ``.meas`` expressions,
-per-point ``.param`` s, ``.save`` retention lists) hands klt the deck list
-and gets back each deck's raw stdout/stderr and declared output files from
-the same off-host capacity. klt supplies the *transport*, never the corner
-engine: decks are executed verbatim -- no corner expansion, no deck
-composition, no measurement parsing, no pass/fail grading of the circuit.
-
-A request carrying a ``decks`` list is a **deck-list request**; every other
-`klt sim` request keeps its corner meaning unchanged (see ``sim.py``'s
-detection in ``run_sim``). The same four backends accept it:
+A request with a ``decks`` list supplies complete decks for execution. klt
+runs them verbatim and returns the raw streams and declared output files.
+Corner requests instead use the wrapper composed by :mod:`sim`. Deck lists
+support the same four backends:
 
 - ``local`` runs the units sequentially in this process;
 - ``local-parallel`` runs them across a bounded worker pool (the same
@@ -21,7 +11,7 @@ detection in ``run_sim``). The same four backends accept it:
   ``$KLT_SIM_MAX_WORKERS`` cap);
 - ``remote`` provisions one EC2 instance (``models.pdk`` selects the AMI,
   exactly as for corners) and pushes the deck closure over SSH/SCP;
-- ``batch`` submits one S3 job contract to 2am's EDA fleet.
+- ``batch`` submits one or more jobs to 2am's EDA fleet.
 
 The off-host dispatch is the same "the worker runs a plain ``klt sim
 ... --backend local-parallel`` invocation" shape the corner backends use --
@@ -36,17 +26,19 @@ Preservation contract (the point of this module):
   rewrites ``.include`` directives to flat staged names
   (:mod:`klayout_tools.sim_staging`), a deck ships byte-for-byte. Its
   ``.include``/``.inc`` closure -- and the file of every
-  ``.lib <file> <section>`` model reference -- is instead staged at the
-  *declared relative paths* inside the unit's own directory, so the
-  unmodified directives resolve there. A target that cannot be staged
-  that way -- absolute paths outside the PDK roots, ``..``-climbing
-  relatives, files that resolve nowhere on the submitting host -- is a
-  named error *before* any billable launch, never a silent remote
-  failure. ``$VAR``-bearing and PDK-rooted targets stay the executing
-  host's to resolve, exactly as in the corner path.
+  ``.lib <file> <section>`` model reference -- is instead staged inside
+  the unit's own directory at the path each file has relative to the
+  deck's, the files being the ones ngspice loads for the deck where it
+  lies (:func:`_scan_deck_closure`), so the unmodified directives resolve
+  there. A target that cannot be staged that way -- absolute paths
+  outside the PDK roots, files loaded from above the deck's directory,
+  files that resolve nowhere on the submitting host -- is a named error
+  *before* any billable launch, never a silent remote failure.
+  ``$VAR``-bearing and PDK-rooted targets stay the executing host's to
+  resolve, exactly as in the corner path.
 - **Units are isolated.** Every unit runs in its own directory
   (``<outdir>/<id>/``); its deck, declared inputs and include closure are
-  copied there under the declared names, so two units may share filenames
+  copied there under their unit-relative names, so two units may share filenames
   freely. ``ngspice -b <deck>`` runs with that directory as ``cwd``.
 - **Streams are evidence.** Each unit's engine stdout and stderr are
   captured as separate **binary** files (``stdout.bin``/``stderr.bin``)
@@ -90,7 +82,9 @@ from . import (
     remote_transport,
     sim_batch,
     sim_deck_expand,
+    sim_decks_closure,
     sim_decks_launch,
+    sim_decks_layout,
     sim_decks_pool_width,
     sim_decks_record,
     sim_decks_staging,
@@ -101,11 +95,6 @@ from . import (
 )
 from ._jsonnum import is_int
 from .remote_launcher import RemoteLauncher
-from .sim_decks_closure import (
-    _classify_include_target,
-    _library_destinations,
-    _read_closure_file,
-)
 from .sim_decks_engine import spawn_engine_process
 from .sim_decks_record import (
     DECK_STDERR_FILENAME,
@@ -310,6 +299,9 @@ def plan_deck_units(
     if ngspice_init_lines:
         sim_decks_launch.refuse_staged_spiceinit(units)
     sim_xspice_bridge.validate_deck_units(units)
+    sim_decks_layout.refuse_sibling_lookups(units)
+    if not allow_worker_form:  # every off-host submit, before anything billable
+        sim_decks_layout.refuse_split_ids(units)
     return units
 
 
@@ -443,10 +435,10 @@ def _plan_caller_unit(
             source, request_dir=request_dir, where=f"{input_where}.path"
         )
         name = _validate_relative_dest(name, f"{input_where}.name")
-        _claim_destination(occupied, name, path, where=input_where)
+        sim_decks_closure.claim_destination(occupied, name, path, where=input_where)
         inputs.append({"staged": path, "name": name})
 
-    includes, host_resolved, host_paths = _scan_deck_closure(
+    includes, host_resolved, host_paths, unsplit, above = _scan_deck_closure(
         deck_path,
         deck_name,
         roots=roots,
@@ -459,6 +451,8 @@ def _plan_caller_unit(
         "includes": includes,
         "host_resolved": host_resolved,
         "host_resolved_paths": host_paths,
+        sim_decks_layout.UNSPLIT: unsplit,
+        sim_decks_layout.ABSENT: above,
     }
 
 
@@ -482,7 +476,9 @@ def _plan_worker_unit(
     for input_index, item in enumerate(raw_inputs):
         input_where = f"{where}.inputs[{input_index}]"
         ref = _worker_ref(item, request_dir=request_dir, where=input_where)
-        _claim_destination(occupied, ref["name"], ref["staged"], where=input_where)
+        sim_decks_closure.claim_destination(
+            occupied, ref["name"], ref["staged"], where=input_where
+        )
         inputs.append(ref)
     raw_includes = entry.get("includes", [])
     if not isinstance(raw_includes, list):
@@ -492,7 +488,7 @@ def _plan_worker_unit(
         for i, item in enumerate(raw_includes)
     ]
     for include in includes:
-        _claim_destination(
+        sim_decks_closure.claim_destination(
             occupied,
             include["name"],
             include["staged"],
@@ -507,6 +503,7 @@ def _plan_worker_unit(
             for target in entry.get("host_resolved", [])
             if isinstance(target, str)
         ],
+        **sim_decks_layout.parse_worker_fields(entry, where=where),
     }
 
 
@@ -530,23 +527,6 @@ def _worker_ref(value: Any, *, request_dir: str, where: str) -> dict[str, Any]:
     return {"staged": path, "name": name}
 
 
-def _claim_destination(
-    occupied: dict[str, str], name: str, source: str, *, where: str
-) -> None:
-    """One destination per file per unit: two *different* files claiming the
-    same unit-relative name is a staging collision (one would silently
-    overwrite the other); the same file claiming it twice is deduplicated."""
-    real = os.path.realpath(source)
-    existing = occupied.get(name)
-    if existing is not None and os.path.realpath(existing) != real:
-        raise _deck_error(
-            f"{where}: destination {name!r} is already claimed by a different "
-            "file -- unit destinations (deck name, inputs, staged includes) "
-            "must be unique within a unit"
-        )
-    occupied[name] = source
-
-
 def _scan_deck_closure(
     deck_path: str,
     deck_name: str,
@@ -554,89 +534,33 @@ def _scan_deck_closure(
     roots: tuple[str, ...],
     occupied: dict[str, str],
     where: str,
-) -> tuple[list[dict[str, Any]], list[str], list[str | None]]:
-    """Resolve local references relative to their parent and leave host paths
-    in ``host_resolved``, with ``host_paths`` giving, position for position,
-    the file each names on this host or ``None`` (issue #10656). Stage and
-    count each source/destination pair once.
+) -> tuple[list[dict[str, Any]], list[str], list[str | None], str | None, list[str]]:
+    """Resolve the deck's ``.include``/``.inc``, ``.lib <file> <section>``
+    and ``pre_osdi`` closure *without modifying the deck*: every stageable
+    file ships at the path it has relative to the deck's directory inside
+    the unit directory, where the unmodified directive finds it as it did
+    where the deck lay.
 
-    A file that any ``.lib <file> <section>`` reference reaches is read as
-    a library, however the deck reached it (#10528): ngspice reads a
-    commented section header in it either way, and a bare ``.include`` of
-    a library fails in ngspice with or without one, so there is no stricter
-    reading a second visit of the same file could check.
+    A nested relative include follows ngspice's search order (issue #10464),
+    not the carrying file's directory: the engine keeps the directory of
+    every file it has read, in read order, and loads the first existing
+    match among the working directory (the unit's, which holds the deck at
+    its top) and those directories. :mod:`klayout_tools.sim_decks_closure`
+    walks the deck in that read order -- includes depth-first in text
+    order, each library file whole once the deck is read, and the selected
+    section's own ``.lib`` references after it.
+
+    Per target: ``$VAR`` targets and paths under the executing host's roots
+    (``models.pdk_root``/``$PDK_ROOT``) are left to the executing host
+    (returned as ``host_resolved``, with ``host_paths`` giving, position for
+    position, the file each names on this host or ``None``, #10656); any other
+    absolute target, any file loaded from above the deck's directory, and any
+    file that resolves nowhere here is rejected by name before anything
+    billable. Bounded by ``sim_staging``'s per-closure file/byte caps.
     """
-    includes: list[dict[str, Any]] = []
-    host_resolved: list[str] = []
-    host_paths: list[str | None] = []
-    staged_files: set[tuple[str, str]] = set()
-    libraries = _library_destinations(deck_path, deck_name, roots=roots, where=where)
-    scheduled = {deck_name}
-    queue = [(deck_path, deck_name)]
-    total_bytes = 0
-    while queue:
-        path, dest = queue.pop(0)
-        raw = _read_closure_file(path, where=where)
-        total_bytes += len(raw)
-        if total_bytes > sim_staging.MAX_STAGED_BYTES:
-            raise SimError(
-                f"{where}: include closure exceeds "
-                f"{sim_staging.MAX_STAGED_BYTES // (1024 * 1024)} MiB -- keep "
-                "a host-resident library tree under the PDK root or behind an "
-                "environment variable (e.g. `$PDK_ROOT/...`) so it is not "
-                "staged per unit"
-            )
-        lines = raw.decode("utf-8", errors="replace").splitlines()
-        library = dest in libraries
-        for index, line in enumerate(lines, start=1):
-            directive_target = sim_deck_expand.closure_directive_target(
-                line,
-                where=f"{where} line {index}",
-                library=library,
-                lines=lines,
-                index=index,
-            )
-            if directive_target is None:
-                continue
-            directive, target = directive_target
-            staged, host_target = _classify_include_target(
-                target,
-                origin_path=path,
-                origin_dest=dest,
-                roots=roots,
-                where=f"{where} line {index}",
-                directive=directive,
-            )
-            if host_target is not None:
-                host_resolved.append(host_target)
-                host_paths.append(
-                    sim_deck_expand.host_target_path(
-                        target, origin_dir=os.path.dirname(os.path.abspath(path))
-                    )
-                )
-                continue
-            assert staged is not None  # _classify_include_target contract
-            resolved, rel_dest = staged
-            key = (os.path.realpath(resolved), rel_dest)
-            if key not in staged_files:
-                _claim_destination(
-                    occupied, rel_dest, resolved, where=f"{where} line {index}"
-                )
-                staged_files.add(key)
-                includes.append({"staged": resolved, "name": rel_dest})
-                if len(includes) > sim_staging.MAX_STAGED_INCLUDES:
-                    raise SimError(
-                        f"{where}: include closure exceeds "
-                        f"{sim_staging.MAX_STAGED_INCLUDES} files -- same remedy "
-                        "as the byte cap: keep host-resident libraries under the "
-                        "PDK root or behind an environment variable"
-                    )
-            if directive == "`.lib`":
-                libraries.add(rel_dest)
-            if directive != "`pre_osdi`" and rel_dest not in scheduled:
-                scheduled.add(rel_dest)
-                queue.append((resolved, rel_dest))
-    return includes, host_resolved, host_paths
+    return sim_decks_closure.scan_deck_closure(
+        deck_path, deck_name, roots=roots, occupied=occupied, where=where
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -715,6 +639,7 @@ def stage_deck_job(
                 "outputs": unit["outputs"],
                 "timeout_s": unit["timeout_s"],
                 "host_resolved": unit.get("host_resolved", []),
+                **sim_decks_layout.worker_fields(unit),
             }
         )
     options = request.get("options") or {}
@@ -1131,6 +1056,7 @@ def _run_decks_local(
     each unit's fresh directory is its isolation, so pool width changes
     nothing about the evidence). ``ngspice_init`` (issue #5738) is
     materialized per unit by :func:`run_deck_unit`."""
+    sim_decks_layout.check_placement(units, outdir)
     ensure_outdir(outdir)
     results: list[dict[str, Any] | None] = [None] * len(units)
     if max_workers <= 1 or len(units) <= 1:
@@ -1539,6 +1465,13 @@ def _run_decks_offhost(
     """The ``remote`` / ``batch`` leg of :func:`run_deck_request`."""
     from .sim import apply_engine_host
 
+    if backend == "batch":
+        from . import sim_decks_jobs
+
+        submitted = [] if attach_job_id else units
+        sim_decks_jobs.refuse_record_collisions(
+            outdir, submitted, report_out, submit_only
+        )
     if backend == "remote":
         files, worker_request = stage_deck_job(request, request_dir=request_dir)
         report = _run_decks_remote(request, files, worker_request, outdir=outdir)
@@ -1572,13 +1505,13 @@ def _run_decks_offhost(
         report = run_pending(
             request,
             pending,
-            resume=resume,
             capacity_retries=capacity_retries,
             request_dir=request_dir,
             backend=backend,
             outdir=outdir,
             ngspice_binary=ngspice_binary,
             capacity_wait_flag=capacity_wait_flag,
+            resume=resume,
         )
     # An older worker can return a complete report with paths alone.
     for result in report.get("units", []):
@@ -1624,7 +1557,9 @@ def run_deck_request(
     ``resume`` (``local``/``local-parallel``/``batch``; issue #3957) skips
     every unit whose ``<outdir>/<id>/unit.json`` completion record matches
     the unit's current key and still verifies on disk, and reports it with
-    ``resumed: true``; the rest run as usual.
+    ``resumed: true``; the rest run as usual. On ``batch`` a unit that a
+    recorded job may still be running is collected from that job instead of
+    submitted again (:mod:`sim_decks_reattach`, issue #10669).
 
     Batch ``submit_only`` returns a receipt for later ``attach_job_id``
     collection (#3958, #9978). ``report_out`` is the caller's receipt path,

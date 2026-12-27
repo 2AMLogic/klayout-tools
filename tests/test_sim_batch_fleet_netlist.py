@@ -23,6 +23,7 @@ from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_async as sba
 from klayout_tools.cli import main
 from klayout_tools.sim_batch_netlist import BatchNetlist
+from klayout_tools.sim_checkpoint_file import INIT_KEYED
 from test_sim_batch import (
     FAKE_BUCKET,
     _ceiling_request,
@@ -341,8 +342,11 @@ def test_submit_retry_verifies_the_staged_model_closure(
     assert all("get-object" in argv for argv in runner.calls[calls:])
 
 
+@pytest.mark.parametrize(
+    "init_keyed", [True, False], ids=["current", "dispatch-digest"]
+)
 def test_submit_retry_reuses_blocking_shards_with_verified_model_inputs(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, init_keyed
 ):
     runner, _ = _shard_transport(monkeypatch)
     netlist = _write_body(tmp_path)
@@ -356,6 +360,14 @@ def test_submit_retry_reuses_blocking_shards_with_verified_model_inputs(
         shard_fingerprint="fp-staged-models",
     )
     blocking = _submit(tmp_path, monkeypatch, "blocking", netlist, **fields)
+    path = tmp_path / "artifacts" / sb.BATCH_SHARDS_FILENAME
+    if not init_keyed:
+        document = json.loads(path.read_text())
+        assert (
+            "dispatch_request_sha256" in document and "request_sha256" not in document
+        )
+        del document[INIT_KEYED]
+        path.write_text(json.dumps(document))
     calls = len(runner.calls)
 
     retry = sba.submit_only(
@@ -370,6 +382,7 @@ def test_submit_retry_reuses_blocking_shards_with_verified_model_inputs(
 
     assert [e["job_id"] for e in retry["shards"]] == [e["job_id"] for e in blocking]
     assert all("get-object" in argv for argv in runner.calls[calls:])
+    assert (INIT_KEYED in json.loads(path.read_text())) == init_keyed
 
 
 @pytest.mark.parametrize("edit_model", [False, True], ids=["unchanged", "edited"])

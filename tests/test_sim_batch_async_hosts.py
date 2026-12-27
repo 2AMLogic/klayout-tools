@@ -407,13 +407,17 @@ def test_cli_retry_rejects_a_changed_worker_setting(
     path.write_text(json.dumps(document))
     before, calls = path.read_bytes(), len(runner.calls)
 
-    request["options"]["ngspice_init"] = ["set wnflag=1"]
+    request["options"]["retry_on_convergence_error"] = True
     Path(cli[1]).write_text(json.dumps(request))
     monkeypatch.setenv(sb.MAX_JOB_SECONDS_ENV, "600")
     assert main(submit) == 1
     error = _cli_error(capsys)
     assert error["code"] == sb.BATCH_SHARD_MANIFEST_CODE
-    detail = "options.ngspice_init" if digest == "original" else "request digest"
+    detail = (
+        "options.retry_on_convergence_error"
+        if digest == "original"
+        else "request digest"
+    )
     assert detail in error["message"]
     assert path.read_bytes() == before
     assert all("get-object" in argv for argv in runner.calls[calls:])

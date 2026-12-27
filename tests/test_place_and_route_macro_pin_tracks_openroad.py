@@ -362,6 +362,36 @@ def test_via_enclosures_from_opendb_contribute_pin_figures(tmp_path):
     assert entry["on_track_offset_um"] == [0, 0]
 
 
+def test_a_layer_name_with_brackets_is_read_like_a_plain_one(tmp_path):
+    # Tcl braces a list element holding `[`: printed as a list, the PIN line
+    # would name the layer {M[4]} where LAYER says M[4], and an on-track pin
+    # would read as off-track (issue #11350).
+    _design(
+        tmp_path, netlist="module top(); blk u0 (.C(n)); blk u1 (.C(n)); endmodule\n"
+    )
+    tech = tmp_path / "tech.lef"
+    tech.write_text(tech.read_text(encoding="utf-8").replace("met4", "M[4]"))
+    lef(tmp_path / "blk.lef", {"C": ("M[4]", ["RECT 1.0 0.10 1.38 0.48"])})
+    block, warned = _route(tmp_path, 1.075, 1.045, "R0")
+    entry = block["macros"][0]
+    assert entry["off_track_pins"] == sorted(warned) == ["C"]
+    assert entry["on_track_offset_um"] == [0.0, -0.025]
+    with pytest.raises(PlaceAndRouteError, match="DRT-0418"):
+        refuse_off_track(block, [{"instance": "u0", "require_pins_on_track": True}])
+    shifted, warned = _route(tmp_path, *entry["on_track_origin_um"], "R0")
+    assert shifted["macros"][0]["off_track_pins"] == sorted(warned) == []
+
+    # A tech via's enclosure on that layer is a pin figure too.
+    lef(
+        tmp_path / "blk.lef",
+        {"C": ("M[4]", ["RECT 0.7 0.7 0.8 0.8", "VIA 1.04 0.4 via3"])},
+    )
+    block, _ = _route(tmp_path, 1, 1, "R0", floorplan_only=True)
+    entry = block["macros"][0]
+    assert entry["off_track_pins"] == []
+    assert entry["on_track_offset_um"] == [0, 0]
+
+
 def test_backside_tracks_do_not_count_as_crossing_a_pin(tmp_path):
     # The router imports neither the tracks nor the pin figures of a
     # LEF58_BACKSIDE layer. ``C`` has a BM1 track here, and none on met4.

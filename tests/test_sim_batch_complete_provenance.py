@@ -212,8 +212,9 @@ def test_a_record_reuse_is_no_round_and_an_open_history_still_outranks_it(tmp_pa
 
 def test_replaying_a_legacy_record_does_not_relabel_it(tmp_path, monkeypatch):
     """A record that names no request is replayed on its fingerprint, which
-    omits ``ngspice_init``. The replaying request did not produce its corners,
-    so the record stays as written and the original request can still read it."""
+    omits ``retry_on_convergence_error``. The replaying request did not produce
+    its corners, so the record stays as written and the original request can
+    still read it."""
     fleet, path, artifacts, first = _complete_run(tmp_path, monkeypatch)
     record = artifacts / sim_batch_complete.COMPLETE_FILENAME
     document = json.loads(record.read_text())
@@ -222,7 +223,7 @@ def test_replaying_a_legacy_record_does_not_relabel_it(tmp_path, monkeypatch):
     before = record.read_bytes()
     original = open(path).read()
     changed = json.loads(original)
-    changed.setdefault("options", {})["ngspice_init"] = ["set numdgt=8"]
+    changed.setdefault("options", {})["retry_on_convergence_error"] = {"reltol": 0.01}
     fleet.uploads.clear()
 
     for text in (json.dumps(changed), original):
@@ -230,6 +231,14 @@ def test_replaying_a_legacy_record_does_not_relabel_it(tmp_path, monkeypatch):
         again = sim.run_sim(path, artifacts_dir=str(artifacts), resume=True)
         assert _seeds(again) == _seeds(first)
         assert record.read_bytes() == before
+
+    init = json.loads(original)
+    init.setdefault("options", {})["ngspice_init"] = ["set numdgt=8"]
+    open(path, "w").write(json.dumps(init))
+    with pytest.raises(sim.SimError) as exc:  # the fingerprint keys init lines
+        sim.run_sim(path, artifacts_dir=str(artifacts), resume=True)
+    assert exc.value.code == "resume_fingerprint_mismatch"
+    assert record.read_bytes() == before
     assert fleet.uploads == []
 
 
