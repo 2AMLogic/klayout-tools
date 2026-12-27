@@ -12,6 +12,7 @@ from helpers.fill_rules_fixture import (
     DBU,
     FIN,
     FIN_FILL,
+    FIN_FILL2,
     GATE,
     GATE_FILL,
     NO_FILL,
@@ -22,6 +23,7 @@ from helpers.fill_rules_fixture import (
     gate_entry,
     rules,
     run,
+    split_entry,
     via_entry,
     write,
 )
@@ -370,3 +372,51 @@ def test_layers_must_include_every_producer_of_a_selected_entry(tmp_path):
     assert (
         fill_in(tmp_path / "producers.gds", VIA_FILL)[1].find_layer(*VIA_FILL) is None
     )
+
+
+def test_a_dependent_over_two_destinations_keeps_each_sites_column(tmp_path):
+    """Enclosure drops sites before they are shared out, so a kept site stays
+    on the destination of its lattice column, counted from the free area."""
+    src = write(tmp_path / "in.gds", [(NO_FILL, (5, 0, 10, 10))])
+    producer = via_entry(fill_size_um=5, exclude_layers=[list(NO_FILL)])
+    dependent = entry(
+        layer=[40, 0],
+        fill_layer=[[40, 4], [40, 5]],
+        enclosed_by=[{"fill_layer": list(VIA_FILL), "margin_um": 0.5}],
+    )
+    out = tmp_path / "out.gds"
+
+    report = run(
+        src, rules(tmp_path, producer, dependent), out, extent_um=(0, 0, 10, 10)
+    )
+
+    sites = [(x, y, x + 1, y + 1) for x in range(1, 4) for y in range(1, 9)]
+    assert sorted(corners(out, (40, 4))) == [s for s in sites if s[0] % 2 == 0]
+    assert sorted(corners(out, (40, 5))) == [s for s in sites if s[0] % 2 == 1]
+    assert report["layers"][1]["fill_counts"] == {"40/4": 8, "40/5": 16}
+
+
+@pytest.mark.parametrize(
+    ("named", "left"), [(FIN_FILL, 0), (FIN_FILL2, 5)], ids=["first", "second"]
+)
+def test_a_group_takes_only_the_destination_it_names(tmp_path, named, left):
+    """A split producer's two 5 um columns go one to each destination; the
+    dependent, listed first, lies inside the named one alone."""
+    src = write(tmp_path / "in.gds")
+    dependent = entry(
+        layer=[40, 0],
+        fill_layer=[40, 4],
+        enclosed_by=[{"fill_layer": list(named), "margin_um": 0}],
+    )
+    path = rules(tmp_path, dependent, split_entry(fill_size_um=5))
+    out = tmp_path / "out.gds"
+
+    run(src, path, out, extent_um=(0, 0, 10, 10))
+
+    assert sorted(corners(out, (40, 4))) == [
+        (x, y, x + 1, y + 1) for x in range(left, left + 5) for y in range(10)
+    ]
+    omitted = f"--layers omits 10/0, whose fill on {named[0]}/{named[1]} must"
+    with pytest.raises(FillError, match=re.escape(omitted)):
+        run(src, path, tmp_path / "alone.gds", layers=[(40, 0)])
+    assert not (tmp_path / "alone.gds").exists()

@@ -12,6 +12,7 @@ import pytest
 from helpers.fill_rules_fixture import (
     FIN,
     FIN_FILL,
+    FIN_FILL2,
     NO_FILL,
     VIA_FILL,
     corners,
@@ -22,6 +23,7 @@ from helpers.fill_rules_fixture import (
     region,
     rules,
     run,
+    split_entry,
     via_entry,
     window,
     write,
@@ -36,6 +38,21 @@ def _square(tmp_path, shapes=(), size=1, **limits):
     out = tmp_path / "out.gds"
     report = run(src, path, out, extent_um=(0, 0, 10, 10), window_um=5)
     return report["layers"][0], out
+
+
+def _split_square(tmp_path, shapes=(), **overrides):
+    """``_square`` with the fin layer's fill split over its two
+    destinations (issue #11052)."""
+    src = write(tmp_path / "in.gds", shapes)
+    path = rules(tmp_path, split_entry(**overrides))
+    out = tmp_path / "out.gds"
+    report = run(src, path, out, extent_um=(0, 0, 10, 10), window_um=5)
+    return report["layers"][0], out
+
+
+def _both(out):
+    """The output's fill on both fin destinations, as one region."""
+    return fill_in(out, FIN_FILL)[0] + fill_in(out, FIN_FILL2)[0]
 
 
 def test_a_tile_crossing_window_edges_counts_in_each_and_respects_the_maximum(
@@ -199,3 +216,66 @@ def test_enclosed_fill_stops_at_the_minimum_inside_and_misses_it_outside(tmp_pat
         {"window_um": window(5, 5, 10, 10), "missed": "min", "density_after": 0.0},
     ]
     assert e["target_reached"] is False
+
+
+def test_fill_on_the_second_destination_counts_toward_the_maximum(tmp_path):
+    """The window measures both destinations: 4 um^2 already on 10/5 leave
+    room for 3 tiles where the empty window took 7."""
+    e, out = _split_square(tmp_path, [(FIN_FILL2, (0, 0, 2, 2))], max_density=0.3)
+
+    assert e["fill_shape_count"] == 3 + 3 * 7 == sum(e["fill_counts"].values())
+    assert e["density_before"] == {"min": 0.0, "max": 0.16, "mean": 0.04}
+    assert e["density_after"] == {"min": 0.28, "max": 0.28, "mean": 0.28}
+    assert (e["misses"], e["target_reached"]) == ([], True)
+    assert len(corners(out, FIN_FILL)) + len(corners(out, FIN_FILL2)) == 24 + 1
+    both = _both(out)
+    assert [density(both, x, y, x + 5, y + 5) for y in (0, 5) for x in (0, 5)] == (
+        pytest.approx([0.28] * 4)
+    )
+
+
+def test_fill_on_the_second_destination_counts_toward_the_minimum(tmp_path):
+    """Its window needs one more tile to reach the minimum, the others five
+    each; stopping and the destination of the one tile both follow from the
+    lattice."""
+    e, out = _split_square(tmp_path, [(FIN_FILL2, (0, 0, 2, 2))], min_density=0.2)
+
+    assert e["fill_shape_count"] == 1 + 3 * 5
+    assert e["fill_counts"] == {"10/4": 8, "10/5": 8}
+    assert (2, 0, 3, 1) in corners(out, FIN_FILL)
+    assert [c for c in corners(out, FIN_FILL2) if c[0] < 5 and c[1] < 5] == [
+        (0, 0, 2, 2)
+    ]
+    assert e["density_after"] == {"min": 0.2, "max": 0.2, "mean": 0.2}
+    assert (e["misses"], e["target_reached"]) == ([], True)
+
+
+def test_a_window_already_above_the_maximum_on_the_second_destination_is_a_miss(
+    tmp_path,
+):
+    e, out = _split_square(tmp_path, [(FIN_FILL2, (6, 6, 9, 9))], max_density=0.3)
+
+    assert e["misses"] == [
+        {"window_um": window(5, 5, 10, 10), "missed": "max", "density_after": 0.36}
+    ]
+    assert e["target_reached"] is False
+    assert ((_both(out) - region(6, 6, 9, 9)) & region(5, 5, 10, 10)).is_empty()
+    assert e["fill_shape_count"] == 21 == sum(e["fill_counts"].values())
+    assert e["density_after"] == {"min": 0.28, "max": 0.36, "mean": 0.3}
+
+
+def test_fill_on_the_second_destination_alone_can_reach_the_minimum(tmp_path):
+    """A window no new tile may enter meets its minimum through the fill
+    already on 10/5, so it is not a miss."""
+    e, out = _split_square(
+        tmp_path,
+        [(FIN_FILL2, (0, 0, 5, 1.5)), (NO_FILL, (0, 0, 5, 5))],
+        min_density=0.3,
+        exclude_layers=[[90, 5]],
+    )
+
+    assert (e["misses"], e["target_reached"]) == ([], True)
+    assert e["density_after"] == {"min": 0.3, "max": 0.32, "mean": 0.315}
+    assert (fill_in(out, FIN_FILL)[0] & region(0, 0, 5, 5)).is_empty()
+    assert (0, 0, 5, 1.5) in corners(out, FIN_FILL2)
+    assert ((_both(out) - region(0, 0, 5, 1.5)) & region(0, 0, 5, 5)).is_empty()

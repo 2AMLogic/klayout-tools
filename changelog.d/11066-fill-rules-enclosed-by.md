@@ -16,7 +16,9 @@
   still apply, a refused rectangle adds no density, and a window left below
   `min_density` is reported in `misses` as before. Every entry a group names
   is filled before the entry that names it, whatever the file order, and the
-  report's rows keep the file order. The per-layer JSON adds `enclosed_by`
+  report's rows keep the file order. A group names one fill layer: of a producer with
+  two (#11052) it takes only that destination, while a dependent with two
+  shares out by lattice column the sites enclosure keeps. The per-layer JSON adds `enclosed_by`
   (one `{fill_layer, drawn_layers, margin_um}` object per group, `[]`
   without one); files without a group keep their geometry and report. A
   group naming a fill layer no entry fills, its own entry's, a cycle of

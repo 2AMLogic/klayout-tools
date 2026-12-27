@@ -10,11 +10,15 @@ import pytest
 from helpers.fill_rules_fixture import (
     FIN,
     FIN_FILL,
+    FIN_FILL2,
     VIA_FILL,
+    docstring_examples,
     entry,
     gate_entry,
+    reference_json,
     rules,
     run,
+    split_entry,
     via_entry,
     write,
 )
@@ -24,8 +28,67 @@ from klayout_tools.fill_rules_file import fill_order, load_fill_rules, parse_fil
 
 _GROUP = {"fill_layer": list(FIN_FILL), "margin_um": 0.1}
 
+#: Malformed ``enclosed_by`` values of an entry, with what each is told.
+_BAD_GROUPS = [
+    (5, "layers[0]: enclosed_by must be an array of groups, got 5"),
+    ([5], "layers[0]: enclosed_by[0] must be a JSON object, got 5"),
+    ([{}], "layers[0]: enclosed_by[0]: missing fill_layer, margin_um"),
+    (
+        [{"fill_layer": [20, 4]}],
+        "layers[0]: enclosed_by[0]: missing margin_um",
+    ),
+    (
+        [{"margin_um": 0.1}],
+        "layers[0]: enclosed_by[0]: missing fill_layer",
+    ),
+    (
+        [dict(_GROUP, margin=1)],
+        "layers[0]: enclosed_by[0]: unknown key(s) margin",
+    ),
+    (
+        [{"fill_layer": [20], "margin_um": 0.1}],
+        "layers[0]: enclosed_by[0].fill_layer must be a [layer, datatype] pair",
+    ),
+    (
+        [{"fill_layer": [20, 4], "margin_um": -1}],
+        "layers[0]: enclosed_by[0].margin_um must be >= 0, got -1",
+    ),
+    (
+        [{"fill_layer": [20, 4], "margin_um": "0.1"}],
+        "layers[0]: enclosed_by[0].margin_um must be a finite number",
+    ),
+    (
+        [dict(_GROUP, drawn_layers=40)],
+        "layers[0]: enclosed_by[0].drawn_layers must be an array of",
+    ),
+    (
+        [dict(_GROUP, drawn_layers=[[40]])],
+        "layers[0]: enclosed_by[0].drawn_layers[0] must be a [layer, datatype] pair",
+    ),
+]
+
+
+@pytest.mark.parametrize(("value", "message"), _BAD_GROUPS)
+def test_a_malformed_group_is_refused(tmp_path, value, message):
+    with pytest.raises(FillError, match=re.escape(message)):
+        load_fill_rules(rules(tmp_path, entry(enclosed_by=value)))
+
+
 #: Files whose ``enclosed_by`` dependencies are refused, in file order.
 _BAD_DEPENDENCIES = [
+    (
+        [split_entry(enclosed_by=[{"fill_layer": list(FIN_FILL2), "margin_um": 0}])],
+        "--rules layers[0]: enclosed_by[0] fill_layer 10/5 is this entry's own "
+        "fill_layer",
+    ),
+    (
+        [
+            gate_entry(enclosed_by=[dict(_GROUP, drawn_layers=[list(FIN_FILL2)])]),
+            split_entry(),
+        ],
+        "--rules layers[0]: enclosed_by[0].drawn_layers[0] 10/5 is the "
+        "fill_layer of layers[1]",
+    ),
     (
         [gate_entry(enclosed_by=[{"fill_layer": list(VIA_FILL), "margin_um": 0.1}])],
         "--rules layers[0]: enclosed_by[0] fill_layer 30/4 is no entry's fill_layer",
@@ -158,3 +221,34 @@ def test_fill_order_takes_the_first_ready_entry_in_file_order():
 
     assert [r.name for r in ordered] == ["20/0", "50/0", "10/0", "40/0"]
     assert [r.enclosed_by for r in ordered if r.layer in (FIN, (20, 0))] == [(), ()]
+
+
+def test_the_documented_enclosure_examples_are_valid_and_reorder_the_entries(
+    tmp_path,
+):
+    """The docstring's file lists a via above the producer it names; the
+    reference's via names two producers, one with a drawn layer."""
+    docstring = load_fill_rules(rules(tmp_path, text=docstring_examples()[1]))
+
+    assert [r.name for r in docstring] == ["3/0", "1/0"]
+    assert [r.name for r in fill_order(docstring)] == ["1/0", "3/0"]
+    assert [vars(g) for g in docstring[0].enclosed_by] == [
+        {"fill_layer": (1, 4), "drawn_layers": (), "margin_um": 0.07}
+    ]
+
+    via = json.loads(reference_json("### Enclosure"))
+    reference = load_fill_rules(
+        rules(
+            tmp_path,
+            via,
+            {"layer": [1, 0], "fill_layer": [1, 4], "spacing_um": 0, "fill_size_um": 1},
+            {"layer": [2, 0], "fill_layer": [2, 4], "spacing_um": 0, "fill_size_um": 1},
+        )
+    )
+
+    assert [r.name for r in reference] == ["3/0", "1/0", "2/0"]
+    assert [r.name for r in fill_order(reference)] == ["1/0", "2/0", "3/0"]
+    assert [vars(g) for g in reference[0].enclosed_by] == [
+        {"fill_layer": (1, 4), "drawn_layers": ((1, 0),), "margin_um": 0.07},
+        {"fill_layer": (2, 4), "drawn_layers": (), "margin_um": 0.07},
+    ]

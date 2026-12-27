@@ -17,6 +17,7 @@ from ._provenance import sha256_file
 from .signoff_attest_binding import attestation_record
 from .signoff_base import SignoffError
 from .signoff_git_source import git_scoped
+from .signoff_input_set import declares_member_binding
 from .signoff_unmet_reasons import (
     _REASON_STALE_EVIDENCE,
     _REASON_UNANCHORED_EVIDENCE,
@@ -259,7 +260,7 @@ def declared_hash_unbound_disclosure(
         # note stays off it exactly while the set answered (members were
         # verified -- `input_verified` settled or members rendered). A
         # malformed or empty set re-hashes nothing
-        # (`_fold_generic_input_set` forces `input_verified: null`), and a
+        # (`fold_input_set` forces `input_verified: null`), and a
         # `model-run` envelope's set is never folded at all, so in both
         # the declared hash binds nothing with no disclosure -- the exact
         # gap this note exists to close -- and it fires.
@@ -436,16 +437,16 @@ def attested_present_members(envelope: Mapping[str, Any]) -> list[Mapping[str, A
 def provenance_narrowing(envelope: Mapping[str, Any]) -> dict[str, Any] | None:
     """The coverage loss an envelope proves about itself (issue #5640), or
     ``None`` when it does not narrow: ``{"attested_members", "bound_paths"}``
-    when it enumerates ``present`` checks but declares no
-    ``provenance.input.paths`` set -- the pre-0.9.0 producer's shape, which
-    binds its inventory alone. A present-but-malformed ``paths`` key is not
-    narrowing: the binding is there and its own refusal applies."""
+    when it enumerates ``present`` checks but declares no per-member binding
+    -- neither a ``provenance.input.paths`` set nor a records file (issue
+    #5945) -- the pre-0.9.0 producer's shape, binding its inventory alone. A
+    malformed declaration is not narrowing: its own refusal applies."""
     present = attested_present_members(envelope)
     if not present:
         return None
     provenance = envelope.get("provenance")
     input_block = provenance.get("input") if isinstance(provenance, Mapping) else None
-    if isinstance(input_block, Mapping) and "paths" in input_block:
+    if declares_member_binding(input_block):
         return None
     return {"attested_members": len(present), "bound_paths": 0}
 

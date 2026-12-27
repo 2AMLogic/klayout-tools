@@ -53,6 +53,7 @@ def test_plan_pairs_registers_by_stable_names_only():
     pairs = mapped[2]
     assert [(pair[0].q, pair[1].q, pair[2]) for pair in pairs] == [(10, 70, "state[0]")]
     assert pairs[0][0].keys == pairs[0][1].keys == {("state", 0)}
+    assert mapped.separator_normalised is False
 
 
 def test_plan_without_registers_is_an_empty_total_map():
@@ -73,7 +74,7 @@ def test_plan_without_registers_is_an_empty_total_map():
 
     assert not isinstance(mapped, str)
     assert mapped[2] == []
-    miter, comparisons = build_miter(*mapped)
+    miter, comparisons = build_miter(mapped.gold, mapped.gate, mapped.pairs)
     assert sorted(miter["equiv_transition"]["ports"]) == ["in_a", "in_b"]
     assert [c.label for c in comparisons] == ["out.y[0]"]
 
@@ -427,7 +428,8 @@ def test_build_miter_shares_nets_and_asserts_every_compared_bit():
         },
     )
 
-    miter, comparisons = build_miter(*plan(_document(gold, gate)))
+    mapped = plan(_document(gold, gate))
+    miter, comparisons = build_miter(mapped.gold, mapped.gate, mapped.pairs)
 
     module = miter["equiv_transition"]
     assert all(not c["type"].startswith("$_DFF") for c in module["cells"].values())

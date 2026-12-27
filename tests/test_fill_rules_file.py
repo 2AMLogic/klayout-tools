@@ -1,41 +1,31 @@
 """``klt fill --rules``: the rules file and the CLI flags (issue #10983). A
 malformed or incomplete file is refused before anything is written; with
 ``--rules`` neither ``--pdk`` nor the single-valued fill flags apply. The
-``enclosed_by`` groups and their dependencies are checked over the whole
-file too (issue #11066). The process is invented
-(``tests/helpers/fill_rules_fixture.py``).
+process is invented (``tests/helpers/fill_rules_fixture.py``).
 """
 
 from __future__ import annotations
 
 import json
 import re
-from pathlib import Path
 
 import pytest
 
 from helpers.fill_rules_fixture import (
     FIN,
-    FIN_FILL,
     NO_FILL,
+    docstring_examples,
     entry,
     gate_entry,
+    reference_json,
     rules,
     run,
+    split_entry,
     write,
 )
-from klayout_tools import fill_rules_file
 from klayout_tools.cli import main
 from klayout_tools.fill import FillError
-from klayout_tools.fill_rules_file import (
-    fill_order,
-    load_fill_rules,
-)
-
-_REFERENCE = Path(__file__).resolve().parents[1] / "docs" / "cli" / "fill.md"
-
-#: A group naming the fill layer of the entry after it in the file.
-_GROUP = {"fill_layer": list(FIN_FILL), "margin_um": 0.1}
+from klayout_tools.fill_rules_file import load_fill_rules
 
 _BAD_FILES = [
     ("[]", "must decode to a JSON object, got an array"),
@@ -70,6 +60,29 @@ _BAD_ENTRIES = [
     ("layer", [-1, 0], "layer must be a [layer, datatype] pair"),
     ("layer", [70000, 0], "layer must be a [layer, datatype] pair"),
     ("fill_layer", "10/4", "fill_layer must be a [layer, datatype] pair"),
+    (
+        "fill_layer",
+        [[10, 4]],
+        "fill_layer must be a [layer, datatype] pair or a list of two pairs, "
+        "got [[10, 4]]",
+    ),
+    (
+        "fill_layer",
+        [[10, 4], [10, 5], [10, 6]],
+        "fill_layer must be a [layer, datatype] pair or a list of two pairs",
+    ),
+    ("fill_layer", [[10, 4], [10, 4]], "layers[0]: fill_layer names 10/4 twice"),
+    (
+        "fill_layer",
+        [[10, 4], [1, 5, 0]],
+        "fill_layer[1] must be a [layer, datatype] pair",
+    ),
+    (
+        "fill_layer",
+        [[10, 4], [70000, 5]],
+        "fill_layer[1] must be a [layer, datatype] pair",
+    ),
+    ("fill_layer", [[10, 4], 5], "fill_layer must be a [layer, datatype] pair"),
     ("spacing_um", "0.05", "layers[0]: spacing_um must be a finite number"),
     ("spacing_um", None, "spacing_um must be a finite number"),
     ("spacing_um", 10**400, "spacing_um must be a finite number"),
@@ -95,49 +108,6 @@ _BAD_ENTRIES = [
     ("max_density", True, "max_density must be in (0, 1], got True"),
     ("exclude_layers", 90, "exclude_layers must be an array"),
     ("exclude_layers", [[90]], "exclude_layers[0] must be a [layer, datatype] pair"),
-    ("enclosed_by", 5, "layers[0]: enclosed_by must be an array of groups, got 5"),
-    ("enclosed_by", [5], "layers[0]: enclosed_by[0] must be a JSON object, got 5"),
-    ("enclosed_by", [{}], "layers[0]: enclosed_by[0]: missing fill_layer, margin_um"),
-    (
-        "enclosed_by",
-        [{"fill_layer": [20, 4]}],
-        "layers[0]: enclosed_by[0]: missing margin_um",
-    ),
-    (
-        "enclosed_by",
-        [{"margin_um": 0.1}],
-        "layers[0]: enclosed_by[0]: missing fill_layer",
-    ),
-    (
-        "enclosed_by",
-        [dict(_GROUP, margin=1)],
-        "layers[0]: enclosed_by[0]: unknown key(s) margin",
-    ),
-    (
-        "enclosed_by",
-        [{"fill_layer": [20], "margin_um": 0.1}],
-        "layers[0]: enclosed_by[0].fill_layer must be a [layer, datatype] pair",
-    ),
-    (
-        "enclosed_by",
-        [{"fill_layer": [20, 4], "margin_um": -1}],
-        "layers[0]: enclosed_by[0].margin_um must be >= 0, got -1",
-    ),
-    (
-        "enclosed_by",
-        [{"fill_layer": [20, 4], "margin_um": "0.1"}],
-        "layers[0]: enclosed_by[0].margin_um must be a finite number",
-    ),
-    (
-        "enclosed_by",
-        [dict(_GROUP, drawn_layers=40)],
-        "layers[0]: enclosed_by[0].drawn_layers must be an array of",
-    ),
-    (
-        "enclosed_by",
-        [dict(_GROUP, drawn_layers=[[40]])],
-        "layers[0]: enclosed_by[0].drawn_layers[0] must be a [layer, datatype] pair",
-    ),
 ]
 
 
@@ -175,13 +145,39 @@ def test_a_malformed_file_is_refused(tmp_path, text, message):
             {},
             "layers[0]: exclude_layers[0] 20/4 is the fill_layer of layers[1]",
         ),
+        (
+            {"fill_layer": [[10, 4], [10, 5]]},
+            {"fill_layer": [10, 5]},
+            "--rules names fill layer 10/5 twice (layers[0] and layers[1])",
+        ),
+        (
+            {"fill_layer": [[10, 4], [20, 0]]},
+            {},
+            "layers[1]: layer 20/0 is the fill_layer of layers[0]",
+        ),
+        (
+            {},
+            {"fill_layer": [[20, 4], [10, 4]]},
+            "--rules names fill layer 10/4 twice (layers[0] and layers[1])",
+        ),
+        (
+            {"fill_layer": [[10, 4], [10, 5]]},
+            {"exclude_layers": [[10, 5]]},
+            "layers[1]: exclude_layers[0] 10/5 is the fill_layer of layers[0]",
+        ),
+        (
+            {"exclude_layers": [[20, 5]]},
+            {"fill_layer": [[20, 4], [20, 5]]},
+            "layers[0]: exclude_layers[0] 20/5 is the fill_layer of layers[1]",
+        ),
     ],
 )
 def test_an_entry_may_not_name_another_entrys_fill_layer(
     tmp_path, first, second, message
 ):
     """Entries are filled independently, so a shared fill layer would pass a
-    maximum without a miss. Refused before anything is written."""
+    maximum without a miss. Refused before anything is written, whichever
+    of an entry's two destinations is at fault."""
     src = write(tmp_path / "in.gds")
     path = rules(
         tmp_path,
@@ -195,16 +191,19 @@ def test_an_entry_may_not_name_another_entrys_fill_layer(
     assert not out.exists()
 
 
-def test_an_entry_may_name_its_own_fill_layer(tmp_path):
-    """Fill on the drawing layer itself, or a keep-out of the entry's own fill,
-    involves no other entry's fill."""
+def test_an_entry_may_name_its_own_fill_layers(tmp_path):
+    """Fill on the drawing layer itself, or a keep-out of the entry's own
+    fill, involves no other entry's fill."""
     path = rules(
         tmp_path,
-        entry(fill_layer=[10, 0]),
+        entry(fill_layer=[[10, 0], [10, 5]]),
         gate_entry(exclude_layers=[[20, 4]]),
     )
 
-    assert [r.fill_layer for r in load_fill_rules(path)] == [(10, 0), (20, 4)]
+    assert [r.fill_layers for r in load_fill_rules(path)] == [
+        ((10, 0), (10, 5)),
+        ((20, 4),),
+    ]
 
 
 @pytest.mark.parametrize(("key", "value", "message"), _BAD_ENTRIES)
@@ -246,28 +245,14 @@ def test_a_fill_size_too_small_for_the_dbu_is_refused(tmp_path):
     assert not out.exists()
 
 
-def _reference_json(heading):
-    """The first ``json`` block under ``heading`` in ``docs/cli/fill.md``."""
-    section = _REFERENCE.read_text(encoding="utf-8").split(f"\n{heading}\n", 1)[1]
-    return section.split("\n```json\n", 1)[1].split("\n```\n", 1)[0]
-
-
-def _docstring_examples():
-    """The indented ``::`` examples in the ``fill_rules_file`` docstring."""
-    return [
-        matched.group(1)
-        for matched in re.finditer(r"::\n\n((?:    .*\n)+)", fill_rules_file.__doc__)
-    ]
-
-
 def _docstring_json():
     """The first example in the ``fill_rules_file`` module docstring."""
-    return _docstring_examples()[0]
+    return docstring_examples()[0]
 
 
 @pytest.mark.parametrize(
     "example",
-    [lambda: _reference_json("## Rules file"), _docstring_json],
+    [lambda: reference_json("## Rules file"), _docstring_json],
     ids=["reference", "docstring"],
 )
 def test_a_documented_rules_file_fills_and_meets_its_densities(tmp_path, example):
@@ -294,7 +279,24 @@ def test_the_documented_report_entry_is_what_a_run_reports(tmp_path):
         src, path, tmp_path / "out.gds", extent_um=(0, 0, 10, 10), window_um=5.0
     )
 
-    assert report["layers"] == [json.loads(_reference_json("## JSON"))]
+    assert report["layers"] == [json.loads(reference_json("## JSON"))]
+
+
+def test_the_documented_two_destination_file_fills_both(tmp_path):
+    src = write(tmp_path / "in.gds", [(FIN, (1, 1, 2, 2))])
+    path = rules(tmp_path, text=reference_json("### Two fill layers"))
+
+    report = run(
+        src, path, tmp_path / "out.gds", extent_um=(0, 0, 10, 10), window_um=5.0
+    )
+
+    [layer] = report["layers"]
+    assert (layer["fill_layer"], layer["fill_counts"]) == (
+        ["10/4", "10/5"],
+        {"10/4": 43, "10/5": 34},
+    )
+    assert layer["fill_shape_count"] == 77
+    assert layer["misses"] == []
 
 
 def _cli(*argv):
@@ -440,32 +442,30 @@ def test_cli_text_names_the_rules_and_lists_each_miss(tmp_path, capsys):
     assert "miss: 10/0 [5.0, 5.0, 10.0, 10.0] max density_after=0.36" in text
 
 
-def test_the_documented_enclosure_examples_are_valid_and_reorder_the_entries(
-    tmp_path,
-):
-    """The docstring's file lists a via above the producer it names; the
-    reference's via names two producers, one with a drawn layer."""
-    docstring = load_fill_rules(rules(tmp_path, text=_docstring_examples()[1]))
+def test_cli_json_names_both_destinations_and_counts_each(tmp_path, capsys):
+    src = write(tmp_path / "in.gds")
+    path = rules(tmp_path, split_entry())
+    out = tmp_path / "out.gds"
 
-    assert [r.name for r in docstring] == ["3/0", "1/0"]
-    assert [r.name for r in fill_order(docstring)] == ["1/0", "3/0"]
-    assert [vars(g) for g in docstring[0].enclosed_by] == [
-        {"fill_layer": (1, 4), "drawn_layers": (), "margin_um": 0.07}
-    ]
+    rc = _cli(str(src), "--rules", path, "--extent", "0,0,10,10", "-o", str(out))
 
-    via = json.loads(_reference_json("### Enclosure"))
-    reference = load_fill_rules(
-        rules(
-            tmp_path,
-            via,
-            {"layer": [1, 0], "fill_layer": [1, 4], "spacing_um": 0, "fill_size_um": 1},
-            {"layer": [2, 0], "fill_layer": [2, 4], "spacing_um": 0, "fill_size_um": 1},
-        )
+    assert rc == 0
+    [e] = json.loads(capsys.readouterr().out)["layers"]
+    assert (e["fill_layer"], e["fill_counts"]) == (
+        ["10/4", "10/5"],
+        {"10/4": 50, "10/5": 50},
+    )
+    assert e["fill_shape_count"] == sum(e["fill_counts"].values())
+
+
+def test_cli_text_presents_both_destinations_and_their_counts(tmp_path, capsys):
+    src = write(tmp_path / "in.gds")
+    path = rules(tmp_path, entry(fill_layer=[[10, 5], [10, 4]]))
+    out = tmp_path / "out.gds"
+
+    rc = main(
+        ["fill", str(src), "--rules", path, "--extent", "0,0,3,2", "-o", str(out)]
     )
 
-    assert [r.name for r in reference] == ["3/0", "1/0", "2/0"]
-    assert [r.name for r in fill_order(reference)] == ["1/0", "2/0", "3/0"]
-    assert [vars(g) for g in reference[0].enclosed_by] == [
-        {"fill_layer": (1, 4), "drawn_layers": ((1, 0),), "margin_um": 0.07},
-        {"fill_layer": (2, 4), "drawn_layers": (), "margin_um": 0.07},
-    ]
+    assert rc == 0
+    assert "10/0   10/5, 10/4  6 (4, 2)" in capsys.readouterr().out

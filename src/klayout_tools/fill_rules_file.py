@@ -28,8 +28,9 @@ Per entry (``docs/cli/fill.md`` is the reference):
 - ``grid_um`` -- optional ``[x, y]`` alignment pitch: the rectangles then sit
   on lattice points ``i*x, j*y`` counted from the layout origin, so they line
   up with a regular gate or fin pattern. Without it the lattice starts at the
-  boundary's lower-left corner, as the built-in fill does. A pitch must be at
-  least the rectangle plus its gap on that axis.
+  free area's lower-left corner, as the built-in fill does. A pitch must be at
+  least the rectangle plus its gap on that axis, as written and again after
+  each is rounded to the layout's database unit (``fill_rules.py``).
 - ``exclude_layers`` -- keep-out marker layers: this drawing layer's fill
   never enters their shapes (as gf180mcu's ``NDMY`` / ``PMNDMY`` do).
 - ``min_density`` / ``max_density`` -- optional density targets per window,
@@ -37,13 +38,20 @@ Per entry (``docs/cli/fill.md`` is the reference):
 - ``enclosed_by`` -- optional groups the entry's fill must lie inside by a
   margin, so one layer's fill can follow where another's landed (below).
 
-Across entries, a drawing layer is named once, and an entry's ``fill_layer``
-is that entry's alone: no other entry may name it as its ``fill_layer``,
-``layer`` or keep-out layer. ``enclosed_by`` is the one place an entry names
-another entry's ``fill_layer``.
+``fill_layer`` may instead name two layers, as a list of two pairs
+(``[[10, 4], [10, 5]]``): the level's fill is then split over the two
+destinations, which ``fill_rules.py`` assigns lattice column by lattice
+column (``docs/cli/fill.md``).
 
-Each ``enclosed_by`` group names the ``fill_layer`` of another entry (its
-producer), drawn layers to add to that fill, and a ``margin_um``. A
+Across entries, a drawing layer is named once, and each of an entry's fill
+layers is that entry's alone: no other entry may name it as its ``fill_layer``,
+``layer`` or keep-out layer, and one entry may not name the same fill layer
+twice. ``enclosed_by`` is the one place an entry names another entry's fill
+layer.
+
+Each ``enclosed_by`` group names one fill layer of another entry (its
+producer), drawn layers to add to that fill, and a ``margin_um``; of a
+producer with two fill layers the group takes only the one it names. A
 candidate of the entry is placed only where it lies inside every group's
 merged union by the margin. A producer is filled before the entries that
 name it, whatever the file order, and ``--layers`` must select it too::
@@ -106,7 +114,7 @@ class FillRule:
     """One validated ``layers`` entry of a rules file."""
 
     layer: tuple[int, int]
-    fill_layer: tuple[int, int]
+    fill_layers: tuple[tuple[int, int], ...]
     spacing_um: float
     fill_size_um: tuple[float, float]
     fill_gap_um: tuple[float, float]
@@ -120,6 +128,11 @@ class FillRule:
     def name(self) -> str:
         """``layer/datatype`` of the drawing layer, for report rows and errors."""
         return f"{self.layer[0]}/{self.layer[1]}"
+
+    @property
+    def fill_names(self) -> list[str]:
+        """Each fill layer as ``layer/datatype``, in file order."""
+        return [f"{layer}/{datatype}" for layer, datatype in self.fill_layers]
 
 
 def load_fill_rules(path: str) -> list[FillRule]:
@@ -172,13 +185,14 @@ def _check_fill_layers(rules: list[FillRule]) -> None:
     runs first and the dependent sees the fill it placed."""
     writers: dict[tuple[int, int], int] = {}
     for index, rule in enumerate(rules):
-        first = writers.setdefault(rule.fill_layer, index)
-        if first != index:
-            layer, datatype = rule.fill_layer
-            raise FillError(
-                f"--rules names fill layer {layer}/{datatype} twice "
-                f"(layers[{first}] and layers[{index}])"
-            )
+        for fill_layer in rule.fill_layers:
+            first = writers.setdefault(fill_layer, index)
+            if first != index:
+                layer, datatype = fill_layer
+                raise FillError(
+                    f"--rules names fill layer {layer}/{datatype} twice "
+                    f"(layers[{first}] and layers[{index}])"
+                )
     for index, rule in enumerate(rules):
         read = [("layer", rule.layer)]
         read += [(f"exclude_layers[{i}]", m) for i, m in enumerate(rule.exclude_layers)]
@@ -200,7 +214,9 @@ def _check_dependencies(rules: list[FillRule]) -> None:
     """Each ``enclosed_by`` group names the fill layer of another entry, and
     the entries' dependencies form no cycle, so every entry can be filled
     after the entries whose fill it must lie inside."""
-    writers = {rule.fill_layer: index for index, rule in enumerate(rules)}
+    writers = {
+        layer: index for index, rule in enumerate(rules) for layer in rule.fill_layers
+    }
     for index, rule in enumerate(rules):
         for gi, group in enumerate(rule.enclosed_by):
             layer, datatype = group.fill_layer
@@ -238,7 +254,7 @@ def fill_order(rules: list[FillRule]) -> list[FillRule]:
             raise FillError(f"--rules: enclosed_by forms a cycle among {names}")
         rule = pending.pop(ready)
         order.append(rule)
-        placed.add(rule.fill_layer)
+        placed.update(rule.fill_layers)
     return order
 
 
@@ -283,7 +299,7 @@ def _parse_rule(entry: Any, where: str) -> FillRule:
         )
     return FillRule(
         layer=_layer(entry["layer"], where, "layer"),
-        fill_layer=_layer(entry["fill_layer"], where, "fill_layer"),
+        fill_layers=_fill_layers(entry["fill_layer"], where),
         spacing_um=_number(entry["spacing_um"], where, "spacing_um", True),
         fill_size_um=size,
         fill_gap_um=gap,
@@ -317,6 +333,27 @@ def _layer(value: Any, where: str, name: str) -> tuple[int, int]:
         f"--rules {where}: {name} must be a [layer, datatype] pair of "
         f"integers in 0..{MAX_LAYER}, got {value!r}"
     )
+
+
+def _fill_layers(value: Any, where: str) -> tuple[tuple[int, int], ...]:
+    """``fill_layer``: one ``[layer, datatype]`` pair, or a list of exactly
+    two, the level's two fill destinations."""
+    if isinstance(value, list) and value and all(isinstance(v, list) for v in value):
+        if len(value) != 2:
+            raise FillError(
+                f"--rules {where}: fill_layer must be a [layer, datatype] pair or "
+                f"a list of two pairs, got {value!r}"
+            )
+        fill_layers = tuple(
+            _layer(pair, where, f"fill_layer[{i}]") for i, pair in enumerate(value)
+        )
+        if fill_layers[0] == fill_layers[1]:
+            layer, datatype = fill_layers[0]
+            raise FillError(
+                f"--rules {where}: fill_layer names {layer}/{datatype} twice"
+            )
+        return fill_layers
+    return (_layer(value, where, "fill_layer"),)
 
 
 def _layers(
