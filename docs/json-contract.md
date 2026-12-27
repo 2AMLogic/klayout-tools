@@ -5204,6 +5204,29 @@ existing diagnostics list is additive, so there is **no `schema_version`
 bump**. See [`cli/sim.md`](cli/sim.md), "Gate-level decks beside an analog
 partition".
 
+### `klt sim` worker-skipped corners and `unrun_units` (issue #10998)
+
+**A count-semantics change inside an unchanged shape.** On a `batch` run that
+ends incomplete, `environment.remote.unrun_units` (beside `resumable: true`
+and `shard_map`; both as before) now counts **every corner that never ran**:
+the batch-synthesized codes it always counted (`lost_shard`,
+`batch_launch_credentials`, `batch_job_failed`, `batch_job_timeout`,
+`batch_poll_timeout`, `batch_job_interrupted`) **plus** the three a worker
+reports for a corner it skipped itself (`budget_exceeded`, `orphaned`,
+`timeout_budget_unreachable`). Before #10998 those three raised no signal at
+all: a lost-shard-only report keeps its value, a report with worker skips now
+carries `unrun_units` where it carried none, and a run mixing lost shards
+with worker skips reports one total for both. A caller that needs the
+split reads `corners[].diagnostics[].code`. No key changes name or type and
+`resumable`/`shard_map` keep their meaning, so there is **no `schema_version`
+bump**. Two related behaviours change with it: a `timeout_budget_unreachable`
+corner now keeps the checkpoint and shard map and blocks the
+`batch-complete.json` record exactly as a budget skip does, and the one stderr
+`--resume` hint names the request option to raise first. Exit codes are
+unchanged (still `4`). `environment.budget.corners_skipped` is **not** changed:
+it still counts `budget_exceeded` and `orphaned` only. See
+[`cli/sim.md`](cli/sim.md), "Worker-skipped corners are resumable too".
+
 ### `klt extract --net-names-from-lvs` (issue #9334)
 
 `klt extract` adds one top-level `net_names_from_lvs` block, present **only**

@@ -233,7 +233,7 @@ from .sim_batch_knobs import dry_run_batch_fields
 from .sim_batch_netlist import BatchNetlist
 from .sim_batch_netlist import capture_digests as _capture_netlist_digests
 from .sim_batch_plan import dry_run_job_ceiling, plan_explicit_batch_fleet
-from .sim_batch_resume import _is_unrun_batch_corner, _record_batch_checkpoint
+from .sim_batch_resume import _record_batch_checkpoint, _split_unrun
 from .sim_cause import _NGSPICE_FATAL_CODES
 from .sim_checkpoint import (  # noqa: F401 -- keep runner checkpoint imports working
     DEFAULT_MC_SEED_MODE,
@@ -3129,30 +3129,20 @@ def _run_sim_corners(
         else loaded_engine_version
     )
 
-    budget_exceeded = any(
-        diag["code"] == "budget_exceeded"
-        for corner in corners
-        for diag in corner["diagnostics"]
+    # Issue #3367: a corner that never ran -- one the batch backend reported
+    # as unrun (`_UNRUN_BATCH_CODES`) -- is outstanding, so a checkpoint
+    # holding the rest must outlive this run. So is one the worker skipped
+    # (`budget_exceeded`, `orphaned`, `timeout_budget_unreachable`), whichever
+    # of the three reported it (issue #10998). `corners_skipped` (the reported
+    # `environment.budget.corners_skipped`) keeps its narrower scope: budget
+    # and orphan skips only, never a fail-fast-probe abort.
+    corners_lost, worker_skips = _split_unrun(corners)
+    budget_exceeded = "budget_exceeded" in worker_skips
+    orphaned = "orphaned" in worker_skips
+    corners_skipped = worker_skips.count("budget_exceeded") + worker_skips.count(
+        "orphaned"
     )
-    orphaned = any(
-        diag["code"] == "orphaned"
-        for corner in corners
-        for diag in corner["diagnostics"]
-    )
-    corners_skipped = sum(
-        1
-        for corner in corners
-        if any(
-            diag["code"] in ("budget_exceeded", "orphaned")
-            for diag in corner["diagnostics"]
-        )
-    )
-    # Issue #3367: a corner that never ran on `batch` (`_UNRUN_BATCH_CODES`)
-    # is outstanding too, so a checkpoint holding the rest must outlive this
-    # run. Kept out of `corners_skipped` (the reported
-    # `environment.budget.corners_skipped`) to leave its meaning unchanged.
-    corners_lost = sum(1 for corner in corners if _is_unrun_batch_corner(corner))
-    outstanding = corners_skipped + corners_lost
+    outstanding = corners_lost + len(worker_skips)
     # On the final subset, keep the previous checkpoint and the last job's receipt
     # until the completion record is durable, so a retry can collect that job.
     _record_batch_checkpoint(
@@ -3363,6 +3353,7 @@ def _run_sim_corners(
             remote_environment,
             request=request,
             corners_lost=corners_lost,
+            worker_skips=worker_skips,
             artifacts_dir=artifacts_dir,
             checkpoint_path=checkpoint_path if checkpoint_retained else None,
         )

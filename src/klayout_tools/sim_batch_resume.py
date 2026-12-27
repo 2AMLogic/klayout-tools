@@ -51,10 +51,31 @@ NEVER_RAN_CODES = UNRUN_BATCH_CODES | frozenset(
     {"budget_exceeded", "orphaned", "timeout_budget_unreachable"}
 )
 
+#: The never-ran codes a *worker* reports for a unit it skipped itself: the
+#: sweep's wall-clock budget ran out, its launcher exited, or the fail-fast
+#: probe aborted the grid. The client synthesizes the rest of
+#: ``NEVER_RAN_CODES`` (``UNRUN_BATCH_CODES``) for a shard that never returned.
+WORKER_SKIP_CODES = NEVER_RAN_CODES - UNRUN_BATCH_CODES
+
 
 def _is_unrun_batch_corner(corner: dict[str, Any]) -> bool:
     """True when a corner report is a synthesized batch one (never ran)."""
     return any(diag["code"] in UNRUN_BATCH_CODES for diag in corner["diagnostics"])
+
+
+def _split_unrun(corners: list[dict[str, Any]]) -> tuple[int, list[str]]:
+    """``(lost, worker_skips)`` over ``corners``: how many the batch backend
+    reported as unrun, and the worker-skip diagnostic code of each corner the
+    worker skipped itself (issue #10998) -- one entry per corner."""
+    lost = 0
+    worker_skips: list[str] = []
+    for corner in corners:
+        codes = {diag["code"] for diag in corner["diagnostics"]}
+        lost += bool(codes & UNRUN_BATCH_CODES)
+        skipped = codes & WORKER_SKIP_CODES
+        if skipped:
+            worker_skips.append(min(skipped))
+    return lost, worker_skips
 
 
 def _corner_ran(corner: dict[str, Any]) -> bool:
