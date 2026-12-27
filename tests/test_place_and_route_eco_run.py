@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -101,6 +102,34 @@ def test_parse_grid_routing_and_placement():
         "filler_count": 12,
     }
     assert parse_placement("", None)["moved_instances"] == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "0" * 26 + "x",
+        "0" * 26 + "\r",
+        "0 6900 13800 [INFO GRT-0001] interleaved",
+    ],
+)
+def test_parse_grid_rejects_a_garbled_grid_line_promptly(line):
+    stdout = (
+        f"===KLT_ECO_GRID_BEGIN===\nKLT_ECO_GRID_X {line}\n"
+        "KLT_ECO_GRID_Y 0 6900\nKLT_ECO_DBU 1000\n===KLT_ECO_GRID_END===\n"
+    )
+    started = time.monotonic()
+    assert parse_grid(stdout) == ([], [], None)
+    # A backtracking pattern takes seconds on 26 digits and doubles per digit;
+    # the bound is loose so a loaded runner does not trip it.
+    assert time.monotonic() - started < 1.0
+
+
+def test_parse_grid_accepts_negative_coordinates_and_a_trailing_space():
+    stdout = (
+        "===KLT_ECO_GRID_BEGIN===\nKLT_ECO_GRID_X -6900 0 6900 \n"
+        "KLT_ECO_GRID_Y 0\n===KLT_ECO_GRID_END===\n"
+    )
+    assert parse_grid(stdout) == ([-6900, 0, 6900], [0], None)
 
 
 def test_parse_applied_edits_collects_targeted_nets():

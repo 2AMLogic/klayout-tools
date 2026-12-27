@@ -40,8 +40,10 @@ _FINAL_RE = re.compile(
     r"^KLT_ECO_FINAL (inserted|resized) (\S+) (-?\d+) (-?\d+) (\S+)$", re.M
 )
 _MOVED_RE = re.compile(r"^KLT_ECO_MOVED (\S+) (-?\d+) (-?\d+) (-?\d+) (-?\d+)$", re.M)
-_GRID_X_RE = re.compile(r"^KLT_ECO_GRID_X ((?:-?\d+ ?)+)$", re.M)
-_GRID_Y_RE = re.compile(r"^KLT_ECO_GRID_Y ((?:-?\d+ ?)+)$", re.M)
+# A space is mandatory between numbers: an optional one lets a digit run split
+# exponentially many ways, hanging the search on a line that fails to match.
+_GRID_X_RE = re.compile(r"^KLT_ECO_GRID_X (-?\d+(?: -?\d+)*) ?$", re.M)
+_GRID_Y_RE = re.compile(r"^KLT_ECO_GRID_Y (-?\d+(?: -?\d+)*) ?$", re.M)
 _DBU_RE = re.compile(r"^KLT_ECO_DBU (\d+)$", re.M)
 _ROUTED_RE = re.compile(r"^KLT_ECO_DESIGN_IS_ROUTED ([01])$", re.M)
 _FILLER_COUNT_RE = re.compile(r"^KLT_ECO_FILLER_COUNT (\d+)$", re.M)
@@ -195,7 +197,9 @@ def guide_coverage(
     """Per net, the GCells its guide boxes cover (``write_guides`` format:
     a net name line, then ``(``, one ``x1 y1 x2 y2 layer`` box per line,
     then ``)``). Layer ids are assigned on first sight through
-    ``layer_ids``, shared by both files of one comparison."""
+    ``layer_ids``, shared by both files of one comparison. The router emits
+    whole-GCell boxes (the last cell runs to the die edge), so a box is
+    never too narrow to cover a cell."""
     nets: dict[str, Coverage] = {}
     name: str | None = None
     with open(path, encoding="utf-8") as handle:
