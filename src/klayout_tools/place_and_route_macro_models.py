@@ -1,0 +1,156 @@
+"""Per-corner Liberty timing models of the routed block (issue #11290).
+
+With ``request.macro_views: true``, a run that reaches ``"route"`` writes
+``<hdl_toplevel>__<corner>.lib`` for every corner its sweep covers, so a
+parent can stamp the one routed layout into a multi-corner sign-off. Each
+model comes from its own single-corner OpenROAD session over the routed
+checkpoint, reading that corner's standard-cell and macro Liberty; with
+``post_route_spef`` every session reads the one SPEF the run extracted,
+otherwise each estimates parasitics from global routing as the ``pdk.corner``
+model does. So the files differ by the Liberty (PVT) each was built with,
+never by an interconnect RC corner.
+
+The sessions run after the stages and after the ``read_spef`` session, which
+is where the SPEF comes from; they are not stage artifacts, and ``--resume``
+regenerates them. Tcl generation and subprocess invocation only -- the file
+names, the finishing of each written file and its check live in
+:mod:`klayout_tools.place_and_route_macro_views`.
+"""
+
+from __future__ import annotations
+
+import os
+from typing import Any
+from urllib.parse import quote
+
+from ._artifact_envelope import ANCHOR_CWD, RepoRoot
+from ._openroad_engine import run_openroad
+from ._openroad_io import write_script
+from ._provenance import content_hash
+from ._tcl import tcl_literal
+from .place_and_route_base import PlaceAndRouteError
+from .place_and_route_clock import ClockConstraints
+from .place_and_route_macro_views import (
+    PARASITICS_ESTIMATE,
+    PARASITICS_SPEF,
+    MacroViews,
+    check_timing_model,
+    corner_lib_path,
+    finalize_timing_model,
+    require_view,
+    view_paths,
+)
+from .place_and_route_script import _wire_rc_lines
+from .place_and_route_sta import _sweep_macro_libs
+from .place_and_route_stage_output import _check_request_errors, _engine_error_message
+
+
+def _script_lines(
+    views: MacroViews,
+    corner: dict[str, str],
+    *,
+    checkpoint_in: str,
+    macro_libs: list[str],
+    clocks: ClockConstraints,
+    spef_path: str | None,
+    io_spec: dict[str, Any],
+    library: dict[str, Any] | None,
+) -> list[str]:
+    """One single-corner session: the routed checkpoint, this corner's
+    Liberty (standard cells, then each ``request.macros[].lib``), the clock
+    every later-stage session re-creates after its ``read_db``, the
+    parasitics, and the model as its last and only write. No I/O delays or
+    multicycle exceptions: those constrain paths, and the model
+    characterises arcs (verified live: the file is byte-identical)."""
+    lines = [f"read_db {tcl_literal(checkpoint_in)}"]
+    lines += [
+        f"read_liberty {tcl_literal(path)}" for path in (corner["path"], *macro_libs)
+    ]
+    lines += clocks.declaration_lines()
+    if spef_path is not None:
+        lines.append(f"read_spef {tcl_literal(spef_path)}")
+    else:
+        lines += [
+            *_wire_rc_lines(io_spec, library),
+            "estimate_parasitics -global_routing",
+        ]
+    lines.append(views.corner_timing_model_line(corner["name"]))
+    return lines
+
+
+def write_timing_models(
+    views: MacroViews,
+    *,
+    checkpoint_in: str,
+    spef_path: str | None,
+    macros: list[dict[str, Any]],
+    clocks: ClockConstraints,
+    io_spec: dict[str, Any],
+    library: dict[str, Any] | None,
+    threads: int,
+    engine_logs: list[dict[str, Any]] | None,
+    repo_root: RepoRoot = ANCHOR_CWD,
+) -> list[dict[str, Any]]:
+    """Write and check one timing model per corner of ``views.corners``, in
+    order; ``[]`` when the views were not requested or nothing is swept.
+    Each entry is one ``macro_views.timing_models[]`` record::
+
+        {"corner": ..., "lib": {"path", "content_hash"},
+         "parasitics_source": ..., "liberty_check": {...}}
+
+    Raises :class:`~klayout_tools.place_and_route.PlaceAndRouteError` on a
+    failed session, or one that reported success without writing its model.
+    A model that is written but fails its check is reported, not raised.
+    """
+    if not views.requested:
+        return []
+    lef_path = view_paths(views.output_dir, views.hdl_toplevel)["lef"]
+    require_view(lef_path)
+    models: list[dict[str, Any]] = []
+    for corner in views.corners:
+        name = corner["name"]
+        stem = f"{views.hdl_toplevel}_timing_{quote(name, safe='')}"
+        script_path = os.path.join(views.output_dir, f"pnr_{stem}.tcl")
+        path = corner_lib_path(views.output_dir, views.hdl_toplevel, name)
+        write_script(
+            script_path,
+            _script_lines(
+                views,
+                corner,
+                checkpoint_in=checkpoint_in,
+                macro_libs=_sweep_macro_libs(macros, name),
+                clocks=clocks,
+                spef_path=spef_path,
+                io_spec=io_spec,
+                library=library,
+            ),
+            label="place-and-route",
+            error_cls=PlaceAndRouteError,
+        )
+        completed = run_openroad(
+            script_path,
+            os.path.join(views.output_dir, f"{stem}_metrics.json"),
+            error_cls=PlaceAndRouteError,
+            threads=threads,
+            engine_logs=engine_logs,
+            repo_root=repo_root,
+        )
+        _check_request_errors(completed)
+        with completed.diagnostics(PlaceAndRouteError):
+            if completed.returncode != 0:
+                raise PlaceAndRouteError(
+                    _engine_error_message(f"route (timing model: {name})", completed)
+                )
+        require_view(path)
+        finalize_timing_model(path, lef_path, views.hdl_toplevel)
+        models.append(
+            {
+                "corner": name,
+                "lib": {"path": path, "content_hash": content_hash(path)},
+                "parasitics_source": (
+                    PARASITICS_SPEF if spef_path is not None else PARASITICS_ESTIMATE
+                ),
+                "liberty_check": check_timing_model(path, lef_path),
+            }
+        )
+    return models

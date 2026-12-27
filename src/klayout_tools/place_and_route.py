@@ -42,6 +42,7 @@ from . import env_provenance_repo, output_lock
 from . import place_and_route_antenna as _antenna  # issue #11119
 from . import place_and_route_check as _place_and_route_check
 from . import place_and_route_library_limits as _library_limits
+from . import place_and_route_macro_models as _macro_models
 from . import place_and_route_macro_views as _macro_views
 from . import place_and_route_multicycle as _multicycle
 from . import place_and_route_power_supplies as _power_supplies
@@ -317,7 +318,11 @@ from .place_and_route_stage_output import (
     _extract_stage_metrics,
     _placement_routability_after,
 )
-from .place_and_route_stage_root import _stage_root, preflight_output_dir
+from .place_and_route_stage_root import (
+    _own_stage_root,
+    _stage_root,
+    preflight_output_dir,
+)
 from .place_and_route_tap_gap import preflight_tap_gap
 from .place_and_route_threads import observed_threads, validate_threads
 from .place_and_route_verilog import audit_verilog_port_bindings
@@ -530,34 +535,6 @@ def _validate_pdn_core_fit(
     )
     if message is not None:
         raise PdnCoreFitError(message)
-
-
-def _own_stage_root(
-    ownership: contextlib.ExitStack,
-    request_path: str,
-    request: dict[str, Any],
-    *,
-    reuse_outputs_dir: bool = False,
-) -> None:
-    """Own the stage root (#2770): ``.klt/place-and-route/`` or the request's
-    ``outputs.dir`` (#4231).
-
-    A fresh run must not write into a populated ``outputs.dir`` (prior
-    evidence is retained); ``reuse_outputs_dir`` (``--rerun``) lifts that,
-    since a re-run deliberately overwrites the artifacts of its own report.
-    """
-    stage_root = _stage_root(os.path.dirname(os.path.abspath(request_path)), request)
-    if (
-        "dir" in request.get("outputs", {})
-        and not reuse_outputs_dir
-        and os.path.lexists(stage_root)
-        and (not os.path.isdir(stage_root) or os.listdir(stage_root))
-    ):
-        raise PlaceAndRouteError(
-            f"could not claim outputs.dir '{stage_root}': it must not exist or "
-            "be an empty directory (prior evidence is retained)"
-        )
-    ownership.enter_context(output_lock.hold_output_dir(stage_root))
 
 
 @output_lock.owns_run
@@ -975,7 +952,7 @@ def _run_single_corner(
     if output_subdir is not None:
         output_dir = os.path.join(output_dir, output_subdir)
     views = _macro_views.MacroViews(
-        macro_views, output_dir, hdl_toplevel, post_route_spef
+        macro_views, output_dir, hdl_toplevel, post_route_spef, corners
     )
     with preflight_output_dir(output_dir):
         bindings = bind_macro_lefs(
@@ -1294,6 +1271,7 @@ def _run_single_corner(
     gds_path: str | None = None
     verilog_path: str | None = None
     spef_sta: dict[str, Any] | None = None
+    timing_models: list[dict[str, Any]] = []
     layer_map_info: dict[str, Any] | None = None
     def_net_names_info: dict[str, Any] | None = None
     min_area_repair_info: dict[str, Any] | None = None
@@ -1367,6 +1345,22 @@ def _run_single_corner(
                     trailing_lines=views.spef_lines(),
                     repo_root=out_root,
                 )
+        # Issue #11290: one Liberty timing model per swept corner, from the
+        # routed checkpoint and the SPEF just extracted -- after every stage,
+        # so `--resume` regenerates them.
+        assert checkpoint_path is not None and io_spec is not None  # at "route"
+        timing_models = _macro_models.write_timing_models(
+            views,
+            checkpoint_in=checkpoint_path,
+            spef_path=spef_sta["spef_path"] if spef_sta is not None else None,
+            macros=macros,
+            clocks=clocks,
+            io_spec=io_spec,
+            library=library,
+            threads=threads,
+            engine_logs=engine_logs,
+            repo_root=out_root,
+        )
     else:
         def_path = None
 
@@ -1453,7 +1447,7 @@ def _run_single_corner(
     warnings.extend(split_cuts_warnings)
     warnings.extend(deck_warnings(cell_library, power, power_info))
     warnings.extend(well_overlap_warnings(well_overlap_info))  # issue #10203
-    warnings.extend(views.warnings(spef_sta))
+    warnings.extend(views.warnings(spef_sta, timing_models))
     warnings.extend([*pin_access, *tap_gap, *_route_overflow.probe_warnings(stages)])
     # Additive producer (issue #7411): one entry when any stage's Liberty read
     # discarded a timing model (STA-1253/STA-1311); a clean deck adds nothing.
@@ -1611,8 +1605,8 @@ def _run_single_corner(
         "gds_dbu_um": gds_dbu_um,
         # The as-built LVS reference includes CTS and route-stage repairs (#996).
         "verilog_path": verilog_path,
-        # Additive key (issue #11141), present only with `request.macro_views`.
-        **views.response_fields(target_stage, corner),
+        # Additive key (issues #11141, #11290), present only with `request.macro_views`.
+        **views.response_fields(target_stage, corner, timing_models),
         # Additive field (issue #948): `null` unless `post_route_spef` was `true` *and*
         # `stage_reached` is `"route"` -- the real-parasitics A/B counterpart to the
         # top-level timing fields; opt-in: `sdf_path` (#1002), `sdf_time_unit` (#8332).

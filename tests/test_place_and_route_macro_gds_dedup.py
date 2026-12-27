@@ -165,6 +165,39 @@ def test_shared_master_geometry_matches_the_source_once(
     assert merged.cell(_LEAF).parent_cells() == 1
 
 
+def test_a_library_cell_the_macro_carries_is_not_laid_over_the_library_copy(
+    tmp_path, monkeypatch, capsys
+):
+    """A routed block used as a hard macro (issue #11290) carries the library
+    masters it placed. Each is already in the stream from the standard-cell
+    view, so the macro's copy must add nothing to it -- while the master's
+    own instances of it stay."""
+    request, routed_def, source = _macro_env(tmp_path, monkeypatch, [True, False])
+    macro = kdb.Layout()
+    macro.read(str(source))
+    # The library master as the install's own GDS view draws it.
+    shared = macro.create_cell("testcell")
+    shared.shapes(macro.layer(*_M1)).insert(kdb.Box(0, 0, 540, 2700))
+    macro.cell(_MASTER).insert(kdb.CellInstArray(shared.cell_index(), kdb.Trans(0, 0)))
+    macro.write(str(source))
+    _fail_if_openroad_invoked(monkeypatch)
+
+    report = _run_cli_json(capsys, request, routed_def)
+    assert report["status"] == "ok"
+
+    merged = _reopen(report["gds_path"])
+    assert _direct_shapes(merged, "testcell") == {_M1: 1}
+    master = merged.cell(_MASTER)
+    assert master.child_instances() == _LEAF_REFS + 1
+    # Both users of the one master: the DEF's own placement and the macro's.
+    assert {
+        merged.cell(i).name for i in merged.cell("testcell").each_parent_cell()
+    } == {
+        "top",
+        _MASTER,
+    }
+
+
 def test_each_distinct_macro_gds_is_imported_once_in_declaration_order(
     tmp_path, monkeypatch
 ):
@@ -177,7 +210,9 @@ def test_each_distinct_macro_gds_is_imported_once_in_declaration_order(
 
     imported: list[str] = []
     monkeypatch.setattr(
-        merge, "_merge_gds_view", lambda _kdb, _layout, path: imported.append(path)
+        merge,
+        "_merge_gds_view",
+        lambda _kdb, _layout, path, **_options: imported.append(path),
     )
     macros = [
         {"gds": "first.gds"},  # request-relative spelling, first declaration

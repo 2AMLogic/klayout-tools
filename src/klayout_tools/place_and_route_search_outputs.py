@@ -13,7 +13,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from .place_and_route_base import STAGE_ORDER, PdnCoreFitError, PlaceAndRouteError
-from .place_and_route_macro_views import view_paths
+from .place_and_route_macro_views import corner_lib_path, corner_lib_paths, view_paths
 
 #: Per-trial directories live under ``<stage root>/trials/<trial name>/``.
 TRIALS_DIRNAME = "trials"
@@ -21,7 +21,8 @@ TRIALS_DIRNAME = "trials"
 #: The search report, written under the stage root next to the winner.
 REPORT_FILENAME = "density_search.json"
 
-#: The last two are ``request.macro_views``' files (issue #11141).
+#: The last two are ``request.macro_views``' files (issue #11141). The
+#: per-corner timing models (issue #11290) follow by their own name pattern.
 PUBLISHED_SUFFIXES = ("def", "gds", "v", "abstract.lef", "timing.lib")
 
 
@@ -63,7 +64,7 @@ def clear_previous_run(
             REPORT_FILENAME,
             *(f"{hdl_toplevel}.{suffix}" for suffix in PUBLISHED_SUFFIXES),
         )
-    ]
+    ] + corner_lib_paths(stage_root, hdl_toplevel)
     doomed = {os.path.realpath(path) for path in files}
     prefix = os.path.realpath(trials) + os.sep
     for path in map(os.path.realpath, inputs):
@@ -89,13 +90,18 @@ def clear_previous_run(
 def artifact_paths(
     stage_root: str, hdl_toplevel: str, trial_output_dir: str
 ) -> dict[str, tuple[str, str]]:
-    """``suffix -> (source, target)`` for each artifact the winner produced."""
+    """``key -> (source, target)`` for each artifact the winner produced: the
+    suffix for a ``<hdl_toplevel>.<suffix>`` file, the file name for a
+    per-corner timing model (issue #11290)."""
     paths = {}
     for suffix in PUBLISHED_SUFFIXES:
         name = f"{hdl_toplevel}.{suffix}"
         source = os.path.join(trial_output_dir, name)
         if os.path.isfile(source):
             paths[suffix] = (source, os.path.join(stage_root, name))
+    for source in corner_lib_paths(trial_output_dir, hdl_toplevel):
+        name = os.path.basename(source)
+        paths[name] = (source, os.path.join(stage_root, name))
     return paths
 
 
@@ -104,10 +110,22 @@ def published_macro_views(
 ) -> dict[str, Any]:
     """The winner's ``macro_views`` block, pointing at the published copies --
     under the stage root, where ``--check`` re-hashes them."""
-    moved = {
+    moved: dict[str, Any] = {
         key: {**recorded[key], "path": path}
         for key, path in view_paths(stage_root, hdl_toplevel).items()
     }
+    models = recorded.get("timing_models")
+    if isinstance(models, list):
+        moved["timing_models"] = [
+            {
+                **model,
+                "lib": {
+                    **model["lib"],
+                    "path": corner_lib_path(stage_root, hdl_toplevel, model["corner"]),
+                },
+            }
+            for model in models
+        ]
     return {**recorded, **moved}
 
 

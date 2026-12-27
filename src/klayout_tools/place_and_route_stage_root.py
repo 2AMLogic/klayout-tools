@@ -21,6 +21,7 @@ import shutil
 from collections.abc import Iterator
 from typing import Any
 
+from . import output_lock
 from .place_and_route_base import PlaceAndRouteError
 
 
@@ -36,6 +37,37 @@ def _stage_root(request_dir: str, request: dict[str, Any]) -> str:
     if out_dir is None:
         return os.path.join(request_dir, ".klt", "place-and-route")
     return os.path.normpath(os.path.join(request_dir, out_dir))
+
+
+def _own_stage_root(
+    ownership: contextlib.ExitStack,
+    request_path: str,
+    request: dict[str, Any],
+    *,
+    reuse_outputs_dir: bool = False,
+) -> None:
+    """Own the stage root (#2770): ``.klt/place-and-route/`` or the request's
+    ``outputs.dir`` (#4231).
+
+    A fresh run must not write into a populated ``outputs.dir`` (prior
+    evidence is retained); ``reuse_outputs_dir`` (``--rerun``) lifts that,
+    since a re-run deliberately overwrites the artifacts of its own report.
+
+    Moved here from ``place_and_route.py`` (issue #11290, that file's size
+    ceiling) and still importable from ``klayout_tools.place_and_route``.
+    """
+    stage_root = _stage_root(os.path.dirname(os.path.abspath(request_path)), request)
+    if (
+        "dir" in request.get("outputs", {})
+        and not reuse_outputs_dir
+        and os.path.lexists(stage_root)
+        and (not os.path.isdir(stage_root) or os.listdir(stage_root))
+    ):
+        raise PlaceAndRouteError(
+            f"could not claim outputs.dir '{stage_root}': it must not exist or "
+            "be an empty directory (prior evidence is retained)"
+        )
+    ownership.enter_context(output_lock.hold_output_dir(stage_root))
 
 
 @contextlib.contextmanager

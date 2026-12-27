@@ -51,10 +51,13 @@ _FOOTER = (
 )
 
 
-def check_output_transition_tables(paths: Iterable[str]) -> None:
-    """Raise :class:`PlaceAndRouteError` naming every output arc in the
-    Liberty files ``paths`` that states a delay table with no matching
-    transition table; return quietly when there is none.
+def delay_only_output_arc_findings(paths: Iterable[str]) -> list[str]:
+    """One line per output arc in the Liberty files ``paths`` that states a
+    delay table with no matching transition table, in file order -- what
+    :func:`check_output_transition_tables` raises on. ``klt liberty check``
+    does not report the condition, so the timing models ``klt
+    place-and-route`` emits are checked with this (:func:`klayout_tools.
+    place_and_route_macro_views.check_timing_model`).
 
     Each distinct path is read once, in order. A path the shared reader
     cannot parse is skipped: the engine reads it as it did before this
@@ -67,6 +70,14 @@ def check_output_transition_tables(paths: Iterable[str]) -> None:
         except LibertyParseError:
             continue
         findings.extend(_delay_only_output_arcs(library, path))
+    return findings
+
+
+def check_output_transition_tables(paths: Iterable[str]) -> None:
+    """Raise :class:`PlaceAndRouteError` naming every output arc in the
+    Liberty files ``paths`` that states a delay table with no matching
+    transition table; return quietly when there is none."""
+    findings = delay_only_output_arc_findings(paths)
     if findings:
         raise PlaceAndRouteError("\n".join([_HEADER, *findings, _FOOTER]))
 

@@ -1225,6 +1225,7 @@
         "klayout_tools.place_and_route_verilog",
         "klayout_tools.place_and_route_rerun",
         "klayout_tools.place_and_route_check",
+        "klayout_tools.place_and_route_macro_models",
         "klayout_tools.place_and_route_macro_views",
         "klayout_tools.place_and_route_power_audit",
         "klayout_tools.place_and_route_power_echo",
@@ -2576,6 +2577,11 @@
       "consumer": "place_and_route",
       "exporter": "extract",
       "reason": "Existing public cross-verb call at policy seed (issue #2767); review before adding more."
+    },
+    {
+      "consumer": "place_and_route",
+      "exporter": "liberty",
+      "reason": "Issue #11290: each per-corner Liberty timing model `klt place-and-route` emits with `request.macro_views` is checked against its abstract LEF through the standalone `klt liberty check` (check_liberty), rather than a second LEF-vs-Liberty pin and table checker; imported lazily, only for that check."
     },
     {
       "consumer": "place_and_route",
