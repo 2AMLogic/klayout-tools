@@ -19,6 +19,7 @@ from typing import Any
 
 from ._digest import content_hash
 from ._report_verify import get_path, hash_check, resolve_committed_path
+from .deck_module_replay import check_file_deck
 from .extract_resistance_graph_caps import RESISTANCE_GRAPH_CAP_FLAGS
 from .extract_spef import ExtractError
 from .runset_deck_vars import (
@@ -331,8 +332,7 @@ def provenance_hash_check(
     ``check_lvs_report`` has carried since issue #2849: a changed runset
     changes the extraction exactly as a changed deck does.
 
-    ``deck_content_hash`` is injected so this module, whose engine never
-    resolves a curated deck, stays free of the ``decks`` import.
+    ``deck_content_hash`` is injected for the curated-deck lookup.
 
     A deck-module report (issue #11060: ``deck_file`` without the runset
     engine) hashes the recorded file instead -- bytes only, never imported
@@ -348,11 +348,7 @@ def provenance_hash_check(
             content_hash(resolved),
         )
     if deck_file is not None:
-        return hash_check(
-            "provenance.deck.content_hash",
-            get_path(committed, ("provenance", "deck", "content_hash")),
-            content_hash(resolve_committed_path(deck_file, report_path=report_path)),
-        )
+        return check_file_deck(committed, report_path=report_path)
     deck_name = get_path(committed, ("provenance", "deck", "name"))
     return hash_check(
         "provenance.deck.content_hash",

@@ -24,14 +24,13 @@ import os
 from collections.abc import Callable, Mapping
 from typing import Any
 
-from ._report_verify import hash_check, resolve_committed_path
-from .deck_module_replay import replay_deck_file
+from ._report_verify import get_path, hash_check
+from .deck_module_replay import check_file_deck, replay_deck_file
 from .decks import deck_content_hash
 from .decks.user_deck import (
     UserDeckError,
     open_user_deck,
     registered_user_deck,
-    user_deck_content_hash,
 )
 from .lvs_base import LvsError
 from .lvs_runset import RUNSET_ENGINE
@@ -44,8 +43,6 @@ _DECK_FILE_GIVEN_KEY = "_deck_file_given"
 #: The engines that read ``deck_file``: ``klayout-runset`` runs it as the
 #: PDK's runset, ``klayout`` imports it as a deck module (issue #11060).
 DECK_FILE_ENGINES = ("klayout", RUNSET_ENGINE)
-
-_DECK_HASH_FIELD = "provenance.deck.content_hash"
 
 
 def merge_deck_flags(
@@ -161,25 +158,22 @@ def user_deck_scope(
     return wrapper
 
 
-def deck_hash_check(
-    committed: Mapping[str, Any], deck: Mapping[str, Any], report_path: str
-) -> dict[str, Any]:
-    """The ``provenance.deck.content_hash`` check of a default-engine report:
-    the deck module's recorded file when the report was made with one (issue
-    #11060 -- hashed, never imported), else the built-in deck's own rule
-    sources."""
-    deck_file = committed.get("deck_file")
-    if deck_file is not None:
-        return hash_check(
-            _DECK_HASH_FIELD,
+def deck_hash_checks(
+    committed: Mapping[str, Any], report_path: str
+) -> list[dict[str, Any]]:
+    """Require a check for a file deck, or verify the named built-in deck."""
+    if committed.get("deck_file") is not None:
+        return [check_file_deck(committed, report_path=report_path)]
+    deck = get_path(committed, ("provenance", "deck"))
+    if not isinstance(deck, dict) or deck.get("name") is None:
+        return []
+    return [
+        hash_check(
+            "provenance.deck.content_hash",
             deck.get("content_hash"),
-            user_deck_content_hash(
-                resolve_committed_path(deck_file, report_path=report_path)
-            ),
+            deck_content_hash(deck["name"]),
         )
-    return hash_check(
-        _DECK_HASH_FIELD, deck.get("content_hash"), deck_content_hash(deck["name"])
-    )
+    ]
 
 
 def replay_deck_module(

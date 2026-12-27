@@ -47,7 +47,8 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from .._digest import content_hash, content_hash_bytes
+from .. import _warn
+from .._digest import content_hash_bytes
 from .extraction import ExtractionDeck
 
 #: The module-level name a deck file assigns its deck to -- the same name
@@ -121,15 +122,6 @@ def _validated_name(stem: str, path: str) -> str:
     return stem
 
 
-def user_deck_content_hash(path: str | None) -> str | None:
-    """The ``sha256:``-prefixed digest of the deck file at ``path`` (``None``
-    when it cannot be read), for ``--check``. Never imports the file."""
-    try:
-        return content_hash(path)
-    except OSError:
-        return None
-
-
 @dataclass(frozen=True)
 class DeckPin:
     """Identity recorded by the original run, including a symlink's logical name."""
@@ -180,8 +172,16 @@ def open_user_deck(
         try:
             code = compile(source, resolved, "exec", dont_inherit=True)
             # The deck is executable Python. Execute exactly the bytes we hashed.
-            exec(code, module.__dict__)  # noqa: S102
-            value = getattr(module, DECK_ATTRIBUTE, None)
+            with contextlib.ExitStack() as streams:
+                # The JSON CLI and its LVS worker both arm warning deferral.
+                # Reserve stdout for the report and stderr for its error envelope.
+                if _warn.is_armed():
+                    discarded = streams.enter_context(
+                        open(os.devnull, "w", encoding="utf-8")
+                    )
+                    streams.enter_context(contextlib.redirect_stdout(discarded))
+                exec(code, module.__dict__)  # noqa: S102
+                value = getattr(module, DECK_ATTRIBUTE, None)
         except (Exception, SystemExit) as exc:
             raise UserDeckError(
                 f"--deck-file {resolved!r} could not be imported: "

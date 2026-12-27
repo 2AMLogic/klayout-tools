@@ -2,14 +2,24 @@
 
 import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 import klayout.db as kdb
 import pytest
 
 from helpers.user_deck_fixtures import VT, draw_finfet_inverter
+from klayout_tools.cli import main
 from klayout_tools.lvs import run_lvs
-from test_user_deck import INVERTER_REFERENCE, _cli_error, _finfet_inputs
+from test_user_deck import (
+    INVERTER_REFERENCE,
+    _checkout,
+    _cli_error,
+    _extract_finfet,
+    _finfet_inputs,
+    _lvs_finfet,
+)
 
 
 def _request(layout, reference, deck):
@@ -18,6 +28,85 @@ def _request(layout, reference, deck):
         "reference": {"netlist": reference},
         "deck_file": deck,
     }
+
+
+@pytest.mark.parametrize("verb", ["extract", "lvs"])
+@pytest.mark.parametrize("import_fails", [False, True])
+def test_deck_import_stdout_is_separate_from_cli_json(tmp_path, verb, import_fails):
+    layout, deck, reference = _finfet_inputs(tmp_path)
+    with Path(deck).open("a") as stream:
+        stream.write("\nprint('Loaded inverter rules')\n")
+        if import_fails:
+            stream.write("raise ValueError('bad inverter rules')\n")
+    request = tmp_path / "request.json"
+    request.write_text(json.dumps(_request(layout, reference, deck)))
+    args = (
+        [layout, "--deck-file", deck, "--no-netlist"]
+        if verb == "extract"
+        else [str(request)]
+    )
+    result = subprocess.run(
+        [sys.executable, "-m", "klayout_tools.cli", verb, *args, "--format", "json"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    if import_fails:
+        assert result.returncode == 1, result
+        assert result.stdout == ""
+        error = json.loads(result.stderr)["error"]
+        assert error["command"] == verb
+        assert (
+            "could not be imported: ValueError: bad inverter rules" in error["message"]
+        )
+    else:
+        assert result.returncode == 0, result
+        assert json.loads(result.stdout)["status"] == (
+            "extracted" if verb == "extract" else "match"
+        )
+
+
+def test_lvs_check_detects_deck_drift_without_a_deck_name(tmp_path, capsys):
+    _checkout(tmp_path)
+    report = _lvs_finfet(tmp_path)
+    del report["provenance"]["deck"]["name"]
+    saved = tmp_path / "report.json"
+    saved.write_text(json.dumps(report))
+    with (tmp_path / "invfin.py").open("a") as stream:
+        stream.write("\n# Updated inverter rules\n")
+
+    assert main(["lvs", "--check", str(saved), "--format", "json"]) == 3
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "drifted"
+    assert [row["field"] for row in result["checks"] if not row["match"]] == [
+        "provenance.deck.content_hash"
+    ]
+
+
+@pytest.mark.parametrize("verb", ["extract", "lvs"])
+def test_check_reports_an_unreadable_deck_as_unverifiable(tmp_path, capsys, verb):
+    _checkout(tmp_path)
+    report = _extract_finfet(tmp_path) if verb == "extract" else _lvs_finfet(tmp_path)
+    saved = tmp_path / "report.json"
+    saved.write_text(json.dumps(report))
+    deck = tmp_path / "invfin.py"
+    deck.chmod(0)
+    if os.access(deck, os.R_OK):
+        pytest.skip("effective user can read mode-000 files")
+
+    assert main([verb, "--check", str(saved), "--format", "json"]) == 4
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "unverifiable"
+    assert [row for row in result["checks"] if not row["match"]] == [
+        {
+            "field": "provenance.deck.content_hash",
+            "expected": report["provenance"]["deck"]["content_hash"],
+            "actual": None,
+            "match": False,
+            "status": "unverifiable",
+        }
+    ]
 
 
 @pytest.mark.parametrize("verb", ["extract", "lvs"])

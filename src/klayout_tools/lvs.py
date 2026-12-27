@@ -244,7 +244,7 @@ from .lvs_coverage import _coverage_kind, _geometry_disclosure_kind
 from .lvs_deck_defaults import apply_deck_ignored_parameters  # noqa: F401
 from .lvs_deck_module import _DECK_FILE_GIVEN_KEY as _DECK_FILE_GIVEN_KEY
 from .lvs_deck_module import (
-    deck_hash_check,
+    deck_hash_checks,
     merge_deck_flags,
     merge_layout_deck,
     register_deck_module,
@@ -1637,20 +1637,12 @@ def check_lvs_report(
         ),
         *pin_checks,
     ]
-    deck = get_path(committed, ("provenance", "deck"))
-    if (
-        committed.get("engine") != RUNSET_ENGINE
-        and isinstance(deck, dict)
-        and deck.get("name") is not None
-    ):
-        checks.append(deck_hash_check(committed, deck, report_path))
-    runset_hash = get_path(committed, ("provenance", "runset", "content_hash"))
     if committed.get("engine") == RUNSET_ENGINE:
         # Issues #2849/#6840: the runset is an input with no --check override.
         checks.append(
             input_hash_check(
                 "provenance.runset.content_hash",
-                runset_hash,
+                get_path(committed, ("provenance", "runset", "content_hash")),
                 committed.get("deck_file"),
                 report_path,
                 hasher=content_hash,
@@ -1658,6 +1650,8 @@ def check_lvs_report(
                 include_repo_root=True,
             )
         )
+    else:
+        checks.extend(deck_hash_checks(committed, report_path))
     overrides = layout_path, reference_path
     result = closure_check_result(committed, report_path, checks, overrides, skipped)
     result["advisories"] = version_drift_advisories(committed)
