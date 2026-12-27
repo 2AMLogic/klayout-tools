@@ -95,9 +95,9 @@ standalone KLayout and no PDK install:
   `DF.*_LV` remainder, antenna, dummy fill and density rules, …). Since
   #10165 that list names every id the PDK's own runset emits on the 5LM
   stack that no curated rule transcribes, including the wide-metal and
-  narrow-line end-of-line classes (#3968). `CO.8` (Poly2 space to an
-  unrelated COMP) is in the list; `CO.7`, the COMP contact to gate Poly2
-  spacing, is checked since #11308 and this layout clears its 0.15 µm. The
+  narrow-line end-of-line classes (#3968). The list includes `CO.8` (0.17 µm
+  spacing from a contact on Poly2 to COMP). The curated deck checks `CO.7`,
+  the COMP contact to gate Poly2 spacing, and this layout clears its 0.15 µm. The
   conditional via side overlap `V1.3d`/`V1.4c` is transcribed since issue
   #10348; the foundry runset reported it at 20 of this layout's via1
   landings (a 0.30 µm Metal1 pad and Metal2 ending 0.01 µm past the 0.26 µm

@@ -42,8 +42,8 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator
 from typing import Any
 
+from .decks import DerivedLayer
 from .drc_check_kinds import _GRID_CHECKS
-from .drc_layer_selection import derived_inputs
 from .drc_operand_spec import OperandSpec
 
 #: ``(source_cell, source_path)`` -- both ``None`` when unattributed.
@@ -213,9 +213,19 @@ def attribute_marker(rule: Any, cell: Any, bbox: Any) -> Attribution:
     return chain[-1][0][-1], chain[-1][0]
 
 
+def _derived_geometry_layers(derived: DerivedLayer) -> set[tuple[int, int]]:
+    """Drawn layers that supply geometry to a derived region."""
+    layers = {derived.base}
+    if derived.mode in ("sized_intersection", "union") and (
+        derived.intersect_with is not None
+    ):
+        layers.add(derived.intersect_with)
+    return layers
+
+
 def _source_layers(rule: Any) -> tuple[tuple[int, int], ...]:
     """The drawn layers a ``rule`` marker is made of: what the checked region
-    is built from and, for a two-layer rule, ``other_layer``.
+    is built from and, for a two-layer rule, its other operand.
 
     A derived region contributes the layers its derivation takes geometry
     from -- ``base``, plus ``intersect_with`` where the mode clips or joins
@@ -234,14 +244,12 @@ def _source_layers(rule: Any) -> tuple[tuple[int, int], ...]:
     elif derived is None or derived.mode == "scope_other":
         layers = {rule.layer}
     else:
-        layers = {derived.base}
-        if derived.mode in ("sized_intersection", "union"):
-            layers.add(derived.intersect_with)
+        layers = _derived_geometry_layers(derived)
     if rule.other_layer is not None:
         layers.add(rule.other_layer)
     other = rule.other_derived_layer
-    if other is not None:  # the second operand's own source shapes (#11308)
-        layers.update(derived_inputs(other))
+    if other is not None:
+        layers.update(_derived_geometry_layers(other))
     return tuple(layers)
 
 

@@ -17,6 +17,8 @@ rules as well.
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from helpers.pdk_install_fixtures import make_install
@@ -87,6 +89,23 @@ def test_co7_threshold_is_0_15_um(tmp_path, contact_x0, expected):
     """The issue's table: 0.14 um from the gate reports ``CO.7``; exactly
     0.15 um, and 0.18 um, report no ``CO.*`` rule."""
     assert _co_family(tmp_path, _device(contact_x0)) == ({CO7: 1} if expected else {})
+
+
+@pytest.mark.parametrize("dbu", [0.012, 0.001], ids=["12 nm grid", "1 nm grid"])
+@pytest.mark.parametrize(("gap_nm", "expected"), [(144, 1), (156, 0)])
+def test_co7_threshold_on_a_coarse_grid(tmp_path, dbu, gap_nm, expected):
+    # The 150 nm threshold is 12.5 units on a 12 nm grid. The runset rounds
+    # it to 13 units, so a 12-unit gap fails and a 13-unit gap passes.
+    gate_x = 360 + gap_nm
+    shapes = [
+        (COMP, (0, 0, 1800, 996)),
+        (POLY2, (gate_x, -300, 996, 1296)),
+        (CONTACT, (132, 384, 360, 612)),
+    ]
+    path = _layout(tmp_path, "co7-grid.gds", shapes, dbu=dbu)
+    report = run_drc(path, "gf180mcu", rules=[CO7])
+    assert CO7 in report["coverage"]["rules_checked"]
+    assert len(_hits(report, CO7)) == expected
 
 
 @pytest.mark.parametrize(
@@ -354,6 +373,100 @@ def test_derived_subtract_layers_are_deck_layers_and_never_skip(tmp_path, monkey
         assert "syn.sep.1" in report["coverage"]["rules_checked"]
         assert "4/0" in report["coverage"]["deck_layers"]
         assert ("4/0" in report["coverage"]["layers_checked"]) == bool(extra)
+
+
+def test_selecting_child_cannot_waive_top_level_separation(tmp_path, monkeypatch):
+    rule = _two_region_rule(
+        derived_layer=None,
+        other_derived_layer=DerivedLayer(
+            base=(2, 0), sized_by_um=0.0, intersect_with=(3, 0), mode="overlapping"
+        ),
+    )
+    _synthetic_deck(monkeypatch, [rule])
+    shapes = [
+        _SUBJECT,
+        ((2, 0), (180, 0, 280, 1000)),
+        ((3, 0), (90, -100, 300, 1100)),
+    ]
+    path = _layout(tmp_path, "selector-child.gds", shapes, child=([(3, 0)], (0, 0)))
+    waiver = {"cell": "SUB", "rule": rule.id, "justification": "child spacing"}
+    waivers = tmp_path / "waivers.json"
+    waivers.write_text(json.dumps({"waivers": [waiver]}))
+    report = run_drc(path, "synthetic", waivers_file=str(waivers))
+
+    assert report["status"] == "violations"
+    [violation] = _hits(report, rule.id)
+    assert violation["cell"] == "TOP"
+    assert violation["source_cell"] is None
+    assert report["waived_count"] == 0
+    assert report["unused_waivers"] == [waiver]
+
+
+def test_derived_coverage_includes_optional_selector_and_context_layers(
+    tmp_path, monkeypatch
+):
+    rule = _two_region_rule(
+        derived_layer=None,
+        other_derived_layer=DerivedLayer(
+            base=(2, 0),
+            sized_by_um=0.0,
+            intersect_with=(3, 0),
+            mode="not_interacting",
+            context="near",
+            context_layers=((4, 0),),
+            context2="far",
+            context2_layers=((5, 0),),
+        ),
+    )
+    _synthetic_deck(monkeypatch, [rule])
+    cover = (170, -10, 290, 1010)
+    shapes = [_SUBJECT, ((2, 0), (180, 0, 280, 1000)), ((4, 0), cover)]
+    for extra in ([], [((3, 0), cover)], [((5, 0), cover)]):
+        path = _layout(tmp_path, "optional.gds", shapes + extra)
+        report = run_drc(path, "synthetic")
+        assert len(_hits(report, rule.id)) == (0 if extra else 1)
+        coverage = report["coverage"]
+        assert coverage["deck_layers"] == ["1/0", "2/0", "3/0", "4/0", "5/0"]
+        assert coverage["layers_in_stream_without_rules"] == []
+
+
+@pytest.mark.parametrize("operand", ["derived_layer", "other_derived_layer"])
+@pytest.mark.parametrize(
+    ("contexts", "message"),
+    [
+        ({"context": "nera", "context_layers": ((4, 0),)}, "unknown .* context 'nera'"),
+        ({"context": "near"}, "context and context_layers must be set together"),
+        (
+            {"context": "near", "context_layers": ((4, 0),), "context2": "far"},
+            "context2 and context2_layers must be set together",
+        ),
+        (
+            {"context2": "near", "context2_layers": ((5, 0),)},
+            "context2 requires context",
+        ),
+        (
+            {
+                "context": "near",
+                "context_layers": ((4, 0),),
+                "context2": "farr",
+                "context2_layers": ((5, 0),),
+            },
+            "unknown .* context2 'farr'",
+        ),
+    ],
+)
+def test_derived_contexts_validated_before_applicability(
+    tmp_path, monkeypatch, operand, contexts, message
+):
+    derived = DerivedLayer(
+        base=(2, 0), sized_by_um=0.0, intersect_with=(3, 0), **contexts
+    )
+    rule = _two_region_rule(**{operand: derived})
+    _synthetic_deck(monkeypatch, [rule])
+    path = _layout(tmp_path, "missing-inputs.gds", [_SUBJECT])
+    with pytest.raises(DrcError, match=rf"syn\.sep\.1.*{message}") as exc:
+        run_drc(path, "synthetic")
+    assert f" {operand} " in str(exc.value)
 
 
 @pytest.mark.parametrize(

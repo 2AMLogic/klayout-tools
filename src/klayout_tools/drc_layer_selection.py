@@ -186,14 +186,23 @@ def carve(
     return region
 
 
-def derived_inputs(derived: DerivedLayer) -> set[tuple[int, int]]:
+def required_derived_layers(derived: DerivedLayer) -> set[tuple[int, int]]:
     """Drawn layers whose absence empties a :data:`_OTHER_DERIVED_MODES`
     derivation: ``base`` always, ``intersect_with`` unless the mode selects
     whole ``base`` polygons that touch no marker (``not_interacting``).
-    ``subtract`` layers are not inputs: absent, they carve nothing."""
+    Missing context and subtraction layers are treated as empty regions."""
     layers = {derived.base}
     if derived.intersect_with is not None and derived.mode != "not_interacting":
         layers.add(derived.intersect_with)
+    return layers
+
+
+def derived_layer_dependencies(derived: DerivedLayer) -> set[tuple[int, int]]:
+    """Drawn layers the derivation reads, including optional masks."""
+    layers = {derived.base, *derived.context_layers, *derived.context2_layers}
+    if derived.intersect_with is not None:
+        layers.add(derived.intersect_with)
+    layers.update(derived.subtract)
     return layers
 
 
@@ -204,7 +213,9 @@ def other_derived_absent(rule: DrcRule, layout: Any) -> bool:
     derived = rule.other_derived_layer
     if derived is None:
         return False
-    return any(layout.find_layer(*layer) is None for layer in derived_inputs(derived))
+    return any(
+        layout.find_layer(*layer) is None for layer in required_derived_layers(derived)
+    )
 
 
 def derived_other_region(rule: DrcRule, cell: Any, layout: Any) -> Any:
@@ -334,10 +345,35 @@ def voltage_warning_layers(rule: DrcRule) -> set[tuple[int, int]]:
     else:
         layers.add(rule.layer)
     if rule.other_derived_layer is not None:
-        layers.update(derived_inputs(rule.other_derived_layer))
+        layers.update(required_derived_layers(rule.other_derived_layer))
     if rule.other_layer is not None:
         layers.add(rule.other_layer)
     return layers
+
+
+def validate_derived_contexts(rule_id: str, derived: DerivedLayer, field: str) -> None:
+    """Validate both context stages of either derived operand."""
+    from .drc import DrcError  # local: `drc` imports this module
+
+    for name, context, layers in (
+        ("context", derived.context, derived.context_layers),
+        ("context2", derived.context2, derived.context2_layers),
+    ):
+        if context not in (None, "near", "far"):
+            raise DrcError(
+                f"rule '{rule_id}': unknown {field} {name} "
+                f"'{context}' (known: near, far, or unset)"
+            )
+        if (context is None) == bool(layers):
+            raise DrcError(
+                f"rule '{rule_id}': {field} {name} and {name}_layers "
+                "must be set together"
+            )
+    if derived.context2 is not None and derived.context is None:
+        raise DrcError(
+            f"rule '{rule_id}': {field} context2 requires context "
+            "(stage 2 applies after stage 1)"
+        )
 
 
 def validate_other_derived_layer(rule: DrcRule) -> None:
@@ -361,3 +397,4 @@ def validate_other_derived_layer(rule: DrcRule) -> None:
             f"rule '{rule.id}': other_derived_layer replaces other_layer on a "
             "two-layer check"
         )
+    validate_derived_contexts(rule.id, other, "other_derived_layer")

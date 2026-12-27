@@ -40,6 +40,7 @@ from __future__ import annotations
 import fnmatch
 import itertools
 import json
+import math
 import os
 import re
 from dataclasses import dataclass, field
@@ -105,12 +106,14 @@ from .drc_layer_selection import (
     carve,
     cell_other_region,
     cell_primary_region,
-    derived_inputs,
+    derived_layer_dependencies,
     derived_other_region,
     other_derived_absent,
+    required_derived_layers,
     scope_other,
     select_other_region,
     selection_is_empty,
+    validate_derived_contexts,
     validate_other_derived_layer,
     voltage_warning_layers,
 )
@@ -173,9 +176,6 @@ _DERIVED_LAYER_MODES = {
     "gate_endcap",
     "scope_other",
 }
-
-# Every `DerivedLayer.context` value (issue #3484); `None` = no partition.
-_DERIVED_CONTEXTS = {None, "near", "far"}
 
 # Every `DrcRule.other_layer_selection` value `run_drc()` knows how to apply
 # (issues #2688, #7970) -- validated per rule for the same "fail loudly, never
@@ -477,7 +477,7 @@ def _vacuity_layers(rule: DrcRule) -> set[tuple[int, int]]:
     contributes *neither* input: its region is empty only when **both** are
     absent, which :func:`_union_inputs_all_absent` answers instead. An
     ``other_derived_layer`` (#11308) contributes the inputs of its own
-    derivation the same way, through :func:`derived_inputs`.
+    derivation the same way, through :func:`required_derived_layers`.
 
     A new check kind must decide its own entry here deliberately: the
     fallthrough treats ``other_layer`` as vacuity-forcing, matching every
@@ -506,7 +506,7 @@ def _vacuity_layers(rule: DrcRule) -> set[tuple[int, int]]:
     else:
         layers = {rule.layer}
     if rule.other_derived_layer is not None:
-        layers.update(derived_inputs(rule.other_derived_layer))
+        layers.update(required_derived_layers(rule.other_derived_layer))
     if rule.other_layer is not None and rule.check not in _ANTENNA_CHECKS:
         layers.add(rule.other_layer)
     return layers
@@ -1378,15 +1378,9 @@ def _deck_layer_tuples(deck: Any) -> set[tuple[int, int]]:
         if rule.layer_selection:
             deck_layer_tuples.update(CUT_SELECTION_LAYERS.get(rule.layer_selection, ()))
         deck_layer_tuples.update(_spec_layers(rule) | set(rule.other_layer_subtract))
-        if rule.derived_layer is not None:
-            # Derived rules also read their source layers.
-            deck_layer_tuples.add(rule.derived_layer.base)
-            if rule.derived_layer.intersect_with is not None:
-                deck_layer_tuples.add(rule.derived_layer.intersect_with)
-            deck_layer_tuples.update(rule.derived_layer.subtract)
-        if rule.other_derived_layer is not None:
-            other = rule.other_derived_layer
-            deck_layer_tuples.update(derived_inputs(other) | set(other.subtract))
+        for derived in (rule.derived_layer, rule.other_derived_layer):
+            if derived is not None:
+                deck_layer_tuples.update(derived_layer_dependencies(derived))
     return deck_layer_tuples
 
 
@@ -2652,7 +2646,9 @@ def _run_check(
     fix targeted at genuine escapes of a feature this rule already covers.
     """
     check = rule.check
-    d = round(rule.threshold_dbu * dbu_scale)
+    distance = rule.threshold_dbu * dbu_scale
+    # Native separation rounds a half database unit up before the strict check.
+    d = math.floor(distance + 0.5) if check == "separation" else round(distance)
 
     # Merge each checked region before measuring anything (#995). A layer
     # drawn as several abutting (touching, non-overlapping) shapes rather
@@ -2837,25 +2833,7 @@ def _validate_derived_layer(rule: DrcRule) -> None:
         raise DrcError(f"rule '{rule.id}': 'scope_other' mode requires other_layer")
     if derived.mode == "scope_other" and rule.check not in _TWO_LAYER_CHECKS:
         raise DrcError(f"rule '{rule.id}': 'scope_other' requires a two-layer check")
-    for name, context, layers in (
-        ("context", derived.context, derived.context_layers),
-        ("context2", derived.context2, derived.context2_layers),
-    ):
-        if context not in _DERIVED_CONTEXTS:
-            raise DrcError(
-                f"rule '{rule.id}': unknown derived_layer {name} "
-                f"'{context}' (known: near, far, or unset)"
-            )
-        if (context is None) == bool(layers):
-            raise DrcError(
-                f"rule '{rule.id}': derived_layer {name} and {name}_layers "
-                "must be set together"
-            )
-    if derived.context2 is not None and derived.context is None:
-        raise DrcError(
-            f"rule '{rule.id}': derived_layer context2 requires context "
-            "(stage 2 applies after stage 1)"
-        )
+    validate_derived_contexts(rule.id, derived, "derived_layer")
 
 
 def _validate_other_layer_selection(rule: DrcRule) -> None:
