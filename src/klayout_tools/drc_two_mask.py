@@ -58,6 +58,7 @@ _UNSUPPORTED_FIELDS = (
     "butted_spec",
     "extension_spec",
     "via_side_overlap_spec",
+    "opposite_pair_cut_dbu",
 )
 
 

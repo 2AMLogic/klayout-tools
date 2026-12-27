@@ -59,11 +59,22 @@ def _stream(path, *, connect, missing_pin=False, pairs=False):
 
 
 @pytest.mark.parametrize(
-    "connect,unrouted,status,count",
-    [(False, 0, "failed", 1), (True, 0, "ok", 0), (True, 1, "failed", 0)],
+    "connect,unrouted,status,count,skipped_rule",
+    [
+        (False, 0, "failed", 1, ""),
+        (True, 0, "ok", 0, ""),
+        (True, 1, "failed", 0, ""),
+        (
+            True,
+            1,
+            "failed",
+            0,
+            '[WARNING ODB-0254] unsupported LEF58_SPACING property for layer met1 :"x"',
+        ),
+    ],
 )
 def test_public_route_verdict_uses_physical_islands(
-    tmp_path, monkeypatch, capsys, connect, unrouted, status, count
+    tmp_path, monkeypatch, capsys, connect, unrouted, status, count, skipped_rule
 ):
     request = _setup_success_env(tmp_path, monkeypatch)
     _stub_openroad_success(monkeypatch)
@@ -76,6 +87,7 @@ def test_public_route_verdict_uses_physical_islands(
                 f"KLT_ROUTING_COMPLETENESS signal_nets={1 + unrouted} "
                 f"unrouted={unrouted}",
                 reports.ROUTING_COMPLETENESS_END,
+                skipped_rule,
             ]
         ),
         {},
@@ -102,6 +114,11 @@ def test_public_route_verdict_uses_physical_islands(
     assert comp["unrouted_net_count"] == unrouted
     assert report["stages"][-1]["congestion"] == report["congestion"]
     assert report["status"] == status
+    if skipped_rule:
+        (warning,) = [w for w in report["warnings"] if "technology LEF rule" in w]
+        assert "met1 LEF58_SPACING [ODB-0254]" in warning
+        assert "status is ok_partial" not in warning
+        assert "routed the block" not in warning
     assert comp["partially_routed_net_count"] == count
     assert comp["pin_connectivity"]["status"] == ("checked" if connect else "open")
     if not connect:

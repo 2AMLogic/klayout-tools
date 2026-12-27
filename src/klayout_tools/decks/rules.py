@@ -508,12 +508,11 @@ class DrcRule:
     layer's polygons by a voltage-domain marker instead of applying one
     column's threshold to all of them.
 
-    ``threshold_dbu`` is **not** used directly against a layout's shapes:
-    ``run_drc()`` scales it by the ratio of the deck's ``NOMINAL_DBU_UM`` to the
-    layout's actual ``dbu`` before passing it to the ``Region.*_check()``
-    primitives, so a deck's rules give identical results regardless of the
-    database unit the input stream happens to be written at (see
-    ``docs/cli/drc.md``).
+    ``threshold_dbu`` is **not** used directly against a layout's shapes: ``run_drc()``
+    scales it by the ratio of the deck's ``NOMINAL_DBU_UM`` to the layout's actual
+    ``dbu`` before passing it to the ``Region.*_check()`` primitives, so a deck's rules
+    give identical results regardless of the database unit the input stream happens to
+    be written at (see ``docs/cli/drc.md``).
 
     Rule ``id`` values are a stable, public contract once shipped — never
     renumber or repurpose one (see ``docs/cli/drc.md``).
@@ -843,6 +842,7 @@ class DrcRule:
     extension_spec: Any = None  # `drc_implant_extension.ImplantExtensionSpec` (#7969)
     via_side_overlap_spec: Any = None  # `drc_via_side_overlap.ViaSideOverlapSpec`
     orientation_step_deg: int | None = None
+    opposite_pair_cut_dbu: int | None = None  # licon.7's opposite-edge form (#10366)
     other_derived_layer: DerivedLayer | None = None
 
 

@@ -118,9 +118,8 @@ def _harvest_run_fixture(
     artifacts = tmp_path / "artifacts"
 
     def run(outdir=None, **kwargs):
-        return sim.run_sim(
-            str(path), artifacts_dir=str(outdir or artifacts), hosts=hosts, **kwargs
-        )
+        kwargs.setdefault("hosts", hosts)
+        return sim.run_sim(str(path), artifacts_dir=str(outdir or artifacts), **kwargs)
 
     return runner, run, submitted, artifacts
 

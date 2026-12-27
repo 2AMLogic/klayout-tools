@@ -45,6 +45,7 @@ DIODE_MIN_EDGE_UM = 0.4
 
 _TAP_GAP_UM = 0.7
 _TAP_WIDTH_UM = 0.4
+_SKY130_TAP_LICON_ENCLOSURE_UM = 0.12
 _HVI_ENCLOSURE_UM = 0.4
 
 Box = tuple[float, float, float, float]
@@ -161,6 +162,12 @@ def _diode_layout(
     )
     diff_cuts, diff_li = _contacts(diff, rules)
     tap_cuts, tap_li = _contacts(tap, rules)
+    # licon.7 needs 0.12 um on one opposite pair. The single column is
+    # centred in y. When its end margins fall short, widen the tap around
+    # the existing cuts in x, preserving both terminal locations.
+    enclosure = _SKY130_TAP_LICON_ENCLOSURE_UM
+    if rules is _SKY130 and round(tap_cuts[0][1] - tap[1], 9) < enclosure:
+        tap = (tap_cuts[0][0] - enclosure, tap[1], tap_cuts[0][2] + enclosure, tap[3])
 
     junction_sdm = "nplus" if kind == "n_psub" else "pplus"
     tap_sdm = "pplus" if kind == "n_psub" else "nplus"

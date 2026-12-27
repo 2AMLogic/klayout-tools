@@ -83,14 +83,17 @@ def test_only_a_hierarchy_divider_is_accepted(tmp_path, value):
         _side(tmp_path, flatten_separator=value)
 
 
-def test_a_stage_record_does_not_resume_across_a_separator_change(tmp_path):
+@pytest.mark.parametrize("side", ["gold", "gate"])
+def test_a_stage_record_does_not_resume_across_a_separator_change(tmp_path, side):
     def fingerprint(**fields):
+        sides = {"gold": _side(tmp_path), "gate": _side(tmp_path)}
+        sides[side].update(fields)
         return stage_fingerprint(
-            gold=_side(tmp_path, **fields),
-            gate=_side(tmp_path, **fields),
+            **sides,
             port_map={},
             effective_timeout_s=60.0,
             engine="yosys-sequential",
+            engine_version="0.67",
             induction_depth=4,
             sim_backend="iverilog",
         )
