@@ -1,4 +1,4 @@
-"""The runner/client ``klt`` version gate (issue #2851).
+"""The runner/client ``klt`` version gate (#2851) and recovery preflight (#11251).
 
 Split out of :mod:`klayout_tools.sim_batch` to keep that module under its
 per-file size ratchet.
@@ -6,6 +6,7 @@ per-file size ratchet.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from threading import Lock
 from typing import TYPE_CHECKING, Any
 
@@ -17,7 +18,59 @@ from .sim_errors import SimError
 from .sim_remote import ShardResult, _lost_shard_corner
 
 if TYPE_CHECKING:
+    from .sim_batch import BatchConfig
     from .sim_corner_point import CornerPoint
+
+
+@dataclass(frozen=True)
+class RunnerGate:
+    """Describe the operation the published runner checks can still stop."""
+
+    prefix: str
+    outcome: str
+    verb: str
+    action: str
+
+
+SUBMISSION = RunnerGate(
+    "backend 'batch' refused before submission",
+    "the request was not submitted and no instance was launched",
+    "submit",
+    "submitting",
+)
+RECOVERY = RunnerGate(
+    "backend 'batch' refused shard recovery before launch",
+    "the shard was already submitted and no recovery instance was launched",
+    "launch",
+    "launching",
+)
+
+
+class RecoveryPreflight:
+    """Check the pointer once, when the first shard proves it needs a launch."""
+
+    def __init__(self, request: dict[str, Any], config: BatchConfig) -> None:
+        self._request = request
+        self._config = config
+        self._lock = Lock()
+        self._checked = False
+        self.refusal: SimError | None = None
+
+    def admit(self) -> None:
+        from .sim_batch import _check_published_runner
+
+        with self._lock:
+            if not self._checked:
+                try:
+                    _check_published_runner(self._request, self._config, RECOVERY)
+                except SimError as exc:
+                    self.refusal = exc
+                self._checked = True
+            if self.refusal is not None:
+                # Each worker stops here. The fleet raises the original error
+                # after the shard collector has joined the workers.
+                raise SimError(str(self.refusal), code=self.refusal.code)
+
 
 #: For each :attr:`~klayout_tools.sim_batch_image.PointerRead.reason`, how
 #: the pointer came to be unreadable and the remedy it leads with (issue
@@ -113,32 +166,26 @@ def warn_unknown_runner(request: dict[str, Any], assessment: dict[str, Any]) -> 
 
 
 def _enforce_published_runner_version(
-    request: dict[str, Any], assessment: dict[str, Any]
+    request: dict[str, Any], assessment: dict[str, Any], gate: RunnerGate = SUBMISSION
 ) -> None:
-    """Act on :func:`klayout_tools.sim_batch._assess_published_runner`
-    before any S3 write or launch: under ``runner_version_check: "enforce"``
-    a known mismatch is one request-level :class:`~klayout_tools.sim.SimError`
-    with code :data:`BATCH_RUNNER_MISMATCH_CODE` -- nothing is submitted, so
-    no instance launches and no per-corner ``batch_job_failed`` diagnostics
-    exist. Under ``"warn"`` the same message goes to stderr and the request
-    is submitted as before. ``match`` does nothing here; ``unknown`` under
-    ``"enforce"`` prints :func:`unknown_runner_warning` and proceeds (issue
-    #9009); the runner-side preflight (issue #2719) still decides on the job
-    instance."""
+    """Refuse a known mismatch once per request under ``enforce``.
+
+    Under ``warn`` the client warns and proceeds. An unknown runner under
+    ``enforce`` also warns (#9009) and defers to the runner-side gate (#2719).
+    """
     if assessment["status"] != "mismatch":
         warn_unknown_runner(request, assessment)
         return
     message = assessment["message"]
     if assessment["check"] == "enforce":
         raise SimError(
-            f"backend 'batch' refused before submission: {message} -- the "
-            "request was not submitted and no instance was launched (rebuild "
+            f"{gate.prefix}: {message} -- {gate.outcome} (rebuild "
             "the runner image, use a client of the runner's major.minor, or "
-            'set request.batch.runner_version_check to "warn" to submit '
+            f'set request.batch.runner_version_check to "warn" to {gate.verb} '
             "anyway; see docs/cli/sim.md)",
             code=BATCH_RUNNER_MISMATCH_CODE,
         )
-    _warn.warn(f"klt sim: warning: {message}; submitting anyway")
+    _warn.warn(f"klt sim: warning: {message}; {gate.action} anyway")
 
 
 class ShardHeldBack(Exception):

@@ -135,8 +135,10 @@ this document (and the code) win.
   `klt sim` prints on stderr at launch) instead of submitting a new one.
   Waits for it, bounded by `batch.poll_timeout_s`, and reports it without
   uploading or launching anything. A sharded run is re-attached through its
-  shard map, `--attach <dir>/batch-shards.json`: the basename must be exactly
-  `batch-shards.json` — a map under any other name is refused with
+  shard map, `--attach <dir>/batch-shards.json`. A plain corner-grid attach
+  can launch a submitted shard left waiting by an interrupted submit.
+  The basename must be exactly `batch-shards.json` — a map under any other
+  name is refused with
   `error.code: "batch_shard_manifest_filename"` before it is opened (see
   "Asynchronous submit, status and cancel"). See "Waiting, job id, and
   re-attaching" below.
@@ -2380,8 +2382,11 @@ per-shard `--attach <job id>`; it never asks for the map to be deleted
 ([#10900](https://github.com/2AMLogic/klayout-tools/issues/10900)). Under
 `options.require_pdk_match` without a pin, a PDK stamp that changed on the
 attaching host alone is tolerated instead
-("Requiring a PDK revision match"). `--attach` only re-attaches: a
-shard whose job is gone is reported as lost, a shard recorded as `launching`
+("Requiring a PDK revision match"). A plain corner-grid map attach can
+launch a shard recorded as `submitted` if it finds neither a worker status
+nor evidence of an allocation. It checks the published runner before that
+launch (see "Runner/client `klt` version skew"). A shard whose job is gone
+is reported as lost. A shard recorded as `launching`
 that has a `job.json` but never publishes a `status.json` stops waiting after
 600 s (`_LAUNCHING_UNSTARTED_LIMIT_S`, [#9100](https://github.com/2AMLogic/klayout-tools/issues/9100))
 instead of `batch.poll_timeout_s` and reports its units unrun
@@ -2967,8 +2972,8 @@ through its shard map (`--attach <batch-shards.json>`). A job whose submitted
 request cannot be read, or is not a deck-list request, is not attached
 either: it fails with `batch backend failed: …`, likewise before the outdir
 is touched. `--resume` is refused with `--submit-only` and `--attach`.
-`--wait-for-capacity` is refused with `--attach` (attach launches nothing, so
-there is no capacity to wait for) but combines with `--submit-only`.
+`--wait-for-capacity` is refused with `--attach` but combines with
+`--submit-only`.
 
 ### Capacity refusal and `batch_no_capacity`
 
@@ -5401,9 +5406,9 @@ re-run the request or raise the budget rather than to update the image.
   satisfies the pin, an `engine` other than `ngspice` (the manifest
   publishes no identity for it) — defers to the post-run comparison, which
   stays as the backstop because the manifest records what was *published*,
-  not what the launched instance runs. `--attach` is never refused here
-  either: the job already ran, so only that post-run comparison grades it
-  (see "`--attach` applies none of the pre-launch gates" above).
+  not what the launched instance runs. On `--attach` the published pin
+  check runs only before a recovery launch. The post-run comparison still
+  grades the collected report.
 - **`enforce` (default).** A known mismatch fails the whole request once,
   before any S3 write or launch call. It exits `1` with a top-level
   `error.code` of `batch_runner_version_mismatch` (the existing code). The
@@ -5414,24 +5419,24 @@ re-run the request or raise the budget rather than to update the image.
   once, not once per shard.
 - **`warn`.** Prints the same message to stderr and submits as before. The
   runner-side preflight then runs in its `warn` mode.
-- **`--attach` applies none of the pre-launch gates.** The version check, the
-  `engine_version` pin below, the request-feature floors and the PDK-variant
-  check each refuse a *submission* ("the request was not submitted and no
-  instance was launched"). `--attach` collects a job that was submitted and
-  may have finished, so on every `--attach` path — a corner grid or a deck
-  list, by job id or by shard map — the published pointer is not read and
-  none of these gates runs, whatever `runner_version_check` says
-  ([#11251](https://github.com/2AMLogic/klayout-tools/issues/11251)). A
-  pointer republished since the submit, or a client now pinned to another
-  minor, does not strand the job. What the job ran on is still graded from
-  what it reports: `runner_klt_version`, `runner_compatibility` and
-  `runner_compatibility_warning` come from its own `runner_identity.json`, a
-  request feature its runner predates is reported from that identity
-  (`source: "runner"`, never the pre-launch `manifest` entry), and the
-  post-run `engine_version` comparison still refuses a report whose engine
-  the pin excludes. Under `warn`, `--attach` prints no "submitting anyway"
-  line. A submit, a `--dry-run` and a `--resume` with units still to
-  dispatch are refused as before.
+- **Collection with `--attach`.** Attaching by job id, collecting a deck
+  list by shard map, and collecting already-launched corner shards skip the
+  published pointer and all pre-launch gates. This also applies to
+  `--collect-partial`, which reports a shard recorded as `submitted` as
+  `unlaunched` ([#11251](https://github.com/2AMLogic/klayout-tools/issues/11251)).
+  The job's `runner_identity.json` supplies `runner_klt_version`,
+  `runner_compatibility`, `runner_compatibility_warning` and any feature
+  diagnostic (`source: "runner"`). The post-run `engine_version` comparison
+  still refuses a report whose engine the pin excludes.
+- **Recovery with `--attach <batch-shards.json>`.** A plain corner-grid
+  attach probes a shard recorded as `submitted`. If the job has no status
+  or recorded allocation, the client checks the published runner before
+  launching it. All recovery launches share one pointer read and the same
+  version, request-feature, engine-pin and PDK-variant checks as a submit.
+  Under `enforce`, a known version mismatch returns
+  `batch_runner_version_mismatch` before any recovery launch. The shard
+  stays submitted. Use `--collect-partial` to collect finished shards
+  independently of the published image.
 - **Unknown.** A missing or unreadable pointer, a malformed record, or a
   different region yields `published_runner.status: "unknown"`. Submission
   proceeds to the existing runner-side checks. A pointer whose klt

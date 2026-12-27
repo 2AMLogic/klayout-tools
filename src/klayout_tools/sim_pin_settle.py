@@ -55,6 +55,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from .pdk import PdkNotFoundError, find_pdk
+from .sim_batch_runner_version import SUBMISSION, RunnerGate
 from .sim_engine_version import (
     ENGINE_VERSION_UNMET_CODE,
     ENGINE_VERSION_UNREPORTED_CODE,
@@ -290,7 +291,7 @@ def refused_report_error(
 
 
 def _enforce_published_engine_version_pin(
-    request: dict[str, Any], assessment: dict[str, Any]
+    request: dict[str, Any], assessment: dict[str, Any], gate: RunnerGate = SUBMISSION
 ) -> None:
     """Pre-submit half of the off-host ``engine_version`` pin (issue #5851):
     refuse with ``engine_version_unmet`` before any S3 write or launch when
@@ -328,10 +329,10 @@ def _enforce_published_engine_version_pin(
         for image in unmet
     )
     raise SimError(
-        f"backend 'batch' refused before submission: pinned simulator "
+        f"{gate.prefix}: pinned simulator "
         f"unavailable: request requires ngspice {format_pin(pin)}; the AMI "
-        f"manifest publishes runner images for {published} -- the request was "
-        "not submitted and no instance was launched (rebuild the runner image "
+        f"manifest publishes runner images for {published} -- {gate.outcome} "
+        "(rebuild the runner image "
         "with the pinned ngspice or drop the pin; the manifest is publication "
         "metadata, so the post-run report comparison stays as the backstop; "
         "see docs/cli/sim.md)",
