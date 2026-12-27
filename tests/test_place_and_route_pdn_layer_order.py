@@ -43,10 +43,12 @@ def _floorplan_lines(
     setup=_setup_success_env,
     power=_SKY130_POWER,
     layouts: dict[str, str] | None = None,
+    preamble: str = "",
 ) -> list[str]:
     """Run the floorplan stage (OpenROAD stubbed) with one halo'd macro whose
     supplies are on ``pg_layer``, and return the generated script. ``layouts``
-    overrides how individual layers are spelled in the tech LEF."""
+    overrides how individual layers are spelled in the tech LEF, and
+    ``preamble`` precedes the first layer."""
     _write_macro_lef_with_power_pins(tmp_path / "sram.lef", pg_layer=pg_layer)
     request_path = setup(
         tmp_path,
@@ -66,7 +68,8 @@ def _floorplan_lines(
     # The fabricated install's tech LEF is a placeholder with no layers.
     (tech_lef,) = (tmp_path / "install").glob("**/*.tlef")
     tech_lef.write_text(
-        "".join(
+        preamble
+        + "".join(
             (layouts or {}).get(name, _ONE_PER_LINE).format(name=name) for name in stack
         )
     )
@@ -112,18 +115,7 @@ def test_stubbed_sg13g2_preset_with_metal2_macro_halo_connects_to_topmetal1(
     assert "add_pdn_connect -grid {macro_u_sram} -layers {Metal2 TopMetal1}" in lines
 
 
-@pytest.mark.parametrize(
-    "layout",
-    [
-        "LAYER {name} TYPE ROUTING ;\nEND {name}\n",
-        "LAYER {name}\n  TYPE ROUTING ; END {name}\n",
-        "LAYER {name} TYPE ROUTING ; DIRECTION HORIZONTAL ; END {name}\n",
-        # No newline before the next layer's declaration.
-        "LAYER {name} TYPE ROUTING ; END {name} ",
-        "LAYER\n{name}\nTYPE\nROUTING\n;\nEND\n{name}\n",
-    ],
-)
-@pytest.mark.parametrize(
+_NEAREST_STRAP_CASES = pytest.mark.parametrize(
     "pg_layer,nearest,stack,setup,power",
     [
         (
@@ -136,11 +128,29 @@ def test_stubbed_sg13g2_preset_with_metal2_macro_halo_connects_to_topmetal1(
         ("met3", "met4", _SKY130_STACK, _setup_success_env, _SKY130_POWER),
     ],
 )
-def test_macro_connects_to_the_nearest_strap_however_the_tech_lef_is_wrapped(
+
+
+@pytest.mark.parametrize(
+    "layout",
+    [
+        "LAYER {name} TYPE ROUTING ;\nEND {name}\n",
+        "LAYER {name}\n  TYPE ROUTING ; END {name}\n",
+        "LAYER {name} TYPE ROUTING ; DIRECTION HORIZONTAL ; END {name}\n",
+        # No newline before the next layer's declaration.
+        "LAYER {name} TYPE ROUTING ; END {name} ",
+        "LAYER\n{name}\nTYPE\nROUTING\n;\nEND\n{name}\n",
+        # Keywords are case-insensitive.
+        "layer {name}\n  TYPE ROUTING ;\nEND {name}\n",
+        "Layer {name}\n  type routing ;\nend {name}\n",
+    ],
+)
+@_NEAREST_STRAP_CASES
+def test_macro_connects_to_the_nearest_strap_however_the_tech_lef_is_spelled(
     tmp_path, monkeypatch, layout, pg_layer, nearest, stack, setup, power
 ):
-    """A newline is ordinary LEF whitespace: dropping the nearest strap's layer
-    from the stack would silently connect the macro to a higher strap."""
+    """Line breaks and keyword case carry no meaning in LEF: dropping the
+    nearest strap's layer from the stack would silently connect the macro to a
+    higher strap."""
     lines = _floorplan_lines(
         tmp_path,
         monkeypatch,
@@ -153,6 +163,73 @@ def test_macro_connects_to_the_nearest_strap_however_the_tech_lef_is_wrapped(
 
     connect = f"add_pdn_connect -grid {{macro_u_sram}} -layers {{{pg_layer} {nearest}}}"
     assert connect in lines
+
+
+@pytest.mark.parametrize("keyword", ["PROPERTYDEFINITIONS", "PropertyDefinitions"])
+@_NEAREST_STRAP_CASES
+def test_property_definition_named_like_a_layer_keeps_the_nearest_strap(
+    tmp_path, monkeypatch, keyword, pg_layer, nearest, stack, setup, power
+):
+    """`LAYER <property> STRING ;` defines a property: read as a block it would
+    swallow every layer up to the `END` of the layer sharing that name."""
+    lines = _floorplan_lines(
+        tmp_path,
+        monkeypatch,
+        pg_layer=pg_layer,
+        stack=stack,
+        setup=setup,
+        power=power,
+        preamble=f"{keyword}\n  LAYER {nearest} STRING ;\nEND {keyword}\n",
+    )
+
+    connect = f"add_pdn_connect -grid {{macro_u_sram}} -layers {{{pg_layer} {nearest}}}"
+    assert connect in lines
+
+
+def test_keywords_ignore_case_while_identifiers_keep_their_spelling():
+    header = parse_lef_header(
+        "units database microns 2000 ; end units\n"
+        "site CoreSite class core ; symmetry y ; size 0.5 by 3 ; end CoreSite\n"
+        "layer TopMetal1 type routing ; direction horizontal ; width 1.6 ;\n"
+        "end TopMetal1\n"
+        "macro Sram\n"
+        "  class block ;\n"
+        "  site CoreSite ;\n"
+        "  pin Vdd\n"
+        "    direction inout ;\n"
+        "    use power ;\n"
+        "    port\n"
+        "      layer Metal2 ;\n"
+        "      rect 0 0 1 1 ;\n"
+        "    end\n"
+        "  end Vdd\n"
+        "end Sram\n"
+    )
+
+    assert header["database_microns"] == 2000
+    (site,), (layer,), (macro,) = header["sites"], header["layers"], header["macros"]
+    assert (site["name"], site["class"], site["symmetry"], site["height_um"]) == (
+        "CoreSite",
+        "core",
+        ["y"],
+        3.0,
+    )
+    assert (layer["name"], layer["type"], layer["direction"], layer["width_um"]) == (
+        "TopMetal1",
+        "ROUTING",
+        "HORIZONTAL",
+        1.6,
+    )
+    assert (macro["name"], macro["class"], macro["site"]) == (
+        "Sram",
+        "block",
+        "CoreSite",
+    )
+    assert macro["pins"] == [
+        {"name": "Vdd", "direction": "INOUT", "use": "POWER", "has_port": True}
+    ]
+    # A closing name is an identifier, so it must match in case.
+    assert parse_lef_header("LAYER M1 TYPE ROUTING ; END m1\n")["layers"] == []
 
 
 @pytest.mark.parametrize("pg_layer", ["met6", "mettop"])

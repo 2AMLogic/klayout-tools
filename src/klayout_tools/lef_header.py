@@ -48,7 +48,11 @@ from __future__ import annotations
 
 import re
 from collections.abc import Collection, Iterator
+from functools import partial
 from typing import Any
+
+#: LEF keywords ignore case; identifiers do not (see :data:`_BLOCK_RE`).
+_icase = partial(re.compile, flags=re.IGNORECASE)
 
 #: Strip everything from a ``#`` to end of line -- LEF's only comment form.
 _COMMENT_RE = re.compile(r"#.*")
@@ -61,9 +65,14 @@ _COMMENT_RE = re.compile(r"#.*")
 #: top-level instance. (``PIN``/``PORT``/``OBS`` inside a ``MACRO`` are handled
 #: by :func:`_parse_macro`.)
 _BLOCK_RE = re.compile(
-    r"(?<![^\s;])(SITE|LAYER|MACRO)\s+([^\s;]+)(?=\s)(?!\s*;)"
-    r"(.*?)(?<![^\s;])END\s+\2(?!\S)",
+    r"(?<![^\s;])((?i:SITE|LAYER|MACRO))\s+([^\s;]+)(?=\s)(?!\s*;)"
+    r"(.*?)(?<![^\s;])(?i:END)\s+\2(?!\S)",
     re.DOTALL,
+)
+
+#: Its ``LAYER <property> STRING ;`` entries define properties, not blocks.
+_PROPERTY_DEFINITIONS_RE = _icase(
+    r"(?s)\bPROPERTYDEFINITIONS\s.*?\bEND\s+PROPERTYDEFINITIONS\b"
 )
 
 #: A ``PIN name ... END name`` block nested inside a ``MACRO`` body. Its own
@@ -71,28 +80,28 @@ _BLOCK_RE = re.compile(
 #: closing ``END name`` by the same non-greedy-plus-anchored-name logic
 #: :data:`_BLOCK_RE` uses.
 _PIN_RE = re.compile(
-    r"^[ \t]*PIN[ \t]+(\S+)[ \t]*\n(.*?)^[ \t]*END[ \t]+\1[ \t]*$",
+    r"^[ \t]*(?i:PIN)[ \t]+(\S+)[ \t]*\n(.*?)^[ \t]*(?i:END)[ \t]+\1[ \t]*$",
     re.MULTILINE | re.DOTALL,
 )
 
 # The default LEF BUSBITCHARS spelling, used by netlist-facing consumers.
 _BUS_PIN_RE = re.compile(r"(?P<base>.+)\[(?P<index>\d+)\]\Z")
 
-_MANUFACTURING_GRID_RE = re.compile(r"\bMANUFACTURINGGRID\s+([0-9.eE+-]+)\s*;")
-_DATABASE_MICRONS_RE = re.compile(r"\bDATABASE\s+MICRONS\s+(\d+)\s*;")
+_MANUFACTURING_GRID_RE = _icase(r"\bMANUFACTURINGGRID\s+([0-9.eE+-]+)\s*;")
+_DATABASE_MICRONS_RE = _icase(r"\bDATABASE\s+MICRONS\s+(\d+)\s*;")
 
-_CLASS_RE = re.compile(r"\bCLASS\s+(\S+)\s*;")
-_SYMMETRY_RE = re.compile(r"\bSYMMETRY\s+([^;]+);")
-_SIZE_RE = re.compile(r"\bSIZE\s+([0-9.eE+-]+)\s+BY\s+([0-9.eE+-]+)\s*;")
-_SITE_REF_RE = re.compile(r"^\s*SITE\s+(\S+)\s*;", re.MULTILINE)
+_CLASS_RE = _icase(r"\bCLASS\s+(\S+)\s*;")
+_SYMMETRY_RE = _icase(r"\bSYMMETRY\s+([^;]+);")
+_SIZE_RE = _icase(r"\bSIZE\s+([0-9.eE+-]+)\s+BY\s+([0-9.eE+-]+)\s*;")
+_SITE_REF_RE = re.compile(r"^\s*SITE\s+(\S+)\s*;", re.MULTILINE | re.IGNORECASE)
 
-_TYPE_RE = re.compile(r"\bTYPE\s+(\S+)\s*;")
-_DIRECTION_RE = re.compile(r"\bDIRECTION\s+(\S+)\s*;")
-_WIDTH_RE = re.compile(r"\bWIDTH\s+([0-9.eE+-]+)\s*;")
+_TYPE_RE = _icase(r"\bTYPE\s+(\S+)\s*;")
+_DIRECTION_RE = _icase(r"\bDIRECTION\s+(\S+)\s*;")
+_WIDTH_RE = _icase(r"\bWIDTH\s+([0-9.eE+-]+)\s*;")
 # PITCH/OFFSET take either one value (x == y) or two (x, then y) -- LEF 5.7
 # section 5.4 ("Routing Layer Rules").
-_PITCH_RE = re.compile(r"\bPITCH\s+([0-9.eE+-]+)(?:\s+([0-9.eE+-]+))?\s*;")
-_OFFSET_RE = re.compile(r"\bOFFSET\s+([0-9.eE+-]+)(?:\s+([0-9.eE+-]+))?\s*;")
+_PITCH_RE = _icase(r"\bPITCH\s+([0-9.eE+-]+)(?:\s+([0-9.eE+-]+))?\s*;")
+_OFFSET_RE = _icase(r"\bOFFSET\s+([0-9.eE+-]+)(?:\s+([0-9.eE+-]+))?\s*;")
 
 # Electromigration-adjacent LAYER attributes (issue #1215's `klt pdk
 # em-limits`). Real gf180mcu/sky130 tech LEFs state these as a single scalar
@@ -103,10 +112,10 @@ _OFFSET_RE = re.compile(r"\bOFFSET\s+([0-9.eE+-]+)(?:\s+([0-9.eE+-]+))?\s*;")
 # reader, which no shipped install this repo has seen actually uses). A
 # layer that declares the table form instead is simply not extracted, same
 # as any other statement shape this best-effort reader does not recognise.
-_THICKNESS_RE = re.compile(r"\bTHICKNESS\s+([0-9.eE+-]+)\s*;")
-_DCCURRENTDENSITY_RE = re.compile(r"\bDCCURRENTDENSITY\s+AVERAGE\s+([0-9.eE+-]+)\s*;")
-_ACCURRENTDENSITY_RE = re.compile(r"\bACCURRENTDENSITY\s+AVERAGE\s+([0-9.eE+-]+)\s*;")
-_RESISTANCE_RPERSQ_RE = re.compile(r"\bRESISTANCE\s+RPERSQ\s+([0-9.eE+-]+)\s*;")
+_THICKNESS_RE = _icase(r"\bTHICKNESS\s+([0-9.eE+-]+)\s*;")
+_DCCURRENTDENSITY_RE = _icase(r"\bDCCURRENTDENSITY\s+AVERAGE\s+([0-9.eE+-]+)\s*;")
+_ACCURRENTDENSITY_RE = _icase(r"\bACCURRENTDENSITY\s+AVERAGE\s+([0-9.eE+-]+)\s*;")
+_RESISTANCE_RPERSQ_RE = _icase(r"\bRESISTANCE\s+RPERSQ\s+([0-9.eE+-]+)\s*;")
 #: A ``CUT`` layer's per-cut resistance -- LEF's ``RESISTANCE <ohms> ;``
 #: statement, which (unlike a ``ROUTING`` layer's ``RESISTANCE RPERSQ
 #: <ohms-per-square> ;``) states a flat ohms-per-via figure. Real sky130 tech
@@ -115,9 +124,9 @@ _RESISTANCE_RPERSQ_RE = re.compile(r"\bRESISTANCE\s+RPERSQ\s+([0-9.eE+-]+)\s*;")
 #: (issue #1609) has nothing else to report a via's electrical model from.
 #: The two spellings cannot be confused: this pattern requires a *number*
 #: immediately after ``RESISTANCE``, which the ``RPERSQ`` form never has.
-_RESISTANCE_OHMS_RE = re.compile(r"\bRESISTANCE\s+([0-9.eE+-]+)\s*;")
+_RESISTANCE_OHMS_RE = _icase(r"\bRESISTANCE\s+([0-9.eE+-]+)\s*;")
 
-_USE_RE = re.compile(r"\bUSE\s+(\S+)\s*;")
+_USE_RE = _icase(r"\bUSE\s+(\S+)\s*;")
 
 #: Presence (not geometry) of a nested ``PORT`` block inside a ``PIN`` body --
 #: a bare-``END``-closed block (see :data:`_PIN_RE`'s own docstring note on
@@ -131,7 +140,7 @@ _USE_RE = re.compile(r"\bUSE\s+(\S+)\s*;")
 #: ``klayout.db`` already owns geometry parsing, per this module's "wrap the
 #: proven engine" scope cut).
 # A PORT can share a line with the preceding pin attribute's semicolon.
-_PORT_OPEN = r"(?:^|(?<=;))[ \t]*PORT\b"
+_PORT_OPEN = r"(?:^|(?<=;))[ \t]*(?i:PORT)\b"
 _PORT_PRESENT_RE = re.compile(_PORT_OPEN, re.MULTILINE)
 
 #: A ``PORT ... END`` block nested inside a ``PIN`` body. ``PORT`` closes with
@@ -140,7 +149,7 @@ _PORT_PRESENT_RE = re.compile(_PORT_OPEN, re.MULTILINE)
 #: applied to a ``PIN`` body already carved out by :data:`_PIN_RE`, so the
 #: pin's own ``END <name>`` line is never in range.
 _PORT_BLOCK_RE = re.compile(
-    _PORT_OPEN + r"\s(.*?)^[ \t]*END[ \t]*$", re.MULTILINE | re.DOTALL
+    _PORT_OPEN + r"\s(.*?)^[ \t]*(?i:END)[ \t]*$", re.MULTILINE | re.DOTALL
 )
 
 #: One ``KEYWORD <args> ;`` statement inside a ``PORT`` body. LEF geometry
@@ -166,8 +175,15 @@ def lef_bus_bounds(indices: Collection[int]) -> tuple[int, int] | None:
     return (high, low) if len(indices) == high - low + 1 else None
 
 
-def _strip_comments(text: str) -> str:
-    return "\n".join(_COMMENT_RE.sub("", line) for line in text.splitlines())
+def _clean(text: str) -> str:
+    """``text`` without comments or its ``PROPERTYDEFINITIONS`` section."""
+    uncommented = "\n".join(_COMMENT_RE.sub("", line) for line in text.splitlines())
+    return _PROPERTY_DEFINITIONS_RE.sub(" ", uncommented)
+
+
+def _keyword(match: re.Match[str] | None) -> str | None:
+    """A value callers compare against, upper-cased: LEF spells it in any case."""
+    return match.group(1).upper() if match else None
 
 
 def _float(value: str | None) -> float | None:
@@ -188,8 +204,6 @@ def _parse_site(name: str, body: str) -> dict[str, Any]:
 
 
 def _parse_layer(name: str, body: str) -> dict[str, Any]:
-    type_match = _TYPE_RE.search(body)
-    direction_match = _DIRECTION_RE.search(body)
     width_match = _WIDTH_RE.search(body)
     pitch_match = _PITCH_RE.search(body)
     offset_match = _OFFSET_RE.search(body)
@@ -214,8 +228,8 @@ def _parse_layer(name: str, body: str) -> dict[str, Any]:
 
     return {
         "name": name,
-        "type": type_match.group(1) if type_match else None,
-        "direction": direction_match.group(1) if direction_match else None,
+        "type": _keyword(_TYPE_RE.search(body)),
+        "direction": _keyword(_DIRECTION_RE.search(body)),
         "width_um": _float(width_match.group(1)) if width_match else None,
         "pitch_x_um": pitch_x,
         "pitch_y_um": pitch_y,
@@ -253,12 +267,10 @@ def _parse_layer(name: str, body: str) -> dict[str, Any]:
 
 
 def _parse_pin(name: str, body: str) -> dict[str, Any]:
-    direction_match = _DIRECTION_RE.search(body)
-    use_match = _USE_RE.search(body)
     return {
         "name": name,
-        "direction": direction_match.group(1) if direction_match else None,
-        "use": use_match.group(1) if use_match else None,
+        "direction": _keyword(_DIRECTION_RE.search(body)),
+        "use": _keyword(_USE_RE.search(body)),
         "has_port": bool(_PORT_PRESENT_RE.search(body)),
     }
 
@@ -337,7 +349,7 @@ def parse_lef_header(text: str, *, sort_layers: bool = True) -> dict[str, Any]:
     reader, not a validating LEF grammar (see this module's docstring for
     the deliberate geometry-parsing scope cut).
     """
-    clean = _strip_comments(text)
+    clean = _clean(text)
 
     grid_match = _MANUFACTURING_GRID_RE.search(clean)
     units_match = _DATABASE_MICRONS_RE.search(clean)
@@ -346,9 +358,9 @@ def parse_lef_header(text: str, *, sort_layers: bool = True) -> dict[str, Any]:
     layers: list[dict[str, Any]] = []
     macros: list[dict[str, Any]] = []
     for kind, name, body in _BLOCK_RE.findall(clean):
-        if kind == "SITE":
+        if kind.upper() == "SITE":
             sites.append(_parse_site(name, body))
-        elif kind == "LAYER":
+        elif kind.upper() == "LAYER":
             layers.append(_parse_layer(name, body))
         else:  # kind == "MACRO"
             macros.append(_parse_macro(name, body))
@@ -445,10 +457,10 @@ def parse_lef_macro_pin_ports(
     consume, so the geometry lives behind its own entry point. Never raises
     on malformed/partial LEF text, matching :func:`parse_lef_header`.
     """
-    clean = _strip_comments(text)
+    clean = _clean(text)
     macros: dict[str, dict[str, list[dict[str, Any]]]] = {}
     for kind, name, body in _BLOCK_RE.findall(clean):
-        if kind != "MACRO":
+        if kind.upper() != "MACRO":
             continue
         macros[name] = {
             pin_name: _pin_boxes(pin_body, require_complete)
