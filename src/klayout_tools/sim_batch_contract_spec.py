@@ -298,10 +298,9 @@ _RUNNER_REQUEST_FEATURES: dict[str, tuple[tuple[int, int, int], Any]] = {
     ),
     "mismatch_params": ((0, 9, 3), sim_mismatch_scale.wire_uses_scanned_cards),
     # No entry for `options.measurement_cases` (issue #5731): the expansion is
-    # resolved client-side -- `sim_measurement_template.expand_request` runs
-    # in `load_request` (which `run_sim` calls, passing the loaded request
-    # through to `_prepare_sim_request`) before any
-    # dispatch -- so the forwarded request
+    # resolved client-side -- `sim_measurement_template.expand_request` runs in
+    # `load_request` (which `run_sim` calls, passing the loaded request through
+    # to `_prepare_sim_request`) before any dispatch -- so the forwarded request
     # document carries only the expanded plain `measurements[]` (the option
     # key itself is dropped). An older runner sees an ordinary request.
 }
@@ -401,11 +400,14 @@ def _uses_option(name: str) -> Any:
     return lambda request: bool((request.get("options") or {}).get(name))
 
 
-#: Detectors for the :data:`REQUEST_FEATURE_MIN_RUNNER_VERSION` entries that
-#: name a released version (issue #2901), keyed by the registry key's name
-#: before its `` (`` note. A ``None`` (unreleased) entry has no detector on
-#: purpose: it is never turned into "every runner is too old" -- the feature
-#: it describes is already gated by ``analysis_steps`` above.
+def _uses_deck_option(name: str) -> Any:
+    """The option is set on a deck list: the deck-list-scoped rows (#9024)."""
+    return lambda request: bool(request.get("decks")) and _uses_option(name)(request)
+
+
+#: Detectors of the released :data:`REQUEST_FEATURE_MIN_RUNNER_VERSION` rows
+#: (issue #2901), keyed by the key's name before its `` (`` note. An unreleased
+#: (``None``) row has none, so it never means "every runner is too old".
 _RELEASED_FEATURE_DETECTORS: dict[str, Any] = {
     "measurements[].expr": _uses_measurement_expr,
     "corners.process[].sections[]": _uses_process_section_objects,
@@ -416,10 +418,8 @@ _RELEASED_FEATURE_DETECTORS: dict[str, Any] = {
         "temperature_param" in (request.get("corners") or {})
     ),
     "options.ngspice_init": _uses_option("ngspice_init"),
-    # Deck-list-scoped (issue #9024): a use only when the request is a deck list too.
-    "decks[] options.ngspice_init": lambda request: (
-        bool(request.get("decks")) and _uses_option("ngspice_init")(request)
-    ),
+    "decks[] options.ngspice_init": _uses_deck_option("ngspice_init"),
+    "decks[] options.threads_per_worker": _uses_deck_option("threads_per_worker"),
     "options.ngspice_options": _uses_option("ngspice_options"),
     "options.osdi_preload": _uses_option("osdi_preload"),
     "options.stage_model_inputs": _uses_option("stage_model_inputs"),

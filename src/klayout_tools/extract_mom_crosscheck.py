@@ -109,7 +109,8 @@ def _mom_ground_capacitance_for_net(
     field solve):** only the deck's ``metals`` roles are modelled -- a net
     whose lumped-RC ground capacitance also draws on the ``poly``/
     ``diffusion`` roles (when a deck curates them; sky130 curates no
-    ``diffusion`` role at all, see ``decks/sky130.py``) is not fully
+    ``diffusion`` role at all, see ``decks/sky130_parasitics.py``) is not
+    fully
     represented here, and this function always says so in its returned
     ``warnings``. The synthesized ``gnd`` plate is a *modelling choice*
     (an idealised infinite-plane stand-in), not a measurement of this

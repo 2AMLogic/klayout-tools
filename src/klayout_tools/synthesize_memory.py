@@ -46,7 +46,7 @@ from typing import Any
 
 from . import env_provenance, env_provenance_repo
 from ._jsonnum import is_int
-from ._verilog_params import chparam_lines, read_verilog_line
+from ._verilog_params import chparam_lines, synthesize_source_lines
 from .synthesize_abc import synth_flags
 
 #: The memory outcome vocabulary, per module and overall. Fixed (a caller may
@@ -103,8 +103,10 @@ def memory_evidence_script_text(
 
     Mirrors the production script (:func:`klayout_tools.synthesize.
     _write_script`) up to -- and stopping before -- ``synth``'s ``fine``
-    label: the same ``read_verilog`` order, the same ``hierarchy -check
-    -top``, the same arithmetic ``techmap`` insertion when the request's
+    label: the same ``read_verilog`` order (``-nowb``, so a ``(* whitebox *)``
+    source module is derived like any other and is not listed as a surviving
+    blackbox, issue #10949), the same ``hierarchy -check -top``, the same
+    arithmetic ``techmap`` insertion when the request's
     ``arithmetic`` substitution is active, then ``synth -top <top> -run
     :fine``. The extra ``proc`` before the first ``stat`` is the pass
     ``synth``'s own ``coarse`` label (and the arithmetic insertion) would
@@ -145,7 +147,7 @@ def memory_evidence_script_text(
             lines.append(
                 f"tee -q -o {rel(library_cells_path)} select -list =A:blackbox"
             )
-    lines += [read_verilog_line(rel(path), defines, parameters) for path in sources]
+    lines += synthesize_source_lines(sources, defines, parameters, spell=rel)
     for macro_input in macro_inputs:
         reader = (
             "read_liberty -lib"

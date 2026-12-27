@@ -136,7 +136,7 @@ def test_script_is_unchanged_without_latch_map(tmp_path):
     # Issue #10176: `synth` always records its FSM encoding map beside the
     # netlist, so it is there whenever a later `klt equiv` needs it.
     synth = "synth -top top -encfile /abs/top_fsm.enc"
-    assert lines[5:7] == [synth, "dfflibmap -liberty /abs/lib.lib"]
+    assert lines[6:8] == [synth, "dfflibmap -liberty /abs/lib.lib"]
 
 
 def test_latch_techmap_runs_between_synth_and_dfflibmap(tmp_path):
