@@ -12,8 +12,9 @@ from __future__ import annotations
 
 import os
 
-#: ``/proc/<pid>/stat`` states of a process that has exited and only awaits
-#: reaping: ``Z`` (zombie) and ``X`` (dead, between reaping and removal).
+#: ``/proc/<pid>/stat`` states of a task that has exited: ``Z`` (zombie) and
+#: ``X`` (dead, between reaping and removal). The state is the thread-group
+#: leader's alone; its other threads may still be running.
 _EXITED = ("Z", "X")
 
 
@@ -30,16 +31,19 @@ def alive(pid: int) -> bool:
     """Whether ``pid`` is a live process.
 
     An exited zombie counts as gone, and so does a process that is reaped
-    while it is being checked. On a host without procfs the signal-0 probe
-    is all there is, and a process that answers it counts as alive.
+    while it is being checked. A zombie leader with a thread still running
+    is alive. On a host without procfs the signal-0 probe is all there is,
+    and a process that answers it counts as alive.
     """
     if not _answers(pid):
         return False
     try:
         with open(f"/proc/{pid}/stat") as fh:
-            state = fh.read().rsplit(")", 1)[1].split()[0]
+            # The fields after the parenthesised comm start at state (field 3).
+            fields = fh.read().rsplit(")", 1)[1].split()
+        state, num_threads = fields[0], int(fields[17])  # field 20
     except (OSError, IndexError):
         # ENOENT / ESRCH: reaped since the probe. Or there is no procfs to
         # read: asking again tells a vanished process from an unreadable host.
         return _answers(pid)
-    return state not in _EXITED
+    return state not in _EXITED or num_threads > 1

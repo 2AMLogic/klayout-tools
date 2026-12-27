@@ -8,6 +8,7 @@ between the two as "gone", not as "alive"."""
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import time
@@ -17,6 +18,14 @@ import pytest
 from helpers import proc_liveness
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="reads procfs")
+
+#: The main thread exits and leaves another one running: procfs then shows the
+#: leader as ``Z`` although the process is not over.
+_LEADER_EXITS = """\
+import ctypes, threading, time
+threading.Thread(target=time.sleep, args=(30,)).start()
+ctypes.CDLL(None).pthread_exit(None)
+"""
 
 
 @pytest.fixture
@@ -32,17 +41,36 @@ def _state(pid: int) -> str:
         return fh.read().rsplit(")", 1)[1].split()[0]
 
 
+def _wait_for_zombie_leader(pid: int) -> None:
+    deadline = time.monotonic() + 30
+    while _state(pid) != "Z" and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert _state(pid) == "Z"
+
+
 def test_a_live_process_is_alive(sleeper):
     assert proc_liveness.alive(sleeper.pid)
 
 
 def test_an_exited_zombie_counts_as_gone(sleeper):
     sleeper.kill()
-    deadline = time.monotonic() + 30
-    while _state(sleeper.pid) != "Z" and time.monotonic() < deadline:
-        time.sleep(0.01)
-    assert _state(sleeper.pid) == "Z"  # still listed, no longer running
+    _wait_for_zombie_leader(sleeper.pid)  # still listed, no longer running
     assert not proc_liveness.alive(sleeper.pid)
+
+
+def test_a_zombie_leader_is_gone_only_once_its_threads_are():
+    proc = subprocess.Popen([sys.executable, "-c", _LEADER_EXITS])
+    try:
+        _wait_for_zombie_leader(proc.pid)
+        assert proc_liveness.alive(proc.pid)  # the other thread is running
+        proc.kill()
+        # Block until the whole process has exited, and leave it unreaped.
+        os.waitid(os.P_PID, proc.pid, os.WEXITED | os.WNOWAIT)
+        assert _state(proc.pid) == "Z"  # the same state as above
+        assert not proc_liveness.alive(proc.pid)
+    finally:
+        proc.kill()
+        proc.wait()
 
 
 def test_a_reaped_process_is_gone(sleeper):
