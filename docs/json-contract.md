@@ -5213,6 +5213,12 @@ existing command's JSON changes — and follows the rules above:
   causes exit `1`. A target that is outside the supported whole multiples
   of the source unit also causes exit `1`. On error stdout is empty, any
   existing output file is preserved, and the envelope has no `error.code`.
+- An OASIS output (`-o *.oas`, `*.oas.gz`) whose rescaled stream has a cell
+  spanning more than 2,147,483,647 database units on an axis, the cell
+  origin included, causes exit `1` naming the cell (issue #10534), by the
+  rule `klt draw` applies to its output; KLayout would otherwise write the
+  copy with wrong geometry or as a stream it cannot read. A GDS2 output of
+  the same stream is written.
 - As with every verb, KLayout's reader warnings for the stream go to stderr
   (issue #9530), so stdout is one JSON document whatever the stream.
 
