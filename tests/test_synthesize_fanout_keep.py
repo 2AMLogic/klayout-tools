@@ -269,13 +269,13 @@ def test_staged_script_carries_the_keep_setattr_before_its_synth(tmp_path):
         lines = handle.read().splitlines()
     setattr_index = lines.index(_SETATTR)
     assert lines[setattr_index - 1] == "proc"
-    assert lines[setattr_index + 1] == "synth -noabc -top unit"
+    assert lines[setattr_index + 1] == "synth -noabc -top unit -encfile unit_fsm.enc"
 
 
 def test_keep_setattr_ends_the_frontend_before_synth(tmp_path):
     lines = _script_lines(tmp_path)
     assert lines[3:6] == ["hierarchy -check -top top", "proc", _SETATTR]
-    assert lines[6] == "synth -top top"
+    assert lines[6] == "synth -top top -encfile /abs/top_fsm.enc"
 
 
 def test_arithmetic_techmap_precedes_the_keep_setattr(tmp_path):
@@ -288,4 +288,5 @@ def test_arithmetic_techmap_precedes_the_keep_setattr(tmp_path):
     )
     assert lines.count("proc") == 1
     techmap = lines.index("techmap -map /abs/add_techmap.v")
-    assert techmap < lines.index(_SETATTR) < lines.index("synth -top top")
+    synth = lines.index("synth -top top -encfile /abs/top_fsm.enc")
+    assert techmap < lines.index(_SETATTR) < synth

@@ -165,9 +165,17 @@ def _local(repo, stream: str = "pads") -> list[str]:
     return ["lvs", str(_doc(repo, stream)), "--format", "json"]
 
 
-def _without_remote(report: dict) -> dict:
-    environment = {k: v for k, v in report["environment"].items() if k != "remote"}
-    return {**report, "environment": environment}
+def _matches_local(report: dict, local: dict) -> bool:
+    """Whether ``report`` equals the local run's ``local`` report field for
+    field, except for what differs between any two runs of one request:
+    ``environment.remote`` (where it ran) and ``timing`` (its wall seconds,
+    issue #11432)."""
+
+    def stable(run: dict) -> dict:
+        environment = {k: v for k, v in run["environment"].items() if k != "remote"}
+        return {**run, "environment": environment, "timing": None}
+
+    return stable(report) == stable(local)
 
 
 def _sha256(path: Path) -> str:
@@ -192,7 +200,10 @@ def test_batch_report_matches_local(repo, fake, capsys, stream, expected_rc) -> 
     batch_rc, batch = _run(capsys, _batch(repo, stream=stream))
 
     assert batch_rc == expected_rc
-    assert _without_remote(batch) == local
+    assert _matches_local(batch, local)
+    # Issue #11432: both timed the same stages; the seconds are per run.
+    assert set(local["timing"]) == set(batch["timing"])
+    assert "extract_layout" in batch["timing"]["stages"]
     assert batch["status"] == local["status"]
     assert (
         batch["power_connectivity"]["status"] == local["power_connectivity"]["status"]

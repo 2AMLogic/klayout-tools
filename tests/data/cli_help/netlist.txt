@@ -7,7 +7,9 @@ sees an idle process and a possibly stale artifact instead of an error. Every
 run is bounded by --timeout-s and escalated SIGTERM -> SIGKILL across the
 whole process group if it is exceeded. Success is judged by the output netlist
 existing and being freshly written, NOT by xschem's exit status, which is non-
-zero even on a successful batch netlist. See docs/cli/netlist.md.
+zero even on a successful batch netlist. With --render PATH the schematic is
+drawn to an SVG image instead of a netlist, under the same rcfile, symbol path
+and bound (issue #11345). See docs/cli/netlist.md.
 
 positional arguments:
   schematic path to the xschem schematic to netlist (.sch)
@@ -16,6 +18,7 @@ options:
   -h, --help show this help message and exit
   -o, --output OUTPUT path to write the SPICE netlist to (the committed artifact). Under --check this file is read and compared, never written
   --output-dir DIR export the top-level and split SPICE netlists with their original names and bytes (local generate only)
+  --render PATH draw the schematic to PATH as an SVG image instead of netlisting it, with no display: the same xschem, --rcfile, --symbol-path and PDK resolution as the export, bounded by --timeout-s with the same SIGTERM -> SIGKILL escalation. Success is a fresh, well-formed image at PATH, never xschem's exit status or a file already there, so a run that hangs or draws nothing exits 1 and leaves PATH untouched. PATH must end in .svg: xschem's PNG export needs X11. The flags that shape the SPICE export (--check, --block, ...) do not apply. Local backend only (issue #11345)
   --check do not write anything: regenerate the netlist into a temp directory and diff it against the committed file at --output, reporting status 'match' (exit 0) or 'drifted' (exit 3). This is the staleness gate for a committed netlist -- a netlist that has silently drifted from its schematics attributes simulation results to a schematic that no longer exists. An absent --output file is reported as 'drifted', not as an error
   --timeout-s TIMEOUT_S wall-clock bound on the xschem run in seconds (default: 120). A real batch netlist takes well under a second; this bound exists for the hang described above, and exceeding it is an error (exit 1), never a silent empty result
   --rcfile RCFILE project-local xschemrc to load (symbol search path, PDK root). Passed through to xschem as --rcfile verbatim. With --pdk/--pdk-root (or $PDK/$PDK_ROOT), the PDK root the xschemrc declares is cross-checked against the resolved PDK and a mismatch is reported (issue #2680)

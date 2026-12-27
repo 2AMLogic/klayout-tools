@@ -245,6 +245,21 @@ the ~27 KB of generated PDK tables) ships as its own chunk that a detail page
 only downloads when a visitor actually opens the viewer — verified by
 `dist/assets/GdsCanvas-*.js` being a separate chunk from the entry bundle.
 
+### Inline workbench stream-size gate (issue #11073)
+
+The same `GdsCanvas` is also mounted inline at the top of every detail page
+(the "Live GDSII Workbench"). Because `GdsCanvas` fetches and parses its
+stream on mount, the page gates that mount on stream size:
+`loadLayouts.ts` measures `blocks/<slug>/output/<layout_file>` at build time
+and records it as `Layout.layout_file_bytes` (a build-time addition like
+`em_export_file`, not part of the `klt layout-metrics` contract). A stream at
+or under `INLINE_WORKBENCH_AUTO_LOAD_MAX_BYTES` (2 MiB, exported from
+`DetailPage.tsx`) loads on arrival; a larger stream, or one whose size is
+unknown, renders a "Load <N> MiB stream" button and is not downloaded until
+the visitor clicks it. The decision depends only on `layout`, so the
+prerendered HTML and the hydrated client agree on it. The fullscreen viewer
+entries and both download links are unaffected.
+
 ### Waveform viewer (Signals section)
 
 When a block's `layout.json` has a `signals` field (see `LayoutSignals` in

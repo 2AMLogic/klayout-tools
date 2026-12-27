@@ -59,9 +59,8 @@ def pin_track_probe_lines(macros: list[dict[str, Any]]) -> list[str]:
     """Tcl appended to the floorplan script after ``write_db``: the track
     patterns, and the terminals the router checks, for ``macros``.
 
-    Read-only, so it must precede the macro pin gap probe, which empties the
-    design. It runs inside ``catch``: a failure costs the report, never the
-    stage. ``[]`` without macros.
+    This read-only probe runs inside ``catch`` so a Tcl error is reported in
+    the stage output. ``[]`` without macros.
     """
     if not macros:
         return []

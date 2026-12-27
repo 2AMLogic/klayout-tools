@@ -244,9 +244,16 @@ def test_committed_drc_envelope_carries_the_current_coverage_rollup():
     # `rules_skipped` disclosure still lists them all.
     assert coverage["skipped"] == []
     assert coverage["inapplicable"], "expected inapplicable absent-layer rules"
+    # One rule is inapplicable for another reason (#10366): `diff.angle.2`
+    # checks diff inside `areaid_en & uhvi`, and the block draws diff but
+    # neither marker, so that rule's own checked region is empty.
     for entry in coverage["inapplicable"]:
         assert set(entry) == {"id", "reason"}
-        assert entry["reason"] == "no_applicable_geometry"
+        assert entry["reason"] == (
+            "inapplicable_empty_checked_region"
+            if entry["id"] == "diff.angle.2"
+            else "no_applicable_geometry"
+        )
     assert [entry["id"] for entry in coverage["inapplicable"]] == (
         coverage["rules_skipped"]
     )

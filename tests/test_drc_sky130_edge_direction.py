@@ -1,9 +1,4 @@
-"""Tests for the sky130 Magic edge-direction disclosures on poly and met1 to
-met5 (issue #10417), the follow-up to the `diff`/`tap`/`li1` cases in
-`tests/test_drc_offgrid.py`.
-
-That file sits at the 500-line size limit, so these cases live here.
-"""
+"""Sky130 disclosures for Magic edge-direction rules on active, li1, poly and metals."""
 
 from __future__ import annotations
 
@@ -59,5 +54,40 @@ def test_sky130_poly_and_metal_angle_rules_disclose_unchecked_direction(
         "corner bound",
         f"Magic sky130A.tech {magic_rule}",
         f"`{magic_statement}`",
+    ):
+        assert term in note["description"]
+
+
+@pytest.mark.parametrize(
+    ("stem", "layer", "suffix", "corner_limit", "klayout_rule"),
+    [
+        ("diff", (65, 20), 1, 90, "x.2 outside areaid_en & uhvi"),
+        ("tap", (65, 44), 1, 90, "x.2 outside areaid_en & uhvi"),
+        ("diff", (65, 20), 2, 45, "x.2c inside areaid_en & uhvi"),
+        ("tap", (65, 44), 2, 45, "x.2c inside areaid_en & uhvi"),
+        ("li1", (67, 20), 1, 45, "x.3a"),
+    ],
+)
+def test_sky130_clean_angle_rule_discloses_unchecked_direction(
+    tmp_path, stem, layer, suffix, corner_limit, klayout_rule
+):
+    shapes = {layer: [_chamfer()]}
+    marker = kdb.Box(-500, -500, 4500, 4500)
+    if stem == "tap":
+        shapes[94, 20] = [marker]
+    if suffix == 2:
+        shapes[81, 57] = shapes[74, 22] = [marker]
+    report = run_drc(_write(tmp_path / "chamfer.gds", shapes), "sky130")
+    rule_id = f"{stem}.angle.{suffix}"
+    assert report["status"] == "clean"
+    assert rule_id in report["coverage"]["rules_checked"]
+    (note,) = report["coverage"]["approximated_rules"]
+    assert note["rule"] == rule_id
+    assert note["class"] == "edge_orientation"
+    for term in (
+        f"{corner_limit}-degree corner bound",
+        f"{stem} ({layer[0]}/{layer[1]})",
+        klayout_rule,
+        "Magic sky130A.tech x.2 checks 90-degree edge directions",
     ):
         assert term in note["description"]

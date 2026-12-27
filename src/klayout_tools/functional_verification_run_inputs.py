@@ -75,6 +75,21 @@ class RunInputs(NamedTuple):
     #: recorded as a deck: ``provenance.deck`` stays ``null`` for this verb.
     pdk_model_path: str | None
 
+    def rekey_defines(
+        self,
+        source_defines: dict[str, dict[str, str | None]],
+        build_sources: list[str],
+    ) -> dict[str, dict[str, str | None]]:
+        """``options.source_defines`` re-keyed to ``build_sources``, so a
+        build-dir copy keeps the scoped defines of the source it replaced
+        (issue #11246). A copy takes its source's position; generated files
+        are appended after the request's sources."""
+        return {
+            build: source_defines[source]
+            for source, build in zip(self.source_paths, build_sources, strict=False)
+            if source in source_defines
+        }
+
     def pin_sdf(self, sdf: dict[str, str] | None) -> None:
         if sdf is not None:
             try:
