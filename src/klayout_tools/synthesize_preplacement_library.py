@@ -144,6 +144,16 @@ class Library:
             return None
         return inputs[0], outputs[0]
 
+    def describes_outputs(self, cell: str) -> bool:
+        """Whether Liberty gives every output of ``cell`` a function. Without
+        one (a hard macro) equal pins say nothing about what it computes."""
+        functions = [
+            function
+            for kind, function in self.pins(cell).values()
+            if kind in ("output", "inout")
+        ]
+        return bool(functions) and all(functions)
+
     def same_function(self, old: str, new: str) -> bool:
         """Whether ``new`` has ``old``'s pins, directions and output functions."""
         pins = self.pins(old)
