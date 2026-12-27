@@ -250,6 +250,22 @@ the reviewer-side check.
   startup even though the run proceeds and writes `results_<engine>.xml`
   normally. It is alarming and its cause is non-obvious, but it is not the
   verdict — read the verdict from the results file, as always.
+- **A bundled `vvp` puts its own `lib/` ahead of the system libraries.**
+  OSS CAD Suite's `bin/vvp` is a wrapper that runs the suite's real
+  `libexec/vvp` with `--library-path <suite>/lib`, and that search order
+  holds for everything the simulator loads afterwards — `libpython` and its
+  dependencies included. On a host whose system `libpython3.x.so.1.0` needs a
+  newer library than the suite bundles, the loader then refuses it, embedded
+  Python never starts, and the run writes no `results_<engine>.xml`. The
+  runtime probe cannot report this (it is inconclusive when `vvp` cannot start
+  Python), but the exit `1` error quotes the loader lines from the test log as
+  a lead, for example `Unable to open lib
+  '/usr/lib/x86_64-linux-gnu/libpython3.12.so.1.0': ...: undefined symbol:
+  XML_SetHashSalt16Bytes` followed by `Error loading library '...'` (issue
+  #11266) — the missing symbol is the clue that the library was found but one
+  of its dependencies was not. The workaround is to run the suite's real
+  `libexec/vvp` directly, with only `libvvp.so.1` added to `LD_LIBRARY_PATH`,
+  so that libpython's dependencies resolve from the system.
 - **A Python runtime probe runs before your build** (issue #8015). With
   `engine: "icarus"` and a cocotb testbench, klt first compiles an empty
   module and runs one throwaway cocotb test through the same `vvp` launcher,
