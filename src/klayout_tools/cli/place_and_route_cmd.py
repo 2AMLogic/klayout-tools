@@ -22,6 +22,13 @@ Exit codes (see ``docs/cli/place-and-route.md`` for the full table):
 (2 is reserved for argparse usage errors, as with every other ``klt``
 subcommand. Timing slack and violation counts are reported measurements.)
 
+``--eco <eco.json>`` (issue #11364) repairs an already-routed ODB or DEF from
+a caller-listed edit set inside one incremental global-route session and
+reports the repaired design -- ``place_and_route_eco_cmd`` owns the flag;
+exit ``0`` only for a repair that legalized, rerouted clean and was
+measured, ``1`` for a refusal, a failed repair or an engine error. See
+``docs/cli/place-and-route.md``, "Incremental post-route repair (--eco)".
+
 ``--check <report>`` (issue #2224) switches this verb from running a fresh
 flow to *verifying a previously committed one* still reproduces from the
 request given positionally -- see ``docs/cli/place-and-route.md``,
@@ -49,6 +56,7 @@ from ..place_and_route_merge_only import run_merge_from_def
 from ._batch_parser_args import add_wait_for_capacity_arg
 from .output import emit_error, emit_success, render_check_text, render_rerun_drift
 from .place_and_route_async_cmd import add_async_arguments, handle_async_flags
+from .place_and_route_eco_cmd import add_eco_argument, eco_conflict, run_eco_command
 from .place_and_route_search_cmd import print_search_text
 from .sta_cmd import FMAX_CAVEAT
 
@@ -79,10 +87,11 @@ def add_shared_arguments(parser: argparse.ArgumentParser) -> None:
     """Register ``klt place-and-route``'s non-positional run flags.
 
     ``--threads`` (engine threads), ``--from-def`` (issue #7721: run only
-    the DEF->GDS merge on a committed routed DEF) and ``--wait-for-capacity``
-    (issue #9692: the shared batch capacity wait) -- the flags this verb's
-    own module owns, registered in one place so ``parser.py``'s verb wiring
-    stays a single call.
+    the DEF->GDS merge on a committed routed DEF), ``--eco`` (issue #11364:
+    repair a routed database from a caller-listed edit set, incrementally)
+    and ``--wait-for-capacity`` (issue #9692: the shared batch capacity
+    wait) -- the flags this verb's own module owns, registered in one place
+    so ``parser.py``'s verb wiring stays a single call.
     """
 
     def argument(value: str) -> int | str:
@@ -116,6 +125,7 @@ def add_shared_arguments(parser: argparse.ArgumentParser) -> None:
             "(--from-def)'"
         ),
     )
+    add_eco_argument(parser)
     add_wait_for_capacity_arg(
         parser,
         "The budget applies to each unit's launch (one per "
@@ -144,9 +154,12 @@ def _capacity_wait_conflict(args: argparse.Namespace) -> str | None:
 
 
 def run(args: argparse.Namespace) -> int:
-    conflict = _capacity_wait_conflict(args)
+    conflict = eco_conflict(args) or _capacity_wait_conflict(args)
     if conflict is not None:
         return emit_error("place-and-route", conflict, args.format)
+
+    if args.eco is not None:
+        return run_eco_command(args)
 
     handled = handle_async_flags(args, _emit_fresh_run_report)
     if handled is not None:

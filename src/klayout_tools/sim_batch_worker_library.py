@@ -26,7 +26,7 @@ from typing import Any
 
 from . import _warn, sim_batch_observer
 from .sim_batch_netlist import BatchNetlist
-from .sim_checkpoint import _Checkpoint, restore_checkpoint
+from .sim_checkpoint_file import _Checkpoint, _load_checkpoint
 from .sim_errors import SimError
 
 
@@ -62,18 +62,16 @@ def open_worker_checkpoint(
         if saved_path == path and checkpoint.fingerprint == fingerprint:
             return checkpoint
 
-    completed, _, checkpoint = restore_checkpoint(path, fingerprint)
+    # Count the matching file's corners before any reuse filters discard them.
+    # A worker-only library rules out all of them, including legacy corners.
+    completed = _load_checkpoint(path, fingerprint)[0]
     if completed:
         _warn.warn(
             f"klt sim: notice: --resume does not reuse {len(completed)} "
             f"checkpointed corner(s): {_describe(libraries)}"
         )
-    checkpoint.completed.clear()
-    checkpoint.engine_version = None
-    # Every corner recorded from here on comes from this request (#10546).
+    checkpoint = _Checkpoint(path, fingerprint)
     checkpoint.request_sha256 = request_sha256
-    # A rerun corner must not inherit the models.lib hash of the run set aside.
-    checkpoint.worker_models_lib.clear()
     if retry is not None:
         retry.saved = path, checkpoint
     return checkpoint

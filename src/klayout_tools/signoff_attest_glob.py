@@ -50,6 +50,7 @@ from .env_provenance import find_repo_root
 from .signoff_artifact import evidence_dir_of, input_artifact_value
 from .signoff_base import AttestationError
 from .signoff_input_set import member_identity
+from .signoff_records import line_roles
 
 #: The inventory ``schema_version`` that introduced ``{"glob": ...}``
 #: members. A schema-1 inventory is refused, not silently reinterpreted;
@@ -272,13 +273,14 @@ def _path_lists(envelope: Mapping[str, Any]) -> Sequence[tuple[str, str]]:
 def _inventory_binding(resolution: Mapping[str, Any]) -> tuple[Any, Any]:
     """``(path value, recorded hash)`` of the inventory the envelope binds.
 
-    A single-path binding *is* the inventory (items 9 and 10). A set binding
+    A single-path binding *is* the inventory, including when the covered
+    files are bound separately in a records file. A classic set binding
     (item 1, issue #4764) lists it among the members, and the envelope's
     ``source`` says which one; a ``source`` naming no bound member returns
     it with no hash, which nothing can re-hash to."""
     envelope = resolution["envelope"]
     members = resolution.get("input_members")
-    if not members:
+    if not members or "record_lines" in resolution:
         return input_artifact_value("generic", envelope), resolution["content_hash"]
     named = {"path": envelope.get("source"), "scope": "repo"}
     identity = member_identity(named)
@@ -316,6 +318,17 @@ def _bound_inventory(
     return None
 
 
+def pinned_inventory(
+    resolution: Mapping[str, Any],
+    repo_root: str | Path | None,
+    resolve: Callable[..., list[str]],
+) -> dict[str, Any] | None:
+    """The inventory an envelope binds, read back from bytes that re-hash to
+    its pin (:func:`_bound_inventory`), or ``None``."""
+    value, recorded = _inventory_binding(resolution)
+    return _bound_inventory(value, recorded, resolution, repo_root, resolve)
+
+
 def _inventory_globs(
     inventory: Mapping[str, Any] | None, fields: Sequence[tuple[str, str]]
 ) -> list[tuple[str, str]] | None:
@@ -337,11 +350,17 @@ def _inventory_globs(
     return globs
 
 
-def _recorded_members(envelope: Mapping[str, Any]) -> set[tuple[str, str]]:
-    """``(role, path)`` of every ``present`` check the envelope records. The
-    role is part of the identity: a re-attest gives a file one check per role
-    it holds, so a path recorded under another role is not this glob's."""
-    checks = envelope["attestation"].get("checks")
+def _recorded_members(resolution: Mapping[str, Any]) -> set[tuple[str, str]]:
+    """Local (role, path) pairs from the records file or inline present checks.
+    A path attested under a different role does not satisfy this glob."""
+    if "record_lines" in resolution:
+        return {
+            (role, line["path"])
+            for line in resolution["record_lines"]
+            if isinstance(line["path"], str)
+            for role in line_roles(line)
+        }
+    checks = resolution["envelope"]["attestation"].get("checks")
     return {
         (check["role"], check["path"])
         for check in (checks if isinstance(checks, list) else ())
@@ -374,7 +393,7 @@ def _unattested_matches(
     tracked = tracked_files(root) if root is not None else None
     if tracked is None:
         return None
-    recorded = _recorded_members(resolution["envelope"])
+    recorded = _recorded_members(resolution)
     return sorted(
         {
             path
