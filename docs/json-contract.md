@@ -3280,10 +3280,22 @@ force-added beneath an ignored directory is a `repo` path.
   handles are withheld, `klt` prints one `klt: warning:` line on stderr
   naming that directory (issue #10993): the redaction is otherwise silent,
   and the files are still written (under `<request dir>/.klt/<verb>/<run_id>/`,
-  or the named `outputs.dir`). One line per directory per process; stdout
-  JSON, exit codes and every `{path, scope}` value are unchanged. Under
-  `--format json` it is flushed ahead of the report and dropped ahead of the
-  error envelope, like every `klt: warning:` line (issue #6935).
+  or the named `outputs.dir`; a verb whose layout differs names its own, as
+  `klt functional-verification` does its `.klt/functional-verification/` or
+  `-o/--outdir`). One line per directory per process; stdout JSON, exit codes
+  and every `{path, scope}` value are unchanged. Under `--format json` it is
+  flushed ahead of the report and dropped ahead of the error envelope, like
+  every `klt: warning:` line (issue #6935).
+- A withheld output handle is still located for the caller that has the
+  request: beside the unchanged `{path, scope}`, `klt functional-verification`
+  (issue #11483) adds `request_dir_path` to each output envelope — the file's
+  POSIX path relative to the request's directory, never absolute and never
+  naming a component above that directory, so a `.git`-less copy staged under
+  an unrelated repository carries no sandbox prefix. It is `null` for an
+  output directory outside the request's (`-o/--outdir` elsewhere), and the
+  key is absent whenever the handle is kept. No field claims `scope: "repo"`
+  for what git excludes; see `docs/cli/functional-verification.md`,
+  "Artifacts".
 
 **The request-anchored verbs ask the same question of the request (issue
 #9510).** `klt synthesize`/`op-sanity`/`size`/`place-and-route`/`sta`/`em`/
