@@ -8,19 +8,19 @@ without an X server. The live half is in
 
 from __future__ import annotations
 
+import xml.etree.ElementTree as ET
+
 import pytest
 
 from klayout_tools.netlist import NetlistError
-from klayout_tools.netlist_render_sheet import _text_bounds
+from klayout_tools.netlist_render_sheet import _read_sheet, _text_bounds, frame_svg_text
 
 #: Two characters on one line at scale 1: 70 wide, 65 high.
 _PLAIN = "T {ab} 100 200 0 0 1 1 {}\n"
 
 
-def _bounds(tmp_path, source: str) -> list[float]:
-    sheet = tmp_path / "sheet.sch"
-    sheet.write_text(source, encoding="utf-8")
-    return [float(value) for value in _text_bounds(str(sheet)).split()]
+def _bounds(source: str) -> list[float]:
+    return [float(value) for value in _text_bounds(source).split()]
 
 
 @pytest.mark.parametrize(
@@ -37,11 +37,11 @@ def _bounds(tmp_path, source: str) -> list[float]:
     ],
     ids=["plain", "rot1", "rot2", "rot3", "flipped", "centred", "lines", "escaped"],
 )
-def test_the_box_follows_the_text_placement(tmp_path, record, box):
-    assert _bounds(tmp_path, record) == box
+def test_the_box_follows_the_text_placement(record, box):
+    assert _bounds(record) == box
 
 
-def test_only_the_texts_of_the_sheet_itself_are_framed(tmp_path):
+def test_only_the_texts_of_the_sheet_itself_are_framed():
     """A record inside a property string or an embedded symbol is not a text
     of the sheet, and an unplaceable one is skipped."""
     source = (
@@ -55,13 +55,26 @@ def test_only_the_texts_of_the_sheet_itself_are_framed(tmp_path):
         "T 900\n" + _PLAIN
     )
 
-    assert _bounds(tmp_path, source) == [100, 200, 170, 265]
+    assert _bounds(source) == [100, 200, 170, 265]
 
 
-def test_a_sheet_without_texts_has_no_box(tmp_path):
-    assert _bounds(tmp_path, "N 0 0 10 0 {lab=X}\n") == []
+def test_a_sheet_without_texts_has_no_box():
+    assert _bounds("N 0 0 10 0 {lab=X}\n") == []
 
 
 def test_an_unreadable_sheet_is_an_error(tmp_path):
     with pytest.raises(NetlistError, match="could not read schematic"):
-        _text_bounds(str(tmp_path))
+        _read_sheet(str(tmp_path))
+
+
+def test_viewbox_includes_a_wide_label_at_the_right_edge():
+    """The stub-level counterpart to the optional painted-extent test."""
+    data = (
+        b'<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="700">'
+        b'<text transform="translate(900, 350)" font-size="20">WWWWWWWWWW</text></svg>'
+    )
+    framed = ET.fromstring(frame_svg_text(ET.fromstring(data), data))
+    x, y, width, height = map(float, framed.attrib["viewBox"].split())
+    assert x <= 0 and x + width >= 1100
+    assert y <= 0 and y + height >= 700
+    assert width / height == pytest.approx(10 / 7)

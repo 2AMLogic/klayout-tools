@@ -9,7 +9,10 @@ the renderer -- leaves a traceback or a process behind.
 
 from __future__ import annotations
 
+import json
 import os
+import subprocess
+import sys
 
 import pytest
 
@@ -243,8 +246,14 @@ rm "$KLT_RENDER_REPORT"
     [
         (_STUB_DRAWS_WITHOUT_ITS_RCFILE, "could not execute an rc file"),
         (_STUB_DRAWS_WITHOUT_A_REPORT, "produced no image"),
+        (
+            _STUB_PREAMBLE
+            + 'printf truncated > "$KLT_RENDER_REPORT"\n'
+            + _DRAW_NONZERO_EXIT,
+            "incomplete unresolved-symbol report",
+        ),
     ],
-    ids=["failed-rcfile", "unfinished-script"],
+    ids=["failed-rcfile", "unfinished-script", "truncated-report"],
 )
 def test_a_drawing_from_a_broken_run_keeps_the_good_image(
     tmp_path, argv_log, stub, message
@@ -272,3 +281,93 @@ def test_the_writer_itself_refuses_a_pipe_when_asked_for_a_regular_file(tmp_path
     with pytest.raises(OSError, match="cannot replace non-regular output"):
         with report_destination(str(pipe), regular_only=True):
             pytest.fail("the writer opened the pipe")
+
+
+def test_an_empty_symbol_reference_keeps_the_previous_image(tmp_path, argv_log, capsys):
+    schematic = tmp_path / "empty-ref.sch"
+    record = "C {} 170 -70 0 0 {name=U5}"
+    schematic.write_text(f"v {{xschem version=3.4.7}}\n{record}\n", encoding="utf-8")
+    image = _destination(tmp_path)
+    binary = _write_stub(tmp_path, _STUB_DRAWS_NONZERO_EXIT)
+    code = main(
+        [
+            "netlist",
+            str(schematic),
+            "--render",
+            str(image),
+            "--xschem-binary",
+            binary,
+            "--format",
+            "json",
+        ]
+    )
+    assert code == 1
+    error = _error(capsys)
+    assert error["code"] == "empty_symbol_reference"
+    assert error["empty_symbol_references"] == [
+        {"schematic": str(schematic), "line": 2, "record": record}
+    ]
+    assert image.read_bytes() == KNOWN_BYTES
+    assert not argv_log.exists()
+
+
+def test_an_unreadable_report_keeps_the_previous_image(
+    tmp_path, argv_log, monkeypatch, capsys
+):
+    def fail_read(report):
+        raise OSError("injected report read failure")
+
+    monkeypatch.setattr("klayout_tools.netlist_render.read_unresolved", fail_read)
+    schematic = _write_schematic(tmp_path)
+    image = _destination(tmp_path)
+    binary = _write_stub(tmp_path, _STUB_DRAWS_NONZERO_EXIT)
+    code = main(
+        [
+            "netlist",
+            schematic,
+            "--render",
+            str(image),
+            "--xschem-binary",
+            binary,
+            "--format",
+            "json",
+        ]
+    )
+    assert code == 1
+    assert "injected report read failure" in _error(capsys)["message"]
+    assert image.read_bytes() == KNOWN_BYTES
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
+@pytest.mark.parametrize("symlink", [False, True])
+def test_render_refuses_a_fifo_schematic(tmp_path, argv_log, symlink):
+    pipe = tmp_path / "pipe.sch"
+    os.mkfifo(pipe)
+    source = tmp_path / "sheet.sch" if symlink else pipe
+    if symlink:
+        source.symlink_to(pipe)
+    image = _destination(tmp_path)
+    binary = _write_stub(tmp_path, _STUB_DRAWS_NONZERO_EXIT)
+    # Bound the test even if the render regresses to blocking on the FIFO.
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "klayout_tools.cli",
+            "netlist",
+            str(source),
+            "--render",
+            str(image),
+            "--xschem-binary",
+            binary,
+            "--format",
+            "json",
+        ],
+        capture_output=True,
+        timeout=8,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert "not a regular file" in json.loads(result.stderr)["error"]["message"]
+    assert not result.stdout and not argv_log.exists()
+    assert image.read_bytes() == KNOWN_BYTES

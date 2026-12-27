@@ -10,6 +10,7 @@ its stock ``devices/`` library is not installed.
 
 from __future__ import annotations
 
+import io
 import json
 import shutil
 import xml.etree.ElementTree as ET
@@ -17,6 +18,7 @@ from pathlib import Path
 
 import pytest
 
+from klayout_tools import netlist_render
 from klayout_tools.cli import main
 from test_netlist_stock_library import stock_library  # noqa: F401  (a fixture)
 
@@ -276,3 +278,79 @@ def test_real_xschem_reports_hidden_unresolved_instances_and_only_those(
 
     [warning] = json.loads(capsys.readouterr().out)["warnings"]
     assert (warning["count"], warning["symbols"]) == (2, ["badge.sym"])
+
+
+@pytest.mark.parametrize(
+    ("annotation", "placement"),
+    [
+        ("MODE\t\tMIN\t\tMAX", "0 0"),
+        ("W" * 48, "0 0"),
+        ("W" * 48, "1 1"),
+    ],
+    ids=["tab-stops", "wide-glyphs", "turned-and-flipped"],
+)
+def test_all_the_annotation_ink_is_inside_the_svg(display_free, annotation, placement):
+    """Reveal anything clipped by the viewport on a larger canvas at the same zoom."""
+    cairosvg = pytest.importorskip("cairosvg")
+    from PIL import Image
+
+    sheet = display_free / "note.sch"
+    sheet.write_text(
+        (_FIXTURES / "shorted_pins.sch").read_text(encoding="utf-8")
+        + f"T {{{annotation}}} 80 60 {placement} 0.3 0.3 {{}}\n",
+        encoding="utf-8",
+    )
+    image = display_free / "note.svg"
+    assert main(["netlist", str(sheet), "--render", str(image)]) == 0
+
+    root = ET.parse(image).getroot()
+    # Isolate the emitted annotation with its original font, size and placement.
+    [note] = [
+        e for e in root.iter(_SVG_NS + "text") if e.text == annotation.expandtabs()
+    ]
+    for child in list(root):
+        if child is not note and child.tag != _SVG_NS + "style":
+            root.remove(child)
+    x, y, width, height = map(float, root.get("viewBox", "0 0 1000 700").split())
+    root.set("viewBox", f"{x - width} {y - height} {width * 3} {height * 3}")
+    root.set("width", "3000")
+    root.set("height", "2100")
+    png = cairosvg.svg2png(bytestring=ET.tostring(root))
+    with Image.open(io.BytesIO(png)) as painted:
+        left, top, right, bottom = painted.getchannel("A").getbbox()
+    assert 1000 <= left < right <= 2000
+    assert 700 <= top < bottom <= 1400
+
+
+def test_interrupted_instance_enumeration_keeps_the_previous_image(
+    display_free, monkeypatch, capsys
+):
+    # Let the real drawing and first instance lookup complete, then raise a
+    # Tcl error during enumeration, before the producer can close the report.
+    monkeypatch.setattr(
+        netlist_render,
+        "RENDER_TCL",
+        "rename xschem original_xschem\n"
+        "proc xschem {args} {\n"
+        "  if {$args eq {getprop instance 1 cell::type}} {error {report interrupted}}\n"
+        "  tailcall original_xschem {*}$args\n"
+        "}\n" + netlist_render.RENDER_TCL,
+    )
+    image = display_free / "note.svg"
+    image.write_bytes(b"previous drawing")
+    code = main(
+        [
+            "netlist",
+            str(_FIXTURES / "shorted_pins.sch"),
+            "--render",
+            str(image),
+            "--format",
+            "json",
+        ]
+    )
+    assert code == 1
+    assert (
+        "drawing script's report"
+        in json.loads(capsys.readouterr().err)["error"]["message"]
+    )
+    assert image.read_bytes() == b"previous drawing"

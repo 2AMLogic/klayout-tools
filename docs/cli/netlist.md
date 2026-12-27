@@ -305,7 +305,9 @@ the editor. The canvas is `1000x700`, reported as `image.width` /
 **The whole sheet is framed.** Without an X server xschem's own framing covers
 wires, shapes and symbols but not the sheet's standalone texts (measured on
 3.4.7), so a note beside the circuit would be cut off. klt adds those texts to
-the framed area, using a generous estimate of their size, plus a margin.
+the initial plot area. It then checks the positions, font sizes and expanded
+text in the SVG itself and enlarges the view box when a label extends beyond
+the plot. The canvas stays at 1000 by 700 pixels.
 
 **Success is a fresh, well-formed image — never the exit status, and never a
 file already at the destination.** As for a netlist, xschem's exit status is
@@ -313,8 +315,9 @@ recorded and not trusted: for a schematic that does not exist it exits `0` and
 draws an empty sheet (which is why the schematic is checked before the
 launch). xschem draws into a private temp directory, removed before the
 command returns. klt reads the image there, requires it to be well-formed XML
-with an `<svg>` root in the SVG namespace and no document type declaration, and
-only then moves it over the destination **in one step**. A run that hangs,
+with an `<svg>` root in the SVG namespace and no document type declaration,
+and reads the completed symbol report before replacing the destination **in
+one step**. A run that hangs,
 draws nothing or draws something broken exits `1`, puts nothing on stdout under `--format json`, and
 leaves whatever was already at the destination untouched: a file from an
 earlier run is never mistaken for this one's output, and no partial image is
@@ -331,7 +334,10 @@ damaged schematic or symbol, xschem 3.4.7 exits `0` and draws the records it
 did read. When it reports that (`EOF reached, malformed {...} string input`,
 `missing fields`, `premature end of ascii block` or `SKIP RECORD`), the run
 exits `1`, quotes those lines and leaves the destination untouched. A valid
-empty schematic still renders.
+empty schematic still renders. The input must be a regular file, which may
+be reached through a symlink. A top-sheet instance with an empty symbol
+reference also fails the render with `empty_symbol_reference`; the diagnostic
+identifies the source line and record.
 
 The run is bounded by `--timeout-s` with the same
 [escalation as a netlist](#timeout-and-sigkill-escalation), on the renderer's

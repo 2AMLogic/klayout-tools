@@ -6,6 +6,8 @@ wires and symbols only, so a standalone text outside them is cut off, and
 whether it could load a symbol shows in the picture only when the instance
 draws its text. So klt drives the export: :data:`RENDER_TCL` frames the whole
 sheet, prints it, and then writes down the instances xschem could not resolve.
+:func:`frame_svg_text` fits the finished plot to the text that xschem emitted,
+including its tab expansion and rotated baselines.
 
 It also recognises an rc file xschem could not execute, which xschem reports
 and then carries on from, with whatever libraries it has left.
@@ -16,9 +18,16 @@ from __future__ import annotations
 import math
 import os
 import re
+import stat
+import xml.etree.ElementTree as ET
 from collections.abc import Iterator
 
-from .netlist_diagnostics import _RECORD_TAG_RE, _record_end, _string_end
+from .netlist_diagnostics import (
+    _RECORD_TAG_RE,
+    _record_end,
+    _string_end,
+    require_named_symbol_references,
+)
 from .netlist_export import NetlistError
 
 _PLOTFILE_ENV = "KLT_RENDER_PLOTFILE"
@@ -45,11 +54,14 @@ RENDER_TCL = "; ".join(
         "set h [expr {$w * 0.7}]",
         f"xschem print svg $env({_PLOTFILE_ENV}) 1000 700 "
         "[expr {$cx - $w}] [expr {$cy - $h}] [expr {$cx + $w}] [expr {$cy + $h}]",
-        f"set out [open $env({_REPORT_ENV}) w]",
+        f"set tmp_report $env({_REPORT_ENV}).tmp",
+        "set out [open $tmp_report w]",
+        "fconfigure $out -encoding utf-8 -translation lf",
         "for {set i 0} {$i < [xschem get instances]} {incr i} "
         '{if {[xschem getprop instance $i cell::type] eq "missing"} '
         r'{puts -nonewline $out "[xschem getprop instance $i cell::name]\0"}}',
         "close $out",
+        f"file rename $tmp_report $env({_REPORT_ENV})",
     )
 )
 
@@ -85,14 +97,29 @@ def _text_records(source: str) -> Iterator[tuple[str, list[str], str]]:
             yield string, fields.split(), attributes
 
 
-def _text_bounds(schematic: str) -> str:
-    """The box around the sheet's standalone texts as ``"x1 y1 x2 y2"``, or
-    ``""`` when it has none. Generous rather than exact: it frames the plot."""
+def _read_sheet(schematic: str) -> str:
+    """Read the regular file that supplies the top-sheet render checks."""
     try:
-        with open(schematic, encoding="utf-8", errors="replace") as handle:
-            source = handle.read()
+        # A FIFO can block in open() itself. Check the opened file so a
+        # symlink change between validation and this read cannot bypass it.
+        with open(
+            schematic,
+            encoding="utf-8",
+            errors="replace",
+            newline="",
+            opener=lambda path, flags: os.open(
+                path, flags | getattr(os, "O_NONBLOCK", 0)
+            ),
+        ) as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                raise NetlistError(f"schematic is not a regular file: {schematic}")
+            return handle.read()
     except OSError as exc:
         raise NetlistError(f"could not read schematic {schematic}: {exc}") from exc
+
+
+def _text_bounds(source: str) -> str:
+    """Initial plot area for xschem, which culls objects outside it."""
     xs: list[float] = []
     ys: list[float] = []
     for string, fields, attributes in _text_records(source):
@@ -102,7 +129,7 @@ def _text_bounds(schematic: str) -> str:
             continue
         if not all(map(math.isfinite, (x, y, rot, flip, xscale, yscale))):
             continue
-        lines = string.split("\n")
+        lines = string.expandtabs().split("\n")
         width = max(map(len, lines)) * _CHAR_WIDTH * xscale
         height = len(lines) * _LINE_HEIGHT * yscale
         left = -width / 2 if "hcenter=true" in attributes else 0.0
@@ -122,19 +149,84 @@ def sheet_env(
     env: dict[str, str] | None, schematic: str, plotfile: str, report: str
 ) -> dict[str, str]:
     """The child environment :data:`RENDER_TCL` reads its inputs from."""
+    source = _read_sheet(schematic)
+    if not source.startswith("#!"):
+        require_named_symbol_references([(schematic, source)])
     return {
         **(os.environ if env is None else env),
         _PLOTFILE_ENV: plotfile,
         _REPORT_ENV: report,
-        _BOUNDS_ENV: _text_bounds(schematic),
+        _BOUNDS_ENV: _text_bounds(source.replace("\r\n", "\n").replace("\r", "\n")),
     }
+
+
+# xschem emits one text element per displayed line. Its transform places the
+# baseline at (x, y) and, for vertical text, turns it 270 degrees.
+_TEXT_TRANSFORM = re.compile(
+    r"translate\(([-+.\deE]+),\s*([-+.\deE]+)\)( rotate\(270\))?"
+)
+_SVG_NS = "{http://www.w3.org/2000/svg}"
+
+
+def _ink_bounds(element: ET.Element) -> tuple[float, float, float, float] | None:
+    """Conservative ink box in the coordinate system of xschem's plot."""
+    placement = _TEXT_TRANSFORM.fullmatch(element.get("transform", ""))
+    if placement is None or not element.text:
+        return None
+    try:
+        x, y = map(float, placement.group(1, 2))
+        em = float(element.get("font-size", ""))
+    except ValueError:
+        return None  # Only xschem's numeric SVG text placements use this framing.
+    # SVG uses the viewer's font. Allow wide/bold glyphs and overhang.
+    # Measure the emitted spaces, including the project's own tab expansion.
+    spaces = element.text.count(" ")
+    advance = em * (0.7 * spaces + 1.25 * (len(element.text) - spaces))
+    left, right = -0.25 * em, advance + 0.25 * em
+    top, bottom = -1.25 * em, 0.4 * em
+    if placement[3]:
+        return x + top, y - right, x + bottom, y - left
+    return x + left, y + top, x + right, y + bottom
+
+
+def frame_svg_text(root: ET.Element, data: bytes) -> bytes:
+    """Extend xschem's viewBox if the text it actually drew exceeds the plot."""
+    canvas = root.get("width"), root.get("height")
+    if canvas != ("1000", "700") or "viewBox" in root.attrib:
+        return data
+    x1, y1, x2, y2 = 0.0, 0.0, 1000.0, 700.0
+    for element in root.iter(_SVG_NS + "text"):
+        box = _ink_bounds(element)
+        if box is not None:
+            left, top, right, bottom = box
+            x1, y1 = min(x1, left), min(y1, top)
+            x2, y2 = max(x2, right), max(y2, bottom)
+    if (x1, y1, x2, y2) == (0, 0, 1000, 700):
+        return data
+    # Preserve the canvas aspect ratio and centre the enlarged plot.
+    width = max(x2 - x1, (y2 - y1) / 0.7)
+    height = width * 0.7
+    x, y = (x1 + x2 - width) / 2, (y1 + y2 - height) / 2
+    if not all(map(math.isfinite, (x, y, width, height))):
+        raise NetlistError(
+            "xschem wrote a text placement outside the SVG coordinate range"
+        )
+    root.set("viewBox", f"{x} {y} {width} {height}")
+    background = root.find(f"{_SVG_NS}rect[@class='l0'][@width='1000'][@height='700']")
+    if background is not None:
+        background.attrib.update(
+            x=str(x), y=str(y), width=str(width), height=str(height)
+        )
+    return ET.tostring(root, encoding="utf-8")
 
 
 def read_unresolved(report: str) -> list[str]:
     """The symbol reference of every instance xschem could not resolve."""
     with open(report, "rb") as handle:
         data = handle.read()
-    return data.decode("utf-8", errors="replace").split("\0")[:-1]
+    if data and not data.endswith(b"\0"):
+        raise NetlistError("xschem wrote an incomplete unresolved-symbol report")
+    return data.decode("utf-8").split("\0")[:-1]
 
 
 def require_rcfiles_loaded(output: str, stdout: str, stderr: str) -> None:

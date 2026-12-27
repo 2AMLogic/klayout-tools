@@ -53,7 +53,7 @@ _SVG = (
     '<rect class="l0" x="0" y="0" width="1000" height="700"/>\n'
     '<path class="l1" d="M100 0L200 0"/>\n'
     '<text fill="#00ccee" xml:space="preserve" font-size="10" '
-    'transform="translate(1, 2)" >A</text>\n'
+    'transform="translate(50, 50)" >A</text>\n'
     "</svg>\n"
 )
 

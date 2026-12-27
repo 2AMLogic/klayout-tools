@@ -63,6 +63,7 @@ from .netlist_export import NetlistError, _fresh_files, _validate_schematic
 from .netlist_pdk import _pdk_xschem_env, _with_writable_home
 from .netlist_render_sheet import (
     RENDER_TCL,
+    frame_svg_text,
     read_unresolved,
     require_rcfiles_loaded,
     sheet_env,
@@ -379,22 +380,25 @@ def run_render(
             ),
         )
         require_rcfiles_loaded(output, stdout, stderr)
-        produced = _resolve_produced_image(
-            work_dir,
-            started_at,
-            output,
-            exit_status=exit_status,
-            stdout=stdout,
-            stderr=stderr,
-        )
-        with open(produced, "rb") as handle:
-            data = handle.read()
+        try:
+            produced = _resolve_produced_image(
+                work_dir,
+                started_at,
+                output,
+                exit_status=exit_status,
+                stdout=stdout,
+                stderr=stderr,
+            )
+            data = Path(produced).read_bytes()
+            unresolved = read_unresolved(report)
+        except (OSError, UnicodeError) as exc:
+            raise NetlistError(f"could not read xschem render output: {exc}") from exc
         root = _parse_image(data)
         _require_complete_load(output, stdout, stderr)
-        _publish(output, data)
+        data = frame_svg_text(root, data)
 
         warnings: list[dict[str, Any]] = []
-        missing = missing_symbols_warning(read_unresolved(report))
+        missing = missing_symbols_warning(unresolved)
         if missing is not None:
             warnings.append(missing)
         if pdk_block is not None and pdk_block["unestablished_warning"] is not None:
@@ -433,6 +437,7 @@ def run_render(
             payload["pdk"] = pdk_block
         if warnings:
             payload["warnings"] = warnings
+        _publish(output, data)
         return payload
     finally:
         shutil.rmtree(work_dir, ignore_errors=True)
