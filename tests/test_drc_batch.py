@@ -54,8 +54,10 @@ CORPUS = (
 #: disclosures and five area markers joined the deck, and on issue #10417
 #: when the edge-direction disclosures extended to poly and met1 to met5.
 #: Issue #10366 adds li.5 / licon.7 / m1.5 and the diff/tap angle split.
+#: Issue #11273 moved the parasitics table out of the primary deck module.
+#: Read the pin with `klt deck hash --deck sky130 --format json`.
 SKY130_DECK_HASH = (
-    "sha256:1895f3f68f1e08a73075095dacb45f20ceb70d302f4ca7a48e309172a0a537ac"
+    "sha256:d3fd8f6521fd7b64d7162768397145b0ca7d014b581d8b4e44ce7b4785cbf3f2"
 )
 WRONG_HASH = "sha256:" + "0" * 64
 

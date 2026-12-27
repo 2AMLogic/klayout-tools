@@ -13,9 +13,10 @@
   the nominal deck does not model (diffusion contacts, non-adjacent overlaps,
   poly sidewall) are not added. `provenance.deck.options.parasitic_corner` and
   its `options_explicit` entry record the choice, and `klt pex --dry-run`
-  accepts and echoes it. With the option omitted or `nominal` the output is
-  unchanged; explicit cut-resistance overrides and per-net MoM values keep
-  precedence. An unknown value on sky130 is refused with the list
+  accepts and echoes it. Omitting the option and selecting `nominal` produce
+  identical SPICE netlists and `parasitics` report blocks. Explicit
+  cut-resistance overrides and per-net MoM values keep precedence. An unknown
+  value on sky130 is refused with the list
   `nominal, hrhc, hrlc, lrhc, lrlc`; decks without corner styles still accept
   `nominal` only, and GF180MCU behaviour is unchanged. Internal: the shared
   corner application moves from the GF180MCU module to

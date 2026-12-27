@@ -6930,8 +6930,8 @@ schematic-equivalent extraction.
 
 `klt extract layout.gds --deck gf180mcu --parasitics --deck-option parasitic_corner=hrlc`
 selects the high-resistance, low-capacitance model for that extraction.
-Omitting the option or setting it to `nominal` uses the existing nominal
-coefficients, and the output is byte-identical to a run without the option.
+Omitting the option and explicitly selecting `nominal` use the same coefficients.
+Both produce byte-identical SPICE netlists and the same `parasitics` report block.
 The four named corners come from the deck's own public Magic technology file,
 the one its nominal table is transcribed from: `gf180mcuD.tech` for GF180MCU
 and `sky130A.tech` for sky130, both at open-pdks commit

@@ -105,18 +105,22 @@ def test_nominal_netlist_survives_corner_selection(plates, tmp_path, deck):
             output=str(output),
             deck_options=options,
         )
-        return output.read_bytes(), result["provenance"]["deck"]
+        return output.read_bytes(), result["parasitics"], result["provenance"]["deck"]
 
-    implicit, a = extract("first", None)
-    explicit, b = extract("explicit", {"parasitic_corner": "nominal"})
-    selected, c = extract("selected", {"parasitic_corner": "lrlc"})
-    again, last = extract("last", None)
+    implicit, implicit_rc, first = extract("first", None)
+    explicit, explicit_rc, nominal = extract(
+        "explicit", {"parasitic_corner": "nominal"}
+    )
+    selected, _, low = extract("selected", {"parasitic_corner": "lrlc"})
+    again, _, last = extract("last", None)
     assert implicit == explicit == again
     assert implicit != selected
-    assert a["options"]["parasitic_corner"] == "nominal"
-    assert a["options_explicit"]["parasitic_corner"] is False
-    assert a == last
-    assert a["options_hash"] == b["options_hash"] != c["options_hash"]
+    assert implicit_rc == explicit_rc
+    assert first["options"]["parasitic_corner"] == "nominal"
+    assert first["options_explicit"]["parasitic_corner"] is False
+    assert nominal["options_explicit"]["parasitic_corner"] is True
+    assert first == last
+    assert first["options_hash"] == nominal["options_hash"] != low["options_hash"]
 
 
 @pytest.mark.parametrize("deck", sorted(PLATE_COEFFICIENTS))
