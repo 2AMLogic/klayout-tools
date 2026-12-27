@@ -6,6 +6,7 @@ Each test is registered in the post-route-sta-live lane by ``_LIVE_ONLY``
 
 from pathlib import Path
 
+from klayout_tools import post_route_sta
 from klayout_tools.post_route_sta import run_sta
 from test_post_route_sta import _LIVE_ONLY, _write, _write_request
 from test_post_route_sta_limit_census import _census
@@ -29,15 +30,9 @@ _CENSUS_NETLIST = """module top (clk, en, d1, d2, rst_n, q1, q2, ql);
 endmodule
 """
 _PORTS = {"clk", "en", "d1", "d2", "rst_n", "q1", "q2", "ql"}
-#: Instance pins the sky130 deck gives no ``max_capacitance``: its inputs.
-_NO_CAP_LIMIT = {
-    "ff1/D",
-    "ff1/RESET_B",
-    "ff2/D",
-    "lat/D",
-    "u_icg/GATE",
-    *_PORTS,
-}
+#: Drivers the sky130 deck gives no ``max_capacitance``: the input ports
+#: outside the ideal clock.
+_NO_CAP_LIMIT = ["d1", "d2", "en", "rst_n"]
 
 
 def _census_request(tmp_path: Path, **pdk: object) -> str:
@@ -78,11 +73,10 @@ def test_live_engine_limit_census_verilog_multi_corner(tmp_path):
         cap = checks["max_capacitance"]
         assert (cap["coverage"], cap["violation_count"]) == ("checked", 0)
         assert cap["limit_census"] == {
-            **_census("pins", 21, 3, 12, None, 6),
+            **_census("pins", 21, 3, 4, None, 14),
             "unlimited_sample": cap["limit_census"]["unlimited_sample"],
         }
-        assert len(cap["limit_census"]["unlimited_sample"]) == 5
-        assert set(cap["limit_census"]["unlimited_sample"]) <= _NO_CAP_LIMIT
+        assert sorted(cap["limit_census"]["unlimited_sample"]) == _NO_CAP_LIMIT
         assert checks["min_pulse_width"]["limit_census"] == _census(
             "checks", 6, 5, 1, ["lat/GATE (low)"], 0
         )
@@ -111,7 +105,7 @@ def test_live_engine_limit_census_def_mode_with_spef(tmp_path):
     )
     assert checks["max_capacitance"]["violation_count"] == 1
     assert checks["max_capacitance"]["limit_census"] == _census(
-        "pins", 22, 2, 9, ["ff1/D", "ff1/RESET_B", "ff2/D", "ff2/RESET_B", "d1"], 11
+        "pins", 22, 2, 3, ["d1", "d2", "rst_n"], 17
     )
     assert checks["min_pulse_width"]["limit_census"] == _census(
         "checks", 4, 4, 0, [], 0
@@ -189,6 +183,86 @@ def test_strip_limits_removes_every_declaration_of_the_three_classes():
     )
 
 
+def _rewrite_liberty(tmp_path: Path, monkeypatch, rewrite) -> None:
+    """Make ``run_sta`` read the sky130 typical deck passed through
+    ``rewrite``."""
+    liberty_path, _, _ = post_route_sta._resolve_liberty(
+        "sky130_fd_sc_hd", "tt_025C_1v80", variant="sky130A"
+    )
+    edited = tmp_path / "sky130_fd_sc_hd__tt_025C_1v80.lib"
+    edited.write_text(rewrite(Path(liberty_path).read_text()))
+    real_resolve = post_route_sta._resolve_liberty
+    monkeypatch.setattr(
+        post_route_sta,
+        "_resolve_liberty",
+        lambda cell_library, corner, **kwargs: (
+            str(edited),
+            *real_resolve(cell_library, corner, **kwargs)[1:],
+        ),
+    )
+
+
+def _add_reset_min_period(liberty_text: str) -> str:
+    """The same deck with a 1 ns ``min_period`` on ``dfrtp_1``'s ``RESET_B``."""
+    cell = liberty_text.index('cell ("sky130_fd_sc_hd__dfrtp_1")')
+    body = liberty_text.index("{", liberty_text.index('pin ("RESET_B")', cell)) + 1
+    return liberty_text[:body] + "\nmin_period : 1.0;" + liberty_text[body:]
+
+
+@_LIVE_ONLY
+def test_live_engine_limit_census_clocked_reset_and_tie_cell(tmp_path, monkeypatch):
+    """A clock on ``rst_n`` makes ``ff1/RESET_B`` a clock end the engine
+    checks for pulse width and period, and a tie cell's constant outputs are
+    drivers it never checks for capacitance."""
+    _rewrite_liberty(tmp_path, monkeypatch, _add_reset_min_period)
+    netlist = _CENSUS_NETLIST.replace("q1, q2, ql", "q1, q2, ql, qt").replace(
+        "endmodule",
+        "  sky130_fd_sc_hd__conb_1 tie (.HI(tie_hi), .LO(tie_lo));\n"
+        "  sky130_fd_sc_hd__dfxtp_1 ff3 (.CLK(clk), .D(tie_hi), .Q(qt));\n"
+        "endmodule",
+    )
+    _write(tmp_path / "top.v", netlist)
+    request_path = _write_request(
+        tmp_path / "request.json",
+        {
+            "verilog": "top.v",
+            "hdl_toplevel": "top",
+            "pdk": {"cell_library": "sky130_fd_sc_hd", "corner": "tt_025C_1v80"},
+            "constraints": {
+                "clocks": [
+                    {"port": "clk", "period_ns": 2.0},
+                    {"port": "rst_n", "period_ns": 0.15},
+                ]
+            },
+        },
+    )
+
+    checks = run_sta(request_path, pdk_variant="sky130A")["electrical_checks"]
+
+    cap = checks["max_capacitance"]["limit_census"]
+    assert cap == {
+        **_census("pins", 27, 4, 3, None, 20),
+        "unlimited_sample": cap["unlimited_sample"],
+    }
+    assert sorted(cap["unlimited_sample"]) == ["d1", "d2", "en"]
+    pulse = checks["min_pulse_width"]
+    assert pulse["worst_pin"] == "ff1/RESET_B"
+    assert pulse["limit_census"] == {
+        **_census("checks", 10, 8, 2, None, 0),
+        "unlimited_sample": pulse["limit_census"]["unlimited_sample"],
+    }
+    assert sorted(pulse["limit_census"]["unlimited_sample"]) == [
+        "ff1/RESET_B (high)",
+        "lat/GATE (low)",
+    ]
+    period = checks["min_period"]
+    assert (period["violation_count"], period["worst_pin"]) == (1, "ff1/RESET_B")
+    assert period["limit_census"] == {
+        **_census("pins", 5, 1, 4, None, 0),
+        "unlimited_sample": period["limit_census"]["unlimited_sample"],
+    }
+
+
 @_LIVE_ONLY
 def test_live_engine_limit_census_liberty_without_limits(tmp_path, monkeypatch):
     """The issue's case on the real engine: the sky130 deck with every
@@ -196,35 +270,23 @@ def test_live_engine_limit_census_liberty_without_limits(tmp_path, monkeypatch):
     declaration removed. The three classes still read ``checked`` /
     ``violation_count: 0`` -- and now say the engine compared nothing,
     against the pins it could have."""
-    from klayout_tools import post_route_sta
-
-    liberty_path, _, _ = post_route_sta._resolve_liberty(
-        "sky130_fd_sc_hd", "tt_025C_1v80", variant="sky130A"
-    )
-    stripped = tmp_path / "sky130_fd_sc_hd__tt_025C_1v80.lib"
-    stripped.write_text(_strip_limits(Path(liberty_path).read_text()))
-    real_resolve = post_route_sta._resolve_liberty
-    monkeypatch.setattr(
-        post_route_sta,
-        "_resolve_liberty",
-        lambda cell_library, corner, **kwargs: (
-            str(stripped),
-            *real_resolve(cell_library, corner, **kwargs)[1:],
-        ),
-    )
+    _rewrite_liberty(tmp_path, monkeypatch, _strip_limits)
     request_path = _census_request(tmp_path, corner="tt_025C_1v80")
 
     report = run_sta(request_path, pdk_variant="sky130A")
 
     assert report["status"] == "ok"
     checks = report["electrical_checks"]
-    for name in ("max_transition", "max_capacitance"):
+    for name, unlimited, skipped in (
+        ("max_transition", 15, 6),
+        ("max_capacitance", 7, 14),
+    ):
         assert (checks[name]["coverage"], checks[name]["violation_count"]) == (
             "checked",
             0,
         )
         assert checks[name]["limit_census"] == {
-            **_census("pins", 21, 0, 15, None, 6),
+            **_census("pins", 21, 0, unlimited, None, skipped),
             "unlimited_sample": checks[name]["limit_census"]["unlimited_sample"],
         }
         assert len(checks[name]["limit_census"]["unlimited_sample"]) == 5

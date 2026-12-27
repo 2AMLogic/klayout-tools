@@ -17,17 +17,19 @@ population the engine itself evaluates, established on OpenROAD
 ``26Q3-1510-g6cb3f2b704``:
 
 - ``max_transition`` / ``max_capacitance`` (unit ``pins``): every instance
-  pin and port of the linked design, less the pins ``sta::is_ideal_clock``
-  marks. The engine leaves the fanout of an ideal clock out of both checks,
-  so those pins are ``skipped_count``, never compared.
-- ``min_pulse_width`` (unit ``checks``: one per register clock pin and
-  edge): the ``low`` and ``high`` edge of every register clock pin a clock
-  reaches. A register clock pin without a clock is skipped (no waveform to
-  measure). A data pin carrying a ``min_pulse_width`` arc, such as a flop's
-  ``RESET_B``, is not in the population: the engine evaluates this check at
-  register clock pins only.
-- ``min_period`` (unit ``pins``): register clock pins a clock reaches,
-  skipped as above.
+  pin and port of the linked design. Both checks leave out the pins
+  ``sta::is_ideal_clock`` marks. ``max_capacitance`` also leaves out every
+  pin that is not a driver (instance inputs, output ports) and every constant
+  driver (a tie cell's outputs). Those are ``skipped_count``, never compared.
+  The engine's one other skip, ``set_disable_timing``, is a command
+  ``klt sta`` never issues.
+- ``min_pulse_width`` (unit ``checks``: one per pin and edge) and
+  ``min_period`` (unit ``pins``): every *clock end* a clock reaches -- a pin
+  or port with no enabled wire or combinational arc out of it, which is
+  OpenSTA's own ``isClkEnd``. That is each register clock pin, and also any
+  other pin the clock stops at, such as a flop's ``RESET_B`` driven by a
+  clock. A register clock pin no clock reaches is skipped (no waveform to
+  measure).
 
 Every member but ``count_unit`` is ``null`` when the census did not run or
 could not be read -- never ``0`` -- and the violator tables are parsed
@@ -71,7 +73,9 @@ _UNLIMITED_SAMPLE_SIZE = 5
 #: An over-long sample entry is truncated, like ``unparsed_sample``.
 _CENSUS_MEMBER_CHARS = 200
 _CENSUS_SUMMARY_RE = re.compile(
-    r"^" + r"\s+".join(rf"{name}=(?P<{name}>\d+)" for name in _CENSUS_FIELDS) + r"$"
+    r"^"
+    + r"\s+".join(rf"{name}=(?P<{name}>\d{{1,18}})" for name in _CENSUS_FIELDS)
+    + r"$"
 )
 
 
@@ -89,36 +93,86 @@ def _empty_census(unit: str) -> dict[str, Any]:
 
 
 def _limit_census_table_lines(edges: bool) -> list[str]:
-    """Collect the keys of every check the engine reported: the first token
-    of each ``(MET)`` / ``(VIOLATED)`` row, plus the ``(low)`` / ``(high)``
-    edge qualifier for the pulse-width class, whose unit is the check rather
-    than the pin. ``split`` builds the field list, never ``lindex`` on the
+    """Collect the keys of every check the engine reported: the pin name of
+    each row, plus its ``(low)`` / ``(high)`` edge for the pulse-width class,
+    whose unit is the check rather than the pin.
+
+    A non-empty report is a header closed by a dashed rule, then one row per
+    check. Every non-blank line after the rule must read as a whole row --
+    name, edge (pulse width only), three numbers, ``(MET)`` / ``(VIOLATED)``
+    -- or the census raises: a damaged row skipped here would count its pin
+    as unlimited. ``split`` builds the field list, never ``lindex`` on the
     raw row: a pin name with an unbalanced brace must not raise here
     (issue #9599)."""
+    unreadable = 'error "limit census: unreadable report row"'
     lines = [
         "  unset -nocomplain klt_limited",
         "  array set klt_limited {}",
+        "  set klt_in_rows 0",
         '  foreach klt_line [split $klt_census_rep "\\n"] {',
         "    set klt_line [string trim $klt_line]",
-        '    if {![string match "*(MET)" $klt_line] && '
-        '![string match "*(VIOLATED)" $klt_line]} {',
+        '    if {$klt_line eq ""} {',
         "      continue",
         "    }",
-        "    set klt_fields [split $klt_line]",
+        "    set klt_fields [lsearch -all -inline -not -exact [split $klt_line] {}]",
+        "    set klt_is_row [expr {[lindex $klt_fields end] in {(MET) (VIOLATED)}}]",
+        "    if {!$klt_in_rows} {",
+        "      if {$klt_is_row} {",
+        f"        {unreadable}",
+        "      }",
+        "      set klt_in_rows [regexp {^-+$} $klt_line]",
+        "      continue",
+        "    }",
+        f"    if {{!$klt_is_row || [llength $klt_fields] != {6 if edges else 5}}} {{",
+        f"      {unreadable}",
+        "    }",
+        "    foreach klt_number [lrange $klt_fields end-3 end-1] {",
+        "      if {![string is double -strict $klt_number]} {",
+        f"        {unreadable}",
+        "      }",
+        "    }",
         "    set klt_key [lindex $klt_fields 0]",
     ]
     if edges:
         lines += [
-            '    if {[lindex $klt_fields 1] eq "(low)" '
-            '|| [lindex $klt_fields 1] eq "(high)"} {',
-            '      set klt_key "$klt_key [lindex $klt_fields 1]"',
+            "    if {[lindex $klt_fields 1] ni {(low) (high)}} {",
+            f"      {unreadable}",
             "    }",
+            '    append klt_key " " [lindex $klt_fields 1]',
         ]
     lines += [
         "    set klt_limited($klt_key) 1",
         "  }",
+        '  if {!$klt_in_rows && [string trim $klt_census_rep] ne ""} {',
+        f"    {unreadable}",
+        "  }",
     ]
     return lines
+
+
+#: Sets ``klt_clock_end`` for ``$klt_pin`` the way OpenSTA's ``isClkEnd``
+#: does: a pin vertex with no enabled wire or combinational arc out of it.
+_CLOCK_END_LINES = (
+    "    set klt_clock_end 0",
+    "    foreach klt_vertex [$klt_pin vertices] {",
+    "      set klt_is_end 1",
+    "      set klt_arc_iter [$klt_vertex out_edge_iterator]",
+    "      while {[$klt_arc_iter has_next]} {",
+    "        set klt_arc [$klt_arc_iter next]",
+    "        set klt_role [$klt_arc role]",
+    '        if {($klt_role eq "wire" || $klt_role eq "combinational")',
+    "            && ![$klt_arc is_disabled_constraint]",
+    "            && ![$klt_arc is_disabled_cond_default]",
+    "            && ![$klt_arc is_disabled_loop]} {",
+    "          set klt_is_end 0",
+    "        }",
+    "      }",
+    "      $klt_arc_iter finish",
+    "      if {$klt_is_end} {",
+    "        set klt_clock_end 1",
+    "      }",
+    "    }",
+)
 
 
 def _limit_census_population_lines(population: str) -> list[str]:
@@ -126,63 +180,71 @@ def _limit_census_population_lines(population: str) -> list[str]:
 
     ``population`` counts every member before any skip, so the four
     printed counts satisfy ``limited + unlimited + skipped == population``.
-    ``pins``: every instance pin and port, with the ideal-clock fanout
-    skipped. ``register_pins``: register clock pins, unclocked ones skipped.
-    ``register_edges``: the ``low`` and ``high`` edge of each of those
-    pins, so a pin is two checks and an unclocked one is skipped twice."""
+    ``slew_pins`` / ``cap_pins``: every instance pin and port, less the ones
+    that class's check never looks at. ``clock_end_pins``: clock ends a
+    clock reaches, plus unclocked register clock pins (skipped).
+    ``clock_end_edges``: the ``low`` and ``high`` edge of each of those, so a
+    pin is two checks and an unclocked one is skipped twice."""
+    edges = population == "clock_end_edges"
     lines = [
         "  set klt_population 0",
         "  set klt_unlimited 0",
         "  set klt_skipped 0",
         "  set klt_unlimited_sample {}",
+        "  foreach klt_pin [concat [get_pins -hierarchical *] "
+        "[::sta::get_ports_or_pins *]] {",
     ]
-    if population == "pins":
+    if population in ("slew_pins", "cap_pins"):
+        skip = "[::sta::is_ideal_clock $klt_pin]"
+        if population == "cap_pins":
+            skip += (
+                " || ![$klt_pin is_driver] "
+                "|| [::sta::pin_sim_logic_value $klt_pin] in {0 1}"
+            )
         lines += [
-            "  foreach klt_pin [concat [get_pins -hierarchical *] "
-            "[::sta::get_ports_or_pins *]] {",
             "    set klt_name [get_full_name $klt_pin]",
             "    incr klt_population",
-            "    if {[::sta::is_ideal_clock $klt_pin]} {",
+            f"    if {{{skip}}} {{",
             "      incr klt_skipped",
             "      continue",
             "    }",
         ]
     else:
+        per_pin = "2" if edges else "1"
         lines += [
-            "  foreach klt_pin [get_pins -hierarchical *] {",
-            "    if {![get_property $klt_pin is_register_clock]} {",
+            "    set klt_has_clock [llength [get_property $klt_pin clocks]]",
+            "    if {!$klt_has_clock && ![get_property $klt_pin is_register_clock]} {",
             "      continue",
             "    }",
-        ]
-        per_pin = "2" if population == "register_edges" else "1"
-        lines += [
+            *_CLOCK_END_LINES,
+            "    if {!$klt_clock_end} {",
+            "      continue",
+            "    }",
             f"    incr klt_population {per_pin}",
-            "    if {![llength [get_property $klt_pin clocks]]} {",
+            "    if {!$klt_has_clock} {",
             f"      incr klt_skipped {per_pin}",
             "      continue",
             "    }",
             "    set klt_name [get_full_name $klt_pin]",
         ]
-        if population == "register_edges":
-            lines += ["    foreach klt_edge {low high} {"]
-    sample = "lappend klt_unlimited_sample $klt_name"
-    if population == "register_edges":
-        lines += [
-            '      set klt_key "$klt_name ($klt_edge)"',
-        ]
-        sample = 'lappend klt_unlimited_sample "$klt_name ($klt_edge)"'
-    pad = "      " if population == "register_edges" else "    "
-    key = "klt_key" if population == "register_edges" else "klt_name"
-    lines += [
-        pad + f"if {{![info exists klt_limited(${key})]}} {{",
-        pad + "  incr klt_unlimited",
-        pad + f"  if {{[llength $klt_unlimited_sample] < {_UNLIMITED_SAMPLE_SIZE}}} {{",
-        pad + "    " + sample.strip(),
-        pad + "  }",
-        pad + "}",
+    key = "klt_key" if edges else "klt_name"
+    check = [
+        f"if {{![info exists klt_limited(${key})]}} {{",
+        "  incr klt_unlimited",
+        f"  if {{[llength $klt_unlimited_sample] < {_UNLIMITED_SAMPLE_SIZE}}} {{",
+        f"    lappend klt_unlimited_sample ${key}",
+        "  }",
+        "}",
     ]
-    if population == "register_edges":
-        lines += ["    }"]
+    if edges:
+        lines += [
+            "    foreach klt_edge {low high} {",
+            '      set klt_key "$klt_name ($klt_edge)"',
+            *(f"      {line}" for line in check),
+            "    }",
+        ]
+    else:
+        lines += [f"    {line}" for line in check]
     lines += ["  }"]
     return lines
 
@@ -204,7 +266,7 @@ def _limit_census_lines(begin: str, end: str, flag: str, population: str) -> lis
         f"  report_check_types {flag} -max_count {_CENSUS_MAX_COUNT} "
         "-no_line_splits -digits 5",
         "  set klt_census_rep [sta::redirect_string_end]",
-        *_limit_census_table_lines(population == "register_edges"),
+        *_limit_census_table_lines(population == "clock_end_edges"),
         *_limit_census_population_lines(population),
         "  set klt_limited_count [array size klt_limited]",
         "  if {$klt_limited_count + $klt_unlimited + $klt_skipped "
@@ -231,7 +293,9 @@ def _limit_census_lines(begin: str, end: str, flag: str, population: str) -> lis
 
 def _parse_census_summary(line: str) -> dict[str, int] | None:
     """The four population counts of one ``KLT_LIMIT_CENSUS`` row, or
-    ``None`` unless the row is exactly those four ``name=value`` pairs."""
+    ``None`` unless the row is exactly those four ``name=value`` pairs. The
+    digit bound keeps ``int`` below Python's conversion limit, so an absurd
+    count reads as unknown instead of raising."""
     match = _CENSUS_SUMMARY_RE.fullmatch(line[len(_LIMIT_CENSUS) + 1 :].strip())
     if match is None:
         return None
@@ -255,7 +319,8 @@ def _parse_limit_census(stdout: str, begin: str, end: str, unit: str) -> dict[st
     closed = False
     for raw in block.splitlines():
         line = raw.strip()
-        if _LIMIT_CENSUS_UNSUPPORTED in line:
+        # Whole line only: a pin name may contain the sentinel's text.
+        if line == _LIMIT_CENSUS_UNSUPPORTED:
             return result
         if line == _LIMIT_CENSUS_OK:
             closed = True

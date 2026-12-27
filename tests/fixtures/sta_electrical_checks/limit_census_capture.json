@@ -2,7 +2,7 @@
   "engine": "OpenROAD 26Q3-1510-g6cb3f2b704",
   "mode": "def",
   "note": "Real `run_sta` session on request.json / top.def / top.spef (sky130_fd_sc_hd ff_n40C_1v95): the electrical region of the retained session stdout, violator blocks followed by the limit-census blocks of issue #11278. Replay it through `_electrical_checks_block`.",
-  "electrical_region": "===KLT_STA_MAX_SLEW_BEGIN===\nmax slew\n\nPin                                       Limit       Slew      Slack\n---------------------------------------------------------------------\nff1/Q                                   1.50568   38.58009  -37.07441 (VIOLATED)\nKLT_ELECTRICAL_NET ff1/Q q1\n\n\nKLT_ELECTRICAL_OK\n===KLT_STA_MAX_SLEW_END===\n===KLT_STA_MAX_SLEW_CENSUS_BEGIN===\nKLT_LIMIT_CENSUS population=22 limited=6 unlimited=5 skipped=11\nKLT_LIMIT_UNLIMITED d1\nKLT_LIMIT_UNLIMITED d2\nKLT_LIMIT_UNLIMITED q1\nKLT_LIMIT_UNLIMITED q2\nKLT_LIMIT_UNLIMITED rst_n\nKLT_LIMIT_CENSUS_OK\n===KLT_STA_MAX_SLEW_CENSUS_END===\n===KLT_STA_MAX_CAP_BEGIN===\nmax capacitance\n\nPin                                       Limit        Cap      Slack\n---------------------------------------------------------------------\nff1/Q                                   0.23072    6.00000   -5.76928 (VIOLATED)\nKLT_ELECTRICAL_NET ff1/Q q1\n\n\nKLT_ELECTRICAL_OK\n===KLT_STA_MAX_CAP_END===\n===KLT_STA_MAX_CAP_CENSUS_BEGIN===\nKLT_LIMIT_CENSUS population=22 limited=2 unlimited=9 skipped=11\nKLT_LIMIT_UNLIMITED ff1/D\nKLT_LIMIT_UNLIMITED ff1/RESET_B\nKLT_LIMIT_UNLIMITED ff2/D\nKLT_LIMIT_UNLIMITED ff2/RESET_B\nKLT_LIMIT_UNLIMITED d1\nKLT_LIMIT_CENSUS_OK\n===KLT_STA_MAX_CAP_CENSUS_END===\n===KLT_STA_MIN_PULSE_BEGIN===\nKLT_ELECTRICAL_OK\n===KLT_STA_MIN_PULSE_END===\n===KLT_STA_MIN_PULSE_CENSUS_BEGIN===\nKLT_LIMIT_CENSUS population=4 limited=4 unlimited=0 skipped=0\nKLT_LIMIT_CENSUS_OK\n===KLT_STA_MIN_PULSE_CENSUS_END===\n===KLT_STA_MIN_PERIOD_BEGIN===\nKLT_ELECTRICAL_OK\n===KLT_STA_MIN_PERIOD_END===\n===KLT_STA_MIN_PERIOD_CENSUS_BEGIN===\nKLT_LIMIT_CENSUS population=2 limited=0 unlimited=2 skipped=0\nKLT_LIMIT_UNLIMITED ff1/CLK\nKLT_LIMIT_UNLIMITED ff2/CLK\nKLT_LIMIT_CENSUS_OK\n===KLT_STA_MIN_PERIOD_CENSUS_END===",
+  "electrical_region": "===KLT_STA_MAX_SLEW_BEGIN===\nmax slew\n\nPin                                       Limit       Slew      Slack\n---------------------------------------------------------------------\nff1/Q                                   1.50568   38.58009  -37.07441 (VIOLATED)\nKLT_ELECTRICAL_NET ff1/Q q1\n\n\nKLT_ELECTRICAL_OK\n===KLT_STA_MAX_SLEW_END===\n===KLT_STA_MAX_SLEW_CENSUS_BEGIN===\nKLT_LIMIT_CENSUS population=22 limited=6 unlimited=5 skipped=11\nKLT_LIMIT_UNLIMITED d1\nKLT_LIMIT_UNLIMITED d2\nKLT_LIMIT_UNLIMITED q1\nKLT_LIMIT_UNLIMITED q2\nKLT_LIMIT_UNLIMITED rst_n\nKLT_LIMIT_CENSUS_OK\n===KLT_STA_MAX_SLEW_CENSUS_END===\n===KLT_STA_MAX_CAP_BEGIN===\nmax capacitance\n\nPin                                       Limit        Cap      Slack\n---------------------------------------------------------------------\nff1/Q                                   0.23072    6.00000   -5.76928 (VIOLATED)\nKLT_ELECTRICAL_NET ff1/Q q1\n\n\nKLT_ELECTRICAL_OK\n===KLT_STA_MAX_CAP_END===\n===KLT_STA_MAX_CAP_CENSUS_BEGIN===\nKLT_LIMIT_CENSUS population=22 limited=2 unlimited=3 skipped=17\nKLT_LIMIT_UNLIMITED d1\nKLT_LIMIT_UNLIMITED d2\nKLT_LIMIT_UNLIMITED rst_n\nKLT_LIMIT_CENSUS_OK\n===KLT_STA_MAX_CAP_CENSUS_END===\n===KLT_STA_MIN_PULSE_BEGIN===\nKLT_ELECTRICAL_OK\n===KLT_STA_MIN_PULSE_END===\n===KLT_STA_MIN_PULSE_CENSUS_BEGIN===\nKLT_LIMIT_CENSUS population=4 limited=4 unlimited=0 skipped=0\nKLT_LIMIT_CENSUS_OK\n===KLT_STA_MIN_PULSE_CENSUS_END===\n===KLT_STA_MIN_PERIOD_BEGIN===\nKLT_ELECTRICAL_OK\n===KLT_STA_MIN_PERIOD_END===\n===KLT_STA_MIN_PERIOD_CENSUS_BEGIN===\nKLT_LIMIT_CENSUS population=2 limited=0 unlimited=2 skipped=0\nKLT_LIMIT_UNLIMITED ff1/CLK\nKLT_LIMIT_UNLIMITED ff2/CLK\nKLT_LIMIT_CENSUS_OK\n===KLT_STA_MIN_PERIOD_CENSUS_END===",
   "expected": {
     "max_transition": {
       "count_unit": "pins",
@@ -22,15 +22,13 @@
       "count_unit": "pins",
       "population": 22,
       "limited_count": 2,
-      "unlimited_count": 9,
+      "unlimited_count": 3,
       "unlimited_sample": [
-        "ff1/D",
-        "ff1/RESET_B",
-        "ff2/D",
-        "ff2/RESET_B",
-        "d1"
+        "d1",
+        "d2",
+        "rst_n"
       ],
-      "skipped_count": 11
+      "skipped_count": 17
     },
     "min_pulse_width": {
       "count_unit": "checks",

@@ -272,28 +272,51 @@ def _violators(key):
 
 
 def test_census_counts_the_populations_the_engine_evaluates():
-    """The pin classes skip the ideal-clock fanout; the register classes
-    count register clock pins with a clock and skip unclocked ones; the
-    pulse-width class counts each edge as its own check."""
-    pins, periods, edges = (
+    """Each class applies the engine's own skips: ideal clocks for both
+    maximum-limit classes, non-drivers and constants for capacitance alone,
+    and clock ends for the two minimum-limit classes, the pulse-width one
+    counting each edge as its own check."""
+    slew, cap, periods, edges = (
         "\n".join(census._limit_census_lines("b", "e", flag, population))
         for flag, population in (
-            ("-max_slew", "pins"),
-            ("-min_period", "register_pins"),
-            ("-min_pulse_width", "register_edges"),
+            ("-max_slew", "slew_pins"),
+            ("-max_capacitance", "cap_pins"),
+            ("-min_period", "clock_end_pins"),
+            ("-min_pulse_width", "clock_end_edges"),
         )
     )
-    assert "::sta::is_ideal_clock $klt_pin" in pins
-    assert "[::sta::get_ports_or_pins *]" in pins
-    assert "is_register_clock" not in pins
+    for text in (slew, cap, periods, edges):
+        assert "[::sta::get_ports_or_pins *]" in text
+        assert 'error "limit census does not add up' in text
+    for text in (slew, cap):
+        assert "::sta::is_ideal_clock $klt_pin" in text
+        assert "is_register_clock" not in text
+    assert "is_driver" in cap and "pin_sim_logic_value" in cap
+    assert "is_driver" not in slew and "pin_sim_logic_value" not in slew
     for text in (periods, edges):
-        assert "get_property $klt_pin is_register_clock" in text
         assert "get_property $klt_pin clocks" in text
+        assert "out_edge_iterator" in text
         assert "is_ideal_clock" not in text
     assert "foreach klt_edge {low high}" in edges
-    assert 'eq "(low)"' in edges and 'eq "(high)"' in edges
     assert "(low)" not in periods
-    assert 'error "limit census does not add up' in pins
+
+
+@pytest.mark.parametrize("key", _CLASSES)
+def test_a_pin_name_holding_the_unsupported_sentinel_is_data(key):
+    name = "port_KLT_LIMIT_CENSUS_UNSUPPORTED"
+    result = _parse(key, _census_block(key, (1, 0, 1, 0), name))
+    assert result["unlimited_sample"] == [name]
+
+
+@pytest.mark.parametrize("key", _CLASSES)
+def test_an_oversized_count_is_unknown_not_an_error(key):
+    """Past Python's integer-string limit ``int`` raises; the rest of the
+    block must survive."""
+    huge = "9" * 4301
+    stdout = _census_block(key, (huge, huge, 0, 0))
+    block = electrical._electrical_checks_block(stdout, has_spef=False)
+    assert block[key]["limit_census"] == census._empty_census(_CLASSES[key][2])
+    assert block["parasitics_source"] == "none"
 
 
 # -- captured real-engine output -------------------------------------------- #
@@ -302,9 +325,9 @@ def test_census_counts_the_populations_the_engine_evaluates():
 def test_captured_def_session_replays_to_the_recorded_census():
     """Real OpenROAD ``26Q3-1510-g6cb3f2b704`` output on the fixture DEF +
     SPEF (sky130_fd_sc_hd ``ff_n40C_1v95``): six clock-buffer/flop pins and
-    the ``clk`` port are ideal-clock fanout (11 of 22 pins skipped for the
-    maximum-limit classes), the flops' ``RESET_B`` and input pins carry no
-    ``max_capacitance``, and sky130 declares no ``min_period`` anywhere."""
+    the ``clk`` port are ideal-clock fanout (11 of 22 pins), capacitance also
+    skips the six other pins that drive nothing, the other input ports carry no
+    limit, and sky130 declares no ``min_period`` anywhere."""
     capture = json.loads((_FIXTURE / "limit_census_capture.json").read_text())
     block = electrical._electrical_checks_block(
         capture["electrical_region"], has_spef=True
@@ -315,7 +338,7 @@ def test_captured_def_session_replays_to_the_recorded_census():
         "pins", 22, 6, 5, ["d1", "d2", "q1", "q2", "rst_n"], 11
     )
     assert block["max_capacitance"]["limit_census"] == _census(
-        "pins", 22, 2, 9, ["ff1/D", "ff1/RESET_B", "ff2/D", "ff2/RESET_B", "d1"], 11
+        "pins", 22, 2, 3, ["d1", "d2", "rst_n"], 17
     )
     assert block["min_period"]["limit_census"] == _census(
         "pins", 2, 0, 2, ["ff1/CLK", "ff2/CLK"], 0

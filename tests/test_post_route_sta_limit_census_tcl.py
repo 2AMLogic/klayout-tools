@@ -2,7 +2,7 @@
 
 The census (issue #11278) counts pins inside the OpenSTA session. These tests
 run the real emitted Tcl against a stubbed OpenSTA surface -- a fixed little
-design of instance pins, ports, ideal-clock fanout and register clock pins,
+design of instance pins, ports, timing arcs, constants and clocks,
 and canned ``report_check_types`` tables -- and parse the result exactly as
 ``klt sta`` does. The real engine is exercised by the ``live_openroad`` tests
 in ``tests/test_post_route_sta_limit_census_live.py``.
@@ -19,15 +19,22 @@ from test_post_route_sta_limit_census import _census
 
 #: The OpenSTA surface the census calls, over one fixed little design:
 #: ``::klt_inst_pins`` are the instance pins, ``::klt_ports`` the ports,
+#: ``::klt_arcs`` the roles of the timing arcs out of each pin,
+#: ``::klt_drivers`` the driver pins, ``::klt_constant`` the constant ones,
 #: ``::klt_ideal`` the ideal-clock fanout, ``::klt_registers`` the register
-#: clock pins and ``::klt_clocked`` those a clock reaches. A pin object is
-#: ``pin:<name>`` and ``report_check_types`` tables come from files.
+#: clock pins and ``::klt_clocked`` the pins a clock reaches. A pin object is
+#: ``pin:<name>`` (also a command, as are its vertex and arcs) and
+#: ``report_check_types`` tables come from files: ``report<flag>``, or
+#: ``census<flag>`` for the census call alone when that file exists.
 _STUBS = r"""
 set klt_dir [lindex $argv 0]
 namespace eval sta {}
 proc sta::redirect_string_begin {} {}
 proc sta::redirect_string_end {} {
-  set path [file join $::klt_dir report[string trimleft $::klt_flag -]]
+  set name [string trimleft $::klt_flag -]
+  set path [file join $::klt_dir report$name]
+  set census [file join $::klt_dir census$name]
+  if {!$::klt_violators && [file exists $census]} { set path $census }
   if {![file exists $path]} { return "" }
   set fh [open $path r]
   set data [read $fh]
@@ -35,51 +42,94 @@ proc sta::redirect_string_end {} {
   return $data
 }
 proc set_cmd_units {args} {}
-proc report_check_types {args} { set ::klt_flag [lindex $args 0] }
+proc report_check_types {args} {
+  set ::klt_flag [lindex $args 0]
+  set ::klt_violators [expr {"-violators" in $args}]
+}
 proc get_pins {args} { return $::klt_inst_pins }
 proc get_nets {args} { return {} }
 proc sta::get_ports_or_pins {args} { return $::klt_ports }
-proc sta::is_ideal_clock {pin} {
-  return [expr {[lsearch -exact $::klt_ideal $pin] >= 0}]
+proc sta::is_ideal_clock {pin} { return [expr {$pin in $::klt_ideal}] }
+proc sta::pin_sim_logic_value {pin} {
+  return [expr {$pin in $::klt_constant ? "1" : "X"}]
 }
 proc get_full_name {obj} { return [string range $obj 4 end] }
 proc get_property {pin prop} {
   if {$prop eq "is_register_clock"} {
-    return [expr {[lsearch -exact $::klt_registers $pin] >= 0}]
+    return [expr {$pin in $::klt_registers}]
   }
-  if {[lsearch -exact $::klt_clocked $pin] >= 0} { return [list clk] }
+  if {$pin in $::klt_clocked} { return [list clk] }
   return {}
 }
-set klt_inst_pins [list pin:u1/A pin:u1/Y pin:ff1/CLK pin:ff1/D \
-  pin:ff1/Q pin:lat1/GATE pin:ff9/CLK]
+proc klt_pin {pin method} {
+  if {$method eq "is_driver"} { return [expr {$pin in $::klt_drivers}] }
+  return [list vertex:$pin]
+}
+proc klt_vertex {pin method} {
+  set ::klt_pending {}
+  if {[dict exists $::klt_arcs $pin]} { set ::klt_pending [dict get $::klt_arcs $pin] }
+  return klt_iterator
+}
+proc klt_iterator {method} {
+  if {$method eq "has_next"} { return [expr {[llength $::klt_pending] > 0}] }
+  if {$method eq "next"} {
+    set role [lindex $::klt_pending 0]
+    set ::klt_pending [lrange $::klt_pending 1 end]
+    interp alias {} arc:$role {} klt_arc $role
+    return arc:$role
+  }
+}
+proc klt_arc {role method} {
+  if {$method eq "role"} { return $role }
+  return 0
+}
+set klt_inst_pins [list pin:u1/A pin:u1/Y pin:ff1/CLK pin:ff1/D pin:ff1/Q \
+  pin:ff1/RESET_B pin:lat1/GATE pin:ff9/CLK pin:tie/HI pin:icg/CLK]
 set klt_ports {pin:clk pin:din pin:dout}
+foreach klt_pin [concat $klt_inst_pins $klt_ports] {
+  interp alias {} $klt_pin {} klt_pin $klt_pin
+  interp alias {} vertex:$klt_pin {} klt_vertex $klt_pin
+}
+set klt_arcs [dict create \
+  pin:u1/A {combinational} pin:u1/Y {wire} pin:ff1/Q {wire} \
+  pin:ff1/CLK {{Reg Clk to Q} setup} pin:ff1/RESET_B {width {Reg Set/Clr}} \
+  pin:lat1/GATE {{Latch En to Q}} pin:ff9/CLK {{Reg Clk to Q}} \
+  pin:tie/HI {wire} pin:icg/CLK {setup combinational} \
+  pin:clk {wire} pin:din {wire}]
+set klt_drivers {pin:u1/Y pin:ff1/Q pin:tie/HI pin:clk pin:din}
+set klt_constant {pin:tie/HI}
 set klt_ideal {pin:clk pin:ff1/CLK}
-set klt_registers {pin:ff1/CLK pin:lat1/GATE pin:ff9/CLK}
-set klt_clocked {pin:ff1/CLK pin:lat1/GATE}
+set klt_registers {pin:ff1/CLK pin:lat1/GATE pin:ff9/CLK pin:icg/CLK}
+set klt_clocked {pin:clk pin:ff1/CLK pin:ff1/RESET_B pin:lat1/GATE pin:icg/CLK}
 """
 
-#: The engine tables: ten pins, two of them in the ideal-clock fanout. The
-#: slew table holds a violator too -- a violator was compared, so it counts.
+
+def _table(*rows: str) -> str:
+    """A report as the engine prints it: a header closed by a dashed rule."""
+    return "\n".join(
+        ["Pin                    Limit    Value    Slack", "-" * 48, *rows]
+    )
+
+
+#: The engine tables. The slew table holds a violator too -- a violator was
+#: compared, so it counts. A flop ``RESET_B`` a clock reaches is checked for
+#: pulse width and period like a register clock pin.
 _TABLES = {
-    "-max_slew": "\n".join(
-        [
-            "Pin                    Limit    Slew    Slack",
-            "------------------------------------------------",
-            "u1/Y                   1.50000  0.10000  1.40000 (MET)",
-            "",
-            "ff1/D                  1.50000  0.00000  1.50000 (MET)",
-            "ff1/Q                  1.50000  1.90000 -0.40000 (VIOLATED)",
-        ]
+    "-max_slew": "max slew\n\n"
+    + _table(
+        "u1/Y                   1.50000  0.10000  1.40000 (MET)",
+        "",
+        "ff1/D                  1.50000  0.00000  1.50000 (MET)",
+        "ff1/Q                  1.50000  1.90000 -0.40000 (VIOLATED)",
     ),
-    "-max_capacitance": "u1/Y 0.10000 0.01000 0.09000 (MET)",
-    "-min_pulse_width": "\n".join(
-        [
-            "ff1/CLK (low)          0.20000  1.00000  0.80000 (MET)",
-            "lat1/GATE (high)       0.16000  1.00000  0.84000 (MET)",
-            "ff1/CLK (high)         0.14000  1.00000  0.86000 (MET)",
-        ]
+    "-max_capacitance": _table("u1/Y 0.10000 0.01000 0.09000 (MET)"),
+    "-min_pulse_width": _table(
+        "ff1/RESET_B (low)      0.17000  0.07000 -0.10000 (VIOLATED)",
+        "ff1/CLK (low)          0.20000  1.00000  0.80000 (MET)",
+        "lat1/GATE (high)       0.16000  1.00000  0.84000 (MET)",
+        "ff1/CLK (high)         0.14000  1.00000  0.86000 (MET)",
     ),
-    "-min_period": "Pin    Min     Period    Slack\n",
+    "-min_period": _table("ff1/RESET_B 0.15000 1.00000 -0.85000 (VIOLATED)"),
 }
 
 needs_tclsh = pytest.mark.skipif(
@@ -88,8 +138,10 @@ needs_tclsh = pytest.mark.skipif(
 
 
 def _run_census_tcl(
-    tmp_path, *, tables=_TABLES, stubs=_STUBS
+    tmp_path, *, tables=_TABLES, stubs=_STUBS, census_tables=None
 ) -> subprocess.CompletedProcess:
+    for flag, table in (census_tables or {}).items():
+        (tmp_path / f"census{flag.lstrip('-')}").write_text(table + "\n")
     for flag, table in tables.items():
         (tmp_path / f"report{flag.lstrip('-')}").write_text(table + "\n")
     script = tmp_path / "census.tcl"
@@ -102,48 +154,96 @@ def _run_census_tcl(
     )
 
 
+#: The exact censuses of the stubbed design over :data:`_TABLES`.
+_EXPECTED = {
+    "max_transition": _census(
+        "pins",
+        13,
+        3,
+        8,
+        ["u1/A", "ff1/RESET_B", "lat1/GATE", "ff9/CLK", "tie/HI"],
+        2,
+    ),
+    "max_capacitance": _census("pins", 13, 1, 2, ["ff1/Q", "din"], 10),
+    "min_pulse_width": _census(
+        "checks", 8, 4, 2, ["ff1/RESET_B (high)", "lat1/GATE (low)"], 2
+    ),
+    "min_period": _census("pins", 4, 1, 2, ["ff1/CLK", "lat1/GATE"], 1),
+}
+
+
 @needs_tclsh
 def test_emitted_tcl_censuses_the_stubbed_design(tmp_path):
-    """Ten pins: ``clk`` and ``ff1/CLK`` are ideal-clock fanout (skipped for
-    the maximum-limit classes, clocked registers for the minimum ones),
-    ``ff9/CLK`` is a register clock pin no clock reaches (skipped twice for
-    pulse width), ``lat1/GATE`` declares no low pulse-width limit."""
+    """Thirteen pins. ``clk`` and ``ff1/CLK`` are ideal-clock fanout. Only the
+    drivers ``u1/Y``, ``ff1/Q`` and ``din`` are capacitance candidates: the
+    loads, the output port and the constant ``tie/HI`` are skipped, not
+    unlimited. The clock ends are ``ff1/CLK``, ``lat1/GATE`` and the clocked
+    ``ff1/RESET_B``, plus the unclocked register ``ff9/CLK`` (skipped, twice
+    for pulse width); ``icg/CLK`` has a combinational arc onward, so it is no
+    clock end."""
     result = _run_census_tcl(tmp_path)
 
     assert (result.returncode, result.stderr) == (0, "")
     block = electrical._electrical_checks_block(result.stdout, has_spef=False)
-    assert block["max_transition"]["limit_census"] == _census(
-        "pins", 10, 3, 5, ["u1/A", "lat1/GATE", "ff9/CLK", "din", "dout"], 2
-    )
-    assert block["max_capacitance"]["limit_census"] == _census(
-        "pins", 10, 1, 7, ["u1/A", "ff1/D", "ff1/Q", "lat1/GATE", "ff9/CLK"], 2
-    )
-    assert block["min_pulse_width"]["limit_census"] == _census(
-        "checks", 6, 3, 1, ["lat1/GATE (low)"], 2
-    )
-    assert block["min_period"]["limit_census"] == _census(
-        "pins", 3, 0, 2, ["ff1/CLK", "lat1/GATE"], 1
-    )
+    for key, expected in _EXPECTED.items():
+        assert block[key]["limit_census"] == expected, key
     # The violator fields are exactly what the tables say.
     assert block["max_transition"]["violation_count"] == 1
     assert block["max_transition"]["worst_pin"] == "ff1/Q"
     assert block["max_capacitance"]["violation_count"] == 0
-    assert block["min_pulse_width"]["coverage"] == "checked"
-    assert block["min_period"]["coverage"] == "checked"
+    assert block["min_pulse_width"]["worst_pin"] == "ff1/RESET_B"
+    assert block["min_period"]["worst_pin"] == "ff1/RESET_B"
+
+
+#: Ways a census table can be damaged, applied to its last row.
+_DAMAGE = {
+    "trailing_junk": lambda table: table + " {x",
+    "cut_short": lambda table: table.rsplit(" ", 4)[0] + " (MET)",
+    "two_rows_merged": lambda table: table + table.splitlines()[-1],
+    "not_a_number": lambda table: table.rsplit(" ", 2)[0] + " {x (MET)",
+    "no_header_rule": lambda table: table.replace("-" * 48, ""),
+}
+
+
+@needs_tclsh
+@pytest.mark.parametrize("damage", _DAMAGE)
+@pytest.mark.parametrize(
+    ("key", "flag"),
+    [
+        ("max_transition", "-max_slew"),
+        ("max_capacitance", "-max_capacitance"),
+        ("min_pulse_width", "-min_pulse_width"),
+        ("min_period", "-min_period"),
+    ],
+)
+def test_emitted_tcl_reports_unknown_on_an_unreadable_row(tmp_path, key, flag, damage):
+    """A row the census cannot read must not leave its pin looking unlimited:
+    that class reads unknown, while its violator fields and the other classes
+    are untouched."""
+    damaged = _DAMAGE[damage](_TABLES[flag])
+    result = _run_census_tcl(tmp_path, census_tables={flag: damaged})
+
+    assert (result.returncode, result.stderr) == (0, "")
+    block = electrical._electrical_checks_block(result.stdout, has_spef=False)
+    unit = _EXPECTED[key]["count_unit"]
+    assert block[key]["limit_census"] == census._empty_census(unit)
+    assert block["max_transition"]["violation_count"] == 1
+    for other, expected in _EXPECTED.items():
+        if other != key:
+            assert block[other]["limit_census"] == expected, other
 
 
 @needs_tclsh
 def test_emitted_tcl_reports_unknown_when_a_census_query_raises(tmp_path):
     """An engine build without ``sta::is_ideal_clock`` (or a session with no
     linked design) must not take the violator tables or the other classes
-    with it: the two pin censuses print the unsupported line, every block
-    still closes, and the register censuses, which never call the missing
-    query, are still reported."""
+    with it: the two maximum-limit censuses print the unsupported line, every
+    block still closes, and the minimum-limit censuses, which never call the
+    missing query, are still reported."""
     broken = _STUBS.replace(
         "proc sta::is_ideal_clock {pin} {", "proc sta::no_such_command {pin} {"
-    ).replace("::sta::is_ideal_clock $klt_pin", "::sta::no_such_command $klt_pin")
-    tables = {**_TABLES, "-max_slew": "ff1/Q 1.50000 1.90000 -0.40000 (VIOLATED)"}
-    result = _run_census_tcl(tmp_path, tables=tables, stubs=broken)
+    )
+    result = _run_census_tcl(tmp_path, stubs=broken)
 
     assert (result.returncode, result.stderr) == (0, "")
     assert result.stdout.count("KLT_LIMIT_CENSUS_UNSUPPORTED") == 2
@@ -156,12 +256,8 @@ def test_emitted_tcl_reports_unknown_when_a_census_query_raises(tmp_path):
     ) == (1, "ff1/Q")
     for key in ("max_transition", "max_capacitance"):
         assert block[key]["limit_census"] == census._empty_census("pins"), key
-    assert block["min_pulse_width"]["limit_census"] == _census(
-        "checks", 6, 3, 1, ["lat1/GATE (low)"], 2
-    )
-    assert block["min_period"]["limit_census"] == _census(
-        "pins", 3, 0, 2, ["ff1/CLK", "lat1/GATE"], 1
-    )
+    for key in ("min_pulse_width", "min_period"):
+        assert block[key]["limit_census"] == _EXPECTED[key], key
 
 
 @needs_tclsh
@@ -171,8 +267,10 @@ def test_emitted_tcl_reports_unknown_when_a_pin_name_does_not_match(tmp_path):
     population that does not hold it."""
     tables = {
         **_TABLES,
-        "-max_capacitance": "u1/Y 0.10000 0.01000 0.09000 (MET)\n"
-        "ghost/Z 0.10000 0.01000 0.09000 (MET)",
+        "-max_capacitance": _table(
+            "u1/Y 0.10000 0.01000 0.09000 (MET)",
+            "ghost/Z 0.10000 0.01000 0.09000 (MET)",
+        ),
     }
     result = _run_census_tcl(tmp_path, tables=tables)
 

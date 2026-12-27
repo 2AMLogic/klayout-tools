@@ -144,7 +144,7 @@ def _electrical_check_lines() -> list[str]:
             _MAX_SLEW_END,
             _MAX_SLEW_CENSUS_BEGIN,
             _MAX_SLEW_CENSUS_END,
-            "pins",
+            "slew_pins",
         ),
         (
             "-max_capacitance",
@@ -152,7 +152,7 @@ def _electrical_check_lines() -> list[str]:
             _MAX_CAP_END,
             _MAX_CAP_CENSUS_BEGIN,
             _MAX_CAP_CENSUS_END,
-            "pins",
+            "cap_pins",
         ),
         (
             "-min_pulse_width",
@@ -160,7 +160,7 @@ def _electrical_check_lines() -> list[str]:
             _MIN_PULSE_END,
             _MIN_PULSE_CENSUS_BEGIN,
             _MIN_PULSE_CENSUS_END,
-            "register_edges",
+            "clock_end_edges",
         ),
         (
             "-min_period",
@@ -168,7 +168,7 @@ def _electrical_check_lines() -> list[str]:
             _MIN_PERIOD_END,
             _MIN_PERIOD_CENSUS_BEGIN,
             _MIN_PERIOD_CENSUS_END,
-            "register_pins",
+            "clock_end_pins",
         ),
     ):
         lines += [

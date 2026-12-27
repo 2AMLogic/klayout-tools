@@ -55,7 +55,9 @@ counts are asserted.)
   the ports). The ideal clock's fanout -- the clock buffers, the flops'
   `CLK` pins and the `clk` port -- is 11 pins the engine leaves out of the
   maximum-limit classes (`skipped_count`). Six pins carry a `max_transition`
-  and two a `max_capacitance` (the flops' `Q`), so the five ports are
-  unlimited for the first and nine pins for the second; both flops carry low
+  and two a `max_capacitance` (the flops' `Q`). The five other ports are
+  unlimited for the first. Capacitance also skips the six other pins that
+  drive nothing (the flops' `D` and `RESET_B`, `q1`, `q2`; 17 skipped in
+  all), leaving `d1`, `d2` and `rst_n` unlimited; both flops carry low
   and high pulse-width limits; no `min_period` exists in sky130, so that
   class reads `checked` / 0 violators with `limited_count: 0`.

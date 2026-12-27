@@ -11,10 +11,11 @@
   `unlimited_sample` (first 5) and `skipped_count`, with
   `limited + unlimited + skipped == population`. The population is the one
   OpenSTA evaluates (verified on `26Q3-1510-g6cb3f2b704`): every instance
-  pin and port for the maximum-limit classes, less the ideal-clock fanout the
-  engine leaves out (`skipped_count`, so those pins are never reported as
-  compared); the `low` and `high` edge of each clocked register clock pin for
-  `min_pulse_width`; clocked register clock pins for `min_period`. A class
+  pin and port for the maximum-limit classes, less the ideal-clock fanout
+  and, for `max_capacitance`, the non-drivers and constant drivers the engine
+  leaves out (`skipped_count`, so those pins are never reported as
+  compared); the `low` and `high` edge of each clock end a clock reaches for
+  `min_pulse_width`; those clock ends for `min_period`. A class
   with no limit anywhere now reads `limited_count: 0`. The census is read
   from its own marker block, so when it cannot run or be read every member
   but `count_unit` is `null` -- never `0` -- and `coverage`, the violator

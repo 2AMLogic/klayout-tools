@@ -823,23 +823,32 @@ The population and unit are the engine's own, established on OpenROAD
 
 - `max_transition`, `max_capacitance` -- **pins**: every instance pin and
   port of the linked design, `population` equal to the session's pin count.
-  `limited_count` is the number of distinct pins in the engine's table; the
+  `limited_count` is the number of distinct pins in the engine's table. The
   pins of nets in the fanout of an ideal clock are `skipped_count`, because
   OpenSTA leaves them out of both checks (`verilog` mode is always
-  ideal-clock, so its clock-tree pins are all here). With a propagated clock
-  `skipped_count` is `0`. On sky130 every instance pin carries a
-  `max_transition` and every output pin a `max_capacitance`, so the
-  unlimited pins are the ports for `max_transition` and the input pins and
-  ports for `max_capacitance`.
-- `min_pulse_width` -- **checks**, one per register clock pin and edge: the
-  `low` and the `high` edge of each register clock pin a clock reaches, so a
-  flop's `CLK` is two checks and `unlimited_sample` reads `lat/GATE (low)`.
-  A register clock pin no clock reaches (an unclocked register) is skipped
-  twice. A pin that merely carries a `min_pulse_width` arc, such as a flop's
-  `RESET_B`, is not in the population: the engine evaluates this check at
-  register clock pins only.
-- `min_period` -- **pins**: the register clock pins a clock reaches,
-  unclocked ones skipped.
+  ideal-clock, so its clock-tree pins are all here); with a propagated clock
+  none are.
+- `max_capacitance` alone also skips every pin that is not a driver (instance
+  inputs, output ports) and every constant driver (both outputs of a tie
+  cell, for one): OpenSTA checks capacitance only on non-constant drivers,
+  whatever limit the Liberty declares. On sky130 every instance pin carries a
+  `max_transition` and every output pin a `max_capacitance`, so the unlimited
+  pins are the ports for `max_transition` and the input ports for
+  `max_capacitance`.
+- `min_pulse_width` -- **checks**, one per pin and edge: the `low` and the
+  `high` edge of every *clock end* a clock reaches, so a flop's `CLK` is two
+  checks and `unlimited_sample` reads `lat/GATE (low)`. A clock end is
+  OpenSTA's own notion: a pin or port with no enabled wire or combinational
+  timing arc out of it. That is each register clock pin, and also any other
+  pin a clock stops at -- a flop's `RESET_B` with a clock on the reset net, a
+  data input fed by a clock, an output port carrying one. A register clock
+  pin no clock reaches (an unclocked register) is skipped twice. A `RESET_B`
+  with no clock on it is not in the population.
+- `min_period` -- **pins**: the same clock ends, one each, unclocked register
+  clock pins skipped.
+
+A census table row that cannot be read in full makes that class's census
+unknown (`null`), so a damaged row never turns its pin into an unlimited one.
 
 A class with no limit anywhere reads `limited_count: 0` and
 `unlimited_count == population - skipped_count`; a clean design over the

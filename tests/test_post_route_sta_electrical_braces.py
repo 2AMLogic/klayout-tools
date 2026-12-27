@@ -40,6 +40,7 @@ proc get_pins {args} {
   return {}
 }
 proc get_nets {args} { return [list n1] }
+proc sta::get_ports_or_pins {args} { return {} }
 proc get_full_name {obj} { return $obj }
 """
 
@@ -170,10 +171,10 @@ def test_corrupt_row_keeps_script_running_and_is_attributed(
     assert block["max_capacitance"]["violation_count"] == 1
     assert block["min_pulse_width"]["coverage"] == "checked"
     assert block["min_period"]["coverage"] == "checked"
-    # The census blocks (issue #11278) all closed too. These stubs have no
-    # port query, so the two pin censuses took their unsupported exit and
-    # read as unknown -- never as zero -- while the two register censuses
-    # ran over no pins; neither touched the violator fields above.
+    # The census blocks (issue #11278) all closed too. These canned tables
+    # have no header rule, so the two maximum-limit censuses read them as
+    # unreadable -- never as zero -- while the two minimum-limit censuses ran
+    # over an empty report and no pins; neither touched the violator fields.
     assert result.stdout.count("KLT_LIMIT_CENSUS_UNSUPPORTED") == 2
     assert result.stdout.count("KLT_LIMIT_CENSUS_OK") == 2
     for key in ("max_transition", "max_capacitance"):
