@@ -13,6 +13,7 @@ from helpers.subprocess_fakes import fake_completed
 from klayout_tools import output_lock, remote_transport, sim, sim_commands, sim_decks
 from klayout_tools import sim_batch as sb
 from klayout_tools.cli import main
+from klayout_tools.sim_decks_jobs import EARLIER_JOBS_FILENAME
 from klayout_tools.sim_errors import SimError
 from test_output_lock import holder_factory as holder_factory
 from test_sim_batch import (
@@ -88,6 +89,37 @@ def _deck_refusal(tmp_path, monkeypatch):
     runner.queue("launch", fake_completed(stderr=_VCPU_REFUSAL, returncode=1))
     req = write_request(tmp_path, _request(tmp_path, count=3))
     return ["sim", str(req), "--wait-for-capacity", "0", "--format", "json"]
+
+
+@pytest.mark.parametrize("retarget_at_launch", [False, True])
+def test_a_deck_refusal_preserves_the_earlier_job_record(
+    tmp_path, monkeypatch, capsys, retarget_at_launch
+):
+    argv = _deck_refusal(tmp_path, monkeypatch)
+    outdir = tmp_path / "out"
+    outdir.mkdir()
+    record = outdir / EARLIER_JOBS_FILENAME
+    previous = b'{"jobs": [], "abandoned": ["klt-sim-abandoned"]}\n'
+    record.write_bytes(previous)
+    alias = tmp_path / "report.json"
+    alias.symlink_to(tmp_path / "evidence.json" if retarget_at_launch else record)
+    runner = sb._run_subprocess
+
+    def run(command, timeout_s):
+        if retarget_at_launch and "launch" in command:
+            alias.unlink()
+            alias.symlink_to(record)
+        return runner(command, timeout_s)
+
+    monkeypatch.setattr(sb, "_run_subprocess", run)
+    assert main([*argv, "-o", str(outdir), "--report-out", str(alias)]) == 1
+    error = json.loads(_document(capsys))["error"]
+    assert error["code"] == (
+        "batch_no_capacity" if retarget_at_launch else "sim_report_out_collision"
+    )
+    assert str(record) in error["message"]
+    assert bool(runner.calls) == retarget_at_launch
+    assert record.read_bytes() == previous
 
 
 @pytest.mark.skipif(output_lock.fcntl is None, reason="requires fcntl.flock")

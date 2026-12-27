@@ -133,22 +133,33 @@ def test_parallel_mos_use_evaluated_rfmode(
 
 @pytest.mark.parametrize("deck_name", ["sg13g2.lvs", "sg13cmos5l.lvs"])
 @pytest.mark.parametrize(
-    "model", ["rfnmos", "rfnmoshv", "rfpmos", "rfpmoshv", "$[RFNMOS]"]
+    ("model", "base"),
+    [
+        ("rfnmos", "SG13_LV_NMOS"),
+        ("rfnmoshv", "SG13_HV_NMOS"),
+        ("rfpmos", "SG13_LV_PMOS"),
+        ("rfpmoshv", "SG13_HV_PMOS"),
+        ("$[RFNMOS]", "SG13_LV_NMOS"),
+    ],
 )
 @pytest.mark.parametrize(
     ("second", "expected"), [("", 1), ("rfmode=1", 1), ("rfmode=0", 2)]
 )
 def test_omitted_rfmode_is_on_for_rf_model_names(
-    tmp_path, deck_name, model, second, expected
+    tmp_path, deck_name, model, base, second, expected
 ):
     """``rfnmos rfmode=0`` is an ordinary MOS to the deck: folding it into an
-    RF card that states no mode would hide a dropped device."""
+    RF card that states no mode would hide a dropped device. CMOS5L also names
+    it by its base class (issue #11169)."""
     cards = (
         f"M1 d g s b {model} w=1u l=0.13u\nM2 s g d b {model} w=2u l=0.13u {second}\n"
     )
     name = model.strip("$[]").upper()
+    counts = {name: expected}
+    if deck_name == "sg13cmos5l.lvs" and expected == 2:
+        counts = {name: 1, base: 1}
 
-    assert _census_of(tmp_path, cards, deck_name) == {name: expected}
+    assert _census_of(tmp_path, cards, deck_name) == counts
 
 
 def test_mos_modes_are_scoped_to_each_circuit(tmp_path):

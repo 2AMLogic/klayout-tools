@@ -10,28 +10,16 @@ from __future__ import annotations
 import os
 
 from . import sim_batch
+from .sim_decks_jobs import DECK_DIRECTORY_COLLISION_CODE, REPORT_OUT_COLLISION_CODE
 from .sim_errors import SimError
-from .sim_report_destination import protect_recovery_files
-
-#: ``error.code`` when the receipt or implicit attach report would replace the map.
-REPORT_OUT_COLLISION_CODE = "batch_shard_manifest_report_out"
-#: A submit output would occupy a directory needed to collect a deck.
-DECK_DIRECTORY_COLLISION_CODE = "batch_deck_directory_collision"
-
-
-def protect_single_receipt(outdir: str, artifacts_dir: str | None) -> None:
-    """Reserve the receipt of a list that is submitted as one job."""
-    if artifacts_dir is not None:
-        protect_recovery_files(os.path.join(outdir, sim_batch.BATCH_RECEIPT_FILENAME))
 
 
 def refuse_report_out(report_out: str | None, map_path: str) -> None:
-    """Check the caller's receipt destination against the actual split map."""
+    """Keep the shard map path available for a later attach or resume."""
     if report_out and os.path.realpath(report_out) == os.path.realpath(map_path):
         raise SimError(
-            f"--report-out '{report_out}' is the shard map this --submit-only "
-            f"writes ('{map_path}'): the submitted receipt would replace the only "
-            "map --attach can read. Pass another --report-out path",
+            f"--report-out '{report_out}' is the shard map ('{map_path}') used "
+            "by --attach and --resume. Pass another --report-out path",
             code=REPORT_OUT_COLLISION_CODE,
         )
 
@@ -71,4 +59,3 @@ def check_collection_dirs(
                     f"which conflicts with {output}",
                     code=DECK_DIRECTORY_COLLISION_CODE,
                 )
-    protect_recovery_files(map_path)  # rechecked at publication

@@ -71,11 +71,22 @@ from .place_and_route_base import PlaceAndRouteError
 #: routing layers (``Metal1``..``Metal5``, ``TopMetal1``, ``TopMetal2``,
 #: confirmed live via ``grep '^LAYER '``), matching that same LibreLane
 #: config's own ``RT_MAX_LAYER``.
+#:
+#: ``sg13cmos5l_stdcell`` (issue #11310) -> ``Metal2-TopMetal1``. Same
+#: LibreLane-only source at IHP-Open-PDK v.0.4.0's ``ihp-sg13cmos5l/libs.
+#: tech/librelane/config.tcl``: ``RT_MIN_LAYER "Metal2"`` / ``RT_MAX_LAYER
+#: "TopMetal1"`` verbatim, and the same ``Metal1``-reserved-for-pin-access
+#: rationale (``buf_4``'s ``A``/``X`` are ``LAYER Metal1``). The upper bound
+#: stops at ``TopMetal1`` because this 5-metal stack ends there: its own
+#: ``sg13cmos5l_tech.lef`` declares exactly five ``TYPE ROUTING`` layers
+#: (``Metal1``..``Metal4``, ``TopMetal1``) and states ``# Removed: Via4,
+#: Metal5, TopVia2, TopMetal2`` in its header.
 _ROUTING_LAYER_RANGE: dict[str, str] = {
     "sky130_fd_sc_hd": "met1-met5",
     "gf180mcu_fd_sc_mcu9t5v0": "Metal2-Metal5",
     "gf180mcu_fd_sc_mcu7t5v0": "Metal2-Metal5",
     "sg13g2_stdcell": "Metal2-TopMetal2",
+    "sg13cmos5l_stdcell": "Metal2-TopMetal1",
 }
 
 #: Per-cell-library **routing-layer stack**, bottom-up -- every layer the
@@ -121,6 +132,10 @@ _ROUTING_LAYER_RANGE: dict[str, str] = {
 #:   sg13g2_tech.lef`` :data:`_ROUTING_LAYER_RANGE` already cites for
 #:   declaring "exactly seven routing layers", again with ``Metal1``
 #:   reserved for pin access.
+#: - ``sg13cmos5l_stdcell`` -> ``Metal1``..``Metal4``, ``TopMetal1``, from
+#:   ``libs.ref/sg13cmos5l_stdcell/lef/sg13cmos5l_tech.lef`` at IHP-Open-PDK
+#:   v.0.4.0 (issue #11310): exactly five ``TYPE ROUTING`` layers, declared
+#:   in that order; no ``Metal5``/``TopMetal2`` exists in this stack.
 #:
 #: A ``cell_library`` absent from this table (or whose
 #: :data:`_ROUTING_LAYER_RANGE` endpoints are not both in its stack) simply
@@ -153,6 +168,13 @@ _ROUTING_LAYER_STACK: dict[str, tuple[str, ...]] = {
         "TopMetal1",
         "TopMetal2",
     ),
+    "sg13cmos5l_stdcell": (
+        "Metal1",
+        "Metal2",
+        "Metal3",
+        "Metal4",
+        "TopMetal1",
+    ),
 }
 
 # The GF180 library entries above describe the 5LM signal-routing platform.
@@ -171,6 +193,20 @@ def _signal_layer_range(
     if library is not None and "route_layers" in library:
         return library["route_layers"]
     return _ROUTING_LAYER_RANGE.get(cell_library)
+
+
+def _required_signal_layer_range(
+    cell_library: str, library: dict[str, Any] | None
+) -> str:
+    """The range ``set_routing_layers -signal`` opens for a library the
+    request validation has already established is known: ``request.library.
+    route_layers`` when given, else the built-in range. Unlike
+    :func:`_signal_layer_range` an unverified library raises here -- a hard
+    failure rather than a silent ``None``, kept for the two emitters that
+    would otherwise each repeat this lookup (the route stage, `--eco`)."""
+    if library is not None and "route_layers" in library:
+        return library["route_layers"]
+    return _ROUTING_LAYER_RANGE[cell_library]
 
 
 def _signal_routing_layers(

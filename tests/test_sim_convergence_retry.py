@@ -258,3 +258,32 @@ def test_retry_card_is_emitted_after_body_and_ngspice_options(tmp_path, monkeypa
             i for i, line in enumerate(lines) if line.startswith(".options reltol=0.01")
         )
         assert retry_idx > max(include_idx, temp_idx, user_idx)
+
+
+def test_retry_card_follows_a_swept_option_of_the_same_key(tmp_path, monkeypatch):
+    """Issue #11398: with `reltol` on the `corners.options` axis the swept
+    card -- written after the body so the corner's rung is the one in force
+    on the first attempt -- must still precede the retry card, so the retry
+    attempt differs from the first."""
+    decks: list[str] = []
+    _stub(monkeypatch, fail_first={1: "Error: time step too small"}, decks=decks)
+    path = _request(tmp_path, {"retry_on_convergence_error": True})
+    request = json.loads(path.read_text())
+    request["corners"] = {"options": {"reltol": [1e-4]}}
+    path.write_text(json.dumps(request))
+    sim.run_sim(str(path))
+    retried = [
+        d for d in decks if "mc_sample_index=1" in d and ".options reltol=0.003" in d
+    ]
+    assert retried
+    for deck in retried:
+        lines = deck.splitlines()
+        swept_idx = next(
+            i for i, line in enumerate(lines) if line == ".options reltol=0.0001"
+        )
+        retry_idx = next(
+            i
+            for i, line in enumerate(lines)
+            if line == ".options reltol=0.003 method=gear"
+        )
+        assert swept_idx < retry_idx

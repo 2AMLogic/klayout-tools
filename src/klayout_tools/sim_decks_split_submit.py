@@ -24,22 +24,21 @@ from . import (
     sim_batch_transport,
     sim_decks,
     sim_decks_batch,
+    sim_decks_inputs,
+    sim_decks_jobs,
     sim_decks_shard_map,
     sim_decks_split,
     sim_decks_split_outputs,
     sim_outdir,
 )
 from .output_lock import hold_output_dir, owns_run
+from .sim_decks_jobs import REPORT_OUT_COLLISION_CODE as REPORT_OUT_COLLISION_CODE
 from .sim_errors import SimError
 from .sim_report_destination import enable_error_report
 
 #: ``error.code`` of a submit whose effective concurrency cap is below its
 #: shard count.
 CONCURRENCY_CAP_CODE = "submit_only_concurrency_cap"
-#: ``error.code`` when the receipt or implicit attach report would replace the map.
-REPORT_OUT_COLLISION_CODE = sim_decks_split_outputs.REPORT_OUT_COLLISION_CODE
-#: A submit output would occupy a directory needed to collect a deck.
-DECK_DIRECTORY_COLLISION_CODE = sim_decks_split_outputs.DECK_DIRECTORY_COLLISION_CODE
 #: ``error.code`` of an output directory that already holds a shard map.
 SHARD_MAP_EXISTS_CODE = "batch_shard_manifest_exists"
 #: ``error.code`` of a shard map that could not be written.
@@ -78,6 +77,7 @@ def submit(
     digest = sim_batch_shards.request_sha256(request)
     hint = sim_outdir.deck_submit_hint(artifacts_dir, map_path, digest)
     _ownership.enter_context(hold_output_dir(outdir, hint=hint))
+    sim_decks_split_outputs.refuse_report_out(report_out, map_path)
     document = None
     if os.path.lexists(map_path):
         document = _resume_document(request, map_path, digest)
@@ -85,16 +85,12 @@ def submit(
     else:
         slices = sim_decks_split.plan_slices(request, units)
         if len(slices) == 1:
-            sim_decks_split_outputs.protect_single_receipt(outdir, artifacts_dir)
+            sim_decks_jobs.refuse_record_collisions(outdir, units, report_out)
             files, worker = sim_decks.stage_deck_job(request, request_dir=request_dir)
             return sim_decks_batch._submit_decks_batch_only(
-                request,
-                files,
-                worker,
-                artifacts_dir=outdir if artifacts_dir is not None else None,
+                request, files, worker, outdir=outdir
             )
         slice_ids = [[unit["id"] for unit in chunk] for chunk in slices]
-    sim_decks_split_outputs.refuse_report_out(report_out, map_path)
     prepared = _prepare(
         request,
         slice_ids,
@@ -105,6 +101,7 @@ def submit(
     sim_decks_split_outputs.check_collection_dirs(
         slice_ids, outdir, map_path, report_out, artifacts_dir
     )
+    sim_decks_jobs.refuse_record_collisions(outdir, units, report_out)
     with tempfile.TemporaryDirectory(prefix="klt-deck-shards-") as staging:
         manifest, uploads = _record(request, prepared, map_path, document, staging)
         enable_error_report()
@@ -299,6 +296,8 @@ def _new_plan(
             sim_decks_split.units_digest(item.ids),
             inputs_sha256=digest,
             job_ceiling=item.ceiling,
+            deck_inputs=sim_decks_inputs.staged_digests(uploads[item.index]),
+            location=location,
         )
     manifest = sim_decks_shard_map.DeckShardManifest(
         path,

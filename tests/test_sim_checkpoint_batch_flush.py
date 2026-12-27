@@ -19,6 +19,7 @@ import pytest
 
 from klayout_tools import sim_batch_resume as sbr
 from klayout_tools import sim_checkpoint
+from klayout_tools.sim_checkpoint_file import INIT_KEYED
 from test_sim_batch import (
     _checkpoint_file,
     _install_fake_batch,
@@ -140,7 +141,7 @@ def test_record_batch_checkpoint_still_leaves_every_unrun_code_out(
 def test_batched_checkpoint_file_equals_the_per_record_file(tmp_path, engine_version):
     """The one-flush path writes what N `record` calls wrote: the same
     `completed`, the same `engine_version`, unrun corners still excluded, and
-    the same three top-level keys (no format change)."""
+    the same top-level keys (no format change)."""
     corners = [
         _corner(i, code="batch_job_failed" if i in (3, 7) else None) for i in range(20)
     ]
@@ -156,7 +157,12 @@ def test_batched_checkpoint_file_equals_the_per_record_file(tmp_path, engine_ver
 
     document = _document(batched_path)
     assert document == _document(per_record_path)
-    assert set(document) == {"fingerprint", "engine_version", "completed"}
+    assert set(document) == {
+        "fingerprint",
+        "engine_version",
+        "completed",
+        INIT_KEYED,
+    }
     assert document["fingerprint"] == "fp-1"
     assert document["engine_version"] == engine_version
     assert list(document["completed"]) == [

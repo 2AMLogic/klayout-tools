@@ -24,6 +24,7 @@ from klayout_tools.sim import SimError
 from klayout_tools.sim_batch_complete import COMPLETE_FILENAME
 from klayout_tools.sim_batch_netlist import BatchNetlist
 from klayout_tools.sim_checkpoint import restore_checkpoint
+from klayout_tools.sim_checkpoint_file import INIT_KEYED
 from test_sim_batch import _launches, _sim_report, _status
 from test_sim_batch_resume_harvest_run import _harvest_run_fixture
 from test_sim_set_partial_capacity_retry import _corner_fleet
@@ -419,15 +420,23 @@ def test_attach_collects_an_unchanged_submission(tmp_path, monkeypatch, form, ho
     assert _launches(runner) == []
 
 
-def test_fresh_checkpoint_write_excludes_discarded_units(tmp_path, monkeypatch):
+@pytest.mark.parametrize("legacy", [False, True], ids=["current", "before-init-key"])
+def test_fresh_checkpoint_write_excludes_discarded_units(
+    tmp_path, monkeypatch, capsys, legacy
+):
     models, _ = _write_deck(tmp_path, monkeypatch, WORKER[0])
     netlist = BatchNetlist.capture({"models": models}, str(tmp_path / "body.spice"))
     path = tmp_path / "checkpoint.json"
     _, _, checkpoint = restore_checkpoint(str(path), "fingerprint")
     checkpoint.record("old", {"status": "pass"}, "46")
+    if legacy:
+        document = json.loads(path.read_text())
+        del document[INIT_KEYED]
+        path.write_text(json.dumps(document))
     restored = sim_batch_worker_library.open_worker_checkpoint(
         str(path), "fingerprint", netlist, "request"
     )
+    assert "does not reuse 1 checkpointed corner(s)" in capsys.readouterr().err
     restored.record("fresh", {"status": "pass"}, None)
 
     saved = json.loads(path.read_text())
