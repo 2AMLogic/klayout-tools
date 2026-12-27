@@ -4299,7 +4299,9 @@ with `options.timeout_s` at most `7200 − 120` s
 ([#10328](https://github.com/2AMLogic/klayout-tools/issues/10328)). A unit
 that needs longer is killed at the ceiling and reports no measurement values,
 whatever `options.timeout_s` or `max_job_seconds` say: what can change that
-is the deck (a shorter transient, relaxed tolerances), not the budget.
+is the deck (a shorter transient, relaxed tolerances). For a clocked RC deck,
+see [Running a transient in slices](#running-a-transient-in-slices) for a way
+to cover the original duration with consecutive one-corner requests.
 Because a higher request value could only hide it, a `batch.max_job_seconds`
 above the selected profile's configured limit is refused before any S3 write
 or launch, under every `job_ceiling_check`, with `error.code:
@@ -9178,6 +9180,79 @@ selected maps travel in each `_explicit_points` entry to `remote`/`batch`
 workers; the client compares each returned corner's `initial_conditions` with
 what it dispatched and fails with
 `error.code: "initial_conditions_unsupported_worker"` on any difference.
+
+#### Running a transient in slices
+
+For an ngspice circuit whose stored state is fully described by capacitor
+voltages, measure the state at the end of one request and use those voltages
+as the initial conditions for the next. Each slice must finish within its own
+job budget. First validate the hand-off against a shorter uninterrupted run
+at the accuracy your measurement needs.
+
+For example, save this 1 µs clock and RC filter as `body.spice`. The only
+stored state is the voltage of `out` relative to ground.
+
+```spice
+Vclk clk 0 PULSE(0 1 100n 10n 10n 400n 1u)
+R1 clk out 1k
+C1 out 0 2n
+```
+
+Save `slice-1.json` beside the netlist. The slice ends at 2 µs, on the low
+part of the clock after two complete periods.
+
+```json
+{
+  "netlist": "body.spice",
+  "analysis": {"kind": "tran", "args": "2n 2u 0 2n"},
+  "measurements": [
+    {"name": "v_end", "spice": ".meas tran v_end FIND v(out) AT=2u", "unit": "V"}
+  ],
+  "options": {"ngspice_init": []}
+}
+```
+
+Run the two requests from that directory. Use `backend=local` to check the
+example locally, or `backend=batch` to run each slice as a separate fleet job.
+
+```sh
+set -e
+backend=local
+klt sim slice-1.json --backend "$backend" -o run-1 --format json > report-1.json
+v_end=$(jq -er '.corners[0].measurements[] | select(.name == "v_end") | .value | numbers' report-1.json)
+jq --argjson v "$v_end" \
+  '.options.initial_conditions = [{"match": {}, "values": {"out": $v}}]' \
+  slice-1.json > slice-2.json
+klt sim slice-2.json --backend "$backend" -o run-2 --format json > report-2.json
+```
+
+Slice 2 covers 2–4 µs in the original record. Its report echoes the applied
+voltage in `corners[0].initial_conditions.out`. For another two periods,
+use the new report's `v_end` to construct the next request. Keep the same
+corner, netlist, engine build and solver settings throughout. On ngspice-47,
+the first slice ended at 0.233653 V. At 41 sample times across slice 2, the
+largest absolute difference in reported `v(out)` from a continuous 4 µs run
+was 1 µV (regression tolerance 100 µV).
+
+**When the hand-off applies.** For multiple capacitors, supply the node
+voltages that establish every capacitor's terminal voltage. The map carries
+no inductor or other branch currents, hidden device state, random-generator
+state, or integrator and timestep history. Use an uninterrupted run if the
+circuit depends on state you cannot restore. Source time starts at zero in
+each request. Cut on a common period boundary where *all* source waveforms
+will replay the intended segment, including their delays. A startup ramp,
+one-shot PWL, or absolute-time expression generally needs a new source
+definition for each slice.
+
+**Record-wide measurements.** Each report's times and `.meas` windows are
+local to that slice. To compute a full-record result, set
+`options.keep_artifacts` and `options.waveforms` to `true` on every request
+and collect each corner's `artifacts.waveform`. Add the sum of the preceding
+slice durations to each local time, keep a shared boundary sample only once,
+and calculate the metric on the joined samples. For an average, integrate
+over time and divide by the full duration. For an FFT, resample onto a
+uniform time grid at the required rate. klt does not evaluate a cross-slice
+`.meas` or combine slice spectra.
 
 ### Opting out: `options.save_mode` (issue #2732)
 
