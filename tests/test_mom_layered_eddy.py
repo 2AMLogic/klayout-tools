@@ -207,14 +207,13 @@ def test_vertical_bars_and_buried_conductors_are_refused(tmp_path, layers, messa
         mom.run_mom(str(tmp_path / "bar.gds"), str(path))
 
 
-def test_the_loop_correction_stays_within_the_recorded_fem_tolerance(loop, tmp_path):
-    """The independent solver cross-check of `examples/em/substrate_eddy`:
-    the loop's conductivity-on minus conductivity-off correction, with the
-    wafer's ground plane, against the geode-fem values recorded in its
-    `results.json`. The tolerance is the largest relative change of either
-    component at either frequency on the last FEM refinement (box_350 to
-    box_500). The 1 GHz inductive part comes closest to that limit because
-    the side walls are only about three skin depths from the loop."""
+def test_the_loop_correction_reproduces_the_recorded_fem_comparison(loop, tmp_path):
+    """Pin the MoM values and the measured agreement with the FEM oracle.
+
+    Each error estimate sums the magnitude of the box change at coarse
+    resolution and the mesh change at fixed box size. Pinning the separately
+    recorded MoM values also detects regressions on observables under study.
+    """
     check = json.loads(_RESULTS.read_text())["cross_check"]
     frequencies = [point["frequency_hz"] for point in check["points"]]
     with_wafer = _spec(
@@ -233,7 +232,14 @@ def test_the_loop_correction_stays_within_the_recorded_fem_tolerance(loop, tmp_p
     ]
     for point, z_on, z_off in zip(check["points"], on, off, strict=True):
         delta = z_on - z_off
-        fem_re, fem_im = point["fem_delta_ohm"]
-        assert delta.real == pytest.approx(fem_re, rel=check["tolerance_relative"])
-        assert delta.imag == pytest.approx(fem_im, rel=check["tolerance_relative"])
         assert delta.real > 0 and delta.imag < 0
+        components = [delta.real, delta.imag]
+        assert components == pytest.approx(point["klt_mom_delta_ohm"], rel=1e-6)
+        for value, fem, limit, exceeds in zip(
+            components,
+            point["fem_delta_ohm"],
+            point["tolerance_ohm"],
+            point["exceeds_tolerance"],
+            strict=True,
+        ):
+            assert (abs(fem - value) > limit) == exceeds

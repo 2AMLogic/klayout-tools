@@ -2,6 +2,7 @@
 
 import json
 import runpy
+import subprocess
 import sys
 from pathlib import Path
 
@@ -13,10 +14,12 @@ _EXAMPLE = Path(__file__).resolve().parents[1] / "examples/em/substrate_eddy"
 @pytest.fixture
 def compare(monkeypatch):
     monkeypatch.setattr(sys, "path", sys.path.copy())
-    return runpy.run_path(str(_EXAMPLE / "compare.py"))
+    return runpy.run_path(str(_EXAMPLE / "compare.py"))["main"].__globals__
 
 
-@pytest.mark.parametrize("name", ["small", "box_350", "box_500"])
+@pytest.mark.parametrize(
+    "name", ["box_304_coarse", "box_368_coarse", "box_496_coarse", "box_496_fine"]
+)
 def test_fem_replay_passes_the_recorded_mesh_and_solver(
     compare, tmp_path, monkeypatch, name
 ):
@@ -35,15 +38,193 @@ def test_fem_replay_passes_the_recorded_mesh_and_solver(
     assert compare["run_fem"](tmp_path, compare["FEM_RUNS"][name], out) == {}
 
 
-def test_recorded_tolerance_is_the_largest_last_refinement_step(compare):
+def test_recorded_comparison_uses_matched_boxes_and_observable_error_estimates(compare):
     results = json.loads((_EXAMPLE / "results.json").read_text())
     check = results["cross_check"]
-    fem_delta = compare["fem_delta"]
-    previous = fem_delta(results["fem"][check["previous_run"]])
-    reference = fem_delta(results["fem"][check["fem_run"]])
-    step = max(
-        abs((prev - ref) / ref)
-        for frequency, impedance in reference.items()
-        for prev, ref in zip(previous[frequency], impedance, strict=True)
+    runs = [results["fem"][name] for name in compare["FEM_RUNS"]]
+    small, near, large, fine = (run["params"] for run in runs)
+    assert {run["params"]["wafer_um"] for run in runs} == {compare["WAFER_UM"]}
+    assert len({run["geode_fem"]["commit"] for run in runs}) == 1
+    for key in ("box_half_um", "box_top_um"):
+        assert small[key] < near[key] < large[key] == fine[key]
+    for key in ("step_um", "depth_step_um"):
+        assert small[key] == near[key] == large[key] > fine[key]
+    for run in runs:
+        mesh = run["mesh"]
+        nx, ny, nz = (mesh[axis] for axis in ("n_x", "n_y", "n_z"))
+        assert mesh["n_edges"] - mesh["n_interior"] == 6 * (nx * ny + ny * nz + nz * nx)
+        for solve in run["solves"]:
+            for point in solve["points"]:
+                assert point["residual_rel"] <= 1e-10
+                assert point["z_loop_ohm"] == pytest.approx(
+                    point["z_loop_moments_ohm"], rel=1e-9, abs=1e-10
+                )
+    assert check == compare["cross_check"](results)
+    near_delta, large_delta, fine_delta = (
+        compare["fem_delta"](run) for run in runs[1:]
     )
-    assert check["tolerance_relative"] == step
+    for point in check["points"]:
+        box, mesh, mismatch, estimate = (
+            point[key]
+            for key in (
+                "box_change_ohm",
+                "mesh_change_ohm",
+                "difference_ohm",
+                "tolerance_ohm",
+            )
+        )
+        frequency = point["frequency_hz"]
+        assert box == [
+            b - a
+            for a, b in zip(near_delta[frequency], large_delta[frequency], strict=True)
+        ]
+        assert mesh == [
+            b - a
+            for a, b in zip(large_delta[frequency], fine_delta[frequency], strict=True)
+        ]
+        assert estimate == [abs(box[0]) + abs(mesh[0]), abs(box[1]) + abs(mesh[1])]
+        assert point["exceeds_tolerance"] == [
+            abs(mismatch[0]) > estimate[0],
+            abs(mismatch[1]) > estimate[1],
+        ]
+        assert all(
+            band < abs(effect)
+            for band, effect in zip(estimate, point["fem_delta_ohm"], strict=True)
+        )
+
+
+def test_replay_clones_committed_sources_and_leaves_user_files_alone(
+    compare, tmp_path, monkeypatch
+):
+    source = tmp_path / "source"
+    source.mkdir()
+    manifest = source / "Cargo.toml"
+    manifest.write_text('[workspace.package]\nversion = "0.10.0"\n')
+    subprocess.run(["git", "init", "-q"], cwd=source, check=True)
+    subprocess.run(["git", "add", "Cargo.toml"], cwd=source, check=True)
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-qm",
+            "fixture",
+        ],
+        cwd=source,
+        check=True,
+    )
+    user_file = source / "examples/substrate_eddy/keep.txt"
+    user_file.parent.mkdir(parents=True)
+    user_file.write_text("user data")
+    manifest.write_text("local edits")
+    commit = compare["geode_fem_commit"](source)
+    name = next(iter(compare["FEM_RUNS"]))
+
+    def capture(checkout, args, result_path):
+        assert checkout != source
+        assert (checkout / "examples/substrate_eddy/src/main.rs").exists()
+        assert not (checkout / "examples/substrate_eddy/keep.txt").exists()
+        assert compare["geode_fem_commit"](checkout) == commit
+        return {}
+
+    monkeypatch.setitem(compare, "run_fem", capture)
+    runs = compare["replay_fem"](source, tmp_path, [name], commit)
+    assert runs[name]["geode_fem"] == {"commit": commit, "version": "0.10.0"}
+    assert user_file.read_text() == "user data"
+    assert manifest.read_text() == "local edits"
+
+
+def test_unknown_preset_fails_before_writing(compare, tmp_path, monkeypatch):
+    path = tmp_path / "results.json"
+    monkeypatch.setattr(
+        sys, "argv", ["compare.py", "--fem", "--only", "typo", "--out", str(path)]
+    )
+    with pytest.raises(SystemExit, match="2"):
+        compare["main"]()
+    assert not path.exists()
+
+
+def test_partial_replay_refuses_to_relabel_retained_runs(
+    compare, tmp_path, monkeypatch, capsys
+):
+    checkout = tmp_path / "geode-fem"
+    checkout.mkdir()
+    (checkout / "Cargo.toml").touch()
+    path = tmp_path / "results.json"
+    selected, untouched, *_ = compare["FEM_RUNS"]
+    contents = json.dumps(
+        {
+            "fem": {
+                untouched: {
+                    "args": compare["FEM_RUNS"][untouched],
+                    "geode_fem": {"commit": "old"},
+                }
+            }
+        }
+    )
+    path.write_text(contents)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "compare.py",
+            "--fem",
+            "--only",
+            selected,
+            "--out",
+            str(path),
+            "--geode-fem-dir",
+            str(checkout),
+            "--work",
+            str(tmp_path / "work"),
+        ],
+    )
+    monkeypatch.setitem(compare, "geode_fem_commit", lambda checkout: "new")
+    with pytest.raises(SystemExit, match="2"):
+        compare["main"]()
+    assert "incompatible with this replay" in capsys.readouterr().err
+    assert path.read_text() == contents
+    assert not (tmp_path / "work").exists()
+
+
+def test_partial_replay_retains_other_runs_at_the_same_revision(
+    compare, tmp_path, monkeypatch
+):
+    results = json.loads((_EXAMPLE / "results.json").read_text())
+    selected, untouched, *_ = compare["FEM_RUNS"]
+    retained = results["fem"][untouched]
+    commit = retained["geode_fem"]["commit"]
+    (tmp_path / "Cargo.toml").touch()
+    path = tmp_path / "results.json"
+    path.write_text(json.dumps({"fem": {untouched: retained}}))
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "compare.py",
+            "--fem",
+            "--only",
+            selected,
+            "--out",
+            str(path),
+            "--geode-fem-dir",
+            str(tmp_path),
+            "--work",
+            str(tmp_path / "work"),
+        ],
+    )
+    monkeypatch.setitem(compare, "geode_fem_commit", lambda checkout: commit)
+    monkeypatch.setitem(compare, "mom_results", lambda work: results["mom"])
+
+    def replay(source, work, names, revision):
+        assert names == [selected] and revision == commit
+        return {selected: results["fem"][selected]}
+
+    monkeypatch.setitem(compare, "replay_fem", replay)
+    assert compare["main"]() == 0
+    output = json.loads(path.read_text())
+    assert output["fem"] == {selected: results["fem"][selected], untouched: retained}
+    assert "cross_check" not in output

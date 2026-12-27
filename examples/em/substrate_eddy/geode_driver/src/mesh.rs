@@ -44,6 +44,19 @@ fn cell_sizes(length: f64, first: f64, growth: f64, max_step: f64) -> Vec<f64> {
     sizes.iter().map(|x| x * scale).collect()
 }
 
+/// Extend the grading from the loop toward a wall, shortening only the last
+/// cell. Placing the wall on an existing grid plane makes box sweeps nested.
+fn wall_cells(mut remaining: f64, mut step: f64, growth: f64, max_step: f64) -> Vec<f64> {
+    let mut sizes = Vec::new();
+    while remaining > 1e-9 {
+        let size = remaining.min(step).min(max_step);
+        sizes.push(size);
+        remaining -= size;
+        step *= growth;
+    }
+    sizes
+}
+
 /// At most `max_step` long, equal, summing to `length`.
 fn uniform(length: f64, max_step: f64) -> Vec<f64> {
     assert!(length > 0.0, "span must be positive");
@@ -97,7 +110,7 @@ fn lateral_axis(
         .into_iter()
         .rev()
         .collect();
-    let outside = cell_sizes(box_half - half, step, growth, max_step);
+    let outside = wall_cells(box_half - half, step, growth, max_step);
     let right_interior = points_from(0.0, &coarse_first, 1.0);
     let left_interior: Vec<f64> = right_interior.iter().rev().skip(1).map(|v| -v).collect();
     let mut left_outside = points_from(-half, &outside, -1.0);
@@ -125,7 +138,7 @@ fn vertical_axis(a: &Args) -> Vec<f64> {
         a.depth_max_step_um,
     );
     let (bottom, top) = (a.bar_height_um, a.bar_height_um + a.bar_thickness_um);
-    let above = cell_sizes(a.box_top_um - top, a.step_um, a.growth, a.max_step_um);
+    let above = wall_cells(a.box_top_um - top, a.step_um, a.growth, a.max_step_um);
     let mut parts = vec![points_from(0.0, &depth, -1.0)];
     if a.epi_um > 0.0 {
         let epi = uniform(a.epi_um, a.step_um);
@@ -212,38 +225,26 @@ pub(super) fn build(args: &Args) -> Domain {
     // PEC: the six box faces. The side walls are the extruded rectangle
     // boundary; the floor and the ceiling are the horizontal edges of the
     // first and the last layer.
-    let (x_min, x_max) = (x[0], x[x.len() - 1]);
-    let (y_min, y_max) = (y[0], y[y.len() - 1]);
-    let side = |p: [f64; 2]| -> Option<usize> {
+    let walls = |p: [f64; 2]| {
         [
-            (p[0] - x_min).abs() < 1e-9,
-            (p[0] - x_max).abs() < 1e-9,
-            (p[1] - y_min).abs() < 1e-9,
-            (p[1] - y_max).abs() < 1e-9,
+            p[0] == x[0],
+            p[0] == x[x.len() - 1],
+            p[1] == y[0],
+            p[1] == y[y.len() - 1],
         ]
-        .into_iter()
-        .position(|b| b)
     };
+    let node_walls: Vec<_> = tri.nodes.iter().copied().map(walls).collect();
     let pec_2d: Vec<bool> = ex
         .face_edges
         .iter()
-        .map(|e| {
-            match (
-                side(tri.nodes[e[0] as usize]),
-                side(tri.nodes[e[1] as usize]),
-            ) {
-                (Some(s), Some(t)) => s == t,
-                _ => false,
-            }
+        .map(|&[a, b]| {
+            node_walls[a as usize]
+                .into_iter()
+                .zip(node_walls[b as usize])
+                .any(|(on_a, on_b)| on_a && on_b)
         })
         .collect();
-    let mut pec_node = vec![false; ex.n_face_nodes];
-    for (edge, &p) in ex.face_edges.iter().zip(&pec_2d) {
-        if p {
-            pec_node[edge[0] as usize] = true;
-            pec_node[edge[1] as usize] = true;
-        }
-    }
+    let pec_node: Vec<bool> = node_walls.iter().map(|w| w.iter().any(|&on| on)).collect();
     let mask = ex.pec_interior_mask_by(|k| match k {
         ExtrudedEdge::Horizontal { edge, layer } => layer == 0 || layer == n_slabs || pec_2d[edge],
         ExtrudedEdge::Diagonal { edge, .. } => pec_2d[edge],
@@ -277,5 +278,64 @@ pub(super) fn build(args: &Args) -> Domain {
         mesh: ex.mesh,
         interior_mask: mask,
         stats,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pec_mask_covers_exactly_the_six_box_faces() {
+        let domain = build(&Args {
+            half_um: 5.0,
+            box_half_um: 12.0,
+            box_top_um: 15.0,
+            wafer_um: 12.0,
+            ..Args::default()
+        });
+        let g = domain.stats;
+        assert_eq!(
+            g.n_edges - g.n_interior,
+            6 * (g.n_x * g.n_y + g.n_y * g.n_z + g.n_z * g.n_x)
+        );
+    }
+
+    #[test]
+    fn coarse_box_axes_share_grid_planes_inside_the_smaller_box() {
+        let coarse = |box_half_um, box_top_um| Args {
+            box_half_um,
+            box_top_um,
+            growth: 2.0,
+            max_step_um: 64.0,
+            ..Args::default()
+        };
+        let larger = coarse(496.0, 389.0);
+        let lateral = |a: &Args| {
+            lateral_axis(
+                a.half_um,
+                a.bar_width_um,
+                a.box_half_um,
+                a.step_um,
+                a.growth,
+                a.max_step_um,
+            )
+        };
+        for args in [coarse(304.0, 261.0), coarse(368.0, 325.0)] {
+            assert_eq!(
+                lateral(&args),
+                lateral(&larger)
+                    .into_iter()
+                    .filter(|x| x.abs() <= args.box_half_um)
+                    .collect::<Vec<_>>()
+            );
+            assert_eq!(
+                vertical_axis(&args),
+                vertical_axis(&larger)
+                    .into_iter()
+                    .take_while(|&z| z <= args.box_top_um)
+                    .collect::<Vec<_>>()
+            );
+        }
     }
 }

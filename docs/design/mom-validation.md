@@ -1194,20 +1194,16 @@ bar inside a conductive layer are refused with the condition named.
 
 ### The independent solver comparison
 
-geode-fem's driven solve with a per-element conductivity is the oracle:
-a first-order edge-element FEM (Nédélec, full-wave curl-curl, `exp(+jωt)`)
-on a structured, geometrically graded tetrahedral mesh, solved by COCG
-with the AMS preconditioner to a relative residual of 1e-10. It shares
-nothing with the kernel: neither the spectral Green's function nor the
-Sommerfeld quadrature nor the thin-wire cells; the two share the geometry,
-the stack, the frequencies and the loop current. geode-fem `5ef7b05c`
-(0.10.0). The driver is `examples/em/substrate_eddy/geode_driver/`,
-copied into a geode-fem checkout's `examples/` directory at run time and
-never committed there (the seam `block_coupling/geode_driver/`
-established); `examples/em/substrate_eddy/compare.py` runs both solvers
-and re-prints the comparison, and `examples/em/substrate_eddy/results.json`
-is the recorded evidence (parameters, mesh sizes, residuals, iteration
-counts, every impedance).
+The independent oracle is geode-fem `5ef7b05c` (0.10.0), a first-order
+Nédélec edge-element FEM for the full-wave curl-curl equation with
+`exp(+jωt)`. It uses a structured, geometrically graded tetrahedral mesh
+and a COCG solve with AMS preconditioning to a relative residual of 1e-10.
+The driver in `examples/em/substrate_eddy/geode_driver/` runs in a
+scratch clone of geode-fem. The geometry, material stack, frequencies
+and loop current match the MoM fixture. The mesh and field solve are
+independent of the MoM cells, spectral Green's function and Sommerfeld
+quadrature. `examples/em/substrate_eddy/results.json` records the solver
+revision, parameters, mesh sizes, residuals, iterations and impedances.
 
 **Fixture.** The square loop of the mesh-path checks above: four 2 x 2 um
 bars, 100 um outside, 5 um above a 3 um epi (er 3.9), over a 750 um
@@ -1228,66 +1224,64 @@ is not zero on either side: on `klt mom` it is the image of the loop in
 the ground plane 1500 um down, `-j3.34e-5` and `-j3.34e-4` ohm, and the
 subtraction removes it the same way from both.
 
-**Mesh and box.** 2 um cells at the bars and the wafer surface growing
-geometrically to the walls; the substrate to its full 750 um; 1.5 um
-through the epi and the gap under the bars. Three runs, coarse to fine:
+**Mesh and box.** The three coarse boxes use the same cells in their shared
+volume, with 2 µm initial lateral and depth steps. The fine run keeps the
+larger box fixed and starts at 1.5 µm in both directions. The growth ratios
+are 2 laterally and above the loop and 1.9 into the wafer. The nominal
+maximum steps are 64 µm and 80 µm, respectively. Every run uses the same
+750 µm wafer and constrains all tangential edges on the six PEC faces.
 
-| Run | Lateral half-width, um | Ceiling, um | Growth | Largest cell, um | Interior dofs | Solver |
-| --- | ---: | ---: | ---: | ---: | ---: | --- |
-| `small` | 100 | 100 | 1.8 | 57 | 94,305 | sparse LU (wafer 200 um) |
-| `box_350` | 350 | 300 | 1.9 | 76 | 181,226 | COCG + AMS, 616 to 1349 iterations |
-| `box_500` | 500 | 400 | 2.0 | 88 | 233,506 | COCG + AMS, 741 to 1437 iterations |
+| Run | Lateral half-width, µm | Ceiling, µm | Initial step, µm | Interior dofs |
+| --- | ---: | ---: | ---: | ---: |
+| `box_304_coarse` | 304 | 261 | 2 | 141,371 |
+| `box_368_coarse` | 368 | 325 | 2 | 168,748 |
+| `box_496_coarse` | 496 | 389 | 2 | 225,381 |
+| `box_496_fine` | 496 | 389 | 1.5 | 311,936 |
 
-Every solve reached a relative residual of 1e-10 or better; the
-reaction computed from the Whitney moment vector agreed with the one
-computed from the operator's own matrix to 1e-9 relative.
+All 16 solves reached a relative residual of 1e-10 or better. The driver
+also records the reaction from the Whitney moments as an independent
+check on the reaction extracted from the assembled system.
 
-**Result.** Conductivity-on minus conductivity-off loop impedance, ohms,
-for the unit loop current; `d(wL)` is the imaginary part (negative: the
-eddy currents reduce the loop's flux):
+**Result.** The loop impedance change is conductivity on minus off.
+`dR` is the added series resistance and `d(ωL)` is the change in
+reactance. A negative reactance change means the eddy currents reduce the
+loop flux.
 
-| Run | GHz | FEM `dR` | `klt mom dR` | error | FEM `d(wL)` | `klt mom d(wL)` | error |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `small` | 1 | 0.01839 | 0.02067 | -11.0 % | -0.00377 | -0.00493 | -23.5 % |
-| `small` | 10 | 0.83441 | 1.03832 | -19.6 % | -0.53997 | -0.70294 | -23.2 % |
-| `box_350` | 1 | 0.02022 | 0.02067 | -2.2 % | -0.00416 | -0.00493 | -15.6 % |
-| `box_350` | 10 | 1.04399 | 1.03832 | +0.5 % | -0.69156 | -0.70294 | -1.6 % |
-| `box_500` | 1 | 0.02067 | 0.02067 | +0.01 % | -0.00456 | -0.00493 | -7.4 % |
-| `box_500` | 10 | 1.04470 | 1.03832 | +0.6 % | -0.69818 | -0.70294 | -0.7 % |
+| Run | GHz | FEM `dR`, Ω | MoM `dR`, Ω | FEM `d(ωL)`, Ω | MoM `d(ωL)`, Ω |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `box_304_coarse` | 1 | 0.019683 | 0.020665 | -0.003112 | -0.004928 |
+| `box_304_coarse` | 10 | 1.038770 | 1.038316 | -0.676736 | -0.702945 |
+| `box_368_coarse` | 1 | 0.020297 | 0.020665 | -0.003748 | -0.004928 |
+| `box_368_coarse` | 10 | 1.039824 | 1.038316 | -0.687942 | -0.702945 |
+| `box_496_coarse` | 1 | 0.020657 | 0.020665 | -0.004432 | -0.004928 |
+| `box_496_coarse` | 10 | 1.040244 | 1.038316 | -0.696035 | -0.702945 |
+| `box_496_fine` | 1 | 0.020631 | 0.020665 | -0.004429 | -0.004928 |
+| `box_496_fine` | 10 | 1.039446 | 1.038316 | -0.695095 | -0.702945 |
 
-Relative to the loop's own reactance the correction is +1.2 % resistance
-and -0.26 % inductance at 1 GHz, +6.0 % and -4.0 % at 10 GHz (the
-curator's Sommerfeld estimates were 1.25 % / -0.27 % and 6.8 % / -4.2 %),
-so the effect is small and both solvers must carry it through a
-difference of two large numbers; that they do, and converge to each
-other, is the point of the table. `klt mom` values with and without the
-back-side ground plane differ by less than 1e-5 relative: at 1 GHz the
-plane is 4.7 skin depths down. For context only, the loop's own
-inductance is 0.2765 nH in the FEM and 0.2904 nH in `klt mom` on a 1 um
-mesh (0.3376 nH on 5 um); the thin-wire self term is not a compared
-quantity.
+**Error and tolerance.** For each frequency and each impedance component,
+the error estimate is the sum of the absolute box change from 368 µm to
+496 µm at coarse resolution and the absolute mesh change at the larger box
+size. The last box step measures sensitivity closer to the reference size.
+Each tolerance is smaller than the corresponding conductivity correction.
 
-**Error and tolerance.** The FEM sequence moves monotonically toward
-`klt mom` as the box grows: the resistive part by 11, 2.2 and 0.01 %, the
-inductive part by 24, 16 and 7.4 % at 1 GHz. The last refinement step
-(`box_350` to `box_500`) changes `dR` by 2.2 % and `d(wL)` by 8.9 % at
-1 GHz, and by 0.07 % and 0.9 % at 10 GHz; that step is the estimated
-remaining mesh-and-box error of `box_500`, and the tolerance is its
-largest value, **8.9 %** of either part. It is smaller than the effect
-checked (the correction itself), and the kernel's disagreement with
-`box_500` lies inside it on every part and at both frequencies (largest:
-7.4 %, the inductive part at 1 GHz). No finding to file. The slow part
-is physical: the low-frequency eddy reaction has a broad lateral spectrum
-(down to wavenumbers of order `1 / skin depth`, 159 um at 1 GHz), so the
-inductive part at 1 GHz keeps feeling the side walls at three skin
-depths while the resistive part, set by the near-surface currents, has
-converged. A further doubling of the box would be the next check; it
-costs a quarter of an hour of COCG per solve on 8 cores and was not run.
-`tests/test_mom_layered_eddy.py::test_the_loop_correction_stays_within_the_recorded_fem_tolerance`
-pins the kernel to the recorded `box_500` values within this tolerance.
-Reproduce with `uv run python examples/em/substrate_eddy/compare.py`
-(`klt mom` side, about a minute) and `--fem --geode-fem-dir <checkout>`
-for the FEM runs (about 50 minutes on 8 cores).
+| GHz | Component | Box change, Ω | Mesh change, Ω | FEM − MoM, Ω | Estimated error, Ω | Exceeds estimate |
+| ---: | --- | ---: | ---: | ---: | ---: | --- |
+| 1 | `dR` | +0.000360 | -0.000026 | -0.000035 | 0.000387 | No |
+| 1 | `d(ωL)` | -0.000684 | +0.000004 | +0.000499 | 0.000688 | No |
+| 10 | `dR` | +0.000419 | -0.000797 | +0.001130 | 0.001217 | No |
+| 10 | `d(ωL)` | -0.008093 | +0.000940 | +0.007850 | 0.009033 | No |
+
+All four differences fall within their own estimates in this sweep. The
+10 GHz resistance is closest to its estimate, with a difference of
+1.130 mΩ against 1.217 mΩ. A separate corrected PEC sweep using 350 µm
+and 524 µm boxes found an excess for that component. The follow-up tracks
+its sensitivity to box size and mesh resolution. [#11565](https://github.com/2AMLogic/klayout-tools/issues/11565)
+
+`tests/test_mom_layered_eddy.py` pins the recorded MoM values and checks
+which differences exceed the FEM estimates. Replay against the recorded
+FEM runs with `uv run --group mom python examples/em/substrate_eddy/compare.py`.
+Use `--fem --geode-fem-dir <checkout> --out replay.json` to regenerate the
+FEM runs from the recorded solver revision.
 
 ## What is *not* validated here
 
@@ -1296,19 +1290,12 @@ for the FEM runs (about 50 minutes on 8 cores).
   extracted geometry with non-rectangular shapes — `klt mom` approximates
   every shape by its bounding box (see
   [`docs/cli/mom.md`](../cli/mom.md#scope-and-limitations)).
-- **Cross-validation against an external solver.** #719 lists this as
-  optional. [`em-field-sim-spike.md`](em-field-sim-spike.md) recommends
-  openEMS for full-wave work and geode-fem's quasi-static/DC-extrapolation
-  mode as the cheaper in-house cross-check for exactly this regime; either
-  would be a natural follow-up, and would test something these analytic
-  oracles cannot (general geometry). This is **no longer a gap** for the two
-  fixtures that have external oracles wired into CI — the full-wave sweep
-  against NEC2++ ([#895](https://github.com/2AMLogic/klayout-tools/issues/895),
-  [`mom-cross-validation.md`](mom-cross-validation.md)) and the spiral
-  against PyPEEC ([#1886](https://github.com/2AMLogic/klayout-tools/issues/1886),
-  "The external PyPEEC comparison" above) — but it remains one for every
-  other fixture in this document, which is checked against closed forms and
-  in-repo re-implementations only.
+- **Cross-validation beyond the external-solver fixtures.** The full-wave
+  sweep against NEC2++ ([#895](https://github.com/2AMLogic/klayout-tools/issues/895),
+  [MoM cross-validation](mom-cross-validation.md)) and the spiral against
+  PyPEEC ([#1886](https://github.com/2AMLogic/klayout-tools/issues/1886)) run
+  in CI. The substrate loop test uses the recorded geode-fem values above.
+  The other fixtures here use closed forms and in-repo implementations.
 - **Geometry beyond bar boxes and series-path windings.** Multi-box
   conductors ([#1841](https://github.com/2AMLogic/klayout-tools/issues/1841))
   and connected, non-branching windings (#2728-#2730) are supported.
@@ -1321,10 +1308,9 @@ for the FEM runs (about 50 minutes on 8 cores).
   thin-wire vs PEEC kernel offset, and `k*length` well below 1.
 - **Skin effect.** Frequency-dependent resistance/capacitance behavior
   remains out of scope.
-- **Substrate eddy currents beyond one fixture.** geode-fem agrees with
-  the kernel on the square loop over a 1e4 S/m wafer (see "The
-  independent solver comparison"); every other geometry, stack and
-  frequency rests on the closed forms above.
+- **Substrate eddy currents beyond one fixture.** The independent FEM
+  comparison covers one square loop over a grounded 1e4 S/m wafer at 1 GHz
+  and 10 GHz. The closed-form checks above cover additional limits.
 
 ## See also
 

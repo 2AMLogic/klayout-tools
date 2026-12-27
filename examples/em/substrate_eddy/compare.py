@@ -10,14 +10,11 @@ Run from the repository root:
         --geode-fem-dir ~/GitHub/geode-fem                        # + the FEM runs
 
 `klt mom` needs its native extension (`uv sync --extra dev --group mom`).
-The FEM runs need a geode-fem checkout (>= the revision recorded in
-`results.json`): `geode_driver/` is copied into its `examples/` directory,
-built there and run once per entry of `FEM_RUNS`. Each run solves the same
-mesh with the conductivity on and off at 1 GHz and 10 GHz; `--fem` takes
-about an hour on 8 cores, so the recorded numbers live in `results.json`
-and the default invocation only recomputes the `klt mom` side and re-prints
-the comparison. `docs/design/mom-validation.md` section "The independent
-solver comparison" carries the result.
+The FEM driver builds in a temporary clone at the supplied checkout's
+committed revision. Each FEM run solves its mesh with conductivity on and
+off at 1 GHz and 10 GHz. The default invocation recomputes the `klt mom`
+side and prints the comparison with the FEM runs in `results.json`.
+`docs/design/mom-validation.md` records the result.
 """
 
 from __future__ import annotations
@@ -27,6 +24,7 @@ import json
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -64,18 +62,19 @@ BOXES = {
 EPI = {"z0_um": 0.0, "z1_um": 3.0, "permittivity": 3.9}
 WAFER_UM = 750.0
 
-#: The FEM runs: name -> driver arguments (see `geode_driver/src/main.rs`).
-#: `small` is a quick coarse box (the lateral walls one skin depth at 1 GHz
-#: out); `box_350` and `box_500` the recorded boxes, with the finer grading
-#: on the smaller one. The spread between the recorded runs is the
-#: mesh-and-box error estimate behind the tolerance.
+# The coarse boxes have identical cells in their shared volume. The fine
+# run keeps the larger box fixed and reduces the first lateral and depth
+# steps. The wafer thickness is the same in all runs and in MoM.
+_FEM_COMMON = "--growth 2 --max-step-um 64 --depth-growth 1.9 --depth-max-step-um 80"
+BOX_NEAR = "box_368_coarse"
+BOX_LARGE = "box_496_coarse"
+MESH_FINE = "box_496_fine"
 FEM_RUNS: dict[str, str] = {
-    "small": "--box-half-um 100 --box-top-um 100 --wafer-um 200"
-    " --growth 1.8 --max-step-um 40 --depth-max-step-um 60",
-    "box_350": "--box-half-um 350 --box-top-um 300 --wafer-um 750"
-    " --growth 1.9 --max-step-um 70 --depth-max-step-um 80 --iterative",
-    "box_500": "--box-half-um 500 --box-top-um 400 --wafer-um 750"
-    " --growth 2.0 --max-step-um 80 --depth-max-step-um 90 --iterative",
+    "box_304_coarse": f"--box-half-um 304 --box-top-um 261 {_FEM_COMMON} --iterative",
+    BOX_NEAR: f"--box-half-um 368 --box-top-um 325 {_FEM_COMMON} --iterative",
+    BOX_LARGE: f"--box-half-um 496 --box-top-um 389 {_FEM_COMMON} --iterative",
+    MESH_FINE: f"--box-half-um 496 --box-top-um 389 {_FEM_COMMON}"
+    " --step-um 1.5 --depth-step-um 1.5 --iterative",
 }
 
 
@@ -185,16 +184,7 @@ def mom_delta(mom_data: dict[str, Any], segment_um: float) -> dict[float, list[f
     }
 
 
-def stage_driver(geode_fem_dir: Path) -> Path:
-    dest = geode_fem_dir / "examples" / "substrate_eddy"
-    if dest.exists():
-        shutil.rmtree(dest)
-    shutil.copytree(_DRIVER_SRC, dest)
-    return dest
-
-
 def run_fem(geode_fem_dir: Path, args: str, result_path: Path) -> dict[str, Any]:
-    stage_driver(geode_fem_dir)
     command = [
         "cargo",
         "run",
@@ -211,56 +201,91 @@ def run_fem(geode_fem_dir: Path, args: str, result_path: Path) -> dict[str, Any]
     return json.loads(result_path.read_text())
 
 
+def replay_fem(
+    source: Path, work: Path, selected: list[str], commit: str
+) -> dict[str, Any]:
+    with tempfile.TemporaryDirectory(prefix="geode-fem-", dir=work) as scratch:
+        checkout = Path(scratch) / "checkout"
+        subprocess.run(
+            [
+                "git",
+                "clone",
+                "--quiet",
+                "--local",
+                "--no-checkout",
+                "--",
+                str(source),
+                str(checkout),
+            ],
+            check=True,
+        )
+        subprocess.run(
+            ["git", "checkout", "--quiet", "--detach", commit], cwd=checkout, check=True
+        )
+        shutil.copytree(_DRIVER_SRC, checkout / "examples" / "substrate_eddy")
+        provenance = {"commit": commit, "version": geode_fem_version(checkout)}
+        return {
+            name: {
+                "args": FEM_RUNS[name],
+                "geode_fem": provenance,
+                **run_fem(checkout, FEM_RUNS[name], Path(scratch) / f"{name}.json"),
+            }
+            for name in selected
+        }
+
+
 def fem_delta(run: dict[str, Any]) -> dict[float, list[float]]:
     """Conductivity-on minus conductivity-off loop impedances of one FEM run."""
-    on = next(s for s in run["solves"] if s["sigma_s_per_m"] > 0)["points"]
+    on = next(s for s in run["solves"] if s["sigma_s_per_m"] == SIGMA_S_PER_M)["points"]
     off = next(s for s in run["solves"] if s["sigma_s_per_m"] == 0)["points"]
+    off_by_frequency = {point["frequency_hz"]: point["z_loop_ohm"] for point in off}
     return {
         a["frequency_hz"]: [
-            a["z_loop_ohm"][0] - b["z_loop_ohm"][0],
-            a["z_loop_ohm"][1] - b["z_loop_ohm"][1],
+            value - baseline
+            for value, baseline in zip(
+                a["z_loop_ohm"], off_by_frequency[a["frequency_hz"]], strict=True
+            )
         ]
-        for a, b in zip(on, off, strict=True)
+        for a in on
     }
 
 
 def cross_check(results: dict[str, Any]) -> dict[str, Any]:
-    """The recorded comparison: `klt mom` against the FEM run with the most
-    interior dofs, and the tolerance -- the largest relative change of any
-    real or imaginary part, at either frequency, between that run and the
-    previous one in the refinement order. That change is the estimated
-    remaining mesh-and-box error of the reference run (the sequence moves
-    monotonically toward `klt mom`), and the kernel must agree with it by
-    no more than that; a larger disagreement is a finding, not a wider band."""
-    ranked = sorted(
-        results["fem"], key=lambda name: results["fem"][name]["mesh"]["n_interior"]
-    )
-    previous, reference = ranked[-2], ranked[-1]
+    """Estimate each observable's error from a box sweep and a mesh sweep."""
     mom_ref = mom_delta(results["mom"], results["mom"]["segment_size_um"])
-    fem_ref = fem_delta(results["fem"][reference])
-    fem_prev = fem_delta(results["fem"][previous])
+    fem_near = fem_delta(results["fem"][BOX_NEAR])
+    fem_large = fem_delta(results["fem"][BOX_LARGE])
+    fem_fine = fem_delta(results["fem"][MESH_FINE])
     points = []
-    step = 0.0
-    for f, (fre, fim) in fem_ref.items():
-        mre, mim = mom_ref[f]
-        pre, pim = fem_prev[f]
+    for frequency in FREQUENCIES_HZ:
+        near = fem_near[frequency]
+        large = fem_large[frequency]
+        fine = fem_fine[frequency]
+        mom_values = mom_ref[frequency]
+        box_change = [b - a for a, b in zip(near, large, strict=True)]
+        mesh_change = [b - a for a, b in zip(large, fine, strict=True)]
+        tolerance = [
+            abs(b) + abs(m) for b, m in zip(box_change, mesh_change, strict=True)
+        ]
+        difference = [fem - mom for fem, mom in zip(fine, mom_values, strict=True)]
         points.append(
             {
-                "frequency_hz": f,
-                "fem_delta_ohm": [fre, fim],
-                "previous_run_delta_ohm": [pre, pim],
-                "klt_mom_delta_ohm": [mre, mim],
-                "error_relative": [(fre - mre) / mre, (fim - mim) / mim],
-                "refinement_step_relative": [(pre - fre) / fre, (pim - fim) / fim],
+                "frequency_hz": frequency,
+                "fem_delta_ohm": fine,
+                "klt_mom_delta_ohm": mom_values,
+                "difference_ohm": difference,
+                "box_change_ohm": box_change,
+                "mesh_change_ohm": mesh_change,
+                "tolerance_ohm": tolerance,
+                "exceeds_tolerance": [
+                    abs(error) > limit
+                    for error, limit in zip(difference, tolerance, strict=True)
+                ],
             }
         )
-        step = max(step, abs((pre - fre) / fre), abs((pim - fim) / fim))
     return {
-        "fem_run": reference,
-        "previous_run": previous,
-        "runs": ranked,
-        "refinement_step_relative": step,
-        "tolerance_relative": step,
+        "box_runs": [BOX_NEAR, BOX_LARGE],
+        "mesh_runs": [BOX_LARGE, MESH_FINE],
         "points": points,
     }
 
@@ -300,9 +325,14 @@ def main() -> int:
         help="run the FEM runs (slow) instead of reusing the recorded ones",
     )
     parser.add_argument(
-        "--only", action="append", help="with --fem: run just these FEM_RUNS entries"
+        "--only",
+        action="append",
+        choices=FEM_RUNS,
+        help="with --fem: rerun this preset",
     )
-    parser.add_argument("--out", type=Path, default=_RESULTS)
+    parser.add_argument(
+        "--out", type=Path, help="output JSON (defaults to results.json with --fem)"
+    )
     parser.add_argument(
         "--work",
         type=Path,
@@ -310,44 +340,79 @@ def main() -> int:
         help="scratch directory",
     )
     args = parser.parse_args()
-    work = args.work.resolve()
-    work.mkdir(parents=True, exist_ok=True)
+    if args.only and not args.fem:
+        parser.error("--only needs --fem")
+    if args.fem and args.geode_fem_dir is None:
+        parser.error("--fem needs --geode-fem-dir")
 
-    results: dict[str, Any] = (
-        json.loads(args.out.read_text()) if args.out.exists() else {}
-    )
-    results["mom"] = mom_results(work)
-    results["mom"]["segment_size_um"] = MOM_SEGMENT_UM[-1]
-    results.setdefault("fem", {})
+    out = args.out or _RESULTS
+    recorded = out if args.fem or out.exists() else _RESULTS
+    results = json.loads(recorded.read_text()) if recorded.exists() else {}
+    fem = results.get("fem", {})
+    work = args.work.resolve()
     if args.fem:
-        if args.geode_fem_dir is None:
-            parser.error("--fem needs --geode-fem-dir")
         geode_fem_dir = args.geode_fem_dir.resolve()
         if not (geode_fem_dir / "Cargo.toml").is_file():
             parser.error(f"{geode_fem_dir} does not look like a geode-fem checkout")
-        results["geode_fem"] = {
-            "commit": geode_fem_commit(geode_fem_dir),
-            "version": geode_fem_version(geode_fem_dir),
-            "driver": "examples/em/substrate_eddy/geode_driver",
-        }
-        for name, fem_args in FEM_RUNS.items():
-            if args.only and name not in args.only:
-                continue
-            results["fem"][name] = {
-                "args": fem_args,
-                **run_fem(geode_fem_dir, fem_args, work / f"fem_{name}.json"),
-            }
-    if not results["fem"]:
-        parser.error("no recorded FEM runs: run with --fem --geode-fem-dir first")
-    results["cross_check"] = cross_check(results)
-    args.out.write_text(json.dumps(results, indent=1) + "\n")
+        commit = geode_fem_commit(geode_fem_dir)
+        selected = [name for name in FEM_RUNS if not args.only or name in args.only]
+        fem = (
+            {name: run for name, run in fem.items() if name not in selected}
+            if args.only
+            else {}
+        )
+        for name, run in fem.items():
+            if (
+                name not in FEM_RUNS
+                or run.get("args") != FEM_RUNS[name]
+                or run.get("geode_fem", {}).get("commit") != commit
+            ):
+                parser.error(
+                    f"retained FEM run {name!r} is incompatible with this replay. "
+                    "Run without --only."
+                )
+        work.mkdir(parents=True, exist_ok=True)
+        fem.update(replay_fem(geode_fem_dir, work, selected, commit))
+    if not fem or fem.keys() - FEM_RUNS.keys():
+        parser.error("no compatible FEM results. Run with --fem --geode-fem-dir first.")
+
+    # Use a private work directory for MoM's GDS and specs on each invocation.
+    work.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="mom-", dir=work) as scratch:
+        mom_data = mom_results(Path(scratch))
+    mom_data["segment_size_um"] = MOM_SEGMENT_UM[-1]
+    results = {
+        "mom": mom_data,
+        "fem": {name: fem[name] for name in FEM_RUNS if name in fem},
+    }
+    if all(name in fem for name in (BOX_NEAR, BOX_LARGE, MESH_FINE)):
+        results["cross_check"] = cross_check(results)
+
+    if args.out is not None or args.fem:
+        with tempfile.NamedTemporaryFile(
+            mode="w", dir=out.parent, delete=False
+        ) as pending:
+            pending_path = Path(pending.name)
+            try:
+                json.dump(results, pending, indent=1)
+                pending.write("\n")
+                pending.close()
+                pending_path.replace(out)
+            finally:
+                pending_path.unlink(missing_ok=True)
     print(table(results))
-    check = results["cross_check"]
-    step = check["refinement_step_relative"]
-    print(
-        f"\ncross-check against {check['fem_run']}: last refinement step "
-        f"{step:.1%}, tolerance {check['tolerance_relative']:.1%}"
-    )
+    if "cross_check" in results:
+        print("\n| f | component | FEM − MoM (ohm) | estimated error (ohm) | exceeds |")
+        print("|---|---|---:|---:|---|")
+        for point in results["cross_check"]["points"]:
+            for index, label in enumerate(("dR", "d(wL)")):
+                difference = point["difference_ohm"][index]
+                limit = point["tolerance_ohm"][index]
+                exceeds = "yes" if point["exceeds_tolerance"][index] else "no"
+                print(
+                    f"| {point['frequency_hz'] / 1e9:g} GHz | {label} | "
+                    f"{difference:+.6g} | {limit:.6g} | {exceeds} |"
+                )
     return 0
 
 

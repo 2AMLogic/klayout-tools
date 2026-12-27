@@ -3,8 +3,7 @@
 //! upstream, and never committed there (the same "separate, already-built
 //! checkout" seam as `examples/em/block_coupling/geode_driver/`).
 //! `examples/em/substrate_eddy/compare.py` in the klayout-tools repo copies
-//! this crate into a geode-fem checkout's `examples/` directory and runs it
-//! there.
+//! this crate into a temporary geode-fem clone's `examples/` directory.
 //!
 //! An independent oracle for `klt mom`'s substrate eddy-current correction
 //! (`native/mom/src/layered/eddy.rs`): a 3-D edge-element FEM solve of a
@@ -31,8 +30,8 @@
 //! Below `z = 0` a `--wafer-um` thick layer of `--sigma-s-per-m` carries the
 //! eddy currents; the box floor under it is the perfect ground plane (the
 //! `ground_plane: true` of `klt mom`'s bottom layer). A lossless epi layer
-//! fills `0 .. --epi-um`. Every other box face is PEC too, far enough away
-//! that only the loop's *own* image lives there.
+//! fills `0 .. --epi-um`. The side walls and ceiling are also PEC. The box
+//! sweep measures their effect on the computed correction.
 //!
 //! ## Compared quantity
 //!
@@ -183,8 +182,12 @@ impl Args {
             }
             i += 1;
         }
+        a.validate_mesh_steps();
         assert!(
-            a.growth > 1.0 && a.depth_growth > 1.0,
+            a.growth.is_finite()
+                && a.growth > 1.0
+                && a.depth_growth.is_finite()
+                && a.depth_growth > 1.0,
             "growth ratios must exceed 1"
         );
         assert!(a.bar_cells >= 1, "--bar-cells must be at least 1");
@@ -197,6 +200,20 @@ impl Args {
             "the epi layer must end below the bars and the bars must fit the loop"
         );
         a
+    }
+
+    fn validate_mesh_steps(&self) {
+        for (flag, step) in [
+            ("--step-um", self.step_um),
+            ("--max-step-um", self.max_step_um),
+            ("--depth-step-um", self.depth_step_um),
+            ("--depth-max-step-um", self.depth_max_step_um),
+        ] {
+            assert!(
+                step.is_finite() && step > 0.0,
+                "{flag} must be finite and positive"
+            );
+        }
     }
 }
 
@@ -269,5 +286,36 @@ fn main() {
             eprintln!("wrote {}", path.display());
         }
         None => println!("{json}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Args;
+
+    #[test]
+    fn rejects_nonpositive_and_nonfinite_mesh_steps() {
+        for step in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            for args in [
+                Args {
+                    step_um: step,
+                    ..Args::default()
+                },
+                Args {
+                    max_step_um: step,
+                    ..Args::default()
+                },
+                Args {
+                    depth_step_um: step,
+                    ..Args::default()
+                },
+                Args {
+                    depth_max_step_um: step,
+                    ..Args::default()
+                },
+            ] {
+                assert!(std::panic::catch_unwind(|| args.validate_mesh_steps()).is_err());
+            }
+        }
     }
 }
