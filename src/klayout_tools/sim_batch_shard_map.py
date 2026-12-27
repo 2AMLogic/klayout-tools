@@ -118,24 +118,21 @@ def active_entries(document: dict[str, Any], hosts: int) -> list[dict[str, Any]]
     ]
 
 
-#: The fields recording which request a shard map's shards were submitted
-#: from (issue #4878).
-IDENTITY_FIELDS = ("request_sha256", "request_sections")
+#: The submitted request identity (#4878) and, for a gated unpinned run,
+#: the host PDK requirement used to fingerprint it (#10900).
+IDENTITY_FIELDS = ("request_sha256", "request_sections", "pdk_requirement")
 
 
 def retained_identity(
     stored: dict[str, Any], location: dict[str, Any] | None
 ) -> dict[str, Any]:
-    """The location fields a resumed manifest is opened with: ``location``
-    plus the request identity the map on disk (``stored``) recorded, so the
-    rewrites of an ``--attach`` or ``--resume`` collect keep it (issue #9983:
-    a rewrite that dropped ``request_sha256`` left a collected map no later
-    ``--attach`` could refuse). Each recorded field goes forward verbatim, a
-    legacy digest included. One recording none stays without -- never inferred
-    from the attaching request -- and a submit's own identity wins."""
+    """Keep the map's recorded identity through collection (#9983). A submit
+    may supply its own request digest, but the PDK requirement and init-line
+    marker describe the stored fingerprint alone (#10900, #11270)."""
     kept = {key: stored[key] for key in IDENTITY_FIELDS if key in stored}
+    new = {k: v for k, v in (location or {}).items() if k != "pdk_requirement"}
     marked = stored.get(sim_batch_init_lines.INIT_KEYED) is True
-    return {sim_batch_init_lines.INIT_KEYED: marked, **kept, **(location or {})}
+    return {**kept, **new, sim_batch_init_lines.INIT_KEYED: marked}
 
 
 def recorded_units(entry: dict[str, Any]) -> list[str] | None:

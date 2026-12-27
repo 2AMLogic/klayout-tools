@@ -31,7 +31,7 @@ import subprocess
 from datetime import datetime, timezone
 from typing import Any
 
-from . import remote_transport, sim_batch, sim_batch_init_lines, sim_batch_receipt
+from . import remote_transport, sim_batch, sim_batch_receipt
 from .sim_batch import (
     BATCH_RECEIPT_FILENAME,
     BATCH_TERMINAL_STATES,
@@ -57,7 +57,6 @@ from .sim_batch_plan import plan_batch_job, prelaunch_diagnostics_field
 from .sim_batch_shards import (  # noqa: F401
     ShardFingerprint,
     request_sha256,
-    resolve_fingerprint,
     shard_map_request_fields,
     shard_scoped_points,
 )
@@ -181,7 +180,7 @@ def submit_only(
             request_dir=request_dir,
             artifacts_dir=artifacts_dir,
             runner=runner,
-            shard_fingerprint=resolve_fingerprint(shard_fingerprint),
+            shard_fingerprint=shard_fingerprint,
             hosts=hosts,
             job_ceiling=job_ceiling,
             batch_netlist=batch_netlist,
@@ -243,7 +242,7 @@ def _submit_sharded(
     request_dir: str | None,
     artifacts_dir: str | None,
     runner: remote_transport.CommandRunner | None,
-    shard_fingerprint: str | None,
+    shard_fingerprint: ShardFingerprint | None,
     hosts: int,
     job_ceiling: dict[str, Any],
     batch_netlist: BatchNetlist | None = None,
@@ -256,7 +255,6 @@ def _submit_sharded(
             code=SUBMIT_ONLY_UNSUPPORTED_CODE,
         )
     digest = request_sha256(request)
-    sim_batch_init_lines.refuse_submit_over(artifacts_dir, shard_fingerprint, request)
     try:
         shards, manifest_path = _submit_batch_shards(
             config=config,

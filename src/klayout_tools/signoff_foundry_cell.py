@@ -36,6 +36,16 @@ without a ``source_cell`` (e.g. top-level geometry) is graded by counts
 alone. Paths resolve against the working directory, like every other
 evidence path.
 
+On the ``klayout`` engine ``source_cell`` only says where a marker landed:
+it names the innermost containing instance whether or not that instance
+drew anything the rule measures, so an overlapping instance (a via over a
+pin) can take a stock cell's own marker. A marker filed under no excepted
+cell is therefore still covered when a marker of an exception's
+``bare_cell_report`` lands exactly on it through a placement of the
+excepted cell in the block layout (:func:`_unaccounted`, issue #11092) --
+each bare-cell marker accounting for at most one block marker per
+placement.
+
 A report capped by ``--max-violations`` (``violations_truncated: true``,
 issue #4464) serializes only its first N violations, so the retained rows
 cannot prove that no dropped marker sits outside an excepted cell. Such a
@@ -48,12 +58,19 @@ from __future__ import annotations
 
 import json
 import os
-from collections import Counter
+import shutil
+import tempfile
+from collections import Counter, defaultdict
 from collections.abc import Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+from . import signoff_foundry_markers as markers
 from ._c_stdout import read_layout
+from ._layout import load_layout
 from ._provenance import cell_geometry_digest, sha256_file
+
+if TYPE_CHECKING:
+    import klayout.db as kdb
 
 #: Failure tokens, listed in ``failure_detail.foundry_cell_exceptions.lapsed``.
 LAPSE_LAYOUT_UNREADABLE = "layout_unreadable"
@@ -109,12 +126,18 @@ def _valid_instances(item: dict[str, Any]) -> bool:
     )
 
 
-def _read_json(path: str) -> Any:
+def _read_bare_report(path: str) -> dict[str, Any] | None:
     try:
         with open(path, encoding="utf-8") as handle:
-            return json.load(handle)
+            bare = json.load(handle)
     except (OSError, ValueError):
         return None
+    if not isinstance(bare, dict) or bare.get("status") != "violations":
+        return None
+    rows = bare.get("violations", [])
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        return None
+    return bare
 
 
 def _block_layout(envelope: dict[str, Any], exc: dict[str, Any]) -> str | None:
@@ -212,7 +235,9 @@ def _input_content_hash(report: dict[str, Any]) -> tuple[bool, str | None]:
     return True, content_hash
 
 
-def _check_one(envelope: dict[str, Any], exc: dict[str, Any]) -> list[str]:
+def _check_one(
+    envelope: dict[str, Any], exc: dict[str, Any], bare: dict[str, Any] | None
+) -> list[str]:
     lapses: list[str] = []
     layout = _block_layout(envelope, exc)
     if cell_geometry_digest(layout, exc["cell"]) != exc["cell_hash"]:
@@ -229,8 +254,7 @@ def _check_one(envelope: dict[str, Any], exc: dict[str, Any]) -> list[str]:
         lapses.append(LAPSE_INSTANCE_COUNT_MISMATCH)
     if cell_geometry_digest(exc["bare_cell_layout"], exc["cell"]) != exc["cell_hash"]:
         lapses.append(LAPSE_BARE_LAYOUT_HASH_MISMATCH)
-    bare = _read_json(exc["bare_cell_report"])
-    if not isinstance(bare, dict) or bare.get("status") != "violations":
+    if bare is None:
         lapses.append(LAPSE_BARE_REPORT_UNREADABLE)
         return lapses
     readable, input_hash = _input_content_hash(bare)
@@ -279,34 +303,91 @@ def evaluate(
     A record that declares ``instances`` is compared with the block
     layout's own placement count record by record, never in sum.
 
+    A violation that carries a ``source_cell`` must be an excepted cell or
+    lie beneath one, or -- the ``klayout`` engine files a marker under
+    whichever instance contains it, drew that instance anything or not --
+    be accounted for by a bare-cell marker of an excepted cell through a
+    placement of that cell in the block layout (:func:`_unaccounted`).
+
     A report carrying ``violations_truncated`` lapses as such without
     grading the outside-cell question: only the first N violations are
     serialized, so a retained row inside an excepted cell says nothing
     about the dropped ones. Re-run ``klt drc`` without ``--max-violations``
     (or with ``N >= violation_count``) for the evidence report."""
     lapses: list[str] = []
+    reports = {
+        path: _read_bare_report(path)
+        for path in {exc["bare_cell_report"] for exc in exceptions}
+    }
     for exc in exceptions:
-        lapses.extend(_check_one(envelope, exc))
+        lapses.extend(_check_one(envelope, exc, reports[exc["bare_cell_report"]]))
     if dict(_covered(exceptions)) != envelope.get("rule_counts"):
         lapses.append(LAPSE_COUNT_MISMATCH)
-    cells = {exc["cell"] for exc in exceptions}
     if envelope.get("violations_truncated"):
         lapses.append(LAPSE_TRUNCATED_REPORT)
-    else:
-        for violation in envelope.get("violations") or []:
-            source = (
-                violation.get("source_cell") if isinstance(violation, dict) else None
-            )
-            if source is None:
-                continue
-            path = violation.get("source_path")
-            chain = {source, *(path if isinstance(path, list) else [])}
-            if not any(isinstance(c, str) and c in cells for c in chain):
-                lapses.append(LAPSE_OUTSIDE_CELL)
-                break
+    elif _unaccounted(envelope, exceptions, reports):
+        lapses.append(LAPSE_OUTSIDE_CELL)
     if lapses:
         return None, sorted(set(lapses))
     return _cited(exceptions), []
+
+
+def _verified_block(
+    paths: set[str], expected: str
+) -> tuple[kdb.Layout | None, set[str]]:
+    """Decode the same bytes we hashed. Byte-identical copies share one layout."""
+    layout = None
+    verified = set()
+    with tempfile.TemporaryDirectory(prefix="klt-signoff-") as directory:
+        snapshot = os.path.join(directory, "block")
+        for path in paths:
+            try:
+                candidate = (
+                    path if layout is not None else shutil.copyfile(path, snapshot)
+                )
+                if sha256_file(candidate) != expected:
+                    continue
+                if layout is None:
+                    layout = load_layout(candidate, RuntimeError)
+                verified.add(path)
+            except (OSError, RuntimeError):
+                continue
+    return layout, verified
+
+
+def _unaccounted(
+    envelope: dict[str, Any],
+    exceptions: list[dict[str, Any]],
+    reports: dict[str, dict[str, Any] | None],
+) -> bool:
+    """Return whether any attributed block marker lacks a matching placement."""
+    outside = markers.outside_markers(
+        envelope.get("violations", []), {exc["cell"] for exc in exceptions}
+    )
+    if not outside:
+        return outside is None
+
+    _, expected = _input_content_hash(envelope)
+    if not expected:
+        return True
+    paths = {
+        path
+        for exc in exceptions
+        if (path := _block_layout(envelope, exc)) and os.path.isfile(path)
+    }
+    try:
+        layout, verified = _verified_block(paths, expected.removeprefix("sha256:"))
+    except OSError:
+        return True
+    if layout is None:
+        return True
+    bare: dict[str, Counter[markers.Marker]] = defaultdict(Counter)
+    for exc in exceptions:
+        report = reports[exc["bare_cell_report"]]
+        if report is not None and _block_layout(envelope, exc) in verified:
+            cell = exc["cell"]
+            bare[cell] |= markers.bare_markers(report.get("violations", []), cell)
+    return not markers.placements_cover(layout, outside, bare)
 
 
 def disclosed_exception_text(exception: Mapping[str, Any]) -> str:

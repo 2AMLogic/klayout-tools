@@ -15,6 +15,20 @@ from klayout_tools import sim, sim_batch_complete, sim_checkpoint
 from klayout_tools import sim_batch as sb
 from klayout_tools.sim_checkpoint_file import INIT_KEYED
 from test_sim_batch_complete_resume import _Fleet, _mc_request
+from test_sim_batch_pdk_attach import (
+    _MATCHING_TREE,
+    _OTHER_TREE,
+    _WORKER_SHA,
+    _attach,
+    _fake_fleet,
+    _host,
+    _map,
+    _request,
+    _requirement,
+    _rewrite_sources,
+    _write_map,
+)
+from test_sim_batch_pdk_attach_rewrite import _blocking_map, _statuses
 
 pytestmark = pytest.mark.usefixtures("bare_name_ngspice_resolution")
 
@@ -153,3 +167,37 @@ def test_shard_map_naming_the_same_request_stays_usable(tmp_path, monkeypatch, a
         document = json.loads(shard_map.read_text())
         assert INIT_KEYED not in document
         assert document["request_sha256"] == digest
+
+
+def test_corrected_pdk_stamp_only_allows_verified_init_lines(tmp_path, monkeypatch):
+    """A blocking map has no request digest. A corrected host stamp permits
+    collection only when the fingerprint also proves the init lines."""
+    _host(monkeypatch, tmp_path, _OTHER_TREE)
+    runner = _fake_fleet(monkeypatch, tmp_path, worker_stamp=_WORKER_SHA)
+    path = _request(tmp_path)
+    _set_init_lines(path, LINES)
+    manifest = _blocking_map(monkeypatch, tmp_path, path)
+    _rewrite_sources(tmp_path, _MATCHING_TREE)
+
+    assert _statuses(_attach(tmp_path, path, manifest)) == ["pass", "pass"]
+    document = _map(manifest)
+    assert document["pdk_requirement"] == _requirement(_OTHER_TREE)
+    assert document[INIT_KEYED] is True
+    calls = len(runner.calls)
+
+    _set_init_lines(path, ["set measureprec=12"])
+    with pytest.raises(sim.SimError, match="fingerprint") as changed:
+        _attach(tmp_path, path, manifest)
+    assert changed.value.code == sb.BATCH_SHARD_MANIFEST_CODE
+    assert _map(manifest) == document
+
+    _set_init_lines(path, LINES)
+    del document[INIT_KEYED]
+    _write_map(manifest, document)
+    with pytest.raises(sim.SimError, match="ngspice_init was fingerprinted") as legacy:
+        _attach(tmp_path, path, manifest)
+    assert legacy.value.code == sb.BATCH_SHARD_MANIFEST_CODE
+    assert "`--attach <job id>`" in str(legacy.value)
+    assert "delete" not in str(legacy.value)
+    assert _map(manifest) == document
+    assert len(runner.calls) == calls
