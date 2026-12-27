@@ -574,7 +574,10 @@ separate batch jobs. A single version outside the pin fails the run with
 version fails with `engine_version_unreported` even if another deck reports
 a matching version. The same rule applies to an engine that exited with an
 error or timed out. A deck whose engine never started has no version to
-check. A missing environment version still fails the pin.
+check, but if its job's runner refused the pin the run fails with
+`engine_version_unmet` even when other jobs reported a matching version. A
+missing environment version still fails the pin, and a reported version that
+is not a readable version string is `engine_version_unmet`.
 `--submit-only` returns its receipt and `--dry-run` its plan (listing the
 deferred pin under `warnings[]`) without comparing a version neither document
 carries, so a satisfiable pin no longer fails the submit after it has

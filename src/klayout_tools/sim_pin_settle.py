@@ -199,6 +199,14 @@ def _check_deck_report_versions(
             check_engine_version_pin(
                 pin, version, "ngspice", where=f"deck {unit['id']!r}"
             )
+        elif (
+            _failed_job_diagnostic([unit]).get("runner_code")
+            == ENGINE_VERSION_UNMET_CODE
+        ):
+            # This deck's runner refused the pin before any engine run, so another
+            # job's matching ``environment.engine_version`` cannot answer for it.
+            where = f"the {backend} runner's report for deck {unit['id']!r}"
+            _raise_missing_engine_version(pin, "ngspice", where, [unit])
         elif first_unreported_id is None and (
             unit.get("exit_code") is not None
             or unit.get("timed_out")
@@ -234,7 +242,9 @@ def settle_deck_engine_version_pin(
 
     A blocking run or ``--attach`` compares both the environment version and
     the version of each deck whose engine ran, including resumed decks and
-    decks collected from different jobs. A plan or receipt carries neither.
+    decks collected from different jobs, and honours a runner's pin refusal on
+    any deck whatever the other jobs reported. A plan or receipt carries none
+    of these.
     The plan records the deferral under ``warnings``; the receipt keeps its
     format. The pre-submit manifest check has already run.
 

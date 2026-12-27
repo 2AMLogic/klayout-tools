@@ -7,12 +7,18 @@ from pathlib import Path
 
 import pytest
 
+from klayout_tools import sim_batch as sb
 from klayout_tools import sim_pin_settle
 from klayout_tools.cli import main
 from klayout_tools.sim_errors import SimError
 from test_sim_batch_async import _stderr_json
 from test_sim_decks import batch_deck_request, write_request
-from test_sim_decks_batch_split import _install_and_fleet
+from test_sim_decks_batch_split import (
+    _install,
+    _install_and_fleet,
+    _MultiFleet,
+    _staged_ids,
+)
 
 
 def _write_deck(root, unit_id, version):
@@ -142,3 +148,84 @@ def test_a_known_mismatch_takes_precedence_over_a_missing_version():
             (46,), "batch", report, False, False
         )
     assert exc.value.code == "engine_version_unmet"
+
+
+class _OneJobRefusesPin(_MultiFleet):
+    """The job holding deck ``refused`` ends on its runner's own pin refusal,
+    before any engine run; every other job runs and reports as usual."""
+
+    def __init__(self, refused):
+        super().__init__()
+        self.refused = refused
+
+    def _refuses(self, job_id):
+        return self.refused in _staged_ids(self.specs[job_id])
+
+    def poll(self, config, job_id, **kwargs):
+        if self._refuses(job_id):
+            return {"state": "failed", "exit_code": "1"}
+        return super().poll(config, job_id, **kwargs)
+
+    def collect(self, config, job_id, local_dir, **kwargs):
+        if not self._refuses(job_id):
+            return super().collect(config, job_id, local_dir, **kwargs)
+        error = {
+            "command": "sim",
+            "message": "pinned simulator unavailable on this runner",
+            "code": "engine_version_unmet",
+        }
+        Path(local_dir, sb.BATCH_REPORT_FILENAME).write_text(
+            json.dumps({"schema_version": 1, "error": error})
+        )
+
+
+@pytest.mark.parametrize("refused", ["a", "b"], ids=["refusal-first", "refusal-last"])
+def test_a_runner_pin_refusal_outweighs_another_jobs_matching_version(
+    tmp_path, monkeypatch, capsys, refused
+):
+    _install(monkeypatch, _OneJobRefusesPin(refused))
+    path = _request(tmp_path, {"a": "46", "b": "46"})
+
+    report, message = _refused(
+        capsys,
+        path,
+        tmp_path / "out",
+        "engine_version_unmet",
+        "--max-units-per-job",
+        "1",
+    )
+
+    assert report["environment"]["engine_version"] == "46"
+    assert f"deck {refused!r}" in message
+    assert "runner_code: engine_version_unmet" in message
+
+
+class _RetypedVersionFleet(_MultiFleet):
+    """The collected report carries ``value`` where a version string belongs."""
+
+    def __init__(self, block, value):
+        super().__init__()
+        self.block, self.value = block, value
+
+    def collect(self, config, job_id, local_dir, **kwargs):
+        super().collect(config, job_id, local_dir, **kwargs)
+        path = Path(local_dir, sb.BATCH_REPORT_FILENAME)
+        report = json.loads(path.read_text())
+        target = report["units"][-1] if self.block == "unit" else report["environment"]
+        target["engine_version"] = self.value
+        path.write_text(json.dumps(report))
+
+
+@pytest.mark.parametrize("value", [42, 46.0, ["46"], {"major": 46}, False])
+@pytest.mark.parametrize("block", ["unit", "environment"])
+def test_an_ill_typed_version_is_a_structured_refusal(
+    tmp_path, monkeypatch, capsys, block, value
+):
+    _install(monkeypatch, _RetypedVersionFleet(block, value))
+    path = _request(tmp_path, {"a": "46", "b": "46"})
+
+    report, message = _refused(capsys, path, tmp_path / "out", "engine_version_unmet")
+
+    kept = report["units"][-1] if block == "unit" else report["environment"]
+    assert kept["engine_version"] == value
+    assert f"unparseable ngspice version {value!r}" in message
