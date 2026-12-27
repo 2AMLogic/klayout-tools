@@ -2313,6 +2313,9 @@ create_clock -name clk_b -period 80.0 $klt_root
   (exit 1) naming the field and its request path —
   `request.constraints.clock_duty_pct` or
   `request.constraints.clocks[<i>].duty_pct` — raised before OpenROAD runs.
+  The computed falling edge must round to a value strictly between zero and
+  the clock period so both the high and low intervals have positive width.
+  A falling edge that rounds to either endpoint raises the same request error.
   This command's periods are scalars, so a `klt sta` per-corner
   `{"<corner>": <value>}` map is refused the same way here.
 - **Shorthand only.** `clock_duty_pct` qualifies the `clock_port` /

@@ -17,6 +17,7 @@ from typing import Any
 
 from . import _sta_generated_clocks as _generated
 from ._jsonnum import is_finite_number
+from ._sta_clock_domains import clock_fall_ns
 from .place_and_route_base import PlaceAndRouteError
 from .place_and_route_clock import ClockConstraints
 from .place_and_route_io_delays import validate_io_delays
@@ -45,16 +46,18 @@ def _period(value: Any, field: str) -> float:
     return float(value)
 
 
-def _duty(value: Any, field: str) -> float | None:
-    """Issue #11014: a declared duty cycle, the clock's high time as a
-    percentage of its period -- a finite number strictly between 0 and 100,
-    a scalar as this verb's periods are (a ``klt sta`` per-corner map is a
-    request error here); ``None`` (omitted or ``null``) keeps the default."""
+def _duty(value: Any, period_ns: float, field: str) -> float | None:
+    """Validate a scalar duty and its falling edge against the clock period."""
     if value is None:
         return None
     if not is_finite_number(value) or not 0 < value < 100:
         raise PlaceAndRouteError(f"{field} must be a number strictly between 0 and 100")
-    return float(value)
+    duty_pct = float(value)
+    try:
+        clock_fall_ns(period_ns, duty_pct, field)
+    except PostRouteStaError as exc:
+        raise PlaceAndRouteError(str(exc)) from exc
+    return duty_pct
 
 
 def _root(entry: Any, where: str) -> tuple[str, float, float | None]:
@@ -68,7 +71,7 @@ def _root(entry: Any, where: str) -> tuple[str, float, float | None]:
     if not isinstance(port, str) or not port.strip():
         raise PlaceAndRouteError(f"{where}.port must be a non-empty string")
     period = _period(entry.get("period_ns"), f"{where}.period_ns")
-    return port, period, _duty(entry.get("duty_pct"), f"{where}.duty_pct")
+    return port, period, _duty(entry.get("duty_pct"), period, f"{where}.duty_pct")
 
 
 def _groups(raw: Any, ports: set[str]) -> tuple[tuple[str, ...], ...]:
@@ -124,24 +127,21 @@ def _validate_root_list(constraints: dict[str, Any]) -> ClockConstraints:
 
 def _validate_scalar_clock(constraints: dict[str, Any]) -> ClockConstraints:
     port = constraints.get("clock_port")
-    period = constraints.get("clock_period_ns")
-    duty = _duty(
-        constraints.get("clock_duty_pct"), "request.constraints.clock_duty_pct"
-    )
-    if port is None and period is None:
-        if duty is not None:
-            raise PlaceAndRouteError(
-                "request.constraints.clock_duty_pct requires "
-                "request.constraints.clock_period_ns"
-            )
+    raw_period = constraints.get("clock_period_ns")
+    raw_duty = constraints.get("clock_duty_pct")
+    duty_field = "request.constraints.clock_duty_pct"
+    if raw_duty is not None and raw_period is None:
+        raise PlaceAndRouteError(
+            f"{duty_field} requires request.constraints.clock_period_ns"
+        )
+    if port is None and raw_period is None:
         return ClockConstraints()
     if port is not None and not (isinstance(port, str) and port.strip()):
         raise PlaceAndRouteError(
             "request.constraints.clock_port must be a non-empty string"
         )
-    return ClockConstraints(
-        port, _period(period, "request.constraints.clock_period_ns"), duty_pct=duty
-    )
+    period = _period(raw_period, "request.constraints.clock_period_ns")
+    return ClockConstraints(port, period, duty_pct=_duty(raw_duty, period, duty_field))
 
 
 def _generated_clocks(

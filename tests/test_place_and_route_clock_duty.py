@@ -14,6 +14,8 @@ top-level ``virtual_clock`` object.
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from helpers.subprocess_fakes import patch_openroad_run
@@ -157,53 +159,81 @@ _BAD_DUTIES = [
 ]
 
 
+_DUTY_SITES = [
+    pytest.param(
+        lambda period, duty: {
+            "clock_port": "clk",
+            "clock_period_ns": period,
+            "clock_duty_pct": duty,
+        },
+        "request.constraints.clock_duty_pct",
+        id="shorthand-port",
+    ),
+    pytest.param(
+        lambda period, duty: {"clock_period_ns": period, "clock_duty_pct": duty},
+        "request.constraints.clock_duty_pct",
+        id="shorthand-virtual",
+    ),
+    pytest.param(
+        lambda period, duty: {
+            "clocks": [{"port": "clk_a", "period_ns": period, "duty_pct": duty}]
+        },
+        "request.constraints.clocks[0].duty_pct",
+        id="clocks-primary",
+    ),
+    pytest.param(
+        lambda period, duty: {
+            "clocks": [
+                {"port": "clk_a", "period_ns": 10},
+                {"port": "clk_b", "period_ns": period, "duty_pct": duty},
+            ]
+        },
+        "request.constraints.clocks[1].duty_pct",
+        id="clocks-secondary",
+    ),
+]
+
+
 @pytest.mark.parametrize("duty", _BAD_DUTIES)
-@pytest.mark.parametrize(
-    ("build", "field"),
-    [
-        (
-            lambda duty: {
-                "clock_port": "clk",
-                "clock_period_ns": 10,
-                "clock_duty_pct": duty,
-            },
-            r"request\.constraints\.clock_duty_pct must be a number strictly "
-            r"between 0 and 100",
-        ),
-        (
-            lambda duty: {"clock_period_ns": 10, "clock_duty_pct": duty},
-            r"request\.constraints\.clock_duty_pct must be a number strictly "
-            r"between 0 and 100",
-        ),
-        (
-            lambda duty: {
-                "clocks": [{"port": "clk_a", "period_ns": 10, "duty_pct": duty}]
-            },
-            r"request\.constraints\.clocks\[0\]\.duty_pct must be a number strictly "
-            r"between 0 and 100",
-        ),
-        (
-            lambda duty: {
-                "clocks": [
-                    {"port": "clk_a", "period_ns": 10},
-                    {"port": "clk_b", "period_ns": 80, "duty_pct": duty},
-                ]
-            },
-            r"request\.constraints\.clocks\[1\]\.duty_pct must be a number strictly "
-            r"between 0 and 100",
-        ),
-    ],
-    ids=["shorthand-port", "shorthand-virtual", "clocks-primary", "clocks-secondary"],
-)
+@pytest.mark.parametrize("build,field", _DUTY_SITES)
 def test_invalid_duty_is_a_request_error_naming_the_field(build, field, duty):
     """A boolean, a string, a non-finite number, 0, 100, anything outside the
     open interval and a ``klt sta`` per-corner map are all refused the same
     way, before any engine runs."""
-    with pytest.raises(PlaceAndRouteError, match=field):
-        _validate_constraints(build(duty))
+    message = f"{field} must be a number strictly between 0 and 100"
+    with pytest.raises(PlaceAndRouteError, match=re.escape(message)):
+        _validate_constraints(build(10, duty))
 
 
-def test_bad_duty_is_refused_before_the_engine(tmp_path, monkeypatch):
+@pytest.mark.parametrize("build,field", _DUTY_SITES)
+@pytest.mark.parametrize(
+    "period,duty,falling_edge",
+    [
+        pytest.param(0.1, 99.99999999999999, "0.09999999999999999", id="rounding"),
+        pytest.param(1e307, 45, "4.5e+306", id="intermediate-overflow"),
+        pytest.param(1e307, 5e-324, "4.940656458412465e-19", id="subnormal-duty"),
+    ],
+)
+def test_representable_falling_edge_is_emitted(
+    build, field, period, duty, falling_edge
+):
+    clocks, *_ = _validate_constraints(build(period, duty))
+    tcl = "\n".join(clocks.declaration_lines())
+    assert f"-period {period} -waveform {{0 {falling_edge}}}" in tcl
+
+
+@pytest.mark.parametrize("build,field", _DUTY_SITES)
+@pytest.mark.parametrize(
+    "period,duty,problem",
+    [
+        pytest.param(10, "45", "must be a number", id="invalid-duty"),
+        pytest.param(10, 5e-324, "falling edge", id="zero-high-time"),
+        pytest.param(1.5e-323, 99, "falling edge", id="zero-low-time"),
+    ],
+)
+def test_bad_duty_is_refused_before_the_engine(
+    tmp_path, monkeypatch, build, field, period, duty, problem
+):
     def refuse_run(cmd, **kwargs):
         pytest.fail(f"OpenROAD was invoked before the duty was refused: {cmd}")
 
@@ -211,13 +241,9 @@ def test_bad_duty_is_refused_before_the_engine(tmp_path, monkeypatch):
     request_path = _setup_success_env(
         tmp_path,
         monkeypatch,
-        constraints={
-            "clock_port": "clk",
-            "clock_period_ns": 10,
-            "clock_duty_pct": "45",
-        },
+        constraints=build(period, duty),
     )
-    with pytest.raises(PlaceAndRouteError, match="clock_duty_pct must be a number"):
+    with pytest.raises(PlaceAndRouteError, match=re.escape(field) + ".*" + problem):
         run_place_and_route(request_path)
 
 
