@@ -8948,18 +8948,11 @@ def test_merge_def_to_gds_merges_macro_gds_view_when_declared(tmp_path):
 
 def _write_matching_cell_gds_at_dbu(path: Path, cell_name: str, dbu: float) -> None:
     """Same shape as `_write_matching_cell_gds`, but at an explicit `dbu`
-    rather than always 0.001 -- a real PDK install's own std-cell GDS views
-    share one resolution with its tech LEF's `DATABASE MICRONS` (e.g. every
-    gf180mcu asset is 0.0005, matching `DATABASE MICRONS 2000`, never mixed
-    with sky130-style 0.001 views). `_merge_def_to_gds` merges this cell GDS
-    into the DEF-derived layout via a second, options-less `Layout.read()`
-    call (`place_and_route.py`'s own merge loop) that resets the shared
-    layout's `dbu` to match whatever it reads -- rescaling only *new*
-    shapes, not shapes already inserted by the DEF/LEF read. A cell GDS at
-    the wrong dbu would corrupt the DEF-derived via-cut geometry checked
-    below the exact same way a DEF/tech-LEF DBU mismatch would (this is why
-    every asset in a real PDK install shares one dbu, not test-fixture
-    sloppiness)."""
+    rather than always 0.001. The #1090 tests merge such a view into a
+    DEF-derived layout read at a different dbu: every real gf180mcu GDS is
+    0.001 while its tech LEF declares `DATABASE MICRONS 2000` (0.0005), and
+    before #1090's `_merge_gds_view` the merge adopted the incoming stream's
+    dbu without rescaling the DEF-derived shapes already present."""
     layout = kdb.Layout()
     layout.dbu = dbu
     cell = layout.create_cell(cell_name)
@@ -9074,6 +9067,9 @@ def test_merge_def_to_gds_resolves_dbu_from_tech_lef_database_microns(tmp_path, 
     out_path = tmp_path / "out.gds"
 
     capfd.readouterr()  # drain anything buffered before this test's own read
+    # The via cuts sit on odd 0.0005 um units, which gf180mcu's default
+    # 0.001 um stream (issue #11211) cannot halve exactly: ask for the
+    # native dbu (the refusal is `test_place_and_route_output_dbu.py`'s).
     place_and_route._merge_def_to_gds(
         def_path=str(def_path),
         tech_lef=str(tech_lef),
@@ -9083,6 +9079,7 @@ def test_merge_def_to_gds_resolves_dbu_from_tech_lef_database_microns(tmp_path, 
         hdl_toplevel="top",
         macros=[],
         out_path=str(out_path),
+        output_dbu_um=0.0005,
     )
     captured = capfd.readouterr()
     assert "DEF UNITS does not match reader DBU" not in captured.out
@@ -9242,6 +9239,8 @@ def test_merge_def_to_gds_preserves_dbu_when_cell_gds_differs(tmp_path):
     _write_via_def(def_path, database_microns=2000, cell_name=cell_name)
 
     out_path = tmp_path / "out.gds"
+    # Native dbu on purpose: the via cuts sit on odd 0.0005 um units, which
+    # gf180mcu's default 0.001 um stream refuses to halve (issue #11211).
     place_and_route._merge_def_to_gds(
         def_path=str(def_path),
         tech_lef=str(tech_lef),
@@ -9251,6 +9250,7 @@ def test_merge_def_to_gds_preserves_dbu_when_cell_gds_differs(tmp_path):
         hdl_toplevel="top",
         macros=[],
         out_path=str(out_path),
+        output_dbu_um=0.0005,
     )
 
     assert out_path.is_file()
