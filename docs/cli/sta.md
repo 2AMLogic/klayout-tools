@@ -375,7 +375,7 @@ bump. Reports without the field still verify, and `--check` treats
 | `reg_to_reg` | object \| omitted | Additive field (issue #10955), present only when `constraints.report_reg_to_reg` is `true` — on the single-corner response and on every `corners[]` entry. The shape of `worst_paths_by_group`: `{status, reason, setup, hold}`, each side a list of the same `{check_type, engine_check_role, startpoint, endpoint, startpoint_register_net, endpoint_register_net, slack_ns}` rows sorted worst-slack-first (engine order kept on ties), over the paths that start and end at a register. A hard macro counts when its Liberty has a clocked output arc; a path into a macro with only setup/hold arcs, or into a clock gate, is not reported. `status` is `"ok"` — the query ran, and a side on which it found no path is an empty list — or `"unavailable"` with both lists empty and a `reason`. A path an input port launches or an output port captures is never a row of its own (latch time borrowing aside). See "Register-to-register paths" below. |
 | `false_path_from` | array \| omitted | Additive field (issue #2968), present only when `constraints.false_path_from` is given: the exclusion list that was applied, in request order. On a multi-corner response it is hoisted to the top level (it is the same for every corner), not repeated in `corners[]`. |
 | `false_path_edges` | array \| omitted | Additive field (issue #10036), present only when `constraints.false_path_edges` is given: the edge cuts that were applied, `[{port, edge}]` in request order, hoisted like `false_path_from`. |
-| `io_delay_reference_pins` | array \| omitted | Additive field (issue #11037), present only when an `input_delays`/`output_delays` entry names a `reference_pin`: which entries used which pin, one `{side, port, clock, reference_pin}` per such entry — `input_delays` first, then `output_delays`, each in request order — hoisted to the top level like `false_path_from` (the reference is the same in every corner; each corner's session applies its own clock arrival). Older versions of `klt` reject `reference_pin` as an unknown I/O delay entry key. Use this echo to confirm which reference the session applied. |
+| `io_delay_reference_pins` | array \| omitted | Additive field (issue #11037), present only when an `input_delays`/`output_delays` entry names a `reference_pin`: which entries used which pin, one `{side, port, clock, reference_pin, object}` per such entry — `input_delays` first, then `output_delays`, each in request order — hoisted to the top level like `false_path_from` (the reference is the same in every corner; each corner's session applies its own clock arrival). Older versions of `klt` reject `reference_pin` as an unknown I/O delay entry key. Use this echo to confirm which reference the session applied. |
 | `multicycle_engine_sessions` | integer, omitted without exceptions | Number of OpenROAD timing sessions used for this corner's multicycle analysis. A single-corner report carries it beside `multicycle_paths`; multi-corner reports carry it on each `corners[]` entry. |
 | `multicycle_paths` | array \| omitted | Additive field (issue #6921), present only when non-empty `constraints.multicycle_paths` was given — per `corners[]` entry on a multi-corner response (each corner's own sessions measured it), not hoisted. One record per request entry, in request order: `{index, from, through, to, setup, hold, matched_endpoints, setup_slack_ns: {with, without}, hold_slack_ns: {with, without}}`. A port- or edge-qualified entry (issue #10036) echoes its own spelling instead — `from_port` in place of `from`, `to_port` in place of `to`, and `from_edge`/`to_edge` beside the selector they qualify — and is measured on that edge-qualified selection; an unqualified entry's record is unchanged. Slacks are ns, worst of the **selected paths** only, `with` = all entries applied, `without` = one extra session with this entry omitted and every other entry kept (the unambiguous baseline); in a `def` session that reads a SPEF both are measured after `read_spef`, with its parasitics (issue #10097). `matched_endpoints` counts the distinct endpoint pins the with-run timed. An unmeasurable side is `null` plus a `reason` key — never the global WNS and never `0`. See "Multicycle paths" below. |
 | `clock_skew_ns` | number \| null | Worst setup-side clock skew (`report_clock_skew_metric -setup`) across the clock tree the loaded DEF already contains. `null` if the DEF has no clock tree (`report_clock_skew_metric` reports nothing to measure). |
@@ -2024,6 +2024,11 @@ and `q1` is captured by the same arrival. On the buffered-tree fixture above
   wildcards, braces, backslashes, quotes, semicolons, dollar signs or leading
   dash; a numeric bus index such as `u/a[0]` is allowed. Anything else is a
   request error (exit 1) naming the entry.
+- **One object.** A port name may contain `/` (`fwd/test`), and is accepted
+  like any other port. A name that spells both a top-level port and a
+  different instance pin is ambiguous and is a request error naming the
+  entry. The object the name resolves to is the one the delay uses and the
+  one checked, and the echo reports it as `object`: `port` or `pin`.
 - **Needs the propagated clock.** With an ideal clock the arrival at the
   reference pin is zero and the option does nothing, so `reference_pin`
   without `constraints.propagated_clock: true` is a request error naming the
@@ -2033,10 +2038,10 @@ and `q1` is captured by the same arrival. On the buffered-tree fixture above
 - **Must be on the entry's clock network.** The engine takes any pin there
   and, when the pin carries no arrival of the entry's clock, reports no path
   from the port and no warning (verified live for a data pin such as
-  `ff2/D`, a non-clock input port, another clock's register pin and a
-  generated clock's target pin). So every session checks each reference pin
-  and stops before any timing is reported; a rejected one is a request
-  error:
+  `ff2/D`, a non-clock input port, another clock's register pin, and a
+  generated clock's target under its master clock). So every session checks
+  each reference pin and stops before any timing is reported; a rejected one
+  is a request error:
   ```text
   I/O delay reference_pin constraint(s) rejected: request.constraints.input_delays['d1'].reference_pin 'ff2/D' is not on the network of clock 'clk' -- OpenSTA would leave the port untimed without a warning; name a register clock pin, a clock-tree pin, a forwarded-clock output port or the clock's own source port
   ```
@@ -2046,8 +2051,9 @@ and `q1` is captured by the same arrival. On the buffered-tree fixture above
   entry clock to that object, never the object's name. The network is the
   **entry's** clock's — its `clock` key, else the primary: with several
   clocks, a pin on another clock's tree is refused until the entry names
-  that clock. A generated clock's target pin never qualifies: the engine
-  times no arrival there for either clock.
+  that clock. A generated clock's target (an instance pin or a forwarded
+  output port) qualifies for the generated clock, whatever that clock is
+  called, and not for its master.
 - **The clock source port adds no latency.** Naming the entry clock's own
   port is accepted and leaves the port's slack exactly where it was without
   the key; a top-level port the clock does not reach is refused.
@@ -3486,11 +3492,13 @@ equals any corner's value.
 The reader accepts an I/O delay's `-reference_pin` as a bare name,
 `[get_pins instance/PIN]` or `[get_ports port]` (issue #11037). It compares
 that pin with the entry's `reference_pin`, using `null` for an omitted pin. A
-mismatch carries `sdc_reference_pin` and `request_reference_pin`. If the
-reader cannot resolve the form (a variable, several pins, a braced name, or a
-getter that cannot name the object: `get_ports` on a name with `/`,
-`get_pins` on one without), the line appears under `not_compared` and the
-status reads `drift`. A bound of an entry with a `reference_pin` that no
+mismatch carries `sdc_reference_pin` and `request_reference_pin`. A getter is
+held to the kind of object the session resolved that name to (the echo's
+`object`), not to its spelling: `get_ports` must name a port and `get_pins`
+an instance pin, and a port name may contain `/`. If the reader cannot
+resolve the form (a variable, several pins, a braced name, or a getter of the
+other kind), the line appears under `not_compared` and the status reads
+`drift`. A bound of an entry with a `reference_pin` that no
 readable line sets is a mismatch with `sdc_value: null`, even when an
 `unchecked` line of the same command might have set it.
 

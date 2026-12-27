@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import math
 import re
+from collections.abc import Mapping
 from typing import Any
 
 from ._sta_sdc_multicycle import parse_multicycle
@@ -172,20 +173,31 @@ def _parse_uncertainty(
     }
 
 
-def _pin_name(token: str) -> str | None:
+def _pin_name(token: str, objects: Mapping[str, str | None]) -> str | None:
     """``X`` of a bare ``X``, ``[get_pins X]`` or ``[get_ports X]``; ``None``
-    for a getter that cannot name the object ``X`` spells. A request pin is a
-    top-level port or an ``instance/PIN``, ``get_ports`` finds no instance pin
-    and ``get_pins`` no port: a getter of the other type resolves to nothing in
-    OpenSTA, so it must not compare equal to the request's pin."""
+    when the getter does not establish the object ``X`` names.
+
+    *objects* holds the request's reference pins and the kind each resolved
+    to in the engine (``port`` | ``pin``, ``None`` if unknown): a getter of
+    the other kind resolves to nothing in OpenSTA, so it must not compare
+    equal. A spelling says little by itself, since a port name may contain
+    ``/``; only a name without one is known to be a port. Any other name is
+    returned as is, and differs from every request pin."""
     if not token.startswith("["):
         return token
     getter, name = token[1:-1].split()
-    return name if (getter == "get_pins") == ("/" in name) else None
+    wanted = "pin" if getter == "get_pins" else "port"
+    kind = objects.get(name) or (None if "/" in name else "port")
+    if kind is None:
+        return None if name in objects else name
+    return name if kind == wanted else None
 
 
 def _parse_delay(
-    cmd: str, flags: dict[str, str | bool], positional: list[str]
+    cmd: str,
+    flags: dict[str, str | bool],
+    positional: list[str],
+    objects: Mapping[str, str | None],
 ) -> dict[str, Any] | None:
     if (
         len(positional) != 2
@@ -210,14 +222,16 @@ def _parse_delay(
         "sides": sides,
     }
     if "-reference_pin" in flags:
-        pin = _pin_name(str(flags["-reference_pin"]))
+        pin = _pin_name(str(flags["-reference_pin"]), objects)
         if pin is None:
             return None
         delay["reference_pin"] = pin
     return delay
 
 
-def _parse_command(words: list[str]) -> dict[str, Any] | None:
+def _parse_command(
+    words: list[str], objects: Mapping[str, str | None]
+) -> dict[str, Any] | None:
     """One supported command as a record, or ``None`` if its form is not
     understood (the caller then lists it as unchecked)."""
     cmd = words[0]
@@ -229,11 +243,14 @@ def _parse_command(words: list[str]) -> dict[str, Any] | None:
         return _parse_create_clock(flags, positional)
     if cmd == "set_clock_uncertainty":
         return _parse_uncertainty(flags, positional)
-    return _parse_delay(cmd, flags, positional)
+    return _parse_delay(cmd, flags, positional, objects)
 
 
-def parse_sdc(text: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """``(supported commands, unchecked entries)`` for the SDC text."""
+def parse_sdc(
+    text: str, objects: Mapping[str, str | None] | None = None
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """``(supported commands, unchecked entries)`` for the SDC text.
+    *objects* is :func:`_pin_name`'s."""
     commands: list[dict[str, Any]] = []
     unchecked: list[dict[str, Any]] = []
     for line_no, line in _logical_lines(text):
@@ -246,7 +263,7 @@ def parse_sdc(text: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
                 if words[0] == "set_multicycle_path":
                     parsed = parse_multicycle(line)
                 else:
-                    parsed = _parse_command(words)
+                    parsed = _parse_command(words, objects or {})
         if parsed is None:
             if words[0] in _IO_DELAYS and "-reference_pin" in words:
                 reason = REFERENCE_PIN_NOT_COMPARED

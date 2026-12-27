@@ -261,6 +261,7 @@ import subprocess  # noqa: F401 -- tests patch post_route_sta.subprocess.run
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
+from dataclasses import field as _dataclass_field
 from typing import Any
 
 from . import _liberty_warnings, _sta_spef_inputs, _sta_wire_load, env_provenance
@@ -1049,6 +1050,7 @@ class _StaRunConfig:
     write_sdf: bool
     sdf_time_unit: str | None
     spef_full_lists: bool
+    reference_objects: dict[str, str] = _dataclass_field(default_factory=dict)  # #11037
 
 
 def _response_header(
@@ -1227,7 +1229,7 @@ def _dispatch_sta(
         if field in corner_fields:
             response[field] = corner_fields[field]
     response.update(_false_path_echo(run.constraints))  # only when requested
-    response.update(_reference_pin.response_echo(run.constraints, run.clock_port))
+    response.update(_reference_pin.response_echo(run))
     if run.multicycle:  # additive (issue #6921): only when entries named
         for field in ("multicycle_paths", "multicycle_engine_sessions"):
             response[field] = corner_fields[field]
@@ -1402,7 +1404,7 @@ def _run_corner_session(
                 _generated.link_error(port_errors)
                 or _port_check_error_message(port_errors)
             )
-        _reference_pin.check_errors(stdout)  # issue #11037
+        _reference_pin.check_errors(stdout, run.reference_objects)  # #11037
         _selected.check_selected_path_errors(stdout)
         _multicycle.check_multicycle_errors(stdout, run.multicycle)
         _derived.check(stdout)
@@ -1688,7 +1690,7 @@ def _run_multi_corner(
         "corners": corner_entries,
     }
     response.update(_false_path_echo(run.constraints))  # only when requested
-    response.update(_reference_pin.response_echo(run.constraints, run.clock_port))
+    response.update(_reference_pin.response_echo(run))
     return response
 
 

@@ -245,7 +245,13 @@ def test_live_reference_pin_must_sit_on_the_entry_clocks_network(tmp_path):
         {**base, "input_delays": {"d2": {**strobe, "reference_pin": "ffb2/CLK"}}},
     )
     assert referenced[_ECHO] == [
-        {"side": "input", "port": "d2", "clock": "clk_b", "reference_pin": "ffb2/CLK"}
+        {
+            "side": "input",
+            "port": "d2",
+            "clock": "clk_b",
+            "reference_pin": "ffb2/CLK",
+            "object": "pin",
+        }
     ]
     shift = _shift(referenced, control, "d2", "hold")
     assert shift == pytest.approx(-_shift(referenced, control, "d2", "setup"), abs=2e-5)
@@ -256,38 +262,109 @@ def test_live_reference_pin_must_sit_on_the_entry_clocks_network(tmp_path):
     )
 
 
-@_LIVE_ONLY
-def test_live_generated_clock_target_is_never_a_reference_pin(tmp_path):
-    """A generated clock's target pin carries only that clock's own source:
-    the engine times no arrival there (verified live), so it is refused for
-    the generated clock too -- while a pin further down the generated tree
-    is timed against it."""
-    divider = {"generated_clocks": [{"source": "clk", "pin": "b2/X", "divide_by": 2}]}
-    with pytest.raises(
-        PostRouteStaError, match="'b2/X' is the target pin of a generated clock"
+def _with_output(port, net, sink):
+    """The buffered DEF with one more top-level output, *port*, on *net*
+    (*sink*: the net's first existing connection)."""
+    routed = _CAPTURES["defs"]["buffered"]
+    for old, new in (
+        ("PINS 6 ;", f"PINS 7 ;\n    - {port} + NET {net} + DIRECTION OUTPUT ;"),
+        (f"- {net} {sink}", f"- {net} ( PIN {port} ) {sink}"),
     ):
-        _live(
-            tmp_path,
-            "target",
-            "buffered",
-            _CAPTURES,
-            _buffered(
-                **divider,
-                input_delays={
-                    "d1": {**_ENTRY, "clock": "klt_gen_clk_0", "reference_pin": "b2/X"}
-                },
-            ),
-        )
-    report = _live(
-        tmp_path,
-        "gclk",
-        "buffered",
-        _CAPTURES,
-        _buffered(**divider, input_delays={"d1": {**_ENTRY, "clock": "klt_gen_clk_0"}}),
+        assert old in routed
+        routed = routed.replace(old, new)
+    return {"defs": {"edited": routed}}
+
+
+@_LIVE_ONLY
+def test_live_name_spelling_both_a_port_and_a_pin_is_refused(tmp_path):
+    """An output ``ff1/CLK`` on the data net ``q2``: the delay would take the
+    port while the instance pin of that name is on the clock network."""
+    captures = _with_output("ff1/CLK", "q2", "( PIN q2 )")
+    with pytest.raises(
+        PostRouteStaError, match="names both a top-level port and an instance pin"
+    ):
+        _live(tmp_path, "ambiguous", "edited", captures, _buffered(**_with("ff1/CLK")))
+
+
+@_LIVE_ONLY
+def test_live_port_with_a_slash_is_a_reference_pin_and_a_port(tmp_path):
+    """A forwarded-clock port named ``fwd/test``: it times like the register
+    pin beside it, and only ``get_ports`` in an SDC names it."""
+    captures = _with_output("fwd/test", "c3", "( ff1 CLK )")
+    (tmp_path / "c.sdc").write_text(
+        "create_clock -name clk -period 2.0 [get_ports clk]\n"
+        + "".join(
+            f"set_{side}_delay 0.5 -clock clk -reference_pin "
+            f"[{getter} fwd/test] [get_ports {port}]\n"
+            for side, getter, port in (
+                ("input", "get_ports", "d1"),
+                ("output", "get_pins", "q1"),
+            )
+        ),
+        encoding="utf-8",
     )
-    assert report["status"] == "ok"
-    assert report["port_paths"]["d1"]["hold"]["slack_ns"] is not None
-    assert report[_ECHO][0]["clock"] == "klt_gen_clk_0"
+    request = {
+        "def": _write(tmp_path / "s.def", captures["defs"]["edited"]),
+        "pdk": {"cell_library": "sky130_fd_sc_hd", "corner": _CORNERS[0]},
+        "constraints": _buffered(**_with("fwd/test")),
+        "sdc_check": {"path": "c.sdc"},
+    }
+    slashed = run_sta(
+        _write_request(tmp_path / "s.json", request), pdk_variant="sky130A"
+    )
+    register = _live(tmp_path, "reg", "edited", captures, _buffered(**_with("ff1/CLK")))
+    for port, check in (("d1", "hold"), ("q1", "setup")):
+        assert _shift(slashed, register, port, check) == pytest.approx(0.0, abs=2e-5)
+    assert {row["object"] for row in slashed[_ECHO]} == {"port"}
+    assert {row["object"] for row in register[_ECHO]} == {"pin"}
+    drift = slashed["sdc_drift"]
+    assert drift["status"] == "drift"
+    assert [row["line"] for row in drift["not_compared"]] == [3]
+
+
+def _divided(target, name):
+    field = "port" if target == "clkout" else "pin"
+    return {
+        "generated_clocks": [
+            {"name": name, "source": "clk", field: target, "divide_by": 2}
+        ]
+    }
+
+
+@_LIVE_ONLY
+@pytest.mark.parametrize("target", ["clkout", "b2/X"])
+def test_live_generated_clock_target_is_a_reference_pin_for_that_clock(
+    tmp_path, target
+):
+    """The target carries the generated clock's arrival, whatever the clock
+    is called, and not the master's."""
+    captures = _with_output("clkout", "c3", "( ff1 CLK )")
+
+    def run(label, name, clock):
+        entry = {"min_ns": 0.5, "max_ns": 0.5, "reference_pin": target}
+        if clock is not None:
+            entry["clock"] = clock
+        constraints = _buffered(
+            **_divided(target, name),
+            input_delays={"d1": entry},
+            output_delays={"q1": dict(entry)},
+        )
+        return _live(tmp_path, label, "edited", captures, constraints)
+
+    slacks = [
+        [
+            run(name, name, name)["port_paths"][port][check]["slack_ns"]
+            for port, check in (("d1", "hold"), ("q1", "setup"))
+        ]
+        for name in ("clkout", "fwd")
+    ]
+    assert None not in slacks[0]
+    assert slacks[0] == slacks[1]
+    with pytest.raises(
+        PostRouteStaError,
+        match=f"'{target}' is not on the network of clock 'clk'",
+    ):
+        run("master", "fwd", None)
 
 
 @_LIVE_ONLY

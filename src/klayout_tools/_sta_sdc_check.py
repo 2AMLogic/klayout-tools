@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+from collections.abc import Mapping
 from typing import Any
 
 from . import _sta_io_delay_clock as _io_delay_clock
@@ -36,6 +37,7 @@ from ._sta_io_delay_clock import (
     entry_clock,
     entry_reference_pin,
 )
+from ._sta_reference_pin import ECHO_KEY, reference_entries
 from ._sta_sdc_multicycle import compare_multicycle
 from ._sta_sdc_reader import (
     _SUPPORTED,
@@ -264,11 +266,13 @@ def sdc_drift_block(
     clock_uncertainty: dict[str, float | None] | None,
     clock_extras: dict[str, Any] | None = None,
     multicycle: list[dict[str, Any]] | None = None,
+    reference_objects: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Compare an SDC file against the request, including uncertainty for
     each clock in ``clock_extras``. Derived input delays (issue #10952) and an
     unreadable I/O-delay ``-reference_pin`` (issue #11037) are listed under
-    ``not_compared`` and set the status to ``drift``."""
+    ``not_compared`` and set the status to ``drift``. ``reference_objects``
+    maps each reference pin to the kind of object the session resolved."""
     try:
         with open(sdc_path, "rb") as handle:
             raw = handle.read()
@@ -277,7 +281,11 @@ def sdc_drift_block(
         raise PostRouteStaError(
             f"could not read sdc_check file '{os.path.basename(sdc_path)}': {exc}"
         ) from exc
-    commands, unchecked = parse_sdc(text)
+    objects = {
+        entry.reference_pin: (reference_objects or {}).get(entry.reference_pin)
+        for entry in reference_entries(input_delays, output_delays, clock_port)
+    }
+    commands, unchecked = parse_sdc(text, objects)
     mismatches: list[dict[str, Any]] = []
     # Declared clock ports, the primary first: the session applies the scalar
     # input delay to none of them (issue #10494), which the input comparison
@@ -344,4 +352,11 @@ def attach_sdc_drift(
 ) -> None:
     """Add ``response["sdc_drift"]`` when ``sdc_path`` is set (no-op otherwise)."""
     if sdc_path is not None:
-        response["sdc_drift"] = sdc_drift_block(sdc_path, **kwargs)
+        rows = response.get(ECHO_KEY, [])
+        response["sdc_drift"] = sdc_drift_block(
+            sdc_path,
+            reference_objects={
+                row["reference_pin"]: row["object"] for row in rows if "object" in row
+            },
+            **kwargs,
+        )

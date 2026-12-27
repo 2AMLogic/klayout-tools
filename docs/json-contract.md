@@ -195,7 +195,8 @@ found (that is `status: "no_paths"`). See
 optional key `reference_pin` on a `constraints.input_delays[]` /
 `output_delays[]` entry, naming the top-level port or `instance/PIN` whose
 propagated clock arrival is added to the delay, and the additive response
-key `io_delay_reference_pins`, one `{side, port, clock, reference_pin}`
+key `io_delay_reference_pins`, one `{side, port, clock, reference_pin,
+object}` (`object` is `port` or `pin`, what the name resolved to)
 record per entry that used one, hoisted to the top level of both response
 shapes and present only when an entry named a pin. There is no
 `schema_version` bump: every request without the key generates byte-identical

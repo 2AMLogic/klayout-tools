@@ -35,6 +35,7 @@ def _drift(tmp_path, sdc, **kw):
         input_delays={"d0": dict(_ENTRY)},
         output_delays=None,
         clock_uncertainty=None,
+        reference_objects={"ff1/CLK": "pin", "clk": "port"},
     )
     args.update(kw)
     return sdc_drift_block(str(path), **args)
@@ -232,3 +233,39 @@ def test_derived_entry_and_unreadable_reference_pin_are_both_not_compared(tmp_pa
         "set_input_delay",
         "set_output_delay",
     ]
+
+
+@pytest.mark.parametrize(
+    ("kinds", "getter", "compared"),
+    [
+        ({"fwd/test": "port"}, "get_ports", True),
+        ({"fwd/test": "port"}, "get_pins", False),
+        ({"fwd/test": "pin"}, "get_pins", True),
+        ({"fwd/test": "pin"}, "get_ports", False),
+        # Identity not established: neither getter may read as a match.
+        (None, "get_ports", False),
+        (None, "get_pins", False),
+    ],
+)
+def test_a_getter_is_held_to_the_resolved_object_kind(
+    tmp_path, kinds, getter, compared
+):
+    form = f"[{getter} fwd/test]"
+    out = _drift(
+        tmp_path,
+        _BASE_SDC + _PIN_LINES % (form, form),
+        input_delays={"d0": {**_ENTRY, "reference_pin": "fwd/test"}},
+        reference_objects=kinds,
+    )
+    assert out["status"] == ("match" if compared else "drift")
+    assert [row["line"] for row in out.get("not_compared", [])] == (
+        [] if compared else [2, 3]
+    )
+
+
+@pytest.mark.parametrize("getter", ["get_ports", "get_pins"])
+def test_a_getter_naming_another_object_is_a_mismatch(tmp_path, getter):
+    form = f"[{getter} ff2/CLK]"
+    out = _drift(tmp_path, _BASE_SDC + _PIN_LINES % (form, form))
+    assert out["status"] == "drift"
+    assert {row.get("sdc_reference_pin") for row in out["mismatches"]} >= {"ff2/CLK"}

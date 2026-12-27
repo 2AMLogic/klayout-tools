@@ -15,31 +15,32 @@ module owns the rest.
 The engine takes any pin there and, when it carries no arrival of the
 entry's clock, reports no path from the port and no warning (verified live
 on ``26Q3-1510-g6cb3f2b704``: a data pin, a non-clock input port, another
-clock's register pin and a generated clock's target pin each leave the
-port untimed). So every session checks each reference pin and stops before
-any timing is reported. The engine facts that check rests on, all verified
-on the pinned build:
+clock's register pin, and a generated clock's target pin under its master
+clock each leave the port untimed). So every session checks each reference
+pin and stops before any timing is reported. The engine facts that check
+rests on, all verified on the pinned build:
 
-- ``sta::find_pin <name>`` is an exact hierarchical lookup, never a
-  pattern, and returns the null handle ``NULL`` for a miss.
-- ``get_property <pin> clocks`` lists the clocks whose own tree reaches
-  that pin, on an instance pin and on the pin of a top-level port alike
-  (a data pin has none, before and after timing; ``clock_domains`` is the
-  data-arrival property). The port object ``get_ports`` returns has no such
-  property, so the check takes the pin from ``sta::find_pin``.
-- A pin carries an arrival of ``C`` exactly when ``C`` is in that list and
-  the pin is either ``C``'s own source port (which adds no latency) or no
-  clock source at all (``sta::is_clock_src``: a generated clock's target,
-  which the engine never times an arrival at). So a forwarded-clock output
-  port qualifies, and a data port that shares its name with a generated
-  clock does not.
+- A name may spell a top-level port, an instance pin (``instance/PIN``) or,
+  since a port name may contain ``/``, both. ``sta::find_pin <name>`` is an
+  exact hierarchical lookup, never a pattern, returning ``NULL`` for a miss;
+  it cannot find a port named ``a/b``, whose pin is
+  ``[sta::top_instance] find_pin``. So each name is resolved **once** to one
+  pin handle, which both the delay lines and the check use, and a name that
+  spells two different pins is refused.
+- ``get_property <pin> clocks`` lists the clocks whose arrival reaches that
+  pin, on an instance pin and on the pin of a top-level port alike (a data
+  pin has none, before and after timing; ``clock_domains`` is the
+  data-arrival property). A generated clock's target lists the generated
+  clock and not its master, and the engine times that clock there.
+- A pin carries an arrival of ``C`` exactly when ``C`` is in that list,
+  whatever ``C`` is named.
 - The check must run **after** the ``set_*_delay -reference_pin`` lines:
   the engine registers a delay's reference pin when it first enumerates
   the clock network, and a query that triggers that enumeration earlier
   (verified for the ``find_clk_nets`` / ``is_clock`` family, so the
   ``clocks`` property is read afterwards too) makes the delay silently
-  untimed. Only ``sta::find_pin``, which the object lookup needs before
-  the lines are emitted, is called beforehand.
+  untimed. Only the two ``find_pin`` lookups, which resolution needs before
+  the lines are emitted, are called beforehand.
 
 Split out of ``post_route_sta.py`` (per-file size ratchet); validation
 raises the shared ``PostRouteStaError``.
@@ -63,9 +64,10 @@ from ._tcl import tcl_literal as _tcl_literal
 from .post_route_sta_errors import PostRouteStaError
 
 #: Brackets the rows of :func:`resolve_lines` (a session's first, pre-delay
-#: reference-pin block): one ``REF\t<side>\t<port>\t<reference_pin>`` row
-#: per entry whose pin names no object of the design; an empty block means
-#: every reference pin resolved.
+#: reference-pin block): one
+#: ``REF\t<side>\t<port>\t<reference_pin>\t<problem>`` row per entry whose
+#: pin does not name exactly one object of the design, and one
+#: ``OBJECT\t<reference_pin>\t<port|pin>`` row per name that does.
 _RESOLVE_BEGIN = "===KLT_STA_REFERENCE_RESOLVE_BEGIN==="
 _RESOLVE_END = "===KLT_STA_REFERENCE_RESOLVE_END==="
 #: Brackets the rows of :func:`check_lines` (after every delay line): one
@@ -81,6 +83,7 @@ _CHECK_EXIT_CODE = 3
 #: used a reference pin.
 ECHO_KEY = "io_delay_reference_pins"
 _ROW_TAG = "REF"
+_OBJECT_TAG = "OBJECT"
 _FLATTEN = "[string map [list \\n { } \\t { }]"
 
 
@@ -100,14 +103,28 @@ class ReferenceEntry:
 
 
 class _Constraints(Protocol):
-    """What :func:`response_echo` reads off the ``klt sta`` constraints
-    record (:class:`klayout_tools.post_route_sta._StaConstraints`)."""
+    """The two delay maps of the ``klt sta`` constraints record
+    (:class:`klayout_tools.post_route_sta._StaConstraints`)."""
 
     @property
     def input_delays(self) -> IoDelayMap | None: ...
 
     @property
     def output_delays(self) -> IoDelayMap | None: ...
+
+
+class _Run(Protocol):
+    """What :func:`response_echo` reads off the ``klt sta`` run record
+    (:class:`klayout_tools.post_route_sta._StaRunConfig`)."""
+
+    @property
+    def constraints(self) -> _Constraints: ...
+
+    @property
+    def clock_port(self) -> str: ...
+
+    @property
+    def reference_objects(self) -> dict[str, str]: ...
 
 
 def reference_entries(
@@ -188,14 +205,16 @@ def _puts(tag: str, count: int) -> str:
 def resolve_lines(
     input_delays: IoDelayMap | None, output_delays: IoDelayMap | None, clock_port: str
 ) -> list[str]:
-    """Resolve every reference pin to the object the delay lines pass as
-    ``-reference_pin`` (``klt_ref_pins``, keyed by name): a top-level port
-    from the port dict :func:`post_route_sta_io_constraints._port_check_lines`
-    built, else an instance pin by exact name. An entry whose pin is neither
-    is a row of this block's own and the session exits with
-    :data:`_CHECK_EXIT_CODE`, before any delay is applied. ``sta::find_pin``
-    is the one engine query safe to run before the delay lines (see the
-    module docstring). No lines without entries."""
+    """Resolve every reference pin to the one pin handle that both the delay
+    lines and :func:`check_lines` use (``klt_ref_pins``, keyed by name): the
+    pin of a top-level port from the port dict
+    :func:`post_route_sta_io_constraints._port_check_lines` built, else an
+    instance pin by exact name. A name that is neither, or that spells both a
+    port and a different instance pin, is an error row and the session exits
+    with :data:`_CHECK_EXIT_CODE`, before any delay is applied; each resolved
+    name reports which kind of object it is. ``find_pin`` is the one engine
+    query safe to run before the delay lines (see the module docstring). No
+    lines without entries."""
     entries = reference_entries(input_delays, output_delays, clock_port)
     if not entries:
         return []
@@ -205,28 +224,40 @@ def resolve_lines(
     )
     return [
         "set klt_ref_pins [dict create]",
+        "set klt_ref_problems [dict create]",
+        f'puts "{_RESOLVE_BEGIN}"',
         f"foreach klt_ref_name [list {names}] {{",
+        "    if {[catch {sta::find_pin $klt_ref_name} klt_ref_pin] "
+        '|| $klt_ref_pin eq "NULL"} {',
+        '        set klt_ref_pin ""',
+        "    }",
+        "    set klt_ref_object pin",
         "    if {[dict exists $klt_ports_by_name $klt_ref_name]} {",
-        "        dict set klt_ref_pins $klt_ref_name "
-        "[dict get $klt_ports_by_name $klt_ref_name]",
-        "    } elseif {[catch {sta::find_pin $klt_ref_name} klt_ref_pin] "
-        '|| $klt_ref_pin eq "NULL" || $klt_ref_pin eq ""} {',
-        '        dict set klt_ref_pins $klt_ref_name ""',
-        "    } else {",
-        "        dict set klt_ref_pins $klt_ref_name $klt_ref_pin",
+        "        set klt_ref_top [[sta::top_instance] find_pin $klt_ref_name]",
+        '        if {$klt_ref_pin ne "" && $klt_ref_pin ne $klt_ref_top} {',
+        "            dict set klt_ref_problems $klt_ref_name ambiguous",
+        "        }",
+        "        set klt_ref_pin $klt_ref_top",
+        "        set klt_ref_object port",
+        "    }",
+        '    if {$klt_ref_pin eq "" || $klt_ref_pin eq "NULL"} {',
+        "        dict set klt_ref_problems $klt_ref_name not_found",
+        "    }",
+        "    dict set klt_ref_pins $klt_ref_name $klt_ref_pin",
+        "    if {![dict exists $klt_ref_problems $klt_ref_name]} {",
+        f'        puts "{_OBJECT_TAG}\\t$klt_ref_name\\t$klt_ref_object"',
         "    }",
         "}",
         "set klt_ref_errors {}",
         "foreach {klt_ref_side klt_ref_port klt_ref_clock klt_ref_name} "
         f"[list {_tcl_rows(entries)}] {{",
-        '    if {[dict get $klt_ref_pins $klt_ref_name] eq ""} {',
-        "        lappend klt_ref_errors "
-        "[list $klt_ref_side $klt_ref_port $klt_ref_name]",
+        "    if {[dict exists $klt_ref_problems $klt_ref_name]} {",
+        "        lappend klt_ref_errors [list $klt_ref_side $klt_ref_port "
+        "$klt_ref_name [dict get $klt_ref_problems $klt_ref_name]]",
         "    }",
         "}",
-        f'puts "{_RESOLVE_BEGIN}"',
         "foreach klt_ref_err $klt_ref_errors {",
-        _puts(_ROW_TAG, 3),
+        _puts(_ROW_TAG, 4),
         "}",
         f'puts "{_RESOLVE_END}"',
         "if {[llength $klt_ref_errors] > 0} {",
@@ -240,25 +271,18 @@ def resolve_lines(
 #: when the engine times that clock's arrival there.
 _PROBLEM_PROC = [
     "proc klt_ref_problem {klt_ref_name klt_ref_clock} {",
-    "    global klt_ports_by_name",
+    "    global klt_ref_pins",
     "    if {[catch {",
-    "        set klt_ref_pin [sta::find_pin $klt_ref_name]",
+    "        set klt_ref_pin [dict get $klt_ref_pins $klt_ref_name]",
     "        set klt_ref_clocks {}",
     "        foreach klt_ref_obj [get_property $klt_ref_pin clocks] {",
     "            lappend klt_ref_clocks [get_full_name $klt_ref_obj]",
     "        }",
-    "        if {[lsearch -exact $klt_ref_clocks $klt_ref_clock] < 0} {",
-    "            set klt_ref_code off_network",
-    "        } elseif {[sta::is_clock_src $klt_ref_pin] "
-    "&& !([dict exists $klt_ports_by_name $klt_ref_name] "
-    "&& $klt_ref_name eq $klt_ref_clock)} {",
-    "            set klt_ref_code clock_source",
-    "        }",
     "    } klt_ref_msg]} {",
     "        return [list check_failed $klt_ref_msg]",
     "    }",
-    "    if {[info exists klt_ref_code]} {",
-    "        return [list $klt_ref_code {}]",
+    "    if {[lsearch -exact $klt_ref_clocks $klt_ref_clock] < 0} {",
+    "        return [list off_network {}]",
     "    }",
     "    return {{} {}}",
     "}",
@@ -270,8 +294,8 @@ def check_lines(
 ) -> list[str]:
     """The in-session check of every reference pin, emitted **after all
     delay lines** (see the module docstring) and before any report: the
-    entry's clock must be among the clocks that reach the resolved pin, plus
-    the clock-source rule. A rejected entry is a row of this block and the
+    entry's clock must be among the clocks that reach the resolved pin. A
+    rejected entry is a row of this block and the
     session exits with :data:`_CHECK_EXIT_CODE`, so a port the engine would
     leave untimed is never reported as timed. An engine that cannot answer is
     never waved through: its entries are rejected too. No lines without
@@ -303,9 +327,12 @@ def check_lines(
     ]
 
 
-def _rows(stdout: str, begin: str, end: str, width: int) -> list[tuple[str, ...]]:
-    """The ``width``-element rows of one session's ``begin``/``end`` block,
-    or ``[]`` when the block is absent (the convention of the port check)."""
+def _rows(
+    stdout: str, begin: str, end: str, width: int, tag: str = _ROW_TAG
+) -> list[tuple[str, ...]]:
+    """The ``width``-element ``tag`` rows of one session's ``begin``/``end``
+    block, or ``[]`` when the block is absent (the convention of the port
+    check)."""
     block = _extract_block(stdout, begin, end)
     if block is None:
         return []
@@ -313,7 +340,7 @@ def _rows(stdout: str, begin: str, end: str, width: int) -> list[tuple[str, ...]
     return [
         tuple(parts[1:])
         for parts in rows
-        if len(parts) == width + 1 and parts[0] == _ROW_TAG
+        if len(parts) == width + 1 and parts[0] == tag
     ]
 
 
@@ -328,11 +355,16 @@ _PROBLEMS = {
         "clock-tree pin, a forwarded-clock output port or the clock's own "
         "source port"
     ),
-    "clock_source": (
-        "is the target pin of a generated clock -- OpenSTA times no "
-        "arrival of clock '{clock}' there; name a pin further down the tree"
-    ),
     "check_failed": "could not be verified in the engine session: {detail}",
+}
+
+
+_UNRESOLVED = {
+    "not_found": "no pin or top-level port with exactly this name in the design",
+    "ambiguous": (
+        "names both a top-level port and an instance pin -- ambiguous; name "
+        "another pin on the clock's network"
+    ),
 }
 
 
@@ -342,9 +374,9 @@ def error_message(stdout: str) -> str | None:
     unresolved pin (the first block) is reported before the network check's
     rows, which only a session that passed the first block can carry."""
     details = [
-        f"{_field(side, port)} '{pin}': no pin or top-level port with exactly "
-        "this name in the design"
-        for side, port, pin in _rows(stdout, _RESOLVE_BEGIN, _RESOLVE_END, 3)
+        f"{_field(side, port)} '{pin}': "
+        + _UNRESOLVED.get(problem, f"was rejected: {problem}")
+        for side, port, pin, problem in _rows(stdout, _RESOLVE_BEGIN, _RESOLVE_END, 4)
     ]
     for side, port, clock, pin, problem, detail in _rows(
         stdout, _CHECK_BEGIN, _CHECK_END, 6
@@ -356,28 +388,40 @@ def error_message(stdout: str) -> str | None:
     return "; ".join(details) or None
 
 
-def check_errors(stdout: str) -> None:
-    """Raise the :func:`error_message` of a session, if it has one."""
+def check_errors(stdout: str, objects: dict[str, str]) -> None:
+    """Raise the :func:`error_message` of a session, if it has one; else add
+    the kind of object (``port`` | ``pin``) each name resolved to into
+    *objects* (the netlist, so the answer, is the same in every corner)."""
     message = error_message(stdout)
     if message is not None:
         raise PostRouteStaError(
             "I/O delay reference_pin constraint(s) rejected: " + message
         )
+    objects.update(_rows(stdout, _RESOLVE_BEGIN, _RESOLVE_END, 2, _OBJECT_TAG))
 
 
-def response_echo(constraints: _Constraints, clock_port: str) -> dict[str, Any]:
+def response_echo(run: _Run) -> dict[str, Any]:
     """The corner-invariant echo of which entries used which reference
-    pin, spliced into the top level of both response shapes only when an
-    entry named one."""
+    pin, and the kind of object it resolved to (from :func:`check_errors`),
+    spliced into the top level of both response shapes only when an entry
+    named one."""
+    objects = run.reference_objects
     rows = [
         {
             "side": entry.side,
             "port": entry.port,
             "clock": entry.clock,
             "reference_pin": entry.reference_pin,
+            **(
+                {"object": objects[entry.reference_pin]}
+                if entry.reference_pin in objects
+                else {}
+            ),
         }
         for entry in reference_entries(
-            constraints.input_delays, constraints.output_delays, clock_port
+            run.constraints.input_delays,
+            run.constraints.output_delays,
+            run.clock_port,
         )
     ]
     return {ECHO_KEY: rows} if rows else {}
