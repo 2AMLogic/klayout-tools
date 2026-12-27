@@ -18,15 +18,17 @@ from __future__ import annotations
 import json
 import shutil
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 from threading import Event
 
 import pytest
 
-from klayout_tools import equiv_sequential
+from klayout_tools import equiv_artifacts, equiv_sequential
 from klayout_tools._digest import content_hash_bytes
 from klayout_tools.equiv import check_equiv_report, run_equiv
 from klayout_tools.equiv_verdict import require_equivalence
+from klayout_tools.output_lock import OutputLockError
 from test_equiv_fsm_encoding import (
     _COUNTER_MAP,
     _COUNTER_RTL,
@@ -167,7 +169,8 @@ def test_map_replacement_during_stage_one_cannot_poison_resume(tmp_path, monkeyp
 
 def test_concurrent_proof_cannot_replace_the_running_script(tmp_path, monkeypatch):
     launch = equiv_sequential._run_yosys_subprocess
-    entered, proceed = Event(), Event()
+    claim = equiv_artifacts.hold_output_dir
+    entered, refused, proceed = Event(), Event(), Event()
 
     def pause_stage_one(script, timeout, binary):
         if Path(script).name == "equiv_seq_stage1.ys" and not entered.is_set():
@@ -175,19 +178,29 @@ def test_concurrent_proof_cannot_replace_the_running_script(tmp_path, monkeypatc
             assert proceed.wait(15)
         return launch(script, timeout, binary)
 
+    @contextmanager
+    def note_refusal(path, **options):
+        try:
+            with claim(path, **options) as held:
+                yield held
+        except OutputLockError:
+            refused.set()
+            raise
+
     monkeypatch.setattr(equiv_sequential, "_run_yosys_subprocess", pause_stage_one)
+    monkeypatch.setattr(equiv_artifacts, "hold_output_dir", note_refusal)
     with ThreadPoolExecutor(max_workers=2) as worker:
         first = worker.submit(_report, tmp_path, _COUNTER_RTL, _RING_RTL)
         try:
             assert entered.wait(15)
             _replace_file(tmp_path / "map.enc", _WILDCARD_MAP)
             second = worker.submit(run_equiv, str(tmp_path / "request.json"))
-            with pytest.raises(TimeoutError):
-                second.result(timeout=0.3)
+            # Observed, not timed: the second run found the writer lock taken.
+            assert refused.wait(15)
         finally:
             proceed.set()
-        original = first.result(timeout=15)
-        changed = second.result(timeout=15)
+        original = first.result(timeout=60)
+        changed = second.result(timeout=60)
 
     assert original["status"] == "equivalent"
     _assert_refused(changed, "fsm_map_unfaithful")
