@@ -124,8 +124,9 @@ NO_TESTBENCH_MODES = (COMMAND_MODE, EXTRACT_ONLY_MODE)
 #: - ``flattened_schematic``: so is ``schematic_flatten.netlist``
 #:   (``--flatten-schematic``); listed when the report records one;
 #: - ``request_files``: what a testbench request names besides its
-#:   ``netlist`` (the ``models.lib`` model library, for one) is not recorded;
-#:   listed unless the mode is one that has no testbench;
+#:   ``netlist`` (the ``models.lib`` model library, for one) is not recorded,
+#:   or, for a staged model, is a ``staged_model_inputs[].source_sha256`` with
+#:   no path to re-hash; listed unless the mode is one that has no testbench;
 #: - ``measure_command``: a ``--measure-command`` run's command is echoed in
 #:   ``measurement.command``, never hashed or run.
 NESTED_INCLUDES = "nested_includes"

@@ -3586,8 +3586,8 @@ record:
 
 ### What a `match` does not cover: `not_checked[]`
 
-`match` means every input digest the report recorded still re-hashes. It is not
-a statement that the run would reproduce. The payload's additive `not_checked`
+`match` means every input identity listed above still re-hashes to its recorded
+value. It is not a statement that the run would reproduce. The payload's additive `not_checked`
 list names what was not compared, as fixed codes:
 
 | Code | When | Why |
@@ -3596,7 +3596,7 @@ list names what was not compared, as fixed codes:
 | `deck` | always | `provenance.deck` (and `provenance.runset`) pin the extraction method. They are properties of the installed `klt` and PDK rather than working-tree inputs, and are not re-hashed here -- unlike `klt extract --check`, which does compare its deck ([`extract.md`](extract.md)). A `--deck-file` runset is not re-hashed either, even one kept in the working tree. |
 | `def_pins` | always | The `--def-pins` file decides which pins the extracted netlist declares. The report echoes the names derived from it (`extraction.def_pins`) but records neither the file nor its digest, so an edit to it leaves `status: match`. |
 | `extracted_netlist` | always | The netlist the report names in `netlist` is the run's output, not one of its inputs, and is not re-hashed, although `extraction.netlist_sha256` records its digest; nor are the per-top netlists under `tops[]`. Editing, replacing or deleting it leaves `status: match`. |
-| `request_files` | `measurement.mode` is neither `"command"` nor `"extract-only"` | The request JSON is hashed, and so is the body its `netlist` names, but no other file the request names is recorded -- the model library of `models.lib`, `models.param_file` or an `options.osdi_preload` library, for example. |
+| `request_files` | `measurement.mode` is neither `"command"` nor `"extract-only"` | The request JSON is hashed, and so is the body its `netlist` names, but no other file the request names is recorded -- the model library of `models.lib`, `models.param_file` or an `options.osdi_preload` library, for example. With `options.stage_model_inputs`, `testbenches[].sides.<side>.environment.staged_model_inputs[]` does record a `source_sha256` per staged model file, but no path to re-hash it from, so those digests are not compared either. |
 | `device_only_netlist` | the report names a `device_only_netlist` (`--device-only-leg`) | The parasitic-free netlist is an output of the run; neither it nor `device_only_netlist_sha256` is compared. |
 | `flattened_schematic` | the report records a `schematic_flatten` (`--flatten-schematic`) | The flattened DUT is an output of the run; neither `schematic_flatten.netlist` nor its `netlist_sha256` is compared. The original DUT it was made from is checked. |
 | `measure_command` | `measurement.mode` is `"command"` | The command is echoed in `measurement.command` and never hashed or run. Its *inputs* (the layout and the reference netlist) are checked; the command's own code, and anything it reads beyond those two files, is not. |
