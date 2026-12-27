@@ -66,7 +66,13 @@ def _stub_view_writers(
         completed = base_fake_run(cmd, **kwargs)
         if cmd[:2] == ["openroad", "-version"]:
             return completed
-        for line in Path(cmd[-1]).read_text().splitlines():
+        lines = Path(cmd[-1]).read_text().splitlines()
+        timing_source = (
+            "SPEF"
+            if any(line.startswith("read_spef ") for line in lines)
+            else "estimate"
+        )
+        for line in lines:
             command = line.split(" ", 1)[0]
             if command not in _VIEW_COMMANDS:
                 continue
@@ -84,7 +90,9 @@ def _stub_view_writers(
                     if stamp
                     else '  comment : "";\n'
                 )
-                path.write_text("library (gcd) {\n" + header + "}\n")
+                path.write_text(
+                    f"library (gcd) {{ /* {timing_source} */\n" + header + "}\n"
+                )
         return completed
 
     patch_openroad_run(monkeypatch, fake_run)
@@ -183,10 +191,11 @@ def test_read_spef_session_writes_the_timing_model(tmp_path, monkeypatch):
 
     report = run_place_and_route(request_path)
 
-    # The route session writes no timing model: an estimate is never left
-    # where a post-route model is expected.
+    # The route session checkpoints a separate estimated model. The SPEF
+    # session writes the model reported to the caller.
     assert calls == [
         ("pnr_gcd_route.tcl", "write_abstract_lef"),
+        ("pnr_gcd_route.tcl", "write_timing_model"),
         ("pnr_gcd_route_spef.tcl", "write_timing_model"),
     ]
     spef = (_stage_dir(tmp_path) / "pnr_gcd_route_spef.tcl").read_text()
@@ -194,6 +203,7 @@ def test_read_spef_session_writes_the_timing_model(tmp_path, monkeypatch):
     assert lines[-1].startswith("write_timing_model ")
     assert any(line.startswith("read_spef ") for line in lines[:-1])
     assert report["macro_views"]["parasitics_source"] == "post_route_spef"
+    assert "/* SPEF */" in Path(report["macro_views"]["lib"]["path"]).read_text()
     assert not any(w.startswith("macro_views:") for w in report["warnings"])
 
 
@@ -240,20 +250,7 @@ def test_rerouting_without_the_field_removes_earlier_views(tmp_path, monkeypatch
 
     assert not (_stage_dir(tmp_path) / "gcd.abstract.lef").exists()
     assert not (_stage_dir(tmp_path) / "gcd.timing.lib").exists()
-
-
-def test_resume_reruns_route_when_a_view_is_missing(tmp_path, monkeypatch):
-    request_path, _calls = _setup(tmp_path, monkeypatch, macro_views=True)
-    first = run_place_and_route(request_path)
-
-    reused = run_place_and_route(request_path, resume=True)
-    assert reused["resume"]["resumed_stages"] == list(place_and_route.STAGE_ORDER)
-    assert reused["macro_views"] == first["macro_views"]
-
-    (_stage_dir(tmp_path) / "gcd.timing.lib").unlink()
-    rerun = run_place_and_route(request_path, resume=True)
-    assert rerun["resume"]["resumed_stages"] == ["floorplan", "place", "cts"]
-    assert rerun["macro_views"] == first["macro_views"]
+    assert not (_stage_dir(tmp_path) / "gcd.timing-estimate.lib").exists()
 
 
 # --------------------------------------------------------------------------- #

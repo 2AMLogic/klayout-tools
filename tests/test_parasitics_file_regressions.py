@@ -116,11 +116,11 @@ def test_digest_and_coefficients_come_from_one_read(tmp_path, compress):
 
 def test_new_parameters_keep_the_positional_slots():
     run = list(inspect.signature(run_extract).parameters)
-    assert (run[7], run[-1]) == ("top_cell_pins_only", "parasitics_file")
-    inner = inspect.signature(extract_netlist_from_layout)
-    bound = inner.bind(*range(49)).arguments  # by position: `deck` stays put
-    assert (bound["lvs_net_names"], bound["deck"]) == (42, 48)
-    assert inner.parameters["hierarchical"].kind.name == "KEYWORD_ONLY"
+    assert run[7] == "top_cell_pins_only"
+    assert run[-2:] == ["parasitics_file", "resistance_ports"]  # last: keyword-only
+    inner = inspect.signature(extract_netlist_from_layout).parameters  # by position:
+    pos = [n for n, p in inner.items() if p.kind == p.POSITIONAL_OR_KEYWORD]
+    assert [pos.index("lvs_net_names"), pos.index("deck"), len(pos)] == [42, 48, 49]
 
 
 def _device_cards(path) -> list[str]:

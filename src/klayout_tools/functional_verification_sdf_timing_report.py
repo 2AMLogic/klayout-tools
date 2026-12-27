@@ -16,9 +16,7 @@ import re
 from collections.abc import Iterator, Sequence
 from typing import Any
 
-from ._artifact_envelope import RepoRoot
-from ._artifact_envelope import hashed_path_envelope as _hashed_path_envelope
-from .env_provenance_repo import output_root
+from ._artifact_envelope import RepoRoot, hashed_output_envelope
 from .functional_verification_base import FunctionalVerificationError
 from .functional_verification_results import testcase_intervals_ns
 from .functional_verification_sdf_timing_monitors import (
@@ -202,7 +200,9 @@ def timing_checks_report(
         "violations": violations[:_MAX_LISTED],
         "violations_truncated": len(violations) > _MAX_LISTED,
         "unevaluated": unevaluated,
-        "log": _hashed_path_envelope(log_path, repo_root=output_root(repo_root)),
+        # An output: it follows the request's checkout, located relative to
+        # the request's directory when the handle is withheld (#11483).
+        "log": hashed_output_envelope(log_path, checkout=repo_root),
     }
 
 

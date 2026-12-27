@@ -20,6 +20,7 @@ import pytest
 
 from klayout_tools.decks import get_extraction_deck
 from klayout_tools.extract import ExtractError, extract_netlist_from_layout
+from klayout_tools.extract_declared_ports import ResistancePort
 from klayout_tools.extract_hierarchical import (
     HIERARCHY_PROPERTY,
     OccurrenceResolver,
@@ -124,6 +125,10 @@ def test_hierarchical_cells_output_format_is_independent(side4):
         ({"abstract_cell_patterns": ("pmos",)}, "abstract_cells"),
         ({"probes": ({"layer": "poly", "x": 0.35, "y": 0.6},)}, "probes"),
         ({"join_same_named_nets": True}, "join_same_named_nets"),
+        (
+            {"resistance_ports": (ResistancePort("p", "A", "li1", edge="left"),)},
+            "resistance_ports",
+        ),
     ],
 )
 def test_unsupported_options_are_refused_by_name(side4, kwargs, field):

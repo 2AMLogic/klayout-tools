@@ -11,7 +11,13 @@ from __future__ import annotations
 import math
 from typing import Any
 
-from . import _batch_common, _drc_batch_deck_pin, drc_checkpoint, sim_batch
+from . import (
+    _batch_common,
+    _drc_batch_deck_pin,
+    _drc_batch_runner_floor,
+    drc_checkpoint,
+    sim_batch,
+)
 from .drc import DrcError
 
 #: ``--backend`` > ``$KLT_DRC_BACKEND`` > ``local``. A dedicated variable, as
@@ -49,15 +55,19 @@ def build_job_spec(
     version_check: str = "enforce",
     request: dict[str, Any] | None = None,
 ) -> sim_batch.BatchJobSpec:
-    """The DRC job: runner-version preflight, ``request``'s deck-pin check,
-    extract the tree, run ``klt drc request.json`` there under ``timeout``
-    (report to ``report.json``, stderr teed to ``stderr.log``, per-rule
-    checkpoint to ``drc-checkpoint.ndjson``). Exit 3/4 are verdicts carried by
-    the report and finish the job ``done``; other non-zero exits fail it."""
+    """The DRC job: runner-version preflight, the request's runner-version
+    floors and curated deck-pin check (before the tree is unpacked), extract
+    the tree, the ``klayout`` deck-pin check (from the tree's root), run
+    ``klt drc request.json`` there under ``timeout`` (report to
+    ``report.json``, stderr teed to ``stderr.log``, per-rule checkpoint to
+    ``drc-checkpoint.ndjson``). Exit 3/4 are verdicts carried by the report
+    and finish the job ``done``; other non-zero exits fail it."""
+    request = request or {}
     command = _batch_common.build_job_command(
         tree_member=BATCH_TREE_FILENAME,
         run=(
-            f'{drc_checkpoint.CHECKPOINT_ENV}="$EDA_OUTPUT_DIR/'
+            _drc_batch_deck_pin.in_tree_script(request, BATCH_REQUEST_FILENAME)
+            + f'{drc_checkpoint.CHECKPOINT_ENV}="$EDA_OUTPUT_DIR/'
             f'{drc_checkpoint.CHECKPOINT_FILENAME}" '
             f"{BACKEND_ENV}=local timeout --kill-after=30 "
             f"{int(math.ceil(timeout_s))} "
@@ -69,7 +79,10 @@ def build_job_spec(
         version_check=version_check,
         tree_root_subdir="",
         extra_tail="case $rc in 3|4) rc=0;; esac",
-        preflight_extra=_drc_batch_deck_pin.preflight_script(request or {}),
+        preflight_extra=(
+            _drc_batch_runner_floor.preflight_script(request)
+            + _drc_batch_deck_pin.preflight_script(request)
+        ),
     )
     return _batch_common.build_job_spec(
         cmd=command,
