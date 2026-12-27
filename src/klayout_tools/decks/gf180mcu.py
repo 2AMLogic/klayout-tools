@@ -401,11 +401,11 @@ are always the real, unmodified DRM values:
 overlap of ``Via4``, 0.4um, ``mim.enclosing.via4.1``) use a
 :class:`~klayout_tools.decks.DerivedLayer` for the virtual bottom plate.
 It clips the ``Metal4`` polygons touching unsized ``FuseTop`` to the
-``FuseTop`` outline enlarged by 1.06um. For ``MIMTM.1``, the main
-``separation`` check excludes those whole polygons from the other side
-(#1033). This scopes the check to MiM structures and leaves ordinary
-routing away from the virtual plate clear. The supplementary checks
-measure the excluded polygons as described above.
+``FuseTop`` outline enlarged by 1.06um. For ``MIMTM.1``, that plate is the
+checked region: the main ``separation`` check excludes those whole
+polygons from the other side (#1033). This scopes the check to MiM
+structures and leaves ordinary routing away from the virtual plate clear.
+The supplementary checks measure the excluded polygons as described above.
 
 A slot near the virtual plate can also create a spacing gap within one
 polygon. The PDK deck reports two ``MIMTM.1`` pairs for the #1033 slot
@@ -413,21 +413,21 @@ fixture, between its walls and from the far wall to the sizing cutoff.
 ``tests/test_drc_gf180mcu_mim_space.py`` covers these pairs and a slot
 clear of the virtual plate.
 
+``MIMTM.2`` uses the same plate only as a *scope* (``DerivedLayer`` mode
+``"scope_other"``, issue #11285), as ``rule_decks/mim_b.rb`` reads it:
+``top_via.overlapping(mimtm_virtual).enclosed(topmin1_metal, 0.4.um)``:
+only ``Via4`` overlapping the plate are checked, against raw ``Metal4`` --
+not its clipped edge, which left a bottom-plate via (0.4um from ``FuseTop``
+under ``MIMTM.5``) exactly one legal position in the zone.
+
 An *unscoped* approximation of ``MIMTM.2`` (checking raw ``Metal4``
-enclosure of every ``Via4``) would have been actively wrong, not merely
-conservative like ``mim.space.1``'s pre-#1033 approximation: ordinary
-``Metal4``-to-``Metal5`` routing vias use a much smaller enclosure than a
-MiM cap's virtual bottom plate requires, so a blanket "``Metal4`` must
-enclose every ``Via4`` by 0.4um" check would flag legitimate routing vias
-throughout *any* layout using ``Metal4``/``Via4``/``Metal5`` at all, not
-just genuine MiM structures -- that is exactly the false-positive risk
-``DerivedLayer`` exists to avoid: the checked region is only the part of
-``Metal4`` that already overlaps a ``FuseTop`` shape somewhere, oversized by
-the DRM's own 1.06um margin, so ordinary routing with no MiM cap anywhere
-nearby has an empty derived region and never trips this rule (see
-``tests/test_drc.py``'s
-``test_run_drc_gf180mcu_mim_enclosing_via4_ordinary_routing_clean`` negative
-control, and the no-MiM case in ``tests/test_drc_gf180mcu_mim_space.py``).
+enclosure of every ``Via4``) would still be actively wrong, not merely
+conservative like ``mim.space.1``'s pre-#1033 approximation: routing vias
+use a much smaller enclosure than a MiM cap's bottom plate requires, so a
+blanket "``Metal4`` must enclose every ``Via4`` by 0.4um" check would flag
+legitimate ``Metal4``/``Via4``/``Metal5`` routing throughout any layout.
+The scope avoids that: routing with no MiM cap nearby never overlaps the
+plate (see ``tests/test_drc.py``'s ``..._ordinary_routing_clean`` control).
 
 The DRM's "10.4 MIM Capacitor" section defines two mutually-exclusive
 process options (a PDK is wired for one or the other, never both): Option A
@@ -1161,12 +1161,11 @@ DECK: list[DrcRule] = [
         # DRM 7.14 Vian (n = 1 to 5), rule "V4.3b": "metal4 overlap of via4"
         # -> 0.01um. Re-derived from `rule_decks/via4.drc`. Distinct from
         # `mim.enclosing.via4.1` (MIMTM.2, 0.4um) below: that one is the MiM
-        # capacitor's *virtual bottom plate* overlap of Via4, scoped via
-        # `DerivedLayer` to Metal4 that already overlaps FuseTop; this one is
-        # the ordinary BEOL routing rule for raw Metal4, which every Via4 --
-        # MiM or routing -- must also satisfy (a genuine MiM bottom plate
-        # clears 0.01um by two orders of magnitude, so the two never
-        # conflict).
+        # bottom plate's 0.4um overlap of only the Via4 within 1.06um of a
+        # FuseTop top plate, selected via `DerivedLayer` (#11285); this is the
+        # ordinary BEOL routing rule for raw Metal4, which every Via4 -- MiM
+        # or routing -- must also satisfy (a genuine MiM bottom plate clears
+        # 0.01um by two orders of magnitude, so the two never conflict).
         provenance=_gf180mcu_klayout_deck_provenance("via", "V4.3b"),
     ),
     DrcRule(
@@ -1256,27 +1255,28 @@ DECK: list[DrcRule] = [
     DrcRule(
         id="mim.enclosing.via4.1",
         description=(
-            "minimum MiM virtual bottom plate overlap of via4 (fusetop-sized "
-            "metal4, scoped to genuine MiM structures)"
+            "minimum MiM bottom plate (raw metal4) overlap of the via4 within "
+            "1.06um of fusetop (scoped to genuine MiM structures)"
         ),
-        layer=(46, 0),  # Metal4 -- reporting identity, matches the two rules above
-        other_layer=(41, 0),  # Via4
+        layer=(46, 0),  # Metal4 -- the bottom plate, measured as drawn
+        other_layer=(41, 0),  # Via4 -- only polygons overlapping the zone below
         check="enclosing",
         threshold_dbu=400,  # 0.4 um
         derived_layer=DerivedLayer(
             base=(75, 0),  # FuseTop, sized (oversized) below
             sized_by_um=1.06,
             intersect_with=(46, 0),  # Metal4
+            mode="scope_other",
         ),
         # DRM 10.4.2 MIM Option B, rule "MIMTM.2": "Minimum MiM bottom plate
-        # overlap of Via4" -> 0.4um, per the DRM's own note scoped to the
-        # "virtual bottom plate" (FuseTop sized by 1.06um AND Metal4
-        # restricted to wherever it already overlaps FuseTop) rather than raw
-        # Metal4 -- see DerivedLayer's docstring and the module docstring's
-        # own MIMTM.2 note (issue #345) for why an unscoped check here would
-        # be actively wrong (it would flag ordinary Metal4/Via4/Metal5
-        # routing throughout any layout, ordinary interconnect this deck's
-        # `metals`/`vias` stack draws everywhere), not merely conservative.
+        # overlap of Via4" -> 0.4um, "applicable for Vian-1 within 1.06um
+        # oversize of FuseTop layer (referenced to virtual bottom plate)".
+        # Transcribed as `rule_decks/mim_b.rb` reads it: the plate is a zone,
+        # `top_via.overlapping(mimtm_virtual)` picks the vias (one only
+        # touching its boundary is not checked) and `enclosed(topmin1_metal,
+        # 0.4.um)` measures raw Metal4. The zone encloses nothing itself
+        # (issue #11285) but still scopes the rule to genuine MiM structures;
+        # see the module docstring's MIMTM.2 note on why that scope matters.
         scope="10.4.2 MIM Option B",  # DRM section this rule is transcribed from (#566)
         provenance=_gf180mcu_provenance("10.4.2 MIM Option B", "MIMTM.2"),
     ),
