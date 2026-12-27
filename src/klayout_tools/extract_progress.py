@@ -12,7 +12,10 @@ periodic heartbeat to **stderr** -- stdout stays the pure envelope.
 to wrap in a ``with`` block. Either is a no-op when no timer is installed, so
 library callers that never ask for timing pay nothing. A loop inside a stage
 reports its position with :func:`stage_count`, which the heartbeat and the
-narrated ``finished`` line carry (issue #10075).
+narrated ``finished`` line carry (issue #10075). A second timer run inside a
+timer's run -- ``klt lvs``'s inline extraction -- hands its seconds back with
+:meth:`StageTimer.credit`, so the outer report names that stage too (issue
+#11432).
 """
 
 from __future__ import annotations
@@ -63,6 +66,9 @@ class StageTimer:
         self._label = label
         self._t0 = time.monotonic()
         self._stages: dict[str, float] = {}
+        #: ``<stage name>`` -> the ``timing`` object of another timer whose
+        #: seconds were :meth:`credit`ed to that stage (issue #11432).
+        self.credited: dict[str, dict[str, Any]] = {}
         self._current: _Stage | None = None
         # Wall seconds already credited to stages nested inside the open one;
         # subtracted on close so a parent reports exclusive time (issue #5716).
@@ -257,6 +263,21 @@ class StageTimer:
             name, started, _ = self._current
             self._current = (name, started, (done, total, unit))
 
+    def credit(self, name: str, seconds: float, report: dict[str, Any]) -> None:
+        """Count ``seconds`` another timer measured as stage ``name`` (#11432).
+
+        That timer ran inside this one's run on its own stage clock, so no
+        stage of this timer saw the time and it would read as
+        ``unattributed_seconds``. ``report`` is that timer's :meth:`report`,
+        kept under :attr:`credited` for the caller to publish beside this
+        timer's own stages. A stage of this timer that is open excludes the
+        credit, as it excludes a nested stage.
+        """
+        with self._lock:
+            self._stages[name] = self._stages.get(name, 0.0) + seconds
+            self._child_seconds += seconds
+            self.credited[name] = report
+
     def report(self) -> dict[str, Any]:
         """The envelope's ``timing`` object.
 
@@ -288,6 +309,12 @@ def active_timer(timer: StageTimer) -> Iterator[StageTimer]:
             timer.close()
     finally:
         _active.reset(token)
+
+
+def current_timer() -> StageTimer | None:
+    """The active timer, or ``None``: for a caller about to run a second timer
+    inside its run and credit that timer's seconds back (issue #11432)."""
+    return _active.get()
 
 
 def _timed(func: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:

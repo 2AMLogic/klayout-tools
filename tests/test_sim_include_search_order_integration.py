@@ -129,6 +129,44 @@ def test_pdk_carrier_checks_the_design_search_path(
     assert str(design_file) in str(rejected.value)
 
 
+@pytest.mark.parametrize("shadow", [False, True])
+def test_a_pdk_file_named_from_below_the_netlist_is_checked_too(
+    tmp_path, monkeypatch, shadow
+):
+    """Issue #10629: a fragment's ``$PDK_ROOT/fake/frag.cir`` reaches the PDK
+    file the gate and the stager leave where it lies, so its own relative
+    include is held to the design's search path as a body carrier's is."""
+    pdk = tmp_path / "installed-pdk"
+    frag = pdk / "fake" / "frag.cir"
+    frag.parent.mkdir(parents=True)
+    monkeypatch.setenv("PDK_ROOT", str(pdk))
+    frag.write_text(".include nested.cir; model dependency\n")
+    frag.with_name("nested.cir").write_text(".param RVAL=2k\n")
+    body = tmp_path / "body.cir"
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "frag.cir").write_text(".include $PDK_ROOT/fake/frag.cir\n")
+    body.write_text(
+        '* PDK carrier\n.include "sub/frag.cir"\n'
+        "VD d 0 1\nXM1 d 0 load\n.subckt load a b\nR1 a b {RVAL}\n.ends\n"
+    )
+    design_file = body.with_name("nested.cir")
+    if not shadow:
+        _gated(body)
+        staged = staging.stage_netlist(str(body), netlist_staged_name="netlist.cir")
+        assert [item.source_path for item in staged.includes] == [
+            str(tmp_path / "sub" / "frag.cir")
+        ]
+        return
+
+    design_file.write_text(".param RVAL=1k\n")
+    with pytest.raises(sim.SimError, match=r"request.monte_carlo.instances.*PDK file"):
+        _gated(body)
+    with pytest.raises(staging.IncludeStagingError, match="PDK file") as rejected:
+        staging.stage_netlist(str(body), netlist_staged_name="netlist.cir")
+    assert str(frag) in str(rejected.value)
+    assert str(design_file) in str(rejected.value)
+
+
 @requires_ngspice(min_major=46)
 @pytest.mark.parametrize("seed", [1, 2])
 def test_ungated_gated_and_staged_runs_measure_the_same_sample(tmp_path, seed):

@@ -14,6 +14,18 @@ in it still describe the job instance rather than the host that asked:
 Neither changes an existing JSON field: the rewrite touches file contents
 only, and the note is one additive ``info`` diagnostic (``info`` never changes
 a corner's ``status``).
+
+The tree also holds the worker's own ``report.json``: the corner job runs
+``klt sim --backend local-parallel --outdir "$EDA_OUTPUT_DIR/artifacts"``, so
+the worker's implicit ``<outdir>/report.json`` (issue #5776) lands at the
+tree's root. It is never installed (issue #11407). It describes the job
+instance -- ``local-parallel``, ``engine_host: local``, no
+``environment.remote`` -- and the client has already read the same envelope
+off the job's stdout and re-formed it as its own ``batch`` report. Installing
+it put a file at ``<artifacts_dir>/report.json`` that misstated where the
+units ran whenever the client's report did not overwrite it: a
+``--batch-set`` member whose ``run`` raised or that the scheduler abandoned,
+or a single-request run whose ``--report-out`` named another file.
 """
 
 from __future__ import annotations
@@ -22,7 +34,7 @@ import os
 import posixpath
 import re
 import shutil
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from pathlib import Path
 from typing import Any
 
@@ -30,10 +42,14 @@ from . import sim_values_artifact
 from .sim_batch_contract import (
     BATCH_ARTIFACTS_DIRNAME,
     BATCH_NETLIST_FILENAME,
+    BATCH_REPORT_FILENAME,
     BatchError,
 )
 from .sim_batch_hints import engine_log_not_retained
 from .sim_remote import _rewrite_remote_artifact_paths
+
+#: Top-level entries of a collected ``artifacts/`` tree that stay behind.
+_NOT_INSTALLED: frozenset[str] = frozenset({BATCH_REPORT_FILENAME})
 
 _GENERATED_NETLISTS = ("netlist.expanded.cir", "netlist.supply_waveforms.cir")
 
@@ -57,14 +73,21 @@ def recover_remote_root(corners: list[dict[str, Any]], marker: str) -> str | Non
     return None
 
 
-def copy_collected_tree(source: str, local_root: str) -> dict[Path, Path]:
-    """Map collected relative paths to their files under the resolved artifact root."""
+def copy_collected_tree(
+    source: str, local_root: str, *, skip: Collection[str] = ()
+) -> dict[Path, Path]:
+    """Map collected relative paths to their files under the resolved artifact root.
+
+    A top-level entry of ``source`` whose name is in ``skip`` is not copied,
+    so whatever already sits at its destination is left alone."""
     source_root = Path(source)
     installed: dict[Path, Path] = {}
     root = Path(local_root)
     root.mkdir(parents=True, exist_ok=True)
 
     def copy_entry(src: Path, dest: Path) -> None:
+        if src.parent == source_root and src.name in skip:
+            return
         if src.is_symlink() or dest.is_symlink():
             raise BatchError(
                 f"cannot install a batch artifact through a symlink: {src} -> {dest}"
@@ -269,12 +292,15 @@ def install_batch_artifacts(
     include_sources: Callable[[], dict[str, str]] | None = None,
     job_id: str | None = None,
 ) -> None:
-    """Install kept worker files and localize their report and deck paths (#7905)."""
+    """Install kept worker files and localize their report and deck paths (#7905).
+
+    The worker's own ``report.json`` at the tree's root stays behind
+    (#11407); see :data:`_NOT_INSTALLED`."""
     source = os.path.join(collected_dir, BATCH_ARTIFACTS_DIRNAME)
     installed = {}
     root = None
     if artifacts_dir is not None and os.path.isdir(source):
-        installed = copy_collected_tree(source, artifacts_dir)
+        installed = copy_collected_tree(source, artifacts_dir, skip=_NOT_INSTALLED)
         root = recover_remote_root(corners, f"/{BATCH_ARTIFACTS_DIRNAME}/")
 
     def installed_here(path: str) -> bool:

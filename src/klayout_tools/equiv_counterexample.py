@@ -24,7 +24,9 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from ._yosys_error_messages import yosys_error_message
+from .equiv_elaboration import paired_design_lines
 from .equiv_errors import EquivError
+from .equiv_fsm_encoding import _equiv_make_options, yosys_signal_name
 from .equiv_replay import replay_evidence_is_untrustworthy
 from .equiv_seq_trace import (
     _build_sequential_counterexample,
@@ -32,11 +34,27 @@ from .equiv_seq_trace import (
     _parse_module_ports,
     _parse_multicycle_signal_table,
 )
-from .equiv_yosys import _classify_sat_result, _side_prep_lines, _write_yosys_log
+from .equiv_yosys import (
+    _classify_sat_result,
+    _write_yosys_log,
+)
 
 if TYPE_CHECKING:
     from .equiv_seq_stage1 import _SequentialReportContext
     from .equiv_transition import TransitionOutcome
+
+
+#: Why a map-based run reports a stage-2 trace as ``"inconclusive"``.
+_UNANCHORED_TRACE = {
+    "severity": "warning",
+    "code": "fsm_counterexample_start_unverified",
+    "message": (
+        "the bounded search found a violating trace from an all-registers-zero "
+        "start, which is not a corresponding start for a pair with an FSM "
+        "encoding map, so it does not show that the two designs differ -- "
+        "treating as inconclusive rather than 'counterexample'"
+    ),
+}
 
 
 def _write_sequential_stage2_script(
@@ -48,6 +66,8 @@ def _write_sequential_stage2_script(
     ports: dict[str, str],
     bmc_depth: int,
     sat_timeout_s: int,
+    encfile: str | None = None,
+    elaborated_path: str | None = None,
 ) -> None:
     """Generate stage 2's ``.ys`` script: a genuinely bounded (not
     inductive) ``sat -seq <bmc_depth> -set-init-zero -prove-asserts`` search
@@ -61,19 +81,21 @@ def _write_sequential_stage2_script(
     genuine counterexample's dump is limited to the design's own actual
     interface -- :func:`_parse_module_ports` discovers ``ports`` from the
     plain netlist stage 1 already wrote.
-    """
-    lines: list[str] = []
-    for label, side in (("gold", gold), ("gate", gate)):
-        lines += _side_prep_lines(label, side, port_map, extra_opt=True)
 
-    lines.append(f"design -copy-from gold_design -as gold {gold['top']}")
-    lines.append(f"design -copy-from gate_design -as gate {gate['top']}")
-    lines.append("equiv_make -make_assert gold gate equiv2")
+    ``encfile`` (issue #10176) rebuilds the pairing with the same FSM
+    encoding map stage 1 used, so the two stages speak of the same
+    correspondence. The start stays the all-zero anchor: a re-encoded
+    register that resets to another code simply does not correspond there,
+    so :func:`run_stage2` never reports a map-based pair's trace as
+    ``"counterexample"``.
+    """
+    lines = paired_design_lines(gold, gate, port_map, elaborated_path)
+    options = _equiv_make_options(encfile=encfile)
+    lines.append(f"equiv_make -make_assert{options} gold gate equiv2")
     lines.append("hierarchy -top equiv2")
     lines.append("clk2fflogic")
-    show_args = " ".join(
-        f"-show {name}_gold -show {name}_gate" for name in sorted(ports)
-    )
+    names = (yosys_signal_name(f"\\{name}") for name in sorted(ports))
+    show_args = " ".join(f"-show {name}_gold -show {name}_gate" for name in names)
     lines.append(
         f"sat -seq {bmc_depth} -set-init-zero -prove-asserts -show-ports "
         f"{show_args} -timeout {sat_timeout_s} equiv2"
@@ -110,13 +132,15 @@ def run_stage2(
     run_yosys: Callable[..., Any],
     parse_module_ports: Callable[[str, str], dict[str, str]] = _parse_module_ports,
     confirm_counterexample: Callable[..., None] = _confirm_sequential_counterexample,
+    encfile: str | None = None,
 ) -> dict[str, Any]:
     """The stage-2 driver, called by :func:`equiv_sequential._run_sequential`
     once the pair is still undecided: the final ``report_ctx`` envelope. Every
     argument is the caller's own local of the same name; ``run_yosys`` is the
     caller's resolved launcher so a patched ``_run_yosys_subprocess`` is
     honored here too; ``parse_module_ports`` and ``confirm_counterexample``
-    are likewise the caller's resolved helpers."""
+    are likewise the caller's resolved helpers. ``encfile`` (issue #10176)
+    is the FSM encoding snapshot stage 1 used to build the pairing."""
 
     ports = parse_module_ports(netlist_path, "gold")
 
@@ -131,6 +155,8 @@ def run_stage2(
         ports=ports,
         bmc_depth=induction_depth,
         sat_timeout_s=int_timeout,
+        encfile=encfile,
+        elaborated_path=report_ctx.elaborated_path,
     )
 
     stage2 = run_yosys(script2_path, effective_timeout_s, yosys_binary)
@@ -234,6 +260,15 @@ def run_stage2(
         if replay_evidence_is_untrustworthy(counterexample)
         else "counterexample"
     )
+    # A map-based pair has no such verdict from here (issue #10176): the
+    # all-zero start is not one the re-encoded registers correspond on, and
+    # the assertion that failed may be an internal one. Neither the solver's
+    # trace nor a replay from unreset registers shows that the outputs differ
+    # from a corresponding start. The trace stays attached as evidence, and
+    # every such trace says so, whatever its replay concluded.
+    if encfile is not None:
+        status3 = "inconclusive"
+        diagnostics2.append(_UNANCHORED_TRACE)
 
     return report_ctx.build(
         status=status3,
