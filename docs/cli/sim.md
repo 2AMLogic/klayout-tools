@@ -511,9 +511,10 @@ minimum form was added (0.10.11 included) rejects `">=..."` as an invalid
 forwarded unchanged, so a runner image carrying such a `klt` rejects it *on the
 runner, after launch*: no corner simulates and the run still fails closed (on
 `batch`, each unit reports `batch_job_failed` quoting the runner's error, and
-the submitter's post-run check raises `engine_version_unmet` because no version
-came back). Neither pre-submit check is meant to catch this — the image
-manifest check compares engine versions, and `batch.runner_version_check`
+the submitter's post-run check raises `engine_version_unreported` because the
+runner rejected the request syntax before reporting an engine version).
+Neither pre-submit check is meant to catch this — the image manifest
+check compares engine versions, and `batch.runner_version_check`
 compares `klt` major.minor only — so update the runner image before relying on
 a minimum off-host.
 
@@ -547,7 +548,9 @@ fails closed with a top-level `engine_version_unmet`. That submit-side
 comparison against the report's `environment.engine_version` stays as the
 backstop: a pre-0.8.0 runner ignores the pin silently but reports no
 version either, so it still fails closed after the run (never a
-wrong-solver report), the default `batch.runner_version_check: enforce`
+wrong-solver report) — as `engine_version_unreported`, because a report
+carrying no version is not evidence of a mismatch
+([#11029](https://github.com/2AMLogic/klayout-tools/issues/11029)) — the default `batch.runner_version_check: enforce`
 gate refuses such a version-skewed runner at submit, and everything the
 pre-submit manifest check let through is still compared once the run
 returns. Which of the two applies is decided by the backend that
@@ -559,7 +562,9 @@ before that fix neither half ran and the pin passed silently.
 Unset, behaviour is unchanged. The pin applies to
 deck-list requests (see "Pre-composed decks") the same way — decks always run
 on `ngspice`, and an off-host runner that reports no `engine_version` fails
-closed — but `unsupported_analysis` does not, as decks have no `analysis`
+closed under the same two codes as a corner request, a failed deck job's
+units naming the cause the same way — but `unsupported_analysis` does not,
+as decks have no `analysis`
 block. On a deck list that submit-side comparison is made only where a
 report was collected — a blocking run, or `--attach` on `batch`.
 `--submit-only` returns its receipt and `--dry-run` its plan (listing the
@@ -574,10 +579,11 @@ comparison runs after the job is collected: a blocking run or `--attach` has
 already downloaded every unit tree under `outdir` when the pin refuses the
 report, and the refusal used to leave the report nowhere -- the units on disk
 and readable only through each `<outdir>/<id>/unit.json`, a runner record
-that is no documented contract. The refusal is unchanged -- exit `1`,
-`error.code: "engine_version_unmet"`, nothing on stdout, whether the collected
-version mismatches the pin or is missing -- and the report a satisfied pin
-would have returned is now kept beside the units, as
+that is no documented contract. The refusal exits `1` with nothing on stdout.
+It uses `engine_version_unmet` for a mismatch or a recovered runner pin
+refusal, and `engine_version_unreported` when the version is missing and no
+pin refusal was recovered. The report a satisfied pin would have returned is
+kept beside the units as
 `<outdir>/report.unvouched.json`. The envelope names it in the additive
 string field `error.collected_report` (a `--batch-set` member's `error`
 carries the same key), and `error.message` ends with the path, which is where
@@ -608,21 +614,46 @@ timed out). `null` remains only for a unit whose engine never launched
 report.
 
 **Reading `the batch runner's report reported no ngspice version`
-([#9700](https://github.com/2AMLogic/klayout-tools/issues/9700)).** That
-top-level `engine_version_unmet` means the submit-side check had no
-`environment.engine_version` to compare. This can happen when the engine
-cannot report its version or when a runner refusal or crash prevents a normal
-report. If recovery finds a runner error envelope, each unit's
-`batch_job_failed` includes the message and exposes the envelope's
-`error.code` as `runner_code` when present. Look for the envelope in the
-job's `outputs/report.json` or `outputs/stderr.log`. If recovery finds no
-envelope, check the exit code in the `batch_job_failed` diagnostic and read
-`harness.log` under the job's S3 prefix. For a deck list (`decks[]`), the
-report klt collected before refusing -- the worker's own, or the synthesized
-failure report of a job that left none -- is kept locally as
-`<outdir>/report.unvouched.json` and named by `error.collected_report` ("A
-refused deck report is kept", above), so the job's failure and whichever unit
-streams came back are read from there.
+([#9700](https://github.com/2AMLogic/klayout-tools/issues/9700),
+[#11029](https://github.com/2AMLogic/klayout-tools/issues/11029)).** The
+submit-side check had no `environment.engine_version` to compare. That is
+not by itself an engine mismatch, so since #11029 the top-level code says
+which of two things happened, and both exit 1:
+
+- `engine_version_unmet` — the pin was checked and failed, or the job's own
+  `klt` refused *the pin* on the runner. In the second case its error
+  envelope was recovered and a unit's `batch_job_failed` carries
+  `runner_code: "engine_version_unmet"`; a version the pin excludes says
+  `found ngspice <version>` instead.
+- `engine_version_unreported` — nothing reported a version, and no unit
+  names the pin as the reason. The common case is a job the runner refused
+  or that crashed before `klt sim` wrote a report: a client/runner `klt`
+  version skew refused by the runner's preflight (exit 87), for instance.
+  A runner too old to know the field finishing normally lands here too.
+  The pin could not be checked; it is not known to be unmet.
+
+When a job failed, `error.message` includes the job state, the exit code
+when the harness supplied one, and any recovered runner message and
+`runner_code` (`(runner_code: <code>)`). If several shards failed, the
+error names the first recovered pin refusal on any shard. Otherwise it
+names the first job failure in report order. Under `--batch-set` that is the
+member's `error.message` and `error.code`. For a deck list, the kept report
+also contains the per-unit diagnostics and any streams that were collected.
+If recovery found a runner error envelope,
+each unit's `batch_job_failed` includes the message and exposes the
+envelope's `error.code` as `runner_code` when present. Look for the envelope
+in the job's `outputs/report.json` or `outputs/stderr.log`. If recovery finds
+no envelope, the exit code is in the `batch_job_failed` diagnostic and the
+reason is in `harness.log` under the job's S3 prefix.
+
+**Callers matching `engine_version_unmet` to detect this case
+([#11029](https://github.com/2AMLogic/klayout-tools/issues/11029)).**
+Before #11029 a missing version was reported as `engine_version_unmet`,
+so a caller that matched that code to learn "the runner reported no
+version" — as opposed to "the engine is not the pinned build" — now sees
+`engine_version_unreported` for it. `engine_version_unmet` now means the
+pin was checked and failed, or that the runner's own `klt` refused it.
+`error.message` is not part of the contract; match the code.
 
 On 2026-12-10, 46 shards across four requests failed within about 90 seconds
 of launch ([#9649](https://github.com/2AMLogic/klayout-tools/issues/9649)).
@@ -3542,11 +3573,22 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   verified. Against a provisioner whose parser answers `unknown argument:
   cancel-queued` (error code `batch_cancel_unsupported`) a member whose run
   raised a capacity refusal is still re-submitted, as before this verb, and
-  the refused job stays queued for `klt sim --cancel <job id>`. Cleanup of
-  that earlier job does not consume or veto a later retry. A returned
+  the refused job stays queued for `klt sim <request> --cancel <job id>`.
+  Cleanup of that earlier job does not consume or veto a later retry. A returned
   report that carried a refusal or a poll timeout ends the pass instead. Either
   way a notice on stderr names the jobs left queued, and the member retains
-  the outstanding IDs.
+  the outstanding IDs. A re-submit there *adds* a job; it does not replace
+  the one refused, which the fleet may still launch and bill
+  ([#11029](https://github.com/2AMLogic/klayout-tools/issues/11029)). So the
+  notice is followed by one stderr line per job left behind, each naming the
+  job, saying it is still queued (pending) and may still hold a launch
+  reservation, and giving the command that clears it:
+  `klt sim: notice: <request>: batch job <id> is still queued (pending) and
+  may still hold a launch reservation -- clear it with klt sim <request> --cancel <id>`.
+  The member request selects the fleet profile and region for cancellation.
+  On a fleet whose launch reservations are already over-subscribed, each
+  retry adds another; cancel the jobs named, or run without
+  `--capacity-retries` until the provisioner supports the verb.
   After confirmed withdrawal, the worker announces the pass on stderr
   (`klt sim: <request>: batch job <id> did not launch within <N>s (still
   pending); cancelled <id> and re-submitting the member (retry 1 of 3) in
