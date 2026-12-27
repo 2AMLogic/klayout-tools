@@ -12,7 +12,7 @@ from collections import deque
 from collections.abc import Iterator
 from dataclasses import dataclass, replace
 
-from ._spice_text import spice_lib_section, spice_lib_tokens
+from ._spice_text import SPICE_WS, spice_lib_section, spice_lib_tokens
 from .sim_staging import (
     _LIB_RE,
     IncludeStagingError,
@@ -84,20 +84,36 @@ class _Library:
 @dataclass(frozen=True)
 class _SectionBoundary:
     name: str | None  # The section opened by .lib, or None for .endl.
+    hidden_from: str | None = None  # The library whose lookup misses this header.
 
 
 _Directive = _Library | _SectionBoundary
 
 
-def _first_sections(directives: list[_Directive]) -> dict[str, list[_Library]]:
-    """Index the first definition of each section, including empty ones."""
+def _named_as_written(line: str, section: str) -> bool:
+    """Whether ngspice finds ``section`` on a library's first line. It looks
+    that one line up with its comment still on it and no ``+`` line joined,
+    unlike later lines and included files, so only the name may follow
+    ``.lib``."""
+    words = line.split(None, 1)
+    return len(words) == 2 and section == spice_lib_section(
+        words[1].strip(SPICE_WS + "\"'")
+    )
+
+
+def _first_sections(
+    directives: list[_Directive], library: str
+) -> dict[str, list[_Library]]:
+    """Index the first definition of each section ngspice finds in ``library``,
+    including empty ones."""
     sections: dict[str, list[_Library]] = {}
     cards: list[_Library] | None = None
     for directive in directives:
         if isinstance(directive, _SectionBoundary):
             cards = None
-            if directive.name is not None and directive.name not in sections:
-                cards = sections[directive.name] = []
+            name = directive.name
+            if name and name not in sections and directive.hidden_from != library:
+                cards = sections[name] = []
         elif cards is not None:
             cards.append(directive)
     return sections
@@ -137,9 +153,13 @@ def _scan(
     for index, line in enumerate(frame.lines):
         if _LIB_RE.match(line.rstrip("\r\n")):
             tokens = _netlist_lib_tokens(stager, frame, index)
-            if len(tokens) == 1:
-                section = spice_lib_section(tokens[0][1].group())
-                directives.append(_SectionBoundary(section))
+            # ngspice joins `+` lines before it looks a section header up.
+            header = spice_lib_tokens(frame.lines, index)
+            if len(header) == 1:
+                section = spice_lib_section(header[0][1].group())
+                unseen = index == 0 and not _named_as_written(line, section)
+                hidden_from = item.staged_name if unseen else None
+                directives.append(_SectionBoundary(section, hidden_from))
             elif len(tokens) == 2:
                 row, target = tokens[0]
                 directives.append(
@@ -248,7 +268,7 @@ def _expand_libraries(
             directives = _scan_tree(
                 stager, child, f"library {name}", frames, includes, child.search_origin
             )
-            remaining[name] = _first_sections(directives)
+            remaining[name] = _first_sections(directives, name)
         deferred.extendleft(reversed(remaining[name].pop(entry.section, [])))
 
 

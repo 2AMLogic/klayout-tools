@@ -9,4 +9,6 @@
   files. A quoted name of another section still ships only that section's
   libraries. If a name is defined more than once, only its first definition
   supplies nested libraries, including when that definition comes from an
-  inline include.
+  inline include. As in ngspice, a header on a library's first line does not
+  count when it carries a comment or is split by a `+` line, and a header split
+  that way anywhere else does.

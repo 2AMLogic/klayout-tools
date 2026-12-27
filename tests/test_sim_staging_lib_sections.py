@@ -11,6 +11,7 @@ from helpers.sim_include_search_fixtures import (
     _write,
 )
 from helpers.tool_probes import requires_ngspice
+from klayout_tools import sim_staging as st
 
 _LOAD = "Vd d 0 1\nR1 d 0 {RVAL}\n"
 _QUOTES = ["", '"', "'"]
@@ -67,3 +68,62 @@ def test_only_first_matching_definition_supplies_nested_libraries(
 
     job = _stage(body)
     assert [Path(f.source_path).name for f in job.includes] == expected_files
+
+
+def _assert_ships_and_runs(tmp_path, body, expected_files):
+    """The deck measures -1 mA here and from only the staged files, and the
+    local closure report names the same files."""
+    assert _op_current(body.name, tmp_path, 1) == pytest.approx(-1e-3)
+    job = _stage(body)
+    assert [Path(f.source_path).name for f in job.includes] == expected_files
+    closure = st.netlist_closure({}, str(body), repo_root=str(tmp_path))
+    assert [Path(e["path"]).name for e in closure] == [body.name, *expected_files]
+    job_dir = tmp_path / "job"
+    job_dir.mkdir()
+    _materialize(job.files, job_dir)
+    assert _op_current("netlist.cir", job_dir, 1) == pytest.approx(-1e-3)
+
+
+@requires_ngspice(min_major=46)
+@pytest.mark.parametrize(
+    "first_line",
+    [
+        '.lib "tt" ; typical',
+        ".lib tt ; typical",
+        ".lib 'tt' $ typical",
+        ".lib tt;typical",
+        ".lib\n+ tt",
+    ],
+)
+def test_header_ngspice_misses_does_not_reserve_its_section(tmp_path, first_line):
+    # ngspice looks up a library's first line as written, so it skips this one.
+    _write(
+        tmp_path,
+        "m.lib",
+        f"{first_line}\n.param RVAL=2k\n.endl\n.lib tt\n.lib n.lib tt\n.endl\n",
+    )
+    _write(tmp_path, "n.lib", ".lib tt\n.param RVAL=1k\n.endl\n")
+    body = _write(tmp_path, "body.cir", ".lib m.lib tt\n" + _LOAD)
+
+    _assert_ships_and_runs(tmp_path, body, ["m.lib", "n.lib"])
+
+
+@requires_ngspice(min_major=46)
+@pytest.mark.parametrize("included", [False, True], ids=["later-line", "include"])
+@pytest.mark.parametrize(
+    "header", [".lib tt ; typical", ".lib\n+ tt"], ids=["commented", "split"]
+)
+def test_header_ngspice_finds_reserves_its_section(tmp_path, header, included):
+    first = f"{header}\n.lib n.lib tt\n.endl\n"
+    expected_files = ["m.lib", "n.lib"]
+    if included:  # an included file's first line is read like any other
+        _write(tmp_path, "h.inc", first)
+        first = ".include h.inc\n"
+        expected_files.insert(1, "h.inc")
+    else:
+        first = "* models\n" + first
+    _write(tmp_path, "m.lib", first + ".lib tt\n.lib absent.lib ss\n.endl\n")
+    _write(tmp_path, "n.lib", ".lib tt\n.param RVAL=1k\n.endl\n")
+    body = _write(tmp_path, "body.cir", ".lib m.lib tt\n" + _LOAD)
+
+    _assert_ships_and_runs(tmp_path, body, expected_files)
