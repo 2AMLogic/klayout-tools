@@ -24,8 +24,8 @@ def _build_non_metal_roles(
 ) -> list[tuple[str, Any, list[int], list[int]]]:
     """``(role name, LayerRC, [include indices], [subtract indices])`` for
     every non-metal role that has both a coefficient set and at least one
-    present layer -- ``diffusion`` then ``poly``, neither when the deck
-    curates no such coefficient. The subtract list is empty except for the
+    present layer, or poly geometry used for cross-layer coupling. The
+    roles are ordered diffusion then poly. The subtract list is empty except for the
     poly role, which removes the transistor gate regions. Metal roles are
     handled separately in :func:`_measure_metal_roles` since they participate
     in the vertical-overlap coupling pass.
@@ -59,7 +59,7 @@ def _build_non_metal_roles(
                 [],
             )
         )
-    if parasitics_deck.poly is not None:
+    if parasitics_deck.poly is not None or "poly" in parasitics_deck.cross_layer_roles:
         # Exclude the transistor gate regions from the poly role (issue #226):
         # gate poly sits over the channel (not the substrate these coefficients
         # describe) and its capacitance is already in the device model, so the

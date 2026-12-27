@@ -110,6 +110,7 @@ from .extract_parasitics_emit import (
     emit_reduced_branch,
     emit_star_topology,
 )
+from .extract_parasitics_ground_c import _finalize_net_ground_c
 from .extract_parasitics_roles import _build_non_metal_roles, _instance_drawn_mask
 from .extract_parasitics_unmodelled_overlap import (
     compute_unmodelled_overlaps,
@@ -270,11 +271,7 @@ class _GroundMeasurements:
     num_metals: int
     base_c_ff: dict[kdb.Net, float] = field(default_factory=dict)
     base_r_ohm: dict[kdb.Net, float] = field(default_factory=dict)
-    # metal_regions[i]: {net: Region} for every net with non-empty geometry
-    # on metal level i -- only populated for levels with a curated LayerRC
-    # (a level with none contributes no ground R/C either, matching the
-    # pre-existing `metals_without_coefficient` gap semantics). Also the one
-    # field the coupling pass (`extract_parasitics_coupling`) consumes.
+    # Physical plates used for coupling, including levels without ground R/C.
     metal_regions: list[dict[kdb.Net, kdb.Region]] = field(init=False)
     # role_regions[role]: {net: Region} for every non-metal role with
     # non-empty geometry -- the counterpart of `metal_regions` that the
@@ -441,10 +438,19 @@ def _measure_non_metal_roles(
         if area_um2 <= 0.0:
             continue
         state.role_regions.setdefault(role_name, {})[net] = role_region
+        role_drawn = drawn.get(role_name)
+        graph_collector.add_role(
+            net,
+            role_name,
+            layer_rc.sheet_res_ohm_sq if layer_rc else None,
+            role_region,
+            role_drawn,
+        )
+        if layer_rc is None:
+            continue
         role_c_ff = (
             area_um2 * layer_rc.cap_area_ff_um2 + perim_um * layer_rc.cap_perim_ff_um
         )
-        role_drawn = drawn.get(role_name)
         frag_sq: list[float] = []
         role_r_ohm = layer_rc.sheet_res_ohm_sq * _region_n_squares(
             role_region,
@@ -460,9 +466,6 @@ def _measure_non_metal_roles(
             )  # fmt: skip
             if dead_ohm is not None:
                 state.net_poly_dead_end_ohm[net] = dead_ohm
-        graph_collector.add_role(
-            net, role_name, layer_rc.sheet_res_ohm_sq, role_region, role_drawn
-        )
         c_ff += role_c_ff
         r_ohm += role_r_ohm
         state.net_role_c_ff[(net, role_name)] = role_c_ff
@@ -506,17 +509,31 @@ def _measure_metal_roles(
     ``Region`` (``metal_regions``, for the coupling pass) and its graph
     role. The metal *capacitance* is deliberately not totalled here: it
     still needs the coupling deduction, so Pass 3 derives it from the raw
-    area recorded here.
+    area recorded here. All physical conductors contribute to coupling,
+    the cut inventory and the graph, including those with unknown sheet R.
 
     Returns the running top-cell accumulators ``top_c_ff``/``top_r_ohm``
     (which :func:`_measure_non_metal_roles` started) with this net's metal
     contributions added in level order."""
     for i in range(state.num_metals):
         layer_rc = parasitics_deck.metals[i]
-        if layer_rc is None or i >= len(metal_index):
+        if i >= len(metal_index):
             continue
         region = l2n.polygons_of_net(net, metal_index[i])
         if region.is_empty():
+            continue
+        role = f"metal{i}"
+        metal_drawn = drawn.get(role)
+        state.metal_regions[i][net] = region
+        landing_inventory.add_role(role, region)
+        graph_collector.add_role(
+            net,
+            role,
+            layer_rc.sheet_res_ohm_sq if layer_rc else None,
+            region,
+            metal_drawn,
+        )
+        if layer_rc is None:
             continue
         area_um2 = region.area() * dbu * dbu
         perim_um = region.perimeter() * dbu
@@ -525,17 +542,11 @@ def _measure_metal_roles(
         state.net_metal_area_um2[(net, i)] = area_um2
         state.net_metal_perim_um[(net, i)] = perim_um
         metal_ports = _metal_port_regions(net_contacts, net_vias, i)
-        metal_drawn = drawn.get(f"metal{i}")
         metal_r_ohm = layer_rc.sheet_res_ohm_sq * _region_n_squares(
             region, dbu, port_region=metal_ports, drawn_region=metal_drawn
         )
         state.net_metal_r_ohm[(net, i)] = metal_r_ohm
-        graph_collector.add_role(
-            net, f"metal{i}", layer_rc.sheet_res_ohm_sq, region, metal_drawn
-        )
-        landing_inventory.add_role(f"metal{i}", region)
         state.base_r_ohm[net] += metal_r_ohm
-        state.metal_regions[i][net] = region
         # `--parasitics-top-cell-only` (issue #1704): the metal role's
         # top-cell share, computed from this net's raw (pre-coupling-
         # deduction) metal region -- deliberately outside Pass 2/3's
@@ -835,11 +846,8 @@ def _compute_parasitics(
       output): ``{"net", "net_id", "resistance_ohm", "capacitance_ff",
       "by_layer", "resistance_ohm_top_cell", "capacitance_ff_top_cell",
       "cut_landings", "unlisted_cut_count"}`` for
-      every net with non-zero *raw* (pre-coupling-deduction)
-      ground-eligible geometry -- including a net whose ground capacitance
-      was fully moved to coupling by the correction above (it still needs a
-      star/hub so a coupling ``C`` card has somewhere to attach). A net with
-      no eligible interconnect geometry at all is omitted. ``by_layer``
+      every selected net with measured conductor geometry or cuts. Unknown
+      or zero coefficients and coupling deductions preserve net membership. ``by_layer``
       (issue #1701) is a per-role/per-metal-level breakdown -- see
       :func:`_build_net_by_layer`'s docstring for the shape and the
       sum-equals-total invariant it satisfies.
@@ -979,51 +987,6 @@ def _compute_parasitics(
     return results, coupled_pairs, unmodelled_overlaps
 
 
-def _finalize_net_ground_c(
-    net: kdb.Net,
-    parasitics_deck: ParasiticsDeck,
-    state: _GroundMeasurements,
-    deduction_um2: Mapping[tuple[kdb.Net, int], float],
-) -> tuple[float, float, dict[int, float]]:
-    """Pass 3's capacitance arithmetic for one net, as ``(raw_c_ff, c_ff,
-    metal_c_ff)``.
-
-    ``raw_c_ff`` is the net's pre-coupling ground capacitance -- every
-    role's full area *and* perimeter term, no coupling deduction -- the
-    net-inclusion test :func:`_build_ground_entries` applies. ``c_ff`` is
-    the same with the coupling deduction applied to the metal-level *area*
-    terms only (perimeter/fringe and every non-metal role are untouched by
-    coupling). ``metal_c_ff[i]`` is each metal level's *effective*
-    (post-coupling-deduction) capacitance contribution -- exactly the term
-    folded into ``c_ff`` -- handed back purely so the ``by_layer[]``
-    breakdown (:func:`_build_net_by_layer`) reports the same number the
-    net's scalar total was actually built from (issue #1701), rather than
-    re-deriving it from the raw (pre-deduction) area a second time."""
-    raw_c_ff = state.base_c_ff.get(net, 0.0)
-    c_ff = raw_c_ff
-    metal_c_ff: dict[int, float] = {}
-    for i in range(state.num_metals):
-        layer_rc = parasitics_deck.metals[i]
-        if layer_rc is None:
-            continue
-        area_um2 = state.net_metal_area_um2.get((net, i))
-        if area_um2 is None:
-            continue
-        perim_um = state.net_metal_perim_um[(net, i)]
-        raw_c_ff += (
-            area_um2 * layer_rc.cap_area_ff_um2 + perim_um * layer_rc.cap_perim_ff_um
-        )
-        deduction = deduction_um2.get((net, i), 0.0)
-        effective_area_um2 = max(0.0, area_um2 - deduction)
-        metal_c = (
-            effective_area_um2 * layer_rc.cap_area_ff_um2
-            + perim_um * layer_rc.cap_perim_ff_um
-        )
-        c_ff += metal_c
-        metal_c_ff[i] = metal_c
-    return raw_c_ff, c_ff, metal_c_ff
-
-
 def _build_net_by_layer(
     net: kdb.Net,
     non_metal_roles: list[tuple[str, Any, list[int], list[int]]],
@@ -1100,27 +1063,20 @@ def _build_ground_entries(
     resistance graph was requested, that graph attached
     (:meth:`ResistanceGraphCollector.attach`)."""
     results: list[dict[str, Any]] = []
+    conductor_nets = {
+        net
+        for regions in (*state.metal_regions, *state.role_regions.values())
+        for net in regions
+    }
     for net in nets:
-        raw_c_ff, c_ff, metal_c_ff = _finalize_net_ground_c(
+        cuts = state.net_cuts[net]
+        if net not in conductor_nets and not (
+            cuts["cut_landings"] or cuts["unlisted_cut_count"]
+        ):
+            continue
+        c_ff, metal_c_ff = _finalize_net_ground_c(
             net, parasitics_deck, state, deduction_um2
         )
-        if raw_c_ff <= 0.0:
-            # `raw_c_ff` is exactly the pre-#760 ground capacitance (every
-            # role's full area *and* perimeter term, no coupling deduction),
-            # so this net-inclusion test is bit-for-bit the one `_compute_parasitics`
-            # applied before coupling existed: which nets appear in the
-            # output cannot change, only how much of each net's charge sits
-            # on the ground term vs. a coupling term.
-            #
-            # No ground-eligible geometry at all (before any coupling
-            # deduction) means no load to hang a series R off of -- a bare
-            # series R to nothing is meaningless, so skip the net. A net
-            # whose geometry exists but was *entirely* claimed by coupling
-            # still reaches here (raw_c_ff > 0), so it still gets a
-            # star/hub for a coupling `C` card to attach to, even though its
-            # own reported `capacitance_ff` can be `0.0`.
-            continue
-
         results.append(
             {
                 # Unescaped identity spelling (issue #1162) -- this feeds
@@ -1152,7 +1108,7 @@ def _build_ground_entries(
                     else None
                 ),
                 # Additive (issue #10571): reported, never added to `resistance_ohm`.
-                **state.net_cuts[net],
+                **cuts,
             }
         )
         if net in state.net_poly_dead_end_ohm:
