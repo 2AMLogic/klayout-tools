@@ -78,7 +78,12 @@ def narrated(func: Callable[_P, _R]) -> Callable[_P, _R]:
         timer = StageTimer(progress=progress, label=LABEL)
         with active_timer(timer):
             report: Any = func(*args, **kwargs)
-        report["timing"] = timer.report() | timer.credited
+        timing = timer.report()
+        # Credited timers sit beside ``stages``/``total_seconds``/
+        # ``unattributed_seconds``, so none may take one of those names.
+        clash = timing.keys() & timer.credited.keys()
+        assert not clash, f"credited stage shadows a timing field: {sorted(clash)}"
+        report["timing"] = timing | timer.credited
         return report
 
     return wrapper
