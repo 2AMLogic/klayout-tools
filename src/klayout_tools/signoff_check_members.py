@@ -33,7 +33,7 @@ from typing import Any
 from ._digest import sha256_file
 from .signoff_artifact import input_artifact_value
 from .signoff_git_source import member_label
-from .signoff_input_set import verify_generic_input_set
+from .signoff_input_set import unverifiable_members_hint, verify_generic_input_set
 from .signoff_justified_gap import (
     _REASON_JUSTIFIED_GAP_RATIONALE_STALE,
     _REASON_JUSTIFIED_GAP_RATIONALE_UNREADABLE,
@@ -304,12 +304,22 @@ def observes_document(load: Callable[..., Any]) -> Callable[..., Any]:
     return wrapped
 
 
-def input_members_detail(resolution: Mapping[str, Any]) -> dict[str, Any]:
+def input_members_detail(resolution: Mapping[str, Any], refusal: str) -> dict[str, Any]:
     """The ``detail`` an unmet anchored set citation carries (issue #3044):
-    every member with its ``status``, so the drifted one is named. ``{}``
-    for a single-path or non-generic citation."""
+    every member with its ``status``, so the drifted one is named -- and, on
+    an :data:`~.signoff_unmet_reasons._REASON_UNVERIFIABLE_PROVENANCE`
+    refusal only, the ``hint`` of the first member that says why (issue
+    #11247; a ``stale_evidence`` row gains none, as before). ``{}`` for a
+    single-path or non-generic citation."""
     members = resolution.get("input_members")
-    return {"artifact_binding": {"members": members}} if members else {}
+    if not members:
+        return {}
+    detail: dict[str, Any] = {"artifact_binding": {"members": members}}
+    if refusal == _REASON_UNVERIFIABLE_PROVENANCE:
+        hint = unverifiable_members_hint(members)
+        if hint is not None:
+            detail["hint"] = hint
+    return detail
 
 
 def _explains(finding: _Finding, moved: bool, pinned: bool) -> bool:

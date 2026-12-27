@@ -1883,9 +1883,31 @@ see "A versioned *input* contract" below.
 
 Issue #3044 adds an optional `provenance.input.paths` set form to that
 envelope and, on its citation, an additive `artifact_binding.members` list
-(`[{path, content_hash, status}]`; the item's `detail.artifact_binding.members`
+(`[{path, content_hash, status}]`, since issue #11247 with a `reason` on
+`unverifiable` working-tree rows; the item's `detail.artifact_binding.members`
 when unmet). Single-path citations are byte-identical to before. No
 `schema_version` bump.
+
+Issue #11247 gives the `unverifiable` rows of that list an additive
+`reason` (no `schema_version` bump): a set binding whose member could not be
+re-hashed from the grading context used to render the bare `status`, so a
+`klt signoff --attest 1` envelope over an inventory nobody `git add`ed
+graded `unverifiable_provenance` with no stated cause while `--attest`
+itself passed. `reason` is the issue #9471 vocabulary a single-path
+binding's one member already carries — `untracked` (the graded checkout's
+git index does not track the member, the grading basis since issue #5857;
+`git add` and commit it), `not_found`, `unreadable`, `unresolvable_scope`,
+`no_recorded_hash` — asked of each member separately, so with mixed causes
+no cause is hidden. The unmet item gains `detail.hint`, the remedy the first
+reasoned member's `reason` implies (the same text the single-path refusal
+carries). `verified` and `stale` rows keep their shape, a Git member's row
+(whose blob is read from an object database, not a working tree) carries no
+`reason`, a `met` citation is byte-identical to before, and the verdict,
+`citation: null` and the exit code do not change. The attested-checks
+re-hash (`attestation.checks[]` `present` entries, issue #4197) reports its
+`unverifiable` members the same way, with the same `hint` unless a glob
+refusal (issue #10732) already named its own. See
+[`docs/cli/signoff.md`](cli/signoff.md)'s `unverifiable_provenance`.
 
 Issue #2887 adds an optional `provenance.regeneration` object
 (`{generator, regenerated_hash}`) to an item-1/2 artifact-anchored

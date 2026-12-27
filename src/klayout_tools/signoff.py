@@ -226,7 +226,7 @@ from .signoff_input_set import (
     generic_input_set,
     member_identity,
     member_set_digest,
-    unverified_members,
+    members_refusal,
     verify_generic_input_set,
 )
 
@@ -4178,11 +4178,14 @@ def _grade_evidence(
         kind_accepted=item_accepts_kind(item_id, check_kind, allowed_kinds),
     )
     if anchored_refusal is not None:
+        refusal_detail = check_members.input_members_detail(
+            resolution, anchored_refusal
+        )
         return (
             "unmet",
             anchored_refusal,
             None,
-            {**check_members.input_members_detail(resolution), **execution_detail},
+            {**refusal_detail, **execution_detail},
         )
     _attach_characterization_attestation(check_kind, item_id, envelope, citation)
     _record_envelope(envelope_sink, envelope)
@@ -4429,7 +4432,8 @@ def _attested_checks_refusal(
     drift is :data:`_REASON_STALE_EVIDENCE`, an unreadable file
     :data:`_REASON_UNVERIFIABLE_PROVENANCE`, all-matching ``None``. A check
     cannot show a file nobody recorded, so the inventory's globs are re-expanded
-    too (issue #10732, :func:`~.signoff_attest_glob.unattested_members`)."""
+    too (issue #10732, :func:`~.signoff_attest_glob.unattested_members`); the
+    rows decide in :func:`~.signoff_input_set.members_refusal`."""
     members = _attested_check_members(resolution["envelope"])
     # A Git present check must identify the very revision bound by the manifest.
     # Each bound member was already read from that object database in this grade.
@@ -4457,14 +4461,7 @@ def _attested_checks_refusal(
     results.extend(
         _unattested_globs(resolution, repo_root, _resolve_input_artifact_value, detail)
     )
-    bad = unverified_members(results)
-    if not bad:
-        return None
-    if detail is not None:
-        detail["artifact_binding"] = {"members": bad}
-    if any(member["status"] == "stale" for member in bad):
-        return _REASON_STALE_EVIDENCE
-    return _REASON_UNVERIFIABLE_PROVENANCE
+    return members_refusal(results, detail)
 
 
 def _bound_artifact(

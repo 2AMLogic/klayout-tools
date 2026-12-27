@@ -10,9 +10,17 @@ from typing import Any
 
 from ._digest import content_hash_bytes, sha256_file
 from .env_provenance import find_repo_root
-from .signoff_artifact import resolve_input_artifact_value
+from .signoff_artifact import (
+    _REASONS,
+    resolve_input_artifact_value,
+    unverifiable_input_reason,
+)
 from .signoff_base import AttestationError, input_set_digest
 from .signoff_git_source import GitPath, git_scoped
+from .signoff_unmet_reasons import (
+    _REASON_STALE_EVIDENCE,
+    _REASON_UNVERIFIABLE_PROVENANCE,
+)
 
 
 def member_identity(path: Any) -> tuple[str, ...] | None:
@@ -102,7 +110,7 @@ def unverified_members(results: Sequence[Mapping[str, Any]]) -> list[dict[str, A
     """The rows of a member re-hash that did not verify, in the shape
     ``detail.artifact_binding.members`` lists them: a local member by its
     repo-relative path string, a Git member by its binding, and -- for a row
-    that says why -- its ``reason`` (issue #10732)."""
+    that says why -- its ``reason`` (issues #10732 and #11247)."""
     return [
         {
             "path": member["path"]
@@ -117,30 +125,83 @@ def unverified_members(results: Sequence[Mapping[str, Any]]) -> list[dict[str, A
     ]
 
 
+def unverifiable_members_hint(members: Sequence[Mapping[str, Any]]) -> str | None:
+    """The ``reason`` remedy (the #9471 texts) for the first ``unverifiable``
+    member that carries one (issue #11247), or ``None`` when none does -- a
+    set of Git members, whose rows say no cause. With mixed causes the hint
+    names one remedy and each member keeps its own ``reason``, so no cause
+    is hidden; the first is simply where an author starts."""
+    for member in members:
+        reason = member.get("reason")
+        if member.get("status") == "unverifiable" and reason in _REASONS:
+            return _REASONS[reason]
+    return None
+
+
+def members_refusal(
+    results: Sequence[Mapping[str, Any]], detail: dict[str, Any] | None
+) -> str | None:
+    """What a member re-hash refuses on, filling ``detail``: ``None`` when
+    every row verified; :data:`~.signoff_unmet_reasons._REASON_STALE_EVIDENCE`
+    when any is stale; else
+    :data:`~.signoff_unmet_reasons._REASON_UNVERIFIABLE_PROVENANCE`.
+    ``detail`` names the unverified rows as ``artifact_binding.members`` and,
+    on the unverifiable refusal only, carries
+    :func:`unverifiable_members_hint` unless a ``hint`` is already there --
+    a glob refusal writes its own (issue #10732)."""
+    bad = unverified_members(results)
+    if not bad:
+        return None
+    if detail is not None:
+        detail["artifact_binding"] = {"members": bad}
+    if any(member["status"] == "stale" for member in bad):
+        return _REASON_STALE_EVIDENCE
+    if detail is not None and "hint" not in detail:
+        hint = unverifiable_members_hint(bad)
+        if hint is not None:
+            detail["hint"] = hint
+    return _REASON_UNVERIFIABLE_PROVENANCE
+
+
 def verify_generic_input_set(
     members: list[tuple[Any, str]],
     spec: Mapping[str, Any],
     evidence_file: str | None,
     repo_root: str | Path | None = None,
 ) -> list[dict[str, Any]]:
-    """Re-hash local candidates and pinned Git blobs for the member report."""
+    """Re-hash local candidates and pinned Git blobs for the member report.
+
+    A local member that could not be re-hashed carries the
+    :func:`~.signoff_artifact.unverifiable_input_reason` cause (issue #11247)
+    -- the #9471 vocabulary a single-path binding's one member already has --
+    asked only of the ``unverifiable`` rows, so the happy path pays nothing.
+    ``verified`` and ``stale`` rows keep their shape, and a Git member's row
+    is left as it was: its blob is read from an object database, not a
+    working tree, so none of that vocabulary describes it."""
     evidence_dir = (
         os.path.dirname(os.path.abspath(evidence_file)) if evidence_file else None
     )
     results: list[dict[str, Any]] = []
     for path_value, recorded in members:
+        row: dict[str, Any] = {"path": path_value, "content_hash": recorded}
         if git_scoped(path_value):
             root = repo_root or find_repo_root(
                 evidence_dir or spec.get("cwd") or os.getcwd()
             )
             location = GitPath.parse(path_value, "Git member")
             digest = location.sha256(root)
-            status = (
+            row["status"] = (
                 "unverifiable"
                 if digest is None
                 else ("verified" if recorded == f"sha256:{digest}" else "stale")
             )
         else:
-            status = _local_status(path_value, recorded, spec, evidence_dir, repo_root)
-        results.append({"path": path_value, "content_hash": recorded, "status": status})
+            row["status"] = _local_status(
+                path_value, recorded, spec, evidence_dir, repo_root
+            )
+            if row["status"] == "unverifiable":
+                row["reason"] = unverifiable_input_reason(
+                    path_value, recorded, spec, evidence_dir, repo_root
+                )
+        results.append(row)
     return results
