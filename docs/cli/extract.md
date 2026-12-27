@@ -8718,17 +8718,16 @@ found`, live-reproduced isolating this exact mechanism. This is the *one*
 identifier position this writer does not run through the general escaping
 helper (see "Identifiers are escaped" below).
 
-Given that, every `*D_NET` block plans its own `net_node` — a unique
-port's own bare name (brackets un-escaped) when it qualifies, else the
-internal `<net>:1` node PR #984 planned, where every `*I <inst>:<pin>`
-connectivity leg and the no-device-terminal Gamma-shunt resistor originate
-— and `hub_node` (a further internal `<net>:2` node only in that
-Gamma-shunt case, otherwise the same as `net_node` — where the self- and
-every coupling `*CAP` attach). A net with device terminals never gets the
-separate `<net>:2` hub, even when its `hub_net` spelling differs from its
-`net` (issue #11265): the capacitance stays on the node the pins join.
-`*P <port> B` is still emitted for
-a declared port as pure block-level "this net is also a port" metadata
+Every `*D_NET` block has a primary `net_node` for `*I` pin legs and the
+Gamma-shunt resistor. A qualifying port uses its bare name with unescaped
+brackets. An internal primary node uses `<net>:<N>`, usually `<net>:1`.
+Single-node lumped islands with the same label use distinct indices, so
+coupling between them joins two separate nodes. A lumped block's ground
+and coupling `*CAP` cards attach to its `hub_node`. The Gamma-shunt uses
+`<net>:2` as a separate hub. A net with device terminals uses its primary
+node even when the report's `hub_net` spelling differs from `net` (issue
+#11265). `*P <port> B` is emitted for a declared port as block-level
+"this net is also a port" metadata
 (OpenSTA's own SPEF grammar, `*P`, is a documentation-only production with
 no connectivity effect of its own — the electrical tie-in comes entirely
 from `net_node`/`hub_node` being the port's own bare name, not from the

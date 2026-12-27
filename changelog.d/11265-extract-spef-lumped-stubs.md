@@ -9,12 +9,13 @@
   produces too); the zero-ohm pin legs, every `*CAP` value and every
   `*D_NET` total are unchanged. The no-device-terminal Gamma-shunt resistor is
   kept -- it is the one lumped-model `*RES` that carries resistance, and it
-  sits between the pins' node and the capacitance. A lumped net with device
-  terminals now puts its pins, ground capacitance and coupling capacitance
-  on one node even when its `hub_net` spelling differs from `net` (a label
-  drawn on several nets, renamed by the deck); that block used to hang the
-  `*CAP` off a `<net>:2` node nothing else referenced. `--distributed-rc`
-  ladders, the JSON `parasitics` block, the SPICE netlist and `klt sta`'s
-  reading of the lumped SPEF (wire load, no pin-to-pin wire delay) are
-  unchanged. Documented in [`docs/cli/extract.md`](docs/cli/extract.md)'s
-  "SPEF export" section; regenerate a stored SPEF to drop the stubs.
+  sits between the pins' node and the capacitance. The writer uses each
+  lumped island's primary node for its pins and capacitance when it has
+  device terminals, even when rendering a finished report with a different
+  `hub_net` spelling. The CLI writes SPEF before the deck resolves those
+  spellings. Same-labelled lumped islands now get distinct internal nodes,
+  fixing coupling cards that the CLI used to write with the same endpoint
+  on both sides. The distributed ladder, JSON `parasitics` block and SPICE
+  netlist keep their existing models. The lumped SPEF continues to model
+  wire load for `klt sta` without pin-to-pin wire delay. See
+  [`docs/cli/extract.md`](docs/cli/extract.md) for SPEF export details.

@@ -12,21 +12,23 @@ capacitance -- is kept.
 
 from __future__ import annotations
 
-from collections import Counter
+from collections import defaultdict
 from pathlib import Path
 
+import klayout.db as kdb
 import pytest
 
 from klayout_tools.extract import run_extract
 from klayout_tools.extract_spef import _spef_name, _write_spef
+from test_extract import _make_two_disjoint_nmos_shared_label_layout, _write_gds
 
 _CORPUS_INV = Path(__file__).parent / "corpus" / "sky130" / "sky130_fd_sc_hd__inv_1.gds"
 
 
-def _block(text: str, net: str):
+def _block(text: str, net: str, *, occurrence: int = 0):
     """One ``*D_NET`` block as ``(total_ff, conn, caps, resistors)``, each
     card split into fields."""
-    lines = text.split(f"*D_NET {_spef_name(net)} ", 1)[1].split("*END", 1)[0]
+    lines = text.split(f"*D_NET {_spef_name(net)} ")[occurrence + 1].split("*END", 1)[0]
     total, _, body = lines.partition("\n")
     cards = {"*CONN": [], "*CAP": [], "*RES": []}
     section = None
@@ -45,16 +47,23 @@ def _assert_joined(net_node: str, conn, caps, resistors) -> None:
     reachable from every ``*I`` pin through ``*RES`` cards."""
     pins = {fields[1] for fields in conn if fields[0] == "*I"}
     own_cap_nodes = {cap[1] for cap in caps}
-    degree = Counter(node for _, a, b, _ in resistors for node in (a, b))
-    for node, count in degree.items():
-        assert count > 1 or node in own_cap_nodes | pins | {net_node}, node
-    reached = set(pins)
-    for _ in resistors:
-        for _, a, b, _ in resistors:
-            if a in reached or b in reached:
-                reached.update((a, b))
-    if pins:
-        assert own_cap_nodes <= reached
+    neighbors = defaultdict(list)
+    for _, a, b, _ in resistors:
+        neighbors[a].append(b)
+        neighbors[b].append(a)
+    for node, adjacent in neighbors.items():
+        assert len(adjacent) > 1 or node in own_cap_nodes | pins | {net_node}, node
+    if not pins:
+        return
+    pending = [min(pins)]
+    reached = set(pending)
+    while pending:
+        for node in neighbors.get(pending.pop(), ()):
+            if node not in reached:
+                reached.add(node)
+                pending.append(node)
+    missing = (pins | own_cap_nodes) - reached
+    assert not missing, f"unreachable from {min(pins)}: {sorted(missing)}"
 
 
 def _write(tmp_path, nets, *, port_names=(), net_instance_pins=None) -> str:
@@ -79,6 +88,14 @@ def _lumped(net, *, hub_net=None, legs, capacitance_ff=3.0, resistance_ohm=5.0):
         "terminals": [{"leg_net": leg, "resistance_ohm": ohms} for leg, ohms in legs],
         "coupled": [],
     }
+
+
+def test_connectivity_check_rejects_an_isolated_instance_pin():
+    conn = [["*I", "u1:A", "B"], ["*I", "u2:B", "B"]]
+    caps = [["1", "a:1", "3.000000"]]
+    resistors = [["1", "a:1", "u1:A", "0.000000"]]
+    with pytest.raises(AssertionError, match="unreachable from u1:A: .*u2:B"):
+        _assert_joined("a:1", conn, caps, resistors)
 
 
 @pytest.mark.parametrize("hub_net", ["a", "a__deck"])
@@ -169,6 +186,73 @@ def test_coupling_stays_on_the_joined_node_when_hub_net_differs(tmp_path):
     assert caps == [["1", "e:1", "1.000000"]]
     assert resistors == [["1", "e:1", "u2:B", "0.000000"]]
     _assert_joined("e:1", conn, caps, resistors)
+
+
+@pytest.mark.parametrize("finished_report", [False, True], ids=["extract", "report"])
+def test_coupling_between_same_labelled_terminal_islands(tmp_path, finished_report):
+    layout = _make_two_disjoint_nmos_shared_label_layout()
+    top = layout.top_cell()
+    # met1 overlaps the first VGND island and contacts the second through mcon.
+    top.shapes(layout.layer(68, 20)).insert(kdb.Box(0, 200, 6400, 800))
+    top.shapes(layout.layer(67, 44)).insert(kdb.Box(6100, 300, 6300, 700))
+    gds = _write_gds(layout, tmp_path / "islands.gds")
+    spef = tmp_path / "during-extract.spef"
+    report = run_extract(gds, "sky130", parasitics=True, spef_output=str(spef))
+    nets = report["parasitics"]["nets"]
+    first, second = [entry for entry in nets if entry["net"] == "VGND"]
+    assert first["net_id"] != second["net_id"]
+    assert first["terminals"] and second["terminals"]
+    assert {first["hub_net"], second["hub_net"]} == {"VGND", "VGND$1"}
+    (coupled,) = first["coupled"]
+    assert coupled["net_id"] == second["net_id"]
+
+    # Extraction writes SPEF before deck spelling is resolved in the report.
+    text = _write(tmp_path, nets) if finished_report else spef.read_text()
+    first_total, _, first_caps, first_res = _block(text, "VGND")
+    second_total, _, second_caps, second_res = _block(text, "VGND", occurrence=1)
+    first_ground, coupling = first_caps
+    (second_ground,) = second_caps
+    assert first_ground[1] != second_ground[1]
+    assert coupling[1:3] == [first_ground[1], second_ground[1]]
+    assert float(coupling[3]) == pytest.approx(coupled["capacitance_ff"], abs=1e-6)
+    assert first_total == pytest.approx(
+        first["capacitance_ff"] + coupled["capacitance_ff"], abs=1e-6
+    )
+    assert second_total == pytest.approx(second["capacitance_ff"], abs=1e-6)
+    assert not first_res and not second_res
+
+
+@pytest.mark.parametrize("other_model", ["gamma-shunt", "distributed"])
+def test_lumped_island_avoids_its_neighbours_node_numbers(tmp_path, other_model):
+    if other_model == "gamma-shunt":
+        other = _lumped("a", hub_net="a__hub", legs=[])
+        other_hub = "a:2"
+    else:
+        other = {
+            "net": "a",
+            "hub_net": "a",
+            "rc_model": "distributed",
+            "capacitance_ff": 3.0,
+            "terminals": [
+                {"leg_net": "a", "capacitance_ff": 1.0},
+                {"leg_net": "a__t1", "capacitance_ff": 2.0},
+            ],
+            "segments": [{"net_a": "a", "net_b": "a__t1", "resistance_ohm": 2.0}],
+        }
+        other_hub = "a:1"
+    other["net_id"] = 7
+    island = _lumped("a", legs=[("a__t0", 5.0)])
+    island["net_id"] = 5
+    island["coupled"] = [{"net": "a", "net_id": 7, "capacitance_ff": 0.25}]
+
+    baseline = _block(_write(tmp_path, [other]), "a")
+    text = _write(tmp_path, [island, other])
+    assert _block(text, "a", occurrence=1) == baseline
+    _, _, other_caps, other_res = baseline
+    _, _, (ground, coupling), _ = _block(text, "a")
+    assert ground[1] not in {cap[1] for cap in other_caps}
+    assert all(ground[1] not in res[1:3] for res in other_res)
+    assert coupling[1:] == [ground[1], other_hub, "0.250000"]
 
 
 @pytest.mark.parametrize("port", [False, True])

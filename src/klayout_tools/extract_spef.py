@@ -42,7 +42,7 @@ from .extract_spef_def import def_net_instance_pins as def_net_instance_pins
 from .extract_spef_rc import (
     _net_key,
     _plan_coupling_and_hubs,
-    _plan_net_nodes,
+    _plan_file_nodes,
     _spef_d_net_block,
 )
 
@@ -338,7 +338,9 @@ def _write_spef(
     net-name-keyed grammar has no per-island qualifier to disambiguate them
     the way this response's own ``net_id`` field does, so a reader that
     folds same-named ``*D_NET`` blocks together (rather than accumulating
-    them) will not see every island's own contribution. The DEF's own
+    them) will not see every island's own contribution. Single-node lumped
+    islands still get distinct ``<net>:<N>`` nodes, so a capacitor between
+    islands with the same label has two distinct endpoints. The DEF's own
     ``NETS`` section, by contrast, declares each logical net name **once**
     (with every one of its real connections), so blindly attaching that
     full connection list to *every* same-named ``*D_NET`` island would
@@ -452,20 +454,21 @@ def _write_spef(
     )
     _require_d_net_blocks(parasitics_report, design_name, name_counts, skipped_nets)
 
-    coupling_by_net, hub_by_net_name = _plan_coupling_and_hubs(
-        parasitics_report,
+    entries = parasitics_report["nets"]
+    node_plans = _plan_file_nodes(
+        entries,
         def_net_spellings=def_net_spellings,
         port_name_set=port_name_set,
         name_counts=name_counts,
         renamed_ports=renamed_ports,
     )
+    coupling_by_net, hub_by_net_key = _plan_coupling_and_hubs(entries, node_plans)
 
     lines = _spef_header(design_name, klt_version)
     lines += _ports_block(_port_spellings(port_name_set, renamed_ports))
 
-    for entry in parasitics_report["nets"]:
+    for entry, (spef_net, nodes) in zip(entries, node_plans, strict=True):
         net = entry["net"]
-        spef_net = _net_spef(def_net_spellings, net)
         # DEF instance-pin correlation, only for an unambiguous net name
         # (see "Duplicate net names" above).
         instance_pins = (
@@ -474,19 +477,13 @@ def _write_spef(
         lines += _spef_d_net_block(
             entry,
             spef_net=spef_net,
-            nodes=_plan_net_nodes(
-                entry,
-                spef_net,
-                port_name_set=port_name_set,
-                name_counts=name_counts,
-                renamed_ports=renamed_ports,
-            ),
+            nodes=nodes,
             conn_lines=_port_conn_lines(
                 net, spef_net, net in port_name_set, renamed_ports
             ),
             instance_pins=instance_pins,
             own_coupling=coupling_by_net.get(_net_key(entry), []),
-            hub_by_net_name=hub_by_net_name,
+            hub_by_net_key=hub_by_net_key,
             def_net_spellings=def_net_spellings,
         )
     lines.append("")
