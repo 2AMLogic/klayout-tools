@@ -37,7 +37,7 @@ from klayout_tools import _batch_collect, sim_batch
 from klayout_tools import netlist as netlist_module
 from klayout_tools import netlist_batch as nb
 from klayout_tools.cli import main, netlist_cmd
-from klayout_tools.sim_batch_image import read_batch_runner_images
+from klayout_tools.sim_batch_image import read_batch_runner_pointer
 
 RUNNER_TREE = "/tmp/tmp.Runner01"
 
@@ -968,9 +968,8 @@ def test_published_runner_mismatch_is_refused_before_upload(
         )
         return fake_completed()
 
-    monkeypatch.setattr(
-        sim_batch.sim_batch_image, "read_batch_runner_images", read_batch_runner_images
-    )
+    reader = sim_batch.sim_batch_image
+    monkeypatch.setattr(reader, "read_batch_runner_pointer", read_batch_runner_pointer)
     monkeypatch.setattr(sim_batch, "_run_subprocess", read_object)
     code, error = _run_failing(repo, tmp_path, capsys)
     assert code == 1

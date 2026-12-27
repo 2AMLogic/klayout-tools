@@ -1015,16 +1015,24 @@ same-block self-net — no `gen-compose`-level change was needed for this
 ring around a *separately*-generated block is an explicit non-goal, tracked
 as a future follow-up if still needed).
 
-**Tap pads on gf180mcu (issue #3648).** gf180mcu's default deck enforces
-`DF.13_LV`/`DF.14_LV` (every active within 20 µm of a well/substrate tap), so
-on that family a `mos_array` or `diff_pair` with `add_guard_ring: false` still
-draws tap pads: 0.42 µm square tap/metal pads with one contact and the tap
-implant each (Nplus inside the pfet well, Pplus for nfet), in the band a ring
-would occupy (`ring_padding_um` outside the footprint). They sit at the
-footprint's top and bottom corners, plus evenly spaced interior pads on any
-side longer than 20 µm, so the band stays open where routes leave the block.
-The pads add no ports; `bbox_um` grows to enclose them (the pad band,
-`ring_padding_um` + 0.42 µm, at the top and bottom). A footprint
+**Tap pads on gf180mcu (issues #3648, #10166).** gf180mcu's default deck
+enforces `DF.13_LV`/`DF.14_LV` (every active within 20 µm of a well/substrate
+tap), so on that family a `mos_array` or `diff_pair` with `add_guard_ring:
+false` still draws tap pads: 0.45 µm square tap/metal pads with one contact
+and the tap implant each (Nplus inside the pfet well, Pplus for nfet), in the
+band a ring would occupy (`ring_padding_um` outside the footprint). The pad
+has its own size, not the 0.42 µm width of the ring band it stands in for:
+0.45 µm is the smallest 0.005 µm-grid square that clears the PDK runset's
+`DF.9` minimum COMP area of 0.2025 µm²
+(`comp.not(otp_mk).with_area(nil, 0.2025.um)`); a 0.42 µm pad is
+0.1764 µm² and draws one `DF.9` marker per pad. The curated deck does not
+transcribe `DF.9`, so `klt drc --deck gf180mcu` stays `clean` on an
+undersized pad — only the PDK's own deck (`--engine klayout`) reports it.
+The pads sit at the footprint's top and bottom corners, plus evenly spaced
+interior pads on any side longer than 20 µm, so the band stays open where
+routes leave the block. Each is reported as a `TAP_PAD<k>` port (see
+`add_guard_ring` above); `bbox_um` grows to enclose them (the pad band,
+`ring_padding_um` + 0.45 µm, at the top and bottom). A footprint
 deeper than about 17 µm from every side is out of reach of perimeter pads, as
 it is of the ring, and still reports `comp.tap_distance.*`. With
 `add_guard_ring: true` the ring is the tap and no pads are drawn. sky130 and
@@ -3091,6 +3099,31 @@ traces.
 label the terminal metal (`met5` for `PLUS`, `met4` for `MINUS` on sky130)
 and run `klt extract`.
 
+**Patterned ground shield.** Set `"shield": true` on either topology or shape
+to add an isolated shield on metal level 1 (sky130 `li1`, Metal1 elsewhere).
+The underpass must resolve to level 2 or higher. The last entry in `ports`
+is `SHIELD`, on the centre finger at the bottom edge, facing 270°. Route
+that port to ground externally. The generator draws no shield vias or labels.
+
+Slots open toward all four sides to interrupt circulating eddy currents.
+The fingers run perpendicular to the nearest side of the bounding square.
+Four stepped diagonal spines join them at the centre, leaving one connected
+conductor with no enclosed loops. The winding estimates and `klt mom`
+describe only the signal metal. Shield capacitance, substrate loss and Q
+are outside the model. The pattern follows the principle described by
+C. P. Yue and S. S. Wong, *IEEE JSSC*, 1998. [Paper](https://doi.org/10.1109/4.668989)
+
+Finger width is the greater of the bottom-metal minimum width and
+`outer_diameter_um / 128`, rounded up to an even number of grid steps.
+Slot width is the greater of the finger width and the bottom-metal minimum
+spacing, rounded up to the grid. The shield fits inside the winding box.
+Its side and centre round down to grid, and each finger extends at least
+one width beyond its last joint. A diameter too small for this pattern
+is rejected. The layer grid comes from the deck, including the 5 nm Metal1
+grid in the pinned IHP runsets.
+[sg13g2 grid rule](https://github.com/IHP-GmbH/IHP-Open-PDK/blob/5cccb161f7492697cfa52eb14dc03beb00bdca9e/ihp-sg13g2/libs.tech/klayout/tech/drc/rule_decks/geometry/3_1_offgrid.drc),
+[sg13cmos5l grid rule](https://github.com/IHP-GmbH/ihp-sg13cmos5l/blob/607e18d4bd9214a52575c194b4181ef449f9252f/libs.tech/klayout/tech/drc/rule_decks/geometry/3_1_offgrid.drc)
+
 **Recognition (sky130, gf180mcu, sg13g2, sg13cmos5l; issue #10072).**
 `recognition_marker=true` draws the `inductor2` device shapes of the
 family's deck, every layer and label taken from its `InductorDevice` entry:
@@ -3163,6 +3196,7 @@ geometry and two DC estimates, each carrying its assumptions inline:
 | `winding_metal` | int | `0` | Winding metal level, 1 = bottom metal; `0` = the top metal of the resolved variant's own stack (gf180mcuA 3 metals, gf180mcuB 4, gf180mcuC/D 5). A level the stack lacks is rejected naming the variant and stack, as is a winding on gf180mcuA's thick 30K Metal3. |
 | `underpass_metal` | int | `0` | Underpass level, which must be the winding level minus one; `0` = that level. |
 | `recognition_marker` | bool | `false` | Draw the family's `inductor2` recognition shapes and `MINUS` landing (sky130, gf180mcu, sg13g2, sg13cmos5l). Requires the top-metal pair of the recognition table above. |
+| `shield` | bool | `false` | Draw a slotted ground shield on the bottom metal and append its `SHIELD` port. Requires an underpass above level 1. |
 
 The `inductor` object (present only for this generator):
 

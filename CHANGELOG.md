@@ -15,15 +15,16 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
-- `klt extract --engine klayout-runset` reports every parameter a runset's
-  device class defines (#11061). `devices[].params` used to skip any name its
-  built-in tables did not know, so a FinFET deck's finger count (`NF`) was in
-  the `.lvsdb` but not in the report. Such a parameter is now added under its
-  lowercased KLayout name, unscaled and unrounded, and never overwrites an
-  existing key; a junction parameter on a class that defines `NFIN` is kept
-  when measured and omitted at zero. Curated-deck reports are unchanged.
-  `netlist_normalized_sha256` covers `devices[].params`, so a runset report
-  that gains keys has a new digest.
+- **`klt yield` count entries accept an integer `seed` up to `2^64 - 1`**
+  (#11110). The `seed` of an operating point in a count entry was typed
+  `integer | string` from its first release (0.10.8), but an integer above the
+  signed 64-bit maximum (`9223372036854775807`) -- where an unsigned 64-bit seed
+  derived from a hash often lands -- was refused with `invalid yield request
+  JSON: data did not match any variant of untagged enum Seed`. The whole range
+  `-2^63` to `2^64 - 1` is now accepted, and the report echoes the seed as that
+  exact integer, not a string or a rounded float. Negative and string seeds are
+  unchanged; a larger value is still refused as an integer and must be passed
+  as a string.
 
 ## 0.10.13 (2026-12-26)
 

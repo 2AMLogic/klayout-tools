@@ -59,6 +59,7 @@ from typing import Any, NamedTuple
 from ._digest import sha256_file
 from ._provenance import INPUT_ROLE_NETLIST
 from ._report_verify import build_input_check_result, hash_check
+from .lvs_composite_report import verilog_checks
 from .sim_report_check import entry_path
 from .sim_staging import IncludeStagingError, netlist_closure
 
@@ -291,6 +292,8 @@ def closure_check_result(
     reference_checks, reference_skipped = _closure_checks(
         environment, report_path, REFERENCE_CLOSURE, reference_path
     )
+    # Issue #11156: a composite reference pins its Verilog files too.
+    reference_checks += verilog_checks(environment, report_path)
     skipped = [*layout_skipped, *reference_skipped, *(extra_skipped or [])]
     result = build_input_check_result(
         report_path=report_path,
