@@ -114,11 +114,13 @@ def test_poll_retries_credential_read_on_its_own_clock(tmp_path, runner, failed_
 
 def test_unreadable_poll_preserves_interrupted_clock(tmp_path, runner, failed_read):
     runner.queue("status.json", fake_completed(_status("interrupted")))
-    runner.default = failed_read
+    runner.queue("status.json", failed_read)
+    runner.queue("status.json", failed_read)
+    runner.queue("status.json", fake_completed(_status("interrupted")))
     with pytest.raises(sb.BatchJobInterrupted) as error:
         _poll_with_clock(tmp_path, runner, interrupted_grace_s=20)
-    assert error.value.last_state == "interrupted" and error.value.interrupted_s == 20
-    assert len(runner.argvs_matching("status.json")) == 3 and runner.sleeps == []
+    assert error.value.last_state == "interrupted" and error.value.interrupted_s == 30
+    assert len(runner.argvs_matching("status.json")) == 4 and runner.sleeps == []
 
 
 def test_persistent_credential_failure_respects_poll_timeout(

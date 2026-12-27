@@ -17,6 +17,14 @@ to the single-lumped-R form the ``parasitics.nets[]`` report already
 publishes (``rc_model: "lumped"``). Unmatched nets get no parasitics --
 listed in the envelope, never silently dropped or silently merged.
 
+The ``--critical-net*`` selectors (issue #11075) are honoured here, and only
+here, under the runset engine: the lateral (same-layer, sidewall) pass runs
+on the curated side, scoped to the *curated* net names the selectors
+resolve to, and every pair it finds reaches the leg through
+``nets[].coupled`` like any vertical pair. A pair whose endpoint the
+correspondence cannot carry is listed in ``omitted_couplings``, never
+guessed.
+
 :func:`merged_runset_extract` drives the whole route: the runset leg
 exactly as the parasitic-free one runs it, a second curated-deck extraction
 **with** parasitics, the join, the merge, and the report enrichment. It
@@ -44,15 +52,17 @@ from typing import Any
 from ._provenance import sha256_file
 from .extract import run_extract
 from .extract_netlist_target import OutputPathError, resolve_netlist_target
+from .extract_netselect import split_exact_net_selectors
 from .extract_preflight import preflight_layout
 from .pex_errors import PexError
+from .pex_merged_names import fresh_name, instance_names
 from .pex_merged_pins import bind_declared_ports, replace_port_header
 from .pex_net_correspondence import (
     build_probes,
     correspondence,
     preferred_renames,
 )
-from .pex_runset import PexExtractOptions
+from .pex_runset import PexExtractOptions, carry_critical_net_selectors
 
 #: The leg header line the merged writer replaces when it attaches cards.
 _HEADER_NO_PARASITICS = (
@@ -64,17 +74,6 @@ def _format_number(value: float) -> str:
     """SPICE number formatting in the curated writer's own style
     (``0.055``, ``8.738e-17``)."""
     return f"{value:.6g}"
-
-
-def _fresh_node(preferred: str, used: set[str]) -> str:
-    """Reserve a node in SPICE's case-insensitive namespace."""
-    node = preferred
-    index = 1
-    while node.casefold() in used:
-        node = f"{preferred}_{index}"
-        index += 1
-    used.add(node.casefold())
-    return node
 
 
 def _substrate_return(
@@ -97,7 +96,7 @@ def _substrate_return(
         "runset": runset,
         "node": merged_name[cluster]
         if cluster is not None and runset is not None
-        else _fresh_node(substrate, used),
+        else fresh_name(substrate, used),
         "tie_resistance_ohm": tie["resistance_ohm"],
     }
 
@@ -106,6 +105,7 @@ def _coupling_cards(
     parasitic_nets: Sequence[Mapping[str, Any]],
     hubs: Mapping[int, str],
     nodes: Mapping[int, str],
+    instances: set[str],
 ) -> tuple[list[str], list[dict[str, Any]]]:
     """Coupling rows name labels only. Both ends must resolve uniquely across
     the full curated report, including islands outside the matched set."""
@@ -127,9 +127,10 @@ def _coupling_cards(
             reason = "unmatched_endpoint"
         else:
             i, j = ids[a][0], ids[b][0]
+            # Joined node names can repeat: (A, B_C) and (A_B, C).
+            instance = fresh_name(f"C{nodes[i]}_{nodes[j]}_plcc", instances)
             cards.append(
-                f"C{nodes[i]}_{nodes[j]}_plcc {hubs[i]} {hubs[j]} "
-                f"{_format_number(capacitance * 1e-15)}"
+                f"{instance} {hubs[i]} {hubs[j]} {_format_number(capacitance * 1e-15)}"
             )
             continue
         omitted.append({"curated_nets": [a, b], "reason": reason})
@@ -163,6 +164,9 @@ def merge_parasitics(
         for token in line.split()
     }
     used.update(net.casefold() for net in (*all_runset_nets, *nodes.values()))
+    # Instance names are apart from nodes and local to this subcircuit.
+    start, end = _circuit_bounds(lines, top) if matched else (0, 0)
+    instances = instance_names(lines[start + 1 : end])
     ground = _substrate_return(
         substrate, curated_nets, parasitics, matched, nodes, used
     )
@@ -179,16 +183,18 @@ def merge_parasitics(
         resistance = float(entry["resistance_ohm"])
         capacitance = float(entry["capacitance_ff"])
         if resistance > 0.0:
-            hub = _fresh_node(f"{node}__kltph", used)
-            cards.append(f"R{node}_plr {node} {hub} {_format_number(resistance)}")
+            hub = fresh_name(f"{node}__kltph", used)
+            instance = fresh_name(f"R{node}_plr", instances)
+            cards.append(f"{instance} {node} {hub} {_format_number(resistance)}")
         hubs[cluster] = hub
         if capacitance > 0.0 and ground:
             wrote_ground_cap = True
+            instance = fresh_name(f"C{node}_plc", instances)
             cards.append(
-                f"C{node}_plc {hub} {ground['node']} "
+                f"{instance} {hub} {ground['node']} "
                 f"{_format_number(capacitance * 1e-15)}"
             )
-    coupled, omitted = _coupling_cards(parasitic_nets, hubs, nodes)
+    coupled, omitted = _coupling_cards(parasitic_nets, hubs, nodes, instances)
     cards.extend(coupled)
     report_block["omitted_couplings"] = omitted
     global_node = None
@@ -196,8 +202,9 @@ def merge_parasitics(
         node = ground["node"]
         if ground["runset"] is None:
             global_node = node
+        instance = fresh_name(f"R{node}_dctie", instances)
         cards.append(
-            f"R{node}_dctie {node} 0 {_format_number(ground['tie_resistance_ohm'])}"
+            f"{instance} {node} 0 {_format_number(ground['tie_resistance_ohm'])}"
         )
         report_block["substrate_return"] = ground
     if cards or renames or "declared_ports" in report_block:
@@ -352,9 +359,11 @@ def merged_runset_extract(
     ``provenance.deck``, present only on this route so a plain runset leg is
     byte-identical to before the key existed.
     Options requiring a richer parasitic model are refused by name here,
-    from the same table as ``klt extract``, apart from the options
-    the merged route supports. The curated leg selects port names and the
-    geometric correspondence binds their physical clusters to runset nodes.
+    from the same table as ``klt extract``, apart from the ``--critical-net*``
+    selectors (issue #11075): those the curated leg honours, and the merged
+    report carries their echo and warnings. The curated leg selects port
+    names and the geometric correspondence binds their physical clusters to
+    runset nodes.
 
     The three pin-promotion controls ``--top-cell-pins`` / ``--def-pins`` /
     ``--pin-source-cells`` (issue #9556) are refused too: a merged leg's top
@@ -378,10 +387,6 @@ def merged_runset_extract(
             "top_cell_pins_only": options.top_cell_pins_only,
             "def_pins": options.def_pins,
             "pin_source_cells": options.pin_source_cells,
-            "critical_nets": options.critical_nets,
-            "critical_net_patterns": options.critical_net_patterns,
-            "critical_net_all": options.critical_net_all,
-            "critical_net_excludes": options.critical_net_excludes,
             "distributed_rc": options.distributed_rc,
             "resistance_graph": options.resistance_graph,
             "resistance_graph_r_cut_ohm": options.resistance_graph_r_cut_ohm,
@@ -394,6 +399,15 @@ def merged_runset_extract(
             "mom_rlc_inductance_nh": options.mom_rlc_inductance_nh,
         }
     )
+
+    # The curated call below carries internal geometry probes a caller's
+    # `probe:` selector must never resolve against.
+    if refused := split_exact_net_selectors(options.critical_nets).probes:
+        raise PexError(
+            f"--critical-net 'probe:{refused[0]}' is not supported: `klt pex` takes "
+            "no --probe. Name the net by its label; a net spelled "
+            f"'probe:{refused[0]}' is --critical-net 'literal:probe:{refused[0]}'"
+        )
 
     source = preflight_layout(
         layout_path, deck_name, top=options.top, label_layers=options.label_layers
@@ -427,6 +441,10 @@ def merged_runset_extract(
             label_layers=options.label_layers,
             declared_pins=options.declared_pins,
             rename_declared_pins=options.rename_declared_pins,
+            critical_nets=options.critical_nets,
+            critical_net_patterns=options.critical_net_patterns,
+            critical_net_all=options.critical_net_all,
+            critical_net_excludes=options.critical_net_excludes,
             no_netlist=True,
         )
         report["provenance"]["curated_deck"] = curated["provenance"]["deck"]
@@ -471,6 +489,7 @@ def merged_runset_extract(
         # The curated integrity rows describe its own star, while this writer
         # emits a lumped network over just the matched clusters.
         report["parasitics"] = {"model": parasitics.get("model")}
+        carry_critical_net_selectors(report, parasitics, curated["warnings"])
         report["netlist_sha256"] = sha256_file(str(staged))
         report["netlist_path"] = target
     return report

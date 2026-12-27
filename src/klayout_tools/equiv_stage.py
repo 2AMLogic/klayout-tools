@@ -122,7 +122,7 @@ def stage_fingerprint(
                 content_hash(side["liberty"]) if side.get("liberty") else None
             ),
         }
-        for field in ("parameters", "defines"):
+        for field in ("parameters", "defines", "flatten_separator"):
             if side.get(field):
                 payload[label][field] = side[field]
         # Issue #9652: the declared-module files change what elaborates, so a
