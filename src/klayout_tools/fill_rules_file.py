@@ -29,22 +29,29 @@ Per entry (``docs/cli/fill.md`` is the reference):
 - ``grid_um`` -- optional ``[x, y]`` alignment pitch: the rectangles then sit
   on lattice points ``i*x, j*y`` counted from the layout origin, so they line
   up with a regular gate or fin pattern. Without it the lattice starts at the
-  boundary's lower-left corner, as the built-in fill does. A pitch must be at
-  least the rectangle plus its gap on that axis.
+  free area's lower-left corner, as the built-in fill does. A pitch must be at
+  least the rectangle plus its gap on that axis, as written and again after
+  each is rounded to the layout's database unit (``fill_rules.py``).
 - ``exclude_layers`` -- keep-out marker layers: this drawing layer's fill
   never enters their shapes (as gf180mcu's ``NDMY`` / ``PMNDMY`` do). An item
   is ``[layer, datatype]``, which fill may touch, or ``{"layer": [l, d],
   "spacing_um": f}`` to keep the fill ``f`` away as well.
 - ``spacing_to`` -- optional ``{"layer/datatype": f}`` distances to
   neighbouring drawing layers: the fill keeps ``f`` from their shapes, drawn
-  and fill (``fill_rules.py`` says which). Not the entry's own ``layer``.
+  and fill (``fill_rules_spacing.py`` says which). Not the entry's own ``layer``.
 - ``min_density`` / ``max_density`` -- optional density targets per window,
   in ``(0, 1]``, with the minimum not above the maximum.
 
-Across entries, a drawing layer is named once, and an entry's ``fill_layer``
-is that entry's alone: no other entry may name it as its ``fill_layer``,
-``layer``, keep-out layer or ``spacing_to`` key. A neighbour is named by its
-drawing layer, which is allowed where that is also its ``fill_layer``.
+``fill_layer`` may instead name two layers, as a list of two pairs
+(``[[10, 4], [10, 5]]``): the level's fill is then split over the two
+destinations, which ``fill_rules.py`` assigns lattice column by lattice
+column (``docs/cli/fill.md``).
+
+Across entries, a drawing layer is named once, and each of an entry's fill
+layers is that entry's alone: no other entry may name it as its ``fill_layer``,
+``layer``, keep-out layer or ``spacing_to`` key, and one entry may not name the
+same fill layer twice. A neighbour is named by its drawing layer, which is
+allowed where that is also one of its fill layers.
 
 Every other key, a missing required one, or a value of the wrong shape is
 refused. ``fill_rules.py`` applies the rules; this module only reads them.
@@ -84,7 +91,7 @@ class FillRule:
     neighbouring drawing layer, in file order."""
 
     layer: tuple[int, int]
-    fill_layer: tuple[int, int]
+    fill_layers: tuple[tuple[int, int], ...]
     spacing_um: float
     fill_size_um: tuple[float, float]
     fill_gap_um: tuple[float, float]
@@ -99,6 +106,11 @@ class FillRule:
     def name(self) -> str:
         """``layer/datatype`` of the drawing layer, for report rows and errors."""
         return f"{self.layer[0]}/{self.layer[1]}"
+
+    @property
+    def fill_names(self) -> list[str]:
+        """Each fill layer as ``layer/datatype``, in file order."""
+        return [f"{layer}/{datatype}" for layer, datatype in self.fill_layers]
 
 
 def load_fill_rules(path: str) -> list[FillRule]:
@@ -151,13 +163,14 @@ def _check_fill_layers(rules: list[FillRule]) -> None:
     layer is its own drawing layer."""
     writers: dict[tuple[int, int], int] = {}
     for index, rule in enumerate(rules):
-        first = writers.setdefault(rule.fill_layer, index)
-        if first != index:
-            layer, datatype = rule.fill_layer
-            raise FillError(
-                f"--rules names fill layer {layer}/{datatype} twice "
-                f"(layers[{first}] and layers[{index}])"
-            )
+        for fill_layer in rule.fill_layers:
+            first = writers.setdefault(fill_layer, index)
+            if first != index:
+                layer, datatype = fill_layer
+                raise FillError(
+                    f"--rules names fill layer {layer}/{datatype} twice "
+                    f"(layers[{first}] and layers[{index}])"
+                )
     for index, rule in enumerate(rules):
         read = [("layer", rule.layer)]
         read += [(f"exclude_layers[{i}]", m) for i, m in enumerate(rule.exclude_layers)]
@@ -227,7 +240,7 @@ def _parse_rule(entry: Any, where: str) -> FillRule:
     keep_outs = _keep_outs(entry.get("exclude_layers", []), where)
     return FillRule(
         layer=layer,
-        fill_layer=_layer(entry["fill_layer"], where, "fill_layer"),
+        fill_layers=_fill_layers(entry["fill_layer"], where),
         spacing_um=_number(entry["spacing_um"], where, "spacing_um", True),
         fill_size_um=size,
         fill_gap_um=gap,
@@ -262,6 +275,27 @@ def _layer(value: Any, where: str, name: str) -> tuple[int, int]:
         f"--rules {where}: {name} must be a [layer, datatype] pair of "
         f"integers in 0..{MAX_LAYER}, got {value!r}"
     )
+
+
+def _fill_layers(value: Any, where: str) -> tuple[tuple[int, int], ...]:
+    """``fill_layer``: one ``[layer, datatype]`` pair, or a list of exactly
+    two, the level's two fill destinations."""
+    if isinstance(value, list) and value and all(isinstance(v, list) for v in value):
+        if len(value) != 2:
+            raise FillError(
+                f"--rules {where}: fill_layer must be a [layer, datatype] pair or "
+                f"a list of two pairs, got {value!r}"
+            )
+        fill_layers = tuple(
+            _layer(pair, where, f"fill_layer[{i}]") for i, pair in enumerate(value)
+        )
+        if fill_layers[0] == fill_layers[1]:
+            layer, datatype = fill_layers[0]
+            raise FillError(
+                f"--rules {where}: fill_layer names {layer}/{datatype} twice"
+            )
+        return fill_layers
+    return (_layer(value, where, "fill_layer"),)
 
 
 def _keep_outs(value: Any, where: str) -> tuple[tuple[tuple[int, int], float], ...]:

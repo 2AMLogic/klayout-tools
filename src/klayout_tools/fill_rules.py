@@ -7,16 +7,8 @@ blockers are the drawn shapes and any fill already on the fill layer, free
 area is the boundary minus the blockers, the exclusion boxes and the rule's
 keep-out layers, and fill goes into the top cell.
 
-A rule's fill keeps three kinds of distance, each from the edges of the
-shapes it names (:func:`_fill_rule`). ``spacing_um`` is from the entry's own
-drawing and fill layer. An ``exclude_layers`` marker keeps fill out of its
-shapes, and its own distance further away when it carries one (a plain
-marker: fill may touch). ``spacing_to`` is from a neighbouring layer's
-shapes: its drawn shapes, the fill on its fill layer when the file has an
-entry for it, and the fill an earlier entry of the same run added. That
-distance holds both ways between two entries, the larger where both name
-each other, whichever is listed first. None of those shapes count towards
-the entry's own density.
+The distances a rule's fill keeps -- its own, each keep-out marker's and
+each neighbouring layer's -- are in :mod:`fill_rules_spacing`.
 
 With ``min_density`` / ``max_density`` a window is filled until it reaches the
 minimum and never past the maximum, counting every tile's clipped area in
@@ -25,6 +17,13 @@ all of them, refused if any would exceed the maximum. Afterwards a window
 still below the minimum, or above the maximum from drawn geometry alone, is
 listed in that layer's ``misses``. The built-in path keeps its own selection
 and accounting, which this module does not touch.
+
+A rule with two fill layers splits its level's fill over the two
+destinations: the sites are selected once, over the drawing geometry and the
+fill already on either destination, and the lattice columns then alternate
+between them (an even column goes to the first, an odd one to the second),
+so every tile keeps the rule's gap from every other, whichever destination
+each goes to.
 
 Not a sign-off density check either (see ``fill.py``). Headless invariant:
 only ``klayout.db`` (``Region`` booleans) is used.
@@ -50,6 +49,7 @@ from .fill import (
     _write_fill,
 )
 from .fill_rules_file import FillRule, load_fill_rules
+from .fill_rules_spacing import free_area
 
 #: A window counts as at a density limit while it is within this of it, so a
 #: limit that is exactly met is neither refused nor reported as missed.
@@ -88,6 +88,7 @@ def run_fill_rules(
             "fill_gap_um": None, "target_density": None, "status": "filled",
             "layers": [
                 {"layer": "l/d", "fill_layer": "l/d", "fill_shape_count": n,
+                 "fill_counts": {"l/d": n},
                  "density_before": {"min","max","mean"},
                  "density_after": {"min","max","mean"},
                  "target_reached": bool | None,
@@ -103,6 +104,9 @@ def run_fill_rules(
             ],
         }
 
+    A rule with two fill layers reports ``fill_layer`` as the list of the two
+    ``"l/d"`` names and ``fill_counts`` holds, per destination, how many of
+    the ``fill_shape_count`` new shapes went there, zero included.
     ``target_reached`` is ``None`` for a layer with neither density limit,
     else ``False`` when it has a miss. ``exclude_spacing_um`` is per
     ``exclude_layers`` marker and ``spacing_to`` per neighbouring layer, as
@@ -132,7 +136,7 @@ def run_fill_rules(
     reports: list[dict[str, Any]] = []
     placed: dict[tuple[int, int], Any] = {}
     for rule in rules:
-        report, chosen, added = _fill_rule(
+        report, per_layer, added = _fill_rule(
             kdb,
             layout,
             top_cell,
@@ -145,7 +149,7 @@ def run_fill_rules(
             placed,
         )
         reports.append(report)
-        new_shapes.append((rule.fill_layer, chosen))
+        new_shapes.extend(per_layer)
         placed[rule.layer] = added
 
     _write_fill(layout, top_cell, new_shapes, output_path)
@@ -243,114 +247,74 @@ def _fill_rule(
     dbu: float,
     file_rules: list[FillRule],
     placed: dict[tuple[int, int], Any],
-) -> tuple[dict[str, Any], list[Any], Any]:
+) -> tuple[dict[str, Any], list[tuple[tuple[int, int], list[Any]]], Any]:
     """Fill one rule's drawing layer; return ``(report entry, boxes, new
-    fill)``.
+    fill)``, the boxes grouped under each of the rule's fill layers, in file
+    order. A rule's sites are selected once against the drawing layer and the
+    fill already on every destination, then shared out (``_split``).
 
-    Fill keeps ``spacing_um`` from the entry's own drawn shapes, each
-    ``exclude_layers`` distance from that marker, and each neighbour
-    distance (:func:`_neighbours`) from the neighbour's shapes
-    (:func:`_neighbour_shapes`). ``file_rules`` is every entry of the file,
-    not only the ``--layers`` subset, and ``placed`` the new fill of the
-    entries filled before this one, by drawing layer.
+    The sites lie in :func:`~klayout_tools.fill_rules_spacing.free_area`.
+    ``file_rules`` is every entry of the file, not only the ``--layers``
+    subset, and ``placed`` the new fill of the entries filled before this
+    one, by drawing layer.
     """
-    drawn = _layer_region(kdb, layout, top_cell, rule.layer) + _layer_region(
-        kdb, layout, top_cell, rule.fill_layer
-    )
+    drawn = _layer_region(kdb, layout, top_cell, rule.layer)
+    for fill_layer in rule.fill_layers:
+        drawn = drawn + _layer_region(kdb, layout, top_cell, fill_layer)
     drawn.merge()
-    blocked = excluded
-    for marker, spacing in zip(
-        rule.exclude_layers, rule.exclude_spacing_um, strict=True
-    ):
-        blocked = blocked + _sized(
-            _layer_region(kdb, layout, top_cell, marker), spacing, dbu
-        )
-    keep_off = _sized(drawn, rule.spacing_um, dbu)
-    fill_layers = {other.layer: other.fill_layer for other in file_rules}
-    for neighbour, spacing in _neighbours(rule, file_rules).items():
-        shapes = _neighbour_shapes(
-            kdb, layout, top_cell, neighbour, fill_layers, placed
-        )
-        keep_off = keep_off + _sized(shapes, spacing, dbu)
-    free = bounds - blocked - keep_off
-    free.merge()
+    free = free_area(
+        kdb,
+        layout,
+        top_cell,
+        rule,
+        drawn,
+        bounds - excluded,
+        file_rules,
+        placed,
+        dbu,
+    )
 
     before = tiling.covered(drawn)
     floors, caps = _limits(rule, tiling.areas)
-    cands = _candidates(kdb, free, _dims(rule, dbu))
-    chosen = _select(cands, before, tiling, floors, caps)
+    dims = _dims(rule, dbu)
+    chosen = _select(_candidates(kdb, free, dims), before, tiling, floors, caps)
+    split = _split(rule, chosen, dims, free)
     added = kdb.Region()
     for box in chosen:
         added.insert(box)
     after = drawn + added
     after.merge()
     covered = tiling.covered(after)
-    return (
-        _entry(rule, chosen, before, covered, tiling, floors, caps, dbu),
-        chosen,
-        added,
-    )
-
-
-def _sized(region: Any, spacing_um: float, dbu: float) -> Any:
-    """``region`` grown by ``spacing_um`` on every side (square corners):
-    what fill keeps out of. A spacing of zero leaves it as it is, so fill
-    may touch."""
-    spacing_dbu = round(spacing_um / dbu)
-    return region.sized(spacing_dbu) if spacing_dbu else region
-
-
-def _neighbours(
-    rule: FillRule, rules: Sequence[FillRule]
-) -> dict[tuple[int, int], float]:
-    """Per neighbouring drawing layer, how far ``rule``'s fill keeps from
-    its shapes: the rule's own ``spacing_to``, and what another entry that
-    names ``rule``'s drawing layer asks for. Where both name each other,
-    the larger distance applies."""
-    distances = dict(rule.spacing_to)
-    for other in rules:
-        if other.layer != rule.layer:
-            back = other.spacing_to.get(rule.layer, 0.0)
-            if back > distances.get(other.layer, 0.0):
-                distances[other.layer] = back
-    return distances
-
-
-def _neighbour_shapes(
-    kdb: Any,
-    layout: Any,
-    top_cell: Any,
-    lay: tuple[int, int],
-    fill_layers: dict[tuple[int, int], tuple[int, int]],
-    placed: dict[tuple[int, int], Any],
-) -> Any:
-    """A neighbour's shapes: its drawn shapes, the fill on its entry's fill
-    layer when the file has an entry for it, and the fill this run has
-    already added for it. A neighbour without an entry counts its drawn
-    shapes alone."""
-    shapes = _layer_region(kdb, layout, top_cell, lay)
-    fill_layer = fill_layers.get(lay)
-    if fill_layer is not None:
-        shapes = shapes + _layer_region(kdb, layout, top_cell, fill_layer)
-    new = placed.get(lay)
-    if new is not None:
-        shapes = shapes + new
-    shapes.merge()
-    return shapes
+    entry = _entry(rule, chosen, split, before, covered, tiling, floors, caps, dbu)
+    return entry, list(zip(rule.fill_layers, split, strict=True)), added
 
 
 def _dims(rule: FillRule, dbu: float) -> _Dims:
-    """The rule's rectangle and lattice in database units."""
+    """The rule's rectangle and lattice in database units.
+
+    Each value is rounded to the dbu on its own, so a ``grid_um`` that holds
+    the rectangle plus its gap in microns can fall short of them afterwards.
+    Such a grid is refused: its tiles would sit closer than ``fill_gap_um``.
+    """
     width, length = (round(value / dbu) for value in rule.fill_size_um)
     if width <= 0 or length <= 0:
         raise FillError(
             f"--rules layer {rule.name}: fill_size_um too small to represent "
             "at this dbu"
         )
+    gap_x, gap_y = (round(value / dbu) for value in rule.fill_gap_um)
+    least = (width + gap_x, length + gap_y)
     if rule.grid_um is None:
-        gap_x, gap_y = (round(value / dbu) for value in rule.fill_gap_um)
-        return _Dims(width, length, width + gap_x, length + gap_y, False)
+        return _Dims(width, length, *least, False)
     pitch_x, pitch_y = (round(value / dbu) for value in rule.grid_um)
+    for axis, pitch in enumerate((pitch_x, pitch_y)):
+        if pitch < least[axis]:
+            raise FillError(
+                f"--rules layer {rule.name}: grid_um[{axis}] {rule.grid_um[axis]} "
+                f"rounds to {pitch} database units (dbu {dbu} um), below the "
+                f"{least[axis]} that fill_size_um[{axis}] + fill_gap_um[{axis}] "
+                "round to"
+            )
     return _Dims(width, length, pitch_x, pitch_y, True)
 
 
@@ -358,13 +322,13 @@ def _candidates(kdb: Any, free: Any, dims: _Dims) -> list[Any]:
     """Fill rectangles on the lattice, fully inside ``free``, in (y, x) order.
 
     With an alignment grid the lattice is counted from the layout origin,
-    else from the boundary's lower-left corner. Tiles stay separate even
+    else from the free area's lower-left corner. Tiles stay separate even
     where they touch.
     """
     box = free.bbox()
     if box.empty():
         return []
-    anchor_x, anchor_y = (0, 0) if dims.anchored else (box.left, box.bottom)
+    anchor_x, anchor_y = _anchor(free, dims)
     rects = kdb.Region()
     rects.merged_semantics = False
     first_row = (box.bottom - anchor_y - dims.length) // dims.pitch_y + 1
@@ -379,6 +343,32 @@ def _candidates(kdb: Any, free: Any, dims: _Dims) -> list[Any]:
     boxes = [polygon.bbox() for polygon in rects.inside(free).each()]
     boxes.sort(key=lambda b: (b.bottom, b.left))
     return boxes
+
+
+def _anchor(free: Any, dims: _Dims) -> tuple[int, int]:
+    """Where the lattice over a non-empty ``free`` is counted from: the
+    layout origin with an alignment grid, else the free area's lower-left
+    corner."""
+    box = free.bbox()
+    return (0, 0) if dims.anchored else (box.left, box.bottom)
+
+
+def _split(
+    rule: FillRule, chosen: list[Any], dims: _Dims, free: Any
+) -> list[list[Any]]:
+    """``chosen`` under each of the rule's fill layers, in file order. With
+    two destinations the lattice columns alternate: an even column's tiles
+    go to the first, an odd column's to the second, whatever sites were
+    chosen, so a tile's destination follows from its position relative to the
+    lattice origin (``_anchor``)."""
+    if len(rule.fill_layers) == 1:
+        return [chosen]
+    groups: list[list[Any]] = [[], []]
+    if chosen:
+        anchor_x, _ = _anchor(free, dims)
+        for box in chosen:
+            groups[((box.left - anchor_x) // dims.pitch_x) % 2].append(box)
+    return groups
 
 
 def _limits(
@@ -425,6 +415,7 @@ def _densities(covered: Sequence[float], areas: Sequence[float]) -> list[float]:
 def _entry(
     rule: FillRule,
     chosen: list[Any],
+    split: list[list[Any]],
     before: list[float],
     after: list[float],
     tiling: _Tiling,
@@ -451,10 +442,12 @@ def _entry(
             }
         )
     targeted = floors is not None or caps is not None
+    names = rule.fill_names
     return {
         "layer": rule.name,
-        "fill_layer": f"{rule.fill_layer[0]}/{rule.fill_layer[1]}",
+        "fill_layer": names[0] if len(names) == 1 else names,
         "fill_shape_count": len(chosen),
+        "fill_counts": dict(zip(names, (len(boxes) for boxes in split), strict=True)),
         "density_before": _density_stats_of(_densities(before, tiling.areas)),
         "density_after": _density_stats_of(_densities(after, tiling.areas)),
         "target_reached": not misses if targeted else None,

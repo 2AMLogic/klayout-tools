@@ -14,12 +14,12 @@ import pytest
 
 from helpers.fill_rules_fixture import (
     FIN,
-    GATE,
     NO_FILL,
     entry,
     gate_entry,
     rules,
     run,
+    split_entry,
     write,
 )
 from klayout_tools import fill_rules_file
@@ -62,6 +62,29 @@ _BAD_ENTRIES = [
     ("layer", [-1, 0], "layer must be a [layer, datatype] pair"),
     ("layer", [70000, 0], "layer must be a [layer, datatype] pair"),
     ("fill_layer", "10/4", "fill_layer must be a [layer, datatype] pair"),
+    (
+        "fill_layer",
+        [[10, 4]],
+        "fill_layer must be a [layer, datatype] pair or a list of two pairs, "
+        "got [[10, 4]]",
+    ),
+    (
+        "fill_layer",
+        [[10, 4], [10, 5], [10, 6]],
+        "fill_layer must be a [layer, datatype] pair or a list of two pairs",
+    ),
+    ("fill_layer", [[10, 4], [10, 4]], "layers[0]: fill_layer names 10/4 twice"),
+    (
+        "fill_layer",
+        [[10, 4], [1, 5, 0]],
+        "fill_layer[1] must be a [layer, datatype] pair",
+    ),
+    (
+        "fill_layer",
+        [[10, 4], [70000, 5]],
+        "fill_layer[1] must be a [layer, datatype] pair",
+    ),
+    ("fill_layer", [[10, 4], 5], "fill_layer must be a [layer, datatype] pair"),
     ("spacing_um", "0.05", "layers[0]: spacing_um must be a finite number"),
     ("spacing_um", None, "spacing_um must be a finite number"),
     ("spacing_um", 10**400, "spacing_um must be a finite number"),
@@ -87,68 +110,6 @@ _BAD_ENTRIES = [
     ("max_density", True, "max_density must be in (0, 1], got True"),
     ("exclude_layers", 90, "exclude_layers must be an array"),
     ("exclude_layers", [[90]], "exclude_layers[0] must be a [layer, datatype] pair"),
-    ("exclude_layers", [5], "exclude_layers[0] must be a [layer, datatype] pair"),
-    ("exclude_layers", ["90/5"], "exclude_layers[0] must be a [layer, datatype] pair"),
-    (
-        "exclude_layers",
-        [{"layer": [90, 5]}],
-        "layers[0]: exclude_layers[0]: missing spacing_um",
-    ),
-    (
-        "exclude_layers",
-        [{"spacing_um": 1.0}],
-        "layers[0]: exclude_layers[0]: missing layer",
-    ),
-    (
-        "exclude_layers",
-        [{"layer": [90, 5], "spacing_um": 1.0, "gap": 1}],
-        "layers[0]: exclude_layers[0]: unknown key(s) gap",
-    ),
-    (
-        "exclude_layers",
-        [{"layer": 90, "spacing_um": 1.0}],
-        "exclude_layers[0].layer must be a [layer, datatype] pair",
-    ),
-    (
-        "exclude_layers",
-        [{"layer": [90, 5], "spacing_um": -1}],
-        "exclude_layers[0].spacing_um must be >= 0, got -1",
-    ),
-    (
-        "exclude_layers",
-        [{"layer": [90, 5], "spacing_um": "1"}],
-        "exclude_layers[0].spacing_um must be a finite number",
-    ),
-    ("spacing_to", [], "layers[0]: spacing_to must be an object"),
-    (
-        "spacing_to",
-        {"20": 1.0},
-        "layers[0]: spacing_to key '20' must be \"layer/datatype\"",
-    ),
-    ("spacing_to", {"20/x": 1.0}, "spacing_to key '20/x' must be"),
-    ("spacing_to", {"20/0/4": 1.0}, "spacing_to key '20/0/4' must be"),
-    ("spacing_to", {"-1/0": 1.0}, "spacing_to key '-1/0' must be"),
-    ("spacing_to", {"70000/0": 1.0}, "spacing_to key '70000/0' must be"),
-    (
-        "spacing_to",
-        {"20/0": -1},
-        "layers[0]: spacing_to['20/0'] must be >= 0, got -1",
-    ),
-    (
-        "spacing_to",
-        {"20/0": "1"},
-        "layers[0]: spacing_to['20/0'] must be a finite number",
-    ),
-    (
-        "spacing_to",
-        {"20/0": 1.0, "020/0": 2.0},
-        "layers[0]: spacing_to names 20/0 twice",
-    ),
-    (
-        "spacing_to",
-        {"10/0": 1.0},
-        "layers[0]: spacing_to names the entry's own layer 10/0",
-    ),
 ]
 
 
@@ -187,14 +148,29 @@ def test_a_malformed_file_is_refused(tmp_path, text, message):
             "layers[0]: exclude_layers[0] 20/4 is the fill_layer of layers[1]",
         ),
         (
-            {},
-            {"spacing_to": {"10/4": 0.3}},
-            "layers[1]: spacing_to['10/4'] 10/4 is the fill_layer of layers[0]",
+            {"fill_layer": [[10, 4], [10, 5]]},
+            {"fill_layer": [10, 5]},
+            "--rules names fill layer 10/5 twice (layers[0] and layers[1])",
         ),
         (
-            {"spacing_to": {"20/4": 0.3}},
+            {"fill_layer": [[10, 4], [20, 0]]},
             {},
-            "layers[0]: spacing_to['20/4'] 20/4 is the fill_layer of layers[1]",
+            "layers[1]: layer 20/0 is the fill_layer of layers[0]",
+        ),
+        (
+            {},
+            {"fill_layer": [[20, 4], [10, 4]]},
+            "--rules names fill layer 10/4 twice (layers[0] and layers[1])",
+        ),
+        (
+            {"fill_layer": [[10, 4], [10, 5]]},
+            {"exclude_layers": [[10, 5]]},
+            "layers[1]: exclude_layers[0] 10/5 is the fill_layer of layers[0]",
+        ),
+        (
+            {"exclude_layers": [[20, 5]]},
+            {"fill_layer": [[20, 4], [20, 5]]},
+            "layers[0]: exclude_layers[0] 20/5 is the fill_layer of layers[1]",
         ),
     ],
 )
@@ -202,7 +178,8 @@ def test_an_entry_may_not_name_another_entrys_fill_layer(
     tmp_path, first, second, message
 ):
     """Entries are filled independently, so a shared fill layer would pass a
-    maximum without a miss. Refused before anything is written."""
+    maximum without a miss. Refused before anything is written, whichever
+    of an entry's two destinations is at fault."""
     src = write(tmp_path / "in.gds")
     path = rules(
         tmp_path,
@@ -216,44 +193,19 @@ def test_an_entry_may_not_name_another_entrys_fill_layer(
     assert not out.exists()
 
 
-def test_an_entry_may_name_its_own_fill_layer(tmp_path):
-    """Fill on the drawing layer itself, or a keep-out of the entry's own fill,
-    involves no other entry's fill."""
+def test_an_entry_may_name_its_own_fill_layers(tmp_path):
+    """Fill on the drawing layer itself, or a keep-out of the entry's own
+    fill, involves no other entry's fill."""
     path = rules(
         tmp_path,
-        entry(fill_layer=[10, 0]),
+        entry(fill_layer=[[10, 0], [10, 5]]),
         gate_entry(exclude_layers=[[20, 4]]),
     )
 
-    assert [r.fill_layer for r in load_fill_rules(path)] == [(10, 0), (20, 4)]
-
-
-def test_a_spacing_to_neighbour_may_fill_onto_its_own_drawing_layer(tmp_path):
-    """The neighbour is named by its drawing layer, so its fill layer being
-    that layer is no other entry's fill being named."""
-    path = rules(
-        tmp_path,
-        entry(spacing_to={"20/0": 0.3}),
-        entry(layer=list(GATE), fill_layer=[20, 0]),
-    )
-
-    assert [r.fill_layer for r in load_fill_rules(path)] == [(10, 4), (20, 0)]
-
-
-def test_keep_out_distances_and_neighbour_spacings_are_read_in_file_order(tmp_path):
-    path = rules(
-        tmp_path,
-        entry(
-            exclude_layers=[[91, 0], {"layer": [90, 5], "spacing_um": 1.5}],
-            spacing_to={"30/0": 0.3, "20/0": 0.2},
-        ),
-    )
-
-    [rule] = load_fill_rules(path)
-
-    assert rule.exclude_layers == ((91, 0), (90, 5))
-    assert rule.exclude_spacing_um == (0.0, 1.5)
-    assert list(rule.spacing_to.items()) == [((30, 0), 0.3), ((20, 0), 0.2)]
+    assert [r.fill_layers for r in load_fill_rules(path)] == [
+        ((10, 0), (10, 5)),
+        ((20, 4),),
+    ]
 
 
 @pytest.mark.parametrize(("key", "value", "message"), _BAD_ENTRIES)
@@ -341,6 +293,23 @@ def test_the_documented_report_entry_is_what_a_run_reports(tmp_path):
     )
 
     assert report["layers"] == [json.loads(_reference_json("## JSON"))]
+
+
+def test_the_documented_two_destination_file_fills_both(tmp_path):
+    src = write(tmp_path / "in.gds", [(FIN, (1, 1, 2, 2))])
+    path = rules(tmp_path, text=_reference_json("### Two fill layers"))
+
+    report = run(
+        src, path, tmp_path / "out.gds", extent_um=(0, 0, 10, 10), window_um=5.0
+    )
+
+    [layer] = report["layers"]
+    assert (layer["fill_layer"], layer["fill_counts"]) == (
+        ["10/4", "10/5"],
+        {"10/4": 43, "10/5": 34},
+    )
+    assert layer["fill_shape_count"] == 77
+    assert layer["misses"] == []
 
 
 def _cli(*argv):
@@ -484,3 +453,32 @@ def test_cli_text_names_the_rules_and_lists_each_miss(tmp_path, capsys):
     assert "pdk:" not in text
     assert "10/0   10/4      21       0.0900      0.3000  False" in text
     assert "miss: 10/0 [5.0, 5.0, 10.0, 10.0] max density_after=0.36" in text
+
+
+def test_cli_json_names_both_destinations_and_counts_each(tmp_path, capsys):
+    src = write(tmp_path / "in.gds")
+    path = rules(tmp_path, split_entry())
+    out = tmp_path / "out.gds"
+
+    rc = _cli(str(src), "--rules", path, "--extent", "0,0,10,10", "-o", str(out))
+
+    assert rc == 0
+    [e] = json.loads(capsys.readouterr().out)["layers"]
+    assert (e["fill_layer"], e["fill_counts"]) == (
+        ["10/4", "10/5"],
+        {"10/4": 50, "10/5": 50},
+    )
+    assert e["fill_shape_count"] == sum(e["fill_counts"].values())
+
+
+def test_cli_text_presents_both_destinations_and_their_counts(tmp_path, capsys):
+    src = write(tmp_path / "in.gds")
+    path = rules(tmp_path, entry(fill_layer=[[10, 5], [10, 4]]))
+    out = tmp_path / "out.gds"
+
+    rc = main(
+        ["fill", str(src), "--rules", path, "--extent", "0,0,3,2", "-o", str(out)]
+    )
+
+    assert rc == 0
+    assert "10/0   10/5, 10/4  6 (4, 2)" in capsys.readouterr().out

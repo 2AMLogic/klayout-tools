@@ -274,18 +274,22 @@ def _output_delays(
     clock_port: str,
     scalar: float | None,
     mapping: IoDelayMap | None,
-) -> list[tuple[str, float | str, str]]:
+) -> list[tuple[str, float, str]]:
     """``(flag, value, clock)`` of each ``set_output_delay`` the session's
     I/O-delay lines applied to ``port``: its map entry's bounds against the
     entry's clock, else the flag-less scalar default against the primary."""
     entry = (mapping or {}).get(port)
     if entry is None:
         return [] if scalar is None else [("", scalar, clock_port)]
-    return [
-        (flag, entry[bound], entry_clock(entry, clock_port))
-        for bound, flag in (("min_ns", "-min"), ("max_ns", "-max"))
-        if bound in entry
-    ]
+    clock = entry_clock(entry, clock_port)
+    rows = []
+    for side in ("min", "max"):
+        value = entry.get(f"{side}_ns")
+        if value is not None:
+            # The session resolves per-corner bounds before emitting Tcl.
+            assert isinstance(value, (int, float))
+            rows.append((f"-{side}", value, clock))
+    return rows
 
 
 def session(

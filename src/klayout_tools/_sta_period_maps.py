@@ -134,6 +134,30 @@ def _corner_maps(
     return maps
 
 
+def check_corner_map(
+    where: str, mapping: dict[str, Any], requested_corners: list[str] | None
+) -> None:
+    """The rule every ``{corner: value}`` map of a ``klt sta`` request shares
+    (a period or duty here, an I/O delay bound in :mod:`._sta_io_delay_clock`
+    -- issue #11280): valid only with ``pdk.corners``, and its keys must equal
+    those corner names exactly."""
+    if requested_corners is None:
+        raise PostRouteStaError(
+            f"{where} is a per-corner map, which requires request.pdk.corners"
+        )
+    missing = [c for c in requested_corners if c not in mapping]
+    extra = sorted(set(mapping) - set(requested_corners))
+    if missing or extra:
+        detail = []
+        if missing:
+            detail.append("missing corner(s): " + ", ".join(missing))
+        if extra:
+            detail.append("unknown corner(s): " + ", ".join(extra))
+        raise PostRouteStaError(
+            f"{where} keys must equal request.pdk.corners exactly ({'; '.join(detail)})"
+        )
+
+
 def check_period_maps(
     clock_period_ns: Any,
     clock_extras: dict[str, Any] | None,
@@ -143,26 +167,11 @@ def check_period_maps(
 ) -> None:
     """A corner-keyed ``period_ns`` (or ``duty_pct``, issue #11013) map is
     valid only with ``pdk.corners``, and its keys must equal those corner
-    names exactly."""
+    names exactly (:func:`check_corner_map`)."""
     for where, mapping in _corner_maps(
         clock_port, clock_period_ns, clock_duty_pct, clock_extras
     ):
-        if requested_corners is None:
-            raise PostRouteStaError(
-                f"{where} is a per-corner map, which requires request.pdk.corners"
-            )
-        missing = [c for c in requested_corners if c not in mapping]
-        extra = sorted(set(mapping) - set(requested_corners))
-        if missing or extra:
-            detail = []
-            if missing:
-                detail.append("missing corner(s): " + ", ".join(missing))
-            if extra:
-                detail.append("unknown corner(s): " + ", ".join(extra))
-            raise PostRouteStaError(
-                f"{where} keys must equal request.pdk.corners exactly "
-                f"({'; '.join(detail)})"
-            )
+        check_corner_map(where, mapping, requested_corners)
 
 
 def _at_corner(clock: dict[str, Any], corner: str | None) -> dict[str, Any]:

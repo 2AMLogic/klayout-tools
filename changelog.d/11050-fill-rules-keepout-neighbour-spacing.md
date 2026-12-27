@@ -3,7 +3,7 @@
   `{"layer": [l, d], "spacing_um": f}` to keep fill `f` away from that marker
   (a plain `[l, d]` still lets fill touch it), and a new `spacing_to`
   `{"l/d": f}` names neighbouring drawing layers whose shapes -- drawn, the
-  fill on their fill layer, and the fill an earlier entry of the same run
+  fill on their fill layer(s), and the fill an earlier entry of the same run
   added -- the entry's fill keeps `f` from. The distance holds both ways
   between two entries (the larger where both name each other), whichever is
   listed first, and a neighbour's fill counts even when `--layers` leaves its
