@@ -1496,10 +1496,9 @@ file is read, so the module is derived, lowered and flattened like any other.
   logic ("Opaque instances" below).
 - `klt synthesize --verify-equivalence` runs the same scripts, so its proof
   compares a `(* whitebox *)` module as logic whenever both sides define it.
-  Only the proof drops the attribute: `klt synthesize`'s own netlist keeps
-  it — and today keeps the module's instances without the module's
-  definition, so that gate stops at the gate side's elaboration error
-  (#10949).
+  `klt synthesize` now reads its own sources the same way (#10949), so its
+  netlist carries the module's mapped logic and the proof reaches a verdict
+  instead of the gate side's elaboration error.
 
 **Recheck earlier `"equivalent"` verdicts for designs with a `(* whitebox *)`
 module.** Run `klt equiv <request>` once without `--resume` so Yosys
