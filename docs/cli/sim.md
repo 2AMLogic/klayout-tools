@@ -10052,6 +10052,63 @@ expression `AT=` (`at=t_flip`, `at=0.5*2.5u`), non-literal sweep arguments and
 non-`dc` analyses are not linted. The run still proceeds; results and exit code
 are unchanged.
 
+### Phase in a `.meas ac` card: `vp()` returns radians
+
+The phase of a node voltage in a `.meas ac` card is `vp(<node>)`, and its value
+is in **radians** -- ngspice's default angle unit, not a wrong result. A value
+that reads as too small beside a degree figure is this unit. Verified on
+ngspice-47 through `klt sim` on an RC low-pass (`Vin in 0 AC 1`, `R1 in n 1k`,
+`C1 n 0 1p`; pole 159 MHz) under `ac lin 300 1e8 3e10`:
+
+```
+.meas ac ph_1e8  find vp(n) at=1e8     ; -0.560982  (-32.14 degrees)
+.meas ac ph_5e8  find vp(n) at=5e8     ; -1.26263   (-72.34 degrees)
+.meas ac ph_2p5g find vp(n) at=2.5e9   ; -1.50722   (-86.36 degrees)
+```
+
+For degrees, set ngspice's angle unit through `options.ngspice_init`; the same
+three cards then return `-32.1419`, `-72.3432` and `-86.3574`, while `vr(n)`
+and `vi(n)` are unchanged:
+
+```json
+"options": {"ngspice_init": ["set units=degrees"]}
+```
+
+`set units` applies to the **whole ngspice session**, not to the one card it
+was written for. It is a `.spiceinit` line (see
+[Numeric reproducibility across hosts](#numeric-reproducibility-across-hosts)),
+so every `.meas` card in the request runs under it, and so does every `expr`
+and `analysis_steps[]` control line: ngspice's control-language trigonometric
+functions follow the same unit in both directions -- under
+`set units=degrees` `sin(1.5708)` is `0.0274`, because the argument is read in
+degrees, and `atan(1)` returns `45` rather than `0.785`. Convert such an
+`expr` to the unit, or keep radians and grade the raw `.meas` result against
+bounds converted into radians
+(see [`expr` cannot read `.meas` results](#expr-cannot-read-meas-results)). The
+unit in effect is on the report as `environment.ngspice_init.lines`
+(`source: "request"`). The `phase_at_unity_deg` and `phase_margin_deg` metrics
+of `measurements[].transfer` are computed by `klt`, not by a `.meas` card, and
+are in degrees whatever this setting says.
+
+`ph(<node>)` is **not** a `.meas` signal -- it exists only in the control
+language. `.meas ac ph_fn find ph(n) at=5e8` fails loudly rather than being
+skipped: the corner grades `error` (exit `4`) with a `no_such_vector`
+diagnostic (`Error: no such vector as ph(n).`) and a `measurement` diagnostic
+(`measurement 'ph_fn' produced no value`), while the `vp()` cards keep their
+values. Use `vp()`.
+
+An `AT=` frequency that is **not on the sweep grid** is linearly interpolated
+per quantity: `vr`, `vi`, `vdb` and `vp` are each interpolated on their own
+between the two neighbouring sweep points, so figures derived from different
+ones of them can disagree with each other by the interpolation error. With
+`ac lin 10 1e8 1e9` and `AT=4.5e8`, `vp` returns -1.22737 (-70.33 degrees) and
+`vdb` -9.5026 -- each exactly the mean of its values at 4e8 and 5e8 -- while
+`atan2` of the interpolated `vi` and `vr` gives -70.12 degrees; the true phase
+at 450 MHz is -70.52 degrees. When values must be mutually consistent, put
+every requested frequency on the sweep grid (a `lin` step that lands on each
+`AT=`, as the 100 MHz step of the 300-point sweep above does). `klt sim` does
+not lint an off-grid `AT=` on an `ac` sweep.
+
 ### Operating-point values via `spice` cards
 
 For a runner without `expr`, read an operating-point quantity with a `spice`
