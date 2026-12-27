@@ -378,8 +378,7 @@ def test_the_report_out_check_compares_resolved_paths(tmp_path, monkeypatch, cap
 def test_an_unsplit_deck_list_refuses_the_shard_map_path_too(
     tmp_path, monkeypatch, capsys
 ):
-    """A list that fits one job writes no map, but ``--resume`` reads that
-    name as one (issue #10669): a receipt there would refuse every resume."""
+    """It writes no map, but ``--resume`` reads that name as one (#10669)."""
     fleet, _calls = _install(monkeypatch)
     out = tmp_path / "out"
     path = str(write_request(tmp_path, _request(tmp_path)))
