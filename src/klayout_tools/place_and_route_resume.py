@@ -24,7 +24,7 @@ from typing import Any
 
 from ._provenance import sha256_file
 from .place_and_route_base import DETAILED_PLACEMENT_STAGES, PlaceAndRouteError
-from .place_and_route_fence_audit import retained_artifacts
+from .place_and_route_fence_audit import evidence_complete, retained_artifacts
 from .place_and_route_lef_warnings import LefRuleSkip
 
 COMMIT_SCHEMA = "klt.place_and_route.stage_commit/2"
@@ -222,7 +222,11 @@ def reuse_or_invalidate(
     record = (
         load_commit(output_dir, hdl_toplevel, stage, input_hash) if attempt else None
     )
-    if record is not None and set(artifacts) <= set(record["artifacts"]):
+    if (
+        record is not None
+        and set(artifacts) <= set(record["artifacts"])
+        and evidence_complete(output_dir, artifacts)
+    ):
         record["placement_routability"] = record.get("placement_routability") or {}
         # Fields a record from an older klt may lack. A missing `clock_mode`
         # (issue #10681) can only mean ideal: a constrained `cts` script now

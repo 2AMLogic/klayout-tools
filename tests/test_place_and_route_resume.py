@@ -104,6 +104,14 @@ def test_resume_reports_the_fence_audit_of_the_reused_stages(tmp_path, monkeypat
     assert ran == ["cts", "route"]
     assert replay["fence_audit"] == first["fence_audit"]
 
+    # A model cut short is no evidence either, not a clean stage.
+    ran.clear()
+    (tmp_path / "artifacts" / "gcd_cts_fence_audit.txt").write_text("units 1000\n")
+    replay = run_place_and_route(request_path, resume=True)
+    assert replay["resume"]["resumed_stages"] == STAGES[:2]
+    assert ran == ["cts", "route"]
+    assert replay["fence_audit"] == first["fence_audit"]
+
 
 def test_full_reuse_only_merges(tmp_path, monkeypatch):
     request_path = _env(tmp_path, monkeypatch)

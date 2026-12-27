@@ -8508,7 +8508,10 @@ Tcl it did before and gets no `fence_audit` field.
    outside the fence move in). A repeater qualifies when its upstream driver,
    traced through inserted repeaters, is a cell the fence's patterns resolved
    to at install time, or when its downstream loads, traced the same way, are
-   nonempty and all such cells. A top-level port is an external endpoint. A
+   nonempty and all such cells. A top-level port is an external endpoint: a
+   buffer that also drives an output port, directly or through further
+   repeaters, does not qualify by its loads (the port is not listed in
+   `loads`). A
    name inserted later that happens to match a glob is not a member, and
    repeaters the netlist already had, antenna diodes, taps and fill are not
    audited. The hard check (`within_region`) stays about the members alone.

@@ -87,6 +87,7 @@ def _dump(cells, ports=()):
             f"pin {name} {pin} {io} SIGNAL {net}" for pin, (io, net) in pins.items()
         ]
     lines += [f"port {name} {io} {net}" for name, io, net in ports]
+    lines.append(f"end {len(lines)}")
     return "\n".join(lines) + "\n"
 
 
@@ -196,15 +197,15 @@ def test_repeater_chain_qualifies_through_its_links(tmp_path):
 
 def test_top_level_port_is_an_external_endpoint(tmp_path):
     # The input port ``in`` drives ``r_loads``: no member driver. The output
-    # port ``out`` hangs on a member-fed net: it is neither a member nor an
-    # outside load, so it does not fail the loads rule.
+    # port ``out`` is a load outside the fence, so ``r_port`` (member driver)
+    # no longer qualifies by its loads, and ``r_loads`` (the same net) not at all.
     cells = [c for c in _design() if c[0] != "r_ext"]
     cells.append(_cell("r_port", A=("INPUT", "q"), X=("OUTPUT", "n2")))
     ports = [("out", "OUTPUT", "n2"), ("in", "INPUT", "in")]
     by = {e["name"]: e for e in _escaped(tmp_path, cells, ports=ports)}
-    assert by["r_port"]["qualified_by"] == ["driver", "loads"]
+    assert by["r_port"]["qualified_by"] == ["driver"]
     assert by["r_port"]["loads"] == ["tile/load"]
-    assert (by["r_loads"]["driver"], by["r_loads"]["loads"]) == (None, ["tile/load"])
+    assert "r_loads" not in by
 
 
 def test_cells_outside_the_audit(tmp_path):
@@ -250,8 +251,14 @@ def test_only_placed_origins_outside_the_closed_region_escape(tmp_path):
 def test_members_are_the_cells_matching_the_fence_patterns(tmp_path):
     # An exact-name fence over three of the six ``tile/`` cells: ``tile/sink``
     # is linked but not a member, so ``r_both``'s loads no longer qualify.
-    group = _fence(instances=["tile/src", "tile/buf0", "tile/load"])
-    by = {e["name"]: e for e in _escaped(tmp_path, _design(), group)}
+    listed = ["tile/src", "tile/buf0", "tile/load"]
+    group = _fence(instances=listed)
+    # OpenDB holds only the listed cells in the fence's group.
+    cells = [
+        (*c[:5], None, *c[6:]) if c[4] == LINKED and c[0] not in listed else c
+        for c in _design()
+    ]
+    by = {e["name"]: e for e in _escaped(tmp_path, cells, group)}
     assert by["r_both"]["qualified_by"] == ["driver"]
     assert by["r_loads"]["qualified_by"] == ["loads"]
     assert sorted(by) == ["c1", "c2", "r_both", "r_driver", "r_loads", "r_mixed"]

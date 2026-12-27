@@ -8,7 +8,7 @@
   fence, each `place`/`cts` stage now binds every inserted repeater the fence
   qualifies for -- an upstream member driver, or downstream loads that are
   all members, traced through inserted repeaters, with a top-level port an
-  external endpoint -- to the fence's OpenDB group before
+  external endpoint (an output port is a load outside the fence) -- to the fence's OpenDB group before
   `detailed_placement`, which keeps it inside, and writes a per-stage
   connectivity model that the response's new `fence_audit` field reads: per
   fence and per completed `place`/`cts`/`route` stage, the qualifying
@@ -20,7 +20,8 @@
   buffer inserted later under a child's prefix (`u_child_0/place125`) no
   longer fails the run as a member outside the fence; `fence_audit` reports
   it instead. `--resume` keeps each stage's model as a stage artifact, so a
-  resumed run reports the same findings as a fresh one. A request without a
+  resumed run reports the same findings as a fresh one (a missing or
+  truncated model re-runs its stage). A request without a
   hard fence, guides included, emits the Tcl it did before and gets no
   `fence_audit` field. Measured on the two-child `sky130_fd_sc_hd` fixture
   with `constraints.max_fanout: 2`: with the binder off, 26 repeaters

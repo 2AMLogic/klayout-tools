@@ -181,11 +181,7 @@ def _qualifying(model, group):
     loads)``) and its linked members, read from the stage's model."""
     repeaters = audit._repeaters(model)
     members = audit._members(model, group)
-    drivers = {net: n for n, c in model.instances.items() if (net := c.net("OUTPUT"))}
-    loads: dict[str, list[str]] = {}
-    for name, cell in model.instances.items():
-        if net := cell.net("INPUT"):
-            loads.setdefault(net, []).append(name)
+    drivers, loads = audit._connectivity(model)
     found = {}
     for name in repeaters:
         driver = audit._endpoint_driver(name, repeaters, drivers)
@@ -194,7 +190,7 @@ def _qualifying(model, group):
             ["loads"] if fanout and fanout <= members else []
         )
         if by:
-            found[name] = (tuple(by), driver, sorted(fanout))
+            found[name] = (tuple(by), driver, sorted(fanout - {audit._PORT}))
     return found, members
 
 
