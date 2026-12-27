@@ -6146,8 +6146,13 @@ against the recorded digest. For an older map without a digest, it downloads
 the original inputs for comparison. A matching submitted shard keeps its job
 ID even when it is the only one left. Before launching a queued job, the
 client checks fleet inventory for an instance that may still be starting.
-It collects an allocated job under the original ID. If it cannot confirm
-whether a launch is needed, it keeps the submission for another `--resume`.
+It checks again before a later launch that follows a capacity backoff or a
+wait behind another launch. It collects an allocated job under the original
+ID. If it cannot confirm whether a launch is needed, it keeps the submission
+for another `--resume`. Setting or removing `options.resume` does not count
+as a change to the request. An upload whose acknowledgement was lost is
+probed only if its job could be reused, so an unreadable superseded job does
+not block its replacement.
 
 If a group needs a new job, stderr names the superseded reservation, its
 replacement job IDs and the `klt sim --cancel <id>` command to release it.

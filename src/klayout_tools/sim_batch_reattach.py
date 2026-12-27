@@ -12,11 +12,11 @@ from typing import TYPE_CHECKING, Any, TypeVar
 
 from . import sim_batch_launch_record, sim_batch_observer, sim_batch_receipt
 from ._broken_pipe import print_diagnostic
+from .sim_batch_attach_probe import AllocationIdentified, UnlaunchedJob
 from .sim_batch_capacity import CapacityWaitObserved
 from .sim_batch_contract import (
     BATCH_RECEIPT_FILENAME,
     BATCH_TERMINAL_STATES,
-    BATCH_WAITING_STATES,
     BatchClientInterrupted,
     BatchError,
     BatchJobInterrupted,
@@ -63,10 +63,6 @@ _KEEP_JOB_CODES = frozenset(
 )
 
 _ConfigT = TypeVar("_ConfigT", bound="BatchConfig")
-
-
-class _AllocationIdentified(Exception):
-    """An instance for the re-attached job was identified before a paid launch."""
 
 
 def _resume_attach_config(config: _ConfigT, grace_s: float) -> _ConfigT:
@@ -172,36 +168,6 @@ def _interrupted_state_hook(
     return _on_state
 
 
-def _attached_job_started(
-    config: BatchConfig,
-    job_id: str,
-    run: remote_transport.CommandRunner,
-    *,
-    confirm_queued: bool,
-    sharded: bool,
-) -> bool | None:
-    """Return None if a retained deck job's allocation remains uncertain."""
-    from . import sim_batch_cancel
-    from .sim_batch import _read_status
-
-    if confirm_queued:
-        # Workers can boot before status exists. Probe status on both sides
-        # of the live inventory read, as for queued-only withdrawal.
-        state = sim_batch_cancel.withdrawal_state(config, job_id, run)
-        if state == sim_batch_cancel.PENDING_STATE:
-            return False
-        if state in (
-            sim_batch_observer.INSTANCE_LISTED_STATE,
-            *BATCH_WAITING_STATES,
-            *BATCH_TERMINAL_STATES,
-        ):
-            return True
-        return None
-    if sharded:  # the shard map records that no launch was attempted
-        return _read_status(config, job_id, run) is not None
-    return sim_batch_launch_record.status_published(config, job_id, run)
-
-
 def _launch_attached_if_unlaunched(
     config: BatchConfig,
     job_id: str,
@@ -220,44 +186,30 @@ def _launch_attached_if_unlaunched(
     (issue #9729), or ``(None, None)`` when no launch was needed."""
     from .sim_batch import _run_subprocess, launch_single_job
 
-    def identified() -> bool:
-        return sim_batch_receipt.attached_allocation_confirmed(config, job_id, *record)
-
-    def check_allocation() -> None:
-        if identified():
-            raise _AllocationIdentified
-
-    def gated(state: str) -> None:
-        # Recheck before recording every launch phase, including after backoff.
-        if state == "launching":
-            check_allocation()
-        notify(state)
-
-    run = runner if runner is not None else _run_subprocess
-    started = _attached_job_started(
+    kwargs = dict(launch_kwargs or {})
+    job = UnlaunchedJob(
         config,
         job_id,
-        run,
+        runner if runner is not None else _run_subprocess,
         confirm_queued=confirm_queued,
-        sharded=record[1] is not None,
+        record=record,
+        notify=notify,
+        client_abort=kwargs.pop("abort", None),
     )
-    if started or identified():
-        notify("launched")
-        return None, None
-    if started is None:
-        raise BatchError(
-            f"Cannot confirm batch job {job_id} is queued without an instance. "
-            "Keeping the submission for --resume.",
-            code=sim_batch_launch_record.STATUS_UNREADABLE_CODE,
-        )
-    if admit_dispatch is not None:
-        admit_dispatch()
     try:
-        with sim_batch_observer.guard_attached_launch(check_allocation):
+        job.confirm_unstarted()
+        if admit_dispatch is not None:
+            admit_dispatch()
+        with sim_batch_observer.guard_attached_launch(job.check_allocation):
             observed = launch_single_job(
-                config, job_id, runner=runner, on_phase=gated, **(launch_kwargs or {})
+                config,
+                job_id,
+                runner=runner,
+                on_phase=job.on_phase,
+                abort=job.queued,
+                **kwargs,
             )
-    except _AllocationIdentified:
+    except AllocationIdentified:
         notify("launched")  # keep polling the original job; never launch it again
         return None, None
     launched_at = now()

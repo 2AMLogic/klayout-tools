@@ -84,14 +84,22 @@ class RecordedJobs:
                 f"--resume: invalid deck jobs in {path}",
                 code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
             )
-        matches = doc["fingerprint"] == sim_batch_shards.request_sha256(request)
-        if matches and set(ids).difference(d["id"] for d in request["decks"]):
+        written_as = [
+            form
+            for form in sim_decks_shard_map.resume_switch_forms(request)
+            if doc["fingerprint"] == sim_batch_shards.request_sha256(form)
+        ]
+        if written_as and set(ids).difference(d["id"] for d in request["decks"]):
             raise SimError(
                 f"--resume: {path} records a deck outside its request",
                 code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
             )
         return cls(
-            doc, matches and sim_batch_shards.shard_map_mismatch(doc, request) is None
+            doc,
+            any(
+                sim_batch_shards.shard_map_mismatch(doc, form) is None
+                for form in written_as
+            ),
         )
 
     def pending_slices(
@@ -123,14 +131,6 @@ class RecordedJobs:
             for group in groups
             for chunk in sim_decks_batch.balanced_slices(config, group)
         ]
-
-    def reconcile_pending(self, config: sim_batch.BatchConfig) -> None:
-        """An upload can publish job.json before its acknowledgement is lost."""
-        for row in self.document["shards"]:
-            if row["state"] == "pending" and sim_batch.job_exists(
-                config, row["job_id"]
-            ):
-                row["state"] = "submitted"
 
     def warn_superseded(self, dispatch: dict[str, list[str]]) -> None:
         for row in self.document["shards"]:
@@ -178,7 +178,8 @@ class DeckJob:
         self.upload_root = None
 
     def can_reuse(self, old: dict[str, Any]) -> bool:
-        if old.get("state") != "submitted":
+        # An upload can publish job.json before its acknowledgement is lost.
+        if old.get("state") not in ("pending", "submitted"):
             return False
         digest = old.get("inputs_sha256")
         if digest is not None and digest != self.inputs_sha256:
@@ -235,12 +236,14 @@ def prepare(
     document = None
     if sim_decks_resume.retry_shards():
         document = sim_decks_shard_map.load(request, path)
-    elif recorded and not sim_decks_shard_map.location_mismatch(
-        recorded.document, config, request
+    elif (
+        recorded
+        and recorded.matches
+        and not sim_decks_shard_map.location_mismatch(
+            recorded.document, config, request
+        )
     ):
-        recorded.reconcile_pending(config)
-        if recorded.matches:
-            document = recorded.document
+        document = recorded.document
     # Keep completed rows even if a new ceiling splits one of their siblings.
     old_rows = (
         {tuple(document[SLICES_KEY][e["index"]]): e for e in document["shards"]}
@@ -269,6 +272,7 @@ def prepare(
             job.upload_root = None
             prior[str(job.index)] = {
                 **old,
+                "state": "submitted",
                 "index": job.index,
                 "inputs_sha256": job.inputs_sha256,
             }

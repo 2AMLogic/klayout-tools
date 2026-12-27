@@ -90,6 +90,22 @@ def annotate(manifest: sim_batch._ShardManifest, index: int, **fields: Any) -> N
         manifest._entries = entries
 
 
+def resume_switch_forms(request: dict[str, Any]) -> list[dict[str, Any]]:
+    """``request``, then as written with ``options.resume`` absent, true and
+    false. The switch only steers the client, while a map records the digest
+    of the request as written, so every form names the same jobs."""
+    options = request.get("options")
+    if options is not None and not isinstance(options, dict):
+        return [request]
+    others = {k: v for k, v in (options or {}).items() if k != "resume"}
+    bare = {k: v for k, v in request.items() if k != "options"}
+    forms = [request] if others else [request, bare]
+    return forms + [
+        {**bare, "options": {**others, **switch}}
+        for switch in ({}, {"resume": True}, {"resume": False})
+    ]
+
+
 def load(
     request: dict[str, Any], manifest_path: str, *, action: str = "--attach"
 ) -> dict[str, Any]:
@@ -97,7 +113,10 @@ def load(
     document, including its original location."""
     document = read_document(manifest_path, action=action)
     mismatch = sim_batch_shards.shard_map_mismatch(document, request)
-    if mismatch is not None:
+    if mismatch is not None and all(
+        sim_batch_shards.shard_map_mismatch(document, form) is not None
+        for form in resume_switch_forms(request)
+    ):
         raise SimError(
             f"{action}: shard map {manifest_path} was submitted from a "
             f"different request ({mismatch}); pass the request the shards "

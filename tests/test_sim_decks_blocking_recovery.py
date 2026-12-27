@@ -9,7 +9,7 @@ from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim_batch as sb
 from test_sim_batch_capacity_retry import _NO_CAPACITY
 from test_sim_decks_batch_split import _request, _run, _staged_ids
-from test_sim_decks_blocking_retry import _refused_map
+from test_sim_decks_blocking_retry import _refused_map, archived_fleet  # noqa: F401
 from test_sim_decks_split_capacity import _fleet
 
 
@@ -269,3 +269,136 @@ def test_runner_version_refusal_prevents_a_new_wave(tmp_path, monkeypatch, race)
     assert report["status"] == "error" and clock.sleeps == []
     assert report["environment"]["remote"]["capacity_retry_passes"] == {"0": 0, "1": 0}
     assert list(fleet.launcher.attempts.values()) == [1, 1]
+
+
+_DONE = {"state": "done", "exit_code": "0"}
+
+
+@pytest.mark.parametrize("after", ["done", "unreadable"])
+def test_retained_job_is_rechecked_after_a_backoff(tmp_path, monkeypatch, after):
+    fleet, _ = _fleet(monkeypatch)
+    request = _request(tmp_path, count=2, max_units_per_job=1, capacity_retries=0)
+    path, doc = _refused_map(tmp_path, fleet, request)
+    job = doc["shards"][0]["job_id"]
+    request["batch"]["capacity_wait_s"] = 10
+    fleet.launcher.refuse = lambda j, attempt: _NO_CAPACITY if j == job else None
+    sleep, read, waited = sb.time.sleep, sb._run_subprocess, []
+
+    def backoff(delay):
+        if not waited and fleet.launcher.attempts[job] == 2:
+            waited.append(delay)
+            if after == "done":
+                fleet.statuses[job] = _DONE
+        sleep(delay)
+
+    def probe(argv, timeout_s):
+        if waited and after == "unreadable" and argv[-2].endswith(f"{job}/status.json"):
+            return fake_completed(returncode=1, stderr="SlowDown")
+        return read(argv, timeout_s)
+
+    monkeypatch.setattr(sb.time, "sleep", backoff)
+    monkeypatch.setattr(sb, "_run_subprocess", probe)
+    report = _run(tmp_path, request, resume=True)
+    assert waited and fleet.launcher.attempts[job] == 2  # no launch after the wait
+    assert report["passed"] == (2 if after == "done" else 1)
+    if after == "unreadable":
+        assert json.loads(path.read_bytes())["shards"][0]["state"] == "submitted"
+
+
+def test_retained_job_is_rechecked_after_queueing_at_the_gate(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+
+    from klayout_tools import sim_batch_launch
+
+    fleet, _ = _fleet(monkeypatch)
+    request = _request(tmp_path, count=2, max_units_per_job=1, capacity_retries=0)
+    _, doc = _refused_map(tmp_path, fleet, request)
+    job = doc["shards"][0]["job_id"]
+
+    class Gate:
+        @contextmanager
+        def hold(self, abort):
+            if not fleet.statuses.get(job):  # only the retained job has to queue
+                fleet.statuses[job] = _DONE
+                abort()
+            yield
+
+    request["batch"]["max_concurrent_jobs"] = 1
+    monkeypatch.setattr(sim_batch_launch, "_launch_gate", Gate())
+    assert _run(tmp_path, request, resume=True)["passed"] == 2
+    assert fleet.launcher.attempts[job] == 1
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize(
+    "first, then", [(None, True), (False, True), (True, None), (True, False)]
+)
+def test_resume_switch_keeps_the_reservations(
+    tmp_path,
+    monkeypatch,
+    archived_fleet,  # noqa: F811
+    legacy,
+    first,
+    then,
+):
+    fleet = archived_fleet
+    request = _request(tmp_path, count=2, max_units_per_job=1, capacity_retries=0)
+    options = request["options"]
+    if first is not None:
+        request["options"] = {**options, "resume": first}
+    path, doc = _refused_map(tmp_path, fleet, request)
+    if legacy:
+        del doc["bucket_sha256"], doc["blocking_run"]
+        for row in doc["shards"]:
+            del row["inputs_sha256"]
+        path.write_text(json.dumps(doc))
+    request["options"] = options if then is None else {**options, "resume": then}
+    # ``options.resume: true`` alone resumes; otherwise the CLI flag does.
+    report = _run(tmp_path, request, **({} if then else {"resume": True}))
+    assert report["passed"] == 2
+    assert set(fleet.specs) == {row["job_id"] for row in doc["shards"]}
+
+
+@pytest.mark.parametrize("change", ["request", "deck"])
+def test_unreadable_obsolete_upload_does_not_block_its_replacement(
+    tmp_path,
+    monkeypatch,
+    archived_fleet,  # noqa: F811
+    capsys,
+    change,
+):
+    from klayout_tools.sim_errors import SimError
+
+    fleet = archived_fleet
+    request = _request(tmp_path, count=2, max_units_per_job=1)
+    upload = sb.submit_job
+
+    def lose_ack(*args, **kwargs):
+        upload(*args, **kwargs)
+        raise sb.BatchError("connection lost")
+
+    monkeypatch.setattr(sb, "submit_job", lose_ack)
+    assert _run(tmp_path, request)["passed"] == 0
+    monkeypatch.setattr(sb, "submit_job", upload)
+    old = set(fleet.specs)
+
+    def exists(config, job_id, **kwargs):
+        if job_id in old:
+            raise sb.BatchError("AccessDenied")
+        return True
+
+    monkeypatch.setattr(sb, "job_exists", exists)
+    with pytest.raises(SimError, match="AccessDenied"):  # could still be reused
+        _run(tmp_path, request, resume=True)
+    assert set(fleet.specs) == old
+    if change == "request":
+        for deck in request["decks"]:
+            deck["timeout_s"] += 1
+    else:
+        path = tmp_path / request["decks"][0]["deck"]
+        path.write_text(path.read_text() + "* edited\n")
+    capsys.readouterr()
+    assert _run(tmp_path, request, resume=True)["passed"] == 2
+    notice = capsys.readouterr().err
+    assert all(f"possibly submitted job {job}" in notice for job in old)
+    assert len(fleet.specs) == 4
