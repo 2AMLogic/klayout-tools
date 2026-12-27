@@ -1566,6 +1566,25 @@ identities the new pre-submit `engine_version` pin refusal reads. No
 `schema_version` bump. See [`docs/cli/sim.md`](cli/sim.md)'s "`engine_version`
 pin (#5851)".
 
+**Why the published runner is `unknown` (issue #11336).** The same
+`published_runner` object gains the additive `status_reason` string —
+`"timeout"`, `"read_failed"` or `"invalid"` — exactly when a failed read of
+the batch image pointer is why `status` is `"unknown"`: every attempt
+outlasted `batch.image_pointer_timeout_s`; the read command exited non-zero
+or could not start (credentials, profile and access errors included, so it
+is never read as proof that no pointer is published); or a record was
+fetched but is not a usable `eda-batch-image/1`. The key is absent for
+`match` and `mismatch`, for a separate image profile such as
+`ihp-sg13cmos5l` (nothing is read), and when images were read but no
+version could be compared, so every payload that carried no such cause is
+byte-identical to before. The `enforce` stderr warning names the same cause
+and leads with its remedy. `batch.image_pointer_timeout_s` (default `5`,
+then `$KLT_BATCH_IMAGE_POINTER_TIMEOUT_S`) bounds each attempt and a timed-out
+read is retried once, so the read is bounded by twice the budget; nothing
+refuses and no exit code changes. No `schema_version` bump. See
+[`docs/cli/sim.md`](cli/sim.md), "Pre-launch check from the published batch
+image".
+
 **No bucket in batch reports (issue #3777).** `environment.remote` (and each
 `fleet[]` member) no longer carries `bucket` on any batch verb. The bucket name
 embeds the fleet's AWS account number and reports are committed as evidence.

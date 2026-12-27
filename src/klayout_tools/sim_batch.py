@@ -89,7 +89,6 @@ import json
 import math
 import os
 import random
-import re
 import signal
 import subprocess
 import tempfile
@@ -358,6 +357,13 @@ from .sim_batch_knobs import (
 )
 from .sim_batch_launch_fields import launch_fields
 from .sim_batch_launch_record import LaunchRecord
+from .sim_batch_models import (  # noqa: F401
+    BATCH_MODELS_LIB_HOST_PATH_CODE,
+    BATCH_MODELS_LIB_PDK_VAR_CODE,
+    BATCH_MODELS_PDK_ROOT_HOST_PATH_CODE,
+    _validate_batch_models_lib,
+    _validate_batch_pdk_root,
+)
 
 # --------------------------------------------------------------------------- #
 # Configuration resolution (nothing secret, nothing hardcoded)
@@ -411,7 +417,13 @@ class BatchConfig:
     #: runner predates (issue #2901); reported as a top-level diagnostic.
     feature_diagnostic: dict[str, Any] | None = None
     image_pointer_key: str = "images/eda-batch-runner/current.json"
+    #: ``request.batch.image_pointer_timeout_s``: the budget for each
+    #: attempt to read that key (issue #11336).
+    image_pointer_timeout_s: float = sim_batch_image.DEFAULT_IMAGE_POINTER_TIMEOUT_S
     runner_images: list[dict[str, Any]] | None = None
+    #: Why ``runner_images`` is empty -- ``"timeout"``, ``"read_failed"`` or
+    #: ``"invalid"`` from the pointer read -- else ``None`` (issue #11336).
+    runner_read_reason: str | None = None
     image_profile: str | None = None
     max_launch_attempts: int | None = None
     capacity: str | None = None  #: Resolved ``request.batch.capacity`` (#10198).
@@ -426,10 +438,10 @@ class BatchConfig:
         """Report a shared fleet limit only when every supplied shard confirms it."""
         return launch_fields(self, include_concurrency, shards)
 
-    def runner_identities(self, pdk: str | None) -> list[dict[str, Any]]:
-        """Reuse the pointer snapshot across all gates and shards of this request."""
-        if self.runner_images is not None:
-            return self.runner_images
+    def read_runner_pointer(self, pdk: str | None) -> sim_batch_image.PointerRead:
+        """Read the published image pointer once, with this request's command
+        and budget: the runner identities the record yields and, when there
+        are none, why (issue #11336). The caller keeps the snapshot."""
         command = _aws_argv(
             self,
             "s3api",
@@ -439,9 +451,30 @@ class BatchConfig:
             "--key",
             self.image_pointer_key,
         )
-        return sim_batch_image.read_batch_runner_images(
-            pdk, self.region, command, _run_subprocess
+        return sim_batch_image.read_batch_runner_pointer(
+            pdk,
+            self.region,
+            command,
+            _run_subprocess,
+            timeout_s=self.image_pointer_timeout_s,
         )
+
+    def runner_identities(self, pdk: str | None) -> list[dict[str, Any]]:
+        """The pointer snapshot's runner identities: reused once read into
+        ``runner_images``, read now otherwise."""
+        if self.runner_images is None:
+            return self.read_runner_pointer(pdk).images
+        return self.runner_images
+
+
+def _with_runner_read(config: BatchConfig, pdk: str | None) -> BatchConfig:
+    """``config`` with the pointer snapshot read into it once -- its runner
+    identities and, when there are none, why -- so every gate and shard of
+    the request reuses it instead of reading again (issue #11336)."""
+    if config.runner_images is not None:
+        return config
+    read = config.read_runner_pointer(pdk)
+    return replace(config, runner_images=read.images, runner_read_reason=read.reason)
 
 
 def _resolve_provision_script(batch_spec: dict[str, Any]) -> str:
@@ -526,144 +559,6 @@ def _validate_batch_pdk(request: dict[str, Any]) -> None:
     if not pdk:
         return
     batch_pdk_key(str(pdk))
-
-
-#: ``SimError.code`` for an absolute host-path model library on the batch
-#: backend (issue #3296).
-BATCH_MODELS_LIB_HOST_PATH_CODE = "models_lib_host_path"
-
-
-def _all_lib_refs(request: dict[str, Any]) -> list[tuple[str, str]]:
-    """Every ``(where, ref)`` string model-library ref in ``request``:
-    ``models.lib`` and each ``corners.process[].sections[]`` object's ``lib``."""
-    refs: list[tuple[str, str]] = []
-    models = request.get("models")
-    if isinstance(models, dict) and isinstance(models.get("lib"), str):
-        refs.append(("models.lib", models["lib"]))
-    corners = request.get("corners")
-    process = corners.get("process") if isinstance(corners, dict) else None
-    for i, entry in enumerate(process if isinstance(process, list) else []):
-        sections = entry.get("sections") if isinstance(entry, dict) else None
-        for j, section in enumerate(sections if isinstance(sections, list) else []):
-            if isinstance(section, dict) and isinstance(section.get("lib"), str):
-                refs.append((f"corners.process[{i}].sections[{j}].lib", section["lib"]))
-    return refs
-
-
-def _host_path_lib_refs(request: dict[str, Any]) -> list[tuple[str, str]]:
-    """Every ``(where, ref)`` model-library ref in ``request`` that is an
-    absolute host path. A ref that names an environment variable
-    (``$PDK_ROOT/...``) is left alone -- the runner expands it against its own
-    environment (but see :func:`_unresolved_pdk_var_refs` for ``$PDK``) -- while
-    a ``~`` is expanded on *this* host, so ``~/...`` is a host path too."""
-    return [
-        (where, ref)
-        for where, ref in _all_lib_refs(request)
-        if "$" not in ref and os.path.isabs(os.path.expanduser(ref))
-    ]
-
-
-#: ``$PDK`` / ``${PDK}`` but not ``$PDK_ROOT`` or ``$PDKS``.
-_PDK_VAR_RE = re.compile(r"\$(?:PDK(?![A-Za-z0-9_])|\{PDK\})")
-
-#: ``SimError.code`` for a ``$PDK`` model-library ref the runner cannot expand
-#: (issue #3917).
-BATCH_MODELS_LIB_PDK_VAR_CODE = "models_lib_pdk_unresolved"
-
-
-def _unresolved_pdk_var_refs(request: dict[str, Any]) -> list[tuple[str, str]]:
-    """Model-library refs naming ``$PDK`` / ``${PDK}`` when the request declares
-    no ``models.pdk``: the runner exports ``PDK_ROOT`` always but ``PDK`` only
-    from the declared variant, so the reference would reach ngspice unexpanded."""
-    models = request.get("models")
-    if isinstance(models, dict) and models.get("pdk"):
-        return []
-    return [(w, r) for w, r in _all_lib_refs(request) if _PDK_VAR_RE.search(r)]
-
-
-def _pdk_relative_form(ref: str) -> str | None:
-    """The ``{"pdk", "lib"}`` spelling of an absolute path laid out as
-    ``<root>/<variant>/libs.tech/...``, or ``None`` when the path does not sit
-    in a PDK variant directory."""
-    parts = os.path.expanduser(ref).split(os.sep)
-    if "libs.tech" not in parts:
-        return None
-    index = parts.index("libs.tech")
-    if index < 2 or not parts[index - 1]:
-        return None
-    return json.dumps({"pdk": parts[index - 1], "lib": "/".join(parts[index:])})
-
-
-def _validate_batch_models_lib(request: dict[str, Any]) -> None:
-    """Refuse an absolute host-path model library **before** any S3 write
-    (issue #3296), and an unexpandable ``$PDK`` ref (issue #3917).
-
-    The runner resolves ``models.lib`` on its own box, where this host's
-    ``/home/<user>/.volare/...`` does not exist, so the job would pay for an
-    instance launch and then fail with ``model library not found``. Not
-    refused: PDK-relative libs, ``$VAR`` forms (the runner expands them, except
-    ``$PDK`` with no ``models.pdk``), and any request with
-    ``options.stage_model_inputs: true`` (the library ships with the job).
-    """
-    from . import sim_staging
-
-    if sim_staging.stage_model_inputs_requested(request):
-        return
-    pdk_var_refs = _unresolved_pdk_var_refs(request)
-    if pdk_var_refs:
-        raise SimError(
-            "backend 'batch': the runner does not define $PDK unless the request "
-            "declares models.pdk, so the model library would reach ngspice "
-            "unexpanded ("
-            + "; ".join(f"{where}={ref!r}" for where, ref in pdk_var_refs)
-            + "). Declare models.pdk, or write the variant literally "
-            '(or use {"pdk": "<variant>", "lib": "<path under the variant dir>"}); '
-            "nothing was submitted",
-            code=BATCH_MODELS_LIB_PDK_VAR_CODE,
-        )
-    refs = _host_path_lib_refs(request)
-    if not refs:
-        return
-    details = []
-    for where, ref in refs:
-        relative = _pdk_relative_form(ref)
-        hint = f" -- use {relative}" if relative else ""
-        details.append(f"{where}={ref!r}{hint}")
-    raise SimError(
-        "backend 'batch': an absolute host-path model library does not exist "
-        "on the runner (" + "; ".join(details) + "). Name the library PDK-relative "
-        '({"pdk": "<variant>", "lib": "<path under the variant dir>"}) or set '
-        "options.stage_model_inputs: true to ship it with the job",
-        code=BATCH_MODELS_LIB_HOST_PATH_CODE,
-    )
-
-
-#: ``SimError.code`` for a ``models.pdk_root`` that is a directory on the
-#: submitting host (issue #4097).
-BATCH_MODELS_PDK_ROOT_HOST_PATH_CODE = "models_pdk_root_host_path"
-
-
-def _validate_batch_pdk_root(request: dict[str, Any]) -> None:
-    """Refuse a ``models.pdk_root`` that exists on this host **before** any S3
-    write (issue #4097). The value is forwarded verbatim to the runner, where
-    a submitter-local path is absent, so the job would launch and die with
-    ``no supported-layout PDK install``. A path that is not a directory here
-    is assumed runner-valid and passes; ``models.pdk``-only requests are
-    unaffected."""
-    models = request.get("models")
-    root = models.get("pdk_root") if isinstance(models, dict) else None
-    if not isinstance(root, str) or not root.strip() or "$" in root:
-        return
-    if not os.path.isdir(os.path.expanduser(root)):
-        return
-    raise SimError(
-        f"backend 'batch': models.pdk_root {root!r} is a directory on the "
-        "submitting host, but it is forwarded to the runner verbatim, where "
-        "that path does not exist. Drop models.pdk_root, name the variant with "
-        "models.pdk (the runner uses its own install) and pin this client's "
-        "install with $PDK_ROOT if needed; nothing was submitted",
-        code=BATCH_MODELS_PDK_ROOT_HOST_PATH_CODE,
-    )
 
 
 def _validate_batch_pdk_variant(
@@ -794,6 +689,9 @@ def resolve_batch_config(
         max_concurrent_jobs=max_concurrent_jobs,
         job_timeout_s=job_timeout_s,
         interrupted_grace_s=_resolve_interrupted_grace_s(batch_spec),
+        image_pointer_timeout_s=sim_batch_image._resolve_image_pointer_timeout_s(
+            batch_spec
+        ),
     )
     # Issue #2851: compare the published runner klt with this client, once per
     # request (all shards of a `hosts > 1` run), before any S3 write or launch.
@@ -802,7 +700,10 @@ def resolve_batch_config(
         _enforce_published_runner_version(request, assessment)
         diagnostic = _enforce_published_runner_features(request, assessment)
         config = replace(
-            config, feature_diagnostic=diagnostic, runner_images=assessment["images"]
+            config,
+            feature_diagnostic=diagnostic,
+            runner_images=assessment["images"],
+            runner_read_reason=assessment["reason"],
         )
         _enforce_published_engine_version_pin(request, assessment)
         # Issue #3251: refuse a PDK variant the published image does not ship.
@@ -827,7 +728,9 @@ def dry_run_runner_check(
 
     Return a warned or unverified feature diagnostic, otherwise None. runner_out stores
     status, client_klt_version and images for match, unknown and warn-mode mismatch
-    (#4675). An enforce mismatch raises BATCH_RUNNER_MISMATCH_CODE first (#4680).
+    (#4675), plus ``status_reason`` when a failed pointer read is why the runner is
+    unknown (issue #11336). An enforce mismatch raises BATCH_RUNNER_MISMATCH_CODE
+    first (#4680).
     Feature, engine-pin and job-size refusals propagate. config_out saves the resolved
     configuration so the caller avoids resolving and warning twice (#5674)."""
     from .sim import ENGINE_VERSION_UNMET_CODE
@@ -857,6 +760,8 @@ def dry_run_runner_check(
             client_klt_version=assessment["client_klt_version"],
             images=sim_batch_image.reportable_runner_images(assessment["images"]),
         )
+        if assessment["reason"] is not None:
+            runner_out["status_reason"] = assessment["reason"]
     if config_out is not None:
         config_out["config"] = config
     return config.feature_diagnostic
@@ -868,7 +773,9 @@ def _assess_published_runner(
     """Compare the published sim image's klt major.minor with the client,
     appending the #7857 pinned-client remedy when the client is the older
     side. Unavailable metadata leaves the runner-side preflight
-    authoritative."""
+    authoritative; ``reason`` then says whether the pointer read timed out,
+    failed or yielded an unusable record (issue #11336), for the ``enforce``
+    warning and the dry run's ``published_runner.status_reason``."""
     client = _provenance.klt_version()
     assessment: dict[str, Any] = {
         "status": "unknown",
@@ -876,10 +783,15 @@ def _assess_published_runner(
         "client_klt_version": client,
         "images": [],
         "message": None,
+        "reason": None,
+        "pointer_timeout_s": config.image_pointer_timeout_s,
     }
     pdk = (request.get("models") or {}).get("pdk")
-    images = config.runner_identities(str(pdk) if pdk else None)
+    pdk = str(pdk) if pdk else None
+    config = _with_runner_read(config, pdk)
+    images = config.runner_identities(pdk)
     assessment["images"] = images
+    assessment["reason"] = config.runner_read_reason
     client_release = _runner_gate_release(client)
     if not images or client_release is None:
         return assessment

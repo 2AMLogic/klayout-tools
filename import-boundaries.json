@@ -1591,6 +1591,7 @@
         "klayout_tools.sim_batch_launch_record",
         "klayout_tools.sim_batch_launch_seen",
         "klayout_tools.sim_batch_memory",
+        "klayout_tools.sim_batch_models",
         "klayout_tools.sim_batch_plan",
         "klayout_tools.sim_batch_observer",
         "klayout_tools.sim_batch_progress",
