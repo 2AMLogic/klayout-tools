@@ -121,6 +121,34 @@ describe("loadLayout", () => {
     );
   });
 
+  it("records the staged layout file's byte size as layout_file_bytes (issue #11073)", () => {
+    const dir = makeBlockDir("gf180-efuse-otp");
+    writeLayoutJson(
+      "gf180-efuse-otp",
+      validLayout("gf180-efuse-otp", { layout_file: "die_top.gds", downloadable: true }),
+    );
+    writeFileSync(join(dir, "output", "die_top.gds"), Buffer.alloc(18_466_594, 0));
+
+    const layout = loadLayout(dir);
+    expect(layout.layout_file).toBe("die_top.gds");
+    expect(layout.layout_file_bytes).toBe(18_466_594);
+  });
+
+  it("omits layout_file_bytes when layout_file is absent or its file is not a regular file", () => {
+    writeLayoutJson("no-layout-file", validLayout("no-layout-file"));
+    writeLayoutJson("missing-file", validLayout("missing-file", { layout_file: "missing.gds" }));
+    const dir = makeBlockDir("directory-not-file");
+    mkdirSync(join(dir, "output", "subdir.gds"), { recursive: true });
+    writeLayoutJson(
+      "directory-not-file",
+      validLayout("directory-not-file", { layout_file: "subdir.gds" }),
+    );
+
+    expect(loadLayout(join(root, "no-layout-file")).layout_file_bytes).toBeUndefined();
+    expect(loadLayout(join(root, "missing-file")).layout_file_bytes).toBeUndefined();
+    expect(loadLayout(join(root, "directory-not-file")).layout_file_bytes).toBeUndefined();
+  });
+
   it('accepts the "in design — simulation evidence" status (issue #62 canary blocks)', () => {
     writeLayoutJson(
       "gf180-bandgap",
