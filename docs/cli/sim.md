@@ -16126,6 +16126,16 @@ requested linear, decade or octave grid. For example, `oct 3 10 850` ends at
 approximately 806.35 Hz. For logarithmic grids, the check uses the length of
 ngspice’s original frequency vector, including any extra points selected by
 the effective `reltol`. It works with or without `complex_vectors`.
+For ngspice DC
+([#11271](https://github.com/2AMLogic/klayout-tools/issues/11271)), the
+sweep axis must cover the whole grid of `analysis.args`: ngspice steps the
+source from `start` by `step` until it passes `stop`, so a step that does not
+land on `stop` ends short of it (`V1 0 1 0.3` ends at 0.9) and `start ==
+stop` is a single point. Ascending and descending sweeps of a voltage source,
+current source, resistor or `temp` are recognised, and so is a two-source
+nested sweep when the first (inner) source's axis restarts for every outer
+value. An expression where a number is expected, an unrecognised source, or
+a grid that yields no point leaves the errors fatal.
 A missing, unreadable, wrong-axis or truncated waveform leaves the stepping
 errors fatal. The abort trailer also keeps them fatal.
 
