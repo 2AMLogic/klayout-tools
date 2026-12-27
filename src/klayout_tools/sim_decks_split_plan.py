@@ -3,39 +3,27 @@
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
-from functools import partial
+from collections.abc import Sequence
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from . import (
     sim_batch,
     sim_batch_async,
-    sim_batch_launch_record,
     sim_batch_plan,
     sim_batch_shard_map,
     sim_batch_shards,
     sim_decks_batch,
+    sim_decks_inputs,
+    sim_decks_jobs,
+    sim_decks_reattach,
     sim_decks_resume,
     sim_decks_shard_map,
 )
 from ._broken_pipe import print_diagnostic
-from .sim_batch_launch_record import shard_launch_unconfirmed
-from .sim_batch_refusal import BatchLaunchUnknown
-from .sim_decks_shard_map import BLOCKING_RUN_KEY, SLICES_KEY
+from .sim_decks_shard_map import BLOCKING_RUN_KEY, SLICES_KEY, slice_request
 from .sim_errors import SimError
 from .sim_request_overrides import _with_capacity_retries_override
-
-
-def _slice_request(request: dict[str, Any], ids: list[str]) -> dict[str, Any]:
-    from .sim_decks import DECKS_FIELD
-
-    wanted = set(ids)
-    return {
-        **request,
-        DECKS_FIELD: [
-            entry for entry in request[DECKS_FIELD] if entry.get("id") in wanted
-        ],
-    }
 
 
 def plan_slices(
@@ -106,22 +94,13 @@ class RecordedJobs:
             ),
         )
 
-    def unconfirmed_slices(self) -> list[list[str]]:
-        """The deck groups of jobs whose paid launch is still unconfirmed."""
-        return [
-            self.document[SLICES_KEY][e["index"]]
-            for e in self.document["shards"]
-            if shard_launch_unconfirmed(e)
-        ]
-
     def pending_slices(
         self, request: dict[str, Any], pending: list[dict[str, Any]]
     ) -> list[list[dict[str, Any]]]:
         """Keep recorded groups when skipping units would rebalance the shards."""
         by_id = {u["id"]: u for u in pending}
-        held = self.unconfirmed_slices()
         if not self.matches or not any(
-            (e.get("state") in ("pending", "submitted") or shard_launch_unconfirmed(e))
+            e.get("state") in ("pending", "submitted")
             and set(self.document[SLICES_KEY][e["index"]]) <= by_id.keys()
             for e in self.document["shards"]
         ):
@@ -139,15 +118,10 @@ class RecordedJobs:
             timeout_s=sim_batch_plan.deck_serial_worst_s(pending),
             check_runner=False,
         )
-        # An unconfirmed job already has its group, which cannot be split now.
         return [
             chunk
             for group in groups
-            for chunk in (
-                [group]
-                if [u["id"] for u in group] in held
-                else sim_decks_batch.balanced_slices(config, group)
-            )
+            for chunk in sim_decks_batch.balanced_slices(config, group)
         ]
 
     def warn_superseded(self, dispatch: dict[str, list[str]]) -> None:
@@ -173,52 +147,22 @@ class DeckJob:
     index: int
     ids: list[str]
     config: sim_batch.BatchConfig
-    spec: sim_batch.BatchJobSpec
     worker: dict[str, Any]
-    ceiling: dict[str, Any]
-    inputs_sha256: str
+    spec: sim_batch.BatchJobSpec | None = None
+    ceiling: dict[str, Any] | None = None
+    inputs_sha256: str | None = None
+    deck_inputs: dict[str, str] = field(default_factory=dict)
+    follow: sim_decks_jobs.RecordedJob | None = None
     job_id: str = ""
     upload_root: str | None = None
     submitted_at: str | None = None
-    #: The map row of an earlier paid launch that is still unconfirmed.
-    unconfirmed: dict[str, Any] | None = None
-
-    def keep_unconfirmed(self, old: dict[str, Any]) -> None:
-        """Keep ``old``'s job: it may still start, so it is never replaced."""
-        if old.get("inputs_sha256", self.inputs_sha256) != self.inputs_sha256:
-            raise BatchLaunchUnknown(
-                old["job_id"],
-                f"The inputs of deck(s) {', '.join(self.ids)} changed since their "
-                "paid launch, so no replacement was launched",
-            )
-        self.job_id, self.upload_root, self.unconfirmed = old["job_id"], None, old
-
-    def launch(
-        self,
-        watch: sim_batch._CapacityWatch,
-        manifest: sim_decks_shard_map.DeckShardManifest,
-        attached: sim_decks_shard_map.DeckShardManifest | None,
-    ) -> tuple[str | None, sim_batch.CapacityWaitObserved | None]:
-        """Launch the job if it needs it; only confirm an unconfirmed one."""
-        if self.unconfirmed is not None:
-            sim_batch_launch_record.confirmed_shard(
-                self.config, manifest, self.index, self.unconfirmed
-            )
-            return None, None
-        return watch.launch(
-            self.config,
-            self.job_id,
-            self.index,
-            on_phase=partial(manifest.mark, self.index),
-            attached=attached,
-        )
 
     def submit_if_needed(
         self,
         manifest: sim_decks_shard_map.DeckShardManifest,
         timestamps: sim_decks_batch.ClientTimestamps,
     ) -> None:
-        if self.upload_root is None:
+        if self.upload_root is None or self.spec is None:
             return
         self.submitted_at = timestamps.client_submitted_at = sim_batch._utc_now()
         sim_batch.submit_job(
@@ -243,6 +187,12 @@ class DeckJob:
         return bool(digest == self.inputs_sha256)
 
 
+def launch_config(prepared: list[DeckJob]) -> sim_batch.BatchConfig:
+    """The config of the run's launches. Followed jobs come first and keep the
+    request as written, without overrides such as ``--capacity-retries``."""
+    return next((j for j in prepared if j.follow is None), prepared[0]).config
+
+
 def _stage_jobs(
     pending_request: dict[str, Any],
     groups: list[list[str]],
@@ -254,14 +204,24 @@ def _stage_jobs(
 
     prepared = []
     for index, ids in enumerate(groups):
-        sub = _slice_request(pending_request, ids)
+        sub = slice_request(pending_request, ids)
         files, worker = sim_decks.stage_deck_job(sub, request_dir=request_dir)
         config, spec, ceiling = sim_decks_batch._prepare_decks_batch(
             sub, files, worker, capacity_wait_flag=wait
         )
         root, digest = sim_decks_shard_map.stage_inputs(spec, index, staging)
         prepared.append(
-            DeckJob(index, ids, config, spec, worker, ceiling, digest, upload_root=root)
+            DeckJob(
+                index,
+                ids,
+                config,
+                worker,
+                spec,
+                ceiling,
+                digest,
+                deck_inputs=sim_decks_inputs.staged_digests(root),
+                upload_root=root,
+            )
         )
 
     return prepared
@@ -275,13 +235,23 @@ def prepare(
     outdir: str,
     wait: float | None,
     recorded: RecordedJobs | None,
+    follow: Sequence[sim_decks_jobs.RecordedJob],
     staging: str,
 ) -> tuple[sim_decks_shard_map.DeckShardManifest, list[DeckJob]]:
     from . import sim_decks
 
     path = os.path.join(outdir, sim_batch.BATCH_SHARDS_FILENAME)
     groups = [[u["id"] for u in chunk] for chunk in slices]
-    prepared = _stage_jobs(pending_request, groups, request_dir, wait, staging)
+    # Collectors run first so they can release their slots before new launches.
+    prepared = []
+    for previous in follow:
+        config, worker = sim_decks_reattach.prepare_job(request, previous, request_dir)
+        prepared.append(
+            DeckJob(
+                0, previous.ids, config, worker, follow=previous, job_id=previous.job_id
+            )
+        )
+    prepared.extend(_stage_jobs(pending_request, groups, request_dir, wait, staging))
     config = prepared[0].config
     document = None
     if sim_decks_resume.retry_shards():
@@ -300,11 +270,14 @@ def prepare(
         if document
         else {}
     )
-    map_groups = list(groups)
-    pending_ids = {unit for group in groups for unit in group}
-    map_groups.extend(
-        list(group) for group in old_rows if pending_ids.isdisjoint(group)
-    )
+    map_groups = [job.ids for job in prepared]
+    pending_ids = {unit for group in map_groups for unit in group}
+    # A mixed resume map describes only the work of this invocation. A
+    # reservation retry also needs the completed rows of the original plan.
+    if not follow or sim_decks_resume.retry_shards():
+        map_groups.extend(
+            list(group) for group in old_rows if pending_ids.isdisjoint(group)
+        )
     order = {unit["id"]: i for i, unit in enumerate(request[sim_decks.DECKS_FIELD])}
     map_groups.sort(key=lambda group: order[group[0]])
     indexes = {tuple(group): i for i, group in enumerate(map_groups)}
@@ -317,9 +290,10 @@ def prepare(
         key = tuple(job.ids)
         job.index = indexes[key]
         old = old_rows.get(key)
-        if old and shard_launch_unconfirmed(old):
-            job.keep_unconfirmed(old)
-            prior[str(job.index)] = {**old, "index": job.index}
+        if job.follow is not None:
+            entry = {**job.follow.entry, "index": job.index}
+            job.follow = replace(job.follow, entry=entry)
+            prior[str(job.index)] = entry
         elif recorded and old and job.can_reuse(old):
             job.job_id = old["job_id"]
             job.upload_root = None
@@ -328,6 +302,7 @@ def prepare(
                 "state": "submitted",
                 "index": job.index,
                 "inputs_sha256": job.inputs_sha256,
+                **sim_decks_jobs.job_fields(job.config, job.deck_inputs),
             }
         else:
             job.job_id = sim_batch.new_job_id()
@@ -337,6 +312,7 @@ def prepare(
                 sim_decks_shard_map.units_digest(job.ids),
                 job_ceiling=job.ceiling,
                 inputs_sha256=job.inputs_sha256,
+                **sim_decks_jobs.job_fields(job.config, job.deck_inputs),
             )
 
     manifest = sim_decks_shard_map.DeckShardManifest(
@@ -354,12 +330,13 @@ def prepare(
     )
     if recorded:
         recorded.warn_superseded({job.job_id: job.ids for job in prepared})
+    sim_decks_jobs.keep_records(request, outdir)
     manifest.flush()
-    if manifest.hosts > 1:
+    if groups and (len(groups) > 1 or (not follow and manifest.hosts > 1)):
         print_diagnostic(
-            f"klt sim: notice: splitting {sum(len(job.ids) for job in prepared)} "
-            f"decks into {len(prepared)} batch jobs of at most "
-            f"{max(len(job.ids) for job in prepared)} decks each "
+            f"klt sim: notice: splitting {sum(map(len, groups))} "
+            f"decks into {len(groups)} batch jobs of at most "
+            f"{max(map(len, groups))} decks each "
             f"(shard map: {manifest.path})",
         )
 
@@ -384,12 +361,19 @@ def run_pending(
     launch's report (issue #9944)."""
     from . import sim_batch_observer, sim_decks, sim_decks_split
 
-    recorded = RecordedJobs.read(request, outdir) if resume else None
-    # A batch-set member plans afresh, unless that would replace an unconfirmed job.
-    member = sim_batch_observer.current_job_observer() is not None
-    if member and recorded and not recorded.unconfirmed_slices():
-        recorded = None
-    if not pending:
+    recorded = None
+    follow: list[sim_decks_jobs.RecordedJob] = []
+    occupied = 0
+    if resume and sim_batch_observer.current_job_observer() is None:
+        recorded = RecordedJobs.read(request, outdir)
+    if resume and pending:
+        follow, pending = sim_decks_reattach.plan(
+            request, pending, request_dir=request_dir, outdir=outdir
+        )
+        occupied = sim_decks_reattach.occupied_slots(
+            request, pending, follow, outdir=outdir
+        )
+    if not pending and not follow:
         if recorded:
             recorded.warn_superseded({})
         return sim_decks._build_deck_report(
@@ -401,22 +385,34 @@ def run_pending(
             max_workers=1,
         )
     pending_ids = [unit["id"] for unit in pending]
-    pending_request = _slice_request(request, pending_ids)
+    pending_request = slice_request(request, pending_ids)
     # Apply the launch flag to the dispatch, preserving older maps' request identity.
     pending_request = _with_capacity_retries_override(pending_request, capacity_retries)
     retained = recorded.pending_slices(pending_request, pending) if recorded else []
-    slices = retained or sim_decks_split.plan_slices(pending_request, pending)
+    slices = retained or (plan_slices(pending_request, pending) if pending else [])
     # A replacement for a recorded run needs a durable ID even if it now fits
     # in a single job. Use the same write-before-upload plan on every resume.
-    if len(slices) > 1 or recorded or sim_decks_resume.retry_shards():
+    # Only that plan can hold a job back for a slot.
+    if (
+        len(follow) + len(slices) > 1
+        or ((recorded or occupied) and slices)
+        or sim_decks_resume.retry_shards()
+        or (follow and follow[0].unconfirmed and follow[0].manifest is not None)
+    ):
         return sim_decks_split.run_split(
             request,
             pending_request,
             slices,
             recorded=recorded,
+            follow=follow,
+            occupied=occupied,
             request_dir=request_dir,
             outdir=outdir,
             capacity_wait_flag=capacity_wait_flag,
+        )
+    if follow:
+        return sim_decks_reattach.collect_job(
+            request, follow[0], request_dir=request_dir, outdir=outdir
         )
     files, worker_request = sim_decks.stage_deck_job(
         pending_request, request_dir=request_dir

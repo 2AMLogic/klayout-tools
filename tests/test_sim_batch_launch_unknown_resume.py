@@ -161,6 +161,44 @@ def _deck_report(deck_id):
     }
 
 
+@pytest.mark.parametrize("submit_only", [False, True])
+def test_deck_receipt_keeps_timed_out_job_past_startup_grace(
+    tmp_path, monkeypatch, capsys, submit_only
+):
+    runner = _install_fake_batch_transport(monkeypatch, runner=_FakeRunner())
+    cloud = _Fleet(runner, sb._run_subprocess)
+    monkeypatch.setattr(sb, "_run_subprocess", cloud)
+    monkeypatch.setattr(sim_batch_launch_record, "_ATTACH_UNSTARTED_GRACE_S", 0)
+    _number_jobs(monkeypatch)
+    job_id = "klt-sim-1"
+    cloud.timeouts.add(job_id)
+    runner.outputs_by_job[job_id] = _deck_report("d0")
+    path = _write_request(tmp_path, _request(tmp_path, count=1))
+    outdir = tmp_path / "out"
+    args = ["sim", str(path), "-o", str(outdir), "--format", "json"]
+
+    assert main([*args, "--submit-only"] if submit_only else args) == 1
+    assert _stderr_json(capsys)["error"]["job_id"] == job_id
+    receipt_path = outdir / sb.BATCH_RECEIPT_FILENAME
+    receipt = json.loads(receipt_path.read_text())
+    assert receipt["launch_state"] == "launching"
+    assert receipt["launch_outcome_unknown"] is True
+    # Unlike an interrupted client, a paid timeout cannot age into a retry.
+    receipt["launch_started_at"] = "2020-01-01T00:00:00+00:00"
+    receipt_path.write_text(json.dumps(receipt))
+    monkeypatch.setattr(sb, "job_exists", lambda config, job_id: False)
+    assert main([*args, "--resume"]) == 1
+    error = _stderr_json(capsys)["error"]
+    assert (error["code"], error["job_id"]) == ("batch_launch_unknown", job_id)
+    assert cloud.launched() == [job_id]
+
+    monkeypatch.setattr(sb, "job_exists", lambda config, job_id: True)
+    cloud.states[job_id] = "done"
+    assert main([*args, "--resume"]) == 0
+    assert json.loads(capsys.readouterr().out)["passed"] == 1
+    assert cloud.launched() == [job_id]
+
+
 def _split_member(tmp_path, monkeypatch):
     """Two decks, one per job: ``d0``'s launch times out unconfirmed and
     ``d1``'s job is interrupted, so the set retries the member."""

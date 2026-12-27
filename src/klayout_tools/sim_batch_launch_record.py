@@ -268,12 +268,13 @@ def _probe_launch(
     return listed, None
 
 
-def _wait_for_unknown_launch(
+def wait_for_unknown_launch(
     config: BatchConfig,
     job_id: str,
     run: CommandRunner,
     sleep: Callable[[float], None] | None = None,
 ) -> None:
+    """Wait for evidence of a timed-out paid launch without authorizing a retry."""
     remaining_s = grace_s = min(_ATTACH_UNSTARTED_GRACE_S, config.poll_timeout_s)
     while True:
         confirmed, unreadable = _probe_launch(config, job_id, run)
@@ -314,7 +315,7 @@ def confirmed_shard(
     from . import sim_batch
 
     with attach_through(manifest.path):
-        _wait_for_unknown_launch(
+        wait_for_unknown_launch(
             config, str(entry["job_id"]), sim_batch._run_subprocess, sleep
         )
     manifest.mark(index, "launched")
@@ -349,7 +350,7 @@ def never_launched(config: BatchConfig, job: sim_batch_receipt.ResumableJob) -> 
         return False
     run = sim_batch._run_subprocess
     if receipt.get(OUTCOME_UNKNOWN) is True:
-        _wait_for_unknown_launch(config, job_id, run)
+        wait_for_unknown_launch(config, job_id, run)
         return False
     started_s = _age_s(receipt, "launch_started_at")
     landed_by_s = _landed_by_s(receipt, started_s)
