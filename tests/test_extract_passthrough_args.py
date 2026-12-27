@@ -78,6 +78,7 @@ OTHER_COMMON_FLAGS = frozenset(
         "--help",
         "-o",
         "--output",
+        "--check",
         "--deck",
         "--format",
         "--pdk",
