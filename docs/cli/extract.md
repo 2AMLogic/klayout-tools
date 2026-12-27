@@ -8674,6 +8674,10 @@ reader parses it back), so this is a no-op for correctness but means running
 the same `--spef` request twice in a row against an unchanged input layout
 produces byte-identical output, matching the same reproducibility guarantee
 `klt place-and-route`'s DEF→GDS merge makes for GDS2 output (issue #1367).
+That holds at one klt version: `*DATE` is fixed, but the `*VERSION` line names
+the klt version, so a byte-compare across klt pins needs the one-line
+normalization in ["Comparing SPEFs across klt pins"](#comparing-spefs-across-klt-pins-version-issue-11544)
+below.
 
 **`--def-net-connections <def_path>` (issue #961)** parses a routed DEF's
 own `NETS` section for each net's real `(instance, pin)` connections — in
@@ -8972,12 +8976,60 @@ therefore never carries the producing checkout's absolute path, so a committed
 the file's location. `spef_content_hash` binds the report to the SPEF's bytes
 instead — the SPEF is reproducible (fixed `*DATE`, issue #1627), so the digest
 is the same from any checkout at one klt version (the `*VERSION` header line
-names the klt version). `klt sta` reports its own `spef_content_hash` in the
+names the klt version, so the digest changes on a klt pin bump even when the
+parasitics did not — "Comparing SPEFs across klt pins", below). `klt sta`
+reports its own `spef_content_hash` in the
 same form. Reports committed at `schema_version` 4 keep the plain absolute
 string (docs/json-contract.md, "Path fields: envelope vs. plain string");
 `--format text` prints either shape without a traceback (`spef_path:
 layout/block.spef`, or `<outside repo>` for an external SPEF). Rationale and
 the #9226/#9187 precedent: `docs/json-contract.md`.
+
+#### Comparing SPEFs across klt pins (`*VERSION`, issue #11544)
+
+Three header lines look alike and are not the same kind of thing. The
+`*SPEF "IEEE 1481-1999"` line is the **format declaration** — the standard the
+file is written against, the same on every klt pin. `*DATE` is the **fixed
+placeholder** above, the same on every pin too. `*VERSION` is **producer
+metadata**: the klt version that wrote the file (`klt --version`'s own build
+identity, `"unknown"` when no git provenance can be recovered). It is the one
+line the writer derives from the klt version, so it changes on every klt
+bump whether or not the extraction did: for identical parasitics, a bump
+moves exactly this one line and nothing else (checked on
+`sky130_fd_sc_hd__inv_1.gds` with the sky130 deck: 723 bytes at 0.10.0, 724
+at 0.10.12, line 6 the only difference —
+`tests/test_extract_spef_sha256.py` pins it).
+
+`spef_content_hash` and `spef_sha256` are digests of the **original emitted
+bytes**, header included, so both change on that bump along with the file —
+as does any whole-file SHA-256 a gate takes itself, and the
+`spef_content_hash` a `klt sta` run on that SPEF reports. A regeneration gate
+that byte-compares SPEFs, or pins those digests, across a klt pin bump
+therefore reports drift on **every** bump, identical parasitics or not: the
+difference means "the files differ", not "the parasitics differ".
+
+To compare **parasitics** across pins, normalize just the `*VERSION` header
+in comparison copies and compare those. The committed files stay as written:
+
+```sh
+sed '/^\*VERSION /d' old.spef | sha256sum
+sed '/^\*VERSION /d' new.spef | sha256sum
+```
+
+`*VERSION` occurs exactly once, in the header, and the column-0-anchored
+pattern drops that line and nothing else (a `//` comment mentioning it does
+not match). A header-only version difference then compares **equal**; a
+changed `*CAP` or `*RES` value — copied verbatim from `parasitics.nets[]` —
+still compares **different**. Normalize no more than that one line: dropping
+the whole header would also hide a changed `*DESIGN`, which is a real
+difference. The normalized digest belongs to the comparison copy only — it
+is not `spef_content_hash` or `spef_sha256`, which stay the digests of the
+original bytes, and `--backend batch` verifies the SPEF it collects against
+`spef_sha256` exactly as written.
+
+[`klt place-and-route`](place-and-route.md)'s `post_route_spef` pass writes
+its SPEF with this same writer, so the same rule applies there
+(["Comparing the SPEF across klt pins"](place-and-route.md#comparing-the-spef-across-klt-pins-version-issue-11544)).
 
 ### Slimming the parasitics report (`--report-parasitics {full,slim}`, issue #5816)
 
@@ -11833,8 +11885,8 @@ numbering described in
 | `label_scope`      | string                     | Additive field (issue #9298), present only under `--label-scope`: the applied scope, `"top"` -- nets were named from the labels drawn directly in the top cell `top` only, sub-cell labels were ignored, and `warnings[]` carries the "extraction is flat" disclosure. `klt extract --check <report> --rerun` replays the flag from it. Absent on an unflagged run. See "Top-cell label scope" below. |
 | `label_layers`     | object \| `null`           | Additive field (issue #2656). The `--label-layer` override this run read net/pin names through — `{"<role>": [layer, datatype] \| null, ...}`, keys sorted — or `null` when the flag was never given. The record of *which GDS purpose a run read names from*, which the `deck` name alone no longer answers once it can be overridden; `klt extract --check <report> --rerun` reads it back and replays the same purposes. See "Overriding a deck's label layers". |
 | `spef_path`        | object \| `null`           | Additive field (issue #948). The written SPEF file as a `{"path", "scope"}` envelope when `--spef` was given (`schema_version` 5, issue #9586; a plain absolute path string in `schema_version` 4 reports): `scope: "repo"` with a repo-relative `path` inside the checkout containing the input layout, `{"path": null, "scope": "external"}` outside it. `null` when `--spef` was omitted. See "SPEF export".                       |
-| `spef_content_hash` | string \| `null`          | Additive field (issue #9586). `sha256:<hex>` of the written SPEF file's bytes when `--spef` was given; `null` otherwise. Stable across checkouts (the SPEF's `*DATE` is fixed, issue #1627), and the same form `klt sta`'s `spef_content_hash` reports. **Same digest of the same bytes as `spef_sha256` (next row)**, differing only in the `sha256:` prefix: a deliberate dual encoding (issue #9611), not an accident. This prefixed form is for a consumer that cites the SPEF the way `klt sta` does, so a committed extract report and a committed STA report match; the bare-hex `spef_sha256` is the form `--backend batch` verifies against. Both are `null` when `--spef` was omitted. See "SPEF export". |
-| `spef_sha256`      | string \| `null`           | Additive field (issue #9587). SHA-256 hex digest of the written SPEF bytes. **Same digest of the same bytes as `spef_content_hash` (previous row)**, without its `sha256:` prefix: a deliberate dual encoding (issue #9611), not an accident. This bare-hex form is the one `--backend batch` verifies the collected SPEF against, matching `netlist_sha256`; the `sha256:`-prefixed `spef_content_hash` is the form `klt sta` records. Both are `null` when `--spef` was omitted, and neither is removed or renamed without a `schema_version` bump. `null` exactly when `spef_path` is, for a report this client derives; under `--backend batch` the report is the runner's, passed through, so the key is always present but may be `null` independently of `spef_path` when the runner omits it (e.g. a runner behind the client under a relaxed `batch.runner_version_check`). The SPEF header's `*DATE` is a fixed placeholder, so repeated runs on one build give the same digest; like `netlist_sha256` it hashes written bytes, so do not pin it across `klayout` builds. `--backend batch` checks the SPEF it collects from the runner against it (see "Batch backend"). |
+| `spef_content_hash` | string \| `null`          | Additive field (issue #9586). `sha256:<hex>` of the written SPEF file's bytes when `--spef` was given; `null` otherwise. Stable across checkouts at one klt version (the SPEF's `*DATE` is fixed, issue #1627; `*VERSION` names the klt version, so a pin bump moves the digest even when the parasitics did not — see "Comparing SPEFs across klt pins", issue #11544), and the same form `klt sta`'s `spef_content_hash` reports. **Same digest of the same bytes as `spef_sha256` (next row)**, differing only in the `sha256:` prefix: a deliberate dual encoding (issue #9611), not an accident. This prefixed form is for a consumer that cites the SPEF the way `klt sta` does, so a committed extract report and a committed STA report match; the bare-hex `spef_sha256` is the form `--backend batch` verifies against. Both are `null` when `--spef` was omitted. See "SPEF export". |
+| `spef_sha256`      | string \| `null`           | Additive field (issue #9587). SHA-256 hex digest of the written SPEF bytes. **Same digest of the same bytes as `spef_content_hash` (previous row)**, without its `sha256:` prefix: a deliberate dual encoding (issue #9611), not an accident. This bare-hex form is the one `--backend batch` verifies the collected SPEF against, matching `netlist_sha256`; the `sha256:`-prefixed `spef_content_hash` is the form `klt sta` records. Both are `null` when `--spef` was omitted, and neither is removed or renamed without a `schema_version` bump. `null` exactly when `spef_path` is, for a report this client derives; under `--backend batch` the report is the runner's, passed through, so the key is always present but may be `null` independently of `spef_path` when the runner omits it (e.g. a runner behind the client under a relaxed `batch.runner_version_check`). The SPEF header's `*DATE` is a fixed placeholder, so repeated runs on one build give the same digest; like `netlist_sha256` it hashes written bytes, so do not pin it across `klayout` builds or klt pins (`*VERSION` names the klt version — "Comparing SPEFs across klt pins", issue #11544). `--backend batch` checks the SPEF it collects from the runner against it (see "Batch backend"). |
 | `subcircuit`       | object \| `null`           | Additive field (issue #2245). The sliced sub-circuit deck when `--subcircuit` was given -- `{"cell", "path", "sha256", "pins": [{"name", "role"}, ...], "device_count", "net_count", "instance_line", "excluded_parasitics": {"r_count", "c_count", "l_count", "resistance_ohm", "capacitance_ff"}, "warnings": [...]}` -- `null` otherwise. `pins` is in the order the written `.SUBCKT` header declares them (`role`: `"boundary"` for a real port, `"parasitic"` for a reference node only a kept parasitic element needs); `device_count`/`net_count` count what that `.SUBCKT` carries, parasitic R/C/L included (unlike the top-level counts, which stay the schematic-equivalent whole-extraction figures); `excluded_parasitics` accounts for every element the boundary rule attributed to the parent deck. `path` is the written deck as a `{"path", "scope"}` envelope since `schema_version` 7 (issue #9639; a plain absolute path string in `schema_version` <= 6 reports): `scope: "repo"` with a repo-relative `path` inside the checkout containing the input layout, `{"path": null, "scope": "external"}` outside it or in a git-ignored directory — so a `--subcircuit` report passes `klt env-provenance lint-envelope`. **A caller chaining on the written deck** takes the path it passed as `--subcircuit-output` (or the default derived from its `-o`), or `subcircuit.path.path` resolved against the layout's checkout; `subcircuit.sha256` binds the report to the written bytes whatever the scope, and the Python `run_extract` return keeps the real path. See "Sub-circuit isolation". |
 | `provenance`       | object                     | Shared reproducibility block (`klt_version`, `klayout_version`, `pdk`, `deck`, `input`) defined once in [`docs/json-contract.md`](../json-contract.md). Its `pdk` mirrors the resolved PDK as `{name, source, version}` (the richer `pdk` field above carries `root`); `deck` pins the extraction deck by name and `sha256:` content hash, plus a `released` tri-state signal (issue #1193, non-fatal) for whether that hash ships in any released `klayout-tools` version -- `false` flags an unreleased/dev-edited deck, `null` when unresolvable (e.g. the generated deck history table is missing) -- and an `options` key (issue #595) echoing `--deck-option`'s resolved mapping when non-empty (omitted entirely otherwise) -- see "Selecting a shared-geometry resistor flavour" below; `input` pins the input layout file (`path`, distinct from `netlist_sha256`, which hashes the *written* netlist) by `sha256:` content hash. |
 
