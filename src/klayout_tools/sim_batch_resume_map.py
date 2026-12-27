@@ -11,6 +11,7 @@ import os
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
+from .sim_batch_launch_fields import set_shared_selection
 from .sim_batch_launch_seen import publish_shard_map
 from .sim_remote import _lost_shard_corner
 
@@ -288,3 +289,70 @@ def resumes_a_recorded_shard(
         manifest.prior, manifest.probed, corner_points, manifest.missing_jobs
     )
     return bool(kept)
+
+
+def open_shard_manifest(
+    artifacts_dir: str,
+    shard_fingerprint: str | None,
+    hosts: int,
+    *,
+    resume: bool,
+    config: BatchConfig,
+    request_identity: dict[str, Any] | None = None,
+    submit_only: bool = False,
+) -> _ShardManifest | None:
+    """Open the run's shard map, recording where the jobs live (issue #3896);
+    ``None`` when the request has no fingerprint to key it by."""
+    if shard_fingerprint is None:
+        return None
+    from .sim_batch import _ShardManifest  # deferred: it imports this module
+
+    return _ShardManifest.open(
+        artifacts_dir,
+        shard_fingerprint,
+        hosts,
+        resume=resume,
+        submit_only=submit_only,
+        location={
+            "jobs_prefix": getattr(config, "jobs_prefix", None),
+            "region": getattr(config, "region", None),
+            "profile": getattr(config, "profile", None),
+            # Only a sharded --submit-only records it (issue #4620).
+            **(request_identity or {}),
+        },
+    )
+
+
+def merge_resume_environment(
+    harvested: dict[str, Any] | None,
+    dispatched: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Combine provenance for harvested and dispatched shards (issue #6423).
+
+    Keep harvested map order, then dispatch order, preserving unknown shard
+    entries and dispatch-level signals. A job observed in both phases uses
+    the newer dispatch observation once. Single-job dispatch metadata belongs
+    inside ``fleet[]``, never at the fleet level. Neither input is mutated.
+    """
+    if harvested is None:
+        return dispatched
+    if dispatched is None:
+        return harvested
+    if isinstance(dispatched.get("fleet"), list):
+        result = dict(dispatched)
+        dispatched_fleet = dispatched["fleet"]
+    else:
+        result = {}
+        dispatched_fleet = [dispatched]
+    dispatched_jobs = {
+        entry["job_id"]
+        for entry in dispatched_fleet
+        if isinstance(entry, dict) and entry.get("job_id") is not None
+    }
+    result["fleet"] = [
+        entry
+        for entry in harvested["fleet"]
+        if not (isinstance(entry, dict) and entry.get("job_id") in dispatched_jobs)
+    ] + dispatched_fleet
+    set_shared_selection(result, result["fleet"])
+    return result

@@ -11,7 +11,12 @@ import subprocess
 import pytest
 
 from helpers.subprocess_fakes import fake_completed
-from klayout_tools import sim, sim_batch_reattach, sim_batch_transport
+from klayout_tools import (
+    sim,
+    sim_batch_job_lookup,
+    sim_batch_reattach,
+    sim_batch_transport,
+)
 from klayout_tools import sim_batch as sb
 from test_sim_batch import (
     _attach,
@@ -62,7 +67,7 @@ def test_attach_reports_a_non_404_probe_failure_as_a_transport_error(tmp_path, s
 
     assert stderr in str(excinfo.value)
     assert "never submitted" not in str(excinfo.value)
-    assert excinfo.value.code == sim_batch_reattach.BATCH_JOB_LOOKUP_FAILED_CODE
+    assert excinfo.value.code == sim_batch_job_lookup.BATCH_JOB_LOOKUP_FAILED_CODE
     assert runner.argvs_matching("status.json") == []
     assert runner.argvs_matching("launch") == []
 
@@ -121,11 +126,13 @@ def test_poll_retries_credential_read_on_its_own_clock(tmp_path, runner, failed_
 
 def test_unreadable_poll_preserves_interrupted_clock(tmp_path, runner, failed_read):
     runner.queue("status.json", fake_completed(_status("interrupted")))
-    runner.default = failed_read
+    runner.queue("status.json", failed_read)
+    runner.queue("status.json", failed_read)
+    runner.queue("status.json", fake_completed(_status("interrupted")))
     with pytest.raises(sb.BatchJobInterrupted) as error:
         _poll_with_clock(tmp_path, runner, interrupted_grace_s=20)
-    assert error.value.last_state == "interrupted" and error.value.interrupted_s == 20
-    assert len(runner.argvs_matching("status.json")) == 3 and runner.sleeps == []
+    assert error.value.last_state == "interrupted" and error.value.interrupted_s == 30
+    assert len(runner.argvs_matching("status.json")) == 4 and runner.sleeps == []
 
 
 def test_persistent_credential_failure_respects_poll_timeout(
@@ -270,7 +277,7 @@ def test_shard_resume_does_not_resubmit_a_pending_shard_on_a_throttled_probe(
 # --resume: a job that cannot be looked up is not a missing one (issue #10605)
 # --------------------------------------------------------------------------- #
 
-_LOOKUP_FAILED = sim_batch_reattach.BATCH_JOB_LOOKUP_FAILED_CODE
+_LOOKUP_FAILED = sim_batch_job_lookup.BATCH_JOB_LOOKUP_FAILED_CODE
 _MISSING = "An error occurred (404) when calling the HeadObject operation: Not Found"
 
 
