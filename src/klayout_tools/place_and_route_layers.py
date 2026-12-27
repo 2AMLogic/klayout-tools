@@ -173,6 +173,20 @@ def _signal_layer_range(
     return _ROUTING_LAYER_RANGE.get(cell_library)
 
 
+def _required_signal_layer_range(
+    cell_library: str, library: dict[str, Any] | None
+) -> str:
+    """The range ``set_routing_layers -signal`` opens for a library the
+    request validation has already established is known: ``request.library.
+    route_layers`` when given, else the built-in range. Unlike
+    :func:`_signal_layer_range` an unverified library raises here -- a hard
+    failure rather than a silent ``None``, kept for the two emitters that
+    would otherwise each repeat this lookup (the route stage, `--eco`)."""
+    if library is not None and "route_layers" in library:
+        return library["route_layers"]
+    return _ROUTING_LAYER_RANGE[cell_library]
+
+
 def _signal_routing_layers(
     cell_library: str, library: dict[str, Any] | None = None
 ) -> tuple[str, ...] | None:

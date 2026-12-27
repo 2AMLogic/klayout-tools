@@ -8,7 +8,7 @@ digital engine class — Yosys + OpenROAD — RTL→GDS as a first-class `klt`
 flow").
 
 ```
-klt place-and-route <request> [--pdk VARIANT] [--pdk-root ROOT] [--backend local|batch] [--wait-for-capacity SECONDS] [--format text|json]
+klt place-and-route <request> [--pdk VARIANT] [--pdk-root ROOT] [--backend local|batch] [--wait-for-capacity SECONDS] [--from-def DEF | --eco ECO] [--format text|json]
 ```
 
 This is the build phase carried by two accepted Phase 1 documents — read
@@ -45,6 +45,9 @@ Like `klt synthesize`/`klt lvs`/`klt sim`, `klt place-and-route` takes a
 - `--from-def <DEF>` — run *only* the DEF→GDS merge on an existing routed
   DEF (no OpenROAD stage). See
   [Merging a committed routed DEF (`--from-def`)](#merging-a-committed-routed-def---from-def-issue-7721).
+- `--eco <ECO>` — apply a caller-listed edit set to an already-routed ODB or
+  DEF incrementally and measure the repaired design (issue #11364). See
+  [Incremental post-route repair (`--eco`)](#incremental-post-route-repair---eco-issue-11364).
 - `--format` — `text` (default, a human-readable summary) or `json`.
 
 ## Engine
@@ -789,7 +792,9 @@ changes that net's own routing, so this mirrors ORFS's own
 `repair_antennas` to route/legalize each newly inserted diode. `check_antennas`
 then reports the post-repair violation count (`antenna_violation_count`)
 before `write_def`, and writes the per-pin detail behind it (see "Which pins
-violate" below).
+violate" below). The stage also writes `<top>_route.guide`, its as-built
+global-route guides (issue #11364): a DEF carries no guides, and this is the
+file `--eco` reads back with a routed DEF.
 
 ## Resuming an interrupted run (`--resume`, issue #4411)
 
@@ -1064,6 +1069,174 @@ backannotate_def(
 
 Run `pytest tests/test_def_backannotation.py` to generate the fixtures and
 compare child and parent schematics against the same streamed layout.
+
+## Incremental post-route repair (`--eco`, issue #11364)
+
+`--resume` reuses whole stages and `--from-def` only re-merges a stream, so
+before `--eco` the one way to change a routed netlist or placement -- to fix
+the max-transition and max-capacitance violators `klt sta` reports -- was a
+fresh run of the stages, which at scale replaces most of one set of
+violators with a new one. `--eco` applies an edit set the caller lists, to
+the routed database the caller already has, inside one incremental
+global-route session, and measures the result:
+
+```
+klt place-and-route <request> --eco <eco.json>
+```
+
+**Inputs.** The positional request is the original run's own document. It
+resolves the liberty (`pdk.cell_library`/`corner`), the LEF pair (for a DEF
+input), the routing layers, the wire RC model (`io.layer_v`, or
+`library.wire_rc`) and the timing constraints exactly as a stage does, so
+the before/after numbers are measured the way the route stage measures its
+own. Only `hdl_toplevel` and `pdk.cell_library` are required -- the
+`--from-def` contract. `post_route_spef`, `macro_views` and
+`utilization_search` are refused by name: each names flow work a repair
+never does.
+
+The ECO document names the database, the parasitics and the edits; relative
+paths resolve against the document's own directory:
+
+```json
+{
+  "odb": ".klt/place-and-route/gcd_route.odb",
+  "spef": ".klt/place-and-route/gcd_route.spef",
+  "edits": [
+    {"op": "resize", "instance": "_149_", "cell": "sky130_fd_sc_hd__nor2b_4"},
+    {"op": "insert_buffer", "cell": "sky130_fd_sc_hd__buf_2", "net": "_126_",
+     "load_pins": ["_173_/B", "_241_/B"], "location": [30.0, 12.0]}
+  ]
+}
+```
+
+- `odb`, or `def` plus `guides` -- the routed database, exactly one form.
+  An ODB carries its global-route guides. A DEF carries none, so `def`
+  requires `guides`: the route stage's own `<top>_route.guide`, written
+  after its last `detailed_route`. Without the originals the incremental
+  session has no routing to preserve, and the engine leaves the design
+  unrouted; a DEF without `guides` is refused before OpenROAD starts.
+- `spef` (optional) -- the extracted parasitics the caller's violator list
+  was measured against. It is read for the `before` measurement only: once
+  the design is edited it is stale, so `after` is never measured against it
+  and the response says so (`eco.electrical_checks.
+  input_spef_times_the_edited_design: false`).
+- `edits` -- at least one of:
+  - `resize`: swap `instance`'s master for the library `cell`, which must
+    have the same ports.
+  - `insert_buffer`: insert one `cell` buffer on `net`. `load_pins`
+    (optional) names the loads that move behind the buffer, each of which
+    must be on `net`; omitted, the buffer sits right after the driver and
+    every load moves. `location` (optional, `[x_um, y_um]`) is a placement
+    hint the legalizer snaps to a site. `name` (optional) is the base name
+    of the inserted instance; the engine makes it unique, so the as-built
+  names are read back and reported.
+
+**What runs.** Two OpenROAD sessions, neither a stage of the flow. The
+repair session loads the database, the liberty and the constraints, then:
+
+1. measures the unedited design: with a `spef`, right after `read_spef`
+   (basis `input_spef`); then after `estimate_parasitics -global_routing`
+   (basis `global_routing_estimate`);
+2. opens `global_route -start_incremental`. When the edit set inserts a
+   buffer, one `detailed_placement` pass precedes it: the engine's
+   `insert_buffer` legalizes the new cell through the placer, which a fresh
+   session has not initialized, and on a legal input that pass moves
+   nothing (`eco.placement` reports what moved);
+3. looks every name the edits list up exactly -- instance, net, load pin,
+   library cell -- and fails, naming the `edits[i]` entry, before any edit
+   applies; then applies them, buffer insertions first, then resizes;
+4. `remove_fillers`, `detailed_placement`, `check_placement`,
+   `global_route -end_incremental`, `detailed_route`, then
+   `filler_placement` of the filler masters the input had and
+   `global_connect`;
+5. writes the guides before and after the session, the repaired DEF, the
+   as-built Verilog (physical-only cells stripped exactly as the route
+   stage strips them) and the ODB.
+
+No `initialize_floorplan`, `global_placement`, `clock_tree_synthesis` or
+plain `global_route` call runs. The after session is a fresh `read_db` of
+the repaired ODB with the same constraints and the global-routing estimate:
+after an incremental session the router's own route state under-reports
+the pins its routes reach (`EST-0026`, which the route stage's own log
+carries after `repair_antennas`), and a fresh process never does.
+
+**Artifacts.** Everything the repair writes takes the `<hdl_toplevel>_eco`
+stem under the stage root (`outputs.dir` honored, a populated directory
+allowed), so none of it is a stage artifact of the original run:
+`<top>_eco.odb`, `<top>_eco.def`, `<top>_eco.v`, `<top>_eco.guide`,
+`<top>_eco_before.guide`, `<top>_eco_route_drc.rpt`,
+`<top>_eco_route_maze.log`, `pnr_<top>_eco.tcl`, `pnr_<top>_eco_after.tcl`.
+The inputs are only ever read -- the container wrapper binds them read-only,
+the response carries their content hashes, and a run re-hashes them at the
+end. A repair whose output would overwrite its own input (a second round
+named like the first) is refused: repair a copy or point `outputs.dir`
+elsewhere.
+
+**Response.** The usual envelope with `status`, `engine`, `engine_version`,
+`hdl_toplevel`, `corner`, `odb_path`, `def_path`, `verilog_path`,
+`engine_logs`, `warnings` and `provenance`, and an `eco` block:
+
+- `eco.input` -- `kind` (`odb`/`def`), the input paths and their content
+  hashes.
+- `eco.edits` -- `requested_count`, `resize_count`, `buffer_count`, the
+  `targeted_nets` (every buffered net, every new buffer output net, and
+  every signal net on a resized instance), and what was applied:
+  `inserted_buffers[]` (`instance`, `net`, `new_net`, `cell`, `x_um`,
+  `y_um`) and `resized_instances[]` (`instance`, `from`, `to`, `cell`,
+  `x_um`, `y_um`) with as-built names and post-legalization locations.
+- `eco.placement` -- `moved_instance_count` and `moved_instances[]`
+  (`from_um`/`to_um`): the unedited, non-filler instances the legalizer
+  moved, normally none or a neighbour of an inserted buffer;
+  `filler_count` of the repaired design.
+- `eco.electrical_checks` -- `before` keyed by parasitic basis
+  (`input_spef` only when a `spef` was given; `global_routing_estimate`
+  always) and `after` (`global_routing_estimate`), each entry carrying
+  `parasitic_basis`, `max_transition` and `max_capacitance`. A check is
+  `coverage: "checked"` with its `violation_count` and `unit`; a report
+  the engine raised is `"unsupported"` (count `null`, with the `reason`);
+  a block the session never reached is `"not_run"` -- never `0`.
+  `after_parasitic_basis` names the basis of `after` once more.
+- `eco.guide_changes` -- how many nets' route guides moved, compared net by
+  net as the set of GCells covered (`basis: "gcell_coverage"`), so a net
+  the engine re-emits with its boxes reordered, split or duplicated is not
+  counted unless its coverage moved: `compared_net_count`,
+  `changed_net_count`, `targeted_changed_net_count`,
+  `untargeted_changed_net_count`, up to 20 `untargeted_changed_nets`
+  (`untargeted_changed_nets_sampled: true` when capped), `new_nets` and
+  `removed_nets`. A session that reported no grid, or a guide file that
+  could not be read, gives `reason` instead of counts. The incremental
+  router reroutes the nets that share GCells with an edited cell, so a
+  non-zero untargeted count is the normal outcome, not a defect.
+- `eco.routing` -- `design_is_routed` (`design_is_routed`'s own verdict),
+  `route_drc_violation_count` (distinct records in the detailed-route DRC
+  report), `unrouted_net_count` and `signal_net_count` (the route stage's
+  own routing-completeness count), and the report and guide paths.
+
+**Exit codes.** `0`: the repair completed, `check_placement` passed, the
+detailed route left no DRC violation and no unrouted net, and the repaired
+design was measured (`status: "ok"`). `1`: a refused request or document,
+an edit that names nothing, a `check_placement` failure, a legalizer that
+did not converge, a router or engine error, an output that would overwrite
+an input, or a repair that completed with DRC violations or unrouted nets
+-- the full report is still emitted, with `status: "failed"` and the
+counts, and the response's `warnings` go to stderr in both formats. A count
+that could not be measured is never reported as `0` and never as `ok`.
+
+**The two bases are not interchangeable.** `global_routing_estimate` is the
+route stage's own coarse wire model; `input_spef` is the extracted
+parasitics signoff uses. Only `before.global_routing_estimate` and `after`
+compare like with like. `before.input_spef` is there to confirm the
+caller's own violator count is reproduced in this session (same liberty,
+same constraints) before it is repaired; a design can show a different
+number there, and that difference is the estimate's optimism, not a
+regression. Re-extract (`klt extract --parasitics`) and run `klt sta` on
+the repaired DEF for a signoff-quality number.
+
+**Round trips.** The repaired `<top>_eco.def` is an ordinary routed DEF:
+`klt sta` analyses it and `klt place-and-route --from-def` merges it. Its
+Verilog is the LVS reference for that stream, as `verilog_path` is for a
+flow run. A further round takes `<top>_eco.odb` as its `odb` (or the DEF
+with `<top>_eco.guide`), into a different `outputs.dir`.
 
 ## Floorplan methods
 
