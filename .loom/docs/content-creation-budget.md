@@ -102,6 +102,9 @@ last point before it is sent:
   every site is covered — `forge comment`'s POST and its GraphQL
   `addComment` fallback, `forge create-issue` and its REST fallback, the
   reconciliation comments, a review — without each remembering to.
+- **A deferred lease comment** (#17576) asks on `/v1/write-permit` from the
+  daemon's writer (`lease pr claim --write-deferred`), as a verdict, once
+  the step it belongs to runs: the claim it was deferred by spent nothing.
 - **A write a script or a role agent sends itself** — `create-pr.sh`'s
   `gh pr create`, an agent's `gh issue comment`, `gh pr review` — asks in
   the agent `gh` front (`agent_gh/write_span.rs`), which every dispatched
@@ -113,7 +116,7 @@ last point before it is sent:
 
 | Write | Where | Class | Asks now? | Expected to move |
 |---|---|---|---|---|
-| A step's **lease comment** (every claim begins with one) | `sweep_registry/step_spawn/lease.rs`, `cli/pr_lease.rs` | `verdict` | **Yes**, through `/v1/claim` itself: the gate takes a permit before the table grants and spends it on the grant. The claim's own POST is marked already-permitted (`write_already_permitted`), so it spends **one permit in total**; a yield, a hold or a Doctor-grant comment the live lease posts later asks for its own. A claim with no permit is refused `write_queued` with `retry_after_s`, a free pass (no forge call). `next` offers stop the same way. | No — it is the forge's ownership record (#17576 may change when it is written) |
+| A step's **lease comment** (every claim begins with one, unless it is deferred) | `sweep_registry/step_spawn/lease.rs`, `cli/pr_lease.rs` | `verdict` | **Yes**, through `/v1/claim` itself: the gate takes a permit before the table grants and spends it on the grant. The claim's own POST is marked already-permitted (`write_already_permitted`), so it spends **one permit in total**; a yield, a hold or a Doctor-grant comment the live lease posts later asks for its own. A claim with no permit is refused `write_queued` with `retry_after_s`, a free pass (no forge call). `next` offers stop the same way. **Deferred (#17576):** a merge, a review or a fix asks with `defer_lease`; while the gate stands such a claim is granted `lease_deferred` instead, spending nothing and writing nothing, and the daemon's writer then asks for the comment's permit on `/v1/write-permit` once the step runs — one permit for the comment, taken when it is written. Builder claims are never deferred. | No — it is the forge's ownership record; only *when* it is written changed (#17576) |
 | A **verdict comment** | `scripts/post-verdict.sh` → `forge_gh_comment_rl_safe` → `loom-daemon forge comment` | `verdict` | **Yes**, in the facade. Held: `forge comment` exits 75 and `post-verdict.sh` exits 75 — nothing posted, no labels applied, retry on a later pass | Possibly, with #17576 |
 | A **merge** | `scripts/merge-pr.sh` → `merge-pr merge-exec` → `forge_merge_pr` (`gh api …/merge -X PUT`) | `verdict` | **Yes**, before the first forge write. Held: the `HOLD` sentinel, exit 5 — nothing written, re-queue on a later pass, like a required-check hold. A granted merge GitHub blocks as content creation is reported with its `Retry-After` | No (needs `pull_requests: write`) |
 | A **PR creation** | `scripts/create-pr.sh` (`gh pr create`, REST fallback `POST …/pulls`) | `verdict` | **Yes**, in the `gh` front (every dispatched session's `gh`). Held: exit 75, nothing sent | No (the known hard case) |
@@ -227,6 +230,9 @@ asked about. A held write the daemon facade would have sent comes back as
   An active fleet hold can still return `write_held`. When the hold refuses
   a claim, the worker reports `captain_write_held`. Either refusal stops
   the host from drawing more work for the rest of the tick.
+- A grant that deferred its lease comment (#17576) is a `/v1/claim` or
+  `/v1/next` span with `result` `granted` and `reason` `lease_deferred`, on
+  the captain; its comment's own asks are `/v1/write-permit` spans.
 - `loom.fleet_dispatch.refusals` gains `kind="permit"` beside `claim` and
   `refuse`.
 - A probe permit's events are the hold's usual `write-hold` spans, its

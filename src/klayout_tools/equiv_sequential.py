@@ -18,6 +18,7 @@ import re
 from typing import Any
 
 from ._provenance import yosys_version
+from .equiv_artifacts import ProofWorkspace
 from .equiv_counterexample import (  # noqa: F401  (re-exported)
     _write_sequential_stage2_script,
     run_stage2,
@@ -221,7 +222,7 @@ def _run_sequential(
     gold: dict[str, Any],
     gate: dict[str, Any],
     port_map: dict[str, str],
-    output_dir: str,
+    workspace: ProofWorkspace,
     effective_timeout_s: float,
     induction_depth: int,
     engine: str,
@@ -242,11 +243,12 @@ def _run_sequential(
     envelope directly; an ``unproven_cells`` record re-enters at stage 2),
     and every other case re-runs stage 1, committing its own record for
     the next resume."""
+    output_dir = str(workspace.path)
     script1_path = os.path.join(output_dir, "equiv_seq_stage1.ys")
     netlist_path = os.path.join(output_dir, "equiv_seq_netlist.v")
     log1_path = os.path.join(output_dir, "equiv_seq_stage1.log")
     blacklist_path = os.path.join(output_dir, "equiv_seq_blacklist.txt")
-    record_path = stage_record_path(output_dir, 1)
+    record_path = stage_record_path(str(workspace.root), 1)
 
     int_timeout = max(1, round(effective_timeout_s))
     engine_version = yosys_version(yosys_binary)
@@ -277,16 +279,12 @@ def _run_sequential(
         sim_backend=sim_backend,
     )
 
-    # `resumed_stage` becomes 1 only when a committed record is adopted; a
-    # discarded one keeps it 0 with a `resume_stage_record_discarded` warning
-    # naming why. The loader only runs under `--resume`, and (#10903) never
-    # adopts a record for sources that read files the fingerprint cannot see.
     stage1_record, resume_diagnostics = load_stage1_for_resume(
         resume_block,
         record_path,
         fingerprint,
-        log_path=log1_path,
-        netlist_path=netlist_path,
+        log_path=str(workspace.checkpoint / "equiv_seq_stage1.log"),
+        netlist_path=str(workspace.checkpoint / "equiv_seq_netlist.v"),
         sides={"gold": gold, "gate": gate},
     )
 
@@ -305,6 +303,7 @@ def _run_sequential(
         # from the committed record. An `all_proven` record yields the
         # final envelope directly; an `unproven_cells` record falls
         # through to stage 2 with the reconstructed state.
+        workspace.adopt(stage1_record)
         (
             resumed_report,
             blacklisted,
@@ -427,6 +426,7 @@ def _run_sequential(
                 ),
                 "blacklist": sorted(blacklisted),
                 "refinements": refinements,
+                "evidence_dir": workspace.reference,
             },
         )
 

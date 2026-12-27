@@ -1,0 +1,1 @@
+- **`klt sta` can list every unannotated item, not only the first 20** (#11187). Set `spef_annotation_full_lists: true` in the request to add `spef_annotation.full_lists`, with all uncorrelated design nets and all gating unannotated drivers, each flagged `complete` only when it agrees with the engine's count. The default report and the 20-entry sample fields are unchanged.
