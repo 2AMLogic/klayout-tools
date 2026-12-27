@@ -22,6 +22,7 @@ from pathlib import Path
 
 import pytest
 
+from helpers.lef_rule_skips import GF180MCU_SKIPPED_LEF_RULES, assert_lef_rule_skips
 from klayout_tools.place_and_route import PlaceAndRouteError, run_place_and_route
 from klayout_tools.place_and_route_antenna import validate_ratio_margin
 from test_place_and_route import (
@@ -367,7 +368,7 @@ def test_live_margin_protects_a_net_the_lef_credit_spares(tmp_path, monkeypatch,
     margined = run_place_and_route(_live_request(tmp_path / "margined", case, 90))
 
     for report in (default, margined):
-        assert report["status"] == "ok"
+        assert_lef_rule_skips(report, GF180MCU_SKIPPED_LEF_RULES, check_warnings=False)
         assert report["route_drc_violation_count"] == 0
         # The count is judged at the unmargined LEF limit in both runs.
         assert report["antenna_violation_count"] == 0
