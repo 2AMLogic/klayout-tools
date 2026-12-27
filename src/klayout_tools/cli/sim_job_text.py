@@ -9,6 +9,10 @@ a sharded ``--submit-only`` (issue #9977).
 
 import argparse
 import shlex
+from functools import partial
+from typing import Any
+
+from ..sim_batch_refusal import sim_launch_error
 
 
 def print_job_status_text(status: dict) -> None:
@@ -51,16 +55,29 @@ def attach_command(args: argparse.Namespace, manifest_path: str) -> str:
     as submitted, the shard map, and the submit-time flags ``--attach`` needs.
     ``--wait-for-capacity`` is refused with ``--attach``, and
     ``--max-concurrent-jobs`` only steers submission (it is left out of the
-    digest), so neither is repeated.
+    digest), so neither is repeated. ``manifest_path`` may instead be one job
+    ID, which attaches only with one host: a ``--resume`` that raised
+    ``--hosts`` can still be following that job (issue #10663).
     """
     argv = [args.request, "--attach", manifest_path]
+    one_job = not manifest_path.endswith(".json")
     for field, flag in _ATTACH_FLAGS:
         value = getattr(args, field, None)
+        if one_job and field == "hosts" and value is not None:
+            value = 1
         if value is True:  # ``--require-pdk-match``: a bare switch
             argv.append(flag)
         elif value is not None:
             argv += [flag, str(value)]
     return shlex.join(["klt", "sim", *argv])
+
+
+def launch_recovery(
+    exc: BaseException, args: argparse.Namespace
+) -> tuple[str, dict[str, Any]]:
+    """:func:`~klayout_tools.sim_batch_refusal.sim_launch_error` with the
+    attach command built from this invocation's ``args`` (issue #10665)."""
+    return sim_launch_error(exc, args.request, partial(attach_command, args))
 
 
 def print_sharded_submit_text(report: dict, *, args: argparse.Namespace) -> None:
