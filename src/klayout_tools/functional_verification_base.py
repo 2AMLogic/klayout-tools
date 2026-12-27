@@ -274,14 +274,14 @@ class FunctionalVerificationError(Exception):
 class _CarriedMessageError(FunctionalVerificationError):
     """A diagnostic whose message may hold a string read from the request or
     from a file it names -- a request path entry, an ``options.includes``
-    directory, an ``options.sdf`` file path: it carries its message whole,
-    for the ``--format text`` error line to show each of its control
-    characters as an escape (issue #11086). ``klt``'s own wording in it has
-    none, so only what was read changes on that line; the JSON envelope is
-    handed the message as composed."""
+    directory, an ``options.sdf`` file path, a ``request.pdk`` value: it
+    carries its message whole, for the ``--format text`` error line to show
+    each of its control characters as an escape (issue #11086). ``klt``'s
+    own wording in it has none, so only what was read changes on that line;
+    the JSON envelope is handed the message as composed."""
 
-    def __init__(self, message: str = "") -> None:
-        super().__init__(message, carried=(message,))
+    def __init__(self, message: str = "", *, code: str | None = None) -> None:
+        super().__init__(message, code=code, carried=(message,))
 
 
 class _InitialStateError(_CarriedMessageError):

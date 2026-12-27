@@ -13,9 +13,8 @@ moving ``_resolve_sources`` out whole):
    (:func:`functional_verification_from_synthesize._request_relative`,
    issue #5673 constraint). No pdk input at all returns ``None``, and every
    consumer keyed off ``None`` is byte-identical to before this issue. A
-   lookup that fails labels a root the block gave ``request.pdk.root``, where
-   :func:`klayout_tools.pdk.find_pdk` labels every explicit root after the
-   flag, and carries the request values its message names (issue #11086).
+   lookup that fails labels a root the block gave ``request.pdk.root`` and
+   carries its message whole for the text error line (issue #11086).
 2. **Derive the compile-time defines** the resolved models need:
    ``FUNCTIONAL`` (the zero-delay branch) when ``options.sdf`` is omitted
    or null, ``USE_POWER_PINS`` never (a ``klt synthesize`` netlist has no
@@ -43,6 +42,7 @@ from typing import Any, NamedTuple
 
 from .functional_verification_base import (
     FunctionalVerificationError,
+    _CarriedMessageError,
 )
 from .functional_verification_from_synthesize import _request_relative
 
@@ -51,7 +51,7 @@ PDK_REQUEST_KEYS = ("variant", "root", "cell_library")
 #: How a pinned ``root`` reached the lookup -- the CLI's ``--pdk-root``, or
 #: the request block's ``root`` member -- as a failed lookup's message labels
 #: the one candidate it searched (issue #11086). The first is
-#: :func:`klayout_tools.pdk.find_pdk`'s own label for any explicit root.
+#: :func:`klayout_tools.pdk.find_pdk`'s default label for any explicit root.
 _FLAG_ROOT_VIA = "--pdk-root flag"
 _REQUEST_ROOT_VIA = "request.pdk.root"
 
@@ -201,10 +201,11 @@ def resolve_pdk_cell_models(pdk_input: PdkInput) -> tuple[list[str], dict[str, A
     """Resolve ``pdk_input``'s behavioural cell models through the shared
     resolver (see :mod:`klayout_tools.pdk_cell_models`).
 
-    A failed lookup raises the error :func:`_lookup_error` composes, so that
-    the ``--format text`` line shows each control character of the request
-    values its message names as an escape, and a root the request gave is
-    not labelled as a flag the caller did not pass (issue #11086)."""
+    A failed lookup names a root the request gave ``request.pdk.root``, not
+    as a flag the caller did not pass, and carries its message whole: besides
+    the request values it can name a string derived from them (a flat
+    install's variant is its root's basename), and the ``--format text`` line
+    shows each control character in it as an escape (issue #11086)."""
     from .pdk_cell_models import resolve_cell_models_for_cell_library
 
     try:
@@ -213,51 +214,10 @@ def resolve_pdk_cell_models(pdk_input: PdkInput) -> tuple[list[str], dict[str, A
             FunctionalVerificationError,
             variant=pdk_input.variant,
             root=pdk_input.root,
+            root_label=pdk_input.root_via,
         )
     except FunctionalVerificationError as exc:
-        raise _lookup_error(exc, pdk_input) from exc
-
-
-def _lookup_error(
-    error: FunctionalVerificationError, pdk_input: PdkInput
-) -> FunctionalVerificationError:
-    """``error`` as the caller receives it: its message labels a
-    ``request.pdk.root`` candidate as that, and it carries the request values
-    -- ``variant``, ``root`` and ``cell_library`` -- its message names, for
-    the ``--format text`` line to fit. Its ``code`` is kept."""
-    message = str(error)
-    if pdk_input.root is not None and pdk_input.root_via == _REQUEST_ROOT_VIA:
-        message = _named_request_root(message, pdk_input.root)
-    return FunctionalVerificationError(
-        message,
-        code=error.code,
-        carried=tuple(
-            value
-            for value in (pdk_input.variant, pdk_input.root, pdk_input.cell_library)
-            if value and value in message
-        ),
-    )
-
-
-def _named_request_root(message: str, root: str) -> str:
-    """``message`` with the one root :func:`klayout_tools.pdk.find_pdk`
-    searched labelled ``_REQUEST_ROOT_VIA`` instead of ``_FLAG_ROOT_VIA``.
-
-    The lookup searched one root, the pinned one, and its ``Searched, in
-    order:`` clause spells it ``<label> (<root>)`` whichever of the flag and
-    the request named it. The clause is found by that whole spelling, last
-    in the message: a variant it names comes before, the root's own text
-    cannot hold a spelling longer than itself, and klt's hint follows. A
-    message without the spelling is returned as it is."""
-    from .pdk import normalize_root
-
-    searched = normalize_root(root)
-    tried = f"{_FLAG_ROOT_VIA} ({searched})"
-    start = message.rfind(tried)
-    if start == -1:
-        return message
-    end = start + len(tried)
-    return f"{message[:start]}{_REQUEST_ROOT_VIA} ({searched}){message[end:]}"
+        raise _CarriedMessageError(str(exc), code=exc.code) from exc
 
 
 def _resolve_defines(defines: Any) -> dict[str, str | None]:

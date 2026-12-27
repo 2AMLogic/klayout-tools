@@ -8,8 +8,7 @@ The request values ten more error messages name still printed raw after PR
 and the ``scope`` entry and ``request.sources`` strings a ``--mutations``
 run's ``scope`` error lists. A line break in one added a line that read like
 a ``status: pass`` row of klt's own, and an ESC in one drove the terminal.
-The PDK lookup error now carries the request values its message names, the
-include and SDF errors carry their message whole
+The PDK lookup, include and SDF errors carry their message whole
 (``FunctionalVerificationError.carried``, as ``klt extract`` does), the
 ``scope`` error the strings it lists, and the CLI hands what is carried to
 ``emit_error``: each control character shows as an escape on the one line. A
@@ -64,7 +63,11 @@ _NO_INSTALL = (
 _LIBRARY_MISSING = "cell models not found: standard-cell library "
 #: The errors whose JSON envelope carries a ``code``.
 _CODED = frozenset(
-    {"request.pdk.root install lacks the library", "request.pdk.cell_library"}
+    {
+        "request.pdk.root install lacks the library",
+        "request.pdk.root flat install lacks the library",
+        "request.pdk.cell_library",
+    }
 )
 
 #: The request members each request-file error is reached through.
@@ -72,6 +75,9 @@ _REQUESTS = {
     "request.pdk.root not found": {"pdk": {**_PDK_BLOCK, "root": f"root{_RAW}"}},
     "request.pdk.root install lacks the library": {
         "pdk": {**_PDK_BLOCK, "root": f"root{_DIR}"}
+    },
+    "request.pdk.root flat install lacks the library": {
+        "pdk": {**_PDK_BLOCK, "root": f"flat{_DIR}"}
     },
     "request.pdk.variant": {"pdk": {**_PDK_BLOCK, "variant": _RAW, "root": "."}},
     "request.pdk.cell_library": {
@@ -84,13 +90,6 @@ _REQUESTS = {
     "SDF file not found": {"options": {"sdf": {"file": f"{_RAW}.sdf"}}},
     "SDF file unset variable": {"options": {"sdf": {"file": f"{_RAW}/${_UNSET_VAR}"}}},
 }
-_WHOLE_MESSAGE = (
-    "include directory not found",
-    "include entry unset variable",
-    "SDF file not found",
-    "SDF file unset variable",
-)
-
 #: The ``--mutations`` runs whose ``scope`` error is the one ``name`` says:
 #: the request's ``sources`` and the proposals document.
 _MUTATION_SCHEMA = "klt.functional_verification.mutation_proposals/1"
@@ -122,6 +121,14 @@ _ENTRY_ERRORS = "; ".join(
 _CASES = (*_REQUESTS, *_MUTATIONS)
 
 
+@pytest.fixture(autouse=True)
+def _host_environment(monkeypatch):
+    """The host's ``$PDK`` (CI sets one) selects no variant, and the unset
+    variable the path cases name stays unset."""
+    monkeypatch.delenv("PDK", raising=False)
+    monkeypatch.delenv(_UNSET_VAR, raising=False)
+
+
 def _case(tmp_path, name: str) -> tuple[list[str], str, str]:
     """``(arguments after the verb, error.message, the text line after ``klt
     functional-verification: ``)`` for the error ``name`` names, with the
@@ -131,9 +138,9 @@ def _case(tmp_path, name: str) -> tuple[list[str], str, str]:
     names, and a ``--mutations`` case has its proposals document."""
     (tmp_path / "gcd.v").write_text("module gcd; endmodule\n")
     (tmp_path / "test_gcd.py").write_text("# stub\n")
-    for root in (f"root{_DIR}", "install"):
+    for install in (f"root{_DIR}/sky130A", "install/sky130A", f"flat{_DIR}"):
         for asset in ("libs.tech", "libs.ref"):
-            (tmp_path / root / "sky130A" / asset).mkdir(parents=True, exist_ok=True)
+            (tmp_path / install / asset).mkdir(parents=True, exist_ok=True)
     document = {
         "hdl_toplevel": "gcd",
         "testbench": {"module": "test_gcd"},
@@ -159,6 +166,12 @@ def _case(tmp_path, name: str) -> tuple[list[str], str, str]:
             f"install 'sky130A' at '{root}'",
             f"{_LIBRARY_MISSING}'sky130_fd_sc_hd' not found under resolved PDK "
             f"install 'sky130A' at '{tmp_path}/root{_DIR_SHOWN}'",
+        ),
+        "request.pdk.root flat install lacks the library": (
+            f"{_LIBRARY_MISSING}'sky130_fd_sc_hd' not found under resolved PDK "
+            f"install 'flat{_DIR}' at '{tmp_path}/flat{_DIR}'",
+            f"{_LIBRARY_MISSING}'sky130_fd_sc_hd' not found under resolved PDK "
+            f"install 'flat{_DIR_SHOWN}' at '{tmp_path}/flat{_DIR_SHOWN}'",
         ),
         "request.pdk.variant": (
             f"no supported-layout PDK install providing variant '{_RAW}' was "
@@ -209,16 +222,12 @@ def _case(tmp_path, name: str) -> tuple[list[str], str, str]:
 
 @pytest.mark.parametrize("fmt", ["text", "json"])
 @pytest.mark.parametrize("name", _CASES)
-def test_error_line_shows_the_request_values_escaped(
-    name, fmt, tmp_path, capsys, monkeypatch
-):
+def test_error_line_shows_the_request_values_escaped(name, fmt, tmp_path, capsys):
     """Each error's message names a string the request or the ``--mutations``
     documents hold. The ``--format text`` line shows each of its control
     characters as an escape and stays one line; the JSON ``error.message`` is
     the message as composed, and the exit status is the same in either
     format."""
-    monkeypatch.delenv("PDK", raising=False)
-    monkeypatch.delenv(_UNSET_VAR, raising=False)
     argv, message, shown = _case(tmp_path, name)
 
     assert main(["functional-verification", *argv, "--format", fmt]) == 1
@@ -235,36 +244,49 @@ def test_error_line_shows_the_request_values_escaped(
         assert message not in err
 
 
-def _pdk_values(name: str, tmp_path) -> tuple[str, ...]:
-    """The request values ``name``'s message names, as its error carries them."""
-    return {
-        "request.pdk.root not found": (f"{tmp_path}/root{_RAW}",),
-        "request.pdk.root install lacks the library": (
-            f"{tmp_path}/root{_DIR}",
-            _PDK_BLOCK["cell_library"],
-        ),
-        "request.pdk.variant": (_RAW, f"{tmp_path}"),
-        "request.pdk.cell_library": (f"{tmp_path}/install", _RAW),
-    }[name]
-
-
 @pytest.mark.parametrize("name", _REQUESTS)
-def test_error_names_the_request_values_for_the_text_line(name, tmp_path):
-    """The library's error names the strings its message holds, for the
-    CLI's ``--format text`` line to fit: a PDK lookup error carries the
-    request values its message names, the others carry their message whole.
-    The message -- what a library caller and the JSON envelope read -- is as
-    composed."""
-    [request] = _case(tmp_path, name)[0]
+def test_error_carries_its_message_for_the_text_line(name, tmp_path):
+    """The library's error carries its message whole, for the CLI's
+    ``--format text`` line to fit: every string the request gave it or a
+    lookup derived from one is inside it. The message -- what a library caller
+    and the JSON envelope read -- is as composed."""
+    argv, message, shown = _case(tmp_path, name)
 
     with pytest.raises(fv.FunctionalVerificationError) as raised:
-        fv.run_functional_verification(request)
+        fv.run_functional_verification(*argv)
 
-    message = _case(tmp_path, name)[1]
     assert str(raised.value) == message
-    carried = (message,) if name in _WHOLE_MESSAGE else _pdk_values(name, tmp_path)
-    assert raised.value.carried == carried
-    assert escaped_within(message, carried) == _case(tmp_path, name)[2]
+    assert raised.value.carried == (message,)
+    assert escaped_within(message, raised.value.carried) == shown
+
+
+@pytest.mark.parametrize("member", ["cell_library", "variant"])
+def test_request_root_label_leaves_the_request_values_verbatim(
+    member, tmp_path, capsys
+):
+    """A request value that spells the flag's search candidate is reported as
+    the request spelled it: the ``request.pdk.root`` label is applied where the
+    candidate itself is formatted, not by rewriting the composed message."""
+    [request] = _case(tmp_path, "request.pdk.root not found")[0]
+    root = tmp_path / "install"
+    value = f"--pdk-root flag ({root})"
+    document = json.loads((tmp_path / "request.json").read_text())
+    document["pdk"] = {**_PDK_BLOCK, "root": "install", member: value}
+    (tmp_path / "request.json").write_text(json.dumps(document))
+
+    assert main(["functional-verification", request, "--format", "json"]) == 1
+    message = json.loads(capsys.readouterr().err)["error"]["message"]
+
+    if member == "cell_library":
+        assert message == (
+            f"{_LIBRARY_MISSING}'{value}' not found under resolved PDK install "
+            f"'sky130A' at '{root}'"
+        )
+    else:
+        assert message == (
+            f"no supported-layout PDK install providing variant '{value}' was "
+            f"found. Searched, in order: request.pdk.root ({root}). {_PDK_HINT}"
+        )
 
 
 @pytest.mark.parametrize("name", sorted(_MUTATIONS))
@@ -285,7 +307,7 @@ def test_scope_error_names_the_scope_and_sources_strings(name, tmp_path):
 def test_failed_pdk_lookup_labels_the_flag_root_as_the_flag(tmp_path):
     """A lookup that searched the ``--pdk-root`` flag's root keeps today's
     label, also over a ``request.pdk.root`` the flag wins from, and carries
-    the flag's root for the ``--format text`` line."""
+    its message, that root included, for the ``--format text`` line."""
     [request] = _case(tmp_path, "request.pdk.root not found")[0]
     flag_root = tmp_path / f"flag{_DIR}"
 
@@ -294,7 +316,7 @@ def test_failed_pdk_lookup_labels_the_flag_root_as_the_flag(tmp_path):
 
     assert f"Searched, in order: --pdk-root flag ({flag_root})." in str(raised.value)
     assert "request.pdk.root" not in str(raised.value)
-    assert raised.value.carried == (str(flag_root),)
+    assert raised.value.carried == (str(raised.value),)
 
 
 #: The same request members spelled ordinarily: nothing to escape.
@@ -307,12 +329,9 @@ _ORDINARY = {
 
 
 @pytest.mark.parametrize("name", sorted(_ORDINARY))
-def test_error_line_keeps_ordinary_request_values_as_spelled(
-    name, tmp_path, capsys, monkeypatch
-):
+def test_error_line_keeps_ordinary_request_values_as_spelled(name, tmp_path, capsys):
     """A request value with nothing to escape renders exactly the message the
     JSON envelope carries -- the pre-fix spelling, on one line."""
-    monkeypatch.delenv("PDK", raising=False)
     (tmp_path / "gcd.v").write_text("module gcd; endmodule\n")
     (tmp_path / "test_gcd.py").write_text("# stub\n")
     (tmp_path / "proposals.json").write_text(
