@@ -36,6 +36,7 @@ from klayout_tools import (
     _version_scheme,
     equiv_transition_budget,
     sim_batch_image,
+    sim_batch_launch,
     sim_batch_runner_version,
     yield_campaign,
 )
@@ -203,7 +204,11 @@ def _no_host_sim_backend_default(monkeypatch):
     it themselves.
     """
     # Unit tests resolve fleet configs without accessing a host's live AWS profile.
-    monkeypatch.setattr(sim_batch_image, "read_batch_runner_images", lambda *args: [])
+    monkeypatch.setattr(
+        sim_batch_image,
+        "read_batch_runner_pointer",
+        lambda *args, **kwargs: sim_batch_image.PointerRead([], None),
+    )
     # That stand-in publishes no runner image, which under the default
     # `runner_version_check: "enforce"` raises the unknown-runner advisory
     # (issue #9009) in every batch test -- the fixture's artifact, not the
@@ -222,6 +227,10 @@ def _no_host_sim_backend_default(monkeypatch):
     # and a test that counts a refused launch's attempts must not inherit a
     # retry budget. The tests about the variable set it themselves.
     monkeypatch.delenv("KLT_BATCH_CAPACITY_WAIT_S", raising=False)
+    # The launch gate is process-wide (issue #11274): a shared vCPU budget
+    # refusal in one test must not serialize the concurrent launches of the
+    # next, so every test starts with the gate open.
+    monkeypatch.setattr(sim_batch_launch, "_launch_gate", sim_batch_launch.LaunchGate())
     # A worker that has its own `openroad` on PATH must not leak its build
     # string into the error text of a failed run (issue #9763): the formatter
     # probes `openroad -version`, so the tests that pin that text would

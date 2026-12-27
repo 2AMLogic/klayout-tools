@@ -2637,6 +2637,31 @@ jobs:
     # (KLayout 0.30.12, deck ``threads=2``, 2026-12-21): inside the 900 s
     # row, which is left alone.
     #
+    # Issue #11258: the job also runs, by node id, the native cross-check of
+    # the moscap `DF.1c` module,
+    #   tests/test_drc_gf180mcu_moscap.py::test_df1c_matches_native_deck
+    # which runs the golden moscap fixtures through the foundry `DF.1c`
+    # (`comp.and(mos_cap_mk).width(1.um, euclidian)`) next to the curated
+    # deck's `comp.width.moscap.1`, and is parametrized over `violate` and
+    # `clean`. No workflow named the module, so the node was collected and
+    # skipped on every leg: the same gap #8443 closed for the native-deck
+    # files. It gates on the same binary (the same 0.30.9 floor) and on the
+    # `gf180mcuA` family main script where the entries above read
+    # `gf180mcuD`. That takes no new provisioning: the enable step puts up
+    # all four variants (gf180mcuA..D, see the GF180MCU_LIBS note in `env`),
+    # `tech/drc/gf180mcu.drc` sits in the `common` payload their libs.tech
+    # share, and the runset reads no libs.ref library -- the node passed
+    # against a scratch store holding only this job's two libraries. A node
+    # id rather than the whole file: the module's other tests need no PDK
+    # and run in the `test` matrix. The 2 tests took 15-18 s of pytest on a
+    # shared dispatch worker under load (KLayout 0.30.12, 2026-12-25). On
+    # the node's first CI run (PR #11276, run 51855302205, GitHub-hosted
+    # ubuntu-24.04, warm .deb/PDK/uv caches) the job took 504 s and its
+    # pytest step 458 s: 343 passed, 0 skipped, in 457 s of pytest, where
+    # main's six previous merge-group runs passed 341 in 495-661 s -- the
+    # pair sits inside the runner-to-runner spread, and far inside the 900 s
+    # row, which is left alone.
+    #
     # Issue #9466: why this job's KLayout is 0.30.12 and not the apt 0.28.16.
     # The unsalicided-resistor module's `W`-net assertion is version-dependent
     # for `npolyf_u` and `nplus_u`. The deck binds their bulk terminal to its
@@ -3009,7 +3034,8 @@ jobs:
         # check of the gf180mcu rule-id snapshot (#10208), which skips when
         # the pinned runset is missing -- the guard below turns that skip
         # red like any other. And so does the tap pads' own `DF.9` regression,
-        # as a whole file (#10166).
+        # as a whole file (#10166). The moscap `DF.1c` cross-check runs by
+        # node id (#11258) because its module's other tests need no PDK.
         shell: bash
         timeout-minutes: 15
         run: |
@@ -3027,6 +3053,7 @@ jobs:
             tests/test_extract_gf180mcu_unsalicided_resistors.py::test_r_and_w_match_the_native_deck \
             tests/test_drc_gf180mcu_unmodeled_vs_native.py::test_installed_runset_matches_the_snapshot \
             tests/test_gen_tap_pads_native.py \
+            tests/test_drc_gf180mcu_moscap.py::test_df1c_matches_native_deck \
             -v -rs -o addopts= \
             | tee pytest-native-extraction-cross-check.log
 

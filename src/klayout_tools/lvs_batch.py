@@ -203,6 +203,7 @@ def run_lvs_batch(
             [
                 pinned["layout"],
                 pinned["reference"],
+                *pinned["verilog"],
                 *pinned["pin_order_files"],
                 *(
                     m
