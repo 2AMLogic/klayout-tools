@@ -101,9 +101,38 @@ def stream_format(path: str, options: Any) -> str:
     A name whose format KLayout cannot resolve leaves ``options`` unchanged,
     so the default (``"GDS2"``) is both reported here and used by the write.
     """
+    # KLayout expects UTF-8. Replace surrogates from undecodable filename
+    # bytes for this lookup so it can still inspect the original suffix.
+    lookup_name = re.sub(r"[\ud800-\udfff]", "\ufffd", os.fsdecode(path))
     with suppress(RuntimeError):
-        options.set_format_from_filename(path)
+        options.set_format_from_filename(lookup_name)
     return options.format
+
+
+def magic_output_problem(path: str) -> str | None:
+    """Why a verb that writes a copy of a layout must refuse ``path`` as its
+    output, or ``None`` when it may write there: the name selects KLayout's
+    Magic writer, by the same name-to-format selection :func:`write_stream`
+    applies. For a caller that can refuse before it has read its input.
+
+    A Magic layout is one file per cell. KLayout writes each of them beside
+    ``path`` under the cell's own name, so nothing it writes is the copy the
+    one file ``path`` names, and beside a Magic input those are the input's
+    own cell files (issue #10748).
+    """
+    import klayout.db as kdb  # lazy, as in _layout.load_layout()
+
+    if stream_format(path, kdb.SaveLayoutOptions()) != "MAG":
+        return None
+    return (
+        f"Magic output is not supported: '{path}' selects KLayout's Magic "
+        "writer. A Magic layout is one file per cell, written beside the "
+        "output path under each cell's own name rather than into the file "
+        "--output names, so beside an input it replaces that input's cell "
+        "files instead of writing a copy. The request is refused and no "
+        "output is written -- name a GDSII (.gds) or OASIS (.oas) output "
+        "instead"
+    )
 
 
 def output_dbu_problem(path: str, dbu_um: float) -> str | None:
