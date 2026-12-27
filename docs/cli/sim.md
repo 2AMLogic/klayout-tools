@@ -15992,7 +15992,15 @@ both statically — parsed or matched, never imported, executed or evaluated:
    incomplete.
    An option the deck gives different defaults is `unknown`
    (`deck_defaults_conflict`); the file declaring a default in force is part
-   of the diagnostic's `evidence`.
+   of the diagnostic's `evidence`. So is an option whose global the closure
+   writes itself (`$poly_res = '2k'`, `||=`, an in-place change), or whose
+   constant it writes beyond binding it (`option_value_rewritten`): the value
+   reaching the `case` is then not the one selected.
+
+   With a runner present, the deck read must be the one it launches, or the
+   capability is `unknown` (`runset_not_paired`): every runset file its strings
+   name must be that deck. A runner that names none, or computes a name, is
+   paired only when the deck is the one `.lvs` file in its directory.
 
 Every `extract_devices` in the closure must have the
 `extract_devices(constructor('<model>', ...` shape; any other may declare any
@@ -16054,7 +16062,11 @@ parameter would be: in its own `.subckt` body and those nested in it. The
 identifier is left unjudged when a visible `.model` shares the parameter's
 name, when the parameter is declared only inside `.if`, or when no value
 precedes it and the netlist has an `.include`/`.lib` that could declare it (a
-visible `.model` does not settle that: ngspice takes the parameter).
+visible `.model` does not settle that: ngspice takes the parameter). In a
+request, the same holds when no value precedes it and a top-level `.param` of
+`models.param_file` or of a selected `models.lib` section declares it. The
+parentheses and commas around a primitive card's nodes are not part of them
+(`R1 (in 0) model`).
 A card inside `.if` … `.endif` is never called
 excluded: conditions are not evaluated, so it is not established as active.
 Not followed: the
@@ -16134,7 +16146,7 @@ written or submitted.
 | Field | Meaning |
 | --- | --- |
 | `status` | `findings` — at least one `model_option_excluded` warning (exit `0`: it is a warning unless promoted). `clean` — the variant's capability is known and nothing excluded is instantiated (exit `0`). `not_checked` — the capability is unknown, so nothing was judged (exit `4`, the sweep's "incomplete" code); never a clean verdict on a variant whose runset cannot be read. |
-| `capability` | What the variant builds, as read: `status`/`reason` (`no_pdk`, `variant_not_selected`, `no_klayout_asset`, `no_lvs_deck`, `incomplete_lvs_deck`, `no_option_families`, `no_resolved_option`), the `sources` read, and one entry per option with its `selected` value and `selected_from` (`runner` or `deck_default`), the `values` the deck lists with the models each builds, the resulting `excluded` map (model → the value(s) that build it), the `rule_decks` that declare them, and the `default_decks` declaring `deck_default`. An option whose own selection cannot be read has `status: "unknown"` with a `reason` (`runner_binding_unreadable`, `deck_defaults_conflict`, `no_selection`, `selection_not_in_deck`, `branch_values_not_literal`) and excludes nothing; `runner_cause` is non-null only with `runner_binding_unreadable`. |
+| `capability` | What the variant builds, as read: `status`/`reason` (`no_pdk`, `variant_not_selected`, `no_klayout_asset`, `no_lvs_deck`, `incomplete_lvs_deck`, `runset_not_paired`, `no_option_families`, `no_resolved_option`), the `sources` read, and one entry per option with its `selected` value and `selected_from` (`runner` or `deck_default`), the `values` the deck lists with the models each builds, the resulting `excluded` map (model → the value(s) that build it), the `rule_decks` that declare them, and the `default_decks` declaring `deck_default`. An option whose own selection cannot be read has `status: "unknown"` with a `reason` (`runner_binding_unreadable`, `deck_defaults_conflict`, `option_value_rewritten`, `no_selection`, `selection_not_in_deck`, `branch_values_not_literal`) and excludes nothing; `runner_cause` is non-null only with `runner_binding_unreadable`. |
 | `instance_count` | Instance cards that name a model position, as scanned. |
 | `diagnostics` | The same `model_option_excluded` records the sweep reports; `[]` when none. |
 | `provenance` | The shared block; `provenance.pdk` names the variant, its source and version, and `provenance.input` pins the netlist by hash. |

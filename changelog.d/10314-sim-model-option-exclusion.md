@@ -27,4 +27,5 @@
   `capability.options[]` entry saying what was not read. A switch
   mapping not shown to become the runner's `-rd` flags, an unattributed
   `extract_devices`, a class declared only behind a guard, a deck include
-  behind a condition and conflicting deck defaults are likewise unknown.
+  behind a condition, conflicting deck defaults, a deck that overwrites its own
+  option and a runset the runner is not shown to launch are likewise unknown.

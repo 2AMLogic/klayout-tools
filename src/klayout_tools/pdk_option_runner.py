@@ -40,6 +40,9 @@ from dataclasses import dataclass, field
 from .pdk_option_flow import Reading
 from .pdk_option_trace import flag_supplier
 
+#: A runset file name in a string; the stem is empty when the name is computed.
+_RUNSET_RE = re.compile(r"([\w.\-]*)\.(lvs|lylvs)(?![\w.])")
+
 
 @dataclass
 class Runner:
@@ -54,6 +57,8 @@ class Runner:
     #: ``flags_not_traced``, ``mapping_changed_unread``,
     #: ``unlisted_keys_written`` or ``variant_branch_binds_nothing``.
     cause: str | None = None
+    #: The runset files the runner's strings name, ``""`` for a computed one.
+    runsets: frozenset[str] = frozenset()
 
     def hidden_by(self, key: str) -> str | None:
         """Why the runner may bind ``key`` in a form not read here -- so the
@@ -88,7 +93,25 @@ def read_runner(text: str | None, variant: str) -> Runner:
     except (SyntaxError, ValueError, RecursionError) as exc:
         return Runner(cause=f"parse_failed ({type(exc).__name__})")
     lines = [line for line in text.splitlines() if not line.lstrip().startswith("#")]
-    return Runner(reading.bindings(), "\n".join(lines), _cause(reading, traced))
+    return Runner(
+        reading.bindings(),
+        "\n".join(lines),
+        _cause(reading, traced),
+        _runsets(tree),
+    )
+
+
+def _runsets(tree: ast.Module) -> frozenset[str]:
+    """:attr:`Runner.runsets`, docstrings and other bare strings aside."""
+    prose = {node.value for node in ast.walk(tree) if isinstance(node, ast.Expr)}
+    return frozenset(
+        f"{stem}.{suffix}" if stem else ""
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Constant)
+        and isinstance(node.value, str)
+        and node not in prose
+        for stem, suffix in _RUNSET_RE.findall(node.value)
+    )
 
 
 def _choose_supplier(tree: ast.Module, reading: Reading) -> bool:

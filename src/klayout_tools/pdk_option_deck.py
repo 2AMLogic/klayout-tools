@@ -37,6 +37,45 @@ _EXTRACT_MODEL_RE = re.compile(
 _EXTRACT_WORD_RE = re.compile(r"\bextract_devices\b")
 _QUOTED_RE = re.compile(r"""(['"])([^'"]*)\1""")
 
+# `=`, `||=`, `+=`, `[0] =` ... but no comparison, match or `=>`.
+_ASSIGNED = r"\s*(?:\[[^\]\n]*\]\s*)?(?:\|\||&&|\*\*|<<|>>|[-+*/%&|^])?=(?![=~>])"
+# `<< 'x'` and the methods that change a string in place.
+_MUTATED = r"\s*(?:<<|\.\s*(?:\w+!|(?:replace|concat|insert|prepend|clear|setbyte)\b))"
+# Ways to write a global or constant that name it as a symbol or a string.
+_INDIRECT_WRITE_RE = re.compile(r"\b(?:global_variable_set|const_set|remove_const)\b")
+
+
+def _written(masked: str, name: str) -> int:
+    """How often ``masked`` code gives ``name`` (a regex for a global or a
+    constant) a value or changes the one it holds."""
+    direct = rf"{name}(?!\w)(?:{_ASSIGNED}|{_MUTATED})"
+    # `$a, b = ...`; a last target is already matched above.
+    parallel = rf"(?m)^\s*(?:\*?\$?\w+\s*,\s*)*\*?{name}(?!\w)\s*,[^=\n]*=(?![=~>])"
+    alias = rf"\balias\s+{name}(?!\w)"
+    return sum(len(re.findall(p, masked)) for p in (direct, parallel, alias))
+
+
+def _rewritten(texts: list[str], masked: list[str], key: str) -> bool:
+    """Whether the closure writes the option's global, or a constant bound to
+    it beyond that binding, so the value reaching a ``case`` is not the one
+    selected. Which write runs last is not read. ``masked`` is ``texts`` with
+    the string literals blanked."""
+
+    def writes(name: str) -> int:
+        return sum(_written(code, name) for code in masked)
+
+    bound = Counter(
+        option["constant"]
+        for text in texts
+        for line in text.splitlines()
+        if (option := _DECK_OPTION_RE.match(line)) and option["key"] == key
+    )
+    return (
+        any(_INDIRECT_WRITE_RE.search(code) for code in masked)
+        or writes(rf"\${re.escape(key)}") > 0
+        or any(writes(rf"(?<![\w$@.]){name}") > count for name, count in bound.items())
+    )
+
 
 def unread_declarations(codes: list[str]) -> bool:
     """Whether some ``extract_devices`` names a class that is not read."""
@@ -84,6 +123,8 @@ class Family:
     anywhere: set[str] = field(default_factory=set)
     files: set[str] = field(default_factory=set)
     ambiguous: bool = False
+    #: The deck writes the option's value itself.
+    rewritten: bool = False
 
     @property
     def default(self) -> str | None:
@@ -124,14 +165,17 @@ def deck_families(decks: list[tuple[str, str]]) -> dict[str, Family]:
     for text, deck_file in decks:
         plain |= _plain_declarations(text)
         _scan_cases(text, deck_file, families, constants)
-    for family in families.values():
+    texts = [text for text, _ in decks]
+    masked = [strings_masked(text) for text in texts]
+    for key, family in families.items():
         family.anywhere = plain
+        family.rewritten = _rewritten(texts, masked, key)
     families = {
         key: family
         for key, family in families.items()
         if family.values or family.else_models or family.unlisted
     }
-    _mark_shared_models(families, [text for text, _ in decks])
+    _mark_shared_models(families, texts)
     return families
 
 

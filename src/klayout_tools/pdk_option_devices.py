@@ -37,9 +37,11 @@ overrides the deck's defaults, so a default is no evidence then. It stands
 only for a variant with no runner, or a runner whose ``-rd`` flags are traced
 and that never names the option. A
 runset with an included file that is missing or unreadable is unknown as a
-whole (:mod:`klayout_tools.pdk_option_closure`). A variant nobody named --
-:func:`~klayout_tools.pdk.find_pdk` picking the first of several installed
-ones by sort order -- is evidence of nothing, so it is unknown too.
+whole (:mod:`klayout_tools.pdk_option_closure`), as is one the runner is not
+shown to launch: its switches say nothing about another file's branches. A
+variant nobody named -- :func:`~klayout_tools.pdk.find_pdk` picking the first of
+several installed ones by sort order -- is evidence of nothing, so it is unknown
+too.
 """
 
 from __future__ import annotations
@@ -93,7 +95,9 @@ def option_device_families(pdk: dict[str, Any] | None) -> dict[str, Any]:
     own default -- ``None`` with reason ``runner_binding_unreadable`` when the
     runner may bind the option in a form not read (``runner_cause`` says why,
     see :meth:`~klayout_tools.pdk_option_runner.Runner.hidden_by`),
-    or ``deck_defaults_conflict`` when the deck declares different defaults.
+    or ``deck_defaults_conflict`` when the deck declares different defaults,
+    or ``option_value_rewritten`` when the deck writes the option's global or
+    constant itself.
     ``default_decks`` are the files declaring ``deck_default``.
     ``excluded`` is filled only for a ``known`` option, whose selected value
     the deck lists; ``undecided`` only for an ``unknown`` one -- the models it
@@ -125,6 +129,9 @@ def option_device_families(pdk: dict[str, Any] | None) -> dict[str, Any]:
     runner = (
         Runner() if runner_file is None else read_runner(_read(runner_file), variant)
     )
+    # The runner's switches are evidence only about the runset it launches.
+    if runner_file is not None and not _launches(runner, deck_file):
+        return _unknown("runset_not_paired", variant, sources)
     decks, complete = runset_closure(deck_file)
     # A file that was not read may declare any class anywhere, so neither
     # "excluded" nor "built" can be shown from the rest.
@@ -198,6 +205,19 @@ def _runner_file(klayout_dir: str) -> str | None:
     return None
 
 
+def _launches(runner: Runner, deck_file: str) -> bool:
+    """Whether the runner is shown to launch ``deck_file``: it names that
+    runset and no other, or it names none or computes one and the directory
+    holds no other it could mean."""
+    deck = os.path.basename(deck_file)
+    if runner.runsets and "" not in runner.runsets:
+        return runner.runsets == {deck}
+    beside = {
+        name for name in os.listdir(os.path.dirname(deck_file)) if name.endswith(".lvs")
+    }
+    return runner.runsets <= {"", deck} and beside == {deck}
+
+
 def _relative(path: str | None, variant_dir: str) -> str | None:
     """``path`` relative to the variant directory, POSIX separators."""
     if path is None:
@@ -238,7 +258,9 @@ def _option_entry(key: str, family: Family, runner: Runner) -> dict[str, Any]:
         "undecided": [],
         "rule_decks": sorted(family.files),
     }
-    if key in runner.bindings:
+    if family.rewritten:
+        entry["reason"] = "option_value_rewritten"
+    elif key in runner.bindings:
         entry["selected"], entry["selected_from"] = runner.bindings[key], "runner"
     elif (cause := runner.hidden_by(key)) is not None:
         entry["reason"], entry["runner_cause"] = "runner_binding_unreadable", cause

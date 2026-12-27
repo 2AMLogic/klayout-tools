@@ -9,7 +9,7 @@ scope at that card, and left ambiguous when the netlist alone cannot tell.
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
@@ -24,6 +24,11 @@ from .sim_mismatch_declarations import logical_lines_with_comments, split_eol_co
 #: the slot after three or four nodes (``Q c b e [s] model``) and is read on
 #: its own. A card of any other letter names no model position.
 _PRIMITIVE_MODEL_INDEX = {"m": 5, "d": 3, "j": 4, "z": 4}
+
+#: How many nodes lead each primitive card (``Q`` may add a fourth). A netlist
+#: may wrap them in parentheses (``R1 (in 0) model``).
+_NODE_COUNT = {"r": 2, "c": 2, "l": 2, "d": 2, "j": 3, "z": 3, "m": 4, "q": 3}
+_NODE_SEPARATORS_RE = re.compile(r"[\s(),]+")
 
 #: The passives whose card may carry a model: ``R a b model [value]`` or the
 #: value-first ``R a b value model``.
@@ -69,6 +74,8 @@ class _Names:
 
     #: An ``.include``/``.lib`` file, not followed, may declare parameters.
     includes: bool = False
+    #: Parameters the deck composed around the netlist declares.
+    outer: Collection[str] = ()
 
     def reading(self, token: str, scope: _Scope, *, value_given: bool) -> str:
         """``value``, ``model`` or ``ambiguous`` for a bare identifier."""
@@ -80,6 +87,8 @@ class _Names:
         # ngspice takes a parameter over a model of the same name, so a
         # visible `.model` does not settle what may be declared unseen.
         if any(name in outer.maybe for outer in chain):
+            return "ambiguous"
+        if name in self.outer and not value_given:
             return "ambiguous"
         return "ambiguous" if self.includes and not value_given else "model"
 
@@ -101,10 +110,12 @@ def instance_models(text: str) -> list[tuple[str, str]]:
     return scan_instances(text).active
 
 
-def scan_instances(text: str) -> Scan:
+def scan_instances(text: str, outer: Collection[str] = ()) -> Scan:
     """:func:`instance_models` with the cards it leaves out: those inside an
-    ``.if`` block and those whose model cannot be told from a value."""
-    names = _Names()
+    ``.if`` block and those whose model cannot be told from a value.
+    ``outer`` names the parameters declared around ``text``
+    (:func:`declared_names`)."""
+    names = _Names(outer=outer)
     cards = _scoped_cards(text, names)
     scan = Scan([], [], [])
     for tokens, scope, depth in cards:
@@ -148,13 +159,18 @@ def _scoped_cards(text: str, names: _Names) -> list[tuple[list[str], _Scope, int
     return cards
 
 
-def _declare(scope: _Scope, card: str, depth: int) -> None:
-    """Record the ``name=`` assignments of a ``.param``/``.subckt`` card."""
+def declared_names(card: str) -> list[str]:
+    """The lower-cased ``name=`` assignments of a ``.param``/``.subckt``
+    card."""
     parts = card.lower().split(None, 1)
-    if len(parts) > 1:
-        body = _PARAM_DECL_EXPR_RE.sub(" 0 ", parts[1])
-        declared = _PARAM_DECL_NAME_RE.findall(body)
-        (scope.maybe if depth else scope.params).update(declared)
+    if len(parts) < 2:
+        return []
+    return _PARAM_DECL_NAME_RE.findall(_PARAM_DECL_EXPR_RE.sub(" 0 ", parts[1]))
+
+
+def _declare(scope: _Scope, card: str, depth: int) -> None:
+    """Record the assignments of a ``.param``/``.subckt`` card in ``scope``."""
+    (scope.maybe if depth else scope.params).update(declared_names(card))
 
 
 def _join_backslashes(text: str) -> str:
@@ -200,6 +216,17 @@ def _positional(tokens: Sequence[str]) -> list[str]:
     return kept
 
 
+def _plain_nodes(tokens: Sequence[str], count: int) -> list[str]:
+    """``tokens`` with the parentheses and commas around the leading ``count``
+    nodes removed, so the model keeps its position."""
+    nodes: list[str] = []
+    for index, token in enumerate(tokens):
+        if len(nodes) >= count:
+            return [*nodes, *tokens[index:]]
+        nodes.extend(part for part in _NODE_SEPARATORS_RE.split(token) if part)
+    return nodes
+
+
 def _card_model(
     name: str, tokens: Sequence[str], names: _Names, scope: _Scope
 ) -> tuple[str | None, list[str]]:
@@ -209,11 +236,11 @@ def _card_model(
     kind = name[0].lower()
     if kind == "x":
         assignments, model = split_card_assignments(list(tokens))
-        if assignments or model is not None:
-            return model, []
-        positional = _positional(tokens)
-        return (positional[-1] if positional else None), []
-    positional = [name, *_positional(tokens)]
+        if not assignments and model is None:
+            model = next(reversed(_positional(tokens)), None)
+        # `(a b)model`: the closing parenthesis ends the node list.
+        return (model.rsplit(")", 1)[-1] or None if model else None), []
+    positional = [name, *_positional(_plain_nodes(tokens, _NODE_COUNT.get(kind, 0)))]
     if kind == "q":
         return _bjt_model(positional, names, scope), []
     if kind in _PASSIVE_KINDS:

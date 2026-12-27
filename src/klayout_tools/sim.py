@@ -2355,11 +2355,6 @@ def _prepare_sim_request(
     report_warnings += sim_mc_frozen_stat.warnings_for(
         request, request_dir, corner_points, provenance_pdk, repo_root
     )
-    # Issue #10314: a model the resolved variant's LVS options exclude rides it
-    # too -- unless the request selected that code, which fails right here.
-    report_warnings += sim_pdk_option_check.preflight(
-        netlist_path, provenance_pdk, fail_on_diagnostic_codes, netlist_overrides_report
-    )
     # Issue #3035: the same for a `corners.params` name no `.param` declares.
     _validate_param_targets(netlist_path, corner_points)
     # Issue #10179: per-instance mismatch slopes, after the caller's own names
@@ -2438,6 +2433,17 @@ def _prepare_sim_request(
         # are plain netlist/control-block mutations (see this module's
         # docstring and the spike's "Native PVT sweeping" survey row).
         models_lib = resolve_models_lib(resolution_models, request_dir)
+
+    # Issue #10314: a model the resolved variant's LVS options exclude is a
+    # report warning -- or, if the request selected that code, fails right here.
+    report_warnings += sim_pdk_option_check.preflight(
+        netlist_path,
+        provenance_pdk,
+        fail_on_diagnostic_codes,
+        netlist_overrides_report,
+        corner_points,
+        models_lib,
+    )
 
     # Resumability (issue #473): only active when the caller opts in. The
     # `local`/`local-parallel` backends (including any `hosts > 1` shard

@@ -35,10 +35,11 @@ call, the fixed slot after the nodes of an ``M``/``D``/``Q``/``J``/``Z``
 card, and a bare passive's first non-value token after its two nodes. A
 passive's identifier that names a parameter in scope is a value; one that may
 be either (a visible ``.model`` shares the parameter's name, or no value
-precedes it beside an unfollowed ``.include``) is not judged. A card
+precedes it beside an unfollowed ``.include``, or the request's parameter
+file or model-library sections declare it) is not judged. A card
 inside ``.if`` is not established as active (conditions are not evaluated), so
 it is never called excluded. Not followed: the
-``.include``/``.lib`` closure (a model library is never the design), a model
+netlist's ``.include``/``.lib`` closure (a model library is never the design), a model
 name given as a parameter or expression, and whether a ``.subckt`` body in
 the file is ever instantiated.
 """
@@ -46,14 +47,15 @@ the file is ever instantiated.
 from __future__ import annotations
 
 import os
-from collections.abc import Sequence
+from collections.abc import Callable, Collection, Sequence
 from typing import Any
 
 from ._provenance import INPUT_ROLE_NETLIST, build_provenance
 from .env_provenance import find_checkout_root, repo_relative_path
 from .pdk_option_devices import STATUS_KNOWN, option_device_families
 from .sim_errors import SimError
-from .sim_pdk_option_netlist import Scan, scan_instances
+from .sim_mismatch_declarations import library_sections, scan_library_declared_params
+from .sim_pdk_option_netlist import Scan, declared_names, scan_instances
 from .sim_subckt_override import find_blocks
 
 #: The report-level warning: the netlist instantiates a model the resolved
@@ -65,7 +67,39 @@ MODEL_OPTION_EXCLUDED_CODE = "model_option_excluded"
 CHECK_MODELS_MODE = "check_models"
 
 
-def _load_instances(netlist_path: str, replaced: Sequence[str] = ()) -> Scan:
+def composed_params(points: Sequence[Any], models_lib: str | None) -> set[str]:
+    """The lower-cased top-level parameters the decks of ``points`` declare
+    around the netlist: ``models.param_file`` and the ``.lib`` sections, with
+    what they include. A subcircuit's own are not visible to the netlist."""
+    names: set[str] = set()
+    depth = 0
+
+    def visit(path: str, raw: Any, first: int, last: int, joined: str) -> None:
+        nonlocal depth
+        card = joined.strip()
+        head = card.split(None, 1)[0].lower() if card else ""
+        if head in (".subckt", ".ends"):
+            depth += 1 if head == ".subckt" else -1
+        elif head in (".param", ".csparam") and depth == 0:
+            names.update(declared_names(card))
+
+    sources: list[tuple[str, str | None]] = [
+        (path, None)
+        for path in dict.fromkeys(point.param_file for point in points)
+        if path
+    ]
+    sources += library_sections(list(points), models_lib, lambda ref: ref)
+    for path, section in sources:
+        depth = 0
+        scan_library_declared_params(path, section, {}, visit)
+    return names
+
+
+def _load_instances(
+    netlist_path: str,
+    replaced: Sequence[str] = (),
+    outer: Collection[str] = (),
+) -> Scan:
     """The instance cards of the netlist, without the ``.subckt`` blocks named
     in ``replaced``; raises naming a missing, unreadable or non-UTF-8 file."""
     if not os.path.isfile(netlist_path):
@@ -87,33 +121,42 @@ def _load_instances(netlist_path: str, replaced: Sequence[str] = ()) -> Scan:
         for first, last in reversed(find_blocks(text, name)):
             del lines[first : last + 1]
         text = "\n".join(lines)
-    return scan_instances(text)
+    return scan_instances(text, outer)
 
 
 def exclusion_diagnostics(
     netlist_path: str,
     pdk: dict[str, Any] | None,
     overrides: dict[str, Any] | None = None,
+    outer: Callable[[], Collection[str]] = frozenset,
 ) -> list[dict[str, Any]]:
     """The ``model_option_excluded`` warnings for ``netlist_path`` against a
     resolved variant (a :func:`klayout_tools.pdk.find_pdk` payload), one per
     excluded model the netlist instantiates, in netlist order. ``overrides``
     is the run's ``netlist_overrides`` report, naming the ``.subckt`` blocks
-    removed before simulation.
+    removed before simulation; ``outer`` yields :func:`composed_params`.
+    A netlist that names no model costs no read of the variant's runset, and
+    ``outer`` is called only to confirm a finding.
 
     Advisory: ``[]`` when the variant's capability is unknown, when no
     variant resolved (``None``) or when the netlist cannot be read -- an
     unreadable input never becomes a claim, and never a failure.
     """
-    families = option_device_families(pdk)
-    if families["status"] != STATUS_KNOWN:
-        return []
     replaced = [entry["name"] for entry in (overrides or {}).get("subckt", ())]
     try:
         scan = _load_instances(netlist_path, replaced)
+        if not scan.active:
+            return []
+        families = option_device_families(pdk)
+        if families["status"] != STATUS_KNOWN:
+            return []
+        found = diagnostics_for(scan.active, families)
+        if found and (names := outer()):
+            scan = _load_instances(netlist_path, replaced, names)
+            found = diagnostics_for(scan.active, families)
     except SimError:
         return []
-    return diagnostics_for(scan.active, families)
+    return found
 
 
 def diagnostics_for(
@@ -253,6 +296,8 @@ def preflight(
     pdk: dict[str, Any] | None,
     fail_on_diagnostic: Sequence[str] = (),
     overrides: dict[str, Any] | None = None,
+    points: Sequence[Any] = (),
+    models_lib: str | None = None,
 ) -> list[dict[str, Any]]:
     """The request-preparation form of the check: the warnings
     :func:`exclusion_diagnostics` finds, after applying the caller's
@@ -261,9 +306,12 @@ def preflight(
     A selected code the check emitted raises :class:`SimError` carrying the
     records as ``details["diagnostics"]`` -- the caller asked for exactly
     that finding to be fatal, so it is refused before any engine runs or any
-    batch job is submitted. A selected code with no finding is a no-op.
+    batch job is submitted. A selected code with no finding is a no-op. ``points`` and
+    ``models_lib`` are the resolved corners whose decks surround the netlist.
     """
-    diagnostics = exclusion_diagnostics(netlist_path, pdk, overrides)
+    diagnostics = exclusion_diagnostics(
+        netlist_path, pdk, overrides, lambda: composed_params(points, models_lib)
+    )
     _promote(diagnostics, fail_on_diagnostic)
     return diagnostics
 
