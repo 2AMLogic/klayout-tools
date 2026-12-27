@@ -62,6 +62,7 @@
         "klayout_tools.characterize_pool",
         "klayout_tools.characterize_probe",
         "klayout_tools.characterize_sequential",
+        "klayout_tools.characterize_state",
         "klayout_tools.characterize_stimulus",
         "klayout_tools.cli.characterize_cmd",
         "klayout_tools.cli.parser_characterize",
@@ -347,6 +348,7 @@
         "klayout_tools.erc_progress",
         "klayout_tools.erc_provenance",
         "klayout_tools.erc_rerun",
+        "klayout_tools.erc_same_net_groups",
         "klayout_tools.erc_spec",
         "klayout_tools.erc_spec_boxes",
         "klayout_tools.erc_substrate",
@@ -542,10 +544,12 @@
     },
     "fill": {
       "kind": "verb",
-      "description": "`klt fill` implementation: core module plus CLI adapter.",
+      "description": "`klt fill` implementation: core module, the user-supplied rules modules plus CLI adapter.",
       "modules": [
         "klayout_tools.cli.fill_cmd",
-        "klayout_tools.fill"
+        "klayout_tools.fill",
+        "klayout_tools.fill_rules",
+        "klayout_tools.fill_rules_file"
       ]
     },
     "gen": {
@@ -627,7 +631,7 @@
     },
     "gen_compose": {
       "kind": "verb",
-      "description": "`klt gen_compose` implementation: core modules plus CLI adapter.",
+      "description": "`klt gen_compose` implementation: core modules plus CLI adapter. `placement_compaction*` is the integer-DBU placement solver behind opt-in compaction, shared by gen-compose and layout-plan (#11306).",
       "modules": [
         "klayout_tools.cli.gen_compose_cmd",
         "klayout_tools.gen_compose",
@@ -664,7 +668,11 @@
         "klayout_tools.gen_compose_same_net",
         "klayout_tools.gen_compose_via_cuts",
         "klayout_tools.gen_compose_well_tap",
-        "klayout_tools.gen_compose_well_tap_site"
+        "klayout_tools.gen_compose_well_tap_site",
+        "klayout_tools.placement_compaction",
+        "klayout_tools.placement_compaction_constraints",
+        "klayout_tools.placement_compaction_solver",
+        "klayout_tools.placement_compaction_axis"
       ]
     },
     "route": {
@@ -930,6 +938,7 @@
         "klayout_tools._option_scale",
         "klayout_tools.cli.netlist_cmd",
         "klayout_tools.cli.parser_netlist",
+        "klayout_tools.cmos_row",
         "klayout_tools.netlist",
         "klayout_tools.netlist_block",
         "klayout_tools.netlist_block_wrapper",
@@ -940,6 +949,7 @@
         "klayout_tools.netlist_class_registry",
         "klayout_tools.netlist_digest",
         "klayout_tools.netlist_diagnostics",
+        "klayout_tools.netlist_dir_leak",
         "klayout_tools.netlist_dropped_instances",
         "klayout_tools.netlist_dropped_wires",
         "klayout_tools.netlist_export",
@@ -1173,6 +1183,7 @@
         "klayout_tools.place_and_route_power_echo",
         "klayout_tools.place_and_route_power_pins",
         "klayout_tools.place_and_route_power_request",
+        "klayout_tools.place_and_route_power_supplies",
         "klayout_tools.place_and_route_reports",
         "klayout_tools.place_and_route_completeness",
         "klayout_tools._dont_use",
@@ -1615,6 +1626,7 @@
         "klayout_tools.sim_decks_engine",
         "klayout_tools.sim_decks_launch",
         "klayout_tools.sim_decks_pool",
+        "klayout_tools.sim_decks_pool_width",
         "klayout_tools.sim_decks_record",
         "klayout_tools.sim_decks_recovery",
         "klayout_tools.sim_decks_resume",
@@ -1631,6 +1643,7 @@
         "klayout_tools.sim_echo_checks",
         "klayout_tools.sim_echo_messages",
         "klayout_tools.sim_energy",
+        "klayout_tools.sim_engine_version",
         "klayout_tools.sim_environment_report",
         "klayout_tools.sim_errors",
         "klayout_tools.sim_exit_reason",
@@ -1817,6 +1830,7 @@
         "klayout_tools._sta_path_selectors",
         "klayout_tools.post_route_sta_multicycle",
         "klayout_tools._sta_period_maps",
+        "klayout_tools._sta_power_report",
         "klayout_tools._sta_request_diag",
         "klayout_tools._sta_sdc_check",
         "klayout_tools._sta_sdf_request",
@@ -1868,6 +1882,7 @@
         "klayout_tools.synthesize_constrained_timing",
         "klayout_tools.synthesize_declaration_order",
         "klayout_tools.synthesize_driving_cell",
+        "klayout_tools.synthesize_elaborated",
         "klayout_tools.synthesize_equiv_declarations",
         "klayout_tools.synthesize_latch_map",
         "klayout_tools.synthesize_library_hint",

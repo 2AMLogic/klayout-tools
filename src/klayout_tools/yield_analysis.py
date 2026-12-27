@@ -60,7 +60,7 @@ from ._jsonnum import (  # noqa: F401 -- re-exports for existing Python callers
     is_int,
     is_number,
 )
-from ._native import load_native_extension, native_provenance
+from ._native import load_yield_native, native_provenance
 from .yield_base import (
     _SIM_INCONCLUSIVE_STATUS as _SIM_INCONCLUSIVE_STATUS,
 )
@@ -137,13 +137,9 @@ ABSOLUTE_MIN_SAMPLES = 2
 
 
 def _load_native() -> Any:
-    return load_native_extension(
-        "klt_yield_native",
+    return load_yield_native(
         YieldError,
-        "native/yield/",
-        "uv sync --group yield",
         docs_link="docs/cli/yield.md#building-the-native-extension",
-        extra="yield",
     )
 
 
@@ -471,7 +467,9 @@ def run_yield(
             # graded on -- the count input's own notion of "samples analysed".
             "sample_count": sum(len(m["samples"]) for m in request_measurements)
             + sum(c["denominator"] for p in request_points for c in p["criteria"]),
-            "native": native_provenance("klt_yield_native", "klt-yield-native"),
+            "native": native_provenance(
+                "klt_yield_native", "klt-yield-native", module=native
+            ),
         },
     }
     payload.update(response)
