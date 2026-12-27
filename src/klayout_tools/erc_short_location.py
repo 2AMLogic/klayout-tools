@@ -48,6 +48,7 @@ keeps its nulls.
 
 from __future__ import annotations
 
+from operator import itemgetter
 from typing import Any, NamedTuple
 
 from . import _warn
@@ -469,12 +470,11 @@ def _label_entries(name: str, entries: list[dict], first: dict | None) -> list[d
     """``entries`` as report rows: the path's own label first, the rest by
     position, at most ``LABEL_CAP`` of them."""
 
-    def position(entry: dict) -> tuple:
-        return (entry["x"], entry["y"], entry["layer"])
-
-    rest = sorted((entry for entry in entries if entry != first), key=position)
-    listed = ([first] if first else []) + rest[: LABEL_CAP - bool(first)]
-    return [{"net": name, **entry} for entry in listed]
+    listed = sorted(entries, key=itemgetter("x", "y", "layer"))
+    if first is not None:
+        listed.remove(first)
+        listed.insert(0, first)
+    return [{"net": name, **entry} for entry in listed[:LABEL_CAP]]
 
 
 def _path_fields(path: _Path | None) -> tuple[list | None, int | None, dict | None]:
