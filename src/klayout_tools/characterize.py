@@ -29,8 +29,9 @@ single-unit ``local``-backend run.
 Scope -- what the emitted ``.lib`` deliberately does **not** contain:
 
 - one corner per invocation (no multi-corner ``.lib``);
-- no ``ff``/``latch`` **state** groups, no latch time borrowing or
-  min-pulse-width;
+- no latch time borrowing or min-pulse-width. A sequential cell's
+  ``ff``/``latch`` state group and output ``function`` are emitted from its
+  next-state expressions (:mod:`klayout_tools.characterize_state`, #11269);
 - no ``when``-qualified splitting, ``bus``/``bundle`` pins or hidden input-pin power.
 
 Power/energy tables (issue #2503) and batch mode have since shipped. A sequential cell
@@ -105,6 +106,7 @@ from .characterize_sequential import (
 )
 from .characterize_sim_options import merge_sim_options, resolve_sim_options
 from .characterize_split import resolve_split_grid, run_cell_legs
+from .characterize_state import resolve_state
 from .characterize_stimulus import stimulus_schedule
 from .env_provenance import repo_relative_path
 
@@ -1872,6 +1874,9 @@ def _build_liberty_cell(
 
     measured_caps = result["pin_capacitance"]
     constraint_arcs = (result.get("constraints") or {}).get("liberty", {})
+    # A sequential cell's `ff`/`latch` group and the `IQ`/`IQN` function of
+    # each output; a next-state expression is never emitted as a pin function.
+    state = resolve_state(cell, result.get("async_arcs"))
     pins = []
     for pin in cell["pins"]:
         resolved = _resolve_pin_capacitance(pin, measured_caps)
@@ -1880,13 +1885,7 @@ def _build_liberty_cell(
                 name=pin["name"],
                 direction=pin["direction"],
                 capacitance_pf=resolved["capacitance_pf"],
-                # A sequential output's `function` is a next-state expression,
-                # not a Liberty pin function -- never emit it as one.
-                function=(
-                    None
-                    if cell["clock_pin"] is not None and pin["direction"] == "output"
-                    else pin["function"]
-                ),
+                function=state.functions.get(pin["name"], pin["function"]),
                 max_capacitance_pf=(
                     max(grid["output_load_pf"])
                     if pin["direction"] == "output"
@@ -1915,6 +1914,7 @@ def _build_liberty_cell(
     return liberty_writer.Cell(
         name=cell["name"],
         pins=tuple(pins),
+        state=state.group,
         area=cell["area"],
         cell_leakage_power=leakage["cell_leakage_power_pw"],
         leakage_power=tuple(
