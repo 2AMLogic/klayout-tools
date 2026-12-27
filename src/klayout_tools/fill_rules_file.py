@@ -34,10 +34,20 @@ Per entry (``docs/cli/fill.md`` is the reference):
   never enters their shapes (as gf180mcu's ``NDMY`` / ``PMNDMY`` do).
 - ``min_density`` / ``max_density`` -- optional density targets per window,
   in ``(0, 1]``, with the minimum not above the maximum.
+- ``min_window_um`` / ``min_step_um`` / ``max_window_um`` / ``max_step_um`` --
+  the window of each limit and how far it moves between checks, in um.
+  Unset, a limit uses ``--window``, unstepped; a step is not above its window
+  and each needs the limit it qualifies.
+- ``exempt_layers`` -- marker layers whose shapes excuse the windows that
+  touch them from every limit of the entry (fill may still go there).
+- ``sum_min_density`` -- ``{"layers": [[l, d], ...], "min": f}``: a minimum
+  on the summed density of those layers and this one, over the minimum's
+  windows. The layers are not this entry's own ``layer`` or ``fill_layer``.
 
 Across entries, a drawing layer is named once, and an entry's ``fill_layer``
 is that entry's alone: no other entry may name it as its ``fill_layer``,
-``layer`` or keep-out layer.
+``layer``, keep-out layer, exempt layer or in a ``sum_min_density``, and an
+entry may not name its own.
 
 Every other key, a missing required one, or a value of the wrong shape is
 refused. ``fill_rules.py`` applies the rules; this module only reads them.
@@ -57,7 +67,28 @@ from .fill import FillError, _finite_positive
 MAX_LAYER = 65535
 
 _REQUIRED = ("layer", "fill_layer", "spacing_um", "fill_size_um")
-_OPTIONAL = ("fill_gap_um", "grid_um", "exclude_layers", "min_density", "max_density")
+_OPTIONAL = (
+    "fill_gap_um",
+    "grid_um",
+    "exclude_layers",
+    "min_density",
+    "max_density",
+    "min_window_um",
+    "min_step_um",
+    "max_window_um",
+    "max_step_um",
+    "exempt_layers",
+    "sum_min_density",
+)
+
+
+@dataclass(frozen=True)
+class SummedMinimum:
+    """An entry's ``sum_min_density``: the layers whose density adds to the
+    entry's own, and the minimum the sum must reach in each minimum window."""
+
+    layers: tuple[tuple[int, int], ...]
+    min_density: float
 
 
 @dataclass(frozen=True)
@@ -73,6 +104,12 @@ class FillRule:
     exclude_layers: tuple[tuple[int, int], ...]
     min_density: float | None
     max_density: float | None
+    min_window_um: float | None
+    min_step_um: float | None
+    max_window_um: float | None
+    max_step_um: float | None
+    exempt_layers: tuple[tuple[int, int], ...]
+    sum_min: SummedMinimum | None
 
     @property
     def name(self) -> str:
@@ -137,6 +174,12 @@ def _check_fill_layers(rules: list[FillRule]) -> None:
     for index, rule in enumerate(rules):
         read = [("layer", rule.layer)]
         read += [(f"exclude_layers[{i}]", m) for i, m in enumerate(rule.exclude_layers)]
+        read += [(f"exempt_layers[{i}]", m) for i, m in enumerate(rule.exempt_layers)]
+        if rule.sum_min is not None:
+            read += [
+                (f"sum_min_density.layers[{i}]", m)
+                for i, m in enumerate(rule.sum_min.layers)
+            ]
         for key, (layer, datatype) in read:
             writer = writers.get((layer, datatype), index)
             if writer != index:
@@ -185,17 +228,123 @@ def _parse_rule(entry: Any, where: str) -> FillRule:
         raise FillError(
             f"--rules {where}: min_density {low} is above max_density {high}"
         )
+    windows = {
+        kind: (
+            _optional_number(
+                entry.get(f"{kind}_window_um"), where, f"{kind}_window_um"
+            ),
+            _optional_number(entry.get(f"{kind}_step_um"), where, f"{kind}_step_um"),
+        )
+        for kind in ("min", "max")
+    }
+    exempt = _layers(entry.get("exempt_layers", []), where, "exempt_layers")
+    sum_min = _sum(entry.get("sum_min_density"), where)
+    layer = _layer(entry["layer"], where, "layer")
+    fill_layer = _layer(entry["fill_layer"], where, "fill_layer")
+    _check_windows(where, windows, exempt, low is not None, high is not None, sum_min)
+    if sum_min is not None:
+        _check_sum(sum_min, where, layer, fill_layer)
     return FillRule(
-        layer=_layer(entry["layer"], where, "layer"),
-        fill_layer=_layer(entry["fill_layer"], where, "fill_layer"),
+        layer=layer,
+        fill_layer=fill_layer,
         spacing_um=_number(entry["spacing_um"], where, "spacing_um", True),
         fill_size_um=size,
         fill_gap_um=gap,
         grid_um=grid,
-        exclude_layers=_layers(entry.get("exclude_layers", []), where),
+        exclude_layers=_layers(
+            entry.get("exclude_layers", []), where, "exclude_layers"
+        ),
         min_density=low,
         max_density=high,
+        min_window_um=windows["min"][0],
+        min_step_um=windows["min"][1],
+        max_window_um=windows["max"][0],
+        max_step_um=windows["max"][1],
+        exempt_layers=exempt,
+        sum_min=sum_min,
     )
+
+
+def _optional_number(value: Any, where: str, name: str) -> float | None:
+    """A positive finite number, or ``None`` (unset, also as ``null``)."""
+    return None if value is None else _number(value, where, name, False)
+
+
+def _check_windows(
+    where: str,
+    windows: dict[str, tuple[float | None, float | None]],
+    exempt: tuple[tuple[int, int], ...],
+    has_min: bool,
+    has_max: bool,
+    sum_min: SummedMinimum | None,
+) -> None:
+    """Each window key needs the limit it qualifies, and a step is not above
+    its window."""
+    for kind, has_limit in (("min", has_min or sum_min is not None), ("max", has_max)):
+        window, step = windows[kind]
+        if not has_limit and (window is not None or step is not None):
+            named = [
+                f"{kind}_{part}_um"
+                for part, value in (("window", window), ("step", step))
+                if value is not None
+            ]
+            needs = f"{kind}_density" + (" or sum_min_density" if kind == "min" else "")
+            raise FillError(f"--rules {where}: {', '.join(named)} needs {needs}")
+        if window is not None and step is not None and step > window:
+            raise FillError(
+                f"--rules {where}: {kind}_step_um {step} is above "
+                f"{kind}_window_um {window}"
+            )
+    if exempt and not (has_min or has_max or sum_min is not None):
+        raise FillError(f"--rules {where}: exempt_layers needs a density limit")
+
+
+def _sum(value: Any, where: str) -> SummedMinimum | None:
+    """``sum_min_density``: ``{"layers": [[l, d], ...], "min": f}``."""
+    if value is None:
+        return None
+    label = f"--rules {where}: sum_min_density"
+    if not isinstance(value, dict):
+        raise FillError(
+            f"{label} must be an object with 'layers' and 'min', got {_kind(value)}"
+        )
+    _refuse_unknown(value, label, {"layers", "min"})
+    missing = [key for key in ("layers", "min") if key not in value]
+    if missing:
+        raise FillError(f"{label}: missing {', '.join(missing)}")
+    layers = _layers(value["layers"], where, "sum_min_density.layers")
+    if not layers:
+        raise FillError(f"{label}: layers needs at least one [layer, datatype] pair")
+    minimum = _limit(value["min"], where, "sum_min_density.min")
+    if minimum is None:
+        raise FillError(
+            f"--rules {where}: sum_min_density.min must be in (0, 1], got None"
+        )
+    return SummedMinimum(layers=layers, min_density=minimum)
+
+
+def _check_sum(
+    sum_min: SummedMinimum,
+    where: str,
+    layer: tuple[int, int],
+    fill_layer: tuple[int, int],
+) -> None:
+    """A summed layer is named once and is not the entry's own: this entry's
+    drawing and fill are already in the sum."""
+    seen: set[tuple[int, int]] = set()
+    for index, named in enumerate(sum_min.layers):
+        own = {layer: "layer", fill_layer: "fill_layer"}.get(named)
+        if own is not None:
+            raise FillError(
+                f"--rules {where}: sum_min_density.layers[{index}] "
+                f"{named[0]}/{named[1]} is this entry's own {own}"
+            )
+        if named in seen:
+            raise FillError(
+                f"--rules {where}: sum_min_density.layers names "
+                f"{named[0]}/{named[1]} twice"
+            )
+        seen.add(named)
 
 
 def _number(value: Any, where: str, name: str, allow_zero: bool) -> float:
@@ -222,16 +371,16 @@ def _layer(value: Any, where: str, name: str) -> tuple[int, int]:
     )
 
 
-def _layers(value: Any, where: str) -> tuple[tuple[int, int], ...]:
-    """``exclude_layers``: an array of ``[layer, datatype]`` pairs."""
+def _layers(value: Any, where: str, name: str) -> tuple[tuple[int, int], ...]:
+    """``exclude_layers`` / ``exempt_layers`` / a sum's ``layers``: an array
+    of ``[layer, datatype]`` pairs."""
     if not isinstance(value, list):
         raise FillError(
-            f"--rules {where}: exclude_layers must be an array of "
+            f"--rules {where}: {name} must be an array of "
             f"[layer, datatype] pairs, got {value!r}"
         )
     return tuple(
-        _layer(marker, where, f"exclude_layers[{index}]")
-        for index, marker in enumerate(value)
+        _layer(marker, where, f"{name}[{index}]") for index, marker in enumerate(value)
     )
 
 

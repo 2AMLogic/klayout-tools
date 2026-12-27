@@ -154,10 +154,12 @@ def _print_text(report: dict) -> None:
     for e in report["layers"]:
         for miss in e.get("misses", ()):
             window = miss["window_um"]
+            limit = "max" if miss["missed"] == "max" else "min"
             print(
                 f"miss: {e['layer']} [{window['left']}, {window['bottom']}, "
                 f"{window['right']}, {window['top']}] {miss['missed']} "
-                f"density_after={miss['density_after']}"
+                f"density_after={miss['density_after']} "
+                f"window={e[f'{limit}_window_um']} step={e[f'{limit}_step_um']}"
             )
 
 
@@ -200,7 +202,8 @@ def add_parser(
         help=(
             "fill rules JSON file for any process, in place of --pdk: per "
             "drawing layer its fill layer, spacing, fill size and gap, "
-            "alignment grid, keep-out layers and density limits "
+            "alignment grid, keep-out layers and density limits with their "
+            "own windows, exempt layers and a summed minimum "
             "(docs/cli/fill.md)"
         ),
     )
@@ -233,7 +236,13 @@ def add_parser(
         help="stop filling each window at this density (0-1); default fill all",
     )
     p.add_argument(
-        "--window", type=float, default=100.0, help="density window in um (default 100)"
+        "--window",
+        type=float,
+        default=100.0,
+        help=(
+            "density window in um (default 100); with --rules, the window of "
+            "every limit the file does not give its own"
+        ),
     )
     p.add_argument(
         "--fill-size",

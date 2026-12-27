@@ -105,6 +105,10 @@ given. A small file:
 | `grid_um` | no | `[x, y]` alignment pitch (below) |
 | `exclude_layers` | no | keep-out marker layers, `[[layer, datatype], ...]`; fill never enters their shapes |
 | `min_density`, `max_density` | no | density targets per window, each in `(0, 1]`, with minimum ≤ maximum |
+| `min_window_um`, `min_step_um` | no | the minimum's window in um, and how far it moves between checks; default `--window`, unstepped ([below](#a-window-per-limit)) |
+| `max_window_um`, `max_step_um` | no | the same for the maximum |
+| `exempt_layers` | no | marker layers, `[[layer, datatype], ...]`; a window that touches their shapes is held to no limit ([below](#exempt-regions)) |
+| `sum_min_density` | no | `{"layers": [[layer, datatype], ...], "min": f}`: a minimum on the summed density of those layers and this one ([below](#a-minimum-over-a-sum-of-layers)) |
 
 - A size or a gap may be `[x, y]`, so the fill is a rectangle: a process with
   long, thin fill uses `[0.05, 0.30]` where a square would do.
@@ -114,16 +118,18 @@ given. A small file:
   a grid the lattice starts at the boundary's lower-left corner, as the
   built-in fill's does.
 - An entry's `fill_layer` is that entry's alone: no other entry may name it,
-  as its `fill_layer`, its `layer` or in its `exclude_layers`. Each entry is
-  filled from the input layout, so it would not see the fill the other one
-  adds, and could pass a maximum or enter that fill. An entry may name its own
-  `fill_layer` (fill on the drawing layer itself).
+  as its `fill_layer`, its `layer`, in its `exclude_layers` or
+  `exempt_layers`, or in its `sum_min_density`. Each entry is filled from the
+  input layout, so it would not see the fill the other one adds, and could
+  pass a maximum or enter that fill. An entry may name its own `fill_layer`
+  (fill on the drawing layer itself).
 - `--exclude` boxes and `--top` apply as above. `--layers` is optional here:
   it narrows the run to those drawing layers of the file, and a layer the
   file does not map exits `1`.
 - `--spacing`, `--fill-size`, `--fill-gap` and `--target-density` are refused
   with `--rules`: each would apply to every layer, where the file gives each
-  layer its own. `--window` (default 100 um) stays a command-line value.
+  layer its own. `--window` (default 100 um) stays a command-line value: it
+  is the window of every limit the file does not give its own.
 
 ### Minimum and maximum density
 
@@ -135,6 +141,107 @@ size. A window already above the maximum from its drawn shapes gets no fill
 and is reported. After filling, each window still below the minimum, or above
 the maximum, is listed in that layer's `misses`: by window, and with the
 limit missed.
+
+### A window per limit
+
+The two limits need not be checked over the same window: a process may ask
+for 20 % in any 50 um window and for at most 60 % in any 20 um window, each
+moved in steps. `min_window_um` / `max_window_um` set each limit's window and
+`min_step_um` / `max_step_um` how far it moves between checks:
+
+```json
+{
+  "layers": [
+    {
+      "layer": [2, 0],
+      "fill_layer": [2, 4],
+      "spacing_um": 0.10,
+      "fill_size_um": [0.20, 2.00],
+      "fill_gap_um": 0.20,
+      "grid_um": [0.40, 2.20],
+      "min_density": 0.20,
+      "min_window_um": 50,
+      "min_step_um": 10,
+      "max_density": 0.60,
+      "max_window_um": 20
+    }
+  ]
+}
+```
+
+- A limit without its own window uses `--window`, and a window without a step
+  does not move: its windows tile the boundary without overlapping, as
+  before. The keys are additive, and a file without them behaves as it did.
+- Windows are squares that start at the boundary's lower-left corner: one
+  lies at `x0 + i*step, y0 + j*step` for every `i` and `j` from zero up. With
+  a step below the window they overlap, and every one of them is checked. The
+  last row and column overhang the boundary and are clipped to it, as
+  `--window`'s own remainder windows are: a window that overhangs is checked
+  over the part inside the boundary, so a 5 um sliver at the edge is held to
+  the limits as a 5 um window.
+- A step above its window would leave points that no window covers, and exits
+  `1`: in the file, or at run time when the window is `--window`.
+- A tile counts its clipped area in every window of every limit it lies in,
+  the minimum's as much as the maximum's. It goes in only if no maximum
+  window would be passed and some minimum window still lacks the minimum. So
+  added fill never exceeds the maximum in any stepped window.
+- `misses` is additive, one entry per window and limit it fails. Where the
+  limits share their windows it follows the windows, a window's minimum
+  before its maximum; a maximum with windows of its own follows, over those.
+  In the text output every `miss:` line ends with the `window` size and
+  `step` it was judged in. `window_um:` is still `--window`, the windows
+  `density_before` / `density_after` are measured over: every window of that
+  tiling, whatever windows the limits use.
+
+### Exempt regions
+
+`exclude_layers` keeps this entry's fill out of a marker's shapes.
+`exempt_layers` is for the limits instead: a window that touches one of their
+shapes is held to none of the entry's limits, its own minimum, its maximum
+and its summed minimum, and is never listed as a miss. Fill may still go
+there, when a tile in it also serves a window that is not exempt. Touching
+means sharing any point, an area, an edge or a corner: a window that abuts
+the marker is exempt. The entry needs a density limit for it.
+
+### A minimum over a sum of layers
+
+A level may need a minimum on two layers together. `sum_min_density` states
+it on the entry that receives the extra fill:
+
+```json
+{
+  "layers": [
+    {
+      "layer": [2, 0],
+      "fill_layer": [2, 4],
+      "spacing_um": 0.10,
+      "fill_size_um": [0.20, 2.00],
+      "fill_gap_um": 0.20,
+      "sum_min_density": {"layers": [[1, 0]], "min": 0.30}
+    }
+  ]
+}
+```
+
+- The sum adds per-layer areas. In each minimum window it is this entry's
+  drawing and fill, plus, for each named layer, its drawing and its fill: the
+  `fill_layer` the file maps it to, or the layer's own shapes alone when the
+  file has no entry for it. What the layers overlap counts for each, since
+  they are different masks; their union is not taken.
+- The extra fill goes on this entry's own `fill_layer`, under its own
+  spacing, keep-out layers and maximum. The named layers are read, not
+  written: no fill of this entry reaches another entry's `fill_layer`.
+- Entries with a summed minimum are filled after the others, in file order,
+  so the sum sees the fill the others add in the same run.
+- The sum is checked over the entry's minimum windows, with its
+  `exempt_layers`. A window below it is a miss with `missed` `sum_min`, whose
+  `density_after` is the summed density.
+- `--layers` narrowing that leaves a named layer's entry out changes what the
+  sum sees: that layer then counts its drawing and the fill already in the
+  input, and no fill is added for it.
+- The named layers may not include this entry's own `layer` or `fill_layer`
+  (both are in the sum already) or another entry's `fill_layer`, and each is
+  named once.
 
 ## JSON
 
@@ -149,7 +256,10 @@ With `--rules` the report is the same envelope with `pdk`, `spacing_um`,
 its own) and `rules` naming the file. Each layer adds `spacing_um`,
 `fill_size_um` `[w, l]`, `fill_gap_um` `[gx, gy]`, `grid_um` (`[x, y]` or
 `null`), `exclude_layers`, `min_density` and `max_density` (`null` when
-unset), and `misses`:
+unset), the window and step of each limit (`min_window_um`, `min_step_um`,
+`max_window_um`, `max_step_um`: the entry's own, else `--window` stepping by
+its own size), `exempt_layers`, `sum_min_density` (`null` when unset) and
+`misses`:
 
 ```json
 {
@@ -166,6 +276,12 @@ unset), and `misses`:
   "exclude_layers": ["90/5"],
   "min_density": 0.2,
   "max_density": 0.3,
+  "min_window_um": 5.0,
+  "min_step_um": 5.0,
+  "max_window_um": 5.0,
+  "max_step_um": 5.0,
+  "exempt_layers": [],
+  "sum_min_density": null,
   "misses": [
     {"window_um": {"left": 0.0, "bottom": 0.0, "right": 5.0, "top": 5.0,
                    "width": 5.0, "height": 5.0},
@@ -177,10 +293,16 @@ unset), and `misses`:
 }
 ```
 
-`misses` lists one entry per window, in the tiling's order: `window_um` (the
-window, in micrometres), `missed` (`min` or `max`) and the window's
-`density_after`. `target_reached` is `null` for a layer with neither limit,
-else `false` when it has a miss.
+`misses` lists one entry per window and limit it fails, tiling by tiling:
+where limits share their windows they follow the windows, a window's
+minimums (`min`, then `sum_min`) before its maximum (`max`); a maximum with
+windows of its own follows, over those. Each entry has `window_um` (the
+window, in micrometres, clipped where it overhangs the boundary), `missed`
+and the window's `density_after`, which is the summed density for `sum_min`.
+Windows that touch an `exempt_layers` shape are never listed.
+`target_reached` is `null` for a layer with no limit, else `false` when it
+has a miss. `density_before` / `density_after` are over `window_um`, over
+every window of that tiling, exempt or not.
 
 ## Errors
 
@@ -190,7 +312,14 @@ Exit `1` with the shared error envelope on stderr, nothing written:
   an object, an unknown key, a missing `spacing_um` or `fill_size_um`, a pair
   of the wrong shape, a pitch too small for its rectangle, a density outside
   `(0, 1]`, a minimum above the maximum, a drawing layer named twice, or an
-  entry's `fill_layer` named by another entry. This is checked over the whole
+  entry's `fill_layer` named by another entry, as its `fill_layer`, its
+  `layer`, a keep-out or exempt layer of its own, or in a summed minimum. A
+  window or step key without the limit it qualifies, a step above its window
+  (also against `--window`, at run time), a step or window too small to
+  represent at the database unit, `exempt_layers` without a density limit,
+  and a `sum_min_density` that is not an object with `layers` and `min`, names
+  no layer, names one twice, or names the entry's own `layer` or
+  `fill_layer` are refused as well. This is checked over the whole
   file, even when `--layers` narrows the run. The message names the entry or
   the layer: `--rules layers[0]: missing fill_size_um`.
 - `--pdk`, `--spacing`, `--fill-size`, `--fill-gap` or `--target-density`
