@@ -5,6 +5,7 @@ Split out of :mod:`klayout_tools.drc` to satisfy the per-file size ratchet.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 # Check kinds that operate on a single region (no other_layer).
@@ -110,3 +111,30 @@ def rule_threshold_fields(rule: Any, nominal_dbu_um: float) -> dict[str, float |
         "threshold_um": _dbu_to_um(rule.threshold_dbu, nominal_dbu_um),
         "threshold_max_um": _dbu_to_um(rule.threshold_max_dbu, nominal_dbu_um),
     }
+
+
+def derived_layer_fields(
+    derived: Any, fmt: Callable[[tuple[int, int] | None], str | None]
+) -> dict[str, Any] | None:
+    """The ``derived_layer`` / ``other_derived_layer`` object of a
+    ``--list-rules`` entry (issues #345, #1110, #11308): ``None`` when the
+    rule does not carry one. ``subtract`` (#11308) appears only when set, the
+    way the two well-context stages do."""
+    if derived is None:
+        return None
+    fields: dict[str, Any] = {
+        "mode": derived.mode,
+        "base": fmt(derived.base),
+        "intersect_with": fmt(derived.intersect_with),
+        "sized_by_um": derived.sized_by_um,
+    }
+    for stage in ("context", "context2"):
+        mode = getattr(derived, stage)
+        if mode is not None:
+            fields[stage] = mode
+            stage_layers = getattr(derived, f"{stage}_layers")
+            fields[f"{stage}_layers"] = [fmt(c) for c in stage_layers]
+            fields[f"{stage}_sized_by_um"] = getattr(derived, f"{stage}_sized_by_um")
+    if derived.subtract:
+        fields["subtract"] = [fmt(s) for s in derived.subtract]
+    return fields

@@ -25,6 +25,7 @@ from test_sim_decks import (
     write_request,
 )
 from test_sim_set_stall_retry import _fleet_job_store, _shards
+from test_sim_set_withdrawal_races import _clocked_polls, _ResumedBootFleet, _setup
 
 SET_SCHEMA_PATH = (
     Path(__file__).resolve().parents[1]
@@ -296,57 +297,25 @@ def test_capacity_retry_after_resuming_queued_corner(
     tmp_path, monkeypatch, status_present, capacity_retries
 ):
     """A verified receipt identifies the queued job even before its first status."""
-    from test_sim_batch import (
-        _batch_request,
-        _FakeClock,
-        _FakeRunner,
-        _install_fake_batch_transport,
-        _sim_report,
-        _status,
-        _write_body,
-    )
-    from test_sim_set_withdrawal_races import _clocked_polls
+    from test_sim_batch import _FakeClock
 
-    runner = _FakeRunner()
-    runner.default = fake_completed(_status("done"))
-    runner.outputs = {"report.json": _sim_report(corner_ids=("default/novdd/27C",))}
-    _install_fake_batch_transport(monkeypatch, runner=runner)
-    # Only polling the queued job should spend the budget. A slow CI worker
-    # can otherwise exhaust it between submitting and launching the replacement.
-    _clocked_polls(monkeypatch, _FakeClock())
-    _write_body(tmp_path)
-    _fleet_job_store(tmp_path)
-    request = _batch_request(tmp_path)
-    request["batch"].update(poll_timeout_s=0.25, poll_interval_s=0.01)
-    path = write_request(tmp_path, request)
-    jobs = []
-    cancelled = set()
-
-    def transport(argv, timeout):
-        if "launch" in argv and "--apply" in argv:
-            jobs.append(argv[3])
-        if argv[1] == "cancel-queued":
-            cancelled.add(argv[2])
-        if argv[1:3] == ["status", "--json"]:
-            return fake_completed(json.dumps(inventory()))
-        if jobs and argv[-2].endswith(f"/{jobs[0]}/status.json"):
-            if jobs[0] in cancelled:
-                return fake_completed(_status("cancelled"))
-            if status_present:
-                return fake_completed('{"state":"pending"}')
-            return fake_completed(returncode=1, stderr="NoSuchKey")
-        return runner(argv, timeout)
-
-    monkeypatch.setattr(sb, "_run_subprocess", transport)
+    # Only polling should age the queued job. A slow worker between submitting
+    # the replacement and launching it can otherwise spend the last retry's budget.
+    clock = _FakeClock()
+    fleet = _ResumedBootFleet(confirm_launch=False, clock=clock)
+    if status_present:
+        fleet.status_read = fake_completed('{"state":"pending"}')
+    path = _setup(tmp_path, monkeypatch, fleet, poll_timeout=0.25)
+    _clocked_polls(monkeypatch, clock)
     out = str(tmp_path / "out")
-    paths = [str(path)]
-    initial = sim_set.run_sim_set(paths, outdir=out)["requests"][0]
-    (queued,) = jobs
+    initial = sim_set.run_sim_set([path], outdir=out)["requests"][0]
+    (first,) = fleet.argvs_matching("launch", "--apply")
+    queued = first[3]
     assert initial["status"] == "error"
     assert initial["job_ids"] == [queued]
 
     resumed = sim_set.run_sim_set(
-        paths,
+        [path],
         outdir=out,
         resume=True,
         capacity_wait_s=0.05,
@@ -354,19 +323,22 @@ def test_capacity_retry_after_resuming_queued_corner(
         sleep=lambda _: None,
     )
     (entry,) = resumed["requests"]
+    # Withdrawal also checks job.json when status.json is missing.
+    lookup = fleet.argvs_matching("head-object", f"/{queued}/job.json")[0]
+    assert fleet.calls.index(first) < fleet.calls.index(lookup)
     if not capacity_retries:
         assert entry["status"] == "error"
         assert "capacity_retries" not in entry
-        assert jobs == [queued]
-        assert runner.argvs_matching("cancel") == []
+        assert fleet.argvs_matching("launch", "--apply") == [first]
+        assert fleet.argvs_matching("cancel") == []
         return
     assert entry["status"] == "not_checked" and entry["error"] is None
     assert entry["capacity_retries"] == 1
-    _, fresh = jobs
-    (cancel,) = runner.argvs_matching("cancel")
+    _, replacement = fleet.argvs_matching("launch", "--apply")
+    fresh = replacement[3]
+    (cancel,) = fleet.argvs_matching("cancel")
     assert cancel[2] == queued
-    assert runner.calls.index(cancel) < runner.calls.index(
-        runner.argvs_matching("launch", "--apply")[-1]
-    )
+    assert fleet.calls.index(lookup) < fleet.calls.index(cancel)
+    assert fleet.calls.index(cancel) < fleet.calls.index(replacement)
     assert entry["job_ids"] == [fresh]
     assert _shards(entry) == {queued: "cancelled", fresh: "done"}

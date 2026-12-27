@@ -284,7 +284,7 @@ def test_split_export_reads_the_schematics_its_sibling_decks_name(
     ],
 )
 def test_which_records_have_an_empty_symbol_reference(text, expected):
-    assert _empty_symbol_references(text) == expected
+    assert _empty_symbol_references(text.encode()) == expected
 
 
 @pytest.mark.parametrize(
@@ -299,21 +299,21 @@ def test_which_records_have_an_empty_symbol_reference(text, expected):
     ],
 )
 def test_stray_open_brace_does_not_hide_the_next_instance(prefix):
-    assert _empty_symbol_references(prefix + "\n" + _M1) == [(2, _M1)]
+    assert _empty_symbol_references((prefix + "\n" + _M1).encode()) == [(2, _M1)]
 
 
 def test_escaped_close_brace_keeps_instance_like_text_inside_the_label():
     text = "T {note \\}\nC {}\nend} 0 0 0 0 1 1 {}\n" + _M1
-    assert _empty_symbol_references(text) == [(4, _M1)]
+    assert _empty_symbol_references(text.encode()) == [(4, _M1)]
 
 
 def test_unterminated_string_consumes_the_rest_of_the_file():
-    assert _empty_symbol_references("v {x}\nK {type=x\nC {}\n") == []
+    assert _empty_symbol_references(b"v {x}\nK {type=x\nC {}\n") == []
 
 
 def test_instances_in_an_embedded_symbol_are_not_sheet_instances():
     embedded = "C {child.sym} 0 0 0 0 {embed=true}\n[\nK {}\nC {}\n]\n"
-    assert _empty_symbol_references(embedded * 2 + _M1) == [(11, _M1)]
+    assert _empty_symbol_references((embedded * 2 + _M1).encode()) == [(11, _M1)]
 
 
 @pytest.mark.parametrize(
@@ -338,7 +338,7 @@ def test_reference_as_read_from_disk(tmp_path, reference, dropped):
 def test_a_long_record_is_reported_by_its_first_200_characters():
     record = "C {} 0 0 0 0 {name=M1 " + "x" * 400 + "}"
 
-    assert _empty_symbol_references(record + "\n") == [(1, record[:200])]
+    assert _empty_symbol_references((record + "\n").encode()) == [(1, record[:200])]
 
 
 def test_each_schematic_is_read_once_and_unreadable_paths_are_skipped(tmp_path):
@@ -448,15 +448,19 @@ def test_generator_source_named_in_deck_is_skipped(tmp_path, program):
     check_no_empty_symbol_reference(schematic, str(tmp_path), ["block.spice"])
 
 
-def test_executable_headerless_child_is_still_a_schematic(tmp_path):
+def test_an_executable_child_with_a_version_record_is_still_a_schematic(tmp_path):
+    """An executable child is a schematic when it starts with the version
+    record every schematic xschem saves has. One without it is a generator
+    to every gate that reads the schematics, as
+    ``test_netlist_schematic_records_sources.py`` states."""
     schematic = _schematic(tmp_path, _HEADER)
-    child = _schematic(tmp_path, "# comment\n\n" + _M1, "child.data")
+    child = _schematic(tmp_path, _HEADER + "# comment\n\n" + _M1, "child.data")
     Path(child).chmod(0o755)
     (tmp_path / "block.spice").write_text(f"** sch_path: {child}\n")
     with pytest.raises(NetlistError) as excinfo:
         check_no_empty_symbol_reference(schematic, str(tmp_path), ["block.spice"])
     assert excinfo.value.details["empty_symbol_references"] == [
-        {"schematic": child, "line": 3, "record": _M1}
+        {"schematic": child, "line": 9, "record": _M1}
     ]
 
 

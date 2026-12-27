@@ -48,7 +48,7 @@ class _MultiFleet(_FakeFleet):
 
 def _install(monkeypatch, fleet):
     install_fake_batch(monkeypatch, fleet)
-    monkeypatch.setattr(sb, "job_exists", lambda config, job_id: True)
+    monkeypatch.setattr(sb, "job_exists", lambda config, job_id, *, runner=None: True)
 
 
 def _request(tmp_path, count=5, **batch):

@@ -117,8 +117,9 @@ def test_cli_job_status_replays_a_transient_credential_lookup(
     payload = json.loads(capsys.readouterr().out)
     assert payload["state"] == "done" and payload["terminal"] is True
     assert waits == [1.0] and len(runner.argvs_matching("status.json")) == 2
-    # The state is status.json's own: no job.json probe, and nothing launched.
-    assert runner.argvs_matching("head-object") == []
+    # The state is status.json's own: one head-object for the submit token
+    # (#10745), and nothing launched.
+    assert len(runner.argvs_matching("head-object")) == 1
     assert runner.argvs_matching("launch") == []
 
 

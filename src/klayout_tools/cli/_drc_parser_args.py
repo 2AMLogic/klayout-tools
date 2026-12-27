@@ -8,12 +8,14 @@ from .._batch_tree import MAX_BATCH_TREE_BYTES
 from ._batch_parser_args import add_wait_for_capacity_arg
 
 #: Dests kept out of the request-document conflict table: the listing modes
-#: (issues #2768/#5444), and the ``--backend batch`` flags (issue #8360),
-#: which say where the run goes rather than what it checks, so they combine
-#: with a request document.
+#: (issues #2768/#5444), ``--print-deck-hash`` (issue #11421) and the
+#: ``--backend batch`` flags (issue #8360), which say where the run goes or
+#: what it prints rather than what it checks, so they combine with a request
+#: document.
 DRC_ARGV_FLAG_EXCLUDE = (
     "list_rules",
     "list_rule_categories",
+    "print_deck_hash",
     "backend",
     "batch_timeout_s",
     "wait_for_capacity",
