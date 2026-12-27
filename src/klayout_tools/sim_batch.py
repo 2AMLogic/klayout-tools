@@ -177,7 +177,7 @@ from .sim_batch_reattach import (
     _launch_attached_if_unlaunched,
     _resume_attach_config,
     _resume_or_submit_one_job,
-    _try_reattach_shard,
+    _try_reattach_job,
     attach_recorded_job,
 )
 from .sim_batch_receipt import check_collected_netlist
@@ -186,6 +186,8 @@ from .sim_batch_resume_map import (
     _mark_collected,
     _mark_resumed,
     _mark_unstarted_waited,
+    check_late_replacement,
+    fleet_launch_environment,
     open_shard_manifest,
     read_shard_map,
     reattach_entry,
@@ -3273,10 +3275,11 @@ class _BatchFleetRun:
         prior = reattach_entry(manifest, index, shard_points)
         job_id = None if manifest is None else manifest.planned_job_id(index)
         if prior is not None:
-            result = _try_reattach_shard(
+            prior_job = str(prior["job_id"])
+            result = _try_reattach_job(
                 lambda: self._run_job(
                     shard_points,
-                    str(prior["job_id"]),
+                    prior_job,
                     attach=True,
                     index=index,
                     # Only an entry that says "submitted" (launch never
@@ -3285,7 +3288,15 @@ class _BatchFleetRun:
                     launching=prior.get("state") == "launching",
                     resumed=True,
                 ),
-                job_id=str(prior["job_id"]),
+                job_id=prior_job,
+                resubmit_what="that shard",
+                admit_replacement=partial(
+                    check_late_replacement,
+                    self.config,
+                    prior_job,
+                    len(shard_points),
+                    self.timeout_s,
+                ),
             )
             if result is not None:
                 _mark_collected(manifest, index, result)
@@ -3333,17 +3344,9 @@ def _run_batch_fleet(
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]:
     """The ``batch`` backend's ``hosts > 1`` dispatch: one **job** per shard.
 
-    Structurally the ``remote`` fleet's shape (:func:`sim_remote._run_remote_fleet`)
-    with the provisioning half removed -- ``remote`` must launch, guard, and
-    tear down K instances itself, whereas a batch shard is K independent job
-    contracts the fleet schedules on its own diversified Spot capacity. That
-    leaves exactly the shard/merge engine, so this reuses
-    :func:`sim_remote._run_sharded` unmodified: contiguous shards in global
-    unit order, concurrent dispatch, deterministic merge by shard index, and
-    a shard whose job raises reported unit-by-unit via
-    :func:`sim_remote._lost_shard_corner` instead of aborting its siblings.
-    ``environment.remote`` becomes the same ``fleet[]`` array a sharded
-    ``remote`` run produces.
+    The fleet schedules independent contracts on Spot capacity. The shared
+    :func:`sim_remote._run_sharded` runs them concurrently, merges their reports
+    by shard index, and reports lost units without aborting their siblings.
 
     ``hosts`` exceeding the unit count is rejected up front, mirroring
     ``_run_remote_fleet``: every shard is a real billed instance, so there
@@ -3468,16 +3471,14 @@ def _run_batch_fleet(
                 max_concurrent=config.max_concurrent_jobs,
             )
         corners = sim_batch_shard_map.in_request_order(corners, corner_points, shards)
-        if fleet.abort.is_set():
-            environment = {**(environment or {}), "interrupted": True}
-        if environment is not None or config.max_launch_attempts is not None:
-            environment = {
-                **(environment or {}),
-                **config.launch_environment(
-                    include_concurrency=True,
-                    shards=(environment or {}).get("fleet", []) if resume else None,
-                ),
-            }
+        environment = fleet_launch_environment(
+            config,
+            environment,
+            shard_count=len(shards),
+            resume=resume,
+            attach_only=attach_only,
+            interrupted=fleet.abort.is_set(),
+        )
         environment = _batch_common.resumable(environment, manifest)
         if fleet.unfinished:
             environment = sim_batch_shards.with_unfinished(

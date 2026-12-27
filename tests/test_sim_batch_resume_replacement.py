@@ -15,7 +15,7 @@ from klayout_tools import sim
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_shard_map as sbm
 from test_sim_batch import _config, _launches
-from test_sim_batch_resume_running_shard import _abandoned, _Fleet, _unit
+from test_sim_batch_resume_running_shard import UNREADABLE, _abandoned, _Fleet, _unit
 
 _THROTTLED = (
     "An error occurred (SlowDown) when calling the HeadObject operation "
@@ -36,6 +36,10 @@ def _abandoned_pair(tmp_path, monkeypatch, *, check=None):
     _abandoned(fleet)
     missing, sibling = fleet.read_map()["shards"]
     fleet.absent.add(missing["job_id"])
+    return fleet, missing, sibling, _uploaded_bounds(monkeypatch)
+
+
+def _uploaded_bounds(monkeypatch):
     bounds: list[int] = []
     inner = sb._run_subprocess
 
@@ -47,12 +51,91 @@ def _abandoned_pair(tmp_path, monkeypatch, *, check=None):
         return inner(argv, timeout_s)
 
     monkeypatch.setattr(sb, "_run_subprocess", transport)
-    return fleet, missing, sibling, bounds
+    return bounds
 
 
 def _assessed(report):
     ceiling = report["environment"]["remote"]["job_ceiling"]
     return ceiling["job_unit_count"], ceiling["job_bound_s"]
+
+
+@pytest.mark.usefixtures("bare_name_ngspice_resolution")
+def test_missing_shards_are_regrouped_when_resuming_with_fewer_hosts(
+    tmp_path, monkeypatch
+):
+    fleet = _Fleet(tmp_path, monkeypatch, units=6, hosts=3)
+    _abandoned(fleet)
+    fleet.absent.update(entry["job_id"] for entry in fleet.read_map()["shards"])
+    bounds = _uploaded_bounds(monkeypatch)
+    fleet.hosts = 2
+
+    report = fleet.run(resume=True)
+
+    assert sorted(fleet.submitted[3:]) == [
+        [_unit(0), _unit(1), _unit(2)],
+        [_unit(3), _unit(4), _unit(5)],
+    ]
+    assert len(_launches(fleet.runner)) == 5
+    assert bounds == [480, 480]
+    assert _assessed(report) == (3, 480)
+    assert report["environment"]["remote"]["job_ceiling"]["effective_hosts"] == 2
+
+
+@pytest.mark.usefixtures("bare_name_ngspice_resolution")
+@pytest.mark.parametrize("limit", ["ceiling", "unit-cap"])
+def test_missing_shard_with_no_status_is_sized_before_submission(
+    tmp_path, monkeypatch, limit
+):
+    fleet, missing, _, bounds = _abandoned_pair(
+        tmp_path, monkeypatch, check="enforce" if limit == "ceiling" else None
+    )
+    fleet.scripts[missing["job_id"]] = [UNREADABLE]
+    options = {}
+    if limit == "ceiling":
+        monkeypatch.setenv("KLT_BATCH_MAX_JOB_SECONDS", "300")
+    else:
+        options["max_units_per_job"] = 1
+
+    report = fleet.run(resume=True, **options)
+
+    assert [c["status"] for c in report["corners"]] == ["pass"] * 4
+    assert sorted(fleet.submitted[2:]) == [[unit] for unit in missing["units"]]
+    assert bounds == [240, 240]
+    assert _assessed(report) == (1, 240)
+
+
+@pytest.mark.usefixtures("bare_name_ngspice_resolution")
+@pytest.mark.parametrize("limit", ["enforce", "split", "unit-cap"])
+def test_a_late_404_cannot_submit_a_job_over_the_current_limits(
+    tmp_path, monkeypatch, limit
+):
+    fleet, missing, _, bounds = _abandoned_pair(
+        tmp_path, monkeypatch, check=limit if limit != "unit-cap" else None
+    )
+    job = missing["job_id"]
+    fleet.scripts[job] = ["running", "done"]
+    options = {}
+    if limit == "unit-cap":
+        options["max_units_per_job"] = 1
+    else:
+        monkeypatch.setenv("KLT_BATCH_MAX_JOB_SECONDS", "300")
+
+    report = fleet.run(resume=True, **options)
+
+    assert bounds == []
+    assert len(_launches(fleet.runner)) == 2
+    for corner in report["corners"][:2]:
+        (diagnostic,) = corner["diagnostics"]
+        assert diagnostic["code"] == "lost_shard"
+        assert job in diagnostic["message"]
+        assert "after planning" in diagnostic["message"]
+    assert fleet.entry(job)["units"] == missing["units"]
+
+    fleet.scripts[job] = ["done"]
+    report = fleet.run(resume=True, **options)
+
+    assert [c["status"] for c in report["corners"]] == ["pass"] * 4
+    assert bounds == [240, 240]
 
 
 @pytest.mark.usefixtures("bare_name_ngspice_resolution")
@@ -215,3 +298,38 @@ def test_expired_credentials_read_the_same_for_running_and_finished_shards(
         (diagnostic,) = corner["diagnostics"]
         assert diagnostic["code"] == sb.BATCH_LAUNCH_CREDENTIALS_CODE
     assert len(_launches(fleet.runner)) == 2
+
+
+@pytest.mark.usefixtures("bare_name_ngspice_resolution")
+def test_every_lost_shard_keeps_its_fleet_slot_across_harvest_and_dispatch(
+    tmp_path, monkeypatch
+):
+    fleet = _Fleet(tmp_path, monkeypatch, units=6, hosts=3)
+    _abandoned(fleet)
+    collected, finished, running = (
+        entry["job_id"] for entry in fleet.read_map()["shards"]
+    )
+    fleet.scripts[running] = ["running", "done"]
+    for job in (finished, running):
+        fleet.runner.queue(
+            f"{job}/job.json", fake_completed(returncode=254, stderr=_THROTTLED)
+        )
+
+    report = fleet.run(resume=True)
+
+    assert [c["diagnostics"][0]["code"] for c in report["corners"][2:]] == [
+        "lost_shard"
+    ] * 4
+    remote = report["environment"]["remote"]
+    assert [entry and entry["job_id"] for entry in remote["fleet"]] == [
+        collected,
+        None,
+        None,
+    ]
+    assert {entry["job_id"] for entry in fleet.read_map()["shards"]} == {
+        collected,
+        finished,
+        running,
+    }
+    assert [c["status"] for c in fleet.run(resume=True)["corners"]] == ["pass"] * 6
+    assert len(_launches(fleet.runner)) == 3

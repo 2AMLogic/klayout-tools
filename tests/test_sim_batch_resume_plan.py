@@ -14,7 +14,7 @@ from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim_batch as sb
 from klayout_tools import sim_batch_resume_map as sbrm
 from klayout_tools import sim_batch_shard_map as sbm
-from test_sim_batch import _corner_points
+from test_sim_batch import _config, _corner_points
 from test_sim_batch_resume_harvest import _harvest, _harvest_fixture
 from test_sim_batch_shard_map_truncate import _prior_map
 
@@ -309,18 +309,28 @@ def test_a_run_without_a_shard_map_to_resume_never_resolves_the_fingerprint(
 def test_a_missing_shards_outstanding_units_stay_in_one_group(tmp_path):
     path = tmp_path / sb.BATCH_SHARDS_FILENAME
     points = _prior_map(path, ["launched"] * 3)
-    entry = json.loads(path.read_text())["shards"][1]
+    manifest = sb._ShardManifest.open(str(tmp_path), "fp-truncate", 3, resume=True)
+    entry = manifest.prior["1"]
     units = [point.corner_id for point in points]
     entry.update(units=units, units_sha256=sb._ids_digest(units))
-    kept, rest = sbm.kept_groups(
-        {"1": entry},
-        {entry["job_id"]: "done"},
-        points[1:],
-        frozenset({entry["job_id"]}),
-    )
+    manifest.missing_jobs = frozenset({entry["job_id"]})
 
-    assert kept == [points[1:]]
-    assert rest == []
+    assert sbm.fleet_shards(manifest, points[1:], 2, False) == [points[1:]]
+
+
+def test_a_missing_group_gives_up_its_slot_if_the_other_units_would_exceed_the_ceiling(
+    tmp_path,
+):
+    path = tmp_path / sb.BATCH_SHARDS_FILENAME
+    points = _prior_map(path, ["launched"] + ["failed"] * 5)
+    manifest = sb._ShardManifest.open(str(tmp_path), "fp-truncate", 2, resume=True)
+    manifest.missing_jobs = frozenset({manifest.prior["0"]["job_id"]})
+    config = _config(tmp_path, job_ceiling_check="enforce", max_job_seconds=480)
+
+    assert sbm.fleet_shards(manifest, points, 2, False, config, 120.0) == [
+        points[:3],
+        points[3:],
+    ]
 
 
 def test_an_invalid_missing_jobs_record_refuses_resume(tmp_path):

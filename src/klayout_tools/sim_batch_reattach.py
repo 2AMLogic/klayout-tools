@@ -270,6 +270,7 @@ def _try_reattach_job(
     *,
     job_id: str,
     resubmit_what: str = "the request",
+    admit_replacement: Callable[[], None] | None = None,
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None] | None:
     """Re-attach to a recorded job (issue #3300), or ``None`` when the caller
     should submit it afresh: the job was never submitted, its outputs cannot
@@ -286,6 +287,7 @@ def _try_reattach_job(
     """
     from .sim_batch import BATCH_UNKNOWN_JOB_CODE
 
+    message: str | None
     try:
         result = attach()
     except BatchError as exc:
@@ -295,15 +297,24 @@ def _try_reattach_job(
             BATCH_REPORT_INVALID_CODE,
         ):
             raise
-        sim_batch_observer.report_replaced_job(job_id)
-        print_diagnostic(
-            f"klt sim: notice: cannot re-attach batch job {job_id} ({exc.detail}); "
-            f"submitting {resubmit_what} again"
-        )
-        return None
+        message = f"cannot re-attach batch job {job_id} ({exc.detail})"
+    else:
+        message = _reattach_replacement_reason(result, job_id)
+        if message is None:
+            return result
+    if admit_replacement is not None:
+        admit_replacement()
+    sim_batch_observer.report_replaced_job(job_id)
+    print_diagnostic(f"klt sim: notice: {message}; submitting {resubmit_what} again")
+    return None
+
+
+def _reattach_replacement_reason(
+    result: tuple[list[dict[str, Any]], str | None, dict[str, Any] | None], job_id: str
+) -> str | None:
     # A job launched during this attach has already tried the current runner.
     if newly_launched_version_refusal(result) is not None:
-        return result
+        return None
     corners = result[0]
     for code, what in (
         ("batch_job_failed", "had failed"),
@@ -316,24 +327,8 @@ def _try_reattach_job(
             any(d.get("code") == code for d in corner.get("diagnostics") or [])
             for corner in corners
         ):
-            sim_batch_observer.report_replaced_job(job_id)
-            print_diagnostic(
-                f"klt sim: notice: batch job {job_id} {what}; submitting "
-                f"{resubmit_what} again"
-            )
-            return None
-    return result
-
-
-def _try_reattach_shard(
-    attach: Callable[
-        [], tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]
-    ],
-    *,
-    job_id: str,
-) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None] | None:
-    """:func:`_try_reattach_job` for one shard of a fleet run (issue #3300)."""
-    return _try_reattach_job(attach, job_id=job_id, resubmit_what="that shard")
+            return f"batch job {job_id} {what}"
+    return None
 
 
 def _refuse_beside_unfinished_job(

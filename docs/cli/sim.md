@@ -4388,9 +4388,7 @@ after Spot reclaimed it -- the prior run already waited out
 of another full window -- or a `launching` one a resume has already waited out
 and the next still cannot read, [#10613](https://github.com/2AMLogic/klayout-tools/issues/10613))
 is submitted again under a new id, overwriting its entry. A shard whose
-`job.json` is confirmed gone is such a shard: re-attaching finds nothing to
-poll, and its recorded group is submitted once (see below for a group the
-harvest finds too large for one job). The units submitted again are
+`job.json` is confirmed gone is such a shard. The units submitted again are
 split under the hosts the kept shards leave free, so a shard is never launched
 twice because a sibling shard finished; `batch-shards.json` then counts the
 shards of that plan. Resubmitting an interrupted shard risks billing it twice if
@@ -4406,19 +4404,23 @@ its units are reported as `lost_shard` -- or `batch_launch_credentials` when
 the cause is missing or expired credentials, for a finished shard as for a
 running one -- with the job id and the cause, the map
 keeps its job ID and units, and a later `--resume` can collect them. Other
-shards continue under their own job IDs. A shard the harvest confirms missing
-gets one replacement job for its outstanding units, when that job fits both
-`max_units_per_job` and the whole-job ceiling. A larger group is split with the
-other outstanding units. Under `max_units_per_job` or
+shards continue under their own job IDs. The resume checks for a missing job
+even when its status is unavailable. A missing shard gets one replacement
+when it fits the job size limits and there are enough host slots after keeping
+the possibly running shards. Otherwise the resume regroups outstanding units
+under the available hosts. Under `max_units_per_job` or
 `job_ceiling_check: "split"`, jobs are added until each fits. A job still
 larger than the planned largest shard is put to the ceiling policy and reported
 in `job_ceiling`: `"enforce"` refuses it with `batch_job_ceiling_exceeded`
 before any upload (raise `remote.hosts`, which counts each shard still running,
-or wait for those shards), and `"warn"` warns.
+or wait for those shards), and `"warn"` warns. If a shard becomes unavailable
+after planning and its replacement would violate the current limits, it
+stays outstanding for another `--resume` to plan a replacement.
 
 The invocation's `environment.remote.fleet[]` includes harvested jobs and jobs
 observed during dispatch. Harvested entries carry `resumed: true`; the
-dispatch entries record whether the client re-attached. Reused units count
+dispatch entries record whether the client re-attached. A lost shard keeps a
+`null` entry even when every dispatched shard was lost. Reused units count
 toward `environment.resume.resumed_corners`.
 A map written before these fields existed carries no `state` and is only ever polled.
 A `--resume` that raises the host count of a run recorded as one job has no map

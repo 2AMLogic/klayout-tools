@@ -22,8 +22,18 @@ from . import sim_batch, sim_batch_resume_status, sim_batch_reuse, sim_batch_sha
 from ._broken_pipe import print_diagnostic
 from .sim_batch_job_lookup import JOB_UNKNOWN_CODES
 from .sim_batch_launch_fields import set_shared_selection
-from .sim_batch_launch_seen import observed_state, publish_shard_map
-from .sim_batch_resume_map import _entry_index, _mark_map_collected, held_corners
+from .sim_batch_launch_seen import (
+    _AT_WORK_STATES,
+    _probe_state,
+    observed_state,
+    publish_shard_map,
+)
+from .sim_batch_resume_map import (
+    _entry_index,
+    _mark_map_collected,
+    held_corners,
+    observe_resume_state,
+)
 from .sim_batch_resume_map import (
     merge_resume_environment as merge_resume_environment,
 )
@@ -143,6 +153,18 @@ def _skip_notice(entry: dict[str, Any], reason: str) -> None:
     )
 
 
+def _check_job_without_status(
+    config: sim_batch.BatchConfig,
+    entry: dict[str, Any],
+    probed: dict[str, str | None],
+) -> None:
+    # Confirm absence before sizing the new jobs. An unreadable status alone
+    # leaves the original shard eligible for reattachment.
+    if not sim_batch_shard_map.given_up(entry, probed):
+        sim_batch.require_recorded_job(config, str(entry["job_id"]))
+    _skip_notice(entry, "status unreadable")
+
+
 def _collect_resume_entry(
     entry: dict[str, Any],
     config: sim_batch.BatchConfig,
@@ -178,20 +200,16 @@ def _collect_resume_entry(
         return None
     job_id = str(entry["job_id"])
     status = _shard_status(config, job_id)
-    probed[job_id] = observed_state(status) or None
-    if probed[job_id] is not None:
-        launched = sim_batch_shard_map.advance_entry(entry, "launched")
-        if launched is not None:
-            # This job's collection or a later shard's probe may abort.
-            entry.update(launched)
-            publish_map(job_id)
-    state = str(probed[job_id] or "unknown")
-    if state not in sim_batch.BATCH_TERMINAL_STATES:
-        reason = "status unreadable" if status is None else f"remote state {state}"
-        _skip_notice(entry, reason)
+    state = observed_state(status)
+    observe_resume_state(entry, state, probed, publish_map)
+    if status is not None and state not in sim_batch.BATCH_TERMINAL_STATES:
+        _skip_notice(entry, f"remote state {state}")
         return None
     points = [by_id[unit] for unit in unit_ids]
     try:
+        if status is None:
+            _check_job_without_status(config, entry, probed)
+            return None
         result = sim_batch._run_batch_job(
             config=config,
             job_id=job_id,
@@ -216,9 +234,19 @@ def _collect_resume_entry(
             f"klt sim: notice: --resume could not re-attach to shard "
             f"job {job_id} ({exc}); its units stay outstanding"
         )
-        if exc.code == sim_batch.BATCH_UNKNOWN_JOB_CODE:
+        if status is None:
+            # The job may have published its first status while we looked it up.
+            state = _probe_state(config, job_id)
+            observe_resume_state(entry, state, probed, publish_map)
+        if (
+            exc.code == sim_batch.BATCH_UNKNOWN_JOB_CODE
+            and state not in _AT_WORK_STATES
+        ):
             missing_jobs.add(job_id)
-        elif exc.code in JOB_UNKNOWN_CODES:
+        elif (
+            exc.code in JOB_UNKNOWN_CODES
+            or exc.code == sim_batch.BATCH_UNKNOWN_JOB_CODE
+        ):
             lost = [point for point in points if point.corner_id not in known]
             held.update(held_corners(lost, measurements_spec, exc))
         return None

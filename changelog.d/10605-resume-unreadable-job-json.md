@@ -5,6 +5,6 @@
   resume now stops with `batch_job_lookup_failed` and names the job. A sharded
   resume keeps the job ID for a later retry, reports its units as `lost_shard`,
   and continues polling and collecting the other jobs. A confirmed missing
-  shard gets one replacement job for its outstanding units, or is split when
-  that job would exceed `max_units_per_job` or the whole-job ceiling. Single-job
+  shard gets one replacement job if it fits the job size limits and available
+  hosts. Otherwise the resume regroups the outstanding units. Single-job
   `--attach` reports the same lookup error for corner and deck-list requests.
