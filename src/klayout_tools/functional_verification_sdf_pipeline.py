@@ -327,6 +327,7 @@ def prepare_sdf_annotation(
     hdl_toplevel: str,
     verilog_tb: dict[str, Any] | None,
     parameters: dict[str, Any],
+    user_build_args: list[str],
     output_dir: str,
     pre_dropped_counts: dict[str, int],
     pre_dropped_arcs: dict[str, list[dict[str, str]]],
@@ -409,6 +410,7 @@ def prepare_sdf_annotation(
         top=hdl_toplevel,
         nested=verilog_tb is not None,
         output_dir=output_dir,
+        build_args=user_build_args,
     )
     annotate_source_path = _apply_sdf_iopath_syntax_drops(
         annotate_source_path, output_dir, pre_dropped_counts, pre_dropped_arcs

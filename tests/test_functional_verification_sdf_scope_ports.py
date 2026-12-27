@@ -106,6 +106,7 @@ def _prepare(sdf: dict[str, str], sources: list[str], output_dir: Path):
         hdl_toplevel="tb",
         verilog_tb=None,
         parameters={},
+        user_build_args=[],
         output_dir=str(output_dir),
         pre_dropped_counts=counts,
         pre_dropped_arcs={},

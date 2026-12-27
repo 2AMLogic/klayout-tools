@@ -32,8 +32,9 @@ entries onto and from the instance are untouched: the instance keeps its
 name, and the wrapper's ports carry the cell's own port names.
 
 The wrapper declares the SDF's ``TIMESCALE`` unit as its ``timeunit`` and a
-``timeprecision`` a thousand times finer, so a carried delay is the SDF's
-value to three decimal places whatever the cell model's own ``timescale``
+``timeprecision`` a thousand times finer, which requires SystemVerilog.
+A carried delay is the SDF's value to three decimal places whatever the
+cell model's own ``timescale``
 (issue #7983 cannot recur for a carried arc); VVP's clock may therefore run
 finer than the models' own precision. No `` `timescale `` directive is
 written, so the units of the sources compiled after the wrapper file (the
@@ -47,6 +48,8 @@ import re
 from typing import Any, NamedTuple
 
 from ._artifact_envelope import hashed_path_envelope as _hashed_path_envelope
+from .functional_verification_base import FunctionalVerificationError
+from .functional_verification_hdl_units import _non_system_verilog_generation
 from .functional_verification_sdf import (
     _SDF_CELLTYPE_RE,
     _read_sdf_text,
@@ -174,6 +177,7 @@ def _carry_cond_paths(
     top: str,
     nested: bool,
     output_dir: str,
+    build_args: list[str],
 ) -> tuple[str, list[str], list[str]]:
     """The pipeline's #11246 step around the #9513 refusal: wrap what a
     conditional-path wrapper can carry exactly -- stashing the records on
@@ -182,7 +186,13 @@ def _carry_cond_paths(
     Returns the annotation SDF path, the sources and the ``vvp`` arguments
     :func:`_reject_twinless_cond_arcs` asks for."""
     wrapped = _apply_sdf_cond_wrapper(
-        annotate_source_path, sources, scope, output_dir, top=top, nested=nested
+        annotate_source_path,
+        sources,
+        scope,
+        output_dir,
+        top=top,
+        nested=nested,
+        build_args=build_args,
     )
     sdf["cond_wrappers"] = wrapped.carried
     vvp_args = _reject_twinless_cond_arcs(
@@ -198,6 +208,19 @@ def _carry_cond_paths(
 # -- applying ----------------------------------------------------------------
 
 
+def _wrapper_language_refusal(build_args: list[str]) -> str | None:
+    try:
+        generation = _non_system_verilog_generation(build_args)
+    except FunctionalVerificationError as exc:
+        return str(exc)
+    if generation is None:
+        return None
+    return (
+        f"options.build_args selects {generation}. The conditional-path wrapper "
+        "requires SystemVerilog timeunit and timeprecision"
+    )
+
+
 def _apply_sdf_cond_wrapper(
     sdf_path: str,
     sources: list[str],
@@ -206,6 +229,7 @@ def _apply_sdf_cond_wrapper(
     *,
     top: str,
     nested: bool,
+    build_args: list[str],
 ) -> _Step:
     """Issue #11246's step: the annotation SDF without the wrapped
     instances' ``COND`` entries, ``sources`` with the scope module's build
@@ -222,6 +246,21 @@ def _apply_sdf_cond_wrapper(
     cells = _cond_cells(text)
     if not cells:
         return _Step(sdf_path, sources, [], [])
+    language_refusal = _wrapper_language_refusal(build_args)
+    if language_refusal is not None:
+        return _Step(
+            sdf_path,
+            sources,
+            [],
+            [
+                {
+                    "instance": cell.instance,
+                    "celltype": cell.celltype,
+                    "reason": language_refusal,
+                }
+                for cell in cells
+            ],
+        )
     sources = list(sources)
     pairs = _read_sources(sources)
     stripped = [strip_verilog(raw) for _, _, raw in pairs]

@@ -127,6 +127,7 @@ def _apply(tmp_path: Path, sdf: str, sources: list[str], **kwargs):
         str(tmp_path / "out"),
         top=kwargs.pop("top", "top"),
         nested=kwargs.pop("nested", False),
+        build_args=[],
     )
 
 
@@ -242,7 +243,13 @@ def test_nothing_is_read_or_written_when_no_cell_needs_a_wrapper(tmp_path, sdf):
     sources = _sources(tmp_path)
     path = _write(tmp_path / "route.sdf", sdf)
     step = wrapper._apply_sdf_cond_wrapper(
-        path, sources, "top", str(tmp_path / "out"), top="top", nested=False
+        path,
+        sources,
+        "top",
+        str(tmp_path / "out"),
+        top="top",
+        nested=False,
+        build_args=["-g2005"],
     )
     assert step == wrapper._Step(path, sources, [], [])
     assert not (tmp_path / "out").exists()
@@ -257,6 +264,7 @@ def test_an_unreadable_sdf_is_a_no_op(tmp_path):
         str(tmp_path / "out"),
         top="top",
         nested=False,
+        build_args=[],
     )
     assert step.sdf_path.endswith("missing.sdf") and step.sources == sources
 
@@ -375,6 +383,7 @@ def test_prepare_sdf_annotation_hands_back_the_wrappers(tmp_path):
         hdl_toplevel="top",
         verilog_tb=None,
         parameters={},
+        user_build_args=[],
         output_dir=str(tmp_path / "out"),
         pre_dropped_counts={},
         pre_dropped_arcs={},

@@ -1755,6 +1755,9 @@ land in) is unchanged. When every SDF delay entry was carried,
 
 The rewrite is exact or absent. An instance is wrapped only when:
 
+- the effective Icarus language generation, including any overrides in
+  `options.build_args`, can be established and supports the SystemVerilog
+  `timeunit` and `timeprecision` declarations;
 - its `CELL` holds a delay-bearing `COND` entry on an arc with no
   delay-bearing unconditional twin (a cell the refusal would stop), every
   delay-bearing `IOPATH` in it is `COND`-wrapped, and every delay clause is

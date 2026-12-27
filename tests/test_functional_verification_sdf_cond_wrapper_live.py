@@ -76,6 +76,7 @@ def _request(
     corner: str = "typ",
     top: str = _TOP,
     bench: str | None = None,
+    build_args: list[str] | None = None,
 ) -> str:
     sources = _sources(tmp_path, top=top)
     testbench: dict = {"module": "test_top", "testcase": None}
@@ -93,18 +94,35 @@ def _request(
         "sources": sources,
         "hdl_toplevel": "top",
         "testbench": testbench,
-        "options": {"sdf": {"file": "route.sdf", "corner": corner}},
+        "options": {
+            "sdf": {"file": "route.sdf", "corner": corner},
+            "build_args": build_args or [],
+        },
     }
     return _write(tmp_path / "request.json", json.dumps(request))
 
 
 @SKIP_NO_ICARUS
-@pytest.mark.parametrize("corner", ["min", "typ", "max"])
+@pytest.mark.parametrize(
+    "corner,build_args",
+    [
+        ("min", []),
+        ("typ", []),
+        ("max", []),
+        ("typ", ["-g2005", "-g", "2012"]),
+    ],
+)
 def test_integration_icarus_applies_each_cond_entry_in_its_state_and_corner(
-    tmp_path, corner
+    tmp_path, corner, build_args
 ):
     report = run_functional_verification(
-        _request(tmp_path, _sdf(_four()), corner=corner, bench=_bench(_EDGES[corner]))
+        _request(
+            tmp_path,
+            _sdf(_four()),
+            corner=corner,
+            bench=_bench(_EDGES[corner]),
+            build_args=build_args,
+        )
     )
 
     assert report["status"] == "pass", report["tests"]
@@ -182,6 +200,39 @@ def test_integration_an_uncovered_shape_still_refuses_and_names_the_reason(tmp_p
     )
     assert refused.value.details["sdf"]["cond_wrapper_uncovered"][0]["instance"] == "u"
     assert not list(tmp_path.glob(".klt/functional-verification/**/*.vvp"))
+
+
+@SKIP_NO_ICARUS
+@pytest.mark.parametrize("verilog_bench", [True, False], ids=["verilog", "cocotb"])
+@pytest.mark.parametrize(
+    "build_args,reason",
+    [
+        (["-g1995"], "selects -g1995"),
+        (["-g2001"], "selects -g2001"),
+        (["-g2001-noconfig"], "selects -g2001-noconfig"),
+        (["-g2005"], "selects -g2005"),
+        (["-g2012", "-g", "2005"], "selects -g2005"),
+        (["-c", "build.f"], "cannot determine active HDL"),
+    ],
+)
+def test_integration_wrapper_requires_system_verilog(
+    tmp_path, verilog_bench, build_args, reason
+):
+    bench = _bench(_EDGES["typ"]) if verilog_bench else None
+    request = _request(tmp_path, _sdf(_four()), bench=bench, build_args=build_args)
+    with pytest.raises(
+        FunctionalVerificationError, match="before the build"
+    ) as refused:
+        run_functional_verification(request)
+
+    assert "cellx A -> Y, cellx B -> Y" in str(refused.value)
+    assert reason in str(refused.value)
+    (uncovered,) = refused.value.details["sdf"]["cond_wrapper_uncovered"]
+    assert (uncovered["instance"], uncovered["celltype"]) == ("u", "cellx")
+    assert reason in uncovered["reason"]
+    output = tmp_path / ".klt" / "functional-verification"
+    assert not list(output.glob("klt_sdf_cond_wrap*"))
+    assert not (output / "build_icarus.log").exists()
 
 
 @SKIP_NO_COCOTB
