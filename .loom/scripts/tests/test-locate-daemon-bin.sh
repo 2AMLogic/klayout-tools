@@ -708,6 +708,59 @@ assert_eq "0|$SSH_BIN|" "$(nohome_call HOME="$SSH_HOME" -- loom_locate_daemon_bi
     "a set \$HOME still resolves the default machine install through the shared helper"
 
 # ---------- summary ----------
+# ---------- SIGPIPE ignored, candidates still pending after the match (#17844) -
+# Every resolver stops reading _loom_daemon_repo_candidates at its first hit.
+# Where SIGPIPE is ignored, the generator's next write fails with EPIPE, and
+# bash says so on the stderr it shares with the caller. Ordered by a gate file,
+# not by timing: the fake cargo (the generator's last step) answers only after
+# the resolver has returned, so there is always a write after the reader closed.
+EPIPE="$WORKDIR/epipe"
+mkdir -p "$EPIPE/repo/loom-daemon" "$EPIPE/repo/target/release" "$EPIPE/bin"
+: >"$EPIPE/repo/loom-daemon/Cargo.toml"
+printf '#!/usr/bin/env bash\n' >"$EPIPE/repo/target/release/loom-daemon"
+printf '#!/usr/bin/env bash\n' >"$EPIPE/repo/target/release/loom-tools"
+cat >"$EPIPE/bin/cargo" <<'FAKE'
+#!/usr/bin/env bash
+# Bounded, so a resolver that waits for the whole list cannot hang the suite.
+for ((i = 0; i < 200; i++)); do
+    [[ -e "$EPIPE_GATE" ]] && break
+    sleep 0.05
+done
+: >"$EPIPE_GATE.answered"
+printf '{"target_directory":"%s"}\n' "$EPIPE_GATE.target"
+FAKE
+chmod +x "$EPIPE/repo/target/release/loom-daemon" "$EPIPE/repo/target/release/loom-tools" "$EPIPE/bin/cargo"
+
+# epipe_call <gate> <function> [VAR=value...]: echo "<rc>|<stdout>|<stderr>".
+# The 2>&1 capture returns only once the generator has exited too, so anything
+# it wrote late is in it.
+epipe_call() {
+    local gate="$1" fn="$2" all rc
+    shift 2
+    all=$( trap '' PIPE
+           env -i PATH="$EPIPE/bin:$MINIMAL_PATH" HOME="$EPIPE/nohome" EPIPE_GATE="$gate" \
+               LOOM_LOCATE_DAEMON_BIN_QUIET=1 "$@" \
+               bash --norc -c 'source "$1"; "$2" "$3" >"$EPIPE_GATE.out"; rc=$?; : >"$EPIPE_GATE"; exit "$rc"' \
+               _ "$LIB" "$fn" "$EPIPE/repo" 2>&1 )
+    rc=$?
+    printf '%s|%s|%s' "$rc" "$(cat "$gate.out")" "$all"
+}
+
+for fn in loom_locate_daemon_bin loom_locate_tools_bin; do
+    want="$EPIPE/repo/target/release/loom-daemon"
+    [[ "$fn" == loom_locate_tools_bin ]] && want="$EPIPE/repo/target/release/loom-tools"
+    for prefer in 0 1; do
+        gate="$EPIPE/$fn.$prefer"
+        assert_eq "0|$want|" "$(epipe_call "$gate" "$fn" LOOM_PREFER_REPO_BUILD="$prefer")" \
+            "SIGPIPE ignored: $fn (LOOM_PREFER_REPO_BUILD=$prefer) writes nothing to stderr"
+        if [[ -e "$gate.answered" ]]; then
+            pass "SIGPIPE ignored: $fn (LOOM_PREFER_REPO_BUILD=$prefer) still had candidates pending"
+        else
+            fail "SIGPIPE ignored: $fn (LOOM_PREFER_REPO_BUILD=$prefer) never reached cargo, so proves nothing"
+        fi
+    done
+done
+
 echo
 echo "Ran $TESTS_RUN tests: $TESTS_PASSED passed, $TESTS_FAILED failed"
 [[ "$TESTS_FAILED" -eq 0 ]]

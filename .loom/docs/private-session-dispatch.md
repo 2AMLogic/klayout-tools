@@ -221,6 +221,31 @@ refusal above still applies. Every path the reap removes is reported to the
 host on both success and refusal. The host logs each removed path with its
 account and repository before returning the preparation result.
 
+### A worktree that can no longer be read (#17224)
+
+A linked worktree Git still registers can stop being readable: its directory
+is deleted, or it loses the `.git` link that makes it this clone's worktree.
+Git keeps the registration, and with it the branch the checkout was on, so
+that branch cannot be checked out or deleted elsewhere until the registration
+is gone. Every Git read inside such a checkout fails with exit 128 — or, for
+a directory inside the clone, quietly answers for the enclosing checkout.
+
+`accounts session recover <account>` neither aborts on such a checkout nor
+takes the enclosing checkout's state for its own. The listing names it as a
+broken worktree with its path, the cause and the branch it is registered on;
+nothing is read inside it, so it is neither dirty nor clean. The commits its
+registration records are still reported like any other, on their branch or as
+stranded detached work, and recover never prunes the registration or removes
+the directory. `--publish`, and a `--discard` of branches the broken checkout
+is not on, are unaffected. A discard of the branch it is on refuses and names
+the checkout, because Git refuses to delete a branch a registered worktree is
+on; so does `--discard --worktree` on its path. Repair it by hand
+(`accounts session attach <account>`, then `git worktree repair <path>`), or
+remove the registration of one whose directory is gone (`git worktree remove
+--force <path>`). Any other Git failure that stops the listing names the
+checkout it stopped at. Directories under `work/` that are not Git
+repositories — role scratch — are not worktrees and never affect the listing.
+
 ### An unwritable seat temp directory (`seat_temp_unwritable`)
 
 Preparation refuses with a message starting `seat_temp_unwritable:` when the
@@ -318,6 +343,32 @@ Two paths reclaim inside a seat volume, with different rules (#14483 vs
   submodule metadata also keeps the checkout. The pass preserves a
   checkout when its Git index marks a path
   `assume-unchanged` or `skip-worktree`, since status can omit tracked edits.
+  It also keeps a checkout that Git does not resolve to its own directory
+  (#17693). When `core.worktree` names another directory, `git status` reports
+  on that directory and says nothing about edits in the checkout. The reason
+  is `Git resolves the checkout to another directory`, or `Git cannot resolve
+  the checkout's own directory` when Git gives no answer, as with
+  `core.bare=true`.
+  Status also lists nothing under an ignored directory, and never a `.git`
+  entry, so a repository initialized under an ignored `target/` leaves its
+  parent clean while `git worktree remove` deletes it with its commits and
+  edits (#17651). Once the merge and grace checks have passed, the pass
+  therefore searches the checkout itself. An entry named `.git` anywhere
+  below the checkout's own — a repository's directory, the gitfile of a
+  checkout whose Git directory is elsewhere, or a link — keeps the checkout
+  as `contains a nested Git repository (<path>)`. For a bare repository,
+  the search recognizes a symbolic or detached `HEAD` beside an `objects`
+  or `refs` directory. These entries may be symlinks. The search never
+  traverses their targets. A repository with both storage directories also
+  counts if its `HEAD` is damaged or missing. A build manifest named
+  `HEAD` beside a directory of object files can still be reclaimed.
+  A `HEAD` beside `commondir` counts too, even with no local `objects` or
+  `refs`. A committed bare fixture is not exempt, so a repository that
+  commits one never has its worktrees reclaimed.
+  If the search cannot read a directory or inspect a
+  candidate's `HEAD`, it keeps the checkout as `nested Git repository check
+  incomplete (<path>: <error>)`. The report shows up to 64 characters of
+  the path relative to the checkout.
   Before removing worktrees, the pass inventories their registrations across
   the seat. A missing, unreadable, or foreign-account identity for an existing
   clone stops that inspection, including Git metadata in directories with
@@ -348,16 +399,17 @@ Two paths reclaim inside a seat volume, with different rules (#14483 vs
   the pass checks the exact ref name and object ID in one live listing of
   the recorded origin. Both eviction paths check their idle window before
   contacting the origin. An absent, different or unverifiable ref preserves
-  the clone. The same index flag check applies to eviction and whole-clone
-  removal. The clone must also host no surviving registered checkout,
-  including checkouts registered to other clones. Its recorded
+  the clone. The same index flag and own-directory checks apply to eviction
+  and whole-clone removal. The clone must also host no surviving registered
+  checkout, including checkouts registered to other clones. Its recorded
   `work/.identity/<slug>.json` last-preparation timestamp must be at least
   `cloneMaxAgeHours` old (clock-skewed future timestamps are never evicted);
   otherwise the clone is preserved and the report names why (`linked worktree
   in use`, `uncommitted changes in clone`, `unpushed commits on branch …`,
   `unpushed commits on detached HEAD`, `stash in clone`, `worktree-local refs
-  present`, `unpublished refs in clone`, `clone used recently, grace period not
-  passed`). Eviction removes only the working tree, records
+  present`, `unpublished refs in clone`, `contains a nested Git repository
+  …`, `nested Git repository check incomplete …`, `clone used recently,
+  grace period not passed`). Eviction removes only the working tree, records
   `.git/info/loom-tree-evicted`, and keeps
   `.git` (and any `#14680`
   mirror alternate) intact; each eviction is exported as a typed
@@ -366,6 +418,16 @@ Two paths reclaim inside a seat volume, with different rules (#14483 vs
   re-materializes the working tree from `.git` before running
   `clean_worktrees`, while `accounts session recover` and `accounts session
   rebind` treat an evicted clone as clean.
+  Both clone windows also keep a clone that holds a Git repository of its
+  own (#17657), by the search the worktree reap runs above: status lists
+  nothing under an ignored directory, and evicting the working tree — or
+  removing the clone whole, below — would delete a repository under one with
+  its commits and edits, whether it was there all along or appeared in an
+  already evicted clone since. An entry named `.git` anywhere below the
+  clone's own, or a bare repository, keeps the clone as `contains a nested
+  Git repository (<path>)`; a directory the search cannot read keeps it as
+  `nested Git repository check incomplete (<path>: <error>)`. The path is
+  relative to the clone.
 - **Whole idle clone removal** (#16145). An additional clone whose tree an
   earlier pass evicted (`.git/info/loom-tree-evicted` still present) and whose
   last preparation is older still — at least
@@ -374,9 +436,11 @@ Two paths reclaim inside a seat volume, with different rules (#14483 vs
   passed to `private-workspace seat-reclaim` as `--clone-remove-after-secs`,
   default `2592000`) — is removed **whole**: `work/<slug>` with its `.git`,
   and its `work/.identity/<slug>.json` record with it. The same cleanliness
-  gates as the tree eviction apply. Before deleting `.git`, the pass also
-  verifies that HEAD and every local branch and origin-tracking tip are
-  reachable from currently advertised origin refs. A stale tracking ref
+  gates as the tree eviction apply, the nested-repository search included
+  (#17657): a repository that appeared under an ignored directory of the
+  clone after its eviction keeps the clone whole. Before deleting `.git`, the
+  pass also verifies that HEAD and every local branch and origin-tracking tip
+  are reachable from currently advertised origin refs. A stale tracking ref
   cannot vouch for a deleted or force-pushed branch. It reads the clone's
   own `.git` root-level refs and reflogs by the rule the worktree reap uses
   (#17513): a draft named only by `.git/ORIG_HEAD`, a custom root ref or a
@@ -607,7 +671,7 @@ The host daemon, the seat image and the installed prompts can differ in age:
 | Host | Image | What happens |
 |---|---|---|
 | new | new | The seat uses the host's set. Prompts older than #17695 do too. |
-| new | old | The image would answer from the clone, so Champion is not started on the seat (`seat image too old for Champion`) and the draw moves on. Other roles still run there. A stock seat is rolled to the daemon's release once idle; a configured override image has to be rebuilt. |
+| new | old | The image would answer from the clone, so Champion is not started on the seat (`seat image too old for Champion`) and the draw moves on. Other roles still run there. A stock seat is rolled to the daemon's release once idle; a configured override image has to be rebuilt, and a seat recorded as following the pin — or marked once with `loom-daemon accounts session follow-pin` — is then rolled onto it once idle (#17632); any other override seat is stopped and started by hand. |
 | old | new | Nothing is passed, so the set is unresolved. Older prompts read the null value as no classes and record no digest and no marker; such a hold is re-read on a push, a newer trusted comment or review, or `loom:auto-merge-ok`. |
 | old | old | A current prompt treats the image's answer as unresolved. An older prompt still reads the committed set: update the host. |
 

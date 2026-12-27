@@ -104,7 +104,14 @@ def cts_stage_lines(
     hold-buffer insertion, the hold margin sets the target hold slack. The
     hold-only pass stays last: hold repair refuses to create a setup
     violation unless asked to, so it never undoes the setup repair. With
-    neither margin requested the lines are the bare calls."""
+    neither margin requested the lines are the bare calls.
+
+    With a generated clock declared, both repairs and every later session
+    run under propagated clocks (issue #10707). A generated clock is late
+    by its source flop's CLK->Q delay whether or not CTS built it a tree,
+    and an ideal clock leaves that delay out, so hold repair would pass a
+    path that violates hold. Root clocks keep ``clock_tree_synthesis``'s own
+    mode: with no tree the two agree, and their scripts are unchanged."""
     if unconstrained:
         return [
             *wire_rc_lines,
@@ -121,6 +128,7 @@ def cts_stage_lines(
     net_filter = ' -clk_nets [join $klt_cts_nets " "]' if explicit_roots else ""
     generated_names = " ".join(row["name"] for row in clocks.generated)
     repair = margins or TimingRepairMargins()
+    propagated = ["set_propagated_clock [all_clocks]"] if clocks.generated else []
     return [
         *wire_rc_lines,
         "estimate_parasitics -placement",
@@ -156,6 +164,7 @@ def cts_stage_lines(
         *feedback_reconnect_lines(clocks.generated),
         "estimate_parasitics -placement",
         *feedback_after_lines(clocks.generated),
+        *propagated,
         repair.repair_timing_line(),
         repair.repair_timing_line("-hold"),
         *feedback_report_lines(clocks.generated),

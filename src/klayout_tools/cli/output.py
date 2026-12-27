@@ -58,6 +58,7 @@ from uuid import uuid4
 
 from .. import _warn
 from .._broken_pipe import ignore_closed_stdout
+from ._check_row_text import print_check_heading
 from ._error_envelope import write_error
 from ._stdout_encoding import encodable_on_stdout, escaped
 
@@ -369,12 +370,6 @@ def _print_build_skew(skew: dict | None) -> None:
         print(f"build_skew: {what} -- excluded from the verdict")
 
 
-def _hash_check_label(check: dict) -> str:
-    if check.get("status") in ("unverifiable", "not_recorded", "not_checked"):
-        return check["status"].replace("_", " ").upper()
-    return "OK" if check["match"] else "DRIFTED"
-
-
 def _print_failed_check(check: dict) -> None:
     """The indented lines under a failing check: the recorded file it covers
     (issues #8424/#9551), then the comparison, saying what a ``null`` actual
@@ -423,10 +418,7 @@ def render_check_text(result: dict) -> None:
     print(f"report: {escaped(result['report'])}")
     print(f"status: {escaped(result['status'])}")
     for check in result["checks"]:
-        mark = _hash_check_label(check)
-        print(f"  [{mark}] {escaped(check['field'])}")
-        if check.get("status") == "not_checked":
-            print(f"      reason:   {escaped(check['reason'])}")
+        print_check_heading(check)
         if not check["match"]:
             _print_failed_check(check)
     for skipped in result.get("skipped", ()):
