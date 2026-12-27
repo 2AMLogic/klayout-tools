@@ -167,24 +167,24 @@ def admit_dispatch() -> None:
         observer.admit_dispatch()
 
 
-_ATTACHED_LAUNCH_CHECK: contextvars.ContextVar[Callable[[], None] | None] = (
-    contextvars.ContextVar("klt_attached_launch_check", default=None)
+_LAUNCH_CHECKS: contextvars.ContextVar[tuple[Callable[[], None], ...]] = (
+    contextvars.ContextVar("klt_launch_checks", default=())
 )
 
 
 @contextlib.contextmanager
 def guard_attached_launch(check: Callable[[], None]) -> Iterator[None]:
-    """Keep a job-specific admission check through the subprocess slot wait."""
-    token = _ATTACHED_LAUNCH_CHECK.set(check)
+    """Keep all admission checks active through the subprocess slot wait."""
+    token = _LAUNCH_CHECKS.set((*_LAUNCH_CHECKS.get(), check))
     try:
         yield
     finally:
-        _ATTACHED_LAUNCH_CHECK.reset(token)
+        _LAUNCH_CHECKS.reset(token)
 
 
 def admit_launch() -> None:
     admit_dispatch()
-    if check := _ATTACHED_LAUNCH_CHECK.get():
+    for check in _LAUNCH_CHECKS.get():
         check()
 
 

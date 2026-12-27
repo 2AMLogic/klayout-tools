@@ -2465,12 +2465,13 @@ Before dispatch, the retry checks the recorded job location and compares
 each shard's staged files against its `inputs_sha256` in the map, including
 shards already launched or collected. A changed deck, input or staged include
 counts as a different request, just like a changed split override. If the
-request differs or any shard lacks an input digest (as in a blocking split
-run), the retry stops with `resume_fingerprint_mismatch`. Use a distinct `-o`
-for a new submission. For missing uploads the client sends the verified
-copies even if the source files change afterward. If an older map lacks the
-bucket digest, the request must pin the bucket or a recorded job must confirm
-the location ([#9979](https://github.com/2AMLogic/klayout-tools/issues/9979),
+request differs or any shard lacks an input digest, the retry stops with
+`resume_fingerprint_mismatch`. Recover jobs from a blocking run with
+`--resume`. Use a distinct `-o` for a new submission. For missing uploads the
+client sends the verified copies even if the source files change afterward.
+If an older map lacks the bucket digest, the request must pin the bucket or a
+recorded job must confirm the location
+([#9979](https://github.com/2AMLogic/klayout-tools/issues/9979),
 [#11104](https://github.com/2AMLogic/klayout-tools/issues/11104)).
 
 Collection needs a directory named for each
@@ -3467,7 +3468,10 @@ klt sim --batch-set a.json b.json c.json --max-in-flight 4 -o out/ --format json
   to `N` further passes with doubling backoff (5s, 10s, ...), each pass with a
   fresh `--wait-for-capacity` budget. The already-submitted job of each such
   shard is launched (nothing is submitted twice, so `batch-shards.json` and a
-  later `--resume` stay consistent). A recovered shard reports its real
+  later `--resume` stay consistent). This also applies when **every** shard of
+  a split deck list is refused. The client announces each pass on stderr.
+  The report's `environment.remote.capacity_retry_passes` gives the number of
+  extra passes for each shard index. A recovered corner shard reports its real
   corners in global order with no `lost_shard`; a shard still refused after
   `N` passes is reported exactly as before and stays resumable. Shards lost
   for any other reason are never retried, and an interrupt during a backoff
@@ -6413,7 +6417,26 @@ never deleted on their own). Skipped units appear in `units[]` with
 `environment.resume.resumed_units` counts them. On `batch`, only the
 non-skipped units are submitted; if every unit is skipped nothing is
 submitted. Units that never came back from the fleet (`lost_shard`, a failed
-job) have no record and re-run.
+job) have no completion record.
+
+On a split batch run, `--resume` also reads `batch-shards.json`. It checks
+each pending group's current job ceiling and verifies its staged inputs
+against the recorded digest. For an older map without a digest, it downloads
+the original inputs for comparison. A matching submitted shard keeps its job
+ID even when it is the only one left. Before launching a queued job, the
+client checks fleet inventory for an instance that may still be starting.
+It checks again before a later launch that follows a capacity backoff or a
+wait behind another launch. It collects an allocated job under the original
+ID. If it cannot confirm whether a launch is needed, it keeps the submission
+for another `--resume`. Setting or removing `options.resume` does not count
+as a change to the request. An upload whose acknowledgement was lost is
+probed only if its job could be reused, so an unreadable superseded job does
+not block its replacement.
+
+If a group needs a new job, stderr names the superseded reservation, its
+replacement job IDs and the `klt sim --cancel <id>` command to release it.
+An unreadable or unsupported map stops resume before dispatch and remains
+available for recovery. Omit `--resume` to start a fresh run.
 
 A record written before #10656 carries no `host_resolved` digests, so a unit
 whose deck names such a file re-runs once after the upgrade on `local` and
