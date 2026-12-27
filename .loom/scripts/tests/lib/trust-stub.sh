@@ -66,8 +66,17 @@ fi
 # #10229: `lease renewer` goes to a real daemon when LEASE_RENEWER_DAEMON names
 # one; else claim grants --pid (or answers the live peer in `renewer-claim-pid`),
 # check exits `renewer-check-rc` (default 0) and release succeeds. Every argv
-# is appended to `renewer-args.log`.
+# is appended to `renewer-args.log`. #17629: the native `start`, `renew-once`
+# and `loop` verbs are refused (exit 2) like a binary predating them, so the
+# installed script keeps its shell path under this stub; the refusal is not
+# logged, as it is the script's capability probe, not a verb call.
 if [[ "${1:-} ${2:-}" == "lease renewer" ]]; then
+    # #17629: the stub predates the native renewal verbs, so `start` and
+    # `renew-once` take the script's shell path (the capability probe is
+    # answered like a binary that lacks the verb, and is not a verb call).
+    case "${3:-}" in start | renew-once | loop)
+        echo "error: unrecognized subcommand '${3:-}'" >&2; exit 2 ;;
+    esac
     [[ -n "${LEASE_RENEWER_DAEMON:-}" ]] && exec "$LEASE_RENEWER_DAEMON" "$@"
     d="${LOOM_TEST_STUB_DIR:-/dev/null/x}"
     echo "$*" >> "$d/renewer-args.log" 2> /dev/null

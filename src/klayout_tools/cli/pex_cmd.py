@@ -46,7 +46,6 @@ from ..pex_device_delta import (
     parse_device_equivalence,
 )
 from ..pex_dry_run import run_pex_dry_run
-from ..pex_measure_command import parse_measure_command
 from ..pex_progress_pipe import finish_progress_line
 from ._declared_pin_parsing import parse_def_pins, parse_pin_source_cells
 from ._parsing import (
@@ -57,7 +56,9 @@ from ._parsing import (
     parse_resistance_graph_caps,
     parse_tie_nets,
 )
+from .extract_text import render_deck_option_error
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success, write_json_file
+from .pex_measure_options import measure_options
 from .pex_text import (
     _device_only_failure_summary,
     _errored_rows_summary,
@@ -139,6 +140,7 @@ def _fail(
     details: dict | None = None,
     exit_code: int | None = None,
     carried: tuple[str, ...] = (),
+    exc: PexError | None = None,
 ) -> int:
     """``emit_error`` for ``klt pex``, mirroring the envelope to
     ``--envelope-out`` too."""
@@ -151,6 +153,8 @@ def _fail(
     _write_envelope(
         getattr(args, "envelope_out", None), {"schema_version": 1, "error": error}
     )
+    if args.format == "text":
+        message = render_deck_option_error(message, exc)
     kwargs = {} if exit_code is None else {"exit_code": exit_code}
     finish_progress_line(sys.stderr)
     return emit_error(
@@ -159,7 +163,7 @@ def _fail(
         args.format,
         code=code,
         details=details,
-        carried=carried,
+        carried=(*carried, *_carried(exc)),
         **kwargs,
     )
 
@@ -281,12 +285,7 @@ def run(args: argparse.Namespace) -> int:
                 code=DEVICE_EQUIVALENCE_CODE,
                 exit_code=EXIT_USAGE_ERROR,
             )
-        # `--measure-command` (issue #2478): one shell-quoted string on the
-        # command line, an argv *list* everywhere below -- `shlex.split`
-        # here is the only place the string form exists. The command is
-        # never handed to a shell, so quoting is resolved once, visibly,
-        # rather than by whatever `/bin/sh` the host happens to have.
-        measure_command = parse_measure_command(args.measure_command)
+        measurement = measure_options(args)
         dry_run = getattr(args, "dry_run", False)
         if dry_run and runset is not None:
             raise PexError(
@@ -295,7 +294,7 @@ def run(args: argparse.Namespace) -> int:
                 "this engine does not use. Run `klt pex --extract-only` "
                 "to exercise the extraction without a measurement leg"
             )
-        # Issue #7818: the 41 keyword arguments `run_pex_dry_run` and
+        # Issue #7818: the keyword arguments `run_pex_dry_run` and
         # `run_pex` take identically, built once so a new `klt pex` flag is
         # threaded to both entry points exactly once. Built after the
         # `--dry-run` + `--engine klayout-runset` refusal above so that
@@ -391,20 +390,7 @@ def run(args: argparse.Namespace) -> int:
             # `--parasitics-file` (issue #11236): the JSON coefficient file
             # the extracted leg's R/C come from. `None` when never given.
             parasitics_file=args.parasitics_file,
-            # `--measure-command`/`--reference-netlist`/
-            # `--measure-timeout-s` (issue #2478): measure both legs with a
-            # caller-supplied command instead of `klt sim` testbenches.
-            # `None` for all three when the flags were never given, which is
-            # the exact `run_pex` call every site that predates them makes.
-            measure_command=measure_command,
-            reference_netlist=args.reference_netlist,
-            measure_timeout_s=args.measure_timeout_s,
-            # `--flatten-schematic` (issue #2889): flatten the schematic DUT
-            # to PDK leaf devices before the schematic-side run. `False`
-            # when the flag was never given, unchanged from every call site
-            # that predates it.
-            flatten_schematic=args.flatten_schematic,
-            schematic_top=args.schematic_top,
+            **measurement,
             # `--device-equivalence` (issue #9409): `{model: expression}`,
             # `None` when the flag was never given, which is the exact
             # `run_pex` call every site that predates it makes.
@@ -453,10 +439,7 @@ def run(args: argparse.Namespace) -> int:
             **shared_kwargs,
         )
     except PexError as exc:
-        # Issue #2889: a classified error (today: `schematic_flatten_*`)
-        # carries `error.code`; every other PexError has `code=None`, so
-        # its envelope is byte-identical to before.
-        return _fail(args, str(exc), code=exc.code, carried=_carried(exc))
+        return _fail(args, str(exc), code=exc.code, exc=exc)
     except OutputLockError as exc:
         return _fail(args, str(exc), code=exc.code, details=_lock_details(exc))
 

@@ -1,17 +1,15 @@
 """Attach lumped parasitics to the KLayout runset netlist by geometric
 net correspondence (issue #6606).
 
-:func:`merged_runset_extract` joins the runset and parasitic legs when
-``--deck`` or ``--parasitics-file`` selects the merged route. A file used
-on its own supplies both coefficients and layers (issue #11236).
-
-Named runset nodes retain their names. An anonymous match can adopt its
-counterpart's label when the name is free. Each matched net can get one
-series resistor to a hub, ground and coupling capacitance at the hub, and
-a shared substrate DC tie. The lumped model uses the reported per-net
-resistance because the runset and curated legs have different device
-terminals. The report lists unmatched nets. This route refuses
-``--critical-net*``, which the sidewall model requires.
+:func:`merged_runset_extract` drives the whole route: the runset leg as the
+parasitic-free one runs it, a second curated extraction **with** parasitics,
+the join, the merge, and the report enrichment. ``klt pex`` runs it only for
+``--deck`` or ``--parasitics-file`` (a lone file also supplies the layers,
+issue #11236) under ``--engine klayout-runset``. The writer's
+``omitted_couplings`` and ``substrate_return`` correspondence records feed a
+declared run's ``digital_in_place.boundary_paths`` (issue #11089,
+:func:`klayout_tools.pex_boundary_paths.merged_boundary_paths`), so they
+describe the cards written here and nothing else.
 """
 
 from __future__ import annotations

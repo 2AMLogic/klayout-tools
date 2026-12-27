@@ -272,6 +272,34 @@ def _resolve_resistors(
     )
 
 
+def device_cut_conductors(
+    layout: kdb.Layout,
+    top_cell: kdb.Cell,
+    deck: ExtractionDeck,
+    poly: kdb.Region,
+    active: kdb.Region,
+    metals: list[kdb.Region],
+    vias: list[kdb.Region],
+) -> tuple[kdb.Region, kdb.Region, list[kdb.Region], list[kdb.Region]]:
+    """``(poly, active, metals, vias)`` with recognised device terminals kept
+    apart by extraction's own rules, for a connectivity graph that extracts no
+    devices (``klt lef-abstract --antenna``, issue #11330): resistor bodies
+    and enclosure bands (:func:`_resolve_resistors`, honouring the deck's
+    ``dummy`` marker) leave their conductor, and each capacitor's
+    ``top_plate_via`` over its bottom plate leaves its via layer."""
+    _, poly, active, metals, _, _ = _resolve_resistors(
+        layout,
+        top_cell,
+        deck,
+        poly,
+        active,
+        metals,
+        _region(layout, top_cell, deck.dummy),
+    )
+    vias = _exclude_capacitor_top_via_overlap(layout, top_cell, deck, vias)
+    return poly, active, metals, vias
+
+
 def _detect_unclaimed_resistor_markers(
     layout: kdb.Layout, top_cell: kdb.Cell, deck: ExtractionDeck
 ) -> list[str]:

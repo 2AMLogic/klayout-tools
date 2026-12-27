@@ -25,6 +25,35 @@ def validate_k_sigma(value: Any, field: str) -> float:
     return float(value)
 
 
+def without_population_limits(document: dict[str, Any]) -> dict[str, Any]:
+    """The worker request ``document`` without ``population_limits`` when it
+    carries explicit points (issue #11176).
+
+    Such a document has no ``monte_carlo``, so the worker has no population to
+    bound and would refuse the declaration; the client grades it from its own
+    request. Covers ``measurements[]`` and
+    ``analysis_steps[].measurements[]``. Nothing shared with the caller's
+    request is edited: changed lists and entries are copies.
+    """
+    if "_explicit_points" not in document:
+        return document
+
+    def strip(owner: dict[str, Any]) -> dict[str, Any]:
+        if not owner.get("measurements"):
+            return owner
+        specs = [
+            {k: v for k, v in spec.items() if k != "population_limits"}
+            for spec in owner["measurements"]
+        ]
+        return {**owner, "measurements": specs}
+
+    stripped = strip(document)
+    if document.get("analysis_steps"):
+        steps = [strip(step) for step in document["analysis_steps"]]
+        stripped = {**stripped, "analysis_steps": steps}
+    return stripped
+
+
 def _validate_non_negative_finite(value: Any, field: str) -> float:
     """``value`` as a finite non-negative ``float``, the shared shape of the
     ``population_limits`` numeric fields (issue #6967)."""
