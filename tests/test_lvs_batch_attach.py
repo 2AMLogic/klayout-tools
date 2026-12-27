@@ -16,6 +16,7 @@ import hashlib
 import json
 import re
 import shutil
+import tarfile
 from pathlib import Path
 
 import pytest
@@ -211,7 +212,9 @@ def test_submit_only_launches_and_returns_without_polling(repo, fake, capsys) ->
     assert payload["job_uri"] == f"s3://{FAKE_BUCKET}/jobs/{job_id}"
     assert payload["bucket"] == FAKE_BUCKET
     assert payload["region"] == "us-east-1"
-    assert re.fullmatch(r"[0-9a-f]{64}", payload["request_sha256"])
+    with tarfile.open(fake.uploads["tree.tar.gz"]) as archive:
+        carried = archive.extractfile("request.json").read()
+    assert payload["request_sha256"] == hashlib.sha256(carried).hexdigest()
     assert payload["job_ceiling"]["check"] == "enforce"
     assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", payload["launched_at"])
     assert captured.err.strip() == (

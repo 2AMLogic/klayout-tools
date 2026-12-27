@@ -63,7 +63,6 @@ from __future__ import annotations
 import dataclasses
 import functools
 import hashlib
-import json
 import os
 import tempfile
 import time
@@ -444,7 +443,7 @@ def submitted_payload(submitted: Submitted) -> dict[str, Any]:
     ``klt place-and-route``'s payloads do. ``request_sha256`` hashes the
     ``request.json`` the job carries."""
     config, job_id = submitted.config, submitted.job_id
-    encoded = json.dumps(submitted.request, sort_keys=True).encode("utf-8")
+    encoded = _batch_tree.request_member_bytes(submitted.request)
     return {
         "schema_version": ASYNC_SCHEMA_VERSION,
         "status": "submitted",

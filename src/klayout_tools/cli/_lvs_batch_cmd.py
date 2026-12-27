@@ -146,6 +146,12 @@ def _async_refusal(args: argparse.Namespace) -> str | None:
             "--batch-exclude: the job's inputs were selected when it was "
             "submitted"
         )
+    if args.progress is not None:
+        return (
+            "--attach cannot be combined with --progress / --no-progress: the "
+            "switch is forwarded to the runner's `klt lvs`, and the job is "
+            "already submitted"
+        )
     return None
 
 

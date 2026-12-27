@@ -5830,17 +5830,20 @@ klt lvs lvs.json --backend batch --format json \
   `--markers` and `--expect-deck-hash` — there is no report yet; pass them
   to `--attach` — and with `--attach` (`lvs_async_unsupported`).
 - **`--attach JOB_ID`** collects a job by id: it waits for the job to end
-  as the submitting client would have (bounded by `batch.poll_timeout_s`),
-  then reports, writes `-o` / `--markers`, asserts `--expect-deck-hash` and
+  with the submitting run's poll budget (the job's own bound, from its
+  `job.json`, plus 30 minutes of provisioning slack), counted from when the
+  attach starts waiting — an attach that ends in `batch_poll_timeout` leaves
+  the job alone and can be run again — then reports, writes `-o` / `--markers`, asserts `--expect-deck-hash` and
   exits `0` / `3` / `4` exactly as the run that submitted it would have.
   Pass the request the job was submitted from, with the same `--deck` /
   `--omit-mismatches`: the job's own uploaded `request.json` is compared
   with it first. `portable_paths` applies here as on any collection;
   `--batch-root` names the checkout to bind to (default: the layout's).
   Nothing is uploaded and no job is launched, whatever it finds. Refused
-  with `--wait-for-capacity`, `--batch-timeout-s`, `--batch-include` and
-  `--batch-exclude` (`lvs_async_unsupported`): each shapes a launch or an
-  upload that the attach makes none of.
+  with `--wait-for-capacity`, `--batch-timeout-s`, `--batch-include`,
+  `--batch-exclude`, `--progress` and `--no-progress`
+  (`lvs_async_unsupported`): each shapes a launch, an upload or a runner
+  command that the attach makes none of.
 - **What the caller must keep.** The job id; the request document with the
   `--deck` / `--omit-mismatches` it was submitted with; and the checkout its
   paths resolve in (or `--batch-root` naming it). No other state: everything

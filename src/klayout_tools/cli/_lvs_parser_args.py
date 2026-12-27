@@ -286,8 +286,8 @@ def add_lvs_parser(
             "report is bound to the bytes that were uploaded, whatever the "
             "checkout holds now. Never uploads or launches; refused with "
             "--submit-only, --wait-for-capacity, --batch-timeout-s, "
-            "--batch-include and --batch-exclude. See docs/cli/lvs.md's "
-            "'Batch backend'"
+            "--batch-include, --batch-exclude, --progress and --no-progress. "
+            "See docs/cli/lvs.md's 'Batch backend'"
         ),
     )
     lvs_parser.add_argument(

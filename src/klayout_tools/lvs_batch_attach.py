@@ -24,6 +24,7 @@ job is launched, whatever the job's state.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import re
@@ -33,7 +34,14 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from . import _batch_common, _batch_tree, remote_transport, sim_batch, sim_batch_read
+from . import (
+    _batch_common,
+    _batch_tree,
+    remote_transport,
+    sim_batch,
+    sim_batch_job_timeout,
+    sim_batch_read,
+)
 from .lvs_base import LvsError
 from .lvs_batch import (
     _NO_FALLBACK,
@@ -82,7 +90,9 @@ def attach_lvs_batch(
     """Collect the batch LVS job ``job_id`` as the blocking run that
     submitted it from ``request`` would have: the same report, bound to the
     batch root the layout's checkout resolves to here (``batch_root`` to
-    name it), after waiting for the job to end. The request is checked
+    name it), after waiting for the job to end under the submitting run's
+    poll budget (the job's own bound plus the provisioning slack, counted
+    from the start of this wait). The request is checked
     against the job's own uploaded ``request.json`` first, so a job
     submitted from another request is refused, by id, before anything is
     polled. ``portable_paths`` and ``batch`` are caller-side and take no
@@ -99,6 +109,14 @@ def attach_lvs_batch(
     config = _fleet_config(pdk)
     _require_job(config, job_id, runner)
     timeout_s = _submitted_timeout_s(config, job_id, runner)
+    # The config above was resolved before the job's bound was known, so its
+    # poll budget is a zero-second job's.
+    config = dataclasses.replace(
+        config,
+        poll_timeout_s=sim_batch_job_timeout.caller_poll_timeout_s(
+            _batch_common.job_timeout_seconds(timeout_s)
+        ),
+    )
     with tempfile.TemporaryDirectory(prefix="klt-lvs-attach-") as scratch:
         submitted = _recover(
             config,

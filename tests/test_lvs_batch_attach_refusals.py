@@ -17,7 +17,7 @@ import pytest
 
 from helpers.subprocess_fakes import fake_completed
 from klayout_tools import sim_batch
-from test_lvs_batch import _doc, _run
+from test_lvs_batch import _batch, _doc, _run
 from test_lvs_batch import repo as repo
 from test_lvs_batch_attach import (
     _attach,
@@ -304,6 +304,52 @@ def test_attach_waits_for_a_running_job(repo, fake, capsys, monkeypatch) -> None
     assert len(_reads(fake, "/status.json")) == 3
 
 
+@pytest.mark.parametrize("bound", [(), ("--batch-timeout-s", "600")])
+def test_attach_waits_as_long_as_the_submitting_run_would(
+    repo, fake, capsys, monkeypatch, bound
+) -> None:
+    """The attach's poll budget is the blocking run's, taken from the job's
+    own bound: a job still running one second inside it is collected, one
+    still running at it is ``batch_poll_timeout``."""
+    real_poll = sim_batch.poll_status
+    budgets: list[float] = []
+    clock = [0.0]
+    elapsed_s = [0.0]
+
+    def poll(config, job_id, **kw):
+        budgets.append(config.poll_timeout_s)
+        clock[0] = 0.0
+
+        def sleep(_seconds):
+            clock[0] = elapsed_s[0]
+
+        return real_poll(
+            config, job_id, **{**kw, "sleep": sleep, "monotonic": lambda: clock[0]}
+        )
+
+    monkeypatch.setattr(sim_batch, "poll_status", poll)
+    assert _run(capsys, _batch(repo, *bound))[0] == 0
+    _, payload = _run(capsys, _submit(repo, *bound))
+    done = fake.statuses[0]
+    running = json.dumps({"state": "running"})
+
+    elapsed_s[0] = budgets[0] - 1
+    fake.statuses = [running, running, done]
+    rc, report = _run(capsys, _attach(repo, payload["job_id"]))
+
+    assert rc == 0
+    assert report["status"] == "match"
+    assert budgets[1] == budgets[0]
+
+    elapsed_s[0] = budgets[0]
+    fake.statuses = [running, running, done]
+    rc, error = _run(capsys, _attach(repo, payload["job_id"]))
+
+    assert rc == 1
+    assert error["error"]["code"] == "batch_poll_timeout"
+    assert f"within {budgets[0]:g}s" in error["error"]["message"]
+
+
 def test_attach_reports_a_failed_job_by_id(repo, fake, capsys) -> None:
     _, payload = _run(capsys, _submit(repo))
     fake.statuses = [json.dumps({"job_id": "x", "state": "failed", "exit_code": "1"})]
@@ -383,6 +429,8 @@ def test_submit_only_refuses_report_side_effects(
             ("--batch-exclude", "x"),
             "the job's inputs were selected when it was submitted",
         ),
+        (("--progress",), "the job is already submitted"),
+        (("--no-progress",), "the job is already submitted"),
     ],
 )
 def test_attach_refuses_launch_and_upload_knobs(
