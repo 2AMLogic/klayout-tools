@@ -853,6 +853,7 @@
         "klayout_tools.lvs_device_class_pairs",
         "klayout_tools.lvs_device_correspondence",
         "klayout_tools.lvs_device_identity",
+        "klayout_tools.lvs_extraction_deck",
         "klayout_tools.lvs_finfet",
         "klayout_tools.lvs_finfet_bulk",
         "klayout_tools.lvs_finfet_flatten",
