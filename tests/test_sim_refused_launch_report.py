@@ -151,7 +151,7 @@ def test_a_failed_save_leaves_the_previous_report_and_says_so(
     previous.parent.mkdir()
     previous.write_text('{"status": "pass"}')
 
-    def deny(report, path):
+    def deny(report, path, **kwargs):
         raise PermissionError(13, "Permission denied", path)
 
     monkeypatch.setattr(sim_report_out, "write_json_file", deny)
@@ -162,6 +162,22 @@ def test_a_failed_save_leaves_the_previous_report_and_says_so(
     assert f"no capacity; could not write report to '{previous}': " in out.err
     assert "Permission denied" in out.err
     assert previous.read_text() == '{"status": "pass"}'
+
+
+@pytest.mark.parametrize("report_out", ["evidence.json/", "evidence.json/."])
+def test_a_refusal_keeps_a_file_the_report_path_cannot_name(
+    tmp_path, capsys, monkeypatch, report_out
+):
+    evidence = tmp_path / "evidence.json"
+    evidence.write_bytes(b"evidence")
+    _refuse(monkeypatch, _no_capacity("no capacity"))
+    path = f"{tmp_path}/{report_out}"
+    code, out = _run(tmp_path, capsys, "--report-out", path)
+    assert code == 1
+    error = json.loads(out.err)["error"]
+    assert error["code"] == "batch_no_capacity"
+    assert f"no capacity; could not write report to '{path}': " in error["message"]
+    assert evidence.read_bytes() == b"evidence"
 
 
 @pytest.mark.parametrize("fmt", ["json", "text"])
@@ -250,9 +266,9 @@ def test_a_launch_that_ends_the_run_is_saved_under_the_output_lock(
     write = sim_report_out.write_json_file
     locked = []
 
-    def write_and_probe(report, path):
+    def write_and_probe(report, path, **kwargs):
         locked.append(_locked_to_others(outdir))
-        write(report, path)
+        write(report, path, **kwargs)
 
     monkeypatch.setattr(sim_report_out, "write_json_file", write_and_probe)
 
@@ -283,7 +299,7 @@ def test_a_completed_report_is_written_under_the_output_lock(
     monkeypatch.setattr(
         sim_report_out,
         "write_json_file",
-        lambda report, path: locked.append(_locked_to_others(outdir)),
+        lambda report, path, **kwargs: locked.append(_locked_to_others(outdir)),
     )
     code, _out = _run(tmp_path, capsys, "--report-out", str(tmp_path / "r.json"))
     assert code == 0

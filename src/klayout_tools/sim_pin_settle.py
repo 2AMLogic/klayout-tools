@@ -59,6 +59,7 @@ from .sim_engine_version import (
     version_satisfies_pin,
 )
 from .sim_errors import SimError
+from .sim_report_destination import enable_error_report
 
 #: Where a collected deck report its ``engine_version`` pin refused is kept
 #: (issue #10833): under the client's output directory, beside the unit trees
@@ -174,6 +175,9 @@ def settle_deck_engine_version_pin(
                 "mismatch or a missing version"
             )
         return
+    # Collected, or assembled from verified records with nothing launched: a
+    # refusal from here on replaces the report destinations (#11288).
+    enable_error_report()
     try:
         check_offhost_engine_version_pin(
             pin,

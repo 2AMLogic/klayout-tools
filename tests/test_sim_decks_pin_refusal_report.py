@@ -99,6 +99,32 @@ def test_a_refused_report_is_kept_and_the_refusal_names_it(
     assert calls[-2:] == ["poll", "collect"]
 
 
+def test_a_fully_cached_resume_the_pin_refuses_saves_the_refusal(
+    tmp_path, monkeypatch, capsys
+):
+    """Nothing is launched, and the report assembled from the verified
+    records replaces the earlier pass with the refusal (issue #11288)."""
+    write_stub_engine(tmp_path)
+    calls = _install(monkeypatch, _fleet_reporting(RUNNER_VERSION))
+    outdir = tmp_path / "out"
+    args = ("--backend", "batch", "-o", str(outdir))
+    path = str(write_request(tmp_path, _pinned(tmp_path)))
+    code, first, _ = _cli(capsys, path, *args)
+    assert code == 0 and first["status"] == "pass"
+    calls.clear()
+    write_request(tmp_path, batch_deck_request(tmp_path, engine_version="99"))
+
+    code, stdout, envelope = _cli(capsys, path, *args, "--resume")
+
+    assert code == 1 and stdout is None
+    assert envelope["error"]["code"] == sim.ENGINE_VERSION_UNMET_CODE
+    assert calls == []
+    assert _read(outdir / "report.json") == envelope
+    kept = _read(_kept(outdir))
+    assert envelope["error"]["collected_report"] == str(_kept(outdir))
+    assert [u["resumed"] for u in kept["units"]] == [True, True]
+
+
 def test_pinned_collection_reserves_the_unvouched_report(tmp_path, monkeypatch, capsys):
     write_stub_engine(tmp_path)
     calls = _install(monkeypatch, _fleet_reporting(None))

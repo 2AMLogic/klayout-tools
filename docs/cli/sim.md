@@ -251,7 +251,9 @@ this document (and the code) win.
   Request validation, destination conflicts and lock refusals during setup
   leave existing reports intact. An error is saved once the run has started
   work: running its first unit, writing to the batch fleet, provisioning a
-  remote host, or attaching to a verified job. Choose a destination distinct from the
+  remote host, or attaching to a verified job. An `engine_version` refusal of a
+  deck report that `--resume` assembled wholly from verified records is saved
+  too. Choose a destination distinct from the
   run's recovery files, such as its batch receipt or shard map. A collision
   with these files reports `sim_report_out_collision` (split deck submit
   uses `batch_shard_manifest_report_out` for its shard map). The CLI

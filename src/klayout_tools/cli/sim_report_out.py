@@ -85,6 +85,21 @@ def _track_error_report(args: argparse.Namespace) -> AbstractContextManager[None
     return track_report_destination(target[0] if target else None)
 
 
+def _require_caller_path(path: str) -> None:
+    """Raise :class:`OSError` for a ``path`` the kernel cannot write a file at.
+    ``realpath`` drops a trailing slash and collapses ``file/..``, so the
+    resolved target alone could replace a file the caller did not name."""
+    try:
+        try:
+            os.stat(path)
+        except FileNotFoundError:
+            if not os.path.basename(path):
+                raise
+            os.stat(os.path.dirname(path) or os.curdir)
+    except OSError as exc:
+        raise OSError(exc.errno, exc.strerror) from exc
+
+
 def _write_report(
     report: dict, target: tuple[str, str | None], *, lock: bool = True
 ) -> None:
@@ -99,10 +114,10 @@ def _write_report(
         validate_report_path(resolved)
         if outdir is not None:
             os.makedirs(outdir, exist_ok=True)
-        # Compression follows the name the caller passed, so an alias whose
-        # target differs in ".gz" is written through that name.
-        same = path.endswith(".gz") == resolved.endswith(".gz")
-        write_json_file(report, resolved if same else path)
+        _require_caller_path(path)
+        # Write the file that was locked and checked; compression follows
+        # the name the caller passed, which an alias may spell differently.
+        write_json_file(report, resolved, compress=path.endswith(".gz"))
 
 
 def _write_report_out(
