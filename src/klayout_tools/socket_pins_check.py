@@ -30,9 +30,9 @@ def _conductor_contains(
 ) -> bool:
     """Whether a drawn polygon on one of ``pin``'s conductor layers contains
     ``point`` -- the polygon itself, edges inclusive, as ``klt lef-abstract``
-    tests a pin's position (``_match_drawn_boxes``). A ``conductor_only``
-    entry therefore passes the ``pins`` check exactly where that verb draws
-    its ``PORT`` (issue #10916).
+    tests a pin's position (``_match_drawn_boxes``). The two verbs search
+    different layers, so a pass here does not predict that verb's
+    ``geometry_source`` (issue #11190; ``docs/cli/socket-check.md``).
 
     The probe only narrows the candidates: alone it also hits a conductor
     one database unit short of the point, as ``_find_port`` wants and this

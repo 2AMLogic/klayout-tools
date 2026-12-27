@@ -267,10 +267,8 @@ bounding box alone. Otherwise it is one violation, reason
 **The verdict does not predict what [`klt lef-abstract`](lef-abstract.md#pins)
 does with the same entry** (issue #11190). Both verbs apply the same test
 to the entry's exact `(x, y)` -- a drawn polygon contains it, the polygon
-itself with edges inclusive, never its bounding box alone -- and, for an
-entry with no `metal_layer`, a polygon on the declared `layer` satisfies
-both. But each verb tests that point against a different set of candidate
-layers:
+itself with edges inclusive, never its bounding box alone -- but each verb
+tests that point against a different set of candidate layers:
 
 - `klt socket-check` reads no layer map. It searches `metal_layer` when
   declared, else `layer` and then every other datatype of that GDS layer
@@ -279,13 +277,14 @@ layers:
 - `klt lef-abstract` ignores `metal_layer`. It resolves `layer` to a
   routing LEF layer through the PDK's KLayout layer map -- through another
   datatype of that GDS layer number when the declared pair is not in the
-  map -- then searches the declared pair followed by every GDS pair, on
-  **any** layer number, that the map assigns to that LEF layer, and no
-  datatype the map leaves out.
+  map -- then searches the declared pair (whether or not the map lists it)
+  followed by every GDS pair, on **any** layer number, that the map assigns
+  to that LEF layer. No other pair the map leaves out is searched.
 
-So for a layout-backed `lef-abstract` run whose entry resolves to a routing
-LEF layer, declares no `metal_layer` and has no conductor at the point on
-the declared pair, the two verbs can disagree in either direction:
+So take a layout-backed `lef-abstract` run whose entry resolves to a routing
+LEF layer and declares no `metal_layer`. A polygon on the declared pair at
+the point then satisfies both verbs. With no conductor on the declared pair
+there, the two verbs can disagree in either direction:
 
 | Conductor at the point only on | `klt socket-check` `pins` | `klt lef-abstract` |
 | --- | --- | --- |

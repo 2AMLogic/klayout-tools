@@ -158,13 +158,14 @@ application error (exit 1) and writes no file.
   absent from the layer map (e.g. a label purpose such as sky130 `met3.label`
   70/5), the LEF layer is resolved through the other datatypes of the same GDS
   layer number that map to a routing layer (drawing datatype 20 preferred,
-  else the lowest). The candidate set is defined by the map alone -- a
-  datatype of that GDS layer number the map does not list is never
-  searched, and `pins[].metal_layer` is not read -- which is not the set
-  `klt socket-check` searches for a `conductor_only` entry (see
-  `conductor_only` below). When the pin declares `width_um`/`height_um` and a
-  matched drawn rect exceeds them, a warning names the pin and rect (geometry
-  is kept). Otherwise a **synthesized** placeholder
+  else the lowest). Apart from the declared pair itself, which is searched
+  even when the map does not list it, the candidates come from the map alone
+  (no other unmapped datatype of that GDS layer number is searched), and
+  `pins[].metal_layer` is not read. That is not the set `klt socket-check`
+  searches for a `conductor_only` entry (see `conductor_only` below). When
+  the pin declares `width_um`/`height_um` and a matched drawn rect exceeds
+  them, a warning names the pin and rect (geometry is kept). Otherwise a
+  **synthesized** placeholder
   box, centered at `(x, y)`, sized from the descriptor's own
   `width_um`/`height_um` when given, else the resolved tech-LEF routing
   layer's own `WIDTH`. Each pin's response entry reports which
@@ -208,22 +209,27 @@ application error (exit 1) and writes no file.
   **The two verbs need not agree on whether that conductor exists**
   (issue #11190). Both apply the same test to the entry's exact `(x, y)` --
   a drawn polygon contains it, the polygon itself with edges inclusive,
-  never its bounding box alone -- and, for an entry with no `metal_layer`,
-  a polygon on the declared `layer` satisfies both. But they test the point
-  against different candidate layers: this command resolves the declared
-  `layer` to a routing LEF layer through the PDK layer map and searches the
-  declared pair plus every GDS pair the map assigns to that LEF layer,
-  ignoring `metal_layer`; `klt socket-check` reads no layer map and searches
-  `metal_layer` when declared, else the declared pair and then every other
-  datatype of that GDS layer number present in the layout, whether or not
-  the map lists it. So a conductor drawn only on a datatype the map leaves
-  out is found by `socket-check` and reported `geometry_source:
-  "synthesized"` here, with a `warnings[]` entry naming the layers it
-  searched; one drawn only on
-  another GDS layer number that maps to the same LEF layer is `"drawn"`
-  here while `socket-check` reports `no_drawn_geometry`. Read
-  `geometry_source` here for what the `PORT` was built from rather than
-  inferring it from the `pins` verdict. The descriptor is refused (exit 1, no
+  never its bounding box alone -- but they test the point against different
+  candidate layers: this command resolves the declared `layer` to a routing
+  LEF layer through the PDK layer map and searches the declared pair plus
+  every GDS pair the map assigns to that LEF layer, ignoring `metal_layer`;
+  `klt socket-check` reads no layer map and searches `metal_layer` when
+  declared, else the declared pair and then every other datatype of that GDS
+  layer number present in the layout, whether or not the map lists it.
+
+  Take a layout-backed run of this command whose entry resolves to a routing
+  LEF layer and declares no `metal_layer`. A polygon on the declared pair at
+  the point then satisfies both verbs, whether or not the map lists that
+  pair. With no conductor on the declared pair there, a conductor only on
+  another datatype of that GDS layer number that the map leaves out is found
+  by `socket-check` and reported `geometry_source: "synthesized"` here, with
+  a `warnings[]` entry naming the layers searched; one only on another GDS
+  layer number that maps to the same LEF layer is `"drawn"` here while
+  `socket-check` reports `no_drawn_geometry`. Read `geometry_source` here for
+  what the `PORT` was built from rather than inferring it from the `pins`
+  verdict.
+
+  The descriptor is refused (exit 1, no
   file written) when the entry also declares a `label`, a non-zero
   `tolerance_um`, a `metal_layer` on another GDS layer than `layer` (this
   command searches from `layer` and would synthesize the `PORT`), or when

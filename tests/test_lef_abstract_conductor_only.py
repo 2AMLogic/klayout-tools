@@ -166,3 +166,72 @@ def test_cli_writes_one_pin_with_two_ports_and_exits_0(tmp_path, monkeypatch, ca
     assert payload["self_check"]["status"] == "pass"
     assert lef_text.count("  PIN VDD\n") == 1
     assert lef_text.count("\n    PORT\n") == 3  # VOUT's and VDD's two
+
+
+#: Appended to the fixture layer map: met1 also drawn on another GDS layer number.
+_OTHER_NUMBER = (69, 20)
+
+
+@pytest.mark.parametrize(
+    ("declared", "metal_layer", "drawn_on", "socket_reasons", "geometry_source"),
+    [
+        pytest.param(
+            (68, 16), None, (68, 44), [], "synthesized", id="unmapped-sibling"
+        ),
+        pytest.param(
+            (68, 16), None, _OTHER_NUMBER, NO_DRAWN, "drawn", id="other-layer-number"
+        ),
+        pytest.param((68, 44), None, (68, 44), [], "drawn", id="unmapped-declared"),
+        pytest.param((72, 44), None, (72, 44), [], "none", id="no-routing-layer"),
+        pytest.param(
+            (68, 16),
+            (68, 20),
+            (68, 44),
+            NO_DRAWN,
+            "synthesized",
+            id="explicit-metal-layer",
+        ),
+    ],
+)
+def test_documented_search_differences_between_the_verbs(
+    tmp_path,
+    monkeypatch,
+    declared,
+    metal_layer,
+    drawn_on,
+    socket_reasons,
+    geometry_source,
+):
+    """The cases both CLI guides describe (issue #11190): one polygon under a
+    ``conductor_only`` entry, on a layer one verb or both verbs search."""
+    monkeypatch.setattr(
+        base,
+        "_MAP_FILE_TEXT",
+        base._MAP_FILE_TEXT + "met1    NET   {}  {}\n".format(*_OTHER_NUMBER),
+    )
+    entry = {
+        "name": "VDD",
+        "layer": list(declared),
+        "x": 4.5,
+        "y": 4.5,
+        "conductor_only": True,
+    }
+    if metal_layer is not None:
+        entry["metal_layer"] = list(metal_layer)
+    pins = [{"name": "VDD", "layer": list(base.MET1_NET), "x": 0.1, "y": 2.5}, entry]
+    layout = base._basic_layout()
+    top = layout.top_cell()
+    top.shapes(layout.layer(*base.MET1_NET)).insert(
+        kdb.Text("VDD", kdb.Trans(kdb.Vector(100, 2500)))
+    )
+    top.shapes(layout.layer(*drawn_on)).insert(base._box_um(4.4, 4.4, 4.6, 4.6))
+    work = tmp_path / "work"
+
+    lef = _lef(
+        work, monkeypatch, layout=layout, descriptor=base._basic_descriptor(pins=pins)
+    )
+    report = run_socket_check(str(work / "block.gds"), str(work / "socket.json"))
+
+    (result,) = [p for p in lef["pins"] if p["gds_layer"] == list(declared)]
+    assert result["geometry_source"] == geometry_source
+    assert _pins_reasons(report) == socket_reasons
