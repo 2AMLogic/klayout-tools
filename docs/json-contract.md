@@ -1094,6 +1094,25 @@ arc never carries the class, so **no `schema_version` bump**. A consumer
 must keep treating `dropped` as an open map and read `arcs` as optional. See
 `docs/cli/functional-verification.md`'s "SDF back-annotation" section.
 
+**A new optional list beside an open map is additive too.** Issue #11246 adds
+`environment.sdf.cond_path_wrappers` to `klt functional-verification`'s
+success report, present only when an instance's `COND`-wrapped `IOPATH`
+entries — which Icarus applies none of — were carried by a generated
+conditional-path wrapper: `[{instance, celltype, wrapper, arcs, netlist,
+file}]` per wrapped instance, `arcs` a list of `{from, to, paths}`, and
+`netlist`/`file` the `{path, scope, sha256}` envelopes of the build-dir
+netlist copy and of the wrapper module file. A carried entry is in no
+`dropped` class and does not set `partial`; a run with no such instance has
+no key, so **no `schema_version` bump**, and a consumer must treat the key as
+optional. When the wrapper cannot carry an instance exactly, the #9513
+refusal stands unchanged, with two additions: its message ends with the
+instances it did not apply to and why, and `error.sdf` carries
+`cond_wrapper_uncovered`, a `[{instance, celltype, reason}]` list beside
+`dropped`. `time_unit` keeps its meaning (the HDL unit the retained delays
+land in) and, when every delay entry was carried, is the unit the wrappers
+declare — the SDF's own `TIMESCALE`. See
+`docs/cli/functional-verification.md`'s "SDF back-annotation" section.
+
 **Not every field a verb reports is a cross-build contract at all** — some
 are extractor/engine-internal bookkeeping with no meaning outside the one
 run that produced them (e.g. `klt extract`'s `net_id`/anonymous `$N`

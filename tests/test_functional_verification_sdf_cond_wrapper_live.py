@@ -1,0 +1,219 @@
+"""Issue #11246 on real Icarus: a wrapped instance answers with the delay of
+the ``COND`` entry whose condition holds, per corner, beside its siblings
+and its ``INTERCONNECT`` arcs, on the Verilog-bench path (no PDK needed) and
+on the cocotb path.
+
+The fixtures are ``tests/test_functional_verification_sdf_cond_wrapper.py``'s.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from helpers.tool_probes import SKIP_NO_COCOTB, SKIP_NO_ICARUS
+from klayout_tools.functional_verification import (
+    FunctionalVerificationError,
+    run_functional_verification,
+)
+from test_functional_verification_sdf_cond_wrapper import (
+    _EDGES,
+    _TOP,
+    _TS,
+    _cell,
+    _entry_text,
+    _four,
+    _sdf,
+    _sources,
+    _write,
+)
+
+
+def _checks(name: str, expected: list[int]) -> str:
+    return " && ".join(
+        f"{name}[{index}] === {value}" for index, value in enumerate(expected)
+    )
+
+
+def _bench(expected_y: list[int], expected_z: list[int] | None = None) -> str:
+    """A bench that toggles `a` and `b` as :data:`_EDGES` describes and
+    prints ``PASS`` when `y` (and `z`, when ``expected_z`` is given) show the
+    expected edges, in ps."""
+    second = expected_z is not None
+    conditions = ["n === 6", _checks("t", expected_y)]
+    lines = ["  integer n = 0;", "  integer t[0:5];"]
+    if second:
+        conditions += ["m === 6", _checks("u", expected_z)]
+        lines += ["  integer m = 0;", "  integer u[0:5];"]
+    lines.append(f"  top dut(.a(a), .b(b), .y(y){', .z(z)' if second else ''});")
+    lines.append(
+        "  always @(y) if ($realtime > 1) begin t[n] = $realtime * 1000; n = n + 1; end"
+    )
+    if second:
+        lines.append(
+            "  always @(z) if ($realtime > 1) begin u[m] = $realtime * 1000;"
+            " m = m + 1; end"
+        )
+    return (
+        "`timescale 1ns/1ps\nmodule tb;\n  reg a = 0, b = 0;\n"
+        f"  wire y{', z' if second else ''};\n" + "\n".join(lines) + "\n"
+        "  initial begin\n"
+        "    #20 a = 1; #20 a = 0; #20 b = 1; #20 a = 1; #20 a = 0; #20 b = 0;\n"
+        "    #20;\n"
+        f'    if ({" && ".join(conditions)}) $display("PASS");\n'
+        '    else $display("FAIL: n=%0d %0d %0d %0d %0d %0d %0d",'
+        " n, t[0], t[1], t[2], t[3], t[4], t[5]);\n"
+        "    $finish;\n  end\nendmodule\n"
+    )
+
+
+def _request(
+    tmp_path: Path,
+    sdf: str,
+    *,
+    corner: str = "typ",
+    top: str = _TOP,
+    bench: str | None = None,
+) -> str:
+    sources = _sources(tmp_path, top=top)
+    testbench: dict = {"module": "test_top", "testcase": None}
+    _write(tmp_path / "test_top.py", "# stub testbench\n")
+    if bench is not None:
+        sources.append(_write(tmp_path / "tb.v", bench))
+        testbench = {
+            "verilog_top": "tb",
+            "pass_marker": "PASS",
+            "dut_instance": "tb.dut",
+        }
+    (tmp_path / "route.sdf").write_text(sdf, encoding="utf-8")
+    request = {
+        "engine": "icarus",
+        "sources": sources,
+        "hdl_toplevel": "top",
+        "testbench": testbench,
+        "options": {"sdf": {"file": "route.sdf", "corner": corner}},
+    }
+    return _write(tmp_path / "request.json", json.dumps(request))
+
+
+@SKIP_NO_ICARUS
+@pytest.mark.parametrize("corner", ["min", "typ", "max"])
+def test_integration_icarus_applies_each_cond_entry_in_its_state_and_corner(
+    tmp_path, corner
+):
+    report = run_functional_verification(
+        _request(tmp_path, _sdf(_four()), corner=corner, bench=_bench(_EDGES[corner]))
+    )
+
+    assert report["status"] == "pass", report["tests"]
+    sdf = report["environment"]["sdf"]
+    assert sdf["dropped"] == {} and sdf["partial"] is False
+    assert sdf["time_unit"] == "1ns"
+    assert sdf["cond_path_wrappers"][0]["arcs"] == [
+        {"from": "A", "to": "Y", "paths": 2},
+        {"from": "B", "to": "Y", "paths": 2},
+    ]
+    assert "COND" not in Path(report.local_paths["test_log"]).read_text()
+    assert (tmp_path / "top.v").read_text() == _TS + _TOP
+
+
+@SKIP_NO_ICARUS
+def test_integration_icarus_two_instances_keep_their_own_delays(tmp_path):
+    top = (
+        _TOP.replace("module top (a, b, y);", "module top (a, b, y, z);")
+        .replace("  output y;\n", "  output y;\n  output z;\n")
+        .replace(
+            "  cellx u (.A(a), .B(b), .Y(y));",
+            "  cellx u1 (.A(a), .B(b), .Y(y));\n  cellx u2 (.A(a), .B(b), .Y(z));",
+        )
+    )
+    request = _request(
+        tmp_path,
+        _sdf(_four("u1"), _four("u2", 0.1)),
+        top=top,
+        bench=_bench(_EDGES["typ"], [edge + 100 for edge in _EDGES["typ"]]),
+    )
+    report = run_functional_verification(request)
+
+    assert report["status"] == "pass", report["tests"]
+    assert [
+        entry["wrapper"] for entry in report["environment"]["sdf"]["cond_path_wrappers"]
+    ] == ["klt_cond_wrap_cellx_u1", "klt_cond_wrap_cellx_u2"]
+
+
+@SKIP_NO_ICARUS
+def test_integration_icarus_interconnects_onto_and_from_a_wrapped_instance_apply(
+    tmp_path,
+):
+    interconnects = (
+        '  (CELL (CELLTYPE "top") (INSTANCE)\n'
+        "    (DELAY (ABSOLUTE\n"
+        "      (INTERCONNECT a u.A (0.100:0.200:0.300))\n"
+        "      (INTERCONNECT u.Y y (0.100:0.200:0.300))\n"
+        "    )))\n"
+    )
+    # Every edge crosses `u.Y`; only the `a`-driven ones also cross `u.A`.
+    expected = [
+        edge + (200 if index in (2, 5) else 400)
+        for index, edge in enumerate(_EDGES["typ"])
+    ]
+    request = _request(tmp_path, _sdf(_four(), interconnects), bench=_bench(expected))
+    report = run_functional_verification(request)
+
+    assert report["status"] == "pass", report["tests"]
+
+
+@SKIP_NO_ICARUS
+def test_integration_an_uncovered_shape_still_refuses_and_names_the_reason(tmp_path):
+    # The SDF lacks the entry for the model's `if (A)` path on B -> Y.
+    sdf = _sdf(_cell("u", "\n      ".join(_entry_text(c) for c in ("~B", "B", "~A"))))
+    request = _request(tmp_path, sdf, bench=_bench(_EDGES["typ"]))
+    with pytest.raises(
+        FunctionalVerificationError, match="before the build"
+    ) as refused:
+        run_functional_verification(request)
+    message = str(refused.value)
+    assert "cellx A -> Y, cellx B -> Y" in message
+    assert (
+        "did not apply to 1 instance(s): u (cellx): a conditional path of the model "
+        "has no equivalent COND entry" in message
+    )
+    assert refused.value.details["sdf"]["cond_wrapper_uncovered"][0]["instance"] == "u"
+    assert not list(tmp_path.glob(".klt/functional-verification/**/*.vvp"))
+
+
+@SKIP_NO_COCOTB
+@SKIP_NO_ICARUS
+def test_integration_cocotb_path_carries_the_entries(tmp_path):
+    """The issue's own shape: a Python testbench addresses the DUT directly."""
+    request = _request(tmp_path, _sdf(_four()))
+    _write(
+        tmp_path / "test_top.py",
+        "import cocotb\n"
+        "from cocotb.triggers import Timer\n\n\n"
+        "@cocotb.test()\n"
+        "async def test_carried(dut):\n"
+        "    dut.a.value = 0\n"
+        "    dut.b.value = 0\n"
+        "    await Timer(1, unit='ns')\n"
+        "    dut.a.value = 1\n"
+        "    await Timer(30, unit='ps')\n"
+        "    assert dut.y.value == 0, 'y rose before its ~B delay'\n"
+        "    await Timer(4, unit='ps')\n"
+        "    assert dut.y.value == 1, 'y did not rise at its ~B delay'\n"
+        "    dut.b.value = 1\n"
+        "    await Timer(1, unit='ns')\n"
+        "    dut.a.value = 0\n"
+        "    await Timer(20, unit='ps')\n"
+        "    assert dut.y.value == 0, 'y rose before its B delay'\n"
+        "    await Timer(4, unit='ps')\n"
+        "    assert dut.y.value == 1, 'y did not rise at its B delay'\n",
+    )
+    report = run_functional_verification(request)
+
+    assert report["status"] == "pass", report["tests"]
+    sdf = report["environment"]["sdf"]
+    assert sdf["dropped"] == {} and sdf["time_unit"] == "1ns"
+    assert sdf["cond_path_wrappers"][0]["instance"] == "u"
