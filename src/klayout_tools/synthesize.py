@@ -1534,6 +1534,7 @@ def run_synthesize(
         **elaborated,
     }
     synthesize_abc.record_mapping(mapping, response, provenance)
+    synthesize_abc.record_fsm_encoding(response, netlist_path, repo_root=out_root)
     response.update(
         preplacement.repair_fields(
             repair_config,
@@ -2794,6 +2795,7 @@ def _write_script(
         pdk_root=pdk_root,
         run_frontend=run_frontend,
         run_tail=run_tail,
+        encfile_path=synthesize_abc.fsm_encoding_path(netlist_path, hdl_toplevel),
         memory_nordff=memory_nordff,
     )
 
@@ -3761,14 +3763,12 @@ RERUN_BOOKKEEPING_KEYS: frozenset[str] = frozenset(
         "log_path",
         "stage2_script_path",
         "stage2_log_path",
-        # A stub generated from LEF (#2635) lives under the run directory.
-        # Its `macros[].blackbox_path` carries the run ID and would
-        # otherwise make every rerun diff report a spurious difference.
-        # `macros[].lef`/`.lib`/`.gds`/`.verilog_blackbox` are caller-
-        # supplied inputs, stable across reruns, and deliberately stay in
-        # the diff -- a committed report whose macro declaration changed
-        # *should* fail the rerun check.
+        # A stub generated from LEF (#2635) lives under the run directory and
+        # carries the run ID in `macros[].blackbox_path`; the caller-supplied
+        # `macros[].lef`/`.lib`/`.gds`/`.verilog_blackbox` stay in the diff,
+        # so a changed macro declaration still fails the rerun check.
         "blackbox_path",
+        *synthesize_abc.FSM_ENCODING_RERUN_KEYS,  # issue #10176, same run dir
         # Issue #10226: `--rerun` never replays `--order-sensitivity`.
         "sensitivity",
         *elab.RERUN_BOOKKEEPING_KEYS,  # issue #11250: run-directory paths

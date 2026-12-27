@@ -94,7 +94,7 @@ def _parse_multicycle_signal_table(stdout: str) -> dict[str, dict[str, str]]:
         if len(parts) < 4:
             break
         time_label = parts[0]
-        name = parts[1].lstrip("\\")
+        name = parts[1].removeprefix("\\")
         bin_str = parts[-1]
         cycles.setdefault(time_label, {})[name] = bin_str
     return cycles
