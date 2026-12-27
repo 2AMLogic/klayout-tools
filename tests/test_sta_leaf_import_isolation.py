@@ -63,6 +63,7 @@ CASES = {
         [{"report_instances": False}],
     ),
     "post_route_sta_io_constraints": None,
+    "post_route_sta_limit_census": None,
     "post_route_sta_multicycle": None,
     "post_route_sta_path_groups": None,
     "post_route_sta_port_check": None,
