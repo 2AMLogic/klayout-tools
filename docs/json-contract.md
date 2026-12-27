@@ -742,7 +742,12 @@ graded to stay within a limit, so its resistances may read high. Its `detail` is
 `{coarsened_polygons, ungraded_polygons, scale, limits, max_added_cells}`. It is
 never a `fallback_reason`. No `schema_version` bump. Issue #10694 grades the
 mesh in the same way, under the same diagnostic and limits, where a narrow wire
-opens into wide metal with no contact at the junction.
+opens into wide metal with no contact at the junction. In `--resistance-network`
+mode, grading can bring a point-attached label's pair resistance within 30 %
+of both probe bounds. If the split passes, the emitted `.SUBCKT` has separate
+ports, any declared tie between them is replaced by the extracted resistance,
+and `network.pin_labels` reports `separate_pins: true`, a `null` reason and the
+individual `pins`.
 
 **A *derived* per-entry identity field, present on every entry and
 `null` when not derivable, is additive the same way — flag-gated or not.**
