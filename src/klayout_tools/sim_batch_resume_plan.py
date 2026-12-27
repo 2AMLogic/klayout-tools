@@ -72,6 +72,25 @@ def _new_job_limits(
     return most, (cap or per_job or None) if split else None
 
 
+def _hosts_needed(
+    per_job: int,
+    shards: list[list[Any]],
+    new: list[list[Any]],
+    reserved: int,
+) -> int | None:
+    """The fewest ``remote.hosts`` that fit the fresh units, ``per_job`` to a
+    job; ``None`` when not even one unit fits."""
+    if not per_job:
+        return None
+    # A shard still running keeps one of the hosts, and the plan is assessed
+    # over every outstanding unit.
+    running = reserved + len(shards) - len(new)
+    return max(
+        running + math.ceil(sum(map(len, new)) / per_job),
+        math.ceil(sum(map(len, shards)) / per_job),
+    )
+
+
 def _assess_resumed_jobs(
     config: BatchConfig,
     shards: list[list[Any]],
@@ -95,17 +114,7 @@ def _assess_resumed_jobs(
     keys = ["job_bound_s", "exceeds_ceiling"]
     hosts = None
     if "warning" in assessment:
-        per_job = assessment["max_units_per_job"]
-        if per_job:
-            # A shard still running keeps one of the hosts, and the plan is
-            # assessed over every outstanding unit.
-            hosts = max(
-                reserved
-                + len(shards)
-                - len(new)
-                + math.ceil(sum(map(len, new)) / per_job),
-                math.ceil(sum(map(len, shards)) / per_job),
-            )
+        hosts = _hosts_needed(assessment["max_units_per_job"], shards, new, reserved)
         assessment["recommended_hosts"] = hosts
         keys.append("recommended_hosts")
     if job_ceiling is not None and all(
