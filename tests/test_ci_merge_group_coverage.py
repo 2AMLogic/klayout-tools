@@ -259,6 +259,11 @@ def test_every_job_except_the_unconditional_ones_skips_through_the_probe(
             # Needs the probe but reports on a covered push instead of
             # skipping; the rest of its wiring is pinned in test_ci_test_gate.py.
             assert job["if"].strip() == "always()", name
+        elif name == "test-coverage":
+            # A PR run collects no coverage (#8489).
+            assert job["if"] == (
+                f"!cancelled() && {COVERED} && github.event_name != 'pull_request'"
+            ), name
         elif name in {"native", "native-statime", "native-techmap", "native-wave"}:
             assert job["if"] == (
                 f"!cancelled() && {COVERED} "

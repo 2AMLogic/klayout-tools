@@ -117,6 +117,7 @@ def run_tolerance_passes(
     derive_net_anchors: bool,
     compare_timeout_s: float | None,
     device_class_pairs: Sequence[tuple[Any, Any]],
+    label_positions: Mapping[int, list[dict[str, Any]]] | None,
     excluded_parameters: ExcludedParameters | None = None,
     equivalent_classes: AbstractSet[tuple[str, str]] | None = None,
 ) -> tuple[_ToleranceOutcome, list[dict[str, Any]]]:
@@ -142,6 +143,7 @@ def run_tolerance_passes(
             derive_net_anchors=derive_net_anchors,
             compare_timeout_s=compare_timeout_s,
             device_class_pairs=device_class_pairs,
+            label_positions=label_positions,
             budget=budget,
         )
         result, timeout = setup.budget.guarded_compare(

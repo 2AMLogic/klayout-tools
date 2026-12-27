@@ -210,6 +210,10 @@ def _run_klayout_compare(
     )
     excluded_parameters.update(placeholder_excluded)
 
+    # Issue #11197: `None` for `layout.netlist`, which has no drawn labels.
+    label_positions = (
+        None if layout_net_locations is None else layout_net_locations.label_positions
+    )
     (
         comparer,
         logger,
@@ -229,6 +233,7 @@ def _run_klayout_compare(
         derive_net_anchors=opts.derive_net_anchors,
         compare_timeout_s=opts.compare_timeout_s,
         device_class_pairs=class_pairs,
+        label_positions=label_positions,
     )
 
     # 2-arg overload: `logger` is already bound to the comparer by `_setup_comparer`.
@@ -276,6 +281,7 @@ def _run_klayout_compare(
             derive_net_anchors=opts.derive_net_anchors,
             compare_timeout_s=opts.compare_timeout_s,
             device_class_pairs=class_pairs,
+            label_positions=label_positions,
             excluded_parameters=excluded_parameters,
             equivalent_classes=equivalent_classes,
         )
@@ -329,6 +335,7 @@ def _run_klayout_compare(
         compare_timeout_s=opts.compare_timeout_s,
         compare_context=compare_context,
         device_class_pairs=class_pairs,
+        label_positions=label_positions,
     )
     # Issue #9451: a device class rebuilt before combining leaves its emptied
     # original in the netlist; it is not a class the layout extracted.

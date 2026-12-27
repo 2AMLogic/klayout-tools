@@ -283,6 +283,38 @@ settling details even for a fully accurate replay.
 overrides both stage 1's `equiv_induct -seq` depth and stage 2's `sat -seq`
 bound. `4` matches `equiv_induct`'s own Yosys-internal default.
 
+### Hierarchy and `(* keep_hierarchy *)` (issue #10919)
+
+Both engines compare each side as **one flattened module**: every proof
+script elaborates a side and then `flatten`s it before any proof runs, so no
+instance of yours survives to be treated as an unexamined box. Yosys's
+`flatten` on its own keeps a module or an instance that carries
+`(* keep_hierarchy *)` — the attribute `klt synthesize` honours for
+replicated drivers (`docs/cli/synthesize.md`, "Fan-out control"). With such
+an instance left in place, `equiv_make` paired it as a source shared by both
+sides: its inputs and its body were never compared, so two designs that
+differed only inside that module reported `"equivalent"` (the `"yosys"`
+engine aborted with `No SAT model available`). The proof scripts therefore
+clear the attribute on modules and on cells immediately before `flatten`
+(`setattr -mod -unset keep_hierarchy`, `setattr -unset keep_hierarchy */*`).
+
+- A difference inside a kept module — its body, or what feeds an instance of
+  it — ends `"counterexample"` on both engines, with the attribute on the
+  module or on the instance only, and with the kept module nested in
+  another. Identical designs still prove `"equivalent"`.
+- Only the comparison flattens. `klt synthesize`'s own netlist keeps its
+  hierarchy and its replicated drivers exactly as before.
+- A module declared opaque (`blackbox_verilog` / `blackbox_liberty`) has no
+  body to flatten and stays an opaque instance ("Opaque instances" below).
+
+**Verdicts from before this fix are not evidence.** An `"equivalent"` that an
+earlier build reported for a design with `keep_hierarchy` says nothing about
+the kept module's contents; re-run it. That includes `--resume`: the stage
+record fingerprints the request, not the proof script, so a
+`.klt/equiv/stage1.commit.json` committed by an earlier build is still
+adopted and its `all_proven` verdict replayed without re-running Yosys. Run
+once without `--resume` (or delete the record) to prove the pair again.
+
 ## Replay backend (`request.sim_backend` / `--sim-backend`, #2223)
 
 An axis **orthogonal to `engine`**: `engine` selects the *proof* engine
@@ -632,6 +664,17 @@ The check contributes exactly one `diagnostics` entry, placed after stage
 `equiv_transition_not_proven` or `equiv_transition_unsupported` when it did
 not but stage 2 carries on; `warning` `equiv_transition_inconclusive` for a
 timeout or error. Stage 2's own diagnostics, when it runs, follow it.
+
+**Limitation: synthesis can change the register set (issue #11130).** The
+check needs one gate register for each gold register. Yosys `synth` can turn a
+large `case` table into a ROM and merge its address register into the ROM's
+read port, so a correct netlist no longer corresponds register for register.
+The check then reports `unsupported` with an `incomplete register map` reason,
+and stage 2's bounded search cannot prove equivalence either. FSM re-encoding
+has the same effect. For a netlist from `klt synthesize`, set
+[`synthesis.memory_nordff`](synthesize.md#keeping-registers-out-of-memory-read-ports-synthesismemory_nordff)
+to prevent the ROM case. The reason names both causes when the gate has more
+registers than gold.
 
 ### Sequential counterexample shape (`"yosys-sequential"` only)
 
