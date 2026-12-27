@@ -295,7 +295,9 @@ def _reference_source_census(
     - every device card the plain reader keeps (``M``/``Q``/``D``/``C``/
       ``R``/``L``...), keyed by its device-class name -- for modelled cards
       that is the model string, as written, a CDL ``$[model]`` wrapper
-      folded into the model (:func:`_device_class_key`).
+      folded into the model (:func:`_device_class_key`). The exception is an
+      ``sg13cmos5l.lvs`` MOS card, keyed by the class the deck gives it
+      (:func:`.lvs_runset_rf_mos.rf_mos_class`, issue #11169).
 
     ``None`` when the reference cannot be re-read: a report without this
     evidence cannot prove the delegate kept every reference device, and the

@@ -1,14 +1,14 @@
 """What ties a staged single-job ``--submit-only`` job to the submission that
 staged it (issue #10745).
 
-The client mints a random job id, uploads the job and launches it, and writes
-``batch-receipt.json`` only once the launch has answered. Under
-``--wait-for-capacity`` that can take minutes, and a client stopped meanwhile
-leaves a job on the fleet that nothing identifies. Two independent answers:
+The client mints a random job id before the first upload. A corner submit
+writes ``batch-receipt.json`` after launch, and a deck submit writes it before
+launch but after upload. A client stopped earlier needs another way to find
+the job:
 
 * the **submit record**, ``batch-submit-<job-id>.json`` in the artifacts
-  directory, is on disk before the first upload and removed once the receipt
-  names the same job;
+  directory, is on disk before the first upload and removed after a successful
+  launch once the receipt names the same job;
 * the **submit token**, a name the caller chooses (``--submit-token``), is
   stored with the staged job and returned by ``--job-status``, so it still
   answers when the submitting host is gone.
@@ -40,7 +40,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from .remote_transport import CommandRunner
     from .sim_batch import BatchConfig
 
-#: The submit record, in the artifacts directory until the receipt names the job.
+#: The submit record, kept until launch succeeds and the receipt names the job.
 BATCH_SUBMIT_RECORD_FILENAME = "batch-submit-{job_id}.json"
 #: ``error.code`` of a submit refused because its record cannot be written.
 SUBMIT_RECORD_UNWRITABLE_CODE = "batch_submit_record_unwritable"
@@ -196,9 +196,7 @@ def write_submit_record(
 
 
 def drop_submit_record(path: str | None, job_id: str) -> None:
-    """Remove the record once the receipt beside it names the same job. A
-    receipt that could not be written (a warning) leaves the record in place,
-    since it is then the only trace of a launched job."""
+    """After launch, remove the record if the receipt names the same job."""
     if path is None:
         return
     receipt = sim_batch_receipt._read_receipt_file(

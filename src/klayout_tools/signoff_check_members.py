@@ -33,7 +33,7 @@ from typing import Any
 from ._digest import sha256_file
 from .signoff_artifact import input_artifact_value
 from .signoff_git_source import member_label
-from .signoff_input_set import verify_generic_input_set
+from .signoff_input_set import uses_record_format, verify_generic_input_set
 from .signoff_justified_gap import (
     _REASON_JUSTIFIED_GAP_RATIONALE_STALE,
     _REASON_JUSTIFIED_GAP_RATIONALE_UNREADABLE,
@@ -157,8 +157,12 @@ def _primary_file(
 ) -> Iterator[_File]:
     """The single artifact ``provenance.input`` pins, re-hashed on its own:
     ``input_verified`` also folds in a report's other inputs, so it cannot say
-    which file moved."""
-    if resolution.get("input_verified") is True or resolution.get("input_members"):
+    which file moved. A ``paths`` set lists that artifact among its members
+    (:func:`_member_files`); a records file does not, so it is checked here."""
+    if resolution.get("input_verified") is True or (
+        resolution.get("input_members")
+        and not uses_record_format(resolution["envelope"])
+    ):
         return
     recorded = resolution.get("content_hash")
     value = input_artifact_value(resolution["kind"], resolution["envelope"])

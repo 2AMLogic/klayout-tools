@@ -6,12 +6,8 @@ from __future__ import annotations
 import os
 
 from .sim_batch_contract import BATCH_REPORT_FILENAME
+from .sim_decks_jobs import DECK_DIRECTORY_COLLISION_CODE, REPORT_OUT_COLLISION_CODE
 from .sim_errors import SimError
-
-#: ``error.code`` when the receipt or implicit attach report would replace the map.
-REPORT_OUT_COLLISION_CODE = "batch_shard_manifest_report_out"
-#: A submit output would occupy a directory needed to collect a deck.
-DECK_DIRECTORY_COLLISION_CODE = "batch_deck_directory_collision"
 
 
 def refuse_report_out(report_out: str | None, map_path: str) -> None:

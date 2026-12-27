@@ -1,5 +1,5 @@
 """What ties a staged ``klt sim --submit-only`` job to its submission (issue
-#10745): the submit record kept in ``-o`` until the receipt replaces it. The
+#10745): the submit record kept until launch succeeds and the receipt names it. The
 caller's ``--submit-token`` is ``test_sim_batch_submit_token.py``.
 
 Every test uses the fake bucket below; nothing here reaches ``aws`` or S3.
@@ -20,6 +20,8 @@ from helpers.batch_submit_fakes import (
     ClientStopped,
     FakeBucket,
     corner_case,
+    deck_case,
+    fix_job_id,
     install,
     no_capacity,
     records,
@@ -110,7 +112,16 @@ def test_a_stopped_submit_leaves_a_record_naming_its_job(
     assert record["job_id"] == bucket.touched_job
     assert record["request_sha256"] == digest
     assert record["started_at"].endswith("Z")
-    assert not (tmp_path / "out" / sb.BATCH_RECEIPT_FILENAME).exists()
+    receipt_path = tmp_path / "out" / sb.BATCH_RECEIPT_FILENAME
+    if case is deck_case and stop_at == "launch":
+        # Deck resume needs its own receipt before the paid command (#10669).
+        receipt = json.loads(receipt_path.read_text())
+        assert receipt["launch_state"] == "launching"
+        assert receipt["job_id"] == record["job_id"]
+        assert receipt["request_sha256"] == digest
+        assert receipt["deck_inputs"] and receipt["location"]
+    else:
+        assert not receipt_path.exists()
     # As with the receipt: a bucket name embeds the cloud account id.
     assert FAKE_BUCKET not in json.dumps(record)
 
@@ -136,6 +147,20 @@ def test_the_record_survives_a_stop_in_the_capacity_wait(
     [record] = records(tmp_path / "out")
     [staged] = bucket.jobs
     assert record["job_id"] == staged
+
+
+def test_a_deck_submit_uses_the_default_output_directory(tmp_path, bucket):
+    path = deck_case(tmp_path)
+    out = tmp_path / ".klt" / "sim"
+    bucket.stop_at = "job.json"
+
+    with pytest.raises(ClientStopped):
+        sim.run_sim(str(path), submit_only=True, submit_token="default-dir")
+
+    [record] = records(out)
+    assert record["job_id"] == bucket.touched_job
+    assert record["submit_token"] == "default-dir"
+    assert not (out / sb.BATCH_RECEIPT_FILENAME).exists()
 
 
 @pytest.mark.parametrize("case", CASES)
@@ -165,6 +190,8 @@ def test_a_completed_submit_leaves_only_its_receipt(tmp_path, bucket, case):
     if case is corner_case:
         expected |= {"netlist_sha256", "netlist_closure", "unit_count", "units_sha256"}
         expected |= {"units_request_sha256"}
+    else:
+        expected |= {"deck_inputs", "location"}
     assert set(receipt) == expected
     assert set(result) == {
         "schema_version",
@@ -207,6 +234,21 @@ def test_a_retry_into_the_same_directory_keeps_the_earlier_record(tmp_path, buck
     assert [r["job_id"] for r in records(tmp_path / "out")] == [refused]
 
 
+def test_a_deck_receipt_failure_keeps_the_record_and_prevents_launch(tmp_path, bucket):
+    out = tmp_path / "out"
+    (out / sb.BATCH_RECEIPT_FILENAME).mkdir(parents=True)
+
+    with pytest.raises(sim.SimError) as err:
+        _submit(deck_case(tmp_path), out, submit_token="staged")
+
+    assert err.value.code == "batch_receipt_unwritable"
+    [staged] = bucket.jobs
+    [record] = records(out)
+    assert record["job_id"] == staged
+    assert record["submit_token"] == "staged"
+    assert not bucket.argvs_matching("launch", "--apply")
+
+
 def test_the_record_stays_when_the_receipt_could_not_be_written(
     tmp_path, monkeypatch, bucket, capsys
 ):
@@ -246,7 +288,7 @@ def test_a_record_that_cannot_be_removed_is_a_warning(
 def test_an_unwritable_record_refuses_the_submit_before_any_upload(
     tmp_path, monkeypatch, bucket, case
 ):
-    monkeypatch.setattr(sba, "new_job_id", lambda: "klt-sim-fixed")
+    fix_job_id(monkeypatch, "klt-sim-fixed")
     (tmp_path / "out" / sbr.record_filename("klt-sim-fixed")).mkdir(parents=True)
 
     with pytest.raises(sim.SimError) as err:
@@ -314,7 +356,7 @@ def test_a_file_system_without_directory_sync_still_submits(
 def test_cli_reports_an_unwritable_record_as_an_error_envelope(
     tmp_path, monkeypatch, bucket, capsys
 ):
-    monkeypatch.setattr(sba, "new_job_id", lambda: "klt-sim-fixed")
+    fix_job_id(monkeypatch, "klt-sim-fixed")
     (tmp_path / "out" / sbr.record_filename("klt-sim-fixed")).mkdir(parents=True)
     path = corner_case(tmp_path)
 

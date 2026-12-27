@@ -133,12 +133,20 @@ def deck_case(tmp_path: Path, **overrides) -> Path:
 CASES = [corner_case, deck_case]
 
 
+def fix_job_id(monkeypatch, job_id: str) -> None:
+    """Corners import the generator directly. Decks call it on sim_batch."""
+    monkeypatch.setattr(sba, "new_job_id", lambda: job_id)
+    monkeypatch.setattr(sb, "new_job_id", lambda: job_id)
+
+
 def submit_prepared(
     tmp_path: Path, token: str | None = None, *, job_id: str | None = None
 ) -> dict:
     """The boundary both forms share, called with an already-built job spec."""
     return sba.launch_prepared_job(
-        request=_batch_request(tmp_path),
+        receipt_identity={
+            "request_sha256": sba.request_sha256(_batch_request(tmp_path))
+        },
         config=_config(tmp_path),
         spec=sb.BatchJobSpec(cmd="true"),
         job_id=job_id,

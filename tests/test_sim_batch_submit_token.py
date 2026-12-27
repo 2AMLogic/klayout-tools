@@ -17,6 +17,7 @@ from helpers.batch_submit_fakes import (
     FakeBucket,
     corner_case,
     deck_case,
+    fix_job_id,
     install,
     records,
     submit_prepared,
@@ -199,13 +200,14 @@ def test_the_token_changes_only_the_job_json_metadata(
             return cls(2026, 12, 23, tzinfo=tz)
 
     monkeypatch.setattr(sba, "datetime", _Clock)
-    monkeypatch.setattr(sba, "new_job_id", lambda: "klt-sim-fixed")
+    fix_job_id(monkeypatch, "klt-sim-fixed")
     path = case(tmp_path)
     seen = []
     for token in (None, TOKEN):
         bucket.calls.clear()
-        payload = _submit(path, tmp_path / "out", submit_token=token)
-        receipt = (tmp_path / "out" / sb.BATCH_RECEIPT_FILENAME).read_text()
+        out = tmp_path / (token or "plain")
+        payload = _submit(path, out, submit_token=token)
+        receipt = (out / sb.BATCH_RECEIPT_FILENAME).read_text()
         body = bucket.jobs["klt-sim-fixed"]["body"]
         seen.append((payload, receipt, body))
         assert bool(bucket.argvs_matching("--metadata")) is (token is not None)
