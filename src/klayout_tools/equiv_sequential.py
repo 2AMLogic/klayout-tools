@@ -232,9 +232,8 @@ def _run_sequential(
     int_timeout = max(1, round(effective_timeout_s))
     engine_version = yosys_version(yosys_binary)
     started = time.monotonic()
-    inputs = ProofInputs.capture(
-        gold, gate, fsm_encoding.digest if fsm_encoding else None
-    )
+    encoding_digest = fsm_encoding.digest if fsm_encoding else None
+    inputs = ProofInputs.capture(gold, gate, encoding_digest, scratch_dir=output_dir)
     run_yosys = inputs.snapshot.runner(_run_yosys_subprocess)
     report_ctx = _SequentialReportContext(
         inputs=inputs,

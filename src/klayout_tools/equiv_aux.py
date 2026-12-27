@@ -198,10 +198,12 @@ class ProofInputs:
         gold: dict[str, Any],
         gate: dict[str, Any],
         encoding_digest: str | None = None,
+        scratch_dir: str | None = None,
     ) -> ProofInputs:
         paths = gold["sources"] + gate["sources"] + _equiv_aux_files(gold, gate)
         states = {path: _file_state(path) for path in dict.fromkeys(paths)}
-        snapshot = InputSnapshot(_input_files(gold) + _input_files(gate))
+        files = _input_files(gold) + _input_files(gate)
+        snapshot = InputSnapshot(files, scratch_dir)
         copies = _mirrored_side(gold, snapshot), _mirrored_side(gate, snapshot)
         try:
             hashes = _equiv_input_provenance(*copies, encoding_digest)

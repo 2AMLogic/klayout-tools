@@ -1625,7 +1625,7 @@ surviving engine still has only its own output paths.
   `outdir_lock_unavailable`. The advisory lock covers cooperating writers
   on one host that share a lock registry.
 - **Input edits.** Both engines copy every declared input file into a private
-  temporary directory, hash the copies and give Yosys the copies, so a digest
+  directory under the run's attempt directory, hash the copies and give Yosys the copies, so a digest
   in the report names the bytes that were proved even if a directory is
   swapped around a read. Reports and artifacts name the original paths. They
   also check the originals' file identity and modification and change times

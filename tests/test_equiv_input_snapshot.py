@@ -5,8 +5,8 @@ and the coverage beside it names only what the pair shares.
 from __future__ import annotations
 
 import json
+import os
 import shutil
-import tempfile
 from pathlib import Path
 
 import pytest
@@ -15,6 +15,7 @@ from klayout_tools import equiv, equiv_coverage, equiv_sequential
 from klayout_tools._digest import sha256_file
 from klayout_tools._verilog_params import yosys_filename
 from klayout_tools.equiv import check_equiv_report, run_equiv
+from klayout_tools.equiv_snapshot import InputSnapshot
 
 needs_yosys = pytest.mark.skipif(
     shutil.which("yosys") is None, reason="yosys is not installed on this machine"
@@ -111,9 +112,7 @@ def test_directory_swapped_and_restored_cannot_change_what_is_proved(
 
 @needs_yosys
 @pytest.mark.parametrize("engine", ENGINES)
-def test_relative_reads_resolve_and_the_private_copy_is_removed(
-    tmp_path, monkeypatch, engine
-):
+def test_relative_reads_resolve_and_the_private_copy_is_removed(tmp_path, engine):
     _write(tmp_path / "rtl" / "near.vh", "`define NEAR a\n")
     _write(tmp_path / "inc" / "up.vh", "`define UP b\n")
     _write(tmp_path / "rtl" / "rom" / "bits.hex", "1\n0\n")
@@ -129,19 +128,28 @@ endmodule
     _write(tmp_path / "rtl" / "gold.v", rtl)
     _write(tmp_path / "rtl" / "gate.v", rtl)
     request = _request(tmp_path, engine, "rtl/gold.v", "rtl/gate.v")
-    scratch = tmp_path / "scratch"
-    scratch.mkdir()
-    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
 
     report = run_equiv(request)
 
     assert report["status"] == "equivalent"
-    assert list(scratch.iterdir()) == []
+    assert list(tmp_path.glob(".klt/equiv/runs/*/klt-equiv-inputs-*")) == []
     script = Path(report["artifacts"]["script_path"]).read_text(encoding="utf-8")
     assert f"read_verilog -nowb {tmp_path / 'rtl' / 'gold.v'}\n" in script
     assert "klt-equiv-inputs-" not in json.dumps(report)
     committed = _write(tmp_path / "report.json", json.dumps(report))
     assert check_equiv_report(str(committed), request)["status"] == "match"
+
+
+def test_mirror_links_to_undeclared_neighbours_are_relative(tmp_path):
+    source = _write(tmp_path / "rtl" / "top.v", BUFFER)
+    neighbour = _write(tmp_path / "rtl" / "near.vh", "")
+
+    snapshot = InputSnapshot([str(source)], str(tmp_path))
+
+    link = Path(snapshot.path(str(neighbour)))
+    assert not os.path.isabs(os.readlink(link))
+    assert link.resolve() == neighbour.resolve()
+    assert not Path(snapshot.path(str(source))).is_symlink()
 
 
 def test_unnameable_source_is_refused_before_a_verdict(tmp_path):

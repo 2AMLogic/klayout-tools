@@ -57,14 +57,18 @@ def _linked_directories(files: list[str]) -> list[str]:
 
 
 class InputSnapshot:
-    """A mirror of ``paths``, removed when this object is collected."""
+    """A mirror of ``paths`` under ``parent`` (default: the system temporary
+    directory), removed when this object is collected. A run puts it in its
+    own output directory, which a sandboxed Yosys that can read the script
+    there can read too."""
 
-    def __init__(self, paths: Iterable[str]) -> None:
+    def __init__(self, paths: Iterable[str], parent: str | None = None) -> None:
         files = list(dict.fromkeys(os.path.abspath(path) for path in paths))
         for path in files:
             _check_representable(path)
         try:
-            self.root = os.path.realpath(tempfile.mkdtemp(prefix="klt-equiv-inputs-"))
+            created = tempfile.mkdtemp(prefix="klt-equiv-inputs-", dir=parent)
+            self.root = os.path.realpath(created)
             weakref.finalize(self, shutil.rmtree, self.root, True)
             for path in files:
                 os.makedirs(os.path.dirname(self.path(path)), exist_ok=True)
@@ -81,8 +85,10 @@ class InputSnapshot:
             return
         for name in names:
             original = os.path.join(directory, name)
-            if not os.path.lexists(self.path(original)):
-                os.symlink(original, self.path(original))
+            mirror = self.path(original)
+            if not os.path.lexists(mirror):
+                # Relative: a sandboxed build follows no absolute link target.
+                os.symlink(os.path.relpath(original, self.path(directory)), mirror)
 
     def path(self, original: str) -> str:
         """Where the mirror holds ``original``."""
@@ -98,14 +104,14 @@ class InputSnapshot:
         the mirror, which does not outlive the run."""
         marker = os.fsencode(self.root)
         escaped = os.fsencode(yosys_filename(self.root).strip('"'))
-        for parent, _, names in os.walk(directory):
-            for name in names:
-                artifact = os.path.join(parent, name)
-                with open(artifact, "rb") as handle:
-                    data = handle.read()
-                if marker in data or escaped in data:
-                    with open(artifact, "wb") as handle:
-                        handle.write(data.replace(escaped, b"").replace(marker, b""))
+        with os.scandir(directory) as entries:
+            artifacts = [e.path for e in entries if e.is_file(follow_symlinks=False)]
+        for artifact in artifacts:
+            with open(artifact, "rb") as handle:
+                data = handle.read()
+            if marker in data or escaped in data:
+                with open(artifact, "wb") as handle:
+                    handle.write(data.replace(escaped, b"").replace(marker, b""))
 
     def runner(self, run_yosys: Callable[..., Any]) -> Callable[..., Any]:
         """``run_yosys`` with its output and artifacts restored."""

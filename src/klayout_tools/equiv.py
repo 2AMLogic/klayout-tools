@@ -358,7 +358,7 @@ def _run_combinational(
     log_path = os.path.join(output_dir, "equiv.log")
 
     int_timeout = max(1, round(effective_timeout_s))
-    inputs = ProofInputs.capture(gold, gate)
+    inputs = ProofInputs.capture(gold, gate, scratch_dir=output_dir)
     _write_script(
         script_path=script_path,
         gold=inputs.gold,
