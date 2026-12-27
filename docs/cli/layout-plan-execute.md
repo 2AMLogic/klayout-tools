@@ -31,10 +31,10 @@ It adds no routing, placement or geometry logic, and no `--output` /
 
 | Exit | Meaning |
 | --- | --- |
-| 0 | Executed; every net routed and mapped |
+| 0 | Executed; every net routed and mapped — or routing was not requested (`routing.enabled: false`, issue #11244), in which case the summary says `routing: disabled (placement only)` and the response's `routing_enabled` is `false` |
 | 1 | Unreadable request file, invalid JSON, plan validation failure (`LayoutPlanError`/`LayoutPlanUsageError`), or execution failure (`LayoutPlanExecuteError`) |
 | 2 | Usage error from argparse: the `request` argument omitted, or an unsupported `--format` value — exits before the request file is read |
-| 3 | All groups placed, but `unrouted_nets[]` or `unmapped_netlist_nets[]` is non-empty. Stdout contains a summary by default or the full response with `--format json`. |
+| 3 | All groups placed, but `unrouted_nets[]` or `unmapped_netlist_nets[]` is non-empty (an unrouted-on-request net does not count). Stdout contains a summary by default or the full response with `--format json`. |
 
 Existing limits apply unchanged: topologies are generator-keyed and there
 is no "row of unlike devices" topology — see
@@ -75,7 +75,9 @@ machinery:
    through `route_bundle()` regardless of pin count (issue #1073), so this
    module never calls the router directly.
 5. **Composition** — one [`klt gen-compose`](gen-compose.md) `compose()`
-   call does the actual generation/placement/routing pass.
+   call does the actual generation/placement/routing pass; with
+   `routing.enabled: false` that call is declare-only and the pass stops
+   after placement (see "Placement only" below).
 
 No new placement or routing primitive is added anywhere in this phase —
 every one already existed in `gen_compose.py`.
@@ -424,6 +426,48 @@ stays a lower bound between neighbours, not just for the first pair. Each group
 that moves gets a `warnings[]` entry naming it and the shift; a PDK family with
 no ongrid rule is left unchanged.
 
+## Placement only (`routing.enabled: false`)
+
+A consumer that routes a block with its own router needs the groups generated
+and placed and the nets derived, with no wire drawn: the executor's own
+routes would only collide with what that router adds afterwards. Setting
+`routing.enabled` to `false` asks for exactly that (issue #11244):
+
+```json
+"routing": { "enabled": false }
+```
+
+- **Nothing is routed.** The groups are generated and placed by the same
+  rows/abutment pass as any other run, `connectivity[]` is derived from the
+  netlist, and `compose()` runs declare-only: no route metal, via or landing
+  pad is drawn, on any net. `offset_um` and `bbox_um` of every group are
+  those of the same request with routing enabled.
+- **`nets[]` still lists every derived net** with its `pins[]`
+  (`{block, port}`), `routed: false`, `status: "unrouted"` and
+  `route_length_um: null`; every leg's `reason` and the net's
+  `unrouted_reasons[]` entry read `routing not requested`. The same names
+  stay in `unrouted_nets[]`, and `routing_enabled` is `false`.
+- **The exit code is `0`**, not `3`: unrouted *on request* is not a partial
+  success. A non-empty `unmapped_netlist_nets[]` still exits `3`, as in a
+  run that routes. Gate on `routing_enabled` and `unmapped_netlist_nets[]`
+  rather than on `unrouted_nets[]` being empty.
+- **Every port is still labelled.** A routed run labels a port on a
+  multi-pin net through the router's own net label; with no route drawn,
+  `compose()` writes that label at the port's own geometry instead, so
+  `pins[].labelled` is `true` for every declared subcircuit port with a
+  resolved device port and `klt lvs` has its pins after the external router
+  has connected them. Labels keep the `.subckt` header's spelling, as above.
+- **Each `device_groups[]` entry reports its `ports[]` in composed-cell
+  coordinates** (below), so the external router lands on every
+  `nets[].pins[]` `{block, port}` from the response alone.
+
+`enabled` must be a boolean, and `false` cannot be combined with any other
+`routing` key (`layer_role`, `width_um`, `cross_block_layer_role`,
+`cross_block_width_um`, `nets`): a request that routes nothing has no layer,
+width or per-net hint to apply, so such a request is an application error
+(exit `1`) rather than a silently ignored field. `enabled: true` and an
+omitted `enabled` route exactly as before.
+
 ## Response
 
 Extends [`klt gen-compose`](gen-compose.md)'s response shape (per the
@@ -444,9 +488,13 @@ execution's terminal step *is* a composition:
       "devices": [{ "name": "1", "device_class": "PFET" }, { "name": "2", "device_class": "PFET" }],
       "resolved_params": { "w_um": 2.0, "l_um": 0.5 },
       "offset_um": { "x": 0.0, "y": 0.0 },
-      "bbox_um": { "x0": 0.0, "y0": 0.0, "x1": 12.4, "y1": 9.6 }
+      "bbox_um": { "x0": 0.0, "y0": 0.0, "x1": 12.4, "y1": 9.6 },
+      "ports": [
+        { "name": "Q1_0_G", "x_um": 0.67, "y_um": 0.36, "layer": { "layer": 67, "datatype": 20, "name": null }, "width_um": 0.17, "direction_deg": 90 }
+      ]
     }
   ],
+  "routing_enabled": true,
   "nets": [
     {
       "net": "vbe1",
@@ -472,7 +520,9 @@ execution's terminal step *is* a composition:
 | --- | --- | --- |
 | `schema_version` | integer | Bumped only on a non-additive change to this response shape. |
 | `cell_name` / `gds_path` / `pdk` / `bbox_um` / `pins[]` / `drc_hints` | — | Echoed unchanged from `gen-compose.compose()`'s own response — see [`gen-compose.md`](gen-compose.md). |
-| `device_groups[]` | array\<object\> | Replaces `gen-compose`'s `blocks[]` — per group: `id`, `generator`, `devices` (fully qualified, from Phase B), `resolved_params` (see "Parameter resolution"), `offset_um`, `bbox_um` (the latter two straight from `compose()`'s own `blocks[]`). |
+| `device_groups[]` | array\<object\> | Replaces `gen-compose`'s `blocks[]` — per group: `id`, `generator`, `devices` (fully qualified, from Phase B), `resolved_params` (see "Parameter resolution"), `offset_um`, `bbox_um` (the latter two straight from `compose()`'s own `blocks[]`), and `ports[]` (additive, issue #11244). |
+| `device_groups[].ports[]` | array\<object\> | The group's own `klt gen` `ports[]` in **composed-cell coordinates** (issue #11244): each entry is the generator's report for that port with its `x_um`/`y_um` oriented by the group's `orientation` about the group's own origin and then translated by `offset_um` — the transform `compose()` itself applies — and `direction_deg` remapped by the same orientation; `name`, `layer`, `width_um` and every other reported field are copied unchanged. So every `nets[].pins[]` `{block, port}` and every `pins[]` label resolves to a position from this response alone, with no `klt gen` re-run and no offset arithmetic. Present whether or not the request routed. |
+| `routing_enabled` | boolean | `false` when the request set `routing.enabled: false` (see "Placement only" above, issue #11244): `unrouted_nets[]` then lists every derived net by request and does not by itself make the exit code `3`. `true` otherwise. Always present. |
 | `nets[]` | array\<object\> | Straight from `gen-compose.compose()` — `net`, `pins[]`, `routed`, `route_length_um`, `status` (`"routed"`/`"partial"`/`"unrouted"`, issue #1169), `legs[]` (a 2-pin net is the degenerate one-leg case of the same shape a bundle net uses). |
 | `unrouted_nets[]` | array\<string\> | Straight from `gen-compose.compose()` — every placed group, but this net's pins could not all be connected (includes both `status: "partial"` and `status: "unrouted"` nets, #1169 — see [`gen-compose.md`](gen-compose.md) for the distinction). |
 | `unrouted_reasons[]` | array\<object\> | Additive (#4966): one `{"net", "reason"}` per `unrouted_nets[]` entry, parsed from `compose()`'s `drc_hints.notes` `net '<n>' could not be routed: <reason>` lines, so a caller sees *why* a net failed. Always present, empty when nothing is unrouted. |
@@ -529,7 +579,10 @@ drawn leg was labelled. It is `false` when no text was written: a port whose net
 drew no leg at all (its `unrouted_nets[]` entry says why), or one whose layer has
 no PDK label convention; the reason is in `drc_hints.notes[]`. Such a port is
 a hole in the block's interface, which `klt lvs` reports under
-`pin_set_difference.reference_only_pins`.
+`pin_set_difference.reference_only_pins`. Under `routing.enabled: false` a port
+on a multi-pin net is an exception to the first of those `false` cases: no
+route is drawn to carry its label, so it is labelled at its own geometry like
+a single-terminal port and reports `labelled: true` (issue #11244).
 
 **`gate_contact` derivation (#5093).** For `mos_array`, `diff_pair` and
 `esd_device` groups, `execute` sets `params.gate_contact: true` when any
@@ -1004,10 +1057,10 @@ its table under "Command line" above:
 
 | Exit code | Meaning |
 | --- | --- |
-| `0` | Every device group generated, every row/abutment placed, every resolvable net routed, and `unmapped_netlist_nets[]` is empty. |
-| `1` | Application error, reported through the shared error envelope: an unreadable request file or invalid JSON; a plan validation failure (`LayoutPlanError`/`LayoutPlanUsageError` from Phase B's own validation); or a `LayoutPlanExecuteError` — an unresolvable PDK, a generation failure (an invalid resolved `params` value), an empty `device_groups[]` (nothing to build), a `device_groups[]` entry with no `rows[]`/`abutment[]` path to a placed position, a `diff_pair` group whose declared devices are not electrically distinct legs (#5765), or a `gen-compose.compose()` failure. |
+| `0` | Every device group generated, every row/abutment placed, every resolvable net routed (or routing not requested: `routing.enabled: false`, where every net is unrouted by request), and `unmapped_netlist_nets[]` is empty. |
+| `1` | Application error, reported through the shared error envelope: an unreadable request file or invalid JSON; a plan validation failure (`LayoutPlanError`/`LayoutPlanUsageError` from Phase B's own validation); or a `LayoutPlanExecuteError` — an unresolvable PDK, a generation failure (an invalid resolved `params` value), an empty `device_groups[]` (nothing to build), a `device_groups[]` entry with no `rows[]`/`abutment[]` path to a placed position, a `diff_pair` group whose declared devices are not electrically distinct legs (#5765), an unknown `request.routing` key, a non-boolean `routing.enabled` or a `routing.enabled: false` combined with another `routing` key, or a `gen-compose.compose()` failure. |
 | `2` | Usage error from argparse, before the request file is read: the `request` argument omitted, or an unsupported `--format` value. |
-| `3` | Partial success. Every group was placed, but `unrouted_nets[]` or `unmapped_netlist_nets[]` is non-empty. Stdout contains a summary by default or the full response with `--format json`. |
+| `3` | Partial success. Every group was placed, but `unrouted_nets[]` or `unmapped_netlist_nets[]` is non-empty — except that under `routing.enabled: false` (issue #11244) `unrouted_nets[]` lists every derived net by request and does not count; only `unmapped_netlist_nets[]` can then give `3`. Stdout contains a summary by default or the full response with `--format json`. |
 
 Argparse exits with `2` before the handler runs on a usage error.
 The handler (`run_execute` in `src/klayout_tools/cli/layout_plan_cmd.py`)
@@ -1018,7 +1071,9 @@ Python callers can catch `LayoutPlanError` for validation failures
 for execution failures, as shown in "Using it" above. The handler maps
 both to `1`. When the library returns a response, the handler prints it in
 the selected format and returns `exit_code_for(response)`, which is `3`
-when `partial_success(response)` is true and `0` otherwise.
+when `partial_success(response)` is true and `0` otherwise;
+`partial_success` reads `routing_enabled` to tell an unrouted-on-request net
+from one the router failed on.
 
 **Gate on the payload (e.g. `unrouted_nets[]`/`unmapped_netlist_nets[]`),
 not the exit code.** These codes are additive — a future release may add a
@@ -1099,6 +1154,9 @@ than only in a PR description:
   or nonexistent) adds a `warnings[]` entry and is otherwise ignored; unlisted
   nets are unchanged. An unrecognised `request.routing` key is a usage error,
   mirroring `request.pdk`/`request.netlist`'s own unknown-key rejection.
+  `enabled` (issue #11244) is the one key the executor consumes itself
+  rather than forwarding to `compose()`: `false` is the placement-only
+  request described under "Placement only" above.
 - **Resolved-generator-vs-declared-`device_class` consistency (issue
   #1731).** Phase B only checks a `device_groups[].devices[].device_class`
   against what the netlist digest itself declares for that device name — it

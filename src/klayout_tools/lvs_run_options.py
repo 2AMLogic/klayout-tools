@@ -28,6 +28,7 @@ from .lvs_combine import (
     _parse_combine_devices_per_circuit,
 )
 from .lvs_compare_parameters import parse_compare_parameters
+from .lvs_composite_reference import refuse_unsupported_engine
 from .lvs_derived_anchors import parse_derive_net_anchors
 from .lvs_device_class_pairs import parse_device_class_pairs
 from .lvs_finfet import prepare_finfet_request
@@ -87,6 +88,7 @@ _REQUEST_SECTION_FIELDS = {
         "device_bulk",
         "device_map",
         "form",
+        "gate_level_verilog",
         "library",
         "netlist",
         "pdk",
@@ -135,6 +137,7 @@ _REQUEST_SECTION_FIELDS = {
 def _validate_request_fields(request: dict[str, Any]) -> None:
     """Check field names before engine-specific parsing."""
     check_known_fields(request, _REQUEST_FIELDS, verb="lvs", error_cls=LvsError)
+    refuse_unsupported_engine(request)
     for section, known in _REQUEST_SECTION_FIELDS.items():
         if section == "reference" and request.get("engine") == "klayout-runset":
             known = (*known, "ideal_passives")

@@ -84,8 +84,10 @@ def test_check_reports_a_request_repointed_at_other_bytes(
     code, out = _verify(capsys, request, report)
 
     assert code == 3 and out["status"] == "drifted"
+    # The request itself was edited too, so its digest (#11143) moved as well.
     assert [c["field"] for c in out["checks"] if not c["match"]] == [
-        "spef_content_hash"
+        "spef_content_hash",
+        "provenance.request_sha256",
     ]
 
 
@@ -179,6 +181,11 @@ def test_live_engine_times_stored_inputs_like_the_same_bytes_by_path(broker, tmp
     assert by_uri["def_path"] == _stored(def_uri)
     assert by_uri["spef_path"] == _stored(spef_uri)
     assert by_uri["timing_status"] == "constrained"
+    # The two request documents name their inputs differently, so their
+    # digests differ (#11143); the rest of the provenance block does not.
+    assert by_uri["provenance"].pop("request_sha256") != by_path["provenance"].pop(
+        "request_sha256"
+    )
     # Same bytes, same analysis: only the two input identities differ, plus
     # the per-invocation log record no two runs share.
     differing = {key for key in by_path if by_uri[key] != by_path[key]}
