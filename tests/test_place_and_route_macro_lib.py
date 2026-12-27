@@ -1,7 +1,8 @@
 """Macro Liberty preflight tests for issue #10204.
 
-Direct tests check the timing-arc diagnostics. Stubbed-engine and CLI runs
-verify that invalid arcs are reported before OpenROAD starts.
+Direct tests check the timing-arc diagnostics, including those on pins
+declared inside a ``bus()`` / ``bundle()`` group (issue #11223). Stubbed-engine
+and CLI runs verify that invalid arcs are reported before OpenROAD starts.
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 
 _TT, _SS = "tt_025C_1v80", "ss_100C_1v60"
 _ALL = ("cell_rise", "cell_fall", "rise_transition", "fall_transition")
+_SRAM = "sky130_sram_1kbyte_1rw1r_32x256_8"
 
 
 def _table(kind: str) -> str:
@@ -80,6 +82,59 @@ def _one_arc_lib(path: Path, tables, cell: str = "analog_block") -> Path:
         path,
         _pin("A", "input"),
         _pin("Z", "output", _timing(tables)),
+        cell=cell,
+    )
+
+
+def _group(kind: str, name: str, attrs: dict[str, str], *body: str) -> str:
+    """A ``kind (name) { ... }`` group directly under the cell, ``attrs`` as
+    ``name : value ;`` lines and ``body`` the text of its subgroups."""
+    return (
+        f"    {kind} ({name}) {{\n"
+        + "".join(f"      {key} : {value};\n" for key, value in attrs.items())
+        + "".join(body)
+        + "    }\n"
+    )
+
+
+def _member(name: str, direction: str | None, *groups: str) -> str:
+    """A ``pin`` group inside a bus or bundle; no ``direction`` line when
+    ``direction`` is ``None``, so it takes the group's."""
+    attrs = {} if direction is None else {"direction": direction}
+    return _group("pin", name, attrs, *groups)
+
+
+def _bus(name: str, direction: str, *body: str) -> str:
+    return _group("bus", name, {"bus_type": "data", "direction": direction}, *body)
+
+
+#: A `bus` declares a `bus_type`; a `bundle` its member pins.
+_GROUPS = [("bus", {"bus_type": "data"}), ("bundle", {"pins": '"D0, D1"'})]
+
+
+def _sram_lib(path: Path, *dout_tables, cell: str = _SRAM) -> Path:
+    """The sky130 ``_SRAM`` macro's shape, inline: ``clk0`` and the ``addr0``
+    input bus, then one output bus per ``dout_tables`` entry (``dout0``,
+    ``dout1``, ...), each with ``direction`` on the ``bus`` and the ``clk0``
+    falling-edge arc on the inner ``pin(dout<n>[31:0])``, which states no
+    ``direction`` and exactly those tables."""
+    outputs = "".join(
+        _bus(
+            f"dout{i}",
+            "output",
+            _member(
+                f"dout{i}[31:0]",
+                None,
+                _timing(tables, related="clk0", timing_type="falling_edge"),
+            ),
+        )
+        for i, tables in enumerate(dout_tables)
+    )
+    return _lib(
+        path,
+        _pin("clk0", "input"),
+        _bus("addr0", "input", _member("addr0[7:0]", None)),
+        outputs,
         cell=cell,
     )
 
@@ -252,6 +307,183 @@ def test_scalar_tables_count_as_stated(tmp_path):
         _check(bad)
 
 
+# -- direct: pins declared inside a bus() or bundle() group (issue #11223) -- #
+
+
+def test_delay_only_arc_on_a_bus_member_with_the_direction_on_the_bus_is_refused(
+    tmp_path,
+):
+    """The sky130 SRAM shape in miniature: ``direction`` on the ``bus``, the
+    arc on the inner ``pin``, which states no direction of its own. The
+    line names the bussed pin and the bus it sits in."""
+    lib = _lib(
+        tmp_path / "analog.lib",
+        _pin("clk0", "input"),
+        _bus(
+            "dout0",
+            "output",
+            _member(
+                "dout0[0]", None, _timing(("cell_rise", "cell_fall"), related="clk0")
+            ),
+        ),
+    )
+
+    with pytest.raises(PlaceAndRouteError) as caught:
+        _check(lib)
+
+    lines = str(caught.value).splitlines()[1:-1]
+    assert [line.strip() for line in lines] == [
+        f"'{lib}' cell 'analog_block' output pin 'dout0[0]' (bus 'dout0'), "
+        "arc 'clk0 -> dout0[0]': cell_rise, cell_fall stated; "
+        "rise_transition, fall_transition missing"
+    ]
+
+
+def test_delay_only_arc_on_a_bundle_member_is_refused_naming_the_bundle(tmp_path):
+    """The same on a bundle: the inner ``pin`` takes the bundle's
+    ``direction``."""
+    lib = _lib(
+        tmp_path / "analog.lib",
+        _group(
+            "bundle",
+            "out",
+            {"pins": '"D0, D1"', "direction": "output"},
+            _member("D1", None, _timing(("cell_rise",))),
+        ),
+    )
+
+    with pytest.raises(PlaceAndRouteError) as caught:
+        _check(lib)
+
+    line = str(caught.value).splitlines()[1].strip()
+    assert line == (
+        f"'{lib}' cell 'analog_block' output pin 'D1' (bundle 'out'), "
+        "arc 'A -> D1': cell_rise stated; rise_transition missing"
+    )
+
+
+@pytest.mark.parametrize("kind, attrs", _GROUPS, ids=[kind for kind, _ in _GROUPS])
+def test_delay_only_arc_on_the_bus_or_bundle_group_itself_is_refused(
+    tmp_path, kind, attrs
+):
+    """A ``timing()`` group directly under the ``bus`` / ``bundle`` is the
+    group's own arc, and the line names the group."""
+    lib = _lib(
+        tmp_path / "analog.lib",
+        _group(kind, "dout", {**attrs, "direction": "output"}, _timing(("cell_fall",))),
+    )
+
+    with pytest.raises(PlaceAndRouteError) as caught:
+        _check(lib)
+
+    line = str(caught.value).splitlines()[1].strip()
+    assert line == (
+        f"'{lib}' cell 'analog_block' output {kind} 'dout', "
+        "arc 'A -> dout': cell_fall stated; fall_transition missing"
+    )
+
+
+def test_a_member_pin_direction_overrides_its_groups(tmp_path):
+    """The inner ``pin``'s own ``direction`` wins over its group's, either
+    way round: an input member of an output bus carries checks and is not
+    refused, and an output member of an input bus is."""
+    lib = _lib(
+        tmp_path / "analog.lib",
+        _bus("out_bus", "output", _member("held", "input", _timing(("cell_rise",)))),
+        _bus("in_bus", "input", _member("driven", "output", _timing(("cell_fall",)))),
+    )
+
+    with pytest.raises(PlaceAndRouteError) as caught:
+        _check(lib)
+
+    message = str(caught.value)
+    assert "output pin 'driven' (bus 'in_bus'), arc 'A -> driven'" in message
+    assert "'held'" not in message
+
+
+@pytest.mark.parametrize("kind, attrs", _GROUPS, ids=[kind for kind, _ in _GROUPS])
+def test_input_bus_and_bundle_members_are_ignored(tmp_path, kind, attrs):
+    """An input ``bus`` / ``bundle``: its members' ``timing()`` groups carry
+    setup checks and, here, even delay tables, as does the group's own;
+    nothing is refused."""
+    lib = _lib(
+        tmp_path / "analog.lib",
+        _group(
+            kind,
+            "addr",
+            {**attrs, "direction": "input"},
+            _member(
+                "addr[1:0]",
+                None,
+                _timing(("cell_rise", "cell_fall"), related="clk0"),
+                _timing(
+                    ("rise_constraint",), related="clk0", timing_type="setup_rising"
+                ),
+            ),
+            _timing(("cell_rise", "cell_fall"), related="clk0"),
+        ),
+    )
+
+    _check(lib)
+
+
+@pytest.mark.parametrize("kind, attrs", _GROUPS, ids=[kind for kind, _ in _GROUPS])
+def test_complete_bussed_arcs_pass(tmp_path, kind, attrs):
+    """Every delay table of the member's arc and of the group's own matched
+    by its transition table: nothing to refuse."""
+    lib = _lib(
+        tmp_path / "analog.lib",
+        _group(
+            kind,
+            "dout",
+            {**attrs, "direction": "output"},
+            _member("dout[1:0]", None, _timing(_ALL)),
+            _timing(_ALL, related="B"),
+        ),
+    )
+
+    _check(lib)
+
+
+def test_a_nameless_bus_or_bundle_group_is_skipped_with_its_members(tmp_path):
+    """A ``bus () {`` cannot be named in an error, and neither can a member
+    said to sit in it; the engine rejects the file itself."""
+    lib = _lib(
+        tmp_path / "anon.lib",
+        _group(
+            "bus",
+            "",
+            {"direction": "output"},
+            _member("X", None, _timing(("cell_rise",))),
+        ),
+        _group("bundle", "", {"direction": "output"}, _timing(("cell_rise",))),
+    )
+
+    _check(lib)
+
+
+def test_stripped_sram_shape_is_refused_on_its_bussed_output(tmp_path):
+    """The regression case: the sky130 SRAM macro with ``rise_transition``
+    and ``fall_transition`` deleted from ``dout0``'s arc. ``dout1`` keeps
+    its tables. One line, naming the stripped arc's bussed pin."""
+    lib = _sram_lib(tmp_path / "sram_tt.lib", ("cell_rise", "cell_fall"), _ALL)
+
+    with pytest.raises(PlaceAndRouteError) as caught:
+        _check(lib)
+
+    lines = str(caught.value).splitlines()[1:-1]
+    assert [line.strip() for line in lines] == [
+        f"'{lib}' cell '{_SRAM}' output pin 'dout0[31:0]' (bus 'dout0'), "
+        "arc 'clk0 -> dout0[31:0]': cell_rise, cell_fall stated; "
+        "rise_transition, fall_transition missing"
+    ]
+
+
+def test_complete_sram_shape_passes(tmp_path):
+    """Both bussed outputs complete, as the shipped files are: not refused."""
+    _check(_sram_lib(tmp_path / "sram_tt.lib", _ALL, _ALL))
+
+
 def test_no_paths_passes():
     """A request with no `macros`, or none declaring a `lib`, resolves no
     file: nothing to read, nothing to refuse."""
@@ -389,6 +621,41 @@ def test_stubbed_delay_only_macro_lib_fails_before_any_stage_launches(
     message = str(caught.value)
     assert str(lib) in message
     assert "cell 'analog_block' output pin 'Z', arc 'A -> Z'" in message
+    assert "rise_transition, fall_transition missing" in message
+    assert [name for name in launched if name.endswith(".tcl")] == []
+    assert not list(_output_dir(request_path).glob("*.tcl"))
+
+
+def test_stubbed_stripped_sram_shape_lib_fails_before_any_stage_launches(
+    tmp_path, monkeypatch
+):
+    """The issue's reproduction, end to end: the SRAM shape with the two
+    transition tables removed from ``dout0``'s arc, which the pre-flight
+    walked past. It now stops the run at the named request error -- the
+    bussed pin is in the message -- and no stage script is written or handed
+    to the engine."""
+    _write_macro_lef(tmp_path / "analog_block.lef")
+    lib = _sram_lib(
+        tmp_path / "analog_tt.lib", ("cell_rise", "cell_fall"), cell="analog_block"
+    )
+    request_path = _setup_success_env(
+        tmp_path,
+        monkeypatch,
+        macros=[_request_macro("analog_block", {_TT: "analog_tt.lib"})],
+    )
+    _stub_openroad_success(monkeypatch)
+    _stub_merge_def_to_gds(monkeypatch)
+    launched = _record_launched_scripts(monkeypatch)
+
+    with pytest.raises(PlaceAndRouteError) as caught:
+        run_place_and_route(request_path)
+
+    message = str(caught.value)
+    assert str(lib) in message
+    assert (
+        "cell 'analog_block' output pin 'dout0[31:0]' (bus 'dout0'), "
+        "arc 'clk0 -> dout0[31:0]'" in message
+    )
     assert "rise_transition, fall_transition missing" in message
     assert [name for name in launched if name.endswith(".tcl")] == []
     assert not list(_output_dir(request_path).glob("*.tcl"))

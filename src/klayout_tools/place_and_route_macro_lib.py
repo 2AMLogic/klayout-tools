@@ -18,16 +18,44 @@ delay-only output arc. A file that reader cannot parse is left alone: the
 engine reads it exactly as it did before this check existed, so nothing
 OpenROAD accepts becomes a new failure here.
 
+The output arcs are those of every group whose ``timing()`` children belong
+to one pin (issue #11223): a ``pin`` group, a ``bus`` or ``bundle`` group,
+and a ``pin`` group inside one of those. Liberty declares a bussed output
+with the ``direction`` on the ``bus`` and the arc on the inner ``pin`` --
+the shape of the sky130 SRAM macros' ``dout0`` and ``dout1`` -- so a member
+pin takes its group's ``direction`` when it states none and its own when it
+does, and the pre-flight had walked past every such pin.
+
+That walk stays here rather than become a helper shared with
+``liberty_cells._cell_data``, the other ``cell.children("pin")`` reader,
+which sits in the ``characterize`` group this module does not import. The
+two want different things from a walk. This check reads every group whose
+arcs are an output's and names each by its own name, a bus and its member
+pins both; ``_cell_data`` keys ``inputs``, ``outputs`` and ``timing`` by one
+pin name each, and there a bus and its members are one port declared at two
+levels and a bundle's ``pins`` attribute names pins declared elsewhere in
+the cell, so reading bussed pins is a change to ``klt characterize
+--compare-to``'s pin names, not a walk to share. Its gap fails open, as an
+arc left uncompared; this one failed open on a crash.
+
 ``klt characterize`` made the same condition loud on the emitting side
 (issue #7518); this module is the reading side.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+import re
+from collections.abc import Iterable, Iterator
 
 from .liberty_parse import Group, LibertyParseError, parse_liberty
 from .place_and_route_base import PlaceAndRouteError
+
+#: The groups whose member ``pin`` groups carry arcs of their own and take
+#: the group's ``direction`` when they state none.
+_MEMBER_HOSTS = frozenset({"bus", "bundle"})
+
+#: A bit range inside a group name, ``[31:0]`` however the file spaces it.
+_BIT_RANGE = re.compile(r"\[\s*(-?\d+)\s*:\s*(-?\d+)\s*\]")
 
 #: The transition table each delay table of an output arc needs beside it.
 #: The same four table names ``klt characterize --compare-to`` reads
@@ -77,20 +105,63 @@ def _delay_only_output_arcs(library: Group, path: str) -> list[str]:
     for cell in library.children("cell"):
         if not cell.args:
             continue
-        for pin in cell.children("pin"):
-            if not pin.args or pin.attributes.get("direction") != "output":
+        for host, direction, within in _timing_hosts(cell):
+            if direction != "output":
                 continue
-            for timing in pin.children("timing"):
+            name = _named(host)
+            for timing in host.children("timing"):
                 stated, missing = _missing_transitions(timing)
                 if not missing:
                     continue
                 related = timing.attributes.get("related_pin", "?")
                 findings.append(
-                    f"  '{path}' cell '{cell.args[0]}' output pin '{pin.args[0]}', "
-                    f"arc '{related} -> {pin.args[0]}': "
+                    f"  '{path}' cell '{cell.args[0]}' output "
+                    f"{_described(host, name, within)}, "
+                    f"arc '{related} -> {name}': "
                     f"{', '.join(stated)} stated; {', '.join(missing)} missing"
                 )
     return findings
+
+
+def _timing_hosts(cell: Group) -> Iterator[tuple[Group, str, Group | None]]:
+    """``(group, direction, enclosing group)`` for every group of ``cell``
+    whose ``timing()`` children are one pin's arcs, in file order: each
+    ``pin`` group, and each ``bus`` / ``bundle`` group followed by its
+    member ``pin`` groups. A member's direction is its own ``direction`` or,
+    when it states none, its enclosing group's; the enclosing group is
+    ``None`` for one directly under the cell. A nameless group is skipped
+    together with its members."""
+    for group in cell.groups:
+        if not group.args:
+            continue
+        if group.kind == "pin":
+            yield group, group.attributes.get("direction", ""), None
+        elif group.kind in _MEMBER_HOSTS:
+            direction = group.attributes.get("direction", "")
+            yield group, direction, None
+            for member in group.children("pin"):
+                if member.args:
+                    yield (
+                        member,
+                        member.attributes.get("direction", direction),
+                        group,
+                    )
+
+
+def _described(host: Group, name: str, within: Group | None) -> str:
+    """``pin 'Z'`` or ``bus 'dout0'``, and ``pin 'dout0[31:0]' (bus 'dout0')``
+    for a member pin."""
+    where = f"{host.kind} '{name}'"
+    if within is None:
+        return where
+    return f"{where} ({within.kind} '{_named(within)}')"
+
+
+def _named(group: Group) -> str:
+    """``group``'s name, with a member's bit range spelled as the file
+    spells it (``dout0[31:0]``): the shared reader tokenizes on the ``:``
+    inside the range and rejoins the pieces with spaces."""
+    return _BIT_RANGE.sub(r"[\1:\2]", group.args[0])
 
 
 def _missing_transitions(timing: Group) -> tuple[list[str], list[str]]:
