@@ -38,7 +38,10 @@ uv run python examples/em/substrate_eddy/compare.py --fem \
 
 Pass `--only` with a preset listed by `--help` to replay it individually.
 A partial replay retains runs from the same solver revision and preset
-definitions. The error estimate uses the two largest coarse boxes and
+definitions. Replays that write the same output wait their turn, so each
+reads the runs saved by the previous writer. Leave the hidden sibling lock
+file (for example, `.replay.json.lock`) in place while replays are running.
+Different outputs can run concurrently. The error estimate uses the two largest coarse boxes and
 the larger box at fine resolution.
 
 In a scratch checkout with the crate staged, run the driver tests with

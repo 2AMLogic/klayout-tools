@@ -1419,6 +1419,7 @@
         "klayout_tools._digest",
         "klayout_tools._engine_proc",
         "klayout_tools._engine_remedy",
+        "klayout_tools._file_lock",
         "klayout_tools._git_tracked",
         "klayout_tools._home_path",
         "klayout_tools._json_pointer",

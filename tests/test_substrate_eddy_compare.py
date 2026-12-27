@@ -1,12 +1,15 @@
 """Replay the substrate-eddy FEM fixtures without a geode-fem build in CI."""
 
 import json
+import multiprocessing
 import runpy
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+
+from klayout_tools._file_lock import lock_writer
 
 _EXAMPLE = Path(__file__).resolve().parents[1] / "examples/em/substrate_eddy"
 
@@ -228,3 +231,82 @@ def test_partial_replay_retains_other_runs_at_the_same_revision(
     output = json.loads(path.read_text())
     assert output["fem"] == {selected: results["fem"][selected], untouched: retained}
     assert "cross_check" not in output
+
+
+def _partial_replay_worker(directory, preset, first_solving, second_writing):
+    main = runpy.run_path(str(_EXAMPLE / "compare.py"))["main"]
+    compare = main.__globals__
+    fixture = json.loads((_EXAMPLE / "results.json").read_text())
+    run = fixture["fem"][preset]
+    first = preset == "box_368_coarse"
+
+    def replay(source, work, names, commit):
+        assert names == [preset] and commit == run["geode_fem"]["commit"]
+        if first:
+            first_solving.set()
+            assert second_writing.wait(20)
+        else:
+            # A writer that reaches its solve without locking has already
+            # read a stale snapshot. Let both finish to check the lost update.
+            second_writing.set()
+        return {preset: run}
+
+    if not first:
+        assert first_solving.wait(20)
+
+    def signal_and_lock(fd):
+        if not first:
+            second_writing.set()
+        lock_writer(fd)
+
+    compare.update(
+        lock_writer=signal_and_lock,
+        replay_fem=replay,
+        mom_results=lambda work: fixture["mom"],
+        geode_fem_commit=lambda source: run["geode_fem"]["commit"],
+    )
+    sys.argv = [
+        "compare.py",
+        "--fem",
+        "--only",
+        preset,
+        "--geode-fem-dir",
+        str(directory),
+        "--out",
+        str(directory / "results.json"),
+        "--work",
+        str(directory / "work"),
+    ]
+    assert main() == 0
+
+
+def test_concurrent_partial_replays_preserve_both_solves_and_cross_check(tmp_path):
+    fixture = json.loads((_EXAMPLE / "results.json").read_text())
+    output = tmp_path / "results.json"
+    # Together the concurrent updates supply the two missing runs.
+    selected = ["box_368_coarse", "box_496_fine"]
+    retained = {k: v for k, v in fixture["fem"].items() if k not in selected}
+    output.write_text(json.dumps({"fem": retained}))
+    (tmp_path / "Cargo.toml").touch()
+
+    ctx = multiprocessing.get_context("spawn")
+    first_solving, second_writing = ctx.Event(), ctx.Event()
+    workers = [
+        ctx.Process(
+            target=_partial_replay_worker,
+            args=(tmp_path, name, first_solving, second_writing),
+        )
+        for name in selected
+    ]
+    for worker in workers:
+        worker.start()
+    try:
+        for worker in workers:
+            worker.join(30)
+            assert worker.exitcode == 0
+    finally:
+        for worker in workers:
+            if worker.is_alive():
+                worker.terminate()
+                worker.join()
+    assert json.loads(output.read_text()) == fixture

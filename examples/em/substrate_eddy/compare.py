@@ -36,6 +36,7 @@ import klayout.db as kdb  # noqa: E402
 from _geode_fem import geode_fem_commit, geode_fem_version  # noqa: E402
 
 from klayout_tools import mom  # noqa: E402
+from klayout_tools._file_lock import lock_writer  # noqa: E402
 
 _DIR = Path(__file__).resolve().parent
 _DRIVER_SRC = _DIR / "geode_driver"
@@ -310,10 +311,7 @@ def table(results: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(
-        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
+def parse_args(parser: argparse.ArgumentParser) -> argparse.Namespace:
     parser.add_argument(
         "--geode-fem-dir",
         type=Path,
@@ -344,16 +342,18 @@ def main() -> int:
         parser.error("--only needs --fem")
     if args.fem and args.geode_fem_dir is None:
         parser.error("--fem needs --geode-fem-dir")
+    if args.fem and not (args.geode_fem_dir / "Cargo.toml").is_file():
+        parser.error(f"{args.geode_fem_dir} does not look like a geode-fem checkout")
+    return args
 
-    out = args.out or _RESULTS
+
+def collect_results(args: argparse.Namespace, out: Path) -> dict[str, Any]:
     recorded = out if args.fem or out.exists() else _RESULTS
     results = json.loads(recorded.read_text()) if recorded.exists() else {}
     fem = results.get("fem", {})
     work = args.work.resolve()
     if args.fem:
         geode_fem_dir = args.geode_fem_dir.resolve()
-        if not (geode_fem_dir / "Cargo.toml").is_file():
-            parser.error(f"{geode_fem_dir} does not look like a geode-fem checkout")
         commit = geode_fem_commit(geode_fem_dir)
         selected = [name for name in FEM_RUNS if not args.only or name in args.only]
         fem = (
@@ -367,14 +367,16 @@ def main() -> int:
                 or run.get("args") != FEM_RUNS[name]
                 or run.get("geode_fem", {}).get("commit") != commit
             ):
-                parser.error(
+                raise ValueError(
                     f"retained FEM run {name!r} is incompatible with this replay. "
                     "Run without --only."
                 )
         work.mkdir(parents=True, exist_ok=True)
         fem.update(replay_fem(geode_fem_dir, work, selected, commit))
     if not fem or fem.keys() - FEM_RUNS.keys():
-        parser.error("no compatible FEM results. Run with --fem --geode-fem-dir first.")
+        raise ValueError(
+            "no compatible FEM results. Run with --fem --geode-fem-dir first."
+        )
 
     # Use a private work directory for MoM's GDS and specs on each invocation.
     work.mkdir(parents=True, exist_ok=True)
@@ -388,18 +390,44 @@ def main() -> int:
     if all(name in fem for name in (BOX_NEAR, BOX_LARGE, MESH_FINE)):
         results["cross_check"] = cross_check(results)
 
-    if args.out is not None or args.fem:
-        with tempfile.NamedTemporaryFile(
-            mode="w", dir=out.parent, delete=False
-        ) as pending:
-            pending_path = Path(pending.name)
-            try:
-                json.dump(results, pending, indent=1)
-                pending.write("\n")
-                pending.close()
-                pending_path.replace(out)
-            finally:
-                pending_path.unlink(missing_ok=True)
+    return results
+
+
+def write_results(out: Path, results: dict[str, Any]) -> None:
+    pending = tempfile.NamedTemporaryFile(mode="w", dir=out.parent, delete=False)
+    pending_path = Path(pending.name)
+    try:
+        with pending:
+            json.dump(results, pending, indent=1)
+            pending.write("\n")
+        pending_path.replace(out)
+    finally:
+        pending_path.unlink(missing_ok=True)
+
+
+def update_results(args: argparse.Namespace, out: Path) -> dict[str, Any]:
+    # Replacing the JSON changes its inode. All writers lock a stable sibling
+    # before reading the snapshot and keep it locked through publication.
+    with out.with_name(f".{out.name}.lock").open("a+b") as lock:
+        lock_writer(lock.fileno())
+        results = collect_results(args, out)
+        write_results(out, results)
+        return results
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    args = parse_args(parser)
+    out = (args.out or _RESULTS).resolve()
+    try:
+        if args.fem or args.out is not None:
+            results = update_results(args, out)
+        else:
+            results = collect_results(args, out)
+    except ValueError as exc:
+        parser.error(str(exc))
     print(table(results))
     if "cross_check" in results:
         print("\n| f | component | FEM − MoM (ohm) | estimated error (ohm) | exceeds |")
