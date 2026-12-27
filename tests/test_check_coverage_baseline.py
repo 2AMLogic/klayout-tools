@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 REPO_ROOT = Path(__file__).parent.parent
 SCRIPT = REPO_ROOT / "scripts" / "check_coverage_baseline.py"
@@ -394,9 +395,20 @@ def test_committed_baseline_is_consistent():
         assert (REPO_ROOT / name).exists(), f"baselined module no longer exists: {name}"
 
 
-def test_ci_runs_the_check_on_the_coverage_leg():
+def test_ci_runs_the_check_on_the_combined_coverage():
+    """The floors gate the report made from every shard (#11405)."""
     text = WORKFLOW.read_text(encoding="utf-8")
-    assert "scripts/check_coverage_baseline.py coverage.json" in text
+    steps = yaml.safe_load(text)["jobs"]["test-coverage"]["steps"]
+    combine, check = (
+        next(i for i, s in enumerate(steps) if command in s.get("run", ""))
+        for command in (
+            "scripts/ci_combine_coverage.py",
+            "scripts/check_coverage_baseline.py coverage.json",
+        )
+    )
+    assert combine < check
+    for step in (steps[combine], steps[check]):
+        assert "if" not in step and "continue-on-error" not in step
 
 
 def test_ci_collects_coverage_off_pull_requests_only():
@@ -410,4 +422,4 @@ def test_ci_collects_coverage_off_pull_requests_only():
     expr = cov_args[0]
     assert "matrix.python-version == '3.12'" in expr
     assert "github.event_name != 'pull_request'" in expr
-    assert "'--cov " in expr
+    assert "'--cov --cov-report='" in expr
