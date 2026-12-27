@@ -593,6 +593,15 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
     `--top-cell-pins` and `--pin-source-cells`.
   - Labels at the same position, or on the same cross section of the wire,
     share one pin (`BOND|PAD`).
+  - A label on metal exactly as wide as it is tall (a square bond pad) has no
+    cross section and attaches at a point. Such labels are separate pins only
+    when every solved pair is within 30 % of the same net solved once more
+    with a 0.5 µm square probe at each point, about the smallest touch a
+    contact makes (issue #10739). The point then reads a few per cent high: a
+    60 µm pad with a 2 × 100 µm wire gives 5.02 Ω where an independent sheet
+    solution gives 4.70 Ω. A pair that moves more than that is mostly the
+    current spreading out of the point, which depends on how wide the touch
+    is, so the net stays joined and `reason` says which check failed.
   - With `--tie-declared-pins`, the route resistance replaces the 1 µΩ tie.
     A declared pin without a position of its own keeps its tie.
   - Coupling capacitance attaches to the first pin.
@@ -609,7 +618,8 @@ klt pex <layout> <testbench>... --engine klayout-runset --deck-file <runset.lvs>
   | `repeated_label` | A name is drawn at more than one position, or two names differ only in letter case. |
   | `coincident_labels` | All the labels are at one position, or two pins would be 0 Ω apart (issue #10576). |
   | `unplaced_label` | A name in the joined pin is not drawn on the net (a DEF, LVS or substrate name), or a label has no single cross section on a solved conductor. |
-  | `equal_span_label` | The metal is exactly as wide as it is tall at a label, as in a square pad. The label then attaches at a point, where the solved resistance can read tens of times too high. With `--tie-declared-pins`, the whole net keeps its ties. |
+  | `spreading_mesh_reduced` | A label attaches at a point (a square pad, see above) and the mesh around it was cut back to fit its cell budget, so what the point solved is not reliable. With `--tie-declared-pins`, the whole net keeps its ties. |
+  | `point_label_spreading` | A label attaches at a point on a fully graded mesh, but the current spreading out of the point is too large a part of the solved resistance: a pair changes by more than 30 % against the 0.5 µm probe. Two labels on one 20 µm pad read 0.34 Ω against 0.14 Ω. With `--tie-declared-pins`, the whole net keeps its ties. |
   | `name_unavailable` | Another net already carries the name, or the name contains `.`. |
   | `subcircuit_pins` | The net also connects to an abstracted cell. |
 

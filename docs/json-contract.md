@@ -4930,8 +4930,15 @@ internal to the reduction. The flag adds the following fields.
   replaced the joined one first, as `{pin, labels, graph_terminal}`. When it
   is `false`, `pins` is `[]`, the labels share one pin, and `reason` says why:
   `repeated_label`, `coincident_labels`, `unplaced_label`,
-  `equal_span_label`, `name_unavailable`, `subcircuit_pins` or a
-  `fallback_reason` value.
+  `spreading_mesh_reduced`, `point_label_spreading`, `name_unavailable`,
+  `subcircuit_pins` or a `fallback_reason` value. The two spreading reasons
+  are for a label on metal exactly as wide as tall (a square pad), which
+  attaches at a point: such labels are separate pins only when every solved
+  pair is within 30 % of the same net solved with a 0.5 µm square probe at
+  each point (issue #10739); `spreading_mesh_reduced` means the mesh around
+  the point was cut back by its cell budget, `point_label_spreading` that the
+  spreading out of the point moved a pair by more than that. Either way
+  `--tie-declared-pins` keeps the net's ties.
   `parasitics.nets[].net` keeps the joined name; `hub_net` and `spice_name`
   name the first pin.
 - `parasitics.nets[].resistance_graph.legacy_star_comparison`, echoed verbatim

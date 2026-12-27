@@ -9,7 +9,11 @@ label with a position of its own can be a pin of its own:
 1. :func:`pin_label_scope` records, once per circuit, which drawn labels may
    name a pin (the pin-promotion flags) and which names are already in use.
 2. :meth:`PinLabelScope.attach` solves a second graph for a net with two or more
-   such labels, with one port per label position.
+   such labels, with one port per label position. A label on metal exactly as
+   wide as tall (a square pad) attaches at a point, so the graph is solved
+   once more with a :data:`POINT_PROBE_UM` probe at every point, and the
+   labels stay joined unless the two agree within :data:`POINT_TOLERANCE`
+   (issue #10739).
 3. :func:`split_pin_plan` maps and reduces that graph. Only a verified result
    replaces the net's ordinary one, so every refusal writes exactly what the
    net was written as before, and :meth:`SplitPins.report` says why.
@@ -23,6 +27,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from itertools import combinations
 from typing import TYPE_CHECKING, Any
 
 from .extract_base import SPICE_HIERARCHY_SEPARATOR, spice_safe_net_name
@@ -43,6 +48,16 @@ if TYPE_CHECKING:
 #: The owner recorded for the names no pin may take: SPICE ground and the
 #: deck's substrate net. ``Net.cluster_id`` of an extracted net is never 0.
 _RESERVED = 0
+
+#: A label on metal exactly as wide as tall attaches through the graph's
+#: 2 x 2 dbu point, whose current-spreading resistance grows as the logarithm
+#: of 1 / size. Its solved pairs are written only within
+#: :data:`POINT_TOLERANCE` of the same graph with every such point widened to
+#: a square probe of this side in um, about the smallest touch a contact makes.
+#: The logarithm makes the side matter little: the comparison decides whether
+#: the spreading out of the point is a large part of the solved resistance.
+POINT_PROBE_UM = 0.5
+POINT_TOLERANCE = 0.3
 
 
 @dataclass(frozen=True)
@@ -91,7 +106,8 @@ class PinLabelScope:
         """Record a :class:`SplitPins` on ``entry`` for a pin net with two or
         more admitted labels. ``build`` is the net's own graph builder; its
         ``add_pins`` hook gets the port and role lists before the graph is
-        built, so a refused placement costs no solve."""
+        built, so a refused placement costs no solve. A label placed at a
+        point costs a second solve, which cross-checks the first."""
         if not net.cluster_id or net.pin_count() != 1:
             return
         sites = pin_label_sites(l2n, net, label_layers, None)
@@ -100,15 +116,25 @@ class PinLabelScope:
             return
         split = SplitPins(tuple(sorted(labels)))
         tied = net.expanded_name() in self.tied
+        pointed = False
 
         def add_pins(ports: list[PortInput], roles: list[RoleInput]) -> None:
-            split.pins = _place_pins(ports, roles, usable, dbu, tied)
+            nonlocal pointed
+            split.pins, pointed = _place_pins(ports, roles, usable, dbu, tied)
 
         try:
             usable = _usable_sites(net, sites, self, tied)
-            split.graph, split.owners = build(add_pins=add_pins)
+            graph, split.owners = build(add_pins=add_pins)
+            split.graph = graph
+            if pointed:
+                split.reason = _point_reason(
+                    build, graph, split.pins, usable, dbu, tied
+                )
+                if split.reason:
+                    raise _StaysJoined(split.reason)
         except _StaysJoined as refusal:
             split.reason = refusal.args[0]
+            split.graph, split.pins = None, ()
         entry["_split_pins"] = split
 
 
@@ -258,21 +284,33 @@ def _is_point(port: PortInput) -> bool:
     return all(max(box.width(), box.height()) <= 2 for _role, box in port.patches)
 
 
+def _square(site: PinSite, side: int) -> kdb.Box:
+    """A ``side``-wide square centred on ``site``, in dbu."""
+    import klayout.db as kdb
+
+    half = side // 2
+    return kdb.Box(site.x - half, site.y - half, site.x + half, site.y + half)
+
+
 def _place_pins(
     ports: list[PortInput],
     roles: list[RoleInput],
     sites: Iterable[PinSite],
     dbu: float,
     tied: bool,
-) -> tuple[SplitPin, ...]:
-    """Add one graph port per label position. Labels that attach at the same
-    cross section share a port, and so a pin.
+    point: int = 2,
+) -> tuple[tuple[SplitPin, ...], bool]:
+    """Add one graph port per label position, and tell whether a label
+    attached at a point. Labels that attach at the same cross section share
+    a port, and so a pin.
 
-    A label that attaches at a point keeps the whole net joined, ``tied`` or
-    not: the mesh around it is far coarser than the point, so the solved
-    resistance can read tens of times too high."""
+    A label on metal exactly as wide as tall has no cross section and
+    attaches through a ``point``-wide square: the graph's own 2 x 2 dbu one,
+    or a wider probe for the cross-check in :func:`_point_reason`. Whether
+    what it solved may be written is that function's to say, ``tied`` or not."""
     labels_at: dict[str, list[str]] = {}
     port_at: dict[Any, str] = {}
+    pointed = False
     for site in sites:
         count = len(ports)
         add_promoted_pin_port(ports, roles, site, dbu)
@@ -282,17 +320,74 @@ def _place_pins(
             raise _StaysJoined("unplaced_label")
         port = ports[-1]
         if _is_point(port):
-            raise _StaysJoined("equal_span_label")
+            pointed = True
+            if point > 2:
+                port = replace(
+                    port, patches=((port.patches[0][0], _square(site, point)),)
+                )
+                ports[-1] = port
         holder = port_at.setdefault(port.patches, port.name)
         if holder != port.name:
             ports.pop()
         labels_at.setdefault(holder, []).append(site.name)
     if len(labels_at) < 2:
         raise _StaysJoined("coincident_labels" if labels_at else "unplaced_label")
-    return tuple(
+    pins = tuple(
         SplitPin(labels[0] if tied else ",".join(labels), tuple(labels), terminal)
         for terminal, labels in labels_at.items()
     )
+    return pins, pointed
+
+
+def _between_pins(
+    graph: Mapping[str, Any], pins: Sequence[SplitPin]
+) -> list[float | None] | None:
+    """The solved resistance between every pair of ``pins`` in ``graph``, or
+    ``None`` when the graph did not solve them."""
+    if graph["status"] != "ok":
+        return None
+    at = {name: i for i, name in enumerate(graph["terminals"])}
+    pairs = graph["pair_resistance_ohm"]
+    try:
+        return [pairs[at[a.terminal]][at[b.terminal]] for a, b in combinations(pins, 2)]
+    except (KeyError, IndexError):
+        return None
+
+
+def _point_reason(
+    build: Callable[..., tuple[dict[str, Any], list[PortOwner]]],
+    graph: Mapping[str, Any],
+    pins: Sequence[SplitPin],
+    sites: Iterable[PinSite],
+    dbu: float,
+    tied: bool,
+) -> str | None:
+    """Why what ``graph`` solved at its point-attached labels is not written,
+    or ``None`` when it may be: every pair of ``pins`` is within
+    :data:`POINT_TOLERANCE` of the same net solved with each point widened to
+    a :data:`POINT_PROBE_UM` square probe.
+
+    A pair that differs more reads the current spreading out of the point,
+    which overstates the resistance by however much smaller the point is than
+    a real touch. A mesh that was cut back by its budget says so, since that
+    is what left the spreading unresolved."""
+
+    def widen(ports: list[PortInput], roles: list[RoleInput]) -> None:
+        _place_pins(ports, roles, sites, dbu, tied, round(POINT_PROBE_UM / dbu))
+
+    probe, _owners = build(add_pins=widen)
+    solved, widened = _between_pins(graph, pins), _between_pins(probe, pins)
+    if (
+        solved is not None
+        and widened is not None
+        and all(
+            a is not None and b is not None and abs(a - b) <= POINT_TOLERANCE * b
+            for a, b in zip(solved, widened, strict=True)
+        )
+    ):
+        return None
+    reduced = any(d["code"] == "spreading_mesh_reduced" for d in graph["diagnostics"])
+    return "spreading_mesh_reduced" if reduced else "point_label_spreading"
 
 
 def split_pin_names(entries: Iterable[Mapping[str, Any]]) -> set[str]:
