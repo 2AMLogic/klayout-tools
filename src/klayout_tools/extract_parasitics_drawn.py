@@ -1,10 +1,12 @@
 """Whole-layout drawn regions the ``klt extract --parasitics`` pass reads
 (issue #10570, split out of :mod:`klayout_tools.extract_parasitics` when that
-size-ratchet-capped module had to grow: the function itself is unchanged).
+size-ratchet-capped module had to grow: the functions themselves are
+unchanged; ``_role_drawn_regions`` followed in issue #11237 for the same
+reason).
 
-A leaf -- it imports only ``klayout.db`` -- and, like the rest of the
-parasitics subsystem, a **private implementation module, not part of the
-public API**.
+A leaf -- it imports ``klayout.db`` and, for type hints only, the deck type
+-- and, like the rest of the parasitics subsystem, a **private
+implementation module, not part of the public API**.
 """
 
 from __future__ import annotations
@@ -13,6 +15,8 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     import klayout.db as kdb
+
+    from .decks import ExtractionDeck
 
 
 def _drawn_region(
@@ -54,3 +58,40 @@ def _drawn_region(
     if layer_index is None:
         return kdb.Region()
     return kdb.Region(top_cell.begin_shapes_rec(layer_index)).merged()
+
+
+def _role_drawn_regions(
+    layout: kdb.Layout | None,
+    top_cell: kdb.Cell | None,
+    deck: ExtractionDeck,
+    non_metal_role_names: set[str],
+) -> dict[str, kdb.Region]:
+    """One :func:`_drawn_region` per conductor role, keyed by the role name
+    :func:`_compute_parasitics` uses (``"poly"``/``"diffusion"``, and
+    ``"metal<i>"`` per metal level) -- the device-interface half of the
+    per-fragment square count's port question (issue #2359).
+
+    Built once per *role*, never per net: one recursive shape scan per
+    conductor layer, independent of net count. Every level of
+    ``deck.metals`` is read, coefficient or not: the non-adjacent-overlap
+    diagnostic (issue #10570) needs each intervening level's drawn union as
+    its shield, and the square count simply never looks a coefficient-less
+    level up. Returns an empty dict when ``layout``/``top_cell`` are absent
+    (``_compute_parasitics`` is callable without them), in which case no
+    fragment anywhere acquires a device-interface port, every fragment falls
+    back to the whole-fragment fit, and no overlap finding is reported.
+    """
+    if layout is None or top_cell is None:
+        return {}
+    role_drawn_layer = {"diffusion": deck.active, "poly": deck.poly}
+    drawn = {
+        role_name: _drawn_region(layout, top_cell, role_drawn_layer.get(role_name))
+        for role_name in non_metal_role_names
+    }
+    drawn.update(
+        {
+            f"metal{i}": _drawn_region(layout, top_cell, layer)
+            for i, layer in enumerate(deck.metals)
+        }
+    )
+    return drawn
