@@ -1770,7 +1770,9 @@ of the same net. It is written to the DEF as `SPECIALNETS` wiring
 
 - **The stub starts from wiring on the pin's own layer** (a strap, ring or
   rail `pdngen` drew). klt adds no vias: put a strap of that layer in
-  `power.straps`, and `pdngen` ties it to the rest of the grid.
+  `power.straps`, and `pdngen` ties it to the rest of the grid. A top-level
+  pin of the net that has no such wiring under it is not a starting point, and
+  abutting one does not count as connected.
 - That wiring must lie straight out from a boundary edge of the pin. A strap
   running **along** the edge (a vertical strap beside a left or right pin)
   always qualifies. A strap running **into** the edge must overlap the pin

@@ -551,7 +551,6 @@ def _validate_macro_entry(
         **macro_pg_record(
             lef_path,
             macro_record["name"],
-            macro_record["pins"],
             macro.get("pg_pin_stubs"),
             label,
         ),

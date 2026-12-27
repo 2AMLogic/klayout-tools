@@ -15,9 +15,9 @@ from pathlib import Path
 
 import pytest
 
-from klayout_tools import place_and_route_macro_pg_contact as contact
 from klayout_tools.pdk import lef_files
 from klayout_tools.place_and_route import PlaceAndRouteError, run_place_and_route
+from test_place_and_route_macro_pg_contact import supply_overlaps
 from test_post_route_sta import _LIVE_ONLY
 
 pytestmark = pytest.mark.usefixtures("real_build_identity_git")
@@ -134,22 +134,6 @@ def _request(
     return str(path)
 
 
-def _supply_overlaps(report: dict, tmp_path: Path) -> list[str]:
-    """Layers on which VDD and VSS wiring overlap, from the routed DEF."""
-    tech_lef = lef_files("sky130_fd_sc_hd", variant="sky130A")["tech_lef"]
-    lefs = [tech_lef, str(tmp_path / "pgblk.lef")]
-    design = contact._Def(Path(report["def_path"]).read_text(), {"u_blk"})
-    metal = [
-        contact._metal(contact._read(design.reduced(net), lefs, design.dbu_um))
-        for net in ("VDD", "VSS")
-    ]
-    return [
-        layer
-        for layer in sorted(set(metal[0]) & set(metal[1]))
-        if not (metal[0][layer] & metal[1][layer]).is_empty()
-    ]
-
-
 @_LIVE_ONLY
 def test_live_an_obstructed_boundary_pin_is_reported_untouched(tmp_path, monkeypatch):
     monkeypatch.setenv("PDK", "sky130A")
@@ -208,4 +192,6 @@ def test_live_stubs_connect_both_pins_without_shorts(tmp_path, monkeypatch, chan
     assert (block["status"], block["untouched"]) == ("measured", [])
     assert not any("macro P/G pin" in w for w in report["warnings"])
     assert report["stages"][-1]["route_drc_violation_count"] == 0
-    assert _supply_overlaps(report, tmp_path) == []
+    tech_lef = lef_files("sky130_fd_sc_hd", variant="sky130A")["tech_lef"]
+    block_lef = str(tmp_path / "pgblk.lef")
+    assert supply_overlaps(report["def_path"], tech_lef, block_lef) == []

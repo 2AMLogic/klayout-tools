@@ -31,6 +31,7 @@ _HEADER_RE = re.compile(
     r"^\s*(?:VERSION|DIVIDERCHAR|BUSBITCHARS|DESIGN|UNITS|DIEAREA)\b[^;]*;", re.M
 )
 _UNITS_RE = re.compile(r"\bUNITS\s+DISTANCE\s+MICRONS\s+(\d+)\s*;")
+_END_DESIGN_RE = re.compile(r"^[ \t]*END[ \t]+DESIGN\b", re.M)
 
 
 class _Unmeasured(Exception):
@@ -42,8 +43,9 @@ def _unescape(name: str) -> str:
 
 
 def _records(text: str, section: str) -> list[list[str]]:
-    """The token lists of one DEF section's ``- ... ;`` records; ``[]`` for an
-    absent section. A truncated or miscounted section is unmeasurable."""
+    """The token lists of one DEF section's ``- name ... ;`` records; ``[]`` for
+    an absent section. A truncated, miscounted or malformed section is
+    unmeasurable."""
     head = re.search(rf"^\s*{section}\s+(\d+)\s*;", text, re.M)
     if head is None:
         return []
@@ -55,6 +57,8 @@ def _records(text: str, section: str) -> list[list[str]]:
     for token in text[head.end() : end.start()].split():
         record.append(token)
         if token == ";":
+            if len(record) < 3 or record[0] != "-":
+                raise _Unmeasured(f"the DEF's {section} section has a malformed record")
             records.append(record)
             record = []
     if record or len(records) != int(head.group(1)):
@@ -78,9 +82,12 @@ class _Def:
     records, and which net every macro pin is on."""
 
     def __init__(self, text: str, instances: set[str]) -> None:
+        # The reduced DEFs get their own terminator, so check the original's.
+        if _END_DESIGN_RE.search(text) is None:
+            raise _Unmeasured("the DEF has no END DESIGN, so it may be truncated")
         units = _UNITS_RE.search(text)
-        if units is None:
-            raise _Unmeasured("the DEF declares no UNITS DISTANCE MICRONS")
+        if units is None or int(units.group(1)) == 0:
+            raise _Unmeasured("the DEF declares no usable UNITS DISTANCE MICRONS")
         self.dbu_um = 1.0 / int(units.group(1))
         self.header = "\n".join(m.group(0) for m in _HEADER_RE.finditer(text))
         self.definitions = [

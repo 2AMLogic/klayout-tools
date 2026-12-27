@@ -160,3 +160,105 @@ def test_tcl_reports_what_blocks_the_path(tcl, shape, blocker):
 )
 def test_tcl_touch_needs_an_edge_not_a_corner(tcl, other, touches):
     assert int(tcl.eval(f"klt_pg_touches {{0 0 10 10}} {{{other}}}")) == touches
+
+
+#: The OpenDB objects ``klt_pg_stubs`` reads: one macro, one VDD pin on its left
+#: edge, and whatever wiring and top-level pin boxes the test sets.
+_DESIGN = """
+proc puts {line} { lappend ::out $line }
+proc ord::get_db_block {} { return block }
+proc ord::get_db {} { return db }
+proc db {method} { return {} }
+proc block {method args} {
+  switch -- $method {
+    getNets { return net }
+    getInsts - findInst { return inst }
+    getObstructions { return {} }
+    getBTerms { return [expr {[llength $::bpins] ? "bterm" : ""}] }
+    getDbUnitsPerMicron { return 1000 }
+  }
+}
+proc net {method} {
+  switch -- $method { getName { return VDD } getSWires { return swire } }
+}
+proc swire {method} { lmap rect $::wires { box $rect } }
+proc inst {method args} {
+  switch -- $method {
+    getName { return u_blk }
+    isPlaced { return 1 }
+    getMaster { return master }
+    getITerms - findITerm { return iterm }
+    getBBox { return [box {40000 40000 60000 50000}] }
+    getOrient { return R0 }
+  }
+}
+proc master {method} { return {} }
+proc iterm {method} {
+  switch -- $method {
+    getNet { return net }
+    getGeometries {
+      return [list [list layer [box {40000 46000 40600 47000}]]]
+    }
+  }
+}
+proc bterm {method} {
+  switch -- $method {
+    getName { return VDD } getNet { return net } getBPins { return bpin }
+  }
+}
+proc bpin {method} { lmap rect $::bpins { box $rect } }
+# A box object: a command of its own, as OpenDB hands out.
+proc box {rect} {
+  set name box[incr ::boxes]
+  interp alias {} $name {} box_method $rect
+  return $name
+}
+proc box_method {rect method} {
+  lassign $rect x1 y1 x2 y2
+  switch -- $method {
+    xMin { return $x1 } yMin { return $y1 } xMax { return $x2 } yMax { return $y2 }
+    isVia { return 0 } getTechLayer { return layer }
+  }
+}
+proc layer {method args} {
+  switch -- $method {
+    getName { return Metal2 } getSpacing { return 210 } getMinWidth { return 200 }
+    default { return 0 }
+  }
+}
+namespace eval odb {
+  proc dbSBox_create {swire layer args} {}
+}
+"""
+
+
+def _connect(tcl, *, wires: str = "", bpins: str = "") -> list[str]:
+    """The ``KLT_PG_STUB`` fields of running ``klt_pg_stubs`` on ``u_blk VDD``."""
+    tcl.eval("namespace eval ord {}")
+    tcl.eval(_DESIGN)
+    tcl.eval(f"set ::out {{}}; set ::wires {{{wires}}}; set ::bpins {{{bpins}}}")
+    tcl.eval("klt_pg_stubs [list u_blk VDD]")
+    (line,) = tcl.splitlist(tcl.eval("set ::out"))
+    return line.split("\t")
+
+
+@pytest.mark.parametrize(
+    "bpins",
+    [
+        "{29750 0 30250 90000}",  # a gap to the pin
+        "{39500 0 40000 90000}",  # abutting it
+    ],
+    ids=["gap", "abutting"],
+)
+def test_tcl_a_top_level_pin_alone_is_not_a_grid_strap(tcl, bpins):
+    fields = _connect(tcl, bpins=bpins)
+
+    assert fields[:4] == ["KLT_PG_STUB", "u_blk", "VDD", "failed"]
+    assert "no wiring of the pin's net" in fields[-1]
+
+
+def test_tcl_a_farther_strap_wins_over_a_nearer_top_level_pin(tcl):
+    fields = _connect(tcl, wires="{29750 0 30250 90000}", bpins="{37000 0 37500 90000}")
+
+    assert fields[3] == "drawn"
+    assert [float(value) for value in fields[6:10]] == [29.75, 46.0, 40.0, 47.0]

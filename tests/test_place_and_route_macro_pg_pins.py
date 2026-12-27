@@ -72,6 +72,14 @@ END LIBRARY
 """
 
 
+def one_line_vdd_lef() -> str:
+    """:func:`macro_lef` with the whole VDD declaration on one line, among
+    otherwise multi-line pins."""
+    head, rest = macro_lef().split("  PIN VDD", 1)
+    body, tail = rest.split("END VDD", 1)
+    return f"{head}  PIN VDD {' '.join(body.split())} END VDD{tail}"
+
+
 def _macros(tmp_path: Path, *entries: dict, lef: str | None = None) -> list[dict]:
     """Validated records for ``request.macros`` entries of one ``pgblk``."""
     (tmp_path / "blk.lef").write_text(lef or macro_lef(), encoding="utf-8")
@@ -111,6 +119,19 @@ def test_record_lists_the_supply_pins_and_defaults_to_no_stubs(tmp_path):
 def test_pg_pin_stubs_must_be_a_boolean(tmp_path, value):
     with pytest.raises(PlaceAndRouteError, match="pg_pin_stubs must be a boolean"):
         _macros(tmp_path, {"pg_pin_stubs": value})
+
+
+@pytest.mark.parametrize("stubs", [False, True])
+def test_a_pin_declared_on_one_line_is_a_supply_pin(tmp_path, stubs):
+    lef = one_line_vdd_lef()
+    assert any("PIN VDD" in line and "END VDD" in line for line in lef.splitlines())
+
+    (macro,) = _macros(tmp_path, {"pg_pin_stubs": stubs}, lef=lef)
+
+    assert macro["power_ground_pins"] == ["VDD", "VSS"]
+    assert macro["power_ground_layers"] == ["Metal2"]
+    calls = [line for line in _script([macro]) if line.startswith("klt_pg_stubs [")]
+    assert calls == (["klt_pg_stubs [list u_blk VDD u_blk VSS]"] if stubs else [])
 
 
 def test_stubs_on_a_macro_without_supply_pins_are_rejected(tmp_path):

@@ -6,8 +6,10 @@ from pathlib import Path
 
 import pytest
 
+from klayout_tools import place_and_route_macro_pg_contact as contact
+from klayout_tools.lef_header import read_lef_header
 from klayout_tools.place_and_route_macro_pg_contact import contact_report
-from test_place_and_route_macro_pg_pins import _macros, macro_lef
+from test_place_and_route_macro_pg_pins import _macros, macro_lef, one_line_vdd_lef
 
 _TECH_LEF = (
     """VERSION 5.8 ;
@@ -208,9 +210,30 @@ def test_an_escaped_instance_name_is_matched_and_echoed(tmp_path):
         (_def(component="u_else"), "places no component named u_blk"),
         (_def().replace("END SPECIALNETS", ""), "SPECIALNETS section has no END"),
         (_def().replace("COMPONENTS 2 ;", "COMPONENTS 3 ;"), "incomplete"),
-        (_def().replace("UNITS DISTANCE MICRONS 1000 ;", ""), "no UNITS"),
+        (_def().replace("UNITS DISTANCE MICRONS 1000 ;", ""), "no usable UNITS"),
+        (_def().replace("MICRONS 1000 ;", "MICRONS 0 ;"), "no usable UNITS"),
+        (_def().split("SPECIALNETS")[0], "no END DESIGN"),
+        (
+            _def({"VDD": _VDD_TOUCHING, "VSS": _VSS_TOUCHING}).replace(
+                "END DESIGN", ""
+            ),
+            "no END DESIGN",
+        ),
+        (
+            _def().replace("- u0 some_std_cell + PLACED ( 1000 1000 ) N ;", ";"),
+            "COMPONENTS section has a malformed record",
+        ),
     ],
-    ids=["component", "truncated", "miscounted", "units"],
+    ids=[
+        "component",
+        "truncated",
+        "miscounted",
+        "units",
+        "zero-units",
+        "cut-after-components",
+        "no-end-design",
+        "empty-record",
+    ],
 )
 def test_a_def_that_cannot_be_checked_is_unmeasured(tmp_path, text, reason):
     report = _report(tmp_path, text)
@@ -254,3 +277,70 @@ def test_macros_without_supply_pins_have_nothing_to_measure(tmp_path):
     macros = _macros(tmp_path, lef=macro_lef(supplies=False))
 
     assert contact_report(None, "tech.lef", macros)["untouched"] == []
+
+
+def test_a_pin_declared_on_one_line_is_still_checked(tmp_path):
+    macros = _macros(tmp_path, lef=one_line_vdd_lef())
+
+    report = _report(tmp_path, _def({"VSS": _VSS_TOUCHING}), macros)
+
+    assert report["untouched"] == [{"instance": "u_blk", "pin": "VDD", "net": "VDD"}]
+
+
+def supply_overlaps(def_path: str, tech_lef: str, block_lef: str) -> list[str]:
+    """Routing layers on which VDD and VSS wiring overlap or share an edge, in
+    a DEF placing the macro as ``u_blk``."""
+    routing = {
+        layer["name"]
+        for layer in read_lef_header(tech_lef)["layers"]
+        if layer["type"] == "ROUTING"
+    }
+    design = contact._Def(Path(def_path).read_text(encoding="utf-8"), {"u_blk"})
+    # A region reads from its layout, so both layouts must outlive the check.
+    layouts = [
+        contact._read(design.reduced(net), [tech_lef, block_lef], design.dbu_um)
+        for net in ("VDD", "VSS")
+    ]
+    vdd, vss = (
+        {
+            name: region
+            for name, region in contact._metal(layout).items()
+            if name in routing and not region.is_empty()
+        }
+        for layout in layouts
+    )
+    assert vdd and vss, "no supply wiring to compare"
+    return sorted(
+        layer
+        for layer in set(vdd) & set(vss)
+        if contact._touches(vdd[layer], vss[layer])
+    )
+
+
+@pytest.mark.parametrize(
+    "layer,y,shorted",
+    [
+        ("Metal2", 10000, ["Metal2"]),  # the same stripe
+        ("Metal2", 10500, ["Metal2"]),  # overlapping
+        ("Metal2", 11000, ["Metal2"]),  # a shared edge conducts
+        ("Metal2", 11100, []),  # disjoint
+        ("Metal3", 10000, []),  # another layer
+    ],
+    ids=["identical", "overlapping", "shared-edge", "disjoint", "other-layer"],
+)
+def test_the_live_no_shorts_helper_sees_a_short(tmp_path, layer, y, shorted):
+    text = _def(
+        {
+            "VDD": _stripe("Metal2", (10000, 10000), (20000, 10000)),
+            "VSS": _stripe(layer, (10000, y), (20000, y)),
+        }
+    )
+    (tmp_path / "top.def").write_text(text, encoding="utf-8")
+    (tmp_path / "tech.lef").write_text(_TECH_LEF, encoding="utf-8")
+    (tmp_path / "blk.lef").write_text(macro_lef(), encoding="utf-8")
+
+    found = supply_overlaps(
+        *(str(tmp_path / name) for name in ("top.def", "tech.lef", "blk.lef"))
+    )
+
+    assert found == shorted

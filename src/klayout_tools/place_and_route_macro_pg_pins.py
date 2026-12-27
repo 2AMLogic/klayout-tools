@@ -13,11 +13,12 @@ obstructed above and below cannot be connected that way. This module holds:
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 from ._tcl import tcl_literal
-from .lef_header import read_lef_macro_pin_ports
+from .extract_spef_def import def_tokens
 from .place_and_route_base import PlaceAndRouteError
 from .place_and_route_macro_pg_contact import contact_report
 
@@ -27,57 +28,78 @@ _WARNING = "macro P/G pin (issue #11122): "
 _WARNING_PINS = 10
 
 
-def _supply_pins(pins: list[dict[str, Any]]) -> list[str]:
-    return sorted(
-        pin["name"]
-        for pin in pins
-        if (pin.get("use") or "").upper() in ("POWER", "GROUND")
-    )
+def _block_name(keyword: str, tokens: Iterator[str]) -> str | None:
+    """What ``END`` repeats to close this block; ``None`` for a bare ``END``."""
+    if keyword == "PIN":
+        return next(tokens, "")
+    return keyword if keyword == "TIMING" else None
 
 
-def _macro_power_ground_layers(
-    lef_path: str, macro_cell_name: str, pins: list[dict[str, Any]]
-) -> list[str]:
-    """Every routing layer the macro's ``USE POWER``/``USE GROUND`` pins
-    actually have ``PORT`` geometry on, in LEF declaration order (issue
-    #2635).
+def _lef_pin_statements(
+    tokens: Iterator[str], cell: str
+) -> Iterator[tuple[str, str, list[str]]]:
+    """``(pin, keyword, arguments)`` for each statement inside a ``PIN`` of
+    ``MACRO cell``, its ``PORT`` blocks included."""
+    for word in tokens:
+        if word.upper() == "MACRO" and next(tokens, None) == cell:
+            break
+    #: The open blocks, by the name that closes each.
+    blocks: list[str | None] = [cell]
+    for word in tokens:
+        keyword = word.upper()
+        if keyword == "END":
+            if blocks.pop() is not None:
+                next(tokens, None)
+            if not blocks:
+                return
+        elif keyword in ("PIN", "PORT", "OBS", "DENSITY", "TIMING"):
+            blocks.append(_block_name(keyword, tokens))
+        elif keyword != ";":
+            # A statement: its arguments run to the next ``;``.
+            args = list(iter(lambda: next(tokens, ";"), ";"))
+            pin = blocks[1] if len(blocks) > 1 else None
+            if pin is not None and args:
+                yield pin, keyword, args
 
-    This is what :func:`_macro_pdn_grid_lines` needs to emit an
-    ``add_pdn_connect`` for a macro PDN grid: pdngen rejects a macro grid
-    that produces no shapes or vias at all (live-verified against OpenROAD
-    26Q3: ``[WARNING PDN-0232] The grid "..." does not contain any shapes or
-    vias`` followed by ``[ERROR PDN-0233] Failed to generate full power
-    grid``), and the connection's lower layer is by definition the layer the
-    macro exposes its own P/G pins on. Derived from the LEF rather than
-    asked for in the request because the LEF is the authority on it and a
-    caller restating it is a chance to restate it wrong.
 
-    ``[]`` when the macro declares no P/G pin with a ``PORT`` at all -- a
-    legitimate state (an analog block whose supplies are routed as ordinary
-    signals), handled by the caller rather than treated as an error here.
+def _lef_supply_pins(lef_path: str, cell: str) -> dict[str, list[str]]:
+    """``{pin: [PORT layer, ...]}`` for the ``USE POWER``/``USE GROUND`` pins
+    of ``MACRO cell``, in LEF declaration order.
+
+    Read token by token. The header reader needs ``PIN`` and ``END`` on their
+    own lines, and a pin it skips would be missing from both the stubs and the
+    contact report.
     """
-    pg_pin_names = set(_supply_pins(pins))
-    if not pg_pin_names:
-        return []
-    ports = read_lef_macro_pin_ports(lef_path).get(macro_cell_name, {})
-    layers: list[str] = []
-    for pin_name, port_list in ports.items():
-        if pin_name not in pg_pin_names:
-            continue
-        for port in port_list:
-            if port["layer"] not in layers:
-                layers.append(port["layer"])
-    return layers
+    with open(lef_path, encoding="utf-8", errors="replace") as handle:
+        tokens = def_tokens(handle.read())
+    uses: dict[str, str] = {}
+    #: ``{pin: {layer: None}}``, an ordered set.
+    layers: dict[str, dict[str, None]] = {}
+    for pin, keyword, args in _lef_pin_statements(tokens, cell):
+        if keyword == "USE":
+            uses[pin] = args[0].upper()
+        elif keyword == "LAYER":
+            layers.setdefault(pin, {})[args[0]] = None
+    return {
+        pin: list(layers.get(pin, {}))
+        for pin, use in uses.items()
+        if use in ("POWER", "GROUND")
+    }
 
 
 def macro_pg_record(
     lef_path: str,
     macro_cell_name: str,
-    pins: list[dict[str, Any]],
     stubs: Any,
     label: str,
 ) -> dict[str, Any]:
     """The supply-pin fields of one validated ``request.macros[]`` record.
+
+    ``power_ground_layers`` is every routing layer those pins have ``PORT``
+    geometry on, in LEF declaration order (issue #2635): the lower layer of the
+    ``add_pdn_connect`` a macro PDN grid needs (:func:`_macro_pdn_grid_lines`).
+    It is ``[]`` for a macro with no supply ``PORT`` at all, a legitimate state
+    the caller handles.
 
     ``stubs`` is the raw ``pg_pin_stubs`` value. Asking for stubs on a macro
     whose LEF gives no supply pin a ``PORT`` is an error: nothing could be
@@ -85,7 +107,8 @@ def macro_pg_record(
     """
     if stubs is not None and not isinstance(stubs, bool):
         raise PlaceAndRouteError(f"{label}.pg_pin_stubs must be a boolean")
-    layers = _macro_power_ground_layers(lef_path, macro_cell_name, pins)
+    pins = _lef_supply_pins(lef_path, macro_cell_name)
+    layers = list(dict.fromkeys(layer for ports in pins.values() for layer in ports))
     if stubs and not layers:
         raise PlaceAndRouteError(
             f"{label}.pg_pin_stubs needs a USE POWER/GROUND pin with PORT "
@@ -93,7 +116,7 @@ def macro_pg_record(
         )
     return {
         "power_ground_layers": layers,
-        "power_ground_pins": _supply_pins(pins),
+        "power_ground_pins": sorted(pins),
         "pg_pin_stubs": bool(stubs),
     }
 

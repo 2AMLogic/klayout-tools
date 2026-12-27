@@ -30,7 +30,8 @@ proc klt_pg_place {inst rect} {
 }
 
 # Every shape on `layer`, as {net owner description rect}: `net` is "" for a
-# shape on no net, `owner` the instance that carries it ("" for wiring).
+# shape on no net, `owner` the instance that carries it. Only special-net
+# wiring has owner "": a stub may start at it, or count as already connected.
 proc klt_pg_shapes {block layer} {
   set name [$layer getName]
   set shapes {}
@@ -83,7 +84,10 @@ proc klt_pg_shapes {block layer} {
     foreach bpin [$bterm getBPins] {
       foreach box [$bpin getBoxes] {
         if {[[$box getTechLayer] getName] ne $name} continue
-        lappend shapes [list $net_name "" "top-level pin [$bterm getName]" [klt_pg_box $box]]
+        # A top-level pin may stand alone, so it is not grid wiring. The
+        # owner has spaces, which no netlist instance name has.
+        set label "top-level pin [$bterm getName]"
+        lappend shapes [list $net_name "a top-level pin" $label [klt_pg_box $box]]
       }
     }
   }
