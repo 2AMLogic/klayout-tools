@@ -4,8 +4,9 @@ Issue #11339. The end-to-end behaviour is pinned by
 ``tests/test_lvs_tolerance_pairing.py``; these are the pieces underneath,
 each driven on its own: the connectivity refinement read over devices, the
 value route that finds an off-value block among identical siblings and leaves
-parallel devices alone, the refinement's deadline, and the confirm / restore /
-re-compare decisions of a trial.
+parallel devices alone, and the refinement's deadline. The confirm / restore /
+re-compare decisions of a trial are in
+``tests/test_lvs_tolerance_confirm.py``.
 """
 
 from __future__ import annotations
@@ -14,10 +15,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from klayout_tools import lvs
+from klayout_tools import lvs, lvs_timeout
 from klayout_tools import lvs_tolerance_pairing as pairing
-from klayout_tools import lvs_tolerance_passes as passes
-from klayout_tools.lvs_mismatch_tolerance import _ToleratedParam
 from klayout_tools.lvs_timeout import CompareTimeout
 
 # --------------------------------------------------------------------------- #
@@ -256,147 +255,39 @@ def test_cascade_refinement_obeys_the_pass_budget():
         )
 
 
-# --------------------------------------------------------------------------- #
-# Confirm, revert, resync
-# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize("slow", ["_refine", "_value_pairs"])
+def test_cascade_budget_is_checked_after_the_last_of_the_work(monkeypatch, slow):
+    """Time spent after the refinement's last round started, or collecting
+    proposals that come to nothing, still counts against the pass."""
+    import klayout.db as kdb
 
-
-class _Device:
-    def __init__(self, device_id):
-        self._id = device_id
-
-    def circuit(self):
-        return SimpleNamespace(name="top")
-
-    def id(self):
-        return self._id
-
-
-class _Netlist:
-    """Records ``set_parameter`` calls by ``(device id, parameter id)``."""
-
-    def __init__(self):
-        self.values = {}
-
-    def circuit_by_name(self, name):
-        return self
-
-    def device_by_id(self, device_id):
-        def set_parameter(param_id, value):
-            self.values[(device_id, param_id)] = value
-
-        return SimpleNamespace(set_parameter=set_parameter)
-
-
-def _snap(device_id, layout_value, reference_value):
-    return _ToleratedParam(
-        circuit_name="top",
-        device_id=device_id,
-        param_id=0,
-        display_name="r",
-        layout_value=layout_value,
-        reference_value=reference_value,
-        layout_device=f"${device_id}",
-        reference_device=f"R{device_id}",
-        device_class="rppd",
-        relative_delta=abs(layout_value - reference_value) / layout_value,
+    layout_netlist, reference_netlist = kdb.Netlist(), kdb.Netlist()
+    logger = _compared(
+        _sibling_blocks(layout_netlist, off_block=1),
+        _sibling_blocks(reference_netlist, bipolar_block=1),
     )
-
-
-def _outcome(matched, result=False):
-    logger = SimpleNamespace(device_matches=list(matched))
-    return passes._ToleranceOutcome(SimpleNamespace(logger=logger), result, None)
-
-
-def _apply(snaps, *, trial, compares, before):
-    """``_apply_and_compare`` on ``snaps``/``trial`` against the outcomes the
-    mocked compare returns in order: the result, the disclosures, the values
-    the reference netlist ended with, and how many compares ran."""
-    netlist = _Netlist()
-    calls = []
-
-    def compare(_budget):
-        calls.append(_budget)
-        return compares[len(calls) - 1]
-
-    outcome, disclosed = passes._apply_and_compare(
-        snaps,
-        trial=trial,
-        before=before,
-        budget=None,
-        compare=compare,
-        reference_netlist=netlist,
-        tolerance=0.01,
+    clock = [0.0]
+    monkeypatch.setattr(
+        lvs_timeout, "time", SimpleNamespace(monotonic=lambda: clock[0])
     )
-    return outcome, disclosed, netlist.values, len(calls)
+    real = getattr(pairing, slow)
 
+    def overrun(*args, **kwargs):
+        result = real(*args, **kwargs)
+        clock[0] += 10.0
+        return result
 
-def test_trial_confirmed_by_a_better_compare_is_disclosed():
-    """The compare matched the pair and more devices than before: the snap
-    stays, one disclosure per record, and no second compare."""
-    pair = pairing._CascadePair(_Device(1), _Device(1), [_snap(1, 1000.5, 1000.0)])
-    after = _outcome([(_Device(1), _Device(1))])
+    monkeypatch.setattr(pairing, slow, overrun)
+    if slow == "_value_pairs":
+        # No refinement and, below every delta, no proposal either.
+        monkeypatch.setattr(pairing, "_circuit_pair", lambda a, b: None)
 
-    outcome, disclosed, values, compares = _apply(
-        pair.records, trial=[pair], compares=[after], before=_outcome([])
-    )
-
-    assert outcome is after
-    assert len(disclosed) == 1
-    assert values == {(1, 0): 1000.5}
-    assert compares == 1
-
-
-def test_trial_that_moves_the_failure_elsewhere_is_reverted():
-    """A pair the compare matched without matching more devices than before
-    gained nothing: every trial value goes back, the previous outcome stands,
-    nothing is disclosed, and no second compare runs."""
-    pair = pairing._CascadePair(_Device(1), _Device(1), [_snap(1, 1000.5, 1000.0)])
-    before = _outcome([(_Device(9), _Device(9))])
-    after = _outcome([(_Device(1), _Device(1))])
-
-    outcome, disclosed, values, compares = _apply(
-        pair.records, trial=[pair], compares=[after], before=before
-    )
-
-    assert outcome is before
-    assert disclosed == []
-    assert values == {(1, 0): 1000.0}
-    assert compares == 1
-
-
-def test_partly_confirmed_trial_restores_the_rest_and_compares_again():
-    """Of two proposed pairs the compare matched one and improved on the
-    pass before it: that pair is disclosed, the other's values are restored,
-    and the outcome is the compare that ran on the restored values."""
-    first = pairing._CascadePair(_Device(1), _Device(1), [_snap(1, 1000.5, 1000.0)])
-    second = pairing._CascadePair(_Device(2), _Device(2), [_snap(2, 500.35, 500.0)])
-    resync = _outcome([(_Device(1), _Device(1))])
-
-    outcome, disclosed, values, compares = _apply(
-        [*first.records, *second.records],
-        trial=[first, second],
-        compares=[_outcome([(_Device(1), _Device(1))]), resync],
-        before=_outcome([]),
-    )
-
-    assert outcome is resync
-    assert len(disclosed) == 1
-    assert values == {(1, 0): 1000.5, (2, 0): 500.0}
-    assert compares == 2
-
-
-def test_ordinary_snaps_are_disclosed_without_a_trial():
-    """A snap proposed on a pair the previous compare had already paired is
-    disclosed as it always was, whatever this compare then matched."""
-    snaps = [_snap(1, 1000.5, 1000.0)]
-    after = _outcome([])
-
-    outcome, disclosed, values, compares = _apply(
-        snaps, trial=[], compares=[after], before=_outcome([])
-    )
-
-    assert outcome is after
-    assert len(disclosed) == 1
-    assert values == {(1, 0): 1000.5}
-    assert compares == 1
+    with pytest.raises(CompareTimeout):
+        pairing._cascade_pairs(
+            logger,
+            0.01 if slow == "_refine" else 1e-6,
+            excluded_parameters=None,
+            equivalent_classes=None,
+            hints={},
+            compare_timeout_s=5.0,
+        )

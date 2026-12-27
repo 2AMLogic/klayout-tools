@@ -111,6 +111,8 @@ def unique_device_pairs(
         sides.append(_circuit_graph(circuit, shared_pins=shared, roles=roles))
         check()
     colors, _rounds = _refine(sides, check)
+    # `_refine` observes the deadline as each round starts, not after the last.
+    check()
 
     members: dict[int, list[list[Any]]] = {}
     for side, (circuit, graph) in enumerate(zip(circuits, sides, strict=True)):
@@ -201,17 +203,16 @@ def _by_class(
 ) -> dict[str, tuple[list[Any], list[Any]]]:
     """The unmatched devices grouped by device class, an
     ``options.device_class_pairs`` pair counted as one class on its
-    reference-side name."""
+    reference-side name. The mapping is directed, layout to reference, so it
+    renames layout devices only: applied to the reference side too it would
+    move a class named on both sides of the request a second time."""
     fold = {layout: reference for layout, reference in equivalent_classes or ()}
     groups: dict[str, tuple[list[Any], list[Any]]] = {}
 
-    def group(device: Any) -> str:
-        name = device.device_class().name.lower()
-        return fold.get(name, name)
-
-    for devices, side in ((layout_only, 0), (reference_only, 1)):
+    for devices, side, renames in ((layout_only, 0, fold), (reference_only, 1, {})):
         for device in devices:
-            groups.setdefault(group(device), ([], []))[side].append(device)
+            name = device.device_class().name.lower()
+            groups.setdefault(renames.get(name, name), ([], []))[side].append(device)
     return groups
 
 
@@ -300,8 +301,8 @@ def _cascade_pairs(
     """The in-tolerance device pairs behind the unmatched cascade, with the
     pass budget the refinement charged.
 
-    Raises :class:`CompareTimeout` when the refinement outlives that budget,
-    before anything is snapped.
+    Raises :class:`CompareTimeout` when collecting the proposals outlives
+    that budget, before anything is snapped -- whether or not there are any.
     """
     budget = CompareBudget(compare_timeout_s)
     pairs: dict[tuple[tuple[str, int], tuple[str, int]], _CascadePair] = {}
@@ -328,4 +329,5 @@ def _cascade_pairs(
             key = _pair_key(pair.layout_device, pair.reference_device)
             if key is not None:
                 pairs.setdefault(key, pair)
+    budget.check()
     return list(pairs.values()), budget

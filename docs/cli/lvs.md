@@ -7122,13 +7122,22 @@ Notes on the semantics:
   called — which recovers a whole compare that collapsed. Each proposed pair
   whose every differing parameter is within the tolerance is snapped and a
   real `compare()` runs, and **the comparer confirms the recovery**: a pair it
-  matched, in a compare that matched strictly more devices than the one
-  before, is disclosed as `device.parameter_tolerated` like any other snap;
-  anything else is restored to its original value and the compare re-run.
+  matched, on corresponding nets, in a compare that matched strictly more
+  devices than the one before, is disclosed as `device.parameter_tolerated`
+  like any other snap; anything else is restored to its original value and the
+  compare re-run, until every pair still snapped is confirmed by the compare
+  the report is built from. **Corresponding nets:** a match of the two devices
+  is not enough, since the comparer can match them across nets it reports as
+  conflicting. Each terminal's nets must have been matched with each other, or
+  else be matched with no other net, carry the same shared pin names and
+  connect the same paired devices (in the same terminal roles) and subcircuit
+  pins. A confirming compare that exceeds `compare_timeout_s` restores every
+  proposal and reports `inconclusive` with `compare.timeout`.
   Nothing is asserted on the comparer (no `hints.rejected`, no
   `topology.net_anchors_derived` entry), and a rewired passive with an
-  in-tolerance value reports the `device.unmatched`/`net.unmatched` it
-  reports without the option.
+  in-tolerance value is not presented as a parameter difference. Where the two
+  netlists leave open *which* device is miswired (no pin name tells the nets
+  apart), the comparer's choice stands, as it would with the values equal.
   **Known limit:** devices that share all their nets. Several passives across
   the same pins are interchangeable, so the comparer would pair them
   arbitrarily once their values agree, and the value route leaves such a

@@ -9,7 +9,9 @@ verdict is never re-derived from the event classification. An ordinary snap
 was proposed on a pair the previous compare had already paired, so it is
 disclosed as it always was. A cascade pair
 (:mod:`klayout_tools.lvs_tolerance_pairing`) was only *proposed*, so it is
-disclosed only once the compare confirms it.
+disclosed only once the compare confirms it *and*
+(:mod:`klayout_tools.lvs_tolerance_evidence`) the two devices' terminals sit
+on corresponding nets.
 """
 
 from __future__ import annotations
@@ -22,7 +24,8 @@ from .lvs_base import _MAX_TOLERANCE_PASSES
 from .lvs_comparer_setup import _ComparerSetup, _setup_comparer
 from .lvs_mismatch_tolerance import _ToleratedParam
 from .lvs_timeout import CompareBudget, CompareTimeout
-from .lvs_tolerance_pairing import _cascade_pairs, _CascadePair, _pair_key
+from .lvs_tolerance_evidence import _confirmed_pairs
+from .lvs_tolerance_pairing import _cascade_pairs, _CascadePair
 
 if TYPE_CHECKING:
     from .lvs_mismatch import ExcludedParameters
@@ -36,22 +39,8 @@ class _ToleranceOutcome(NamedTuple):
     timeout: CompareTimeout | None
 
 
-def _settle_cascade_pairs(
-    trial: Sequence[_CascadePair], logger: Any
-) -> tuple[list[_ToleratedParam], list[_ToleratedParam]]:
-    """Split a trial's snap records into those whose device pair the
-    re-run compare matched, and the rest."""
-    matched = {
-        key
-        for a, b in (getattr(logger, "device_matches", None) or ())
-        if (key := _pair_key(a, b)) is not None
-    }
-    kept: list[_ToleratedParam] = []
-    reverted: list[_ToleratedParam] = []
-    for pair in trial:
-        key = _pair_key(pair.layout_device, pair.reference_device)
-        (kept if key is not None and key in matched else reverted).extend(pair.records)
-    return kept, reverted
+def _records(pairs: Sequence[_CascadePair]) -> list[_ToleratedParam]:
+    return [record for pair in pairs for record in pair.records]
 
 
 def _apply_and_compare(
@@ -69,14 +58,22 @@ def _apply_and_compare(
 
     An ordinary snap was proposed on a pair the previous compare had already
     paired, so it is disclosed as before (issue #589). A trial pair is
-    disclosed only when this compare matched it *and* matched strictly more
-    devices than the pass before it: a snap that only moves the failure to
-    another device -- a rewired passive the comparer pairs once its values
-    agree, at the expense of the device it was rewired off -- gained nothing,
-    so every trial record is restored, the netlists are what the previous pass
-    saw, that pass's outcome stands and nothing is disclosed. Otherwise the
-    records of the pairs it did not match are restored, followed by one more
-    compare when there were any, so the outcome reflects the restored values.
+    disclosed only when the compare the report is built from confirms it
+    (:func:`~klayout_tools.lvs_tolerance_evidence._confirmed_pairs`) and
+    matched strictly more devices than the pass before the trial: a snap
+    that only moves the failure to another device -- a rewired passive the
+    comparer pairs once its values agree, at the expense of the device it was
+    rewired off -- gained nothing. Unconfirmed pairs are restored and the
+    compare re-run, and since that can unpair a pair confirmed a moment ago,
+    it repeats until every pair still snapped is confirmed by the latest
+    compare. When none is left, nothing was gained, or that has not settled
+    after :data:`_MAX_TOLERANCE_PASSES` compares, every trial record is
+    restored, so the netlists are what the previous pass saw, that pass's
+    outcome stands and nothing is disclosed.
+
+    A trial compare that times out confirms nothing either way: every trial
+    record is restored and the timed-out outcome is returned, so the report
+    is inconclusive rather than the previous pass's verdict.
 
     The snap helpers are called through the :mod:`klayout_tools.lvs` facade,
     as the passes always have: it is the seam the retry tests stub.
@@ -87,14 +84,26 @@ def _apply_and_compare(
     outcome = compare(budget)
     if not trial:
         return outcome, [lvs._tolerance_disclosure(snap, tolerance) for snap in snaps]
-    kept, reverted = _settle_cascade_pairs(trial, outcome.setup.logger)
-    if not kept or _matched_devices(outcome) <= _matched_devices(before):
-        lvs._apply_tolerance_snaps(reference_netlist, snaps, to_layout=False)
-        return before, []
-    lvs._apply_tolerance_snaps(reference_netlist, reverted, to_layout=False)
-    if reverted:
+    pending = trial
+    # The cap bounds the re-compares should each rollback unpair one more pair.
+    for _round in range(_MAX_TOLERANCE_PASSES):
+        if outcome.timeout is not None:
+            break
+        confirmed = _confirmed_pairs(pending, outcome.setup.logger)
+        if not confirmed or _matched_devices(outcome) <= _matched_devices(before):
+            break
+        if len(confirmed) == len(pending):
+            return outcome, [
+                lvs._tolerance_disclosure(snap, tolerance) for snap in _records(pending)
+            ]
+        unconfirmed = [pair for pair in pending if pair not in confirmed]
+        lvs._apply_tolerance_snaps(
+            reference_netlist, _records(unconfirmed), to_layout=False
+        )
+        pending = confirmed
         outcome = compare(None)
-    return outcome, [lvs._tolerance_disclosure(snap, tolerance) for snap in kept]
+    lvs._apply_tolerance_snaps(reference_netlist, _records(pending), to_layout=False)
+    return (before if outcome.timeout is None else outcome), []
 
 
 def _matched_devices(outcome: _ToleranceOutcome) -> int:

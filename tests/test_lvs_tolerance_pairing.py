@@ -17,9 +17,9 @@ class, and by the connectivity refinement of ``options.derive_net_anchors``
 read over devices. ``klayout_tools.lvs_tolerance_passes`` snaps each proposal
 and lets a real ``compare()`` confirm it. These tests pin the recovery, its
 negative controls (a tolerance below the delta, a rewired device, the option
-omitted, parallel devices). The refinement, the value route, the deadline and
-the confirm/revert decisions are driven on their own in
-``tests/test_lvs_tolerance_pairing_units.py``.
+omitted, parallel devices). The refinement, the value route and the deadline
+are driven on their own in ``tests/test_lvs_tolerance_pairing_units.py``, the
+confirm/revert decisions in ``tests/test_lvs_tolerance_confirm.py``.
 """
 
 from __future__ import annotations
@@ -32,6 +32,7 @@ import pytest
 from klayout_tools import lvs
 from klayout_tools.lvs import run_lvs
 from klayout_tools.lvs_base import CATEGORY_TOPOLOGY_NET_ANCHORS_DERIVED
+from klayout_tools.lvs_timeout import CompareTimeout
 
 # The issue's reproduction, verbatim: a two-terminal passive whose far end
 # also touches a bipolar the layout side never extracted, so the only route
@@ -251,6 +252,122 @@ def test_rewired_resistor_is_not_presented_as_a_parameter_difference(
     assert not any(
         m["category"] == lvs.CATEGORY_DEVICE_PROPERTY for m in report["mismatches"]
     )
+
+
+def test_resistor_the_comparer_matches_across_conflicting_nets_is_not_disclosed(
+    tmp_path,
+):
+    """With ``Q1`` out of the reference the comparer *matches* a resistor moved
+    from ``a`` to ``s`` once its values agree, reporting the two nets as
+    conflicting. A match alone is no evidence that only the values differed:
+    the moved resistor is not disclosed and stays unmatched, while the
+    untouched one is still recovered."""
+    report = _report(
+        tmp_path,
+        _LAYOUT_SPICE.replace("X$1 a x b rppd", "X$1 s x b rppd"),
+        _REFERENCE_SPICE.replace("Q1 x g s npn\n", ""),
+        top="top",
+        deck="sg13g2",
+        tolerance=0.01,
+    )
+
+    assert report["status"] == "mismatch"
+    assert {m["device"]["layout"] for m in _tolerated(report)} == {"\\$2"}
+    assert _unmatched_devices(report) == [
+        ("layout", "rppd", "\\$1"),
+        ("reference", "RPPD", "1"),
+    ]
+
+
+def test_rollback_leaves_no_disclosure_for_a_pair_it_unpaired(tmp_path):
+    """The trial compare matches two of the proposed pairs; restoring a
+    rejected one leaves a compare that matches nothing. A disclosure for the
+    pair that was matched only a moment before would describe a netlist the
+    report was not built from."""
+    report = _report(
+        tmp_path,
+        """
+.subckt top A B
+R1 D B 1000
+R2 D A 2002
+R3 C B 3003
+R4 D A 4004
+R5 E D 5005
+.ends
+""",
+        """
+.subckt top A B
+R1 D B 1000
+R2 D A 2000
+R3 C B 3000
+R4 D A 4000
+R5 C D 5000
+.ends
+""",
+        top="top",
+        tolerance=0.01,
+    )
+
+    assert report["status"] == "mismatch"
+    assert report["counts"]["devices"]["matched"] == 0
+    assert not _tolerated(report)
+
+
+def test_confirming_compare_that_times_out_is_inconclusive(tmp_path, monkeypatch):
+    """A confirming compare that runs out of time decides nothing: the report
+    is ``inconclusive``, not the first compare's ``mismatch``."""
+    guarded = lvs._guarded_compare
+    calls = []
+
+    def second_times_out(*args):
+        calls.append(args)
+        if len(calls) == 1:
+            return guarded(*args)
+        return False, CompareTimeout(60.0, 61.0)
+
+    monkeypatch.setattr(lvs, "_guarded_compare", second_times_out)
+    report = _report(
+        tmp_path,
+        _SERIES_DIVIDER_LAYOUT,
+        _SERIES_DIVIDER_REFERENCE,
+        top="rdiv",
+        tolerance=0.001,
+    )
+
+    assert len(calls) == 2
+    assert report["status"] == "inconclusive"
+    assert _categories(report)["compare.timeout"] == 1
+    assert not _tolerated(report)
+    assert not _unmatched_devices(report)
+
+
+def test_device_class_mapping_is_applied_in_its_own_direction(tmp_path):
+    """``options.device_class_pairs`` naming each class as both a source and a
+    target: the grouping renames layout devices only, so both resistors are
+    still proposed."""
+    layout = tmp_path / "layout.spice"
+    layout.write_text(".subckt top A B C\nR1 A B 1000.5 AAA\nR2 B C 500.3 BBB\n.ends\n")
+    reference = tmp_path / "ref.spice"
+    reference.write_text(".subckt top A B C\nR1 A B 1000 BBB\nR2 B C 500 AAA\n.ends\n")
+    request = tmp_path / "request.json"
+    request.write_text(
+        json.dumps(
+            {
+                "layout": {"netlist": str(layout), "top": "top"},
+                "reference": {"netlist": str(reference), "top": "top"},
+                "options": {
+                    "parameter_tolerance": 0.01,
+                    "device_class_pairs": {"AAA": "BBB", "BBB": "AAA"},
+                },
+            }
+        )
+    )
+
+    report = run_lvs(str(request))
+
+    assert report["status"] == "match"
+    assert report["counts"]["devices"]["matched"] == 2
+    assert len(_tolerated(report)) == 2
 
 
 def test_residual_limits_stay_limited(tmp_path):
