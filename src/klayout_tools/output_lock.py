@@ -1,8 +1,12 @@
-"""Advisory ownership of persistent klt output directories (issue #2770).
+"""Advisory output-directory ownership for ``klt pex``, ``sim``,
+``place-and-route`` and ``sta``.
 
-Writers hold an OS lock on the artifact root for the duration of the run.
-Acquisition is non-blocking. A competing writer gets :class:`OutputDirLockedError` (``outdir_locked``).
-``klt equiv`` retries acquisition for a bounded time before reporting contention.
+Issue #2770. With several agents driving ``klt`` at once, two runs pointed at
+the same persistent artifact root can interleave writes and leave mixed
+artifacts with no error. This module is the one shared mechanism that
+prevents that: a run takes a **non-blocking, OS-backed advisory lock** on its
+artifact root for its lifetime and a competing run fails fast with
+:class:`OutputDirLockedError` (CLI: ``error.code == "outdir_locked"``).
 
 Design (clean-room; no third-party lock code was consulted):
 
@@ -148,18 +152,6 @@ class OutputLockUnavailableError(OutputLockError):
     """Ownership could not be established for a reason other than contention."""
 
     code = CODE_UNAVAILABLE
-
-
-def lock_details(exc: OutputLockError) -> dict[str, Any] | None:
-    """Structured lock owner details for error envelopes, if available."""
-    if not isinstance(exc, OutputDirLockedError):
-        return None
-    return {
-        "owner_pid": exc.owner_pid,
-        "owner_acquired_at": exc.owner_acquired_at,
-        "locked_directory": exc.locked_directory,
-        "relation": exc.relation,
-    }
 
 
 def _same_entry(path: Path, target: os.stat_result) -> bool:
@@ -483,9 +475,13 @@ def hold_output_dir(
 def owns_run(fn: Any) -> Any:
     """Decorator: give a public ``run_*`` entry point an ownership stack.
 
-    A top-level call gets an ``ExitStack`` that releases all locks on return
-    or exception. A nested call can inherit its parent's stack by passing
-    ``_ownership`` as a keyword argument.
+    The wrapped function takes a keyword-only ``_ownership``
+    :class:`contextlib.ExitStack`. A top-level call (``_ownership`` omitted)
+    gets a fresh stack that is closed -- releasing every lock entered on it,
+    on success or exception -- when the call returns; an internal nested call
+    passes its parent's stack through unchanged so ownership is inherited,
+    never re-acquired. Kept out of the entry points so their (baselined)
+    cyclomatic complexity does not grow for each integration site.
     """
 
     @functools.wraps(fn)

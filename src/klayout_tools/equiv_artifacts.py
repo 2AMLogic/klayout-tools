@@ -14,7 +14,8 @@ from typing import Any
 
 from .equiv_errors import EquivError
 from .equiv_stage import write_stage_record
-from .output_lock import CODE_LOCKED, OutputLockError, hold_output_dir, lock_details
+from .output_lock import CODE_LOCKED, OutputLockError, hold_output_dir
+from .output_lock_details import lock_details
 
 LOCK_WAIT_S = 600.0
 LOCK_POLL_S = 0.05

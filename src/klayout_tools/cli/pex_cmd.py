@@ -38,7 +38,8 @@ from .. import pex_async, pex_runset
 from .._broken_pipe import print_diagnostic
 from ..extract import ExtractError
 from ..extract_runset import parse_device_params
-from ..output_lock import OutputLockError, lock_details
+from ..output_lock import OutputLockError
+from ..output_lock_details import lock_details
 from ..pex import PexError, run_pex
 from ..pex_device_delta import (
     DEVICE_EQUIVALENCE_CODE,
