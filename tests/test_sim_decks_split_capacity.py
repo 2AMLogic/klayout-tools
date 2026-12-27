@@ -319,16 +319,12 @@ def test_a_launch_failure_that_is_not_a_capacity_refusal_prints_no_capacity_line
     report = _run(tmp_path, request, max_units_per_job=2)
 
     assert _capacity_lines(_stderr(capsys)) == []
-    assert [unit["status"] for unit in report["units"]] == [
-        "pass",
-        "pass",
-        "error",
-        "error",
-        "pass",
-    ]
+    assert [unit["status"] for unit in report["units"]] == ["pass"] * 2 + ["error"] * 3
     diagnostic = report["units"][2]["diagnostics"][0]
     assert diagnostic["code"] == "batch_error"
     assert _UNCLASSIFIED in diagnostic["message"]
+    # The fleet may have taken that launch, so its job keeps the one slot.
+    assert report["units"][4]["diagnostics"][0]["code"] == "batch_concurrency_held"
 
 
 def test_each_shard_waiting_under_a_cap_is_named_at_once(tmp_path, monkeypatch, capsys):
