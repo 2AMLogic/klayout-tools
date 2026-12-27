@@ -40,8 +40,8 @@ the full CLI/JSON reference):
   Rust crates can import `Layer`, `LayeredMedium` and `LayeredGreen` from
   `klt_mom_native::layered`. Construct the medium with `LayeredMedium::new`
   and call `greens_function(frequency_hz, source_um, field_um)` to obtain
-  the direct, image and remainder contributions. The production capacitance
-  solver starts using the kernel with #10059.
+  the direct, image and remainder contributions. `solver/shunt.rs` uses the kernel
+  for the complex layered Maxwell capacitance and shunt admittance.
 - `fullwave.rs` — frequency-domain, full-wave partial-impedance solve with a
   retarded free-space Green's function: extends the quasi-static/PEEC cores
   to a genuine frequency sweep, plus derived characteristic impedance and

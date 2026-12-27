@@ -197,10 +197,12 @@ def add_lvs_parser(
         action=argparse.BooleanOptionalAction,
         default=None,
         help=(
-            "write stage start/finish lines and a periodic heartbeat for "
-            "inline layout extraction to stderr (stdout stays the pure "
-            "response). Default: heartbeat lines only (every 30s of a long "
-            "stage) when stderr is not a TTY; --no-progress forces off"
+            "write stage start/finish lines and a periodic heartbeat to "
+            "stderr (stdout stays the pure response) for the gate-level "
+            "reference conversion, inline layout extraction, reference and "
+            "netlist preparation, and the compare. Default: heartbeat lines "
+            "only (every 30s of a long stage) when stderr is not a TTY; "
+            "--no-progress forces off"
         ),
     )
     add_expect_deck_hash_arg(lvs_parser)

@@ -1,0 +1,137 @@
+# `klt sim-replay`
+
+Grade whether two `klt sim` Monte Carlo reports **replay** each other: the same
+seed list, and the same value sample by sample within a declared tolerance. It
+reads the two saved reports and runs no simulation.
+
+```
+klt sim-replay <report_a.json> <report_b.json>
+               [--tolerance X] [--measurement-tolerance NAME=X]...
+               [--measurement NAME]... [--format text|json]
+```
+
+Both inputs are `klt sim --format json` reports, plain or gzipped (the form
+`klt sim --report-out report.json.gz` writes). Neither is modified.
+
+```sh
+klt sim request.json --format json > run_a.json
+klt sim request.json --format json > run_b.json
+klt sim-replay run_a.json run_b.json --tolerance 0 --format json
+```
+
+This compares two runs sample by sample. It does not compare distributions, and
+it cannot make a source that does not take the seed replay: see "How a per-unit
+seed reaches a transient-noise stream" in [`sim.md`](sim.md).
+
+## Pairing
+
+Samples are the `corners[]` entries that carry a `monte_carlo` record. They are
+paired by `corner_id` (the corner plus `/mc<sample_index>`), and each pair's
+`monte_carlo.seed`, `process_seed` and `mismatch_seed` must be equal.
+
+A sample list that differs or is incomplete is an **error** naming the first
+mismatch. The overlapping part is never compared on its own. That covers:
+
+- a sample in one report and not the other;
+- a seed that differs, or is missing;
+- a corner that does not hold samples `0` to `n-1` for the report's own
+  `environment.monte_carlo.n` (so two reports truncated the same way do not
+  pass each other);
+- a `corner_count` that disagrees with `corners[]`.
+
+With the default `monte_carlo.seed_scope: "per_corner"`, a corner's seeds
+depend on its position in the grid, so reordering the grid is a seed mismatch.
+
+## Tolerance
+
+The tolerance is **absolute**, in the measurement's own unit, and there is no
+default: every selected measurement needs one.
+
+- `--tolerance X` applies to every selected measurement.
+- `--measurement-tolerance NAME=X` (repeatable) overrides it for one
+  measurement. Naming a measurement that is not selected is an error.
+- `0` means exact equality.
+
+A pair differs when `abs(a - b) > X`, computed in IEEE double precision on the
+values as the reports record them. A negative or non-finite tolerance is
+refused.
+
+## Selection
+
+`--measurement NAME` (repeatable) picks the measurements to compare. Without
+it, every measurement either report samples is selected. A selected measurement
+missing from either report is an error.
+
+A figure computed over the whole grid (a `derive` entry, a `probit_sigma`
+entry) has no per-sample value. It is left out of the default selection, and
+naming it is an error.
+
+## Verdict
+
+| `status` | Exit | Meaning |
+| --- | --- | --- |
+| `pass` | `0` | every selected sample value was compared and none differs |
+| `fail` | `3` | at least one difference is above tolerance |
+| `inconclusive` | `4` | no difference above tolerance, but at least one selected pair could not be compared, or nothing was compared |
+| (none) | `1` | could not compare: bad input, different or incomplete seed list, missing measurement, missing or bad tolerance |
+| (none) | `2` | usage error, including a `--measurement-tolerance` that is not `NAME=X` |
+
+A pair is **not compared** when, on either side:
+
+- the sample's corner status is `error` or `inconclusive`;
+- the measurement's status is `error` or `inconclusive`;
+- the measurement has no finite value (including `not_reached` and an `absent`
+  optional measurement).
+
+Status is screened at both levels because a corner can be `inconclusive` (for
+example under `options.fail_on_diagnostic`) while its measurement still reads
+`pass` with a value. One errored measurement makes its corner `error`, so none
+of that sample's measurements are compared.
+
+A measurement that `fail`ed its `limits` still carries a real value and is
+compared. `klt sim-replay` grades agreement only, not `limits`.
+
+`inconclusive` exits `4` and not `0`, because exit `0` would read as "replay
+proven".
+
+## JSON output
+
+The [shared envelope](../json-contract.md): the payload on stdout for exits
+`0`, `3` and `4`; the error envelope on stderr with stdout empty for exit `1`.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `schema_version` | integer | `1` |
+| `status` | string | `pass`, `fail` or `inconclusive` |
+| `reports.a`, `reports.b` | object | `{path, content_hash}`: `path` is the `{path, scope}` [envelope](../json-contract.md#path-fields-envelope-vs-plain-string-issue-2073) against the checkout containing report A; `content_hash` is `sha256:<hex>` of the input file's bytes |
+| `sample_count` | integer | samples paired |
+| `compared_count` | integer | sample values compared, over all selected measurements |
+| `difference_count` | integer | compared values above tolerance |
+| `not_compared_count` | integer | selected pairs that could not be compared |
+| `measurements` | array | per measurement: `name`, `status`, `tolerance`, `compared_count`, `difference_count`, `not_compared_count`, `max_abs_difference` (`null` when nothing was compared) |
+| `differences` | array | one per value above tolerance: `measurement`, `corner_id`, `sample_index`, `value_a`, `value_b`, `abs_difference` (`null` if it overflows), `tolerance` |
+| `not_compared` | array | one per pair not compared: `measurement`, `corner_id`, `sample_index`, `value_a`, `value_b` (`null` when there is none), `reason` |
+
+```json
+{
+  "schema_version": 1,
+  "status": "fail",
+  "reports": {
+    "a": {"path": {"path": "run_a.json", "scope": "repo"}, "content_hash": "sha256:..."},
+    "b": {"path": {"path": "run_b.json", "scope": "repo"}, "content_hash": "sha256:..."}
+  },
+  "sample_count": 2,
+  "compared_count": 2,
+  "difference_count": 1,
+  "not_compared_count": 0,
+  "measurements": [
+    {"name": "vout", "status": "fail", "tolerance": 0.001, "compared_count": 2,
+     "difference_count": 1, "not_compared_count": 0, "max_abs_difference": 0.25}
+  ],
+  "differences": [
+    {"measurement": "vout", "corner_id": "tt/1.800V/27C/mc1", "sample_index": 1,
+     "value_a": 1.0, "value_b": 1.25, "abs_difference": 0.25, "tolerance": 0.001}
+  ],
+  "not_compared": []
+}
+```

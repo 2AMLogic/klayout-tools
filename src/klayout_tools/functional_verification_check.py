@@ -9,6 +9,7 @@ from . import functional_verification as fv
 from ._digest import matches_legacy_source_hash
 from ._provenance import INPUT_ROLE_SOURCE
 from ._report_verify import build_check_result, hash_check, load_committed_report
+from .functional_verification_command import resolve_command
 from .functional_verification_initial_state import resolve_module_plusargs
 from .functional_verification_run_inputs import resolve_run_inputs
 
@@ -28,6 +29,16 @@ def _digest(block: Any, path: str, key: str) -> str:
     return value
 
 
+def _file_pins(entries: Any, field: str) -> dict[str, str]:
+    if not isinstance(entries, list) or not entries:
+        raise _invalid_report(field)
+    pins = {}
+    for index, entry in enumerate(entries):
+        path = f"{field}[{index}]"
+        pins[f"{path}.sha256"] = _digest(entry, path, "sha256")
+    return pins
+
+
 def _input_pins(
     provenance: Any, sources: Any, synth: Any, has_sdf: bool
 ) -> dict[str, str]:
@@ -35,11 +46,7 @@ def _input_pins(
     pins = {
         "provenance.request_sha256": _digest(provenance, "provenance", "request_sha256")
     }
-    if not isinstance(sources, list) or not sources:
-        raise _invalid_report("environment.sources")
-    for index, source in enumerate(sources):
-        path = f"environment.sources[{index}]"
-        pins[f"{path}.sha256"] = _digest(source, path, "sha256")
+    pins.update(_file_pins(sources, "environment.sources"))
     if synth is None:
         rtl = provenance.get("input")
         pins["provenance.input.content_hash"] = _digest(
@@ -68,17 +75,24 @@ def _committed_pins(report: dict[str, Any]) -> dict[str, str]:
         raise _invalid_report("environment.sdf")
     if env["sdf"] is not None and not isinstance(env["sdf"], dict):
         raise _invalid_report("environment.sdf")
-    return _input_pins(
+    pins = _input_pins(
         report.get("provenance"),
         env.get("sources"),
         report.get("from_synthesize"),
         env["sdf"] is not None,
     )
+    if report.get("engine") == "command" or "command" in env:
+        command = env.get("command")
+        if not isinstance(command, dict):
+            raise _invalid_report("environment.command")
+        pins.update(_file_pins(command.get("inputs"), "environment.command.inputs"))
+    return pins
 
 
 def _current_pins(
     doc: dict[str, Any], request_dir: str, pdk_variant: str | None, pdk_root: str | None
 ) -> tuple[dict[str, str], list[str]]:
+    command = resolve_command(doc, request_dir, pdk_variant, pdk_root)
     engine = fv._resolve_engine(doc)
     options = doc.get("options")
     sources, inputs = resolve_run_inputs(
@@ -93,6 +107,10 @@ def _current_pins(
 
     # Validate the recipe without loading the bench, inspecting HDL modules,
     # probing required tools, or setting up simulator artifacts.
+    if command is not None:
+        pins = _input_pins(inputs.provenance, inputs.sources, None, False)
+        pins.update(_file_pins(command.input_echo(None), "environment.command.inputs"))
+        return pins, sources
     testbench = doc["testbench"]
     verilog_tb = fv._resolve_verilog_top(testbench, None, engine, options)
     if verilog_tb is None:
@@ -141,12 +159,12 @@ def check_functional_verification_report(
     # Changing input modes legitimately adds or removes pins. With the same
     # request, those mode-specific pins must already be in the committed report.
     if expected["provenance.request_sha256"] == actual["provenance.request_sha256"]:
-        for field in (
-            "provenance.sdf_sha256",
-            source_field,
-            "from_synthesize.netlist_sha256",
-        ):
-            if (field in actual) != (field in expected):
+        for field in sorted(expected.keys() ^ actual.keys()):
+            if field.startswith("environment.command.inputs[") or field in (
+                "provenance.sdf_sha256",
+                source_field,
+                "from_synthesize.netlist_sha256",
+            ):
                 raise _invalid_report(field)
     checks = []
     for field in dict.fromkeys((*expected, *actual)):

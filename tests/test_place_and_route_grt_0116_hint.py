@@ -241,7 +241,11 @@ def test_cli_grt_0116_exposes_congestion_on_the_error_envelope(
     report_path = gr["congestion_report_path"]
     assert report_path.endswith("gcd_route_congestion.rpt")
     assert os.path.exists(report_path)
-    assert list(congestion["null_reasons"]) == ["global_route.max_gcell_usage_pct"]
+    # Issue #10486: the stubbed route stage writes no macro pin net record.
+    assert sorted(congestion["null_reasons"]) == [
+        "global_route.blocked_gcell_segments.by_macro_edge",
+        "global_route.max_gcell_usage_pct",
+    ]
 
 
 def test_cli_grt_0116_table_only_names_the_missing_report(

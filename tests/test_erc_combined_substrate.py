@@ -29,16 +29,21 @@ def _missing_ties(report):
     return [f for f in report["erc_findings"] if f["rule"] == "erc.missing_tie"]
 
 
-def _draw(nwell=None, *, right_tap=False):
+def _draw(*nwells, right_tap=False, in_well_tap=False):
     """Edit for the routed fixture: more n-well on 10/0, and optionally a
-    second VSS tap at the right end of the VSS rail."""
+    second VSS tap on the VSS rail. ``right_tap`` puts it at the right end.
+    ``in_well_tap`` ends it on ``x = 11``, the right-hand edge of the
+    ``(9, 0, 11, ...)`` wells that split the box."""
 
     def edit(layout, top):
-        if nwell is not None:
+        for nwell in nwells:
             top.shapes(layout.layer(10, 0)).insert(kdb.DBox(*nwell))
         if right_tap:
             top.shapes(layout.layer(11, 0)).insert(kdb.DBox(16, 1.2, 16.6, 1.8))
             top.shapes(layout.layer(12, 0)).insert(kdb.DBox(15.8, 1, 16.8, 2))
+        if in_well_tap:
+            top.shapes(layout.layer(11, 0)).insert(kdb.DBox(10.4, 1.2, 11, 1.8))
+            top.shapes(layout.layer(12, 0)).insert(kdb.DBox(10.2, 1, 11, 2))
 
     return edit
 
@@ -86,6 +91,79 @@ def test_each_piece_of_a_box_cut_by_a_well_needs_its_own_tap(
         for left, right in untapped
     ]
     assert report["erc_coverage"]["skipped"] == []
+
+
+@pytest.mark.parametrize(
+    ("tie", "nwell", "top"),
+    [
+        (_combined_tie(), (9, 0, 11, 4.5), 4),
+        # Alone, the complement runs up to the n-well band at y = 8.
+        (_complement_tie(), (9, 0, 11, 8), 8),
+    ],
+    ids=["boxes-minus-wells", "complement-only"],
+)
+def test_a_tap_in_the_well_touching_a_piece_does_not_tie_it(tmp_path, tie, nwell, top):
+    """Issue #10410: the second VSS tap lies inside the well with one edge on
+    the right-hand piece's boundary. It touches that piece and overlaps none
+    of it, so only clipping the taps to the graded region tells it from a tap
+    drawn in the piece."""
+    report = _run_complement(tmp_path, "edge", tie, edit=_draw(nwell, in_well_tap=True))
+
+    (finding,) = _missing_ties(report)
+    assert finding["net"] == "VSS"
+    assert finding["bbox"] == {
+        "left": _um(11),
+        "bottom": 0,
+        "right": _um(20),
+        "top": _um(top),
+    }
+    assert report["erc_coverage"]["skipped"] == []
+
+
+@pytest.mark.parametrize(
+    ("tie", "top"),
+    [(_combined_tie(), 4), (_complement_tie(), 8)],
+    ids=["boxes-minus-wells", "complement-only"],
+)
+@pytest.mark.parametrize(
+    ("well_left", "untapped"),
+    [(10, []), (9.999, [(10, 20)])],
+    ids=["corner-touching", "1-dbu-apart"],
+)
+def test_pieces_meeting_only_at_a_corner_are_one_piece(
+    tmp_path, tie, top, well_left, untapped
+):
+    """The wells leave ``(0, 0, 10, 2)``, which holds the VSS tap, and a
+    piece above ``y = 2`` from ``x = 10`` on, which holds none. Meeting at
+    ``(10, 2)`` they merge into one polygon and the one tap clears it."""
+    report = _run_complement(
+        tmp_path, "corner", tie, edit=_draw((0, 2, 10, 8), (well_left, 0, 20, 2))
+    )
+
+    assert [f["bbox"] for f in _missing_ties(report)] == [
+        {"left": _um(left), "bottom": _um(2), "right": _um(right), "top": _um(top)}
+        for left, right in untapped
+    ]
+    assert report["erc_coverage"]["skipped"] == []
+
+
+def test_a_sliver_between_two_wells_needs_its_own_tap(tmp_path):
+    """No piece is too small to grade: both outer pieces are tied, and the
+    1-dbu strip left between the wells is still reported."""
+    report = _run_complement(
+        tmp_path,
+        "sliver",
+        _combined_tie(),
+        edit=_draw((9, 0, 10, 4.5), (10.001, 0, 11, 4.5), right_tap=True),
+    )
+
+    (finding,) = _missing_ties(report)
+    assert finding["bbox"] == {
+        "left": _um(10),
+        "bottom": 0,
+        "right": _um(10.001),
+        "top": _um(4),
+    }
 
 
 def test_a_box_consumed_by_the_wells_is_skipped_not_passed(tmp_path):

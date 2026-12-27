@@ -1,5 +1,7 @@
 """Device-multiplier findings and disclosures across SPICE include files."""
 
+import json
+
 import pytest
 
 from helpers.subprocess_fakes import _stub_subprocess_run
@@ -106,6 +108,42 @@ def test_run_sim_dut_card_in_included_file_is_flagged_with_file(
     assert finding["instance"] == "XU1"
     assert finding["file"] == "<external>/models.spice"
     assert "device-multiplier finding(s)" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("card", [".lib {lib} tt\n", ".lib {lib}\n+ tt\n"])
+def test_run_sim_scans_the_includes_beside_an_absolute_lib(tmp_path, monkeypatch, card):
+    """The multiplier lint and the mismatch family scan both read the included
+    DUT; the library used to make them drop every include (issue #10617)."""
+    monkeypatch.setenv("PDK_ROOT", str(tmp_path / "installed-pdks"))
+    lib = tmp_path / "vendored" / "m.lib"
+    lib.parent.mkdir()
+    lib.write_text(".lib tt\n.param r=1k\n.endl tt\n")
+    request = _write_fixtures(
+        tmp_path,
+        body=card.format(lib=lib) + "R1 d 0 1k\n",
+        models=DECLARING_NOT_FORWARDING
+        + "XU1 d g s b sky130_fd_pr__nfet_01v8 mult=6\n",
+    )
+    with open(request, encoding="utf-8") as handle:
+        document = json.load(handle)
+    document["models"] = {"pdk": "sky130A"}
+    document["monte_carlo"] = {"n": 2, "seed": 1, "vary": "mismatch"}
+    with open(request, "w", encoding="utf-8") as handle:
+        json.dump(document, handle)
+    _stub_subprocess_run(monkeypatch)
+
+    environment = sim.run_sim(request)["environment"]
+
+    lint_entry = environment["device_multiplier"]
+    (finding,) = lint_entry["findings"]
+    assert (finding["instance"], finding["file"]) == ("XU1", "<external>/models.spice")
+    assert "not_scanned" not in lint_entry
+    monte_carlo = environment["monte_carlo"]
+    assert "mosfet" in {entry["family"] for entry in monte_carlo["family_mismatch"]}
+    assert monte_carlo["family_mismatch_scan"] == {
+        "scanned": ["<external>/body.spice", "<external>/models.spice"],
+        "not_scanned": [],
+    }
 
 
 def test_run_sim_netlist_in_own_closure_is_not_double_counted(tmp_path, monkeypatch):

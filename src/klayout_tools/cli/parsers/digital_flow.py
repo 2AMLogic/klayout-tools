@@ -63,7 +63,10 @@ def add_sta_parser(
             "instead, with optional `constraints.clock_groups` declaring asynchronous "
             "clock groups (issue #4241). With `pdk.corners`, a "
             "`constraints.clocks[].period_ns` may be a {corner: period} map whose "
-            "keys equal `pdk.corners` exactly (issue #5240). A per-port "
+            "keys equal `pdk.corners` exactly (issue #5240). An optional "
+            "`constraints.clock_duty_pct` -- or a per-entry `duty_pct` -- states "
+            "the clock's high time as a percentage of its period, emitted as "
+            "`create_clock -waveform` (issue #11013). A per-port "
             "`constraints.input_delays`/`.output_delays` entry may name the declared "
             "clock it is relative to via an optional `clock` key (issue #7399) -- "
             "e.g. a data pin against a secondary strobe clock -- defaulting to the "
@@ -196,8 +199,9 @@ def add_synthesize_parser(
             "OpenROAD and reload the flat netlist for verification. "
             "`--order-sensitivity N` optionally re-measures "
             "`instance_count`/`area_um2` over N seeded permutations of the "
-            "top module's `reg` declaration order and reports their band, "
-            "since those figures depend on that order by several percent."
+            "`reg` declaration order of every module the design uses, each "
+            "within its own module, and reports their band, since those "
+            "figures depend on that order by several percent."
         ),
     )
     synthesize_parser.add_argument(
@@ -280,14 +284,17 @@ def add_synthesize_parser(
         help=(
             "measure how far a semantically neutral edit moves "
             "`instance_count`/`area_um2`: re-run this run's own mapping on "
-            "N seeded permutations of the top module's single-line `reg` "
-            "declarations (no initializers, outside comments and "
-            "conditionals; only those lines move) and report min/median/max "
-            "of both figures beside the as-written run, the control, in an "
-            "additive `sensitivity` block. The top-level figures stay the "
-            "as-written run. N >= 1; each variant is one more full mapping "
-            "run. Off by default, when the response is unchanged. See "
-            "docs/cli/synthesize.md, 'Declaration-order sensitivity'."
+            "N seeded permutations of the single-line `reg` declarations (no "
+            "initializers, outside comments and conditionals; only those "
+            "lines move) of every module the design uses, each within its "
+            "own module (one `sources` do not declare literally and exactly "
+            "once is listed in `modules_not_permuted` instead), "
+            "and report min/median/max of both figures beside "
+            "the as-written run, the control, in an additive `sensitivity` "
+            "block. The top-level figures stay the as-written run. N >= 1; "
+            "each variant is one more full mapping run. Off by default, when "
+            "the response is unchanged. See docs/cli/synthesize.md, "
+            "'Declaration-order sensitivity'."
         ),
     )
     synthesize_parser.add_argument(
@@ -308,6 +315,10 @@ def add_synthesize_parser(
         inputs="RTL sources and standard-cell liberty",
         engine="Yosys",
         docs="docs/cli/synthesize.md",
+        check_extra=(
+            ", or 4 if the recorded netlist is not on disk in cheap mode and "
+            "nothing drifted (status: unverifiable)"
+        ),
     )
     synthesize_parser.add_argument(
         "--netlist",
@@ -317,7 +328,9 @@ def add_synthesize_parser(
             "with --check (cheap mode): the committed gate-level netlist to "
             "re-hash against the report's recorded `netlist_sha256`. Always "
             "wins over the report's own `netlist_path`; without it that path "
-            "is used when it is repo-scoped. See docs/cli/synthesize.md."
+            "is used when it is repo-scoped. A netlist that is not on disk "
+            "here makes the check unverifiable (exit 4), never silently "
+            "skipped. See docs/cli/synthesize.md."
         ),
     )
     synthesize_parser.add_argument(

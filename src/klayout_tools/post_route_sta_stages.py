@@ -36,6 +36,7 @@ from .post_route_sta_path_groups import (
     _WORST_PATHS_BEGIN,
     _WORST_PATHS_END,
 )
+from .post_route_sta_register_nets import note_path_pins
 
 #: Issue #5783: brackets the per-side worst-path stage reports
 #: (:func:`_worst_path_stage_lines`), emitted only when the request set
@@ -79,6 +80,7 @@ def _worst_path_lines() -> list[str]:
         '            puts "PATH\\t$klt_path_side\\t[$klt_pe check_role]\\t'
         "[$klt_pe slack]\\t[get_full_name [get_property $klt_pe startpoint]]\\t"
         '[get_full_name [get_property $klt_pe endpoint]]"',
+        f"            {note_path_pins('klt_pe')}",
         "        }",
         "    }",
         "} klt_worst_path_error]} {",

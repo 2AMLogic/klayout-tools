@@ -370,6 +370,8 @@ def test_route_response_carries_overflow_by_region_alongside_regions(
         "overflow_sum": 0,
         "net_count": 0,
         "nets": [],
+        # Issue #10486: no macros, so no pin edge to attribute overflow to.
+        "by_macro_edge": [],
     }
     assert "global_route.blocked_gcell_segments" not in congestion["null_reasons"]
     assert gr["overflow_regions"][1]["nets"] == ["_a_", "_b_"]

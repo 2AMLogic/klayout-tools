@@ -4,24 +4,30 @@ file-size ceiling."""
 
 from __future__ import annotations
 
-import sys
+import os
 from collections.abc import Callable
 from dataclasses import replace
+from functools import partial
 from typing import TYPE_CHECKING, Any, TypeVar
 
-from . import sim_batch_observer, sim_batch_receipt
+from . import sim_batch_launch_record, sim_batch_observer, sim_batch_receipt
+from ._broken_pipe import print_diagnostic
 from .sim_batch_capacity import CapacityWaitObserved
 from .sim_batch_contract import (
+    BATCH_RECEIPT_FILENAME,
     BatchClientInterrupted,
     BatchError,
     BatchJobInterrupted,
 )
+from .sim_batch_launch_seen import JobStillAtWork, record_observed_launch
 from .sim_batch_runner_version import newly_launched_version_refusal
 from .sim_batch_transport import (
     BATCH_COLLECT_CREDENTIALS_CODE,
     BATCH_LAUNCH_CREDENTIALS_CODE,
+    BATCH_RESERVATION_UNCONFIRMED_CODE,
 )
 from .sim_errors import SimError
+from .sim_netlist_scope import UNVERIFIED_CLOSURE
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from . import remote_transport
@@ -42,6 +48,17 @@ _RESUME_INTERRUPTED_GRACE_S = 1.0
 #: ``reconcile`` latency; an explicit ``batch.interrupted_grace_s`` (including
 #: ``0``) is never overridden.
 _CAPPED_INTERRUPTED_GRACE_S = 300.0
+
+#: Failures of a re-attach that say nothing against the recorded job itself,
+#: so they propagate instead of submitting a replacement (issue #10485 added
+#: the unconfirmed reservation: its launch requested no instance).
+_KEEP_JOB_CODES = frozenset(
+    {
+        BATCH_LAUNCH_CREDENTIALS_CODE,
+        BATCH_COLLECT_CREDENTIALS_CODE,
+        BATCH_RESERVATION_UNCONFIRMED_CODE,
+    }
+)
 
 _ConfigT = TypeVar("_ConfigT", bound="BatchConfig")
 
@@ -130,18 +147,23 @@ def _check_interrupted_grace(
 
 
 def _interrupted_state_hook(
-    manifest: _ShardManifest | None, index: int | None
+    manifest: _ShardManifest | None, index: int | None, job_id: str
 ) -> Callable[[str], None] | None:
     """The poller's ``on_state`` for shard ``index``: stamp ``interrupted_at``
     into the shard map the first time the job is seen ``interrupted`` (issue
-    #8518), so the stall is visible in the map without reading stderr.
-    ``state`` is not advanced -- the shard stays ``launched`` under its job id
+    #8518), so the stall is visible in the map without reading stderr, and
+    move a shard still ``launching`` to ``launched`` once any state of its
+    job has been read (issue #10670): the launch went through, so no later
+    ``--resume`` may wait it out as never started and pay for it twice. A
+    shard already ``launched`` is not advanced -- it stays under its job id
     until its outputs collect, and ``--resume`` harvests it as before.
     ``None`` when there is no shard map to stamp."""
     if manifest is None or index is None:
         return None
 
     def _on_state(state: str) -> None:
+        if state:  # a status.json with no state says nothing about the job
+            record_observed_launch(manifest, index, job_id)
         if state == "interrupted":
             manifest.mark_interrupted(index)
 
@@ -163,7 +185,7 @@ def _launch_attached_if_unlaunched(
     #3896). A harness status or positive evidence of an allocation already
     identifies a launched job. Returns the launch timestamp and capacity wait
     (issue #9729), or ``(None, None)`` when no launch was needed."""
-    from .sim_batch import _read_status, _run_subprocess, launch_job
+    from .sim_batch import _read_status, _run_subprocess, launch_single_job
 
     def identified() -> bool:
         return sim_batch_receipt.attached_allocation_confirmed(config, job_id, *record)
@@ -179,15 +201,19 @@ def _launch_attached_if_unlaunched(
         notify(state)
 
     run = runner if runner is not None else _run_subprocess
-    status = _read_status(config, job_id, run)
-    if status is not None or identified():
+    if record[1] is None:
+        # Only the fleet can say: a status that cannot be read stops this launch.
+        published = sim_batch_launch_record.status_published(config, job_id, run)
+    else:  # the shard map records that no launch was attempted
+        published = _read_status(config, job_id, run) is not None
+    if published or identified():
         notify("launched")
         return None, None
     if admit_dispatch is not None:
         admit_dispatch()
     try:
         with sim_batch_observer.guard_attached_launch(check_allocation):
-            observed = launch_job(
+            observed = launch_single_job(
                 config, job_id, runner=runner, on_phase=gated, **(launch_kwargs or {})
             )
     except _AllocationIdentified:
@@ -195,11 +221,10 @@ def _launch_attached_if_unlaunched(
         return None, None
     launched_at = now()
     notify("launched")
-    sys.stderr.write(
+    print_diagnostic(
         f"klt sim: batch job {job_id} had been submitted but never "
-        "launched; launched it\n"
+        "launched; launched it"
     )
-    sys.stderr.flush()
     return launched_at, observed
 
 
@@ -214,7 +239,9 @@ def _try_reattach_job(
     """Re-attach to a recorded job (issue #3300), or ``None`` when the caller
     should submit it afresh: the job was never submitted, its outputs cannot
     be collected, it ended in a terminal failure, or it stayed ``interrupted``
-    past its grace. Client interrupts and credential failures propagate.
+    past its grace. Client interrupts and credential failures propagate, as does
+    an unconfirmed launch reservation: that job is intact and merely unlaunched.
+    So does a failure beside a job last seen at work (issue #10670).
     A poll-budget overrun is returned as is because the job may still be running.
 
     ``resubmit_what`` names what gets submitted again in the stderr notice
@@ -226,12 +253,11 @@ def _try_reattach_job(
     except BatchClientInterrupted:
         raise
     except BatchError as exc:
-        if exc.code in {BATCH_LAUNCH_CREDENTIALS_CODE, BATCH_COLLECT_CREDENTIALS_CODE}:
+        if exc.code in _KEEP_JOB_CODES or isinstance(exc, JobStillAtWork):
             raise
-        print(
+        print_diagnostic(
             f"klt sim: notice: cannot re-attach batch job {job_id} ({exc.detail}); "
-            f"submitting {resubmit_what} again",
-            file=sys.stderr,
+            f"submitting {resubmit_what} again"
         )
         return None
     # A job launched during this attach has already tried the current runner.
@@ -250,10 +276,9 @@ def _try_reattach_job(
             for corner in corners
         ):
             sim_batch_observer.report_replaced_job(job_id)
-            print(
+            print_diagnostic(
                 f"klt sim: notice: batch job {job_id} {what}; submitting "
-                f"{resubmit_what} again",
-                file=sys.stderr,
+                f"{resubmit_what} again"
             )
             return None
     return result
@@ -268,6 +293,41 @@ def _try_reattach_shard(
 ) -> tuple[list[dict[str, Any]], str | None, dict[str, Any] | None] | None:
     """:func:`_try_reattach_job` for one shard of a fleet run (issue #3300)."""
     return _try_reattach_job(attach, job_id=job_id, resubmit_what="that shard")
+
+
+def _refuse_beside_unfinished_job(
+    config: BatchConfig, job: sim_batch_receipt.ResumableJob
+) -> None:
+    """Refuse ``--resume`` while a recorded job it cannot attach to may still
+    be running (issue #10652). The worker reads one of the deck's includes
+    from its own PDK, so the job's result cannot be matched to this deck, and
+    a new job would be billed beside it. Only a terminal status lets the
+    caller submit afresh; an unreadable one is no evidence that the job ended.
+    The receipt is left alone, so repeating the command refuses again."""
+    from .sim_batch import (
+        BATCH_SHARD_MANIFEST_CODE,
+        BATCH_TERMINAL_STATES,
+        _read_status,
+        _run_subprocess,
+        report_job_uri,
+    )
+
+    status = _read_status(config, job.job_id, _run_subprocess)
+    state = None if status is None else status.get("state")
+    if state in BATCH_TERMINAL_STATES:
+        return
+    seen = "its status could not be read" if status is None else f"state {state!r}"
+    raise SimError(
+        f"--resume: batch job {job.job_id} may still be running ({seen}), so no "
+        "new job was submitted. Its result cannot be reused for this deck, because "
+        "the worker reads an include from its own PDK and this host cannot verify "
+        f"it: {'; '.join(job.unverifiable)}. To get that job's files, wait until "
+        f"`klt sim <request> --job-status {job.job_id}` reports it finished, then "
+        f"run `aws s3 cp --recursive {report_job_uri(config, job.job_id)}/outputs/ "
+        "<dir>` with the request's bucket and AWS profile. To submit a new job "
+        "now, drop --resume",
+        code=BATCH_SHARD_MANIFEST_CODE,
+    )
 
 
 def _resume_or_submit_one_job(
@@ -294,19 +354,39 @@ def _resume_or_submit_one_job(
 
     A ``batch_poll_timeout`` result is returned as is: that job may still be
     running on the fleet, so resubmitting it would bill the same work twice.
+    For the same reason a recorded job that cannot be attached to because the
+    worker reads one of its includes is refused until it has finished.
+
+    A receipt still in ``launching`` (issue #10567) does not say whether its
+    job was launched. One that never got an instance is launched here under
+    its own id and is a fresh job from then on.
     """
     from .sim_batch import _run_batch_job, new_job_id
 
-    if resume_job is not None:
-        result = _try_reattach_job(
-            lambda: _run_batch_job(
-                config=_resume_attach_config(config, resume_grace_s),
+    if resume_job is not None and resume_job.unverifiable:
+        _refuse_beside_unfinished_job(config, resume_job)
+    elif resume_job is not None:
+
+        def attach(job_config: BatchConfig, **launch: Any) -> Any:
+            return _run_batch_job(
+                config=job_config,
                 job_id=resume_job.job_id,
                 attach=True,
+                **launch,
                 **job_kwargs,
-            ),
-            job_id=resume_job.job_id,
-        )
+            )
+
+        if sim_batch_launch_record.never_launched(config, resume_job):
+            result = sim_batch_launch_record.relaunch(
+                os.path.join(job_kwargs["artifacts_dir"], BATCH_RECEIPT_FILENAME),
+                resume_job,
+                partial(attach, config, launch_if_unlaunched=True),
+            )
+        else:
+            result = _try_reattach_job(
+                lambda: attach(_resume_attach_config(config, resume_grace_s)),
+                job_id=resume_job.job_id,
+            )
         if result is not None:
             if resume_job.closure_verified:
                 sim_batch_receipt.note_closure_verification(result[2], "receipt")
@@ -335,11 +415,14 @@ def attach_recorded_job(
     request against the local submit receipt -- its request digest, top-deck
     digest and, since issue #8400, include-closure key, each before any poll,
     collection or launch -- then collect the job without submitting it.
+    A closure that only the nonces of worker-read includes keep from the
+    receipt's is collected too, and the report names those entries as
+    unverified (issue #11346).
     ``BatchError`` becomes the ``SimError`` every backend entry point raises.
     """
     from .sim_batch import _run_batch_job
 
-    receipt_verified = sim_batch_receipt.check_attach_receipt(
+    checked = sim_batch_receipt.check_attach_receipt(
         artifacts_dir,
         job_id,
         request,
@@ -364,6 +447,8 @@ def attach_recorded_job(
         )
     except BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc
-    if receipt_verified:
+    if checked.closure_verified:
         sim_batch_receipt.note_closure_verification(environment, "receipt")
+    elif checked.unverified and environment is not None:
+        environment[UNVERIFIED_CLOSURE] = list(checked.unverified)
     return corners, engine_version, environment

@@ -118,15 +118,31 @@ def _tolerated_device_pair(
     excluded_parameters: ExcludedParameters | None = None,
 ) -> list[_ToleratedParam] | None:
     """The snap records for one layout/reference device pair whose *every*
-    differing parameter sits within ``tolerance``, or ``None``.
+    differing *primary* parameter sits within ``tolerance``, or ``None``.
 
-    All-or-nothing per device pair on purpose: snapping only the in-tolerance
-    parameters of a pair that also differs by more than the tolerance
-    somewhere else would drop that in-tolerance parameter from
-    ``mismatches[]`` while the run still reports ``mismatch`` -- strictly less
-    information than today's output for a pair the tolerance cannot rescue
-    anyway. A pair with an out-of-tolerance parameter is therefore left
+    All-or-nothing per device pair, across the parameters the engine
+    compares, on purpose: snapping only the in-tolerance parameters of a
+    pair that also differs by more than the tolerance somewhere else in
+    that set would drop that in-tolerance parameter from ``mismatches[]``
+    while the run still reports ``mismatch`` -- strictly less information
+    than today's output for a pair the tolerance cannot rescue anyway. A
+    pair with an out-of-tolerance *primary* parameter is therefore left
     completely alone, and reports exactly what it reports today.
+
+    A *secondary* parameter (``is_primary == False``) out of tolerance is
+    neither snapped nor a veto (issue #11239): ``NetlistComparer`` does not
+    compare it, so letting it veto the pair decided a compare it is not
+    part of -- an inline extraction whose reference ``M`` card omits
+    ``AS``/``AD``/``PS``/``PD`` read ``0`` against the measured values (a
+    relative delta of ``1.0`` no tolerance absorbs) and reported a false
+    ``mismatch`` on a ``W`` inside the tolerance. The flag is read off the
+    layout-side class, the one the comparer consults, *after* every
+    request-side hook has run -- so ``options.compare_parameters`` naming
+    the parameter makes it primary again and restores the veto. The flag,
+    not "the reference reads ``0``": a device cannot tell an unstated
+    parameter from a stated zero, and a stated-but-wrong secondary value is
+    not compared either. A secondary parameter *inside* the tolerance is
+    still snapped and disclosed, as before.
 
     Uses a bare ``!=`` rather than :func:`_values_differ` to decide which
     parameters are candidates: ``NetlistComparer``'s own equality tolerance is
@@ -175,6 +191,8 @@ def _tolerated_device_pair(
             continue
         delta = _relative_delta(a_value, b_value)
         if delta > tolerance:
+            if not param.is_primary:
+                continue
             return None
         records.append(
             _ToleratedParam(

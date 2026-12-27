@@ -6,8 +6,8 @@ Follow-up to the report-only coverage measurement of #3223
 a line and a branch floor, in percent, per `src/` module, mirroring
 `scripts/check_type_baseline.py` / `type-baseline.json`:
 
-* Check mode (default) reads the `coverage.json` that the Python 3.12 CI leg
-  writes and fails when a baselined module's line or branch coverage drops
+* Check mode (default) reads the `coverage.json` that CI combines from the
+  Python 3.12 shards and fails when a baselined module's line or branch coverage drops
   more than `tolerance_pct` below its floor, or when the *total* does, or when
   a module absent from the baseline lands below `new_module_floor_pct`. A
   module that improves, or that disappears, never fails: the floor is only
@@ -30,7 +30,7 @@ combined with `--update-baseline` (a subset report must never seed the floors).
 
 Usage::
 
-    # CI's step (reads the report the pytest step just wrote)
+    # CI's step (reads the report ci_combine_coverage.py just wrote)
     python3 scripts/check_coverage_baseline.py coverage.json
 
     # local pre-queue check of the modules a PR changes

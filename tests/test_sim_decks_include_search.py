@@ -13,6 +13,7 @@ import json
 import os
 import re
 import subprocess
+from functools import partial
 from pathlib import Path
 
 import pytest
@@ -138,6 +139,33 @@ def _fixture_l(root: Path) -> str:
     return ".lib top.lib tt\n.lib r/z.lib tt\n"
 
 
+def _split_directory(root: Path, name: str) -> str:
+    """ngspice does not search ``name/`` whole, so the ``params.inc`` there
+    loses to the one beside ``c/x.inc``."""
+    _write(root, f"{name}/common.inc", "* common\n")
+    _write(root, f"{name}/params.inc", LOAD_2K)
+    _write(root, "c/x.inc", ".include params.inc\n")
+    _write(root, "c/params.inc", LOAD_1K)
+    return f'.include "{name}/common.inc"\n.include c/x.inc\n'
+
+
+def _split_prefix(root: Path) -> str:
+    """ngspice searches the words of ``x y/z/``: ``x/`` and ``y/z/``."""
+    _write(root, "x y/z/common.inc", "* common\n")
+    _write(root, "x y/z/params.inc", LOAD_2K)
+    _write(root, "y/z/params.inc", LOAD_1K)
+    return '.include "x y/z/common.inc"\n.include params.inc\n'
+
+
+def _split_back_out(root: Path) -> str:
+    """A path that leaves ``b b/`` by ``..`` still brings ``a/``."""
+    _write(root, "b b/n.inc", ".include ../a/x.inc\n.include params.inc\n")
+    _write(root, "a/x.inc", "* x\n")
+    _write(root, "b b/params.inc", LOAD_1K)
+    _write(root, "a/params.inc", LOAD_2K)
+    return '.include "b b/n.inc"\n'
+
+
 _PARTS = "sub/parts.inc"
 _TWO_SPELLINGS = ("a/common.inc", "b/common.inc", "c/bias.inc", "b/leaf.inc")
 _FIXTURES: dict[str, tuple] = {
@@ -154,6 +182,14 @@ _FIXTURES: dict[str, tuple] = {
     "K": (_fixture_k, ("p/x.lib", "q/y.lib", "p/leaf.inc")),
     "L": (_fixture_l, ("top.lib", "p/m.lib", "q/n.lib", "r/z.lib", "p/leaf.inc")),
 }
+# Directories below the deck whose names ngspice splits.
+for _name in ("b b", "b;b", "b,b", "b&b", "b'b"):
+    _FIXTURES[_name] = (
+        partial(_split_directory, name=_name),
+        (f"{_name}/common.inc", "c/x.inc", "c/params.inc"),
+    )
+_FIXTURES["x y/z"] = (_split_prefix, ("x y/z/common.inc", "y/z/params.inc"))
+_FIXTURES["b b/.."] = (_split_back_out, ("b b/n.inc", "a/x.inc", "b b/params.inc"))
 _RUNNABLE = sorted(set(_FIXTURES) - {"G"})
 _SPLIT_NAMES = ["my proj", "R&D"]
 

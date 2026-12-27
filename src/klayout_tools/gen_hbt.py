@@ -16,7 +16,7 @@ from __future__ import annotations
 import os
 from typing import TYPE_CHECKING, Any
 
-from ._c_stdout import native_stdout_to_stderr
+from ._c_stdout import read_layout
 from .gen_base import GenError
 from .gen_describe import _bjt_array_describe
 from .gen_layer_params import _bjt_layer_params, pdk_family
@@ -91,8 +91,7 @@ def load_hbt(
         )
     src = kdb.Layout()
     try:
-        with native_stdout_to_stderr():
-            src.read(path)
+        read_layout(src, path)
     except Exception as exc:  # - KLayout raises bare RuntimeError
         raise GenError(
             f"generator 'bjt_array': cannot read PDK HBT library {path}: {exc}"

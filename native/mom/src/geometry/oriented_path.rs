@@ -1346,7 +1346,7 @@ pub(in crate::geometry) mod tests {
         let layout = discretize_bars(&conductors, 1.0).unwrap();
         assert_eq!(layout.series_segments.len(), 8);
         let fw = classify_full_wave_bars(&conductors).unwrap();
-        assert_eq!(fw.windings[0].as_ref().unwrap().segments.len(), 8);
+        assert_eq!(fw.conductors[0].winding().unwrap().segments.len(), 8);
         assert!(fw.shared_axial_span.is_none());
     }
 

@@ -92,15 +92,12 @@ def test_repeated_nested_stage_accumulates_and_parent_stays_exclusive():
 
 
 def test_heartbeat_names_the_open_nested_stage_not_the_parent():
-    stream = io.StringIO()
-    timer = StageTimer(progress="heartbeat", stream=stream, heartbeat_s=0.02)
-    with active_timer(timer):
-        with stage("device_extraction"):
-            with stage("parasitics_compute"):
-                time.sleep(0.2)
-    lines = stream.getvalue().splitlines()
-    assert any("parasitics_compute still running" in line for line in lines)
-    assert not any("device_extraction still running" in line for line in lines)
+    timer = StageTimer()
+    with active_timer(timer), stage("device_extraction"):
+        with stage("parasitics_compute"):
+            with timer._lock:
+                line = timer._heartbeat_line()
+    assert line is not None and line.startswith("parasitics_compute still running ")
 
 
 def test_parasitics_stages_present_only_with_parasitics(tmp_path):

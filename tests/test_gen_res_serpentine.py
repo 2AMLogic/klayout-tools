@@ -355,6 +355,9 @@ def test_runs_is_a_listed_integer_param_defaulting_to_1():
     runs = next(p for p in res_array["params"] if p["name"] == "runs")
     assert runs["default"] == 1
     assert runs["type"] == "int"
+    description = runs["description"].lower()
+    assert "sky130 only" in description
+    assert "straight units, including on gf180mcu" in description
 
 
 # --------------------------------------------------------------------------- #

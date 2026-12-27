@@ -11,16 +11,12 @@ messages stay command-specific.
 The same applies to the extraction-flag pair ``--deck-option``/``--pins``
 (:func:`parse_deck_options`/:func:`parse_declared_pins`), which both
 ``klt extract`` and ``klt pex`` accept and forward to the *same*
-``run_extract`` parameters -- issue #1558 added the ``klt pex`` half, and
-factored the parsing here rather than duplicating it, so the two commands
-cannot drift on what they accept or on the message a malformed entry
-produces.
+``run_extract`` parameters -- parsed here (issue #1558) so the two cannot
+drift on what they accept or on the message a malformed entry produces.
 
 :func:`parse_label_layers` (``klt extract --label-layer``, issue #2656) sits
 alongside them: only ``klt extract`` accepts it today, but it resolves into
-the *same* ``run_extract`` parameter (``label_layers``) those two already
-share a path into, so it is parsed here from the start rather than in one
-command module a second adopter would have to copy out of.
+a ``run_extract`` parameter too, so a second adopter can share it.
 
 Private to the :mod:`klayout_tools.cli` package -- not part of the public
 ``klayout_tools`` API.
@@ -123,20 +119,20 @@ def load_region(
     value: str | None,
     error_cls: ErrorFactory,
     flag: str = "--region",
+    *,
+    parse_int: Callable[[str], int | float] = int,
 ) -> tuple[float, float, float, float] | None:
     """Resolve an optional inline-JSON ``--region``-style value into a
-    micrometre ``(left, bottom, right, top)`` tuple, or ``None`` when
-    ``value`` is ``None``.
+    micrometre ``(left, bottom, right, top)`` tuple, or ``None`` if omitted.
 
-    ``value`` is an inline JSON array of four numbers in micrometres, e.g.
-    ``[0, 0, 100, 100]``. ``flag`` and ``error_cls`` behave as in
-    :func:`load_json_path_or_inline`.
+    With ``parse_int=float``, overflowing integer literals decode as infinity
+    just like overflowing exponents, for callers that validate finiteness.
     """
     if value is None:
         return None
 
     try:
-        data = json.loads(value)
+        data = json.loads(value, parse_int=parse_int)
     except (ValueError, RecursionError) as exc:
         raise error_cls(
             f"{flag} must be an inline JSON array of four numbers "
@@ -153,7 +149,10 @@ def load_region(
             f"[left, bottom, right, top] in micrometres, got {data!r}"
         )
 
-    left, bottom, right, top = (float(v) for v in data)
+    try:
+        left, bottom, right, top = (float(v) for v in data)
+    except OverflowError as exc:  # an integer literal past float's range
+        raise error_cls(f"{flag} has an edge that is too large: {exc}") from exc
     if right <= left or top <= bottom:
         raise error_cls(
             f"{flag} must have right > left and top > bottom, got "

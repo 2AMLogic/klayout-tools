@@ -156,6 +156,23 @@ CF_JSON=$(gh pr view "$PR_NUMBER" --json comments,labels,headRefOid)
 CF_TRUST=raw; T=$(loom-daemon forge trusted-comments --fetch "$PR_NUMBER" --gh-shape) && CF_JSON=$(jq --argjson c "$T" '.comments = $c' <<<"$CF_JSON") && CF_TRUST=ok
 HEAD_SHA=$(jq -r '.headRefOid' <<<"$CF_JSON")
 HOLD_LABEL_NOW=$(jq -r '[.labels[].name] | any(. == "loom:blocked")' <<<"$CF_JSON")
+# Digest of the effective standing authorizations, for the hold marker (#12933). A
+# private-clone seat knows the set only if its dispatching host passed it (#17695); otherwise its
+# own daemon would digest the committed set, so the hold is marked unresolved instead and the
+# daemon re-reads it until a run that knows the set records a digest.
+hold_auth_read() {
+  local tier
+  HOLD_AUTH=""; HOLD_AUTH_FIELD=""; HOLD_AUTH_UNRESOLVED=""
+  tier=$(loom-daemon config get champion.standingAuthorizations --json 2>/dev/null | jq -r '.tier // ""' 2>/dev/null)
+  if [ "$tier" = unresolved ] || { [ "${LOOM_PRIVATE_WORKSPACE:-}" = 1 ] && [ "$tier" != dispatcher ]; }; then
+    echo "Standing authorizations unresolved in this seat (#17695): no auth= digest recorded"
+    HOLD_AUTH_UNRESOLVED="
+<!-- champion:standing-auth state=unresolved -->"
+    return 0
+  fi
+  HOLD_AUTH=$(loom-daemon config get champion.standingAuthorizations --digest 2>/dev/null)
+  [ -z "$HOLD_AUTH" ] || HOLD_AUTH_FIELD=" auth=$HOLD_AUTH"
+}
 cf_park() {
   LOOM_HOLD_EQUIVALENCE="${CF_EQUIV_CAUSE:-}" loom-daemon park-record apply --pr "$PR_NUMBER" --reason "champion critical-file hold" --by champion >/dev/null 2>&1 || true
   # #10937: an OPEN issue/PR the hold waits on, if the notice names one; inert (Guide skips a standing Champion hold)
@@ -257,7 +274,7 @@ if [ "$CRITICAL_FILES_RESULT" = "FAIL" ]; then
       # LAST trusted `champion:hold-state` record — or every later tick
       # redraws it (the #12901 no-op loop). Not one of the three state
       # markers, so LAST_STATE / STATE_HEAD are unchanged.
-      HOLD_AUTH=$(loom-daemon config get champion.standingAuthorizations --digest 2>/dev/null)
+      hold_auth_read
       RECORDED_AUTH=$(jq -r '[.comments[].body | capture("<!-- champion:hold-state head=[0-9a-f]+(?: auth=(?<a>[0-9a-f]+))?")] | last | .a // ""' <<<"$CF_JSON")
       if [ -n "$HOLD_AUTH" ] && [ "$RECORDED_AUTH" != "$HOLD_AUTH" ]; then
         ./.loom/scripts/post-comment.sh "$PR_NUMBER" --pr --body "<!-- champion:hold-state head=$HEAD_SHA auth=$HOLD_AUTH -->
@@ -306,10 +323,9 @@ Merging workflow files needs the \`workflow\` token scope: \`gh auth refresh -h 
 "
       # Standing-authorization digest (#12933): a later change to
       # `champion.standingAuthorizations` differs from it and re-reads this hold once.
-      HOLD_AUTH=$(loom-daemon config get champion.standingAuthorizations --digest 2>/dev/null)
-      HOLD_AUTH_FIELD=""; [ -n "$HOLD_AUTH" ] && HOLD_AUTH_FIELD=" auth=$HOLD_AUTH"
+      hold_auth_read
       ./.loom/scripts/post-comment.sh "$PR_NUMBER" --pr --body "$HOLD_MARKER
-<!-- champion:hold-state head=$HEAD_SHA${HOLD_AUTH_FIELD} -->
+<!-- champion:hold-state head=$HEAD_SHA${HOLD_AUTH_FIELD} -->${HOLD_AUTH_UNRESOLVED}
 **Champion: Holding for Human Merge — Critical File**
 
 ${CF_REARM_NOTE}This PR modifies a critical file and cannot be automatically merged:

@@ -35,8 +35,9 @@ class CornerPoint:
     unsampled one.
 
     ``params`` (issue #3035) is the normalized ``{name: scalar}`` row of the
-    ``corners.params`` axis this point sits on -- ``{}`` for a request with
-    no parameter axis, in which case :attr:`corner_id` and :attr:`slug` are
+    ``corners.params`` axis this point sits on, or its own
+    ``corners.units[].params`` map (issue #10667) -- ``{}`` for a point with
+    no parameters, in which case :attr:`corner_id` and :attr:`slug` are
     exactly the legacy ones.
 
     ``nodeset`` (issue #3036) is the normalized ``{lowercase node: volts}``
@@ -223,7 +224,7 @@ class CornerPoint:
 
 def _params_report_field(point: CornerPoint) -> dict[str, Any]:
     """The additive ``params`` field of a corner report: present only for a
-    point on a ``corners.params`` axis, so every other report is unchanged."""
+    point that carries parameters, so every other report is unchanged."""
     return {"params": dict(point.params)} if point.params else {}
 
 
@@ -355,7 +356,7 @@ def _normalize_numeric_row(
         if lowered in supply_names:
             raise SimError(
                 f"{where} name {name!r} is also a supply_v key: a name may "
-                "not be in both corners.params and corners.supply_v"
+                "not be in both params and supply_v"
             )
         row[lowered] = validate_value(lowered, value, f"{where}.{name}")
     return dict(sorted(row.items()))

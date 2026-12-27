@@ -22,11 +22,11 @@ shape").
 
 from __future__ import annotations
 
-import sys
 import time
 from typing import TYPE_CHECKING
 
 from . import drc_checkpoint
+from ._broken_pipe import print_best_effort
 
 if TYPE_CHECKING:
     from .drc import DrcRule, _DrcSetup, _DrcState
@@ -41,11 +41,8 @@ def slow_rule_line(rule_id: str, elapsed_s: float) -> str:
 
 
 def _report_slow_rule(rule_id: str, elapsed_s: float) -> None:
-    try:
-        print(slow_rule_line(rule_id, elapsed_s), file=sys.stderr, flush=True)
-    except (OSError, ValueError):
-        # A closed/broken stderr must never fail a DRC run.
-        pass
+    # A closed/broken stderr must never fail a DRC run.
+    print_best_effort(slow_rule_line(rule_id, elapsed_s))
 
 
 def run_rules(rules: list[DrcRule], setup: _DrcSetup, state: _DrcState) -> None:

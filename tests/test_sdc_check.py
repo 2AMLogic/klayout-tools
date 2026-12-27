@@ -86,10 +86,9 @@ def test_scalar_and_per_port_delays(tmp_path):
         output_delay_ns=0.3,
         input_delays={"a": {"max_ns": 0.9}},
     )
-    assert [(m["command"], m["request_value"]) for m in bad["mismatches"]] == [
-        ("set_output_delay", 0.3),
-        ("set_output_delay", 0.3),
-    ]
+    got = [(m["command"], m["subject"], m["request_value"]) for m in bad["mismatches"]]
+    assert got[:1] == [("set_input_delay", "a", None)]
+    assert got[1:] == [("set_output_delay", "*", 0.3)] * 2
 
 
 def test_uncertainty(tmp_path):
@@ -245,7 +244,7 @@ def test_unchecked_input_keeps_wildcard_comparison_with_port_override(tmp_path):
     assert [
         (m["subject"], m["bound"], m["sdc_value"], m["request_value"])
         for m in result["mismatches"]
-    ] == [("a", "min", 0.5, 0.4)]
+    ] == [("a", "max", 0.5, None), ("a", "min", 0.5, 0.4)]
 
 
 @pytest.mark.parametrize("direction", ["input", "output"])
@@ -276,11 +275,14 @@ def test_per_port_delay_coverage_is_specific_to_port_bound_and_clock(
         sdc += f"{command} -min -0.1 -clock {reference} [get_ports d0]\n"
         if explicit != "min_only":
             sdc += f"{command} -max 0.1 -clock {reference} [get_ports d0]\n"
+    # dqs is background: its agreeing entry keeps [all_inputs] from reporting
+    # the secondary clock port it leaves out (issue #10687).
+    delays = {"d0": entry, "dqs": {"min_ns": 0.2, "max_ns": 0.2}}
     out = _block(
         tmp_path,
         sdc,
         clocks=[*CLOCKS, {"port": "dqs", "period_ns": 2.0}],
-        **{f"{direction}_delay_ns": 0.2, f"{direction}_delays": {"d0": entry}},
+        **{f"{direction}_delay_ns": 0.2, f"{direction}_delays": delays},
     )
     assert out["status"] == ("drift" if expected else "match")
     assert [(m["bound"], m["sdc_value"]) for m in out["mismatches"]] == expected

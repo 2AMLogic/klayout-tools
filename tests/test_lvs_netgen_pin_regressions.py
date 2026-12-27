@@ -8,6 +8,7 @@ from pathlib import Path
 import klayout.db as kdb
 
 from klayout_tools import lvs
+from klayout_tools.decks import deck_content_hash, get_extraction_deck
 from klayout_tools.lvs import rerun_lvs_report, run_lvs
 from test_lvs import _INVERTER_SPICE, _SKIP_NO_NETGEN, _write
 from test_lvs_netgen_top_cell_pins import (
@@ -85,6 +86,27 @@ def test_legacy_inline_netgen_report_replays_without_top_cell_pins(tmp_path_fact
     assert replay["fresh"]["top_cell_pins"] is False
     assert replay["fresh"]["counts"]["pins"] == saved["counts"]["pins"]
     assert replay["fresh"]["status"] == "match"
-    assert {entry["field"] for entry in replay["drift"]} <= {
-        "environment.engine_version"
-    }
+    expected_drift = [
+        {
+            "field": "device_classes",
+            "committed": saved["device_classes"],
+            "fresh": list(get_extraction_deck("gf180mcu").device_classes),
+        },
+        {
+            "field": "provenance.deck.content_hash",
+            "committed": saved["provenance"]["deck"]["content_hash"],
+            "fresh": deck_content_hash("gf180mcu"),
+        },
+    ]
+    saved_version = saved["environment"]["engine_version"]
+    fresh_version = replay["fresh"]["environment"]["engine_version"]
+    if fresh_version != saved_version:
+        expected_drift.insert(
+            1,
+            {
+                "field": "environment.engine_version",
+                "committed": saved_version,
+                "fresh": fresh_version,
+            },
+        )
+    assert replay["drift"] == expected_drift

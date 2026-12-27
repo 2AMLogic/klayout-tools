@@ -31,13 +31,15 @@ def test_timeout_names_callers_knob(
     def expire(cmd, *, timeout, **kwargs):
         raise subprocess.TimeoutExpired(cmd, timeout)
 
+    reference = tmp_path / "ref.sp"
+    reference.write_text(".subckt TOP A B\n.ends\n")
     monkeypatch.setattr(subprocess, "run", expire)
     with pytest.raises(error_cls) as exc:
         runset_launch.run_runset(
             binary="klayout",
             deck_file="deck.lvs",
             layout="layout.gds",
-            reference="ref.sp",
+            reference=str(reference),
             top=None,
             deck_vars={},
             timeout_s=0.5,
@@ -49,3 +51,25 @@ def test_timeout_names_callers_knob(
         "the LVS runset did not complete within 0.5s "
         f"(raise {expected_knob} to allow more time)"
     )
+
+
+def test_invalid_reference_stops_before_launch(tmp_path, monkeypatch):
+    reference = tmp_path / "ref.sp"
+    reference.write_text(".subckt TOP A B L=6,W=1\n.ends\n")
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("invalid reference reached the runset")
+
+    monkeypatch.setattr(subprocess, "run", unexpected)
+    with pytest.raises(LvsError, match=r"ref\.sp:1: .*\.subckt TOP"):
+        runset_launch.run_runset(
+            binary="klayout",
+            deck_file="deck.lvs",
+            layout="layout.gds",
+            reference=str(reference),
+            top=None,
+            deck_vars={},
+            timeout_s=1,
+            work_dir=str(tmp_path),
+            error_cls=LvsError,
+        )

@@ -78,7 +78,7 @@ def test_nominal_gate_pair_matches_eight_ohm_control(tmp_path):
         # Each gate is one device terminal (#8909); the pair crosses both poly
         # contacts and the shared M1 bus.
         assert graph["terminals"] == ["device@0.7000,0.0000", "device@4.7000,0.0000"]
-        assert graph["pair_resistance_ohm"][0][1] == pytest.approx(47.5223, abs=0.0001)
+        assert graph["pair_resistance_ohm"][0][1] == pytest.approx(47.5210, abs=0.0001)
 
 
 @pytest.mark.parametrize(

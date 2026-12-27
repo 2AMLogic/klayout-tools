@@ -349,12 +349,13 @@ def _uploading_fleet(monkeypatch):
         fleet.submit(config, job_id, spec, **kwargs)
 
     _install(monkeypatch, fleet)
-    # The submit-only leg binds ``submit_job`` and ``launch_job`` by name at import.
+    # The submit-only leg binds ``submit_job`` and ``launch_single_job`` by
+    # name at import.
     from klayout_tools import sim_batch_async as sba
 
     monkeypatch.setattr(sb, "submit_job", submit)
     monkeypatch.setattr(sba, "submit_job", submit)
-    monkeypatch.setattr(sba, "launch_job", fleet.launch)
+    monkeypatch.setattr(sba, "launch_single_job", fleet.launch)
     return fleet, documents
 
 

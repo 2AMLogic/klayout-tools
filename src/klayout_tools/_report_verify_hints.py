@@ -22,15 +22,22 @@ from .pdk_root_token import is_pdk_root_token
 _YIELD_HASH_FIELD = "samples (sha256 of the named samples document)"
 _LVS_OVERRIDE_HINT = "--layout/an absolute path"
 
-#: Issue #10218: the ``hint`` for a ``scope: "repo"`` echo whose committed
-#: report sits outside every git checkout. No root exists to join the recorded
-#: relative path to, so nothing was looked for -- worth saying, because
-#: ``actual: null`` on its own reads as "the recorded hash moved".
-_UNPLACED_REPO_PATH_HINT = (
+#: Issue #10218: why a ``scope: "repo"`` echo whose committed report sits
+#: outside every git checkout resolved to no path. No root exists to join the
+#: recorded relative path to, so nothing was looked for -- worth saying,
+#: because ``actual: null`` on its own reads as "the recorded hash moved".
+#: ``--check``'s ``hint`` (:data:`_UNPLACED_REPO_PATH_HINT`) and ``--rerun``'s
+#: error (:func:`unplaced_repo_path_rerun_message`, issue #11361) share it
+#: and differ only in the mode each remedy names.
+_REPO_SCOPED_PATH_UNPLACED = (
     'the recorded path is repo-scoped (scope: "repo") and resolves against '
     "the checkout containing the report, but no git checkout contains the "
-    "report's directory ({report_dir}); run --check on a report kept inside "
-    "the checkout"
+    "report's directory ({report_dir})"
+)
+
+#: The ``hint`` for that echo on a ``--check`` input line.
+_UNPLACED_REPO_PATH_HINT = (
+    _REPO_SCOPED_PATH_UNPLACED + "; run --check on a report kept inside the checkout"
 )
 
 
@@ -152,6 +159,42 @@ def _unplaced_repo_path(echoed: Any) -> str | None:
         if isinstance(recorded, str) and recorded:
             return recorded
     return None
+
+
+def unplaced_repo_path_rerun_message(echoed: Any, report_path: str) -> str | None:
+    """The ``--rerun`` counterpart of :data:`_UNPLACED_REPO_PATH_HINT` (issue
+    #11361): the error for re-running a committed report whose ``scope:
+    "repo"`` input echo recorded a path but sits outside every git checkout,
+    so no root exists to join that path to.
+
+    ``klt drc --check --rerun`` raises whenever
+    :func:`~klayout_tools._report_verify.resolve_committed_path` returns
+    ``None``, and until #11361 gave every such report its "no ``file`` field
+    to rerun" message -- false for this echo, which does record a path; what
+    is missing is the checkout. This names the recorded path and the
+    report's directory and offers the one remedy that reaches ``match``: the
+    report kept inside the checkout. An explicit input is deliberately not
+    offered, because outside a checkout the fresh report records that input
+    ``external``, so the rerun ends in ``drifted`` on ``file.path``/
+    ``file.scope`` whatever file is passed.
+
+    ``None`` for any other echo that resolved to no path -- an absent field,
+    ``scope: "external"``/``"absent"``, or a repo scope with no path -- so
+    the caller keeps its own "no ... field to rerun" message. Call it only
+    once resolution has returned ``None`` for ``echoed``, as
+    :func:`input_hash_check` does :func:`_unplaced_repo_path`: the missing
+    checkout is the caller's finding, not re-derived here.
+    """
+    recorded = _unplaced_repo_path(echoed)
+    if recorded is None:
+        return None
+    report_dir = os.path.dirname(os.path.abspath(report_path))
+    return (
+        f"cannot resolve the input {recorded!r} recorded by committed report "
+        f"{report_path}: "
+        + _REPO_SCOPED_PATH_UNPLACED.format(report_dir=report_dir)
+        + "; run --rerun on a report kept inside the checkout"
+    )
 
 
 def input_hash_check(

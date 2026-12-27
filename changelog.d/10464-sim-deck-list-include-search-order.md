@@ -20,4 +20,6 @@
   file is looked up beside the deck, as ngspice does. A `.lib` reference in
   a library section the deck never selects is no longer followed, and a
   missing target's error names the carrier and every directory searched.
-  `includes` and `host_resolved` are listed in the deck's own order.
+  `includes` and `host_resolved` are listed in the deck's own order. A
+  directory below the deck's whose name ngspice splits is searched as ngspice
+  splits it, and the directory names above the deck's have no effect.
