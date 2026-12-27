@@ -1,0 +1,259 @@
+"""The ``klt fill --rules`` file: a layer map and fill rules for any process.
+
+``klt fill --rules <file>`` replaces ``--pdk`` and the single-valued
+``--spacing`` / ``--fill-size`` / ``--fill-gap`` / ``--target-density`` flags
+with a JSON file that maps each drawing layer to its fill layer and carries
+that layer's own values, so a process without a built-in table
+(``fill.FILL_LAYERS``) can be filled without adding its data to this repo::
+
+    {
+      "layers": [
+        {
+          "layer": [10, 0], "fill_layer": [10, 4],
+          "spacing_um": 0.05,
+          "fill_size_um": [0.05, 0.30], "fill_gap_um": 0.05,
+          "grid_um": [0.46, 0.35],
+          "exclude_layers": [[90, 5]],
+          "min_density": 0.05, "max_density": 0.70
+        }
+      ]
+    }
+
+Per entry (``docs/cli/fill.md`` is the reference):
+
+- ``layer`` / ``fill_layer`` -- ``[layer, datatype]`` pairs. ``spacing_um``
+  and ``fill_size_um`` are required; a size or a gap may be a number or an
+  ``[x, y]`` pair, so the fill is a rectangle of width ``x`` and length
+  ``y``. ``fill_gap_um`` defaults to ``spacing_um``.
+- ``grid_um`` -- optional ``[x, y]`` alignment pitch: the rectangles then sit
+  on lattice points ``i*x, j*y`` counted from the layout origin, so they line
+  up with a regular gate or fin pattern. Without it the lattice starts at the
+  boundary's lower-left corner, as the built-in fill does. A pitch must be at
+  least the rectangle plus its gap on that axis.
+- ``exclude_layers`` -- keep-out marker layers: this drawing layer's fill
+  never enters their shapes (as gf180mcu's ``NDMY`` / ``PMNDMY`` do).
+- ``min_density`` / ``max_density`` -- optional density targets per window,
+  in ``(0, 1]``, with the minimum not above the maximum.
+
+Across entries, a drawing layer is named once, and an entry's ``fill_layer``
+is that entry's alone: no other entry may name it as its ``fill_layer``,
+``layer`` or keep-out layer.
+
+Every other key, a missing required one, or a value of the wrong shape is
+refused. ``fill_rules.py`` applies the rules; this module only reads them.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass
+from typing import Any
+
+from ._jsonnum import is_int, is_number
+from .fill import FillError, _finite_positive
+
+#: Largest layer number and datatype a GDSII or OASIS stream carries.
+MAX_LAYER = 65535
+
+_REQUIRED = ("layer", "fill_layer", "spacing_um", "fill_size_um")
+_OPTIONAL = ("fill_gap_um", "grid_um", "exclude_layers", "min_density", "max_density")
+
+
+@dataclass(frozen=True)
+class FillRule:
+    """One validated ``layers`` entry of a rules file."""
+
+    layer: tuple[int, int]
+    fill_layer: tuple[int, int]
+    spacing_um: float
+    fill_size_um: tuple[float, float]
+    fill_gap_um: tuple[float, float]
+    grid_um: tuple[float, float] | None
+    exclude_layers: tuple[tuple[int, int], ...]
+    min_density: float | None
+    max_density: float | None
+
+    @property
+    def name(self) -> str:
+        """``layer/datatype`` of the drawing layer, for report rows and errors."""
+        return f"{self.layer[0]}/{self.layer[1]}"
+
+
+def load_fill_rules(path: str) -> list[FillRule]:
+    """Read and validate the ``--rules`` file at ``path``.
+
+    Raises :class:`~klayout_tools.fill.FillError` when the file is missing,
+    unreadable, not valid JSON, or malformed or incomplete as a rules file.
+    """
+    if not os.path.exists(path):
+        raise FillError(f"--rules file not found: {path}")
+    if os.path.isdir(path):
+        raise FillError(f"--rules is not a file: {path}")
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, UnicodeDecodeError) as exc:
+        raise FillError(f"could not read --rules file '{path}': {exc}") from exc
+    except (ValueError, RecursionError) as exc:
+        raise FillError(f"--rules file '{path}' is not valid JSON: {exc}") from exc
+    return parse_fill_rules(data)
+
+
+def parse_fill_rules(data: Any) -> list[FillRule]:
+    """Validate a decoded rules file into one :class:`FillRule` per entry,
+    in file order."""
+    if not isinstance(data, dict):
+        raise FillError(f"--rules must decode to a JSON object, got {_kind(data)}")
+    _refuse_unknown(data, "--rules", {"layers"})
+    entries = data.get("layers")
+    if not isinstance(entries, list) or not entries:
+        raise FillError("--rules needs a non-empty 'layers' array")
+    rules = [
+        _parse_rule(entry, f"layers[{index}]") for index, entry in enumerate(entries)
+    ]
+    seen: set[tuple[int, int]] = set()
+    for rule in rules:
+        if rule.layer in seen:
+            raise FillError(f"--rules names drawing layer {rule.name} twice")
+        seen.add(rule.layer)
+    _check_fill_layers(rules)
+    return rules
+
+
+def _check_fill_layers(rules: list[FillRule]) -> None:
+    """No entry names another entry's fill layer, in any role. Each entry is
+    filled from the input layout alone, so it would not see the fill the other
+    one adds: it could pass a maximum, or enter that fill."""
+    writers: dict[tuple[int, int], int] = {}
+    for index, rule in enumerate(rules):
+        first = writers.setdefault(rule.fill_layer, index)
+        if first != index:
+            layer, datatype = rule.fill_layer
+            raise FillError(
+                f"--rules names fill layer {layer}/{datatype} twice "
+                f"(layers[{first}] and layers[{index}])"
+            )
+    for index, rule in enumerate(rules):
+        read = [("layer", rule.layer)]
+        read += [(f"exclude_layers[{i}]", m) for i, m in enumerate(rule.exclude_layers)]
+        for key, (layer, datatype) in read:
+            writer = writers.get((layer, datatype), index)
+            if writer != index:
+                raise FillError(
+                    f"--rules layers[{index}]: {key} {layer}/{datatype} is the "
+                    f"fill_layer of layers[{writer}]"
+                )
+
+
+def _kind(value: Any) -> str:
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "a boolean"
+    if isinstance(value, (int, float)):
+        return "a number"
+    if isinstance(value, str):
+        return "a string"
+    return "an array" if isinstance(value, list) else "an object"
+
+
+def _refuse_unknown(entry: dict[str, Any], label: str, allowed: set[str]) -> None:
+    unknown = sorted(set(entry) - allowed)
+    if unknown:
+        raise FillError(f"{label}: unknown key(s) {', '.join(unknown)}")
+
+
+def _parse_rule(entry: Any, where: str) -> FillRule:
+    if not isinstance(entry, dict):
+        raise FillError(f"--rules {where} must be a JSON object, got {entry!r}")
+    _refuse_unknown(entry, f"--rules {where}", set(_REQUIRED) | set(_OPTIONAL))
+    missing = [key for key in _REQUIRED if key not in entry]
+    if missing:
+        raise FillError(f"--rules {where}: missing {', '.join(missing)}")
+    size = _pair(entry["fill_size_um"], where, "fill_size_um", False)
+    gap = _pair(
+        entry.get("fill_gap_um", entry["spacing_um"]), where, "fill_gap_um", True
+    )
+    grid = entry.get("grid_um")
+    if grid is not None:
+        grid = _pair(grid, where, "grid_um", False)
+        _check_grid(grid, size, gap, where)
+    low = _limit(entry.get("min_density"), where, "min_density")
+    high = _limit(entry.get("max_density"), where, "max_density")
+    if low is not None and high is not None and low > high:
+        raise FillError(
+            f"--rules {where}: min_density {low} is above max_density {high}"
+        )
+    return FillRule(
+        layer=_layer(entry["layer"], where, "layer"),
+        fill_layer=_layer(entry["fill_layer"], where, "fill_layer"),
+        spacing_um=_number(entry["spacing_um"], where, "spacing_um", True),
+        fill_size_um=size,
+        fill_gap_um=gap,
+        grid_um=grid,
+        exclude_layers=_layers(entry.get("exclude_layers", []), where),
+        min_density=low,
+        max_density=high,
+    )
+
+
+def _number(value: Any, where: str, name: str, allow_zero: bool) -> float:
+    return _finite_positive(value, f"--rules {where}: {name}", allow_zero=allow_zero)
+
+
+def _pair(value: Any, where: str, name: str, allow_zero: bool) -> tuple[float, float]:
+    """A number, which both axes take, or an ``[x, y]`` pair."""
+    if isinstance(value, list) and len(value) == 2:
+        return (
+            _number(value[0], where, f"{name}[0]", allow_zero),
+            _number(value[1], where, f"{name}[1]", allow_zero),
+        )
+    return (_number(value, where, name, allow_zero),) * 2
+
+
+def _layer(value: Any, where: str, name: str) -> tuple[int, int]:
+    ok = isinstance(value, list) and len(value) == 2
+    if ok and all(is_int(v) and 0 <= v <= MAX_LAYER for v in value):
+        return value[0], value[1]
+    raise FillError(
+        f"--rules {where}: {name} must be a [layer, datatype] pair of "
+        f"integers in 0..{MAX_LAYER}, got {value!r}"
+    )
+
+
+def _layers(value: Any, where: str) -> tuple[tuple[int, int], ...]:
+    """``exclude_layers``: an array of ``[layer, datatype]`` pairs."""
+    if not isinstance(value, list):
+        raise FillError(
+            f"--rules {where}: exclude_layers must be an array of "
+            f"[layer, datatype] pairs, got {value!r}"
+        )
+    return tuple(
+        _layer(marker, where, f"exclude_layers[{index}]")
+        for index, marker in enumerate(value)
+    )
+
+
+def _limit(value: Any, where: str, name: str) -> float | None:
+    if value is None:
+        return None
+    if not is_number(value) or not 0 < value <= 1:
+        raise FillError(f"--rules {where}: {name} must be in (0, 1], got {value!r}")
+    return float(value)
+
+
+def _check_grid(
+    grid: tuple[float, float],
+    size: tuple[float, float],
+    gap: tuple[float, float],
+    where: str,
+) -> None:
+    """Each axis of the alignment pitch fits the rectangle plus its gap."""
+    for axis in (0, 1):
+        needed = size[axis] + gap[axis]
+        if grid[axis] < needed - 1e-9:
+            raise FillError(
+                f"--rules {where}: grid_um[{axis}] {grid[axis]} is below "
+                f"fill_size_um[{axis}] + fill_gap_um[{axis}] ({needed})"
+            )

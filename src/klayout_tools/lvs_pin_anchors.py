@@ -231,14 +231,15 @@ def _retry_with_neutral_family_names(
     compare_started: float,
     compare_context: Mapping[str, Any],
     device_class_pairs: Sequence[tuple[Any, Any]] = (),
+    label_positions: Mapping[int, list[dict[str, Any]]] | None = None,
 ) -> tuple[Any, ...]:
     """Retry a mismatched compare with nets whose names carry no design intent
     renamed to unrelated unique names (topology decides): repeated-label pin
     nets first (issue #4798), then, only if that did not match, anonymous
     ``$n`` nets as well (issue #10604).
 
-    ``device_class_pairs`` (issue #9361) is forwarded to each retry's own
-    comparer setup, like the hints and anchors: it is comparer state.
+    Each retry's comparer setup is given ``device_class_pairs`` (issue #9361)
+    and, to resolve the hints again, ``label_positions`` (issue #11197).
 
     ``PAD``/``PAD$1``/... share one label, so which ``$k`` sits on which unit
     is extractor order, not design intent. On a symmetric design
@@ -277,6 +278,7 @@ def _retry_with_neutral_family_names(
         anchor_top_level_pins=anchor_top_level_pins,
         derive_net_anchors=derive_net_anchors,
         device_class_pairs=device_class_pairs,
+        label_positions=label_positions,
     )
     netlists = (layout_netlist, reference_netlist)
     retry = partial(_neutral_name_retry, setup, netlists, compare_context, families)
