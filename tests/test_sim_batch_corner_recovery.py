@@ -4,6 +4,7 @@ import contextlib
 import json
 import os
 import shutil
+import threading
 from pathlib import Path
 
 import pytest
@@ -36,7 +37,9 @@ class WorkerFleet(_FakeRunner):
         self.root = root
         self.monkeypatch = monkeypatch
         self.backend = backend
+        self.worker_lock = threading.Lock()
         self.grades = {}
+        self.inits = {}
         self.interrupt_at = None
         self.real_engine = False
         self.keep_report = False
@@ -63,7 +66,9 @@ class WorkerFleet(_FakeRunner):
         outputs = self.root / job_id / "outputs"
         inputs = outputs.parent / "inputs"
         report = None
-        with self.monkeypatch.context() as worker:
+        # Shards launch from threads, and these patches are process-wide: two
+        # overlapping workers would restore each other's fake and leave it set.
+        with self.worker_lock, self.monkeypatch.context() as worker:
             identity = next(
                 (
                     line.partition("=")[2]
@@ -129,6 +134,7 @@ class WorkerFleet(_FakeRunner):
                 mismatch_seed=point.mc_seed["mismatch_seed"],
             )
         self.grades[point.corner_id] = result
+        self.inits[point.corner_id] = list(kwargs.get("ngspice_init") or ())
         return result, "47"
 
 

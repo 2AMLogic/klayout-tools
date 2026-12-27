@@ -27,6 +27,10 @@ from .env_provenance_repo import find_checkout_root
 from .env_provenance_walk import common_repo_root
 from .lvs_batch_echo import echo_problems
 from .lvs_batch_job import _NO_FALLBACK, LvsBatchError
+from .lvs_composite_report import (
+    bind_composite_to_caller,
+    staged_composite_problems,
+)
 from .lvs_netgen_sources import portable_pin_order_files, portable_pin_order_sources
 from .pdk_root_token import PDK_ROOT_TOKEN
 
@@ -301,6 +305,7 @@ def verify_staged_inputs(
     problems = [
         *_input_problems(report, pinned, staged),
         *_deck_problems(report, pinned),
+        *staged_composite_problems(report, pinned, staged),
         *_request_problems(report, pinned, root),
         *_pin_order_problems(report, pinned, staged, root),
     ]
@@ -374,6 +379,7 @@ def bind_to_caller(
                 conversion["pin_order_files"], None, repo_root
             ),
         }
+    bind_composite_to_caller(bound, reference, repo_root)
     provenance = report.get("provenance")
     if isinstance(provenance, dict) and isinstance(
         provenance.get("pin_order_sources"), list

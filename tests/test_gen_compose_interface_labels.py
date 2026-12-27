@@ -196,3 +196,50 @@ def test_apply_interface_labels_renames_interface_nets_and_mutes_the_rest():
     assert routed[0]["label_text"] == "a_port" and routed[0]["label"] is True
     assert routed[1]["label"] is False and "label_text" not in routed[1]
     assert pins[0]["label_text"] == "a_port"
+
+
+# --- Declare-only requests (#11244) ------------------------------------------
+# No route is drawn, so no route carries a connectivity[] net's label: a
+# pins[] entry on such a net is an ordinary pin labelled at its own port,
+# not a promotion of a router label that does not exist.
+
+
+def test_a_declare_only_request_labels_a_connectivity_wired_pin_at_its_port(
+    tmp_path, pdk_root
+):
+    request = _request(tmp_path, pdk_root, "declare.gds")
+    request["routing"] = {}
+    report = compose(request)
+
+    assert report["unrouted_nets"] == ["N1"]
+    assert _top_texts(report["gds_path"]) == {"N1": 1}
+    assert report["pins"] == [
+        {"net": "N1", "block": "b1", "port": "P2", "labelled": True}
+    ]
+    assert [p["name"] for p in report["ports"]] == ["N1"]
+    assert not any("was not labelled" in note for note in report["drc_hints"]["notes"])
+
+
+def test_a_declare_only_pin_follows_the_interface_mapping(tmp_path, pdk_root):
+    # The label is written under the interface spelling, and a pin outside
+    # the declared interface still gets none.
+    request = _request(tmp_path, pdk_root, "declare_interface.gds")
+    del request["routing"]
+    report = compose(request, interface_labels={"N1": "n1_port"})
+    assert _top_texts(report["gds_path"]) == {"n1_port": 1}
+    assert report["pins"][0]["labelled"] is True
+    assert [(p["name"], p["net"]) for p in report["ports"]] == [("n1_port", "N1")]
+
+    report = compose(
+        _request(tmp_path, pdk_root, "declare_internal.gds"), interface_labels={}
+    )
+    assert _top_texts(report["gds_path"]) == {}
+    assert report["pins"][0]["labelled"] is False
+
+
+def test_a_routed_request_still_takes_the_pin_label_from_the_route(tmp_path, pdk_root):
+    # The guard: with routing, the same pin keeps its pre-#11244 behaviour.
+    report = compose(_request(tmp_path, pdk_root, "routed.gds"))
+    assert report["unrouted_nets"] == []
+    assert _top_texts(report["gds_path"]) == {"N1": 1}
+    assert report["pins"][0]["labelled"] is True
