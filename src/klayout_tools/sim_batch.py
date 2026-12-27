@@ -2818,11 +2818,10 @@ def _run_batch(
     makes the split write its shard map anyway, so a stopped client leaves
     a record of which jobs were submitted and which launched.
 
-    ``attach_job_id`` (issue #2978) re-attaches to that already-submitted job:
-    no job-ceiling assessment, no pre-launch runner gates (#11251), no upload,
-    no launch. The request supplies the corner list and measurement grading,
-    so it must be the one the job was submitted from. ``capacity_wait_flag`` is
-    the CLI's ``--wait-for-capacity`` before the fold (#9729).
+    ``attach_job_id`` (issue #2978) re-attaches to that submitted job: no job-ceiling
+    check, pre-launch runner gates (#11251), upload or launch. The request supplies
+    the corner list and measurement grading, so it must be the job's own request.
+    ``capacity_wait_flag`` is ``--wait-for-capacity`` before the fold (#9729).
     """
     from . import sim_batch_shards as shards
 
