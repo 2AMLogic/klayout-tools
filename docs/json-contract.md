@@ -2703,6 +2703,17 @@ stability statement, concrete precedents, and drift-detection guidance, and
     `skipped[]` when the report predates it (the `skipped[]` paragraph
     below). Additive; no `schema_version` bump. See
     [`cli/equiv.md`](cli/equiv.md)'s "`--check` / `--rerun`".
+  - `source_hashes` (issue #11252, `klt equiv` only) — **always present**
+    beside `content_hash`: `{"gold": [{path, sha256}, ...], "gate": [...]}`,
+    one entry per `sources` file of each side in request order, with the
+    bare hex digest of each file. It is the per-file breakdown of the frozen
+    combined recipe, so `content_hash` keeps its value and its meaning; it
+    exists so a committed report can say which side changed without a caller
+    re-hashing every input. Cheap-mode `--check` compares `content_hash`
+    alone (nothing is left unverified: the entries are that digest's
+    inputs); full-mode `--rerun` diffs it once a report carries it, and
+    leaves it out against a report committed before #11252. Additive; no
+    `schema_version` bump. See [`cli/equiv.md`](cli/equiv.md)'s "Coverage".
 
 Fields that can't be resolved are `null` per the envelope convention — never
 silently fabricated. The block is built once in

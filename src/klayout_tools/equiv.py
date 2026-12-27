@@ -56,7 +56,9 @@ applied first (``equiv_pdk``, #10194) -- the report envelope and the
 ``--check``/``--rerun`` helpers live in ``equiv_report``. Both are acyclic
 leaves whose names are re-exported here, keeping this module's import surface
 (including the helpers tests and ``evidence_canonicalize`` look up) intact.
-The artifact directory's ownership lives in ``equiv_artifacts`` (#11349).
+The artifact directory's ownership lives in ``equiv_artifacts`` (#11349); what
+a verdict covered, read off the run's artifacts, in ``equiv_coverage`` and
+the ``--rerun`` comparison view in ``equiv_rerun`` (#11252).
 """
 
 from __future__ import annotations
@@ -85,16 +87,18 @@ from .equiv_replay import (  # noqa: F401 -- sim-backend constants stay public h
     resolve_sim_backend,
 )
 from .equiv_report import (  # noqa: F401 -- re-exported: public + test/canonicalizer hooks
-    _EQUIV_RERUN_EXCLUDE_PATHS,
-    RERUN_BOOKKEEPING_KEYS,
     SCHEMA_VERSION,
     _build_report,
     _build_resume_block,
-    _canonicalize_equiv_report_for_rerun_diff,
     _equiv_input_hash,
     _resolve_side,
     check_equiv_report_with,
     rerun_equiv_report_with,
+)
+from .equiv_rerun import (  # noqa: F401 -- re-exported: the --rerun view (#11252)
+    _EQUIV_RERUN_EXCLUDE_PATHS,
+    RERUN_BOOKKEEPING_KEYS,
+    _canonicalize_equiv_report_for_rerun_diff,
 )
 from .equiv_yosys import (  # noqa: F401 -- re-exported: test-accessed helpers
     _build_counterexample,

@@ -11,6 +11,7 @@ import os
 from dataclasses import dataclass
 from typing import Any
 
+from .equiv_coverage import committed_stage1_coverage
 from .equiv_errors import EquivError
 from .equiv_pdk import _PdkLiberty
 from .equiv_report import _build_report
@@ -157,6 +158,12 @@ class _SequentialReportContext:
     stage's outcome; it supplies the additive ``transition_check`` block
     (``None`` when the stage did not run) and the three
     ``artifacts.transition_*`` paths.
+
+    Issue #11252: every report :meth:`build` assembles reads stage 1's
+    ``$equiv`` counts and paired registers off ``stage1_log_path`` -- the
+    final refinement pass's own log, which a resumed run has just adopted
+    from its committed record -- so the ``coverage`` block matches between an
+    uninterrupted and a resumed run without re-running Yosys.
     """
 
     engine: str
@@ -220,12 +227,17 @@ class _SequentialReportContext:
                 ),
                 **_transition_artifacts(transition),
             },
+            stage_coverage=committed_stage1_coverage(
+                self.stage1_log_path, stage1_blacklist_path
+            ),
         )
         # `transition_check` follows `diagnostics`, the verdict-shaped block
-        # it explains. `_build_report` is shared with the combinational
-        # engine, which never carries the key, so it is placed here.
+        # it explains, and precedes `coverage`, whose stage-1 half describes
+        # the proof stage 1 made rather than this check. `_build_report` is
+        # shared with the combinational engine, which never carries the key,
+        # so it is placed here.
         keys = list(report)
-        at = keys.index("artifacts")
+        at = keys.index("coverage")
         return {
             **{key: report[key] for key in keys[:at]},
             "transition_check": transition.block if transition is not None else None,

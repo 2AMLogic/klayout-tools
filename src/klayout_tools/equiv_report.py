@@ -7,15 +7,18 @@ return, hashing the inputs, and the verification half of ``klt equiv
 imports :func:`_build_report` directly instead of back through the ``equiv``
 facade, which is what broke the ``equiv`` <-> ``equiv_sequential`` import
 cycle. Behaviour and JSON output are unchanged; ``equiv.py`` re-exports every
-name moved here.
+name moved here. The ``--rerun`` comparison view itself (the exclusion sets
+and bookkeeping keys) lives in ``equiv_rerun`` (#11252); the coverage read
+off a run's artifacts in ``equiv_coverage``.
 
-This module imports only ``equiv_aux``, ``equiv_errors``, ``equiv_flatten``,
-``equiv_pdk`` and ``equiv_stage`` from the ``equiv`` group; all are leaves.
-The two verification entry points take the request loader / proof runner as
-arguments (:func:`check_equiv_report_with`, :func:`rerun_equiv_report_with`),
-so the public ``equiv.check_equiv_report`` / ``equiv.rerun_equiv_report``
-stay thin wrappers that pass their own module-level ``load_request_arg`` /
-``run_equiv``, with no ``equiv`` or ``_paths.load_request_json`` import here.
+This module imports only ``equiv_aux``, ``equiv_coverage``, ``equiv_errors``,
+``equiv_flatten``, ``equiv_pdk``, ``equiv_rerun`` and ``equiv_stage`` from
+the ``equiv`` group; all are leaves. The two verification entry points take
+the request loader / proof runner as arguments (:func:`check_equiv_report_with`,
+:func:`rerun_equiv_report_with`), so the public ``equiv.check_equiv_report`` /
+``equiv.rerun_equiv_report`` stay thin wrappers that pass their own
+module-level ``load_request_arg`` / ``run_equiv``, with no ``equiv`` or
+``_paths.load_request_json`` import here.
 """
 
 from __future__ import annotations
@@ -32,18 +35,18 @@ from ._provenance import (
     content_hash,
 )
 from ._report_verify import (
-    VOLATILE_FLOW_PATHS,
     build_check_result,
     get_path,
     hash_check,
     load_committed_report,
-    strip_keys,
 )
 from ._verilog_params import validate_defines, validate_parameters
 from .equiv_aux import _equiv_aux_check, _equiv_aux_provenance
+from .equiv_coverage import coverage_block, input_hashes
 from .equiv_errors import EquivError
 from .equiv_flatten import flatten_option, separator_checks
 from .equiv_pdk import _pdk_provenance_kwargs, _PdkLiberty, _resolve_request_sides
+from .equiv_rerun import tolerated_absent_paths
 from .equiv_stage import stage_record_path
 from .evidence_canonicalize import rerun_result_for
 from .request_paths import RequestPaths, resolve_readable_files
@@ -218,16 +221,20 @@ def _build_report(
     induction_depth: int | None = None,
     extra_artifacts: dict[str, str | None] | None = None,
     pdk_liberty: _PdkLiberty | None = None,
+    stage_coverage: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     # A selector that supplied a side's liberty (issue #10194) makes that
     # file the run's deck; without one `pdk`/`deck` stay null as before.
     provenance = build_provenance(**_pdk_provenance_kwargs(pdk_liberty))
     # Issue #2027: `klt equiv`'s inputs are HDL sources (the golden and
     # gate-level designs), never a layout stream -- see
-    # `docs/json-contract.md`'s `provenance.input.role`.
+    # `docs/json-contract.md`'s `provenance.input.role`. Issue #11252 adds
+    # one `{path, sha256}` per `sources` file of each side beside the one
+    # combined `content_hash`, whose recipe is frozen.
     provenance["input"] = {
         "content_hash": _equiv_input_hash(gold, gate),
         "role": INPUT_ROLE_SOURCE,
+        "source_hashes": input_hashes(gold, gate),
     }
     provenance["input"].update(_equiv_aux_provenance(gold, gate))
 
@@ -252,6 +259,10 @@ def _build_report(
         "induction_depth": induction_depth,
         "counterexample": counterexample,
         "diagnostics": diagnostics,
+        # Issue #11252: what the verdict covered. `stage_coverage` is the
+        # sequential engine's stage-1 half once its log exists; `null` for
+        # every value a run did not establish.
+        "coverage": coverage_block(netlist_path, stage_coverage),
         "artifacts": {
             "script_path": script_path,
             "netlist_path": netlist_path if os.path.isfile(netlist_path) else None,
@@ -294,60 +305,10 @@ def _build_resume_block(
 # --check / --rerun: verify a previously committed report (issue #2224's
 # shared machinery, wired for `klt equiv` by issue #2280 so a retrieved
 # remote-run envelope can be verified against local inputs -- see
-# docs/guides/remote-evidence-runs.md)
+# docs/guides/remote-evidence-runs.md). The `--rerun` comparison view --
+# `RERUN_BOOKKEEPING_KEYS`, `_EQUIV_RERUN_EXCLUDE_PATHS`, the canonicalizer
+# and the #11252 tolerance -- is `equiv_rerun`'s.
 # --------------------------------------------------------------------------- #
-
-#: Run-scoped bookkeeping keys dropped from *both* sides of a ``--rerun``
-#: diff, via :func:`klayout_tools._report_verify.strip_keys` -- the same
-#: mechanism ``synthesize.RERUN_BOOKKEEPING_KEYS`` uses (issue #2224).
-#:
-#: ``elapsed_s`` differs between *every* pair of runs, including two runs of
-#: the identical request on the identical host -- wall-clock time is not a
-#: property of the evidence. ``resume`` is issue #2280's own run-scoped
-#: block: it records what *this* invocation reused from on-disk stage
-#: artifacts, which a fresh re-run (that did not pass ``--resume``) will
-#: legitimately not carry, or carry with a different ``resumed_stage``.
-#: Neither key is verdict-bearing: ``status``/``counterexample``/
-#: ``diagnostics`` all stay in the diff.
-RERUN_BOOKKEEPING_KEYS: frozenset[str] = frozenset({"elapsed_s", "resume"})
-
-#: `klt equiv`'s own ``--rerun`` exclusion set: everything
-#: :data:`klayout_tools._report_verify.VOLATILE_FLOW_PATHS` already covers,
-#: plus the three host-local absolute binary paths issue #2423 added
-#: (``yosys_binary`` and the counterexample-replay
-#: ``counterexample.simulation.iverilog_binary``/``vvp_binary``) -- the same
-#: "resolved against *this* host's PATH, not a property of the evidence"
-#: reasoning ``lvs.py``'s own ``_LVS_RERUN_EXCLUDE_PATHS`` documents for
-#: ``environment.netgen_binary`` (issue #2373): a second host resolving the
-#: identical tool at a different path (or under an explicitly named build)
-#: is not a change in what was proved/replayed. Deliberately module-local
-#: rather than folded into the shared ``VOLATILE_FLOW_PATHS`` constant --
-#: `klt synthesize`/`klt place-and-route` (that constant's other two
-#: callers) have no analogous binary-path field to exclude, so widening it
-#: would be correct here but dead configuration there (mirrors
-#: `_LVS_RERUN_EXCLUDE_PATHS`'s own module-local-vs-shared reasoning).
-#: A report committed before #2423 carries none of these three keys at all;
-#: excluding them (rather than requiring presence) means such a report
-#: re-runs clean instead of spuriously drifting on a field it never had --
-#: the same "a field a report never carried cannot itself have drifted"
-#: rule `_LVS_RERUN_EXCLUDE_PATHS`'s own docstring states.
-_EQUIV_RERUN_EXCLUDE_PATHS: frozenset[tuple[str, ...]] = VOLATILE_FLOW_PATHS | {
-    ("artifacts", "attempt_dir"),  # a new directory every run (#11349)
-    ("yosys_binary",),
-    ("counterexample", "simulation", "iverilog_binary"),
-    ("counterexample", "simulation", "vvp_binary"),
-}
-
-
-def _canonicalize_equiv_report_for_rerun_diff(
-    report: dict[str, Any],
-) -> dict[str, Any]:
-    """``report`` with :data:`RERUN_BOOKKEEPING_KEYS` removed at every depth
-    -- the comparison view :func:`rerun_equiv_report` diffs, never what it
-    embeds as ``fresh``. See
-    :func:`klayout_tools._report_verify.strip_keys` for why the exclusion is
-    keyed by name rather than by path."""
-    return strip_keys(report, RERUN_BOOKKEEPING_KEYS)
 
 
 def _equiv_input_hash(gold: dict[str, Any], gate: dict[str, Any]) -> str | None:
@@ -468,15 +429,19 @@ def rerun_equiv_report_with(
     committed one.
 
     Diffs via :func:`klayout_tools._report_verify.diff_verdict_fields`,
-    excluding :data:`_EQUIV_RERUN_EXCLUDE_PATHS`
+    excluding ``equiv_rerun._EQUIV_RERUN_EXCLUDE_PATHS``
     (``provenance.klt_version``/``klayout_version``/``pdk.version``, the
     Yosys ``engine_version`` build string, and -- issue #2423 -- the
     host-local ``yosys_binary``/``counterexample.simulation.iverilog_binary``/
     ``vvp_binary`` absolute paths) and canonicalizing
-    :data:`RERUN_BOOKKEEPING_KEYS` (``elapsed_s``, the ``resume`` block)
-    out of both sides first. ``status: "drifted"`` names every other field
-    that changed -- a moved ``status``, a different ``counterexample``,
-    new ``diagnostics``, a changed ``provenance.input.content_hash``.
+    ``equiv_rerun.RERUN_BOOKKEEPING_KEYS`` (``elapsed_s``, the ``resume``
+    block) out of both sides first. ``status: "drifted"`` names every other
+    field that changed -- a moved ``status``, a different ``counterexample``,
+    new ``diagnostics``, a changed ``provenance.input.content_hash``. A
+    report committed before #11252 never carried ``coverage`` or
+    ``provenance.input.source_hashes``, so each one it lacks is excluded
+    (:data:`~klayout_tools.equiv_rerun.RERUN_TOLERATED_ABSENT_PATHS`)
+    rather than read as drift; once carried, both are diffed like the rest.
 
     **Known limitation, the mirror image of ``--check``'s cross-host
     strength:** the echoed ``gold``/``gate`` source paths are absolute, so
@@ -489,12 +454,17 @@ def rerun_equiv_report_with(
     since the response does not echo them.
 
     Raises :class:`EquivError` for a missing/unparseable committed report
-    or any error the re-run itself raises -- never a traceback.
-
-    This is the body of :func:`klayout_tools.equiv.rerun_equiv_report`; the
-    proof runner is injected so this module never imports ``equiv`` (#8630).
-    The committed report is loaded before the re-run, as before the split.
+    or any error the re-run itself raises -- never a traceback. This is the
+    body of :func:`klayout_tools.equiv.rerun_equiv_report`; the proof runner
+    is injected so this module never imports ``equiv`` (#8630). The committed
+    report is loaded before the re-run, as before the split.
     """
     committed = load_committed_report(report_path, EquivError)
     fresh = run_equiv_fn(request, timeout_s=timeout_s, sim_backend=sim_backend)
-    return rerun_result_for("equiv", report_path, committed=committed, fresh=fresh)
+    return rerun_result_for(
+        "equiv",
+        report_path,
+        committed=committed,
+        fresh=fresh,
+        extra_exclude=tolerated_absent_paths(committed),
+    )
