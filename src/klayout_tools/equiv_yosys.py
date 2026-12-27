@@ -279,8 +279,10 @@ def _side_prep_lines(
     lines += chparam_lines(side.get("parameters") or {}, side["top"])
     hierarchy = f"hierarchy -check -top {side['top']}"
     if extra_opt:
-        # Module-qualified overrides defer elaboration. Materialize the design
-        # before lowering processes and memories for equiv_make.
+        # Sequential engine only: stage 1, stage 2 and the transition check pass
+        # extra_opt=True. `hierarchy` first: overrides defer elaboration (#9770).
+        # `memory_map` (#5369) attempts to lower memories to flops, latches or
+        # logic; mixed write clocks/edges can leave one, which equiv_make refuses.
         lines += [hierarchy, "proc", "memory_map", "opt_clean"]
     else:
         # Issue #9770: elaborate before lowering. A module-qualified override
