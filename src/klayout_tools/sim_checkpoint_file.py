@@ -1,0 +1,167 @@
+"""``checkpoint.json`` itself: reading it back and rewriting it as corners
+finish. :mod:`klayout_tools.sim_checkpoint` decides what a file may be reused
+for."""
+
+from __future__ import annotations
+
+import json
+import os
+import threading
+from collections.abc import Iterable
+from typing import Any
+
+from .sim_batch_reuse import recorded_libraries, recorded_payload
+
+
+def _load_checkpoint(
+    path: str, fingerprint: str
+) -> tuple[dict[str, dict[str, Any]], str | None, Any, Any, dict[str, str]]:
+    """Read a checkpoint file, returning ``({corner_id: corner_report},
+    engine_version, engine_identity, request_sha256,
+    {corner_id: models_lib_sha256})`` -- all empty/``None`` when the file is
+    missing, unreadable, not valid JSON, or its own fingerprint does not match
+    ``fingerprint`` (see :func:`_checkpoint_fingerprint`). Never raises: a
+    corrupt or stale checkpoint degrades to "nothing completed yet", the same
+    outcome as no checkpoint at all, rather than aborting the sweep.
+    """
+    nothing: tuple[dict[str, Any], None, None, None, dict[str, str]]
+    nothing = ({}, None, None, None, {})
+    if not os.path.isfile(path):
+        return nothing
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, json.JSONDecodeError):
+        return nothing
+    if not isinstance(data, dict) or data.get("fingerprint") != fingerprint:
+        return nothing
+    completed = data.get("completed")
+    if not isinstance(completed, dict):
+        return nothing
+    return (
+        completed,
+        data.get("engine_version"),
+        data.get("engine_identity"),
+        data.get("request_sha256"),
+        recorded_libraries(data),
+    )
+
+
+class _Checkpoint:
+    """Incrementally persists completed corner reports to a JSON file so an
+    interrupted sweep (wall-clock budget hit, orphaned parent, plain crash)
+    can resume without recomputing corners that already finished.
+
+    Only constructed when the request enables ``options.resume``/``--resume``
+    (see ``run_sim``) -- writing/reading a checkpoint is an explicit opt-in,
+    mirroring ``options.keep_artifacts``, so a default sweep leaves no extra
+    file behind. Every :meth:`record` call flushes the *entire* completed set
+    to disk immediately (via a temp-file-plus-``os.replace`` atomic write,
+    never a partially-written file a concurrent resume could read) -- a
+    corner report is small, and a sweep is corner-count-bounded, so this
+    stays cheap relative to the ``ngspice`` run it follows. Thread-safe: both
+    ``local-parallel``'s bounded dispatch window and ``_run_sharded``'s
+    per-shard threads call :meth:`record` concurrently.
+
+    A caller that holds a whole set of corners at once -- the ``batch``
+    backend, whose reports all come back with the collected job -- records
+    it through :meth:`record_many` instead: one flush for the set, not one
+    per corner (issue #9507). Each flush re-serialises every record so far,
+    so recording N corners one at a time writes ~N^2/2 of them.
+
+    A local ngspice sweep's checkpoint also names the executable whose
+    corners it holds (``engine_identity``, issue #10329), written with every
+    flush so that :func:`restore_checkpoint` can tell another engine's
+    record from its own. Any other sweep leaves it ``None`` and out of the
+    file. ``request_sha256`` likewise names the request that produced every
+    corner here, or stays ``None`` when that is not known.
+    """
+
+    @property
+    def fingerprint(self) -> str:
+        return self._fingerprint
+
+    def __init__(self, path: str, fingerprint: str) -> None:
+        self._path = path
+        self._fingerprint = fingerprint
+        self._lock = threading.Lock()
+        self.completed: dict[str, dict[str, Any]] = {}
+        self.engine_version: str | None = None
+        self.engine_identity: dict[str, Any] | None = None
+        self.discarded_corners = 0
+        self.recorded_engine_identity: Any = None
+        self.request_sha256: str | None = None
+        self.superseded_corners = 0
+        #: ``{corner_id: models_lib_sha256}`` each batch worker reported for
+        #: the corners it produced (issue #10653).
+        self.worker_models_lib: dict[str, str] = {}
+
+    def record(
+        self, corner_id: str, report: dict[str, Any], engine_version: str | None
+    ) -> None:
+        with self._lock:
+            self.completed[corner_id] = report
+            if engine_version is not None:
+                self.engine_version = engine_version
+            self._flush_locked()
+
+    def record_many(
+        self,
+        items: Iterable[tuple[str, dict[str, Any]]],
+        engine_version: str | None,
+        worker_models_lib: dict[str, str] | None = None,
+        *,
+        persist: bool = True,
+    ) -> None:
+        """Record ``(corner_id, report)`` pairs as :meth:`record` would, under
+        one lock acquisition and one flush (issue #9507). The file ends up
+        exactly where the same pairs recorded one at a time would leave it.
+        An empty ``items`` records nothing: no flush, no file, and
+        ``engine_version`` untouched -- a set with nothing to record must not
+        create a checkpoint that did not exist.
+
+        ``worker_models_lib`` (issue #10653) is the ``{corner_id: sha256}``
+        the batch jobs reported; only entries whose corner is recorded reach
+        the file. Without ``persist`` the file is not rewritten."""
+        with self._lock:
+            items = list(items)
+            if not items:
+                return
+            for corner_id, report in items:
+                self.completed[corner_id] = report
+            self.worker_models_lib.update(worker_models_lib or {})
+            if engine_version is not None:
+                self.engine_version = engine_version
+            if persist:
+                self._flush_locked()
+
+    def clear(self) -> None:
+        """Remove the checkpoint file once a sweep finishes with nothing
+        skipped -- a fully-completed sweep has nothing left to resume, and a
+        stale file left behind is a pointless leftover (its fingerprint
+        guard already makes it harmless to a future *different* request,
+        but there is no reason to keep it around either)."""
+        with self._lock:
+            self.completed = {}
+            self.worker_models_lib = {}
+            try:
+                os.remove(self._path)
+            except OSError:
+                pass
+
+    def _flush_locked(self) -> None:
+        os.makedirs(os.path.dirname(self._path), exist_ok=True)
+        tmp_path = f"{self._path}.tmp"
+        payload = {
+            "fingerprint": self._fingerprint,
+            "engine_version": self.engine_version,
+            "completed": self.completed,
+        }
+        if self.engine_identity is not None:
+            payload["engine_identity"] = self.engine_identity
+        if self.request_sha256 is not None:
+            payload["request_sha256"] = self.request_sha256
+        payload.update(recorded_payload(self.worker_models_lib, self.completed))
+        with open(tmp_path, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle)
+        os.replace(tmp_path, self._path)

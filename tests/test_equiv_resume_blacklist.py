@@ -141,7 +141,7 @@ _CLASSIFICATIONS = ("all_proven", "unproven_cells")
 #: wall clock, the additive ``resume`` block, and the diagnostics list, which
 #: :func:`_assert_same_verdict` compares on its own -- a discard warning,
 #: when there is one, comes first.
-_RUN_SCOPED_FIELDS = frozenset({"elapsed_s", "resume", "diagnostics"})
+_RUN_SCOPED_FIELDS = frozenset({"elapsed_s", "resume", "diagnostics", "attempt_dir"})
 
 
 # --------------------------------------------------------------------------- #
@@ -404,7 +404,8 @@ def test_resume_discards_a_port_blacklisting_record_and_reruns_stage1(
 
     resumed = run_equiv(request_path, resume=True)
 
-    assert scripts == [str(Path(_equiv_dir(tmp_path)) / "equiv_seq_stage1.ys")], (
+    attempt_dir = Path(resumed["artifacts"]["attempt_dir"])
+    assert scripts == [str(attempt_dir / "equiv_seq_stage1.ys")], (
         "stage 1 must re-run exactly once"
     )
     assert resumed["resume"] == {

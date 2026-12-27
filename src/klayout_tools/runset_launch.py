@@ -167,7 +167,7 @@ def application_version(binary: str) -> str | None:
 
 
 def runset_provenance(
-    input_path: str, application_version: str | None
+    input_path: str, application_version: str | None, pdk: dict[str, Any] | None = None
 ) -> dict[str, Any]:
     """The shared ``provenance`` block of a ``klayout-runset`` report (issue
     #9670). The runset runs under the standalone application, so
@@ -177,9 +177,12 @@ def runset_provenance(
     moves to ``klayout_module_version``: the rule ``klt drc --engine klayout``
     follows since #5660, so one report never names two KLayouts. ``None`` (a
     failed probe) stays ``null``; the wheel is never passed off as the engine.
+    ``pdk`` is a resolved ``find_pdk`` record to pin (issue #11284), or
+    ``None``.
     """
     return build_provenance(
         input_path=input_path,
+        pdk=pdk,
         klayout_version_override=application_version,
         klayout_version_override_active=True,
     )
