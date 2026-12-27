@@ -227,6 +227,7 @@ from .signoff_input_set import (
     generic_input_set,
     member_identity,
     unverified_members,
+    uses_record_format,
     verify_generic_input_set,
 )
 
@@ -4322,7 +4323,8 @@ def _bind_anchored_citation(
     kind_accepted: bool = True,
 ) -> str | None:
     """Refuse a stale ``lvs`` reference or, on an item that accepts the
-    report's kind, a stale layout stream or digital-flow input (#10460).
+    report's kind, a stale layout stream or digital-flow input (#10460). A
+    record-format envelope is held to its verdict on every item (#5945).
     For an artifact-anchored ``generic`` citation, verify the recorded hash and
     attach ``citation["artifact_binding"]`` or return the refusal reason (#2718).
 
@@ -4339,7 +4341,9 @@ def _bind_anchored_citation(
     if check_kind != "generic" or item_id not in (
         _ITEMS_REQUIRING_ANCHORED_GENERIC_EVIDENCE
     ):
-        return stale
+        return stale or _unanchored_records_refusal(
+            check_kind, resolution, repo_root, execution_detail
+        )
     input_refusal = _anchored_input_refusal(resolution, repo_root, execution_detail)
     if input_refusal is not None:
         return input_refusal
@@ -4370,6 +4374,19 @@ def _bind_anchored_citation(
             binding["regeneration"] = regeneration
     citation["artifact_binding"] = binding
     return None
+
+
+def _unanchored_records_refusal(
+    check_kind: str,
+    resolution: Mapping[str, Any],
+    repo_root: str | Path | None,
+    detail: dict[str, Any] | None,
+) -> str | None:
+    """:func:`_anchored_input_refusal` for a record-format envelope on an item
+    that requires no anchor (item 8, #5945); ``None`` for any other citation."""
+    if check_kind != "generic" or not uses_record_format(resolution["envelope"]):
+        return None
+    return _anchored_input_refusal(resolution, repo_root, detail)
 
 
 def _anchored_input_refusal(

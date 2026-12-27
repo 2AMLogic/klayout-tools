@@ -7,16 +7,16 @@ two PRs that touch *different* covered files still collide textually. **Record
 format** (opt in with ``--attest ... --records FILE -o ENVELOPE``) splits the
 committed evidence in two:
 
-* a **records file** -- NDJSON, one line per covered member, sorted by UTF-8
-  path bytes (pinned Git sources follow the local lines): ``{"path",
-  "role", "sha256"}``; ``role`` is a sorted list when one member is attested
-  under several (an item-9 dependency that is also a bench). The line carries
-  its own hashing rule, so the grader can recompute the same digest:
-  ``{"attest": "yaml", "select"?}`` binds the canonical parse of a YAML
-  document (issue #5862) and ``{"attest":
+* a **records file** -- NDJSON, one line per covered member (blank lines
+  between them), sorted by UTF-8 path bytes (pinned Git sources follow the
+  local lines): ``{"path", "role", "sha256"}``; ``role`` is a sorted list
+  when one member is attested under several (an item-9 dependency that is
+  also a bench). The line carries its own hashing rule, so the grader can
+  recompute the same digest: ``{"attest": "yaml", "select"?}`` binds the
+  canonical parse of a YAML document (issue #5862) and ``{"attest":
   "presence"}`` binds existence alone (issue #5615) and pins nothing. A PR
   that changes a covered file changes exactly that file's line, so PRs on
-  disjoint (non-adjacent) files merge with plain ``git merge``.
+  disjoint files merge with plain ``git merge``.
 * the **judgment envelope** -- the ordinary ``generic`` envelope with the
   aggregates removed and every per-file ``present`` check moved to the
   records file. What remains (commands, pins, metric and citation checks) is
@@ -153,12 +153,18 @@ def attach_lines(envelope: dict[str, Any], records_rel: str) -> None:
 # --------------------------------------------------------------------------- #
 
 
+def _id_value(value: Any) -> str:
+    return str(value).replace("%", "%25").replace(":", "%3A")
+
+
 def check_id(check: Mapping[str, Any]) -> str:
-    """The stable id of one judgment check: its kind, its role, then whichever
-    identity keys it carries -- the same keys a ``drift[]`` entry names a
-    check by, so an id names exactly one entry across two PRs."""
-    parts = [str(check.get("check")), str(check.get("role"))]
-    parts += [str(check[key]) for key in _ID_KEYS if key in check]
+    """The stable id of one judgment check: its kind, its role, then a
+    ``key=value`` field for whichever identity keys it carries -- the same
+    keys a ``drift[]`` entry names a check by, so an id names exactly one
+    entry across two PRs. ``%`` and ``:`` in a value are percent-encoded, so
+    no value can pose as a field boundary."""
+    parts = [_id_value(check.get("check")), _id_value(check.get("role"))]
+    parts += [f"{key}={_id_value(check[key])}" for key in _ID_KEYS if key in check]
     return ":".join(parts)
 
 
@@ -243,8 +249,10 @@ def lines_from_checks(checks: Sequence[Mapping[str, Any]]) -> list[dict[str, Any
 
 def render_records(lines: Sequence[Mapping[str, Any]]) -> str:
     """The exact bytes of a records file: one compact, key-sorted JSON object
-    per line (ASCII, so no path can break a line), sorted, newline each."""
-    return "".join(
+    per line (ASCII, so no path can break a line), sorted, with a blank line
+    between neighbors -- git's line merge conflicts on adjacent changes, so
+    the separator is what lets two PRs renew neighboring members."""
+    return "\n".join(
         json.dumps(line, sort_keys=True, separators=(",", ":")) + "\n"
         for line in sorted(lines, key=sort_key)
     )

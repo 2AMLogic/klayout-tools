@@ -152,10 +152,23 @@ def _replay(
     return call
 
 
+def _without_skipped(candidate: Mapping[str, Any]) -> dict[str, Any]:
+    """``candidate`` without the transient ``skipped`` marker of a carried
+    command, which publication strips too
+    (:func:`~.signoff_attest_carry.attest_carrying`)."""
+    attestation = candidate["attestation"]
+    checks = [
+        {key: value for key, value in check.items() if key != "skipped"}
+        for check in attestation["checks"]
+    ]
+    return {**candidate, "attestation": {**attestation, "checks": checks}}
+
+
 def _stage(candidate: Mapping[str, Any]) -> None:
     """Stage what would be committed. In record format (issue #5945) that is
     two files: the judgment envelope and the records lines it names, which
     the repository does not hold until the audit has passed."""
+    candidate = _without_skipped(candidate)
     if candidate["attestation"].get("record_format") is None:
         stage_candidate(render_envelope(candidate))
         return

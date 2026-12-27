@@ -54,7 +54,10 @@ def test_skip_local_only_refresh_keeps_the_carried_judgment_check(tmp_path, caps
     before = {
         check["id"]: check for check in _committed(envelope)["attestation"]["checks"]
     }
-    assert set(before) == {"command:audit:ci-run", "command:audit:needs-toolchain"}
+    assert set(before) == {
+        "command:audit:name=ci-run",
+        "command:audit:name=needs-toolchain",
+    }
 
     code = main(
         [

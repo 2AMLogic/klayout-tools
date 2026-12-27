@@ -3925,8 +3925,9 @@ no `schema_version` bump, and the classic envelope is unchanged:
   `content_hash` is the inventory's own SHA-256 -- what a manifest pins --
   and `records` names the records file. Item 1's combined input-set digest
   is not committed in this format.
-- The records file is NDJSON: one compact, key-sorted JSON object per line,
-  sorted by UTF-8 path bytes -- `{"path", "role", "sha256"}` (`role` is a
+- The records file is one compact, key-sorted JSON object per line, with a
+  blank line between entries (readers skip blank lines, so split on newlines
+  and ignore empty ones), sorted by UTF-8 path bytes -- `{"path", "role", "sha256"}` (`role` is a
   sorted list when one member is attested under several), with
   `"attest": "yaml"` and an optional `"select"` (the line's `sha256` is then
   the `sha256-canonical-yaml-v1` digest of that subtree),
@@ -3935,6 +3936,11 @@ no `schema_version` bump, and the classic envelope is unchanged:
   like the inventory: an unknown key, a non-hex digest, a `select` outside
   a yaml line or a member listed twice makes the file malformed, which
   grades `unverifiable_provenance` -- never a pass.
+- Each committed judgment check carries `id`:
+  `<check>:<role>[:<key>=<value>]...`, with `%` and `:` inside a value
+  percent-encoded (`%25`, `%3A`), so distinct checks have distinct ids.
+- A record-format envelope is held to its records verdict on every item that
+  cites it, item 8 included.
 - A met citation discloses `artifact_binding.attestation.record_format: 2`;
   its `check_count` / `passed_count` there are `null`, because the envelope
   commits none.

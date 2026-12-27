@@ -2,7 +2,11 @@
 
 A record-format attestation is two artifacts. Writing them one after the
 other would let a failure on the second leave the first renewed, and an
-older envelope that names it would then pass ``--check``."""
+older envelope that names it would then pass ``--check``. Two publishers
+sharing a destination directory take turns, so what survives is one
+publisher's set, never one file from each. The lock is ``flock(2)`` on the
+directory itself (no lock file); where ``fcntl`` is unavailable (Windows)
+publication is not serialized."""
 
 from __future__ import annotations
 
@@ -12,6 +16,11 @@ import stat
 from collections.abc import Sequence
 from contextlib import ExitStack
 from pathlib import Path
+
+try:  # pragma: no cover - exercised implicitly per platform
+    import fcntl
+except ImportError:  # pragma: no cover - Windows
+    fcntl = None  # type: ignore[assignment]
 
 
 def _previous_bytes(target: Path) -> bytes | None:
@@ -36,13 +45,40 @@ def _stage(files: ExitStack, target: Path, data: bytes) -> Path:
     return staged
 
 
+def _lock_directories(files: ExitStack, artifacts: Sequence[tuple[str, bytes]]) -> None:
+    """Hold an exclusive lock on every destination's directory until ``files``
+    closes. Directories are taken in inode order, so two publishers cannot
+    deadlock, and once each, however they are spelled."""
+    directories: dict[tuple[int, int], tuple[int, str]] = {}
+    for path, _ in artifacts:
+        try:
+            parent = Path(os.path.realpath(path)).parent
+            parent.mkdir(parents=True, exist_ok=True)
+            if fcntl is None:  # pragma: no cover - Windows
+                continue
+            descriptor = os.open(parent, os.O_RDONLY)
+            files.callback(os.close, descriptor)
+            status = os.fstat(descriptor)
+        except OSError as exc:
+            raise OSError(exc.errno, exc.strerror or str(exc), path) from exc
+        directories.setdefault((status.st_dev, status.st_ino), (descriptor, path))
+    for key in sorted(directories):
+        descriptor, path = directories[key]
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX)
+        except OSError as exc:
+            raise OSError(exc.errno, exc.strerror or str(exc), path) from exc
+
+
 def publish_together(artifacts: Sequence[tuple[str, bytes]]) -> None:
     """Write every ``(path, bytes)`` or none: stage each changed file and a
     copy of what it replaces, then rename into place in the order given,
     restoring the files already renamed if a later one fails. An unchanged
     file is left alone, mtime included; a symlink is written through.
-    Raises ``OSError`` naming the path as given."""
+    Waits for any other publisher into the same directories first, and holds
+    them until done. Raises ``OSError`` naming the path as given."""
     with ExitStack() as files:
+        _lock_directories(files, artifacts)
         staged: list[tuple[str, Path, Path, Path | None]] = []
         for path, data in artifacts:
             try:
@@ -50,7 +86,6 @@ def publish_together(artifacts: Sequence[tuple[str, bytes]]) -> None:
                 previous = _previous_bytes(target)
                 if previous == data:
                     continue
-                target.parent.mkdir(parents=True, exist_ok=True)
                 fresh = _stage(files, target, data)
                 backup = None if previous is None else _stage(files, target, previous)
             except OSError as exc:

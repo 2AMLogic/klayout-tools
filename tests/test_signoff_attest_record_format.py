@@ -129,7 +129,8 @@ def test_records_file_has_one_sorted_line_per_covered_file(item1):
     assert lines[1]["sha256"] == _hash_of(repo / "design" / "ota.sch").split(":")[1]
     text = _records_path(repo, 1).read_text()
     assert text == rec.render_records(lines)
-    assert text.count("\n") == len(lines) == len(text.splitlines())
+    assert len(text.split("\n\n")) == len(lines)
+    assert text.endswith("}\n")
     assert text.isascii()
 
 
@@ -179,9 +180,9 @@ def test_judgment_checks_are_keyed_by_a_stable_id_and_sorted(tmp_path):
     ids = [check["id"] for check in rec.committed_view(result)["attestation"]["checks"]]
     assert ids == sorted(ids, key=lambda value: value.encode("utf-8"))
     assert len(set(ids)) == len(ids)
-    assert "metric:digital:tt:fmax" in ids
-    assert "citation:spec_row:gain" in ids
-    assert "envelope:evidence:evidence/sim_tt.json" in ids
+    assert "metric:digital:corner=tt:metric=fmax" in ids
+    assert "citation:spec_row:row=gain" in ids
+    assert "envelope:evidence:path=evidence/sim_tt.json" in ids
 
 
 def test_live_result_recomputes_the_counts_and_names_the_records(item1):

@@ -203,6 +203,16 @@ def fold_input_set(
 # --------------------------------------------------------------------------- #
 
 
+def uses_record_format(envelope: Mapping[str, Any]) -> bool:
+    """Whether ``envelope`` opts into record format (issue #5945), a
+    half-declared or unsupported one included -- :func:`fold_input_set` has
+    already marked those unverifiable."""
+    try:
+        return declared_records(envelope) is not None
+    except ValueError:
+        return True
+
+
 def declares_member_binding(input_block: Any) -> bool:
     """Whether a ``provenance.input`` block declares a per-member binding: a
     ``paths`` set (issue #3044) or a records file (issue #5945). Either is

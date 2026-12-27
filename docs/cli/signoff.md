@@ -2971,15 +2971,18 @@ klt signoff --attest 1 --inventory attest/item1.json \
     --records attest/item1.records -o evidence/item1.json
 ```
 
-- **The records file** is NDJSON: one line per covered member, sorted by
-  UTF-8 path bytes (pinned Git sources follow the local lines), each line a
-  compact JSON object with sorted keys. A PR that edits a covered file
-  rewrites exactly that file's line.
+- **The records file** is one line per covered member, sorted by UTF-8 path
+  bytes (pinned Git sources follow the local lines), each line a compact
+  JSON object with sorted keys, with a **blank line between entries** (a
+  reader skips blank lines). A PR that edits a covered file rewrites exactly
+  that file's line, and the separator keeps PRs that renew neighboring
+  members mergeable: git's line merge conflicts on adjacent changes.
 - **The envelope** records what was audited and against which claim: the
   same `generic` envelope without the counts, the combined digest and the
   per-file `present` checks. Every remaining check -- commands, pins, metric
-  and citation checks -- carries an `id` (its kind, role and identity keys,
-  e.g. `command:audit:ci-run`) and the list is sorted by `id`, so a check
+  and citation checks -- carries an `id` (its kind, role and `key=value`
+  identity fields, `%` and `:` percent-encoded inside a value, e.g.
+  `command:audit:name=ci-run`) and the list is sorted by `id`, so a check
   one PR adds is its own hunk. `attestation.record_format` is `2`, and
   `attestation.covered` lists the members attested -- paths only, so it
   changes only with the inventory, never with a file's content.
@@ -3037,7 +3040,9 @@ edit to a covered file changes neither the envelope nor the manifest's
   line edited to a weaker rule is refused (`record_rule_mismatch`), and it
   refuses an envelope whose format is incomplete or unsupported: a
   `record_format` other than `2`, a missing records reference or `covered`
-  list, or records-format keys with no `record_format`.
+  list, or records-format keys with no `record_format`. This holds on every
+  item that cites a record-format envelope, item 8 included; a generic item-8
+  envelope that does not opt in is graded as before.
 - A PR that edits a covered file re-attests to renew that file's line. Two
   PRs that renew the *same* line still conflict: that conflict is the gate
   working, not a defect of the format.
@@ -3055,7 +3060,10 @@ records file that goes with it. An audit of per-file pins reads that copy:
 the committed records file is written only after the audit passes.
 
 **Writing the pair.** Both files are staged before either is replaced; if a
-write fails, both stay as they were (exit `1`). Neither destination may be an
+write fails, both stay as they were (exit `1`). Publishers that share a
+destination directory take turns (an `flock` on the directory; POSIX only),
+so two successful runs cannot leave one run's records beside the other's
+envelope. Neither destination may be an
 attested input -- the inventory, a covered file or a pin's owner file, under
 any spelling, symlink or hard link -- and a refused run writes nothing.
 

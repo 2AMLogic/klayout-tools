@@ -316,7 +316,7 @@ _PIN_AUDIT = """
 import hashlib, json, os, sys
 doc = json.load(open(os.environ["KLT_ATTEST_CANDIDATE"]))
 with open(os.environ["KLT_ATTEST_CANDIDATE_RECORDS"]) as handle:
-    lines = [json.loads(line) for line in handle]
+    lines = [json.loads(line) for line in handle if line.strip()]
 assert doc["attestation"]["covered"] == [line["path"] for line in lines]
 for line in lines:
     digest = hashlib.sha256(open(line["path"], "rb").read()).hexdigest()
