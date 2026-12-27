@@ -49,7 +49,7 @@ _REDUCED = {"code": "spreading_mesh_reduced", "message": "", "detail": {}}
 
 
 def _pad_and_wire(pad_height, *labels, wire_length=100000):
-    """A 60 um wide bond pad, labelled in its centre, with a 2 x 100 um wire
+    """A 60 um wide bond pad, labelled in its centre, with a 2 um wide wire
     that leaves near the pad's lower edge, out of line with the label."""
     layout = kdb.Layout()
     layout.dbu = 0.001
@@ -101,7 +101,7 @@ def test_a_small_pad_stays_joined_at_50_nm_dbu(tmp_path, cross_check):
     [
         pytest.param(lambda: _pad_only(dbu=1 / 6), 0.141520, id="three-dbu-probe"),
         pytest.param(
-            lambda: _pad_and_wire(60000, wire_length=19000), 1.048966, id="19um-route"
+            lambda: _pad_and_wire(60000, wire_length=5000), 0.418966, id="5um-route"
         ),
     ],
 )
@@ -114,8 +114,11 @@ def test_reference_mesh_error_cannot_consume_the_physical_tolerance(
     tied,
     joined_deck,  # noqa: F811
 ):
-    # Independent cell-centred sheet with 0.0625 um cells and 0.5 um pad
-    # probes. At 0.125 um spacing the references were 0.144989 / 1.051051 ohm.
+    # Independent 0.09 ohm/square sheet with four neighbours per interior
+    # cell, 0.5 um square pad probes and a full-width electrode at the wire
+    # label. Refining from 0.125 to 0.0625 um cells gives the values above
+    # from 0.144989 and 0.421051 ohm respectively. On the 5 um route the
+    # upper bound alone would allow a split 32 % above the sheet reference.
     options = (
         dict(declared_pins=frozenset({"AIN", "PAD"}), tie_declared_pins=True)
         if tied
@@ -253,13 +256,21 @@ def cross_check(monkeypatch):
     return seen
 
 
-def test_a_label_on_a_square_pad_is_a_pin(tmp_path):
-    """The point solves 5.02 ohm where the independent 0.5 um probe gives
-    4.70 ohm, within 30 % of both the independent and refined probe solves."""
-    run = _Run(tmp_path, _pad_and_wire(60000))
+@pytest.mark.parametrize(("length_um", "sheet_ohm"), [(19, 1.048966), (100, ROUTE_OHM)])
+@pytest.mark.parametrize("tied", [False, True], ids=["ordinary", "declared-tie"])
+def test_a_label_on_a_square_pad_is_a_pin(tmp_path, length_um, sheet_ohm, tied):
+    """Junction grading brings even the 19 um route within 30 % of the
+    independent 0.5 um probe, so its pins split and replace any declared tie."""
+    options = (
+        dict(declared_pins=frozenset({"AIN", "PAD"}), tie_declared_pins=True)
+        if tied
+        else {}
+    )
+    run = _Run(tmp_path, _pad_and_wire(60000, wire_length=1000 * length_um), **options)
     assert run.ports == ["AIN", "PAD"]
-    assert run.ohms("AIN", "PAD")["AIN", "PAD"] == pytest.approx(ROUTE_OHM, rel=0.3)
-    assert run.labels("AIN|PAD") == {
+    assert run.ties() == []
+    assert run.ohms("AIN", "PAD")["AIN", "PAD"] == pytest.approx(sheet_ohm, rel=0.3)
+    assert run.labels("AIN" if tied else "AIN|PAD") == {
         "labels": ["AIN", "PAD"],
         "separate_pins": True,
         "reason": None,
@@ -267,7 +278,7 @@ def test_a_label_on_a_square_pad_is_a_pin(tmp_path):
             {
                 "pin": "AIN",
                 "labels": ["AIN"],
-                "graph_terminal": "pin:AIN@159.0000,3.0000",
+                "graph_terminal": f"pin:AIN@{60 + length_um - 1:.4f},3.0000",
             },
             {
                 "pin": "PAD",
@@ -276,19 +287,6 @@ def test_a_label_on_a_square_pad_is_a_pin(tmp_path):
             },
         ],
     }
-
-    # Declared, the pins get the route instead of their tie.
-    tied = tmp_path / "tied"
-    tied.mkdir()
-    run = _Run(
-        tied,
-        _pad_and_wire(60000),
-        declared_pins=frozenset({"AIN", "PAD"}),
-        tie_declared_pins=True,
-    )
-    assert run.ports == ["AIN", "PAD"]
-    assert run.ties() == []
-    assert run.ohms("AIN", "PAD")["AIN", "PAD"] == pytest.approx(ROUTE_OHM, rel=0.3)
 
 
 def test_a_square_pad_on_a_cut_back_mesh_stays_joined(

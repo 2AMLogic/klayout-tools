@@ -512,6 +512,7 @@ Every field name is the flag's own `dest`, so the mapping is one-for-one:
 | `resistance_graph_r_cut` | number | `--resistance-graph-r-cut` (issue #2983); finite, `>= 0`, requires `resistance_graph` |
 | `resistance_graph_max_terminals` / `resistance_graph_max_cells` / `resistance_graph_max_nodes` / `resistance_graph_max_edges` | integer | `--resistance-graph-max-terminals` / `--resistance-graph-max-cells` / `--resistance-graph-max-nodes` / `--resistance-graph-max-edges` (issue #6964): positive, requires `resistance_graph`; a non-integer, including `2.5` or `true`, is rejected |
 | `resistance_graph_max_net_seconds` | number | `--resistance-graph-max-net-seconds` (issue #11175): positive and finite, fractions allowed, requires `resistance_graph` |
+| `resistance_ports` | array\<object\|string\> | repeatable `--resistance-port` (issue #10675): each entry is `{"name", "net", "layer", "box" or "edge"}` or the flag's own spec string; requires `resistance_graph`. See "Declared measurement ports" |
 | `distributed_rc` | bool | `--distributed-rc` |
 | `substrate_tie_ohms` | number | `--substrate-tie-ohms` (issue #3089) |
 | `resistance_paths` | array\<object\> | repeatable `--resistance-path NET_ID FROM TO` (issue #2765). Each entry is exactly `{"net_id": <int>, "from": <string>, "to": <string>}`; any other shape (a missing/extra key, a non-integer `net_id`, a bare array) is rejected. |
@@ -816,7 +817,7 @@ name with exit 1, never silently ignored — a caller who believes
 parasitic-annotated one. That covers `--deck`, `--pdk`/`--pdk-root`,
 `--parasitics` and everything built on it (`--critical-net*`,
 `--parasitics-net*`, `--distributed-rc`, `--resistance-graph*`,
-`--resistance-path*`, `--spef`, `--report-parasitics slim`, `--mom-net`, `--mom-rlc-*`,
+`--resistance-port`, `--resistance-path*`, `--spef`, `--report-parasitics slim`, `--mom-net`, `--mom-rlc-*`,
 `--parasitic-variant`, `--substrate-spreading`, `--substrate-tie-ohms`),
 `--deck-option`, `--label-layer`, `--label-scope`, `--subcircuit`/`--subcircuit-output`,
 `--hierarchical-cells`, `--abstract-cells`/`--abstract-cell-lef`, `--probe`,
@@ -1933,9 +1934,10 @@ every occurrence of that type):
    `abstracted_cells[].nwell_body_pins`). A pin resolved from a label on
    metal gets no line — even when the LEF also declares it on an n-well,
    the label wins and the cross-layer fallback applies — and a listed
-   master never vouches for another one. A substrate-layer `PORT`
-   (`pwell`/`psub`/`subs`) is never probed, on either step: see
-   "Substrate-layer LEF pins" below.
+   master never vouches for another one. Neither step probes a LEF pin
+   whose every `PORT` box is on a substrate layer (`pwell`/`psub`/`subs`);
+   a pin that also declares a routing box is probed as usual, its substrate
+   boxes included: see "Substrate-layer LEF pins" below.
 
    Passing `--pdk` matters for a **hard macro** here. Its ports sit on an
    upper metal, while a routed parent's power grid runs on a lower one
@@ -7083,12 +7085,19 @@ implementation is issue #217). When the flag is omitted the parasitics path is
 skipped entirely and the written SPICE and JSON are byte-identical to a
 schematic-equivalent extraction.
 
-### Selecting a GF180MCU interconnect corner
+<a id="selecting-a-gf180mcu-interconnect-corner"></a>
+
+### Selecting an interconnect corner (GF180MCU, sky130)
 
 `klt extract layout.gds --deck gf180mcu --parasitics --deck-option parasitic_corner=hrlc`
 selects the high-resistance, low-capacitance model for that extraction.
-Omitting the option or setting it to `nominal` uses the existing nominal
-coefficients. The four named corners come from the GF180MCU D Magic deck.
+Omitting the option and explicitly selecting `nominal` use the same coefficients.
+Both produce byte-identical SPICE netlists and the same `parasitics` report block.
+The four named corners come from the deck's own public Magic technology file,
+the one its nominal table is transcribed from: `gf180mcuD.tech` for GF180MCU
+and `sky130A.tech` for sky130, both at open-pdks commit
+`f6eeac7dad085ffcc829ccfd721f7b4ce39edcf7`. Each corner block is transcribed
+as published.
 
 | Corner | Interconnect resistance | Interconnect capacitance |
 | --- | --- | --- |
@@ -7100,7 +7109,8 @@ coefficients. The four named corners come from the GF180MCU D Magic deck.
 The selection covers poly and metal sheet resistance, modeled cuts, ground
 area and fringe capacitance, adjacent-metal overlap and metal sidewall
 coupling. Explicit cut resistance and per-net MoM values retain precedence.
-Other decks accept `nominal`. The resolved value is recorded in
+Other decks accept `nominal` only; a value the deck does not have is refused
+with the list it accepts. The resolved value is recorded in
 `provenance.deck.options.parasitic_corner`, and its `options_explicit` entry
 records whether it was requested. Simulation PVT settings are independent.
 
@@ -7501,8 +7511,8 @@ counting them here would double-count it (#226):
   comment their active-layer parasitic caps out for the same reason.
 
 The coefficients are curated per-PDK-family in each deck module's `PARASITICS`
-table (`src/klayout_tools/decks/sky130.py` / `gf180mcu.py` / `sg13g2.py` /
-`sg13cmos5l.py`),
+table (`src/klayout_tools/decks/sky130_parasitics.py` / `gf180mcu_parasitics.py`
+/ `sg13g2_parasitics.py` / `sg13cmos5l.py`),
 **transcribed with citations from each PDK's public magic-format technology
 file** — `sky130.tech` / `gf180mcu.tech` in fossi-foundation/open-pdks
 (GPLv3), and `libs.tech/magic/ihp-sg13g2-extract.tech` in
@@ -10566,15 +10576,20 @@ without the flag — output is byte-identical to a run that never had it):
   the legacy scalar; the `--resistance-graph-max-*` flags below raise those
   caps.
 - Where a contact, landing or port is narrower than the conductor it sits on,
-  the mesh is graded around it so the current's spread into the wide metal is
-  resolved (issue #10682). The first piece beside the contact is as wide as the
-  contact, or half that for one attached along a side, and each further piece is
+  and where a narrow wire opens into a wide shape with no contact at the
+  junction, the mesh is graded so the current's spread into the wide metal is
+  resolved (issues #10682 and #10694). The first piece beside the contact, or
+  beside each corner of the junction, is as wide as the contact or the wire
+  (half that for a contact attached along a side), and each further piece is
   twice the last. For two 0.22 µm contacts near opposite corners of a 10 × 10 µm
-  plate the graph gives 3.36 squares, against 7.33 without grading. Uniform
-  meshes converge to about 2.9, so a graded value still reads somewhat high: by
-  about 15 % here, and by more for contacts only a few widths apart. A port that crosses its whole conductor adds no
-  lines, so a straight strip between full-width end ports is still exactly
-  `Rs * L / W`.
+  plate the graph gives 3.36 squares, against 7.33 without grading; for a
+  0.22 µm wire entering the middle of such a plate's side, 11.56 against 32.44.
+  Uniform meshes converge to about 2.9 and 11.3, so a graded value still reads
+  somewhat high: by about 15 % for the contacts, and by more for contacts only
+  a few widths apart. A port that crosses its whole conductor adds no lines, so
+  a straight strip between full-width end ports is still exactly `Rs * L / W`.
+  A bend or a T between parts of one width adds none either: a junction is
+  graded only where the width changes.
 - Grading adds at most 32768 mesh cells divided by the net's terminal count, and
   never more than 4096. When it would exceed that or any cap below, all of the
   net's polygons get the same coarser grading (first pieces 2, 4, 8 or 16 times
@@ -10589,10 +10604,6 @@ without the flag — output is byte-identical to a run that never had it):
   limit from the previous point) and `limits`, the limits that caused it:
   `max_added_cells`, `max_cells`, `max_nodes` or `max_edges`. The last three are
   the `--resistance-graph-max-*` flags below; `max_added_cells` has no flag.
-- Grading starts only at contacts, landings and ports. Where a narrow wire opens
-  into a wide shape with no contact at the junction, the mesh has lines only at
-  the polygon corners and the graph overstates the spreading resistance there
-  (issue #10694).
 - The graph uses each landing's per-cut resistance at the selected extraction
   corner (nominal by default). The deck supplies `poly_contact` for poly-to-first-metal
   contacts, `diffusion_contacts` for MOS source/drain contacts, and `cuts` for
@@ -10665,9 +10676,9 @@ default. The selected value is reported only in the additive
   keep the full `pair_resistance_ohm` matrix rather than a unique scalar),
   `terminal_mismatch` (both ports belong to the same card terminal, a port
   has conflicting owners, or a MiM capacitor plate has no identified
-  attachment to a modelled conductor), or `pair_resistance_unavailable`
-  (disconnected
-  pair). The graph's own
+  attachment to a modelled conductor), `pair_resistance_unavailable`
+  (disconnected pair), or `declared_ports` (a net measured between
+  `--resistance-port` ports, below). The graph's own
   `diagnostics` still say why the graph was unsupported or disconnected.
 
 A cross-level net whose landing types the deck curates solves on those
@@ -10910,6 +10921,117 @@ limits: raising them costs time and output size, never a different model.
 - `klt extract` adds no field for the caps: the diagnostics above carry the
   applied values. `klt pex` records all four effective caps under
   `extraction.resistance_graph.caps` when any cap flag was given.
+
+### Declared measurement ports (`--resistance-port`, issue #10675)
+
+The graph finds its own terminals at contacts, device faces and pins. A rail
+that only passes through a cell has none of these, so its graph is
+`too_few_terminals`. `--resistance-port` names the places to measure between.
+It is repeatable, needs at least two ports on a net, and requires
+`--resistance-graph`.
+
+This draws a 10 × 1 µm GF180 Metal1 rail and measures it from edge to edge:
+
+```bash
+klt draw --cell-name RAIL -o rail.gds --params '{"shapes": [{"layer": [34, 0], "rect_um": [0, 0, 10, 1]}], "labels": [{"layer": [34, 10], "text": "VDD", "at_um": [5, 0.5]}]}'
+klt extract rail.gds --deck gf180mcu --top RAIL --parasitics --resistance-graph \
+  --resistance-port name=west,net=VDD,layer=metal0,edge=left \
+  --resistance-port name=east,net=VDD,layer=metal0,edge=right --format json
+```
+
+`parasitics.nets[].resistance_graph` for VDD then contains the following. The
+rail is 10 squares of 0.090 Ω:
+
+```json
+{
+  "status": "ok",
+  "terminals": ["west", "east"],
+  "pair_resistance_ohm": [[0.0, 0.9], [0.9, 0.0]],
+  "resistance_source_reason": "declared_ports",
+  "declared_ports": [
+    {"name": "west", "layer": "metal0", "edge": "left", "edge_um": 0.0},
+    {"name": "east", "layer": "metal0", "edge": "right", "edge_um": 10.0}
+  ]
+}
+```
+
+With `box=0:0:1:1` and `box=9:0:10:1` in place of the two edges, the result is
+0.72 Ω: the 8 squares between the inner faces of the boxes.
+
+| Key | Meaning |
+|---|---|
+| `name` | The port's name in the report. Unique across the run. |
+| `net` | The net, spelled as in `parasitics.nets[].net`. |
+| `layer` | The conductor role, spelled as in `by_layer[].layer`: `poly`, `diffusion`, or `metal<i>`. `i` counts from 0 at the deck's lowest metal, so GF180 Metal1 is `metal0`. |
+| `box` | `x0:y0:x1:y1` in micrometres, in the top cell's frame, with `x1 > x0` and `y1 > y0`. It is rounded to the database grid. A coordinate beyond the grid's signed 32-bit range (about ±2.1 m at 1 nm) is an error (exit 1). |
+| `edge` | `left`, `right`, `bottom` or `top`, in place of `box`. |
+
+A request document carries the same ports as a `resistance_ports` array, with
+`box` as four numbers:
+`{"name": "west", "net": "VDD", "layer": "metal0", "box": [0, 0, 1, 1]}`.
+
+**What a port covers.**
+
+- A box port holds all of the net's metal on that layer inside the box at one
+  potential. Metal of any other net in the box, or against its border, is not
+  part of the port. A box that only touches the net's metal along a side
+  covers none of it. Only the covered metal counts: growing a box into empty
+  space changes nothing.
+- An edge port is the net's metal on that layer that ends on the cell edge,
+  all tied together. The cell edge is that side of the bounding box of all
+  metal drawn in the top cell, on every level the deck has a sheet resistance
+  for. Wells, implants and boundary markers do not move it. `edge_um` reports
+  the coordinate used. Use a box for a rail that stops short of the edge.
+- A box port still ties its metal while two other ports are being measured. A
+  full-width box in the middle of a rail removes its own length from the
+  end-to-end value.
+- Ports that cover exactly the same metal, such as two names on one edge, are
+  one electrode. It is modelled once: the resistance between the names is 0 Ω,
+  and each reads the same value to every other port. Both names stay in the
+  report.
+
+**Order.** `terminals`, `declared_ports` and the rows and columns of
+`pair_resistance_ohm` follow the order in which the net's ports were given.
+Without declared ports `terminals` stays sorted by name.
+
+**What changes in the report.** On a net with declared ports they are the only
+terminals. The net's contacts, device faces and pins carry no current in the
+measurement and do not count towards `--resistance-graph-max-terminals`. The
+declared ports do, including ports that miss the metal or share an electrode: a
+net with more of them than the cap reports `graph_too_large`. Vias
+between modelled conductors keep their cut resistance, at the corner selected
+by `--deck-option parasitic_corner=…`. The measurement is not the net's lumped
+resistance, so `selected_resistance_ohm` keeps the legacy scalar with the
+reason `declared_ports`. The written SPICE and every other net are unchanged.
+`klt pex` does not take this flag.
+
+**Time budget.** `--resistance-graph-max-net-seconds` covers a net with
+declared ports like any other. Over budget, its report is the
+`graph_time_budget_exceeded` one: it has no `declared_ports`, and
+`resistance_source_reason` is `graph_status_unsupported`.
+
+**MOS diffusion.** Source and drain diffusion is not a path between ports. The
+graph models it without sheet resistance, so it would short the rail above it.
+Metal joined only through such diffusion reports `null`.
+
+**Ports that miss.** A port that reaches none of the net's metal is an
+`unattached_port` diagnostic naming the port, net, layer and selector. It keeps
+its place in `terminals` with `null` pairs. If fewer than two ports reach
+metal, the status is `skipped` with `too_few_terminals`. When several separate
+nets share the name, each entry reports the ports that miss its own metal. An
+unknown layer, or a net with no `parasitics.nets[]` entry, is an error
+(exit 1). The deck's substrate net has no entry.
+
+**Accuracy.** A box port narrower than its conductor is meshed like a contact:
+the mesh is graded around it, within the limits given above, and a
+`spreading_mesh_reduced` diagnostic says when it was cut back. A full-width port
+on a straight rail is exact. Where current spreads from a small port into wide
+metal, the result still reads somewhat high: between 1 µm boxes in opposite
+corners of a 10 × 10 µm plate the graph gives 2.56 squares, where a 0.125 µm
+mesh gives 2.38. Where the conductor changes width with no port or contact at
+the junction the mesh is not graded (issue #10694), and the error is larger:
+full-width ports at the far ends of a 10 × 10 µm square that opens into a
+10 × 1 µm wire give 15.6 squares, where a 0.125 µm mesh gives 11.6.
 
 ### Curated-coefficient gaps: `metals_without_coefficient` (issue #547)
 
@@ -12056,7 +12178,10 @@ recorded `provenance.input.content_hash` (the deck hash is unaffected), so a fil
 resolves against the current directory. Without it nothing changes: the
 `file`/`layout` field is resolved exactly as described above, and an
 external-scope report still reports `actual: null` / the clean "no field to
-rerun" error.
+rerun" error. In cheap mode, if you omit `<file>` and the check cannot
+locate the layout to verify a recorded hash, the `provenance.input.content_hash`
+row includes a `reason` naming the positional `<file>` (issue #11243).
+Text output prints it under `[UNVERIFIABLE]`.
 
 ### Cheap mode (default)
 
@@ -12102,6 +12227,11 @@ directory for a relative string). For a moved or external output, pass
 `--no-netlist` reports and older reports without a raw netlist digest get a
 `netlist_sha256` row with `status: "not_checked"`, `match: false`, and a
 `reason` explaining the omission. Text output labels it `[NOT CHECKED]`.
+If the layout moved or the report lacks a usable path, pass the layout as
+the positional `<file>` beside `--check` (issue #11243). When the report
+records an input hash and you omit `<file>`, the `provenance.input.content_hash`
+row includes this hint in `reason` if the check cannot hash the layout.
+Text output prints it under `[UNVERIFIABLE]`.
 The layout and deck determine the verdict in these cases — unless you passed
 `--netlist FILE`. That file was named to be verified and nothing was compared
 against it, so the `reason` also says the report records no digest to compare

@@ -117,9 +117,9 @@ def test_digest_and_coefficients_come_from_one_read(tmp_path, compress):
 def test_new_parameters_keep_the_positional_slots():
     run = list(inspect.signature(run_extract).parameters)
     assert run[7] == "top_cell_pins_only"
-    assert run[-1] == "parasitics_file"
+    assert run[-2:] == ["parasitics_file", "resistance_ports"]  # last: keyword-only
     inner = list(inspect.signature(extract_netlist_from_layout).parameters)
-    assert inner[-1] == "deck"
+    assert inner[-2:] == ["deck", "resistance_ports"]
     assert inner.index("lvs_net_names") == 42
 
 

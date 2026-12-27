@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import itertools
 import json
+from types import SimpleNamespace
 
 import klayout.db as kdb
 import pytest
@@ -14,15 +15,27 @@ import pytest
 import test_pex
 from klayout_tools import (
     _time_budget,
+    extract_declared_port_geometry,
+    extract_declared_ports,
     extract_graph_budget,
+    extract_graph_junctions,
+    extract_graph_mesh,
     extract_graph_mos,
     extract_graph_ports,
     extract_resistance_network,
 )
 from klayout_tools.cli import main
 from test_extract_pin_split import AIN, PAD, _nmos, _Run
-from test_extract_resistance_graph_budget import CODE, FLAG, _slow_final_scan
+from test_extract_resistance_graph_budget import (
+    CODE,
+    FLAG,
+    _assert_skipped,
+    _cli,
+    _nets,
+    _slow_final_scan,
+)
 from test_extract_resistance_graph_budget import clock as clock
+from test_extract_resistance_graph_budget import layout_path as layout_path
 
 resistor_layout = test_pex.resistor_layout
 
@@ -160,3 +173,74 @@ def test_direct_graph_report_is_held_to_its_budget(monkeypatch):
     assert report["status"] == "unsupported"
     assert [d["code"] for d in report["diagnostics"]] == [CODE]
     assert report["selected_resistance_ohm"] == 100.0
+
+
+BIG_PORTS = tuple(
+    f"--resistance-port=name={name},net=BIG,layer=metal0,edge={edge}"
+    for name, edge in (("west", "left"), ("east", "right"))
+)
+
+
+@pytest.mark.parametrize("slow", [False, True], ids=["in-time", "expired"])
+def test_budget_covers_a_net_with_declared_ports(
+    monkeypatch, capsys, clock, layout_path, slow
+):
+    """A declared-port net (issue #10675) takes its own collector path."""
+    details = []
+    real = extract_declared_ports.build_resistance_graph
+
+    def build(*args, **kwargs):
+        clock.now += 11.0 if slow else 0.0
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(extract_declared_ports, "build_resistance_graph", build)
+    monkeypatch.setattr(extract_graph_budget, "stage_detail", details.append)
+
+    nets = _nets(_cli(capsys, layout_path, *BIG_PORTS, FLAG, "10")[0])
+
+    assert "resistance graph on net 'BIG': 2 terminals" in details
+    assert nets["SMALL"]["resistance_graph"]["status"] == "ok"
+    graph = nets["BIG"]["resistance_graph"]
+    if slow:
+        _assert_skipped(nets["BIG"], 10)
+        assert "declared_ports" not in graph
+    else:
+        assert graph["status"] == "ok"
+        assert graph["terminals"] == ["west", "east"]
+        assert [p["name"] for p in graph["declared_ports"]] == ["west", "east"]
+
+
+def _junction_sizes():
+    wire_into_plate = kdb.Polygon(
+        [kdb.Point(*xy) for xy in ((0, 0), (10, 0), (10, 10), (0, 10))]
+        + [kdb.Point(*xy) for xy in ((0, 6), (-10, 6), (-10, 4), (0, 4))]
+    )
+    lines = [-10, 0, 10], [0, 4, 6, 10]
+    return extract_graph_junctions.junction_sizes(
+        wire_into_plate, *lines, kdb.Region(wire_into_plate)
+    )
+
+
+def _in_plane_resistances():
+    piece = SimpleNamespace(node_id="m:0", box=kdb.Box(0, 0, 10, 10))
+    grids = {("m", 0): {(0, 0): piece}}
+    return extract_graph_mesh.in_plane_resistances(grids, {"m": 1.0}, set())
+
+
+def _declared_electrodes():
+    port = extract_declared_ports.ResistancePort("a", "N", "m", edge="left")
+    return extract_declared_port_geometry.declared_electrodes(
+        {}, [port], kdb.Box(), 0.001
+    )
+
+
+@pytest.mark.parametrize(
+    "work", [_junction_sizes, _in_plane_resistances, _declared_electrodes]
+)
+def test_mesh_and_declared_port_loops_stop_at_the_deadline(clock, work):
+    with _time_budget.time_budget(10):
+        clock.now = 11.0
+        with pytest.raises(_time_budget.TimeBudgetExceeded):
+            result = work()
+            list(result)
+        clock.now = 0.0  # So that the raise above is the work's own.

@@ -337,14 +337,13 @@ UNMODELED_BEOL_RULES: dict[str, tuple[str, ...]] = {
     ),
     # `contact.rb`: contact space in a 4x4 or larger array (`CO.2b`), the
     # butted-COMP implant overlap (`CO.5a`/`CO.5b`) and the COMP/Poly2
-    # context rules `CO.7`-`CO.11`.
+    # context rules `CO.8`-`CO.11`. `CO.7` is transcribed (#11308).
     "contact.rb": (
         "CO.10",
         "CO.11",
         "CO.2b",
         "CO.5a",
         "CO.5b",
-        "CO.7",
         "CO.8",
         "CO.9",
     ),
