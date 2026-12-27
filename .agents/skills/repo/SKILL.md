@@ -1,6 +1,7 @@
 ---
 name: repo
 description: "General repository hygiene and environment tools — audits, cleanup, branch/worktree pruning, link checking, and browser automation setup"
+disable-slash-command: true
 metadata:
   domain: "repo"
 ---
@@ -59,7 +60,7 @@ skills, auth, and optional cloud credits, asking before local installs or upgrad
 ## Safety Rules
 
 1. **Apply safe fixes, gate destructive ones.** Reversible fixes apply by default and are reported; `--ask` confirms first. Irreversible deletions or infrastructure changes always show the plan, pass the permanent-loss check, and require explicit opt-in.
-2. **Scope matters.** Most hygiene commands accept an optional path argument (e.g. `/repo:readme docs/`); otherwise they scan the full repo.
+2. **Scope matters.** Most hygiene commands accept an optional path argument (e.g. `/repo-readme docs/`); otherwise they scan the full repo.
 3. **General by design.** Read repo-specific conventions from the repo's own files (`CLAUDE.md`, `.env`, `.repo/`), never hardcoded.
 4. **Don't be noisy.** Flag only real issues or confusion.
 
@@ -134,30 +135,31 @@ List target-relative paths (one per line, trailing `/` for subtrees, `#` comment
 ## Command skills
 
 This skill is a router. Every `[[verb]]` in the Commands table above is its own
-Codex skill, named `$repo-<verb>`, sitting beside this one under `.agents/skills/`.
+Agent Skill sitting beside this one under `.agents/skills/` — invoked as
+`/repo-<verb>` in Antigravity CLI (`agy`) or `$repo-<verb>` in Codex CLI.
 Invoke the one the task needs; it carries the full procedure, the same one Claude
 Code registers as the `/repo:<verb>` slash command.
 
-- `$repo-all`
-- `$repo-audit`
-- `$repo-branches`
-- `$repo-browser`
-- `$repo-decide`
-- `$repo-deps`
-- `$repo-docs`
-- `$repo-followups`
-- `$repo-gitignore`
-- `$repo-handoff`
-- `$repo-help`
-- `$repo-host-optimize`
-- `$repo-links`
-- `$repo-optimize-ci`
-- `$repo-org-policy`
-- `$repo-orphans`
-- `$repo-readme`
-- `$repo-release`
-- `$repo-reset`
-- `$repo-scrub`
-- `$repo-sudo`
-- `$repo-tidy`
-- `$repo-update-tools`
+- `/repo-all` (`$repo-all` in Codex)
+- `/repo-audit` (`$repo-audit` in Codex)
+- `/repo-branches` (`$repo-branches` in Codex)
+- `/repo-browser` (`$repo-browser` in Codex)
+- `/repo-decide` (`$repo-decide` in Codex)
+- `/repo-deps` (`$repo-deps` in Codex)
+- `/repo-docs` (`$repo-docs` in Codex)
+- `/repo-followups` (`$repo-followups` in Codex)
+- `/repo-gitignore` (`$repo-gitignore` in Codex)
+- `/repo-handoff` (`$repo-handoff` in Codex)
+- `/repo-help` (`$repo-help` in Codex)
+- `/repo-host-optimize` (`$repo-host-optimize` in Codex)
+- `/repo-links` (`$repo-links` in Codex)
+- `/repo-optimize-ci` (`$repo-optimize-ci` in Codex)
+- `/repo-org-policy` (`$repo-org-policy` in Codex)
+- `/repo-orphans` (`$repo-orphans` in Codex)
+- `/repo-readme` (`$repo-readme` in Codex)
+- `/repo-release` (`$repo-release` in Codex)
+- `/repo-reset` (`$repo-reset` in Codex)
+- `/repo-scrub` (`$repo-scrub` in Codex)
+- `/repo-sudo` (`$repo-sudo` in Codex)
+- `/repo-tidy` (`$repo-tidy` in Codex)
+- `/repo-update-tools` (`$repo-update-tools` in Codex)

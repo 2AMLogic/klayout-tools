@@ -79,6 +79,28 @@ Run each check and assign a severity consistent with [[audit]]'s scheme —
 not yet harmful), **info** (nice to fix). Report all findings in one table;
 never mutate anything in this phase.
 
+From the primary checkout root, define this Bash helper for the size audit and
+backup and indexing exclusions. It visits existing build directories in the
+flat Loom layout, this repo's namespace, and its configured root.
+
+```bash
+each_build_dir() {
+  local loom="$PWD/.loom/worktrees" configured dir
+  local dirs=("$PWD/target" "$loom"/*/target "$loom/${PWD##*/}"/*/target
+              "$HOME"/.gemini/antigravity-cli/worktrees/*/target)
+  if [[ -f .loom/scripts/lib/worktree-root.sh ]]; then
+    configured=$(source .loom/scripts/lib/worktree-root.sh && loom_worktree_root "$PWD") || return 1
+    if [[ -d "$configured" && ! "$configured" -ef "$loom" && ! "$configured" -ef "$loom/${PWD##*/}" ]]; then
+      dirs+=("$configured"/*/target)
+    fi
+  fi
+  for dir in "${dirs[@]}"; do
+    [[ -d "$dir" && ! -L "$dir" ]] || continue
+    "$@" "$dir"
+  done
+}
+```
+
 #### 2.1 syspolicyd health — macOS only
 
 The feedback loop that caused the incident. Each freshly built, ad-hoc-signed
@@ -130,31 +152,26 @@ Backup and indexing agents love churning build dirs (Backblaze ran a
 ls /Library/Backblaze.bzpkg 2>/dev/null && echo 'backblaze present'
 pgrep -l bztransmit 2>/dev/null || true
 # Time Machine exclusions already covering build dirs?
-tmutil isexcluded ./target 2>/dev/null || true
+tm_status() { tmutil isexcluded "${1}" || printf 'Time Machine status unknown for %s\n' "${1}" >&2; }
+each_build_dir tm_status
 # Spotlight indexing status for this volume
 mdutil -s . 2>/dev/null || true
 ```
 
-- **warn**: a backup/indexing agent is present and the repo's `target/` /
-  `.loom/worktrees/` dirs are **not** excluded — they will be re-walked.
+- **warn**: a backup/indexing agent is present and the probe reported a build
+  dir as `[Included]` — it will be re-walked. Report failed probes as unknown.
 - **info**: agents present but build dirs already excluded.
 
 #### 2.4 sudo posture — portable
 
-Detect only; **never** write to `/etc/sudoers.d/`.
-
-```bash
-USER_NAME="$(id -un)"
-ls "/etc/sudoers.d/${USER_NAME}-nopasswd" 2>/dev/null && echo 'nopasswd drop-in present'
-sudo -n true 2>/dev/null && echo 'passwordless sudo works' || echo 'sudo requires a password'
-```
-
-- **warn**: no passwordless drop-in on an unattended agent build host — a remote
-  agent is blocked on every root-level fix.
-- **info**: drop-in present and `sudo -n` succeeds.
+Detect only. **Never** write to `/etc/sudoers.d/`. Read the host posture
+check in `.claude/skills/repo/references/sudo-reference.md`
+(or `.agents/skills/repo/references/sudo-reference.md`). Run its posture fence
+with the read-only helpers in one Bash call. Report the scope and which
+managed drop-ins are active.
 
 Remediation is **delegated to `/repo:sudo` (#49)**, or the printed manual recipe —
-see step 5. Never installed here.
+see step 6. Never installed here.
 
 #### 2.5 Build-tree bloat — portable
 
@@ -167,10 +184,9 @@ to be scanned), independent of the build-tree-bloat question this check is
 answering:
 
 ```bash
-# target/ sizes across the current repo and every loom worktree
-du -sh target 2>/dev/null || true
-for wt in .loom/worktrees/*/; do du -sh "$wt/target" 2>/dev/null || true; done
-# Dead worktrees whose branch/issue is gone but whose target/ lingers
+# target/ sizes across the current repo and every Loom / Antigravity CLI worktree
+each_build_dir du -sh
+# Dead Loom worktrees whose branch/issue is gone but whose target/ lingers
 git worktree list --porcelain
 
 # Sibling repos under a bounded roots list (default: the parent dir of this
@@ -189,12 +205,17 @@ done
 echo "cross-repo target/ total: $((TOTAL_BYTES / 1024 / 1024)) MiB"
 ```
 
-- **warn**: multi-GB of `target/` under `.loom/worktrees/` belonging to worktrees
-  git no longer lists (dead artifacts), a very large main `target/`, or a
+- **warn**: multi-GB of `target/` under the Loom roots belonging to worktrees
+  git no longer lists (dead artifacts), multi-GB under
+  `~/.gemini/antigravity-cli/worktrees/`, a very large main `target/`, or a
   cross-repo total in the tens-of-GB range even when no single repo's figure
   looks alarming on its own.
 - **info**: only live-worktree build trees present, and the cross-repo total is
   small.
+
+The Antigravity CLI worktree root is shared by every repo's agent sessions, so
+this repo's `git worktree list` cannot tell a dead entry from a live one. Report
+those build trees with their sizes; the operator decides (step 5).
 
 A sibling repo's `target/` that has already been redirected off the boot disk
 (present but near-empty on this volume) should not be double-counted as
@@ -265,14 +286,14 @@ then list what the apply phase *will* do per tier before doing it.
 | critical | concurrency      | .loom concurrency 6 vs 20 cores of a large Rust WS — load 118 risk |
 | warn     | gatekeeper       | Developer Tools exemption list empty |
 | warn     | backup agents    | Backblaze present; target/ not excluded |
-| warn     | sudo posture     | no /etc/sudoers.d/<user>-nopasswd drop-in |
+| warn     | sudo posture     | neither /etc/sudoers.d/repo-sudo-<hex-login> nor the legacy <user>-nopasswd drop-in grants the requested scope |
 | warn     | build-tree bloat | 9.7 GB target/ across 4 dead worktrees; 77 GB main target/; 104 GiB across 6 sibling repos under ~/GitHub |
 | info     | cache infra      | sccache working; 41% disk free |
 | info     | remote access    | SSH on, Screen Sharing on, sleep disabled |
 
 ### Will apply now (safe / default-on)
-- Remove target/ of 4 dead loom worktrees (frees ~9.7 GB)
-- tmutil addexclusion ./target and .loom/worktrees/*/target
+- Remove target/ of 4 dead loom worktrees (frees ~9.7 GB); list Antigravity CLI worktree build trees for the operator
+- tmutil addexclusion for each included build directory reported by the audit
 - Spotlight: drop .metadata_never_index into those dirs
 - Print Backblaze exclusion instructions (manual — GUI-gated)
 
@@ -333,15 +354,20 @@ must be idempotent — re-running skips anything already done.
   `.loom/worktrees/` whose worktree git no longer lists, `rm -rf` it (these are
   regenerable build artifacts of a gone worktree; the [[tidy]] safety posture
   applies — never touch a live worktree's tree). Re-report bytes freed.
-- **Time Machine exclusion** (macOS): `tmutil addexclusion` for `./target` and
-  each `.loom/worktrees/*/target`. `tmutil isexcluded` first so a second run is a
-  no-op.
-- **Spotlight exclusion** (macOS): drop a `.metadata_never_index` marker into
-  `target/` and the worktree build dirs (idempotent — skip if present); mention
+  Antigravity CLI worktree build trees are report-only (2.5): list them, never
+  `rm -rf` under that shared root.
+- **Time Machine exclusion** (macOS): run `tmutil addexclusion` only for
+  directories that `each_build_dir tm_status` reported as `[Included]`.
+- **Spotlight exclusion** (macOS): for each build directory reported by
+  `each_build_dir`, add a `.metadata_never_index` marker if absent; mention
   `mdutil -i off <volume>` as the volume-wide alternative for a dedicated box.
 - **Backblaze exclusion instructions** (macOS): Backblaze's exclusions are
-  GUI-gated, so **print** the steps (Backblaze Settings → Exclusions → add the
-  repo `target/` and `.loom/worktrees/` paths) rather than editing its config.
+  GUI-gated. From the repo root, **print** each existing build directory for
+  the operator to add individually in Backblaze Settings → Exclusions.
+
+  ```bash
+  each_build_dir printf '%s\n'
+  ```
 
 ### 6. Apply — confirm-first (explicit prompt before acting)
 
@@ -406,13 +432,17 @@ reclaiming turns "delete this again next month" into a one-time cleanup.
   CLI half alone is not always sufficient.
 - **sudo drop-in** (portable): **delegated to `/repo:sudo` (#49)** — never
   reimplemented here. If `/repo:sudo` is installed, point the user at it (or its
-  `--sudo` flag). Until #49 ships, print the manual recipe and stop:
+  `--sudo` flag). Without it, print the manual recipe and stop:
 
   ```
-  To grant passwordless sudo for unattended agent work, run visudo and add a
-  validated drop-in (do NOT edit /etc/sudoers.d/ by hand without visudo -c):
-    sudo visudo -f /etc/sudoers.d/<user>-nopasswd
+  To grant passwordless sudo for unattended agent work, use /repo:sudo, or add a
+  validated drop-in by hand (do NOT edit /etc/sudoers.d/ by hand without visudo -c):
+    sudo visudo -f /etc/sudoers.d/repo-sudo-<hex-login>
     <user> ALL=(ALL) NOPASSWD: ALL
+  <hex-login> is printf %s "$(id -un)" | od -An -v -tx1 | tr -d '[:space:]' — the
+  login name in hexadecimal. Keep that name: sudo silently ignores a sudoers.d
+  file whose name contains a '.' or ends in '~', so a file named after a dotted
+  login (first.last-nopasswd) grants nothing.
   visudo validates syntax before saving — a malformed sudoers file can lock you
   out. This skill will not write that file for you.
   ```

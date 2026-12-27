@@ -70,6 +70,8 @@ Every candidate has to land in *some* repo. Build the routing table by reusing
   When Loom's local lookup yields no clone, use the canonical GitHub slug
   verified from `loom_source_remote` in `/repo:update-tools` step 1.
   Repo Skills' own root resolves by a self-target short-circuit and is never UNKNOWN.
+  Route each tool once: `.agents/skills/<tool>/install-metadata.json` is a
+  sidecar-free mirror of the `.claude/` receipt, never a second tool.
 
   [contract]: https://github.com/2AMLogic/repo/blob/main/INSTALLER-CONTRACT.md
 - **Unresolvable targets** are marked **UNKNOWN** and surfaced for the user to
@@ -171,12 +173,14 @@ bar by visibility, the preferred cite-don't-quote style, and the rationale.
 ### 3c. Detect source-repo confidentiality
 
 3b resolves how public each *target* is; this step checks the *source* — whether
-this repo's own root `CLAUDE.md` or `.repo/scrub.toml` declares it confidential
-or pre-disclosure. It runs **once per session** and produces two repo-wide
-flags for step 4: `source-looks-confidential` (warn-only; set by a confidential
-phrase in `CLAUDE.md` or `source_confidential = true`) and `source-block-mode`
+this repo's own root `CLAUDE.md`, `AGENTS.md` or `GEMINI.md` (or
+`.repo/scrub.toml`) declares it confidential or pre-disclosure. It runs
+**once per session** and produces two repo-wide flags for step 4:
+`source-looks-confidential` (warn-only; set by a confidential phrase in any of
+those instruction files or `source_confidential = true`) and `source-block-mode`
 (set **only** by `source_confidential = "block"` in `.repo/scrub.toml`, never by
-the keyword scan). When in doubt, warn; a missing `CLAUDE.md` sets nothing.
+the keyword scan). When in doubt, warn; only when all three instruction files
+are missing does the scan set nothing.
 
 **Read before running this step:** `.claude/skills/repo/references/followups-source-confidentiality.md` (or `.agents/skills/repo/references/followups-source-confidentiality.md`) — the phrase list, the `.repo/scrub.toml`
 opt-ins and why the keyword scan never sets block mode.
@@ -351,22 +355,23 @@ Filed issues are triaged like any other afterward — this command does not appl
    after-the-fact fix — the operator noticing in the confirmation table is a
    backstop, never the mechanism.
 7. **Warn, never block, on a confidential source filing to a public target** —
-   step 3c checks this repo's own `CLAUDE.md` (and any `.repo/scrub.toml`
-   opt-in) for a confidentiality/pre-disclosure signal; when one is found and
+   step 3c checks this repo's own root `CLAUDE.md`, `AGENTS.md` and `GEMINI.md`
+   (and any `.repo/scrub.toml` opt-in) for a confidentiality/pre-disclosure
+   signal; when one is found and
    any row's `Vis` is `public` or `unknown`, step 4 shows a distinct warning
    above the table, additive to the `Vis` column. This is advisory only in the
    default case (no `.repo/scrub.toml` `source_confidential` key) and in the
    boolean `source_confidential = true` case, exactly like the rest of this
    command's confirm-first posture — it never blocks filing and never
    auto-redacts a body in those cases, and an unreadable or ambiguous
-   `CLAUDE.md` fails closed to warning rather than silently skipping it.
+   instruction file fails closed to warning rather than silently skipping it.
 8. **Hold, don't warn, when the source repo opts into block mode** —
    `.repo/scrub.toml` may set `source_confidential = "block"`, a separate
    structured opt-in from rule 7's boolean/default case. When set, step 4
    marks every `public`/`unknown` row `HOLD — source firewall` by default and
    does not file it under the ordinary set-level confirmation; filing a held
    row requires an explicit per-run operator override naming that row. The
-   CLAUDE.md keyword scan alone never selects block mode — only the
+   instruction-file keyword scan alone never selects block mode — only the
    structured `.repo/scrub.toml` opt-in does.
 9. **Never act on an existing issue or pull request** — this command **files,
    or it reports**. It never closes, edits, relabels, reopens, or assigns an

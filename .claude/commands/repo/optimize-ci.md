@@ -92,14 +92,46 @@ python3 .claude/skills/repo/scripts/repo-optimize-ci.py report --json
 - **Run history** over the last 30 days (`--days`, `--runs` to widen): runner
   minutes per workflow and per job (sampled from the jobs API), which PR runs
   changed only documentation files (from each PR's file list), which PR runs
-  kept running after a newer push to the same branch, and which `push` runs
+  kept running after a newer push to the same PR, and which `push` runs
   duplicated a `pull_request` run of the same commit. If Actions history is
   unreadable or empty, `history.state` is `not measured` and every finding
   still appears, just unranked by minutes — this never fails the command.
 
+  A PR run counts as documentation-only on the PR's whole changed-file list,
+  not its first page. The helper follows the list's pages (100 files each)
+  until a short page ends it, and stops sooner at a page holding a
+  non-documentation file, which settles the answer. A renamed file counts at
+  both its previous and its current path. Both must match the documentation
+  patterns for the rename to count as documentation-only. A PR whose list cannot
+  be read to its end — a page is unreadable, or the list reaches the API's
+  3000-file limit with only documentation files so far — is left
+  unclassified: out of the `N/M classified PR runs` evidence line and out of
+  the header's `PR file lists for X/Y PRs`. When a workflow has PR runs and
+  none could be classified, its `unfiltered-pr-workflow` estimate is
+  `not measured` (`estMinutesSaved: null`) with the reason on the evidence
+  line, never `0`.
+
+  A PR run is tied to its PR by a single attached PR number. Multiple
+  distinct attached numbers leave the run ambiguous. GitHub can empty the
+  array once a PR merges and its branch is deleted, so the helper then reads
+  every page of PRs for the run's head (filtering by head owner and branch
+  when available). The helper excludes PRs opened after the run was created.
+  PRs already closed or merged before the run are also excluded unless the
+  audited workflow explicitly enables the `closed` activity for the run's PR
+  event, since closure itself can trigger a run. The head repositories must
+  match, and the run's head commit must be the PR's head or one of its commits
+  (read from `pulls/N/commits`). Exactly one PR must fit. An incomplete PR listing
+  or a candidate that cannot be ruled out leaves the run untied. Several forks
+  can share a branch name. Untied or ambiguous runs are left out of both
+  estimates, and the `missing-concurrency` evidence line says how many were
+  left out. When every PR run of a workflow is left out, both PR estimates are
+  `not measured`.
+
 Default-branch evidence (`history.defaultBranchRuns`, per workflow) and the
 `heavy-default-branch-suite` threshold are defined in "Default-branch
-measurement" below. `--heavy-main-minutes-per-day N` overrides the threshold
+measurement" in `.claude/skills/repo/references/optimize-ci-fixes.md` (or
+`.agents/skills/repo/references/optimize-ci-fixes.md`).
+`--heavy-main-minutes-per-day N` overrides the threshold
 (default 300 runner-minutes/day); `--runs` raises the sample cap.
 
 Human-readable output (drop `--json`) is the report skeleton in step 4. Use
@@ -118,7 +150,9 @@ Check each finding against the repo before it goes in the report:
   candidate files: a README-layout test, a doc linter, a link checker, or a
   generated-docs check means that file is an input and must not be ignored.
   Drop the finding (and say why) if the evidence line shows ~0 docs-only runs —
-  a filter that never fires is complexity with no payoff.
+  a filter that never fires is complexity with no payoff. An estimate of
+  `not measured` is not that zero: no PR run could be classified, so keep the
+  finding and report it as unmeasured.
 - **Inferred inputs** (for under-filtering). The helper counts the workflow file
   itself, root-level manifests/lockfiles for each toolchain it detects in the
   steps (node, python, rust, go, docker), and any `./` local action or reusable
@@ -134,20 +168,69 @@ Check each finding against the repo before it goes in the report:
   recommending a per-leg key.
 - **Required-check matching.** A job's check context is its `name:` (or job id),
   with ` (matrix values)` appended for matrix legs and `caller / callee` for
-  reusable workflows. Confirm the helper's match by eye when names contain
-  `${{ }}` expressions.
+  reusable workflows. A `${{ matrix.<key> }}` in a name is rendered for each
+  leg of the job's matrix, read from its literal values the way GitHub expands
+  them: the product of the matrix's own keys, less the `exclude`d legs, with
+  each `include` entry extending the original legs it does not contradict (or
+  running as a leg of its own), and a key a leg lacks printing empty. So
+  `${{ matrix.os }} tests` matches the required check `ubuntu-latest tests`.
+  A job is *possibly* required — proven neither way — when a required check
+  fits its name but the file does not settle that the job reports it:
+  - the name holds an expression that cannot be resolved from the file (a
+    matrix built by `fromJSON`, an object value, `inputs.*`, a function call
+    such as `format(...)`), and the check fits around its literal text;
+  - a value the name needs uses a YAML spelling the helper cannot interpret
+    exactly (an anchor or alias, a YAML-only quoted escape, a block or
+    multiline scalar, or a numeric form it cannot render reliably);
+  - the name renders to the check only for a combination of matrix values that
+    is not a leg the helper read (an `exclude`d leg, or values that no single
+    leg pairs).
+
+  Its workflow gets the job-level recommendation, and an existing
+  workflow-level PR filter gets `unverified-required-check-paths` naming the
+  job and the check. Try to settle it before reporting, from the check names
+  real PRs show (`gh pr checks <PR>`). **Only a positive observation settles
+  it:** a job that reports a required check on any PR is a required check, and
+  its workflow-level filter is the critical case. A PR where the job did not
+  report that name settles nothing — a dynamic matrix can pick macOS on one PR
+  and Ubuntu on the next — so the job stays possibly required and keeps the
+  job-level advice. Call it a nonmatch only once every name it can report is
+  known (the full set of values its expression takes, from the workflow's
+  inputs, variables or the script that builds the matrix) and none of them is
+  a required check; say what you compared. A name with literal text before
+  its first expression still matches on that prefix alone — confirm those by
+  eye as well.
+- **Unreadable triggers.** The helper cannot resolve a YAML anchor, alias or
+  tag in `on:` — `pull_request: &p {paths-ignore: [...]}`, `on: &o
+  {pull_request: {...}}`, an alias standing for either, or an anchored event
+  or filter key such as `&f paths-ignore:` — so it cannot see
+  whether a workflow-level PR filter is there. Such a workflow gets
+  `unverified-required-check-paths` saying the trigger configuration could not
+  be read. A readable PR event in a mixed list can still be reported as
+  unfiltered. Its recommendation stays at job level until the unread event
+  names are verified. Settle this one from the file, not from
+  `gh pr checks` (a PR cannot show a filter that did not run): read the `on:`
+  block yourself, and if a PR trigger carries a `paths:`/`paths-ignore:` filter
+  and a job is a required check, report the critical case. A workflow the
+  helper cannot parse at all (`unparseable-workflow`, as with an anchor on its
+  own line before the filter's block) asks for the same check by hand. The
+  `duplicate-push-pr` finding is withheld the same way: a `push` trigger whose
+  configuration the helper could not read (`push: &p {branches: [...]}`, an
+  alias to one) is never reported as running on every branch, so read its
+  filter by hand before recommending `on.push.branches`; a readable `push:`
+  with no filter beside a PR trigger is still reported.
 
 ## 3. Choose the fix shape
 
 ### Path filtering — the required-check rule is absolute
 
-A workflow-level `on.pull_request.paths` / `paths-ignore` filter skips the
-**whole workflow**, and a skipped workflow reports **no status at all**. If any
-of its jobs is a required status check, every PR that touches none of those
-paths is blocked forever waiting for a status that will never arrive.
+When a workflow-level `on.pull_request.paths` / `paths-ignore` filter skips the
+**whole workflow**, it reports **no status**. Any required check that workflow
+provides stays pending and blocks the PR.
 
 So: **never recommend workflow-level `paths:` on a workflow that contains a
-required check — or when required checks could not be (fully) read.** Recommend the
+required check — or when required checks could not be (fully) read, or a job
+there is possibly required (step 2) and you have not settled it.** Recommend the
 job-level pattern instead:
 
 ```yaml
@@ -184,7 +267,8 @@ A skipped *job* reports success, so the gate passes on docs-only PRs and fails
 on a real failure. When migrating, the required-check list must switch from
 the old job names to the gate in the same change window — say so in the PR.
 
-A workflow with **no** required check may take a plain workflow-level
+A workflow with **no** required check — every job a proven nonmatch, none
+possibly required — may take a plain workflow-level
 `paths-ignore:` instead; that is simpler and is the right recommendation there.
 This repo's own `.github/workflows/ci.yml` (the comment above its `test` job,
 issue #73) is prior art for choosing visible-but-not-required checks — note the
@@ -193,124 +277,7 @@ tradeoff when proposing to make a gate required.
 For **under-filtered** workflows, the fix is always additive: put the missing
 inputs into `paths:` (or drop them from `paths-ignore:`).
 
-### Caching — per toolchain
-
-| Toolchain | Preferred fix |
-|---|---|
-| node (npm/pnpm/yarn) | `actions/setup-node` with `cache: npm\|pnpm\|yarn` (keys on the lockfile) |
-| python (pip/poetry/pipenv) | `actions/setup-python` with `cache:` + `cache-dependency-path:` the lockfile; or `astral-sh/setup-uv` (cache on by default — don't disable it) |
-| rust | `Swatinem/rust-cache` after the toolchain step (keys on `Cargo.lock` + toolchain) |
-| go | `actions/setup-go` default cache (keys on `go.sum`) — remove `cache: false` |
-| docker | `docker/build-push-action` with `cache-from: type=gha` / `cache-to: type=gha,mode=max` (or a registry cache) |
-
-For a hand-rolled `actions/cache`: key = `${{ runner.os }}-<tool>-${{ hashFiles('<lockfile>') }}`,
-plus `restore-keys: ${{ runner.os }}-<tool>-`, plus `${{ matrix.* }}` in the
-key for matrix jobs. The helper reports cache findings as `not measured`
-(hit/miss rates need job logs); if the job-minutes context makes one worth
-quantifying, fetch a recent job log with `gh run view --log --job <id>` and
-count `Cache restored` / `Cache not found` lines.
-
-### Wasted runs
-
-Recommend exactly this, and nothing that cancels default-branch runs:
-
-```yaml
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-```
-
-An existing unconditional `cancel-in-progress: true` on a workflow that also
-runs on default-branch pushes is itself a finding: a burst of merges cancels
-intermediate default-branch runs, so some merged commits never get a completed
-run. For duplicate `push` + `pull_request` triggers, restrict `on.push.branches`
-to the default branch.
-
-### Default-branch workflows
-
-Push-only workflows are audited too, separately from the PR checks. A workflow
-is "default-branch" when a push to the repo's resolved default branch can
-trigger it: `on.push.branches` / `branches-ignore` patterns (negations
-included) are evaluated against the default branch, tag-only, schedule-only,
-dispatch-only and other-branch-only workflows are never asked to adopt
-anything. Both workflow-level and job-level `concurrency:` (mapping or scalar)
-are read.
-
-- `missing-default-branch-concurrency` — a push-only workflow with no group
-  queues one full run per merge. Offer `group: ${{ github.workflow }}-${{ github.ref }}`
-  with `cancel-in-progress: false`: GitHub keeps one running and one pending
-  run per group, and a newer arrival replaces the pending one. Nothing started
-  is cancelled. (PR + push workflows get the standard stanza above.)
-- `cancel-on-default-branch` — a literal `true` (or `'true'`, `${{ true }}`) is
-  unconditional. A `cancelled` default-branch run is no verdict.
-- `uncertain-default-branch-cancel` / `uncertain-default-branch-group` — an
-  expression the helper cannot evaluate (`${{ inputs.x }}`) is reported as
-  uncertain, never assumed to be PR-scoped or isolated. Only `github.event_name`
-  and `github.ref` / `ref_name` comparisons against literals are evaluated.
-- `unsafe-default-branch-group` — a group with a per-run value (`github.sha`,
-  run id) never queues; a group that is only `${{ github.ref }}` is shared by
-  every workflow on the ref. A ref-scoped group must also distinguish the
-  workflow (`github.workflow` or a literal prefix).
-
-### Heavy default-branch suites (a decision, never an `--apply` edit)
-
-`heavy-default-branch-suite` is report-only. It fires when a workflow runs on
-PRs AND on default-branch pushes and its default-branch job-minutes reach the
-threshold. The stanza only saves work when a merge lands while the previous
-main run is still going; on most repos that is rare, and the lever that saves
-is running the suite on the newest default-branch commit on a schedule.
-
-Offer it as an explicit operator decision: add `schedule:` +
-`workflow_dispatch:`, skip when the newest default-branch commit already has a
-success for THIS workflow and commit, keep the concurrency stanza, the PR
-trigger and every required check. State the trade-offs: a post-merge break is
-found up to one window later, the bisect range spans every merge in the window,
-and PR and post-merge runs may not be equivalent (different trigger or path
-filters). This is guidance, not a generated scheduling engine.
-
-**Deploys.** A deploy that waited in the queue still carries the commit that
-queued it, which can be older than the default branch. Distinguish the
-triggering SHA from the newest verified candidate: the deploy should resolve
-the newest verified commit when it starts and refuse a rollback. Candidate
-selection and rollback prevention are deployment-specific — the operator
-checks them; never advise deploying an unverified branch tip.
-
-### Default-branch measurement
-
-Population: `event == push`, `head_branch ==` the resolved default branch,
-original attempt only (`run_attempt` 1/absent; reruns counted and excluded),
-per normalized workflow path. Runs without `created_at`/`updated_at` are
-excluded and counted (`missingTimestamps`). Cancelled runs stay in the arrival
-timeline but not in the cost population.
-
-- **Observed overlap** (diagnostic): runs whose start (`run_started_at`, else
-  `created_at`) precedes the `updated_at` of an earlier run. Touching timestamps
-  are not overlap. It is NOT runs avoided.
-- **Replay estimate**: arrivals (`created_at`, ordered by time then id) are fed
-  through GitHub's contract — one running, one pending per group, a newer
-  arrival replaces the pending run — using each run's measured wall time. A lone
-  arrival during an active run still executes later and saves nothing. Estimated
-  minutes = superseded runs x per-run cost. Existing cancellations are reported
-  separately (`cancelledRuns`).
-- **Per-run cost**: mean job-minutes of up to 10 sampled eligible default-branch
-  runs (not the all-event average). With no readable job data it falls back to
-  wall time and is labeled `wall-time`, never relabeled job-minutes; with no
-  eligible runs it is `not measured`.
-- **Window**: a sample capped by `--runs` is flagged (`sampleCapped`) and daily
-  figures use the span the sample actually covers, never the requested window.
-- **Batching counterfactual** (`alternatives.hourly`, `alternatives.threeHourly`):
-  fixed UTC buckets, occupied buckets x per-run cost vs. baseline eligible runs
-  x per-run cost. A counterfactual estimate, not observed savings. Cancelled,
-  skipped, rerun, and missing-timestamp runs are excluded.
-- **Threshold**: `--heavy-main-minutes-per-day`, runner-minutes per day,
-  default 300, inclusive.
-
-**Ranking.** The hourly and three-hour alternatives are exclusive and are never
-added. The canonical `estMinutesSaved` of a heavy finding is the hourly figure.
-The queue replay and batching avoid the same default-branch runs, so each
-workflow counts its single largest default-branch figure once
-(`estDefaultBranchMinutes`); `summary.estMinutesSavedTotal` applies this and is
-the number the fan-out survey ranks on. Critical findings always come first.
+**Read before running this step:** `.claude/skills/repo/references/optimize-ci-fixes.md` (or `.agents/skills/repo/references/optimize-ci-fixes.md`) — the fix shapes for everything except path filtering: the per-toolchain caching table and the hand-rolled `actions/cache` key, the concurrency stanza for wasted runs, the default-branch concurrency findings, the heavy default-branch suite decision (report-only, never an `--apply` edit) and how default-branch minutes are measured and ranked.
 
 ## 4. Report
 
@@ -329,7 +296,7 @@ Run history: 100 completed runs since 2026-08-30; PR file lists for 25/25 PRs
  2. [medium] e2e.yml — unfiltered-pr-workflow (~412 min saved)
     evidence: 14/40 classified PR runs touched only documentation files
  3. [medium] e2e.yml — missing-concurrency (~96 min saved)
-    evidence: 9 PR run(s) kept running after a newer push to the same branch
+    evidence: 9 PR run(s) kept running after a newer push to the same PR
  4. [high] build.yml / test — cache-key-never-hits (not measured)
 Verified and dropped: ci.yml unfiltered-pr-workflow — tests/readme.sh reads README.md
 ```
@@ -370,49 +337,15 @@ the org?" It never writes, edits, or opens a PR in any repo it enumerates —
 `--all-repos` is report-only regardless of `--check`. To act on a row, run
 `/repo:optimize-ci --apply` in that repo.
 
-Enumerate exactly as [[deps]]' fan-out survey does — explicit `--owner`, else
-the origin's owner; `--paginate`; org endpoint first, user endpoint on 404;
-archived repos excluded and counted in the header:
-
-```bash
-gh api orgs/OWNER/repos --paginate --jq '.[] | select(.archived == false) | .full_name'
-gh api users/OWNER/repos --paginate --jq '.[] | select(.archived == false) | .full_name'
-```
-
-Then, per repo, read its workflows via the contents API — no clone:
-
-```bash
-python3 .claude/skills/repo/scripts/repo-optimize-ci.py report --repo OWNER/NAME --remote --json
-```
-
-A repo with no workflows reports `workflowsFound: 0` (a `no CI` row, not an
-error). A helper exit that is non-zero or a listed repo whose contents cannot
-be read is a **could not check** row naming the failure — never a silently
-dropped row or a guessed state.
-
-```
-CI OPTIMIZATION SURVEY — OWNER (14 repos, 1 archived excluded)
-===============================================================
-| Repo          | Est. wasted min (30d) | Critical | Top finding                          |
-|---------------|-----------------------|----------|--------------------------------------|
-| OWNER/alpha   | ~512                  | 0        | e2e.yml unfiltered-pr-workflow       |
-| OWNER/beta    | ~140                  | 1        | ci.yml required-check-workflow-paths |
-| OWNER/gamma   | not measured          | 0        | build.yml cache-key-never-hits       |
-| OWNER/delta   | —                     | —        | no CI                                |
-| OWNER/epsilon | —                     | —        | could not check (403 reading contents) |
-```
-
-Rank by each repo's `summary.estMinutesSavedTotal`, not by summing
-`estMinutesSaved` yourself: it counts one default-branch figure per workflow and
-never adds the exclusive hourly / three-hour batching alternatives. A
-`heavy-default-branch-suite` is a decision to surface, not to apply. Repos with any `critical` finding are
-flagged regardless of minutes, because a blocked-forever PR costs more than any
-runner time.
+**Read before running the survey:** `.claude/skills/repo/references/optimize-ci-survey.md` (or `.agents/skills/repo/references/optimize-ci-survey.md`) — how the repos are enumerated, the per-repo helper call, the `no CI` and `could not check` rows, the survey table and the figure it ranks on.
 
 ## Safety Rules
 
 1. **Never recommend workflow-level `paths:` / `paths-ignore:` on a workflow
    containing a required status check, or when required checks are unknown.**
+   A possibly required job (step 2) counts as unknown until it is seen
+   reporting a required check, or every name it can report is known and none
+   is one. One PR on which it reported another name does not settle it.
    Job-level filter + always-running gate, every time.
 2. **Never recommend cancelling default-branch runs.** Cancellation is always
    `${{ github.event_name == 'pull_request' }}` (or `false` on push-only workflows).

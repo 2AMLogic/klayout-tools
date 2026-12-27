@@ -27,17 +27,24 @@ Python/shell scripts in `scripts/`, `tools/`, or `bin/` directories that are
 not referenced by:
 - Any other script, Makefile, package.json script, or CI config
 - Any README or documentation
-- Any skill/command file
+- Any skill/command file, agent instruction file, or agent hook/skill surface
+  (`AGENTS.md`, `GEMINI.md`, `.agents/rules/*.md`, `.agents/agents/*/agent.md`,
+  `.agents/hooks.json`, `.agents/skills/*/SKILL.md`, `.claude/`)
 
-Search for the script's basename across the repo. If zero references exist
+Search for the script's basename across the repo (including `AGENTS.md`,
+`GEMINI.md`, and `.agents/`). If zero references exist
 outside the file itself, it's likely orphaned.
 
 ### 2. Orphaned Data Files
 YAML, JSON, CSV files that are not:
 - Imported or read by any code
 - Referenced in any README or documentation
-- A recognized tool config (`.eslintrc`, `pyproject.toml`, CI workflows, etc. —
-  many configs are consumed by convention, not by reference)
+- A recognized tool or agent config (`.eslintrc`, `pyproject.toml`, CI
+  workflows, `AGENTS.md`, `GEMINI.md`, `.agents/mcp_config.json`,
+  `.agents/hooks.json`, `.agents/skills.json`, `.agents/plugins.json`,
+  `.agents/rules.json`, `.agents/rules/*.md`, `.agents/agents/*/agent.md`,
+  `.agents/plugins/*/plugin.json`, etc. — many configs and agent surfaces are
+  consumed by convention, not by explicit reference)
 
 ### 3. Source/Output Mismatches
 - Generated outputs (`.pdf`, `.html`, compiled binaries) without a

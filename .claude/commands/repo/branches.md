@@ -23,12 +23,26 @@ findings and waits for confirmation before deleting anything.
 
 ### 1. Inventory
 
-Gather current state:
+Run the name inventory in Bash. It prints shell-quoted assignments for the
+default and each local branch. If the default cannot be read, stop.
 
 ```bash
-# Default branch
-git symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null | sed 's|origin/||'
+default_ref=$(git symbolic-ref refs/remotes/origin/HEAD) || exit 1
+case "$default_ref" in
+  refs/remotes/origin/?*) printf 'default=%q\n' "${default_ref#refs/remotes/origin/}" ;;
+  *) exit 1 ;;
+esac
 
+# Strip refs/heads/ by component count. %(refname:short) can yield
+# `heads/<name>` when a tag shares the branch's name.
+git for-each-ref --shell --format='branch=%(refname:lstrip=2)' refs/heads/
+```
+
+Start **each fresh Bash call** that uses a name with its assignment lines copied
+verbatim from this output (`branch='release/$VERSION'` keeps the literal dollar
+sign), and use `"$branch"` and `"$default"` in the commands below.
+
+```bash
 # Count local branches
 git branch --list | wc -l
 
@@ -41,34 +55,45 @@ git worktree list --porcelain | grep '^branch ' | sed 's|branch refs/heads/||'
 
 ### 2. Categorize branches
 
+For PR lookups, read the repository owner once with
+`gh api 'repos/{owner}/{repo}' --jq .owner.login` and set `owner` to it in each
+shell making a head-name query (unreadable: the forge is unavailable). The raw
+GET field lets `gh` URL-encode the literal branch name.
+
 For every local branch, classify it into one of these buckets:
 
 #### PROTECTED (never delete)
 - The default branch (`main`/`master`) and the currently checked-out branch
 - Any branch currently checked out by a worktree
 - Any branch with an **open** PR:
-  `gh api "repos/{owner}/{repo}/pulls?state=open&head={owner}:<branch>" --jq length`
+  `gh api "repos/{owner}/{repo}/pulls" -X GET -f state=open -f "head=${owner:?}:${branch:?}" --jq length`
 - Long-lived branches the repo's own docs (CLAUDE.md, CONTRIBUTING.md) name as
   release/project branches — if such a list exists, honor it
 
 #### MERGED PR BRANCHES
 - Branches matching common PR patterns: `feature/*`, `fix/*`, `feat/*`, `pr-*`
-- Check whether a PR exists for the branch's head and is merged (the REST form
-  below) — a count `>= 1` means the branch is safe to delete
+- Check whether a PR opened from the branch's name merged **at the commit the
+  branch points to now** (the REST form below) — a count `>= 1` means the
+  branch is safe to delete. A merged PR recorded at any other commit does not
+  count: the branch is not at the commit that PR landed, so the PR says nothing
+  about what the branch holds today
 - Also safe: any branch fully merged into the default branch
-  (`git branch --merged <default>`). Reachability is **sufficient but not
+  (`git branch --merged "refs/heads/$default"`). Reachability is **sufficient but not
   necessary** — a squash-merged branch is never `--merged`, so its absence from
   that list means nothing. Step 5 decides.
 
 ```bash
-gh api "repos/{owner}/{repo}/pulls?state=all&head={owner}:<branch>" \
-  --jq '[.[] | select(.merged_at != null)] | length'
+tip=$(git rev-parse --verify "refs/heads/$branch") || exit 1
+gh api "repos/{owner}/{repo}/pulls" -X GET -f state=all -f "head=${owner:?}:${branch:?}" \
+  --jq '[.[] | select(.merged_at != null and .head.sha == "'"$tip"'")] | length'
 ```
 
 REST's `pulls` endpoint has no `state=merged` value — only `open`, `closed`, and
 `all` — so merged-ness is a **client-side** filter on `.merged_at != null` over
 `state=all`. An older closed-but-unmerged PR on the same head is correctly
-excluded by it. Step 5b arm 4 runs the same call for the final verdict.
+excluded by it. `.head.sha == "$tip"` is the other half of that filter: the PR
+must have merged at the branch's current tip, not merely under its name. Step
+5b arm 4 says why, and runs the same call for the final verdict.
 
 #### CLOSED ISSUE BRANCHES
 - Branches whose names embed an issue number (e.g. `feature/issue-123`,
@@ -154,13 +179,13 @@ fired:
 | `landed (squash), content-verified (merge-tree)` | merging it into `<default>` would change nothing | 5b arm 1 |
 | `landed, identical tree` | the branch's tree equals `<default>`'s | 5b arm 2 |
 | `landed (squash), patch-id equivalent (git cherry)` | every commit's patch is already in `<default>` | 5b arm 3 |
-| `landed (squash), merged PR #N (<date>)` | the forge says the branch's PR merged | 5b arm 4 |
-| `landed (squash), merged PR #N via <head-ref> (<date>)` | the branch's tip commit is in a merged PR opened from a *different* head | 5b arm 4b |
+| `landed (squash), merged PR #N (<date>)` | the forge says a PR from the branch's name merged at the branch's current tip | 5b arm 4 |
+| `landed (squash), merged PR #N via <head-ref> (<date>)` | the branch's tip commit is in a merged PR that arm 4 could not match — one opened from a *different* head, or one whose recorded head is not this tip | 5b arm 4b |
 | `unique work: N commits found nowhere else` | no arm could establish containment | 5b exhausted → KEEP |
 | `unverifiable: <reason>` | a check errored or could not run | 5c → KEEP |
 
-Only the first five are deletable. The last two classify UNKNOWN and are never
-auto-removed, `--prune` or not.
+`no unique commits` and `landed` tags authorize pruning only at the commit that
+earned them. The last two are UNKNOWN, never auto-removed, `--prune` or not.
 
 ### 5. If `--prune` flag is set
 
@@ -168,7 +193,40 @@ auto-removed, `--prune` or not.
 worktree is removed until it passes — irreversible removal of work that exists
 nowhere else is never acceptable, `--prune` or not.
 
-The check runs in two stages, plus one fixed rule about which way it fails.
+The check resolves its two branches once, then runs in two stages, plus a fixed
+failure direction.
+
+**Resolve both refs before 5a.** Through the end of 5b, name the candidate and
+the local default branch by the commit IDs of their full `refs/heads/…` refs,
+never by a short name: Git resolves a short name against `refs/tags/<name>`
+**before** `refs/heads/<name>`. A tag sharing the branch's name, left where a
+squash-merge landed from, would pass 5a and arms 1–3 while `git branch -D`
+deleted the branch's newer commits. Run this block once per candidate.
+
+```bash
+branch_sha=$(git show-ref --verify --hash "refs/heads/$branch") || {
+  echo "unverifiable: cannot resolve refs/heads/$branch" >&2
+  exit 1
+}
+default_sha=$(git show-ref --verify --hash "refs/heads/$default") || {
+  echo "unverifiable: cannot resolve refs/heads/$default" >&2
+  exit 1
+}
+printf '%s %s\n' "$branch_sha" "$default_sha"
+```
+
+`$branch` is the name after `refs/heads/`, as step 1 lists it; `$default` is the
+**local** default branch named by `origin/HEAD`. In every later call, even in a
+separate shell, replace `<branch-sha>` with the first printed ID and
+`<default-sha>` with the second. For every SAFE result, keep the branch name,
+its `<branch-sha>` and its tag together through the report and confirmation.
+The tag clears only that commit.
+
+If either lookup fails, stop checking this candidate. That is **5c**: tag it
+`unverifiable: cannot resolve refs/heads/<name>` and KEEP it; 5a and every arm
+stay unrun. An identically named tag is not a stand-in. The
+short name survives only where no ref is resolved: arm 4's PR head-name filter,
+the report and the deletion command.
 
 #### 5a. Ancestry — does the branch carry commits that exist nowhere else?
 
@@ -176,22 +234,29 @@ For every branch about to be deleted, list commits that live *only* on that
 branch — not reachable from the default branch and not present on any remote:
 
 ```bash
-git log --oneline <branch> --not <default> --remotes
+git log --oneline "<branch-sha>" --not "<default-sha>" --remotes
 ```
 
-- **Empty** → the branch carries no commits of its own; safe to delete, tagged
+- **Exit 0, empty output** → the branch carries no commits of its own; safe to delete, tagged
   `no unique commits`.
-- **Non-empty** → this proves nothing yet. Go to 5b before concluding.
+- **Exit 0, non-empty output** → go to 5b.
+- **Non-zero exit** → go to 5c and KEEP the branch.
 
 `--not` is a **toggle**, not a per-argument negation: it flips the sense of every
 ref that follows it, up to the next `--not`. Both exclusions must therefore sit
 after a **single** `--not`. Writing it as
-`<branch> --not --remotes --not <default>` flips the sense back to positive and
-folds all of `<default>`'s own commits into the output, so the exclusion silently
-stops working — the check then reports commits the branch never had, and returns
-empty only when unrelated refs happen to cover the tip. **Never add a second
-`--not`.** If `--remotes` is too broad for the repo, spell the exclusions out
-instead: `git log --oneline <branch> --not <default> origin/<default>`.
+`"<branch-sha>" --not --remotes --not "<default-sha>"` folds all of
+`<default>`'s own commits into the output, so the exclusion silently stops
+working. **Never add a second `--not`.**
+
+If only the origin default should be excluded alongside the local one, resolve
+its exact remote-tracking ref in the same call (a local branch or tag named
+`origin/<default>` can conceal unique commits). A failed lookup is 5c.
+
+```bash
+remote_sha=$(git show-ref --verify --hash "refs/remotes/origin/$default") || exit 1
+git log --oneline "<branch-sha>" --not "<default-sha>" "$remote_sha"
+```
 
 #### 5b. Content and merge state — does `<default>` already have this work?
 
@@ -213,7 +278,9 @@ is not a failure of the check — it is the check working.
 ```bash
 # Would merging the branch into <default> change anything at all?
 # `--write-tree` requires git >= 2.38; on older git this errors and you take arm 2.
-[ "$(git merge-tree --write-tree <default> <branch>)" = "$(git rev-parse '<default>^{tree}')" ]
+merged_tree=$(git merge-tree --write-tree "<default-sha>" "<branch-sha>") &&
+  default_tree=$(git rev-parse "<default-sha>^{tree}") &&
+  [ "$merged_tree" = "$default_tree" ]
 ```
 
 Equal trees → `<default>` already holds the branch's content → safe to delete.
@@ -221,9 +288,11 @@ Equal trees → `<default>` already holds the branch's content → safe to delet
 **Arm 2 — exact tree match** → `landed, identical tree`
 
 If `git merge-tree` is unsupported (git < 2.38) or reports a conflict, fall back
-to the exact-match form `git diff --quiet <default> <branch>`: exit 0 (identical
-trees) is also proof of containment, while a non-zero exit proves nothing either
-way.
+to the exact-match check. Exit 0 (identical trees) is proof of containment.
+
+```bash
+git diff --quiet "<default-sha>" "<branch-sha>"
+```
 
 **Arm 3 — patch-id equivalence** → `landed (squash), patch-id equivalent (git cherry)`
 
@@ -232,7 +301,7 @@ arms 1 and 2 cannot: a branch that landed *and* whose files `<default>` has sinc
 edited, so the trees no longer agree at all.
 
 ```bash
-git cherry <default> <branch>     # '-' = this patch is already in <default>, '+' = it is not
+git cherry "<default-sha>" "<branch-sha>"     # '-' = this patch is already in <default>, '+' = it is not
 ```
 
 Containment is proven only when the output is non-empty and **every** line starts
@@ -245,20 +314,35 @@ is never a reason to delete on its own.
 
 **Arm 4 — forge merge state** → `landed (squash), merged PR #N (<date>)`
 
-Ask the forge whether the branch's head had a merged PR. This is the only arm
-that can clear a branch whose content `<default>` has moved past entirely. **One**
-REST call answers the containment question and supplies the number and merge date
-the report tag needs — do not put a separate count query in front of it:
+Ask the forge whether a PR opened from the branch's name merged **at the commit
+the branch points to now**. This is the only arm that can clear a branch whose
+content `<default>` has moved past entirely. **One** REST call answers the
+containment question and supplies the number and merge date the report tag
+needs — do not put a separate count query in front of it:
 
 ```bash
-gh api "repos/{owner}/{repo}/pulls?state=all&head={owner}:<branch>" \
-  --jq '[.[] | select(.merged_at != null)] | "\(length) \(.[0].number // "") \((.[0].merged_at // "")[0:10])"'
+gh api "repos/{owner}/{repo}/pulls" -X GET -f state=all -f "head=${owner:?}:${branch:?}" \
+  --jq '[.[] | select(.merged_at != null and .head.sha == "<branch-sha>")] | "\(length) \(.[0].number // "") \((.[0].merged_at // "")[0:10])"'
 ```
 
-`gh` substitutes `{owner}` and `{repo}` from the current repository; `<branch>`
-is the branch name. A leading count `>= 1` means the work landed through that
-PR — safe to delete — and the same line carries the number and date the tag
-needs. Empty output or a non-zero exit is 5c, not "no merged PR".
+`gh` substitutes `{owner}` and `{repo}` from the current repository; the forge
+matches `$branch` against PR head refs as a string. Substitute `<branch-sha>`
+directly inside the jq string. A leading count `>= 1` means the work landed
+through that PR, and the line supplies the number and date for its report tag.
+Empty output or a non-zero exit is 5c.
+
+**A merged PR proves only the head it recorded.** `.head.sha` is the commit the
+PR's branch pointed to when it merged, and the forge does not move it
+afterwards. The local branch can move: a commit added after the merge and never
+pushed sits on a branch whose *name* still has a merged PR, and a
+name-and-date match would clear that branch and let the `git branch -D` below
+delete the only copy of the commit. Both conditions sit on the same PR, in one
+`select` — merged, and recorded at `<branch-sha>`. A merged PR at any other commit
+counts for nothing in this arm, whether the branch is ahead of that head or
+behind it, and neither does a PR recorded at `<branch-sha>` that was closed without
+merging. Do not loosen the filter to "find" a PR the report seems to be
+missing: a count of `0` here is not a verdict, it sends the branch on to arm
+4b, which is asked about `<branch-sha>` itself.
 
 Use `gh api` for this and for any **new** forge call added here. Every `gh
 pr`/`gh issue` subcommand invoked with `--json` is GraphQL-backed and spends the
@@ -272,34 +356,14 @@ closed-but-unmerged PR on the same head.
 
 **Arm 4b — commit containment via forge** → `landed (squash), merged PR #N via <head-ref> (<date>)`
 
-Only run when arm 4 finds nothing. Arm 4 keys on the **branch's own name** as
-the PR head, which misses a review/scratch branch that tracks *someone else's*
-PR head — the motivating case is a local `pr-<N>-review`-style branch checked
-out to review PR #N, where PR #N was itself opened from a differently-named
-branch (e.g. `fix/...`). Once that PR squash-merges, the review branch matches
-none of arms 1–4: `<default>` has moved on so the trees differ, `git cherry`
-reports `+` (a squash never patch-id matches), and no PR was ever opened from
-the review branch's own head name — yet the work is fully landed.
+Only run when arm 4 finds nothing: no merged PR was opened from the branch's
+name, or none recorded at the branch's tip.
 
-`GET repos/{owner}/{repo}/commits/{commit_sha}/pulls` answers this directly: it
-lists every PR containing a given commit, **regardless of what head it was
-opened from**. Resolve the branch's tip SHA first, then make the one REST call:
+**Read before running this lookup:** `.claude/skills/repo/references/branches-commit-lookup.md` (or `.agents/skills/repo/references/branches-commit-lookup.md`). Run the documented block against `<branch-sha>`, the tip resolved at the start of this step. Only a validated positive result proves containment.
 
-```bash
-tip=$(git rev-parse <branch>)
-gh api "repos/{owner}/{repo}/commits/${tip}/pulls" \
-  --jq '[.[] | select(.merged_at != null)] | "\(length) \(.[0].number // "") \(.[0].head.ref // "") \((.[0].merged_at // "")[0:10])"'
-```
-
-A leading count `>= 1` means the branch's tip commit is contained in a merged
-PR — safe to delete — and the same line carries the PR number, the head branch
-that PR was actually opened from (`.head.ref`, not the review branch's own
-name), and the merge date. The report tag is deliberately distinct from arm
-4's — it adds `via <head-ref>` — so the operator can see the branch name never
-matched: `landed (squash), merged PR #N via <head-ref> (<date>)`.
-
-Same failure direction as every other arm: a non-zero exit, an unresolvable
-tip SHA, or unparseable output is 5c (`unverifiable: ...`), never SAFE.
+Same failure direction as every other arm: a non-zero exit or unparseable
+output is 5c (`unverifiable: ...`), never SAFE. A tip that did not resolve is
+5c as well — at the start of this step, before any arm ran.
 
 If no arm establishes containment, the 5a commits would be **permanently
 lost**. Do NOT auto-delete even under `--prune`. Reclassify the branch as
@@ -318,13 +382,17 @@ pruning needs "does `<default>` already have this work". Different questions.
 
 If any command in 5a or 5b exits non-zero unexpectedly, emits output that cannot
 be parsed, or cannot run at all — `gh` missing, unauthenticated, or rate-limited;
-no network; an unknown or ambiguous ref; no containment arm able to run — the
-branch is classified **UNKNOWN / KEEP** and tagged `unverifiable: <reason>`.
+no network; a `refs/heads/<branch>` or `refs/heads/<default>` that does not
+resolve at the start of this step; any other unknown or ambiguous ref; no
+containment arm able to run — the branch is classified **UNKNOWN / KEEP** and
+tagged `unverifiable: <reason>`.
 **Never SAFE.** (`git merge-tree` being unsupported is not by itself an error:
 that is what arms 2 and 3 are for, and both run offline on any git. It becomes
 5c only when no arm can answer.) Ambiguity is never resolved in favour of deletion, and this holds
 under `--prune` exactly as it does without it. A branch wrongly kept costs one
-line of report noise; a branch wrongly deleted costs the work.
+line of report noise; a branch wrongly deleted costs the work. Arm 4b's
+missing-commit answer is the one non-zero exit that is expected: its block has
+already turned it into a zero count, which is not 5c.
 
 For each worktree about to be removed, refuse if it has uncommitted changes —
 that work exists nowhere else. A `git status` that **exits non-zero** (a broken
@@ -348,19 +416,24 @@ If the operator wants to retry past a submodule problem, `git status
 explicit, operator-chosen retry — named as a fallback that hides submodule
 state. Never apply it implicitly.
 
-Then delete the branches that passed the loss check. **Which flag to use follows
-from the branch's step-4 tag, never from what git happens to accept:**
+Then delete the branches that passed the loss check. After confirmation, run
+this block in one call per SAFE record, with its step 1 branch assignment, its
+original `<branch-sha>`, and the `<delete-flag>` for its tag (`-d` for
+`no unique commits`, `-D` for a `landed` tag).
 
 ```bash
-# tag `no unique commits`  -> -d succeeds on its own
-git branch -d <branch_name>
-
-# tag `landed (...)`       -> -d WILL refuse: after a squash-merge the branch's
-#                             original SHAs are not ancestors of <default>. 5b
-#                             already proved the content is contained, so the
-#                             refusal carries no information here. Escalate:
-git branch -D <branch_name>
+if ! current_tip=$(git show-ref --verify --hash "refs/heads/$branch") ||
+   [ "$current_tip" != "<branch-sha>" ]; then
+  echo "KEEP $branch: unverifiable: branch tip changed or could not be read" >&2
+  exit 1
+fi
+git branch <delete-flag> -- "$branch"
 ```
+
+A changed or missing ref invalidates the verdict: report KEEP, and rerun the
+loss check from the resolver before any later attempt. The final read and
+`git branch` are separate Git operations. If another writer is active on
+the ref during deletion, KEEP it until that writer is finished.
 
 > **`git branch -d` is not the classifier — and `-D` is not the fix.**
 > On a squash-merging repo `-d` refuses *every* landed branch, because squashing
@@ -381,7 +454,7 @@ potential data loss, and what remains.
 End with:
 ```
 To delete safe branches, run: /repo:branches --prune
-To investigate unknown branches: git log --oneline -5 <branch>
+To investigate an unknown branch, use its inventory assignment and run: git log --oneline -5 "refs/heads/$branch"
 ```
 
 ## Safety Rules
@@ -396,7 +469,9 @@ To investigate unknown branches: git log --oneline -5 <branch>
    with uncommitted changes, is never removed automatically, regardless of flags.
    "Found nowhere else" means content, not reachability: a squash-merge always
    breaks reachability, so `git branch -d`'s refusal (or the absence of a branch
-   from `git branch --merged`) is not evidence of unique work
+   from `git branch --merged`) is not evidence of unique work. Nor is a merged
+   PR evidence that a branch is spent: it covers the commit it merged at, and a
+   branch that has moved since is judged by the commit it holds now
 
 ## Notes
 

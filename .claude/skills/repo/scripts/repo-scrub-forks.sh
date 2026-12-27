@@ -55,8 +55,8 @@
 #       advisory only — this script cannot block a visibility change itself)
 #   2   error: usage, missing `gh`/`jq`, `gh` not authenticated, or an API
 #       failure (rate limit, auth, network) during the recursive forks-API
-#       walk — this is INCONCLUSIVE and must never be reported as "no forks
-#       found"
+#       walk or a required content lookup. An incomplete lookup makes the
+#       sweep INCONCLUSIVE even when other paths produced confirmed findings.
 #
 # Testability hooks:
 #   PATH                        a mocked `gh` is picked up from PATH
@@ -287,19 +287,37 @@ fingerprint_search() {  # <exact-phrase> <field: description|readme> <root-owner
 # Fetches each --path at the candidate's default-branch HEAD only (explicitly
 # scoped — a path reachable only in the fork's history is out of scope for
 # this check and this is stated in the output, not silently mis-reported).
-path_present_at_head() {  # <owner/repo> <default_branch> <path> -> 0 if content confirmed present (and matches --pattern, if set)
-  local fn="$1" branch="$2" path="$3" json rc content
-  json="$(gh api "repos/${fn}/contents/${path}?ref=${branch}" 2>/dev/null)"
-  rc=$?
-  [[ $rc -eq 0 ]] || return 1   # 404 (or any other failure) -> not confirmed present
-  content="$(printf '%s' "$json" | jq -r '.content // empty' 2>/dev/null)"
-  [[ -n "$content" ]] || return 1   # a directory listing (no .content) -> not a file match
+path_present_at_head() {  # <owner/repo> <default_branch> <path> -> 0 match, 1 no match, 2 incomplete
+  local fn="$1" branch="$2" path="$3" encoded_path encoded_ref response protocol code json content
+  encoded_path="$(jq -nr --arg path "$path" '$path | split("/") | map(@uri) | join("/")')" || return 2
+  encoded_ref="$(jq -nr --arg ref "$branch" '$ref | @uri')" || return 2
+  if ! response="$(gh api "repos/${fn}/contents/${encoded_path}?ref=${encoded_ref}" --include 2>/dev/null)"; then
+    read -r protocol code _ <<<"$response"
+    [[ "$protocol" == HTTP/* && "$code" == 404 ]] && return 1
+    return 2
+  fi
+  json="$(sed '1,/^[[:space:]]*$/d' <<<"$response")" || return 2
+  content="$(jq -r 'objects | select(.encoding == "base64") | .content | strings' <<<"$json")" || return 2
+  if [[ -z "$content" ]]; then
+    if jq -e 'type == "array" or .type == "dir" or (.type == "file" and .size == 0)' <<<"$json" >/dev/null; then
+      return 1
+    fi
+    # GitHub may return only metadata for a large file. Its size can establish
+    # presence, but checking a pattern requires the actual bytes.
+    if [[ -z "$PATTERN" ]] && jq -e '.type == "file" and (.size | numbers | . > 0)' <<<"$json" >/dev/null; then
+      return 0
+    fi
+    return 2
+  fi
 
   if [[ -n "$PATTERN" ]]; then
-    printf '%s' "$content" | base64 --decode 2>/dev/null | grep -Eq "$PATTERN"
-  else
-    return 0
+    # Consume the whole stream so a match near the start cannot cause SIGPIPE.
+    printf '%s' "$content" | base64 --decode 2>/dev/null | grep -E -- "$PATTERN" >/dev/null
+    local -a status=("${PIPESTATUS[@]}")
+    (( status[0] == 0 && status[1] == 0 )) || return 2
+    return "${status[2]}"
   fi
+  return 0
 }
 
 # ── sweep ────────────────────────────────────────────────────────────────────
@@ -308,6 +326,8 @@ FINDINGS_OWNER=()
 FINDINGS_PARENT=()
 FINDINGS_PATH=()
 FINDINGS_BASIS=()
+INCOMPLETE_FULLNAME=()
+INCOMPLETE_PATH=()
 
 do_sweep() {
   local root="$TARGET" root_json root_desc root_owner root_readme_line
@@ -346,6 +366,8 @@ do_sweep() {
         FINDINGS_FULLNAME+=("$fn"); FINDINGS_OWNER+=("${cand_owner[$i]}")
         FINDINGS_PARENT+=("${cand_parent[$i]}"); FINDINGS_PATH+=("$p")
         FINDINGS_BASIS+=("${cand_basis[$i]}")
+      elif [[ $? -ne 1 ]]; then
+        INCOMPLETE_FULLNAME+=("$fn"); INCOMPLETE_PATH+=("$p")
       fi
     done
   done
@@ -354,13 +376,13 @@ do_sweep() {
 }
 
 emit_sweep_result() {  # <root> <candidate-count>
-  local root="$1" cand_count="$2" nfindings="${#FINDINGS_FULLNAME[@]}"
+  local root="$1" cand_count="$2" nfindings="${#FINDINGS_FULLNAME[@]}" i
 
   if [[ "$JSON_OUT" == true ]]; then
     printf '{'
     printf '"action":"sweep","root":"%s","candidates_checked":%s,"fingerprint_degraded":%s,"findings":[' \
       "$(json_escape "$root")" "$cand_count" "$FP_DEGRADED"
-    local i first=true
+    local first=true
     for i in "${!FINDINGS_FULLNAME[@]}"; do
       [[ "$first" == true ]] && first=false || printf ','
       printf '{"fork":"%s","owner":"%s","path":"%s","discovered_via":"%s","parent":"%s","remediable":false,"recommended_action":"outreach"}' \
@@ -368,24 +390,31 @@ emit_sweep_result() {  # <root> <candidate-count>
         "$(json_escape "${FINDINGS_PATH[$i]}")" "$(json_escape "${FINDINGS_BASIS[$i]}")" \
         "$(json_escape "${FINDINGS_PARENT[$i]}")"
     done
+    printf '],"incomplete_lookups":['
+    for i in "${!INCOMPLETE_FULLNAME[@]}"; do
+      [[ "$i" -eq 0 ]] || printf ','
+      jq -cnj --arg fork "${INCOMPLETE_FULLNAME[$i]}" --arg path "${INCOMPLETE_PATH[$i]}" '{fork:$fork,path:$path}'
+    done
     printf '],"leaf_first_removal_note":"%s"}\n' \
       "$(json_escape "If removal is ever pursued by the fork owners themselves: delete leaf-first. Deleting a fork network's ROOT promotes a child fork to become the new root, so the content survives naive root-first deletion.")"
   else
-    if [[ $nfindings -eq 0 ]]; then
+    if [[ $nfindings -eq 0 && ${#INCOMPLETE_FULLNAME[@]} -eq 0 ]]; then
       if [[ "$cand_count" -eq 0 ]]; then
         log "no forks found for ${root}. Nothing to report."
       else
         log "${cand_count} candidate fork(s)/fingerprint-match(es) found for ${root}, but none confirmed carrying the checked path(s). Not a finding."
       fi
-    else
+    elif [[ $nfindings -gt 0 ]]; then
       log "UNREMEDIABLE: ${nfindings} fork(s) of ${root} confirmed carrying sensitive content. Outreach is the only lever — none of the following can be fixed by the operator of ${root}:"
-      local i
       for i in "${!FINDINGS_FULLNAME[@]}"; do
         log "  - ${FINDINGS_FULLNAME[$i]} (owner: ${FINDINGS_OWNER[$i]}, discovered via ${FINDINGS_BASIS[$i]}) carries ${FINDINGS_PATH[$i]} at HEAD."
         log "      recommended action: contact ${FINDINGS_OWNER[$i]} about ${FINDINGS_FULLNAME[$i]} and ask them to remove or privatize it. There is no API to delete a fork you do not own."
       done
       log "If removal is ever pursued by the fork owners themselves: delete LEAF-FIRST. Deleting a fork network's ROOT promotes a child fork to become the new root, so the content survives naive root-first deletion."
     fi
+    for i in "${!INCOMPLETE_FULLNAME[@]}"; do
+      log "INCONCLUSIVE: could not check ${INCOMPLETE_PATH[$i]} at HEAD of ${INCOMPLETE_FULLNAME[$i]}."
+    done
     if [[ "$FP_DEGRADED" == true ]]; then
       log "WARNING: the description/README fingerprint fallback could not fully run (search failure) — coverage for detached forks is degraded on this run."
     fi
@@ -442,6 +471,7 @@ main() {
   case "$ACTION" in
     sweep)
       do_sweep
+      [[ "${#INCOMPLETE_FULLNAME[@]}" -gt 0 ]] && exit 2
       [[ "${#FINDINGS_FULLNAME[@]}" -gt 0 ]] && exit 1
       exit 0
       ;;

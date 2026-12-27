@@ -17,5 +17,13 @@
         "command": "../.loom/hooks/guard-agy-bridge.sh"
       }
     ]
+  },
+  "repo-skills-handoff": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "../.claude/skills/repo/hooks/guard-agy-bridge.sh"
+      }
+    ]
   }
 }
