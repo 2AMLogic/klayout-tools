@@ -60,7 +60,6 @@ from .place_and_route_macro_halo import _filler_blockage_lines
 from .place_and_route_macro_halo import (
     _macro_blockage_lines as _macro_blockage_lines,
 )
-from .place_and_route_macro_halo import _macro_footprint as _macro_footprint
 from .place_and_route_macro_pin_tracks import pin_track_probe_lines
 from .place_and_route_pdn_script import _pdn_connects_applied as _pdn_connects_applied
 from .place_and_route_pdn_script import _standard_cell_pdn_lines
