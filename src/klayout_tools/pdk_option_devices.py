@@ -35,7 +35,8 @@ makes that option unknown. So does a runner that is present and may bind the
 option without a literal binding having been read for the variant: the runner
 overrides the deck's defaults, so a default is no evidence then. It stands
 only for a variant with no runner, or a runner that never names the option. A
-deck that cannot be read is treated as absent. A variant nobody named --
+runset with an included file that is missing or unreadable is unknown as a
+whole (:mod:`klayout_tools.pdk_option_closure`). A variant nobody named --
 :func:`~klayout_tools.pdk.find_pdk` picking the first of several installed
 ones by sort order -- is evidence of nothing, so it is unknown too.
 """
@@ -48,9 +49,8 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import Any
 
-from .drc_deck_includes import _deck_script_files
 from .pdk import _klayout_lvs_dir, lvs_deck_file, variant_dir_of
-from .pdk_option_ruby import ruby_code
+from .pdk_option_closure import runset_closure
 from .pdk_option_runner import Runner, read_runner
 
 #: The runner a variant ships beside its LVS runset (gf180mcuD and sky130A
@@ -145,7 +145,12 @@ def option_device_families(pdk: dict[str, Any] | None) -> dict[str, Any]:
     runner = (
         Runner() if runner_file is None else read_runner(_read(runner_file), variant)
     )
-    families = _deck_families(_deck_script_files(deck_file), variant_dir)
+    decks, complete = runset_closure(deck_file)
+    # A file that was not read may declare any class anywhere, so neither
+    # "excluded" nor "built" can be shown from the rest.
+    if not complete:
+        return _unknown("incomplete_lvs_deck", variant, sources)
+    families = _deck_families(decks, variant_dir)
     if not families:
         return _unknown("no_option_families", variant, sources)
     options = [_option_entry(key, families[key], runner) for key in sorted(families)]
@@ -250,14 +255,14 @@ class _Family:
     ambiguous: bool = False
 
 
-def _deck_families(deck_files: list[str], variant_dir: str) -> dict[str, _Family]:
-    """``{option key: family}`` over the deck closure, keeping the options
-    whose branches build at least one device class."""
+def _deck_families(
+    closure: list[tuple[str, str]], variant_dir: str
+) -> dict[str, _Family]:
+    """``{option key: family}`` over the deck closure (``(path, code)`` per
+    file), keeping the options whose branches build at least one device
+    class."""
     families: dict[str, _Family] = {}
-    decks = [
-        (ruby_code(_read(path) or ""), _relative(path, variant_dir) or "")
-        for path in deck_files
-    ]
+    decks = [(code, _relative(path, variant_dir) or "") for path, code in closure]
     # A constant is bound where the driver declares it and switched on in a
     # `%include`d rule deck, so the bindings are closure-wide.
     constants: dict[str, str] = {}

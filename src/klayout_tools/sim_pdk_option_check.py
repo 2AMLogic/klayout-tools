@@ -32,7 +32,10 @@ dot-card (a ``.subckt`` or ``.model`` *declaration* is not an instantiation)
 skipped, and every card read with the shared tokenizer. Only the token at a
 card's model position is judged -- the last positional token of an ``X``
 call, the fixed slot after the nodes of an ``M``/``D``/``Q``/``J``/``Z``
-card, and a bare passive's first non-value token after its two nodes. A card
+card, and a bare passive's first non-value token after its two nodes. A
+passive's identifier that names a parameter in scope is a value; one that may
+be either (also declared by ``.model``, or alone beside an unfollowed
+``.include``) is not judged. A card
 inside ``.if`` is not established as active (conditions are not evaluated), so
 it is never called excluded. Not followed: the
 ``.include``/``.lib`` closure (a model library is never the design), a model
@@ -43,17 +46,14 @@ the file is ever instantiated.
 from __future__ import annotations
 
 import os
-import re
 from collections.abc import Sequence
 from typing import Any
 
 from ._provenance import INPUT_ROLE_NETLIST, build_provenance
-from ._spice_text import circuit_lines
-from ._spice_tokens import split_card_assignments, split_spice_tokens
 from .env_provenance import find_checkout_root, repo_relative_path
 from .pdk_option_devices import STATUS_KNOWN, option_device_families
 from .sim_errors import SimError
-from .sim_mismatch_declarations import logical_lines_with_comments, split_eol_comment
+from .sim_pdk_option_netlist import Scan, scan_instances
 from .sim_subckt_override import find_blocks
 
 #: The report-level warning: the netlist instantiates a model the resolved
@@ -64,128 +64,8 @@ MODEL_OPTION_EXCLUDED_CODE = "model_option_excluded"
 #: ``mode`` of the netlist-only payload :func:`check_netlist` returns.
 CHECK_MODELS_MODE = "check_models"
 
-#: Where a primitive card names its model: an index into the card's
-#: positional tokens (the card name is index 0), by the card's type letter.
-#: ``M d g s b model``, ``D a c model``, ``J``/``Z d g s model``. ``Q`` takes
-#: the slot after three or four nodes (``Q c b e [s] model``) and is read on
-#: its own. A card of any other letter names no model position.
-_PRIMITIVE_MODEL_INDEX = {"m": 5, "d": 3, "j": 4, "z": 4}
 
-#: The passives whose card may carry a model: ``R a b model [value]`` or the
-#: value-first ``R a b value model``.
-_PASSIVE_KINDS = ("r", "c", "l")
-
-# A numeric literal with its optional scale/unit suffix (`4k`, `1meg`, `2u`);
-# `2N2222` is a name.
-_NUMBER_RE = re.compile(r"^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?[a-z]*$", re.I)
-_CONDITIONAL_RE = re.compile(r"\.(?P<directive>if|endif)\b", re.I)
-
-
-def instance_models(text: str) -> list[tuple[str, str]]:
-    """``(instance name, model)`` for every instance card of ``text`` that
-    names a model, in file order.
-
-    Lexical, through the shared SPICE handling: :func:`_element_cards` drops
-    comments and folds ``+`` continuations, :func:`circuit_lines` skips
-    ``.control`` blocks, and a card whose first token does not start with a
-    letter (every dot-card: ``.subckt``, ``.model``, ``.param``, ...) is not
-    an instance. Tokens come from :func:`split_spice_tokens`, and the
-    parameter tail of an ``X`` call is found by :func:`split_card_assignments`
-    -- so ``w = 1`` and a quoted expression are one token, and the model is
-    the token before the tail (the last positional token of the card).
-    """
-    return scan_instances(text)[0]
-
-
-def scan_instances(
-    text: str,
-) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
-    """:func:`instance_models`, split into ``(active, conditional)``: the
-    cards outside every ``.if``/``.endif`` block, and those inside one."""
-    active: list[tuple[str, str]] = []
-    conditional: list[tuple[str, str]] = []
-    depth = 0
-    for card in circuit_lines(_element_cards(text)):
-        tokens = split_spice_tokens(card)
-        name = tokens[0]
-        directive = _CONDITIONAL_RE.match(name)
-        if directive is not None:
-            opens = directive["directive"].lower() == "if"
-            depth = depth + 1 if opens else max(depth - 1, 0)
-        if not name[0].isalpha():
-            continue
-        model = _card_model(name, tokens[1:])
-        if model is not None:
-            (conditional if depth else active).append((name, model))
-    return active, conditional
-
-
-def _element_cards(text: str) -> list[str]:
-    """Folded, comment-free logical lines, as ngspice reads element cards."""
-    raw = text.split("\n")
-    return [
-        code
-        for first, _, code, *_ in logical_lines_with_comments(text)
-        # A line that is only a `;` comment ends the element above it, and
-        # ngspice discards the continuations that follow.
-        if split_eol_comment(raw[first])[0].strip()
-    ]
-
-
-def _positional(tokens: Sequence[str]) -> list[str]:
-    """``tokens`` up to the optional ``PARAMS:`` separator or first
-    ``name=value`` -- the same boundary :func:`split_card_assignments` uses."""
-    kept: list[str] = []
-    for token in tokens:
-        if token.lower() == "params:" or "=" in token:
-            break
-        kept.append(token)
-    return kept
-
-
-def _card_model(name: str, tokens: Sequence[str]) -> str | None:
-    """The model-name token of one instance card (``tokens`` follow the card
-    ``name``), or ``None`` when the card has no model at its model position."""
-    kind = name[0].lower()
-    if kind == "x":
-        assignments, model = split_card_assignments(list(tokens))
-        if assignments or model is not None:
-            return model
-        positional = _positional(tokens)
-        return positional[-1] if positional else None
-    positional = [name, *_positional(tokens)]
-    if kind == "q":
-        return _bjt_model(positional)
-    if kind in _PASSIVE_KINDS:
-        return next((token for token in positional[3:5] if not _is_value(token)), None)
-    return _at(positional, _PRIMITIVE_MODEL_INDEX.get(kind, -1))
-
-
-def _is_value(token: str) -> bool:
-    """A number or an expression (or a card keyword), never a model name."""
-    return (
-        token[0] in "{'\"("
-        or token.lower() in ("ac", "off")
-        or _NUMBER_RE.match(token) is not None
-    )
-
-
-def _bjt_model(positional: list[str]) -> str | None:
-    """``Q c b e [s] model [area ...] [off]``: the last token that is not a
-    value, after at least three nodes."""
-    end = len(positional)
-    while end > 5 and _is_value(positional[end - 1]):
-        end -= 1
-    return positional[end - 1] if end >= 5 else None
-
-
-def _at(positional: list[str], index: int) -> str | None:
-    return positional[index] if 0 <= index < len(positional) else None
-
-
-def _load_instances(
-    netlist_path: str, replaced: Sequence[str] = ()
-) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+def _load_instances(netlist_path: str, replaced: Sequence[str] = ()) -> Scan:
     """The instance cards of the netlist, without the ``.subckt`` blocks named
     in ``replaced``; raises naming a missing, unreadable or non-UTF-8 file."""
     if not os.path.isfile(netlist_path):
@@ -230,10 +110,10 @@ def exclusion_diagnostics(
         return []
     replaced = [entry["name"] for entry in (overrides or {}).get("subckt", ())]
     try:
-        instances, _ = _load_instances(netlist_path, replaced)
+        scan = _load_instances(netlist_path, replaced)
     except SimError:
         return []
-    return diagnostics_for(instances, families)
+    return diagnostics_for(scan.active, families)
 
 
 def diagnostics_for(
@@ -261,10 +141,12 @@ def unjudged_for(
     active: Sequence[tuple[str, str]],
     conditional: Sequence[tuple[str, str]],
     families: dict[str, Any],
+    ambiguous: Sequence[tuple[str, list[str]]] = (),
 ) -> list[dict[str, Any]]:
     """The referenced models nothing can be asserted about: controlled by an
     option that is unknown (``option_unknown``), or excluded or unknown but
-    instantiated only inside ``.if`` (``conditional_instance``)."""
+    instantiated only inside ``.if`` (``conditional_instance``) or named by an
+    identifier that may instead be a value (``value_or_model``)."""
     undecided = {
         model.lower(): option["option"]
         for option in families["options"]
@@ -279,9 +161,15 @@ def unjudged_for(
         (name, model, "option_unknown", undecided)
         for name, model in active
         if model.lower() not in excluded
-    ] + [
+    ]
+    referenced += [
         (name, model, "conditional_instance", {**undecided, **excluded})
         for name, model in conditional
+    ]
+    referenced += [
+        (name, model, "value_or_model", {**undecided, **excluded})
+        for name, models in ambiguous
+        for model in models
     ]
     found: dict[tuple[str, str], dict[str, Any]] = {}
     for name, model, reason, index in referenced:
@@ -382,10 +270,10 @@ def check_netlist(
     naming it.
     """
     families = option_device_families(pdk)
-    active, conditional = _load_instances(netlist_path)
+    active, conditional, ambiguous = _load_instances(netlist_path)
     diagnostics = diagnostics_for(active, families)
     _promote(diagnostics, fail_on_diagnostic)
-    unjudged = unjudged_for(active, conditional, families)
+    unjudged = unjudged_for(active, conditional, families, ambiguous)
     status = _status(families, diagnostics, unjudged)
     repo_root = find_checkout_root(os.path.dirname(os.path.abspath(netlist_path)))
     return {
@@ -394,7 +282,7 @@ def check_netlist(
         "status": status,
         "netlist": repo_relative_path(netlist_path, repo_root=repo_root),
         "capability": families,
-        "instance_count": len(active) + len(conditional),
+        "instance_count": len(active) + len(conditional) + len(ambiguous),
         "diagnostics": diagnostics,
         "unjudged": unjudged,
         "provenance": build_provenance(

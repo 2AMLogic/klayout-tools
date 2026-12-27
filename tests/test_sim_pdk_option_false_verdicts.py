@@ -36,8 +36,8 @@ from klayout_tools.pdk_option_runner import read_runner
 from klayout_tools.sim_pdk_option_check import (
     MODEL_OPTION_EXCLUDED_CODE,
     check_netlist,
-    instance_models,
 )
+from klayout_tools.sim_pdk_option_netlist import instance_models
 
 pytestmark = pytest.mark.usefixtures(
     "real_build_identity_git", "bare_name_ngspice_resolution"

@@ -180,7 +180,7 @@ class Reading:
         for node in scopes:
             scope = _Scope(reading, node.body, module=node is tree)
             scope.block(node.body, holds=True, selected=False)
-            reading.mappings.extend(scope.supplied.values())
+            reading.mappings.extend(scope.evidence(module=node is tree))
             supplied.update(scope.supplied)
         # A mapping declared `global`/`nonlocal` can be rebound from there.
         if any(
@@ -297,6 +297,10 @@ class _Scope:
         }
         #: Whether the statements still to come are reached.
         self.reach: bool | None = True
+        #: The supplied mappings a reached ``return`` hands back.
+        self.returned: set[str] = set()
+        #: Such a ``return`` may hand back something else.
+        self.unsupported = False
 
     def block(
         self, statements: list[ast.stmt], *, holds: bool | None, selected: bool
@@ -331,16 +335,31 @@ class _Scope:
         self.block(node.orelse, holds=other, selected=selected)
 
     def leave(self, node: ast.stmt, *, holds: bool | None) -> None:
-        """Note an early return of a supplied mapping."""
-        if holds is False:
+        """Note the returns a reached statement may make: which supplied
+        mappings are handed back, or that something else is."""
+        if holds is False or not self.supplied:
             return
-        if any(
-            isinstance(child, ast.Return)
-            and isinstance(child.value, ast.Name)
-            and child.value.id in self.supplied
-            for child in ast.walk(node)
-        ):
-            self.reach = False if holds and isinstance(node, ast.Return) else None
+        returns = [n for n in _own_nodes([node]) if isinstance(n, ast.Return)]
+        if not returns:
+            return
+        for child in returns:
+            value = child.value
+            if isinstance(value, ast.Name) and value.id in self.supplied:
+                self.returned.add(value.id)
+            else:
+                # What this path hands back is not a mapping read here.
+                self.unsupported = self.reading.opaque = True
+        self.reach = False if holds and isinstance(node, ast.Return) else None
+
+    def evidence(self, *, module: bool) -> list[dict[str, str | None]]:
+        """The mappings the chosen path supplies: those a reached ``return``
+        hands back (a module returns nothing), with every value unread when
+        that path may hand back something else instead."""
+        names = self.supplied if module else self.returned
+        found = [self.supplied[name] for name in names]
+        if self.unsupported:
+            return [dict.fromkeys(mapping) for mapping in self.supplied.values()]
+        return found
 
     def apply(self, node: ast.AST, *, holds: bool | None, selected: bool) -> None:
         """Apply what one statement or expression does to any mapping."""

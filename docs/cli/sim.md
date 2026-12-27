@@ -14873,7 +14873,10 @@ both statically — parsed or matched, never imported, executed or evaluated:
    and keeps in use). A dict built and kept to itself is unrelated. A write to
    a mapping the function did not build (a caller's override, a helper's
    parameter), or anything that may change the supplied one unseen (rebinding
-   it, passing it to a call, aliasing it), leaves the option unread. The
+   it, passing it to a call, aliasing it), leaves the option unread. Of a
+   function's dicts, only those a `return` on the variant's path hands back
+   count; if that path may return anything else (a dict literal, a call's
+   result, `None`), no option is read from them. The
    variant selector is `--variant` itself (`x["--variant"]`,
    `x.get("--variant")`, `x.variant`, `variant`), never a look-alike such as
    `--reference-variant`. A dict merge (`.update()`, `|=`) does the same to
@@ -14892,7 +14895,9 @@ both statically — parsed or matched, never imported, executed or evaluated:
 2. The **LVS deck closure** (`<variant>.lvs` and the files it includes): the
    option constants with their defaults, and every `case <CONST>` whose
    `when 'value'` branches carry `extract_devices(...('<model>', ...))`
-   declarations map each option value to the device classes it builds.
+   declarations map each option value to the device classes it builds. The
+   closure follows active includes only: KLayout's `# %include` lines and
+   Ruby's `require_relative`/`require`/`load` outside comments and strings.
 
 A model is excluded when the deck extracts it under some value of an option
 but not under the selected one. A class the deck also extracts outside that
@@ -14913,7 +14918,9 @@ holding several variants with neither `models.pdk` nor `$PDK` naming one
 without a
 readable LVS runset (sky130A declares no option-controlled families), a
 runner binding that cannot be read, a `when` clause that is not a literal
-list, or a selection the deck does not list leave the capability (or the one
+list, a selection the deck does not list, or an active include that was not
+read (missing, not UTF-8 or a computed path: `incomplete_lvs_deck`, since the
+unread file may declare any class) leave the capability (or the one
 option concerned) *unknown*: no warning is emitted and nothing is
 asserted either way. An absent warning is therefore "nothing was found",
 never "the netlist is compatible"; `--check-models` (below) is the form that
@@ -14932,7 +14939,12 @@ the `key=value` parameters — `w = 1` and a quoted expression are single
 tokens), the slot after the nodes of an `M`/`D`/`J`/`Z` card, the last
 non-numeric token of a `Q` card (area factors follow the model), and the first
 non-value token after the two nodes of an `R`/`C`/`L` card (`R a b model
-l=2u` and `R a b 4k model`). A card inside `.if` … `.endif` is never called
+l=2u` and `R a b 4k model`). A bare identifier there that names a parameter
+in scope (a top-level `.param`, or one of the enclosing `.subckt`) is a value,
+not a model (`.param rv=1k` with `R1 a b rv`). It is left unjudged when a
+`.model` shares the name, when the parameter is declared only inside `.if`,
+or when no value precedes it, no `.model` declares it and the netlist has an
+`.include`/`.lib` that could. A card inside `.if` … `.endif` is never called
 excluded: conditions are not evaluated, so it is not established as active.
 Not followed: the
 `.include`/`.lib` closure (a model library is never the design — an
@@ -14943,8 +14955,9 @@ ever instantiated (its instance cards are scanned as part of the design).
 **What `--check-models` could not judge.** Its payload carries `unjudged[]`
 (`model`, `option`, `reason`, `instances`) for referenced models that no
 verdict covers: `option_unknown` (the option controlling the model is
-unknown, though others are known) and `conditional_instance` (an excluded or
-unknown model instantiated only inside `.if`). With no finding, a non-empty
+unknown, though others are known), `conditional_instance` (an excluded or
+unknown model instantiated only inside `.if`) and `value_or_model` (a
+passive's identifier that may be a parameter giving its value). With no finding, a non-empty
 list makes `status` `not_checked` (exit `4`), never `clean`. Each
 `capability.options[]` entry lists the models an unknown option controls in
 `undecided`.
@@ -15008,7 +15021,7 @@ written or submitted.
 | Field | Meaning |
 | --- | --- |
 | `status` | `findings` — at least one `model_option_excluded` warning (exit `0`: it is a warning unless promoted). `clean` — the variant's capability is known and nothing excluded is instantiated (exit `0`). `not_checked` — the capability is unknown, so nothing was judged (exit `4`, the sweep's "incomplete" code); never a clean verdict on a variant whose runset cannot be read. |
-| `capability` | What the variant builds, as read: `status`/`reason` (`no_pdk`, `variant_not_selected`, `no_klayout_asset`, `no_lvs_deck`, `no_option_families`, `no_resolved_option`), the `sources` read, and one entry per option with its `selected` value and `selected_from` (`runner` or `deck_default`), the `values` the deck lists with the models each builds, the resulting `excluded` map (model → the value(s) that build it) and the `rule_decks` that declare them. An option whose own selection cannot be read has `status: "unknown"` with a `reason` (`runner_binding_unreadable`, `no_selection`, `selection_not_in_deck`, `branch_values_not_literal`) and excludes nothing. |
+| `capability` | What the variant builds, as read: `status`/`reason` (`no_pdk`, `variant_not_selected`, `no_klayout_asset`, `no_lvs_deck`, `incomplete_lvs_deck`, `no_option_families`, `no_resolved_option`), the `sources` read, and one entry per option with its `selected` value and `selected_from` (`runner` or `deck_default`), the `values` the deck lists with the models each builds, the resulting `excluded` map (model → the value(s) that build it) and the `rule_decks` that declare them. An option whose own selection cannot be read has `status: "unknown"` with a `reason` (`runner_binding_unreadable`, `no_selection`, `selection_not_in_deck`, `branch_values_not_literal`) and excludes nothing. |
 | `instance_count` | Instance cards that name a model position, as scanned. |
 | `diagnostics` | The same `model_option_excluded` records the sweep reports; `[]` when none. |
 | `provenance` | The shared block; `provenance.pdk` names the variant, its source and version, and `provenance.input` pins the netlist by hash. |

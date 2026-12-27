@@ -247,7 +247,8 @@
         "klayout_tools.drc_unmodeled_families",
         "klayout_tools.drc_variant_rules",
         "klayout_tools.drc_via_side_overlap",
-        "klayout_tools.drc_violation_cap"
+        "klayout_tools.drc_violation_cap",
+        "klayout_tools.pdk_option_closure"
       ]
     },
     "economy": {
@@ -1704,6 +1705,7 @@
         "klayout_tools.sim_osdi_settle",
         "klayout_tools.sim_pdk_ambiguity",
         "klayout_tools.sim_pdk_option_check",
+        "klayout_tools.sim_pdk_option_netlist",
         "klayout_tools.sim_pin_settle",
         "klayout_tools.sim_memory_cap",
         "klayout_tools.sim_memory_kill",
@@ -2866,12 +2868,6 @@
       "exporter": "klayout_tools.drc_deck_includes",
       "symbol": "_deck_script_files",
       "reason": "Issue #9438: the runset engine's text-layer disclosure must follow the same deck include closure (Ruby require/load and KLayout `# %include`, breadth-first, bounded) the DRC engine and its preflight already resolve; a second walker would drift from it. Retire this entry if the walker is promoted to a public or shared name."
-    },
-    {
-      "consumer": "klayout_tools.pdk_option_devices",
-      "exporter": "klayout_tools.drc_deck_includes",
-      "symbol": "_deck_script_files",
-      "reason": "Issue #10314: the variant's option-controlled device declarations sit in the LVS runset's `%include`d rule decks, so the read must follow the same deck include closure (Ruby require/load and KLayout `# %include`, breadth-first, bounded) the DRC engine and its preflight already resolve; a second walker would drift from it. Retire this entry if the walker is promoted to a public or shared name."
     }
   ]
 }

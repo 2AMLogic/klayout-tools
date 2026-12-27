@@ -46,7 +46,33 @@ def ruby_code(text: str) -> str:
     the content of every literal that spans lines or quotes an
     ``extract_devices`` call blanked. Other literals are kept: they are the
     ``when`` values and the device class names."""
-    return _LEXEME_RE.sub(_blank, _BLOCK_COMMENT_RE.sub("", text))
+    return _LEXEME_RE.sub(_blank, without_block_comments(text))
+
+
+def without_block_comments(text: str) -> str:
+    """``text`` without its ``=begin``/``=end`` blocks."""
+    return _BLOCK_COMMENT_RE.sub("", text)
+
+
+def strings_masked(code: str) -> str:
+    """:func:`ruby_code` output with the content of every literal blanked,
+    position for position, so a keyword quoted in a string is not matched."""
+    return _LEXEME_RE.sub(_mask, code)
+
+
+def _mask(match: re.Match[str]) -> str:
+    whole = match[0]
+    for group in _CONTENT_GROUPS:
+        if match[group] is not None:
+            return _masked_group(match, group)
+    return whole
+
+
+def _masked_group(match: re.Match[str], group: str) -> str:
+    """The whole match with ``group``'s content blanked, newlines kept."""
+    whole = match[0]
+    start, end = (at - match.start() for at in match.span(group))
+    return whole[:start] + re.sub(r"[^\n]", "_", match[group]) + whole[end:]
 
 
 def _blank(match: re.Match[str]) -> str:
@@ -56,6 +82,5 @@ def _blank(match: re.Match[str]) -> str:
     for group in _CONTENT_GROUPS:
         content = match[group]
         if content is not None and ("\n" in content or _DECLARATION in content):
-            start, end = (at - match.start() for at in match.span(group))
-            return whole[:start] + re.sub(r"[^\n]", "_", content) + whole[end:]
+            return _masked_group(match, group)
     return whole

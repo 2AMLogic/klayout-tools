@@ -212,8 +212,9 @@ def make_option_pdk(
     and ``rule_decks/``. By default the runner binds variant D to
     ``poly_res=1k`` / ``mim_cap=2`` and the deck's defaults agree.
     ``runner``/``deck`` of ``None`` omit that file, and ``rule_decks``
-    replaces the default ``{res_extraction, mimcap_extraction,
-    mimcap_derivations}.lvs`` set (``{}`` writes no rule decks).
+    replaces the text of the default ``{res_extraction, mimcap_extraction,
+    mimcap_derivations}.lvs`` set; a default it leaves out is written empty,
+    since the deck includes all three.
     """
     if runner is _DEFAULT:
         runner = runner_with()
@@ -236,17 +237,17 @@ def make_option_pdk(
         (lvs / "run_lvs.py").write_text(runner, encoding="utf-8")
     if deck is not None:
         (lvs / "gf180mcu.lvs").write_text(deck, encoding="utf-8")
+    defaults = {
+        "res_extraction.lvs": RES_EXTRACTION,
+        "mimcap_extraction.lvs": MIMCAP_EXTRACTION,
+        "mimcap_derivations.lvs": MIMCAP_DERIVATIONS,
+    }
     decks = (
-        rule_decks
-        if rule_decks is not None
-        else {
-            "res_extraction.lvs": RES_EXTRACTION,
-            "mimcap_extraction.lvs": MIMCAP_EXTRACTION,
-            "mimcap_derivations.lvs": MIMCAP_DERIVATIONS,
-        }
+        defaults
+        if rule_decks is None
+        else {**dict.fromkeys(defaults, ""), **rule_decks}
     )
-    if decks:
-        (lvs / "rule_decks").mkdir()
-        for name, text in decks.items():
-            (lvs / "rule_decks" / name).write_text(text, encoding="utf-8")
+    (lvs / "rule_decks").mkdir()
+    for name, text in decks.items():
+        (lvs / "rule_decks" / name).write_text(text, encoding="utf-8")
     return root

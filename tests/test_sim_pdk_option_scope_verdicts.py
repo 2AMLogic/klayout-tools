@@ -26,9 +26,8 @@ from klayout_tools.pdk_option_runner import read_runner
 from klayout_tools.sim_pdk_option_check import (
     MODEL_OPTION_EXCLUDED_CODE,
     check_netlist,
-    instance_models,
-    scan_instances,
 )
+from klayout_tools.sim_pdk_option_netlist import instance_models, scan_instances
 
 pytestmark = pytest.mark.usefixtures(
     "real_build_identity_git", "bare_name_ngspice_resolution"
@@ -46,7 +45,7 @@ _CARD_2K = "Xbad in 0 0 ppolyf_u_2k_6p0\n"
 def test_a_card_inside_a_conditional_is_not_active(opener):
     text = f"{opener}\n{_CARD_2K}.elseif (1)\nX2 a b res\n.else\nX3 a b res\n.endif\n"
 
-    active, conditional = scan_instances(text + "X4 a b res\n")
+    active, conditional, _ = scan_instances(text + "X4 a b res\n")
 
     assert active == [("X4", "res")]
     assert [name for name, _ in conditional] == ["Xbad", "X2", "X3"]

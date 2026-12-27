@@ -25,8 +25,8 @@ from helpers.pdk_option_sim_fixtures import (
 from klayout_tools.sim_pdk_option_check import (
     MODEL_OPTION_EXCLUDED_CODE,
     exclusion_diagnostics,
-    instance_models,
 )
+from klayout_tools.sim_pdk_option_netlist import instance_models
 
 _CODE = MODEL_OPTION_EXCLUDED_CODE
 
