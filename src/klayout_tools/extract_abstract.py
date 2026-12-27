@@ -1341,19 +1341,21 @@ def _def_net_name_probes(
     layout: kdb.Layout,
     top_cell: kdb.Cell,
     metal_layers: tuple[tuple[int, int] | None, ...],
-    *,
-    all_islands: bool = False,
-    abstracted_cells: Iterable[int] = (),
+    abstract_instances: Iterable[tuple[int, kdb.ICplxTrans]] | None = None,
 ) -> dict[str, list[tuple[int, kdb.Point]]]:
-    """Collect ``(metal_index, point)`` probes for each DEF name. Abstract pin
-    joins request all islands. Ordinary naming uses the first
-    :data:`_DEF_NET_NAME_PROBE_CANDIDATES` candidates. Both read the top
-    cell's labelled routed-metal shapes and the same shapes in each of its
+    """Collect ``(metal_index, point)`` probes for each DEF name, from the
+    top cell's labelled routed-metal shapes and the same shapes in each of its
     direct child cell instances (issue #951, extended for composed macros by
-    issue #1689), minus the cell types ``abstracted_cells`` (issue #11488,
-    below). ``metal_layers`` is ``deck.metals`` -- the same ``(layer,
+    issue #1689). ``metal_layers`` is ``deck.metals`` -- the same ``(layer,
     datatype)`` list :func:`_extract_netlist` builds its flattened
     ``metals[]`` regions from, so ``metal_index`` indexes straight into them.
+
+    ``abstract_instances`` (``--abstract-cells``) do two things. Each name
+    keeps every candidate, for the abstract-pin short check, not just the first
+    :data:`_DEF_NET_NAME_PROBE_CANDIDATES`. And their cell types are **not**
+    scanned (issue #11488): a hardened block's GDS carries the *block's* DEF
+    names on its pin metal, which abstraction keeps, so a probe there would
+    rename the parent's net wired to that pin.
 
     Shape properties must be read off the raw ``kdb.Shape`` objects, not off
     the flattened ``Region``s the deck builds from them (a ``Region`` merge
@@ -1390,54 +1392,27 @@ def _def_net_name_probes(
     reason.)
 
     The known limitation this leaves: a block composed *more than one* level
-    deep (a macro composed into a macro composed into a macro) is not
-    reached -- its DEF net-name properties would sit at depth 2+ under the
-    outermost composed top. Nothing in this codebase currently produces that
-    shape (``gen-compose`` always places a source block exactly one level
-    below its own composed top), so it is not covered here; a caller doing
-    multi-level nested composition would need a deeper (or unbounded) scan.
+    deep is not reached -- its DEF net-name properties sit at depth 2+.
+    ``gen-compose`` always places a source block exactly one level below its
+    composed top, so nothing here produces that shape today; multi-level
+    nested composition would need a deeper (or unbounded) scan.
 
-    ``abstracted_cells`` (issue #11488) are the ``--abstract-cells`` cell
-    types instantiated under ``top_cell``, and their shapes are **not**
-    scanned -- the same exclusion :func:`_texts_excluding_abstract_cells`
-    applies to text labels, for the same reason. A block hardened by this
-    flow (``macro_views`` + ``post_route_spef``) arrives in a parent's
-    routed GDS as a direct child cell whose own DEF->GDS merge stamped the
-    *block's* net names on its pin and routing metal, and abstraction keeps
-    that metal so a parent's connection to a pin reaches through. Those
-    names are the block's business, not the parent's: a probe on the block's
-    ``q[0]`` pin pad lands on the parent's net wired to that pin, and
-    :func:`_apply_def_net_name_overrides` would rename *it* to ``q[0]`` --
-    taking the parent's own DEF name (``count[0]``, what OpenSTA calls the
-    net) away and leaving the parent's SPEF unable to annotate it. A
-    ``gen-compose`` block is not abstracted, so its names are still
-    collected exactly as before (#1689). Excluding the cell types at
-    collection, rather than arbitrating between the two names at
-    application, is what makes the result independent of the order the
-    shapes happen to be visited in.
+    Candidate points are in ``top_cell``'s own coordinate frame: each shape's
+    bounding box is transformed by ``iterator.trans()`` (the placing
+    instance's transform) before its centre is taken, since
+    :func:`_apply_def_net_name_overrides` resolves them against the netlist
+    :func:`_extract_netlist` builds in that frame.
 
-    Candidate points are returned in ``top_cell``'s own coordinate frame:
-    each depth-1 shape's bounding box is transformed by
-    ``iterator.trans()`` -- the iterator's cumulative transform for the
-    current shape, i.e. the placing instance's transform -- before its centre
-    is taken, since :func:`_apply_def_net_name_overrides` resolves probes
-    through ``LayoutToNetlist.probe_net`` against the netlist that
-    :func:`_extract_netlist` builds in the composed top cell's frame, not a
-    sub-cell's local frame.
-
-    Several candidates rather than one because
-    :func:`_apply_def_net_name_overrides` resolves each name through
-    ``LayoutToNetlist.probe_net``, which needs a point landing *inside* the
-    net's geometry: a bounding-box centre satisfies that for the boxes and
-    paths KLayout's DEF reader emits, but not necessarily for a non-convex
-    polygon. Trying a handful of independent shapes costs one extra
-    ``probe_net`` call in the rare failing case and avoids losing a whole
-    net's name to one awkward shape.
+    Several candidates rather than one because ``probe_net`` needs a point
+    *inside* the net's geometry, which a bounding-box centre gives for the
+    boxes and paths KLayout's DEF reader emits but not always for a non-convex
+    polygon. A few independent shapes cost one extra ``probe_net`` call in the
+    rare failing case and avoid losing a net's name to one awkward shape.
     """
     # Imported lazily, matching every other function in this module.
     import klayout.db as kdb
 
-    skipped = sorted(set(abstracted_cells))
+    abstracted = sorted({cell_index for cell_index, _ in abstract_instances or ()})
     probes: dict[str, list[tuple[int, kdb.Point]]] = {}
     for metal_index, layer in enumerate(metal_layers):
         if layer is None:
@@ -1447,8 +1422,7 @@ def _def_net_name_probes(
             continue
         iterator = top_cell.begin_shapes_rec(layer_index)
         iterator.max_depth = 1
-        if skipped:
-            iterator.unselect_cells(skipped)
+        iterator.unselect_cells(abstracted)
         while not iterator.at_end():
             shape = iterator.shape()
             if shape.is_text():
@@ -1463,7 +1437,7 @@ def _def_net_name_probes(
                 iterator.next()
                 continue
             candidates = probes.setdefault(net_name, [])
-            if not all_islands and len(candidates) >= _DEF_NET_NAME_PROBE_CANDIDATES:
+            if not abstracted and len(candidates) >= _DEF_NET_NAME_PROBE_CANDIDATES:
                 iterator.next()
                 continue
             box = shape.bbox().transformed(iterator.trans())

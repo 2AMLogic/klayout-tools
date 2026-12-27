@@ -5186,20 +5186,9 @@ def _extract_netlist(
     metal_labels = [_label_texts(layer) for layer in deck.metal_labels]
     vias = [_region(layout, top_cell, layer) for layer in deck.vias]
 
-    # Keep every island’s DEF identity for the abstract-pin short check, and
-    # (issue #11488) read no DEF name from inside an abstracted cell type:
-    # a hardened block’s own names are not the parent’s, and a probe on its
-    # pin pad lands on the parent net wired to that pin.
+    # Keep every island’s DEF identity for the abstract-pin short check.
     def_net_name_probes = (
-        _def_net_name_probes(
-            layout,
-            top_cell,
-            deck.metals,
-            all_islands=bool(abstract_instances),
-            abstracted_cells={
-                cell_index for cell_index, _trans in abstract_instances or ()
-            },
-        )
+        _def_net_name_probes(layout, top_cell, deck.metals, abstract_instances)
         if def_net_names
         else {}
     )

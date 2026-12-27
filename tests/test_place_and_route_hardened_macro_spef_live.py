@@ -2,7 +2,7 @@
 flow gets a fully annotated `post_route_spef` (issue #11488).
 
 The block-level, no-OpenROAD reproduction is
-`tests/test_extract.py::test_def_net_names_ignores_the_names_inside_an_abstracted_macro`.
+`tests/test_extract_def_net_names_abstract.py`.
 This module runs the real composition the issue reports: `ctr8` is routed
 with `macro_views` + `post_route_spef`, then `wrap8` places that routed GDS
 as `u_core` and routes around it. Both of the block's views are real
