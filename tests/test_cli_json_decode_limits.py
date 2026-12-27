@@ -213,11 +213,14 @@ _REGION_CASES = [
     ('components --conductors [{"name":"m1","layer":[1,0]}]', "--region"),
     ("keepout-check --forbidden [[1,0]] --margin 1", "--region"),
     ("keepout-check --forbidden [[1,0]] --margin 1 --cells TOP", "--allow"),
+    # The fixture has no 2/0: an allowance no checked layer uses is still read.
+    ("keepout-check --forbidden [[2,0]] --margin 0 --region [0,0,1,1]", "--allow"),
     ("ring-check --layers [[1,0]]", "--region"),
     ("tap-distance --subject 1/0 --taps 2/0 --max-distance-um 1", "--region"),
 ]
 
 _REGION_IDS = [f"{command.split()[0]}{flag}" for command, flag in _REGION_CASES]
+_REGION_IDS[_REGION_IDS.index("keepout-check--allow") + 1] += "-absent-layer"
 
 
 def _flag_value(flag: str, box: str) -> str:

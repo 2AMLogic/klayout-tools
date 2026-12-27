@@ -43,6 +43,8 @@ def load_region(
     leaves the check to the caller, which then wants both: ``klt economy
     --footprint-boundary`` reports a non-finite boundary against the
     layout's dbu in its engine, as a run failure rather than a usage error.
+    A non-finite edge is then not ordered here either, in any position:
+    only a finite rectangle is refused for its ``right``/``top``.
     """
     if value is None:
         return None
@@ -69,12 +71,13 @@ def load_region(
         left, bottom, right, top = (float(v) for v in data)
     except OverflowError as exc:  # an integer literal past float's range
         raise error_cls(f"{flag} has an edge that is too large: {exc}") from exc
-    if require_finite and not all(map(is_finite_number, data)):
+    finite = all(map(is_finite_number, data))
+    if require_finite and not finite:
         raise error_cls(
             f"{flag} must be a JSON array of four finite numbers "
             f"[left, bottom, right, top] in micrometres, got {data!r}"
         )
-    if right <= left or top <= bottom:
+    if finite and (right <= left or top <= bottom):
         raise error_cls(
             f"{flag} must have right > left and top > bottom, got "
             f"[{left}, {bottom}, {right}, {top}]"

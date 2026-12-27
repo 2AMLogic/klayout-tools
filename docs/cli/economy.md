@@ -504,11 +504,12 @@ changes it.
 
 **Errors.** A usage error (exit `2`, the standard envelope) when one flag is
 given without the other, a `--footprint-select` is blank, or the boundary is
-not four numbers or has no positive area. An error (exit `1`, nothing on
-stdout) when a selector matches no placement — the message lists the first
-10 placement names — or a boundary edge is not finite, lies beyond the
-32-bit database coordinate range, or rounds to a rectangle narrower than
-one database unit.
+not four numbers or, with all four edges finite, has no positive area. An
+error (exit `1`, nothing on stdout) when a selector matches no placement —
+the message lists the first 10 placement names — or a boundary edge is not
+finite (in any of the four positions), lies beyond the 32-bit database
+coordinate range, or rounds to a rectangle narrower than one database
+unit.
 
 In `text` format a `footprint_utilization:` line and one line per placement
 follow the `cell_footprint` table:

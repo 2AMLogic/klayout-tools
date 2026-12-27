@@ -175,6 +175,11 @@ def run_keepout_check(
     dbu = layout.dbu
     margin_dbu = round(margin_um / dbu)
     region_kbox = region_box(kdb, region_um, dbu, KeepoutCheckError)
+    # Every window, whether or not a layer it covers is ever checked (#11240).
+    allow_boxes = [
+        (region_box(kdb, bbox, dbu, KeepoutCheckError, "--allow bbox"), layers)
+        for bbox, layers in windows
+    ]
     top_cells = select_top_cells(layout, top, KeepoutCheckError)
 
     violations: list[dict[str, Any]] = []
@@ -202,7 +207,7 @@ def run_keepout_check(
                 continue
             shapes = _layer_region(kdb, layout, cell, layer_index, excluded)
             in_zone = shapes & zone
-            allowed = _allow_region(kdb, windows, (layer, datatype), dbu)
+            allowed = _allow_region(kdb, allow_boxes, (layer, datatype))
             if allowed is not None:
                 in_zone = in_zone - allowed
             violations.extend(
@@ -283,15 +288,14 @@ def _normalise_allow(
 
 def _allow_region(
     kdb: Any,
-    windows: list[tuple[tuple[float, float, float, float], list[tuple[int, int]]]],
+    allow_boxes: list[tuple[Any, list[tuple[int, int]]]],
     layer: tuple[int, int],
-    dbu: float,
 ) -> Any | None:
     """Union of the allow windows that cover ``layer``, or ``None`` if none do."""
     region = kdb.Region()
-    for bbox, layers in windows:
+    for box, layers in allow_boxes:
         if layer in layers:
-            region.insert(region_box(kdb, bbox, dbu, KeepoutCheckError, "--allow bbox"))
+            region.insert(box)
     return None if region.is_empty() else region.merged()
 
 

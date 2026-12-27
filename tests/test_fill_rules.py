@@ -5,6 +5,8 @@ invented (``tests/helpers/fill_rules_fixture.py``).
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from helpers.fill_rules_fixture import (
@@ -24,6 +26,7 @@ from helpers.fill_rules_fixture import (
     window,
     write,
 )
+from klayout_tools.cli import main
 from klayout_tools.fill import FillError
 from klayout_tools.fill_rules import run_fill_rules
 
@@ -216,6 +219,23 @@ def test_exclusion_boxes_boundary_and_top_cell_apply(tmp_path):
     assert (fill & region(0, 0, 5, 30)).is_empty()
     assert (fill - region(0, 0, 5, 30)).count() == 25 * 30
     assert layout.cell("SMALL").shapes(layout.layer(*FIN_FILL)).is_empty()
+
+
+def test_cli_exclusion_box_past_the_grid_range_emits_the_envelope(tmp_path, capsys):
+    """``--rules`` converts ``--exclude`` as ``--pdk`` does (#11240)."""
+    src = write(tmp_path / "in.gds")
+    out = tmp_path / "out.gds"
+    argv = ["fill", str(src), "--rules", str(rules(tmp_path, entry()))]
+    argv += ["--extent", "0,0,5,5", "--exclude", "[[0,0,1e7,1]]", "-o", str(out)]
+
+    assert main([*argv, "--format", "json"]) == 1
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    message = json.loads(captured.err)["error"]["message"]
+    assert "--exclude entry" in message
+    assert "exceeds the layout grid range" in message
+    assert not out.exists()
 
 
 def test_output_naming_the_input_is_refused_and_leaves_it_alone(tmp_path):
