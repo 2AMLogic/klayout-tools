@@ -196,7 +196,7 @@ def test_submit_refuses_a_map_whose_job_settings_it_cannot_verify(
     assert "request_sha256" not in world.read_map()
     if case in {"changed-setting", "resumed"}:
         request = json.loads(world.request_path.read_text())
-        request.setdefault("options", {})["ngspice_init"] = ["set wnflag=1"]
+        request.setdefault("options", {})["retry_on_convergence_error"] = True
         world.request_path.write_text(json.dumps(request))
     if case == "resumed":
         world.run(resume=True)
