@@ -100,7 +100,8 @@ klt drc --check <report.json> [<file>] [--rerun] [--format text|json]
   variant the token's path names. Quote it so the shell leaves the token
   alone. The request field `deck_file` and the `--check --deck-file` override
   take the same token (see "Request document" → "Relative paths" and
-  "`--check` / `--rerun`").
+  "`--check` / `--rerun`"); the request field also expands the `$VAR`s after
+  the token (issue #11043); the flag leaves that to the shell.
 - `--pdk` / `--pdk-root` — PDK variant/install-root (same resolution
   semantics as `klt lef-abstract`'s `--pdk`/`--pdk-root`, see
   [`klt pdk`](pdk.md)). For `--engine klayout`, also resolves the native deck
@@ -260,7 +261,7 @@ A `--engine klayout` run, with the native deck's own script globals:
 | `deck` | string | `--deck` |
 | `top` | string | `--top` |
 | `engine` | string | `--engine` (`"curated"` or `"klayout"`) |
-| `deck_file` | string | `--deck-file`. A leading `$PDK_ROOT/` or `${PDK_ROOT}/` is a token placed as the flag's is — against this request's `pdk_root` when given, else by the host order — and never joined onto the document's directory; any other value is a path resolved like every other field (see [Relative paths](#relative-paths)). |
+| `deck_file` | string | `--deck-file`. A leading `$PDK_ROOT/` or `${PDK_ROOT}/` is a token placed as the flag's is — against this request's `pdk_root` when given, else by the host order — and never joined onto the document's directory; the `$VAR`s after the token are expanded first (issue #11043) and what they produce is a path under the selected root, in which `~` is a literal directory name (see [Relative paths](#relative-paths)); any other value is a path resolved like every other field. |
 | `deck_vars` | object\<string, string\|number\|bool\> | repeatable `--deck-var NAME=VALUE`. JSON `true`/`3` are rendered as the strings `"true"`/`"3"`, so a deck flag can be written as a natural JSON boolean. A key containing `=` is rejected (the flag encoding cannot represent it). |
 | `timeout_s` | number | `--timeout-s` |
 | `allow_deck_errors` | boolean | `--allow-deck-errors` |
@@ -370,7 +371,21 @@ path names). A committed request can therefore name a PDK-shipped deck the way
 the report records it, without one machine's install path, and `--deck-file`
 takes the same token. A token that names no file is the usual `deck file not
 found: <expanded path>` error (exit `1`), naming the token itself when no root
-is available. Only a leading token gets this treatment: `$DECKS/rules.drc` is
+is available.
+
+Only the token itself is held back from the ordinary rule. The `$VAR`s after
+it are expanded like any other request text (issue #11043), so with
+`PDK=sky130A` a `deck_file` of
+`$PDK_ROOT/$PDK/libs.tech/klayout/tech/drc/sky130A_mr.drc` (either spelling)
+names that variant's deck under the selected root. What the variables produce
+is read *under* that root, never in place of it: a value that begins with `/`
+is joined beneath the root, and a `~` is a literal directory named `~`, never
+`$HOME` — only a leading `~` is a home reference, and the token leads. An
+unset variable stays as written, for the not-found error to name. The flag
+form does not expand them itself: unquoted, the shell already has; single
+quoted, `$PDK` reaches `--deck-file` as literal text.
+
+Only a *leading* token gets this treatment at all: `$DECKS/rules.drc` is
 expanded like any other `$VAR`, and `decks/$PDK_ROOT/x.drc` is an ordinary
 relative path.
 
