@@ -6,6 +6,7 @@ import klayout.db as kdb
 import pytest
 
 from helpers.fill_rules_fixture import (
+    DBU,
     FIN,
     FIN_FILL,
     FIN_FILL2,
@@ -322,3 +323,124 @@ def test_a_minimum_and_a_maximum_with_different_windows_list_their_own(tmp_path)
         {"window_um": window(5, 5, 10, 10), "missed": "max", "density_after": 1.0},
     ]
     assert e["target_reached"] is False
+
+
+def _triangle(path, *points):
+    """A layout with one fin triangle, its vertices in database units."""
+    layout = kdb.Layout()
+    layout.dbu = DBU
+    shapes = layout.create_cell("TOP").shapes(layout.layer(*FIN))
+    shapes.insert(kdb.Polygon([kdb.Point(*point) for point in points]))
+    layout.write(str(path))
+    return path
+
+
+def _written_densities(path, size, step):
+    """By ``(left, bottom)``, the coverage of drawing plus fill in every
+    window of a 30 x 30 dbu output, one intersection per window."""
+    layout = kdb.Layout()
+    layout.read(str(path))
+    level = kdb.Region()
+    for lay in (FIN, FIN_FILL):
+        if (index := layout.find_layer(*lay)) is not None:
+            level.insert(layout.top_cell().begin_shapes_rec(index))
+    level.merge()
+    out = {}
+    for y in range(0, 30, step):
+        for x in range(0, 30, step):
+            square = kdb.Box(x, y, min(x + size, 30), min(y + size, 30))
+            out[x, y] = (level & kdb.Region(square)).area() / square.area()
+    return out
+
+
+@pytest.mark.parametrize(("cap", "tiles"), [(0.65, 0), (0.66, 1)])
+def test_a_maximum_over_a_sloped_edge_holds_in_the_written_output(tmp_path, cap, tiles):
+    """The window at (0, 10) holds 60 of 100 dbu^2 of the triangle, so the one
+    3 x 2 dbu tile that fits takes it to 66 %. Cutting the triangle to a row
+    of windows first would round the slope twice and count 58."""
+    src = _triangle(tmp_path / "in.gds", (0, 0), (11, 17), (0, 17))
+    path = rules(
+        tmp_path,
+        entry(
+            fill_size_um=[0.003, 0.002],
+            grid_um=[0.030, 0.018],
+            max_density=cap,
+            max_window_um=0.010,
+            max_step_um=0.005,
+        ),
+    )
+    out = tmp_path / "out.gds"
+
+    e = run(src, path, out, extent_um=(0, 0, 0.030, 0.030), window_um=0.010)["layers"][
+        0
+    ]
+
+    written = _written_densities(out, 10, 5)
+    assert e["fill_shape_count"] == tiles
+    assert written[0, 10] == (0.60 if tiles == 0 else 0.66)
+    assert max(written.values()) <= cap
+    assert (e["misses"], e["target_reached"]) == ([], True)
+
+
+def test_the_misses_are_judged_on_the_written_geometry(tmp_path):
+    """Merging tiles along a sloped edge rounds to the database unit: windows
+    whose running total stays at the 60 % maximum end above it, and each is a
+    miss with the density the output really has."""
+    src = _triangle(tmp_path / "in.gds", (0, 0), (11, 12), (0, 12))
+    path = rules(tmp_path, entry(fill_size_um=0.001, max_density=0.6))
+    out = tmp_path / "out.gds"
+
+    e = run(src, path, out, extent_um=(0, 0, 0.030, 0.030), window_um=0.010)["layers"][
+        0
+    ]
+
+    written = _written_densities(out, 10, 10)
+    over = {corner: value for corner, value in written.items() if value > 0.6}
+    assert over == {(0, 0): 0.64, (0, 10): 0.61, (10, 10): 0.61}
+    assert [
+        (m["window_um"]["left"], m["window_um"]["bottom"], m["density_after"])
+        for m in e["misses"]
+    ] == [(x * DBU, y * DBU, value) for (x, y), value in over.items()]
+    assert {m["missed"] for m in e["misses"]} == {"max"}
+    assert e["target_reached"] is False
+    assert e["density_after"]["max"] == max(written.values())
+
+
+@pytest.mark.parametrize(("window_dbu", "step_dbu"), [(10, 10), (10, 5), (7, 3)])
+def test_a_sloped_shapes_area_is_one_intersection_per_window(window_dbu, step_dbu):
+    """A rectilinear shape beside sloped ones: every window's area is the one
+    a single boolean gives."""
+    bounds = kdb.Region(kdb.Box(0, 0, 30, 30))
+    tiling = fill_windows.Tiling(kdb, bounds, window_dbu, step_dbu)
+    shapes = kdb.Region(kdb.Box(20, 1, 28, 23))
+    for points in ([(0, 0), (11, 17), (0, 17)], [(12, 30), (29, 19), (17, 3)]):
+        shapes.insert(kdb.Polygon([kdb.Point(*point) for point in points]))
+    shapes.merge()
+
+    assert tiling.covered(shapes) == [
+        float((shapes & window_).area()) for window_ in tiling.regions
+    ]
+
+
+def test_an_exemption_is_read_from_the_input(tmp_path):
+    """An entry may exempt its own fill layer: the fill a run adds excuses no
+    window of that run, and a rerun on the output finds the marker there."""
+    src = write(tmp_path / "in.gds")
+    path = rules(
+        tmp_path,
+        entry(min_density=0.5, grid_um=[4, 4], exempt_layers=[list(FIN_FILL)]),
+    )
+    once, twice = tmp_path / "once.gds", tmp_path / "twice.gds"
+
+    e = run(src, path, once, extent_um=(0, 0, 4, 4), window_um=4)["layers"][0]
+
+    assert e["fill_shape_count"] == 1
+    assert e["misses"] == [
+        {"window_um": window(0, 0, 4, 4), "missed": "min", "density_after": 0.0625}
+    ]
+    assert e["target_reached"] is False
+
+    e = run(once, path, twice, extent_um=(0, 0, 4, 4), window_um=4)["layers"][0]
+
+    assert e["fill_shape_count"] == 0
+    assert (e["misses"], e["target_reached"]) == ([], True)

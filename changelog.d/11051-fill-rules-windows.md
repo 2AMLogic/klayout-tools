@@ -17,7 +17,7 @@
   fill the file maps it to, with per-layer areas added rather than their
   union. The extra fill goes to the stating entry's own fill destinations.
   Entries with a sum run last, in file order. Reported misses account for
-  fill placed by every entry. A named layer left out by `--layers` counts
+  fill placed by every entry and are measured on the written geometry. A named layer left out by `--layers` counts
   its drawing and the fill already in the input. Each layer's report adds
   `min_window_um`, `min_step_um`, `max_window_um`, `max_step_um` (the entry's
   own, else `--window` stepping by its own size), `exempt_layers` and

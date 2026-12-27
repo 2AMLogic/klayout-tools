@@ -278,6 +278,24 @@ def test_a_window_the_run_cannot_hold_is_refused(tmp_path, overrides, message):
 
 
 @pytest.mark.parametrize(
+    ("named", "where"),
+    [({}, "--rules layer 10/0"), ({"max_window_um": 0.010}, "layers[0]")],
+    ids=["--window", "entry window"],
+)
+def test_a_step_that_only_rounds_down_to_its_window_is_refused(tmp_path, named, where):
+    """0.0104 um is 10 database units, as 0.010 um is, and is still above it,
+    whichever of the two ways names the window."""
+    src = write(tmp_path / "in.gds")
+    path = rules(tmp_path, entry(max_density=0.3, max_step_um=0.0104, **named))
+    out = tmp_path / "out.gds"
+    message = f"{where}: max_step_um 0.0104 is above max_window_um 0.01"
+
+    with pytest.raises(FillError, match=re.escape(message)):
+        run(src, path, out, window_um=0.010)
+    assert not out.exists()
+
+
+@pytest.mark.parametrize(
     "heading",
     ["### A window per limit", "### A minimum over a sum of layers"],
 )

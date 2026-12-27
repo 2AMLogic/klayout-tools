@@ -195,11 +195,16 @@ site then produces one shape on one of the two destinations:
 With `min_density` a window is filled until it reaches the minimum; with
 `max_density` never past the maximum; with neither, every free tile is used.
 A tile that crosses a window edge counts its clipped area in **every** window
-it overlaps, so a maximum is never exceeded by added fill, whatever the tile
-size. A window already above the maximum from its drawn shapes gets no fill
+it overlaps, so between rectilinear shapes a maximum is never exceeded by
+added fill, whatever the tile size. A window already above the maximum from its drawn shapes gets no fill
 and is reported. After filling, each window still below the minimum, or above
 the maximum, is listed in that layer's `misses`: by window, and with the
 limit missed.
+
+The misses are measured on the written geometry, drawing and fill merged.
+Merging tiles with a sloped edge rounds to the database unit, which can move
+a window's area by a few database units squared from the sum that chose the
+tiles; a window this takes past a limit is listed too.
 
 ### A window per limit
 
@@ -243,7 +248,8 @@ moved in steps. `min_window_um` / `max_window_um` set each limit's window and
 - A tile counts its clipped area in every window of every limit it lies in,
   the minimum's as much as the maximum's. It goes in only if no maximum
   window would be passed and some minimum window still lacks the minimum. So
-  added fill never exceeds the maximum in any stepped window.
+  the maximum holds in every stepped window (for sloped edges, see the
+  rounding note above).
 - `misses` is additive, one entry per window and limit it fails. Where the
   limits share their windows it follows the windows, a window's minimum
   before its maximum; a maximum with windows of its own follows, over those.
@@ -262,6 +268,11 @@ there if the entry has only a maximum or if the tile also serves a minimum
 in a window that is not exempt. Touching
 means sharing any point, an area, an edge or a corner: a window that abuts
 the marker is exempt. The entry needs a density limit for it.
+
+The markers are read from the input. An entry may name its own `fill_layer`
+here, and then fill that is already in the input exempts the windows it
+touches, while the fill this run adds does not: a window still short after the
+run is a miss, and a second run on that output finds it exempt.
 
 ### A minimum over a sum of layers
 

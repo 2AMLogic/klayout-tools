@@ -60,22 +60,25 @@ class Tiling:
     def covered(self, region: Any) -> list[float]:
         """``region``'s area inside each window, in dbu^2.
 
-        A row of windows is served from ``region`` cut to the row's band, so
-        a large region costs one boolean against the whole of it per row, and
-        only small ones per window."""
+        A row of windows is served from the part of ``region`` in the row's
+        band, so a large region costs one operation against the whole of it
+        per row, and only small ones per window. A cut through a sloped edge
+        rounds to the database unit, so only rectilinear geometry is cut to
+        the band: with sloped edges the row keeps whole polygons, and each
+        window is one intersection with them."""
         out = [0.0] * len(self.regions)
         box = region.bbox()
         if box.empty():
             return out
         origin_x, origin_y = self.origin
+        exact_cut = region.non_rectilinear().is_empty()
         for row in range(self.rows):
             bottom = origin_y + row * self.step_dbu
             top = min(bottom + self.window_dbu, self.top)
             if bottom >= box.top or top <= box.bottom:
                 continue
-            strip = region & self.kdb.Region(
-                self.kdb.Box(origin_x, bottom, self.right, top)
-            )
+            band = self.kdb.Region(self.kdb.Box(origin_x, bottom, self.right, top))
+            strip = region & band if exact_cut else region.interacting(band)
             if strip.is_empty():
                 continue
             for col in range(self.columns):
@@ -155,6 +158,12 @@ class Tilings:
         window_dbu = round(window / self.dbu)
         step_dbu = round(step / self.dbu)
         where = f"--rules layer {rule.name}"
+        # In um, as written: rounding could bring a longer step down to the
+        # window. It keeps the order, so step_dbu <= window_dbu follows.
+        if step > window:
+            raise FillError(
+                f"{where}: {kind}_step_um {step} is above {kind}_window_um {window}"
+            )
         if window_dbu <= 0:
             raise FillError(
                 f"{where}: {kind}_window_um {window} too small to represent at this dbu"
@@ -162,10 +171,6 @@ class Tilings:
         if step_dbu <= 0:
             raise FillError(
                 f"{where}: {kind}_step_um {step} too small to represent at this dbu"
-            )
-        if step_dbu > window_dbu:
-            raise FillError(
-                f"{where}: {kind}_step_um {step} is above {kind}_window_um {window}"
             )
         return self._build(window_dbu, step_dbu)
 

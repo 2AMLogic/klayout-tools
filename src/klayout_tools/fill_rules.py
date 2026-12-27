@@ -17,10 +17,11 @@ where they overhang it. A window that touches one of the entry's
 ``exempt_layers`` is held to none of its limits. A ``sum_min_density`` is a
 minimum over the entry's own density plus that of other layers, fill added in
 this run included. Its fill goes to the entry's own destinations. Entries
-with summed minimums run last, in file order. Afterwards a window still
-below a minimum, or above the maximum from drawn geometry alone, is listed in
-that layer's ``misses``. The built-in path keeps its own selection and
-accounting, which this module does not touch.
+with summed minimums run last, in file order. Exempt and keep-out markers are
+read from the input. Afterwards a window whose final geometry is below a
+minimum or above the maximum is listed in that layer's ``misses``. The
+built-in path keeps its own selection and accounting, which this module does
+not touch.
 
 A rule with two fill layers splits its level's fill over the two
 destinations: the sites are selected once, over the drawing geometry and the
@@ -415,13 +416,8 @@ def _entry(
     """Report the final layout in file order, including fill placed by later rules."""
     measuring = tilings.measuring
     after = measuring.covered(placed.after)
-    summed = None
     sum_min = rule.sum_min
-    if sum_min is not None:
-        tiling = tilings.of(rule, "min")
-        own = after if tiling is measuring else tiling.covered(placed.after)
-        summed = _summed_areas(tiling, own, sum_min.layers, coverage)
-    misses = _misses(placed.limits, tilings.dbu, summed)
+    misses = _misses(rule, placed, tilings.dbu, {measuring: after}, coverage)
     names = rule.fill_names
     counts = {name: len(boxes) for name, boxes in zip(names, placed.split, strict=True)}
     return {
@@ -459,17 +455,31 @@ def _entry(
 
 
 def _misses(
-    limits: list[Limit], dbu: float, summed: list[float] | None
+    rule: FillRule,
+    placed: _Placement,
+    dbu: float,
+    measured: dict[Tiling, list[float]],
+    coverage: Callable[[tuple[int, int]], Any],
 ) -> list[dict[str, Any]]:
-    """The misses of ``limits``, one entry per window and limit it fails,
-    tiling by tiling: the minimum's windows first, the maximum's after when
-    it has others. Within a tiling they follow the windows, a window's
-    minimums (``min``, then ``sum_min``) before its maximum."""
+    """The misses of the rule's limits, one entry per window and limit it
+    fails, tiling by tiling: the minimum's windows first, the maximum's after
+    when it has others. Within a tiling they follow the windows, a window's
+    minimums (``min``, then ``sum_min``) before its maximum.
+
+    Each limit is judged on the final geometry, measured once per tiling
+    (``measured`` holds those already known), not on the running total that
+    selected the tiles: merging tiles with sloped edges rounds to the database
+    unit, so the two can differ."""
     by_tiling: dict[Tiling, list[tuple[int, dict[str, Any]]]] = {}
-    for limit in limits:
-        covered = summed if limit.missed == "sum_min" else limit.have
-        assert covered is not None
-        by_tiling.setdefault(limit.tiling, []).extend(limit.misses(dbu, covered))
+    for limit in placed.limits:
+        tiling = limit.tiling
+        if tiling not in measured:
+            measured[tiling] = tiling.covered(placed.after)
+        covered = measured[tiling]
+        if limit.missed == "sum_min":
+            assert rule.sum_min is not None
+            covered = _summed_areas(tiling, covered, rule.sum_min.layers, coverage)
+        by_tiling.setdefault(tiling, []).extend(limit.misses(dbu, covered))
     return [
         miss
         for listed in by_tiling.values()
