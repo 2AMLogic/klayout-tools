@@ -15,6 +15,25 @@ not `klt --version`, if you need to detect this kind of drift. See
 
 ## Unreleased
 
+- **`klt functional-verification` locates its outputs when the request's
+  directory is git-ignored** (#11483, additive — `schema_version` unchanged).
+  A request kept in a directory the repository excludes (a `scratch/` sweep
+  directory, or a `.git`-less copy of a checkout staged under an unrelated
+  repository) has every output envelope withheld as
+  `{"path": null, "scope": "external"}` (#9454, #9460), which left a JSON
+  consumer with no machine-readable path to the JUnit report it was asked to
+  publish. Each such envelope — `environment.results_xml`, `test_log`,
+  `build_log`, `coverage.info_path`, `initial_state.runs[].results_xml`,
+  generated SDF artifacts and each mutation `log_path` — now carries an
+  additive `request_dir_path`: the file's location relative to the request's
+  directory, never absolute and never naming anything above it. It is `null`
+  for `-o/--outdir` outside that directory, and absent whenever the handle is
+  kept, so every other report is byte-identical. The `klt: warning:` line of
+  #10993 names this verb's own layout for such a run
+  (`.klt/functional-verification/`, or `-o/--outdir`).
+
+## 0.10.14 (2026-12-27)
+
 - **`klt lvs` inherits the deck that extracted a pre-extracted
   `layout.netlist`** (#11045, additive — `schema_version` unchanged). A new
   request key `layout.extract_report` (pre-extracted shape only) names the

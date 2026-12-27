@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import os
 import tempfile
-from concurrent.futures import ThreadPoolExecutor
+import threading
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import partial
@@ -18,8 +18,10 @@ from typing import Any
 from . import (
     sim_batch,
     sim_batch_async,
+    sim_batch_launch_process,
     sim_batch_shard_map,
     sim_batch_shards,
+    sim_batch_submit_record,
     sim_batch_transport,
     sim_decks,
     sim_decks_batch,
@@ -27,11 +29,12 @@ from . import (
     sim_decks_jobs,
     sim_decks_shard_map,
     sim_decks_split,
+    sim_decks_split_outputs,
     sim_outdir,
 )
 from .output_lock import hold_output_dir
 from .sim_batch_refusal import BatchLaunchUnknown, unfinished_shard_cause
-from .sim_decks_jobs import DECK_DIRECTORY_COLLISION_CODE, REPORT_OUT_COLLISION_CODE
+from .sim_decks_jobs import REPORT_OUT_COLLISION_CODE as REPORT_OUT_COLLISION_CODE
 from .sim_errors import SimError
 
 #: ``error.code`` of a submit whose effective concurrency cap is below its
@@ -61,9 +64,11 @@ def submit(
     artifacts_dir: str | None,
     report_out: str | None = None,
     capacity_wait_flag: float | None = None,
+    submit_token: str | None = None,
 ) -> dict[str, Any]:
     """``--submit-only`` for the deck list ``request``: the one job's
-    receipt, or the recorded shards when the list is split.
+    receipt, or the recorded shards when the list is split or ``outdir`` holds
+    a shard map, both of which refuse ``submit_token`` (issue #10745).
     ``outdir`` is the resolved deck output directory a split writes its map
     under; ``artifacts_dir`` is ``-o`` as given, which the CLI reuses for the
     implicit attach report. ``capacity_wait_flag`` is ``--wait-for-capacity``
@@ -86,10 +91,13 @@ def submit(
                     request, request_dir=request_dir
                 )
                 return sim_decks_batch._submit_decks_batch_only(
-                    request, files, worker, outdir=outdir
+                    request, files, worker, outdir=outdir, submit_token=submit_token
                 )
             slice_ids = [[unit["id"] for unit in chunk] for chunk in slices]
-        _refuse_report_out(report_out, map_path)
+        sim_batch_submit_record.refuse_sharded_token(
+            submit_token, len(slice_ids), saved_map=document is not None
+        )
+        sim_decks_split_outputs.refuse_report_out(report_out, map_path)
         prepared = _prepare(
             request,
             slice_ids,
@@ -97,7 +105,9 @@ def submit(
             capacity_wait_flag=capacity_wait_flag,
         )
         _refuse_capped_concurrency(prepared)
-        _check_collection_dirs(prepared, outdir, map_path, report_out, artifacts_dir)
+        sim_decks_split_outputs.check_collection_dirs(
+            slice_ids, outdir, map_path, report_out, artifacts_dir
+        )
         with tempfile.TemporaryDirectory(prefix="klt-deck-shards-") as staging:
             manifest, uploads = _record(request, prepared, map_path, document, staging)
             _launch(manifest, prepared, uploads)
@@ -153,54 +163,6 @@ def _mismatch(path: str, reason: str) -> SimError:
         "Use the original run settings or a distinct -o directory",
         code=sim_batch.BATCH_SHARD_MANIFEST_CODE,
     )
-
-
-def _refuse_report_out(report_out: str | None, map_path: str) -> None:
-    """Check the caller's receipt destination against the actual split map."""
-    if report_out and os.path.realpath(report_out) == os.path.realpath(map_path):
-        raise SimError(
-            f"--report-out '{report_out}' is the shard map this --submit-only "
-            f"writes ('{map_path}'): the submitted receipt would replace the only "
-            "map --attach can read. Pass another --report-out path",
-            code=REPORT_OUT_COLLISION_CODE,
-        )
-
-
-def _check_collection_dirs(
-    prepared: list[_Slice],
-    outdir: str,
-    map_path: str,
-    report_out: str | None,
-    artifacts_dir: str | None,
-) -> None:
-    """Reserve the files written at submit, on each worker, and at attach."""
-    resolved_map = os.path.realpath(map_path)
-    outputs = {resolved_map: f"the shard map '{map_path}'"}
-    if artifacts_dir:
-        report = os.path.join(artifacts_dir, sim_batch.BATCH_REPORT_FILENAME)
-        resolved_report = os.path.realpath(report)
-        if resolved_report == resolved_map:
-            raise SimError(
-                f"The implicit attach report '{report}' resolves to the shard map "
-                f"'{map_path}' and would replace it during collection. "
-                "Move the report path or choose a different -o directory",
-                code=REPORT_OUT_COLLISION_CODE,
-            )
-        outputs[resolved_report] = f"the attach report '{report}'"
-    if report_out:
-        outputs[os.path.realpath(report_out)] = f"--report-out '{report_out}'"
-    for shard in prepared:
-        for deck_id in shard.ids:
-            directory = os.path.join(outdir, deck_id)
-            output = outputs.get(os.path.realpath(directory))
-            if deck_id == sim_batch.BATCH_REPORT_FILENAME:
-                output = f"the worker report '{deck_id}'"
-            if output is not None:
-                raise SimError(
-                    f"Deck '{deck_id}' needs the directory '{directory}', "
-                    f"which conflicts with {output}",
-                    code=DECK_DIRECTORY_COLLISION_CODE,
-                )
 
 
 def _prepare(
@@ -374,11 +336,12 @@ def _launch(
         watch = sim_batch._CapacityWatch(len(prepared))
         indices = [item.index for item in eligible]
         watch.start_retry_pass(indices)
-        with ThreadPoolExecutor(max_workers=len(eligible)) as pool:
-            results = pool.map(
-                partial(_launch_shard, manifest, watch, uploads), eligible
-            )
-            errors = dict(zip(indices, results, strict=True))
+        # The event is never set: a handled signal's stop latch ends the wait.
+        watch.sleep = sim_batch._abortable_sleep(threading.Event())
+        results, _ = sim_batch_launch_process.stoppable_map(
+            partial(_launch_shard, manifest, watch, uploads), eligible, len(eligible)
+        )
+        errors = dict(zip(indices, results, strict=True))
     # All workers settled. Report every unfinished job in stable shard order.
     failures = []
     causes = []
@@ -418,6 +381,7 @@ def _launch_shard(
     index = item.index
     job_id = manifest.prior[str(index)]["job_id"]
     try:
+        sim_batch_launch_process.refuse_if_stopped(job_id)
         with sim_batch_transport.scope_sharded_metadata_env():
             if index in uploads:
                 sim_batch.submit_job(

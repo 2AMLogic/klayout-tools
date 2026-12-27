@@ -55,6 +55,7 @@ from .sim_job_status import _run_job_status as _run_job_status
 from .sim_job_text import launch_recovery, print_sharded_submit_text
 from .sim_measurement_text import (
     print_corner,
+    print_diagnostic,
     print_engine,
     print_measurement_head,
     print_monte_carlo,
@@ -89,6 +90,9 @@ def _print_dry_run_text(report: dict[str, Any]) -> None:
     print_dry_run_plan_line(report)
     for warning in report["warnings"]:
         print(f"  warning: {escaped(warning)}")
+    # Report-level findings, e.g. a request a real run would refuse (#11404).
+    for diagnostic in report.get("diagnostics", ()):
+        print_diagnostic(diagnostic, indent="  ")
 
 
 def _stage_row(staged: dict[str, Any], kind: str) -> str:
@@ -190,6 +194,7 @@ def _run_sweep(args: argparse.Namespace) -> int:
             max_concurrent_jobs=args.max_concurrent_jobs,
             dry_run=getattr(args, "dry_run", False),
             submit_only=getattr(args, "submit_only", False),
+            submit_token=getattr(args, "submit_token", None),
             attach_job_id=getattr(args, "attach_job_id", None),
             attach_decks=getattr(args, "attach_decks", None),
             capacity_wait_s=getattr(args, "wait_for_capacity", None),
@@ -201,13 +206,8 @@ def _run_sweep(args: argparse.Namespace) -> int:
             report_out=getattr(args, "report_out", None),
         )
     except (SimError, OutputLockError) as exc:
-        recovery, details = launch_recovery(exc, args)
         return emit_sim_error(
-            exc,
-            args.format,
-            details=details,
-            requests=(args.request,),
-            recovery=recovery,
+            exc, args.format, requests=(args.request,), **launch_recovery(exc, args)
         )
 
     report = portable_batch_report(

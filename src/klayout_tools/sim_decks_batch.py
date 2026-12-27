@@ -402,6 +402,7 @@ def _submit_decks_batch_only(
     worker_request: dict[str, Any],
     *,
     outdir: str,
+    submit_token: str | None = None,
 ) -> dict[str, Any]:
     """``--submit-only`` for a deck list (issue #3958): upload and launch the
     one deck job and return its identity, ceiling assessment included (#8243).
@@ -429,6 +430,7 @@ def _submit_decks_batch_only(
                 artifacts_dir=outdir,
                 submit_extra={"staged_inputs_root": root},
                 launch_extra={"on_phase": receipt.mark},
+                submit_token=submit_token,
             )
     except sim_batch.BatchError as exc:
         raise SimError(f"batch backend failed: {exc}", code=exc.code) from exc

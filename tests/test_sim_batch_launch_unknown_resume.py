@@ -24,6 +24,7 @@ from test_sim_batch import (
 )
 from test_sim_batch_async import _stderr_json
 from test_sim_batch_fleet_status import AT, instance, inventory
+from test_sim_batch_launch_recovery import _corner_request
 from test_sim_batch_launch_timeout import timed_out
 from test_sim_decks_batch_split import _request
 
@@ -324,3 +325,52 @@ def test_interrupting_a_probe_leaves_the_launch_unknown(
     error = _stderr_json(capsys)["error"]
     assert error["code"] == "batch_launch_unknown" and error["job_id"] == "klt-sim-1"
     assert cloud.launched() == ["klt-sim-1"]
+
+
+def _two_shard_resume(tmp_path, monkeypatch):
+    """A two-host CLI request against a fleet that counts paid launches."""
+    monkeypatch.setattr(sim_batch_launch_record, "_ATTACH_UNSTARTED_GRACE_S", 0)
+    path, fleet = _corner_request(tmp_path, monkeypatch, two_hosts=True)
+    args = ["sim", str(path), "-o", str(tmp_path / "out"), "--format", "json"]
+    return args, fleet, tmp_path / "out" / sb.BATCH_SHARDS_FILENAME
+
+
+def _launches(fleet):
+    return len(fleet.argvs_matching("--apply"))
+
+
+def _job_ids(manifest_path):
+    return [row["job_id"] for row in _shards(manifest_path)]
+
+
+def test_harvest_never_replaces_an_unconfirmed_shard_with_no_contract(
+    tmp_path, monkeypatch, capsys
+):
+    args, fleet, manifest_path = _two_shard_resume(tmp_path, monkeypatch)
+    fleet.launch_outcomes = [timed_out(), timed_out()]
+    assert main(args) != 0
+    job_ids = _job_ids(manifest_path)
+    assert _launches(fleet) == 2
+
+    fleet.expired = set(job_ids)
+    for _ in range(2):
+        assert main([*args, "--resume"]) != 0
+        assert _launches(fleet) == 2
+        assert _job_ids(manifest_path) == job_ids
+    capsys.readouterr()
+
+
+def test_harvest_never_replaces_a_listed_shard_with_no_contract(
+    tmp_path, monkeypatch, capsys
+):
+    args, fleet, manifest_path = _two_shard_resume(tmp_path, monkeypatch)
+    assert main([*args, "--submit-only"]) == 0
+    job_ids = _job_ids(manifest_path)
+    assert _launches(fleet) == 2
+
+    fleet.expired, fleet.up = set(job_ids), set(job_ids)
+    fleet.status_reads = [_UNREADABLE] * 40
+    assert main([*args, "--resume"]) != 0
+    assert _launches(fleet) == 2
+    assert _job_ids(manifest_path) == job_ids
+    capsys.readouterr()

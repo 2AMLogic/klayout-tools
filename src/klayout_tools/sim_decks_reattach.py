@@ -151,6 +151,16 @@ def is_settled(report: dict[str, Any], state: str) -> bool:
     )
 
 
+def mark_settled(
+    manifest: DeckShardManifest, index: int, report: dict[str, Any], state: str
+) -> bool:
+    """Record shard ``index`` as collected when its job :func:`is_settled`."""
+    if not is_settled(report, state):
+        return False
+    manifest.mark(index, "collected")
+    return True
+
+
 def _outlast_interruption(config: sim_batch.BatchConfig, job_id: str) -> str | None:
     """The state a Spot-reclaimed job reaches. The fleet may relaunch it, so it
     is polled as any job is. ``None`` when it stayed ``interrupted`` for
@@ -357,14 +367,19 @@ def follow_job(
     worker: dict[str, Any],
     outdir: str,
     policy: dict[str, Any],
+    *,
+    sleep: Callable[[float], None] | None = None,
 ) -> tuple[dict[str, Any], str]:
-    """Wait for a recorded job and collect it, telling a batch set about it."""
+    """Wait for a recorded job and collect it, telling a batch set about it.
+    ``sleep`` is the poll's, for a caller that can be stopped mid-wait."""
     if job.unconfirmed:
-        wait_for_unknown_launch(config, job.job_id, sim_batch._run_subprocess)
+        wait_for_unknown_launch(config, job.job_id, sim_batch._run_subprocess, sleep)
         job = confirm_launch(outdir, job, manifest or job.manifest)
     allocated = job.entry.get("allocation_confirmed") is True
     sim_batch_observer.notify_attached(config, job.job_id, allocated=allocated)
-    report, state = attach_shard(config, manifest, job.entry, worker, outdir, policy)
+    report, state = attach_shard(
+        config, manifest, job.entry, worker, outdir, policy, sleep=sleep
+    )
     report["environment"]["remote"].update(launch_facts(job.entry))
     return report, state
 
@@ -415,6 +430,7 @@ def attach_shard(
     policy: dict[str, Any] | None,
     *,
     collect_partial: bool = False,
+    sleep: Callable[[float], None] | None = None,
 ) -> tuple[dict[str, Any], str]:
     """Collect one recorded shard; returns its report and its state
     (``collected`` / ``failed`` / the non-terminal state that was found).
@@ -464,6 +480,7 @@ def attach_shard(
             policy=policy,
             timestamps=timestamps,
             shard_map=manifest.path if manifest is not None else None,
+            sleep=sleep,
         )
     except sim_batch.BatchError as exc:
         if exc.code != BATCH_JOB_CANCELLED_CODE:

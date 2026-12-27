@@ -273,40 +273,6 @@ def launch_seen(config: BatchConfig, job_id: str, run: CommandRunner) -> bool:
     return _probe_launch(config, job_id, run)[0] is True
 
 
-def require_job(config: BatchConfig, job_id: str, runner: CommandRunner | None) -> None:
-    """Refuse to attach to a job with no ``job.json``. That stops it being
-    collected, not running: one the fleet shows at work raises
-    :class:`~klayout_tools.sim_batch_launch_seen.JobStillAtWork`, which no
-    caller answers with a second launch."""
-    from . import sim_batch
-    from .sim_batch_launch_seen import _AT_WORK_STATES, JobStillAtWork, observed_state
-
-    if sim_batch.job_exists(config, job_id, runner=runner):
-        return
-    run = runner if runner is not None else sim_batch._run_subprocess
-    at_work = instance_listed(config, job_id, run) is True
-    if not at_work:
-        try:
-            status = sim_batch._read_status(config, job_id, run)
-        except BatchCredentialError:
-            raise  # not evidence that the job is unknown
-        except (BatchError, UnicodeError):
-            status = None
-        at_work = observed_state(status) in _AT_WORK_STATES
-    seen = (
-        f". The fleet shows it at work, so it was not launched again; --cancel "
-        f"{job_id} to give it up"
-        if at_work
-        else ""
-    )
-    raise (JobStillAtWork if at_work else BatchError)(
-        f"no batch job {job_id!r} in the configured bucket under prefix "
-        f"{config.jobs_prefix!r} (never submitted, wrong bucket/profile/region, "
-        f"or expired){seen}",
-        code=sim_batch.BATCH_UNKNOWN_JOB_CODE,
-    )
-
-
 def unrecorded_launch(job_id: str, path: str) -> BatchError:
     """The refusal of a shard launch its map cannot record."""
     return BatchError(

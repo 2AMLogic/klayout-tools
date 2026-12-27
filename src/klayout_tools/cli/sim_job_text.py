@@ -15,7 +15,7 @@ from ..sim_batch_refusal import batch_attach_command, sim_launch_error
 
 def print_job_status_text(status: dict) -> None:
     print(f"job: {status['job_id']}  state: {status['state']}")
-    for key in ("detail", "elapsed_seconds", "updated_at"):
+    for key in ("detail", "elapsed_seconds", "updated_at", "submit_token"):
         if key in status:
             print(f"{key}: {status[key]}")
     instance = status.get("instance") or {}
@@ -32,14 +32,14 @@ def attach_command(args: argparse.Namespace, manifest_path: str) -> str:
     )
 
 
-def launch_recovery(
-    exc: BaseException, args: argparse.Namespace
-) -> tuple[str, dict[str, Any]]:
+def launch_recovery(exc: BaseException, args: argparse.Namespace) -> dict[str, Any]:
     """:func:`~klayout_tools.sim_batch_refusal.sim_launch_error` with the
-    attach command built from this invocation's ``args`` (issue #10665)."""
-    return sim_launch_error(
+    attach command built from this invocation's ``args`` (issue #10665), as
+    ``emit_sim_error``'s ``recovery`` and ``details``."""
+    recovery, details = sim_launch_error(
         exc, args.request, {**vars(args), "artifacts_dir": args.outdir}
     )
+    return {"recovery": recovery, "details": details}
 
 
 def print_sharded_submit_text(report: dict, *, args: argparse.Namespace) -> None:

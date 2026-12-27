@@ -215,6 +215,20 @@ def test_a_running_job_is_not_replaced_when_reattaching_fails(
     _assert_launch_survives_unreadable_resumes(fleet, job)
 
 
+def test_failed_lookup_preserves_launch_observed_during_harvest(waited_shard):
+    fleet, job, sibling = waited_shard
+    fleet.scripts[job] = ["done"]
+    fleet.runner.queue(f"/{job}/job.json", _throttled())
+
+    report = fleet.run(resume=True)
+
+    assert _codes(report) == {"lost_shard", "batch_poll_timeout"}
+    _assert_launch_survives_unreadable_resumes(fleet, job)
+    fleet.scripts = {job: ["done"], sibling: ["done"]}
+    assert _codes(fleet.run(resume=True)) == set()
+    assert len(_launches(fleet.runner)) == len(fleet.submitted) == 2
+
+
 def _throttled():
     return fake_completed(
         returncode=254,
