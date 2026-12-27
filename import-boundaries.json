@@ -957,6 +957,7 @@
         "klayout_tools.lvs_runset_reference",
         "klayout_tools.lvs_runset_rf_mos",
         "klayout_tools.lvs_runset_sg13g2_cards",
+        "klayout_tools.lvs_runset_sg13g2_resistors",
         "klayout_tools.lvs_runset_top",
         "klayout_tools.lvs_runset_census",
         "klayout_tools.lvs_runset_environment",

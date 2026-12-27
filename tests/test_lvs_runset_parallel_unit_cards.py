@@ -14,10 +14,11 @@ Issue #11149 adds the cards the deck merges at *any* size: two ``ptap1`` ties
 of different height and two NMOS of different ``W``, drawn here because no
 PDK testcase puts either pair in parallel. Issue #11167 adds the poly
 resistors (``rsil``, ``rppd``, ``rhigh``), which the deck keeps apart under
-``no_parallel_res``, on both pinned IHP runsets. Everything skips cleanly when
-the standalone ``klayout`` binary, the IHP install or the pinned runset is
-absent -- the hermetic coverage of the census is in
-``tests/test_lvs_runset_census.py``.
+``no_parallel_res``, on both pinned IHP runsets. Issue #11513 adds the metal
+resistor controls (``res_metal1``, ``res_topmetal1``), whose three cards spell
+the model three ways. Everything skips cleanly when the standalone
+``klayout`` binary, the IHP install or the pinned runset is absent -- the
+hermetic coverage of the census is in ``tests/test_lvs_runset_census.py``.
 """
 
 from __future__ import annotations
@@ -322,3 +323,38 @@ def test_parallel_poly_resistors_count_as_the_runset_keeps_them(
     assert not [
         g for g in unrecognised_device_gaps(report) if g.startswith("source class")
     ]
+
+
+@pytest.mark.parametrize("pinned", ["pdk_lvs", "cmos5l_lvs"])
+@pytest.mark.parametrize("model", ["res_metal1", "res_topmetal1"])
+@pytest.mark.parametrize(
+    "deck_vars", [{}, {"no_parallel_res": "true"}], ids=["default", "no_parallel"]
+)
+def test_metal_resistor_control_accounts_for_its_own_cards(
+    tmp_path, request, pinned, model, deck_vars
+):
+    """Issue #11513, on both pinned decks. The PDK's own ``res_devices``
+    control spells the model three ways: ``$[model]`` before a positional
+    value, a standalone backslash before the parameters and a standalone
+    slash. The source census used to read the first two cards as ``RES3`` and
+    a class named ``\\``, and signoff refused the ``match``."""
+    deck = request.getfixturevalue(pinned)
+    unit = deck.parent / "testing/testcases/unit/res_devices"
+    cdl = unit / f"netlist/{model}.cdl"
+    if not cdl.is_file():
+        pytest.skip(f"{deck.name} install lacks the res_devices/{model} control")
+
+    report = _lvs(
+        deck,
+        tmp_path,
+        str(unit / f"layout/{model}.gds"),
+        cdl.read_text(),
+        top=model,
+        **deck_vars,
+    )
+
+    census = report["device_census"]
+    assert report["status"] == "match"
+    assert census["layout"] == {model: 3}
+    assert census["reference_source"] == census["reference"] == {model.upper(): 3}
+    assert unrecognised_device_gaps(report) == []
