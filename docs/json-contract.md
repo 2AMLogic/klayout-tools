@@ -3683,6 +3683,14 @@ All eight share one contract:
   the recorded `content_hash`/`layout_sha256`, so a file that disagrees
   reports `drifted`. With no explicit input the behaviour is unchanged
   (additive; no `schema_version` bump, no new response field).
+- **`klt extract --check` can suggest a positional layout (issue #11243).**
+  When the report records an input hash, the caller omits `<file>` and the
+  check cannot hash the layout using the report's `file` field, the
+  `unverifiable` entry for `provenance.input.content_hash` includes a
+  `reason` naming the positional `<file>`. This covers missing or redacted
+  paths and stale repo-scoped or legacy paths after a layout moves.
+  `--format text` prints the same hint. The hint leaves `status`, the exit
+  code and `expected`/`actual`/`match` unchanged. See [`cli/extract.md`](cli/extract.md).
 - **An unresolvable input path is named, not silently `null` (issues #2595
   for `lvs`, #6466 for `drc`, #6655 for `erc`).** A
   committed report that echoes an input back exactly
