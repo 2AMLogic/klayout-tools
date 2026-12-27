@@ -50,8 +50,10 @@ row is a non-match when:
   ``--extract-only`` report may have none, so in any other mode (a missing or
   unknown one included) an absent or empty list is a row of its own, as is, in
   every mode, a value that is not a list or an entry that is not an object;
-- ``testbenches`` has lost an entry: in every mode, ``delta[]`` rows naming
-  more distinct testbenches than the list holds add that same row.
+- ``testbenches`` has lost an entry: in every mode, a list shorter than the
+  run's recorded ``coverage.testbenches`` (or a recorded value that is not a
+  count), or ``delta[]`` rows naming more distinct testbenches than the list
+  holds, add that same row.
 
 A ``--measure-command`` or ``--extract-only`` report has no ``testbenches[]``
 and is checked on what it does record. ``not_checked`` names what a ``match``
@@ -170,7 +172,8 @@ def pex_schematic_inputs(envelope: Mapping[str, Any]) -> list[tuple[str, Any, An
 def _delta_testbenches(envelope: Mapping[str, Any]) -> int:
     """How many distinct testbenches the ``delta[]`` rows name (a
     ``--measure-command`` row's ``testbench`` is ``null``). A lower bound on
-    the run's: two requests sharing a file stem are one name."""
+    the run's: two requests sharing a file stem are one name. All there is for
+    a report without ``coverage.testbenches``."""
     delta = envelope.get("delta")
     rows = delta if isinstance(delta, list) else []
     names = (row.get("testbench") for row in rows if isinstance(row, Mapping))
@@ -182,14 +185,39 @@ def _listed_testbenches(envelope: Mapping[str, Any]) -> int:
     return len(testbenches) if isinstance(testbenches, list) else 0
 
 
+def _lost_testbenches(envelope: Mapping[str, Any]) -> str | None:
+    """Why the report's own fields say ``testbenches`` has lost an entry, or
+    ``None``. ``coverage.testbenches`` is the exact number of entries the run
+    wrote, those without a ``delta[]`` row included; a report without one
+    (before issue #1996) is held to the ``delta[]`` names alone."""
+    listed = _listed_testbenches(envelope)
+    coverage = envelope.get("coverage")
+    if isinstance(coverage, Mapping) and "testbenches" in coverage:
+        count = coverage["testbenches"]
+        if type(count) is not int or count < 0:
+            return "the report's coverage.testbenches is not a count"
+        if count > listed:
+            return (
+                f"the report's coverage.testbenches records {count} testbench(es) "
+                f"but testbenches holds {listed}"
+            )
+    named = _delta_testbenches(envelope)
+    if named > listed:
+        return (
+            f"the report's delta[] rows name {named} testbench(es) but "
+            f"testbenches holds {listed}"
+        )
+    return None
+
+
 def _testbench_roles(envelope: Mapping[str, Any], mode: Any) -> list[str]:
     """``testbenches[i].<role>`` for every entry, whether or not it carries
     the digest -- the same entries :func:`pex_schematic_inputs` reads. What
     cannot be read is named itself (:data:`TESTBENCHES_FIELD`, or
     ``testbenches[i]``), so a damaged list never silently owes nothing; nor
-    does one holding fewer entries than ``delta[]`` names testbenches."""
+    does one that has lost an entry (:func:`_lost_testbenches`)."""
     testbenches = envelope.get("testbenches")
-    short = _delta_testbenches(envelope) > _listed_testbenches(envelope)
+    short = _lost_testbenches(envelope) is not None
     if testbenches is None or testbenches == []:
         owes_none = mode in NO_TESTBENCH_MODES and not short
         return [] if owes_none else [TESTBENCHES_FIELD]
@@ -259,13 +287,9 @@ def _missing_row(role: str, envelope: Mapping[str, Any]) -> dict[str, Any]:
     unreadable = role.startswith(TESTBENCHES_FIELD) and not role.endswith(
         TESTBENCH_ROLES
     )
-    named = _delta_testbenches(envelope)
-    listed = _listed_testbenches(envelope)
-    if role == TESTBENCHES_FIELD and named > listed:
-        problem = (
-            f"the report's delta[] rows name {named} testbench(es) but "
-            f"testbenches holds {listed}"
-        )
+    lost = _lost_testbenches(envelope)
+    if role == TESTBENCHES_FIELD and lost is not None:
+        problem = lost
     elif unreadable:
         problem = f"the report's {role} is absent, empty or malformed"
     else:

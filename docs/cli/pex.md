@@ -3551,12 +3551,14 @@ a non-match when:
   row with `field: "testbenches"`. In every mode, a value that is not a list
   is that same row, and an entry that is not an object is
   `testbenches[i]`;
-- **`testbenches` has lost an entry.** `delta[].testbench` names the
-  testbenches the run compared, so in every mode, rows naming more distinct
-  testbenches than the list holds add that same non-matching `testbenches`
-  row. The count is a lower bound: a removed entry that no `delta[]` row
-  names, or one whose request shares a file stem with another's, leaves no
-  trace;
+- **`testbenches` has lost an entry.** `coverage.testbenches` records how
+  many entries the run wrote, one without a `delta[]` row included, so in
+  every mode a list shorter than that count adds that same non-matching
+  `testbenches` row, as does a recorded value that is not a count.
+  `delta[].testbench` rows naming more distinct testbenches than the list
+  holds add it too. Those names are all there is for a report without the
+  count: there, a removed entry that no `delta[]` row names, or one whose
+  request shares a file stem with another's, leaves no trace;
 - **the report records no digest for an input its mode should carry.** A
   report with no `provenance.input.content_hash`, or a pre-#2875 envelope
   with no `*_sha256`, is `drifted` with `expected: null` on each owed row and
