@@ -117,7 +117,7 @@ def test_update_tools_force_branch(
     assert git(repo, "rev-parse", "HEAD") == original_head
     if returned_branch == "feature/issue-44":
         assert result.returncode == 1, result.stdout + result.stderr
-        assert f"feature/{TOOLING_BRANCH}" in result.stderr
+        assert returned_branch in result.stderr
         assert git(worktree, "rev-parse", "HEAD") == original_head
         assert git(worktree, "status", "--porcelain") == ""
     else:
@@ -126,6 +126,40 @@ def test_update_tools_force_branch(
             returned_branch or TOOLING_BRANCH
         )
         assert git(worktree, "show", "HEAD:version.txt") == "updated"
+
+
+@pytest.mark.parametrize("runtime", [".claude", ".agents"])
+@pytest.mark.parametrize("dry_run_status", [1, 2], ids=["refusal", "drift"])
+def test_resync_local_modification_check(
+    tmp_path: Path, runtime: str, dry_run_status: int
+) -> None:
+    resync = tmp_path / ".loom/scripts/resync-installed.sh"
+    resync.parent.mkdir(parents=True)
+    output = (
+        'echo "resync refused" >&2'
+        if dry_run_status == 1
+        else 'echo "  would update roles/guide.md"'
+    )
+    resync.write_text(
+        f'#!/bin/sh\n[ "$1" = --dry-run ] || exit 99\n{output}\nexit {dry_run_status}\n'
+    )
+    resync.chmod(0o755)
+
+    check = recipe(runtime, "update-tools-update", "update-tools-would-update.txt")
+    # Isolate the published scratch files and let the recipe handle the exit status.
+    script = (
+        'set +e\nLAND="$PWD"\nRESYNC=("$LAND/.loom/scripts/resync-installed.sh")\n'
+        + check.replace("/tmp/update-tools-", '"$PWD"/update-tools-')
+    )
+    result = run_recipe(tmp_path, script)
+    paths = tmp_path / "update-tools-would-update.txt"
+    if dry_run_status == 1:
+        assert result.returncode != 0
+        assert "resync refused" in result.stderr
+        assert not paths.exists()
+    else:
+        assert result.returncode == 0, result.stderr
+        assert paths.read_text().splitlines() == ["roles/guide.md"]
 
 
 @pytest.mark.parametrize("runtime", [".claude", ".agents"])

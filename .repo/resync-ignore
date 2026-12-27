@@ -1,5 +1,0 @@
-# Keep the tooling checkout branch check from PR #11500 across Repo Skills
-# reinstalls. Remove these pins once the installed upstream release includes
-# the branch check.
-.claude/skills/repo/references/update-tools-update.md
-.agents/skills/repo/references/update-tools-update.md

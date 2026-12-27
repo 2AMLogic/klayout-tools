@@ -20,20 +20,31 @@ Companion to `commands/repo/update-tools.md` (steps 4–5). Read item 1 in step 
    git -C "$LAND" status --porcelain | sed 's/^...//' | sort > /tmp/update-tools-pre.txt
    ```
 
-   After the updater runs, continue in step 5 with the saved pre-update list:
+   After the updater runs, continue in step 5 with the saved pre-update list.
+   `$APPLY` is the checkout the updater **wrote into** — `$LAND` itself for
+   every tool except Loom's on the `tooling` shape, where the resync was
+   staged through `--output` into a disposable worktree (step 4's resync
+   block): the post-update snapshot and the staging follow the writes there.
+   The pre-update snapshot stays in `$LAND` on purpose. The staging worktree
+   does not exist until the apply creates it, and it is a fresh checkout of
+   `$LAND`'s HEAD, so whatever was already dirty in `$LAND` is exactly what
+   must stay out of the update commit there as well:
 
    ```bash
-   git -C "$LAND" status --porcelain | sed 's/^...//' | sort > /tmp/update-tools-post.txt
+   git -C "$APPLY" status --porcelain | sed 's/^...//' | sort > /tmp/update-tools-post.txt
    # Paths the installer actually changed = post minus pre:
    comm -13 /tmp/update-tools-pre.txt /tmp/update-tools-post.txt > /tmp/update-tools-changed.txt
    # Stage ONLY those paths — never `git add -A`:
-   git -C "$LAND" add -- $(cat /tmp/update-tools-changed.txt)
+   git -C "$APPLY" add -- $(cat /tmp/update-tools-changed.txt)
    ```
 
    Stage **only** those paths — the block's last line — never
    `git add -A`. If `/tmp/update-tools-changed.txt` is empty the installer was
    a no-op (that `add` then stages nothing) — report "already current" and
-   skip the commit for that tool.
+   skip the commit for that tool. On Loom's staged path a no-op also leaves
+   an empty staging worktree registered: drop it with
+   `git -C "$LAND" worktree remove --force "$APPLY"` — the commit and the
+   fast-forward below are skipped with it.
 
    **This recipe is unchanged whether step 4 ran a resync or a full installer
    re-run for a `layout_version` bump** — `post − pre` captures whatever the
@@ -47,10 +58,10 @@ Companion to `commands/repo/update-tools.md` (steps 4–5). Read item 1 in step 
    touched:
 
    ```bash
-   git -C "$LAND" diff --stat --cached -- $(cat /tmp/update-tools-changed.txt)
+   git -C "$APPLY" diff --stat --cached -- $(cat /tmp/update-tools-changed.txt)
    # Net line delta per changed file (added - removed), most-negative first —
    # a resync that dropped a local patch shows up as a large negative number:
-   git -C "$LAND" diff --numstat --cached -- $(cat /tmp/update-tools-changed.txt) \
+   git -C "$APPLY" diff --numstat --cached -- $(cat /tmp/update-tools-changed.txt) \
      | awk '{printf "%+d\t%s\n", $(1) - $(2), $(3)}' | sort -n
    ```
 
@@ -80,10 +91,12 @@ Companion to `commands/repo/update-tools.md` (steps 4–5). Read item 1 in step 
    cherry-pick it onto a fresh branch off `origin/$DEFAULT`, open a PR, and
    reset local `$DEFAULT` afterwards (repo#530). That is why step 4 selected
    the checkout *before* the update ran: on the `tooling` shape the updater,
-   the footprint snapshot and the commit all happen in the worktree, so
-   neither local `$DEFAULT` nor the feature branch the run started on is ever
-   written to. Exactly one of the three blocks below fires, keyed on
-   `$LAND_SHAPE`:
+   the footprint snapshot and the commit all happen in the worktree — for
+   Loom, in the `--output` staging worktree its resync wrote into, whose
+   commit the block below fast-forwards onto the tooling branch — so neither
+   local `$DEFAULT` nor the feature branch the run started on is ever written
+   to, and for Loom nor is the primary checkout. Exactly one of the three
+   blocks below fires, keyed on `$LAND_SHAPE`:
 
    ```bash
    MSG="chore(tooling): update <tool> <old>→<new>"
@@ -148,10 +161,25 @@ Companion to `commands/repo/update-tools.md` (steps 4–5). Read item 1 in step 
 
    ```bash
    if [ "$LAND_SHAPE" = "tooling" ]; then
-     git -C "$LAND" commit -m "$MSG"
+     # $APPLY, not $LAND: Loom's update was written into its --output staging
+     # worktree; every other tool's into $LAND itself ($APPLY = $LAND there).
+     git -C "$APPLY" commit -m "$MSG"
+     # A staged Loom run committed in $APPLY — a detached worktree based on
+     # $LAND's HEAD — so bring that commit onto the tooling branch by a
+     # fast-forward, then drop the staging worktree.
+     if [ "$APPLY" != "$LAND" ]; then
+       git -C "$LAND" merge --ff-only "$(git -C "$APPLY" rev-parse HEAD)" \
+         || { echo "ERROR: '$BRANCH' refused the fast-forward — the commit is safe in $APPLY; cherry-pick it by sha, then remove the staging worktree." >&2; exit 1; }
+       git -C "$LAND" worktree remove --force "$APPLY"
+     fi
      echo "Landed on '$BRANCH' in $LAND instead of '$CUR' ($PROTECTION_SOURCE)."
    fi
    ```
+
+   The fast-forward is refused only if `$LAND` moved after the resync was
+   staged against its HEAD. Nothing is lost when it is: the update commit
+   exists in the staging worktree, which is kept — cherry-pick it onto
+   `$BRANCH` by sha, then `git -C "$LAND" worktree remove --force "$APPLY"`.
 
    Fast-forward-merging into local `$DEFAULT` here would be worse than useless
    — the commit would exist only where the operator cannot push it, and
@@ -183,7 +211,9 @@ Companion to `commands/repo/update-tools.md` (steps 4–5). Read item 1 in step 
    (`default` / `feature` / `tooling` — on `tooling`, quote
    `$PROTECTION_SOURCE` as the detector set it, e.g. "ruleset rule(s):
    pull_request", and name `$BRANCH`, the branch actually landed on, which
-   the `worktree.sh` path `feature/`-prefixes), and — for the two shapes that
+   the `worktree.sh` path `feature/`-prefixes; for Loom, that it was staged
+   through `--output` and the primary checkout was not written), and — for
+   the two shapes that
    stop at a local commit (`default`, `feature`) — a reminder that it has
    **not** been pushed (run `git push` explicitly to share it). The `tooling`
    shape's PR, once opened, is already shared; report its URL instead of a

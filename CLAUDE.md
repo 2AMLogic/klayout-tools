@@ -44,7 +44,7 @@ Python API). Public repo, MIT, built in the open by 2AM Logic.
   evidence, or why it could not be run. Builders, Doctors and Judges alike.
 
 <!-- BEGIN REPO-SKILLS -->
-This repository has [Repo Skills](https://github.com/2AMLogic/repo) v0.31.2 installed —
+This repository has [Repo Skills](https://github.com/2AMLogic/repo) v0.31.7 installed —
 general repository hygiene and environment commands invoked as `/repo:<command>`. Run
 `/repo:help` for the command list, or see `.claude/skills/repo/SKILL.md` for the full
 guide. Hygiene commands apply safe, reversible fixes by default and report each
