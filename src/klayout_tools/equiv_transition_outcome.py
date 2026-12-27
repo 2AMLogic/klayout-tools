@@ -106,6 +106,7 @@ def _block(
         "mapping": None,
         "violations": violations,
         "reason": reason,
+        "hierarchy_separator_normalised": False,
     }
     block.update(details)
     return block

@@ -13,7 +13,9 @@
   ports equal to the first member's, in one `sat` run per side for every such
   group (a found model names the members that differ; those stay ambiguous).
   The map is tried again after any group joins, so a duplicated pipeline
-  stage proves once the stage before it is one state bit. Every duplicate
+  stage proves once the stage before it is one state bit. Groups are also
+  found under the `/`-read-as-`.` reading of #11218 when the exact names
+  name none. Every duplicate
   proof run and its post-processing are charged against the check's stage
   `timeout_s` like the proof's own, and its circuit, script and log sit
   beside the proof's artifacts as `equiv_seq_transition_duplicate_<side>.*`.

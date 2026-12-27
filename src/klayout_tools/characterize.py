@@ -104,6 +104,7 @@ from .characterize_sequential import (
     resolve_async_pins,
     resolve_sequential,
 )
+from .characterize_sim_options import merge_sim_options, resolve_sim_options
 from .characterize_split import resolve_split_grid, run_cell_legs
 from .characterize_state import resolve_state
 from .characterize_stimulus import stimulus_schedule
@@ -910,6 +911,7 @@ def _resolve_options(
         "keep_artifacts": keep_artifacts,
         "ramps_ns": tuple(ramps),
         "osdi_preload": resolve_osdi_preload(request, spec, request_dir, backend),
+        "sim_options": resolve_sim_options(spec),
     }
 
 
@@ -1365,11 +1367,7 @@ def _build_sim_request(
             ),
         },
     }
-    if options["osdi_preload"]:
-        # Issue #2513: already resolved to absolute paths against the
-        # characterize request's directory, so they mean the same thing
-        # from the generated request's own (work) directory.
-        sim_request["options"]["osdi_preload"] = list(options["osdi_preload"])
+    merge_sim_options(sim_request["options"], options)
     models = request.get("models")
     if models is not None:
         if not isinstance(models, dict):

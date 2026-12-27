@@ -17,6 +17,7 @@ import pytest
 
 from klayout_tools import sim
 from klayout_tools import sim_batch as sb
+from klayout_tools.sim_checkpoint_file import INIT_KEYED
 from test_sim_batch_async import _attach_shards
 from test_sim_batch_resume_harvest import _harvest, _harvest_fixture
 
@@ -99,14 +100,19 @@ def test_existing_mc_fingerprint_is_invalidated_once(body):
 # --- checkpoint.json reuse ---------------------------------------------------
 
 
-def _write_checkpoint(tmp_path, fingerprint, points):
+def _write_checkpoint(tmp_path, fingerprint, points, **fields):
     path = tmp_path / "checkpoint.json"
     completed = {
         p.corner_id: {"corner_id": p.corner_id, "status": "pass"} for p in points
     }
     path.write_text(
         json.dumps(
-            {"fingerprint": fingerprint, "completed": completed, "engine_version": "46"}
+            {
+                "fingerprint": fingerprint,
+                "completed": completed,
+                "engine_version": "46",
+                **(fields or {INIT_KEYED: True}),
+            }
         )
     )
     return str(path)
@@ -135,9 +141,14 @@ def test_checkpoint_from_the_same_seed_is_reused(tmp_path, body):
 
 
 def test_legacy_non_mc_checkpoint_is_still_reused(tmp_path, body):
-    path = _write_checkpoint(tmp_path, LEGACY_NON_MC_FINGERPRINT, _base())
+    """One that names its request: it predates the init-line marker (#11270)."""
+    path = _write_checkpoint(
+        tmp_path, LEGACY_NON_MC_FINGERPRINT, _base(), request_sha256="same"
+    )
 
-    reused, _, _ = sim.restore_checkpoint(path, _fp(body, _base()))
+    reused, _, _ = sim.restore_checkpoint(
+        path, _fp(body, _base()), request_sha256="same"
+    )
 
     assert set(reused) == {p.corner_id for p in _base()}
 

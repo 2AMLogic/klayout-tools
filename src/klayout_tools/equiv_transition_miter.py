@@ -26,7 +26,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, NamedTuple
 
 from .equiv_yosys import _classify_sat_result, _parse_signal_table
 
@@ -37,7 +37,7 @@ MODULE = "equiv_transition"
 DUPLICATE_MODULE = "equiv_transition_duplicates"
 _CMP_PREFIX = "klt_cmp."
 
-#: One-bit edge-triggered flip-flops ``simplemap`` emits (``$dff``/`$dffe``/
+#: One-bit edge-triggered flip-flops ``simplemap`` emits (``$dff``/``$dffe``/
 #: ``$dffsr``/``$dffsre``/``$adff``/``$adffe``/``$aldff``/``$aldffe``/``$sdff``/
 #: ``$sdffe``/``$sdffce``): the only state this proof models.
 FF_TYPE_RE = re.compile(r"^\$_(?:DFF|SDFF|ALDFF)")
@@ -148,8 +148,16 @@ class Comparison:
     right: Any
 
 
-#: ``(gold module, gate module, [(gold state bit, gate state bit, label)])``.
-Plan = tuple[dict[str, Any], dict[str, Any], list[tuple[StateBit, StateBit, str]]]
+class Plan(NamedTuple):
+    """What an established register map hands the proof: the gold and gate
+    modules, the ``(gold state bit, gate state bit, label)`` pairs, and
+    whether the pairs were matched through stable names with ``/`` read as
+    ``.`` (issue #11218), which the report then records."""
+
+    gold: dict[str, Any]
+    gate: dict[str, Any]
+    pairs: list[tuple[StateBit, StateBit, str]]
+    separator_normalised: bool = False
 
 
 def _max_bit(module: dict[str, Any]) -> int:
