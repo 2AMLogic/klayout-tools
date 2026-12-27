@@ -465,7 +465,7 @@ def unverifiable_input_refusal(
     ``artifact_binding.members`` names the bound artifact with the
     :func:`unverifiable_input_reason` cause, and ``hint`` the remedy. A set
     binding already reports its members and is left alone; its ``hint`` is
-    composed beside them (:func:`~.signoff_check_members.input_members_detail`)."""
+    composed beside them (:func:`~.signoff_check_members.add_input_members_detail`)."""
     if detail is None or resolution.get("input_members"):
         return _REASON_UNVERIFIABLE_PROVENANCE
     value = input_artifact_value(resolution["kind"], resolution["envelope"])

@@ -180,6 +180,13 @@ def _beats(stderr: bytes) -> list[bytes]:
     ]
 
 
+def _report(stdout: bytes) -> dict:
+    """The report without its wall seconds, which differ per run (#11432)."""
+    report = json.loads(stdout)
+    report.pop("timing")
+    return report
+
+
 @posix_pipes
 @pytest.mark.parametrize("flags", _FLAGS, ids=_FLAG_IDS)
 def test_a_full_stderr_pipe_does_not_hold_the_compare_open(tmp_path, flags):
@@ -198,7 +205,7 @@ def test_a_full_stderr_pipe_does_not_hold_the_compare_open(tmp_path, flags):
         )
 
     assert ignored.returncode == read.returncode == 0
-    assert ignored.stdout == read.stdout
+    assert _report(ignored.stdout) == _report(read.stdout)
     assert json.loads(read.stdout)["status"] == "match"
     assert len(_beats(read.stderr)) >= 3
     assert all(_BEAT.fullmatch(line) for line in _beats(read.stderr))

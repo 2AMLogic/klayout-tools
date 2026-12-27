@@ -57,7 +57,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -169,6 +169,24 @@ def content_digest(data: bytes, select: str | None, where: str) -> str:
     return f"sha256:{hashlib.sha256(encoded).hexdigest()}"
 
 
+def _yaml_members(checks: list[Any]) -> list[tuple[str, str, str | None]]:
+    """``(path, recorded hash, select)`` for the yaml ``present`` checks of a
+    committed envelope that recorded a digest."""
+    members: list[tuple[str, str, str | None]] = []
+    for check in checks:
+        if not isinstance(check, Mapping) or check.get("attest") != "yaml":
+            continue
+        path = check.get("path")
+        recorded = check.get("content_hash")
+        if not (isinstance(path, str) and path and isinstance(recorded, str)):
+            continue  # a missing-file marker; the check itself already failed
+        select = check.get("select")
+        members.append(
+            (path, recorded, select if isinstance(select, str) and select else None)
+        )
+    return members
+
+
 def rehash_checks(
     resolution: Mapping[str, Any],
     repo_root: str | Path | None,
@@ -181,56 +199,71 @@ def rehash_checks(
     raw-byte re-hash of issue #4197 re-hashes every other check. ``resolve``
     is the grader's own candidate resolver
     (:func:`klayout_tools.signoff._resolve_input_artifact_value`), passed in
-    so this module never imports it.
-
-    One ``{"path", "content_hash", "status"}`` member per yaml check, the
-    same shape the raw re-hash produces: ``"verified"`` when the canonical
-    digest reproduces, ``"stale"`` when the file reads but hashes
-    differently (unparseable included -- it no longer reproduces), and
-    ``"unverifiable"`` when the grading context cannot read it. ``[]`` for
-    an envelope carrying none."""
+    so this module never imports it. ``[]`` for an envelope carrying none;
+    :func:`rehash_members` is the per-member rule both this and the record
+    format's records file share."""
     attestation = resolution["envelope"].get("attestation")
     checks = attestation.get("checks") if isinstance(attestation, Mapping) else None
     if not isinstance(checks, list):
         return []
-    evidence_dir = evidence_dir_of(resolution)
-    spec = resolution["spec"]
-    results: list[dict[str, Any]] = []
-    for check in checks:
-        if not isinstance(check, Mapping) or check.get("attest") != "yaml":
+    return rehash_members(
+        _yaml_members(checks),
+        resolution["spec"],
+        evidence_dir_of(resolution),
+        repo_root,
+        resolve,
+    )
+
+
+def rehash_members(
+    members: Sequence[tuple[str, str, str | None]],
+    spec: Mapping[str, Any],
+    evidence_dir: str | None,
+    repo_root: str | Path | None,
+    resolve: Callable[..., list[str]],
+) -> list[dict[str, Any]]:
+    """Re-hash ``(path, recorded hash, select)`` yaml members through
+    :func:`content_digest`. One ``{"path", "content_hash", "status"}`` per
+    member, the same shape the raw re-hash produces: ``"verified"`` when the
+    canonical digest reproduces, ``"stale"`` when the file reads but hashes
+    differently (unparseable included -- it no longer reproduces), and
+    ``"unverifiable"`` when the grading context cannot read it."""
+    return [
+        _rehash_member(path, recorded, select, spec, evidence_dir, repo_root, resolve)
+        for path, recorded, select in members
+    ]
+
+
+def _rehash_member(
+    path: str,
+    recorded: str,
+    select: str | None,
+    spec: Mapping[str, Any],
+    evidence_dir: str | None,
+    repo_root: str | Path | None,
+    resolve: Callable[..., list[str]],
+) -> dict[str, Any]:
+    read_any = matched = False
+    for candidate in resolve(
+        {"path": path, "scope": "repo"}, spec, evidence_dir, repo_root
+    ):
+        try:
+            with open(candidate, "rb") as handle:
+                data = handle.read()
+        except (OSError, ValueError):
+            # ValueError: a name no filesystem call can represent (an
+            # embedded NUL byte) cannot be opened either (#7195).
             continue
-        path = check.get("path")
-        recorded = check.get("content_hash")
-        if not (isinstance(path, str) and path and isinstance(recorded, str)):
-            continue  # a missing-file marker; the check itself already failed
-        select = check.get("select")
-        select = select if isinstance(select, str) and select else None
-        read_any = matched = False
-        for candidate in resolve(
-            {"path": path, "scope": "repo"}, spec, evidence_dir, repo_root
-        ):
-            try:
-                with open(candidate, "rb") as handle:
-                    data = handle.read()
-            except (OSError, ValueError):
-                # ValueError: a name no filesystem call can represent (an
-                # embedded NUL byte) cannot be opened either (#7195).
-                continue
-            read_any = True
-            try:
-                actual = content_digest(data, select, path)
-            except CanonicalYamlError:
-                break  # readable but no longer canonicalises: stale, not unverifiable
-            if actual == recorded:
-                matched = True
-                break
-        results.append(
-            {
-                "path": {"path": path, "scope": "repo"},
-                "content_hash": recorded,
-                "status": (
-                    "verified" if matched else ("stale" if read_any else "unverifiable")
-                ),
-            }
-        )
-    return results
+        read_any = True
+        try:
+            actual = content_digest(data, select, path)
+        except CanonicalYamlError:
+            break  # readable but no longer canonicalises: stale, not unverifiable
+        if actual == recorded:
+            matched = True
+            break
+    return {
+        "path": {"path": path, "scope": "repo"},
+        "content_hash": recorded,
+        "status": "verified" if matched else ("stale" if read_any else "unverifiable"),
+    }
