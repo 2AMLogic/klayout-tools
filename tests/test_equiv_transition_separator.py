@@ -298,7 +298,7 @@ def test_duplicate_groups_reads_the_names_as_the_plan_does():
     gate = _dut({"u_c/a": [70], "u_c/b": [70]}, 70, 71, 62)
     document, sharing = _document(gold, gate), Sharing()
 
-    groups = duplicate_groups(document, sharing)
+    (groups,) = duplicate_groups(document, sharing)
 
     assert [group.label for group in groups["gold"]] == ["u_c.a[0]"]
     sharing.merge("gold", [10, 12])

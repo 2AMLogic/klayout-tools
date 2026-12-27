@@ -254,9 +254,11 @@ def test_a_pair_synthesis_merged_proves_against_the_rtl(tmp_path, rtl_side):
         }
     ]
     # Only the side with two flip-flops gets a duplicate-proof circuit.
-    log = (tmp_path / f"equiv_seq_transition_duplicate_{rtl_side}.log").read_text()
+    log = (tmp_path / f"equiv_seq_transition_duplicate_{rtl_side}_1.log").read_text()
     assert "SAT proof finished - no model found: SUCCESS!" in log
-    assert not (tmp_path / f"equiv_seq_transition_duplicate_{netlist_side}.ys").exists()
+    assert not (
+        tmp_path / f"equiv_seq_transition_duplicate_{netlist_side}_1.ys"
+    ).exists()
     counts = f"{block['registers']['gold']} gold and {block['registers']['gate']} gate"
     assert (
         f"1 of them joining flip-flops proven duplicates ({counts} flip-flops)"
@@ -290,7 +292,7 @@ def test_a_duplicated_pipeline_stage_proves_once_the_stage_before_it_is_one_bit(
     # Round one finds the second stage differing while the first is still
     # two state bits; round two proves the second. The netlist side, already
     # merged by synthesis, has nothing to prove.
-    assert not (tmp_path / "equiv_seq_transition_duplicate_gate.ys").exists()
+    assert not (tmp_path / "equiv_seq_transition_duplicate_gate_1.ys").exists()
 
 
 @requires_yosys
@@ -459,5 +461,5 @@ def test_report_proves_the_rtl_against_a_netlist_with_one_flip_flop(
         f"1 of them joining flip-flops proven duplicates ({counts[0]} gold and "
         f"{counts[1]} gate flip-flops)" in proven["message"]
     )
-    duplicate = f"equiv_seq_transition_duplicate_{rtl_side}.log"
+    duplicate = f"equiv_seq_transition_duplicate_{rtl_side}_1.log"
     assert "SUCCESS!" in (tmp_path / ".klt" / "equiv" / duplicate).read_text()

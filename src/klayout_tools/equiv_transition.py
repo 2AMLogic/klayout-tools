@@ -25,8 +25,11 @@ a pair that is equivalent. This stage proves such a pair from the
    inputs (issue #11227). Such a group counts as one state bit once a SAT
    check of that side alone, every state bit free and independent, proves
    each of its input ports equal across the members; a duplicated pipeline
-   stage is proven once the stage before it is one state bit. What is not
-   proven, and anything else the map cannot handle, is unsupported and the
+   stage is proven once the stage before it is one state bit. Members without
+   a shared declared ``init`` value may also start apart, so the join is kept
+   only when that difference washes out
+   (:mod:`klayout_tools.equiv_transition_flush`). What is not
+   established, and anything else the map cannot handle, is unsupported and the
    existing fallback (stage 2) runs unchanged.
 3. **Prove.** Remove every flip-flop, make each pair's Q one shared input
    and assert case-equality of every primary output bit and every flip-flop
@@ -36,9 +39,9 @@ a pair that is equivalent. This stage proves such a pair from the
    designs are equivalent from every corresponding initial state -- the claim
    stage 1's ``equiv_induct`` makes, established without relying on names.
    A joined group is one state bit on its side, so "corresponding" there
-   means its members equal, which they stay from any state they are: the
-   members share their ``init`` value, when they have one, and one
-   next-state function.
+   means its members equal. With a shared ``init`` value they start so and,
+   having one next-state function, stay so. Without one, the claim holds
+   once the flip-flops the initial difference reaches have been reloaded.
 
 Soundness: the map is only a *hint*; the SAT proof is the evidence, and a
 wrong or incomplete hint can only fail to prove. A joined group is not a
@@ -57,6 +60,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections import Counter
 from collections.abc import Callable
 from typing import Any
 
@@ -64,6 +68,7 @@ from ._yosys_error_messages import yosys_error_message
 from .equiv_elaboration import paired_design_lines
 from .equiv_transition_budget import Budget
 from .equiv_transition_duplicate import prove_duplicates
+from .equiv_transition_flush import flush_problem
 from .equiv_transition_map import duplicate_groups, plan
 from .equiv_transition_miter import MODULE, Plan, Sharing, build_miter, classify
 from .equiv_transition_outcome import (
@@ -224,26 +229,30 @@ def _map(
     :func:`_prove` charges an established one."""
 
     sharing = Sharing()
+    attempts: Counter[str] = Counter()
     while True:
         mapped = plan(document, sharing)
-        candidates = (
-            duplicate_groups(document, sharing) if isinstance(mapped, str) else {}
-        )
         if not isinstance(mapped, str):
-            return "planned", mapped, budget.elapsed
+            problem = flush_problem(mapped)
+            if problem is None:
+                return "planned", mapped, budget.elapsed
+            mapped, readings = problem, []
+        else:
+            readings = duplicate_groups(document, sharing)
         expired = budget.spent("mapping the registers")
         if expired:
             return "inconclusive", expired, budget.elapsed
-        if not candidates:
+        if not readings:
             return "unsupported", mapped, budget.elapsed
         status, note, _ = prove_duplicates(
             document,
-            candidates,
+            readings,
             sharing,
             output_dir=output_dir,
             yosys_binary=yosys_binary,
             run_yosys=run_yosys,
             budget=budget,
+            attempts=attempts,
         )
         if status == "merged":
             continue

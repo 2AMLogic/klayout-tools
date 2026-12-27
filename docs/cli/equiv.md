@@ -295,9 +295,21 @@ exactly that position) the engine therefore proves the pair from its
    map is then tried again with the joined groups, since a duplicated
    pipeline stage is provable only once the stage before it is one state
    bit. Groups are looked for under the exact names first and, when those
-   name none, with `/` read as `.`, so a flattened netlist's `u_c/a` and
-   `u_c/b` on one flip-flop can join gold's `u_c.a` and `u_c.b`. Whatever is not proven -- and anything else the map cannot handle --
-   is `unsupported`.
+   join nothing, with `/` read as `.`, so a flattened netlist's `u_c/a` and
+   `u_c/b` on one flip-flop can join gold's `u_c.a` and `u_c.b`.
+
+   Equal inputs make the members agree once loaded, not before. Members
+   sharing a declared `init` value agree from the start. Without one they can
+   start apart, and the join is kept only when that difference washes out,
+   judged from each side's structure. Taking one member that flip-flops read
+   as the group's starting value, every other such member, and every
+   flip-flop it feeds, must be outside any feedback loop and take its clock,
+   enable, set, reset and load from no flip-flop. No member's clock or enable
+   may come from a flip-flop either. So a sticky bit `s <= s | (a ^ b)` or a
+   clock `clk & (a ~^ b)` is `unsupported`, and so is a harmless design this
+   test cannot tell apart from them, such as a duplicated register clocked by
+   a divided clock. Whatever is not established -- and anything else the map
+   cannot handle -- is `unsupported`.
 3. *Prove.* Every flip-flop is removed, each pair's Q becomes one shared
    module *input*, and every primary output bit and every flip-flop input
    bit (D, C, R, E, ...) of each pair becomes a case-equality assertion.
@@ -306,9 +318,12 @@ exactly that position) the engine therefore proves the pair from its
    states, so by induction the designs are equivalent from every
    corresponding initial state -- the claim stage 1 makes, without the names.
    A joined group is one state bit on its side, so "corresponding" there
-   means its members equal, which they stay from any state they are: the
-   members share their `init` value, when they have one, and one
-   next-state function.
+   means its members equal. With a shared `init` value they start equal and,
+   having one next-state function, stay so. **Without one, a `proven` result
+   holds from the point at which the flip-flops reached by an initial
+   difference have been loaded again.** Before that, outputs can differ: with
+   `assign p = a; assign q = b;`, `p` and `q` are unrelated until the first
+   clock edge, and a register fed by `a ^ b` carries that one edge further.
 
 Soundness: the map is only a *hint* and the SAT proof is the evidence, so a
 wrong or incomplete hint can only fail to prove. A joined group is not a
@@ -966,7 +981,7 @@ stage 1, always run):
 | `artifacts.stage2_script_path` / `artifacts.stage2_log_path` | string \| null | The stage-2 (bounded counterexample search) `.ys` script and raw Yosys log, when stage 2 ran (i.e. stage 1 alone did not reach `"equivalent"`) — `null` when stage 2 never ran. |
 | `artifacts.stage1_blacklist_path` | string \| null | The `equiv_make -blacklist` file stage 1's cut-point refinement loop wrote (issue #1353) — one internal wire name per line, the exact set of same-named `gold`/`gate` wires whose pairing was dropped. `null` when the run converged without refinement. Top-level ports are never listed here. |
 | `transition_check` | object \| null | **Issue #8185.** The register-transition check's record (shape below): `null` when it never ran, i.e. stage 1 alone reached `"equivalent"` (live or resumed). Present for every run that went on to the check, whether it proved or fell back — including after a stage-1 process timeout (issue #8204), which runs the check next on its own full `timeout_s`. |
-| `artifacts.transition_miter_path` / `artifacts.transition_script_path` / `artifacts.transition_log_path` | string \| null | The exact comparison circuit the check built (Yosys JSON), its `read_json` + `sat` `.ys` script and the raw Yosys log — each `null` when the check never wrote it (it did not run; or stopped at the analysis, at an unsupported map or at a comparison circuit that asserts nothing; or its budget ran out before that artifact, issue #10996). The analysis script, log and design export sit beside them as `equiv_seq_transition_analysis.*` and `equiv_seq_transition_design.json`; so does every duplicate proof's circuit, script and log, as `equiv_seq_transition_duplicate_<side>.*` (issue #11227). |
+| `artifacts.transition_miter_path` / `artifacts.transition_script_path` / `artifacts.transition_log_path` | string \| null | The exact comparison circuit the check built (Yosys JSON), its `read_json` + `sat` `.ys` script and the raw Yosys log — each `null` when the check never wrote it (it did not run; or stopped at the analysis, at an unsupported map or at a comparison circuit that asserts nothing; or its budget ran out before that artifact, issue #10996). The analysis script, log and design export sit beside them as `equiv_seq_transition_analysis.*` and `equiv_seq_transition_design.json`; so does every duplicate proof's circuit, script and log, as `equiv_seq_transition_duplicate_<side>_<n>.*`, `<n>` counting that side's duplicate proofs from 1 (issue #11227). |
 | `fsm_encoding` | string | **Issue #10176, present only for a map-based run** (see the main response table). |
 | `reset_check` | object \| null | **Issue #10176, present only for a map-based run:** the reset base case's record (shape below). `null` when it did not run — every run that did not reach a `"proven"` base case, i.e. anything but an `"equivalent"` verdict or one the base case itself turned `"inconclusive"`/kept with a warning. |
 | `artifacts.reset_design_path` / `artifacts.reset_script_path` / `artifacts.reset_log_path` | string \| null | **Issue #10176.** The base case's Yosys JSON export of the paired module, its `read_json` + `clk2fflogic` + two `sat` runs' `.ys` script and the raw Yosys log — each `null` when the check stopped before writing it. The analysis script and log sit beside them as `equiv_seq_reset_analysis.*`. |
@@ -1048,7 +1063,7 @@ Present on every run that reached the check (see "Engine", the
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `status` | string | `"proven"` (the run is `"equivalent"` on this evidence), `"not_proven"` (the solver found a state and input where a compared bit differs — **not** a mismatch verdict; stage 2 decides), `"unsupported"` (the pair is outside the check's scope: an incomplete or ambiguous register map -- the latter including a group of same-named registers that did not prove duplicates, issue #11227 -- a flip-flop type, port or `init` mismatch, differing primary interfaces, a latch, a memory cell left after the lowering under "Scope", or a formal cell, a `check -assert` finding, or a comparison circuit with nothing to assert — no primary output bit and no register pair), or `"inconclusive"` (a process or solver timeout, the stage budget spent on the check's own post-processing, an unreadable analysis, a Yosys error). Every status but `proven` falls through to stage 2 unchanged. |
+| `status` | string | `"proven"` (the run is `"equivalent"` on this evidence), `"not_proven"` (the solver found a state and input where a compared bit differs — **not** a mismatch verdict; stage 2 decides), `"unsupported"` (the pair is outside the check's scope: an incomplete or ambiguous register map -- the latter including a group of same-named registers that did not prove duplicates, or whose difference before the first load could persist, issue #11227 -- a flip-flop type, port or `init` mismatch, differing primary interfaces, a latch, a memory cell left after the lowering under "Scope", or a formal cell, a `check -assert` finding, or a comparison circuit with nothing to assert — no primary output bit and no register pair), or `"inconclusive"` (a process or solver timeout, the stage budget spent on the check's own post-processing, an unreadable analysis, a Yosys error). Every status but `proven` falls through to stage 2 unchanged. |
 | `registers` | object \| null | `{"gold", "gate", "mapped"}` flip-flop counts once the map is established; `null` when the check stopped before mapping. `gold` and `gate` are each side's true flip-flop count and `mapped` the number of pairs, so the three agree unless a duplicate proof joined flip-flops on a side (issue #11227): then `mapped` is below the larger count, as in `{"gold": 66, "gate": 65, "mapped": 65}`. |
 | `register_types` | object \| null | Flip-flop cell types over the mapped pairs with their counts -- one per pair, the type of every flip-flop in it (`null` as above). |
 | `compared` | object \| null | How many primary output bits and flip-flop input bits the one SAT run proved equal (`null` as above). |

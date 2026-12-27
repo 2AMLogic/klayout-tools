@@ -465,7 +465,7 @@ def test_duplicate_groups_and_plan_share_the_one_group_a_proof_joins():
     ``tests/test_equiv_transition_duplicate*.py``)."""
 
     document = _document(*_merged_pair())
-    groups = duplicate_groups(document, Sharing())
+    (groups,) = duplicate_groups(document, Sharing())
 
     assert [group.label for group in groups["gold"]] == ["a[0]"]
     assert [member.cell for member in groups["gold"][0].members] == ["r0", "r1"]
@@ -491,7 +491,7 @@ def test_plan_refuses_a_sharing_that_joins_unlike_flip_flops():
     gold["cells"]["r1"] = _flip_flop("$_DFF_P_", 12, 13, 2, reset=9)
     sharing = Sharing()
 
-    assert duplicate_groups(_document(gold, gate), Sharing()) == {}
+    assert duplicate_groups(_document(gold, gate), Sharing()) == []
     sharing.merge("gold", [10, 12])
     assert plan(_document(gold, gate), sharing) == (
         "register a[0] joins gold flip-flops that are not duplicates"

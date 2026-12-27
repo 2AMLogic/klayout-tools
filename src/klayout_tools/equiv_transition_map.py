@@ -408,22 +408,22 @@ def _read_alike(scanned: _Scanned) -> tuple[list[Register], list[Register]]:
 
 def duplicate_groups(
     document: dict[str, Any], sharing: Sharing
-) -> dict[str, list[DuplicateGroup]]:
+) -> list[dict[str, list[DuplicateGroup]]]:
     """Per side, the groups a duplicate proof could yet turn into one state
     bit (issue #11227): registers sharing stable names with a counterpart
     on the other side, more than one state bit among them on this side, and
     all of the same flip-flop type, input ports and ``init`` value -- which
     is what a proof could equate. A group that fails any of that is not
-    worth a solver run and stays ambiguous. Names are read as :func:`plan`
-    reads them: the exact ones first, and with ``/`` as ``.`` (issue #11218)
-    once those name no group."""
+    worth a solver run and stays ambiguous. One entry per way :func:`plan`
+    reads names that finds any, in its order: the exact ones, then with
+    ``/`` as ``.`` (issue #11218) where that finds something else."""
 
     scanned = _scan(document)
     if scanned.problem:
-        return {}
-    return _candidates(scanned, scanned.left, scanned.right, sharing) or _candidates(
-        scanned, *_read_alike(scanned), sharing
-    )
+        return []
+    exact = _candidates(scanned, scanned.left, scanned.right, sharing)
+    alike = _candidates(scanned, *_read_alike(scanned), sharing)
+    return [found for found in (exact, alike if alike != exact else {}) if found]
 
 
 def _candidates(

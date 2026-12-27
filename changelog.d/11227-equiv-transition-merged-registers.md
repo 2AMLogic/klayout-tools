@@ -12,13 +12,18 @@
   and every state bit a free input of its own, asserts each member's input
   ports equal to the first member's, in one `sat` run per side for every such
   group (a found model names the members that differ; those stay ambiguous).
+  Members without a shared declared `init` value can also start apart, so
+  the join is kept only when the difference cannot persist: none that may
+  differ feeds back into itself or takes a clock, enable or reset from a
+  flip-flop. A `proven` result then holds once those flip-flops have been
+  loaded again.
   The map is tried again after any group joins, so a duplicated pipeline
   stage proves once the stage before it is one state bit. Groups are also
   found under the `/`-read-as-`.` reading of #11218 when the exact names
-  name none. Every duplicate
+  join nothing. Every duplicate
   proof run and its post-processing are charged against the check's stage
   `timeout_s` like the proof's own, and its circuit, script and log sit
-  beside the proof's artifacts as `equiv_seq_transition_duplicate_<side>.*`.
+  beside the proof's artifacts as `equiv_seq_transition_duplicate_<side>_<n>.*`.
   In `transition_check`, `registers.gold`/`gate` are now each side's true
   flip-flop count (they were both the pair count) and each `mapping` entry
   gains `gold` and `gate`, one list of stable names per flip-flop on that

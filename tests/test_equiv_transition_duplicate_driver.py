@@ -28,7 +28,9 @@ from test_equiv_transition_duplicate import (
 pytestmark = pytest.mark.usefixtures("frozen_transition_clock")
 
 _PROVEN = "SAT proof finished - no model found: SUCCESS!\n"
-_DUP = {side: f"equiv_seq_transition_duplicate_{side}.ys" for side in ("gold", "gate")}
+_DUP = {
+    side: f"equiv_seq_transition_duplicate_{side}_1.ys" for side in ("gold", "gate")
+}
 
 #: The solver's model for two registers that are not duplicates: the
 #: comparison of their D inputs reads 0.
@@ -112,7 +114,7 @@ def test_a_proven_duplicate_joins_the_group_and_the_pair_is_proven(tmp_path):
     script = (tmp_path / _DUP["gold"]).read_text()
     assert "sat -set-def-inputs -prove-asserts -show-public -timeout 60 " in script
     circuit = json.loads(
-        (tmp_path / "equiv_seq_transition_duplicate_gold.json").read_text()
+        (tmp_path / "equiv_seq_transition_duplicate_gold_1.json").read_text()
     )
     module = circuit["modules"]["equiv_transition_duplicates"]
     assert [c for c in module["cells"] if c.startswith("klt_eqx.")] == [
@@ -165,7 +167,8 @@ def test_the_map_is_tried_again_after_a_join_so_a_later_stage_can_prove(tmp_path
     outcome = _run_outcome(tmp_path, fake)
 
     assert outcome.status == "proven", outcome.block["reason"]
-    assert fake.scripts == [ANALYSIS_SCRIPT] + [_DUP["gold"]] * 3 + [PROOF_SCRIPT]
+    runs = [_DUP["gold"].replace("_1.", f"_{n}.") for n in (1, 2, 3)]
+    assert fake.scripts == [ANALYSIS_SCRIPT, *runs, PROOF_SCRIPT]
     assert outcome.block["registers"] == {"gold": 4, "gate": 2, "mapped": 2}
     assert outcome.block["elapsed_s"] == 2.5
     assert [entry["names"] for entry in outcome.block["mapping"]] == [
@@ -208,7 +211,7 @@ def test_one_side_proving_does_not_rescue_the_other(tmp_path):
         ANALYSIS_SCRIPT,
         _DUP["gold"],
         _DUP["gate"],
-        _DUP["gate"],
+        _DUP["gate"].replace("_1.", "_2."),
     ]
     assert outcome.block["reason"] == (
         "ambiguous register map: 2 gold and 2 gate registers share a stable name; "

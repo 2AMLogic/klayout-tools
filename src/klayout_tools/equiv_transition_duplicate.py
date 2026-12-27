@@ -13,6 +13,10 @@ input of its own, each member's input ports are asserted equal to the
 first member's. A group that proves joins the :class:`Sharing`; one that
 does not stays ``ambiguous register map``.
 
+A join rests on two things: this proof, that the members compute one next
+state, and :mod:`klayout_tools.equiv_transition_flush`, that a difference
+they may start with washes out.
+
 Every candidate group of a side goes into one circuit, so one ``sat`` run
 proves them all when it can. A found model names the members that differ:
 those groups are given up for this round and the rest are asked again,
@@ -21,14 +25,15 @@ anything merged, because a duplicated pipeline stage is provable only once
 the stage before it is one state bit.
 
 Every run and every post-processing phase is charged against the stage
-budget (#10996) like the proof's own, and the circuit, its script and the
-raw log stay beside the proof's artifacts for audit.
+budget (#10996) like the proof's own, and each run's circuit, script and raw
+log stay beside the proof's artifacts for audit.
 """
 
 from __future__ import annotations
 
 import json
 import os
+from collections import Counter
 from collections.abc import Callable
 from typing import Any
 
@@ -37,7 +42,6 @@ from .equiv_transition_budget import Budget
 from .equiv_transition_miter import (
     DUPLICATE_MODULE,
     DuplicateGroup,
-    Register,
     Sharing,
     build_duplicate_proof,
     classify,
@@ -45,7 +49,8 @@ from .equiv_transition_miter import (
 from .equiv_yosys import _write_yosys_log
 
 #: Artifact file names, all under the request's ``.klt/equiv/`` directory,
-#: one set per side that had a group to prove.
+#: one set per attempt: ``_<n>`` follows the stem, counting each side's runs
+#: from 1, so no run overwrites the proof a later one depends on.
 DUPLICATE_STEM = "equiv_seq_transition_duplicate_{side}"
 
 #: ``(status, note, elapsed)``: ``merged`` when a proof joined something
@@ -53,14 +58,6 @@ DUPLICATE_STEM = "equiv_seq_transition_duplicate_{side}"
 #: registers are not proven duplicates), ``inconclusive`` for a timeout, a
 #: spent budget or an error (``note`` is the reason).
 _Result = tuple[str, str, float]
-
-
-def _named(register: Register) -> str:
-    """``register`` by its first stable name, or by its cell when it has
-    no stable name."""
-
-    key = min(register.keys, default=None)
-    return register.cell if key is None else f"{key[0]}[{key[1]}]"
 
 
 def _unproven(side: str, group: DuplicateGroup, failed: list[str]) -> str:
@@ -71,7 +68,7 @@ def _unproven(side: str, group: DuplicateGroup, failed: list[str]) -> str:
     ports = sorted(
         {label.rsplit(".", 1)[1] for label in failed if label.startswith(prefix)}
     )
-    names = ", ".join(_named(member) for member in group.members)
+    names = ", ".join(member.label for member in group.members)
     return f"{side} registers {names} are not proven duplicates" + (
         f" (differs at {', '.join(ports)})" if ports else ""
     )
@@ -103,6 +100,7 @@ def _ask(
     yosys_binary: str,
     run_yosys: Callable[..., Any],
     budget: Budget,
+    attempt: int,
 ) -> tuple[str, list[str] | None, str | None]:
     """Build, write and run ``side``'s duplicate-proof circuit for
     ``groups``: ``(status, failed, reason)``. ``equivalent`` proves them all,
@@ -116,7 +114,7 @@ def _ask(
     expired = budget.spent("building the duplicate-proof circuit")
     if expired:
         return "inconclusive", None, expired
-    stem = os.path.join(output_dir, DUPLICATE_STEM.format(side=side))
+    stem = os.path.join(output_dir, f"{DUPLICATE_STEM.format(side=side)}_{attempt}")
     design_path, script_path, log_path = (
         stem + ".json",
         stem + ".ys",
@@ -167,45 +165,74 @@ def _refuted(pending: list[DuplicateGroup], failed: list[str]) -> list[Duplicate
     return named or pending
 
 
+def _unasked(
+    candidates: dict[str, list[DuplicateGroup]], asked: set[tuple[str, frozenset[int]]]
+) -> dict[str, list[DuplicateGroup]]:
+    """``candidates`` less the groups already in ``asked``, which gains the
+    rest."""
+
+    fresh: dict[str, list[DuplicateGroup]] = {}
+    for side, groups in candidates.items():
+        for group in groups:
+            key = (side, frozenset(member.q for member in group.members))
+            if key not in asked:
+                asked.add(key)
+                fresh.setdefault(side, []).append(group)
+    return fresh
+
+
 def prove_duplicates(
     document: dict[str, Any],
-    candidates: dict[str, list[DuplicateGroup]],
+    readings: list[dict[str, list[DuplicateGroup]]],
     sharing: Sharing,
     *,
     output_dir: str,
     yosys_binary: str,
     run_yosys: Callable[..., Any],
     budget: Budget,
+    attempts: Counter[str],
 ) -> _Result:
-    """Prove the candidate ``candidates`` of each side duplicates and join
-    each group that proves in ``sharing``; never raises, since every failure
-    is an outcome the caller falls back from."""
+    """Prove the candidate groups of each side duplicates and join each group
+    that proves in ``sharing``; never raises, since every failure is an
+    outcome the caller falls back from. ``readings`` are the candidates under
+    each way of reading the names, in order of preference: the next is tried
+    only when the one before it joined nothing. ``attempts`` numbers each
+    side's artifacts across calls."""
 
     unproven: list[str] = []
-    merged = False
-    for side, groups in candidates.items():
-        pending = list(groups)
-        while pending:
-            status, failed, reason = _ask(
-                document,
-                side,
-                pending,
-                sharing,
-                output_dir=output_dir,
-                yosys_binary=yosys_binary,
-                run_yosys=run_yosys,
-                budget=budget,
-            )
-            if status == "inconclusive":
-                return status, reason or "", budget.elapsed
-            if status == "equivalent":
-                for group in pending:
-                    sharing.merge(side, [member.q for member in group.members])
-                merged = True
-                break
-            given_up = _refuted(pending, failed or [])
-            unproven.extend(_unproven(side, group, failed or []) for group in given_up)
-            pending = [group for group in pending if group not in given_up]
-    if merged:
-        return "merged", "", budget.elapsed
+    asked: set[tuple[str, frozenset[int]]] = set()
+    for candidates in readings:
+        merged = False
+        for side, groups in _unasked(candidates, asked).items():
+            pending = list(groups)
+            while pending:
+                attempts[side] += 1
+                status, failed, reason = _ask(
+                    document,
+                    side,
+                    pending,
+                    sharing,
+                    output_dir=output_dir,
+                    yosys_binary=yosys_binary,
+                    run_yosys=run_yosys,
+                    budget=budget,
+                    attempt=attempts[side],
+                )
+                if status == "equivalent":
+                    for group in pending:
+                        sharing.merge(side, [member.q for member in group.members])
+                    merged, pending = True, []
+                elif status == "not_proven":
+                    given_up = _refuted(pending, failed or [])
+                    unproven.extend(
+                        _unproven(side, group, failed or []) for group in given_up
+                    )
+                    pending = [group for group in pending if group not in given_up]
+                expired = budget.spent("reading the duplicate proof's verdict")
+                if status == "inconclusive":
+                    return status, reason or "", budget.elapsed
+                if expired:
+                    return "inconclusive", expired, budget.elapsed
+        if merged:
+            return "merged", "", budget.elapsed
     return "unsupported", "; ".join(unproven), budget.elapsed

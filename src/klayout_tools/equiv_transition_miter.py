@@ -63,6 +63,13 @@ class Register:
     inputs: dict[str, Any]
     keys: frozenset[tuple[str, int]]
 
+    @property
+    def label(self) -> str:
+        """The first stable name, or the cell name when there is none."""
+
+        key = min(self.keys, default=None)
+        return self.cell if key is None else f"{key[0]}[{key[1]}]"
+
 
 @dataclass(frozen=True)
 class StateBit:
@@ -212,16 +219,15 @@ def _state_aliases(
     to the class's Q bit, and each class's Q bit once, in first-seen order."""
 
     alias: dict[int, int] = {}
-    classes: list[int] = []
+    classes: dict[int, None] = {}  # insertion-ordered set
     for cell in module["cells"].values():
         if _is_flip_flop(cell):
             q = cell["connections"]["Q"][0]
             root = sharing.find(side, q)[1]
             if root != q:
                 alias[q] = root
-            if root not in classes:
-                classes.append(root)
-    return alias, classes
+            classes[root] = None
+    return alias, list(classes)
 
 
 def _assert_equal(
