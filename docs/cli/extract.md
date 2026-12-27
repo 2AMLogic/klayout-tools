@@ -7,7 +7,7 @@ first-order lumped RC interconnect parasitics (see "Parasitic (RC)
 extraction" below).
 
 ```
-klt extract <file> [--engine klayout|klayout-runset] --deck sky130|gf180mcu|sg13g2|sg13cmos5l|asap7 [--deck-file <runset.lvs>] [--deck-var <name>=<value> ...] [--runset-timeout <s>] [-o|--output <netlist.spice>] [--top <cell>] [--pdk <variant>] [--pdk-root <root>] [--parasitics] [--parasitics-file <coeff.json>] [--substrate-tie-ohms <ohms>] [--top-cell-pins] [--pins <A,B,VDD,VSS>] [--rename-declared-pins] [--tie-declared-pins] [--safe-spice-names] [--deck-option <key>=<value> ...] [--label-layer <role>=<layer>/<datatype> ...] [--label-scope top] [--device-model <class>=<subckt> ...] [--device-param <class>:<param>=<name>[:<suffix>] ...] [--defer-resistor-fixed-offset] [--omit-dead-metal] [--abstract-cells <glob> ...] [--abstract-cell-lef <path> ...] [--subcircuit <cell>] [--subcircuit-output <path>] [--hierarchical-cells <cell>[,<cell>...]] [--progress|--no-progress] [--backend local|batch] [--timeout-s <s>] [--batch-root <dir>] [--batch-include <glob> ...] [--batch-exclude <glob> ...] [--format text|json]
+klt extract <file> [--engine klayout|klayout-runset] [--deck sky130|gf180mcu|sg13g2|sg13cmos5l|asap7 | --deck-file <deck.py|runset.lvs>] [--deck-var <name>=<value> ...] [--runset-timeout <s>] [-o|--output <netlist.spice>] [--top <cell>] [--pdk <variant>] [--pdk-root <root>] [--parasitics] [--parasitics-file <coeff.json>] [--substrate-tie-ohms <ohms>] [--top-cell-pins] [--pins <A,B,VDD,VSS>] [--rename-declared-pins] [--tie-declared-pins] [--safe-spice-names] [--deck-option <key>=<value> ...] [--label-layer <role>=<layer>/<datatype> ...] [--label-scope top] [--device-model <class>=<subckt> ...] [--device-param <class>:<param>=<name>[:<suffix>] ...] [--defer-resistor-fixed-offset] [--omit-dead-metal] [--abstract-cells <glob> ...] [--abstract-cell-lef <path> ...] [--subcircuit <cell>] [--subcircuit-output <path>] [--hierarchical-cells <cell>[,<cell>...]] [--progress|--no-progress] [--backend local|batch] [--timeout-s <s>] [--batch-root <dir>] [--batch-include <glob> ...] [--batch-exclude <glob> ...] [--format text|json]
 klt extract <request.json>|-|'{...}' [--backend local|batch] [--timeout-s <s>] [--format text|json]
 klt extract [<file>] --check <report.json> [--netlist <file> | --rerun] [--format text|json]
 ```
@@ -31,8 +31,12 @@ two disagree, this document (and the code) win.
   `--deck`) or `klayout-runset` (the PDK's own LVS runset, `--deck-file`).
   See "Engine" below. Every flag and report of the default engine is unchanged
   by this flag's existence.
-- `--deck-file` — the PDK's own KLayout LVS runset, for
-  `--engine klayout-runset` only (required there, a clean error elsewhere).
+- `--deck-file` — a deck file, read per `--engine`. Under the default
+  `klayout` engine it is a **deck module** (issue #11060): a Python file
+  defining `EXTRACTION_DECK` in the built-in decks' own form, run on the pip
+  engine under its file stem in place of `--deck` — see "Deck modules"
+  below. Under `klayout-runset` it is the PDK's own KLayout LVS runset
+  (required there; a clean error under any other engine).
 - `--deck-var <name>=<value>` — repeatable; an extra `-rd name=value` global
   passed to that runset. `--engine klayout-runset` only.
 - `--runset-timeout <seconds>` — wall-clock budget for the runset subprocess
@@ -43,11 +47,12 @@ two disagree, this document (and the code) win.
   `--device-param sg13_hv_nmos:W=w:u`. Without it the call is parameter-free
   and the PDK subcircuit's defaults apply. `--engine klayout-runset` only (a
   clean error elsewhere). See "Carrying measured parameters" under "Engine".
-- `--deck` — required for `--engine klayout` (the default), unless
-  `--parasitics-file` is given: a coefficient file without `--deck` brings
-  its own `layers` and is then the deck (issue #11236, "Parasitic
-  coefficients from a file" below); refused by name
-  under `--engine klayout-runset`. The connectivity + device-extraction deck to run.
+- `--deck` selects the connectivity and device-extraction deck for the
+  default `klayout` engine. It can be omitted when `--deck-file` supplies
+  a Python module, or when `--parasitics --parasitics-file` supplies a
+  coefficient file with its own `layers` (see "Parasitic coefficients
+  from a file" below). A deck module and `--deck` are mutually exclusive.
+  The `klayout-runset` engine refuses `--deck`.
   Currently: `sky130`, `gf180mcu`, `sg13g2`, `sg13cmos5l`. `sg13g2`'s device
   coverage is MOS (thin-oxide `sg13_lv_*` plus, as of issue #1231, the
   thick-oxide `sg13_hv_*` flavour scoped to `ThickGateOx` 44/0), three drawn
@@ -641,7 +646,8 @@ The same layout through the curated deck still reports `device_count: 0`
 contrast from memory).
 
 **Flags.** `--deck-file PATH` is the PDK's runset, required under this engine
-and refused under any other; `--deck-var NAME=VALUE` (repeatable) passes an
+and refused under any other (`--engine klayout` reads it as a deck module
+instead — see "Deck modules" below); `--deck-var NAME=VALUE` (repeatable) passes an
 extra `-rd NAME=VALUE` global to it; `--runset-timeout SECONDS` is the
 subprocess budget (default 600). All three are spelled as on `klt lvs`.
 `--device-param` (below) is this engine's own. `$KLT_KLAYOUT_BINARY` picks the `klayout` application, exactly as for
@@ -1018,6 +1024,132 @@ through these passes and verify matching and mismatching LVS verdicts on
 routed layouts. [Implementation follow-up](https://github.com/2AMLogic/klayout-tools/issues/11418).
 The existing `--hierarchical-cells` option reconstructs hierarchy for output
 after flat extraction.
+
+### Deck modules (issue #11060)
+
+The pip engine can also run a deck it does not ship. Under
+`--engine klayout`, `--deck-file` is a **deck module**: a Python file that
+defines `EXTRACTION_DECK`, an `ExtractionDeck` or a `FinFETExtractionDeck`
+built exactly as `decks/sky130.py` or `decks/asap7.py` builds theirs. It is
+imported, registered under its **file stem** for the run (`my_deck.py` is
+deck `my_deck`), and extracted like a built-in deck — the usual report
+fields, `M` cards with the device parameters (`NFIN`, `L`, … for a FinFET
+deck) — with no standalone `klayout` binary. The runset engine stays what
+its docs say: the route to a PDK's own runset.
+
+```bash
+klt extract cell.gds --deck-file my_deck.py            # --deck is omitted
+klt extract cell.gds --deck-file my_deck.py --deck-option poly_res=2k
+```
+
+A minimal FinFET deck module for an unlisted process:
+
+```python
+from klayout_tools.decks import FinFETExtractionDeck, FinFETFlavour
+
+EXTRACTION_DECK = FinFETExtractionDeck(
+    active=(111, 0),
+    poly=(112, 0),
+    nwell=(115, 0),
+    contact=(117, 0),
+    metals=((118, 0),),
+    vias=(),
+    metal_labels=((118, 1),),
+    well_label=(115, 1),
+    poly_label=(112, 1),
+    nfet_class="nfin",
+    pfet_class="pfin",
+    substrate_net="vsub",
+    fin=(110, 0),
+    gate_cut=(113, 0),
+    nselect=(119, 0),
+    pselect=(114, 0),
+    lisd=(120, 0),
+    lig=(121, 0),
+    vt_flavours=(
+        FinFETFlavour(
+            name="lvt", marker=(116, 0), nfet_class="nfin_lvt", pfet_class="pfin_lvt"
+        ),
+    ),
+    nominal_dbu_um=0.00025,
+    gate_lengths_um=(0.020,),
+    lig_lisd_connected=True,
+    sd_contact=(122, 0),
+)
+```
+
+**Which classes are importable.** Everything `klayout_tools.decks`
+re-exports: `ExtractionDeck`, `FinFETExtractionDeck`, `ResistorDevice`,
+`ResistorFlavour`, `CapacitorDevice`, `CapacitorFlavour`, `CapacitorVariant`,
+`BipolarDevice`, `DiodeDevice`, `InductorDevice`, `MomCapacitorDevice`,
+`MosCapacitorDevice`, `MOSFlavour`, `FinFETFlavour`, `FinFETPassiveCapacitor`, `LayerExpr`,
+`SizeFilter`, `TerminalRelation`, `UnmodelledDeviceFamily`,
+`UnsupportedDeviceMarker`. Every field of every deck class may change
+between releases — the dataclasses are not a frozen API; pin the
+`klayout-tools` version a deck module was written against
+(`provenance.klt_version` records it) and adjust the module when upgrading.
+The module imports from `klayout_tools.decks` (absolute imports; it is
+loaded as a single file, not a package).
+
+**Rules.**
+
+- The file stem is the deck name: it must be a Python identifier and may
+  not be a built-in deck name (`sky130`, `gf180mcu`, `sg13g2`,
+  `sg13cmos5l`, `asap7`) or the name of a `klayout_tools.decks` module —
+  `sky130.py` and `extraction.py` are refused, since their stems would
+  shadow a deck. Rename the file.
+- `--deck` and `--deck-file` are mutually exclusive: the module supplies
+  the deck.
+- A missing file, a module that raises on import, a module with no
+  `EXTRACTION_DECK`, and an `EXTRACTION_DECK` of the wrong type are each a
+  structured error (exit 1) naming the file, never a traceback.
+- `--parasitics` (including runs with `--parasitics-file`), `--pdk`/`--pdk-root`,
+  `--device-model` and `--backend batch` are refused by name with exit 1: a
+  deck module supplies devices and connectivity only — it has no parasitics
+  table and no curated PDK model binding, and the batch runner would have to
+  import the file on another host. Every other flag works as for a built-in
+  deck, including `--deck-option`, `--label-layer`, `--pins`, `--probe` and
+  `--subcircuit`.
+- `--deck-var`/`--runset-timeout`/`--device-param` stay runset-only.
+
+**Locating the file.** The flag, the request `deck_file` field and the MCP
+argument follow one rule on both verbs: `~`/`$VAR` are expanded, a relative
+path is joined to its base directory, and the OS opens the result, so a
+symlink is followed before any `..` after it.
+
+**Loading a deck module runs its Python code.** There is no sandbox and no
+data format: the file is trusted the way the built-in decks are. `klt`
+hashes and compiles the same source bytes. A replay verifies those bytes
+against the recorded digest before running the module. Cheap `--check`
+only reads the file. Under `--format json`, whatever the import writes to
+stdout or stderr (compile warnings, `print`, `logging`, C stdio, a child
+process) is discarded, so each stream stays one JSON document; use text
+output to see it. `logging` configuration the import made is undone there.
+
+**Report.** `deck` is the stem. For a symlink such as `current.py`,
+`deck` is `current` and `deck_file` records the resolved target with the
+usual path redaction. Replay uses the recorded target and deck name.
+`provenance.deck.content_hash` is the
+SHA-256 of the file as imported, `provenance.deck.released` is `false` (no
+release ships a user file), and `provenance.deck.options`/
+`options_explicit`/`options_hash` record the module's own deck options as
+for a built-in deck. The additive top-level `deck_file` is the committable
+`{path, scope}` of the module (the shape the runset engine records its own
+deck under), so `--check` can find it; text output prints it as
+`deck_file:`. `--check` re-hashes the module against
+`provenance.deck.content_hash`; an edited module is `drifted` (exit 3), and
+`--check --rerun` reports that drift **without importing the edited module**
+and without re-running: the response carries `status: "drifted"`, the
+`provenance.deck.content_hash` entry in `drift[]`, an additive `not_rerun`
+reason and no `fresh` report.
+
+**`klt lvs`.** The same file is the layout-side deck there:
+`klt lvs --deck-file my_deck.py` or request `deck_file` under
+`engine: klayout`, with pin anchoring and every hint accepted — see
+[`lvs.md`](lvs.md), "Deck modules".
+
+**Not supported for a deck module:** `klt pex` (`--parasitics`),
+`--pdk` model binding and new MCP parameters.
 
 ### Minimum `klayout` module version (issue #10822)
 
@@ -11932,6 +12064,12 @@ has no recorded location, so its hash check is `unverifiable`. Reports
 through schema version 7 store a string. An absolute string names the file
 directly, and a relative string resolves from the current working directory.
 
+For a report made with a deck module (issue #11060), `--check` hashes the
+recorded `deck_file` against `provenance.deck.content_hash` — the same
+field a built-in deck's check uses — and never imports the module. A
+repo-scoped `deck_file` resolves from the checkout containing the saved
+report; an external one is `unverifiable`.
+
 ### Full mode (`--rerun`)
 
 Actually re-runs the extraction (`run_extract`) against the `file`/`deck`/
@@ -11981,6 +12119,13 @@ diff computation itself uses the normalized view. Response shape:
 `status` is `"match"` only when `drift` is empty. `fresh` embeds the
 complete report `--rerun` just produced, so a consumer can inspect the
 current state without a second invocation.
+
+A report made with a deck module (issue #11060) replays it from the
+recorded `deck_file` only once the file has hashed to the recorded
+`provenance.deck.content_hash`. An edited module is never imported: the
+response is `status: "drifted"` with that one `drift[]` entry, an additive
+`not_rerun` reason, and **no `fresh`** (nothing was re-run). A module that
+cannot be located is the clean `--deck-file not found` error (exit 1).
 
 **Known limitation**: only `file`/`deck`/`top`, the caller-pinned subset
 of `provenance.deck.options`, the `label_layers` echo (issue #2656), the

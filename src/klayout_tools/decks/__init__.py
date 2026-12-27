@@ -30,8 +30,7 @@ the three references either of the others, except that ``extraction.py`` reuses
   :class:`UnknownExtractionDeckError`, :class:`InvalidDeckOptionError`).
 
 Every public name from those three modules is re-exported below, so
-existing ``from klayout_tools.decks import X`` call sites are unaffected --
-no caller in this repo imports from a submodule path directly.
+``from klayout_tools.decks import X`` call sites are unaffected.
 """
 
 from __future__ import annotations
@@ -84,6 +83,7 @@ from .rules import (
     TapDistanceSpec,
     UnknownDeckError,
 )
+from .user_deck import registered_decks
 
 __all__ = [
     "BipolarDevice",
@@ -400,7 +400,7 @@ def _extraction_registry() -> dict[str, ExtractionDeck]:
     return {
         name: import_module(f"{__package__}.{name}").EXTRACTION_DECK
         for name in _EXTRACTION_DECKS
-    }
+    } | registered_decks()
 
 
 def known_extraction_deck_names() -> tuple[str, ...]:
