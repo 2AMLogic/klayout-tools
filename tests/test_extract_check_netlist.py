@@ -117,7 +117,7 @@ def test_unchecked_netlist_explained_in_both_formats(
 _INPUT_HINT = "supply the layout as the positional <file> beside --check"
 
 
-@pytest.mark.parametrize("location", ["outside", "unplaced"])
+@pytest.mark.parametrize("location", ["outside", "unplaced", "moved", "legacy"])
 def test_unlocatable_input_says_to_pass_the_layout(
     tmp_path, capsys, monkeypatch, location
 ):
@@ -125,20 +125,26 @@ def test_unlocatable_input_says_to_pass_the_layout(
 
     ``outside``: the layout sits in no checkout, so ``file`` is ``external``.
     ``unplaced``: ``file`` is repo-scoped, but the report moved out of it.
+    ``moved`` and ``legacy``: the layout moved after the report was written.
     """
     root = tmp_path / "checkout"
-    if location == "unplaced":
-        _repo(root)
-    else:
+    if location == "outside":
         root.mkdir()
+    else:
+        _repo(root)
     gds = _layout(root)
     saved = _commit_report(root, capsys, gds)
     if location == "unplaced":
         saved = saved.rename(tmp_path / "report.json")
     report = json.loads(saved.read_text())
-    assert report["file"]["scope"] == ("repo" if location == "unplaced" else "external")
+    assert report["file"]["scope"] == ("external" if location == "outside" else "repo")
+    if location == "legacy":
+        report["file"] = report["file"]["path"]
+        saved.write_text(json.dumps(report))
+    if location in ("moved", "legacy"):
+        gds = str(Path(gds).rename(root / "relocated.gds"))
     recorded = report["provenance"]["input"]["content_hash"]
-    monkeypatch.chdir(tmp_path)
+    monkeypatch.chdir(root if location == "legacy" else tmp_path)
     args = ["extract", "--check", str(saved)]
 
     assert main([*args, "--format", "json"]) == 4
@@ -155,8 +161,10 @@ def test_unlocatable_input_says_to_pass_the_layout(
         f"      reason:   {row['reason']}\n"
     ) in capsys.readouterr().out
 
-    netlist = root / "layout" / "digital" / "block.spice"
-    args += [gds, "--netlist", str(netlist)]
+    args.append(gds)
+    if location in ("outside", "unplaced"):
+        netlist = root / "layout" / "digital" / "block.spice"
+        args += ["--netlist", str(netlist)]
     assert main([*args, "--format", "json"]) == 0
     assert json.loads(capsys.readouterr().out)["checks"][0] == {
         "field": "provenance.input.content_hash",
@@ -182,6 +190,11 @@ def test_locatable_or_unrecorded_input_carries_no_hint(tmp_path, capsys, monkeyp
     assert main(args) == 3
     row = json.loads(capsys.readouterr().out)["checks"][0]
     assert row["match"] is False and "reason" not in row
+
+    # A missing explicit input still counts as an override.
+    result = extract.check_extract_report(str(saved), input_path="missing.gds")
+    row = result["checks"][0]
+    assert row["status"] == "unverifiable" and "reason" not in row
 
     # No recorded hash: no argument could complete the check, so no hint.
     report = json.loads(saved.read_text())

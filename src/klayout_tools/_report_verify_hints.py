@@ -298,15 +298,10 @@ def input_hash_check(
     return check
 
 
-#: Issue #11243: the ``reason`` on a ``provenance.input.content_hash`` row whose
-#: recorded hash could not be re-derived because the report alone names no
-#: path for its input, on the verb that also takes that input as a positional
-#: argument beside ``--check``. ``klt extract``'s ``netlist_sha256`` row says
-#: the same for the netlist (``supply --netlist FILE``).
+#: Issue #11243: the layout equivalent of ``supply --netlist FILE``.
 _POSITIONAL_INPUT_REASON = (
-    "report records no path that resolves from here for its input; "
-    "supply the layout as the positional <file> beside --check to verify "
-    "this hash"
+    "Could not locate the layout from the report. "
+    "To verify this hash, supply the layout as the positional <file> beside --check."
 )
 
 
@@ -324,21 +319,14 @@ def positional_input_hash_check(
     (``klt extract``'s ``<file>``, issue #2699), with a ``reason`` when the
     report alone cannot locate that input (issue #11243).
 
-    ``echoed`` resolves exactly as it would in the caller's own inline
-    ``hash_check``, so ``expected``/``actual``/``match`` are unchanged. When
-    that resolves to no path -- a ``scope: "external"``/``"absent"`` echo or
-    no field, or a repo-scoped echo whose report sits outside every checkout
-    -- the recorded hash could not be compared at all, so the row says which
-    argument completes the check:
-    :func:`~klayout_tools._report_verify.build_input_check_result` marks it
-    ``unverifiable`` and the ``--format text`` heading prints the ``reason``
-    (issue #10946). Without a recorded hash the row is ``drifted`` and carries
-    nothing: no argument would make it match. With an ``override``, or any
-    resolved path, the hash was compared and the entry is the plain one.
+    The hasher returns ``None`` for both an unresolved path and a path to a
+    moved file. With a recorded hash and no override, that makes the row
+    ``unverifiable`` and the text heading prints the hint (issue #10946).
     """
     path = resolve_committed_path(echoed, report_path=report_path, override=override)
-    check = hash_check(field, expected, hasher(path))
-    if path is None and expected is not None:
+    actual = hasher(path)
+    check = hash_check(field, expected, actual)
+    if expected is not None and actual is None and override is None:
         check["reason"] = _POSITIONAL_INPUT_REASON
     return check
 
