@@ -88,7 +88,10 @@ proc klt_pin_track_terms {instances} {
       if {[catch {klt_pin_track_figures $mterm} figures]} {
         puts "KLT_PIN_TRACKS UNREAD $instance $name"
       } else {
-        puts "KLT_PIN_TRACKS PIN $instance $name $figures"
+        # Joined, not as a list: Tcl braces a list element holding `[`, `]`
+        # or `$`, so layer `M[4]` would print as `{M[4]}` on this line and as
+        # `M[4]` on LAYER, and read as a layer without tracks (issue #11350).
+        puts "KLT_PIN_TRACKS PIN $instance $name [join $figures]"
       }
     }
   }

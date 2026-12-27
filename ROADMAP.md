@@ -117,6 +117,11 @@ Direction; each needs its question answered first.
   pin/net-name ports or raw geometric ports, and does Geode meet its Mohan/MoM-PEEC oracle on a fixture
   drawn by this repo's own pipeline?
 - **Mixed-signal co-simulation.** Question: commit to the surveyed real-number-modeling contract, or wait for a block that demands it?
+- **Chip assembly** (`klt chip`: pad ring, block placement and full-chip signoff from one request,
+  Epic #11333; the request schema, I/O library description and reuse plan are settled in
+  [docs/design/chip-assembly.md](docs/design/chip-assembly.md), which also fixes the two gallery
+  blocks the end-to-end case uses). Question: does the ring match `padring`'s placement on the
+  Chipathon die, and does the I/O library description carry `sky130_fd_io` with data only?
 - **A digital worked example** beside the analog one in `examples/`. Question: which CI host carries the real OpenROAD/Yosys binaries?
 - **Knowledge base** of published circuit designs (`kb/`, open sources only) keeps growing alongside.
 
