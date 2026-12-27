@@ -1,8 +1,8 @@
 """What the fence audit (issue #11303) sees of a design's connectivity: every
 terminal, top-level ports, escaped names and whole models only; then its Tcl
 procs under ``tclsh`` with a fake OpenDB: what ``klt_fence_bind`` adds to a
-fence's group, and that the model ``klt_fence_dump`` writes reads back as the
-same answer."""
+fence's group after ``klt_fence_record``, and that the model
+``klt_fence_dump`` writes reads back as the same answer."""
 
 from __future__ import annotations
 
@@ -56,20 +56,25 @@ proc object {name method args} {
 
 _MEMBER = "tile/g\\[0\\]"  # OpenDB's spelling of the linked `tile/g[0]`
 
-#: ``(name, source, {pin: (io, net)})``; the cells named ``tile/`` are members.
+#: ``(name, inserted, {pin: (io, net)})``; the linked ``tile/`` cells are
+#: members. ``inserted`` cells appear only after the installation record.
 _CELLS = [
-    (_MEMBER, "NONE", {"Q": ("OUTPUT", "q"), "Q_N": ("OUTPUT", "q_n")}),
-    ("tile/nand", "NONE", {"A": ("INPUT", "other"), "B": ("INPUT", "n_b")}),
-    ("tile/load", "NONE", {"A": ("INPUT", "n_shared")}),
-    ("tile/load2", "NONE", {"A": ("INPUT", "n_chain")}),
-    ("r_pin_b", "TIMING", {"A": ("INPUT", "in"), "X": ("OUTPUT", "n_b")}),
-    ("r_second_q", "TIMING", {"A": ("INPUT", "q_n"), "X": ("OUTPUT", "n_far")}),
+    (_MEMBER, False, {"Q": ("OUTPUT", "q"), "Q_N": ("OUTPUT", "q_n")}),
+    ("tile/nand", False, {"A": ("INPUT", "other"), "B": ("INPUT", "n_b")}),
+    ("tile/load", False, {"A": ("INPUT", "n_shared")}),
+    ("tile/load2", False, {"A": ("INPUT", "n_chain")}),
+    ("tile/load3", False, {"A": ("INPUT", "n_bidir")}),
+    ("macro", False, {"DQ": ("INOUT", "n_bidir")}),
+    ("r_pin_b", True, {"A": ("INPUT", "in"), "X": ("OUTPUT", "n_b")}),
+    ("r_second_q", True, {"A": ("INPUT", "q_n"), "X": ("OUTPUT", "n_far")}),
     # A member and an output port load these, directly or through a chain.
-    ("r_port", "TIMING", {"A": ("INPUT", "in"), "X": ("OUTPUT", "n_shared")}),
-    ("r_head", "TIMING", {"A": ("INPUT", "in"), "X": ("OUTPUT", "n_mid")}),
-    ("r_tail", "TIMING", {"A": ("INPUT", "n_mid"), "X": ("OUTPUT", "n_chain")}),
+    ("r_port", True, {"A": ("INPUT", "in"), "X": ("OUTPUT", "n_shared")}),
+    ("r_head", True, {"A": ("INPUT", "in"), "X": ("OUTPUT", "n_mid")}),
+    ("r_tail", True, {"A": ("INPUT", "n_mid"), "X": ("OUTPUT", "n_chain")}),
+    # A member and a macro's bidirectional pin outside the fence load this.
+    ("r_bidir", True, {"A": ("INPUT", "in"), "X": ("OUTPUT", "n_bidir")}),
     # Two inputs and no connected output: not a repeater.
-    ("two_inputs", "TIMING", {"A": ("INPUT", "q"), "B": ("INPUT", "q")}),
+    ("two_inputs", True, {"A": ("INPUT", "q"), "B": ("INPUT", "q")}),
 ]
 _PORTS = [
     ("in", "INPUT", "in"),
@@ -78,14 +83,19 @@ _PORTS = [
 ]
 
 
-def _fake_design() -> str:
+def _fake_design() -> tuple[str, str]:
+    """The fake OpenDB as the fences are installed (the linked cells), and
+    the Tcl that then inserts the repairs' cells and connects every net."""
     lines = [_FAKE_DB]
+    linked: list[str] = []
     insts: list[str] = []
     members: list[str] = []
     net_iterms: dict[str, list[str]] = {}
-    for index, (name, source, pins) in enumerate(_CELLS):
+    for index, (name, inserted, pins) in enumerate(_CELLS):
         inst = f"i{index}"
         insts.append(inst)
+        if not inserted:
+            linked.append(inst)
         group = "NULL"
         if name.startswith("tile/"):
             members.append(inst)
@@ -102,7 +112,7 @@ def _fake_design() -> str:
             )
         lines.append(f"fake master_{inst} getName cell")
         lines.append(
-            f"fake {inst} getName {{{name}}} getSourceType {source} "
+            f"fake {inst} getName {{{name}}} "
             f"getGroup {group} getMaster master_{inst} "
             f"getLocation {{20000 1000}} isPlaced 1 getITerms {{{' '.join(iterms)}}}"
         )
@@ -120,10 +130,13 @@ def _fake_design() -> str:
     lines += [
         f"fake klt_fence_0 getName klt_fence_0 getInsts {{{' '.join(members)}}}",
         "fake region getRegionType EXCLUSIVE getGroups klt_fence_0",
-        f"fake block getInsts {{{' '.join(insts)}}} getNets {{{nets}}} "
-        f"getBTerms {{{bterms}}} getRegions region getDbUnitsPerMicron 1000",
+        f"fake block getInsts {{{' '.join(linked)}}}",
     ]
-    return "\n".join(lines)
+    repaired = (
+        f"fake block getInsts {{{' '.join(insts)}}} getNets {{{nets}}} "
+        f"getBTerms {{{bterms}}} getRegions region getDbUnitsPerMicron 1000"
+    )
+    return "\n".join(lines), repaired
 
 
 def test_an_external_port_is_traced_through_a_repeater_chain(tmp_path):
@@ -142,7 +155,7 @@ def test_an_external_port_is_traced_through_a_repeater_chain(tmp_path):
 def test_every_connected_terminal_is_traced(tmp_path, order):
     # ``r_in`` is the sole driver of the NAND's B input, ``r_out`` is driven by
     # the flop's second output; neither depends on the order of the records.
-    member = dict(source=LINKED, group="klt_fence_0", at=(1000, 1000))
+    member = dict(linked=LINKED, group="klt_fence_0", at=(1000, 1000))
     inputs = {"A": ("INPUT", "other"), "B": ("INPUT", "n_in")}
     outputs = {"A": ("Q", ("OUTPUT", "q")), "B": ("Q_N", ("OUTPUT", "q_n"))}
     cells = [
@@ -195,12 +208,16 @@ def test_binder_and_reader_agree_on_the_qualifying_repeaters(tmp_path):
     tclsh = shutil.which("tclsh")
     if not tclsh:
         pytest.skip("requires tclsh")
+    record = fence_audit_lines("floorplan", [_FENCE], str(tmp_path), "top")
     audit = fence_audit_lines("place", [_FENCE], str(tmp_path), "top")
+    installed, repaired = _fake_design()
     script = tmp_path / "audit.tcl"
     script.write_text(
         "\n".join(
             [
-                _fake_design(),
+                installed,
+                *record.before_def,
+                repaired,
                 *audit.declarations,
                 *audit.before_legalization,
                 *audit.before_def,
@@ -215,7 +232,7 @@ def test_binder_and_reader_agree_on_the_qualifying_repeaters(tmp_path):
     bound = sorted(
         name
         for name, cell in model.instances.items()
-        if cell.inserted and cell.group == "klt_fence_0"
+        if not cell.linked and cell.group == "klt_fence_0"
     )
     assert bound == ["r_pin_b", "r_second_q"]
     assert [e["name"] for e in escaped_repeaters(model, _FENCE)] == bound

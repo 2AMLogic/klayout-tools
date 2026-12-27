@@ -1,12 +1,42 @@
 """The Tcl procs of the inserted-repeater audit (issue #11303):
-``klt_fence_bind`` and ``klt_fence_dump``. They classify a repeater as
+``klt_fence_record`` at installation, then ``klt_fence_bind`` and
+``klt_fence_dump``. The latter two classify a repeater as
 :mod:`klayout_tools.place_and_route_fence_audit` does when it reads the
 dumped model back."""
 
+#: Run once, as the fences are installed: a cell's ``+ SOURCE`` cannot say
+#: whether a repair inserted it (a DEF floorplan's linked cells keep theirs).
+RECORD_TCL = """\
+proc klt_fence_record {path} {
+    # Every instance that exists as the fences are installed, with the group
+    # it joined: the identities the later stages and the hard check go by.
+    set records {}
+    foreach inst [[ord::get_db_block] getInsts] {
+        set group [$inst getGroup]
+        lappend records [list inst [$inst getName] \\
+            [expr {$group eq "NULL" ? "" : [$group getName]}]]
+    }
+    lappend records [list end [llength $records]]
+    set handle [open $path w]
+    puts $handle [join $records \\n]
+    close $handle
+}"""
+
 AUDIT_TCL = """\
+proc klt_fence_recorded {} {
+    # The names klt_fence_record wrote when the fences were installed.
+    variable klt_fence_record
+    set handle [open $klt_fence_record r]
+    set linked [dict create]
+    foreach line [split [read $handle] \\n] {
+        if {[lindex $line 0] eq "inst"} { dict set linked [lindex $line 1] 1 }
+    }
+    close $handle
+    return $linked
+}
 proc klt_inserted {inst} {
-    set source [$inst getSourceType]
-    return [expr {$source ne "NONE" && $source ne "NETLIST"}]
+    variable klt_linked
+    return [expr {![dict exists $klt_linked [$inst getName]]}]
 }
 proc klt_repeater_nets {inst} {
     # An inserted repeater has exactly one connected signal input and one
@@ -36,6 +66,8 @@ proc klt_fence_graph {block} {
     variable klt_repeaters
     variable klt_drivers
     variable klt_loads
+    variable klt_linked
+    set klt_linked [klt_fence_recorded]
     set klt_insts [dict create]
     set klt_repeaters [dict create]
     set klt_drivers [dict create]
@@ -59,7 +91,7 @@ proc klt_fence_graph {block} {
             set name [[$iterm getInst] getName]
             switch [$iterm getIoType] {
                 OUTPUT { dict set klt_drivers [$net getName] $name }
-                INPUT { lappend fanout $name }
+                INPUT - INOUT { lappend fanout $name }
             }
         }
         dict set klt_loads [$net getName] $fanout
@@ -138,17 +170,18 @@ proc klt_fence_bind {} {
     }
 }
 proc klt_fence_dump {path} {
-    # Every instance with its master, origin, source, group and signal pins,
+    # Every instance with its master, origin, linkage, group and signal pins,
     # as one Tcl list per line, then every top-level port and, to tell a whole
     # model from a truncated one, the number of lines before it.
     set block [ord::get_db_block]
     set records [list [list units [$block getDbUnitsPerMicron]]]
+    set linked [klt_fence_recorded]
     foreach inst [$block getInsts] {
         set group [$inst getGroup]
         set name [$inst getName]
         lassign [$inst getLocation] x y
         lappend records [list inst $name [[$inst getMaster] getName] $x $y \
-            [$inst getSourceType] \
+            [dict exists $linked $name] \
             [expr {$group eq "NULL" ? "" : [$group getName]}] [$inst isPlaced]]
         foreach iterm [$inst getITerms] {
             set net [$iterm getNet]

@@ -122,25 +122,26 @@ def test_glob_fence_is_judged_by_its_expansion(tmp_path):
         checked_fence_reports(reports, [ghost], PlaceAndRouteError)
 
 
-def test_glob_fence_is_judged_by_its_linked_cells(tmp_path):
+def test_glob_fence_is_judged_by_its_recorded_members(tmp_path):
     # A repeater a repair inserted whose name happens to match the glob is
-    # not a member: the hard check covers the linked cells alone (issue
-    # #11303; `fence_audit` reports the insertion instead). ``+ SOURCE
-    # NETLIST`` is still a linked cell.
+    # not a member: the hard check covers the cells recorded at installation
+    # alone (issue #11303; `fence_audit` reports the insertion instead),
+    # whatever their ``+ SOURCE``.
     path = tmp_path / "placed.def"
     path.write_text(
         "UNITS DISTANCE MICRONS 1000 ;\n"
         "DIEAREA ( 0 0 ) ( 100000 50000 ) ;\n"
         "COMPONENTS 3 ;\n"
         "  - tile/src sky130_fd_sc_hd__dfrtp_1 + PLACED ( 10000 20000 ) N ;\n"
-        "  - tile/load sky130_fd_sc_hd__xor2_1 + SOURCE NETLIST"
+        "  - tile/load sky130_fd_sc_hd__xor2_1 + SOURCE USER"
         " + PLACED ( 12000 20000 ) N ;\n"
         "  - tile/inserted sky130_fd_sc_hd__buf_1 + SOURCE TIMING"
         " + PLACED ( 11000 60000 ) N ;\n"
         "END COMPONENTS\n"
     )
     fence = _fenced(["tile/*"], region_um=[0, 0, 20, 50])
-    (report,) = read_def_instance_groups(str(path), [fence])
+    members = {"tile/src", "tile/load"}
+    (report,) = read_def_instance_groups(str(path), [fence], members)
     assert (report["matched"], report["within_region"]) == (2, True)
     assert report["bbox"] == {
         "x_min_um": 10.0,

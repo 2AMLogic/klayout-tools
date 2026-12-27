@@ -694,6 +694,8 @@ def _stage_script_lines(
     macro_liberty_lines = [
         f"read_liberty {_tcl_literal(path)}" for path in macro_liberty_paths or []
     ]
+    # Issue #11303: a hard fence's record, binder and audit (else empty).
+    audit = fence_audit_lines(stage, instance_groups, output_dir, hdl_toplevel)
     if stage == "floorplan":
         # ORFS's load order is Liberty, LEF, netlist, link, then clocks.
         # Several fixed instances can share one physical master.
@@ -735,7 +737,7 @@ def _stage_script_lines(
         if power is not None:
             stack = _pdn_routing_stack(tech_lef)
             lines += _power_delivery_lines(power, cell_library, library, macros, stack)
-        lines += placement_fence_lines(instance_groups)
+        lines += placement_fence_lines(instance_groups) + audit.before_def
         lines += _metrics_report_lines(include_fmax=False, include_power=False)
         lines += clocks.timing_inventory_lines()
         lines += [f"write_db {_tcl_literal(checkpoint_out)}"]
@@ -759,8 +761,6 @@ def _stage_script_lines(
     unconstrained = run_is_unconstrained(clocks.port, clocks.period_ns)
     declarations, place_fixed, check_fixed = fixed_group_commands(instance_groups or [])
     lines += declarations
-    # Issue #11303: a hard fence's repeater binder and audit (empty otherwise).
-    audit = fence_audit_lines(stage, instance_groups, output_dir, hdl_toplevel)
     lines += audit.declarations
     if stage == "place":
         assert io_spec is not None

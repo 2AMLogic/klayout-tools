@@ -1536,7 +1536,7 @@ def _run_single_corner(
             else None
         ),
         "instance_groups": final_group_reports(
-            audited_def_path, groups, PlaceAndRouteError
+            audited_def_path, groups, PlaceAndRouteError, output_dir, hdl_toplevel
         ),
         # Additive field (issue #1826): see this function's own comment
         # above (right before `unrouted_def_path` is computed) for the

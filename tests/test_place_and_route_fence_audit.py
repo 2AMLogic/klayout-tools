@@ -60,7 +60,7 @@ pytestmark = pytest.mark.usefixtures("real_build_identity_git")
 UNITS = 1000
 REGION = [0, 0, 10, 10]
 OUT = (11000, 1000)  # 11 um, outside REGION
-LINKED, INSERTED = "NONE", "TIMING"
+LINKED, INSERTED = 1, 0  # existed at installation, or not
 STAGES = ("place", "cts", "route")
 
 
@@ -74,15 +74,15 @@ def _fence(**extra):
     return _group(enforce_region=True, **extra)
 
 
-def _cell(name, master="buf", at=OUT, source=INSERTED, group=None, placed=1, **pins):
-    return (name, master, *at, source, group, pins, placed)
+def _cell(name, master="buf", at=OUT, linked=INSERTED, group=None, placed=1, **pins):
+    return (name, master, *at, linked, group, pins, placed)
 
 
 def _dump(cells, ports=()):
     """``klt_fence_dump`` text for ``cells`` and ``ports`` (``name, io, net``)."""
     lines = [f"units {UNITS}"]
-    for name, master, x, y, source, group, pins, placed in cells:
-        lines.append(f"inst {name} {master} {x} {y} {source} {group or '{}'} {placed}")
+    for name, master, x, y, linked, group, pins, placed in cells:
+        lines.append(f"inst {name} {master} {x} {y} {linked} {group or '{}'} {placed}")
         lines += [
             f"pin {name} {pin} {io} SIGNAL {net}" for pin, (io, net) in pins.items()
         ]
@@ -96,8 +96,8 @@ def _dump(cells, ports=()):
 #: ``tile/sink``; every ``other/`` cell is outside it. Every inserted
 #: repeater sits outside the region.
 def _design():
-    member = dict(source=LINKED, group="klt_fence_0")
-    outside = dict(source=LINKED, group=None, at=(50000, 50000))
+    member = dict(linked=LINKED, group="klt_fence_0")
+    outside = dict(linked=LINKED, group=None, at=(50000, 50000))
     return [
         _cell("tile/src", "dfrtp", (1000, 1000), **member, Q=("OUTPUT", "q")),
         _cell(
@@ -165,8 +165,8 @@ def test_read_fence_audit_missing_or_malformed(tmp_path):
     model = _model(tmp_path, _design())
     assert model.scale == UNITS
     assert model.instances["tile/src"].net("OUTPUT") == "q"
-    assert model.instances["r_driver"].inserted
-    assert not model.instances["tile/buf0"].inserted
+    assert not model.instances["r_driver"].linked
+    assert model.instances["tile/buf0"].linked
 
 
 def test_member_driver_member_loads_and_mixed_loads(tmp_path):
@@ -222,13 +222,13 @@ def test_cells_outside_the_audit(tmp_path):
         _cell(
             "other/gate4",
             "and",
-            source=LINKED,
+            linked=LINKED,
             group=None,
             at=(50000, 50000),
             A=("INPUT", "n9"),
         ),
         _cell("tile/diode", "diode", DIODE=("INPUT", "q")),
-        _cell("FILLER_1", "fill", source="DIST"),
+        _cell("FILLER_1", "fill"),
     ]
     assert _escaped(tmp_path, cells) == []
 
@@ -246,22 +246,6 @@ def test_only_placed_origins_outside_the_closed_region_escape(tmp_path):
     (entry,) = _escaped(tmp_path, cells)
     assert entry["name"] == "just_out"
     assert (entry["x_um"], entry["y_um"]) == (10.001, 1.0)
-
-
-def test_members_are_the_cells_matching_the_fence_patterns(tmp_path):
-    # An exact-name fence over three of the six ``tile/`` cells: ``tile/sink``
-    # is linked but not a member, so ``r_both``'s loads no longer qualify.
-    listed = ["tile/src", "tile/buf0", "tile/load"]
-    group = _fence(instances=listed)
-    # OpenDB holds only the listed cells in the fence's group.
-    cells = [
-        (*c[:5], None, *c[6:]) if c[4] == LINKED and c[0] not in listed else c
-        for c in _design()
-    ]
-    by = {e["name"]: e for e in _escaped(tmp_path, cells, group)}
-    assert by["r_both"]["qualified_by"] == ["driver"]
-    assert by["r_loads"]["qualified_by"] == ["loads"]
-    assert sorted(by) == ["c1", "c2", "r_both", "r_driver", "r_loads", "r_mixed"]
 
 
 def test_empty_result_when_everything_qualifying_is_inside(tmp_path):
@@ -286,7 +270,7 @@ def test_empty_result_when_everything_qualifying_is_inside(tmp_path):
 @pytest.mark.parametrize("stage", STAGES)
 def test_fenced_lines_per_stage(tmp_path, stage):
     audit = fence_audit_lines(stage, [_fence()], str(tmp_path), "top")
-    assert audit.declarations[0].startswith("proc klt_inserted ")
+    assert audit.declarations[0].startswith("proc klt_fence_recorded ")
     assert audit.before_def == [
         f"klt_fence_dump {tmp_path}/{audit_file_name('top', stage)}"
     ]
@@ -315,16 +299,6 @@ def test_no_lines_without_a_hard_fence(tmp_path, groups):
     assert (
         response_fields(groups, str(tmp_path), "top", "route", PlaceAndRouteError) == {}
     )
-
-
-def test_floorplan_and_literal_paths(tmp_path):
-    assert (
-        fence_audit_lines("floorplan", [_fence()], str(tmp_path), "top")
-        == FenceAuditTcl()
-    )
-    assert retained_artifacts([_fence()], "top", "floorplan") == []
-    audit = fence_audit_lines("cts", [_fence()], "/tmp/a b", "top")
-    assert audit.before_def == [r"klt_fence_dump /tmp/a\ b/top_cts_fence_audit.txt"]
 
 
 def test_response_per_stage_up_to_the_target(tmp_path):
@@ -371,19 +345,31 @@ _HARD = {**_MEASURED, "enforce_region": True}
 
 
 _FENCE_DUMP_RE = re.compile(rf"^klt_fence_dump {_TCL_PATH_WORD}$")
+_FENCE_RECORD_RE = re.compile(rf"^klt_fence_record {_TCL_PATH_WORD}$")
+
+
+def _record(cells):
+    """``klt_fence_record`` text: the linked ``cells`` with their groups."""
+    lines = [f"inst {c[0]} {c[5] or '{}'}" for c in cells if c[4] == LINKED]
+    return "\n".join([*lines, f"end {len(lines)}"]) + "\n"
 
 
 def write_fence_models(monkeypatch, text: str) -> None:
     """Have the stubbed engine write ``text`` as every stage's
-    ``klt_fence_dump``; the stage stub itself knows nothing of fences."""
+    ``klt_fence_dump`` and :func:`_design`'s installation record; the stage
+    stub itself knows nothing of fences."""
     base = place_and_route.subprocess.run
 
     def fake_run(cmd, **kwargs):
         completed = base(cmd, **kwargs)
         if cmd[:2] != ["openroad", "-version"]:
-            path = _script_write_path(cmd[-1], _FENCE_DUMP_RE)
-            if path is not None:
-                Path(path).write_text(text)
+            for pattern, body in (
+                (_FENCE_DUMP_RE, text),
+                (_FENCE_RECORD_RE, _record(_design())),
+            ):
+                path = _script_write_path(cmd[-1], pattern)
+                if path is not None:
+                    Path(path).write_text(body)
         return completed
 
     patch_openroad_run(monkeypatch, fake_run)

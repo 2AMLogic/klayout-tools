@@ -20,8 +20,8 @@ Measured on OpenROAD ``26Q3-1510-g6cb3f2b704``, Yosys 0.67 and sky130A
 * **Group binding before ``detailed_placement`` contains them.** With the
   binder on, every qualifying repeater joins its fence's ``dbGroup``
   (``klt_fence_0``/``klt_fence_1``) and ends each stage inside the region, so
-  ``fence_audit`` is ``[]`` for every fence and stage. Of the 26 repeaters
-  that qualified per fence at ``place`` and the 36 at ``cts``:
+  ``fence_audit`` is ``[]`` for every fence and stage. Of the 38 repeaters
+  that qualified per fence at ``place`` and the 48 at ``cts``:
   ``u_child_0/place125`` (``sky130_fd_sc_hd__buf_4``, driven by the fence's
   ``u_child_0/_57_`` flop into ``u_child_0/_35_``) qualified by driver and
   loads; the CTS buffer ``clkbuf_4_0_0_clk`` (driven by the ``clk`` port,
@@ -112,10 +112,10 @@ endmodule
 """
 
 
-def _route(tmp_path, monkeypatch, *, bind: bool):
-    """Synthesize the fixture and route it with both fences. ``bind=False``
-    keeps every production line except the binder call: the flow OpenROAD
-    ran before issue #11303. Returns the report, the output directory and
+def _route(tmp_path, monkeypatch, *, bind: bool, target_stage: str = "route"):
+    """Synthesize the fixture and run it to ``target_stage`` with both fences.
+    ``bind=False`` keeps every production line except the binder call: the
+    flow OpenROAD ran before issue #11303. Returns the report, the output directory and
     the validated groups."""
     root, variant = _REAL_SKY130_PNR_VARIANT
     monkeypatch.setenv("PDK_ROOT", root)
@@ -165,11 +165,13 @@ def _route(tmp_path, monkeypatch, *, bind: bool):
         },
         constraints={"clock_port": "clk", "clock_period_ns": 10.0, "max_fanout": 2},
         instance_groups=groups,
+        target_stage=target_stage,
     )
     routed = run_place_and_route(
         _write_request(tmp_path / "pnr_request.json", request), pdk_variant=variant
     )
-    return routed, Path(routed["def_path"]).parent, _validate_instance_groups(groups)
+    def_path = routed["def_path"] or routed["unrouted_def_path"]
+    return routed, Path(def_path).parent, _validate_instance_groups(groups)
 
 
 def _model(output: Path, stage: str):
@@ -315,3 +317,46 @@ def test_live_without_binding_the_escapes_are_reported_not_fatal(tmp_path, monke
     assert len(under_glob) > len(linked)
     measured = {g["name"]: g for g in report["instance_groups"]}["left"]
     assert (measured["matched"], measured["within_region"]) == (len(linked), True)
+
+
+def test_live_a_source_tagged_def_cell_stays_a_fence_member(tmp_path, monkeypatch):
+    # ``floorplan.method: "def"``: OpenROAD keeps the input DEF's ``+ SOURCE``
+    # on the linked cell, and the later repairs still buffer around it.
+    _, output, _ = _route(tmp_path, monkeypatch, bind=True, target_stage="place")
+    placed = (output / "top.place.def").read_text()
+    member = "u_child_0/_17_"
+    (master,) = re.findall(rf"- {member} (\S+)", placed)
+    floorplan_def = tmp_path / "floorplan.def"
+    header = placed[: placed.index("\nCOMPONENTS ")].splitlines()
+    floorplan_def.write_text(
+        # The floorplan stage runs `make_tracks` itself.
+        "\n".join(line for line in header if not line.startswith("TRACKS "))
+        + f"\nCOMPONENTS 1 ;\n    - {member} {master} + SOURCE USER ;\n"
+        + "END COMPONENTS\nEND DESIGN\n"
+    )
+    request = json.loads((tmp_path / "pnr_request.json").read_text())
+    request["floorplan"] = {"method": "def", "def_path": str(floorplan_def)}
+    request["instance_groups"] = [
+        {
+            "name": "member",
+            "instances": [member],
+            "region_um": _LEFT,
+            "enforce_region": True,
+        }
+    ]
+    report = run_place_and_route(
+        _write_request(tmp_path / "def_request.json", request),
+        pdk_variant=_REAL_SKY130_PNR_VARIANT[1],
+    )
+
+    (measured,) = report["instance_groups"]
+    assert (measured["matched"], measured["within_region"]) == (1, True)
+    output = Path(report["unrouted_def_path"]).parent
+    final = Path(report["unrouted_def_path"]).read_text()
+    assert re.search(rf"- {member} {master} \+ SOURCE USER", final)
+    model = _model(output, "place")
+    assert model.instances[member].linked
+    (group,) = _validate_instance_groups(request["instance_groups"])
+    assert audit._members(model, group) == {member}
+    assert any(not cell.linked for cell in model.instances.values())
+    assert [s["stage"] for s in report["fence_audit"][0]["stages"]] == ["place"]

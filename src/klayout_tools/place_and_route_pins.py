@@ -320,29 +320,25 @@ def pin_abutment(
 
 
 _COMPONENTS_STMT_RE = re.compile(r"-\s+(\S+)\s+\S+([^;]*);")
-_INSERTED_SOURCE_RE = re.compile(r"\+\s*SOURCE\s+(?!NETLIST\b)\w+")
 
 
 def _read_components(
     text: str, start: int, end: int
-) -> tuple[list[tuple[str, int | None, int | None]], set[str]]:
-    """``(name, x, y)`` per COMPONENT and, by ``+ SOURCE``, the inserted names
-    a hard fence's globs must not match (issue #11303)."""
+) -> list[tuple[str, int | None, int | None]]:
+    """``(name, x, y)`` per COMPONENT between ``start`` and ``end``."""
     placed: list[tuple[str, int | None, int | None]] = []
-    inserted: set[str] = set()
     if start >= 0 and end >= 0:
         for name, rest in _COMPONENTS_STMT_RE.findall(text[start:end]):
             at = _PIN_PLACED_RE.search(rest)
             x, y = (int(at.group(1)), int(at.group(2))) if at else (None, None)
-            name = name.replace("\\", "")
-            placed.append((name, x, y))
-            if _INSERTED_SOURCE_RE.search(rest):
-                inserted.add(name)
-    return placed, inserted
+            placed.append((name.replace("\\", ""), x, y))
+    return placed
 
 
 def read_def_instance_groups(
-    def_path: str, groups: list[dict[str, Any]]
+    def_path: str,
+    groups: list[dict[str, Any]],
+    fence_members: set[str] | None = None,
 ) -> list[dict[str, Any]] | None:
     """Placed-origin bounding box of each ``request.instance_groups`` entry,
     read from the DEF ``COMPONENTS`` section (issue #4344), or ``None`` when
@@ -350,7 +346,8 @@ def read_def_instance_groups(
 
     Each result is ``{name, matched, bbox, max_extent_um, within_extent}``:
     ``matched`` counts the instances whose name matches any glob of the group
-    (for a hard fence, only linked cells -- issue #11303); ``bbox`` is
+    (for a hard fence, only the ``fence_members`` recorded at installation,
+    when given -- issue #11303); ``bbox`` is
     ``{x_min_um, x_max_um, y_min_um, y_max_um}`` over the *origins* of the
     placed ones or ``None`` when none is; ``within_extent`` is ``None`` unless
     ``max_extent_um`` was given and a ``bbox`` exists. A guide group
@@ -366,12 +363,14 @@ def read_def_instance_groups(
         return None
     scale = int(units.group(1))
     start = text.find("\nCOMPONENTS ")
-    placed, inserted = _read_components(text, start, text.find("END COMPONENTS", start))
+    placed = _read_components(text, start, text.find("END COMPONENTS", start))
     all_names = [name for name, _, _ in placed]
+    members = all_names
+    if fence_members is not None:
+        members = [name for name in all_names if name in fence_members]
     results: list[dict[str, Any]] = []
     for group in groups:
-        linked = [n for n in all_names if n not in inserted]
-        names = linked if region_kind(group) == FENCE else all_names
+        names = members if region_kind(group) == FENCE else all_names
         hits = {
             hit for pattern in group["instances"] for hit in match_pins(pattern, names)
         }

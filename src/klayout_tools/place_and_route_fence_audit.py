@@ -9,6 +9,11 @@ puts such a buffer wherever it finds a site, typically in the space beside a
 full fence. For a request with a hard fence, every stage from ``place`` on
 gets :func:`fence_audit_lines`, and nothing else changes:
 
+* ``klt_fence_record`` runs at ``floorplan``, right after the fences are
+  installed, and writes every instance then in the block, with the group it
+  joined, to ``<top>_fence_members.txt``. That record, not a cell's
+  ``+ SOURCE`` (which a DEF floorplan's linked cells keep), says which cells
+  are linked and which are fence members, here and in the hard fence check.
 * ``klt_fence_bind`` runs before ``detailed_placement`` and adds every
   inserted repeater a fence qualifies for to the fence's group, so the
   legalizer keeps it inside the region (measured on the same build: bound
@@ -35,18 +40,13 @@ from typing import Any
 
 from ._tcl import tcl_literal
 from .place_and_route_base import STAGE_ORDER
-from .place_and_route_fence_audit_tcl import AUDIT_TCL
+from .place_and_route_fence_audit_tcl import AUDIT_TCL, RECORD_TCL
 from .place_and_route_fence_release import BIND_LINE
 from .place_and_route_groups import FENCE, region_kind
 from .place_and_route_pins import _inside_region, match_pins
 
 #: The stages that write a connectivity model; ``floorplan`` inserts nothing.
 AUDIT_STAGES = ("place", "cts", "route")
-
-#: The source types OpenROAD gives a cell the netlist linked. Anything else
-#: (``TIMING`` for a resizer or CTS buffer, ``DIST`` for a filler) was
-#: inserted after the fences were installed.
-_ORIGINAL_SOURCES = frozenset({"NONE", "NETLIST"})
 
 
 def hard_fences(groups: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
@@ -59,6 +59,11 @@ _MODEL_SUFFIX = "_fence_audit.txt"
 _PORT = ""
 
 
+def members_file_name(hdl_toplevel: str) -> str:
+    """The installation record ``floorplan`` writes."""
+    return f"{hdl_toplevel}_fence_members.txt"
+
+
 def audit_file_name(hdl_toplevel: str, stage: str) -> str:
     """The connectivity model a stage's Tcl writes for :func:`response_fields`."""
     return f"{hdl_toplevel}_{stage}{_MODEL_SUFFIX}"
@@ -67,8 +72,9 @@ def audit_file_name(hdl_toplevel: str, stage: str) -> str:
 @dataclass(frozen=True)
 class FenceAuditTcl:
     """Where a stage's script splices the audit: the proc declarations, the
-    bind call before ``detailed_placement`` and the dump before ``write_def``.
-    All three empty is "emit nothing"."""
+    bind call before ``detailed_placement`` and the dump before ``write_def``
+    (at ``floorplan``, the installation record after the fences). All three
+    empty is "emit nothing"."""
 
     declarations: list[str] = field(default_factory=list)
     before_legalization: list[str] = field(default_factory=list)
@@ -85,13 +91,18 @@ def fence_audit_lines(
     hdl_toplevel: str,
 ) -> FenceAuditTcl:
     """The audit Tcl for ``stage``: empty without a hard fence (so a request
-    with none, guides included, emits the script it did before) and at
-    ``floorplan``. ``route`` only dumps: nothing legalizes there."""
-    if stage not in AUDIT_STAGES or not hard_fences(groups):
+    with none, guides included, emits the script it did before).
+    ``floorplan`` only records; ``route`` only dumps: nothing legalizes
+    there."""
+    if not hard_fences(groups):
         return _NOTHING
+    record = tcl_literal(os.path.join(output_dir, members_file_name(hdl_toplevel)))
+    if stage not in AUDIT_STAGES:
+        call = f"klt_fence_record {record}"
+        return FenceAuditTcl(before_def=[*RECORD_TCL.splitlines(), call])
     dump = os.path.join(output_dir, audit_file_name(hdl_toplevel, stage))
     return FenceAuditTcl(
-        AUDIT_TCL.splitlines(),
+        [*AUDIT_TCL.splitlines(), f"set klt_fence_record {record}"],
         [BIND_LINE] if stage != "route" else [],
         [f"klt_fence_dump {tcl_literal(dump)}"],
     )
@@ -100,19 +111,23 @@ def fence_audit_lines(
 def retained_artifacts(
     groups: list[dict[str, Any]] | None, hdl_toplevel: str, stage: str
 ) -> list[str]:
-    """The model ``stage`` must keep on disk for a resumed run to audit it."""
-    if stage not in AUDIT_STAGES or not hard_fences(groups):
+    """The record or model ``stage`` must keep on disk for a resumed run."""
+    if not hard_fences(groups):
         return []
+    if stage not in AUDIT_STAGES:
+        return [members_file_name(hdl_toplevel)]
     return [audit_file_name(hdl_toplevel, stage)]
 
 
 def evidence_complete(output_dir: str, artifacts: list[str]) -> bool:
-    """Whether every audit model among a stage's ``artifacts`` reads back
-    whole, so a resumed run may report from it."""
+    """Whether the record and models among a stage's ``artifacts`` read back
+    whole, so a resumed run may go by them."""
+    readers = ((_MODEL_SUFFIX, read_fence_audit), ("_members.txt", read_fence_members))
     return all(
-        read_fence_audit(os.path.join(output_dir, name)) is not None
+        read(os.path.join(output_dir, name)) is not None
         for name in artifacts
-        if name.endswith(_MODEL_SUFFIX)
+        for suffix, read in readers
+        if name.endswith(suffix)
     )
 
 
@@ -121,14 +136,10 @@ class _Instance:
     master: str
     x: int
     y: int
-    source: str
+    linked: bool  # existed when the fences were installed
     group: str | None
     placed: bool
     pins: list[tuple[str, str]] = field(default_factory=list)  # (io type, net)
-
-    @property
-    def inserted(self) -> bool:
-        return self.source not in _ORIGINAL_SOURCES
 
     def net(self, io_type: str) -> str | None:
         return next((net for io, net in self.pins if io == io_type), None)
@@ -177,34 +188,57 @@ def _tcl_words(line: str) -> list[str]:
     return words
 
 
-def read_fence_audit(path: str) -> FenceModel | None:
-    """The model ``klt_fence_dump`` wrote to ``path``, or ``None`` when the
-    file is unreadable, malformed, lacks its ``units`` header or does not end
-    with the count of the lines before it (a truncated model)."""
+def _read_records(path: str) -> list[list[str]] | None:
+    """The words of each line of a whole file: one that reads and ends with
+    the count of the lines before it (else truncated)."""
     try:
         with open(path, encoding="utf-8") as handle:
             lines = handle.read().splitlines()
-        if not lines or _tcl_words(lines[-1]) != ["end", str(len(lines) - 1)]:
-            return None
+    except (OSError, ValueError):
+        return None
+    if not lines or _tcl_words(lines[-1]) != ["end", str(len(lines) - 1)]:
+        return None
+    return [_tcl_words(line) for line in lines]
+
+
+def read_fence_members(path: str) -> set[str] | None:
+    """The fence members ``klt_fence_record`` wrote to ``path``, spelled as a
+    DEF reader spells them (no escaping backslashes), or ``None`` when the
+    record is unreadable, malformed or truncated."""
+    records = _read_records(path)
+    if records is None:
+        return None
+    try:
+        return {w[1].replace("\\", "") for w in records if w[:1] == ["inst"] and w[2]}
+    except IndexError:
+        return None
+
+
+def read_fence_audit(path: str) -> FenceModel | None:
+    """The model ``klt_fence_dump`` wrote to ``path``, or ``None`` when the
+    file is unreadable, malformed, truncated or lacks its ``units`` header."""
+    records = _read_records(path)
+    if records is None:
+        return None
+    try:
         scale: int | None = None
         instances: dict[str, _Instance] = {}
         port_loads: set[str] = set()
-        for line in lines:
-            words = _tcl_words(line)
+        for words in records:
             if not words:
                 continue
             if words[0] == "units":
                 scale = int(words[1])
             elif words[0] == "inst":
-                name, master, x, y, source, group, placed = words[1:8]
+                name, master, x, y, linked, group, placed = words[1:8]
                 instances[name] = _Instance(
-                    master, int(x), int(y), source, group or None, placed == "1"
+                    master, int(x), int(y), linked == "1", group or None, placed == "1"
                 )
             elif words[0] == "pin":
                 instances[words[1]].pins.append((words[3], words[5]))
             elif words[0] == "port" and words[2] != "INPUT":
                 port_loads.add(words[3])
-    except (OSError, ValueError, IndexError, KeyError):
+    except (ValueError, IndexError, KeyError):
         return None
     return None if scale is None else FenceModel(scale, instances, port_loads)
 
@@ -214,7 +248,7 @@ def _repeaters(model: FenceModel) -> dict[str, _Instance]:
     return {
         name: cell
         for name, cell in model.instances.items()
-        if cell.inserted
+        if not cell.linked
         and len(cell.pins) == 2
         and {io for io, _ in cell.pins} == {"INPUT", "OUTPUT"}
     }
@@ -225,7 +259,7 @@ def _members(model: FenceModel, group: dict[str, Any]) -> set[str]:
     installer resolved, and the set the binder reads. The request patterns only
     identify that group, matched as the installer matches them, without the
     database's escaping backslashes."""
-    linked = {n: cell for n, cell in model.instances.items() if not cell.inserted}
+    linked = {n: cell for n, cell in model.instances.items() if cell.linked}
     plain = {name.replace("\\", ""): name for name in linked}
     owners = {
         linked[plain[hit]].group
@@ -246,7 +280,7 @@ def _connectivity(
         for io, net in cell.pins:
             if io == "OUTPUT":
                 drivers[net] = name
-            elif io == "INPUT":
+            elif io in ("INPUT", "INOUT"):  # a bidirectional pin is a load
                 loads.setdefault(net, []).append(name)
     return drivers, loads
 
