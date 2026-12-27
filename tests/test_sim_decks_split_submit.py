@@ -375,11 +375,11 @@ def test_the_report_out_check_compares_resolved_paths(tmp_path, monkeypatch, cap
     assert not (tmp_path / "out").exists() and not (tmp_path / ".klt").exists()
 
 
-def test_an_unsplit_deck_list_keeps_writing_its_receipt_wherever_it_points(
+def test_an_unsplit_deck_list_refuses_the_shard_map_path_too(
     tmp_path, monkeypatch, capsys
 ):
-    """Only a submit that writes a shard map is refused that path: a list
-    that fits one job writes none and submits as before."""
+    """A list that fits one job writes no map, but ``--resume`` reads that
+    name as one (issue #10669): a receipt there would refuse every resume."""
     fleet, _calls = _install(monkeypatch)
     out = tmp_path / "out"
     path = str(write_request(tmp_path, _request(tmp_path)))
@@ -388,10 +388,11 @@ def test_an_unsplit_deck_list_keeps_writing_its_receipt_wherever_it_points(
         _submit_args(path, "5", "-o", str(out), "--report-out", str(out / _MAP))
     )
 
-    assert code == 0
-    receipt = json.loads((out / _MAP).read_text())
-    assert receipt["status"] == "submitted" and "sharded" not in receipt
-    assert len(fleet.specs) == 1
+    assert code == 1
+    error = json.loads(capsys.readouterr().err)["error"]
+    assert error["code"] == split_submit.REPORT_OUT_COLLISION_CODE
+    assert fleet.specs == {}
+    assert not (out / _MAP).exists()
 
 
 def test_the_report_out_check_leaves_other_requests_to_the_run(tmp_path, capsys):

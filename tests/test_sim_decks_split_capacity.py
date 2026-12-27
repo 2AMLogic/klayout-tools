@@ -324,11 +324,14 @@ def test_a_launch_failure_that_is_not_a_capacity_refusal_prints_no_capacity_line
         "pass",
         "error",
         "error",
-        "pass",
+        "error",
     ]
     diagnostic = report["units"][2]["diagnostics"][0]
     assert diagnostic["code"] == "batch_error"
     assert _UNCLASSIFIED in diagnostic["message"]
+    # The fleet may have taken that launch, so its job keeps the one slot.
+    held = report["units"][4]["diagnostics"][0]
+    assert held["code"] == "batch_concurrency_held"
 
 
 def test_each_shard_waiting_under_a_cap_is_named_at_once(tmp_path, monkeypatch, capsys):
