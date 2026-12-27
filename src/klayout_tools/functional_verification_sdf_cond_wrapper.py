@@ -48,7 +48,7 @@ import os
 import re
 from typing import Any, NamedTuple
 
-from ._artifact_envelope import hashed_path_envelope as _hashed_path_envelope
+from ._artifact_envelope import RepoRoot, hashed_output_envelope
 from .functional_verification_base import FunctionalVerificationError
 from .functional_verification_hdl_units import _non_system_verilog_generation
 from .functional_verification_sdf import (
@@ -352,7 +352,7 @@ def _write(path: str, text: str) -> None:
         handle.write(text)
 
 
-def _cond_wrapper_report(records: list[dict[str, Any]], out_root: str | None) -> dict:
+def _cond_wrapper_report(records: list[dict[str, Any]], checkout: RepoRoot) -> dict:
     """``environment.sdf.cond_path_wrappers`` (issue #11246; additive,
     present only when an instance was wrapped -- the absent-otherwise
     discipline of ``renamed`` and ``output_assign_rewritten``): one
@@ -371,8 +371,8 @@ def _cond_wrapper_report(records: list[dict[str, Any]], out_root: str | None) ->
                     key: record[key]
                     for key in ("instance", "celltype", "wrapper", "arcs")
                 },
-                "netlist": _hashed_path_envelope(record["netlist"], repo_root=out_root),
-                "file": _hashed_path_envelope(record["file"], repo_root=out_root),
+                "netlist": hashed_output_envelope(record["netlist"], checkout=checkout),
+                "file": hashed_output_envelope(record["file"], checkout=checkout),
             }
             for record in records
         ]

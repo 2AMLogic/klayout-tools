@@ -21,6 +21,7 @@ from . import sim_cmd, sim_regrade_cmd
 from ._stdout_encoding import escaped
 from .output import EXIT_USAGE_ERROR, emit_error, emit_success, render_check_text
 from .sim_check_models_cmd import reject_stray_pdk
+from .sim_submit_args import submit_token_misuse
 
 EXIT_MATCH = 0
 EXIT_DRIFTED = 3
@@ -125,7 +126,8 @@ def _render(result: dict) -> None:
 
 
 def run(args: argparse.Namespace) -> int:
-    if (misuse := closure_ignored_paths_misuse(args)) is not None:
+    misuse = closure_ignored_paths_misuse(args) or submit_token_misuse(args)
+    if misuse is not None:
         return _emit_usage(misuse, args)
     if (misuse_code := _mode_misuse(args)) is not None:
         return misuse_code

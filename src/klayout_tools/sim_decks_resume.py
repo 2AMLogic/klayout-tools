@@ -49,6 +49,16 @@ def refuse(request: dict[str, Any], resume: bool | None, backend: str) -> None:
         )
 
 
+def refuse_async(resume: bool, detached: bool) -> None:
+    """Refuse ``--resume`` on a ``--submit-only`` or ``--attach`` run."""
+    if resume and detached:
+        raise SimError(
+            "--resume/options.resume cannot be combined with --submit-only or "
+            "--attach for a deck-list request -- the submitted job is one "
+            "unit of work that is collected whole"
+        )
+
+
 def _retry_identity(
     request: dict[str, Any], units: list[dict[str, Any]]
 ) -> tuple[str, dict[str, str]]:

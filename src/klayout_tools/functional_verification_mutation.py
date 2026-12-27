@@ -11,11 +11,12 @@ still takes effect; every public name is re-exported from there.
 
 from __future__ import annotations
 
+import functools
 import os
 from typing import Any
 
+from ._artifact_envelope import output_path_envelope
 from .env_provenance import find_checkout_root
-from .env_provenance_repo import output_root
 from .functional_verification_mutation_proposals import (
     _load_request_and_proposals,
     _resolve_mutation_proposals,
@@ -235,8 +236,11 @@ def run_functional_verification_with_mutations(
     # Issue #6762: `log_path` envelopes are relative to the request's repo (as
     # the baseline run's are), never the cwd's. The logs are outputs: they
     # follow the request's directory (#9460), so a relocated run's are
-    # `external` (#9510) and an ignored `.klt/` keeps its handle.
-    repo_root = output_root(find_checkout_root(request_dir))
+    # `external` (#9510) and an ignored `.klt/` keeps its handle; a withheld
+    # handle is located relative to the request's directory (#11483).
+    log_envelope = functools.partial(
+        output_path_envelope, checkout=find_checkout_root(request_dir)
+    )
     mutants_dir = os.path.join(output_dir, "mutants")
     try:
         os.makedirs(mutants_dir, exist_ok=True)
@@ -298,7 +302,7 @@ def run_functional_verification_with_mutations(
                     "status": "rejected",
                     "reason": doc_rejections[index],
                     "first_killing_test": None,
-                    "log_path": _fv._path_envelope(None, repo_root=repo_root),
+                    "log_path": log_envelope(None),
                 }
             )
             rejected_count += 1
@@ -360,7 +364,7 @@ def run_functional_verification_with_mutations(
                     **base_result,
                     "status": "killed",
                     "first_killing_test": None,
-                    "log_path": _fv._path_envelope(combined_log, repo_root=repo_root),
+                    "log_path": log_envelope(combined_log),
                 }
             )
             killed_count += 1
@@ -373,7 +377,7 @@ def run_functional_verification_with_mutations(
                     "status": "rejected",
                     "reason": detail,
                     "first_killing_test": None,
-                    "log_path": _fv._path_envelope(combined_log, repo_root=repo_root),
+                    "log_path": log_envelope(combined_log),
                 }
             )
             rejected_count += 1
@@ -388,7 +392,7 @@ def run_functional_verification_with_mutations(
                     "status": "rejected",
                     "reason": str(exc),
                     "first_killing_test": None,
-                    "log_path": _fv._path_envelope(combined_log, repo_root=repo_root),
+                    "log_path": log_envelope(combined_log),
                 }
             )
             rejected_count += 1
@@ -401,7 +405,7 @@ def run_functional_verification_with_mutations(
                     **base_result,
                     "status": "killed",
                     "first_killing_test": first_killing_test,
-                    "log_path": _fv._path_envelope(combined_log, repo_root=repo_root),
+                    "log_path": log_envelope(combined_log),
                 }
             )
             killed_count += 1
@@ -411,7 +415,7 @@ def run_functional_verification_with_mutations(
                     **base_result,
                     "status": "survived",
                     "first_killing_test": None,
-                    "log_path": _fv._path_envelope(combined_log, repo_root=repo_root),
+                    "log_path": log_envelope(combined_log),
                 }
             )
             survived_count += 1

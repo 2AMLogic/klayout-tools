@@ -353,6 +353,23 @@ def test_cli_check_models_cannot_be_combined_with_other_modes(
     assert "--check-models cannot be combined with" in capsys.readouterr().err
 
 
+def test_cli_check_models_refuses_a_submit_token(tmp_path, monkeypatch, capsys):
+    """The mode submits no job, so a `--submit-token` (issue #10745) is refused
+    by name rather than accepted and dropped."""
+    store(tmp_path, monkeypatch)
+
+    exit_code = main(
+        ["sim", "--check-models", body(tmp_path), "--pdk", VARIANT]
+        + ["--submit-token", "mine"]
+    )
+
+    assert exit_code == 2
+    assert (
+        "--submit-token cannot be combined with --check-models"
+        in capsys.readouterr().err
+    )
+
+
 def test_cli_check_models_refuses_a_positional_request(tmp_path, monkeypatch, capsys):
     store(tmp_path, monkeypatch)
     path = request(tmp_path)

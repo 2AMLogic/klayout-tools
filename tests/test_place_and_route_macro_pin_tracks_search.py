@@ -5,6 +5,7 @@ from time import process_time
 
 import pytest
 
+import klayout_tools.place_and_route_pin_tracks as pin_tracks
 from klayout_tools.place_and_route_macro_pin_tracks import parse_pin_track_report
 from klayout_tools.place_and_route_pin_tracks import (
     Figure,
@@ -128,9 +129,11 @@ def test_periodic_optimum_must_be_crossed_by_a_finite_track(origin, expected):
 
 
 @pytest.mark.parametrize("count,layers,off", [(300, 2, 67), (100, 3, 35)])
-def test_many_phase_infeasible_report(count, layers, off, record_property):
-    """Time the report after OpenROAD exits. The three-layer fixture has
-    thousands of distinct pin sets on each axis at the full common period."""
+def test_many_phase_infeasible_report(count, layers, off, monkeypatch, record_property):
+    """Bound the search work on an infeasible report after OpenROAD exits,
+    counted rather than timed: a CPU budget reads the whole worker's time.
+    The three-layer fixture has thousands of distinct pin sets on each axis
+    at the full common period."""
     rng = Random(10922)
     patterns = [(190, 1471, 680), (200, 1087, 920), (3600, 293, 3400)]
     grid = ["KLT_PIN_TRACKS UNITS 1000 5"]
@@ -154,11 +157,23 @@ def test_many_phase_infeasible_report(count, layers, off, record_property):
         location=(200000, 200000),
         figures=figures,
     )
+    # Every candidate pair the pairing step is handed; a Cartesian scan
+    # compares them all. Only the search sets this number.
+    pairs = 0
+    nearest_pair = pin_tracks._nearest_pair
+
+    def counted(xs, ys, all_pins):
+        nonlocal pairs
+        pairs += len(xs) * len(ys)
+        return nearest_pair(xs, ys, all_pins)
+
+    monkeypatch.setattr(pin_tracks, "_nearest_pair", counted)
     start_time = process_time()
     block = parse_pin_track_report(text, [{"instance": "u0"}])
-    elapsed = process_time() - start_time
-    record_property("report_cpu_ms", elapsed * 1000)
+    record_property("report_cpu_ms", (process_time() - start_time) * 1000)
+    record_property("pair_count", pairs)
     assert block["off_track_pin_count"] == off
     assert block["macros"][0]["on_track_origin_um"] is None
-    # Generous CPU budget for instrumented CI. A Cartesian scan took 1–7 s.
-    assert elapsed < 0.5
+    # Settled on a subset of the pins: 28,315 and 5,500. An unpruned search
+    # over every pin at the common period: 14.9M and 108.9M.
+    assert pairs < 1_000_000
