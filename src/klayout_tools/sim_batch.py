@@ -147,6 +147,7 @@ from .sim_batch_hints import (
     hint_existing_fatal,
     with_runner_hints,
 )
+from .sim_batch_interrupt import _client_interrupted, _raise_client_interrupted
 from .sim_batch_kept_artifacts import (
     install_batch_artifacts as _install_batch_artifacts,
 )
@@ -154,6 +155,7 @@ from .sim_batch_launch import (
     RefusalWait,
     _classify_launch_failure,
     _verify_launch_limit,
+    hold_launch,
 )
 from .sim_batch_launch_seen import (
     _remote_state_note,  # noqa: F401 - re-exported
@@ -1247,6 +1249,7 @@ def launch_job(
     on_refusal: Callable[[BatchError, int], None] | None = None,
     on_phase: Callable[[str], None] = sim_batch_observer.ignore_phase,
     history: CapacityWaitLedger | None = None,
+    abort: Callable[[], None] | None = None,
 ) -> CapacityWaitObserved:
     """Invoke 2am's ``batch-fleet-provision.sh launch --job <id> --apply
     --profile <profile>`` (running the report-only form first when capped).
@@ -1260,6 +1263,10 @@ def launch_job(
     immediately. Every launch gets the AWS metadata timeout/attempt defaults.
     ``on_phase`` records ``launching`` before each paid command, ``launch_refused``
     on such a refusal, and ``allocated`` when the fleet confirms an instance.
+
+    Once a launch in this process is refused for the shared vCPU budget, paid
+    launches run one at a time until one succeeds (#11274); ``abort`` raises
+    while a launch queued there belongs to a client that was interrupted.
     """
     run = runner if runner is not None else _run_subprocess
     sleep = sleep if sleep is not None else time.sleep
@@ -1281,7 +1288,7 @@ def launch_job(
                 if needs_report:
                     _verify_launch_limit(config, [*launch, *options], run)
                     needs_report = False
-                with sim_batch_observer.launch_phase(on_phase):
+                with hold_launch(abort), sim_batch_observer.launch_phase(on_phase):
                     result = _run_checked(
                         run,
                         argv,
@@ -3098,13 +3105,7 @@ def _abortable_sleep(abort: threading.Event) -> Callable[[float], None]:
     def _sleep(seconds: float) -> None:
         remaining = seconds
         while True:
-            if abort.is_set():
-                raise BatchClientInterrupted(
-                    "client interrupted; shard abandoned (its job, if "
-                    "launched, keeps running -- the fleet has no cancel)",
-                    job_id="",
-                    signum=signal.SIGINT,
-                )
+            _client_interrupted(abort)
             if remaining <= 0:
                 return
             step = min(1.0, remaining)
@@ -3115,14 +3116,6 @@ def _abortable_sleep(abort: threading.Event) -> Callable[[float], None]:
 
 
 _ShardResult = tuple[list[dict[str, Any]], str | None, dict[str, Any] | None]
-
-
-def _raise_client_interrupted(signum: int, _frame: Any) -> None:
-    raise BatchClientInterrupted(
-        f"client terminated by {signal.Signals(signum).name}",
-        job_id="",
-        signum=signum,
-    )
 
 
 def _require_shard_environment(result: _ShardResult) -> _ShardResult:
@@ -3244,6 +3237,8 @@ class _BatchFleetRun:
         self, shard_config: BatchConfig, index: int | None
     ) -> dict[str, Any]:
         kwargs: dict[str, Any] = {"history": self.capacity_history}
+        # A shard queued at the launch gate leaves it once the client is interrupted.
+        kwargs["abort"] = partial(_client_interrupted, self.abort)
         # Sleep and refusal hooks only matter when a refusal is waited out.
         if shard_config.capacity_wait_s > 0:
             kwargs["sleep"] = self.abortable_sleep
