@@ -14,7 +14,7 @@ from .. import pdk
 from .._drc_gf180_3lm import configure_prelude
 from ..drc import KLAYOUT_ENGINE_DEFAULT_TIMEOUT_S, DrcError
 from ..pdk_native_drc import native_drc_main_script, native_drc_sibling_deck
-from ..pdk_root_token import canonical_pdk_root_token, place_pdk_root_token
+from ..pdk_root_token import expand_pdk_root_token_suffix, place_pdk_root_token
 from . import _request_document as reqdoc
 from ._parsing import parse_deck_options
 
@@ -117,12 +117,13 @@ def request_deck_file(
     request: dict[str, Any], resolve: Callable[[str], str | None]
 ) -> str | None:
     """A request document's ``deck_file`` for ``args.deck_file`` (issue
-    #11018): a ``$PDK_ROOT/`` token is kept, unbraced, for
-    :func:`resolve_native_deck` to place -- against the request's own
-    ``pdk_root`` exactly as ``--pdk-root`` pins the flag, and never joined
-    onto the document's directory -- and any other value goes through
-    ``resolve``, the path resolution every other request field gets."""
-    token = canonical_pdk_root_token(
+    #11018): a ``$PDK_ROOT/`` token is kept, unbraced and with the ``$VAR``s
+    after it expanded (issue #11043), for :func:`resolve_native_deck` to
+    place -- against the request's own ``pdk_root`` exactly as
+    ``--pdk-root`` pins the flag, and never joined onto the document's
+    directory -- and any other value goes through ``resolve``, the path
+    resolution every other request field gets."""
+    token = expand_pdk_root_token_suffix(
         reqdoc.get_str(request, "deck_file", verb="drc", error_cls=DrcError)
     )
     return token if token is not None else resolve("deck_file")

@@ -368,10 +368,10 @@ def test_unknown_engine(tmp_path):
     assert "unknown engine 'nope'" in str(exc.value)
 
 
-def test_deck_file_requires_the_runset_engine(tmp_path):
-    with pytest.raises(ExtractError) as exc:
-        run_extract(str(tmp_path / "x.gds"), "sky130", deck_file="pdk.lvs")
-    assert "--deck-file is only used by engine 'klayout-runset'" in str(exc.value)
+def test_deck_file_under_the_default_engine_is_a_deck_module(tmp_path):
+    """Issue #11060: no longer runset-only, `--deck-file` is looked for as one."""
+    with pytest.raises(ExtractError, match="--deck-file not found"):
+        run_extract(str(tmp_path / "x.gds"), None, deck_file="deck.py")
 
 
 def test_deck_var_requires_the_runset_engine(tmp_path):
