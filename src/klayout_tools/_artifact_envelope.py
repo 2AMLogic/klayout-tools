@@ -74,7 +74,12 @@ def request_dir_locator(path: str | None, *, request_dir: str) -> str | None:
     """
     if path is None:
         return None
-    relative = os.path.relpath(os.path.realpath(path), os.path.realpath(request_dir))
+    resolved = os.path.realpath(path)
+    anchor = os.path.realpath(request_dir)
+    try:
+        relative = os.path.relpath(resolved, anchor)
+    except ValueError:  # different drives or shares on Windows
+        return None
     if relative in (os.curdir, os.pardir) or relative.startswith(os.pardir + os.sep):
         return None
     return relative.replace(os.sep, "/")

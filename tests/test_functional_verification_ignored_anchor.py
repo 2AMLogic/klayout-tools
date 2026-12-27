@@ -15,13 +15,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+import ntpath
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from helpers.subprocess_fakes import _stub_verilator_coverage
-from klayout_tools import env_provenance_repo
+from klayout_tools import _artifact_envelope, env_provenance_repo
 from klayout_tools._artifact_envelope import (
     hashed_output_envelope,
     output_path_envelope,
@@ -181,6 +183,46 @@ def test_locator_resolves_a_symlinked_anchor(tmp_path):
     )
 
     assert through_real == through_link == "out/results.xml"
+
+
+@pytest.mark.parametrize(
+    ("windows_output", "expected"),
+    [
+        (r"C:\repo\scratch\out\results.xml", "out/results.xml"),
+        (r"C:\repo\out\results.xml", None),
+        (r"D:\out\results.xml", None),
+        (r"\\server\share\out\results.xml", None),
+    ],
+)
+def test_windows_output_locator_preserves_the_envelope(
+    tmp_path, monkeypatch, windows_output, expected
+):
+    _repo_, anchor = _ignored(tmp_path)
+    out = tmp_path / "results.xml"
+    out.write_bytes(b"<testsuites/>\n")
+    checkout = find_checkout_root(anchor)
+
+    # Use Windows path arithmetic even on Linux, while Git and the digest
+    # still operate on real files in the host filesystem.
+    resolved_paths = {str(anchor): r"C:\repo\scratch", str(out): windows_output}
+    monkeypatch.setattr(
+        _artifact_envelope,
+        "os",
+        SimpleNamespace(
+            path=SimpleNamespace(
+                realpath=resolved_paths.__getitem__, relpath=ntpath.relpath
+            ),
+            curdir=ntpath.curdir,
+            pardir=ntpath.pardir,
+            sep=ntpath.sep,
+        ),
+    )
+
+    assert hashed_output_envelope(str(out), checkout=checkout) == {
+        **_EXTERNAL,
+        "sha256": _digest(out),
+        "request_dir_path": expected,
+    }
 
 
 def test_output_envelope_adds_the_locator_only_when_withheld(tmp_path):
